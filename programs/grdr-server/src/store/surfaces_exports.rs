@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+#[path = "../outbox.rs"]
+pub(crate) mod outbox;
+
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -14,6 +17,8 @@ use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{AssuranceLevel, CodedError, Verdict};
 use grdr_proto::api::surfaces::{ExportComplianceArtifactResponse, PushGrcEvidenceResponse};
 
+use self::outbox::OutboxWorker;
+use self::outbox::dispatch::OutboxDispatchPayload;
 use crate::auth::AuthContext;
 
 use super::AppState;
@@ -215,36 +220,88 @@ impl AppState {
             )
         })?;
 
+        let org_id = self::outbox::dispatch::resolve_org_id(&auth.tenant_id)?;
         let preview = serde_json::to_string_pretty(&envelope).unwrap_or_default();
-        let circuit_state = if let Some(ref mut comp) = guard.surfaces.compliance
+        let envelope_id = envelope.dedup_key.clone();
+        let worker = OutboxWorker::for_app_state(self)?;
+        let before_snap = worker.snapshot_destination(&org_id, &target_norm);
+        worker.ensure_background_loop(self);
+        let _job_id = worker.enqueue_dispatch(
+            &target_norm,
+            &envelope_id,
+            &auth.tenant_id,
+            OutboxDispatchPayload::GrcEnvelope(envelope),
+        )?;
+
+        if let Some(ref mut comp) = guard.surfaces.compliance
             && let Some(conn) = comp.connectors.iter_mut().find(|c| c.id == target_norm)
         {
             conn.queued_items = conn.queued_items.saturating_add(1);
-            conn.circuit_state.clone()
+        }
+        drop(guard);
+
+        let configured = worker.has_configured_destination(&org_id, &target_norm);
+        if configured {
+            worker.drain_once_for_org(Some(self), Some(&org_id)).await?;
+        }
+        let snap = worker.snapshot_destination(&org_id, &target_norm);
+
+        let (outbox_state, audit_action, summary) = if !configured {
+            (
+                "queued".to_owned(),
+                "compliance.grc.queued",
+                format!(
+                    "Signed evidence envelope {envelope_id} durably queued in SQLite job outbox for {target:?} (awaiting configured webhook destination)"
+                ),
+            )
+        } else if snap.delivered_count > before_snap.delivered_count {
+            (
+                "delivered".to_owned(),
+                "compliance.grc.delivered",
+                format!(
+                    "Delivered signed GRC evidence envelope {envelope_id} to {target_norm} via live SSRF-guarded webhook"
+                ),
+            )
+        } else if snap.dead_letter_count > before_snap.dead_letter_count {
+            (
+                "dead_lettered".to_owned(),
+                "compliance.grc.dead_lettered",
+                format!(
+                    "Rejected GRC evidence envelope {envelope_id} for {target_norm} moved to dead-letter queue"
+                ),
+            )
         } else {
-            "closed".to_owned()
+            (
+                "retrying".to_owned(),
+                "compliance.grc.retrying",
+                format!(
+                    "Queued GRC evidence envelope {envelope_id} for {target_norm} (retry scheduled by outbox circuit worker)"
+                ),
+            )
+        };
+
+        let mut guard = self.inner.write().await;
+        let circuit_state = match snap.circuit_state {
+            grdr_integrations::outbox::CircuitState::Closed { .. } => "closed".to_owned(),
+            grdr_integrations::outbox::CircuitState::Open { .. } => "open".to_owned(),
+            grdr_integrations::outbox::CircuitState::HalfOpen { .. } => "half_open".to_owned(),
         };
         push_compliance_audit(
             &mut guard,
             now,
-            "compliance.grc.queued",
+            audit_action,
             auth.principal_id.clone(),
-            format!(
-                "Queued signed GRC evidence envelope {} for {target_norm} outbox",
-                envelope.dedup_key
-            ),
+            summary.clone(),
             target_norm.clone(),
         );
         self.persist_store(&guard)?;
 
         Ok(PushGrcEvidenceResponse {
             target: target_norm,
-            envelope_id: envelope.dedup_key,
-            outbox_state: "queued".to_owned(),
+            envelope_id,
+            outbox_state,
             circuit_state,
-            summary: format!(
-                "Signed evidence envelope queued in outbox for {target:?} (awaiting configured webhook delivery)"
-            ),
+            summary,
             payload_preview: preview,
         })
     }

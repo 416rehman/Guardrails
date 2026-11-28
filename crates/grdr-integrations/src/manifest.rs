@@ -319,17 +319,15 @@ pub fn validate_manifest(
             "Tier 1 and Tier 2 manifests require vendor_api.verified = true".into(),
         ));
     }
-    if manifest.kind == ConnectorKind::Action || manifest.direction == ConnectorDirection::Act {
-        let normalized_denies: Vec<String> = deny_scopes
-            .iter()
-            .map(|d| normalize_scope_token(d))
-            .filter(|d| !d.is_empty())
-            .collect();
-        for scope in &manifest.required_scopes {
-            let norm = normalize_scope_token(scope);
-            if normalized_denies.iter().any(|d| norm.contains(d.as_str())) {
-                return Err(IntegrationError::ForbiddenScope(scope.clone()));
-            }
+    let normalized_denies: Vec<String> = deny_scopes
+        .iter()
+        .map(|d| normalize_scope_token(d))
+        .filter(|d| !d.is_empty())
+        .collect();
+    for scope in &manifest.required_scopes {
+        let norm = normalize_scope_token(scope);
+        if normalized_denies.iter().any(|d| norm.contains(d.as_str())) {
+            return Err(IntegrationError::ForbiddenScope(scope.clone()));
         }
     }
     Ok(())
