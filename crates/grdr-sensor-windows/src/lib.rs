@@ -2,25 +2,48 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
+pub mod brand_config;
 pub mod containment;
 pub mod dev_drive;
 pub mod driver_seam;
 pub mod etw;
+pub mod eventlog;
 pub mod powershell;
 pub mod sysmon;
 pub mod wfp;
+pub mod win_amsi_host;
 pub mod win_containment;
 pub mod win_dev_drive;
 pub mod win_etw;
+pub mod win_odr;
 pub mod win_process;
 pub mod win_wfp;
+pub mod win_wsl_host;
 
 #[cfg(windows)]
 mod win_acl_sys;
 #[cfg(windows)]
+mod win_amsi_bitmap;
+#[cfg(windows)]
+mod win_amsi_sys;
+#[cfg(windows)]
+mod win_containment_lowil;
+#[cfg(windows)]
 mod win_containment_sys;
 #[cfg(windows)]
+mod win_driver_sys;
+#[cfg(windows)]
 mod win_etw_sys;
+#[cfg(windows)]
+mod win_etw_tdh;
+#[cfg(any(windows, test))]
+mod win_etw_tdh_mof;
+#[cfg(windows)]
+mod win_eventlog_sys;
+#[cfg(windows)]
+mod win_odr_sys;
+#[cfg(windows)]
+mod win_odr_trust;
 #[cfg(windows)]
 mod win_wfp_filters;
 #[cfg(windows)]
@@ -35,6 +58,9 @@ use grdr_model::{
 };
 use grdr_ports::SensorPort;
 
+pub use brand_config::{
+    WfpRuntimeConfig, WindowsBrandConfig, load_windows_brand_config, resolve_runtime_proxy_port,
+};
 pub use containment::{
     DenyAcePlan, JobObjectPlan, LaunchRoute, SandboxPrincipalKind, ToolContainmentPlan,
     WriteRestrictedTokenPlan, plan_tool_containment,
@@ -44,13 +70,19 @@ pub use dev_drive::{
     parse_fsutil_devdrv_output, probe_dev_drive_coverage,
 };
 pub use driver_seam::{
+    DRIVER_ACTIVITY_MONITOR_ALTITUDE_MAX, DRIVER_ACTIVITY_MONITOR_ALTITUDE_MIN,
     DRIVER_PROTOCOL_MAGIC, DRIVER_PROTOCOL_VERSION, DRIVER_REPLY_DEADLINE_MS, DriverAttachmentKind,
-    DriverBootGuard, DriverFloorVerdict, DriverProtocolHeader, WindowsDriverBackend,
+    DriverBootGuard, DriverConnectionState, DriverFloorVerdict, DriverProtocolHeader,
+    LiveOptionalDriverSeam, WindowsDriverBackend, validate_driver_altitude,
 };
 pub use etw::{
     ETW_SESSION_NAME, EtwLossMetrics, EtwNormalizationOutcome, EtwProvenanceGrade, EtwProviderKind,
     EtwProviderSpec, EtwSessionDescriptor, EtwSource, NoopEtwSource, RawEtwRecord,
     default_etw_session_descriptor, evaluate_etw_loss, normalize_etw_record,
+};
+pub use eventlog::{
+    CapturedWindowsEvent, ChannelProbeStatus, EventLogChannelKind, EventLogSubscriptionState,
+    LiveWindowsEventLogCollector, WinAiChannelRecord, parse_win_ai_event_xml,
 };
 pub use powershell::{
     CaptureLevel, NormalizedScriptBlock, RawScriptBlockEvent, normalize_script_block_4104,
@@ -59,8 +91,15 @@ pub use powershell::{
 pub use sysmon::{ParsedWindowsEventXml, SysmonNormalizationOutcome, parse_sysmon_event_xml};
 pub use wfp::{
     WfpFilterAction, WfpFilterRule, WfpLayer, WfpPrincipalKey, WfpSublayerPlan,
-    plan_service_wfp_filters, plan_session_wfp_filters, validate_sid_syntax,
+    plan_service_wfp_filters, plan_session_wfp_filters, plan_session_wfp_filters_from_runtime,
+    validate_sid_syntax,
 };
+pub use win_amsi_host::{
+    AMSI_FORWARD_MAGIC, AmsiForwardRequest, AmsiTamperState, probe_amsi_tamper_state,
+    tamper_state_to_finding,
+};
+#[cfg(windows)]
+pub use win_amsi_host::{AmsiLineageBitmapWriter, AmsiPipeServer};
 pub use win_containment::{
     AclJournalEntry, AppContainerProvisioned, WinJobObjectHandle, WinRestrictedTokenHandle,
     WinSecurityCapabilitiesHandle, apply_deny_aces, provision_app_container, remove_app_container,
@@ -74,6 +113,11 @@ pub use win_etw::{
     EtwSessionState, LiveEtwSessionStatus, LiveWindowsEtwSource, ParsedGuid, filetime_to_timestamp,
     parse_guid_str,
 };
+pub use win_odr::{
+    AgentOsPrincipal, OdrMcpServerRecord, OdrProbeOutcome, OdrRegistrationRoute,
+    enumerate_agent_os_principals, is_dollar_agent_account, parse_odr_mcp_list_output,
+    probe_odr_mcp_inventory,
+};
 pub use win_process::{
     NativeProcessSnapshot, ProcessTreeDelta, WindowsProcessKey, WindowsProcessTree,
     inspect_process_by_pid, snapshot_native_processes,
@@ -81,6 +125,12 @@ pub use win_process::{
 pub use win_wfp::{
     AppliedWfpRules, WfpCoexistenceReport, WfpEngineAccess, WfpProviderInfo,
     apply_wfp_sublayer_plan, probe_wfp_coexistence, remove_applied_wfp_filters,
+};
+#[cfg(windows)]
+pub use win_wsl_host::WslEnrollPipeServer;
+pub use win_wsl_host::{
+    SingleUseWslToken, WslEnrollmentTokenStore, WslGuestStreamRecord, brand_wsl_guest_path,
+    decode_wsl_guest_vsock_frame,
 };
 
 pub const CODE_WINSENS_ETW: &str = "GRDR-WINSENS-0001";

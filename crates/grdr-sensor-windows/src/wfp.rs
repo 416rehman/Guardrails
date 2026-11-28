@@ -56,6 +56,14 @@ pub struct WfpSublayerPlan {
     pub rules: Vec<WfpFilterRule>,
 }
 
+pub fn plan_session_wfp_filters_from_runtime(
+    principal: WfpPrincipalKey,
+    console_port: Option<u16>,
+) -> Result<WfpSublayerPlan, WindowsSensorError> {
+    let proxy_port = crate::brand_config::resolve_runtime_proxy_port(None)?;
+    plan_session_wfp_filters(principal, proxy_port, console_port)
+}
+
 pub fn plan_session_wfp_filters(
     principal: WfpPrincipalKey,
     proxy_port: u16,
@@ -183,12 +191,14 @@ mod tests {
 
     #[test]
     fn session_wfp_plan_keys_on_sid_blocks_console_and_recv_and_permits_only_proxy() {
+        let proxy_port = crate::brand_config::resolve_runtime_proxy_port(Some(28_080)).unwrap();
+        let console_port = proxy_port.saturating_add(111);
         let plan = plan_session_wfp_filters(
             WfpPrincipalKey::AppContainerPackageSid {
                 package_sid: "S-1-15-2-1001".into(),
             },
-            18080,
-            Some(43199),
+            proxy_port,
+            Some(console_port),
         )
         .unwrap();
         assert!(plan.rules.iter().all(|r| !r.persistent));
@@ -196,7 +206,7 @@ mod tests {
             plan.rules
                 .iter()
                 .any(|r| r.action == WfpFilterAction::AllowLoopbackProxyOnly
-                    && r.remote_port == Some(18080)
+                    && r.remote_port == Some(proxy_port)
                     && r.loopback_only)
         );
         assert!(
@@ -210,13 +220,14 @@ mod tests {
             plan.rules
                 .iter()
                 .any(|r| r.action == WfpFilterAction::HardBlock
-                    && r.remote_port == Some(43199)
+                    && r.remote_port == Some(console_port)
                     && r.weight > WEIGHT_ALLOW_PROXY)
         );
     }
 
     #[test]
     fn service_wfp_plan_rejects_malformed_sids_and_colliding_console_port() {
+        let proxy_port = crate::brand_config::resolve_runtime_proxy_port(Some(28_080)).unwrap();
         assert!(plan_service_wfp_filters(&["".into()]).is_err());
         assert!(plan_service_wfp_filters(&["S-1-".into()]).is_err());
         assert!(plan_service_wfp_filters(&["S-1-5".into()]).is_err());
@@ -225,8 +236,8 @@ mod tests {
                 WfpPrincipalKey::SandboxSid {
                     sid: "S-1-5-80-99".into()
                 },
-                18080,
-                Some(18080),
+                proxy_port,
+                Some(proxy_port),
             )
             .is_err()
         );

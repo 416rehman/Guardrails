@@ -1691,6 +1691,7 @@ name = "grdr-sandbox-engine"
 version = "0.1.0"
 dependencies = [
  "grdr-model",
+ "grdr-sensor-windows",
  "libc",
  "serde",
  "serde_json",
@@ -1759,6 +1760,7 @@ dependencies = [
  "grdr-os-service",
  "grdr-ports",
  "grdr-ports-testkit",
+ "grdr-schema",
  "jiff 1.0.2",
  "serde",
  "serde_json",

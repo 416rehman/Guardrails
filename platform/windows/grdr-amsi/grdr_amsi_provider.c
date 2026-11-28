@@ -2,28 +2,18 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 /*
- * Guardrails ADR Opt-In AMSI Provider (grdr-amsi.dll).
- *
- * Security & reliability invariants:
- * - Zero parsing in-process (SR-05): forwards raw buffer length + PID over bounded named pipe.
- * - Read-only Global\ lineage bitmap early-out: non-agent processes immediately return AMSI_RESULT_NOT_DETECTED.
- * - 50 ms bounded overlapped I/O + SYSTEM server identity check + 3-fault circuit breaker.
+ * Opt-in Windows AMSI Provider COM layer (grdr-amsi.dll).
+ * Pipe client forwarding, Global\ lineage bitmap probe, and SYSTEM server checks live in grdr_amsi_pipe.c.
  */
 
-#define WIN32_LEAN_AND_MEAN
-#define COBJMACROS
-#include <windows.h>
-#include <objbase.h>
-#include <amsi.h>
-#include <stdint.h>
-#include <stddef.h>
+#include "grdr_amsi_internal.h"
 
-#define GRDR_AMSI_LINEAGE_MAP_NAME L"Global\\GrdrAmsiLineageBitmapV1"
-#define GRDR_AMSI_PIPE_NAME L"\\\\.\\pipe\\grdr-amsi-eval"
-#define GRDR_AMSI_BITMAP_BITS 65536u
-#define GRDR_AMSI_TIMEOUT_MS 50u
-#define GRDR_AMSI_MAX_FAULTS 3L
-#define GRDR_AMSI_MAX_PAYLOAD (256u * 1024u)
+static const IID GRDR_IID_IAntimalwareProvider = {
+    0xb2cabfe3u,
+    0xfe04u,
+    0x42b1u,
+    { 0xa5u, 0xdfu, 0x08u, 0xd4u, 0x83u, 0xd4u, 0xd1u, 0x25u }
+};
 
 /* {9D4B6C21-3E7A-4F8B-9C12-7A1E4D5B8F01} */
 static const CLSID CLSID_GrdrAmsiProvider = {
@@ -33,15 +23,10 @@ static const CLSID CLSID_GrdrAmsiProvider = {
     { 0x9cu, 0x12u, 0x7au, 0x1eu, 0x4du, 0x5bu, 0x8fu, 0x01u }
 };
 
+static HMODULE g_module_handle = NULL;
 static LONG g_dll_ref_count = 0;
 static LONG g_fault_count = 0;
-static volatile LONG g_circuit_open = 0;
-
-typedef struct GrdrAmsiForwardHeader {
-    uint32_t magic;
-    uint32_t pid;
-    uint32_t content_bytes;
-} GrdrAmsiForwardHeader;
+volatile LONG g_circuit_open = 0;
 
 typedef struct GrdrAmsiProviderObj {
     const IAntimalwareProviderVtbl* lpVtbl;
@@ -53,183 +38,121 @@ typedef struct GrdrClassFactoryObj {
     LONG ref_count;
 } GrdrClassFactoryObj;
 
-static BOOL grdr_pid_in_agent_lineage(uint32_t pid) {
-    HANDLE mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, GRDR_AMSI_LINEAGE_MAP_NAME);
-    if (mapping == NULL) {
-        return FALSE;
-    }
-    const uint8_t* bits = (const uint8_t*)MapViewOfFile(
-        mapping,
-        FILE_MAP_READ,
-        0,
-        0,
-        GRDR_AMSI_BITMAP_BITS / 8u
-    );
-    BOOL match = FALSE;
-    if (bits != NULL) {
-        uint32_t idx = pid % GRDR_AMSI_BITMAP_BITS;
-        match = ((bits[idx / 8u] >> (idx % 8u)) & 1u) != 0;
-        UnmapViewOfFile(bits);
-    }
-    CloseHandle(mapping);
-    return match;
-}
+HRESULT __stdcall DllUnregisterServer(void);
 
-static void grdr_record_fault_and_trip_if_needed(void) {
-    LONG faults = InterlockedIncrement(&g_fault_count);
-    if (faults >= GRDR_AMSI_MAX_FAULTS) {
-        InterlockedExchange(&g_circuit_open, 1);
-    }
-}
-
-static BOOL grdr_verify_system_pipe_server(HANDLE pipe) {
-    ULONG server_pid = 0;
-    if (!GetNamedPipeServerProcessId(pipe, &server_pid) || server_pid == 0) {
-        return FALSE;
-    }
-    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, server_pid);
-    if (proc == NULL) {
-        return FALSE;
-    }
-    HANDLE token = NULL;
-    BOOL ok = FALSE;
-    if (OpenProcessToken(proc, TOKEN_QUERY, &token)) {
-        uint8_t sid_buf[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
-        DWORD ret_len = 0;
-        if (GetTokenInformation(token, TokenUser, sid_buf, sizeof(sid_buf), &ret_len)) {
-            PTOKEN_USER tu = (PTOKEN_USER)sid_buf;
-            ok = IsWellKnownSid(tu->User.Sid, WinLocalSystemSid);
-        }
-        CloseHandle(token);
-    }
-    CloseHandle(proc);
-    return ok;
-}
-
-static BOOL grdr_wait_overlapped(HANDLE pipe, OVERLAPPED* ov, DWORD* transferred_out) {
-    DWORD wait_rc = WaitForSingleObject(ov->hEvent, GRDR_AMSI_TIMEOUT_MS);
-    if (wait_rc != WAIT_OBJECT_0) {
-        (void)CancelIoEx(pipe, ov);
-        DWORD dummy = 0;
-        (void)GetOverlappedResult(pipe, ov, &dummy, TRUE);
-        return FALSE;
-    }
-    return GetOverlappedResult(pipe, ov, transferred_out, FALSE);
-}
-
-static BOOL grdr_write_all_overlapped(HANDLE pipe, const void* buf, uint32_t len, HANDLE ev) {
-    const uint8_t* cursor = (const uint8_t*)buf;
-    uint32_t remaining = len;
-    while (remaining > 0) {
-        ResetEvent(ev);
-        OVERLAPPED ov = { 0 };
-        ov.hEvent = ev;
-        DWORD chunk = 0;
-        if (!WriteFile(pipe, cursor, remaining, &chunk, &ov)) {
-            if (GetLastError() != ERROR_IO_PENDING) {
-                return FALSE;
-            }
-            if (!grdr_wait_overlapped(pipe, &ov, &chunk)) {
-                return FALSE;
-            }
-        }
-        if (chunk == 0 || chunk > remaining) {
-            return FALSE;
-        }
-        cursor += chunk;
-        remaining -= chunk;
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
+    (void)reserved;
+    if (reason == DLL_PROCESS_ATTACH) {
+        g_module_handle = instance;
+        DisableThreadLibraryCalls(instance);
     }
     return TRUE;
 }
 
-static BOOL grdr_read_exact_overlapped(HANDLE pipe, void* buf, uint32_t len, HANDLE ev) {
-    uint8_t* cursor = (uint8_t*)buf;
-    uint32_t remaining = len;
-    while (remaining > 0) {
-        ResetEvent(ev);
-        OVERLAPPED ov = { 0 };
-        ov.hEvent = ev;
-        DWORD chunk = 0;
-        if (!ReadFile(pipe, cursor, remaining, &chunk, &ov)) {
-            if (GetLastError() != ERROR_IO_PENDING) {
-                return FALSE;
-            }
-            if (!grdr_wait_overlapped(pipe, &ov, &chunk)) {
-                return FALSE;
-            }
-        }
-        if (chunk == 0 || chunk > remaining) {
-            return FALSE;
-        }
-        cursor += chunk;
-        remaining -= chunk;
-    }
-    return TRUE;
-}
-
-uint32_t __stdcall GrdrAmsiScanBuffer(
-    const void* buffer,
-    uint32_t length_bytes,
-    const wchar_t* content_name
+void grdr_read_config_wstr(
+    const wchar_t* value_name,
+    const wchar_t* fallback,
+    wchar_t* out_buf,
+    DWORD out_wchars
 ) {
-    (void)content_name;
-    if (InterlockedCompareExchange(&g_circuit_open, 0, 0) != 0) {
-        return AMSI_RESULT_NOT_DETECTED;
+    DWORD bytes = out_wchars * (DWORD)sizeof(wchar_t);
+    LSTATUS rc = RegGetValueW(
+        HKEY_LOCAL_MACHINE,
+        GRDR_AMSI_CFG_SUBKEY,
+        value_name,
+        RRF_RT_REG_SZ,
+        NULL,
+        out_buf,
+        &bytes
+    );
+    if (rc == ERROR_SUCCESS && out_buf[0] != L'\0') {
+        out_buf[out_wchars - 1u] = L'\0';
+        return;
     }
+    wcsncpy_s(out_buf, out_wchars, fallback, _TRUNCATE);
+}
 
-    uint32_t current_pid = GetCurrentProcessId();
-    if (!grdr_pid_in_agent_lineage(current_pid)) {
-        return AMSI_RESULT_NOT_DETECTED;
-    }
-    if (buffer == NULL || length_bytes == 0u || length_bytes > GRDR_AMSI_MAX_PAYLOAD) {
-        return AMSI_RESULT_NOT_DETECTED;
-    }
+static uint64_t grdr_now_filetime_100ns(void) {
+    FILETIME ft = { 0 };
+    GetSystemTimeAsFileTime(&ft);
+    return (((uint64_t)ft.dwHighDateTime) << 32) | (uint64_t)ft.dwLowDateTime;
+}
 
-    if (!WaitNamedPipeW(GRDR_AMSI_PIPE_NAME, GRDR_AMSI_TIMEOUT_MS)) {
-        return AMSI_RESULT_NOT_DETECTED;
-    }
-    HANDLE pipe = CreateFileW(
-        GRDR_AMSI_PIPE_NAME,
-        GENERIC_READ | GENERIC_WRITE,
+static void grdr_record_persistent_crash(void) {
+    uint64_t now = grdr_now_filetime_100ns();
+    uint64_t ring[GRDR_AMSI_MAX_FAULTS] = { 0 };
+    uint32_t kept = 0;
+
+    HKEY hkey = NULL;
+    LSTATUS create_rc = RegCreateKeyExW(
+        HKEY_LOCAL_MACHINE,
+        GRDR_AMSI_STATE_SUBKEY,
         0,
         NULL,
-        OPEN_EXISTING,
-        SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION | FILE_FLAG_OVERLAPPED,
+        REG_OPTION_NON_VOLATILE,
+        KEY_READ | KEY_WRITE,
+        NULL,
+        &hkey,
         NULL
     );
-    if (pipe == INVALID_HANDLE_VALUE) {
-        grdr_record_fault_and_trip_if_needed();
-        return AMSI_RESULT_NOT_DETECTED;
-    }
-    if (!grdr_verify_system_pipe_server(pipe)) {
-        CloseHandle(pipe);
-        grdr_record_fault_and_trip_if_needed();
-        return AMSI_RESULT_NOT_DETECTED;
+    if (create_rc != ERROR_SUCCESS || hkey == NULL) {
+        return;
     }
 
-    HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
-    if (ev == NULL) {
-        CloseHandle(pipe);
-        grdr_record_fault_and_trip_if_needed();
-        return AMSI_RESULT_NOT_DETECTED;
-    }
-
-    GrdrAmsiForwardHeader hdr = { 0x4752414Du, current_pid, length_bytes };
-    uint32_t verdict = AMSI_RESULT_NOT_DETECTED;
-    uint32_t reply = 0;
-    if (grdr_write_all_overlapped(pipe, &hdr, (uint32_t)sizeof(hdr), ev)
-        && grdr_write_all_overlapped(pipe, buffer, length_bytes, ev)
-        && grdr_read_exact_overlapped(pipe, &reply, (uint32_t)sizeof(reply), ev)) {
-        if (reply == 1u) {
-            verdict = AMSI_RESULT_DETECTED;
+    uint64_t existing[GRDR_AMSI_MAX_FAULTS] = { 0 };
+    DWORD existing_bytes = (DWORD)sizeof(existing);
+    DWORD val_type = 0;
+    if (RegQueryValueExW(
+            hkey,
+            L"CrashTimestamps",
+            NULL,
+            &val_type,
+            (LPBYTE)existing,
+            &existing_bytes
+        ) == ERROR_SUCCESS
+        && val_type == REG_BINARY) {
+        uint32_t count = existing_bytes / (uint32_t)sizeof(uint64_t);
+        if (count > GRDR_AMSI_MAX_FAULTS) {
+            count = GRDR_AMSI_MAX_FAULTS;
         }
-    } else {
-        grdr_record_fault_and_trip_if_needed();
+        for (uint32_t i = 0; i < count; ++i) {
+            if (existing[i] != 0 && now >= existing[i] && (now - existing[i]) <= GRDR_AMSI_WINDOW_100NS) {
+                if (kept < GRDR_AMSI_MAX_FAULTS) {
+                    ring[kept++] = existing[i];
+                }
+            }
+        }
     }
 
-    CloseHandle(ev);
-    CloseHandle(pipe);
-    return verdict;
+    if (kept < GRDR_AMSI_MAX_FAULTS) {
+        ring[kept++] = now;
+    } else {
+        ring[0] = ring[1];
+        ring[1] = ring[2];
+        ring[2] = now;
+        kept = GRDR_AMSI_MAX_FAULTS;
+    }
+
+    (void)RegSetValueExW(hkey, L"CrashTimestamps", 0, REG_BINARY, (const BYTE*)ring, kept * (DWORD)sizeof(uint64_t));
+    DWORD dword_count = (DWORD)kept;
+    (void)RegSetValueExW(hkey, L"CrashCount24h", 0, REG_DWORD, (const BYTE*)&dword_count, sizeof(dword_count));
+
+    if (kept >= GRDR_AMSI_MAX_FAULTS) {
+        DWORD self_unreg = 1u;
+        (void)RegSetValueExW(hkey, L"SelfUnregistered", 0, REG_DWORD, (const BYTE*)&self_unreg, sizeof(self_unreg));
+        (void)RegSetValueExW(hkey, L"LastTamperFileTime", 0, REG_QWORD, (const BYTE*)&now, sizeof(now));
+        InterlockedExchange(&g_circuit_open, 1);
+        (void)DllUnregisterServer();
+    }
+    RegCloseKey(hkey);
+}
+
+void grdr_record_fault_and_trip_if_needed(void) {
+    LONG faults = InterlockedIncrement(&g_fault_count);
+    grdr_record_persistent_crash();
+    if (faults >= (LONG)GRDR_AMSI_MAX_FAULTS) {
+        InterlockedExchange(&g_circuit_open, 1);
+    }
 }
 
 static HRESULT STDMETHODCALLTYPE GrdrProvider_QueryInterface(
@@ -241,7 +164,7 @@ static HRESULT STDMETHODCALLTYPE GrdrProvider_QueryInterface(
         return E_POINTER;
     }
     *ppv = NULL;
-    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IAntimalwareProvider)) {
+    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &GRDR_IID_IAntimalwareProvider)) {
         *ppv = this_ptr;
         IAntimalwareProvider_AddRef(this_ptr);
         return S_OK;
@@ -270,37 +193,42 @@ static HRESULT STDMETHODCALLTYPE GrdrProvider_Scan(
     AMSI_RESULT* result
 ) {
     (void)this_ptr;
-    if (stream == NULL || result == NULL) {
-        return E_INVALIDARG;
+    if (result == NULL) {
+        return E_POINTER;
     }
     *result = AMSI_RESULT_NOT_DETECTED;
-
-    ULONGLONG size64 = 0;
-    ULONG ret_bytes = 0;
-    if (FAILED(IAmsiStream_GetAttribute(stream, AMSI_ATTRIBUTE_CONTENT_SIZE, sizeof(size64), (PBYTE)&size64, &ret_bytes))
-        || size64 == 0 || size64 > GRDR_AMSI_MAX_PAYLOAD) {
-        return S_OK;
-    }
-    uint32_t content_len = (uint32_t)size64;
-
-    PVOID direct_ptr = NULL;
-    ULONG addr_bytes = 0;
-    if (SUCCEEDED(IAmsiStream_GetAttribute(stream, AMSI_ATTRIBUTE_CONTENT_ADDRESS, sizeof(direct_ptr), (PBYTE)&direct_ptr, &addr_bytes))
-        && direct_ptr != NULL) {
-        *result = (AMSI_RESULT)GrdrAmsiScanBuffer(direct_ptr, content_len, NULL);
+    if (stream == NULL || InterlockedCompareExchange(&g_circuit_open, 0, 0) != 0) {
         return S_OK;
     }
 
-    uint8_t* copy_buf = (uint8_t*)HeapAlloc(GetProcessHeap(), 0, content_len);
-    if (copy_buf == NULL) {
+    ULONGLONG content_size = 0;
+    ULONG ret_len = 0;
+    HRESULT hr = IAmsiStream_GetAttribute(
+        stream,
+        AMSI_ATTRIBUTE_CONTENT_SIZE,
+        (ULONG)sizeof(content_size),
+        (unsigned char*)&content_size,
+        &ret_len
+    );
+    if (FAILED(hr)
+        || ret_len != (ULONG)sizeof(content_size)
+        || content_size == 0
+        || content_size > GRDR_AMSI_MAX_PAYLOAD) {
         return S_OK;
     }
-    ULONG read_len = 0;
-    if (SUCCEEDED(IAmsiStream_Read(stream, 0, content_len, copy_buf, &read_len)) && read_len > 0) {
-        *result = (AMSI_RESULT)GrdrAmsiScanBuffer(copy_buf, read_len, NULL);
+
+    void* addr = NULL;
+    ret_len = 0;
+    hr = IAmsiStream_GetAttribute(
+        stream,
+        AMSI_ATTRIBUTE_CONTENT_ADDRESS,
+        (ULONG)sizeof(addr),
+        (unsigned char*)&addr,
+        &ret_len
+    );
+    if (SUCCEEDED(hr) && ret_len == (ULONG)sizeof(addr) && addr != NULL) {
+        *result = (AMSI_RESULT)GrdrAmsiScanBuffer(addr, (uint32_t)content_size, NULL);
     }
-    SecureZeroMemory(copy_buf, content_len);
-    HeapFree(GetProcessHeap(), 0, copy_buf);
     return S_OK;
 }
 
@@ -320,12 +248,14 @@ static HRESULT STDMETHODCALLTYPE GrdrProvider_DisplayName(
     if (display_name == NULL) {
         return E_POINTER;
     }
-    static const wchar_t k_name[] = L"Guardrails ADR AMSI Provider";
-    LPWSTR copy = (LPWSTR)CoTaskMemAlloc(sizeof(k_name));
+    wchar_t buf[256] = { 0 };
+    grdr_read_config_wstr(L"AmsiDisplayName", GRDR_AMSI_DEFAULT_DISP, buf, 256u);
+    size_t byte_len = (wcslen(buf) + 1u) * sizeof(wchar_t);
+    LPWSTR copy = (LPWSTR)CoTaskMemAlloc(byte_len);
     if (copy == NULL) {
         return E_OUTOFMEMORY;
     }
-    CopyMemory(copy, k_name, sizeof(k_name));
+    CopyMemory(copy, buf, byte_len);
     *display_name = copy;
     return S_OK;
 }
@@ -443,11 +373,67 @@ HRESULT __stdcall DllCanUnloadNow(void) {
     return (InterlockedCompareExchange(&g_dll_ref_count, 0, 0) == 0) ? S_OK : S_FALSE;
 }
 
+static LSTATUS grdr_reg_set_sz(const wchar_t* subkey, const wchar_t* name, const wchar_t* value) {
+    HKEY hkey = NULL;
+    LSTATUS rc = RegCreateKeyExW(
+        HKEY_LOCAL_MACHINE,
+        subkey,
+        0,
+        NULL,
+        REG_OPTION_NON_VOLATILE,
+        KEY_WRITE,
+        NULL,
+        &hkey,
+        NULL
+    );
+    if (rc != ERROR_SUCCESS || hkey == NULL) {
+        return rc;
+    }
+    DWORD bytes = (DWORD)((wcslen(value) + 1u) * sizeof(wchar_t));
+    rc = RegSetValueExW(hkey, name, 0, REG_SZ, (const BYTE*)value, bytes);
+    RegCloseKey(hkey);
+    return rc;
+}
+
 HRESULT __stdcall DllRegisterServer(void) {
+    wchar_t dll_path[MAX_PATH] = { 0 };
+    DWORD len = GetModuleFileNameW(g_module_handle, dll_path, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) {
+        return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+    }
+
+    wchar_t disp[256] = { 0 };
+    grdr_read_config_wstr(L"AmsiDisplayName", GRDR_AMSI_DEFAULT_DISP, disp, 256u);
+
+    LSTATUS rc = grdr_reg_set_sz(GRDR_AMSI_CLSID_KEY, NULL, disp);
+    if (rc != ERROR_SUCCESS) {
+        return HRESULT_FROM_WIN32(rc);
+    }
+    rc = grdr_reg_set_sz(GRDR_AMSI_INPROC_KEY, NULL, dll_path);
+    if (rc != ERROR_SUCCESS) {
+        return HRESULT_FROM_WIN32(rc);
+    }
+    rc = grdr_reg_set_sz(GRDR_AMSI_INPROC_KEY, L"ThreadingModel", L"Both");
+    if (rc != ERROR_SUCCESS) {
+        return HRESULT_FROM_WIN32(rc);
+    }
+    rc = grdr_reg_set_sz(GRDR_AMSI_PROVIDERS_KEY, NULL, disp);
+    if (rc != ERROR_SUCCESS) {
+        return HRESULT_FROM_WIN32(rc);
+    }
+    InterlockedExchange(&g_circuit_open, 0);
     return S_OK;
 }
 
 HRESULT __stdcall DllUnregisterServer(void) {
     InterlockedExchange(&g_circuit_open, 1);
+    LSTATUS rc1 = RegDeleteTreeW(HKEY_LOCAL_MACHINE, GRDR_AMSI_PROVIDERS_KEY);
+    LSTATUS rc2 = RegDeleteTreeW(HKEY_LOCAL_MACHINE, GRDR_AMSI_CLSID_KEY);
+    if (rc1 != ERROR_SUCCESS && rc1 != ERROR_FILE_NOT_FOUND) {
+        return HRESULT_FROM_WIN32(rc1);
+    }
+    if (rc2 != ERROR_SUCCESS && rc2 != ERROR_FILE_NOT_FOUND) {
+        return HRESULT_FROM_WIN32(rc2);
+    }
     return S_OK;
 }

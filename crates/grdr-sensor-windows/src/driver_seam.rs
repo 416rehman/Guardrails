@@ -13,6 +13,25 @@ pub const DRIVER_REPLY_DEADLINE_MS: u64 = 50;
 pub const MAX_DRIVER_PAYLOAD_LEN: u32 = 64 * 1024;
 pub const MAX_DRIVER_REPLY_DEADLINE_MS: u32 = 1_000;
 pub const MAX_EARLY_BUGCHECKS: u32 = 2;
+pub const DRIVER_ACTIVITY_MONITOR_ALTITUDE_MIN: u32 = 360_000;
+pub const DRIVER_ACTIVITY_MONITOR_ALTITUDE_MAX: u32 = 389_999;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriverConnectionState {
+    Disconnected,
+    Connected,
+    DriverAbsent,
+    AccessDenied,
+    Faulted,
+}
+
+#[derive(Debug)]
+pub struct LiveOptionalDriverSeam {
+    connection_state: DriverConnectionState,
+    #[cfg(windows)]
+    port: Option<crate::win_driver_sys::WinMinifilterPort>,
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,9 +173,122 @@ impl DriverBootGuard {
     }
 }
 
+pub fn validate_driver_altitude(altitude: &str) -> Result<u32, WindowsSensorError> {
+    let val = altitude.trim().parse::<u32>().map_err(|_| {
+        WindowsSensorError::Driver(format!("invalid minifilter altitude `{altitude}`"))
+    })?;
+    if !(DRIVER_ACTIVITY_MONITOR_ALTITUDE_MIN..=DRIVER_ACTIVITY_MONITOR_ALTITUDE_MAX).contains(&val)
+    {
+        return Err(WindowsSensorError::Driver(format!(
+            "altitude {val} falls outside Activity Monitor band {DRIVER_ACTIVITY_MONITOR_ALTITUDE_MIN}..={DRIVER_ACTIVITY_MONITOR_ALTITUDE_MAX}"
+        )));
+    }
+    Ok(val)
+}
+
+impl LiveOptionalDriverSeam {
+    pub fn connect_default() -> Result<Self, WindowsSensorError> {
+        let ns = crate::brand_config::load_windows_brand_config()?.namespace;
+        let port_name = format!(r"\{}DriverPort", capitalize_port_ns(&ns));
+        Self::connect(&port_name)
+    }
+
+    pub fn connect(port_name: &str) -> Result<Self, WindowsSensorError> {
+        #[cfg(windows)]
+        {
+            let (port, connection_state) =
+                crate::win_driver_sys::connect_minifilter_port(port_name)?;
+            Ok(Self {
+                connection_state,
+                port,
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = port_name;
+            Ok(Self {
+                connection_state: DriverConnectionState::DriverAbsent,
+            })
+        }
+    }
+
+    pub const fn connection_state(&self) -> DriverConnectionState {
+        self.connection_state
+    }
+
+    pub fn port_name(&self) -> Option<&str> {
+        #[cfg(windows)]
+        {
+            self.port.as_ref().map(|port| port.port_name())
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+}
+
+impl WindowsDriverBackend for LiveOptionalDriverSeam {
+    fn attachment_kind(&self) -> DriverAttachmentKind {
+        if self.connection_state == DriverConnectionState::Connected {
+            DriverAttachmentKind::OptionalKernelDriver
+        } else {
+            DriverAttachmentKind::UserModeOnly
+        }
+    }
+
+    fn reply_deadline_ms(&self) -> u64 {
+        DRIVER_REPLY_DEADLINE_MS
+    }
+
+    fn evaluate_kernel_floor(
+        &self,
+        floor: &[FloorRuleRef<'_>],
+        action: FastActionClass,
+        agent: &str,
+        target: &str,
+    ) -> Result<DriverFloorVerdict, WindowsSensorError> {
+        #[cfg(windows)]
+        if let Some(port) = &self.port
+            && let Ok(verdict @ DriverFloorVerdict::Matched { .. }) =
+                port.evaluate_remote_floor(action, agent, target)
+        {
+            return Ok(verdict);
+        }
+        FallbackUserModeDriverSeam.evaluate_kernel_floor(floor, action, agent, target)
+    }
+}
+
+fn capitalize_port_ns(raw: &str) -> String {
+    let mut chars = raw.chars();
+    match chars.next() {
+        Some(first) => {
+            let mut out = first.to_uppercase().to_string();
+            out.push_str(chars.as_str());
+            out
+        }
+        None => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_driver_seam_validates_altitude_and_gracefully_handles_absent_driver() {
+        let cfg = crate::brand_config::load_windows_brand_config().expect("brand config");
+        assert!(validate_driver_altitude(&cfg.driver_altitude).is_ok());
+        assert!(validate_driver_altitude("325900").is_err());
+
+        let seam = LiveOptionalDriverSeam::connect_default().expect("non-fatal port connect");
+        assert!(matches!(
+            seam.connection_state(),
+            DriverConnectionState::Connected
+                | DriverConnectionState::DriverAbsent
+                | DriverConnectionState::AccessDenied
+        ));
+    }
 
     #[test]
     fn driver_seam_validates_header_evaluates_floor_and_disables_after_two_bugchecks() {

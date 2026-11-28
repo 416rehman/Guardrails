@@ -1,8 +1,9 @@
 # Trust-core paths (D-63, ADR-0043, ADR-0046): runtime security boundaries and CI/security policy gates.
 # Literal :(glob,icase) lines only (no brace expansion); validated by check_tree.py & test_trust_core_touched.py.
 
-# Kernel sensors
+# Kernel sensors & native Windows binaries/drivers
 bpf/**
+platform/windows/**
 
 # Cryptographic, policy, fastpath, FFI, wire, identity, update, reference model, sandbox, and OS adapter crates
 crates/grdr-crypto/**

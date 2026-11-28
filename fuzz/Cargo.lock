@@ -1253,6 +1253,7 @@ name = "grdr-sandbox-engine"
 version = "0.1.0"
 dependencies = [
  "grdr-model",
+ "grdr-sensor-windows",
  "libc",
  "serde",
  "thiserror",
@@ -1280,6 +1281,21 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "grdr-sensor-windows"
+version = "0.1.0"
+dependencies = [
+ "grdr-fastpath",
+ "grdr-model",
+ "grdr-os-service",
+ "grdr-ports",
+ "grdr-schema",
+ "jiff 1.0.3",
+ "serde",
+ "thiserror",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

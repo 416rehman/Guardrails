@@ -77,6 +77,25 @@ impl WinJobObjectHandle {
         }
     }
 
+    #[cfg(windows)]
+    pub fn assign_process_handle(
+        &self,
+        proc_handle: *mut core::ffi::c_void,
+    ) -> Result<(), WindowsSensorError> {
+        self.inner.assign_process_handle(proc_handle)
+    }
+
+    pub fn apply_ui_restrictions(&self) -> Result<(), WindowsSensorError> {
+        #[cfg(windows)]
+        {
+            self.inner.apply_ui_restrictions()
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(())
+        }
+    }
+
     pub fn terminate(&self, exit_code: u32) -> Result<(), WindowsSensorError> {
         #[cfg(windows)]
         {
@@ -107,6 +126,48 @@ impl WinRestrictedTokenHandle {
                 plan.sandbox_sid
             )))
         }
+    }
+
+    pub fn from_current_lua(
+        deny_elevate: bool,
+        low_integrity: bool,
+    ) -> Result<Self, WindowsSensorError> {
+        #[cfg(windows)]
+        {
+            let inner = crate::win_containment_sys::WinRestrictedToken::from_current_lua(
+                deny_elevate,
+                low_integrity,
+            )?;
+            Ok(Self {
+                inner,
+                sandbox_sid: String::new(),
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (deny_elevate, low_integrity);
+            Err(WindowsSensorError::Containment(
+                "Win32 restricted token unavailable on non-Windows host".to_string(),
+            ))
+        }
+    }
+
+    pub fn apply_low_integrity_label(&self) -> Result<(), WindowsSensorError> {
+        #[cfg(windows)]
+        {
+            self.inner.apply_low_integrity_label()
+        }
+        #[cfg(not(windows))]
+        {
+            Err(WindowsSensorError::Containment(
+                "Win32 Low integrity label unavailable on non-Windows host".to_string(),
+            ))
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn raw_token_handle(&self) -> *mut core::ffi::c_void {
+        self.inner.raw_token_handle()
     }
 
     pub fn sandbox_sid(&self) -> &str {
@@ -150,6 +211,11 @@ impl WinSecurityCapabilitiesHandle {
         &self.package_sid
     }
 
+    #[cfg(windows)]
+    pub fn raw_app_container_sid(&self) -> *mut core::ffi::c_void {
+        self.inner.app_container_sid_ptr()
+    }
+
     pub fn is_valid(&self) -> bool {
         #[cfg(windows)]
         {
@@ -174,7 +240,7 @@ pub fn provision_app_container(
     }
     #[cfg(windows)]
     {
-        crate::win_containment_sys::provision_win_app_container(
+        crate::win_containment_lowil::provision_win_app_container(
             profile_name,
             display_name,
             description,
@@ -192,7 +258,7 @@ pub fn provision_app_container(
 pub fn remove_app_container(profile_name: &str) -> Result<(), WindowsSensorError> {
     #[cfg(windows)]
     {
-        crate::win_containment_sys::delete_win_app_container(profile_name)
+        crate::win_containment_lowil::delete_win_app_container(profile_name)
     }
     #[cfg(not(windows))]
     {
@@ -274,6 +340,12 @@ mod tests {
             WinRestrictedTokenHandle::from_plan(&plan_user.token).expect("derive restricted token");
         assert!(token.is_valid());
         assert_eq!(token.sandbox_sid(), "S-1-5-21-1000-2000-3000-1001");
+        token
+            .apply_low_integrity_label()
+            .expect("apply WinLowLabelSid integrity label");
+        let lua_token = WinRestrictedTokenHandle::from_current_lua(true, true)
+            .expect("derive LUA Low-IL restricted token");
+        assert!(lua_token.is_valid());
     }
 
     #[cfg(windows)]

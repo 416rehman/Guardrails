@@ -798,7 +798,7 @@ verification = ["cargo test -p grdr-sandbox-engine"]
 crate = "grdr-sandbox-engine"
 file = "crates/grdr-sandbox-engine/src/windows_sys_rt.rs"
 symbol = "ScopedWinHandle::drop"
-lines = "67-74"
+lines = "107-113"
 invariant = "Closes exclusively owned Win32 HANDLE when non-null and not INVALID_HANDLE_VALUE."
 owner = "sandbox"
 verification = ["cargo test -p grdr-sandbox-engine"]
@@ -807,7 +807,7 @@ verification = ["cargo test -p grdr-sandbox-engine"]
 crate = "grdr-sandbox-engine"
 file = "crates/grdr-sandbox-engine/src/windows_sys_rt.rs"
 symbol = "ScopedAttrList::drop"
-lines = "90-97"
+lines = "123-129"
 invariant = "Invokes DeleteProcThreadAttributeList on initialized 8-byte aligned attribute list buffer before drop."
 owner = "sandbox"
 verification = ["cargo test -p grdr-sandbox-engine"]
@@ -816,7 +816,7 @@ verification = ["cargo test -p grdr-sandbox-engine"]
 crate = "grdr-sandbox-engine"
 file = "crates/grdr-sandbox-engine/src/windows_sys_rt.rs"
 symbol = "last_win32_error"
-lines = "102-105"
+lines = "135-138"
 invariant = "Calls thread-local GetLastError with zero pointer arguments or aliasing assumptions."
 owner = "sandbox"
 verification = ["cargo test -p grdr-sandbox-engine"]
@@ -824,27 +824,27 @@ verification = ["cargo test -p grdr-sandbox-engine"]
 [[entry]]
 crate = "grdr-sandbox-engine"
 file = "crates/grdr-sandbox-engine/src/windows_sys_rt.rs"
+symbol = "update_attr"
+lines = "142-169"
+invariant = "Calls UpdateProcThreadAttribute on initialized LPPROC_THREAD_ATTRIBUTE_LIST with caller-guaranteed attribute buffer lifetime spanning CreateProcess."
+owner = "sandbox"
+verification = ["cargo test -p grdr-sandbox-engine"]
+
+[[entry]]
+crate = "grdr-sandbox-engine"
+file = "crates/grdr-sandbox-engine/src/windows_sys_rt.rs"
 symbol = "create_process_attr_list"
-lines = "112-181"
-invariant = "Queries attribute buffer size via InitializeProcThreadAttributeList, allocates aligned Vec<u64>, initializes ScopedAttrList, and binds caller-owned u64 mitigation mask plus optional handle allowlist."
+lines = "176-249"
+invariant = "Queries attribute buffer size via InitializeProcThreadAttributeList, allocates aligned Vec<u64>, initializes ScopedAttrList, and binds mitigation, handle allowlist, AppContainer SECURITY_CAPABILITIES, and strict child-process policy."
 owner = "sandbox"
 verification = ["cargo test -p grdr-sandbox-engine"]
 
 [[entry]]
 crate = "grdr-sandbox-engine"
 file = "crates/grdr-sandbox-engine/src/windows_sys_rt.rs"
-symbol = "create_configured_job"
-lines = "188-260"
-invariant = "Owns anonymous CreateJobObjectW handle via ScopedWinHandle and configures exact stack-sized JOBOBJECT_EXTENDED_LIMIT_INFORMATION and JOBOBJECT_BASIC_UI_RESTRICTIONS."
-owner = "sandbox"
-verification = ["cargo test -p grdr-sandbox-engine"]
-
-[[entry]]
-crate = "grdr-sandbox-engine"
-file = "crates/grdr-sandbox-engine/src/windows_sys_rt.rs"
-symbol = "create_restricted_primary_token"
-lines = "267-307"
-invariant = "Opens current process token via OpenProcessToken, derives restricted primary token with DISABLE_MAX_PRIVILEGE and LUA_TOKEN, and guards both handles."
+symbol = "collect_inheritable_stdio"
+lines = "251-283"
+invariant = "Reads non-owning standard HANDLEs via GetStdHandle and checks HANDLE_FLAG_INHERIT via GetHandleInformation before including in handle allowlist."
 owner = "sandbox"
 verification = ["cargo test -p grdr-sandbox-engine"]
 
@@ -852,8 +852,26 @@ verification = ["cargo test -p grdr-sandbox-engine"]
 crate = "grdr-sandbox-engine"
 file = "crates/grdr-sandbox-engine/src/windows_sys_rt.rs"
 symbol = "launch_and_wait_windows_contained"
-lines = "314-507"
-invariant = "Validates NUL/double-NUL UTF-16 buffers, passes mandatory explicit lpApplicationName and PROC_THREAD_ATTRIBUTE_HANDLE_LIST when inheritable stdio handles exist, launches CREATE_SUSPENDED, assigns Job Object before ResumeThread, checks WaitForSingleObject == WAIT_OBJECT_0 and != STILL_ACTIVE."
+lines = "285-430"
+invariant = "Delegates Job Object, SecurityCapabilities, and RestrictedToken setup to grdr-sensor-windows, assigns child process handle directly to Job Object prior to ResumeThread, and terminates child and Job Object on failure or completion."
+owner = "sandbox"
+verification = ["cargo test -p grdr-sandbox-engine"]
+
+[[entry]]
+crate = "grdr-sandbox-engine"
+file = "crates/grdr-sandbox-engine/src/windows_sys_rt.rs"
+symbol = "spawn_suspended_process"
+lines = "434-503"
+invariant = "Passes NUL/double-NUL UTF-16 buffers, explicit lpApplicationName, live ScopedAttrList, and optional restricted token raw handle into CREATE_SUSPENDED CreateProcessAsUserW/CreateProcessW."
+owner = "sandbox"
+verification = ["cargo test -p grdr-sandbox-engine"]
+
+[[entry]]
+crate = "grdr-sandbox-engine"
+file = "crates/grdr-sandbox-engine/src/windows_sys_rt.rs"
+symbol = "resume_and_wait_child"
+lines = "505-547"
+invariant = "Resumes Job-bound primary thread, terminates child on failure or wait error, and checks WaitForSingleObject == WAIT_OBJECT_0 and GetExitCodeProcess != STILL_ACTIVE."
 owner = "sandbox"
 verification = ["cargo test -p grdr-sandbox-engine"]
 
@@ -1499,9 +1517,9 @@ verification = ["cargo test -p grdr-sensor-windows"]
 [[entry]]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_acl_sys.rs"
-symbol = "restore_win_deny_aces"
-lines = "203-260"
-invariant = "Opens non-reparse handle via CreateFileW, parses backed-up SDDL via ConvertStringSecurityDescriptorToSecurityDescriptorW, extracts non-null DACL, and restores prior protected/unprotected DACL via SetSecurityInfo."
+symbol = "restore_single_win_deny_ace"
+lines = "205-275"
+invariant = "Opens non-reparse handle via CreateFileW, parses backed-up SDDL via ConvertStringSecurityDescriptorToSecurityDescriptorW, extracts non-null DACL, and restores prior protected/unprotected DACL via SetSecurityInfo across all journaled entries."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
 
@@ -1509,7 +1527,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_acl_sys.rs"
 symbol = "open_non_reparse_acl_handle"
-lines = "298-329"
+lines = "300-355"
 invariant = "Opens target path with FILE_FLAG_OPEN_REPARSE_POINT and FILE_FLAG_BACKUP_SEMANTICS into OwnedHandle and checks GetFileInformationByHandle to reject reparse points."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -1518,7 +1536,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_acl_sys.rs"
 symbol = "read_handle_dacl_sddl"
-lines = "351-436"
+lines = "357-451"
 invariant = "Reads DACL security descriptor and control flags from open handle, converts to UTF-16 SDDL under 262144-unit cap (failing on overflow), and frees Win32 buffers via LocalMemGuard."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -1527,7 +1545,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_containment_sys.rs"
 symbol = "LocalSidGuard::drop"
-lines = "67-69"
+lines = "62-65"
 invariant = "Calls LocalFree once on non-null ConvertStringSidToSidW PSID."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -1535,17 +1553,8 @@ verification = ["cargo test -p grdr-sensor-windows"]
 [[entry]]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_containment_sys.rs"
-symbol = "AppContainerSidGuard::drop"
-lines = "80-82"
-invariant = "Calls FreeSid once on non-null AppContainer PSID."
-owner = "endpoint"
-verification = ["cargo test -p grdr-sensor-windows"]
-
-[[entry]]
-crate = "grdr-sensor-windows"
-file = "crates/grdr-sensor-windows/src/win_containment_sys.rs"
 symbol = "WinJobHandle::from_plan"
-lines = "96-146"
+lines = "75-130"
 invariant = "Creates named Win32 Job Object checking GetLastError != ERROR_ALREADY_EXISTS, wraps HANDLE in OwnedHandle, and configures JOBOBJECT_EXTENDED_LIMIT_INFORMATION."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -1554,8 +1563,26 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_containment_sys.rs"
 symbol = "WinJobHandle::assign_process"
-lines = "166-182"
-invariant = "Opens target PID handle into OwnedHandle and calls AssignProcessToJobObject on live Job Object handle."
+lines = "146-163"
+invariant = "Opens target PID handle into OwnedHandle and delegates directly to assign_process_handle."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_containment_sys.rs"
+symbol = "WinJobHandle::assign_process_handle"
+lines = "165-184"
+invariant = "Validates non-null process HANDLE and calls AssignProcessToJobObject on live Job Object handle."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_containment_sys.rs"
+symbol = "WinJobHandle::apply_ui_restrictions"
+lines = "186-218"
+invariant = "Calls SetInformationJobObject(JobObjectBasicUIRestrictions) over stack JOBOBJECT_BASIC_UI_RESTRICTIONS on live Job handle."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
 
@@ -1563,7 +1590,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_containment_sys.rs"
 symbol = "WinJobHandle::terminate"
-lines = "194-194"
+lines = "220-230"
 invariant = "Calls TerminateJobObject on live OwnedHandle Job Object."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -1572,7 +1599,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_containment_sys.rs"
 symbol = "WinRestrictedToken::from_plan"
-lines = "218-313"
+lines = "234-348"
 invariant = "Opens current process token into OwnedHandle, checks TokenElevationType to gate LUA_TOKEN cleanly, parses sandbox SID under LocalSidGuard, derives write-restricted token, and wraps result in OwnedHandle."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -1581,7 +1608,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_containment_sys.rs"
 symbol = "<top-level>"
-lines = "327-334"
+lines = "372-386"
 invariant = "Send/Sync for WinSecurityCapabilities: uniquely owns immutable LocalAlloc AppContainer PSID released once via LocalFree in Drop."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -1590,7 +1617,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_containment_sys.rs"
 symbol = "WinSecurityCapabilities::drop"
-lines = "341-343"
+lines = "388-398"
 invariant = "Calls LocalFree once on non-null AppContainer PSID."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -1599,35 +1626,71 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_containment_sys.rs"
 symbol = "WinSecurityCapabilities::from_app_container_sid"
-lines = "363-363"
-invariant = "Converts validated S-1-15-* AppContainer SID string into owned LocalAlloc PSID via ConvertStringSidToSidW."
+lines = "400-430"
+invariant = "Converts validated S-1-15-2-* AppContainer package SID string into owned LocalAlloc PSID via ConvertStringSidToSidW."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
 
 [[entry]]
 crate = "grdr-sensor-windows"
-file = "crates/grdr-sensor-windows/src/win_containment_sys.rs"
+file = "crates/grdr-sensor-windows/src/win_containment_lowil.rs"
+symbol = "AppContainerSidGuard::drop"
+lines = "36-47"
+invariant = "Calls FreeSid once on non-null AppContainer PSID."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_containment_lowil.rs"
+symbol = "LocalAllocPtr::drop"
+lines = "49-60"
+invariant = "Calls LocalFree once on non-null ConvertSidToStringSidW buffer in Drop."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_containment_lowil.rs"
+symbol = "apply_win_low_integrity_label"
+lines = "62-120"
+invariant = "Builds WinLowLabelSid in fixed stack buffer via CreateWellKnownSid and applies TokenIntegrityLevel on valid token handle via SetTokenInformation."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_containment_lowil.rs"
+symbol = "create_current_lua_restricted_token"
+lines = "122-218"
+invariant = "Opens current process token into OwnedHandle, fails closed on GetTokenInformation(TokenElevationType) error, derives least-privilege primary token via CreateRestrictedToken, and optionally lowers integrity level."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_containment_lowil.rs"
 symbol = "provision_win_app_container"
-lines = "391-410"
+lines = "220-265"
 invariant = "Creates or derives Windows AppContainer profile SID under AppContainerSidGuard."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
 
 [[entry]]
 crate = "grdr-sensor-windows"
-file = "crates/grdr-sensor-windows/src/win_containment_sys.rs"
+file = "crates/grdr-sensor-windows/src/win_containment_lowil.rs"
 symbol = "delete_win_app_container"
-lines = "435-435"
+lines = "268-278"
 invariant = "Calls DeleteAppContainerProfile with NUL-terminated UTF-16 profile name."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
 
 [[entry]]
 crate = "grdr-sensor-windows"
-file = "crates/grdr-sensor-windows/src/win_containment_sys.rs"
+file = "crates/grdr-sensor-windows/src/win_containment_lowil.rs"
 symbol = "sid_to_string"
-lines = "448-470"
-invariant = "Converts binary PSID to UTF-16 string via ConvertSidToStringSidW bounded to 512 code units and frees buffer via LocalFree."
+lines = "284-309"
+invariant = "Converts binary PSID to UTF-16 string via ConvertSidToStringSidW guarded by LocalAllocPtr bounded to 512 code units."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
 
@@ -1698,7 +1761,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_etw_sys.rs"
 symbol = "etw_event_record_callback"
-lines = "353-402"
+lines = "353-420"
 invariant = "Null-checks EVENT_RECORD and UserContext pointers inside catch_unwind-guarded ProcessTrace callback without unwinding."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -1707,7 +1770,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_process.rs"
 symbol = "win32_snapshot_processes"
-lines = "155-193"
+lines = "205-260"
 invariant = "Calls CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS) into OwnedHandle and walks Process32FirstW/Process32NextW records."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -1715,8 +1778,44 @@ verification = ["cargo test -p grdr-sensor-windows"]
 [[entry]]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_process.rs"
+symbol = "open_verified_process_handle"
+lines = "268-308"
+invariant = "Opens limited query handle into OwnedHandle and pins EPROCESS identity by matching GetProcessId and GetProcessTimes creation FILETIME."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_process.rs"
+symbol = "process_handle_still_active"
+lines = "311-325"
+invariant = "Calls GetExitCodeProcess over held OwnedHandle process handle to detect termination before PID reuse."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_process.rs"
+symbol = "read_process_creation_100ns"
+lines = "327-354"
+invariant = "Calls GetProcessTimes with stack-local FILETIME structures on a validated process handle."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_process.rs"
+symbol = "query_process_parent_pid"
+lines = "365-410"
+invariant = "Captures CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS) in OwnedHandle and scans bounded PROCESSENTRY32W entries to return OS-verified parent PID."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_process.rs"
 symbol = "query_process_identity_fields"
-lines = "218-258"
+lines = "412-455"
 invariant = "Opens target process with PROCESS_QUERY_LIMITED_INFORMATION into OwnedHandle and queries GetProcessTimes + bounded QueryFullProcessImageNameW."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -1761,7 +1860,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_wfp_filters.rs"
 symbol = "install_single_filter"
-lines = "266-293"
+lines = "268-295"
 invariant = "Calls FwpmFilterAdd0 over initialized FWPM_FILTER0 and scoped condition slice while pinned stack SID/SD/blob locals remain unmoved in with_principal_condition."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -1842,7 +1941,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_wfp_sys.rs"
 symbol = "ensure_tier_provider_and_sublayer"
-lines = "341-397"
+lines = "341-401"
 invariant = "Unconditionally frees non-null FWPM_PROVIDER0 via FwpmFreeMemory0 before checking prov_rc and registers Guardrails provider/sublayer."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -1851,7 +1950,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_wfp_sys.rs"
 symbol = "enumerate_providers"
-lines = "416-460"
+lines = "418-464"
 invariant = "Frees non-null provider table unconditionally via FwpmFreeMemory0 and bounds slice to BFE count."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -1860,7 +1959,7 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_wfp_sys.rs"
 symbol = "check_sublayer_present"
-lines = "472-483"
+lines = "474-485"
 invariant = "Unconditionally frees non-null FWPM_SUBLAYER0 pointer returned by FwpmSubLayerGetByKey0 via FwpmFreeMemory0."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
@@ -1869,8 +1968,440 @@ verification = ["cargo test -p grdr-sensor-windows"]
 crate = "grdr-sensor-windows"
 file = "crates/grdr-sensor-windows/src/win_wfp_sys.rs"
 symbol = "read_pwstr"
-lines = "528-536"
+lines = "530-538"
 invariant = "Null-checks BFE UTF-16 pointer and caps NUL scan at 512 code units before slice conversion."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/brand_config.rs"
+symbol = "read_registry_proxy_port"
+lines = "160-197"
+invariant = "Passes NUL-terminated UTF-16 subkey/value names and stack u32 output buffer into RegGetValueW."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_etw_tdh.rs"
+symbol = "decode_event_record_tdh"
+lines = "23-52"
+invariant = "Verifies non-null EVENT_RECORD UserData pointer and UserDataLength before constructing bounded byte slice."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_etw_tdh.rs"
+symbol = "try_decode_with_tdh_api"
+lines = "54-148"
+invariant = "Sizes and populates 8-byte aligned TRACE_EVENT_INFO buffer bounded to MAX_TEI_BYTES, clamps property count to buffer bounds, and skips struct/custom schema before union read."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_etw_tdh.rs"
+symbol = "read_tdh_property_bytes"
+lines = "169-199"
+invariant = "Queries TdhGetPropertySize bounded to MAX_PROP_BYTES and reads exact payload bytes into Vec<u8>."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_eventlog_sys.rs"
+symbol = "<top-level>"
+lines = "45-58"
+invariant = "Send/Sync for WinEvtSubscription: closes thread-safe wevtapi EVT_HANDLE once via EvtClose before _ctx drops."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_eventlog_sys.rs"
+symbol = "WinEvtSubscription::drop"
+lines = "60-69"
+invariant = "Closes active wevtapi EVT_HANDLE once on drop before boxed context frees."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_eventlog_sys.rs"
+symbol = "probe_channel_availability"
+lines = "71-91"
+invariant = "Opens and immediately closes temporary read-only EvtOpenLog channel probe and reads GetLastError."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_eventlog_sys.rs"
+symbol = "subscribe_channel"
+lines = "93-139"
+invariant = "Passes NUL-terminated channel/XPath strings and heap-pinned EvtChannelCtx pointer that outlives subscription until Drop EvtClose."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_eventlog_sys.rs"
+symbol = "evt_subscribe_callback"
+lines = "146-171"
+invariant = "Guards delivered callback inside catch_unwind, checks EvtSubscribeActionDeliver, and null-checks context and event handles."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_eventlog_sys.rs"
+symbol = "render_event_xml"
+lines = "173-221"
+invariant = "Two-phase EvtRender(EvtRenderEventXml) size probe capped at MAX_EVT_XML_BYTES before copying bounded UTF-16 XML."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_odr_sys.rs"
+symbol = "NetApiBufferGuard::drop"
+lines = "50-65"
+invariant = "Releases NetUserEnum allocation once via NetApiBufferFree in Drop."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_odr_sys.rs"
+symbol = "LocalAllocGuard::drop"
+lines = "67-79"
+invariant = "Releases ConvertSidToStringSidW allocation once via LocalFree in Drop."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_odr_sys.rs"
+symbol = "OdrScopedAttrList::drop"
+lines = "81-94"
+invariant = "Deletes initialized PROC_THREAD_ATTRIBUTE_LIST once in Drop."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_odr_sys.rs"
+symbol = "init_handle_list_attr"
+lines = "107-166"
+invariant = "Queries PROC_THREAD_ATTRIBUTE_LIST size, initializes 8-byte aligned buffer, and binds explicit single-handle inheritance list."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_odr_sys.rs"
+symbol = "create_odr_stdout_pipe"
+lines = "168-206"
+invariant = "Creates anonymous pipe with non-inheritable default SA wrapped in OwnedHandle and marks only write handle inheritable."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_odr_sys.rs"
+symbol = "run_odr_mcp_list"
+lines = "208-385"
+invariant = "Spawns verified odr.exe CREATE_SUSPENDED with PROC_THREAD_ATTRIBUTE_HANDLE_LIST, binds WinJobHandle before ResumeThread, drains pipe, and verifies exit code == 0."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_odr_sys.rs"
+symbol = "win32_enumerate_dollar_accounts"
+lines = "387-442"
+invariant = "Paginates NetUserEnum across bounded pages with NetApiBufferGuard and slices USER_INFO_0 up to entries_read."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_odr_sys.rs"
+symbol = "lookup_account_sid_string"
+lines = "444-505"
+invariant = "Sizes binary SID/domain buffers via LookupAccountNameW and formats via ConvertSidToStringSidW guarded by LocalAllocGuard."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_odr_sys.rs"
+symbol = "read_wide_z"
+lines = "507-521"
+invariant = "Null-scans Win32 UTF-16 pointer bounded to 512 code units before slice conversion."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_odr_trust.rs"
+symbol = "WinTrustStateGuard::drop"
+lines = "38-60"
+invariant = "Closes active WinVerifyTrust state handle via WTD_STATEACTION_CLOSE in Drop."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_odr_trust.rs"
+symbol = "verify_microsoft_authenticode"
+lines = "62-125"
+invariant = "Opens binary with FILE_FLAG_OPEN_REPARSE_POINT, checks GetFileInformationByHandle against reparse/dir, and runs WinVerifyTrust WTD_STATEACTION_VERIFY paired with WinTrustStateGuard."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_odr_trust.rs"
+symbol = "verify_microsoft_signer_chain"
+lines = "127-180"
+invariant = "Extracts WVT provider signer chain and verifies Microsoft root policy, Code Signing EKU, and leaf/root Microsoft subject."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_odr_trust.rs"
+symbol = "verify_microsoft_root_policy"
+lines = "182-204"
+invariant = "Calls CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_MICROSOFT_ROOT) against active WVT signer chain context."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_odr_trust.rs"
+symbol = "prov_cert_context"
+lines = "206-218"
+invariant = "Dereferences non-null CRYPT_PROVIDER_CERT pCert pointer owned by open WVT state handle."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_odr_trust.rs"
+symbol = "leaf_has_code_signing_eku"
+lines = "220-258"
+invariant = "Two-phase CertGetEnhancedKeyUsage query into 8-byte aligned buffer validating szOID_PKIX_KP_CODE_SIGNING OID."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_odr_trust.rs"
+symbol = "cert_matches_microsoft"
+lines = "260-289"
+invariant = "Reads bounded UTF-16 CERT_NAME_SIMPLE_DISPLAY_TYPE display string from verified CERT_CONTEXT via CertGetNameStringW."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_amsi_bitmap.rs"
+symbol = "LocalSdGuard::drop"
+lines = "40-52"
+invariant = "Calls LocalFree once on non-null security descriptor in Drop."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_amsi_bitmap.rs"
+symbol = "AmsiLineageBitmapWriter::drop"
+lines = "54-65"
+invariant = "Calls UnmapViewOfFile once on mapped AMSI lineage bitmap view before closing mapping OwnedHandle."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_amsi_bitmap.rs"
+symbol = "<top-level>"
+lines = "67-73"
+invariant = "Send for AmsiLineageBitmapWriter: uniquely owns section OwnedHandle and mapped view mutated only via &mut self."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_amsi_bitmap.rs"
+symbol = "AmsiLineageBitmapWriter::create_named_with_sddl"
+lines = "95-150"
+invariant = "Creates explicit-SDDL 8 KiB PAGE_READWRITE section wrapped in OwnedHandle, rejects ERROR_ALREADY_EXISTS squatting, and maps exact byte view."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_amsi_bitmap.rs"
+symbol = "AmsiLineageBitmapWriter::set_pid_active"
+lines = "157-198"
+invariant = "Mutates ref-counted mapped 8 KiB slice exclusively under &mut self within bounded bit/byte indices."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_amsi_bitmap.rs"
+symbol = "AmsiLineageBitmapWriter::is_pid_active"
+lines = "200-213"
+invariant = "Reads bounded mapped 8 KiB slice under &self with modulo bitmap bounds."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_amsi_bitmap.rs"
+symbol = "read_amsi_tamper_registry"
+lines = "215-248"
+invariant = "Queries AMSI tamper DWORD values from HKLM via RegGetValueW with NUL-terminated UTF-16 names."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_amsi_bitmap.rs"
+symbol = "parse_sddl_descriptor"
+lines = "250-275"
+invariant = "Parses SDDL descriptor via ConvertStringSecurityDescriptorToSecurityDescriptorW into LocalSdGuard."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_amsi_bitmap.rs"
+symbol = "current_process_owner_sid"
+lines = "277-350"
+invariant = "Opens current process TokenUser SID, converts via ConvertSidToStringSidW, and frees result via LocalFree."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_amsi_sys.rs"
+symbol = "OverlappedEvent::drop"
+lines = "48-60"
+invariant = "Closes owned CreateEventW handle once in Drop."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_amsi_sys.rs"
+symbol = "AmsiPipeServer::create_instance"
+lines = "108-168"
+invariant = "Parses SDDL security descriptor under LocalSdGuard and binds overlapped multi-instance PIPE_REJECT_REMOTE_CLIENTS named pipe in OwnedHandle."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_amsi_sys.rs"
+symbol = "AmsiPipeServer::accept_and_eval_one_timeout"
+lines = "170-245"
+invariant = "Accepts pipe client with bounded overlapped timeout, verifies GetNamedPipeClientProcessId matches wire PID, reads exact header/payload, and replies."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_amsi_sys.rs"
+symbol = "create_overlapped_event"
+lines = "246-260"
+invariant = "Creates manual-reset Win32 event wrapped in OverlappedEvent."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_amsi_sys.rs"
+symbol = "wait_overlapped"
+lines = "261-290"
+invariant = "Waits with bounded timeout, cancels and drains overlapped I/O via CancelIoEx + GetOverlappedResult before returning."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_amsi_sys.rs"
+symbol = "read_exact_pipe_overlapped"
+lines = "291-330"
+invariant = "Loops bounded overlapped ReadFile calls with timeout across caller-owned mutable buffer slice."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_amsi_sys.rs"
+symbol = "write_all_pipe_overlapped"
+lines = "331-370"
+invariant = "Loops bounded overlapped WriteFile calls with timeout across caller-owned initialized byte slice."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_wsl_host.rs"
+symbol = "WslEnrollPipeServer::bind_with_spec"
+lines = "135-225"
+invariant = "Parses SDDL descriptor freed via LocalFree and binds hardened outbound FILE_FLAG_FIRST_PIPE_INSTANCE | PIPE_REJECT_REMOTE_CLIENTS pipe in OwnedHandle."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_wsl_host.rs"
+symbol = "WslEnrollPipeServer::dispense_one"
+lines = "226-315"
+invariant = "Connects client, authenticates GetNamedPipeClientProcessId SID before taking token, writes single-use token <= 255 bytes, flushes, and disconnects."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_wsl_host.rs"
+symbol = "verify_pid_matches_sid"
+lines = "320-425"
+invariant = "Opens client process and primary token in OwnedHandle, reads TokenUser SID, converts via ConvertSidToStringSidW, and frees result via LocalFree."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_wsl_host.rs"
+symbol = "zeroize_slice"
+lines = "490-515"
+invariant = "Performs volatile byte writes over exclusive &mut u8 slice followed by SeqCst compiler fence to wipe single-use token secrets."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_driver_sys.rs"
+symbol = "connect_minifilter_port"
+lines = "40-78"
+invariant = "Connects to optional minifilter communication port via FilterConnectCommunicationPort checking null/INVALID_HANDLE_VALUE and wraps handle in OwnedHandle."
+owner = "endpoint"
+verification = ["cargo test -p grdr-sensor-windows"]
+
+[[entry]]
+crate = "grdr-sensor-windows"
+file = "crates/grdr-sensor-windows/src/win_driver_sys.rs"
+symbol = "WinMinifilterPort::evaluate_remote_floor"
+lines = "85-185"
+invariant = "Sends fixed-header floor evaluation request and validates exact DriverVerdictReplyWire size, magic, version, and message kind."
 owner = "endpoint"
 verification = ["cargo test -p grdr-sensor-windows"]
 

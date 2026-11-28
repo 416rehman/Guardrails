@@ -18,9 +18,11 @@ use crate::etw::EtwProviderKind;
 use crate::etw::{
     EtwLossMetrics, EtwSessionDescriptor, EtwSource, RawEtwRecord, default_etw_session_descriptor,
 };
+use crate::win_process::WindowsProcessKey;
 
 #[cfg(windows)]
 pub(crate) const ETW_CHANNEL_CAP: usize = 2_048;
+const MAX_ETW_AGENT_KEYS: usize = 4_096;
 const UNIX_EPOCH_100NS_OFFSET: i64 = 116_444_736_000_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,7 +59,7 @@ pub(crate) struct EtwSharedQueue {
     pub(crate) providers: Vec<(ParsedGuid, EtwProviderKind)>,
     #[cfg(windows)]
     pub(crate) session_id: String,
-    pub(crate) agent_pids: Mutex<BTreeSet<u32>>,
+    pub(crate) agent_keys: Mutex<BTreeSet<WindowsProcessKey>>,
     #[cfg(windows)]
     pub(crate) event_count: AtomicU64,
 }
@@ -76,6 +78,59 @@ pub struct LiveWindowsEtwSource {
     platform_handle: Option<crate::win_etw_sys::WinEtwHandle>,
 }
 
+impl EtwSharedQueue {
+    #[cfg(windows)]
+    pub(crate) fn is_in_lineage(
+        &self,
+        pid: u32,
+        start_100ns: u64,
+        parent_pid: u32,
+        event_ts_100ns: u64,
+    ) -> bool {
+        if start_100ns == 0 {
+            return false;
+        }
+        if event_ts_100ns > 0 && start_100ns > event_ts_100ns {
+            return false;
+        }
+        let Ok(guard) = self.agent_keys.lock() else {
+            return false;
+        };
+        if guard.is_empty() {
+            return false;
+        }
+        if guard.contains(&WindowsProcessKey {
+            pid,
+            creation_time_100ns: start_100ns,
+        }) {
+            return true;
+        }
+        drop(guard);
+
+        if parent_pid == 0 {
+            return false;
+        }
+        let (parent_start, _) = crate::win_process::query_process_identity_fields(parent_pid);
+        if parent_start == 0 || start_100ns < parent_start {
+            return false;
+        }
+        let Ok(mut guard) = self.agent_keys.lock() else {
+            return false;
+        };
+        let parent_matched = guard.contains(&WindowsProcessKey {
+            pid: parent_pid,
+            creation_time_100ns: parent_start,
+        });
+        if parent_matched && guard.len() < MAX_ETW_AGENT_KEYS {
+            guard.insert(WindowsProcessKey {
+                pid,
+                creation_time_100ns: start_100ns,
+            });
+        }
+        parent_matched
+    }
+}
+
 impl LiveWindowsEtwSource {
     pub fn new(descriptor: EtwSessionDescriptor) -> Self {
         #[cfg(windows)]
@@ -92,7 +147,7 @@ impl LiveWindowsEtwSource {
             providers,
             #[cfg(windows)]
             session_id: descriptor.session_name.clone(),
-            agent_pids: Mutex::new(BTreeSet::new()),
+            agent_keys: Mutex::new(BTreeSet::new()),
             #[cfg(windows)]
             event_count: AtomicU64::new(0),
         });
@@ -122,10 +177,44 @@ impl LiveWindowsEtwSource {
         &self.descriptor
     }
 
-    pub fn track_agent_pid(&self, pid: u32) {
-        if let Ok(mut guard) = self.shared.agent_pids.lock() {
-            guard.insert(pid);
+    pub fn track_agent_key(&self, key: WindowsProcessKey) {
+        if let Ok(mut guard) = self.shared.agent_keys.lock()
+            && (guard.contains(&key) || guard.len() < MAX_ETW_AGENT_KEYS)
+        {
+            guard.insert(key);
         }
+    }
+
+    pub fn untrack_agent_key(&self, key: &WindowsProcessKey) {
+        if let Ok(mut guard) = self.shared.agent_keys.lock() {
+            guard.remove(key);
+        }
+    }
+
+    pub fn tracked_key_count(&self) -> usize {
+        self.shared
+            .agent_keys
+            .lock()
+            .map(|guard| guard.len())
+            .unwrap_or(0)
+    }
+
+    pub fn track_agent_pid(&self, pid: u32) {
+        #[cfg(windows)]
+        {
+            let (creation_time_100ns, _) = crate::win_process::query_process_identity_fields(pid);
+            if creation_time_100ns != 0 {
+                self.track_agent_key(WindowsProcessKey {
+                    pid,
+                    creation_time_100ns,
+                });
+            }
+        }
+        #[cfg(not(windows))]
+        self.track_agent_key(WindowsProcessKey {
+            pid,
+            creation_time_100ns: 0,
+        });
     }
 
     pub fn start_session(&mut self) -> Result<LiveEtwSessionStatus, WindowsSensorError> {
@@ -328,5 +417,25 @@ mod tests {
         let polled = src.poll_records(8).expect("non-blocking poll");
         assert!(polled.len() <= 8);
         src.stop_session();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn is_in_lineage_rejects_reused_pid_with_mismatched_creation_time() {
+        let src = LiveWindowsEtwSource::with_default_descriptor();
+        src.track_agent_key(WindowsProcessKey {
+            pid: 4242,
+            creation_time_100ns: 1_000_000,
+        });
+        assert_eq!(src.tracked_key_count(), 1);
+        assert!(src.shared.is_in_lineage(4242, 1_000_000, 0, 2_000_000));
+        assert!(!src.shared.is_in_lineage(4242, 1_000_000, 0, 500_000));
+        assert!(!src.shared.is_in_lineage(4242, 2_000_000, 0, 3_000_000));
+        assert!(!src.shared.is_in_lineage(4242, 0, 0, 2_000_000));
+        src.untrack_agent_key(&WindowsProcessKey {
+            pid: 4242,
+            creation_time_100ns: 1_000_000,
+        });
+        assert!(!src.shared.is_in_lineage(4242, 1_000_000, 0, 2_000_000));
     }
 }

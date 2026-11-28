@@ -374,12 +374,30 @@ unsafe extern "system" fn etw_event_record_callback(event_record: *mut EVENT_REC
         let pid = rec.EventHeader.ProcessId;
         let event_id = rec.EventHeader.EventDescriptor.Id;
         shared.event_count.fetch_add(1, Ordering::Relaxed);
-        let (_start_us, image_opt) = crate::win_process::query_process_identity_fields(pid);
-        let in_agent_lineage = shared
-            .agent_pids
-            .lock()
-            .map(|g| g.contains(&pid))
-            .unwrap_or(false);
+        let decoded = crate::win_etw_tdh::decode_event_record_tdh(rec, kind);
+        let (start_100ns, image_opt) = crate::win_process::query_process_identity_fields(pid);
+        let os_parent_pid = crate::win_process::query_process_parent_pid(pid).unwrap_or(0);
+        let lineage_parent_pid = if matches!(kind, crate::etw::EtwProviderKind::KernelProcess) {
+            decoded.parent_pid.unwrap_or(os_parent_pid)
+        } else {
+            os_parent_pid
+        };
+        let parent_pid = decoded.parent_pid.unwrap_or(os_parent_pid);
+        let event_ts_100ns = u64::try_from(rec.EventHeader.TimeStamp).unwrap_or(0);
+        let in_agent_lineage =
+            shared.is_in_lineage(pid, start_100ns, lineage_parent_pid, event_ts_100ns);
+        let process_image = image_opt
+            .filter(|img| !img.is_empty())
+            .or_else(|| {
+                if kind.grade() == crate::etw::EtwProvenanceGrade::ObservedUser {
+                    None
+                } else {
+                    decoded.process_image.clone().filter(|img| !img.is_empty())
+                }
+            })
+            .unwrap_or_default();
+        let target = decoded.build_target(kind, event_id);
+        let claimed_pid = decoded.claimed_pid.unwrap_or(pid);
         if let Ok(mut guard) = shared.queue.lock() {
             if guard.len() >= ETW_CHANNEL_CAP {
                 guard.pop_front();
@@ -388,11 +406,11 @@ unsafe extern "system" fn etw_event_record_callback(event_record: *mut EVENT_REC
                 provider: kind,
                 event_id,
                 kernel_header_pid: pid,
-                claimed_pid: pid,
-                parent_pid: 0,
-                process_image: image_opt.unwrap_or_default(),
+                claimed_pid,
+                parent_pid,
+                process_image,
                 in_agent_lineage,
-                target: format!("etw://{kind:?}/{event_id}"),
+                target,
                 session_id: shared.session_id.clone(),
                 agent_name: String::new(),
                 timestamp: filetime_to_timestamp(rec.EventHeader.TimeStamp),

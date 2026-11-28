@@ -189,84 +189,97 @@ pub(crate) fn restore_win_deny_aces(
     entries: &[AclJournalEntry],
 ) -> Result<usize, WindowsSensorError> {
     let mut restored = 0usize;
+    let mut first_err: Option<WindowsSensorError> = None;
     for entry in entries.iter().rev() {
-        let (handle_guard, _) = open_non_reparse_acl_handle(&entry.target_path)?;
-        let obj_handle = handle_guard.as_raw_handle() as HANDLE;
-        let wide_sddl = encode_utf16_nul(&entry.prior_dacl_sddl)?;
-        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
-        let mut sd_size: u32 = 0;
-        #[allow(
-            unsafe_code,
-            reason = "Parse journaled SDDL back into security descriptor."
-        )]
-        // SAFETY: wide_sddl is NUL-terminated UTF-16 and sd receives LocalAlloc descriptor.
-        let ok = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                wide_sddl.as_ptr(),
-                SDDL_REVISION_1,
-                &mut sd,
-                &mut sd_size,
-            )
-        };
-        if ok == 0 || sd.is_null() {
-            return Err(WindowsSensorError::Containment(format!(
-                "SDDL parse failed while restoring `{}`",
-                entry.target_path
-            )));
-        }
-        let _sd_guard = LocalMemGuard { ptr: sd };
-
-        let mut dacl_present = FALSE;
-        let mut dacl_defaulted = FALSE;
-        let mut dacl: *mut ACL = null_mut();
-        #[allow(
-            unsafe_code,
-            reason = "Extract prior DACL from journaled security descriptor."
-        )]
-        let dacl_ok = {
-            // SAFETY: sd is a valid security descriptor owned by _sd_guard.
-            unsafe {
-                GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl, &mut dacl_defaulted)
+        match restore_single_win_deny_ace(entry) {
+            Ok(()) => restored = restored.saturating_add(1),
+            Err(err) => {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
             }
-        };
-        if dacl_ok == 0 || dacl_present != TRUE || dacl.is_null() {
-            return Err(WindowsSensorError::Containment(format!(
-                "missing or null DACL in SDDL restore for `{}`",
-                entry.target_path
-            )));
         }
-
-        let sec_info = DACL_SECURITY_INFORMATION
-            | if entry.protected_dacl {
-                PROTECTED_DACL_SECURITY_INFORMATION
-            } else {
-                UNPROTECTED_DACL_SECURITY_INFORMATION
-            };
-        #[allow(
-            unsafe_code,
-            reason = "Restore journaled pre-containment DACL and protection flag on handle."
-        )]
-        // SAFETY: obj_handle is open non-reparse handle and dacl points inside live _sd_guard.
-        let rc = unsafe {
-            SetSecurityInfo(
-                obj_handle,
-                SE_FILE_OBJECT,
-                sec_info,
-                null_mut(),
-                null_mut(),
-                dacl,
-                null_mut(),
-            )
-        };
-        if rc != 0 {
-            return Err(WindowsSensorError::Containment(format!(
-                "SetSecurityInfo restore failed for `{}` (win32={rc})",
-                entry.target_path
-            )));
-        }
-        restored = restored.saturating_add(1);
+    }
+    if let Some(err) = first_err {
+        return Err(err);
     }
     Ok(restored)
+}
+
+fn restore_single_win_deny_ace(entry: &AclJournalEntry) -> Result<(), WindowsSensorError> {
+    let (handle_guard, _) = open_non_reparse_acl_handle(&entry.target_path)?;
+    let obj_handle = handle_guard.as_raw_handle() as HANDLE;
+    let wide_sddl = encode_utf16_nul(&entry.prior_dacl_sddl)?;
+    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+    let mut sd_size: u32 = 0;
+    #[allow(
+        unsafe_code,
+        reason = "Parse journaled SDDL back into security descriptor."
+    )]
+    // SAFETY: wide_sddl is NUL-terminated UTF-16 and sd receives LocalAlloc descriptor.
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            wide_sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            &mut sd_size,
+        )
+    };
+    if ok == 0 || sd.is_null() {
+        return Err(WindowsSensorError::Containment(format!(
+            "SDDL parse failed while restoring `{}`",
+            entry.target_path
+        )));
+    }
+    let _sd_guard = LocalMemGuard { ptr: sd };
+
+    let mut dacl_present = FALSE;
+    let mut dacl_defaulted = FALSE;
+    let mut dacl: *mut ACL = null_mut();
+    #[allow(
+        unsafe_code,
+        reason = "Extract prior DACL from journaled security descriptor."
+    )]
+    let dacl_ok = {
+        // SAFETY: sd is a valid security descriptor owned by _sd_guard.
+        unsafe { GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl, &mut dacl_defaulted) }
+    };
+    if dacl_ok == 0 || dacl_present != TRUE || dacl.is_null() {
+        return Err(WindowsSensorError::Containment(format!(
+            "missing or null DACL in SDDL restore for `{}`",
+            entry.target_path
+        )));
+    }
+
+    let sec_info = DACL_SECURITY_INFORMATION
+        | if entry.protected_dacl {
+            PROTECTED_DACL_SECURITY_INFORMATION
+        } else {
+            UNPROTECTED_DACL_SECURITY_INFORMATION
+        };
+    #[allow(
+        unsafe_code,
+        reason = "Restore journaled pre-containment DACL and protection flag on handle."
+    )]
+    // SAFETY: obj_handle is open non-reparse handle and dacl points inside live _sd_guard.
+    let rc = unsafe {
+        SetSecurityInfo(
+            obj_handle,
+            SE_FILE_OBJECT,
+            sec_info,
+            null_mut(),
+            null_mut(),
+            dacl,
+            null_mut(),
+        )
+    };
+    if rc != 0 {
+        return Err(WindowsSensorError::Containment(format!(
+            "SetSecurityInfo restore failed for `{}` (win32={rc})",
+            entry.target_path
+        )));
+    }
+    Ok(())
 }
 
 fn open_non_reparse_acl_handle(
