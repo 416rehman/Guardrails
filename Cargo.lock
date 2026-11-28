@@ -1109,6 +1109,7 @@ dependencies = [
 name = "grdr-comply"
 version = "0.1.0"
 dependencies = [
+ "grdr-core",
  "grdr-crypto",
  "grdr-model",
  "grdr-schema",
@@ -1691,6 +1692,23 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "grdr-saas"
+version = "0.1.0"
+dependencies = [
+ "grdr-compat",
+ "grdr-crypto",
+ "grdr-model",
+ "grdr-ports",
+ "grdr-ports-testkit",
+ "grdr-schema",
+ "jiff 1.0.2",
+ "serde",
+ "serde_json",
+ "thiserror",
  "uuid",
 ]
 
