@@ -1,329 +1,97 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 mod demo;
 mod reduce;
+pub mod sync;
+mod sync_project;
+mod types;
 
-pub use reduce::reduce;
+pub use reduce::{reduce, rollback_failed_effect};
+pub use sync::{
+    LiveAgentInput, LiveConditionInput, LiveGrantInput, LiveSyncInput, build_offline_vm,
+    hydrate_from_live, resolve_agent_icon_key,
+};
+pub use sync_project::{LiveReceiptInput, NotificationCandidate, coalesce_notifications};
+pub use types::*;
 
-use grdr_messages::BlockCard;
 use grdr_strings::{Locale, MessageKey, lookup};
-use serde::{Deserialize, Serialize};
 
-pub const PAGING_MOUNT_CAP: usize = 500;
-pub const PAGING_SLICE_SIZE: usize = 200;
+impl ViewState {
+    #[must_use]
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Ready => "Live",
+            Self::Loading => "Connecting",
+            Self::Empty => "No activity yet",
+            Self::Partial => "Partial view",
+            Self::Stale => "Stale bundle",
+            Self::Lagging => "Audit lagging",
+            Self::Unreachable => "Daemon offline",
+            Self::Unavailable => "Unavailable",
+            Self::Error => "Error",
+            Self::Degraded => "Degraded",
+            Self::ReadOnlyAgent => "Read-only",
+        }
+    }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Screen {
-    FirstRun,
-    Home,
-    MyActivity,
-    Rules,
-    Privacy,
-    Settings,
+    #[must_use]
+    pub fn banner_summary(self) -> Option<&'static str> {
+        match self {
+            Self::Ready => None,
+            Self::Loading => Some("Connecting to the local Guardrails daemon."),
+            Self::Empty => Some("Daemon connected. No agent calls recorded yet."),
+            Self::Partial => Some("Showing local discovery while daemon telemetry catches up."),
+            Self::Stale => Some("Rules or update signatures are overdue for refresh."),
+            Self::Lagging => Some("Local audit spool has pending backlog items."),
+            Self::Unreachable => {
+                Some("Guardrails daemon is offline. Showing last known local state.")
+            }
+            Self::Unavailable => Some("This diagnostic view is not available on this host."),
+            Self::Error => Some("Unable to query daemon status. Run diagnostics."),
+            Self::Degraded => Some("Protection is degraded. Check health conditions."),
+            Self::ReadOnlyAgent => Some("Viewing from an agent session. Changes are locked."),
+        }
+    }
+
+    #[must_use]
+    pub fn is_attention(self) -> bool {
+        !matches!(self, Self::Ready | Self::Loading | Self::Empty)
+    }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ViewState {
-    #[default]
-    Ready,
-    Loading,
-    Empty,
-    Unreachable,
-    Degraded,
-    ReadOnlyAgent,
-}
+impl OsKind {
+    #[must_use]
+    pub fn from_os_str(raw: &str) -> Self {
+        let lower = raw.trim().to_ascii_lowercase();
+        if lower.contains("mac") || lower.contains("darwin") {
+            Self::MacOs
+        } else if lower.contains("win") {
+            Self::Windows
+        } else if lower.contains("linux") {
+            Self::Linux
+        } else {
+            Self::Unknown
+        }
+    }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RenderTier {
-    #[default]
-    Full,
-    Lite,
-    Web,
-}
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MacOs => "macOS",
+            Self::Windows => "Windows",
+            Self::Linux => "Linux",
+            Self::Unknown => "Host",
+        }
+    }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InstallProfile {
-    #[default]
-    Protected,
-    User,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThemeChoice {
-    #[default]
-    Light,
-    Dark,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ModeLevel {
-    Off = 0,
-    #[default]
-    Watch = 1,
-    Ask = 2,
-    Block = 3,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RulePreset {
-    #[default]
-    Recommended,
-    Stricter,
-    WatchOnly,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Preferences {
-    pub theme: ThemeChoice,
-    pub render_tier: RenderTier,
-    pub locale: Locale,
-    pub time_zone: String,
-    pub show_technical_detail: bool,
-}
-
-/// Paged store capped at 500 mounted rows with 200-row slice reads (`design/28` section 3).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PagingStore<T> {
-    items: Vec<T>,
-    cursor: usize,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SetupStepVm {
-    pub id: String,
-    pub label: String,
-    pub detail: String,
-    pub done: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FirstRunVm {
-    pub steps: Vec<SetupStepVm>,
-    pub selected_profile: InstallProfile,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PendingApprovalVm {
-    pub id: String,
-    pub rule_id: String,
-    pub rule_title: String,
-    pub agent_name: String,
-    pub device_name: String,
-    pub target_quoted: String,
-    pub approver_label: String,
-    pub required_grade: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ControlMode {
-    Boundary,
-    Request,
-    Observe,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DeviceSurfaceState {
-    Protected,
-    RequestsOnly,
-    ScanOnly,
-    Degraded,
-    SafeMode,
-    Stale,
-    Snoozed,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentStatusVm {
-    pub id: String,
-    pub name: String,
-    pub assurance_level: String,
-    pub hook_health: String,
-    pub control_mode: ControlMode,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InsightTileVm {
-    pub id: String,
-    pub headline: String,
-    pub metric: String,
-    pub comparison: String,
-    pub action_label: String,
-    pub target_screen: Screen,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HomeVm {
-    pub view_state: ViewState,
-    pub install_profile: InstallProfile,
-    pub summary_line: String,
-    pub boundary_pct: u8,
-    pub pending_approvals: Vec<PendingApprovalVm>,
-    pub agents: Vec<AgentStatusVm>,
-    pub tiles: Vec<InsightTileVm>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionRowVm {
-    pub id: String,
-    pub agent_name: String,
-    pub device_name: String,
-    pub verdict_summary: String,
-    pub blocked_count: u32,
-    pub ask_count: u32,
-    pub block_card: Option<BlockCard>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewClusterVm {
-    pub id: String,
-    pub rule_id: String,
-    pub rule_title: String,
-    pub bucket_label: String,
-    pub occurrence_count: u32,
-    pub target_preview: String,
-    pub receipt_ref: String,
-    pub decided: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActivityVm {
-    pub filter: Option<String>,
-    pub sessions: PagingStore<SessionRowVm>,
-    pub selected_session_id: Option<String>,
-    pub inspected_receipt_ref: Option<String>,
-    pub review_clusters: Vec<ReviewClusterVm>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RuleRowVm {
-    pub id: String,
-    pub pack_id: String,
-    pub title: String,
-    pub description: String,
-    pub target_pattern: String,
-    pub mode: ModeLevel,
-    pub locked: bool,
-    pub effective_note: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RulesVm {
-    pub preset: RulePreset,
-    pub rules: Vec<RuleRowVm>,
-    pub pending_widening_rule_id: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PrivacyVm {
-    pub disclosure_header: String,
-    pub capture_scope: String,
-    pub local_retention_days: u16,
-    pub telemetry_destination: String,
-    pub managed_org: Option<String>,
-    pub privacy_profile_label: String,
-    pub legal_hold_count: usize,
-    pub quarterly_disclosures: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SettingsVm {
-    pub install_profile: InstallProfile,
-    pub organization_name: Option<String>,
-    pub diagnostic_code: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TrayVm {
-    pub surface_state: DeviceSurfaceState,
-    pub pending_count: usize,
-    pub install_profile: InstallProfile,
-    pub render_tier: RenderTier,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NotificationVm {
-    pub title: String,
-    pub reference: String,
-    pub deep_link: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AppVm {
-    pub screen: Screen,
-    pub agent_caller: bool,
-    pub preferences: Preferences,
-    pub first_run: FirstRunVm,
-    pub home: HomeVm,
-    pub activity: ActivityVm,
-    pub rules: RulesVm,
-    pub privacy: PrivacyVm,
-    pub settings: SettingsVm,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "intent", rename_all = "snake_case")]
-pub enum Intent {
-    Navigate(Screen),
-    ToggleTheme,
-    SelectInstallProfile(InstallProfile),
-    ConfirmProtection,
-    SelectSession(String),
-    FilterActivity(Option<String>),
-    SelectRulePreset(RulePreset),
-    SetRuleMode {
-        rule_id: String,
-        next_mode: ModeLevel,
-    },
-    OpenApproval {
-        request_id: String,
-    },
-    OpenWebConsole {
-        route: String,
-    },
-    InspectReceipt {
-        reference: String,
-    },
-    DismissWhyCard,
-    TriageReviewCluster {
-        cluster_id: String,
-        action: String,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "effect", rename_all = "snake_case")]
-pub enum Effect {
-    ApplyLocalRuleMode {
-        rule_id: String,
-        mode: ModeLevel,
-    },
-    ProposeWidening {
-        rule_id: String,
-        target_mode: ModeLevel,
-    },
-    LaunchApprove {
-        request_id: String,
-    },
-    OpenWebConsole {
-        route: String,
-    },
-    InspectWhyCard {
-        reference: String,
-    },
-    ApplyReviewDecision {
-        cluster_id: String,
-        action: String,
-    },
-    NotifyReadOnly {
-        reason: String,
-    },
+    #[must_use]
+    pub fn icon_key(self) -> &'static str {
+        match self {
+            Self::MacOs | Self::Windows | Self::Linux => "nav.inventory",
+            Self::Unknown => "hard-drive",
+        }
+    }
 }
 
 impl ModeLevel {
@@ -343,10 +111,24 @@ impl ModeLevel {
     }
 }
 
+impl ApprovalChoice {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Deny => "Deny",
+            Self::AllowOnce => "Allow once",
+            Self::AllowSession => "Allow for this session",
+            Self::AllowOneHour => "Allow for one hour",
+        }
+    }
+}
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {
             theme: ThemeChoice::Light,
+            contrast: ContrastMode::Standard,
+            motion: MotionMode::Standard,
             render_tier: RenderTier::Full,
             locale: Locale::EnUs,
             time_zone: "UTC".to_owned(),
@@ -403,17 +185,70 @@ impl DeviceSurfaceState {
 }
 
 impl AppVm {
+    /// Creates an initial connecting view model without synthetic demo metrics.
+    #[must_use]
+    pub fn loading(
+        install_profile: InstallProfile,
+        device_os: OsKind,
+        device_name: String,
+    ) -> Self {
+        build_offline_vm(
+            install_profile,
+            device_os,
+            device_name,
+            ViewState::Loading,
+            None,
+            Vec::new(),
+        )
+    }
+
+    /// Creates an unreachable view model hydrated from local read-only agent discovery.
+    #[must_use]
+    pub fn unreachable(
+        install_profile: InstallProfile,
+        device_os: OsKind,
+        device_name: String,
+        reason: String,
+        discovered_agents: Vec<AgentStatusVm>,
+    ) -> Self {
+        build_offline_vm(
+            install_profile,
+            device_os,
+            device_name,
+            ViewState::Unreachable,
+            Some(reason),
+            discovered_agents,
+        )
+    }
+
     #[must_use]
     pub fn tray_vm(&self) -> TrayVm {
-        let surface_state = match self.home.install_profile {
-            InstallProfile::Protected => DeviceSurfaceState::Protected,
-            InstallProfile::User => DeviceSurfaceState::RequestsOnly,
+        let surface_state = match self.settings.pause_state {
+            PauseState::Paused => DeviceSurfaceState::Snoozed,
+            _ => match self.home.view_state {
+                ViewState::Unreachable | ViewState::Unavailable | ViewState::Error => {
+                    DeviceSurfaceState::ScanOnly
+                }
+                ViewState::Degraded => DeviceSurfaceState::Degraded,
+                ViewState::Stale => DeviceSurfaceState::Stale,
+                _ => match self.home.install_profile {
+                    InstallProfile::Protected => DeviceSurfaceState::Protected,
+                    InstallProfile::User => DeviceSurfaceState::RequestsOnly,
+                },
+            },
         };
         TrayVm {
             surface_state,
             pending_count: self.home.pending_approvals.len(),
             install_profile: self.home.install_profile,
             render_tier: self.preferences.render_tier,
+            status_line: self.home.summary_line.clone(),
+            pending_approvals: self.home.pending_approvals.clone(),
+            recent_summary: self.home.calls_summary.clone(),
+            privacy_summary: self.privacy.disclosure_header.clone(),
+            snooze_minutes: vec![15, 30, 60],
+            health_conditions: self.home.health_conditions.clone(),
+            pause_state: self.settings.pause_state,
         }
     }
 }

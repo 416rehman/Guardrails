@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 use grdr_strings::sanitize_untrusted_text;
 use grdr_ui_model::{Intent, ModeLevel};
 use rune::{Cursor, El, Shadow, Tx, col, el, row, spacer, text};
@@ -8,7 +11,7 @@ use crate::theme::StudioTheme;
 
 #[must_use]
 pub fn secondary_button(
-    key: &'static str,
+    key: &str,
     label: &str,
     t: &StudioTheme,
     on_press: impl Fn(&mut DesktopApp) + 'static,
@@ -36,6 +39,7 @@ pub fn secondary_button(
 #[must_use]
 pub fn quoted_chip(raw: &str, surface: ChipSurface, t: &StudioTheme) -> El {
     let safe = sanitize_untrusted_text(raw);
+    let preview: String = safe.chars().take(84).collect();
     let (fill, border) = match surface {
         ChipSurface::OnCanvas => (t.c.recessed, t.c.border_subtle),
         ChipSurface::OnRecessed => (t.c.canvas, t.c.border_strong),
@@ -55,7 +59,7 @@ pub fn quoted_chip(raw: &str, surface: ChipSurface, t: &StudioTheme) -> El {
             color: t.c.inset_well,
             inset: true,
         })
-        .child(text(safe).font(t.mono).color(t.c.ink_primary).wrap())
+        .child(text(preview).font(t.mono).color(t.c.ink_primary))
 }
 
 #[must_use]
@@ -81,7 +85,13 @@ pub fn quoted_box(raw: &str, surface: ChipSurface, t: &StudioTheme) -> El {
             color: t.c.inset_well,
             inset: true,
         })
-        .child(text(safe).font(t.mono).color(t.c.ink_primary).wrap().w_full())
+        .child(
+            text(safe)
+                .font(t.mono)
+                .color(t.c.ink_primary)
+                .wrap()
+                .w_full(),
+        )
 }
 
 #[must_use]
@@ -121,7 +131,13 @@ pub fn metric_strip(metrics: &[(&str, &str, &str)], t: &StudioTheme) -> El {
 }
 
 #[must_use]
-pub fn mode_segmented(rule_id: String, current: ModeLevel, locked: bool, t: &StudioTheme) -> El {
+pub fn mode_segmented(
+    rule_id: String,
+    current: ModeLevel,
+    floor_mode: ModeLevel,
+    locked: bool,
+    t: &StudioTheme,
+) -> El {
     let selected = Some(current as usize);
     let mut control = SegmentedControl::new(&["Off", "Watch", "Ask", "Block"], selected)
         .label(format!("Enforcement mode for {rule_id}"))
@@ -140,8 +156,8 @@ pub fn mode_segmented(rule_id: String, current: ModeLevel, locked: bool, t: &Stu
         });
 
     if locked {
-        for idx in 0..3 {
-            if idx != current as usize {
+        for idx in 0..4 {
+            if idx < (floor_mode as usize) {
                 control = control.segment_state(idx, State::Disabled);
             }
         }

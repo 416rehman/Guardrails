@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 mod generated;
 
 use thiserror::Error;
@@ -23,16 +26,48 @@ impl Locale {
     }
 }
 
-/// Strips dangerous directional and C0 control characters before rendering untrusted agent text.
+/// Strips ANSI escape sequences, directional overrides, and C0/C1 control characters.
 #[must_use]
 pub fn sanitize_untrusted_text(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        let is_bidi = matches!(
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek().copied() == Some('\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            out.push(' ');
+            continue;
+        }
+        let is_hidden_or_bidi = matches!(
             ch,
-            '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}'
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
         );
-        if is_bidi || (ch.is_control() && ch != ' ') {
+        if is_hidden_or_bidi || (ch.is_control() && ch != ' ') {
             out.push(' ');
         } else {
             out.push(ch);
@@ -56,9 +91,17 @@ mod tests {
 
     #[test]
     fn sanitizes_bidi_and_control_characters() {
-        let dirty = "rm\u{202E}-rf\n~/.ssh";
+        let dirty = "\x1b[31mrm\x1b[0m\u{202E}-rf\u{061C}\u{200B}\u{200C}\u{200D}\u{FEFF}\x1b]0;title\x07\n~/.ssh";
         let clean = sanitize_untrusted_text(dirty);
+        assert!(!clean.contains('\x1b'));
+        assert!(!clean.contains("[31m"));
+        assert!(!clean.contains("title"));
         assert!(!clean.contains('\u{202E}'));
+        assert!(!clean.contains('\u{061C}'));
+        assert!(!clean.contains('\u{200B}'));
+        assert!(!clean.contains('\u{200C}'));
+        assert!(!clean.contains('\u{200D}'));
+        assert!(!clean.contains('\u{FEFF}'));
         assert!(!clean.contains('\n'));
         assert!(clean.contains("~/.ssh"));
     }

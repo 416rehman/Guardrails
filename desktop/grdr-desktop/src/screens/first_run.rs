@@ -1,11 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 use grdr_ui_model::{InstallProfile, Intent};
 use rune::{El, Tx, col, icon, row, spacer, text};
 use rune_kit::SegmentedControl;
 
 use crate::icons;
-use crate::kit::{DesktopApp, ledger_header, primary_button, setup_progress, status_inline};
+use crate::kit::{
+    DesktopApp, ledger_header, primary_button, secondary_button, setup_progress, status_inline,
+};
 use crate::theme::StudioTheme;
-use crate::viz::elevated_card;
+use crate::viz::{attention_card, elevated_card};
 
 #[must_use]
 pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
@@ -22,17 +27,17 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         &["Protected boundary", "User mode (requests only)"],
         selected,
     )
-        .label("Protection install profile")
-        .fit()
-        .on_pick(|s: &mut DesktopApp, idx: usize, _: &mut Tx| {
-            let p = if idx == 0 {
-                InstallProfile::Protected
-            } else {
-                InstallProfile::User
-            };
-            s.dispatch(Intent::SelectInstallProfile(p));
-        })
-        .build(&t.kit);
+    .label("Protection install profile")
+    .fit()
+    .on_pick(|s: &mut DesktopApp, idx: usize, _: &mut Tx| {
+        let p = if idx == 0 {
+            InstallProfile::Protected
+        } else {
+            InstallProfile::User
+        };
+        s.dispatch(Intent::SelectInstallProfile(p));
+    })
+    .build(&t.kit);
 
     let mut list = col().w_full().gap(4.0).child(ledger_header(
         "Onboarding progress",
@@ -49,7 +54,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         let status_el = if step.done {
             status_inline("Done", Some(&icons::CHECK_CIRCLE), t.c.allow, t)
         } else {
-            status_inline("Pending", Some(&icons::LAYERS), t.c.ink_muted, t)
+            status_inline("Pending", Some(&icons::ARROW_RIGHT), t.c.ink_muted, t)
         };
         list = list.child(
             row()
@@ -71,7 +76,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         );
     }
 
-    col()
+    let mut root = col()
         .key("screen-first-run")
         .w_full()
         .gap(24.0)
@@ -131,6 +136,50 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                         s.dispatch(Intent::ConfirmProtection);
                     },
                 )),
+        );
+
+    if let Some(ref prop) = app.vm.pending_widening {
+        let banner = attention_card(
+            "first-run-widening",
+            12.0,
+            t,
+            row()
+                .w_full()
+                .padding(14.0)
+                .center_y()
+                .gap(12.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(4.0)
+                        .child(text(&prop.title).font(t.body_strong).color(t.c.ink_primary))
+                        .child(
+                            text(&prop.detail)
+                                .font(t.caption)
+                                .color(t.c.ink_secondary)
+                                .wrap(),
+                        ),
+                )
+                .child(secondary_button(
+                    "first-run-widen-cancel",
+                    "Keep Protected",
+                    t,
+                    |s| {
+                        s.dispatch(Intent::DismissWidening);
+                    },
+                ))
+                .child(primary_button(
+                    "first-run-widen-confirm",
+                    "Confirm step-up",
+                    t,
+                    |s| {
+                        s.dispatch(Intent::ConfirmWidening);
+                    },
+                )),
         )
-        .child(list)
+        .w_full();
+        root = root.child(banner);
+    }
+
+    root.pb(28.0).child(list)
 }

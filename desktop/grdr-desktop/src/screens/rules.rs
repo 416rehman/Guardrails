@@ -1,13 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 use grdr_ui_model::{Intent, RulePreset};
-use rune::{El, Tx, col, icon, row, spacer, text};
+use rune::{El, Tx, col, icon, row, text};
 use rune_kit::SegmentedControl;
 
 use crate::icons;
 use crate::kit::{
-    ChipSurface, DesktopApp, ledger_header, mode_pill, mode_segmented, quoted_chip,
-    status_pill_with_icon,
+    ChipSurface, DesktopApp, ledger_header, mode_pill, mode_segmented, primary_button, quoted_chip,
+    secondary_button,
 };
 use crate::theme::StudioTheme;
+use crate::viz::attention_card;
 
 #[must_use]
 pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
@@ -42,21 +46,20 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
             .gap(4.0)
             .child(ledger_header("Essentials pack", &count_label, t));
 
+    if vm.rules.is_empty() {
+        rules_col = rules_col.child(
+            text("No local policy rules loaded while the daemon is unreachable.")
+                .font(t.body)
+                .color(t.c.ink_secondary),
+        );
+    }
+
     for rule in &vm.rules {
-        let mut title_row = row()
+        let title_row = row()
             .gap(8.0)
             .center_y()
             .child(mode_pill(rule.mode, t))
             .child(text(&rule.title).font(t.body_strong).color(t.c.ink_primary));
-        if rule.locked {
-            title_row = title_row.child(status_pill_with_icon(
-                "Floor",
-                Some(&icons::LOCK),
-                t.c.block_bg,
-                t.c.block,
-                t,
-            ));
-        }
 
         let rule_row = row()
             .w_full()
@@ -89,17 +92,22 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                             ),
                     ),
             )
-            .child(spacer())
             .child({
                 let mut mode_col = col().items_end().gap(4.0).child(mode_segmented(
                     rule.id.clone(),
                     rule.mode,
+                    rule.floor_mode,
                     rule.locked,
                     t,
                 ));
                 if rule.locked {
-                    mode_col =
-                        mode_col.child(text("Floor locked").font(t.caption).color(t.c.ink_muted));
+                    mode_col = mode_col.child(
+                        row()
+                            .gap(4.0)
+                            .center_y()
+                            .child(icon(&icons::LOCK, 11.0).color(t.c.ink_muted))
+                            .child(text("Floor locked").font(t.caption).color(t.c.ink_muted)),
+                    );
                 }
                 mode_col
             });
@@ -120,7 +128,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         }
     }
 
-    col()
+    let mut root = col()
         .key("screen-rules")
         .w_full()
         .gap(24.0)
@@ -132,6 +140,55 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                 .wrap()
                 .w_full(),
         )
-        .child(preset_ctrl)
-        .child(rules_col)
+        .child(preset_ctrl);
+
+    if let Some(ref prop) = app.vm.pending_widening
+        && (vm.pending_widening_rule_id.is_some()
+            || prop.target_id.starts_with("rule:")
+            || prop.target_id == "preset.watch_only")
+    {
+        root = root.child(
+            attention_card(
+                "rules-widening-card",
+                12.0,
+                t,
+                row()
+                    .w_full()
+                    .padding(14.0)
+                    .center_y()
+                    .gap(12.0)
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .gap(4.0)
+                            .child(text(&prop.title).font(t.body_strong).color(t.c.ink_primary))
+                            .child(
+                                text(&prop.detail)
+                                    .font(t.caption)
+                                    .color(t.c.ink_secondary)
+                                    .wrap(),
+                            ),
+                    )
+                    .child(secondary_button(
+                        "rules-widen-cancel",
+                        "Keep stricter mode",
+                        t,
+                        |s| {
+                            s.dispatch(Intent::DismissWidening);
+                        },
+                    ))
+                    .child(primary_button(
+                        "rules-widen-confirm",
+                        "Confirm step-up",
+                        t,
+                        |s| {
+                            s.dispatch(Intent::ConfirmWidening);
+                        },
+                    )),
+            )
+            .w_full(),
+        );
+    }
+
+    root.child(rules_col)
 }

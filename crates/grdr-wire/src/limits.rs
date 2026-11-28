@@ -47,6 +47,14 @@ pub struct EmbeddedLimits {
     pub seccomp_denied_rules_max: usize,
     pub default_memory_limit_bytes: u64,
     pub default_cgroup_pids_max: u32,
+    pub prompt_arm_default_ms: u64,
+    pub prompt_arm_irreversible_ms: u64,
+    pub user_widening_timelock_s: u64,
+    pub block_toast_cooldown_s: u64,
+    pub tray_poll_min_s: u64,
+    pub tray_poll_max_s: u64,
+    pub desktop_poll_connected_ms: u64,
+    pub desktop_poll_max_backoff_ms: u64,
 }
 
 static CACHED_LIMITS: OnceLock<Result<EmbeddedLimits, String>> = OnceLock::new();
@@ -117,5 +125,13 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         seccomp_denied_rules_max: cfg.endpoint.sandbox.seccomp_denied_rules_max,
         default_memory_limit_bytes: cfg.endpoint.sandbox.default_memory_limit_bytes,
         default_cgroup_pids_max: cfg.endpoint.sandbox.default_cgroup_pids_max,
+        prompt_arm_default_ms: cfg.endpoint.prompts.arm_default_ms,
+        prompt_arm_irreversible_ms: cfg.endpoint.prompts.arm_irreversible_ms,
+        user_widening_timelock_s: cfg.endpoint.prompts.user_widening_timelock_s,
+        block_toast_cooldown_s: cfg.endpoint.prompts.block_toast_cooldown_s,
+        tray_poll_min_s: cfg.endpoint.ui.tray_poll_min_s,
+        tray_poll_max_s: cfg.endpoint.ui.tray_poll_max_s,
+        desktop_poll_connected_ms: cfg.endpoint.ui.desktop_poll_connected_ms,
+        desktop_poll_max_backoff_ms: cfg.endpoint.ui.desktop_poll_max_backoff_ms,
     })
 }

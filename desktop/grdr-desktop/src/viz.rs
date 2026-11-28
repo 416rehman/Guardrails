@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 use rune::{
     Color, El, LineCap, Shadow, Shape, TextStyle, canvas, col, el, icon, row, spacer, text,
 };
@@ -63,9 +66,25 @@ pub fn attention_card(key: &str, radius: f32, t: &StudioTheme, body: El) -> El {
 }
 
 #[must_use]
-pub fn coverage_visual(pct: u8, boundary_count: usize, total: usize, t: &StudioTheme) -> El {
-    let clamped = f32::from(pct.min(100)) / 100.0;
-    let accent = if pct >= 80 { t.c.allow } else { t.c.accent };
+pub fn coverage_visual(
+    pct: u8,
+    boundary_count: usize,
+    total: usize,
+    live_available: bool,
+    t: &StudioTheme,
+) -> El {
+    let clamped = if live_available {
+        f32::from(pct.min(100)) / 100.0
+    } else {
+        0.0
+    };
+    let accent = if !live_available {
+        t.c.ink_muted
+    } else if pct >= 80 {
+        t.c.allow
+    } else {
+        t.c.accent
+    };
 
     let start_deg = -90.0_f32;
     let full_sweep = 360.0_f32;
@@ -98,6 +117,16 @@ pub fn coverage_visual(pct: u8, boundary_count: usize, total: usize, t: &StudioT
         line_height: 24.0,
         ..t.display_headline
     };
+    let center_label = if live_available {
+        format!("{pct}%")
+    } else {
+        "\u{2014}".to_owned()
+    };
+    let sub_label = if live_available {
+        format!("{boundary_count} of {total} sandboxed")
+    } else {
+        "Live status unavailable".to_owned()
+    };
 
     let dial_stage = el()
         .size(112.0, 100.0)
@@ -108,11 +137,7 @@ pub fn coverage_visual(pct: u8, boundary_count: usize, total: usize, t: &StudioT
                 .pin(Some(0.0), Some(32.0), Some(0.0), None)
                 .items_center()
                 .gap(2.0)
-                .child(
-                    text(format!("{pct}%"))
-                        .font(pct_style)
-                        .color(t.c.ink_primary),
-                )
+                .child(text(center_label).font(pct_style).color(t.c.ink_primary))
                 .child(text("Boundary").font(t.caption).color(t.c.ink_muted)),
         );
 
@@ -122,11 +147,7 @@ pub fn coverage_visual(pct: u8, boundary_count: usize, total: usize, t: &StudioT
         .gap(6.0)
         .items_center()
         .child(dial_stage)
-        .child(
-            text(format!("{boundary_count} of {total} sandboxed"))
-                .font(t.caption)
-                .color(t.c.ink_secondary),
-        );
+        .child(text(sub_label).font(t.caption).color(t.c.ink_secondary));
 
     el().key("coverage-dial-card")
         .continuous_corners()
@@ -139,7 +160,11 @@ pub fn coverage_visual(pct: u8, boundary_count: usize, total: usize, t: &StudioT
 }
 
 #[must_use]
-pub fn velocity_sparkline(bars: &[(&str, u32, u32, u32)], t: &StudioTheme) -> El {
+pub fn velocity_sparkline(
+    bars: &[(&str, u32, u32, u32)],
+    live_available: bool,
+    t: &StudioTheme,
+) -> El {
     let max_total = bars
         .iter()
         .map(|(_, a, b, c)| a.saturating_add(*b).saturating_add(*c))
@@ -213,11 +238,12 @@ pub fn velocity_sparkline(bars: &[(&str, u32, u32, u32)], t: &StudioTheme) -> El
         }
 
         cols = cols.child(
-            col().grow(1.0).gap(6.0).items_center().child(stack).child(
-                text(day)
-                    .font(t.caption)
-                    .color(t.c.ink_muted),
-            ),
+            col()
+                .grow(1.0)
+                .gap(6.0)
+                .items_center()
+                .child(stack)
+                .child(text(day).font(t.caption).color(t.c.ink_muted)),
         );
     }
 
@@ -229,43 +255,67 @@ pub fn velocity_sparkline(bars: &[(&str, u32, u32, u32)], t: &StudioTheme) -> El
         )
         .child(cols);
 
+    let header_row = if live_available {
+        row()
+            .w_full()
+            .center_y()
+            .gap(10.0)
+            .child(icon(&icons::ACTIVITY, 14.0).color(t.c.ink_muted))
+            .child(
+                text(format!("7-day decision velocity ({total_all})"))
+                    .font(t.body_strong)
+                    .color(t.c.ink_primary),
+            )
+            .child(
+                text(format!("avg {avg_day}/day"))
+                    .font(t.caption)
+                    .color(t.c.ink_muted),
+            )
+            .child(spacer())
+            .child(legend_dot(
+                &format!("Allowed {total_allow}"),
+                t.c.viz_allow_end,
+                t,
+            ))
+            .child(legend_dot(
+                &format!("Ask {total_ask}"),
+                t.c.viz_ask_start,
+                t,
+            ))
+            .child(legend_dot(
+                &format!("Blocked {total_block}"),
+                t.c.viz_block_start,
+                t,
+            ))
+    } else {
+        row()
+            .w_full()
+            .center_y()
+            .gap(10.0)
+            .child(icon(&icons::ACTIVITY, 14.0).color(t.c.ink_muted))
+            .child(
+                text("7-day decision velocity (\u{2014})")
+                    .font(t.body_strong)
+                    .color(t.c.ink_primary),
+            )
+            .child(
+                text("Live daemon unavailable")
+                    .font(t.caption)
+                    .color(t.c.ink_muted),
+            )
+            .child(spacer())
+            .child(
+                text("No live velocity while daemon is offline")
+                    .font(t.caption)
+                    .color(t.c.ink_muted),
+            )
+    };
+
     let inner = col()
         .w_full()
         .padding(16.0)
         .gap(12.0)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(10.0)
-                .child(icon(&icons::ACTIVITY, 14.0).color(t.c.ink_muted))
-                .child(
-                    text(format!("7-day decision velocity ({total_all})"))
-                        .font(t.body_strong)
-                        .color(t.c.ink_primary),
-                )
-                .child(
-                    text(format!("avg {avg_day}/day"))
-                        .font(t.caption)
-                        .color(t.c.ink_muted),
-                )
-                .child(spacer())
-                .child(legend_dot(
-                    &format!("Allowed {total_allow}"),
-                    t.c.viz_allow_end,
-                    t,
-                ))
-                .child(legend_dot(
-                    &format!("Ask {total_ask}"),
-                    t.c.viz_ask_start,
-                    t,
-                ))
-                .child(legend_dot(
-                    &format!("Blocked {total_block}"),
-                    t.c.viz_block_start,
-                    t,
-                )),
-        )
+        .child(header_row)
         .child(plot);
 
     elevated_card("velocity-panel", 12.0, t, inner).w_full()

@@ -85,6 +85,24 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             median_per_dev_day: req_u32(sections, p, "median_per_dev_day")?,
             p95_per_dev_day: req_u32(sections, p, "p95_per_dev_day")?,
             max_opaque_pct: req_f64(sections, p, "max_opaque_pct")?,
+            arm_default_ms: req_u64(sections, p, "arm_default_ms")?,
+            arm_irreversible_ms: req_u64(sections, p, "arm_irreversible_ms")?,
+            user_widening_timelock_s: req_u64(sections, p, "user_widening_timelock_s")?,
+            block_toast_cooldown_s: req_u64(sections, p, "block_toast_cooldown_s")?,
+        },
+        ui: EndpointUiLimits {
+            tray_poll_min_s: req_u64(sections, "endpoint.ui", "tray_poll_min_s")?,
+            tray_poll_max_s: req_u64(sections, "endpoint.ui", "tray_poll_max_s")?,
+            desktop_poll_connected_ms: req_u64(
+                sections,
+                "endpoint.ui",
+                "desktop_poll_connected_ms",
+            )?,
+            desktop_poll_max_backoff_ms: req_u64(
+                sections,
+                "endpoint.ui",
+                "desktop_poll_max_backoff_ms",
+            )?,
         },
         linux_sensor: EndpointLinuxSensorLimits {
             catalogue_file_max_bytes: req_u64(sections, ls, "catalogue_file_max_bytes")?,

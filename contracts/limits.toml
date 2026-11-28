@@ -45,6 +45,16 @@ command_hold_max_ms = 1000
 median_per_dev_day = 3
 p95_per_dev_day = 8
 max_opaque_pct = 2.0
+arm_default_ms = 1000
+arm_irreversible_ms = 2000
+user_widening_timelock_s = 600
+block_toast_cooldown_s = 600
+
+[endpoint.ui]
+tray_poll_min_s = 5
+tray_poll_max_s = 30
+desktop_poll_connected_ms = 2500
+desktop_poll_max_backoff_ms = 30000
 
 [packs]
 essentials_max_kb = 512

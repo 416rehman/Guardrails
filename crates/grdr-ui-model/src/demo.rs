@@ -1,14 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 use grdr_strings::{Locale, MessageKey, lookup, sanitize_untrusted_text};
 
 use crate::{
-    ActivityVm, AgentStatusVm, AppVm, ControlMode, FirstRunVm, HomeVm, InsightTileVm,
-    InstallProfile, ModeLevel, PagingStore, PendingApprovalVm, Preferences, PrivacyVm,
-    ReviewClusterVm, RulePreset, RuleRowVm, RulesVm, Screen, SessionRowVm, SettingsVm, SetupStepVm,
-    ViewState,
+    ActiveGrantVm, ActivityVm, AgentStatusVm, AppVm, ControlMode, DaemonConnectionState,
+    FirstRunVm, HomeVm, InsightTileVm, InstallProfile, ModeLevel, OsKind, PagingStore, PauseState,
+    PendingApprovalVm, Preferences, PrivacyVm, ReviewClusterVm, RulePreset, RuleRowVm, RulesVm,
+    Screen, SessionRowVm, SettingsVm, SetupStepVm, VelocityDayVm, ViewState,
 };
 
 impl AppVm {
-    /// Builds a deterministic populated demo state starting 3 of 6 setup steps ticked.
+    /// Builds a deterministic populated fixture state strictly for UI previews and tests.
     #[must_use]
     pub fn demo() -> Self {
         let locale = Locale::EnUs;
@@ -33,9 +36,14 @@ impl AppVm {
 
         Self {
             screen: Screen::Home,
+            view_state: ViewState::Ready,
+            connection_state: DaemonConnectionState::Connected,
             agent_caller: false,
             preferences: Preferences::default(),
+            pending_widening: None,
             first_run: FirstRunVm {
+                view_state: ViewState::Ready,
+                status_detail: None,
                 selected_profile: InstallProfile::Protected,
                 steps: vec![
                     SetupStepVm {
@@ -71,16 +79,38 @@ impl AppVm {
                     SetupStepVm {
                         id: "stepup-grade".to_owned(),
                         label: "Enable biometric approval".to_owned(),
-                        detail: "Windows Hello / Touch ID / polkit".to_owned(),
+                        detail: if cfg!(windows) {
+                            "Windows Hello confirmation ready".to_owned()
+                        } else if cfg!(target_os = "macos") {
+                            "Touch ID confirmation ready".to_owned()
+                        } else {
+                            "OS polkit confirmation ready".to_owned()
+                        },
                         done: false,
                     },
                 ],
             },
             home: HomeVm {
                 view_state: ViewState::Ready,
+                status_detail: None,
                 install_profile: InstallProfile::Protected,
+                device_os: OsKind::from_os_str(std::env::consts::OS),
+                device_name: "dev-workstation".to_owned(),
+                daemon_version: "0.1.0-preview".to_owned(),
                 summary_line: "Protected, except Cursor: hook not yet proven.".to_owned(),
                 boundary_pct: 50,
+                calls_total: 169,
+                calls_summary: "156 allowed · 8 ask · 5 blocked".to_owned(),
+                velocity_days: vec![
+                    VelocityDayVm { day_label: "Mon".to_owned(), allowed: 18, asked: 1, blocked: 0 },
+                    VelocityDayVm { day_label: "Tue".to_owned(), allowed: 24, asked: 2, blocked: 1 },
+                    VelocityDayVm { day_label: "Wed".to_owned(), allowed: 15, asked: 0, blocked: 0 },
+                    VelocityDayVm { day_label: "Thu".to_owned(), allowed: 31, asked: 2, blocked: 1 },
+                    VelocityDayVm { day_label: "Fri".to_owned(), allowed: 28, asked: 1, blocked: 0 },
+                    VelocityDayVm { day_label: "Sat".to_owned(), allowed: 12, asked: 0, blocked: 0 },
+                    VelocityDayVm { day_label: "Sun".to_owned(), allowed: 28, asked: 2, blocked: 3 },
+                ],
+                health_conditions: Vec::new(),
                 pending_approvals: vec![PendingApprovalVm {
                     id: "apr-demo-01".to_owned(),
                     rule_id: "essentials.cred-store.read".to_owned(),
@@ -89,22 +119,28 @@ impl AppVm {
                     device_name: "dev-workstation".to_owned(),
                     target_quoted: sanitize_untrusted_text("~/.ssh/id_ed25519"),
                     approver_label: lookup(locale, MessageKey::ApproverSelf),
-                    required_grade: "G1".to_owned(),
+                    required_grade: "User presence".to_owned(),
                 }],
                 agents: vec![
                     AgentStatusVm {
                         id: "claude-code".to_owned(),
+                        harness_id: "claude-code".to_owned(),
                         name: "Claude Code".to_owned(),
+                        icon_key: "nav.tester".to_owned(),
                         assurance_level: "AL3".to_owned(),
                         hook_health: "Hooks active (Boundary)".to_owned(),
                         control_mode: ControlMode::Boundary,
+                        active_sessions: 1,
                     },
                     AgentStatusVm {
                         id: "cursor".to_owned(),
+                        harness_id: "cursor".to_owned(),
                         name: "Cursor".to_owned(),
+                        icon_key: "layers".to_owned(),
                         assurance_level: "AL1".to_owned(),
                         hook_health: "Set up, hook not yet proven".to_owned(),
                         control_mode: ControlMode::Request,
+                        active_sessions: 1,
                     },
                 ],
                 tiles: vec![
@@ -127,6 +163,8 @@ impl AppVm {
                 ],
             },
             activity: ActivityVm {
+                view_state: ViewState::Ready,
+                status_detail: None,
                 filter: None,
                 selected_session_id: Some("sess-demo-refactor".to_owned()),
                 inspected_receipt_ref: None,
@@ -174,6 +212,8 @@ impl AppVm {
                 ]),
             },
             rules: RulesVm {
+                view_state: ViewState::Ready,
+                status_detail: None,
                 preset: RulePreset::Recommended,
                 pending_widening_rule_id: None,
                 rules: vec![
@@ -186,6 +226,7 @@ impl AppVm {
                                 .to_owned(),
                         target_pattern: ".claude/, .cursor/, .claude.json".to_owned(),
                         mode: ModeLevel::Block,
+                        floor_mode: ModeLevel::Block,
                         locked: true,
                         effective_note: "Boundary on protected endpoints".to_owned(),
                     },
@@ -198,6 +239,7 @@ impl AppVm {
                                 .to_owned(),
                         target_pattern: "~/.ssh/, ~/.aws/, ~/.gnupg/".to_owned(),
                         mode: ModeLevel::Ask,
+                        floor_mode: ModeLevel::Off,
                         locked: false,
                         effective_note: "Prompts for approval before opening".to_owned(),
                     },
@@ -209,12 +251,15 @@ impl AppVm {
                             .to_owned(),
                         target_pattern: "curl, Invoke-WebRequest, pastebin".to_owned(),
                         mode: ModeLevel::Watch,
+                        floor_mode: ModeLevel::Off,
                         locked: false,
                         effective_note: "Watch mode logs local telemetry".to_owned(),
                     },
                 ],
             },
             privacy: PrivacyVm {
+                view_state: ViewState::Ready,
+                status_detail: None,
                 disclosure_header: lookup(locale, MessageKey::PrivacyNoticeHeader),
                 capture_scope:
                     "Tool arguments stay on this device, and targets are normalized locally."
@@ -223,18 +268,30 @@ impl AppVm {
                 telemetry_destination: "Standalone (zero external telemetry)".to_owned(),
                 managed_org: None,
                 privacy_profile_label: "Standard (individual receipts retained)".to_owned(),
-                legal_hold_count: 1,
+                legal_hold_count: 0,
                 quarterly_disclosures: vec![
-                    "Q4 2026: 1 legal hold active, 0 re-identifications approved, 1 erasure completed"
+                    "Q4 2026: 0 legal holds active, 0 re-identifications approved, 1 erasure completed"
                         .to_owned(),
                     "Retention bounds: 30 days activity, 365 days immutable audit trail"
                         .to_owned(),
                 ],
             },
             settings: SettingsVm {
+                view_state: ViewState::Ready,
+                status_detail: None,
                 install_profile: InstallProfile::Protected,
                 organization_name: None,
                 diagnostic_code: None,
+                active_grants: vec![ActiveGrantVm {
+                    grant_id: "gr-demo-01".to_owned(),
+                    rule_id: "essentials.cred-store.read".to_owned(),
+                    scope_label: "One hour".to_owned(),
+                    target_preview: "~/.ssh/known_hosts".to_owned(),
+                    expires_label: "54m remaining".to_owned(),
+                }],
+                pending_widening: None,
+                pause_state: PauseState::Active,
+                last_sync_label: "demo fixture".to_owned(),
             },
         }
     }

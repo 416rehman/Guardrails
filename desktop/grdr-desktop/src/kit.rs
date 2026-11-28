@@ -1,7 +1,11 @@
-use grdr_ui_model::{AppVm, Intent, ModeLevel, Screen, ThemeChoice, reduce};
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use grdr_ui_model::{AgentStatusVm, Intent, ModeLevel, OsKind, Screen, ThemeChoice};
 use rune::{Color, Cursor, El, TextStyle, col, el, icon, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Divider, IconButton, IconButtonVariant};
 
+pub use crate::app_state::DesktopApp;
 use crate::icons;
 use crate::theme::StudioTheme;
 
@@ -10,69 +14,10 @@ pub use crate::kit_widgets::{
     setup_progress,
 };
 
-const BRAND_MARK_PNG: &[u8] = include_bytes!("../assets/guardrails-mark.png");
-const HERO_WAVE_LIGHT_PNG: &[u8] = include_bytes!("../assets/hero-wave-light.png");
-const HERO_WAVE_DARK_PNG: &[u8] = include_bytes!("../assets/hero-wave-dark.png");
-
-pub struct DesktopApp {
-    pub vm: AppVm,
-    pub last_notice: Option<String>,
-    pub brand_mark: rune::Image,
-    pub hero_wave_light: rune::Image,
-    pub hero_wave_dark: rune::Image,
-    pub sidebar_collapsed: bool,
-}
-
-impl DesktopApp {
-    #[must_use]
-    pub fn new(vm: AppVm) -> Self {
-        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
-        let brand_mark = cache.load(BRAND_MARK_PNG);
-        let hero_wave_light = cache.load(HERO_WAVE_LIGHT_PNG);
-        let hero_wave_dark = cache.load(HERO_WAVE_DARK_PNG);
-        let _ = brand_mark.wait();
-        let _ = hero_wave_light.wait();
-        let _ = hero_wave_dark.wait();
-        Self {
-            vm,
-            last_notice: None,
-            brand_mark,
-            hero_wave_light,
-            hero_wave_dark,
-            sidebar_collapsed: false,
-        }
-    }
-
-    pub fn dispatch(&mut self, intent: Intent) {
-        let effects = reduce(&mut self.vm, intent);
-        for effect in effects {
-            self.last_notice = Some(match effect {
-                grdr_ui_model::Effect::ApplyLocalRuleMode { rule_id, mode } => {
-                    format!("Applied {} mode cleanly to {rule_id}", mode.as_str())
-                }
-                grdr_ui_model::Effect::ProposeWidening {
-                    rule_id,
-                    target_mode,
-                } => format!(
-                    "Approval request queued: widen {rule_id} -> {}",
-                    target_mode.as_str()
-                ),
-                grdr_ui_model::Effect::LaunchApprove { request_id } => {
-                    format!("Opening OS approval prompt for {request_id}")
-                }
-                grdr_ui_model::Effect::OpenWebConsole { route } => {
-                    format!("Opening local console route /{route}")
-                }
-                grdr_ui_model::Effect::InspectWhyCard { reference } => {
-                    format!("Inspecting Why Card for {reference}")
-                }
-                grdr_ui_model::Effect::ApplyReviewDecision { cluster_id, action } => {
-                    format!("Applied review action '{action}' to {cluster_id}")
-                }
-                grdr_ui_model::Effect::NotifyReadOnly { reason } => reason,
-            });
-        }
-    }
+#[derive(Clone, Copy)]
+pub enum ChipSurface {
+    OnCanvas,
+    OnRecessed,
 }
 
 #[must_use]
@@ -86,7 +31,7 @@ pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme) -> El {
             &icons::ACTIVITY,
         ),
         (Screen::Rules, "nav-rules", "Rules", &icons::SHIELD),
-        (Screen::FirstRun, "nav-first-run", "Setup", &icons::LAYERS),
+        (Screen::FirstRun, "nav-first-run", "Setup", &icons::LIST),
         (Screen::Privacy, "nav-privacy", "Privacy", &icons::EYE),
         (
             Screen::Settings,
@@ -122,8 +67,7 @@ pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme) -> El {
         .size(34.0, 34.0)
         .radius(8.0)
         .fill(t.c.brand_tile)
-        .border(1.0, t.c.border_strong)
-        .padding(2.0)
+        .padding(3.0)
         .child(
             el().w_full()
                 .h_full()
@@ -250,17 +194,27 @@ pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme) -> El {
         .child(spacer())
         .child(Divider::horizontal().build(&t.kit));
 
-    let setup_confirmed = app
-        .vm
-        .first_run
-        .steps
-        .iter()
-        .any(|s| s.id == "turn-on-protection" && s.done);
-    let (status_glyph, status_color, status_text) = if setup_confirmed {
+    let setup_confirmed = app.vm.first_run.steps.iter().all(|s| s.done)
+        || (app.vm.home.install_profile == grdr_ui_model::InstallProfile::Protected
+            && app.vm.home.calls_total > 0);
+    let is_offline = matches!(
+        app.vm.home.view_state,
+        grdr_ui_model::ViewState::Unreachable
+            | grdr_ui_model::ViewState::Unavailable
+            | grdr_ui_model::ViewState::Error
+    );
+    let (status_glyph, status_color, status_text) = if app.vm.agent_caller {
+        (&icons::EYE, t.c.ask, "Read-only agent view".to_owned())
+    } else if is_offline {
+        (&icons::SHIELD_ALERT, t.c.block, "Daemon offline".to_owned())
+    } else if setup_confirmed {
         (
             &icons::SHIELD_CHECK,
             t.c.allow,
-            app.vm.tray_vm().surface_state.label(app.vm.preferences.locale),
+            app.vm
+                .tray_vm()
+                .surface_state
+                .label(app.vm.preferences.locale),
         )
     } else {
         (&icons::LAYERS, t.c.ask, "Setup in progress".to_owned())
@@ -304,7 +258,7 @@ pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme) -> El {
 
 #[must_use]
 pub fn primary_button(
-    key: &'static str,
+    key: &str,
     label: &str,
     t: &StudioTheme,
     on_press: impl Fn(&mut DesktopApp) + 'static,
@@ -452,25 +406,40 @@ pub fn mode_pill(mode: ModeLevel, t: &StudioTheme) -> El {
     status_pill_with_icon(mode.as_str(), Some(icons::for_mode(mode)), bg, fg, t)
 }
 
-#[derive(Clone, Copy)]
-pub enum ChipSurface {
-    OnCanvas,
-    OnRecessed,
-}
-
 #[must_use]
-pub fn agent_glyph(name: &str) -> &'static rune::Icon {
-    let lower = name.to_ascii_lowercase();
-    if lower.contains("claude") || lower.contains("codex") || lower.contains("gemini") {
-        &icons::TERMINAL
-    } else {
-        &icons::CPU
+pub fn agent_glyph(icon_key: &str) -> &'static rune::Icon {
+    match icon_key {
+        "nav.tester" | "terminal" => &icons::TERMINAL,
+        "layers" => &icons::LAYERS,
+        "globe" => &icons::GLOBE,
+        "route" => &icons::ROUTE,
+        "hard-drive" => &icons::HARD_DRIVE,
+        "nav.inventory" | "cpu" => &icons::CPU,
+        _ => &icons::CPU,
     }
 }
 
 #[must_use]
+pub fn os_glyph(os: OsKind) -> &'static rune::Icon {
+    match os {
+        OsKind::Windows => &icons::BOX,
+        OsKind::MacOs => &icons::CPU,
+        OsKind::Linux => &icons::TERMINAL,
+        OsKind::Unknown => &icons::HARD_DRIVE,
+    }
+}
+
+#[must_use]
+pub fn agent_glyph_from_list(name: &str, agents: &[AgentStatusVm]) -> &'static rune::Icon {
+    agents
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(name) || a.id.eq_ignore_ascii_case(name))
+        .map_or(&icons::CPU, |a| agent_glyph(&a.icon_key))
+}
+
+#[must_use]
 pub fn entity_link(
-    key: &'static str,
+    key: &str,
     glyph: &'static rune::Icon,
     label: &str,
     t: &StudioTheme,

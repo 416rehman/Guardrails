@@ -1,10 +1,9 @@
-use grdr_ui_model::ThemeChoice;
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use grdr_ui_model::{ContrastMode, ThemeChoice};
 use rune::{Color, TextStyle};
 use rune_kit::{Kit, PaletteSeed, StateColors};
-
-fn hex_color(raw: &str) -> Color {
-    rune::color::hex(raw).unwrap_or(Color::BLACK)
-}
 
 #[derive(Clone, Copy, Debug)]
 pub struct StudioColors {
@@ -62,9 +61,14 @@ pub struct StudioTheme {
     pub metric_num: TextStyle,
 }
 
+fn hex_color(raw: &str) -> Color {
+    rune::color::hex(raw).unwrap_or(Color::BLACK)
+}
+
 #[must_use]
-pub fn build_theme(choice: ThemeChoice) -> StudioTheme {
+pub fn build_theme_with_contrast(choice: ThemeChoice, contrast: ContrastMode) -> StudioTheme {
     let dark = matches!(choice, ThemeChoice::Dark);
+    let high_contrast = matches!(contrast, ContrastMode::High);
     let c = if dark {
         StudioColors {
             canvas: hex_color("#0B0D10"),
@@ -149,6 +153,18 @@ pub fn build_theme(choice: ThemeChoice) -> StudioTheme {
             viz_ask_start: hex_color("#EAB308"),
             viz_block_start: hex_color("#EF4444"),
         }
+    };
+
+    let c = if high_contrast {
+        StudioColors {
+            border_subtle: c.border_strong,
+            border_strong: c.ink_secondary,
+            ink_secondary: c.ink_primary,
+            ink_muted: c.ink_secondary,
+            ..c
+        }
+    } else {
+        c
     };
 
     let mut kit = Kit::from_palette(PaletteSeed {

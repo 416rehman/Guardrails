@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use grdr_ui_model::{
+    AppVm, ContrastMode, DaemonConnectionState, Effect, InstallProfile, Intent, LiveAgentInput,
+    LiveConditionInput, LiveGrantInput, LiveReceiptInput, LiveSyncInput, ModeLevel, MotionMode,
+    NotificationCandidate, NotificationKind, OsKind, RulePreset, RuleRowVm, ViewState,
+    coalesce_notifications, reduce, resolve_agent_icon_key, rollback_failed_effect,
+};
+
+#[test]
+fn offline_and_unreachable_vms_contain_no_demo_numbers() {
+    let vm = AppVm::unreachable(
+        InstallProfile::Protected,
+        OsKind::Windows,
+        "workstation-01".to_owned(),
+        "pipe not found".to_owned(),
+        Vec::new(),
+    );
+    assert_eq!(vm.view_state, ViewState::Unreachable);
+    assert_eq!(vm.connection_state, DaemonConnectionState::Offline);
+    assert_eq!(vm.home.calls_total, 0);
+    assert!(vm.home.pending_approvals.is_empty());
+    assert!(vm.activity.sessions.total() == 0);
+    assert_ne!(vm.home.calls_summary, "156 allowed · 8 Ask");
+}
+
+#[test]
+fn live_hydration_projects_agents_receipts_grants_and_view_states() {
+    let mut vm = AppVm::loading(
+        InstallProfile::Protected,
+        OsKind::MacOs,
+        "mbp-dev".to_owned(),
+    );
+    assert_eq!(vm.view_state, ViewState::Loading);
+
+    let snapshot = LiveSyncInput {
+        install_profile: InstallProfile::Protected,
+        device_os: OsKind::MacOs,
+        device_name: "mbp-dev".to_owned(),
+        daemon_version: "0.2.0".to_owned(),
+        organization_name: Some("Acme Security".to_owned()),
+        kill_switch_active: false,
+        daemon_degraded_reason: None,
+        stale_bundle: false,
+        spool_backlog: 0,
+        uptime_seconds: 120,
+        agents: vec![LiveAgentInput {
+            id: "agent-1".to_owned(),
+            harness_id: "h-cli".to_owned(),
+            display_name: "Terminal Runner".to_owned(),
+            catalogue_kind: "cli".to_owned(),
+            surfaces: vec!["terminal".to_owned()],
+            assurance_level: "AL3".to_owned(),
+            hook_configured: true,
+            sandbox_active: true,
+            active_sessions: 1,
+        }],
+        receipts: vec![
+            LiveReceiptInput {
+                receipt_id: "rcpt-1".to_owned(),
+                reference: "AAA-111".to_owned(),
+                session_id: "sess-live".to_owned(),
+                agent_name: "Terminal Runner".to_owned(),
+                action_class: "file.read".to_owned(),
+                verdict_kind: "step_up".to_owned(),
+                decision_code: "STEP_UP".to_owned(),
+                rule_id: "essentials.cred-store.read".to_owned(),
+                rule_title: "Guard credential stores".to_owned(),
+                target_preview: "sha256:abcdef".to_owned(),
+                day_label: "Mon".to_owned(),
+            },
+            LiveReceiptInput {
+                receipt_id: "rcpt-2".to_owned(),
+                reference: "BBB-222".to_owned(),
+                session_id: "sess-live".to_owned(),
+                agent_name: "Terminal Runner".to_owned(),
+                action_class: "file.write".to_owned(),
+                verdict_kind: "block".to_owned(),
+                decision_code: "BLOCK".to_owned(),
+                rule_id: "essentials.agent-control-files".to_owned(),
+                rule_title: "Protect control files".to_owned(),
+                target_preview: "sha256:123456".to_owned(),
+                day_label: "Mon".to_owned(),
+            },
+        ],
+        grants: vec![LiveGrantInput {
+            grant_id: "gr-live-1".to_owned(),
+            rule_id: "essentials.cred-store.read".to_owned(),
+            scope_label: "One hour".to_owned(),
+            target_preview: "sha256:abcdef".to_owned(),
+            expires_label: "42m left".to_owned(),
+        }],
+        rules: vec![RuleRowVm {
+            id: "essentials.cred-store.read".to_owned(),
+            pack_id: "grdr.essentials".to_owned(),
+            title: "Guard credential stores".to_owned(),
+            description: "Prompt before secret reads".to_owned(),
+            target_pattern: "~/.ssh/".to_owned(),
+            mode: ModeLevel::Ask,
+            floor_mode: ModeLevel::Off,
+            locked: false,
+            effective_note: "Live".to_owned(),
+        }],
+        conditions: vec![LiveConditionInput {
+            code: "hook-verified".to_owned(),
+            severity: "info".to_owned(),
+            summary: "Hook channel active".to_owned(),
+            remediation: "No action needed".to_owned(),
+        }],
+        last_sync_label: "just now".to_owned(),
+    };
+
+    let effects = reduce(&mut vm, Intent::ApplyLiveSnapshot(Box::new(snapshot)));
+    assert!(effects.is_empty());
+    assert_eq!(vm.view_state, ViewState::Ready);
+    assert_eq!(vm.home.calls_total, 2);
+    assert_eq!(vm.home.boundary_pct, 100);
+    assert_eq!(vm.home.pending_approvals.len(), 1);
+    assert_eq!(vm.settings.active_grants.len(), 1);
+    assert_eq!(vm.tray_vm().pending_count, 1);
+    assert_eq!(vm.first_run.view_state, ViewState::Ready);
+    assert_eq!(vm.activity.view_state, ViewState::Ready);
+    assert_eq!(vm.rules.view_state, ViewState::Ready);
+    assert_eq!(vm.privacy.view_state, ViewState::Ready);
+    assert_eq!(vm.settings.view_state, ViewState::Ready);
+}
+
+#[test]
+fn notifications_coalesce_and_suppress_prompt_duplicates_and_p8_content() {
+    let items = vec![
+        NotificationCandidate {
+            rule_id: "essentials.cred-store.read".to_owned(),
+            target_digest: "sha256:deadbeef".to_owned(),
+            session_id: "sess-1".to_owned(),
+            kind: NotificationKind::ApprovalWaiting,
+            reference: "R-1".to_owned(),
+            is_shown_in_prompt: false,
+            rule_title: "Guard credentials".to_owned(),
+        },
+        NotificationCandidate {
+            rule_id: "essentials.cred-store.read".to_owned(),
+            target_digest: "sha256:deadbeef".to_owned(),
+            session_id: "sess-1".to_owned(),
+            kind: NotificationKind::ApprovalWaiting,
+            reference: "R-2".to_owned(),
+            is_shown_in_prompt: false,
+            rule_title: "Guard credentials".to_owned(),
+        },
+        NotificationCandidate {
+            rule_id: "essentials.cred-store.read".to_owned(),
+            target_digest: "sha256:cafebabe".to_owned(),
+            session_id: "sess-1".to_owned(),
+            kind: NotificationKind::ApprovalWaiting,
+            reference: "R-3".to_owned(),
+            is_shown_in_prompt: true,
+            rule_title: "Guard credentials".to_owned(),
+        },
+    ];
+    let coalesced = coalesce_notifications(&items);
+    assert_eq!(coalesced.len(), 1);
+    assert_eq!(coalesced[0].count, 2);
+    assert_eq!(coalesced[0].deep_link, "grdr://approval/R-1");
+}
+
+#[test]
+fn accessibility_and_catalogue_icon_resolution_work_without_hardcoded_vendors() {
+    let mut vm = AppVm::demo();
+    let _ = reduce(&mut vm, Intent::ToggleContrast);
+    let _ = reduce(&mut vm, Intent::ToggleMotion);
+    assert_eq!(vm.preferences.contrast, ContrastMode::High);
+    assert_eq!(vm.preferences.motion, MotionMode::Reduced);
+
+    assert_eq!(
+        resolve_agent_icon_key("cli", &["terminal".to_owned()]),
+        "nav.tester"
+    );
+    assert_eq!(
+        resolve_agent_icon_key("ide", &["editor".to_owned()]),
+        "layers"
+    );
+    assert_eq!(
+        resolve_agent_icon_key("cloud", &["browser".to_owned()]),
+        "globe"
+    );
+
+    let kill_eff = reduce(&mut vm, Intent::TriggerPauseProtection);
+    assert!(matches!(
+        kill_eff.as_slice(),
+        [Effect::ProposeWidening { .. }]
+    ));
+
+    let confirm_kill = reduce(&mut vm, Intent::ConfirmPauseProtection);
+    assert!(matches!(
+        confirm_kill.as_slice(),
+        [Effect::ConfirmWideningStepUp {
+            target_id,
+            target_value,
+        }] if target_id == "protection.pause" && target_value == "pause"
+    ));
+
+    let unreachable = reduce(
+        &mut vm,
+        Intent::MarkUnreachable {
+            reason: "GRDR-IPC-0001: pipe unavailable".to_owned(),
+            discovered_agents: Vec::new(),
+        },
+    );
+    assert!(unreachable.is_empty());
+    assert_eq!(vm.home.view_state, ViewState::Unreachable);
+    assert_eq!(vm.activity.view_state, ViewState::Unreachable);
+    assert_eq!(vm.rules.view_state, ViewState::Unreachable);
+    assert_eq!(vm.privacy.view_state, ViewState::Unreachable);
+    assert_eq!(vm.first_run.view_state, ViewState::Unreachable);
+    assert_eq!(vm.home.tiles[0].metric, "Unavailable");
+    assert_eq!(vm.home.tiles[1].metric, "Could not check");
+}
+
+#[test]
+fn rollback_failed_effect_restores_optimistic_rule_mode_and_grant() {
+    let mut vm = AppVm::demo();
+    let prev = vm.clone();
+    let effects = reduce(
+        &mut vm,
+        Intent::SetRuleMode {
+            rule_id: "essentials.cred-store.read".to_owned(),
+            next_mode: ModeLevel::Block,
+        },
+    );
+    assert_eq!(effects.len(), 1);
+    assert_eq!(
+        vm.rules
+            .rules
+            .iter()
+            .find(|r| r.id == "essentials.cred-store.read")
+            .expect("rule")
+            .mode,
+        ModeLevel::Block
+    );
+    rollback_failed_effect(&mut vm, &effects[0], &prev);
+    assert_eq!(
+        vm.rules
+            .rules
+            .iter()
+            .find(|r| r.id == "essentials.cred-store.read")
+            .expect("rule")
+            .mode,
+        ModeLevel::Ask
+    );
+
+    let grant_id = vm.settings.active_grants[0].grant_id.clone();
+    let prev2 = vm.clone();
+    let g_effects = reduce(&mut vm, Intent::RevokeGrant { grant_id });
+    assert!(vm.settings.active_grants.is_empty());
+    rollback_failed_effect(&mut vm, &g_effects[0], &prev2);
+    assert_eq!(vm.settings.active_grants.len(), 1);
+
+    let prev3 = vm.clone();
+    let preset_effects = reduce(&mut vm, Intent::SelectRulePreset(RulePreset::Stricter));
+    assert_eq!(preset_effects.len(), 2);
+    assert_eq!(vm.rules.preset, RulePreset::Stricter);
+    rollback_failed_effect(&mut vm, &preset_effects[1], &prev3);
+    assert_eq!(vm.rules.preset, RulePreset::Recommended);
+    let failed_rule = match &preset_effects[1] {
+        Effect::ApplyLocalRuleMode { rule_id, .. } => rule_id.clone(),
+        other => panic!("unexpected effect: {other:?}"),
+    };
+    assert_eq!(
+        vm.rules
+            .rules
+            .iter()
+            .find(|r| r.id == failed_rule)
+            .expect("rule")
+            .mode,
+        prev3
+            .rules
+            .rules
+            .iter()
+            .find(|r| r.id == failed_rule)
+            .expect("prev rule")
+            .mode
+    );
+
+    let mut first_run_vm = AppVm::demo();
+    first_run_vm.home.install_profile = InstallProfile::User;
+    first_run_vm.first_run.selected_profile = InstallProfile::Protected;
+    let prev_fr = first_run_vm.clone();
+    let fr_effects = reduce(&mut first_run_vm, Intent::ConfirmProtection);
+    assert!(
+        first_run_vm
+            .first_run
+            .steps
+            .iter()
+            .find(|s| s.id == "turn-on-protection")
+            .expect("step")
+            .done
+    );
+    rollback_failed_effect(&mut first_run_vm, &fr_effects[0], &prev_fr);
+    assert_eq!(
+        first_run_vm
+            .first_run
+            .steps
+            .iter()
+            .find(|s| s.id == "turn-on-protection")
+            .expect("step")
+            .done,
+        prev_fr
+            .first_run
+            .steps
+            .iter()
+            .find(|s| s.id == "turn-on-protection")
+            .expect("prev step")
+            .done
+    );
+}

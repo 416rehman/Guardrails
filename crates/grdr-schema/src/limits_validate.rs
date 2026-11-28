@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use crate::limits_parse::validate_broker;
 use crate::limits_types::{
-    EndpointLimits, LIMITS_SCHEMA_V1ALPHA1, LimitsConfig, LimitsError, PackLimits, RetryLimits,
-    ServerLimits, UplinkLimits,
+    BrokerLimits, EndpointLimits, LIMITS_SCHEMA_V1ALPHA1, LimitsConfig, LimitsError, PackLimits,
+    RetryLimits, ServerLimits, UplinkLimits,
 };
 
 pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
@@ -119,6 +118,48 @@ fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> {
     ensure_positive_u64(
         "endpoint.ipc.command_hold_max_ms",
         ep.ipc.command_hold_max_ms,
+    )?;
+    for (k, v) in [
+        ("endpoint.prompts.arm_default_ms", ep.prompts.arm_default_ms),
+        (
+            "endpoint.prompts.arm_irreversible_ms",
+            ep.prompts.arm_irreversible_ms,
+        ),
+        (
+            "endpoint.prompts.user_widening_timelock_s",
+            ep.prompts.user_widening_timelock_s,
+        ),
+        (
+            "endpoint.prompts.block_toast_cooldown_s",
+            ep.prompts.block_toast_cooldown_s,
+        ),
+        ("endpoint.ui.tray_poll_min_s", ep.ui.tray_poll_min_s),
+        ("endpoint.ui.tray_poll_max_s", ep.ui.tray_poll_max_s),
+        (
+            "endpoint.ui.desktop_poll_connected_ms",
+            ep.ui.desktop_poll_connected_ms,
+        ),
+        (
+            "endpoint.ui.desktop_poll_max_backoff_ms",
+            ep.ui.desktop_poll_max_backoff_ms,
+        ),
+    ] {
+        ensure_positive_u64(k, v)?;
+    }
+    ensure_le(
+        "endpoint.prompts.arm_default_ms",
+        ep.prompts.arm_default_ms,
+        ep.prompts.arm_irreversible_ms,
+    )?;
+    ensure_le(
+        "endpoint.ui.tray_poll_min_s",
+        ep.ui.tray_poll_min_s,
+        ep.ui.tray_poll_max_s,
+    )?;
+    ensure_le(
+        "endpoint.ui.desktop_poll_connected_ms",
+        ep.ui.desktop_poll_connected_ms,
+        ep.ui.desktop_poll_max_backoff_ms,
     )?;
     for (k, v) in [
         (
@@ -348,6 +389,34 @@ fn ensure_positive_u64(key: &str, value: u64) -> Result<(), LimitsError> {
 fn ensure_le(key: &str, low: u64, high: u64) -> Result<(), LimitsError> {
     if low > high {
         return Err(bound_err(key, &format!("{low} exceeds upper bound {high}")));
+    }
+    Ok(())
+}
+
+fn validate_broker(b: &BrokerLimits) -> Result<(), LimitsError> {
+    if b.max_worker_threads == 0 || b.max_worker_threads > 64 {
+        return Err(LimitsError::InvalidBound {
+            key: "broker.max_worker_threads".to_string(),
+            reason: "must be in 1..=64".to_string(),
+        });
+    }
+    let cb = &b.circuit_breaker;
+    if cb.consecutive_failures == 0
+        || cb.window_ms == 0
+        || cb.min_calls == 0
+        || cb.cooldown_ms == 0
+        || cb.max_outcomes == 0
+    {
+        return Err(LimitsError::InvalidBound {
+            key: "broker.circuit_breaker".to_string(),
+            reason: "circuit breaker thresholds and capacities must be > 0".to_string(),
+        });
+    }
+    if cb.error_rate_bp > 10_000 {
+        return Err(LimitsError::InvalidBound {
+            key: "broker.circuit_breaker.error_rate_bp".to_string(),
+            reason: "must be <= 10000".to_string(),
+        });
     }
     Ok(())
 }

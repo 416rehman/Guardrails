@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 use rune::{El, col, icon, row, spacer, text};
 
 use crate::icons;
@@ -9,7 +12,11 @@ use crate::viz::{elevated_card, flow_connector, flow_stage_node};
 pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
     let vm = &app.vm.privacy;
     let rows = [
-        ("Privacy regime", vm.privacy_profile_label.clone(), &icons::SHIELD_CHECK),
+        (
+            "Privacy regime",
+            vm.privacy_profile_label.clone(),
+            &icons::SHIELD_CHECK,
+        ),
         ("Capture level", vm.capture_scope.clone(), &icons::EYE),
         (
             "Local retention",
@@ -18,7 +25,11 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         ),
         (
             "Active legal holds",
-            format!("{} active (two-approver quorum)", vm.legal_hold_count),
+            if vm.managed_org.is_some() {
+                format!("{} active (two-approver quorum)", vm.legal_hold_count)
+            } else {
+                format!("{} active (standalone endpoint)", vm.legal_hold_count)
+            },
             &icons::LOCK,
         ),
         (
@@ -35,6 +46,26 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         ),
     ];
 
+    let agent_summary = if app.vm.home.agents.is_empty() {
+        "Local coding agents".to_owned()
+    } else {
+        let names: Vec<&str> = app
+            .vm
+            .home
+            .agents
+            .iter()
+            .take(2)
+            .map(|a| a.name.as_str())
+            .collect();
+        let extra = app.vm.home.agents.len().saturating_sub(names.len());
+        let joined = names.join(", ");
+        if extra > 0 {
+            format!("{joined} (+{extra} more)")
+        } else {
+            joined
+        }
+    };
+
     let data_flow = elevated_card(
         "privacy-flow-stage",
         12.0,
@@ -48,7 +79,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
             .child(flow_stage_node(
                 &icons::TERMINAL,
                 "1. Agent calls",
-                "Claude Code, Cursor, Codex",
+                &agent_summary,
                 t.c.ink_primary,
                 t,
             ))
@@ -72,7 +103,19 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
             .child(flow_stage_node(
                 &icons::CIRCLE_OFF,
                 "4. External egress",
-                "0 bytes uploaded",
+                if matches!(
+                    vm.view_state,
+                    grdr_ui_model::ViewState::Loading
+                        | grdr_ui_model::ViewState::Unreachable
+                        | grdr_ui_model::ViewState::Unavailable
+                        | grdr_ui_model::ViewState::Error
+                ) {
+                    "Local-only while daemon offline"
+                } else if vm.managed_org.is_some() {
+                    "Org audit summaries only"
+                } else {
+                    "Local-only (standalone)"
+                },
                 t.c.ink_secondary,
                 t,
             )),
@@ -148,7 +191,11 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         .child(table)
         .child(ledger_header(
             "Quarterly disclosure",
-            "Dual-approver legal holds and unmasks",
+            if vm.managed_org.is_some() {
+                "Dual-approver legal holds and unmasks"
+            } else {
+                "Standalone local transparency"
+            },
             t,
         ))
         .child(elevated_card("privacy-disclosure-card", 10.0, t, disclosure_card_body).w_full())

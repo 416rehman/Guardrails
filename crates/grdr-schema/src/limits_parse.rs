@@ -58,7 +58,24 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ),
     (
         "endpoint.prompts",
-        &["median_per_dev_day", "p95_per_dev_day", "max_opaque_pct"],
+        &[
+            "median_per_dev_day",
+            "p95_per_dev_day",
+            "max_opaque_pct",
+            "arm_default_ms",
+            "arm_irreversible_ms",
+            "user_widening_timelock_s",
+            "block_toast_cooldown_s",
+        ],
+    ),
+    (
+        "endpoint.ui",
+        &[
+            "tray_poll_min_s",
+            "tray_poll_max_s",
+            "desktop_poll_connected_ms",
+            "desktop_poll_max_backoff_ms",
+        ],
     ),
     (
         "endpoint.linux_sensor",
@@ -474,32 +491,4 @@ pub(crate) fn parse_broker(sections: &SectionMap<'_>) -> Result<BrokerLimits, Li
             max_outcomes: req_usize(sections, s, "max_outcomes")?,
         },
     })
-}
-
-pub(crate) fn validate_broker(b: &BrokerLimits) -> Result<(), LimitsError> {
-    if b.max_worker_threads == 0 || b.max_worker_threads > 64 {
-        return Err(LimitsError::InvalidBound {
-            key: "broker.max_worker_threads".to_string(),
-            reason: "must be in 1..=64".to_string(),
-        });
-    }
-    let cb = &b.circuit_breaker;
-    if cb.consecutive_failures == 0
-        || cb.window_ms == 0
-        || cb.min_calls == 0
-        || cb.cooldown_ms == 0
-        || cb.max_outcomes == 0
-    {
-        return Err(LimitsError::InvalidBound {
-            key: "broker.circuit_breaker".to_string(),
-            reason: "circuit breaker thresholds and capacities must be > 0".to_string(),
-        });
-    }
-    if cb.error_rate_bp > 10_000 {
-        return Err(LimitsError::InvalidBound {
-            key: "broker.circuit_breaker.error_rate_bp".to_string(),
-            reason: "must be <= 10000".to_string(),
-        });
-    }
-    Ok(())
 }

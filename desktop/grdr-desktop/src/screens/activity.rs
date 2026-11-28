@@ -1,10 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 use grdr_ui_model::{Intent, Screen};
 use rune::{El, col, el, icon, row, spacer, text};
 
 use crate::icons;
 use crate::kit::{
-    ChipSurface, DesktopApp, agent_glyph, entity_link, ledger_header, primary_button, quoted_box,
-    quoted_chip, secondary_button, status_pill, status_pill_with_icon,
+    ChipSurface, DesktopApp, agent_glyph_from_list, entity_link, ledger_header, os_glyph,
+    primary_button, quoted_box, quoted_chip, secondary_button, status_pill, status_pill_with_icon,
 };
 use crate::theme::StudioTheme;
 use crate::viz::{attention_card, elevated_card};
@@ -14,11 +17,22 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
     let vm = &app.vm.activity;
     let rows = vm.sessions.current_page();
 
+    let agents = &app.vm.home.agents;
+    let device_os = app.vm.home.device_os;
+
     let mut sessions_col = col().w_full().gap(6.0).child(ledger_header(
         "Recorded sessions",
         &format!("{} active", rows.len()),
         t,
     ));
+
+    if rows.is_empty() {
+        sessions_col = sessions_col.child(
+            text("No recorded agent sessions match the current daemon state yet.")
+                .font(t.body)
+                .color(t.c.ink_secondary),
+        );
+    }
 
     for sess in &rows {
         let sess_id = sess.id.clone();
@@ -28,7 +42,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         } else {
             t.c.canvas
         };
-        let glyph = agent_glyph(&sess.agent_name);
+        let glyph = agent_glyph_from_list(&sess.agent_name, agents);
         let verdict_pill = if sess.blocked_count > 0 {
             status_pill_with_icon(
                 &format!("{} blocked", sess.blocked_count),
@@ -97,7 +111,12 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
     if let Some(ref_code) = &vm.inspected_receipt_ref {
         card_section = card_section
             .child(ledger_header("Why explanation", ref_code, t))
-            .child(super::why_card::render_why_panel(ref_code, vm, selected_session, t));
+            .child(super::why_card::render_why_panel(
+                ref_code,
+                vm,
+                selected_session,
+                t,
+            ));
     } else if let Some(sess) = selected_session {
         if let Some(card) = &sess.block_card {
             let card_body = col()
@@ -130,7 +149,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                         .center_y()
                         .child(entity_link(
                             "act-card-agent",
-                            agent_glyph(&sess.agent_name),
+                            agent_glyph_from_list(&sess.agent_name, agents),
                             &sess.agent_name,
                             t,
                             |s| s.dispatch(Intent::Navigate(Screen::Home)),
@@ -138,8 +157,8 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                         .child(text("on").font(t.caption).color(t.c.ink_muted))
                         .child(entity_link(
                             "act-card-device",
-                            &icons::HARD_DRIVE,
-                            &sess.device_name,
+                            os_glyph(device_os),
+                            &format!("{} ({})", sess.device_name, device_os.label()),
                             t,
                             |s| s.dispatch(Intent::Navigate(Screen::Settings)),
                         ))
@@ -152,7 +171,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                             |s| s.dispatch(Intent::Navigate(Screen::Rules)),
                         )),
                 )
-                .child(quoted_chip(&card.target_quoted, ChipSurface::OnRecessed, t))
+                .child(row().child(quoted_chip(&card.target_quoted, ChipSurface::OnRecessed, t)))
                 .child(
                     text(&card.reason)
                         .font(t.body)
@@ -165,7 +184,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                         .w_full()
                         .gap(4.0)
                         .child(
-                            text("What the agent was told (max 600 chars)")
+                            text("What the agent was told")
                                 .font(t.caption)
                                 .color(t.c.ink_secondary),
                         )
@@ -187,9 +206,14 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                                 s.dispatch(Intent::DismissWhyCard);
                             })
                         } else {
-                            secondary_button("why-open-btn", "Why?", t, |s| {
+                            let card_ref = vm
+                                .review_clusters
+                                .iter()
+                                .find(|c| c.rule_id == card.rule_id)
+                                .map_or_else(|| sess.id.clone(), |c| c.receipt_ref.clone());
+                            secondary_button("why-open-btn", "Why?", t, move |s| {
                                 s.dispatch(Intent::InspectReceipt {
-                                    reference: "8F2KQ-M41TZW".to_owned(),
+                                    reference: card_ref.clone(),
                                 });
                             })
                         })
@@ -233,7 +257,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                         .center_y()
                         .child(entity_link(
                             "act-detail-agent",
-                            agent_glyph(&sess.agent_name),
+                            agent_glyph_from_list(&sess.agent_name, agents),
                             &sess.agent_name,
                             t,
                             |s| s.dispatch(Intent::Navigate(Screen::Home)),
@@ -241,14 +265,14 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                         .child(text("on").font(t.caption).color(t.c.ink_muted))
                         .child(entity_link(
                             "act-detail-device",
-                            &icons::HARD_DRIVE,
-                            &sess.device_name,
+                            os_glyph(device_os),
+                            &format!("{} ({})", sess.device_name, device_os.label()),
                             t,
                             |s| s.dispatch(Intent::Navigate(Screen::Settings)),
                         ))
                         .child(text("·").font(t.caption).color(t.c.ink_muted))
                         .child(
-                            text(format!("{} (0 blocked)", sess.verdict_summary))
+                            text(&sess.verdict_summary)
                                 .font(t.caption)
                                 .color(t.c.ink_secondary),
                         ),
@@ -276,9 +300,11 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         &format!("{open_clusters} open"),
         t,
     ));
-    for cluster in &vm.review_clusters {
+    for (idx, cluster) in vm.review_clusters.iter().enumerate() {
         let cluster_id = cluster.id.clone();
         let why_ref = cluster.receipt_ref.clone();
+        let why_key = format!("cluster-why-btn-{idx}");
+        let suppress_key = format!("cluster-suppress-btn-{idx}");
         let (pill_bg, pill_fg) = if cluster.bucket_label == "Worth a look" {
             (t.c.ask_bg, t.c.ask)
         } else {
@@ -309,7 +335,11 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                             row()
                                 .gap(6.0)
                                 .center_y()
-                                .child(quoted_chip(&cluster.target_preview, ChipSurface::OnCanvas, t))
+                                .child(quoted_chip(
+                                    &cluster.target_preview,
+                                    ChipSurface::OnCanvas,
+                                    t,
+                                ))
                                 .child(
                                     text(if cluster.occurrence_count == 1 {
                                         "1 hit".to_owned()
@@ -321,7 +351,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                                 ),
                         ),
                 )
-                .child(secondary_button("cluster-why-btn", "Why?", t, move |s| {
+                .child(secondary_button(&why_key, "Why?", t, move |s| {
                     s.dispatch(Intent::InspectReceipt {
                         reference: why_ref.clone(),
                     });
@@ -329,7 +359,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                 .child(if cluster.decided {
                     status_pill("Triaged", t.c.allow_bg, t.c.allow, t)
                 } else {
-                    secondary_button("cluster-suppress-btn", "Suppress", t, move |s| {
+                    secondary_button(&suppress_key, "Suppress", t, move |s| {
                         s.dispatch(Intent::TriageReviewCluster {
                             cluster_id: cluster_id.clone(),
                             action: "suppress".to_owned(),
