@@ -518,9 +518,15 @@ mod tests {
             B64_STD.encode(*srv_sig),
             "3HO6Qt1M4MKJrmlKaoOqLAI0/0TV0HZe7J9H3MBtSOg="
         );
+        let nfkc_input: String = std::iter::once(0x212Bu32)
+            .filter_map(char::from_u32)
+            .collect();
+        let expected_nfkc: String = std::iter::once(0x00C5u32)
+            .filter_map(char::from_u32)
+            .collect();
         assert_eq!(
-            normalize_scram_password("\u{212B}").unwrap().as_str(),
-            "\u{00C5}"
+            normalize_scram_password(&nfkc_input).unwrap().as_str(),
+            expected_nfkc.as_str()
         );
         assert!(verify_scram_server_final("v=abc=\0", &srv_sig).is_err());
 

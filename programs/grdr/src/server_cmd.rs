@@ -1780,7 +1780,7 @@ mod tests {
         let ssl_only_ok = probe_certs_with_ssl_test(&[], Some(&ca_file), now_s);
         assert!(
             !ssl_only_ok.is_empty() && ssl_only_ok.iter().all(|c| c.outcome == CheckOutcome::Pass),
-            "expected standalone valid SSL_CERT_FILE to pass: {ssl_only_ok:?}"
+            "expected standalone valid SSL_CERT_FILE to pass"
         );
 
         let leaf_only_pki = make_test_pki(now_s, 60, [127, 0, 0, 1], "localhost", true);
@@ -1907,7 +1907,7 @@ mod tests {
                 checks
                     .iter()
                     .any(|c| c.id.as_deref() == Some("PF-09") && c.outcome == CheckOutcome::Fail),
-                "expected standalone SSL_CERT_FILE failure for {}: {checks:?}",
+                "expected standalone SSL_CERT_FILE failure for {}",
                 bad_ssl_file.display()
             );
             assert!(
@@ -1944,7 +1944,7 @@ mod tests {
         assert!(
             !split_checks.is_empty()
                 && split_checks.iter().all(|c| c.outcome == CheckOutcome::Pass),
-            "expected split SSL_CERT_FILE root+intermediate to verify --cert-file leaf: {split_checks:?}"
+            "expected split SSL_CERT_FILE root+intermediate to verify --cert-file leaf"
         );
 
         for bad_cert_file in [
@@ -1974,7 +1974,7 @@ mod tests {
                 checks
                     .iter()
                     .any(|c| c.id.as_deref() == Some("PF-09") && c.outcome == CheckOutcome::Fail),
-                "expected CA constraint failure for {}: {checks:?}",
+                "expected CA constraint failure for {}",
                 constraint_bad.display()
             );
         }
@@ -1994,7 +1994,7 @@ mod tests {
             assert!(
                 !link_checks.is_empty()
                     && link_checks.iter().all(|c| c.outcome == CheckOutcome::Pass),
-                "expected symlinked SSL_CERT_FILE to verify fullchain: {link_checks:?}"
+                "expected symlinked SSL_CERT_FILE to verify fullchain"
             );
 
             // Direct --cert symlink must remain strictly refused.
@@ -2103,7 +2103,7 @@ mod tests {
                     )
                 };
 
-                let mut salt = [0u8; 16];
+                let mut salt = uuid::Uuid::now_v7().into_bytes();
                 fill_random(&mut salt).unwrap();
                 let mut snonce = [0u8; 12];
                 fill_random(&mut snonce).unwrap();
