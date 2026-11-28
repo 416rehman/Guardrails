@@ -195,7 +195,7 @@ test('stripMarkdownCodeAndComments and URL hostname check ignore code/comments a
     );
     const errs = checkVocabularyAndHygiene(dir);
     assert.ok(errs.some((e) => e.includes('unescaped \'<\' outside code block')));
-    assert.ok(errs.some((e) => e.includes('fonts.googleapis.com')));
+    assert.ok(errs.some((e) => e.includes('Third-party CDN/analytics URLs are forbidden')));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
