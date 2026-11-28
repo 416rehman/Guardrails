@@ -50,6 +50,25 @@
     "pinned_updater",
     "certificate_transparency"
   ],
+  "caller_program_rules": [
+    { "pattern": "chrome", "match_mode": "exact", "caller_class": "browser_managed" },
+    { "pattern": "chromium", "match_mode": "exact", "caller_class": "browser_managed" },
+    { "pattern": "firefox", "match_mode": "exact", "caller_class": "browser_managed" },
+    { "pattern": "safari", "match_mode": "exact", "caller_class": "browser_managed" },
+    { "pattern": "msedge", "match_mode": "exact", "caller_class": "browser_managed" },
+    { "pattern": "brave", "match_mode": "exact", "caller_class": "browser_managed" },
+    { "pattern": "arc", "match_mode": "exact", "caller_class": "browser_managed" },
+    { "pattern": "grdr-updater", "match_mode": "exact", "caller_class": "pinned_updater" },
+    { "pattern": "softwareupdate", "match_mode": "exact", "caller_class": "pinned_updater" },
+    { "pattern": "softwareupdated", "match_mode": "exact", "caller_class": "pinned_updater" },
+    { "pattern": "googleupdate", "match_mode": "exact", "caller_class": "pinned_updater" },
+    { "pattern": "omahaupdate", "match_mode": "exact", "caller_class": "pinned_updater" },
+    { "pattern": "sparkle", "match_mode": "exact", "caller_class": "pinned_updater" }
+  ],
+  "ech_policy": {
+    "protected": "reject_when_mitm_required",
+    "default": "passthrough_on_ech"
+  },
   "intercept_eligible_hosts": [
     { "host_suffix": "api.anthropic.com", "provider_family": "anthropic_messages", "route_kind": "llm" },
     { "host_suffix": "api.openai.com", "provider_family": "openai_chat", "route_kind": "llm" },

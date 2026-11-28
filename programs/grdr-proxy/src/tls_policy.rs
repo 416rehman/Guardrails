@@ -46,11 +46,54 @@ pub struct InterceptEligibleHost {
     pub route_kind: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallerProgramMatchMode {
+    Exact,
+    Contains,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallerClass {
+    ManagedAgent,
+    BrowserManaged,
+    OsSystem,
+    PinnedUpdater,
+    CertificateTransparency,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EchPolicy {
+    PassthroughOnEch,
+    RejectWhenMitmRequired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallerProgramRule {
+    pub pattern: String,
+    pub match_mode: CallerProgramMatchMode,
+    pub caller_class: CallerClass,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileEchConfig {
+    #[serde(default = "default_protected_ech")]
+    pub protected: EchPolicy,
+    #[serde(default = "default_passthrough_ech")]
+    pub default: EchPolicy,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SwgCoexistenceManifest {
     pub schema_version: u32,
     pub swg_products: Vec<SwgProductRule>,
     pub excluded_caller_classes: Vec<String>,
+    #[serde(default)]
+    pub caller_program_rules: Vec<CallerProgramRule>,
+    #[serde(default)]
+    pub ech_policy: ProfileEchConfig,
     pub intercept_eligible_hosts: Vec<InterceptEligibleHost>,
     pub bypass_pinned_hosts: Vec<String>,
 }
@@ -60,15 +103,6 @@ pub struct SwgDetectionResult {
     pub detected_product_id: Option<String>,
     pub stand_down_required: bool,
     pub reason: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CallerClass {
-    ManagedAgent,
-    BrowserManaged,
-    OsSystem,
-    PinnedUpdater,
-    CertificateTransparency,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,12 +121,6 @@ pub enum PinningHealth {
 pub enum SwgOverrideMode {
     RespectStandDown,
     ExplicitOverride,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EchPolicy {
-    PassthroughOnEch,
-    RejectWhenMitmRequired,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +165,23 @@ pub enum MitmRoutingDecision {
     Deny(MitmDenyReason, String),
 }
 
+impl Default for ProfileEchConfig {
+    fn default() -> Self {
+        Self {
+            protected: default_protected_ech(),
+            default: default_passthrough_ech(),
+        }
+    }
+}
+
+fn default_protected_ech() -> EchPolicy {
+    EchPolicy::RejectWhenMitmRequired
+}
+
+fn default_passthrough_ech() -> EchPolicy {
+    EchPolicy::PassthroughOnEch
+}
+
 impl CallerClass {
     #[must_use]
     pub const fn as_manifest_key(self) -> &'static str {
@@ -146,6 +191,38 @@ impl CallerClass {
             Self::OsSystem => "os_system",
             Self::PinnedUpdater => "pinned_updater",
             Self::CertificateTransparency => "certificate_transparency",
+        }
+    }
+}
+
+impl SwgCoexistenceManifest {
+    #[must_use]
+    pub fn classify_caller_program(&self, program: &str) -> CallerClass {
+        let lower = program.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return CallerClass::ManagedAgent;
+        }
+        for rule in &self.caller_program_rules {
+            let pat = rule.pattern.trim().to_ascii_lowercase();
+            if pat.is_empty() {
+                continue;
+            }
+            let matched = match rule.match_mode {
+                CallerProgramMatchMode::Exact => lower == pat,
+                CallerProgramMatchMode::Contains => lower.contains(&pat),
+            };
+            if matched {
+                return rule.caller_class;
+            }
+        }
+        CallerClass::ManagedAgent
+    }
+
+    #[must_use]
+    pub const fn ech_policy_for_profile(&self, profile: Profile) -> EchPolicy {
+        match profile {
+            Profile::Protected => self.ech_policy.protected,
+            Profile::User | Profile::Inherited => self.ech_policy.default,
         }
     }
 }
@@ -261,7 +338,7 @@ pub fn evaluate_selective_mitm_policy(
 ) -> MitmRoutingDecision {
     let connect_lower = input.connect_host.trim().to_ascii_lowercase();
 
-    // Reject SNI mismatch before any passthrough rule can apply.
+    // Reject SNI mismatch and unencrypted plaintext on intercept-eligible LLM hosts BEFORE bypasses.
     if let Some(hello) = input.client_hello.as_ref()
         && let Some(sni) = hello.sni_host.as_deref()
         && !sni.eq_ignore_ascii_case(&connect_lower)
@@ -274,6 +351,30 @@ pub fn evaluate_selective_mitm_policy(
             ),
         );
     }
+
+    let is_bypass_pinned = manifest
+        .bypass_pinned_hosts
+        .iter()
+        .any(|p| host_matches_rule(&connect_lower, p));
+    let eligible = manifest
+        .intercept_eligible_hosts
+        .iter()
+        .find(|entry| host_matches_rule(&connect_lower, &entry.host_suffix));
+
+    let Some(hello) = input.client_hello.as_ref() else {
+        if eligible.is_some() && !is_bypass_pinned {
+            return MitmRoutingDecision::Deny(
+                MitmDenyReason::NonTlsTrafficRequired,
+                "GRDR-PROXY-0008: unencrypted non-TLS traffic forbidden on intercept-eligible LLM host"
+                    .into(),
+            );
+        }
+        return if is_bypass_pinned {
+            MitmRoutingDecision::Passthrough(MitmBypassReason::BypassPinnedHost)
+        } else {
+            MitmRoutingDecision::Passthrough(MitmBypassReason::NonTlsTraffic)
+        };
+    };
 
     if input.pinning_health == PinningHealth::FailureRecorded {
         return MitmRoutingDecision::Passthrough(MitmBypassReason::PinningFailureRecorded);
@@ -296,28 +397,12 @@ pub fn evaluate_selective_mitm_policy(
         return MitmRoutingDecision::Passthrough(MitmBypassReason::LocalCaUntrusted);
     }
 
-    if manifest
-        .bypass_pinned_hosts
-        .iter()
-        .any(|p| host_matches_rule(&connect_lower, p))
-    {
+    if is_bypass_pinned {
         return MitmRoutingDecision::Passthrough(MitmBypassReason::BypassPinnedHost);
     }
 
-    let eligible = manifest
-        .intercept_eligible_hosts
-        .iter()
-        .find(|entry| host_matches_rule(&connect_lower, &entry.host_suffix));
     let Some(matched_host) = eligible else {
         return MitmRoutingDecision::Passthrough(MitmBypassReason::HostNotInterceptEligible);
-    };
-
-    let Some(hello) = input.client_hello.as_ref() else {
-        return MitmRoutingDecision::Deny(
-            MitmDenyReason::NonTlsTrafficRequired,
-            "GRDR-PROXY-0008: unencrypted non-TLS traffic forbidden on intercept-eligible LLM host"
-                .into(),
-        );
     };
 
     if hello.has_ech {
@@ -339,7 +424,7 @@ pub fn evaluate_selective_mitm_policy(
     }
 }
 
-fn host_matches_rule(host: &str, rule: &str) -> bool {
+pub(crate) fn host_matches_rule(host: &str, rule: &str) -> bool {
     let r = rule.trim().trim_end_matches('.').to_ascii_lowercase();
     let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
     if r.is_empty() || h.is_empty() {
@@ -350,4 +435,78 @@ fn host_matches_rule(host: &str, rule: &str) -> bool {
         return h.starts_with(&prefix);
     }
     h == r || h.ends_with(&format!(".{r}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_tls_traffic_denied_even_with_untrusted_ca_pinning_failure_or_excluded_caller() {
+        let manifest = load_swg_coexistence_manifest(Profile::Protected).unwrap();
+        let swg = detect_enterprise_swg(&BTreeMap::new(), &[], None, &manifest);
+        for (trust, pinning, caller) in [
+            (
+                LocalCaTrust::Untrusted,
+                PinningHealth::Healthy,
+                CallerClass::ManagedAgent,
+            ),
+            (
+                LocalCaTrust::Trusted,
+                PinningHealth::FailureRecorded,
+                CallerClass::ManagedAgent,
+            ),
+            (
+                LocalCaTrust::Trusted,
+                PinningHealth::Healthy,
+                CallerClass::BrowserManaged,
+            ),
+        ] {
+            let decision = evaluate_selective_mitm_policy(
+                &SelectiveMitmInput {
+                    connect_host: "api.anthropic.com".into(),
+                    caller_class: caller,
+                    local_ca_trust: trust,
+                    pinning_health: pinning,
+                    ech_policy: EchPolicy::RejectWhenMitmRequired,
+                    swg_override: SwgOverrideMode::RespectStandDown,
+                    swg: swg.clone(),
+                    client_hello: None,
+                },
+                &manifest,
+            );
+            assert!(
+                matches!(
+                    decision,
+                    MitmRoutingDecision::Deny(MitmDenyReason::NonTlsTrafficRequired, _)
+                ),
+                "plaintext on LLM target must fail closed before bypasses: {decision:?}"
+            );
+        }
+
+        assert_eq!(
+            manifest.classify_caller_program("chrome"),
+            CallerClass::BrowserManaged
+        );
+        assert_eq!(
+            manifest.classify_caller_program("softwareupdate"),
+            CallerClass::PinnedUpdater
+        );
+        assert_eq!(
+            manifest.classify_caller_program("corp-updater-svc"),
+            CallerClass::ManagedAgent
+        );
+        assert_eq!(
+            manifest.classify_caller_program("malicious-updater-stealer"),
+            CallerClass::ManagedAgent
+        );
+        assert_eq!(
+            manifest.classify_caller_program("claude-code"),
+            CallerClass::ManagedAgent
+        );
+        assert_eq!(
+            manifest.ech_policy_for_profile(Profile::Protected),
+            EchPolicy::RejectWhenMitmRequired
+        );
+    }
 }

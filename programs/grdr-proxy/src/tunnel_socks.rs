@@ -52,12 +52,21 @@ pub(crate) async fn handle_socks5<C: ProxyDecisionClient + 'static>(
         &host,
         port,
         &reg.session_id,
+        &reg.caller_program,
         &state,
     )
     .await?;
-    crate::tunnel::enforce_tunnel_tls_decision(&host, tls_decision)?;
 
-    crate::tunnel::bridge_with_egress_cut(client, upstream_stream, &reg.session_id, &state).await
+    crate::tunnel::bridge_or_mitm_tunnel(
+        client,
+        upstream_stream,
+        &host,
+        port,
+        reg,
+        tls_decision,
+        state,
+    )
+    .await
 }
 
 async fn socks5_handshake<C: ProxyDecisionClient + 'static>(

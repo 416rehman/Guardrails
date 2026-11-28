@@ -15,14 +15,17 @@ use grdr_core::policy::{ReceiptDigestInput, compute_receipt_digest};
 use grdr_mcp_proto::{
     McpAttemptContext, McpMethod, McpRequest, ToolDescriptor, mcp_call_to_attempt,
 };
+use grdr_model::eval::ObligationKind;
 use grdr_model::{
-    ActionAttempt, CodedError, CompiledFloorTable, DecisionReceipt, Grant, Mode, PolicyPack,
-    SignatureStatus, TrustedKeyInfo, Verdict, verify_floor_table,
+    ActionAttempt, ActionClass, CodedError, CompiledFloorTable, ControlPoint, DecisionReceipt,
+    Grant, Mode, PolicyPack, ProvenanceSource, SignatureStatus, TrustedKeyInfo, Verdict,
+    verify_floor_table,
 };
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_ports::DecisionEnginePort;
 
 use crate::McpBrokerError;
+use crate::egress_controls::McpRuntimeControls;
 pub use crate::ipc_client::IpcDaemonDecisionSource;
 use crate::pinning::{PinApprovalState, PinRegistry};
 
@@ -71,6 +74,20 @@ pub async fn mediate_mcp_request<S: AsyncDecisionSource>(
     ctx: &McpAttemptContext,
     floor: Option<(&CompiledFloorTable, &[TrustedKeyInfo])>,
 ) -> Result<MediationResult, McpBrokerError> {
+    mediate_mcp_request_with_controls(source, pins, req, desc, ctx, floor, None).await
+}
+
+/// Evaluates an MCP request with runtime egress controls (honeytokens, clipboard-write `ui.act`,
+/// production targets, and CoW `snapshot` obligation enforcement).
+pub async fn mediate_mcp_request_with_controls<S: AsyncDecisionSource>(
+    source: &S,
+    pins: &PinRegistry,
+    req: &McpRequest,
+    desc: Option<&ToolDescriptor>,
+    ctx: &McpAttemptContext,
+    floor: Option<(&CompiledFloorTable, &[TrustedKeyInfo])>,
+    controls: Option<&McpRuntimeControls>,
+) -> Result<MediationResult, McpBrokerError> {
     let manifest_pinned = pins.is_manifest_pinned(&ctx.server_name);
     let pin_state = if req.method == McpMethod::ToolsCall {
         let tool = req.tool_name.as_deref().unwrap_or("");
@@ -79,9 +96,94 @@ pub async fn mediate_mcp_request<S: AsyncDecisionSource>(
         PinApprovalState::UnpinnedFirstSight
     };
 
-    let attempt =
+    let mut attempt =
         mcp_call_to_attempt(req, ctx).map_err(|e| McpBrokerError::Transport(e.to_string()))?;
-    let (receipt, degraded) = resolve_with_floor_fallback(source, &attempt, floor).await?;
+
+    let arg_text = format!(
+        "{} {} {}",
+        req.tool_name.as_deref().unwrap_or(""),
+        req.target_hint.as_deref().unwrap_or(""),
+        req.arguments
+    );
+    if let Some(ctrl) = controls {
+        if let Some(decoy_id) = ctrl.check_honeytokens(&arg_text) {
+            let receipt = synthetic_floor_receipt(
+                &attempt,
+                Verdict::Deny,
+                Some("cred.honeytoken.matched"),
+                &format!("decoy honeytoken `{decoy_id}` matched in MCP request"),
+            );
+            let mut broker = McpBroker::new(PreResolvedEngine { receipt });
+            let outcome = broker
+                .mediate_call(req, desc, ctx)
+                .map_err(|e| McpBrokerError::Transport(e.to_string()))?;
+            return Ok(MediationResult {
+                outcome,
+                pin_state,
+                manifest_pinned,
+                degraded: false,
+            });
+        }
+        if let Some(ui_sig) = ctrl.detect_clipboard_write(&arg_text) {
+            let ui_attempt = ActionAttempt {
+                id: format!("att_{}", Uuid::now_v7().simple()),
+                session_id: ctx.session_id.clone(),
+                device_id: ctx.device_id.clone(),
+                device_name: "local-host".into(),
+                agent_name: ctx.agent_name.clone(),
+                action_class: ActionClass::UiAct,
+                control_point: ControlPoint::McpBroker,
+                target: ui_sig.target,
+                summary: format!("ui.act {} mcp_server={}", ui_sig.rule_id, ctx.server_name),
+                timestamp: ctx.timestamp,
+                provenance: ProvenanceSource::Mediated,
+                ..Default::default()
+            };
+            let (ui_receipt, ui_degraded) =
+                resolve_with_floor_fallback(source, &ui_attempt, floor).await?;
+            if ui_receipt.verdict != Verdict::Allow {
+                let mut broker = McpBroker::new(PreResolvedEngine {
+                    receipt: ui_receipt,
+                });
+                let outcome = broker
+                    .mediate_call(req, desc, ctx)
+                    .map_err(|e| McpBrokerError::Transport(e.to_string()))?;
+                return Ok(MediationResult {
+                    outcome,
+                    pin_state,
+                    manifest_pinned,
+                    degraded: ui_degraded,
+                });
+            }
+        }
+        let target_probe = req.target_hint.as_deref().unwrap_or(&attempt.target);
+        if ctrl.is_production_target(target_probe)
+            || json_has_production_target(&req.arguments, ctrl, 0)
+        {
+            attempt.action_class = ActionClass::DataFlow;
+            attempt.summary = format!("production-target {}", attempt.summary);
+        }
+    }
+
+    let (mut receipt, degraded) = resolve_with_floor_fallback(source, &attempt, floor).await?;
+
+    let req_needs_snapshot = req
+        .arguments
+        .get("requires_snapshot")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    let receipt_needs_snapshot = receipt.rule_id.as_deref() == Some("obligation.snapshot")
+        || receipt.reason.contains("obligation:snapshot");
+    if let Some(ctrl) = controls
+        && receipt.verdict == Verdict::Allow
+        && (req_needs_snapshot || receipt_needs_snapshot)
+        && let Err((rule_code, detail)) =
+            ctrl.enforce_cow_snapshot_obligation(&[ObligationKind::Snapshot], receipt.verdict)
+    {
+        receipt.verdict = Verdict::Deny;
+        receipt.rule_id = Some(rule_code.to_owned());
+        receipt.reason = detail;
+    }
 
     let mut broker = McpBroker::new(PreResolvedEngine { receipt });
     let outcome = broker
@@ -206,6 +308,26 @@ pub fn build_mcp_receipt(
         key_id: None,
         signature: None,
         signature_verified: None,
+    }
+}
+
+fn json_has_production_target(
+    val: &serde_json::Value,
+    ctrl: &McpRuntimeControls,
+    depth: usize,
+) -> bool {
+    if depth >= 64 {
+        return false;
+    }
+    match val {
+        serde_json::Value::String(s) => ctrl.is_production_target(s),
+        serde_json::Value::Array(arr) => arr
+            .iter()
+            .any(|el| json_has_production_target(el, ctrl, depth.saturating_add(1))),
+        serde_json::Value::Object(map) => map
+            .values()
+            .any(|v| json_has_production_target(v, ctrl, depth.saturating_add(1))),
+        _ => false,
     }
 }
 

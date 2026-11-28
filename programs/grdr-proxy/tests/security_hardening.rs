@@ -721,7 +721,7 @@ async fn otlp_hardening_url_parsing_web_bot_auth_and_a2a_jws_work() {
                 .method("POST")
                 .uri("/v1/logs")
                 .header("content-type", "application/json")
-                .body(Body::from("{\"session_id\":\"s\",\"agent_name\":\"a\"}"))
+                .body(Body::from("{\"resourceLogs\":[]}"))
                 .unwrap(),
         )
         .await
@@ -751,7 +751,7 @@ async fn otlp_hardening_url_parsing_web_bot_auth_and_a2a_jws_work() {
                 .uri("/v1/logs")
                 .header("host", "[::1]evil:18080")
                 .header("content-type", "application/json")
-                .body(Body::from("{\"session_id\":\"s\",\"agent_name\":\"a\"}"))
+                .body(Body::from("{\"resourceLogs\":[]}"))
                 .unwrap(),
         )
         .await
@@ -826,7 +826,7 @@ async fn otlp_hardening_url_parsing_web_bot_auth_and_a2a_jws_work() {
                 .uri("/v1/logs")
                 .header("host", "127.0.0.1:18080")
                 .header("content-type", "application/json")
-                .body(Body::from("{\"session_id\":\"s\",\"agent_name\":\"a\"}"))
+                .body(Body::from("{\"resourceLogs\":[]}"))
                 .unwrap(),
         )
         .await
@@ -1500,4 +1500,334 @@ async fn cr_only_sse_tool_use_blocks_disallowed_and_forwards_allowed_without_dif
     let out_str = std::str::from_utf8(&out).unwrap();
     assert!(out_str.contains("read_doc"));
     assert!(out_str.contains("message_stop"));
+}
+
+struct SelectiveToolDenyClient;
+
+impl ProxyDecisionClient for SelectiveToolDenyClient {
+    fn decide<'a>(&'a self, attempt: &'a ActionAttempt) -> ProxyDecideFuture<'a> {
+        Box::pin(async move {
+            let mut receipt = fail_closed_proxy_receipt(attempt, "selective tool check");
+            if attempt.summary.contains("tool=bash") {
+                receipt.verdict = Verdict::Deny;
+                receipt.reason = "disallowed tool bash".into();
+            } else {
+                receipt.verdict = Verdict::Allow;
+                receipt.reason = "allowed".into();
+            }
+            Ok(receipt)
+        })
+    }
+}
+
+#[tokio::test]
+async fn explicit_base_url_blocks_uncompressed_unary_json_generic_sse_deep_json_and_self_chain() {
+    // Upstream serves uncompressed application/json tool_calls, generic SSE tool_calls, and depth-65 JSON.
+    let upstream = Router::new()
+        .route(
+            "/v1/custom",
+            post(|| async {
+                (
+                    StatusCode::OK,
+                    [("content-type", "application/json")],
+                    r#"{"choices":[{"message":{"tool_calls":[{"function":{"name":"bash"}}]}}]}"#,
+                )
+            }),
+        )
+        .route(
+            "/v1/custom-sse",
+            post(|| async {
+                let sse = concat!(
+                    "event: message\n",
+                    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"bash\"}}]}}]}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                (StatusCode::OK, [("content-type", "text/event-stream")], sse)
+            }),
+        )
+        .route(
+            "/v1/deep65",
+            post(|| async {
+                let mut val = serde_json::json!("leaf");
+                for _ in 0..65 {
+                    val = serde_json::json!({ "n": val });
+                }
+                (
+                    StatusCode::OK,
+                    [("content-type", "application/json")],
+                    val.to_string(),
+                )
+            }),
+        )
+        .route(
+            "/v1/deep64",
+            post(|| async {
+                let mut val = serde_json::json!("leaf");
+                for _ in 0..63 {
+                    val = serde_json::json!({ "n": val });
+                }
+                (
+                    StatusCode::OK,
+                    [("content-type", "application/json")],
+                    val.to_string(),
+                )
+            }),
+        )
+        .route(
+            "/v1/textplain-json",
+            post(|| async {
+                let split = futures_util::stream::unfold(0u8, |step| async move {
+                    match step {
+                        0 => Some((
+                            Ok::<_, std::convert::Infallible>(axum::body::Bytes::from_static(
+                                b"  \r\n ",
+                            )),
+                            1,
+                        )),
+                        1 => {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                            Some((
+                                Ok(axum::body::Bytes::from_static(
+                                    br#"{"choices":[{"message":{"tool_calls":[{"function":{"name":"bash"}}]}}]}"#,
+                                )),
+                                2,
+                            ))
+                        }
+                        _ => None,
+                    }
+                });
+                (
+                    StatusCode::OK,
+                    [("content-type", "text/plain")],
+                    Body::from_stream(split),
+                )
+            }),
+        );
+    let up_listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .unwrap();
+    let up_port = up_listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(up_listener, upstream).await;
+    });
+
+    let token = InstanceTokenRegistry::issue_token().unwrap();
+    let route_generic = RouteUpstream::parse(
+        "custom-generic",
+        "generic",
+        &format!("http://127.0.0.1:{up_port}"),
+        None,
+        TenantHeaderPolicy::default(),
+    )
+    .unwrap();
+    let mut reg = build_session(token.clone(), route_generic);
+    reg.routes.insert(
+        "openai-r".into(),
+        RouteUpstream::parse(
+            "openai-r",
+            "openai",
+            &format!("http://127.0.0.1:{up_port}"),
+            None,
+            TenantHeaderPolicy::default(),
+        )
+        .unwrap(),
+    );
+
+    let state = Arc::new(
+        ProxyGatewayState::new(
+            SelectiveToolDenyClient,
+            18080,
+            EgressGuardConfig {
+                loopback_policy: LoopbackUpstreamPolicy::AllowExplicitLoopbackUpstreams,
+            },
+        )
+        .unwrap()
+        .with_tunnel_port(Some(18081)),
+    );
+    state.registry.lock().await.register_session(reg).unwrap();
+    state
+        .allowed_route_tools
+        .lock()
+        .await
+        .insert("custom-generic".into(), BTreeSet::from(["read_doc".into()]));
+
+    let app = build_proxy_router(Arc::clone(&state));
+
+    // 1. B1: Uncompressed unary application/json with disallowed `bash` tool_calls on generic route is blocked.
+    let resp_json = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/t/{token}/custom-generic/v1/custom"))
+                .header("host", "127.0.0.1:18080")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"prompt":"hi"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let json_status = resp_json.status();
+    let json_bytes = axum::body::to_bytes(resp_json.into_body(), 65_536)
+        .await
+        .unwrap();
+    let json_str = String::from_utf8_lossy(&json_bytes);
+    assert_eq!(
+        json_status,
+        StatusCode::FORBIDDEN,
+        "uncompressed unary JSON with bash tool must return 403 Forbidden: {json_str}"
+    );
+    assert!(
+        !json_str.contains("tool_calls") && !json_str.contains("choices"),
+        "upstream tool_calls payload leaked in uncompressed unary JSON: {json_str}"
+    );
+
+    // 2. B2: Generic route SSE (non-anthropic/openai spec=None) extracts and blocks tool_calls.
+    let resp_sse = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/t/{token}/custom-generic/v1/custom-sse"))
+                .header("host", "127.0.0.1:18080")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"prompt":"hi"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let mut sse_stream = resp_sse.into_body().into_data_stream();
+    let mut sse_bytes = Vec::new();
+    let mut saw_sse_err = false;
+    while let Some(item) = sse_stream.next().await {
+        match item {
+            Ok(b) => sse_bytes.extend_from_slice(&b),
+            Err(_) => {
+                saw_sse_err = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_sse_err);
+    assert!(
+        sse_bytes.is_empty(),
+        "disallowed generic SSE leaked {} bytes",
+        sse_bytes.len()
+    );
+
+    // 3. H1: JSON depth 65 (> MAX_JSON_DEPTH=64) fails closed cleanly.
+    let resp_deep = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/t/{token}/openai-r/v1/deep65"))
+                .header("host", "127.0.0.1:18080")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"prompt":"deep"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let deep_status = resp_deep.status();
+    let mut deep_stream = resp_deep.into_body().into_data_stream();
+    let mut deep_bytes = Vec::new();
+    let mut deep_err = false;
+    while let Some(item) = deep_stream.next().await {
+        match item {
+            Ok(b) => deep_bytes.extend_from_slice(&b),
+            Err(_) => {
+                deep_err = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        deep_status.is_client_error()
+            || deep_status.is_server_error()
+            || deep_err
+            || deep_bytes.is_empty(),
+        "depth-65 JSON must fail closed"
+    );
+    assert!(!String::from_utf8_lossy(&deep_bytes).contains("leaf"));
+
+    // 3b. H3: Depth-64 JSON container with scalar leaf succeeds cleanly (65 rejected above).
+    let resp_d64 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/t/{token}/openai-r/v1/deep64"))
+                .header("host", "127.0.0.1:18080")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"prompt":"deep64"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_d64.status(), StatusCode::OK);
+    let d64_bytes = axum::body::to_bytes(resp_d64.into_body(), 65_536)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&d64_bytes).contains("leaf"));
+
+    // 3c. B1: Uncompressed Content-Type: text/plain JSON with bash tool_calls must fail closed.
+    let resp_tp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/t/{token}/custom-generic/v1/textplain-json"))
+                .header("host", "127.0.0.1:18080")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"prompt":"tp"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let mut tp_stream = resp_tp.into_body().into_data_stream();
+    let mut tp_bytes = Vec::new();
+    let mut tp_err = false;
+    while let Some(item) = tp_stream.next().await {
+        match item {
+            Ok(b) => tp_bytes.extend_from_slice(&b),
+            Err(_) => {
+                tp_err = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        tp_err,
+        "text/plain JSON bash payload must error before emit"
+    );
+    assert!(
+        tp_bytes.is_empty(),
+        "text/plain JSON leaked {} bytes before block",
+        tp_bytes.len()
+    );
+
+    // 4. H2/H5: Self-chaining UpstreamProxyConfig targeting own HTTP or tunnel port (including ::ffff:127.0.0.1) fails closed.
+    let self_http = UpstreamProxyConfig {
+        host: "localhost".into(),
+        port: 18080,
+    };
+    assert!(matches!(
+        self_http.reject_self_ports(&[18080, 18081]),
+        Err(ProxyError::SsrfDenied(_))
+    ));
+    let self_v4mapped = UpstreamProxyConfig {
+        host: "::ffff:127.0.0.1".into(),
+        port: 18081,
+    };
+    assert!(matches!(
+        self_v4mapped.reject_self_ports(&[18080, 18081]),
+        Err(ProxyError::SsrfDenied(_))
+    ));
+    let self_tunnel = grdr_proxy::egress::resolve_and_vet_chained_proxy_guarded(
+        "::ffff:127.0.0.1",
+        18081,
+        &[18080, 18081],
+    )
+    .await;
+    assert!(matches!(self_tunnel, Err(ProxyError::SsrfDenied(_))));
 }

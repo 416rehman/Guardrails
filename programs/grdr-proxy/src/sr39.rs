@@ -191,6 +191,11 @@ impl InstanceTokenRegistry {
     }
 
     #[must_use]
+    pub fn session(&self, session_id: &str) -> Option<SessionRegistration> {
+        self.sessions.get(session_id).cloned()
+    }
+
+    #[must_use]
     pub fn is_session_cut(&self, session_id: &str) -> bool {
         self.cut_sessions.contains(session_id)
             || self

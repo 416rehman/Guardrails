@@ -12,11 +12,13 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use grdr_identity::{AgentLifecycle, ContainmentStatus, CredentialBinding, CredentialClass};
+use grdr_model::SessionLabel;
 
 use crate::cred_inject::{VaultedUpstreamSecret, model_class_ceiling};
 use crate::ipc_client::IpcProxyDecisionClient;
 use crate::router::ProxyGatewayState;
 use crate::sr39::{EgressState, RouteUpstream, SessionRegistration};
+use crate::tls_ca::TlsInterceptionMode;
 use crate::{ProxyDecisionClient, ProxyError, TenantHeaderPolicy};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,19 +64,102 @@ pub struct ControlCredentialSpec {
     pub secret_value: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProxyControlUpdate {
     RegisterSession(ControlSessionSpec),
     UpsertCredential(ControlCredentialSpec),
-    RevokeCredential { session_id: String },
-    CutSessionEgress { session_id: String, reason: String },
-    SetGlobalKillSwitch { active: bool, reason: String },
+    RevokeCredential {
+        session_id: String,
+    },
+    CutSessionEgress {
+        session_id: String,
+        reason: String,
+    },
+    SetGlobalKillSwitch {
+        active: bool,
+        reason: String,
+    },
+    KillSessionShard {
+        session_id: String,
+        reason: String,
+    },
+    SessionStateReset {
+        active: bool,
+        reason: String,
+    },
+    MarkSessionTaint {
+        session_id: String,
+        label: SessionLabel,
+    },
+    RegisterHoneytoken {
+        token_id: String,
+        token_value: String,
+    },
+    RegisterProductionTarget {
+        target: String,
+    },
+    ConfigureTlsInterception {
+        mode: TlsInterceptionMode,
+        now_s: Option<i64>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ControlUpdateBatch {
     pub updates: Vec<ProxyControlUpdate>,
+}
+
+impl std::fmt::Debug for ProxyControlUpdate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RegisterSession(s) => f.debug_tuple("RegisterSession").field(s).finish(),
+            Self::UpsertCredential(c) => f.debug_tuple("UpsertCredential").field(c).finish(),
+            Self::RevokeCredential { session_id } => f
+                .debug_struct("RevokeCredential")
+                .field("session_id", session_id)
+                .finish(),
+            Self::CutSessionEgress { session_id, reason } => f
+                .debug_struct("CutSessionEgress")
+                .field("session_id", session_id)
+                .field("reason", reason)
+                .finish(),
+            Self::SetGlobalKillSwitch { active, reason } => f
+                .debug_struct("SetGlobalKillSwitch")
+                .field("active", active)
+                .field("reason", reason)
+                .finish(),
+            Self::KillSessionShard { session_id, reason } => f
+                .debug_struct("KillSessionShard")
+                .field("session_id", session_id)
+                .field("reason", reason)
+                .finish(),
+            Self::SessionStateReset { active, reason } => f
+                .debug_struct("SessionStateReset")
+                .field("active", active)
+                .field("reason", reason)
+                .finish(),
+            Self::MarkSessionTaint { session_id, label } => f
+                .debug_struct("MarkSessionTaint")
+                .field("session_id", session_id)
+                .field("label", label)
+                .finish(),
+            Self::RegisterHoneytoken { token_id, .. } => f
+                .debug_struct("RegisterHoneytoken")
+                .field("token_id", token_id)
+                .field("token_value", &"[REDACTED]")
+                .finish(),
+            Self::RegisterProductionTarget { target } => f
+                .debug_struct("RegisterProductionTarget")
+                .field("target", target)
+                .finish(),
+            Self::ConfigureTlsInterception { mode, now_s } => f
+                .debug_struct("ConfigureTlsInterception")
+                .field("mode", mode)
+                .field("now_s", now_s)
+                .finish(),
+        }
+    }
 }
 
 impl std::fmt::Debug for ControlCredentialSpec {
@@ -220,6 +305,63 @@ pub async fn apply_local_control_update<C: ProxyDecisionClient>(
             );
             Ok(format!("global kill switch active={active}"))
         }
+        ProxyControlUpdate::KillSessionShard { session_id, reason } => {
+            state.controls.lock().await.kill_session_shard(&session_id);
+            let revoked = state.cut_session_egress(&session_id).await;
+            tracing::warn!(
+                session_id = %session_id,
+                reason = %reason,
+                revoked,
+                "sharded session kill applied via Local control plane"
+            );
+            Ok(format!("killed session shard `{session_id}`"))
+        }
+        ProxyControlUpdate::SessionStateReset { active, reason } => {
+            let mut ctrl = state.controls.lock().await;
+            if active {
+                ctrl.trigger_replica_state_reset();
+            } else {
+                ctrl.restore_synchronized_state();
+            }
+            tracing::warn!(active, reason = %reason, "gateway replica state sync updated");
+            Ok(format!("session state reset active={active}"))
+        }
+        ProxyControlUpdate::MarkSessionTaint { session_id, label } => {
+            state
+                .controls
+                .lock()
+                .await
+                .mark_session_label(&session_id, label);
+            Ok(format!("marked taint {label:?} on `{session_id}`"))
+        }
+        ProxyControlUpdate::RegisterHoneytoken {
+            token_id,
+            token_value,
+        } => {
+            state
+                .controls
+                .lock()
+                .await
+                .register_honeytoken_plaintext(&token_id, &token_value);
+            Ok(format!("registered decoy honeytoken `{token_id}`"))
+        }
+        ProxyControlUpdate::RegisterProductionTarget { target } => {
+            state.controls.lock().await.add_production_target(&target);
+            Ok(format!("registered production target `{target}`"))
+        }
+        ProxyControlUpdate::ConfigureTlsInterception { mode, now_s } => {
+            let effective_now = match now_s {
+                Some(ts) => ts,
+                None => SystemClock::new()
+                    .now_wall()
+                    .map_err(|e| ProxyError::Transport(format!("clock unavailable: {e}")))?
+                    .as_second(),
+            };
+            let _enabled = state
+                .enable_selective_tls_interception(mode, effective_now)
+                .await?;
+            Ok(format!("configured selective TLS interception {mode:?}"))
+        }
     }
 }
 
@@ -244,7 +386,8 @@ pub async fn apply_local_control_payload<C: ProxyDecisionClient>(
 
     let mut applied = 0usize;
     for update in updates {
-        let _ = apply_local_control_update(state, update).await?;
+        let summary = apply_local_control_update(state, update).await?;
+        tracing::debug!(summary = %summary, "applied proxy control update");
         applied = applied.saturating_add(1);
     }
     Ok(applied)

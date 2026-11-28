@@ -1099,9 +1099,19 @@ async fn grdr_session_tag_web_bot_auth_mcp_relay_and_otlp_shipper_work() {
         .header("content-type", "application/json")
         .body(
             serde_json::json!({
-                "session_id": "sess-bot-42",
-                "agent_name": "codex",
-                "summary": format!("Authorization: Bearer {otlp_secret}")
+                "resourceLogs": [{
+                    "resource": {
+                        "attributes": [
+                            { "key": "session.id", "value": { "stringValue": "sess-bot-42" } },
+                            { "key": "gen_ai.agent.name", "value": { "stringValue": "codex" } }
+                        ]
+                    },
+                    "scopeLogs": [{
+                        "logRecords": [{
+                            "body": { "stringValue": format!("Authorization: Bearer {otlp_secret}") }
+                        }]
+                    }]
+                }]
             })
             .to_string(),
         )
@@ -1116,6 +1126,7 @@ async fn grdr_session_tag_web_bot_auth_mcp_relay_and_otlp_shipper_work() {
         .unwrap();
     assert!(!shipped.contains(&otlp_secret));
     assert!(shipped.contains("[REDACTED_TOKEN]"));
+    assert!(shipped.contains("resourceLogs"));
 
     let caps = captured.lock().await;
     assert_eq!(caps.len(), 2);

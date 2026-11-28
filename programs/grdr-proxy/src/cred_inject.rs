@@ -9,17 +9,16 @@ use std::collections::BTreeMap;
 
 use axum::http::HeaderMap;
 use axum::http::header::{HeaderName, HeaderValue};
-use jiff::Timestamp;
-use zeroize::Zeroizing;
-
+use grdr_crypto::constant_time_eq;
 use grdr_identity::{
     BrokerPolicy, BrokerRequest, Ceiling, CredentialBinding, CredentialBroker, CredentialClass,
     CredentialMode, SpiffeId,
 };
-
-use grdr_crypto::constant_time_eq;
+use jiff::Timestamp;
+use zeroize::Zeroizing;
 
 use crate::ProxyError;
+pub use crate::peer_provenance::{PeerSocketProvenance, resolve_tcp_loopback_provenance};
 use crate::sr39::SessionRegistration;
 
 #[derive(Clone)]
@@ -78,9 +77,9 @@ impl ProxyCredentialManager {
         self.broker.revoke_by_session(session_id)
     }
 
-    /// Strips any inbound caller `authorization` / `x-api-key` headers carrying phantom or
-    /// guessed credentials, validates a `CredentialMode::Inject` lease through
-    /// `CredentialBroker`, checks `allowed_hosts`, and injects the vaulted upstream secret.
+    /// Strips any inbound caller credential headers carrying phantom or guessed credentials,
+    /// validates a `CredentialMode::Inject` lease through `CredentialBroker`, checks
+    /// `allowed_hosts`, and injects the vaulted upstream secret.
     pub fn inject_for_route(
         &mut self,
         reg: &SessionRegistration,
@@ -114,13 +113,22 @@ impl ProxyCredentialManager {
                     reg.session_id
                 ))
             })?;
-        let presented =
-            extract_presented_token(inbound_headers, &entry.header_name).ok_or_else(|| {
-                ProxyError::CredentialDenied(format!(
+        let presented_all = extract_all_presented_tokens(inbound_headers, &entry.header_name)?;
+        let presented = match presented_all.as_slice() {
+            [single] => *single,
+            [] => {
+                return Err(ProxyError::CredentialDenied(format!(
                     "missing caller phantom token in `{}` header",
                     entry.header_name
-                ))
-            })?;
+                )));
+            }
+            _ => {
+                return Err(ProxyError::CredentialDenied(format!(
+                    "duplicate `{}` credential headers rejected",
+                    entry.header_name
+                )));
+            }
+        };
         if !presented.starts_with(&entry.binding.phantom_prefix)
             || !constant_time_eq(presented.as_bytes(), expected_phantom.as_bytes())
         {
@@ -168,18 +176,125 @@ impl ProxyCredentialManager {
 
         Ok(brokered.lease_id)
     }
+
+    /// Scans EVERY header value per vaulted credential header name to detect a phantom token
+    /// presented for a host or session/lineage not permitted, raising `cred.phantom.misuse`.
+    #[must_use]
+    pub fn detect_phantom_misuse(
+        &self,
+        reg: &SessionRegistration,
+        upstream_host: &str,
+        inbound_headers: &HeaderMap,
+    ) -> Option<String> {
+        for (cred_id, entry) in &self.vault {
+            let Ok(presented_list) =
+                extract_all_presented_tokens(inbound_headers, &entry.header_name)
+            else {
+                return Some(format!(
+                    "cred.phantom.misuse: non-UTF8 credential header `{}` rejected",
+                    entry.header_name
+                ));
+            };
+            for presented in presented_list {
+                if !presented.starts_with(&entry.binding.phantom_prefix) {
+                    continue;
+                }
+                let host_allowed = entry
+                    .binding
+                    .allowed_hosts
+                    .iter()
+                    .any(|h| h.eq_ignore_ascii_case(upstream_host));
+                let session_matches = reg
+                    .expected_phantom_tokens
+                    .get(cred_id)
+                    .is_some_and(|exp| constant_time_eq(presented.as_bytes(), exp.as_bytes()));
+                if !host_allowed {
+                    return Some(format!(
+                        "cred.phantom.misuse: phantom credential `{cred_id}` presented to non-approved host `{upstream_host}`"
+                    ));
+                }
+                if !session_matches {
+                    return Some(format!(
+                        "cred.phantom.misuse: phantom credential `{cred_id}` presented by mismatched session `{}`",
+                        reg.session_id
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    /// Rewrites an authorized phantom token into its vaulted real credential inside a
+    /// verified plaintext MITM flow (`E2`), refusing swap when `peer_verified` is false.
+    pub fn swap_for_mitm_if_present(
+        &mut self,
+        reg: &SessionRegistration,
+        upstream_host: &str,
+        inbound_headers: &HeaderMap,
+        outbound_headers: &mut HeaderMap,
+        peer_verified: bool,
+        now: Timestamp,
+    ) -> Result<Option<String>, ProxyError> {
+        if let Some(misuse) = self.detect_phantom_misuse(reg, upstream_host, inbound_headers) {
+            return Err(ProxyError::CredentialDenied(misuse));
+        }
+        let candidate_ids: Vec<(String, String, String)> = self
+            .vault
+            .iter()
+            .map(|(id, e)| {
+                (
+                    id.clone(),
+                    e.header_name.clone(),
+                    e.binding.phantom_prefix.clone(),
+                )
+            })
+            .collect();
+        for (cred_id, header_name, prefix) in candidate_ids {
+            let presented_list = extract_all_presented_tokens(inbound_headers, &header_name)?;
+            if presented_list.iter().any(|tok| tok.starts_with(&prefix)) {
+                if !peer_verified {
+                    return Err(ProxyError::CredentialDenied(
+                        "GRDR-PROXY-0003: swap-credential refused because caller peer_verified=false"
+                            .into(),
+                    ));
+                }
+                let lease_id = self.inject_for_route(
+                    reg,
+                    &cred_id,
+                    upstream_host,
+                    inbound_headers,
+                    outbound_headers,
+                    now,
+                )?;
+                return Ok(Some(lease_id));
+            }
+        }
+        Ok(None)
+    }
 }
 
-fn extract_presented_token<'a>(headers: &'a HeaderMap, header_name: &str) -> Option<&'a str> {
-    let val = headers.get(header_name)?.to_str().ok()?.trim();
-    if let Some(bearer) = val
-        .strip_prefix("Bearer ")
-        .or_else(|| val.strip_prefix("bearer "))
-    {
-        Some(bearer.trim())
-    } else {
-        Some(val)
+fn extract_all_presented_tokens<'a>(
+    headers: &'a HeaderMap,
+    header_name: &str,
+) -> Result<Vec<&'a str>, ProxyError> {
+    let mut tokens = Vec::new();
+    for hdr in headers.get_all(header_name) {
+        let val = hdr
+            .to_str()
+            .map_err(|_| {
+                ProxyError::CredentialDenied(format!("non-ASCII `{header_name}` header rejected"))
+            })?
+            .trim();
+        if let Some(bearer) = val
+            .strip_prefix("Bearer ")
+            .or_else(|| val.strip_prefix("bearer "))
+        {
+            tokens.push(bearer.trim());
+        } else {
+            tokens.push(val);
+        }
     }
+    Ok(tokens)
 }
 
 #[must_use]
@@ -197,5 +312,82 @@ pub fn model_class_ceiling(account_id: &str, host: &str) -> Ceiling {
         allowed_resource_prefixes: vec![format!("https://{host}/")],
         max_ttl_secs: 900,
         max_depth: 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sr39::EgressState;
+    use grdr_identity::{AgentLifecycle, ContainmentStatus};
+    use grdr_os_clock::{Clock, SystemClock};
+
+    #[test]
+    fn scans_all_multivalue_headers_for_phantom_misuse_and_rejects_duplicate_headers_on_inject() {
+        let mut mgr = ProxyCredentialManager::default();
+        let phantom = "grdr_ph_ant_expected_secret".to_owned();
+        mgr.register_secret(VaultedUpstreamSecret {
+            binding: CredentialBinding {
+                credential_id: "cred-ant".into(),
+                class: CredentialClass::Model,
+                account_id: "acct-1".into(),
+                allowed_programs: vec!["claude".into()],
+                allowed_hosts: vec!["api.anthropic.com".into()],
+                upstream_revocable: true,
+                upstream_min_ttl_secs: 60,
+                phantom_prefix: "grdr_ph_".into(),
+            },
+            ceiling: model_class_ceiling("acct-1", "api.anthropic.com"),
+            header_name: "x-api-key".into(),
+            header_prefix: String::new(),
+            secret_value: Zeroizing::new("sk-ant-real-secret".into()),
+        });
+        let mut expected = BTreeMap::new();
+        expected.insert("cred-ant".into(), phantom.clone());
+        let reg = SessionRegistration {
+            session_id: "sess-cred-multi".into(),
+            spiffe_id: "spiffe://guardrails.local/agent/claude".into(),
+            device_id: "dev-1".into(),
+            agent_name: "claude".into(),
+            caller_program: "claude".into(),
+            instance_token: "tok-1".into(),
+            egress: EgressState::Active,
+            attribution_grade: 4,
+            has_session_container: true,
+            containment: ContainmentStatus::Contained,
+            lifecycle: AgentLifecycle::Active,
+            expected_phantom_tokens: expected,
+            routes: BTreeMap::new(),
+        };
+
+        // Smuggled phantom token in second x-api-key header sent to evil.example must trigger misuse.
+        let mut multi_hdr = HeaderMap::new();
+        multi_hdr.append("x-api-key", HeaderValue::from_static("decoy-ordinary"));
+        multi_hdr.append("x-api-key", HeaderValue::from_str(&phantom).unwrap());
+        let misuse = mgr.detect_phantom_misuse(&reg, "evil.example", &multi_hdr);
+        assert!(
+            misuse
+                .as_deref()
+                .is_some_and(|m| m.contains("cred.phantom.misuse")),
+            "expected misuse on second header value, got {misuse:?}"
+        );
+
+        let now = SystemClock::new().now_wall().unwrap();
+        let mut outbound = HeaderMap::new();
+        let dup_err = mgr
+            .inject_for_route(
+                &reg,
+                "cred-ant",
+                "api.anthropic.com",
+                &multi_hdr,
+                &mut outbound,
+                now,
+            )
+            .expect_err("duplicate credential header must be rejected fail-closed");
+        assert!(
+            dup_err.to_string().contains("duplicate")
+                && dup_err.to_string().contains("credential headers rejected"),
+            "unexpected dup error: {dup_err}"
+        );
     }
 }
