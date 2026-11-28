@@ -20,8 +20,6 @@ import {
   VStack,
 } from "@grdr/ui";
 
-export const DEFAULT_COMPLIANCE_SCOPE_REF = "tenant:default";
-
 type DsarKind = "access" | "erasure" | "restriction" | "objection";
 
 type DsarSubmissionState =
@@ -35,6 +33,7 @@ interface ComplianceGovernanceSectionProps {
   onChangeHoldTarget: (v: string) => void;
   holdReason: string;
   onChangeHoldReason: (v: string) => void;
+  defaultScopeRef?: string;
   busy: boolean;
   legalHolds: LegalHoldEntry[];
   subjectRequests: SubjectRequestEntry[];
@@ -53,6 +52,7 @@ export function ComplianceGovernanceSection({
   onChangeHoldTarget,
   holdReason,
   onChangeHoldReason,
+  defaultScopeRef,
   busy,
   legalHolds,
   subjectRequests,
@@ -67,7 +67,8 @@ export function ComplianceGovernanceSection({
     customSubject ??
     subjectRequests[0]?.subject_ref ??
     legalHolds[0]?.scope_summary ??
-    DEFAULT_COMPLIANCE_SCOPE_REF;
+    defaultScopeRef ??
+    "";
 
   const matchingActiveHolds = legalHolds.filter(
     (h) =>
