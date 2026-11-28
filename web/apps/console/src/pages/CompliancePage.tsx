@@ -20,7 +20,10 @@ import {
   VStack,
 } from "@grdr/ui";
 import { consoleQueryKeys } from "../queries";
-import { ComplianceGovernanceSection } from "./ComplianceGovernanceSection";
+import {
+  ComplianceGovernanceSection,
+  DEFAULT_COMPLIANCE_SCOPE_REF,
+} from "./ComplianceGovernanceSection";
 
 type ExportFormat = "oscal-component" | "oscal-assessment" | "csv" | "markdown";
 type GrcTarget = "ciso-assistant" | "probo";
@@ -95,7 +98,7 @@ export function CompliancePage({ onChanged }: { onChanged?: () => Promise<void> 
     customHoldTarget ??
     ws?.subject_requests[0]?.subject_ref ??
     ws?.legal_holds[0]?.scope_summary ??
-    "";
+    DEFAULT_COMPLIANCE_SCOPE_REF;
 
   async function runExport(format: ExportFormat) {
     setPhase({ kind: "busy", op: format });
