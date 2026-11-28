@@ -1998,7 +1998,8 @@ mod tests {
             );
 
             // Direct --cert symlink must remain strictly refused.
-            let cert_link_checks = probe_certs_with_ssl_test(&[ca_link.clone()], None, now_s);
+            let cert_link_checks =
+                probe_certs_with_ssl_test(std::slice::from_ref(&ca_link), None, now_s);
             assert!(
                 cert_link_checks
                     .iter()
