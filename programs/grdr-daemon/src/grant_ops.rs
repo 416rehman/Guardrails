@@ -6,18 +6,91 @@
 //! kill-switch invariants for `grdr-daemon`.
 
 use std::collections::VecDeque;
+use std::path::Path;
 
 use grdr_model::{
-    ActionAttempt, ActionClass, ControlPoint, Grant, GrantScope, KillScope, KillSwitchState,
-    SignatureStatus, TrustedKeyInfo, verify_grant,
+    ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, Grant, GrantScope, KillScope,
+    KillSwitchState, SignatureStatus, SigningKeypairExt, TrustedKeyInfo, verify_grant,
 };
 use grdr_wire::messages::{DecideRequestFrame, WireActionClass, WireControlPoint};
+use grdr_wire::peer_auth::Profile;
 use jiff::Timestamp;
 
 use crate::state::DaemonData;
 
 const MAX_ACTIVE_GRANTS: usize = 256;
 const MAX_REVOKED_GRANT_HISTORY: usize = 2_048;
+
+pub(crate) fn is_verified_approve_caller(
+    peer_exe: Option<&Path>,
+    profile: Profile,
+    agent_ancestry: bool,
+) -> bool {
+    if agent_ancestry {
+        return false;
+    }
+    let Some(exe) = peer_exe else {
+        return false;
+    };
+    if exe.to_string_lossy().ends_with(" (deleted)") {
+        return false;
+    }
+    let Some(file_name) = exe.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let name_ok = if cfg!(windows) {
+        file_name.eq_ignore_ascii_case("grdr-approve.exe")
+            || file_name.eq_ignore_ascii_case("grdr-approve")
+    } else {
+        file_name == "grdr-approve"
+    };
+    if !name_ok {
+        return false;
+    }
+    if crate::child_loop::verify_binary_ancestors_and_file(exe, profile == Profile::Protected)
+        .is_err()
+    {
+        return false;
+    }
+    let Ok(daemon_exe) = std::env::current_exe() else {
+        return false;
+    };
+    let (Ok(exe_canon), Ok(daemon_canon)) = (
+        std::fs::canonicalize(exe),
+        std::fs::canonicalize(&daemon_exe),
+    ) else {
+        return false;
+    };
+    exe_canon.parent().is_some() && exe_canon.parent() == daemon_canon.parent()
+}
+
+pub(crate) fn sign_and_insert_verified_approve_grant(
+    guard: &mut DaemonData,
+    mut grant: Grant,
+    now: Timestamp,
+) -> Result<(), String> {
+    if grant.note.trim().is_empty() {
+        return Err(
+            "GRDR-DAEM-0004: unsigned grdr-approve grant requires non-empty OS step-up evidence"
+                .to_owned(),
+        );
+    }
+    if grant.grade == ApprovalGrade::G0 {
+        return Err(
+            "GRDR-DAEM-0004: unsigned grdr-approve grant requires step-up grade >= G1".to_owned(),
+        );
+    }
+    if grant.device_id.trim().is_empty() {
+        grant.device_id = guard.device_id.clone();
+    } else if grant.device_id != guard.device_id {
+        return Err("GRDR-DAEM-0004: grant device_id mismatch".to_owned());
+    }
+    guard
+        .signing_key
+        .sign_grant(&mut grant)
+        .map_err(|e| format!("GRDR-DAEM-0002: failed signing approved grant: {e}"))?;
+    validate_and_insert_grant(guard, grant, now)
+}
 
 pub(crate) fn validate_and_insert_grant(
     guard: &mut DaemonData,

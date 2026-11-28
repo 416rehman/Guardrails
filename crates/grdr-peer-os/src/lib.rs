@@ -7,6 +7,8 @@ pub mod fs_open;
 pub mod local_fs;
 pub mod path_check;
 mod scm_probe;
+#[cfg(unix)]
+mod unix_adopt;
 pub mod unix_path;
 pub mod unix_peer;
 #[cfg(windows)]
@@ -43,6 +45,11 @@ pub use path_check::{
     PathCheckOutcome, PathEntryType, PathNodeKind, PathWalkNode, inspect_filesystem_ancestors,
     verify_unix_path_nodes,
 };
+#[cfg(unix)]
+pub use unix_adopt::adopt_unix_listener_fd;
+#[cfg(windows)]
+pub use win_peer::windows_handle_is_elevated_admin;
+pub use win_peer::windows_pid_is_elevated_admin;
 
 pub const CODE_PEER_PATH_FOREIGN: &str = "GRDR-PEER-0001";
 pub const CODE_PEER_PATH_UNSAFE: &str = "GRDR-PEER-0002";
@@ -229,9 +236,23 @@ fn read_os_peer_observation(pid: u32) -> Result<PeerObservation, PeerError> {
     })?;
     let status = std::fs::read_to_string(dir.join("status"))
         .map_err(|e| PeerError::Unverifiable(format!("cannot read /proc/{pid}/status: {e}")))?;
-    let exe_path = std::fs::read_link(dir.join("exe"))
-        .ok()
-        .map(|p| p.display().to_string());
+    let exe_path = match std::fs::read_link(dir.join("exe")) {
+        Ok(path) => Some(path.display().to_string()),
+        Err(err)
+            if pid <= 2
+                && matches!(
+                    err.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
+                ) =>
+        {
+            None
+        }
+        Err(err) => {
+            return Err(PeerError::Unverifiable(format!(
+                "cannot read /proc/{pid}/exe: {err}"
+            )));
+        }
+    };
     let stat_after = std::fs::read_to_string(dir.join("stat"))
         .map_err(|e| PeerError::Unverifiable(format!("cannot re-read /proc/{pid}/stat: {e}")))?;
     if parse_proc_stat_starttime(&stat_after) != Some(start_before) {
@@ -501,5 +522,25 @@ mod tests {
             collect_parent_chain(&reader2, 300, MAX_PARENT_CHAIN_DEPTH.saturating_add(1)),
             Err(PeerError::Unverifiable(_))
         ));
+    }
+
+    #[test]
+    fn reads_current_process_observation_and_rejects_missing_non_root_pid() {
+        let reader = OsPeerReader;
+        let current = reader
+            .read_peer(std::process::id())
+            .expect("read own process observation");
+        assert!(
+            current
+                .exe
+                .as_ref()
+                .and_then(|e| e.exe_path.as_ref())
+                .is_some()
+        );
+        assert!(matches!(
+            reader.read_peer(u32::MAX),
+            Err(PeerError::Unverifiable(_))
+        ));
+        assert!(windows_pid_is_elevated_admin(0).is_ok());
     }
 }

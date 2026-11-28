@@ -16,6 +16,7 @@ use crate::allowlist::{
     parse_https_target, parse_proxy_host,
 };
 use crate::error::{OfflineReason, UplinkError, UplinkHealthCondition};
+use crate::tls_pin::{TlsPinPolicy, apply_tls_pins_to_builder};
 
 /// Default sticky cache window for egress ladder probing (24 hours).
 pub const DEFAULT_LADDER_TTL_MS: u64 = 86_400_000;
@@ -141,12 +142,13 @@ pub struct ValidatedDialPlan {
     pub health: UplinkHealthCondition,
 }
 
-/// Enforces `Dialer` allow-list, isolated mode, proxy policy, and sticky ladder state.
+/// Enforces `Dialer` allow-list, isolated mode, proxy policy, TLS/SPKI pinning, and sticky ladder state.
 #[derive(Clone, Debug)]
 pub struct Dialer {
     network_mode: NetworkMode,
     proxy: ProxySelection,
     private_policy: PrivateAddressPolicy,
+    tls_pins: TlsPinPolicy,
     ladder_ttl_ms: u64,
     ladder_cache: BTreeMap<NetworkFingerprint, LadderCacheEntry>,
 }
@@ -167,9 +169,17 @@ impl Dialer {
             network_mode,
             proxy,
             private_policy: PrivateAddressPolicy::BlockPrivateAndLinkLocal,
+            tls_pins: TlsPinPolicy::default(),
             ladder_ttl_ms: DEFAULT_LADDER_TTL_MS,
             ladder_cache: BTreeMap::new(),
         }
+    }
+
+    /// Attach X.509 certificate and SPKI SHA-256 pinning policy to outbound TLS dials.
+    #[must_use]
+    pub fn with_tls_pins(mut self, tls_pins: TlsPinPolicy) -> Self {
+        self.tls_pins = tls_pins;
+        self
     }
 
     /// Test-only override allowing local loopback relay harnesses.
@@ -364,6 +374,7 @@ impl Dialer {
             }
         };
 
+        let builder = apply_tls_pins_to_builder(builder, &self.tls_pins)?;
         builder.build().map_err(|e| UplinkError::Transport {
             detail: format!("failed to build HTTPS client: {e}"),
         })

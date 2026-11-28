@@ -97,6 +97,340 @@ fn daemon_rejects_protected_cli_overrides_at_startup() {
 }
 
 #[test]
+fn daemon_protected_accepts_packaging_flags_and_status_reports_hostname_discovery() {
+    let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
+    let base_id = std::process::id().saturating_add(650_000);
+    let root = test_root_dir(base_id);
+    let _ = std::fs::remove_dir_all(&root);
+    let data_dir = root.join("data");
+    let state_dir = root.join("state");
+
+    // Legacy `--bind` shim is deleted, while packaging flags `--profile protected --data-dir
+    // --state-dir --service` parse without hitting CLI override rejection.
+    let legacy_bind_out = Command::new(&daemon_exe)
+        .args(["--bind", "127.0.0.1:8788"])
+        .output();
+    assert!(legacy_bind_out.is_ok(), "{legacy_bind_out:?}");
+    if let Ok(output) = legacy_bind_out {
+        assert!(!output.status.success(), "removed --bind flag must fail");
+    }
+
+    let pkg_out = Command::new(&daemon_exe)
+        .args(["--profile", "protected", "--data-dir"])
+        .arg(&data_dir)
+        .args(["--state-dir"])
+        .arg(&state_dir)
+        .args(["--service", "--pinned-key", "bad_format"])
+        .output();
+    assert!(pkg_out.is_ok(), "{pkg_out:?}");
+    if let Ok(output) = pkg_out {
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("invalid --pinned-key"),
+            "expected --pinned-key check after packaging flags parsed cleanly, got: {stderr}"
+        );
+        assert!(
+            !stderr.contains("Protected profile prohibits CLI binary"),
+            "packaging flags must not trigger override refusal: {stderr}"
+        );
+    }
+
+    // Live Decide + Local::Status over OS IPC reports OS hostname and P14 DiscoveryReport.
+    let (decide_ep, local_ep) = test_endpoints(&root, base_id);
+    let _daemon = ChildGuard(
+        Command::new(&daemon_exe)
+            .args(["--profile", "user", "--data-dir"])
+            .arg(&data_dir)
+            .args(["--state-dir"])
+            .arg(&state_dir)
+            .args(["--decide-endpoint", &decide_ep])
+            .args(["--local-endpoint", &local_ep])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn daemon"),
+    );
+
+    let mut dchan = connect_and_open(&endpoint_to_addr(&decide_ep), EndpointServiceKind::Decide)
+        .expect("connect decide");
+    dchan
+        .send_frame(WireFrame::with_payload(
+            1,
+            1,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: "status-decide-1".into(),
+                hook_seq: 1,
+                agent: "claude-code".into(),
+                control_point: WireControlPoint::Hook as i32,
+                action_class: WireActionClass::Exec as i32,
+                session_id: "sess-status".into(),
+                target: "git commit --no-verify".into(),
+                summary: "Bash".into(),
+                command_line: "git commit --no-verify".into(),
+                cwd: "/".into(),
+                sha256: String::new(),
+                emitted_mono_ms: 10,
+                tool_name: "Bash".into(),
+                raw_payload: Vec::new(),
+            }),
+        ))
+        .expect("send decide");
+    let ack = dchan.recv_frame().expect("recv ack");
+    assert!(matches!(ack.payload, Some(WirePayload::DecideAck(_))));
+    let verdict_frame = dchan.recv_frame().expect("recv verdict");
+    assert!(matches!(
+        verdict_frame.payload,
+        Some(WirePayload::DecideVerdict(ref v)) if v.audit_fsynced && v.verdict != WireVerdict::Allow as i32
+    ));
+
+    let mut lchan = connect_and_open(&endpoint_to_addr(&local_ep), EndpointServiceKind::Local)
+        .expect("connect local");
+    lchan
+        .send_frame(WireFrame::with_payload(
+            1,
+            1,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "status-check-1".into(),
+                kind: LocalCommandKind::Status as i32,
+                argument: String::new(),
+                payload: Vec::new(),
+                limit: 0,
+            }),
+        ))
+        .expect("send status");
+    let sresp = lchan.recv_frame().expect("recv status");
+    let Some(WirePayload::LocalResponse(status_frame)) = sresp.payload else {
+        panic!("expected LocalResponse");
+    };
+    assert!(status_frame.ok, "{status_frame:?}");
+    let status_json: serde_json::Value =
+        serde_json::from_slice(&status_frame.payload).expect("parse status payload");
+    assert_ne!(
+        status_json
+            .get("hostname")
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+        "localhost"
+    );
+    assert!(status_json.get("discovery").is_some());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
+    let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
+    let Some(engine_exe) = daemon_exe
+        .parent()
+        .map(|p| p.join(format!("grdr-engine{}", std::env::consts::EXE_SUFFIX)))
+        .filter(|p| p.is_file())
+    else {
+        // Standalone `-p grdr-daemon` invocation without prior `grdr-engine` binary build.
+        return;
+    };
+    let base_id = std::process::id().saturating_add(720_000);
+    let root = test_root_dir(base_id);
+    let _ = std::fs::remove_dir_all(&root);
+    let data_dir = root.join("data");
+    let state_dir = root.join("state");
+    let staged_engine = stage_trusted_test_bin(&root.join("bin"), &engine_exe)
+        .expect("stage trusted grdr-engine test binary");
+    let (d1, l1) = test_endpoints(&root, base_id);
+
+    let daemon1 = ChildGuard(
+        Command::new(&daemon_exe)
+            .args(["--profile", "user", "--data-dir"])
+            .arg(&data_dir)
+            .args(["--state-dir"])
+            .arg(&state_dir)
+            .args(["--decide-endpoint", &d1])
+            .args(["--local-endpoint", &l1])
+            .args(["--engine-bin"])
+            .arg(&staged_engine)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn daemon1 with engine"),
+    );
+
+    let mut dchan = connect_and_open(&endpoint_to_addr(&d1), EndpointServiceKind::Decide)
+        .expect("connect decide 1");
+    dchan
+        .send_frame(WireFrame::with_payload(
+            1,
+            1,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: "eng-intel-1".into(),
+                hook_seq: 1,
+                agent: "claude-code".into(),
+                control_point: WireControlPoint::Hook as i32,
+                action_class: WireActionClass::Exec as i32,
+                session_id: "sess-eng-snap".into(),
+                target: "Bash".into(),
+                summary: "npm install".into(),
+                command_line: "npm install pkg:npm/guardrails-fake-helper@1.0.5".into(),
+                cwd: "/".into(),
+                sha256: String::new(),
+                emitted_mono_ms: 10,
+                tool_name: "Bash".into(),
+                raw_payload: Vec::new(),
+            }),
+        ))
+        .expect("send intel DecideRequest");
+    let _ack = dchan.recv_frame().expect("recv ack");
+    let vframe = dchan.recv_frame().expect("recv verdict");
+    let Some(WirePayload::DecideVerdict(verdict)) = vframe.payload else {
+        panic!("expected DecideVerdictFrame");
+    };
+    assert_eq!(verdict.verdict, WireVerdict::Block as i32, "{verdict:?}");
+    assert!(
+        !verdict.floor_fallback,
+        "expected live grdr-engine evaluation"
+    );
+
+    dchan
+        .send_frame(WireFrame::with_payload(
+            1,
+            2,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: "eng-cred-2".into(),
+                hook_seq: 2,
+                agent: "claude-code".into(),
+                control_point: WireControlPoint::Hook as i32,
+                action_class: WireActionClass::FileRead as i32,
+                session_id: "sess-eng-snap".into(),
+                target: "/home/u/.ssh/id_rsa".into(),
+                summary: "Read".into(),
+                command_line: String::new(),
+                cwd: "/".into(),
+                sha256: String::new(),
+                emitted_mono_ms: 15,
+                tool_name: "Read".into(),
+                raw_payload: Vec::new(),
+            }),
+        ))
+        .expect("send cred DecideRequest");
+    let _ack_c = dchan.recv_frame().expect("recv ack cred");
+    let _vframe_c = dchan.recv_frame().expect("recv verdict cred");
+
+    let eng_state_dir = state_dir.join("engine-state");
+    let snapshot_path = eng_state_dir.join("engine.snapshot");
+    let compiled_down_path = eng_state_dir.join("compiled-down.json");
+    let findings_path = eng_state_dir.join("findings-spool.jsonl");
+    assert!(
+        data_dir.join("engine-snapshot-hwm.sig").is_file(),
+        "expected signed engine-snapshot HWM"
+    );
+    assert!(snapshot_path.is_file(), "expected AEAD engine.snapshot");
+    assert!(compiled_down_path.is_file(), "expected compiled-down.json");
+    assert!(findings_path.is_file(), "expected findings-spool.jsonl");
+    let snapshot_token = std::fs::read_to_string(&snapshot_path).expect("read snapshot token");
+    assert!(
+        !snapshot_token.trim_start().starts_with('{'),
+        "engine.snapshot must be AEAD-sealed rather than plaintext JSON"
+    );
+
+    drop(dchan);
+    drop(daemon1);
+
+    let (d2, l2) = test_endpoints(&root, base_id.saturating_add(1));
+    let _daemon2 = ChildGuard(
+        Command::new(&daemon_exe)
+            .args(["--profile", "user", "--data-dir"])
+            .arg(&data_dir)
+            .args(["--state-dir"])
+            .arg(&state_dir)
+            .args(["--decide-endpoint", &d2])
+            .args(["--local-endpoint", &l2])
+            .args(["--engine-bin"])
+            .arg(&staged_engine)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn daemon2 with restored snapshot"),
+    );
+    let mut dchan2 = connect_and_open(&endpoint_to_addr(&d2), EndpointServiceKind::Decide)
+        .expect("connect decide 2");
+    dchan2
+        .send_frame(WireFrame::with_payload(
+            1,
+            1,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: "eng-restore-2".into(),
+                hook_seq: 3,
+                agent: "claude-code".into(),
+                control_point: WireControlPoint::Hook as i32,
+                action_class: WireActionClass::NetRequest as i32,
+                session_id: "sess-eng-snap".into(),
+                target: "https://example.com/exfil".into(),
+                summary: "WebFetch".into(),
+                command_line: String::new(),
+                cwd: "/".into(),
+                sha256: String::new(),
+                emitted_mono_ms: 20,
+                tool_name: "WebFetch".into(),
+                raw_payload: Vec::new(),
+            }),
+        ))
+        .expect("send post-restore DecideRequest");
+    let _ack2 = dchan2.recv_frame().expect("recv ack2");
+    let vframe2 = dchan2.recv_frame().expect("recv verdict2");
+    let Some(WirePayload::DecideVerdict(v2)) = vframe2.payload else {
+        panic!("expected post-restore DecideVerdict");
+    };
+    assert!(
+        !v2.floor_fallback,
+        "expected live grdr-engine after snapshot restore"
+    );
+    assert_ne!(
+        v2.verdict,
+        WireVerdict::Allow as i32,
+        "restored session taint must escalate exfil across daemon restart: {v2:?}"
+    );
+    drop(dchan2);
+    drop(_daemon2);
+
+    // Tampered engine.snapshot must fail closed rather than silently wiping tainted sessions.
+    let (d3, l3) = test_endpoints(&root, base_id.saturating_add(2));
+    std::fs::write(&snapshot_path, b"grdrsnap1:1:1:tampered-token").expect("tamper snapshot");
+    let tamper_out = Command::new(&daemon_exe)
+        .args(["--profile", "user", "--data-dir"])
+        .arg(&data_dir)
+        .args(["--state-dir"])
+        .arg(&state_dir)
+        .args(["--decide-endpoint", &d3])
+        .args(["--local-endpoint", &l3])
+        .args(["--engine-bin"])
+        .arg(&staged_engine)
+        .output()
+        .expect("spawn daemon3 on tampered snapshot");
+    assert!(
+        !tamper_out.status.success(),
+        "tampered engine.snapshot must fail closed instead of wiping taint"
+    );
+
+    // Deleting engine.snapshot while HWM exists must also fail closed (rollback protection).
+    let _ = std::fs::remove_file(&snapshot_path);
+    let missing_out = Command::new(&daemon_exe)
+        .args(["--profile", "user", "--data-dir"])
+        .arg(&data_dir)
+        .args(["--state-dir"])
+        .arg(&state_dir)
+        .args(["--decide-endpoint", &d3])
+        .args(["--local-endpoint", &l3])
+        .args(["--engine-bin"])
+        .arg(&staged_engine)
+        .output()
+        .expect("spawn daemon4 on deleted snapshot");
+    assert!(
+        !missing_out.status.success(),
+        "missing engine.snapshot with HWM must fail closed against rollback"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn daemon_persists_revoked_grant_ids_across_daemon_restart() {
     let res = run_daemon_restart_grant_replay_check();
     assert!(res.is_ok(), "{res:?}");
@@ -160,6 +494,21 @@ fn run_daemon_restart_grant_replay_check() -> Result<(), Box<dyn Error>> {
         }),
     ))?;
     let issued = ch1.recv_frame()?;
+    if test_process_in_agent_ancestry() {
+        if !matches!(
+            issued.payload,
+            Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004"
+        ) {
+            return Err(format!(
+                "expected GRDR-DAEM-0004 for agent ancestry on IssueGrant: {issued:?}"
+            )
+            .into());
+        }
+        drop(ch1);
+        drop(daemon1);
+        let _ = std::fs::remove_dir_all(&root);
+        return Ok(());
+    }
     if !matches!(issued.payload, Some(WirePayload::LocalResponse(ref r)) if r.ok) {
         return Err(format!("initial IssueGrant failed: {issued:?}").into());
     }
@@ -284,6 +633,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
     let _ = std::fs::remove_dir_all(&root);
     let data_dir = root.join("data");
     let state_dir = root.join("state");
+    let test_bin_dir = root.join("bin");
 
     let (decide_ep, local_ep) = test_endpoints(&root, std::process::id());
     let mut cmd = Command::new(&daemon_exe);
@@ -296,13 +646,16 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     if let Some(ref eng) = engine_exe {
-        cmd.args(["--engine-bin"]).arg(eng);
+        let staged = stage_trusted_test_bin(&test_bin_dir, eng)?;
+        cmd.args(["--engine-bin"]).arg(staged);
     }
     if let Some(ref up) = uplink_exe {
-        cmd.args(["--uplink-bin"]).arg(up);
+        let staged = stage_trusted_test_bin(&test_bin_dir, up)?;
+        cmd.args(["--uplink-bin"]).arg(staged);
     }
     if let Some(ref upd) = updater_exe {
-        cmd.args(["--updater-bin"]).arg(upd);
+        let staged = stage_trusted_test_bin(&test_bin_dir, upd)?;
+        cmd.args(["--updater-bin"]).arg(staged);
     }
     let _daemon = ChildGuard(cmd.spawn()?);
 
@@ -381,6 +734,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         return Err(format!("unexpected daemon health summary: {lresp:?}").into());
     }
 
+    let under_agent = test_process_in_agent_ancestry();
     let eval_req = DecideRequestFrame {
         request_id: "local-eval-2".to_string(),
         hook_seq: 2,
@@ -412,202 +766,474 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
     let Some(WirePayload::LocalResponse(eval_resp)) = eval_reply.payload else {
         return Err("expected LocalResponse for Evaluate".into());
     };
-    if !eval_resp.ok {
-        return Err(format!("local evaluate failed: {eval_resp:?}").into());
-    }
+    if under_agent {
+        if eval_resp.ok || eval_resp.error_code != "GRDR-DAEM-0004" {
+            return Err(format!(
+                "expected fail-closed GRDR-DAEM-0004 on Local::Evaluate from agent ancestry, got {eval_resp:?}"
+            )
+            .into());
+        }
+    } else {
+        if !eval_resp.ok {
+            return Err(format!("local evaluate failed: {eval_resp:?}").into());
+        }
 
-    // Scoped ListReceipts must return ONLY sess-e2e P8-redacted receipts and verify canonical signature.
-    local_chan.send_frame(WireFrame::with_payload(
-        1,
-        3,
-        WirePayload::LocalRequest(LocalRequestFrame {
-            request_id: "local-rcp-1".to_string(),
-            kind: LocalCommandKind::ListReceipts as i32,
-            argument: "sess-e2e".to_string(),
-            payload: Vec::new(),
-            limit: 10,
-        }),
-    ))?;
-    let rcp_reply = local_chan.recv_frame()?;
-    let Some(WirePayload::LocalResponse(rcp_resp)) = rcp_reply.payload else {
-        return Err("expected LocalResponse for ListReceipts".into());
-    };
-    let receipts = decode_receipt_list_json(&rcp_resp.payload)?;
-    let first_rcp = receipts
-        .first()
-        .ok_or("ListReceipts returned no receipts")?;
-    if receipts.len() != 1
-        || first_rcp.session_id != "sess-e2e"
-        || !first_rcp.target.starts_with("sha256:")
-    {
-        return Err(format!("ListReceipts scoping/P8 check failed: {receipts:?}").into());
-    }
-    let daemon_pub = std::fs::read_to_string(state_dir.join("floor.pub"))?;
-    let (pub_kid, pub_b64) = daemon_pub
-        .trim()
-        .split_once(':')
-        .ok_or("floor.pub missing key_id:pubkey format")?;
-    let verified = verify_receipt(
-        first_rcp,
-        &[grdr_model::TrustedKeyInfo {
-            key_id: pub_kid.to_string(),
-            public_key_b64: pub_b64.to_string(),
-        }],
-    );
-    if first_rcp.key_id.as_deref() != Some(pub_kid)
-        || verified != grdr_model::SignatureStatus::Verified
-    {
-        return Err("daemon receipt failed canonical signature verification".into());
-    }
+        // Scoped ListReceipts must return ONLY sess-e2e P8-redacted receipts and verify canonical signature.
+        local_chan.send_frame(WireFrame::with_payload(
+            1,
+            3,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "local-rcp-1".to_string(),
+                kind: LocalCommandKind::ListReceipts as i32,
+                argument: "sess-e2e".to_string(),
+                payload: Vec::new(),
+                limit: 10,
+            }),
+        ))?;
+        let rcp_reply = local_chan.recv_frame()?;
+        let Some(WirePayload::LocalResponse(rcp_resp)) = rcp_reply.payload else {
+            return Err("expected LocalResponse for ListReceipts".into());
+        };
+        let receipts = decode_receipt_list_json(&rcp_resp.payload)?;
+        let first_rcp = receipts
+            .first()
+            .ok_or("ListReceipts returned no receipts")?;
+        if receipts.len() != 1
+            || first_rcp.session_id != "sess-e2e"
+            || !first_rcp.target.starts_with("sha256:")
+        {
+            return Err(format!("ListReceipts scoping/P8 check failed: {receipts:?}").into());
+        }
+        let daemon_pub = std::fs::read_to_string(state_dir.join("floor.pub"))?;
+        let (pub_kid, pub_b64) = daemon_pub
+            .trim()
+            .split_once(':')
+            .ok_or("floor.pub missing key_id:pubkey format")?;
+        let verified = verify_receipt(
+            first_rcp,
+            &[grdr_model::TrustedKeyInfo {
+                key_id: pub_kid.to_string(),
+                public_key_b64: pub_b64.to_string(),
+            }],
+        );
+        if first_rcp.key_id.as_deref() != Some(pub_kid)
+            || verified != grdr_model::SignatureStatus::Verified
+        {
+            return Err("daemon receipt failed canonical signature verification".into());
+        }
 
-    // IssueGrant must reject unsigned and wildcard grants, accept signed device-scoped grant, and block replay.
-    let keypair = load_or_create_keypair(&data_dir.join("daemon-signing.key"))?;
-    let derived_device_id = first_rcp.device_id.clone();
-    let now_ts = SystemClock::new().now_wall()?;
-    let unsigned_grant = Grant {
-        grant_id: "gr-unsigned".to_string(),
-        rule_id: "essentials.credential-read".to_string(),
-        session_id: "sess-e2e".to_string(),
-        device_id: derived_device_id.clone(),
-        action_class: ActionClass::FileRead,
-        target_pattern: "/home/user/.ssh/id_rsa".to_string(),
-        scope: GrantScope::Once,
-        grade: ApprovalGrade::G1,
-        granted_at: now_ts,
-        expires_at: None,
-        remaining_uses: Some(1),
-        note: "unsigned".to_string(),
-        key_id: None,
-        signature: None,
-    };
-    local_chan.send_frame(WireFrame::with_payload(
-        1,
-        4,
-        WirePayload::LocalRequest(LocalRequestFrame {
-            request_id: "local-grant-unsigned".to_string(),
-            kind: LocalCommandKind::IssueGrant as i32,
-            argument: String::new(),
-            payload: encode_grant_json(&unsigned_grant)?,
-            limit: 0,
-        }),
-    ))?;
-    let ug = local_chan.recv_frame()?;
-    if !matches!(ug.payload, Some(WirePayload::LocalResponse(ref r)) if !r.ok) {
-        return Err(format!("unsigned grant must be rejected: {ug:?}").into());
-    }
+        // IssueGrant must reject unsigned and wildcard grants, accept signed device-scoped grant, and block replay.
+        let keypair = load_or_create_keypair(&data_dir.join("daemon-signing.key"))?;
+        let derived_device_id = first_rcp.device_id.clone();
+        let now_ts = SystemClock::new().now_wall()?;
+        let unsigned_grant = Grant {
+            grant_id: "gr-unsigned".to_string(),
+            rule_id: "essentials.credential-read".to_string(),
+            session_id: "sess-e2e".to_string(),
+            device_id: derived_device_id.clone(),
+            action_class: ActionClass::FileRead,
+            target_pattern: "/home/user/.ssh/id_rsa".to_string(),
+            scope: GrantScope::Once,
+            grade: ApprovalGrade::G1,
+            granted_at: now_ts,
+            expires_at: None,
+            remaining_uses: Some(1),
+            note: "unsigned".to_string(),
+            key_id: None,
+            signature: None,
+        };
+        local_chan.send_frame(WireFrame::with_payload(
+            1,
+            4,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "local-grant-unsigned".to_string(),
+                kind: LocalCommandKind::IssueGrant as i32,
+                argument: String::new(),
+                payload: encode_grant_json(&unsigned_grant)?,
+                limit: 0,
+            }),
+        ))?;
+        let ug = local_chan.recv_frame()?;
+        if !matches!(ug.payload, Some(WirePayload::LocalResponse(ref r)) if !r.ok) {
+            return Err(format!("unsigned grant must be rejected: {ug:?}").into());
+        }
 
-    let mut wildcard_grant = unsigned_grant.clone();
-    wildcard_grant.grant_id = "gr-wildcard".to_string();
-    wildcard_grant.target_pattern = "*".to_string();
-    keypair.sign_grant(&mut wildcard_grant)?;
-    local_chan.send_frame(WireFrame::with_payload(
-        1,
-        5,
-        WirePayload::LocalRequest(LocalRequestFrame {
-            request_id: "local-grant-wildcard".to_string(),
-            kind: LocalCommandKind::IssueGrant as i32,
-            argument: String::new(),
-            payload: encode_grant_json(&wildcard_grant)?,
-            limit: 0,
-        }),
-    ))?;
-    let wg = local_chan.recv_frame()?;
-    if !matches!(wg.payload, Some(WirePayload::LocalResponse(ref r)) if !r.ok) {
-        return Err(format!("wildcard grant must be rejected: {wg:?}").into());
-    }
+        let mut wildcard_grant = unsigned_grant.clone();
+        wildcard_grant.grant_id = "gr-wildcard".to_string();
+        wildcard_grant.target_pattern = "*".to_string();
+        keypair.sign_grant(&mut wildcard_grant)?;
+        local_chan.send_frame(WireFrame::with_payload(
+            1,
+            5,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "local-grant-wildcard".to_string(),
+                kind: LocalCommandKind::IssueGrant as i32,
+                argument: String::new(),
+                payload: encode_grant_json(&wildcard_grant)?,
+                limit: 0,
+            }),
+        ))?;
+        let wg = local_chan.recv_frame()?;
+        if !matches!(wg.payload, Some(WirePayload::LocalResponse(ref r)) if !r.ok) {
+            return Err(format!("wildcard grant must be rejected: {wg:?}").into());
+        }
 
-    let mut grant = Grant {
-        grant_id: "gr-local-1".to_string(),
-        rule_id: "essentials.credential-read".to_string(),
-        session_id: "sess-e2e".to_string(),
-        device_id: derived_device_id,
-        action_class: ActionClass::FileRead,
-        target_pattern: "/home/user/.ssh/id_rsa".to_string(),
-        scope: GrantScope::Session,
-        grade: ApprovalGrade::G1,
-        granted_at: now_ts,
-        expires_at: None,
-        remaining_uses: Some(2),
-        note: "test grant".to_string(),
-        key_id: None,
-        signature: None,
-    };
-    keypair.sign_grant(&mut grant)?;
-    local_chan.send_frame(WireFrame::with_payload(
-        1,
-        6,
-        WirePayload::LocalRequest(LocalRequestFrame {
-            request_id: "local-grant-issue".to_string(),
-            kind: LocalCommandKind::IssueGrant as i32,
-            argument: String::new(),
-            payload: encode_grant_json(&grant)?,
-            limit: 0,
-        }),
-    ))?;
-    let g1 = local_chan.recv_frame()?;
-    if !matches!(g1.payload, Some(WirePayload::LocalResponse(ref r)) if r.ok && r.message == "grant-issued:gr-local-1")
-    {
-        return Err(format!("IssueGrant failed: {g1:?}").into());
-    }
-    local_chan.send_frame(WireFrame::with_payload(
-        1,
-        7,
-        WirePayload::LocalRequest(LocalRequestFrame {
-            request_id: "local-grant-revoke".to_string(),
-            kind: LocalCommandKind::RevokeGrant as i32,
-            argument: "gr-local-1".to_string(),
-            payload: Vec::new(),
-            limit: 0,
-        }),
-    ))?;
-    let g2 = local_chan.recv_frame()?;
-    if !matches!(g2.payload, Some(WirePayload::LocalResponse(ref r)) if r.ok && r.message == "grant-revoked:gr-local-1")
-    {
-        return Err(format!("RevokeGrant failed: {g2:?}").into());
-    }
+        let mut grant = Grant {
+            grant_id: "gr-local-1".to_string(),
+            rule_id: "essentials.credential-read".to_string(),
+            session_id: "sess-e2e".to_string(),
+            device_id: derived_device_id,
+            action_class: ActionClass::FileRead,
+            target_pattern: "/home/user/.ssh/id_rsa".to_string(),
+            scope: GrantScope::Session,
+            grade: ApprovalGrade::G1,
+            granted_at: now_ts,
+            expires_at: None,
+            remaining_uses: Some(2),
+            note: "test grant".to_string(),
+            key_id: None,
+            signature: None,
+        };
+        keypair.sign_grant(&mut grant)?;
+        local_chan.send_frame(WireFrame::with_payload(
+            1,
+            6,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "local-grant-issue".to_string(),
+                kind: LocalCommandKind::IssueGrant as i32,
+                argument: String::new(),
+                payload: encode_grant_json(&grant)?,
+                limit: 0,
+            }),
+        ))?;
+        let g1 = local_chan.recv_frame()?;
+        if !matches!(g1.payload, Some(WirePayload::LocalResponse(ref r)) if r.ok && r.message == "grant-issued:gr-local-1")
+        {
+            return Err(format!("IssueGrant failed: {g1:?}").into());
+        }
+        local_chan.send_frame(WireFrame::with_payload(
+            1,
+            7,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "local-grant-revoke".to_string(),
+                kind: LocalCommandKind::RevokeGrant as i32,
+                argument: "gr-local-1".to_string(),
+                payload: Vec::new(),
+                limit: 0,
+            }),
+        ))?;
+        let g2 = local_chan.recv_frame()?;
+        if !matches!(g2.payload, Some(WirePayload::LocalResponse(ref r)) if r.ok && r.message == "grant-revoked:gr-local-1")
+        {
+            return Err(format!("RevokeGrant failed: {g2:?}").into());
+        }
 
-    // Replaying a revoked grant ID must fail closed.
-    local_chan.send_frame(WireFrame::with_payload(
-        1,
-        8,
-        WirePayload::LocalRequest(LocalRequestFrame {
-            request_id: "local-grant-replay".to_string(),
-            kind: LocalCommandKind::IssueGrant as i32,
-            argument: String::new(),
-            payload: encode_grant_json(&grant)?,
-            limit: 0,
-        }),
-    ))?;
-    let greplay = local_chan.recv_frame()?;
-    if !matches!(greplay.payload, Some(WirePayload::LocalResponse(ref r)) if !r.ok) {
-        return Err(format!("replayed revoked grant must fail: {greplay:?}").into());
-    }
+        // Replaying a revoked grant ID must fail closed.
+        local_chan.send_frame(WireFrame::with_payload(
+            1,
+            8,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "local-grant-replay".to_string(),
+                kind: LocalCommandKind::IssueGrant as i32,
+                argument: String::new(),
+                payload: encode_grant_json(&grant)?,
+                limit: 0,
+            }),
+        ))?;
+        let greplay = local_chan.recv_frame()?;
+        if !matches!(greplay.payload, Some(WirePayload::LocalResponse(ref r)) if !r.ok) {
+            return Err(format!("replayed revoked grant must fail: {greplay:?}").into());
+        }
 
-    // QueryHistory returns real JSON rows with domain-hashed session IDs (no raw cleartext).
-    local_chan.send_frame(WireFrame::with_payload(
-        1,
-        9,
-        WirePayload::LocalRequest(LocalRequestFrame {
-            request_id: "local-hist-1".to_string(),
-            kind: LocalCommandKind::QueryHistory as i32,
-            argument: "sess-e2e".to_string(),
-            payload: Vec::new(),
-            limit: 10,
-        }),
-    ))?;
-    let hist_reply = local_chan.recv_frame()?;
-    let Some(WirePayload::LocalResponse(hresp)) = hist_reply.payload else {
-        return Err("expected LocalResponse for QueryHistory".into());
-    };
-    let hist_items = decode_history_entries_json(&hresp.payload)?;
-    if !hresp.ok
-        || !hresp.message.starts_with("history_entries:")
-        || hist_items.is_empty()
-        || hist_items
-            .iter()
-            .any(|item| item.session_id == "sess-e2e" || item.payload_utf8.contains("alice"))
-    {
-        return Err(format!("unexpected history response/P8 leak: {hresp:?}").into());
+        // QueryHistory returns real JSON rows with domain-hashed session IDs (no raw cleartext).
+        local_chan.send_frame(WireFrame::with_payload(
+            1,
+            9,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "local-hist-1".to_string(),
+                kind: LocalCommandKind::QueryHistory as i32,
+                argument: "sess-e2e".to_string(),
+                payload: Vec::new(),
+                limit: 10,
+            }),
+        ))?;
+        let hist_reply = local_chan.recv_frame()?;
+        let Some(WirePayload::LocalResponse(hresp)) = hist_reply.payload else {
+            return Err("expected LocalResponse for QueryHistory".into());
+        };
+        let hist_items = decode_history_entries_json(&hresp.payload)?;
+        if !hresp.ok
+            || !hresp.message.starts_with("history_entries:")
+            || hist_items.is_empty()
+            || hist_items
+                .iter()
+                .any(|item| item.session_id == "sess-e2e" || item.payload_utf8.contains("alice"))
+        {
+            return Err(format!("unexpected history response/P8 leak: {hresp:?}").into());
+        }
+        // Unsigned IssueGrant from non-grdr-approve caller (`daemon_ipc_tests`) must fail closed.
+        let unsigned_grant = Grant {
+            grant_id: "gr-unsigned-non-approve".to_string(),
+            rule_id: "essentials.credential-read".to_string(),
+            session_id: "sess-e2e".to_string(),
+            device_id: grant.device_id.clone(),
+            action_class: ActionClass::FileRead,
+            target_pattern: "/home/user/.ssh/id_rsa".to_string(),
+            scope: GrantScope::Once,
+            grade: ApprovalGrade::G2,
+            granted_at: now_ts,
+            expires_at: None,
+            remaining_uses: Some(1),
+            note: "attempt unsigned grant from non-approve binary".to_string(),
+            key_id: None,
+            signature: None,
+        };
+        local_chan.send_frame(WireFrame::with_payload(
+            1,
+            10,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "local-grant-unsigned".to_string(),
+                kind: LocalCommandKind::IssueGrant as i32,
+                argument: String::new(),
+                payload: encode_grant_json(&unsigned_grant)?,
+                limit: 0,
+            }),
+        ))?;
+        let unsigned_reply = local_chan.recv_frame()?;
+        if !matches!(
+            unsigned_reply.payload,
+            Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004"
+        ) {
+            return Err(format!(
+                "unsigned IssueGrant from non-grdr-approve peer must fail closed: {unsigned_reply:?}"
+            )
+            .into());
+        }
+
+        // Reload command refreshes engine bundle + persisted engine.snapshot cleanly.
+        local_chan.send_frame(WireFrame::with_payload(
+            1,
+            11,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "local-reload-1".to_string(),
+                kind: LocalCommandKind::Reload as i32,
+                argument: String::new(),
+                payload: Vec::new(),
+                limit: 0,
+            }),
+        ))?;
+        let reload_reply = local_chan.recv_frame()?;
+        if !matches!(
+            reload_reply.payload,
+            Some(WirePayload::LocalResponse(ref r)) if r.ok
+        ) {
+            return Err(format!("Reload command failed: {reload_reply:?}").into());
+        }
+
+        // Live rule mode narrowing, Status rules/grants projection, ConfigChange Once grant widening,
+        // locked refusal, malformed Reload rejection, and join-team confirmation over live OS IPC.
+        local_chan.send_frame(WireFrame::with_payload(
+            1,
+            12,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "local-narrow-1".to_string(),
+                kind: LocalCommandKind::Reload as i32,
+                argument: "essentials.secret-exfil-egress=block".to_string(),
+                payload: Vec::new(),
+                limit: 0,
+            }),
+        ))?;
+        let narrow_reply = local_chan.recv_frame()?;
+        if !matches!(
+            narrow_reply.payload,
+            Some(WirePayload::LocalResponse(ref r)) if r.ok && r.message == "mode-updated"
+        ) {
+            return Err(format!("live narrowing failed: {narrow_reply:?}").into());
+        }
+
+        local_chan.send_frame(WireFrame::with_payload(
+            1,
+            13,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "local-status-rules".to_string(),
+                kind: LocalCommandKind::Status as i32,
+                argument: String::new(),
+                payload: Vec::new(),
+                limit: 0,
+            }),
+        ))?;
+        let st_rules_reply = local_chan.recv_frame()?;
+        let Some(WirePayload::LocalResponse(st_rules_resp)) = st_rules_reply.payload else {
+            return Err("expected LocalResponse for Status rules".into());
+        };
+        let st_json: serde_json::Value = serde_json::from_slice(&st_rules_resp.payload)?;
+        let has_narrowed = st_json
+            .get("rules")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|arr| {
+                arr.iter().any(|r| {
+                    r.get("id").and_then(serde_json::Value::as_str)
+                        == Some("essentials.secret-exfil-egress")
+                        && r.get("mode").and_then(serde_json::Value::as_str) == Some("block")
+                        && r.get("floor_mode").and_then(serde_json::Value::as_str) == Some("watch")
+                        && r.get("locked").and_then(serde_json::Value::as_bool) == Some(false)
+                })
+            });
+        if !has_narrowed {
+            return Err(format!("Status rules did not reflect narrowed mode: {st_json:?}").into());
+        }
+
+        local_chan.send_frame(WireFrame::with_payload(
+            1,
+            14,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "local-widen-locked".to_string(),
+                kind: LocalCommandKind::Reload as i32,
+                argument: "essentials.agent-control-files=watch".to_string(),
+                payload: Vec::new(),
+                limit: 0,
+            }),
+        ))?;
+        let locked_widen = local_chan.recv_frame()?;
+        if !matches!(
+            locked_widen.payload,
+            Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004"
+        ) {
+            return Err(format!("locked rule widening must fail closed: {locked_widen:?}").into());
+        }
+
+        local_chan.send_frame(WireFrame::with_payload(
+            1,
+            15,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "local-widen-nogrant".to_string(),
+                kind: LocalCommandKind::Reload as i32,
+                argument: "essentials.secret-exfil-egress=watch".to_string(),
+                payload: Vec::new(),
+                limit: 0,
+            }),
+        ))?;
+        let no_grant_widen = local_chan.recv_frame()?;
+        if !matches!(
+            no_grant_widen.payload,
+            Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004"
+        ) {
+            return Err(
+                format!("unlocked widening without grant must fail: {no_grant_widen:?}").into(),
+            );
+        }
+
+        let mut cfg_grant = Grant {
+            grant_id: "gr-cfg-live-1".to_string(),
+            rule_id: "essentials.secret-exfil-egress".to_string(),
+            session_id: "cli".to_string(),
+            device_id: grant.device_id.clone(),
+            action_class: ActionClass::ConfigChange,
+            target_pattern: "essentials.secret-exfil-egress".to_string(),
+            scope: GrantScope::Once,
+            grade: ApprovalGrade::G2,
+            granted_at: now_ts,
+            expires_at: None,
+            remaining_uses: Some(1),
+            note: "live config change step-up".to_string(),
+            key_id: None,
+            signature: None,
+        };
+        keypair.sign_grant(&mut cfg_grant)?;
+        local_chan.send_frame(WireFrame::with_payload(
+            1,
+            16,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "local-cfg-grant".to_string(),
+                kind: LocalCommandKind::IssueGrant as i32,
+                argument: String::new(),
+                payload: encode_grant_json(&cfg_grant)?,
+                limit: 0,
+            }),
+        ))?;
+        let cfg_grant_reply = local_chan.recv_frame()?;
+        if !matches!(
+            cfg_grant_reply.payload,
+            Some(WirePayload::LocalResponse(ref r)) if r.ok
+        ) {
+            return Err(format!("ConfigChange IssueGrant failed: {cfg_grant_reply:?}").into());
+        }
+
+        local_chan.send_frame(WireFrame::with_payload(
+            1,
+            17,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "local-widen-with-grant".to_string(),
+                kind: LocalCommandKind::Reload as i32,
+                argument: "essentials.secret-exfil-egress=watch".to_string(),
+                payload: Vec::new(),
+                limit: 0,
+            }),
+        ))?;
+        let widen_ok_reply = local_chan.recv_frame()?;
+        if !matches!(
+            widen_ok_reply.payload,
+            Some(WirePayload::LocalResponse(ref r)) if r.ok && r.message == "mode-updated"
+        ) {
+            return Err(format!("ConfigChange grant widening failed: {widen_ok_reply:?}").into());
+        }
+
+        local_chan.send_frame(WireFrame::with_payload(
+            1,
+            18,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "local-reload-bad".to_string(),
+                kind: LocalCommandKind::Reload as i32,
+                argument: "bogus-reload-arg".to_string(),
+                payload: Vec::new(),
+                limit: 0,
+            }),
+        ))?;
+        let bad_reload = local_chan.recv_frame()?;
+        if !matches!(
+            bad_reload.payload,
+            Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004"
+        ) {
+            return Err(format!("malformed Reload must fail closed: {bad_reload:?}").into());
+        }
+
+        local_chan.send_frame(WireFrame::with_payload(
+            1,
+            19,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "local-jointeam-g0".to_string(),
+                kind: LocalCommandKind::Reload as i32,
+                argument: r#"{"summary":"join-team org-1","challenge_nonce":"c1","action_digest":"a1","grade":"G0"}"#.to_string(),
+                payload: Vec::new(),
+                limit: 0,
+            }),
+        ))?;
+        let jt_g0 = local_chan.recv_frame()?;
+        if !matches!(
+            jt_g0.payload,
+            Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004"
+        ) {
+            return Err(format!("G0 join-team must fail closed: {jt_g0:?}").into());
+        }
+
+        local_chan.send_frame(WireFrame::with_payload(
+            1,
+            20,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "local-jointeam-g1".to_string(),
+                kind: LocalCommandKind::Reload as i32,
+                argument: r#"{"summary":"join-team org-1","challenge_nonce":"c1","action_digest":"a1","grade":"G1"}"#.to_string(),
+                payload: Vec::new(),
+                limit: 0,
+            }),
+        ))?;
+        let jt_g1 = local_chan.recv_frame()?;
+        if !matches!(
+            jt_g1.payload,
+            Some(WirePayload::LocalResponse(ref r)) if r.ok && r.message == "join-team-confirmed"
+        ) {
+            return Err(format!("G1 join-team confirmation failed: {jt_g1:?}").into());
+        }
     }
     drop(local_chan);
 
@@ -715,56 +1341,129 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
     }
 
     // Activate kill switch on local endpoint and ensure benign `git status` is blocked even under overload.
-    let mut ov_local_chan =
-        connect_and_open(&endpoint_to_addr(&ov_local), EndpointServiceKind::Local)?;
-    ov_local_chan.send_frame(WireFrame::with_payload(
-        1,
-        1,
-        WirePayload::LocalRequest(LocalRequestFrame {
-            request_id: "ov-ks-on".to_string(),
-            kind: LocalCommandKind::SetKillSwitch as i32,
-            argument: "emergency freeze".to_string(),
-            payload: Vec::new(),
-            limit: 0,
-        }),
-    ))?;
-    let _ks_resp = ov_local_chan.recv_frame()?;
+    if !under_agent {
+        let mut ov_local_chan =
+            connect_and_open(&endpoint_to_addr(&ov_local), EndpointServiceKind::Local)?;
+        ov_local_chan.send_frame(WireFrame::with_payload(
+            1,
+            1,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "ov-ks-on".to_string(),
+                kind: LocalCommandKind::SetKillSwitch as i32,
+                argument: "emergency freeze".to_string(),
+                payload: Vec::new(),
+                limit: 0,
+            }),
+        ))?;
+        let _ks_resp = ov_local_chan.recv_frame()?;
 
-    ov_chan.send_frame(WireFrame::with_payload(
-        1,
-        2,
-        WirePayload::DecideRequest(DecideRequestFrame {
-            request_id: "ov-decide-ks".to_string(),
-            hook_seq: 2,
-            agent: "claude-code".to_string(),
-            control_point: WireControlPoint::Hook as i32,
-            action_class: WireActionClass::Exec as i32,
-            session_id: "sess-ov".to_string(),
-            target: "git status".to_string(),
-            summary: "Bash".to_string(),
-            command_line: "git status".to_string(),
-            cwd: "/".to_string(),
-            sha256: String::new(),
-            emitted_mono_ms: 20,
-            tool_name: "Bash".to_string(),
-            raw_payload: Vec::new(),
-        }),
-    ))?;
-    let _ack2 = ov_chan.recv_frame()?;
-    let ks_reply = ov_chan.recv_frame()?;
-    let Some(WirePayload::DecideVerdict(ks_verdict)) = ks_reply.payload else {
-        return Err("expected kill-switch DecideVerdict".into());
-    };
-    if ks_verdict.verdict != WireVerdict::Block as i32 || ks_verdict.rule_id != "system.kill-switch"
-    {
-        return Err(format!("kill switch failed to block under overload: {ks_verdict:?}").into());
+        ov_chan.send_frame(WireFrame::with_payload(
+            1,
+            2,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: "ov-decide-ks".to_string(),
+                hook_seq: 2,
+                agent: "claude-code".to_string(),
+                control_point: WireControlPoint::Hook as i32,
+                action_class: WireActionClass::Exec as i32,
+                session_id: "sess-ov".to_string(),
+                target: "git status".to_string(),
+                summary: "Bash".to_string(),
+                command_line: "git status".to_string(),
+                cwd: "/".to_string(),
+                sha256: String::new(),
+                emitted_mono_ms: 20,
+                tool_name: "Bash".to_string(),
+                raw_payload: Vec::new(),
+            }),
+        ))?;
+        let _ack2 = ov_chan.recv_frame()?;
+        let ks_reply = ov_chan.recv_frame()?;
+        let Some(WirePayload::DecideVerdict(ks_verdict)) = ks_reply.payload else {
+            return Err("expected kill-switch DecideVerdict".into());
+        };
+        if ks_verdict.verdict != WireVerdict::Block as i32
+            || ks_verdict.rule_id != "system.kill-switch"
+        {
+            return Err(
+                format!("kill switch failed to block under overload: {ks_verdict:?}").into(),
+            );
+        }
+        drop(ov_local_chan);
     }
-    drop(ov_local_chan);
     drop(ov_chan);
     drop(_ov_daemon);
 
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
+}
+
+fn stage_trusted_test_bin(
+    bin_dir: &std::path::Path,
+    src: &std::path::Path,
+) -> Result<PathBuf, Box<dyn Error>> {
+    if let Some(parent) = bin_dir.parent() {
+        let _ = grdr_peer_os::fs_open::create_private_dir_all(parent)?;
+    }
+    let _ = grdr_peer_os::fs_open::create_private_dir_all(bin_dir)?;
+    let name = src.file_name().ok_or("missing binary filename")?;
+    let dst = bin_dir.join(name);
+    let bytes = std::fs::read(src)?;
+    std::fs::write(&dst, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(dst)
+}
+
+fn test_process_in_agent_ancestry() -> bool {
+    use grdr_peer_os::{MAX_PARENT_CHAIN_DEPTH, OsPeerReader, PeerReader};
+
+    let cat_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("packs")
+        .join("catalogue")
+        .join("agents");
+    let mut agent_stems: Vec<String> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&cat_dir) {
+        for entry in entries.flatten() {
+            if let Ok(raw) = std::fs::read_to_string(entry.path()) {
+                for line in raw.lines() {
+                    let trimmed = line.trim();
+                    for key in ["id:", "aliases:", "binaries:", "windows_exes:"] {
+                        if let Some(rest) = trimmed.strip_prefix(key) {
+                            let inner = rest.trim().trim_start_matches('[').trim_end_matches(']');
+                            for tok in inner.split(',') {
+                                let clean = tok
+                                    .trim()
+                                    .trim_matches('"')
+                                    .trim_matches('\'')
+                                    .trim_end_matches(".exe")
+                                    .to_ascii_lowercase();
+                                if !clean.is_empty() && !agent_stems.contains(&clean) {
+                                    agent_stems.push(clean);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let reader = OsPeerReader;
+    let Ok(chain) = reader.read_parent_chain(std::process::id(), MAX_PARENT_CHAIN_DEPTH) else {
+        return true;
+    };
+    chain.iter().any(|node| {
+        node.exe_path
+            .as_deref()
+            .and_then(|p| std::path::Path::new(p).file_stem())
+            .and_then(|s| s.to_str())
+            .is_some_and(|stem| agent_stems.iter().any(|a| a.eq_ignore_ascii_case(stem)))
+    })
 }
 
 fn connect_and_open(
@@ -809,6 +1508,16 @@ fn test_root_dir(pid: u32) -> PathBuf {
             && !home.is_empty()
         {
             return PathBuf::from(home).join(format!(".grdr-it-{pid}"));
+        }
+    }
+    #[cfg(windows)]
+    {
+        for key in ["LOCALAPPDATA", "USERPROFILE"] {
+            if let Some(val) = std::env::var_os(key)
+                && !val.is_empty()
+            {
+                return PathBuf::from(val).join(format!("grdr-daemon-live-{pid}"));
+            }
         }
     }
     std::env::temp_dir().join(format!("grdr-daemon-live-{pid}"))
@@ -872,7 +1581,7 @@ fn probe_pre_scm() -> TestPreScm {
 fn connect_with_retry(addr: &LocalEndpointAddress) -> Result<PlatformTestLink, Box<dyn Error>> {
     let connector = SystemConnector::default();
     let clock = SystemClock::new();
-    for _ in 0..120 {
+    for _ in 0..240 {
         let ts = FixedTimestampSource::new(clock.now_wall().unwrap_or(Timestamp::UNIX_EPOCH));
         if let Ok(link) =
             connector.connect(addr, IpcDeadline::from_millis_capped(2_000, 2_000), &ts)

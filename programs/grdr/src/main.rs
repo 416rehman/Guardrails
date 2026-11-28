@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
+#![deny(clippy::arithmetic_side_effects)]
 
 mod airgap;
 mod airgap_bundle;
 mod airgap_verify;
 mod audit;
+mod brand;
+mod check;
 mod comply;
 mod comply_evidence;
 mod doctor;
@@ -13,25 +16,25 @@ mod enrol;
 mod enrol_state;
 mod fs_safe;
 mod hook;
+mod lineage;
 mod mcp_proxy;
 mod runner;
 mod server_cmd;
 mod server_migrate;
 mod server_preflight;
+mod status;
 mod support_bundle;
 mod support_redact;
 mod tar_archive;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use jiff::Timestamp;
-use uuid::Uuid;
 
 use grdr_agents::discover_local_agents;
-use grdr_model::{ActionAttempt, ActionClass, ControlPoint, InstallProfile, Verdict};
+use grdr_model::InstallProfile;
+use grdr_wire::peer_auth::Profile;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum ProfileArg {
@@ -87,6 +90,36 @@ enum AuditCommand {
 }
 
 #[derive(Debug, Subcommand)]
+enum PolicyCommand {
+    /// Apply or propose a policy change (`exit 3` proposal from agent lineage).
+    Apply {
+        #[arg(long)]
+        target: String,
+
+        #[arg(long, default_value = "")]
+        reason: String,
+
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ExceptionsCommand {
+    /// Request an exception (`exit 3` proposal from agent lineage).
+    Request {
+        #[arg(long)]
+        target: String,
+
+        #[arg(long, default_value = "")]
+        reason: String,
+
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum Command {
     /// Discover installed AI coding agents and MCP servers locally (read-only).
     Scan {
@@ -96,12 +129,22 @@ enum Command {
         #[arg(long, value_enum, default_value_t = ProfileArg::User)]
         profile: ProfileArg,
     },
-    /// Show status from the local grdr-daemon endpoint agent.
+    /// Show status from the local grdr-daemon endpoint agent over OS peer IPC.
     Status {
-        #[arg(long, env = "GRDR_DAEMON_URL", default_value = "http://127.0.0.1:8788")]
-        daemon: String,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+
+        #[arg(long, value_enum)]
+        profile: Option<ProfileArg>,
+
+        #[arg(long)]
+        endpoint: Option<String>,
+
+        #[arg(long, env = "GRDR_LOCAL_ENDPOINT", hide = true)]
+        daemon: Option<String>,
     },
-    /// Evaluate an action attempt via local daemon or offline Essentials policy.
+    /// Evaluate an action attempt via local daemon OS IPC or offline Essentials policy.
+    #[command(visible_alias = "decide")]
     Check {
         #[arg(long)]
         action: String,
@@ -112,8 +155,17 @@ enum Command {
         #[arg(long, default_value = "claude-code")]
         agent: String,
 
-        #[arg(long, env = "GRDR_DAEMON_URL", default_value = "http://127.0.0.1:8788")]
-        daemon: String,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+
+        #[arg(long, value_enum)]
+        profile: Option<ProfileArg>,
+
+        #[arg(long)]
+        endpoint: Option<String>,
+
+        #[arg(long, env = "GRDR_DECIDE_ENDPOINT", hide = true)]
+        daemon: Option<String>,
     },
     /// Inspect, install, or uninstall agent hooks.
     Hook {
@@ -141,7 +193,7 @@ enum Command {
         #[arg(long, default_value = "claude-code")]
         agent: String,
     },
-    /// Wrap a stdio MCP server and enforce policy on JSON-RPC tools/call requests.
+    /// Wrap a stdio MCP server via the hardened `grdr-mcp` broker.
     McpProxy {
         #[arg(long, default_value = "default")]
         server_name: String,
@@ -152,8 +204,14 @@ enum Command {
         #[arg(long, default_value = "sess-mcp-proxy")]
         session_id: String,
 
-        #[arg(long, env = "GRDR_DAEMON_URL", default_value = "http://127.0.0.1:8788")]
-        daemon: String,
+        #[arg(long, value_enum)]
+        profile: Option<ProfileArg>,
+
+        #[arg(long)]
+        endpoint: Option<String>,
+
+        #[arg(long, env = "GRDR_DECIDE_ENDPOINT", hide = true)]
+        daemon: Option<String>,
 
         #[arg(trailing_var_arg = true, required = true)]
         command: Vec<String>,
@@ -172,7 +230,7 @@ enum Command {
         #[arg(long, default_value = "sess-sandbox-run")]
         session_id: String,
 
-        #[arg(long, env = "GRDR_DAEMON_URL", default_value = "http://127.0.0.1:8788")]
+        #[arg(long, env = "GRDR_DECIDE_ENDPOINT", default_value = "")]
         daemon: String,
 
         #[arg(long = "allow-env")]
@@ -180,6 +238,16 @@ enum Command {
 
         #[arg(trailing_var_arg = true, required = true)]
         command: Vec<String>,
+    },
+    /// Manage policy packs or submit a proposal from agent lineage (exits 3 on proposal).
+    Policy {
+        #[command(subcommand)]
+        action: PolicyCommand,
+    },
+    /// Request an exception or grant (exits 3 on proposal from agent lineage).
+    Exceptions {
+        #[command(subcommand)]
+        action: ExceptionsCommand,
     },
     /// Inspect local endpoint readiness, agent discovery, and Windows telemetry exposure (read-only).
     Doctor {
@@ -223,21 +291,64 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Command::Scan { json, profile } => run_scan(json, profile),
-        Command::Status { daemon } => run_status(&daemon),
+        Command::Status {
+            json,
+            profile,
+            endpoint,
+            daemon,
+        } => {
+            let eff = endpoint.as_deref().or(daemon.as_deref());
+            match check::resolve_requested_profile(
+                profile.map(to_wire_profile),
+                check::active_default_profile(),
+            ) {
+                Ok(resolved) => status::run_status(json, resolved, eff),
+                Err(err) => {
+                    eprintln!("{err}");
+                    ExitCode::from(4)
+                }
+            }
+        }
         Command::Check {
             action,
             target,
             agent,
+            json,
+            profile,
+            endpoint,
             daemon,
-        } => run_check(&action, &target, &agent, &daemon),
+        } => {
+            let eff = endpoint.as_deref().or(daemon.as_deref());
+            check::run_check(
+                &action,
+                &target,
+                &agent,
+                json,
+                profile.map(to_wire_profile),
+                eff,
+            )
+        }
         Command::Hook { action } => match action {
             HookCommand::Status { agent, json } => hook::run_hook_status(&agent, json),
             HookCommand::Install {
                 agent,
                 command,
                 apply,
-            } => hook::run_install_hook(&agent, &command, apply),
-            HookCommand::Uninstall { agent } => hook::run_uninstall_hook(&agent),
+            } => {
+                if apply
+                    && let Some(code) =
+                        check::refuse_mutating_command_from_agent("hook install --apply")
+                {
+                    return code;
+                }
+                hook::run_install_hook(&agent, &command, apply)
+            }
+            HookCommand::Uninstall { agent } => {
+                if let Some(code) = check::refuse_mutating_command_from_agent("hook uninstall") {
+                    return code;
+                }
+                hook::run_uninstall_hook(&agent)
+            }
         },
         Command::Audit { action } => match action {
             AuditCommand::Verify { json, path } => audit::run_audit_verify(json, path),
@@ -246,15 +357,40 @@ fn main() -> ExitCode {
             agent,
             command,
             apply,
-        } => hook::run_install_hook(&agent, &command, apply),
-        Command::UninstallHook { agent } => hook::run_uninstall_hook(&agent),
+        } => {
+            if apply
+                && let Some(code) =
+                    check::refuse_mutating_command_from_agent("install-hook --apply")
+            {
+                return code;
+            }
+            hook::run_install_hook(&agent, &command, apply)
+        }
+        Command::UninstallHook { agent } => {
+            if let Some(code) = check::refuse_mutating_command_from_agent("uninstall-hook") {
+                return code;
+            }
+            hook::run_uninstall_hook(&agent)
+        }
         Command::McpProxy {
             server_name,
             agent,
             session_id,
+            profile,
+            endpoint,
             daemon,
             command,
-        } => mcp_proxy::run_mcp_proxy(&server_name, &agent, &session_id, &daemon, &command),
+        } => {
+            let eff = endpoint.as_deref().or(daemon.as_deref());
+            mcp_proxy::run_mcp_proxy(
+                &server_name,
+                &agent,
+                &session_id,
+                profile.map(to_wire_profile),
+                eff,
+                &command,
+            )
+        }
         Command::Run {
             contain,
             workdir,
@@ -272,6 +408,20 @@ fn main() -> ExitCode {
             &allow_env,
             &command,
         ),
+        Command::Policy { action } => match action {
+            PolicyCommand::Apply {
+                target,
+                reason,
+                json,
+            } => check::handle_proposal_command("policy apply", &target, &reason, json),
+        },
+        Command::Exceptions { action } => match action {
+            ExceptionsCommand::Request {
+                target,
+                reason,
+                json,
+            } => check::handle_proposal_command("exceptions request", &target, &reason, json),
+        },
         Command::Doctor {
             json,
             profile,
@@ -344,62 +494,9 @@ fn run_scan(json: bool, profile: ProfileArg) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn run_status(daemon: &str) -> ExitCode {
-    let url = format!("{}/local/v1/status", daemon.trim_end_matches('/'));
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build();
-    let Ok(client) = client else {
-        eprintln!("Failed building HTTP client.");
-        return ExitCode::FAILURE;
-    };
-
-    match client.get(&url).send() {
-        Ok(resp) if resp.status().is_success() => {
-            let text = resp.text().unwrap_or_default();
-            println!("{text}");
-            ExitCode::SUCCESS
-        }
-        Ok(resp) => {
-            eprintln!("Daemon returned HTTP {} at {url}", resp.status());
-            ExitCode::FAILURE
-        }
-        Err(err) => {
-            eprintln!("Daemon unreachable at {url}: {err}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-fn run_check(action: &str, target: &str, agent: &str, daemon: &str) -> ExitCode {
-    let now = Timestamp::now();
-    let attempt = ActionAttempt {
-        id: format!("att_{}", Uuid::now_v7().simple()),
-        session_id: "sess-cli-check".into(),
-        device_id: "dev-offline".into(),
-        device_name: "local".into(),
-        agent_name: agent.into(),
-        action_class: ActionClass::from_name(action),
-        control_point: ControlPoint::Hook,
-        target: target.into(),
-        summary: format!("grdr check {action}"),
-        timestamp: now,
-        ..Default::default()
-    };
-    let (receipt, source) = mcp_proxy::evaluate_via_daemon_or_offline(&attempt, daemon);
-
-    println!(
-        "Verdict: {:?} | Rule: {} | Source: {}\nReason: {}\nNext step: {}\nReceipt: {}",
-        receipt.verdict,
-        receipt.rule_id.as_deref().unwrap_or("none"),
-        source,
-        receipt.reason,
-        receipt.next_step,
-        receipt.receipt_digest
-    );
-
-    match receipt.verdict {
-        Verdict::Allow | Verdict::Modify => ExitCode::SUCCESS,
-        Verdict::Deny | Verdict::StepUp | Verdict::Defer => ExitCode::from(2),
+const fn to_wire_profile(profile: ProfileArg) -> Profile {
+    match profile {
+        ProfileArg::User => Profile::User,
+        ProfileArg::Protected => Profile::Protected,
     }
 }

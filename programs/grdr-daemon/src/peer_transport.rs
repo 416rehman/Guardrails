@@ -5,6 +5,7 @@
 //! OS-specific endpoint path checks, named pipe SDDL DACLs, Unix domain socket binding,
 //! and worker-side kernel peer credential verification (`1500 ms` handshake budget).
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use grdr_ipc_os::proto_io::ProtoIpcStream;
@@ -14,6 +15,7 @@ use grdr_os_clock::{Clock, SystemClock};
 use grdr_os_service::pipe_dacl::{
     NamedPipeAccessRight, PipeMandatoryLabel, PipeSecurityProfile, build_named_pipe_dacl,
 };
+use grdr_peer_os::{OsPeerReader, PeerReader as _};
 use grdr_wire::endpoint::ResolvedEndpoint;
 #[cfg(unix)]
 use grdr_wire::endpoint::{PathExpectation, check_directory_path};
@@ -60,7 +62,7 @@ pub struct BoundEndpoint {
     pub auth: AuthContext,
     pub endpoint_label: String,
     pub sock_path: std::path::PathBuf,
-    pub adopted_from_launchd: bool,
+    pub adopted_listener: bool,
     pub acceptor: grdr_ipc_os::unix_domain::UnixDomainAcceptor,
 }
 
@@ -99,13 +101,28 @@ pub fn authenticate_accepted_stream(
     auth: &AuthContext,
     digest: &str,
     epoch: u64,
-) -> Result<AuthenticatedChannel<PlatformChannelStream>, String> {
+) -> Result<
+    (
+        AuthenticatedChannel<PlatformChannelStream>,
+        crate::state::AuthenticatedClientInfo,
+    ),
+    String,
+> {
     let connected_at = stream.connected_at_100ns();
     let (pre_claims, proc_hold) =
         grdr_peer_os::win_peer::read_windows_pipe_client_pre(stream.borrowed_handle())
             .map_err(|e| format!("GRDR-DAEM-0004: pre-auth peer failed: {e}"))?;
     let expected_pid = pre_claims.pid;
     let expected_sid = pre_claims.peer_sid.clone();
+    let peer_exe = OsPeerReader
+        .read_exe_identity(expected_pid)
+        .ok()
+        .and_then(|id| id.exe_path)
+        .map(PathBuf::from);
+    let win_elevated_admin = grdr_peer_os::windows_handle_is_elevated_admin(
+        std::os::windows::io::AsHandle::as_handle(&proc_hold),
+    )
+    .ok();
     let mut policy = auth.policy.clone();
     if auth.profile == Profile::Protected {
         if is_anonymous_or_guest_sid(&expected_sid) {
@@ -140,7 +157,8 @@ pub fn authenticate_accepted_stream(
             }),
         )
         .map_err(|r| format!("handshake refused ({}): {r}", r.code()))?;
-    Ok(chan)
+    let info = build_client_info(chan.peer(), peer_exe.as_deref(), win_elevated_admin);
+    Ok((chan, info))
 }
 
 #[cfg(windows)]
@@ -214,36 +232,39 @@ pub fn bind_platform_endpoint(
         .clone()
         .ok_or_else(|| IpcServerError::Failed("missing Unix socket endpoint path".to_string()))?;
 
-    let (acceptor, adopted_from_launchd) =
-        if let Some(listener) = try_adopt_launchd_listener(service) {
-            let acc = UnixDomainAcceptor::from_listener(
-                listener,
-                LocalEndpointAddress::UnixSocket {
-                    path: sock_path.clone(),
-                },
-            )
-            .map_err(|err| IpcServerError::Failed(err.to_string()))?;
-            (acc, true)
-        } else {
-            prepare_unix_socket_parent(&sock_path, profile)?;
-            let sock_mode = if profile == Profile::Protected {
-                if service == EndpointServiceKind::Decide {
-                    0o666
-                } else {
-                    0o660
-                }
+    let adopted_opt = match try_adopt_systemd_listener(service)? {
+        Some(listener) => Some(listener),
+        None => try_adopt_launchd_listener(service),
+    };
+    let (acceptor, adopted_listener) = if let Some(listener) = adopted_opt {
+        let acc = UnixDomainAcceptor::from_listener(
+            listener,
+            LocalEndpointAddress::UnixSocket {
+                path: sock_path.clone(),
+            },
+        )
+        .map_err(|err| IpcServerError::Failed(err.to_string()))?;
+        (acc, true)
+    } else {
+        prepare_unix_socket_parent(&sock_path, profile)?;
+        let sock_mode = if profile == Profile::Protected {
+            if service == EndpointServiceKind::Decide {
+                0o666
             } else {
-                0o600
-            };
-            let bound = UnixDomainAcceptor::bind_with_mode(
-                LocalEndpointAddress::UnixSocket {
-                    path: sock_path.clone(),
-                },
-                sock_mode,
-            )
-            .map_err(|err| IpcServerError::Failed(format!("bind endpoint socket failed: {err}")))?;
-            (bound, false)
+                0o660
+            }
+        } else {
+            0o600
         };
+        let bound = UnixDomainAcceptor::bind_with_mode(
+            LocalEndpointAddress::UnixSocket {
+                path: sock_path.clone(),
+            },
+            sock_mode,
+        )
+        .map_err(|err| IpcServerError::Failed(format!("bind endpoint socket failed: {err}")))?;
+        (bound, false)
+    };
 
     let policy = server_identity_policy(profile, service, Vec::new());
     let max_frame_bytes = embedded_max_frame_bytes().unwrap_or(1_048_576);
@@ -256,7 +277,7 @@ pub fn bind_platform_endpoint(
         },
         endpoint_label: format!("{:?}", service),
         sock_path,
-        adopted_from_launchd,
+        adopted_listener,
         acceptor,
     })
 }
@@ -267,7 +288,13 @@ pub fn authenticate_accepted_stream(
     auth: &AuthContext,
     digest: &str,
     epoch: u64,
-) -> Result<AuthenticatedChannel<PlatformChannelStream>, String> {
+) -> Result<
+    (
+        AuthenticatedChannel<PlatformChannelStream>,
+        crate::state::AuthenticatedClientInfo,
+    ),
+    String,
+> {
     let clock = SystemClock::new();
     let stamp = grdr_peer_os::unix_peer::UnixConnectStamp {
         boot_uptime_ms: clock
@@ -302,8 +329,31 @@ pub fn authenticate_accepted_stream(
             auth.max_frame_bytes,
         )
         .map_err(|r| format!("handshake refused ({}): {r}", r.code()))?;
+    let peer_exe = OsPeerReader
+        .read_exe_identity(peer_hold.claims.pid)
+        .ok()
+        .and_then(|id| id.exe_path)
+        .map(PathBuf::from);
+    let info = build_client_info(chan.peer(), peer_exe.as_deref(), None);
     drop(peer_hold);
-    Ok(chan)
+    Ok((chan, info))
+}
+
+fn build_client_info(
+    peer: &grdr_wire::peer_auth::VerifiedPeer,
+    peer_exe: Option<&std::path::Path>,
+    win_elevated_admin: Option<bool>,
+) -> crate::state::AuthenticatedClientInfo {
+    let principal = crate::state::CallerPrincipal::from_peer(peer);
+    let privileged_local = crate::dir_guard::is_privileged_local_caller(peer, win_elevated_admin);
+    let agent_ancestry = crate::dir_guard::caller_has_agent_ancestry(peer.pid());
+    let verified_approve_exe =
+        crate::grant_ops::is_verified_approve_caller(peer_exe, peer.profile(), agent_ancestry);
+    crate::state::AuthenticatedClientInfo {
+        principal,
+        privileged_local,
+        verified_approve_exe,
+    }
 }
 
 #[cfg(unix)]
@@ -318,6 +368,50 @@ fn try_adopt_launchd_listener(
     let mut fds = grdr_os_service::unix_control::activate_macos_sockets(sock_name).ok()?;
     let fd = fds.drain(..).next()?;
     Some(std::os::unix::net::UnixListener::from(fd))
+}
+
+#[cfg(unix)]
+fn try_adopt_systemd_listener(
+    service: EndpointServiceKind,
+) -> Result<Option<std::os::unix::net::UnixListener>, IpcServerError> {
+    let raw_fds = std::env::var("LISTEN_FDS").ok();
+    if raw_fds.as_deref().is_none_or(|v| v.trim().is_empty()) {
+        return Ok(None);
+    }
+    let cfg = grdr_os_service::lifecycle::ServiceActivationConfig {
+        expected_pid: Some(std::process::id()),
+        listen_fds_raw: raw_fds,
+        listen_pid_raw: std::env::var("LISTEN_PID").ok(),
+        listen_fdnames_raw: std::env::var("LISTEN_FDNAMES").ok(),
+        launchd_socket_names: Vec::new(),
+        notify_socket: std::env::var("NOTIFY_SOCKET").ok(),
+    };
+    let adopted = grdr_os_service::lifecycle::parse_systemd_listen_fds(&cfg).map_err(|err| {
+        IpcServerError::Failed(format!("systemd socket activation invalid: {err}"))
+    })?;
+    let expected_name = match service {
+        EndpointServiceKind::Decide => "decide",
+        EndpointServiceKind::Local => "local",
+        _ => return Ok(None),
+    };
+    if let Some(found) = adopted
+        .iter()
+        .find(|l| l.endpoint_name.eq_ignore_ascii_case(expected_name) && l.descriptor_id.is_some())
+        && let Some(raw_fd) = found.descriptor_id
+    {
+        let listener = grdr_peer_os::adopt_unix_listener_fd(raw_fd).map_err(|err| {
+            IpcServerError::Failed(format!(
+                "systemd inherited socket `{expected_name}` invalid: {err}"
+            ))
+        })?;
+        return Ok(Some(listener));
+    }
+    if !adopted.is_empty() {
+        return Err(IpcServerError::Failed(format!(
+            "systemd LISTEN_FDNAMES missing expected socket `{expected_name}`"
+        )));
+    }
+    Ok(None)
 }
 
 #[cfg(unix)]

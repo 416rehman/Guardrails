@@ -1,0 +1,374 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+#![deny(clippy::arithmetic_side_effects)]
+
+//! Trusted sibling binary discovery, `grdr-proxy` supervision, and jittered
+//! scheduler ticks for discovery, uplink check-in, spool flush, and updater handover.
+
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+
+use grdr_crypto::{encode_lower_hex, sha256_hex};
+use grdr_os_clock::SystemClock;
+use grdr_os_service::rss::child_process_rss_bytes;
+use grdr_store_local::fs_hardening::{atomic_write_private_in_verified_dir, redact_path_label};
+use grdr_store_local::spool_io::SpoolLane;
+use grdr_wire::frame::WirePayload;
+use grdr_wire::messages::{UpdaterCommandFrame, UplinkCommandFrame};
+use serde::Serialize;
+
+use crate::catalogue_guard::discover_installed_agents;
+use crate::child_loop::{minimal_child_env, verify_binary_ancestors_and_file};
+use crate::state::{DaemonState, UplinkState, now_wall};
+use crate::uplink::{apply_checkin_reply, build_checkin_payload};
+
+const DISCOVERY_CADENCE_SECS: u64 = 15;
+const CHECKIN_BASE_CADENCE_SECS: u64 = 30;
+const FLUSH_BASE_CADENCE_SECS: u64 = 15;
+const UPDATER_CHECK_CADENCE_SECS: u64 = 60;
+const MAX_FLUSH_BATCH_RECORDS: usize = 32;
+const MAX_FLUSH_BATCH_BYTES: usize = 256 * 1024;
+
+#[derive(Debug, Serialize)]
+struct FlushRecordWire {
+    seq: u64,
+    entry_hash_hex: String,
+    payload: Vec<u8>,
+}
+
+#[derive(Debug, Serialize)]
+struct FlushSpoolWire<'a> {
+    records: Vec<FlushRecordWire>,
+    server_url: Option<&'a str>,
+    resolved_ips: Vec<String>,
+}
+
+pub(crate) struct ProxyProcessSlot {
+    pub(crate) spec: Option<ProxyRestartSpec>,
+    pub(crate) child: Option<Child>,
+    pub(crate) retry_not_before_s: i64,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ProxyRestartSpec {
+    pub(crate) bin_path: PathBuf,
+    pub(crate) protected_profile: bool,
+    pub(crate) decide_endpoint: Option<String>,
+    pub(crate) local_endpoint: Option<String>,
+    pub(crate) state_dir: PathBuf,
+}
+
+pub(crate) struct SchedulerCadence {
+    device_jitter_s: u64,
+    next_discovery_tick: u64,
+    next_checkin_tick: u64,
+    next_flush_tick: u64,
+    next_updater_tick: u64,
+    pub(crate) handover_requested: bool,
+}
+
+impl ProxyProcessSlot {
+    pub(crate) const fn empty() -> Self {
+        Self {
+            spec: None,
+            child: None,
+            retry_not_before_s: 0,
+        }
+    }
+
+    pub(crate) fn start_or_supervise(&mut self, now_s: i64) {
+        let Some(ref spec) = self.spec else {
+            return;
+        };
+        if let Some(child) = self.child.as_mut() {
+            match child.try_wait() {
+                Ok(None) => {
+                    let _ = child_process_rss_bytes(child);
+                    return;
+                }
+                Ok(Some(status)) => {
+                    tracing::warn!(%status, "grdr-proxy exited; scheduling restart");
+                    self.child = None;
+                    self.retry_not_before_s = now_s.saturating_add(2);
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "failed checking grdr-proxy status");
+                    self.child = None;
+                    self.retry_not_before_s = now_s.saturating_add(2);
+                }
+            }
+        }
+        if now_s < self.retry_not_before_s {
+            return;
+        }
+        match spawn_proxy_child(spec) {
+            Ok(proc_child) => {
+                self.child = Some(proc_child);
+                self.retry_not_before_s = 0;
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "failed spawning grdr-proxy");
+                self.retry_not_before_s = now_s.saturating_add(5);
+            }
+        }
+    }
+
+    pub(crate) fn kill_and_wait(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl SchedulerCadence {
+    pub(crate) fn new(device_id: &str) -> Self {
+        let hash = sha256_hex(device_id.as_bytes());
+        let first_byte = hash
+            .as_bytes()
+            .get(..2)
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .and_then(|s| u64::from_str_radix(s, 16).ok())
+            .unwrap_or(0);
+        let jitter = first_byte % 7;
+        Self {
+            device_jitter_s: jitter,
+            next_discovery_tick: DISCOVERY_CADENCE_SECS,
+            next_checkin_tick: 2u64.saturating_add(jitter),
+            next_flush_tick: 5u64.saturating_add(jitter),
+            next_updater_tick: 10u64.saturating_add(jitter),
+            handover_requested: false,
+        }
+    }
+
+    pub(crate) fn tick(&mut self, seq: u64, state: &DaemonState, state_dir: &std::path::Path) {
+        if seq >= self.next_discovery_tick {
+            self.next_discovery_tick = seq.saturating_add(DISCOVERY_CADENCE_SECS);
+            refresh_state_discovery(state);
+        }
+        if seq >= self.next_checkin_tick {
+            self.next_checkin_tick = seq
+                .saturating_add(CHECKIN_BASE_CADENCE_SECS)
+                .saturating_add(self.device_jitter_s);
+            run_uplink_checkin_tick(seq, state);
+        }
+        if seq >= self.next_flush_tick {
+            self.next_flush_tick = seq
+                .saturating_add(FLUSH_BASE_CADENCE_SECS)
+                .saturating_add(self.device_jitter_s);
+            run_uplink_flush_tick(seq, state);
+        }
+        if seq >= self.next_updater_tick {
+            self.next_updater_tick = seq
+                .saturating_add(UPDATER_CHECK_CADENCE_SECS)
+                .saturating_add(self.device_jitter_s);
+            if run_updater_tick(seq, state, state_dir) {
+                self.handover_requested = true;
+            }
+        }
+    }
+}
+
+pub(crate) fn discover_trusted_sibling(base_name: &str, protected: bool) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let parent = exe.parent()?;
+    let filename = if cfg!(windows) && !base_name.ends_with(".exe") {
+        format!("{base_name}.exe")
+    } else {
+        base_name.to_owned()
+    };
+    let candidate = parent.join(filename);
+    if !candidate.is_file() {
+        return None;
+    }
+    if let Err(reason) = verify_binary_ancestors_and_file(&candidate, protected) {
+        tracing::warn!(
+            path = %redact_path_label(&candidate),
+            detail = %reason,
+            "refusing untrusted sibling binary"
+        );
+        return None;
+    }
+    Some(candidate)
+}
+
+fn spawn_proxy_child(spec: &ProxyRestartSpec) -> Result<Child, String> {
+    verify_binary_ancestors_and_file(&spec.bin_path, spec.protected_profile)?;
+
+    let mut cmd = Command::new(&spec.bin_path);
+    cmd.env_clear();
+    for (k, v) in minimal_child_env() {
+        cmd.env(k, v);
+    }
+    if spec.protected_profile {
+        cmd.arg("--protected");
+    } else {
+        if let Some(ref decide_ep) = spec.decide_endpoint {
+            cmd.args(["--daemon-endpoint", decide_ep]);
+        }
+        if let Some(ref local_ep) = spec.local_endpoint {
+            cmd.args(["--local-endpoint", local_ep]);
+        }
+        cmd.args(["--state-dir", &spec.state_dir.display().to_string()]);
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit());
+    cmd.spawn().map_err(|e| format!("spawn grdr-proxy: {e}"))
+}
+
+fn refresh_state_discovery(state: &DaemonState) {
+    let (hostname, profile) = {
+        let Ok(guard) = state.inner.lock() else {
+            return;
+        };
+        (guard.hostname.clone(), guard.install_profile)
+    };
+    let report = discover_installed_agents(&hostname, profile, now_wall());
+    if let Ok(mut guard) = state.inner.lock() {
+        guard.discovery = report;
+    }
+}
+
+fn run_uplink_checkin_tick(seq: u64, state: &DaemonState) {
+    let payload = match build_checkin_payload(state) {
+        Ok(p) => p,
+        Err(err) => {
+            tracing::debug!(error = %err, "build uplink check-in payload skipped");
+            return;
+        }
+    };
+    let reply = {
+        let Ok(mut slot) = state.uplink_child.lock() else {
+            return;
+        };
+        let Some(child) = slot.child.as_mut() else {
+            return;
+        };
+        child.send_uplink_command(UplinkCommandFrame {
+            command_id: format!("sched-checkin-{seq}"),
+            action: "check_in".to_owned(),
+            lane: "decision".to_owned(),
+            seq_hint: 0,
+            payload,
+        })
+    };
+    if let Ok(frame) = reply
+        && let Some(WirePayload::UplinkEvent(ev)) = frame.payload
+        && !ev.checkin_blob.is_empty()
+        && let Err(err) = apply_checkin_reply(
+            state,
+            &ev.ack_lane,
+            &ev.checkin_blob,
+            &ev.durable_through_hash,
+        )
+    {
+        tracing::debug!(error = %err, "scheduled check-in apply skipped");
+    }
+}
+
+fn run_uplink_flush_tick(seq: u64, state: &DaemonState) {
+    let (server_url, seq_tip, records) = {
+        let Ok(guard) = state.inner.lock() else {
+            return;
+        };
+        let srv = match &guard.uplink {
+            UplinkState::Connected { server_url } => Some(server_url.clone()),
+            _ => return,
+        };
+        let durable_cursor = guard
+            .spool
+            .head_state(SpoolLane::Decision)
+            .map_or(0, |(_, _, durable)| durable);
+        let Ok(batch) = guard.spool.read_lane_records_paginated(
+            SpoolLane::Decision,
+            durable_cursor,
+            MAX_FLUSH_BATCH_RECORDS,
+            MAX_FLUSH_BATCH_BYTES,
+        ) else {
+            return;
+        };
+        if batch.is_empty() {
+            return;
+        }
+        let max_seq = batch.last().map_or(0, |r| r.seq);
+        let records: Vec<FlushRecordWire> = batch
+            .into_iter()
+            .map(|r| FlushRecordWire {
+                seq: r.seq,
+                entry_hash_hex: encode_lower_hex(&r.entry_hash),
+                payload: r.payload,
+            })
+            .collect();
+        (srv, max_seq, records)
+    };
+    let wire = FlushSpoolWire {
+        records,
+        server_url: server_url.as_deref(),
+        resolved_ips: Vec::new(),
+    };
+    let Ok(payload) = serde_json::to_vec(&wire) else {
+        return;
+    };
+    let reply = {
+        let Ok(mut slot) = state.uplink_child.lock() else {
+            return;
+        };
+        let Some(child) = slot.child.as_mut() else {
+            return;
+        };
+        child.send_uplink_command(UplinkCommandFrame {
+            command_id: format!("sched-flush-{seq}"),
+            action: "flush_spool".to_owned(),
+            lane: "decision".to_owned(),
+            seq_hint: seq_tip,
+            payload,
+        })
+    };
+    if let Ok(frame) = reply
+        && let Some(WirePayload::UplinkEvent(ev)) = frame.payload
+        && ev.durable_through_seq > 0
+        && !ev.durable_through_hash.is_empty()
+        && let Ok(mut guard) = state.inner.lock()
+        && let Err(err) = guard.spool.acknowledge_durable_through(
+            SpoolLane::Decision,
+            ev.durable_through_seq,
+            &ev.durable_through_hash,
+        )
+    {
+        tracing::warn!(error = %err, "scheduled flush durable acknowledgement rejected");
+    }
+}
+
+fn run_updater_tick(seq: u64, state: &DaemonState, state_dir: &std::path::Path) -> bool {
+    let reply = {
+        let Ok(mut slot) = state.updater_child.lock() else {
+            return false;
+        };
+        let Some(child) = slot.child.as_mut() else {
+            return false;
+        };
+        child.send_updater_command(UpdaterCommandFrame {
+            command_id: format!("sched-updater-{seq}"),
+            action: "prepare_handover".to_owned(),
+            security_floor: 0,
+            payload: Vec::new(),
+        })
+    };
+    if let Ok(frame) = reply
+        && let Some(WirePayload::UpdaterEvent(ev)) = frame.payload
+        && ev.handover_active
+    {
+        let marker = format!(
+            "slot={};version={};floor={}\n",
+            ev.active_slot, ev.active_version, ev.security_floor
+        );
+        let _ = atomic_write_private_in_verified_dir(
+            &state_dir.join("handover.stage"),
+            marker.as_bytes(),
+        );
+        return true;
+    }
+    let _ = SystemClock::new();
+    false
+}

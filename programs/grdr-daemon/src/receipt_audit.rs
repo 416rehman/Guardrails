@@ -369,11 +369,25 @@ pub(crate) fn record_decision_audit(
                 "GRDR-DAEM-0002: engine authored record payload exceeded limit".to_string(),
             );
         }
+        if matches!(
+            rec.record_type.as_str(),
+            "engine_snapshot" | "compiled_down" | "detection_finding"
+        ) {
+            crate::engine_snapshot::persist_auxiliary_authored_record(
+                &guard.data_dir,
+                &guard.state_dir,
+                &guard.signing_key,
+                &guard.device_id,
+                guard.epoch,
+                rec,
+            )?;
+        }
         let lane = match rec.lane.as_str() {
             "decision" => SpoolLane::Decision,
             "spine" => SpoolLane::Spine,
-            "evidence" => SpoolLane::Evidence,
+            "evidence" | "detection" => SpoolLane::Evidence,
             "bulk" => SpoolLane::Bulk,
+            "state" | "config" => continue,
             _ => {
                 return Err(format!(
                     "GRDR-DAEM-0002: unknown engine authored record lane '{}'",
@@ -381,7 +395,12 @@ pub(crate) fn record_decision_audit(
                 ));
             }
         };
-        mapped_records.push((lane, rec.payload.as_slice()));
+        let payload = if lane == SpoolLane::Evidence || rec.record_type == "detection_finding" {
+            crate::dir_guard::scrub_p8_json_bytes(&rec.payload)
+        } else {
+            rec.payload.clone()
+        };
+        mapped_records.push((lane, payload));
     }
 
     let receipt_id = format!("rcp-{}", uuid::Uuid::now_v7().simple());
@@ -428,7 +447,7 @@ pub(crate) fn record_decision_audit(
     for (lane, payload) in mapped_records {
         guard
             .spool
-            .append(lane, payload, false)
+            .append(lane, &payload, false)
             .map_err(|e| format!("append authored record spool: {e}"))?;
     }
 
