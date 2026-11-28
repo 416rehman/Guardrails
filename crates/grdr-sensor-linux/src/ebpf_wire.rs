@@ -14,7 +14,7 @@ pub const MAX_COMM_LEN: usize = 16;
 pub const MAX_PATH_LEN: usize = 256;
 pub const MAX_ARGV_PREVIEW_LEN: usize = 256;
 pub const MAX_DETAIL_LEN: usize = 128;
-pub const MAX_FRAME_LEN: usize = RING_EVENT_HEADER_LEN + 562;
+pub const MAX_FRAME_LEN: usize = RING_EVENT_HEADER_LEN + 561;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Ord, PartialOrd)]
 pub enum RingChannel {
@@ -483,4 +483,21 @@ fn read_u64(src: &[u8], offset: usize) -> Result<u64, SensorError> {
     let mut arr = [0u8; 8];
     arr.copy_from_slice(slice);
     Ok(u64::from_le_bytes(arr))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_constants_match_bpf_producer_abi() {
+        assert_eq!(&RING_EVENT_MAGIC, b"GRDR");
+        assert_eq!(RING_EVENT_VERSION, 1);
+        assert_eq!(RING_EVENT_HEADER_LEN, 48);
+        assert_eq!(MAX_COMM_LEN, 16);
+        assert_eq!(MAX_PATH_LEN, 256);
+        assert_eq!(MAX_ARGV_PREVIEW_LEN, 256);
+        assert_eq!(MAX_DETAIL_LEN, 128);
+        assert_eq!(MAX_FRAME_LEN, 609);
+    }
 }

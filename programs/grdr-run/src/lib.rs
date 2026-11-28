@@ -10,6 +10,8 @@ pub mod executor;
 pub mod floor_fallback;
 pub mod gate;
 pub mod ipc_transport;
+pub mod linux_probe;
+pub mod linux_runtime;
 pub mod planner;
 
 use grdr_model::CodedError;

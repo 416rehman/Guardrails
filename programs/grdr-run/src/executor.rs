@@ -4,13 +4,16 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::arithmetic_side_effects)]
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
+use grdr_model::InstallProfile;
 use grdr_sandbox_engine::policy::{
-    LinuxNamespaceMode, OsContainmentSpec, PrivilegePolicy, SandboxExecutionReport,
+    CgroupScopePolicy, LandlockScopePolicy, LinuxExecutionOptions, LinuxNamespaceMode,
+    NetworkFencePolicy, OsContainmentSpec, PrivilegePolicy, SandboxExecutionReport,
     WindowsTokenMode,
 };
-use grdr_sandbox_engine::{ContainmentMode, execute_contained_command};
+use grdr_sandbox_engine::{ContainmentMode, execute_contained_command_with_options};
 
 use crate::RunError;
 use crate::planner::{
@@ -18,14 +21,38 @@ use crate::planner::{
     sandbox_default_limits,
 };
 
-fn resolve_session_cgroup_dir(session_id: &str, mode: ContainmentMode) -> Option<PathBuf> {
+fn is_dir_writable(dir: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(dir) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return false;
+    }
+    grdr_sandbox_engine::linux::path_writable_os(dir)
+}
+
+fn resolve_session_cgroup_dir(
+    session_id: &str,
+    mode: ContainmentMode,
+    profile: InstallProfile,
+) -> Option<PathBuf> {
     if mode == ContainmentMode::ObserveOnly {
         return None;
     }
-    if let Ok(explicit) = std::env::var("GRDR_CGROUP_DIR")
-        && !explicit.trim().is_empty()
+    if profile != InstallProfile::Protected
+        && let Ok(explicit) = std::env::var("GRDR_CGROUP_DIR")
     {
-        return Some(PathBuf::from(explicit));
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            let candidate = PathBuf::from(trimmed);
+            if let Some(parent) = candidate.parent()
+                && let Some(leaf) = candidate.file_name()
+                && let Ok(canon_parent) = fs::canonicalize(parent)
+            {
+                return Some(canon_parent.join(leaf));
+            }
+            return Some(candidate);
+        }
     }
     let clean_session: String = session_id
         .chars()
@@ -42,7 +69,7 @@ fn resolve_session_cgroup_dir(session_id: &str, mode: ContainmentMode) -> Option
         return None;
     }
     let parent = Path::new("/sys/fs/cgroup/grdr-run");
-    if parent.is_dir() {
+    if is_dir_writable(parent) {
         return Some(parent.join(clean_session));
     }
     None
@@ -139,7 +166,7 @@ pub fn build_os_containment_spec(
         active_process_limit,
         privilege: PrivilegePolicy::DropAll,
         linux_namespace,
-        cgroup_dir: resolve_session_cgroup_dir(&req.session_id, plan.sandbox_mode),
+        cgroup_dir: resolve_session_cgroup_dir(&req.session_id, plan.sandbox_mode, req.profile),
         seccomp_denied_syscalls,
         max_seccomp_rules,
         unshare_network,
@@ -149,12 +176,53 @@ pub fn build_os_containment_spec(
     })
 }
 
+#[must_use]
+pub fn build_linux_execution_options(
+    req: &LaunchRequestSpec,
+    plan: &PreparedLaunchPlan,
+) -> LinuxExecutionOptions {
+    let mut allowed_tcp_ports = Vec::new();
+    let network_fence = match &plan.platform {
+        PlatformContainmentPlan::Linux { plan: linux_plan } => {
+            if let Some(port) = linux_plan.allowed_proxy_port {
+                allowed_tcp_ports.push(port);
+            } else if req.proxy_port > 0 {
+                allowed_tcp_ports.push(req.proxy_port);
+            }
+            if linux_plan.unshare_network_except_proxy
+                && plan.strategy == ContainmentStrategy::WrapAgent
+                && req.profile == InstallProfile::Protected
+            {
+                NetworkFencePolicy::Strict
+            } else {
+                NetworkFencePolicy::BestEffort
+            }
+        }
+        PlatformContainmentPlan::MacOs { .. } | PlatformContainmentPlan::Windows { .. } => {
+            NetworkFencePolicy::BestEffort
+        }
+    };
+    LinuxExecutionOptions {
+        allowed_tcp_ports,
+        network_fence,
+        cgroup_scope: CgroupScopePolicy::AllowSystemdTransient,
+        landlock_scope: LandlockScopePolicy::FullAbi6Scope,
+    }
+}
+
 pub fn execute_prepared_launch(
     req: &LaunchRequestSpec,
     plan: &PreparedLaunchPlan,
     inherited_env: &[(String, String)],
 ) -> Result<SandboxExecutionReport, RunError> {
     let os_spec = build_os_containment_spec(req, plan)?;
-    execute_contained_command(&req.program, &req.args, &os_spec, inherited_env)
-        .map_err(|err| RunError::SpawnFailed(err.to_string()))
+    let linux_options = build_linux_execution_options(req, plan);
+    execute_contained_command_with_options(
+        &req.program,
+        &req.args,
+        &os_spec,
+        inherited_env,
+        &linux_options,
+    )
+    .map_err(|err| RunError::SpawnFailed(err.to_string()))
 }

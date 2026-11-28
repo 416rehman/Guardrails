@@ -10,10 +10,10 @@ pub const MAX_PATH_LEN: usize = 256;
 pub const MAX_ARGV_PREVIEW_LEN: usize = 256;
 pub const MAX_DETAIL_LEN: usize = 128;
 pub const FILE_FLAG_TRUNCATED: u32 = 0x0001;
-pub const MAX_EXEC_PAYLOAD_LEN: usize = 562;
+pub const MAX_EXEC_PAYLOAD_LEN: usize = 561;
 pub const MAX_FILE_PAYLOAD_LEN: usize = 549;
 pub const MAX_NET_PAYLOAD_LEN: usize = 35;
-pub const MAX_IPC_PAYLOAD_LEN: usize = 160;
+pub const MAX_IPC_PAYLOAD_LEN: usize = 159;
 pub const MAX_HEALTH_PAYLOAD_LEN: usize = 15;
 pub const MAX_RING_FRAME_LEN: usize = RING_EVENT_HEADER_LEN + MAX_EXEC_PAYLOAD_LEN;
 
@@ -117,6 +117,28 @@ pub struct RingEventHeader {
     pub uid_gid: u64,
 }
 
+const _: () = assert!(core::mem::size_of::<RingEventHeader>() == RING_EVENT_HEADER_LEN);
+const _: () = assert!(core::mem::offset_of!(RingEventHeader, magic) == 0);
+const _: () = assert!(core::mem::offset_of!(RingEventHeader, version) == 4);
+const _: () = assert!(core::mem::offset_of!(RingEventHeader, kind) == 6);
+const _: () = assert!(core::mem::offset_of!(RingEventHeader, payload_len) == 8);
+const _: () = assert!(core::mem::offset_of!(RingEventHeader, verdict) == 10);
+const _: () = assert!(core::mem::offset_of!(RingEventHeader, channel) == 11);
+const _: () = assert!(core::mem::offset_of!(RingEventHeader, flags) == 12);
+const _: () = assert!(core::mem::offset_of!(RingEventHeader, seq) == 16);
+const _: () = assert!(core::mem::offset_of!(RingEventHeader, timestamp_ns) == 24);
+const _: () = assert!(core::mem::offset_of!(RingEventHeader, tgid_pid) == 32);
+const _: () = assert!(core::mem::offset_of!(RingEventHeader, uid_gid) == 40);
+const _: () = assert!(MAX_RING_FRAME_LEN == RING_EVENT_HEADER_LEN + MAX_EXEC_PAYLOAD_LEN);
+const _: () =
+    assert!(MAX_EXEC_PAYLOAD_LEN == 33 + MAX_COMM_LEN + MAX_PATH_LEN + MAX_ARGV_PREVIEW_LEN);
+const _: () = assert!(MAX_FILE_PAYLOAD_LEN == 37 + MAX_PATH_LEN * 2);
+const _: () = assert!(MAX_NET_PAYLOAD_LEN == 35);
+const _: () = assert!(MAX_IPC_PAYLOAD_LEN == 31 + MAX_DETAIL_LEN);
+const _: () = assert!(MAX_HEALTH_PAYLOAD_LEN == 15);
+
+/// Host-side representation of decoded ring-buffer payloads.
+/// Wire serialization uses packed little-endian byte offsets in `wire_codec`, not raw C-ABI casts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct ExecvePayload {

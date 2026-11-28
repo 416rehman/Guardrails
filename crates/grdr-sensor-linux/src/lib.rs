@@ -3,13 +3,30 @@
 
 #![deny(clippy::arithmetic_side_effects)]
 
+pub mod a3_store_watch;
+pub mod bpf_loader;
+pub mod bpf_uapi;
+pub mod bpffs;
 pub mod catalogue;
+pub mod cgroup_dns;
+pub mod cgroup_dns_map;
 pub mod cri;
+pub mod cri_client;
+pub mod cri_h2;
+pub mod cri_hpack;
 pub mod ebpf_decoder;
 pub mod ebpf_wire;
+pub mod fanotify_broker;
+pub mod fanotify_sys;
 mod fs_safe;
 pub mod probe;
+pub mod probe_parse;
+pub mod probe_profile;
+mod probe_syscalls;
+pub mod ringbuf_epoll;
 pub mod seccheck;
+pub mod seccomp_broker;
+pub mod seccomp_fd;
 pub mod slot_broker;
 
 use std::collections::HashSet;
@@ -20,9 +37,10 @@ use jiff::Timestamp;
 
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::log_safe::sanitize_log_fragment;
-use grdr_model::{ActionAttempt, ActionClass, CodedError, ControlPoint};
+use grdr_model::{ActionAttempt, ActionClass, CodedError, ControlPoint, Finding};
 use grdr_ports::SensorPort;
 
+use crate::a3_store_watch::AgentStoreTracker;
 use crate::catalogue::HarnessCatalogue;
 use crate::ebpf_decoder::{LinuxEventSource, RingbufDecoder, RingbufDecoderStats};
 use crate::fs_safe::{open_nofollow_bounded_bytes, verify_non_symlink_dir};
@@ -77,6 +95,7 @@ pub struct LinuxSensor<S: LinuxEventSource> {
     decoder: RingbufDecoder,
     catalogue: HarnessCatalogue,
     proc_fallback: Option<LinuxProcSensor>,
+    a3_tracker: AgentStoreTracker,
     device_id: String,
     device_name: String,
 }
@@ -249,6 +268,7 @@ impl<S: LinuxEventSource> LinuxSensor<S> {
             decoder: RingbufDecoder::new(),
             catalogue,
             proc_fallback,
+            a3_tracker: AgentStoreTracker::new(),
             device_id: device_id.into(),
             device_name: device_name.into(),
         }
@@ -256,6 +276,10 @@ impl<S: LinuxEventSource> LinuxSensor<S> {
 
     pub fn stats(&self) -> &RingbufDecoderStats {
         self.decoder.stats()
+    }
+
+    pub fn drain_findings(&mut self) -> Vec<Finding> {
+        self.a3_tracker.take_findings()
     }
 }
 
@@ -276,6 +300,12 @@ impl<S: LinuxEventSource + Send + Sync> SensorPort for LinuxSensor<S> {
         for frame in frames.into_iter().take(max_events) {
             match self.decoder.decode_frame(&frame) {
                 Ok(decoded) => {
+                    self.a3_tracker.observe_decoded(
+                        &decoded,
+                        &self.catalogue,
+                        &self.device_id,
+                        &self.device_name,
+                    );
                     attempts.push(self.decoder.to_action_attempt(
                         &decoded,
                         &self.device_id,

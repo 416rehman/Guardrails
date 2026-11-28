@@ -1061,3 +1061,178 @@ async fn active_peer_auth_failure_fails_closed_even_when_floor_exists() {
     let _ = std::fs::remove_dir_all(&state_dir);
     assert!(matches!(res, Err(RunError::PolicyDenied(_))));
 }
+
+#[test]
+fn resolves_delegate_strategy_from_embedded_and_custom_catalogue() {
+    use grdr_run::linux_probe::AgentCataloguePolicy;
+
+    let embedded = AgentCataloguePolicy::embedded();
+    assert!(embedded.supports_delegation("codex", true));
+    assert!(embedded.supports_delegation("claude", true));
+    assert!(embedded.supports_delegation("cursor", true));
+    assert!(!embedded.supports_delegation("generic", true));
+    assert!(!embedded.supports_delegation("codex", false));
+
+    let custom_yaml = "\
+agents:\n  - id: custom-sandbox-agent\n    aliases: [csa]\n    catalogue_tier: A\n    containment_default: guided\n    hook:\n      supported: true\n";
+    let custom = AgentCataloguePolicy::from_yaml_str(custom_yaml);
+    assert!(custom.supports_delegation("csa", true));
+    assert!(!custom.supports_delegation("codex", true));
+
+    let env = BTreeMap::new();
+    let (cursor_req, _g1) = sample_req(
+        ContainmentStrategy::Delegate,
+        HostOsKind::Linux,
+        "cursor",
+        true,
+    );
+    let (_, cursor_plan) = build_launch_plan(&cursor_req, &env).unwrap();
+    assert_eq!(cursor_plan.strategy, ContainmentStrategy::Delegate);
+
+    let (generic_req, _g2) = sample_req(
+        ContainmentStrategy::Delegate,
+        HostOsKind::Linux,
+        "generic",
+        true,
+    );
+    let (_, generic_plan) = build_launch_plan(&generic_req, &env).unwrap();
+    assert_eq!(generic_plan.strategy, ContainmentStrategy::WrapTools);
+}
+
+#[test]
+fn linux_plan_wires_sensor_probe_tier_execution_options_and_proxy_port() {
+    use grdr_run::executor::build_linux_execution_options;
+    use grdr_run::linux_probe::{LinuxProbeSnapshot, resolve_runtime_proxy_port};
+    use grdr_run::planner::build_launch_plan_with_linux_snapshot;
+    use grdr_sandbox_engine::policy::{CgroupScopePolicy, LandlockScopePolicy, NetworkFencePolicy};
+    use grdr_sensor_linux::probe::{
+        BpfLsmSupport, BtfSupport, CgroupMode, CiEnvironment, ExtendedProbeSignals,
+        FanotifySupport, HostProfile, HostTier, KernelSysctls, LandlockSupport, LockdownState,
+        ProbeAttempt, RuntimeEnvironment, SeccompKernelState, UsernsSupport,
+    };
+    use grdr_sensor_linux::slot_broker::SlotRung;
+
+    let t1 = HostProfile {
+        active_lsms: vec!["capability".into(), "bpf".into(), "landlock".into()],
+        bpf_lsm: BpfLsmSupport::Active,
+        bpf_lsm_load_probe: ProbeAttempt::Executed,
+        lockdown: LockdownState::None,
+        btf: BtfSupport::Present { size_bytes: 2_048 },
+        landlock: LandlockSupport::Supported { abi: 6 },
+        fanotify: FanotifySupport::PreContent,
+        cgroup: CgroupMode::UnifiedV2,
+        seccomp: SeccompKernelState::Disabled,
+        sysctls: KernelSysctls::default(),
+        runtime: RuntimeEnvironment::BareMetalOrVm,
+        ci: CiEnvironment::None,
+        tier: HostTier::T1FullEnforce,
+        extended: ExtendedProbeSignals {
+            userns: UsernsSupport::Available {
+                bwrap_path: Some("/usr/bin/bwrap".into()),
+                net_bridge_path: None,
+                live_unshare_ok: true,
+            },
+            ..ExtendedProbeSignals::default()
+        },
+    };
+    let snap_t1 = LinuxProbeSnapshot::from_host_profile(t1);
+    let env = BTreeMap::new();
+    let (lin_req, _g1) = sample_req(
+        ContainmentStrategy::WrapAgent,
+        HostOsKind::Linux,
+        "generic",
+        false,
+    );
+    let (_, plan_t1) =
+        build_launch_plan_with_linux_snapshot(&lin_req, &env, Some(&snap_t1)).unwrap();
+    assert_eq!(plan_t1.runtime_enforced_level, AssuranceLevel::Al3Contained);
+    match &plan_t1.platform {
+        PlatformContainmentPlan::Linux { plan } => {
+            assert_eq!(plan.host_tier, HostTier::T1FullEnforce);
+            assert_eq!(plan.primary_rung, SlotRung::BpfLsmEnforce);
+            assert_eq!(plan.landlock_abi, Some(6));
+            assert!(plan.enforcement_possible);
+        }
+        other => panic!("expected Linux plan, got {other:?}"),
+    }
+    let opts = build_linux_execution_options(&lin_req, &plan_t1);
+    assert_eq!(opts.network_fence, NetworkFencePolicy::Strict);
+    assert_eq!(opts.cgroup_scope, CgroupScopePolicy::AllowSystemdTransient);
+    assert_eq!(opts.landlock_scope, LandlockScopePolicy::FullAbi6Scope);
+    assert_eq!(opts.allowed_tcp_ports, vec![18080]);
+
+    let t5 = HostProfile {
+        active_lsms: Vec::new(),
+        bpf_lsm: BpfLsmSupport::Unavailable,
+        bpf_lsm_load_probe: ProbeAttempt::Skipped,
+        lockdown: LockdownState::Confidentiality,
+        btf: BtfSupport::Missing,
+        landlock: LandlockSupport::Unavailable,
+        fanotify: FanotifySupport::Unsupported { errno: 1 },
+        cgroup: CgroupMode::Unavailable,
+        seccomp: SeccompKernelState::Unavailable,
+        sysctls: KernelSysctls::default(),
+        runtime: RuntimeEnvironment::BareMetalOrVm,
+        ci: CiEnvironment::None,
+        tier: HostTier::T5RestrictedHost,
+        extended: ExtendedProbeSignals::default(),
+    };
+    let snap_t5 = LinuxProbeSnapshot::from_host_profile(t5);
+    let (_, plan_t5) =
+        build_launch_plan_with_linux_snapshot(&lin_req, &env, Some(&snap_t5)).unwrap();
+    assert_eq!(plan_t5.runtime_enforced_level, AssuranceLevel::Al1Observed);
+    match &plan_t5.platform {
+        PlatformContainmentPlan::Linux { plan } => {
+            assert_eq!(plan.host_tier, HostTier::T5RestrictedHost);
+            assert_eq!(plan.primary_rung, SlotRung::ProcfsObserveOnly);
+            assert!(!plan.enforcement_possible);
+            assert!(plan.seccomp_denied_syscalls.is_empty());
+        }
+        other => panic!("expected Linux plan, got {other:?}"),
+    }
+
+    let state_dir = private_test_root("grpp");
+    let _ = create_private_dir_all(&state_dir).unwrap();
+    {
+        let mut f = open_nofollow_file(
+            &state_dir.join("proxy.port"),
+            OpenNofollowAccess::TruncateCreate,
+            0o600,
+        )
+        .unwrap();
+        f.write_all(b"19091\n").unwrap();
+    }
+    assert_eq!(
+        resolve_runtime_proxy_port(21000, Some(&state_dir)).unwrap(),
+        21000
+    );
+    if std::env::var_os("GRDR_PROXY_PORT").is_none() {
+        assert_eq!(
+            resolve_runtime_proxy_port(0, Some(&state_dir)).unwrap(),
+            19091
+        );
+    }
+    let zero_dir = private_test_root("grpp-zero");
+    let _ = create_private_dir_all(&zero_dir).unwrap();
+    {
+        let mut f = open_nofollow_file(
+            &zero_dir.join("proxy.port"),
+            OpenNofollowAccess::TruncateCreate,
+            0o600,
+        )
+        .unwrap();
+        f.write_all(b"0\n").unwrap();
+    }
+    assert!(resolve_runtime_proxy_port(0, Some(&zero_dir)).is_err());
+    assert_eq!(
+        grdr_run::linux_probe::resolve_runtime_proxy_port_for_profile(
+            0,
+            Some(&state_dir),
+            InstallProfile::Protected,
+        )
+        .unwrap(),
+        0
+    );
+    let _ = std::fs::remove_dir_all(&zero_dir);
+    let _ = std::fs::remove_dir_all(&state_dir);
+}

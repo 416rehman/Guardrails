@@ -5,6 +5,9 @@
 
 pub mod linux;
 pub mod linux_bwrap;
+pub mod linux_landlock;
+pub mod linux_net_bridge;
+pub mod linux_seccomp;
 pub mod linux_sys;
 pub mod macos;
 pub mod policy;
@@ -19,35 +22,16 @@ use serde::{Deserialize, Serialize};
 
 use grdr_model::{AssuranceLevel, CodedError};
 
-use crate::policy::{OsContainmentSpec, SandboxExecutionReport};
+use crate::policy::{
+    LinuxExecutionOptions, OsContainmentSpec, SandboxExecutionReport, SensitiveEnvPolicy,
+    default_sensitive_env_policy,
+};
 
 pub const CODE_SANDBOX_EMPTY_PROGRAM: &str = "GRDR-SANDBOX-0001";
 pub const CODE_SANDBOX_INVALID_WORKDIR: &str = "GRDR-SANDBOX-0002";
 pub const CODE_SANDBOX_CONTAINMENT_SETUP: &str = "GRDR-SANDBOX-0003";
 pub const CODE_SANDBOX_PROCESS_LAUNCH: &str = "GRDR-SANDBOX-0004";
 pub const CODE_SANDBOX_INVALID_POLICY: &str = "GRDR-SANDBOX-0005";
-
-const EXACT_SENSITIVE_ENV_KEYS: &[&str] = &[
-    "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY",
-    "AWS_SESSION_TOKEN",
-    "GITHUB_TOKEN",
-    "GH_TOKEN",
-    "OPENAI_API_KEY",
-    "ANTHROPIC_API_KEY",
-    "GEMINI_API_KEY",
-    "NPM_TOKEN",
-    "DOCKER_PASSWORD",
-];
-
-const SENSITIVE_ENV_SUBSTRINGS: &[&str] = &[
-    "_SECRET",
-    "_TOKEN",
-    "_API_KEY",
-    "_PRIVATE_KEY",
-    "_PASSWORD",
-    "_CREDENTIAL",
-];
 
 #[derive(Debug, thiserror::Error)]
 pub enum SandboxError {
@@ -108,13 +92,7 @@ impl From<SandboxError> for CodedError {
 }
 
 pub fn is_sensitive_env_key(key: &str) -> bool {
-    let upper = key.trim().to_ascii_uppercase();
-    if EXACT_SENSITIVE_ENV_KEYS.iter().any(|exact| upper == *exact) {
-        return true;
-    }
-    SENSITIVE_ENV_SUBSTRINGS
-        .iter()
-        .any(|needle| upper.contains(needle))
+    default_sensitive_env_policy().matches(key)
 }
 
 pub fn prepare_contained_command(
@@ -122,6 +100,22 @@ pub fn prepare_contained_command(
     args: &[String],
     spec: &SandboxSpec,
     inherited_env: &[(String, String)],
+) -> Result<(Command, SandboxReport), SandboxError> {
+    prepare_contained_command_with_policy(
+        program,
+        args,
+        spec,
+        inherited_env,
+        default_sensitive_env_policy(),
+    )
+}
+
+pub fn prepare_contained_command_with_policy(
+    program: &str,
+    args: &[String],
+    spec: &SandboxSpec,
+    inherited_env: &[(String, String)],
+    env_policy: &SensitiveEnvPolicy,
 ) -> Result<(Command, SandboxReport), SandboxError> {
     if program.trim().is_empty() {
         return Err(SandboxError::EmptyProgram);
@@ -150,7 +144,7 @@ pub fn prepare_contained_command(
                 .extra_allow_env
                 .iter()
                 .any(|allowed| allowed.eq_ignore_ascii_case(key));
-            if is_sensitive_env_key(key) && !explicitly_allowed {
+            if env_policy.matches(key) && !explicitly_allowed {
                 stripped_env_vars.push(key.clone());
             } else {
                 cmd.env(key, val);
@@ -197,6 +191,22 @@ pub fn execute_contained_command(
     spec: &OsContainmentSpec,
     inherited_env: &[(String, String)],
 ) -> Result<SandboxExecutionReport, SandboxError> {
+    execute_contained_command_with_options(
+        program,
+        args,
+        spec,
+        inherited_env,
+        &LinuxExecutionOptions::default(),
+    )
+}
+
+pub fn execute_contained_command_with_options(
+    program: &str,
+    args: &[String],
+    spec: &OsContainmentSpec,
+    inherited_env: &[(String, String)],
+    linux_options: &LinuxExecutionOptions,
+) -> Result<SandboxExecutionReport, SandboxError> {
     if program.trim().is_empty() {
         return Err(SandboxError::EmptyProgram);
     }
@@ -207,19 +217,21 @@ pub fn execute_contained_command(
     }
     #[cfg(target_os = "linux")]
     {
-        linux::execute_linux(program, args, spec, inherited_env)
+        linux::execute_linux_with_options(program, args, spec, inherited_env, linux_options)
     }
     #[cfg(windows)]
     {
+        let _ = linux_options;
         windows::execute_windows(program, args, spec, inherited_env)
     }
     #[cfg(target_os = "macos")]
     {
+        let _ = linux_options;
         macos::execute_macos(program, args, spec, inherited_env)
     }
     #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     {
-        let _ = (args, inherited_env);
+        let _ = (args, inherited_env, linux_options);
         Err(SandboxError::ContainmentSetup(
             "OS sandbox containment unsupported on target operating system".into(),
         ))
@@ -231,7 +243,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strips_sensitive_env_vars_and_honors_allowlist() {
+    fn strips_pack_driven_sensitive_env_vars_and_honors_allowlist() {
+        let policy = default_sensitive_env_policy();
+        assert!(policy.matches("AWS_ACCESS_KEY_ID"));
+        assert!(policy.matches("AWS_SECRET_ACCESS_KEY"));
+        assert!(policy.matches("SSH_PRIVATE_KEY"));
+        assert!(policy.matches("DB_CREDENTIAL"));
+        assert!(policy.matches("NPM_TOKEN"));
+        assert!(policy.matches("DOCKER_PASSWORD"));
+        assert!(!policy.matches("CODEX_HOME"));
+        assert!(!policy.matches("PATH"));
+
         let workdir = std::env::temp_dir();
         let spec = SandboxSpec {
             session_id: "sess-sb-1".into(),

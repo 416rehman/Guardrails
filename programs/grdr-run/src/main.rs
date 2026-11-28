@@ -147,6 +147,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(ms) => ms,
         None => default_gate_timeout_ms()?,
     };
+    let resolved_proxy_port = grdr_run::linux_probe::resolve_runtime_proxy_port_for_profile(
+        cli.proxy_port,
+        cli.state_dir_root.as_deref(),
+        cli.profile.into(),
+    )?;
     let req = LaunchRequestSpec {
         session_id: cli.session,
         tool_call_id: cli.tool_call,
@@ -160,7 +165,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         agent_has_native_sandbox: cli.native_sandbox,
         host_os: HostOsKind::current(),
         profile: cli.profile.into(),
-        proxy_port: cli.proxy_port,
+        proxy_port: resolved_proxy_port,
         decide_socket_path: decide_socket_for_plan,
         sandbox_sid: cli.sandbox_sid,
         extra_allow_env: Vec::new(),
