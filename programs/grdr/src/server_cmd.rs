@@ -308,8 +308,12 @@ mod tests {
         use rustls::crypto::aws_lc_rs::sign::any_eddsa_type;
         use rustls::pki_types::PrivatePkcs8KeyDer;
 
-        let ca_pkcs8 = ed25519_pkcs8([0x11u8; 32]);
-        let leaf_pkcs8 = ed25519_pkcs8([0x22u8; 32]);
+        let mut ca_seed = [0u8; 32];
+        let mut leaf_seed = [0u8; 32];
+        grdr_crypto::fill_random(&mut ca_seed).unwrap();
+        grdr_crypto::fill_random(&mut leaf_seed).unwrap();
+        let ca_pkcs8 = ed25519_pkcs8(ca_seed);
+        let leaf_pkcs8 = ed25519_pkcs8(leaf_seed);
         let ca_key = any_eddsa_type(&PrivatePkcs8KeyDer::from(ca_pkcs8)).unwrap();
         let leaf_key = any_eddsa_type(&PrivatePkcs8KeyDer::from(leaf_pkcs8.clone())).unwrap();
         let ca_spki = ca_key.public_key().unwrap().to_vec();
@@ -460,22 +464,49 @@ mod tests {
         }
     }
 
-    fn make_three_cert_chain_parts(now_s: i64, tamper_intermediate: bool) -> (String, Vec<u8>) {
+    struct ChainOpts {
+        tamper_intermediate: bool,
+        tamper_root: bool,
+        root_expired: bool,
+        root_path_len: Option<u8>,
+        ca_key_cert_sign: bool,
+    }
+
+    fn make_three_cert_chain_opts(
+        now_s: i64,
+        opts: ChainOpts,
+    ) -> (String, Vec<u8>, Vec<u8>, Vec<u8>) {
         use rustls::SignatureScheme;
         use rustls::crypto::aws_lc_rs::sign::any_eddsa_type;
         use rustls::pki_types::PrivatePkcs8KeyDer;
 
-        let root_key =
-            any_eddsa_type(&PrivatePkcs8KeyDer::from(ed25519_pkcs8([0x31u8; 32]))).unwrap();
-        let int_key =
-            any_eddsa_type(&PrivatePkcs8KeyDer::from(ed25519_pkcs8([0x42u8; 32]))).unwrap();
-        let leaf_key =
-            any_eddsa_type(&PrivatePkcs8KeyDer::from(ed25519_pkcs8([0x53u8; 32]))).unwrap();
+        let mut root_seed = [0u8; 32];
+        let mut int_seed = [0u8; 32];
+        let mut leaf_seed = [0u8; 32];
+        grdr_crypto::fill_random(&mut root_seed).unwrap();
+        grdr_crypto::fill_random(&mut int_seed).unwrap();
+        grdr_crypto::fill_random(&mut leaf_seed).unwrap();
+        let root_key = any_eddsa_type(&PrivatePkcs8KeyDer::from(ed25519_pkcs8(root_seed))).unwrap();
+        let int_key = any_eddsa_type(&PrivatePkcs8KeyDer::from(ed25519_pkcs8(int_seed))).unwrap();
+        let leaf_key = any_eddsa_type(&PrivatePkcs8KeyDer::from(ed25519_pkcs8(leaf_seed))).unwrap();
         let ed_alg = der_tlv(0x30, &der_tlv(0x06, &[0x2B, 0x65, 0x70]));
         let root_dn = der_cn("Guardrails Root CA");
         let int_dn = der_cn("Guardrails Intermediate CA");
         let leaf_dn = der_cn("Guardrails Chain Leaf");
-        let ca_bc = der_tlv(
+        let root_bc_inner = match opts.root_path_len {
+            Some(plen) => [der_tlv(0x01, &[0xFF]), der_tlv(0x02, &[plen])].concat(),
+            None => der_tlv(0x01, &[0xFF]),
+        };
+        let root_bc = der_tlv(
+            0x30,
+            &[
+                der_tlv(0x06, &[0x55, 0x1D, 0x13]),
+                der_tlv(0x01, &[0xFF]),
+                der_tlv(0x04, &der_tlv(0x30, &root_bc_inner)),
+            ]
+            .concat(),
+        );
+        let int_bc = der_tlv(
             0x30,
             &[
                 der_tlv(0x06, &[0x55, 0x1D, 0x13]),
@@ -484,15 +515,39 @@ mod tests {
             ]
             .concat(),
         );
+        let ku_bits: &[u8] = if opts.ca_key_cert_sign {
+            &[0x01, 0x06]
+        } else {
+            &[0x07, 0x80]
+        };
         let ca_ku = der_tlv(
             0x30,
             &[
                 der_tlv(0x06, &[0x55, 0x1D, 0x0F]),
                 der_tlv(0x01, &[0xFF]),
-                der_tlv(0x04, &der_tlv(0x03, &[0x01, 0x06])),
+                der_tlv(0x04, &der_tlv(0x03, ku_bits)),
             ]
             .concat(),
         );
+        let root_validity = if opts.root_expired {
+            der_tlv(
+                0x30,
+                &[
+                    der_asn1_time(now_s - 20 * 86_400),
+                    der_asn1_time(now_s - 86_400),
+                ]
+                .concat(),
+            )
+        } else {
+            der_tlv(
+                0x30,
+                &[
+                    der_asn1_time(now_s - 86_400),
+                    der_asn1_time(now_s + 90 * 86_400),
+                ]
+                .concat(),
+            )
+        };
         let validity = der_tlv(
             0x30,
             &[
@@ -508,21 +563,21 @@ mod tests {
                 der_tlv(0x02, &[1]),
                 ed_alg.clone(),
                 root_dn.clone(),
-                validity.clone(),
+                root_validity,
                 root_dn.clone(),
                 root_key.public_key().unwrap().to_vec(),
-                der_tlv(
-                    0xA3,
-                    &der_tlv(0x30, &[ca_bc.clone(), ca_ku.clone()].concat()),
-                ),
+                der_tlv(0xA3, &der_tlv(0x30, &[root_bc, ca_ku.clone()].concat())),
             ]
             .concat(),
         );
-        let root_sig = root_key
+        let mut root_sig = root_key
             .choose_scheme(&[SignatureScheme::ED25519])
             .unwrap()
             .sign(&root_tbs)
             .unwrap();
+        if opts.tamper_root {
+            root_sig[0] ^= 0xFF;
+        }
         let mut root_bit = vec![0x00];
         root_bit.extend_from_slice(&root_sig);
         let root_der = der_tlv(
@@ -540,7 +595,7 @@ mod tests {
                 validity.clone(),
                 int_dn.clone(),
                 int_key.public_key().unwrap().to_vec(),
-                der_tlv(0xA3, &der_tlv(0x30, &[ca_bc, ca_ku].concat())),
+                der_tlv(0xA3, &der_tlv(0x30, &[int_bc, ca_ku].concat())),
             ]
             .concat(),
         );
@@ -549,7 +604,7 @@ mod tests {
             .unwrap()
             .sign(&int_tbs)
             .unwrap();
-        if tamper_intermediate {
+        if opts.tamper_intermediate {
             int_sig[0] ^= 0xFF;
         }
         let mut int_bit = vec![0x00];
@@ -616,7 +671,22 @@ mod tests {
         leaf_bit.extend_from_slice(&leaf_sig);
         let leaf_der = der_tlv(0x30, &[leaf_tbs, ed_alg, der_tlv(0x03, &leaf_bit)].concat());
 
-        let fullchain = format!("{}{}", encode_b64_pem(&leaf_der), encode_b64_pem(&int_der));
+        let leaf_pem = encode_b64_pem(&leaf_der);
+        (leaf_pem, leaf_der, int_der, root_der)
+    }
+
+    fn make_three_cert_chain_parts(now_s: i64, tamper_intermediate: bool) -> (String, Vec<u8>) {
+        let (leaf_pem, _leaf_der, int_der, root_der) = make_three_cert_chain_opts(
+            now_s,
+            ChainOpts {
+                tamper_intermediate,
+                tamper_root: false,
+                root_expired: false,
+                root_path_len: None,
+                ca_key_cert_sign: true,
+            },
+        );
+        let fullchain = format!("{leaf_pem}{}", encode_b64_pem(&int_der));
         (fullchain, root_der)
     }
 
@@ -854,19 +924,28 @@ mod tests {
         let ok_date = fmt_http_date_utc(now_s);
 
         // AWS SigV4 header calculation produces valid AWS4-HMAC-SHA256 Authorization.
+        let mut ak_raw = [0u8; 10];
+        let mut sk_raw = [0u8; 20];
+        grdr_crypto::fill_random(&mut ak_raw).unwrap();
+        grdr_crypto::fill_random(&mut sk_raw).unwrap();
+        let test_ak = format!("TESTKEY{}", grdr_crypto::encode_lower_hex(&ak_raw));
+        let test_sk = grdr_crypto::encode_lower_hex(&sk_raw);
         let sig_hdrs = sign_s3_test_headers(
             "GET",
             "https://s3.us-east-1.amazonaws.com/grdr-backup?object-lock",
-            "AKIAIOSFODNN7EXAMPLE",
-            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            &test_ak,
+            &test_sk,
             "us-east-1",
             1_700_000_000,
         )
         .unwrap();
+        let expected_prefix = format!(
+            "AWS4-HMAC-SHA256 Credential={test_ak}/20231114/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature="
+        );
         assert!(
             sig_hdrs
                 .iter()
-                .any(|(k, v)| k == "Authorization" && v.starts_with("AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20231114/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature="))
+                .any(|(k, v)| k == "Authorization" && v.starts_with(&expected_prefix))
         );
 
         // Reject userinfo, non-loopback http://, and [::1]@attacker.example bypasses.
@@ -1030,11 +1109,23 @@ mod tests {
             let (mut stream, mut tls_srv) =
                 accept_pg_ssl_connection(&pg_listener, srv_cfg).unwrap();
             let mut io = rustls::Stream::new(&mut tls_srv, &mut stream);
-            let mut buf = [0u8; 512];
-            let _ = io.read(&mut buf);
-            let _ = io.write_all(&[b'R', 0, 0, 0, 8, 0, 0, 0, 0, b'Z', 0, 0, 0, 5, b'I']);
-            let _ = io.flush();
-            let _ = io.read(&mut buf);
+            let mut startup_len_buf = [0u8; 4];
+            io.read_exact(&mut startup_len_buf).unwrap();
+            let startup_len = u32::from_be_bytes(startup_len_buf) as usize;
+            let mut startup_body = vec![0u8; startup_len.saturating_sub(4)];
+            io.read_exact(&mut startup_body).unwrap();
+            io.write_all(&[b'R', 0, 0, 0, 8, 0, 0, 0, 0, b'Z', 0, 0, 0, 5, b'I'])
+                .unwrap();
+            io.flush().unwrap();
+
+            let mut msg_hdr = [0u8; 5];
+            io.read_exact(&mut msg_hdr).unwrap();
+            assert_eq!(msg_hdr[0], b'Q');
+            let q_len =
+                u32::from_be_bytes([msg_hdr[1], msg_hdr[2], msg_hdr[3], msg_hdr[4]]) as usize;
+            let mut q_body = vec![0u8; q_len.saturating_sub(4)];
+            io.read_exact(&mut q_body).unwrap();
+
             let val_bytes = epoch_str.as_bytes();
             let row_len = (4 + 2 + 4 + val_bytes.len()) as u32;
             let mut row = vec![b'D'];
@@ -1043,8 +1134,13 @@ mod tests {
             row.extend_from_slice(&(val_bytes.len() as i32).to_be_bytes());
             row.extend_from_slice(val_bytes);
             row.extend_from_slice(&[b'Z', 0, 0, 0, 5, b'I']);
-            let _ = io.write_all(&row);
-            let _ = io.flush();
+            io.write_all(&row).unwrap();
+            io.flush().unwrap();
+
+            let mut term_buf = [0u8; 5];
+            let _ = io.read_exact(&mut term_buf);
+            io.conn.send_close_notify();
+            let _ = io.conn.complete_io(&mut io.sock);
         });
 
         let certs = vec![ca_path];
@@ -1156,7 +1252,11 @@ mod tests {
             let mut drain = [0u8; 32];
             let _ = io.read(&mut drain);
         });
-        let scram_dsn = format!("postgres://grdr@{scram_addr}/guardrails?sslmode=verify-full");
+        let mut scram_pw_raw = [0u8; 16];
+        grdr_crypto::fill_random(&mut scram_pw_raw).unwrap();
+        let scram_pw = grdr_crypto::encode_lower_hex(&scram_pw_raw);
+        let scram_dsn =
+            format!("postgres://grdr:{scram_pw}@{scram_addr}/guardrails?sslmode=verify-full");
         let mut scram_opts = PreflightOptions::for_profile("ha");
         scram_opts.postgres_dsn = Some(&scram_dsn);
         scram_opts.object_store_dir = Some(&obj_dir);
@@ -1339,6 +1439,65 @@ mod tests {
                 .any(|c| c.name == "restore_drill_age" && c.outcome == CheckOutcome::Fail)
         );
 
+        // Future completed_at timestamp must fail PF-11 rather than clamping to 0d.
+        let future_drill_path = base.join("future-drill.json");
+        let future_drill = format!(
+            "{{\"completed_at\":\"{}\"}}",
+            Timestamp::from_second(now_s + 7_200).unwrap()
+        );
+        std::fs::write(&future_drill_path, future_drill).unwrap();
+        let mut future_opts = PreflightOptions::for_profile("embedded");
+        future_opts.data_dir = Some(&data_dir);
+        future_opts.restore_drill_marker = Some(&future_drill_path);
+        let future_rep = build_preflight_report(&future_opts);
+        assert_eq!(future_rep.overall, CheckOutcome::Fail);
+        assert!(
+            future_rep
+                .checks
+                .iter()
+                .any(|c| c.name == "restore_drill_age"
+                    && c.outcome == CheckOutcome::Fail
+                    && c.detail.contains("exceeds host clock"))
+        );
+
+        // Missing explicit --restore-drill-marker must fail instead of falling back to backup_dir/data_dir.
+        let missing_drill_path = base.join("missing-explicit-drill.json");
+        let mut missing_drill_opts = PreflightOptions::for_profile("embedded");
+        missing_drill_opts.data_dir = Some(&data_dir);
+        missing_drill_opts.backup_dir = Some(&backup_dir);
+        missing_drill_opts.restore_drill_marker = Some(&missing_drill_path);
+        let missing_drill_rep = build_preflight_report(&missing_drill_opts);
+        assert_eq!(missing_drill_rep.overall, CheckOutcome::Fail);
+        assert!(
+            missing_drill_rep
+                .checks
+                .iter()
+                .any(|c| c.name == "restore_drill_age"
+                    && c.outcome == CheckOutcome::Fail
+                    && c.detail.contains("does not exist"))
+        );
+
+        // Future backup file mtime must fail PF-10 rather than clamping age to 0s.
+        let future_bak_dir = base.join("future-backups");
+        std::fs::create_dir_all(&future_bak_dir).unwrap();
+        let future_bak = future_bak_dir.join("snap-future.sqlite3");
+        let bak_file = std::fs::File::create(&future_bak).unwrap();
+        bak_file
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(7_200))
+            .unwrap();
+        let mut future_bak_opts = PreflightOptions::for_profile("embedded");
+        future_bak_opts.data_dir = Some(&data_dir);
+        future_bak_opts.backup_dir = Some(&future_bak_dir);
+        let future_bak_rep = build_preflight_report(&future_bak_opts);
+        assert!(
+            future_bak_rep
+                .checks
+                .iter()
+                .any(|c| c.name == "backup_recency"
+                    && c.outcome == CheckOutcome::Fail
+                    && c.detail.contains("future mtime"))
+        );
+
         // --check-disk on missing path must Fail (not silently omitted).
         let missing_dir = base.join("does-not-exist");
         let mut disk_opts = PreflightOptions::for_profile("embedded");
@@ -1403,18 +1562,57 @@ mod tests {
         )
         .unwrap();
         let bus = SqliteLogBus::open(&src_dir.join("bus.sqlite3")).unwrap();
-        bus.append(
-            &ctx,
-            "events",
-            0,
-            &[BusAppendMessage {
-                key: "dev-mig-1".into(),
+        let other_ctx = SingleCtx::new(OrgId::new("org-interleaved").unwrap());
+        let p0_msgs: Vec<BusAppendMessage> = (0..1_030)
+            .map(|idx| BusAppendMessage {
+                key: format!("dev-mig-{idx}"),
                 headers: BTreeMap::new(),
                 payload: b"tail-msg".to_vec(),
-            }],
-            1_000,
-        )
-        .unwrap();
+            })
+            .collect();
+        bus.append(&ctx, "events", 0, &p0_msgs[..500], 1_000)
+            .unwrap();
+        let gap_msgs: Vec<BusAppendMessage> = (0..25)
+            .map(|idx| BusAppendMessage {
+                key: format!("other-{idx}"),
+                headers: BTreeMap::new(),
+                payload: b"gap".to_vec(),
+            })
+            .collect();
+        bus.append(&other_ctx, "events", 0, &gap_msgs, 1_500)
+            .unwrap();
+        bus.append(&ctx, "events", 0, &p0_msgs[500..], 2_000)
+            .unwrap();
+        let p1_msgs: Vec<BusAppendMessage> = (0..5)
+            .map(|idx| BusAppendMessage {
+                key: format!("dev-mig-p1-{idx}"),
+                headers: BTreeMap::new(),
+                payload: b"p1-msg".to_vec(),
+            })
+            .collect();
+        bus.append(&ctx, "events", 1, &p1_msgs, 3_000).unwrap();
+
+        let cat_conn = rusqlite::Connection::open(src_dir.join("lake-catalogue.sqlite3")).unwrap();
+        cat_conn
+            .execute_batch(
+                "CREATE TABLE lake_segments (id TEXT PRIMARY KEY);
+                 INSERT INTO lake_segments (id) VALUES ('seg-a'), ('seg-b');",
+            )
+            .unwrap();
+        drop(cat_conn);
+        let mut kek_bytes = [0u8; 32];
+        grdr_crypto::fill_random(&mut kek_bytes).unwrap();
+        std::fs::write(src_dir.join("lake.kek"), kek_bytes).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(
+                src_dir.join("lake.kek"),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+        }
+
         let blobs = FilesystemBlobStore::open(&src_dir.join("blobs")).unwrap();
         blobs
             .put(
@@ -1434,7 +1632,8 @@ mod tests {
         .unwrap();
         assert_eq!(dry.devices_copied, 1);
         assert_eq!(dry.blobs_copied, 1);
-        assert_eq!(dry.bus_messages_replayed, 1);
+        assert_eq!(dry.bus_messages_replayed, 1_035);
+        assert_eq!(dry.lake_catalogue_rows_copied, 2);
         assert!(!dst_bucket.exists());
 
         let bad_target = migrate_embedded_to_ha(&MigrateHaOptions {
@@ -1447,6 +1646,34 @@ mod tests {
         .unwrap_err();
         assert_eq!(bad_target.code, CODE_MIGRATE_INVALID_TARGET);
 
+        #[cfg(unix)]
+        {
+            let real_empty = base.join("real-empty-bucket");
+            std::fs::create_dir_all(&real_empty).unwrap();
+            let sym_bucket = base.join("sym-bucket");
+            std::os::unix::fs::symlink(&real_empty, &sym_bucket).unwrap();
+            let sym_err = migrate_embedded_to_ha(&MigrateHaOptions {
+                to_profile: "ha",
+                from_data_dir: &src_dir,
+                target_bucket_dir: &sym_bucket,
+                postgres_dsn: None,
+                dry_run: true,
+            })
+            .unwrap_err();
+            assert_eq!(sym_err.code, CODE_MIGRATE_BUCKET_NOT_EMPTY);
+
+            let parent_sym_bucket = sym_bucket.join("nested-bucket");
+            let p_err = migrate_embedded_to_ha(&MigrateHaOptions {
+                to_profile: "ha",
+                from_data_dir: &src_dir,
+                target_bucket_dir: &parent_sym_bucket,
+                postgres_dsn: None,
+                dry_run: true,
+            })
+            .unwrap_err();
+            assert_eq!(p_err.code, CODE_MIGRATE_BUCKET_NOT_EMPTY);
+        }
+
         let report = migrate_embedded_to_ha(&MigrateHaOptions {
             to_profile: "ha",
             from_data_dir: &src_dir,
@@ -1457,7 +1684,14 @@ mod tests {
         .unwrap();
         assert_eq!(report.devices_copied, 1);
         assert_eq!(report.blobs_copied, 1);
-        assert_eq!(report.bus_messages_replayed, 1);
+        assert_eq!(report.bus_messages_replayed, 1_035);
+        assert_eq!(report.lake_catalogue_rows_copied, 2);
+        let dst_state = base.join("ha-bucket-state");
+        assert!(dst_state.join("lake-catalogue.sqlite3").is_file());
+        assert_eq!(
+            std::fs::read(dst_state.join("lake.kek")).unwrap(),
+            kek_bytes.as_slice()
+        );
 
         let err = migrate_embedded_to_ha(&MigrateHaOptions {
             to_profile: "ha",
@@ -1469,6 +1703,511 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.code, CODE_MIGRATE_BUCKET_NOT_EMPTY);
 
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn server_preflight_ssl_cert_file_and_symlink_boundaries() {
+        use crate::server_preflight::{
+            build_s3_client_with_ssl_test, build_tls_cfg_with_ssl_test, probe_certs_with_ssl_test,
+        };
+        use base64::Engine as _;
+
+        let now_s = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let base =
+            std::env::temp_dir().join(format!("grdr-pf-sslfile-{}", uuid::Uuid::now_v7().simple()));
+        let _ = std::fs::remove_dir_all(&base);
+        let trust_dir = base.join("trust");
+        std::fs::create_dir_all(&trust_dir).unwrap();
+
+        let (fullchain_pem, root_der) = make_three_cert_chain_parts(now_s, false);
+        let fullchain_path = base.join("fullchain.pem");
+        std::fs::write(&fullchain_path, &fullchain_pem).unwrap();
+
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&root_der);
+        let ca_pem = format!("-----BEGIN CERTIFICATE-----\n{b64}\n-----END CERTIFICATE-----\n");
+        let ca_file = trust_dir.join("ca.pem");
+        std::fs::write(&ca_file, &ca_pem).unwrap();
+        let bad_pem = base.join("malformed.pem");
+        std::fs::write(&bad_pem, "not pem").unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&trust_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(&ca_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            std::fs::set_permissions(&bad_pem, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+
+        for bad_ssl in [
+            std::path::PathBuf::from("relative-ca.pem"),
+            base.join("..").join("ca.pem"),
+            std::path::PathBuf::from(r"\\server\share\ca.pem"),
+            trust_dir.clone(),
+            bad_pem.clone(),
+        ] {
+            assert!(
+                build_tls_cfg_with_ssl_test(&[], Some(&bad_ssl)).is_err(),
+                "expected TLS config failure for {}",
+                bad_ssl.display()
+            );
+            assert!(
+                build_s3_client_with_ssl_test(&[], Some(&bad_ssl)).is_err(),
+                "expected S3 client TLS failure for {}",
+                bad_ssl.display()
+            );
+            let checks = probe_certs_with_ssl_test(
+                std::slice::from_ref(&fullchain_path),
+                Some(&bad_ssl),
+                now_s,
+            );
+            assert!(
+                checks
+                    .iter()
+                    .any(|c| c.id.as_deref() == Some("PF-09") && c.outcome == CheckOutcome::Fail),
+                "expected PF-09 fail for {}",
+                bad_ssl.display()
+            );
+        }
+
+        assert!(build_s3_client_with_ssl_test(&[], Some(&ca_file)).is_ok());
+
+        // Standalone SSL_CERT_FILE (cert_files = &[]) must pass for valid CA and fail closed for
+        // leaf-only, corrupt DER, bad self-signature CA, expired CA, pathLen=0 root over ICA, and !keyCertSign CA.
+        let ssl_only_ok = probe_certs_with_ssl_test(&[], Some(&ca_file), now_s);
+        assert!(
+            !ssl_only_ok.is_empty() && ssl_only_ok.iter().all(|c| c.outcome == CheckOutcome::Pass),
+            "expected standalone valid SSL_CERT_FILE to pass: {ssl_only_ok:?}"
+        );
+
+        let leaf_only_pki = make_test_pki(now_s, 60, [127, 0, 0, 1], "localhost", true);
+        let leaf_only_file = trust_dir.join("leaf-only.pem");
+        std::fs::write(&leaf_only_file, encode_b64_pem(&leaf_only_pki.leaf_der)).unwrap();
+        let corrupt_der_file = trust_dir.join("corrupt-der.pem");
+        std::fs::write(&corrupt_der_file, encode_b64_pem(&[0x30, 0x03, 0x01])).unwrap();
+
+        let (ok_leaf_pem, _, ok_int_der, ok_root_der) = make_three_cert_chain_opts(
+            now_s,
+            ChainOpts {
+                tamper_intermediate: false,
+                tamper_root: false,
+                root_expired: false,
+                root_path_len: None,
+                ca_key_cert_sign: true,
+            },
+        );
+        let enterprise_ssl_bundle = trust_dir.join("enterprise-ssl.pem");
+        std::fs::write(
+            &enterprise_ssl_bundle,
+            format!(
+                "{}{}",
+                encode_b64_pem(&ok_root_der),
+                encode_b64_pem(&ok_int_der)
+            ),
+        )
+        .unwrap();
+        let split_leaf_file = base.join("split-leaf.pem");
+        std::fs::write(&split_leaf_file, ok_leaf_pem).unwrap();
+
+        let (_, _, _, bad_root_sig_der) = make_three_cert_chain_opts(
+            now_s,
+            ChainOpts {
+                tamper_intermediate: false,
+                tamper_root: true,
+                root_expired: false,
+                root_path_len: None,
+                ca_key_cert_sign: true,
+            },
+        );
+        let bad_sig_ssl_file = trust_dir.join("bad-sig-root.pem");
+        std::fs::write(&bad_sig_ssl_file, encode_b64_pem(&bad_root_sig_der)).unwrap();
+
+        let (_, _, _, expired_root_der) = make_three_cert_chain_opts(
+            now_s,
+            ChainOpts {
+                tamper_intermediate: false,
+                tamper_root: false,
+                root_expired: true,
+                root_path_len: None,
+                ca_key_cert_sign: true,
+            },
+        );
+        let expired_ssl_file = trust_dir.join("expired-root.pem");
+        std::fs::write(&expired_ssl_file, encode_b64_pem(&expired_root_der)).unwrap();
+
+        let (plen_leaf_pem, _, plen_int_der, plen_root_der) = make_three_cert_chain_opts(
+            now_s,
+            ChainOpts {
+                tamper_intermediate: false,
+                tamper_root: false,
+                root_expired: false,
+                root_path_len: Some(0),
+                ca_key_cert_sign: true,
+            },
+        );
+        let pathlen0_chain_file = base.join("pathlen0-chain.pem");
+        std::fs::write(
+            &pathlen0_chain_file,
+            format!(
+                "{}{}{}",
+                plen_leaf_pem,
+                encode_b64_pem(&plen_int_der),
+                encode_b64_pem(&plen_root_der)
+            ),
+        )
+        .unwrap();
+
+        let (noku_leaf_pem, _, noku_int_der, noku_root_der) = make_three_cert_chain_opts(
+            now_s,
+            ChainOpts {
+                tamper_intermediate: false,
+                tamper_root: false,
+                root_expired: false,
+                root_path_len: None,
+                ca_key_cert_sign: false,
+            },
+        );
+        let nokeysign_chain_file = base.join("no-keycertsign-chain.pem");
+        std::fs::write(
+            &nokeysign_chain_file,
+            format!(
+                "{}{}{}",
+                noku_leaf_pem,
+                encode_b64_pem(&noku_int_der),
+                encode_b64_pem(&noku_root_der)
+            ),
+        )
+        .unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            for f in [
+                &leaf_only_file,
+                &corrupt_der_file,
+                &enterprise_ssl_bundle,
+                &bad_sig_ssl_file,
+                &expired_ssl_file,
+            ] {
+                std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+        }
+
+        for bad_ssl_file in [
+            &leaf_only_file,
+            &corrupt_der_file,
+            &bad_sig_ssl_file,
+            &expired_ssl_file,
+        ] {
+            let checks = probe_certs_with_ssl_test(&[], Some(bad_ssl_file), now_s);
+            assert!(
+                checks
+                    .iter()
+                    .any(|c| c.id.as_deref() == Some("PF-09") && c.outcome == CheckOutcome::Fail),
+                "expected standalone SSL_CERT_FILE failure for {}: {checks:?}",
+                bad_ssl_file.display()
+            );
+            assert!(
+                build_tls_cfg_with_ssl_test(&[], Some(bad_ssl_file)).is_err(),
+                "expected TLS config failure for SSL_CERT_FILE {}",
+                bad_ssl_file.display()
+            );
+            assert!(
+                build_s3_client_with_ssl_test(&[], Some(bad_ssl_file)).is_err(),
+                "expected S3 client failure for SSL_CERT_FILE {}",
+                bad_ssl_file.display()
+            );
+        }
+
+        assert!(build_tls_cfg_with_ssl_test(&[], Some(&enterprise_ssl_bundle)).is_ok());
+        assert!(build_s3_client_with_ssl_test(&[], Some(&enterprise_ssl_bundle)).is_ok());
+        assert!(
+            build_tls_cfg_with_ssl_test(
+                std::slice::from_ref(&split_leaf_file),
+                Some(&enterprise_ssl_bundle)
+            )
+            .is_ok()
+        );
+        assert!(
+            build_s3_client_with_ssl_test(
+                std::slice::from_ref(&split_leaf_file),
+                Some(&enterprise_ssl_bundle)
+            )
+            .is_ok()
+        );
+
+        let split_checks =
+            probe_certs_with_ssl_test(&[split_leaf_file], Some(&enterprise_ssl_bundle), now_s);
+        assert!(
+            !split_checks.is_empty()
+                && split_checks.iter().all(|c| c.outcome == CheckOutcome::Pass),
+            "expected split SSL_CERT_FILE root+intermediate to verify --cert-file leaf: {split_checks:?}"
+        );
+
+        for bad_cert_file in [
+            &leaf_only_file,
+            &corrupt_der_file,
+            &bad_sig_ssl_file,
+            &expired_ssl_file,
+            &pathlen0_chain_file,
+            &nokeysign_chain_file,
+        ] {
+            assert!(
+                build_tls_cfg_with_ssl_test(std::slice::from_ref(bad_cert_file), None).is_err(),
+                "expected TLS config failure for --cert {}",
+                bad_cert_file.display()
+            );
+            assert!(
+                build_s3_client_with_ssl_test(std::slice::from_ref(bad_cert_file), None).is_err(),
+                "expected S3 client failure for --cert {}",
+                bad_cert_file.display()
+            );
+        }
+
+        for constraint_bad in [&pathlen0_chain_file, &nokeysign_chain_file] {
+            let checks =
+                probe_certs_with_ssl_test(std::slice::from_ref(constraint_bad), None, now_s);
+            assert!(
+                checks
+                    .iter()
+                    .any(|c| c.id.as_deref() == Some("PF-09") && c.outcome == CheckOutcome::Fail),
+                "expected CA constraint failure for {}: {checks:?}",
+                constraint_bad.display()
+            );
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let ca_link = base.join("ca-link.pem");
+            std::os::unix::fs::symlink(&ca_file, &ca_link).unwrap();
+            assert!(build_tls_cfg_with_ssl_test(&[], Some(&ca_link)).is_ok());
+            assert!(build_s3_client_with_ssl_test(&[], Some(&ca_link)).is_ok());
+            let link_checks = probe_certs_with_ssl_test(
+                std::slice::from_ref(&fullchain_path),
+                Some(&ca_link),
+                now_s,
+            );
+            assert!(
+                !link_checks.is_empty()
+                    && link_checks.iter().all(|c| c.outcome == CheckOutcome::Pass),
+                "expected symlinked SSL_CERT_FILE to verify fullchain: {link_checks:?}"
+            );
+
+            // Direct --cert symlink must remain strictly refused.
+            let cert_link_checks = probe_certs_with_ssl_test(&[ca_link.clone()], None, now_s);
+            assert!(
+                cert_link_checks
+                    .iter()
+                    .any(|c| c.id.as_deref() == Some("PF-09") && c.outcome == CheckOutcome::Fail)
+            );
+
+            // Dangling symlink SSL_CERT_FILE must fail closed.
+            let dangling = base.join("dangling.pem");
+            std::os::unix::fs::symlink(base.join("nonexistent.pem"), &dangling).unwrap();
+            assert!(build_tls_cfg_with_ssl_test(&[], Some(&dangling)).is_err());
+
+            // Group-writable SSL_CERT_FILE target must fail closed on Unix.
+            std::fs::set_permissions(&ca_file, std::fs::Permissions::from_mode(0o664)).unwrap();
+            assert!(build_tls_cfg_with_ssl_test(&[], Some(&ca_link)).is_err());
+            assert!(build_s3_client_with_ssl_test(&[], Some(&ca_link)).is_err());
+            std::fs::set_permissions(&ca_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+            // Non-sticky group-writable ancestor directory must fail closed on Unix.
+            std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o775)).unwrap();
+            assert!(build_tls_cfg_with_ssl_test(&[], Some(&ca_file)).is_err());
+            std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn server_preflight_pg_wire_tls_full_scram_and_tamper_rejection() {
+        use base64::Engine as _;
+        use grdr_crypto::{encode_lower_hex, fill_random, hmac_sha256, pbkdf2_hmac_sha256};
+        use std::io::{Read, Write};
+
+        let now_s = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let base =
+            std::env::temp_dir().join(format!("grdr-pf-scram-{}", uuid::Uuid::now_v7().simple()));
+        let _ = std::fs::remove_dir_all(&base);
+        let obj_dir = base.join("objects");
+        std::fs::create_dir_all(&obj_dir).unwrap();
+
+        let pki = make_test_pki(now_s, 60, [127, 0, 0, 1], "localhost", true);
+        let ca_path = base.join("ca.pem");
+        std::fs::write(&ca_path, &pki.ca_pem).unwrap();
+
+        let mut pw_raw = [0u8; 16];
+        fill_random(&mut pw_raw).unwrap();
+        let pw = encode_lower_hex(&pw_raw);
+
+        for (use_plus, tamper_sig) in [(false, false), (true, false), (true, true)] {
+            let srv_cfg = tls_server_cfg(&pki);
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let pw_srv = pw.clone();
+            let leaf_der = pki.leaf_der.clone();
+            let srv_handle = std::thread::spawn(move || {
+                let (mut stream, mut tls_srv) =
+                    accept_pg_ssl_connection(&listener, srv_cfg).unwrap();
+                let mut io = rustls::Stream::new(&mut tls_srv, &mut stream);
+                let mut hdr = [0u8; 4];
+                io.read_exact(&mut hdr).unwrap();
+                let total = u32::from_be_bytes(hdr) as usize;
+                let mut startup = vec![0u8; total.saturating_sub(4)];
+                io.read_exact(&mut startup).unwrap();
+
+                let mech_payload: &[u8] = if use_plus {
+                    b"SCRAM-SHA-256-PLUS\0SCRAM-SHA-256\0\0"
+                } else {
+                    b"SCRAM-SHA-256\0\0"
+                };
+                let init_len = u32::try_from(mech_payload.len() + 8).unwrap();
+                let mut sasl_init = vec![b'R'];
+                sasl_init.extend_from_slice(&init_len.to_be_bytes());
+                sasl_init.extend_from_slice(&10i32.to_be_bytes());
+                sasl_init.extend_from_slice(mech_payload);
+                io.write_all(&sasl_init).unwrap();
+                io.flush().unwrap();
+
+                let mut tag_len = [0u8; 5];
+                io.read_exact(&mut tag_len).unwrap();
+                let p1_len =
+                    u32::from_be_bytes([tag_len[1], tag_len[2], tag_len[3], tag_len[4]]) as usize;
+                let mut p1_body = vec![0u8; p1_len.saturating_sub(4)];
+                io.read_exact(&mut p1_body).unwrap();
+                let nul = p1_body.iter().position(|&b| b == 0).unwrap();
+                let gs2 = std::str::from_utf8(&p1_body[nul + 5..]).unwrap();
+                let (c_first_bare, cbind_b64) = if use_plus {
+                    let bare = gs2.strip_prefix("p=tls-server-end-point,,").unwrap();
+                    let mut cbind = b"p=tls-server-end-point,,".to_vec();
+                    cbind.extend_from_slice(&grdr_crypto::sha256_digest(&leaf_der));
+                    (
+                        bare,
+                        base64::engine::general_purpose::STANDARD.encode(cbind),
+                    )
+                } else {
+                    let bare = gs2.strip_prefix("y,,").unwrap();
+                    (
+                        bare,
+                        base64::engine::general_purpose::STANDARD.encode(b"y,,"),
+                    )
+                };
+
+                let mut salt = [0u8; 16];
+                fill_random(&mut salt).unwrap();
+                let mut snonce = [0u8; 12];
+                fill_random(&mut snonce).unwrap();
+                let full_nonce = format!(
+                    "{}{}",
+                    c_first_bare.strip_prefix("n=,r=").unwrap(),
+                    base64::engine::general_purpose::STANDARD.encode(snonce)
+                );
+                let srv_first = format!(
+                    "r={full_nonce},s={},i=4096",
+                    base64::engine::general_purpose::STANDARD.encode(salt)
+                );
+                let sf_len = u32::try_from(srv_first.len() + 8).unwrap();
+                let mut r11 = vec![b'R'];
+                r11.extend_from_slice(&sf_len.to_be_bytes());
+                r11.extend_from_slice(&11i32.to_be_bytes());
+                r11.extend_from_slice(srv_first.as_bytes());
+                io.write_all(&r11).unwrap();
+                io.flush().unwrap();
+
+                io.read_exact(&mut tag_len).unwrap();
+                let p2_len =
+                    u32::from_be_bytes([tag_len[1], tag_len[2], tag_len[3], tag_len[4]]) as usize;
+                let mut p2_body = vec![0u8; p2_len.saturating_sub(4)];
+                io.read_exact(&mut p2_body).unwrap();
+
+                let hi = pbkdf2_hmac_sha256(pw_srv.as_bytes(), &salt, 4096).unwrap();
+                let srv_key = hmac_sha256(&*hi, b"Server Key");
+                let auth_msg = format!("{c_first_bare},{srv_first},c={cbind_b64},r={full_nonce}");
+                let mut srv_sig = hmac_sha256(&srv_key, auth_msg.as_bytes());
+                if tamper_sig {
+                    srv_sig[0] ^= 0xff;
+                }
+                let final_str = format!(
+                    "v={}",
+                    base64::engine::general_purpose::STANDARD.encode(srv_sig)
+                );
+                let r12_len = u32::try_from(final_str.len() + 8).unwrap();
+                let mut r12 = vec![b'R'];
+                r12.extend_from_slice(&r12_len.to_be_bytes());
+                r12.extend_from_slice(&12i32.to_be_bytes());
+                r12.extend_from_slice(final_str.as_bytes());
+                let _ = io.write_all(&r12);
+                let _ = io.flush();
+                if tamper_sig {
+                    let mut drain = [0u8; 16];
+                    let _ = io.read(&mut drain);
+                    return;
+                }
+                let mut ok_z = vec![b'R', 0, 0, 0, 8, 0, 0, 0, 0, b'Z', 0, 0, 0, 5, b'I'];
+                io.write_all(&ok_z).unwrap();
+                io.flush().unwrap();
+                let _ = &mut ok_z;
+
+                io.read_exact(&mut tag_len).unwrap();
+                let q_len =
+                    u32::from_be_bytes([tag_len[1], tag_len[2], tag_len[3], tag_len[4]]) as usize;
+                let mut q_body = vec![0u8; q_len.saturating_sub(4)];
+                io.read_exact(&mut q_body).unwrap();
+                let val_str = now_s.to_string();
+                let val_bytes = val_str.as_bytes();
+                let row_len = (4 + 2 + 4 + val_bytes.len()) as u32;
+                let mut row = vec![b'D'];
+                row.extend_from_slice(&row_len.to_be_bytes());
+                row.extend_from_slice(&1i16.to_be_bytes());
+                row.extend_from_slice(&(val_bytes.len() as i32).to_be_bytes());
+                row.extend_from_slice(val_bytes);
+                row.extend_from_slice(&[b'Z', 0, 0, 0, 5, b'I']);
+                io.write_all(&row).unwrap();
+                io.flush().unwrap();
+                let mut drain = [0u8; 16];
+                let _ = io.read(&mut drain);
+            });
+
+            let certs = vec![ca_path.clone()];
+            let dsn = format!("postgres://grdr:{pw}@{addr}/guardrails?sslmode=verify-full");
+            let mut opts = PreflightOptions::for_profile("ha");
+            opts.postgres_dsn = Some(&dsn);
+            opts.object_store_dir = Some(&obj_dir);
+            opts.cert_files = &certs;
+            opts.pg_clock_probe = PgClockProbe::Enforce;
+            let rep = build_preflight_report_with_probes(&opts, true);
+            srv_handle.join().unwrap();
+
+            assert!(
+                rep.checks.iter().any(
+                    |c| c.name == "postgres_tls_negotiation" && c.outcome == CheckOutcome::Pass
+                )
+            );
+            if tamper_sig {
+                assert!(rep.checks.iter().any(|c| {
+                    c.name == "postgres_clock_skew"
+                        && c.outcome == CheckOutcome::Fail
+                        && c.detail.contains("mismatch")
+                }));
+            } else {
+                assert!(
+                    rep.checks
+                        .iter()
+                        .any(|c| c.name == "postgres_clock_skew" && c.outcome == CheckOutcome::Pass),
+                    "expected SCRAM+TLS clock skew pass: {:?}",
+                    rep.checks
+                );
+            }
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 }

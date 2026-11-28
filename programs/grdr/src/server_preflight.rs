@@ -5,8 +5,12 @@
 mod cert_probes;
 #[path = "server_preflight_der.rs"]
 mod der_parse;
+#[path = "server_preflight_disk.rs"]
+mod disk_probes;
 #[path = "server_preflight_ha.rs"]
 mod ha_probes;
+#[path = "server_preflight_pg_scram.rs"]
+mod pg_scram;
 #[path = "server_preflight_pg_tls.rs"]
 mod pg_tls_probes;
 #[path = "server_preflight_types.rs"]
@@ -17,6 +21,8 @@ mod s3_auth;
 mod s3_http;
 #[path = "server_preflight_s3.rs"]
 mod s3_probes;
+#[path = "server_preflight_ssl_env.rs"]
+mod ssl_env;
 #[path = "server_preflight_storage.rs"]
 mod storage_probes;
 #[path = "server_preflight_tls.rs"]
@@ -26,82 +32,14 @@ use std::process::ExitCode;
 
 use grdr_ports::ProfileKind;
 
-#[cfg(test)]
-use probe_types::PreflightCheck;
 use probe_types::{
-    CODE_STORAGE, PreflightThresholds, current_unix_s, load_preflight_thresholds, mk_check,
-    normalize_path_for_overlap, push_raw, raw_to_check,
+    CODE_STORAGE, current_unix_s, load_preflight_thresholds, mk_check, normalize_path_for_overlap,
+    push_raw, raw_to_check,
 };
 pub use probe_types::{
     CheckOutcome, DiskHeadroomProbe, PgClockProbe, PreflightOptions, PreflightReport,
     S3AddressingStyle,
 };
-
-#[cfg(test)]
-pub fn evaluate_disk_headroom_sample(
-    label: &str,
-    total_bytes: u64,
-    avail_bytes: u64,
-    min_pct: u64,
-) -> PreflightCheck {
-    raw_to_check(storage_probes::evaluate_disk_headroom_bytes(
-        label,
-        total_bytes,
-        avail_bytes,
-        min_pct,
-    ))
-}
-
-#[cfg(test)]
-pub fn build_preflight_report(opts: &PreflightOptions<'_>) -> PreflightReport {
-    build_preflight_report_with_probes(opts, false)
-}
-
-#[cfg(test)]
-pub fn sign_s3_test_headers(
-    method: &str,
-    url: &str,
-    access_key: &str,
-    secret_key: &str,
-    region: &str,
-    now_unix_s: i64,
-) -> Result<Vec<(String, String)>, String> {
-    let creds = s3_auth::S3Credentials {
-        access_key: access_key.to_string(),
-        secret_key: secret_key.to_string(),
-        session_token: None,
-        region: region.to_string(),
-    };
-    s3_auth::sign_aws_sigv4_headers(method, url, &creds, now_unix_s)
-}
-
-#[cfg(test)]
-pub fn parse_limits_thresholds_test(toml_text: &str) -> Result<(), String> {
-    probe_types::parse_preflight_thresholds_from(toml_text).map(|_| ())
-}
-
-#[cfg(test)]
-pub fn check_loopback_test(hostport: &str) -> bool {
-    probe_types::is_loopback_hostport(hostport)
-}
-
-#[cfg(test)]
-pub fn probe_certs_with_builtin_roots_test(
-    cert_files: &[std::path::PathBuf],
-    builtin_roots: &[rustls_pki_types::CertificateDer<'static>],
-    now_unix_s: i64,
-) -> Vec<PreflightCheck> {
-    let thresholds = load_preflight_thresholds().unwrap_or_else(|_| PreflightThresholds::default());
-    cert_probes::probe_pem_certificates_with_roots(
-        cert_files,
-        builtin_roots,
-        &thresholds,
-        now_unix_s,
-    )
-    .into_iter()
-    .map(raw_to_check)
-    .collect()
-}
 
 pub fn run_preflight(opts: &PreflightOptions<'_>, json: bool, strict: bool) -> ExitCode {
     let report = build_preflight_report_with_probes(opts, true);
@@ -159,7 +97,11 @@ pub fn build_preflight_report_with_probes(
                 Some(CODE_STORAGE.into()),
                 Some("Restore valid [server.tenancy] and [server.preflight] entries in contracts/limits.toml."),
             ));
-            PreflightThresholds::default()
+            return PreflightReport {
+                profile: opts.profile.to_string(),
+                overall: CheckOutcome::Fail,
+                checks,
+            };
         }
     };
     let now_s = match current_unix_s() {
@@ -231,7 +173,13 @@ pub fn build_preflight_report_with_probes(
                     now_s,
                     &mut checks,
                 );
-                ha_probes::check_nats(opts.nats_url, opts.cert_files, probe_network, &mut checks);
+                ha_probes::check_nats(
+                    opts.nats_url,
+                    opts.cert_files,
+                    probe_network,
+                    &thresholds,
+                    &mut checks,
+                );
                 ha_probes::check_object_store(opts, probe_network, &thresholds, now_s, &mut checks);
             }
         }
@@ -248,7 +196,7 @@ pub fn build_preflight_report_with_probes(
                 &mut checks,
             );
         }
-        if !opts.cert_files.is_empty() {
+        if !opts.cert_files.is_empty() || cert_probes::env_ssl_cert_file().is_some() {
             push_raw(
                 cert_probes::probe_pem_certificates(opts.cert_files, &thresholds, now_s),
                 &mut checks,
@@ -257,7 +205,7 @@ pub fn build_preflight_report_with_probes(
         if opts.disk_headroom_probe == DiskHeadroomProbe::Enforce {
             let clean_obj_dir = opts.object_store_dir.filter(|d| !d.as_os_str().is_empty());
             if let Some(dir) = opts.data_dir {
-                checks.push(raw_to_check(storage_probes::probe_disk_headroom(
+                checks.push(raw_to_check(disk_probes::probe_disk_headroom(
                     dir,
                     &thresholds,
                 )));
@@ -276,7 +224,7 @@ pub fn build_preflight_report_with_probes(
                     normalize_path_for_overlap(d) != normalize_path_for_overlap(dir)
                 })
             {
-                checks.push(raw_to_check(storage_probes::probe_disk_headroom(
+                checks.push(raw_to_check(disk_probes::probe_disk_headroom(
                     dir,
                     &thresholds,
                 )));
@@ -296,4 +244,109 @@ pub fn build_preflight_report_with_probes(
         overall,
         checks,
     }
+}
+
+#[cfg(test)]
+pub fn evaluate_disk_headroom_sample(
+    label: &str,
+    total_bytes: u64,
+    avail_bytes: u64,
+    min_pct: u64,
+) -> probe_types::PreflightCheck {
+    raw_to_check(disk_probes::evaluate_disk_headroom_bytes(
+        label,
+        total_bytes,
+        avail_bytes,
+        min_pct,
+    ))
+}
+
+#[cfg(test)]
+pub fn build_preflight_report(opts: &PreflightOptions<'_>) -> PreflightReport {
+    build_preflight_report_with_probes(opts, false)
+}
+
+#[cfg(test)]
+pub fn sign_s3_test_headers(
+    method: &str,
+    url: &str,
+    access_key: &str,
+    secret_key: &str,
+    region: &str,
+    now_unix_s: i64,
+) -> Result<Vec<(String, String)>, String> {
+    let creds = s3_auth::S3Credentials {
+        access_key: access_key.to_string(),
+        secret_key: secret_key.to_string(),
+        session_token: None,
+        region: region.to_string(),
+    };
+    s3_auth::sign_aws_sigv4_headers(method, url, &creds, now_unix_s)
+}
+
+#[cfg(test)]
+pub fn parse_limits_thresholds_test(toml_text: &str) -> Result<(), String> {
+    probe_types::parse_preflight_thresholds_from(toml_text).map(|_| ())
+}
+
+#[cfg(test)]
+pub fn check_loopback_test(hostport: &str) -> bool {
+    probe_types::is_loopback_hostport(hostport)
+}
+
+#[cfg(test)]
+pub fn probe_certs_with_builtin_roots_test(
+    cert_files: &[std::path::PathBuf],
+    builtin_roots: &[rustls_pki_types::CertificateDer<'static>],
+    now_unix_s: i64,
+) -> Vec<probe_types::PreflightCheck> {
+    let thresholds = load_preflight_thresholds().expect("valid embedded limits.toml");
+    cert_probes::probe_pem_certificates_with_roots_and_ssl(
+        cert_files,
+        builtin_roots,
+        None,
+        &thresholds,
+        now_unix_s,
+    )
+    .into_iter()
+    .map(raw_to_check)
+    .collect()
+}
+
+#[cfg(test)]
+pub fn probe_certs_with_ssl_test(
+    cert_files: &[std::path::PathBuf],
+    ssl_cert_file: Option<&std::path::Path>,
+    now_unix_s: i64,
+) -> Vec<probe_types::PreflightCheck> {
+    let thresholds = load_preflight_thresholds().expect("valid embedded limits.toml");
+    cert_probes::probe_pem_certificates_with_roots_and_ssl(
+        cert_files,
+        webpki_root_certs::TLS_SERVER_ROOT_CERTS,
+        ssl_cert_file,
+        &thresholds,
+        now_unix_s,
+    )
+    .into_iter()
+    .map(raw_to_check)
+    .collect()
+}
+
+#[cfg(test)]
+pub fn build_tls_cfg_with_ssl_test(
+    cert_files: &[std::path::PathBuf],
+    ssl_cert_file: Option<&std::path::Path>,
+) -> Result<(), String> {
+    let thresholds = load_preflight_thresholds().expect("valid embedded limits.toml");
+    tls_probes::build_rustls_client_config_with_ssl(cert_files, ssl_cert_file, &thresholds)
+        .map(|_| ())
+}
+
+#[cfg(test)]
+pub fn build_s3_client_with_ssl_test(
+    cert_files: &[std::path::PathBuf],
+    ssl_cert_file: Option<&std::path::Path>,
+) -> Result<(), String> {
+    let thresholds = load_preflight_thresholds().expect("valid embedded limits.toml");
+    s3_http::build_s3_client_with_ssl(cert_files, ssl_cert_file, &thresholds).map(|_| ())
 }

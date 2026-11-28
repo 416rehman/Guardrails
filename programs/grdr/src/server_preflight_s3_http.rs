@@ -2,22 +2,18 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use reqwest::Certificate;
 use reqwest::blocking::Client;
 use reqwest::redirect::Policy;
 
-use crate::fs_safe;
 use crate::server_preflight::probe_types::{
     ErrCodeSlot, PreflightThresholds, ProbeOutcomeKind, RawProbeResult,
 };
 use crate::server_preflight::s3_auth::{S3Credentials, sign_aws_sigv4_headers};
-
-const PROBE_HTTP_TIMEOUT_S: u64 = 3;
-const MAX_S3_RESPONSE_BYTES: usize = 65_536;
-const MAX_CERT_PEM_BYTES: u64 = 1_048_576;
+use crate::server_preflight::ssl_env::env_ssl_cert_file;
+use crate::server_preflight::tls_probes::build_rustls_client_config_with_ssl;
 
 pub(super) fn s3_res(
     id: &'static str,
@@ -41,28 +37,27 @@ pub(super) fn s3_res(
     }
 }
 
-pub(super) fn build_s3_client(cert_files: &[PathBuf]) -> Result<Client, String> {
-    let mut builder = Client::builder()
-        .use_rustls_tls()
-        .connect_timeout(Duration::from_secs(PROBE_HTTP_TIMEOUT_S))
-        .timeout(Duration::from_secs(PROBE_HTTP_TIMEOUT_S))
-        .redirect(Policy::none())
-        .user_agent("grdr-preflight");
+pub(super) fn build_s3_client(
+    cert_files: &[PathBuf],
+    thresholds: &PreflightThresholds,
+) -> Result<Client, String> {
+    let env_ssl = env_ssl_cert_file();
+    build_s3_client_with_ssl(cert_files, env_ssl.as_deref(), thresholds)
+}
 
-    for path in cert_files {
-        let bytes = fs_safe::read_bounded_regular(path, MAX_CERT_PEM_BYTES)
-            .map_err(|e| format!("Failed reading TLS CA file `{}`: {e}", path.display()))?;
-        let certs = Certificate::from_pem_bundle(&bytes).map_err(|e| {
-            format!(
-                "Invalid PEM certificate bundle in `{}`: {e}",
-                path.display()
-            )
-        })?;
-        for cert in certs {
-            builder = builder.add_root_certificate(cert);
-        }
-    }
-    builder
+pub(crate) fn build_s3_client_with_ssl(
+    cert_files: &[PathBuf],
+    ssl_cert_file: Option<&Path>,
+    thresholds: &PreflightThresholds,
+) -> Result<Client, String> {
+    let mut tls_cfg = build_rustls_client_config_with_ssl(cert_files, ssl_cert_file, thresholds)?;
+    tls_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Client::builder()
+        .tls_backend_preconfigured(tls_cfg)
+        .connect_timeout(Duration::from_secs(thresholds.probe_http_timeout_s))
+        .timeout(Duration::from_secs(thresholds.probe_http_timeout_s))
+        .redirect(Policy::none())
+        .user_agent("grdr-preflight")
         .build()
         .map_err(|e| format!("Failed initializing rustls HTTP client for S3 probe: {e}"))
 }
@@ -71,20 +66,21 @@ pub(super) fn execute_signed_get(
     client: &Client,
     url: &str,
     creds: Option<&S3Credentials>,
+    max_response_bytes: usize,
     now_unix_s: i64,
 ) -> Result<(u16, String), String> {
     let resp = send_signed_request(client, "GET", url, creds, now_unix_s)?;
     let status = resp.status().as_u16();
-    let cap = u64::try_from(MAX_S3_RESPONSE_BYTES)
-        .unwrap_or(65_536)
+    let cap = u64::try_from(max_response_bytes)
+        .map_err(|_| "S3 response limit exceeds u64 range.".to_string())?
         .saturating_add(1);
     let mut buf = Vec::new();
     resp.take(cap)
         .read_to_end(&mut buf)
         .map_err(|e| format!("Failed reading S3 HTTP response body: {e}"))?;
-    if buf.len() > MAX_S3_RESPONSE_BYTES {
+    if buf.len() > max_response_bytes {
         return Err(format!(
-            "S3 XML response exceeded bounded {MAX_S3_RESPONSE_BYTES}-byte limit."
+            "S3 XML response exceeded bounded {max_response_bytes}-byte limit."
         ));
     }
     let body = String::from_utf8(buf).map_err(|_| "S3 response body is not valid UTF-8.")?;

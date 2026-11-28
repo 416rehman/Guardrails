@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+// KeyUsage OID 2.5.29.15 encoded as DER TLV: 06 03 55 1D 0F.
+const OID_KEY_USAGE: &[u8] = &[0x06, 0x03, 0x55, 0x1D, 0x0F];
 // BasicConstraints OID 2.5.29.19 encoded as DER TLV: 06 03 55 1D 13.
 const OID_BASIC_CONSTRAINTS: &[u8] = &[0x06, 0x03, 0x55, 0x1D, 0x13];
 
@@ -13,6 +15,8 @@ pub(super) struct ParsedCertSummary<'a> {
     pub not_before_s: i64,
     pub not_after_s: i64,
     pub is_ca: bool,
+    pub path_len_constraint: Option<usize>,
+    pub key_cert_sign_allowed: bool,
 }
 
 type DerTlv<'a> = (u8, &'a [u8], &'a [u8], &'a [u8]);
@@ -26,7 +30,7 @@ pub(super) fn parse_x509_der_strict(der: &[u8]) -> Result<ParsedCertSummary<'_>,
     if tbs_tag != 0x30 {
         return Err("TBSCertificate is not a SEQUENCE.");
     }
-    let (sig_alg_tag, _, _, after_sig_alg) = read_der_tlv(after_tbs)?;
+    let (sig_alg_tag, _, sig_alg_full, after_sig_alg) = read_der_tlv(after_tbs)?;
     if sig_alg_tag != 0x30 {
         return Err("Certificate signatureAlgorithm is not a SEQUENCE.");
     }
@@ -36,21 +40,26 @@ pub(super) fn parse_x509_der_strict(der: &[u8]) -> Result<ParsedCertSummary<'_>,
     }
     let sig_bytes = sig_val.get(1..).unwrap_or(&[]);
 
+    let mut is_v3 = false;
     let (first_tag, first_val, _, after_first) = read_der_tlv(tbs_cursor)?;
     if first_tag == 0xA0 {
-        let (ver_tag, _, _, ver_trail) = read_der_tlv(first_val)?;
+        let (ver_tag, ver_val, _, ver_trail) = read_der_tlv(first_val)?;
         if ver_tag != 0x02 || !ver_trail.is_empty() {
             return Err("Invalid TBSCertificate version field.");
         }
+        is_v3 = ver_val == [0x02];
         tbs_cursor = after_first;
     }
     let (serial_tag, _, _, after_serial) = read_der_tlv(tbs_cursor)?;
     if serial_tag != 0x02 {
         return Err("Invalid TBSCertificate serialNumber tag.");
     }
-    let (tbs_sig_tag, _, _, after_tbs_sig) = read_der_tlv(after_serial)?;
+    let (tbs_sig_tag, _, tbs_sig_full, after_tbs_sig) = read_der_tlv(after_serial)?;
     if tbs_sig_tag != 0x30 {
         return Err("Invalid TBSCertificate signature tag.");
+    }
+    if sig_alg_full != tbs_sig_full {
+        return Err("Certificate signatureAlgorithm mismatches TBSCertificate signature.");
     }
     let (issuer_tag, _, issuer_full, after_issuer) = read_der_tlv(after_tbs_sig)?;
     if issuer_tag != 0x30 {
@@ -79,7 +88,8 @@ pub(super) fn parse_x509_der_strict(der: &[u8]) -> Result<ParsedCertSummary<'_>,
     if not_before_s > not_after_s {
         return Err("Certificate notBefore exceeds notAfter.");
     }
-    let is_ca = detect_basic_constraints_ca(after_spki);
+    let (is_ca, path_len_constraint, key_cert_sign_allowed) =
+        parse_ca_extensions(after_spki, is_v3)?;
     Ok(ParsedCertSummary {
         tbs_full,
         issuer_full,
@@ -88,66 +98,150 @@ pub(super) fn parse_x509_der_strict(der: &[u8]) -> Result<ParsedCertSummary<'_>,
         not_before_s,
         not_after_s,
         is_ca,
+        path_len_constraint,
+        key_cert_sign_allowed,
     })
 }
 
-fn detect_basic_constraints_ca(mut rest: &[u8]) -> bool {
+fn parse_ca_extensions(
+    mut rest: &[u8],
+    is_v3: bool,
+) -> Result<(bool, Option<usize>, bool), &'static str> {
+    let mut is_ca = false;
+    let mut path_len_constraint = None;
+    let mut key_cert_sign_allowed = true;
+    let mut saw_extensions = false;
+    let mut saw_basic_constraints = false;
+    let mut saw_key_usage = false;
     while !rest.is_empty() {
-        let Ok((tag, val, _, next)) = read_der_tlv(rest) else {
-            break;
-        };
-        if tag == 0xA3
-            && let Ok((exts_tag, mut exts_cursor, _, _)) = read_der_tlv(val)
-            && exts_tag == 0x30
-        {
+        let (tag, val, _, next) = read_der_tlv(rest)?;
+        if tag == 0xA3 {
+            if !is_v3 {
+                return Err("Certificate extensions require X.509 v3 TBSCertificate.");
+            }
+            if saw_extensions {
+                return Err("Certificate contains duplicate [3] extensions wrapper.");
+            }
+            saw_extensions = true;
+            let (exts_tag, mut exts_cursor, _, exts_trail) = read_der_tlv(val)?;
+            if exts_tag != 0x30 || !exts_trail.is_empty() {
+                return Err("Certificate extensions wrapper is not a valid SEQUENCE.");
+            }
             while !exts_cursor.is_empty() {
-                let Ok((ext_tag, ext_val, _, ext_next)) = read_der_tlv(exts_cursor) else {
-                    break;
-                };
-                if ext_tag == 0x30 && ext_is_ca_true(ext_val) {
-                    return true;
+                let (ext_tag, ext_val, _, ext_next) = read_der_tlv(exts_cursor)?;
+                if ext_tag != 0x30 {
+                    return Err("Certificate extension entry is not a SEQUENCE.");
+                }
+                let (_, _, oid_full, after_oid) = read_der_tlv(ext_val)?;
+                if oid_full == OID_BASIC_CONSTRAINTS {
+                    if saw_basic_constraints {
+                        return Err("Certificate contains duplicate BasicConstraints extension.");
+                    }
+                    saw_basic_constraints = true;
+                    let oct_val = extract_extension_octets(after_oid)?;
+                    let (ca, plen) = parse_basic_constraints(oct_val)?;
+                    is_ca = ca;
+                    path_len_constraint = plen;
+                } else if oid_full == OID_KEY_USAGE {
+                    if saw_key_usage {
+                        return Err("Certificate contains duplicate KeyUsage extension.");
+                    }
+                    saw_key_usage = true;
+                    let oct_val = extract_extension_octets(after_oid)?;
+                    key_cert_sign_allowed = parse_key_usage_cert_sign(oct_val)?;
                 }
                 exts_cursor = ext_next;
             }
         }
         rest = next;
     }
-    false
+    Ok((is_ca, path_len_constraint, key_cert_sign_allowed))
 }
 
-fn ext_is_ca_true(ext_val: &[u8]) -> bool {
-    let Ok((_, _, oid_full, after_oid)) = read_der_tlv(ext_val) else {
-        return false;
-    };
-    if oid_full != OID_BASIC_CONSTRAINTS {
-        return false;
-    }
-    let Ok((next_tag, next_val, _, after_crit)) = read_der_tlv(after_oid) else {
-        return false;
-    };
-    let oct_val = if next_tag == 0x01 {
-        let Ok((oct_tag, v, _, _)) = read_der_tlv(after_crit) else {
-            return false;
-        };
-        if oct_tag != 0x04 {
-            return false;
+fn extract_extension_octets(after_oid: &[u8]) -> Result<&[u8], &'static str> {
+    let (next_tag, next_val, _, after_crit) = read_der_tlv(after_oid)?;
+    let (oct_val, trail) = if next_tag == 0x01 {
+        if next_val != [0xFF] && next_val != [0x00] {
+            return Err("Certificate extension critical flag is not a valid DER BOOLEAN.");
         }
-        v
+        let (oct_tag, v, _, t) = read_der_tlv(after_crit)?;
+        if oct_tag != 0x04 {
+            return Err("Certificate extension value missing OCTET STRING.");
+        }
+        (v, t)
     } else if next_tag == 0x04 {
-        next_val
+        (next_val, after_crit)
     } else {
-        return false;
+        return Err("Invalid certificate extension encoding.");
     };
-    let Ok((bc_tag, bc_val, _, _)) = read_der_tlv(oct_val) else {
-        return false;
-    };
-    if bc_tag != 0x30 || bc_val.is_empty() {
-        return false;
+    if !trail.is_empty() {
+        return Err("Certificate extension contains trailing bytes.");
     }
-    let Ok((bool_tag, bool_val, _, _)) = read_der_tlv(bc_val) else {
-        return false;
+    Ok(oct_val)
+}
+
+fn parse_basic_constraints(oct_val: &[u8]) -> Result<(bool, Option<usize>), &'static str> {
+    let (bc_tag, bc_val, _, bc_outer_trail) = read_der_tlv(oct_val)?;
+    if bc_tag != 0x30 || !bc_outer_trail.is_empty() {
+        return Err("Invalid BasicConstraints SEQUENCE.");
+    }
+    if bc_val.is_empty() {
+        return Ok((false, None));
+    }
+    let (bool_tag, bool_val, _, after_bool) = read_der_tlv(bc_val)?;
+    if bool_tag != 0x01 || (bool_val != [0xFF] && bool_val != [0x00]) {
+        return Err("Invalid BasicConstraints cA boolean.");
+    }
+    let is_ca = bool_val == [0xFF];
+    if after_bool.is_empty() {
+        return Ok((is_ca, None));
+    }
+    let (pl_tag, pl_val, _, pl_trail) = read_der_tlv(after_bool)?;
+    if pl_tag != 0x02 || !pl_trail.is_empty() || !is_ca {
+        return Err("Invalid BasicConstraints pathLenConstraint field.");
+    }
+    let max_len = parse_der_nonneg_usize(pl_val)?;
+    Ok((true, Some(max_len)))
+}
+
+fn parse_der_nonneg_usize(bytes: &[u8]) -> Result<usize, &'static str> {
+    if bytes.is_empty() {
+        return Err("Empty DER pathLenConstraint INTEGER.");
+    }
+    let first = *bytes
+        .first()
+        .ok_or("Empty DER pathLenConstraint INTEGER.")?;
+    if (first & 0x80) != 0 {
+        return Err("Negative BasicConstraints pathLenConstraint.");
+    }
+    if bytes.len() > 1 && first == 0 && bytes.get(1).is_some_and(|&b| b < 0x80) {
+        return Err("Non-minimal DER pathLenConstraint INTEGER.");
+    }
+    let mut acc = 0usize;
+    for &b in bytes {
+        acc = acc
+            .checked_shl(8)
+            .and_then(|v| v.checked_add(usize::from(b)))
+            .ok_or("BasicConstraints pathLenConstraint overflow.")?;
+    }
+    Ok(acc)
+}
+
+fn parse_key_usage_cert_sign(oct_val: &[u8]) -> Result<bool, &'static str> {
+    let (ku_tag, ku_val, _, ku_trail) = read_der_tlv(oct_val)?;
+    if ku_tag != 0x03 || !ku_trail.is_empty() || ku_val.is_empty() {
+        return Err("Invalid KeyUsage BIT STRING.");
+    }
+    let unused = *ku_val.first().ok_or("Empty KeyUsage BIT STRING.")?;
+    if unused > 7 || (ku_val.len() == 1 && unused != 0) {
+        return Err("Invalid KeyUsage unused-bits count.");
+    }
+    let Some(&byte0) = ku_val.get(1) else {
+        return Ok(false);
     };
-    bool_tag == 0x01 && bool_val == [0xFF]
+    let bit_present = (byte0 & 0x04) != 0;
+    let bit_significant = ku_val.len() > 2 || unused <= 2;
+    Ok(bit_present && bit_significant)
 }
 
 fn read_der_tlv(input: &[u8]) -> Result<DerTlv<'_>, &'static str> {

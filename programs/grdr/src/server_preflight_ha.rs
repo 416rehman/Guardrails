@@ -116,6 +116,7 @@ pub(super) fn check_postgres(
                     "postgres_tcp_reachability",
                     endpoint,
                     ErrCodeSlot::PgTcp,
+                    thresholds,
                 )));
                 push_raw(
                     pg_tls_probes::probe_postgres_wire_and_clock(
@@ -144,6 +145,7 @@ pub(super) fn check_nats(
     nats_url: Option<&str>,
     cert_files: &[std::path::PathBuf],
     probe_network: bool,
+    thresholds: &PreflightThresholds,
     checks: &mut Vec<PreflightCheck>,
 ) {
     let Some(url) = nats_url else {
@@ -173,7 +175,7 @@ pub(super) fn check_nats(
                 }
                 if probe_network {
                     checks.push(raw_to_check(tls_probes::probe_nats_tls(
-                        server_url, cert_files,
+                        server_url, cert_files, thresholds,
                     )));
                 }
             }

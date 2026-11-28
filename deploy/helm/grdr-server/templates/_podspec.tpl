@@ -28,24 +28,24 @@ initContainers:
       - "/var/lib/grdr"
       {{- if ne .Values.profile "embedded" }}
       - "--object-store-dir"
-      - {{ .Values.storage.objectStore.dir | quote }}
+      - {{ trim .Values.storage.objectStore.dir | quote }}
       {{- end }}
-      {{- if .Values.storage.objectStore.endpoint }}
+      {{- if (trim .Values.storage.objectStore.endpoint) }}
       - "--object-store-endpoint"
-      - {{ .Values.storage.objectStore.endpoint | quote }}
+      - {{ trim .Values.storage.objectStore.endpoint | quote }}
       {{- end }}
-      {{- if .Values.storage.objectStore.bucket }}
+      {{- if (trim .Values.storage.objectStore.bucket) }}
       - "--object-store-bucket"
-      - {{ .Values.storage.objectStore.bucket | quote }}
+      - {{ trim .Values.storage.objectStore.bucket | quote }}
       {{- end }}
-      {{- if .Values.storage.objectStore.backupBucket }}
+      {{- if (trim .Values.storage.objectStore.backupBucket) }}
       - "--backup-bucket"
-      - {{ .Values.storage.objectStore.backupBucket | quote }}
+      - {{ trim .Values.storage.objectStore.backupBucket | quote }}
       {{- end }}
       {{- if .Values.storage.objectStore.pathStyle }}
       - "--object-store-path-style"
       {{- end }}
-      {{- if .Values.secrets.privateCAConfigMap }}
+      {{- if (trim .Values.secrets.privateCAConfigMap) }}
       - "--cert-file"
       - "/etc/grdr/certs/ca.crt"
       {{- end }}
@@ -58,55 +58,59 @@ initContainers:
       runAsUser: {{ .Values.security.runAsUser }}
       capabilities:
         drop: ["ALL"]
+    {{- with .Values.preflight.resources }}
+    resources:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
     env:
       - name: GRDR_SERVER_PROFILE
         value: {{ .Values.profile | quote }}
       - name: GRDR_DATA_DIR
         value: "/var/lib/grdr"
-      {{- if .Values.storage.objectStore.endpoint }}
+      {{- if (trim .Values.storage.objectStore.endpoint) }}
       - name: GRDR_OBJECT_STORE_ENDPOINT
-        value: {{ .Values.storage.objectStore.endpoint | quote }}
+        value: {{ trim .Values.storage.objectStore.endpoint | quote }}
       {{- end }}
-      {{- if .Values.storage.objectStore.bucket }}
+      {{- if (trim .Values.storage.objectStore.bucket) }}
       - name: GRDR_OBJECT_STORE_BUCKET
-        value: {{ .Values.storage.objectStore.bucket | quote }}
+        value: {{ trim .Values.storage.objectStore.bucket | quote }}
       {{- end }}
-      {{- if .Values.storage.objectStore.backupBucket }}
+      {{- if (trim .Values.storage.objectStore.backupBucket) }}
       - name: GRDR_BACKUP_BUCKET
-        value: {{ .Values.storage.objectStore.backupBucket | quote }}
+        value: {{ trim .Values.storage.objectStore.backupBucket | quote }}
       {{- end }}
-      {{- if .Values.storage.objectStore.region }}
+      {{- if (trim .Values.storage.objectStore.region) }}
       - name: GRDR_OBJECT_STORE_REGION
-        value: {{ .Values.storage.objectStore.region | quote }}
+        value: {{ trim .Values.storage.objectStore.region | quote }}
       {{- end }}
       - name: GRDR_OBJECT_STORE_PATH_STYLE
         value: {{ .Values.storage.objectStore.pathStyle | quote }}
-      {{- if .Values.storage.database.existingSecret }}
+      {{- if (trim .Values.storage.database.existingSecret) }}
       - name: GRDR_POSTGRES_DSN
         valueFrom:
           secretKeyRef:
-            name: {{ .Values.storage.database.existingSecret }}
+            name: {{ trim .Values.storage.database.existingSecret }}
             key: {{ .Values.storage.database.urlKey }}
       {{- end }}
-      {{- if .Values.storage.nats.url }}
+      {{- if (trim .Values.storage.nats.url) }}
       - name: GRDR_NATS_URL
-        value: {{ .Values.storage.nats.url | quote }}
+        value: {{ trim .Values.storage.nats.url | quote }}
       {{- end }}
-      {{- if .Values.secrets.privateCAConfigMap }}
+      {{- if (trim .Values.secrets.privateCAConfigMap) }}
       - name: SSL_CERT_FILE
         value: "/etc/grdr/certs/ca.crt"
       {{- end }}
-      {{- if .Values.storage.objectStore.existingSecret }}
+      {{- if (trim .Values.storage.objectStore.existingSecret) }}
       - name: AWS_ACCESS_KEY_ID
         valueFrom:
           secretKeyRef:
-            name: {{ .Values.storage.objectStore.existingSecret }}
+            name: {{ trim .Values.storage.objectStore.existingSecret }}
             key: access-key
             optional: true
       - name: AWS_SECRET_ACCESS_KEY
         valueFrom:
           secretKeyRef:
-            name: {{ .Values.storage.objectStore.existingSecret }}
+            name: {{ trim .Values.storage.objectStore.existingSecret }}
             key: secret-key
             optional: true
       {{- end }}
@@ -119,21 +123,22 @@ initContainers:
         mountPath: /var/lib/grdr
       {{- if ne .Values.profile "embedded" }}
       - name: object-store-data
-        mountPath: {{ .Values.storage.objectStore.dir | quote }}
+        mountPath: {{ trim .Values.storage.objectStore.dir | quote }}
       {{- end }}
       - name: tmp
         mountPath: /tmp
-      {{- if .Values.secrets.privateCAConfigMap }}
+      {{- if (trim .Values.secrets.privateCAConfigMap) }}
       - name: private-ca
-        mountPath: /etc/grdr/certs
+        mountPath: /etc/grdr/certs/ca.crt
+        subPath: ca.crt
         readOnly: true
       {{- end }}
-      {{- if .Values.storage.objectStore.existingSecret }}
+      {{- if (trim .Values.storage.objectStore.existingSecret) }}
       - name: object-store-secret
         mountPath: /etc/grdr/secrets/object-store
         readOnly: true
       {{- end }}
-      {{- if .Values.storage.nats.existingSecret }}
+      {{- if (trim .Values.storage.nats.existingSecret) }}
       - name: nats-secret
         mountPath: /etc/grdr/secrets/nats
         readOnly: true
@@ -158,7 +163,7 @@ containers:
       - {{ .Values.profile | quote }}
       {{- if ne .Values.profile "embedded" }}
       - "--object-store-dir"
-      - {{ .Values.storage.objectStore.dir | quote }}
+      - {{ trim .Values.storage.objectStore.dir | quote }}
       {{- end }}
       - "--web-dir"
       - "/usr/share/grdr/web"
@@ -212,75 +217,75 @@ containers:
       - name: GRDR_OPERATOR_WEB_DIR
         value: "/usr/share/grdr/operator-web"
       {{- end }}
-      {{- if .Values.storage.objectStore.endpoint }}
+      {{- if (trim .Values.storage.objectStore.endpoint) }}
       - name: GRDR_OBJECT_STORE_ENDPOINT
-        value: {{ .Values.storage.objectStore.endpoint | quote }}
+        value: {{ trim .Values.storage.objectStore.endpoint | quote }}
       {{- end }}
-      {{- if .Values.storage.objectStore.bucket }}
+      {{- if (trim .Values.storage.objectStore.bucket) }}
       - name: GRDR_OBJECT_STORE_BUCKET
-        value: {{ .Values.storage.objectStore.bucket | quote }}
+        value: {{ trim .Values.storage.objectStore.bucket | quote }}
       {{- end }}
-      {{- if .Values.storage.objectStore.backupBucket }}
+      {{- if (trim .Values.storage.objectStore.backupBucket) }}
       - name: GRDR_BACKUP_BUCKET
-        value: {{ .Values.storage.objectStore.backupBucket | quote }}
+        value: {{ trim .Values.storage.objectStore.backupBucket | quote }}
       {{- end }}
-      {{- if .Values.storage.objectStore.region }}
+      {{- if (trim .Values.storage.objectStore.region) }}
       - name: GRDR_OBJECT_STORE_REGION
-        value: {{ .Values.storage.objectStore.region | quote }}
+        value: {{ trim .Values.storage.objectStore.region | quote }}
       {{- end }}
       - name: GRDR_OBJECT_STORE_PATH_STYLE
         value: {{ .Values.storage.objectStore.pathStyle | quote }}
-      {{- if .Values.secrets.bootstrapExistingSecret }}
+      {{- if (trim .Values.secrets.bootstrapExistingSecret) }}
       - name: GRDR_API_TOKEN
         valueFrom:
           secretKeyRef:
-            name: {{ .Values.secrets.bootstrapExistingSecret }}
+            name: {{ trim .Values.secrets.bootstrapExistingSecret }}
             key: api-token
       - name: GRDR_ENROLL_TOKEN
         valueFrom:
           secretKeyRef:
-            name: {{ .Values.secrets.bootstrapExistingSecret }}
+            name: {{ trim .Values.secrets.bootstrapExistingSecret }}
             key: enroll-token
       {{- end }}
-      {{- if and .Values.operator.enabled .Values.operator.existingSecret }}
+      {{- if and .Values.operator.enabled (trim .Values.operator.existingSecret) }}
       - name: GRDR_OPERATOR_TOKEN
         valueFrom:
           secretKeyRef:
-            name: {{ .Values.operator.existingSecret }}
+            name: {{ trim .Values.operator.existingSecret }}
             key: operator-token
       - name: GRDR_STEP_UP_TOKEN
         valueFrom:
           secretKeyRef:
-            name: {{ .Values.operator.existingSecret }}
+            name: {{ trim .Values.operator.existingSecret }}
             key: step-up-token
             optional: true
       {{- end }}
-      {{- if .Values.storage.database.existingSecret }}
+      {{- if (trim .Values.storage.database.existingSecret) }}
       - name: GRDR_POSTGRES_DSN
         valueFrom:
           secretKeyRef:
-            name: {{ .Values.storage.database.existingSecret }}
+            name: {{ trim .Values.storage.database.existingSecret }}
             key: {{ .Values.storage.database.urlKey }}
       {{- end }}
-      {{- if .Values.storage.nats.url }}
+      {{- if (trim .Values.storage.nats.url) }}
       - name: GRDR_NATS_URL
-        value: {{ .Values.storage.nats.url | quote }}
+        value: {{ trim .Values.storage.nats.url | quote }}
       {{- end }}
-      {{- if .Values.secrets.privateCAConfigMap }}
+      {{- if (trim .Values.secrets.privateCAConfigMap) }}
       - name: SSL_CERT_FILE
         value: "/etc/grdr/certs/ca.crt"
       {{- end }}
-      {{- if .Values.storage.objectStore.existingSecret }}
+      {{- if (trim .Values.storage.objectStore.existingSecret) }}
       - name: AWS_ACCESS_KEY_ID
         valueFrom:
           secretKeyRef:
-            name: {{ .Values.storage.objectStore.existingSecret }}
+            name: {{ trim .Values.storage.objectStore.existingSecret }}
             key: access-key
             optional: true
       - name: AWS_SECRET_ACCESS_KEY
         valueFrom:
           secretKeyRef:
-            name: {{ .Values.storage.objectStore.existingSecret }}
+            name: {{ trim .Values.storage.objectStore.existingSecret }}
             key: secret-key
             optional: true
       {{- end }}
@@ -298,31 +303,32 @@ containers:
         mountPath: /var/lib/grdr
       {{- if ne .Values.profile "embedded" }}
       - name: object-store-data
-        mountPath: {{ .Values.storage.objectStore.dir | quote }}
+        mountPath: {{ trim .Values.storage.objectStore.dir | quote }}
       {{- end }}
       - name: tmp
         mountPath: /tmp
-      {{- if .Values.secrets.privateCAConfigMap }}
+      {{- if (trim .Values.secrets.privateCAConfigMap) }}
       - name: private-ca
-        mountPath: /etc/grdr/certs
+        mountPath: /etc/grdr/certs/ca.crt
+        subPath: ca.crt
         readOnly: true
       {{- end }}
-      {{- if .Values.secrets.tlsExistingSecret }}
+      {{- if (trim .Values.secrets.tlsExistingSecret) }}
       - name: server-tls
         mountPath: /etc/grdr/tls
         readOnly: true
       {{- end }}
-      {{- if .Values.operator.existingSecret }}
+      {{- if (trim .Values.operator.existingSecret) }}
       - name: operator-secret
         mountPath: /etc/grdr/secrets/operator
         readOnly: true
       {{- end }}
-      {{- if .Values.storage.objectStore.existingSecret }}
+      {{- if (trim .Values.storage.objectStore.existingSecret) }}
       - name: object-store-secret
         mountPath: /etc/grdr/secrets/object-store
         readOnly: true
       {{- end }}
-      {{- if .Values.storage.nats.existingSecret }}
+      {{- if (trim .Values.storage.nats.existingSecret) }}
       - name: nats-secret
         mountPath: /etc/grdr/secrets/nats
         readOnly: true
@@ -354,7 +360,7 @@ containers:
         mountPath: /run/grdr/keys
       - name: tmp
         mountPath: /tmp
-      {{- if .Values.pkcs11Sidecar.moduleVolumeClaimName }}
+      {{- if (trim .Values.pkcs11Sidecar.moduleVolumeClaimName) }}
       - name: pkcs11-modules
         mountPath: /usr/lib/grdr/pkcs11
         readOnly: true
@@ -390,42 +396,42 @@ volumes:
   - name: object-store-data
     emptyDir: {}
   {{- end }}
-  {{- if .Values.secrets.privateCAConfigMap }}
+  {{- if (trim .Values.secrets.privateCAConfigMap) }}
   - name: private-ca
     configMap:
-      name: {{ .Values.secrets.privateCAConfigMap }}
+      name: {{ trim .Values.secrets.privateCAConfigMap }}
   {{- end }}
-  {{- if .Values.secrets.tlsExistingSecret }}
+  {{- if (trim .Values.secrets.tlsExistingSecret) }}
   - name: server-tls
     secret:
-      secretName: {{ .Values.secrets.tlsExistingSecret }}
+      secretName: {{ trim .Values.secrets.tlsExistingSecret }}
       defaultMode: 0400
   {{- end }}
-  {{- if .Values.operator.existingSecret }}
+  {{- if (trim .Values.operator.existingSecret) }}
   - name: operator-secret
     secret:
-      secretName: {{ .Values.operator.existingSecret }}
+      secretName: {{ trim .Values.operator.existingSecret }}
       defaultMode: 0400
   {{- end }}
-  {{- if .Values.storage.objectStore.existingSecret }}
+  {{- if (trim .Values.storage.objectStore.existingSecret) }}
   - name: object-store-secret
     secret:
-      secretName: {{ .Values.storage.objectStore.existingSecret }}
+      secretName: {{ trim .Values.storage.objectStore.existingSecret }}
       defaultMode: 0400
   {{- end }}
-  {{- if .Values.storage.nats.existingSecret }}
+  {{- if (trim .Values.storage.nats.existingSecret) }}
   - name: nats-secret
     secret:
-      secretName: {{ .Values.storage.nats.existingSecret }}
+      secretName: {{ trim .Values.storage.nats.existingSecret }}
       defaultMode: 0400
   {{- end }}
   {{- if .Values.pkcs11Sidecar.enabled }}
   - name: pkcs11-sock
     emptyDir: {}
-  {{- if .Values.pkcs11Sidecar.moduleVolumeClaimName }}
+  {{- if (trim .Values.pkcs11Sidecar.moduleVolumeClaimName) }}
   - name: pkcs11-modules
     persistentVolumeClaim:
-      claimName: {{ .Values.pkcs11Sidecar.moduleVolumeClaimName }}
+      claimName: {{ trim .Values.pkcs11Sidecar.moduleVolumeClaimName }}
       readOnly: true
   {{- end }}
   {{- end }}

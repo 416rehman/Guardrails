@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -223,12 +224,25 @@ def _smoke_endpoints(ours_state: pathlib.Path) -> tuple[str, str, str]:
             rf"\\.\pipe\grdr-smoke-{pid}-missing",
         )
     run_dir = ours_state / "run"
+    if len(str(run_dir / f"missing-{pid}.sock")) > 96:
+        run_dir = ours_state / "r"
     _mkdir_private(run_dir)
-    return (
-        str(run_dir / "decide.sock"),
-        str(run_dir / "local.sock"),
-        str(run_dir / "missing.sock"),
-    )
+    decide_ep = run_dir / f"decide-{pid}.sock"
+    local_ep = run_dir / f"local-{pid}.sock"
+    missing_ep = run_dir / f"missing-{pid}.sock"
+    for sock in (decide_ep, local_ep, missing_ep):
+        try:
+            sock.unlink()
+        except FileNotFoundError:
+            pass
+    return (str(decide_ep), str(local_ep), str(missing_ep))
+
+
+def _is_unix_socket(path: pathlib.Path) -> bool:
+    try:
+        return stat.S_ISSOCK(os.lstat(path).st_mode)
+    except OSError:
+        return False
 
 
 def _wait_smoke_daemon(
@@ -254,7 +268,7 @@ def _wait_smoke_daemon(
                         return True
                 except OSError:
                     pass
-            elif pathlib.Path(decide_ep).exists() and pathlib.Path(local_ep).exists():
+            elif _is_unix_socket(pathlib.Path(decide_ep)) and _is_unix_socket(pathlib.Path(local_ep)):
                 return True
         time.sleep(0.1)
     return False

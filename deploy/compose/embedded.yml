@@ -24,7 +24,6 @@ services:
       GRDR_API_TOKEN: ${GRDR_API_TOKEN:?set GRDR_API_TOKEN before starting compose}
       GRDR_OPERATOR_TOKEN: ${GRDR_OPERATOR_TOKEN:?set GRDR_OPERATOR_TOKEN before starting compose}
       GRDR_ENROLL_TOKEN: ${GRDR_ENROLL_TOKEN:?set GRDR_ENROLL_TOKEN before starting compose}
-      SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
     ports:
       - "127.0.0.1:8787:8787"
       - "127.0.0.1:44444:44444"

@@ -27,6 +27,7 @@ grdr-ports = { workspace = true }
 grdr-rel-postgres = { workspace = true }
 grdr-rel-sqlite = { workspace = true }
 grdr-sandbox-engine = { workspace = true }
+grdr-schema = { workspace = true }
 grdr-update = { workspace = true }
 jiff = { workspace = true }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "json", "charset"] }
@@ -38,6 +39,7 @@ rustls-webpki = { version = "0.103", default-features = false, features = ["aws-
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+unicode-normalization = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
 webpki-root-certs = "1.0"

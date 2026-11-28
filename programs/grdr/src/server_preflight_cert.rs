@@ -1,83 +1,41 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::path::Path;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as B64_STD;
 use rustls::crypto::aws_lc_rs::default_provider;
 use rustls_pki_types::{CertificateDer, SignatureVerificationAlgorithm, TrustAnchor, UnixTime};
 use webpki::{EndEntityCert, KeyUsage, anchor_from_trusted_cert};
 
-use crate::fs_safe;
 use crate::server_preflight::der_parse::{ParsedCertSummary, parse_x509_der_strict};
 use crate::server_preflight::probe_types::{
     ErrCodeSlot, PreflightThresholds, ProbeOutcomeKind, RawProbeResult,
 };
+use crate::server_preflight::ssl_env::{load_pem_certs_strict, resolve_ssl_cert_file};
 
-pub const MAX_CERT_PEM_BYTES: u64 = 2 * 1024 * 1024;
 const SECS_PER_DAY: i64 = 86_400;
-const MAX_CA_CHAIN_DEPTH: usize = 8;
 
-pub fn load_pem_certs_strict(path: &Path) -> Result<Vec<CertificateDer<'static>>, String> {
-    let bytes = fs_safe::read_bounded_regular(path, MAX_CERT_PEM_BYTES)
-        .map_err(|e| format!("Failed reading certificate `{}`: {e}", path.display()))?;
-    let pem = std::str::from_utf8(&bytes).map_err(|_| {
-        format!(
-            "Certificate file `{}` is not valid UTF-8 PEM.",
-            path.display()
-        )
-    })?;
-    extract_pem_cert_blocks(pem)
-        .map_err(|e| format!("Invalid PEM certificate in `{}`: {e}", path.display()))
+pub(super) struct CertVerifyCtx<'a> {
+    pub(super) anchors: &'a [TrustAnchor<'a>],
+    pub(super) intermediates: &'a [CertificateDer<'a>],
+    pub(super) ca_pool: &'a [CertificateDer<'static>],
+    pub(super) builtin_roots: &'a [CertificateDer<'static>],
+    pub(super) sig_algs: &'a [&'a dyn SignatureVerificationAlgorithm],
+    pub(super) thresholds: &'a PreflightThresholds,
+    pub(super) now_unix_s: i64,
 }
 
-pub fn extract_pem_cert_blocks(pem: &str) -> Result<Vec<CertificateDer<'static>>, String> {
-    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
-    const END: &str = "-----END CERTIFICATE-----";
-    let mut out = Vec::new();
-    let mut rest = pem;
-    while let Some(start) = rest.find(BEGIN) {
-        let Some(after_begin) = rest.get(start.saturating_add(BEGIN.len())..) else {
-            return Err("Truncated PEM BEGIN marker.".into());
-        };
-        let Some(end) = after_begin.find(END) else {
-            return Err("Unclosed -----BEGIN CERTIFICATE----- block without matching END.".into());
-        };
-        let body = after_begin
-            .get(..end)
-            .ok_or_else(|| "Invalid PEM block boundary.".to_string())?;
-        if body.contains(BEGIN) {
-            return Err("Nested -----BEGIN CERTIFICATE----- inside PEM block.".into());
-        }
-        let cleaned: Vec<u8> = body.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-        if cleaned.is_empty() {
-            return Err("Empty PEM CERTIFICATE block.".into());
-        }
-        let der = B64_STD
-            .decode(&cleaned)
-            .map_err(|e| format!("Invalid Base64 in PEM block: {e}"))?;
-        out.push(CertificateDer::from(der));
-        rest = after_begin
-            .get(end.saturating_add(END.len())..)
-            .unwrap_or("");
-    }
-    if rest.contains(END) {
-        return Err("Orphan -----END CERTIFICATE----- marker.".into());
-    }
-    if out.is_empty() {
-        return Err("No PEM CERTIFICATE blocks present.".into());
-    }
-    Ok(out)
-}
+pub(crate) use crate::server_preflight::ssl_env::env_ssl_cert_file;
 
-fn is_verified_self_signed_ca(
+pub(super) fn is_verified_self_signed_ca(
     der: &CertificateDer<'_>,
     summary: &ParsedCertSummary<'_>,
     sig_algs: &[&dyn SignatureVerificationAlgorithm],
 ) -> bool {
-    if !summary.is_ca || summary.issuer_full != summary.subject_full {
+    if !summary.is_ca
+        || !summary.key_cert_sign_allowed
+        || summary.issuer_full != summary.subject_full
+    {
         return false;
     }
     let Ok(ee) = EndEntityCert::try_from(der) else {
@@ -89,22 +47,97 @@ fn is_verified_self_signed_ca(
     })
 }
 
+fn register_ca_blocks(
+    blocks: &[CertificateDer<'static>],
+    sig_algs: &[&dyn SignatureVerificationAlgorithm],
+    now_unix_s: i64,
+    anchors: &mut Vec<TrustAnchor<'static>>,
+    extra_ca_pool: &mut Vec<CertificateDer<'static>>,
+) {
+    for der in blocks {
+        let Ok(summary) = parse_x509_der_strict(der.as_ref()) else {
+            continue;
+        };
+        if !summary.is_ca || !summary.key_cert_sign_allowed {
+            continue;
+        }
+        if is_verified_self_signed_ca(der, &summary, sig_algs)
+            && is_valid_at(&summary, now_unix_s)
+            && let Ok(anchor) = anchor_from_trusted_cert(der)
+        {
+            anchors.push(anchor.to_owned());
+        }
+        extra_ca_pool.push(der.clone());
+    }
+}
+
+fn register_ssl_ca_blocks(
+    ssl_label: &str,
+    blocks: &[CertificateDer<'static>],
+    sig_algs: &[&dyn SignatureVerificationAlgorithm],
+    now_unix_s: i64,
+    anchors: &mut Vec<TrustAnchor<'static>>,
+    extra_ca_pool: &mut Vec<CertificateDer<'static>>,
+    out: &mut Vec<RawProbeResult>,
+) -> usize {
+    let mut valid_ca_count = 0usize;
+    for (idx, der) in blocks.iter().enumerate() {
+        let summary = match parse_x509_der_strict(der.as_ref()) {
+            Ok(s) => s,
+            Err(reason) => {
+                out.push(cert_res(
+                    "PF-09",
+                    ProbeOutcomeKind::Fail,
+                    format!(
+                        "Malformed X.509 certificate #{idx} in SSL_CERT_FILE `{ssl_label}`: {reason}"
+                    ),
+                    Some("Remove malformed certificate blocks from SSL_CERT_FILE."),
+                ));
+                continue;
+            }
+        };
+        if !summary.is_ca || !summary.key_cert_sign_allowed {
+            out.push(cert_res(
+                "PF-09",
+                ProbeOutcomeKind::Fail,
+                format!(
+                    "SSL_CERT_FILE `{ssl_label}` certificate #{idx} is not a CA certificate with keyCertSign."
+                ),
+                Some("Configure SSL_CERT_FILE to contain only valid CA certificates."),
+            ));
+            continue;
+        }
+        if is_verified_self_signed_ca(der, &summary, sig_algs)
+            && is_valid_at(&summary, now_unix_s)
+            && let Ok(anchor) = anchor_from_trusted_cert(der)
+        {
+            anchors.push(anchor.to_owned());
+        }
+        extra_ca_pool.push(der.clone());
+        valid_ca_count = valid_ca_count.saturating_add(1);
+    }
+    valid_ca_count
+}
+
 pub fn probe_pem_certificates(
-    cert_files: &[PathBuf],
+    cert_files: &[std::path::PathBuf],
     thresholds: &PreflightThresholds,
     now_unix_s: i64,
 ) -> Vec<RawProbeResult> {
-    probe_pem_certificates_with_roots(
+    let env_ssl = env_ssl_cert_file();
+    probe_pem_certificates_with_roots_and_ssl(
         cert_files,
         webpki_root_certs::TLS_SERVER_ROOT_CERTS,
+        env_ssl.as_deref(),
         thresholds,
         now_unix_s,
     )
 }
 
-pub(crate) fn probe_pem_certificates_with_roots(
-    cert_files: &[PathBuf],
+pub(crate) fn probe_pem_certificates_with_roots_and_ssl(
+    cert_files: &[std::path::PathBuf],
     builtin_roots: &[CertificateDer<'static>],
+    ssl_cert_file: Option<&Path>,
     thresholds: &PreflightThresholds,
     now_unix_s: i64,
 ) -> Vec<RawProbeResult> {
@@ -119,20 +152,15 @@ pub(crate) fn probe_pem_certificates_with_roots(
 
     for path in cert_files {
         let label = path.display().to_string();
-        match load_pem_certs_strict(path) {
+        match load_pem_certs_strict(path, thresholds.max_cert_pem_bytes) {
             Ok(blocks) => {
-                for der in &blocks {
-                    if let Ok(summary) = parse_x509_der_strict(der.as_ref())
-                        && summary.is_ca
-                    {
-                        if is_verified_self_signed_ca(der, &summary, sig_algs)
-                            && let Ok(anchor) = anchor_from_trusted_cert(der)
-                        {
-                            anchors.push(anchor.to_owned());
-                        }
-                        extra_ca_pool.push(der.clone());
-                    }
-                }
+                register_ca_blocks(
+                    &blocks,
+                    sig_algs,
+                    now_unix_s,
+                    &mut anchors,
+                    &mut extra_ca_pool,
+                );
                 loaded_files.push((label, blocks));
             }
             Err(detail) => out.push(cert_res(
@@ -144,65 +172,88 @@ pub(crate) fn probe_pem_certificates_with_roots(
         }
     }
 
-    if let Ok(ssl_file) = std::env::var("SSL_CERT_FILE")
-        && !ssl_file.trim().is_empty()
-        && let Ok(blocks) = load_pem_certs_strict(&PathBuf::from(ssl_file.trim()))
-    {
-        for der in &blocks {
-            if let Ok(summary) = parse_x509_der_strict(der.as_ref())
-                && summary.is_ca
-            {
-                if is_verified_self_signed_ca(der, &summary, sig_algs)
-                    && let Ok(anchor) = anchor_from_trusted_cert(der)
-                {
-                    anchors.push(anchor.to_owned());
+    let mut ssl_bundle: Option<(String, Vec<CertificateDer<'static>>)> = None;
+    if let Some(ssl_raw) = ssl_cert_file.filter(|p| !p.to_string_lossy().trim().is_empty()) {
+        match resolve_ssl_cert_file(ssl_raw).and_then(|canon| {
+            let label = canon.display().to_string();
+            load_pem_certs_strict(&canon, thresholds.max_cert_pem_bytes)
+                .map(|blocks| (label, blocks))
+        }) {
+            Ok((ssl_label, blocks)) => {
+                let ca_count = register_ssl_ca_blocks(
+                    &ssl_label,
+                    &blocks,
+                    sig_algs,
+                    now_unix_s,
+                    &mut anchors,
+                    &mut extra_ca_pool,
+                    &mut out,
+                );
+                if ca_count == 0 {
+                    out.push(cert_res(
+                        "PF-09",
+                        ProbeOutcomeKind::Fail,
+                        format!("SSL_CERT_FILE `{ssl_label}` contained no valid CA certificates."),
+                        Some(
+                            "Configure SSL_CERT_FILE as a bundle containing at least one valid CA.",
+                        ),
+                    ));
                 }
-                extra_ca_pool.push(der.clone());
+                ssl_bundle = Some((ssl_label, blocks));
             }
+            Err(detail) => out.push(cert_res(
+                "PF-09",
+                ProbeOutcomeKind::Fail,
+                format!("SSL_CERT_FILE rejected: {detail}"),
+                Some("Configure SSL_CERT_FILE as an absolute non-writable PEM bundle."),
+            )),
         }
     }
 
-    for (label, blocks) in &loaded_files {
-        let mut intermediates: Vec<CertificateDer<'_>> = Vec::new();
-        for b in blocks {
-            if let Ok(s) = parse_x509_der_strict(b.as_ref())
-                && s.is_ca
-                && s.issuer_full != s.subject_full
-            {
-                intermediates.push(b.as_ref().into());
-            }
+    // Pool intermediates across all configured files and SSL_CERT_FILE so split chains verify.
+    let mut pooled_intermediates: Vec<CertificateDer<'_>> = Vec::new();
+    for der in &extra_ca_pool {
+        if let Ok(s) = parse_x509_der_strict(der.as_ref())
+            && s.is_ca
+            && s.key_cert_sign_allowed
+            && s.issuer_full != s.subject_full
+        {
+            pooled_intermediates.push(der.as_ref().into());
         }
+    }
+
+    let ctx = CertVerifyCtx {
+        anchors: &anchors,
+        intermediates: &pooled_intermediates,
+        ca_pool: &extra_ca_pool,
+        builtin_roots,
+        sig_algs,
+        thresholds,
+        now_unix_s,
+    };
+    for (label, blocks) in &loaded_files {
         for (idx, der) in blocks.iter().enumerate() {
-            verify_cert_entry(
-                der,
-                idx,
-                label,
-                &anchors,
-                &intermediates,
-                &extra_ca_pool,
-                builtin_roots,
-                sig_algs,
-                thresholds,
-                now_unix_s,
-                &mut out,
-            );
+            verify_cert_entry(&ctx, der, idx, label, &mut out);
+        }
+    }
+    if let Some((ssl_label, blocks)) = &ssl_bundle {
+        for (idx, der) in blocks.iter().enumerate() {
+            if let Ok(s) = parse_x509_der_strict(der.as_ref())
+                && s.is_ca
+                && s.key_cert_sign_allowed
+            {
+                verify_cert_entry(&ctx, der, idx, ssl_label, &mut out);
+            }
         }
     }
     out
 }
 
-#[allow(clippy::too_many_arguments)]
 fn verify_cert_entry(
+    ctx: &CertVerifyCtx<'_>,
     der: &CertificateDer<'_>,
     idx: usize,
     label: &str,
-    anchors: &[TrustAnchor<'_>],
-    intermediates: &[CertificateDer<'_>],
-    ca_pool: &[CertificateDer<'static>],
-    builtin_roots: &[CertificateDer<'static>],
-    sig_algs: &[&dyn SignatureVerificationAlgorithm],
-    thresholds: &PreflightThresholds,
-    now_unix_s: i64,
     out: &mut Vec<RawProbeResult>,
 ) {
     let summary = match parse_x509_der_strict(der.as_ref()) {
@@ -221,58 +272,42 @@ fn verify_cert_entry(
         out.push(cert_res(
             "PF-09",
             ProbeOutcomeKind::Fail,
-            format!("Certificate #{idx} in `{label}` rejected by webpki X.509 parser."),
-            Some("Verify X.509 v3 constraints and signature structure."),
+            format!("Invalid X.509 certificate #{idx} in `{label}` for webpki."),
+            Some("Verify ASN.1 DER structure and key algorithm."),
         ));
         return;
     };
 
-    if summary.is_ca {
-        if summary.issuer_full == summary.subject_full {
-            let self_ok = sig_algs.iter().any(|alg| {
-                ee.verify_signature(*alg, summary.tbs_full, summary.sig_bytes)
-                    .is_ok()
-            });
-            if !self_ok {
-                out.push(cert_res(
-                    "PF-09",
-                    ProbeOutcomeKind::Fail,
-                    format!("Self-signed CA certificate #{idx} in `{label}` has invalid cryptographic signature."),
-                    Some("Replace tampered or corrupted CA certificate."),
-                ));
-                return;
-            }
-        } else if !verify_intermediate_ca_to_root(der, &summary, ca_pool, builtin_roots, sig_algs) {
-            out.push(cert_res(
-                "PF-09",
-                ProbeOutcomeKind::Fail,
-                format!(
-                    "Intermediate CA certificate #{idx} in `{label}` failed issuer signature chain verification."
-                ),
-                Some("Include a validly signed root CA matching this intermediate CA."),
-            ));
-            return;
+    let chain_ok = if summary.is_ca {
+        if !summary.key_cert_sign_allowed {
+            false
+        } else {
+            is_verified_self_signed_ca(der, &summary, ctx.sig_algs)
+                || verify_intermediate_ca_to_root(der, &summary, ctx)
         }
     } else {
-        let now_u64 = u64::try_from(now_unix_s).unwrap_or(0);
-        let chain_res = ee.verify_for_usage(
-            sig_algs,
-            anchors,
-            intermediates,
-            UnixTime::since_unix_epoch(Duration::from_secs(now_u64)),
+        let now_u64 = u64::try_from(ctx.now_unix_s).unwrap_or(0);
+        ee.verify_for_usage(
+            ctx.sig_algs,
+            ctx.anchors,
+            ctx.intermediates,
+            UnixTime::since_unix_epoch(std::time::Duration::from_secs(now_u64)),
             KeyUsage::server_auth(),
             None,
             None,
-        );
-        if let Err(err) = chain_res {
-            out.push(cert_res(
-                "PF-09",
-                ProbeOutcomeKind::Fail,
-                format!("Certificate #{idx} in `{label}` failed chain/EKU verification: {err:?}"),
-                Some("Include full CA/intermediate chain and serverAuth EKU in --cert."),
-            ));
-            return;
-        }
+        )
+        .is_ok()
+    };
+    if !chain_ok {
+        out.push(cert_res(
+            "PF-09",
+            ProbeOutcomeKind::Fail,
+            format!(
+                "Certificate #{idx} in `{label}` failed signature/trust-chain/EKU verification."
+            ),
+            Some("Provide a valid server/CA chain rooted in trusted CAs with valid signatures."),
+        ));
+        return;
     }
 
     check_cert_dates(
@@ -280,74 +315,98 @@ fn verify_cert_entry(
         label,
         summary.not_before_s,
         summary.not_after_s,
-        thresholds,
-        now_unix_s,
+        ctx.thresholds,
+        ctx.now_unix_s,
         out,
     );
 }
 
-fn verify_intermediate_ca_to_root(
+pub(super) fn is_valid_at(summary: &ParsedCertSummary<'_>, now_unix_s: i64) -> bool {
+    now_unix_s >= summary.not_before_s && now_unix_s <= summary.not_after_s
+}
+
+pub(super) fn verify_intermediate_ca_to_root(
     start_der: &CertificateDer<'_>,
     start_summary: &ParsedCertSummary<'_>,
-    ca_pool: &[CertificateDer<'static>],
-    builtin_roots: &[CertificateDer<'static>],
-    sig_algs: &[&dyn SignatureVerificationAlgorithm],
+    ctx: &CertVerifyCtx<'_>,
 ) -> bool {
     let mut visited: Vec<&[u8]> = vec![start_der.as_ref()];
-    let mut cur_issuer = start_summary.issuer_full;
-    let mut cur_tbs = start_summary.tbs_full;
-    let mut cur_sig = start_summary.sig_bytes;
+    verify_intermediate_recursive(
+        start_summary,
+        ctx,
+        ctx.thresholds.max_ca_chain_depth,
+        0,
+        &mut visited,
+    )
+}
 
-    for _ in 0..MAX_CA_CHAIN_DEPTH {
-        for root in builtin_roots {
-            let Ok(root_sum) = parse_x509_der_strict(root.as_ref()) else {
-                continue;
-            };
-            if root_sum.subject_full != cur_issuer {
-                continue;
-            }
-            let Ok(root_ee) = EndEntityCert::try_from(root) else {
-                continue;
-            };
-            if sig_algs
-                .iter()
-                .any(|alg| root_ee.verify_signature(*alg, cur_tbs, cur_sig).is_ok())
-            {
-                return true;
-            }
+fn verify_ca_parent_sig<'a>(
+    cand: &'a CertificateDer<'a>,
+    cur: &ParsedCertSummary<'_>,
+    needed_sub_cas: usize,
+    ctx: &CertVerifyCtx<'_>,
+) -> Option<ParsedCertSummary<'a>> {
+    let cand_sum = parse_x509_der_strict(cand.as_ref()).ok()?;
+    if !cand_sum.is_ca
+        || !cand_sum.key_cert_sign_allowed
+        || !is_valid_at(&cand_sum, ctx.now_unix_s)
+        || cand_sum.subject_full != cur.issuer_full
+        || cand_sum
+            .path_len_constraint
+            .is_some_and(|max| needed_sub_cas > max)
+    {
+        return None;
+    }
+    let cand_ee = EndEntityCert::try_from(cand).ok()?;
+    ctx.sig_algs
+        .iter()
+        .any(|alg| {
+            cand_ee
+                .verify_signature(*alg, cur.tbs_full, cur.sig_bytes)
+                .is_ok()
+        })
+        .then_some(cand_sum)
+}
+
+fn verify_intermediate_recursive<'a>(
+    cur: &ParsedCertSummary<'_>,
+    ctx: &CertVerifyCtx<'a>,
+    remaining_depth: usize,
+    intermediates_below: usize,
+    visited: &mut Vec<&'a [u8]>,
+) -> bool {
+    if remaining_depth == 0 {
+        return false;
+    }
+    let needed_sub_cas = intermediates_below.saturating_add(1);
+    if ctx
+        .builtin_roots
+        .iter()
+        .any(|root| verify_ca_parent_sig(root, cur, needed_sub_cas, ctx).is_some())
+    {
+        return true;
+    }
+    for cand in ctx.ca_pool {
+        if visited.contains(&cand.as_ref()) {
+            continue;
         }
-        let mut advanced = false;
-        for cand in ca_pool {
-            if visited.contains(&cand.as_ref()) {
-                continue;
-            }
-            let Ok(cand_sum) = parse_x509_der_strict(cand.as_ref()) else {
-                continue;
-            };
-            if !cand_sum.is_ca || cand_sum.subject_full != cur_issuer {
-                continue;
-            }
-            let Ok(cand_ee) = EndEntityCert::try_from(cand) else {
-                continue;
-            };
-            let sig_ok = sig_algs
-                .iter()
-                .any(|alg| cand_ee.verify_signature(*alg, cur_tbs, cur_sig).is_ok());
-            if !sig_ok {
-                continue;
-            }
-            if is_verified_self_signed_ca(cand, &cand_sum, sig_algs) {
-                return true;
-            }
-            visited.push(cand.as_ref());
-            cur_issuer = cand_sum.issuer_full;
-            cur_tbs = cand_sum.tbs_full;
-            cur_sig = cand_sum.sig_bytes;
-            advanced = true;
-            break;
+        let Some(cand_sum) = verify_ca_parent_sig(cand, cur, needed_sub_cas, ctx) else {
+            continue;
+        };
+        if is_verified_self_signed_ca(cand, &cand_sum, ctx.sig_algs) {
+            return true;
         }
-        if !advanced {
-            break;
+        visited.push(cand.as_ref());
+        let ok = verify_intermediate_recursive(
+            &cand_sum,
+            ctx,
+            remaining_depth.saturating_sub(1),
+            needed_sub_cas,
+            visited,
+        );
+        visited.pop();
+        if ok {
+            return true;
         }
     }
     false
@@ -372,8 +431,8 @@ fn check_cert_dates(
         return;
     }
     let remaining_s = not_after_s.saturating_sub(now_unix_s);
-    let min_s = i64::try_from(thresholds.cert_min_validity_days)
-        .unwrap_or(14)
+    let min_s = thresholds
+        .cert_min_validity_days
         .saturating_mul(SECS_PER_DAY);
     if remaining_s <= 0 {
         out.push(cert_res(

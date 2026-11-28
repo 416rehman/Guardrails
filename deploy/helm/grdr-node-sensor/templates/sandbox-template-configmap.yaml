@@ -48,7 +48,7 @@ data:
                   name: {{ .Values.server.enrollExistingSecret }}
                   key: enroll-token
             {{- end }}
-            {{- if .Values.server.caConfigMap }}
+            {{- if (trim .Values.server.caConfigMap) }}
             - name: SSL_CERT_FILE
               value: "/etc/grdr/certs/ca.crt"
             {{- end }}
@@ -68,9 +68,10 @@ data:
               mountPath: /tmp
             - name: grdr-state
               mountPath: /var/lib/guardrails
-            {{- if .Values.server.caConfigMap }}
+            {{- if (trim .Values.server.caConfigMap) }}
             - name: server-ca
-              mountPath: /etc/grdr/certs
+              mountPath: /etc/grdr/certs/ca.crt
+              subPath: ca.crt
               readOnly: true
             {{- end }}
       volumes:
@@ -78,9 +79,9 @@ data:
           emptyDir: {}
         - name: grdr-state
           emptyDir: {}
-        {{- if .Values.server.caConfigMap }}
+        {{- if (trim .Values.server.caConfigMap) }}
         - name: server-ca
           configMap:
-            name: {{ .Values.server.caConfigMap }}
+            name: {{ trim .Values.server.caConfigMap }}
         {{- end }}
 {{- end }}

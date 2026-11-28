@@ -5,10 +5,9 @@ use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use grdr_schema::limits::{LimitsConfig, load_embedded_limits};
 use serde::Serialize;
 
-const LIMITS_TOML: &str = include_str!("../../../contracts/limits.toml");
-const TCP_PROBE_TIMEOUT_MS: u64 = 1_500;
 pub const CODE_PG_DSN: &str = "GRDR-PREFLIGHT-0001";
 pub const CODE_NATS_URL: &str = "GRDR-PREFLIGHT-0002";
 pub const CODE_OBJECT_STORE: &str = "GRDR-PREFLIGHT-0003";
@@ -58,11 +57,23 @@ pub struct PreflightThresholds {
     pub sqlite_backup_max_age_minutes: u64,
     pub restore_drill_warn_days: u64,
     pub restore_drill_fail_days: u64,
-    pub cert_min_validity_days: u64,
+    pub cert_min_validity_days: i64,
     pub clock_skew_pg_fail_s: u64,
     pub clock_skew_http_warn_s: u64,
     pub clock_skew_http_fail_s: u64,
     pub disk_headroom_min_pct: u64,
+    pub tcp_probe_timeout_ms: u64,
+    pub tls_connect_timeout_ms: u64,
+    pub tls_read_timeout_ms: u64,
+    pub nats_banner_read_timeout_ms: u64,
+    pub pg_wire_timeout_ms: u64,
+    pub probe_http_timeout_s: u64,
+    pub max_pg_wire_frame_bytes: usize,
+    pub max_pg_frames: usize,
+    pub max_ca_chain_depth: usize,
+    pub max_s3_response_bytes: usize,
+    pub max_cert_pem_bytes: u64,
+    pub max_drill_marker_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,30 +130,6 @@ pub struct PreflightOptions<'a> {
     pub restore_drill_marker: Option<&'a Path>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LimitsSection {
-    Other,
-    ServerTenancy,
-    ServerPreflight,
-}
-
-impl Default for PreflightThresholds {
-    fn default() -> Self {
-        Self {
-            pitr_window_days: 35,
-            backup_max_age_hours: 24,
-            sqlite_backup_max_age_minutes: 10,
-            restore_drill_warn_days: 35,
-            restore_drill_fail_days: 90,
-            cert_min_validity_days: 14,
-            clock_skew_pg_fail_s: 1,
-            clock_skew_http_warn_s: 2,
-            clock_skew_http_fail_s: 60,
-            disk_headroom_min_pct: 30,
-        }
-    }
-}
-
 impl<'a> PreflightOptions<'a> {
     pub fn for_profile(profile: &'a str) -> Self {
         Self {
@@ -165,104 +152,38 @@ impl<'a> PreflightOptions<'a> {
 }
 
 pub fn load_preflight_thresholds() -> Result<PreflightThresholds, String> {
-    parse_preflight_thresholds_from(LIMITS_TOML)
+    let cfg = load_embedded_limits().map_err(|e| e.to_string())?;
+    thresholds_from_limits(&cfg)
 }
 
-pub fn parse_preflight_thresholds_from(toml_text: &str) -> Result<PreflightThresholds, String> {
-    let mut cfg = PreflightThresholds::default();
-    let mut section = LimitsSection::Other;
-    let mut seen_pitr = false;
-    let mut seen_bits = 0u16;
-
-    for (line_idx, raw_line) in toml_text.lines().enumerate() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            section = match line {
-                "[server.tenancy]" => LimitsSection::ServerTenancy,
-                "[server.preflight]" => LimitsSection::ServerPreflight,
-                _ => LimitsSection::Other,
-            };
-            continue;
-        }
-        if section == LimitsSection::Other {
-            continue;
-        }
-        let Some((k, v)) = line.split_once('=') else {
-            return Err(format!(
-                "Malformed entry on limits.toml line {}.",
-                line_idx.saturating_add(1)
-            ));
-        };
-        let key = k.trim();
-        let val_str = v.trim();
-        let num = val_str.parse::<u64>().map_err(|e| {
-            format!("Invalid integer for `{key}` in limits.toml (`{val_str}`): {e}")
-        })?;
-        match (section, key) {
-            (LimitsSection::ServerTenancy, "pitr_window_days") => {
-                cfg.pitr_window_days = num;
-                seen_pitr = true;
-            }
-            (LimitsSection::ServerPreflight, "backup_max_age_hours") => {
-                cfg.backup_max_age_hours = num;
-                seen_bits |= 1 << 0;
-            }
-            (LimitsSection::ServerPreflight, "sqlite_backup_max_age_minutes") => {
-                cfg.sqlite_backup_max_age_minutes = num;
-                seen_bits |= 1 << 1;
-            }
-            (LimitsSection::ServerPreflight, "restore_drill_warn_days") => {
-                cfg.restore_drill_warn_days = num;
-                seen_bits |= 1 << 2;
-            }
-            (LimitsSection::ServerPreflight, "restore_drill_fail_days") => {
-                cfg.restore_drill_fail_days = num;
-                seen_bits |= 1 << 3;
-            }
-            (LimitsSection::ServerPreflight, "cert_min_validity_days") => {
-                cfg.cert_min_validity_days = num;
-                seen_bits |= 1 << 4;
-            }
-            (LimitsSection::ServerPreflight, "clock_skew_pg_fail_s") => {
-                cfg.clock_skew_pg_fail_s = num;
-                seen_bits |= 1 << 5;
-            }
-            (LimitsSection::ServerPreflight, "clock_skew_http_warn_s") => {
-                cfg.clock_skew_http_warn_s = num;
-                seen_bits |= 1 << 6;
-            }
-            (LimitsSection::ServerPreflight, "clock_skew_http_fail_s") => {
-                cfg.clock_skew_http_fail_s = num;
-                seen_bits |= 1 << 7;
-            }
-            (LimitsSection::ServerPreflight, "disk_headroom_min_pct") => {
-                cfg.disk_headroom_min_pct = num;
-                seen_bits |= 1 << 8;
-            }
-            _ => {}
-        }
-    }
-
-    if !seen_pitr || seen_bits != ((1 << 9) - 1) {
-        return Err("Missing required [server.tenancy]/[server.preflight] thresholds in contracts/limits.toml.".into());
-    }
-    if cfg.pitr_window_days == 0
-        || cfg.backup_max_age_hours == 0
-        || cfg.sqlite_backup_max_age_minutes == 0
-        || cfg.cert_min_validity_days == 0
-        || cfg.clock_skew_pg_fail_s == 0
-        || cfg.clock_skew_http_warn_s == 0
-        || cfg.disk_headroom_min_pct == 0
-        || cfg.disk_headroom_min_pct > 100
-        || cfg.restore_drill_warn_days > cfg.restore_drill_fail_days
-        || cfg.clock_skew_http_warn_s > cfg.clock_skew_http_fail_s
-    {
-        return Err("Invalid threshold ordering or range in contracts/limits.toml.".into());
-    }
-    Ok(cfg)
+fn thresholds_from_limits(cfg: &LimitsConfig) -> Result<PreflightThresholds, String> {
+    let pf = &cfg.server.preflight;
+    Ok(PreflightThresholds {
+        pitr_window_days: u64::from(cfg.server.tenancy.pitr_window_days),
+        backup_max_age_hours: u64::from(pf.backup_max_age_hours),
+        sqlite_backup_max_age_minutes: u64::from(pf.sqlite_backup_max_age_minutes),
+        restore_drill_warn_days: u64::from(pf.restore_drill_warn_days),
+        restore_drill_fail_days: u64::from(pf.restore_drill_fail_days),
+        cert_min_validity_days: i64::from(pf.cert_min_validity_days),
+        clock_skew_pg_fail_s: pf.clock_skew_pg_fail_s,
+        clock_skew_http_warn_s: pf.clock_skew_http_warn_s,
+        clock_skew_http_fail_s: pf.clock_skew_http_fail_s,
+        disk_headroom_min_pct: u64::from(pf.disk_headroom_min_pct),
+        tcp_probe_timeout_ms: pf.tcp_probe_timeout_ms,
+        tls_connect_timeout_ms: pf.tls_connect_timeout_ms,
+        tls_read_timeout_ms: pf.tls_read_timeout_ms,
+        nats_banner_read_timeout_ms: pf.nats_banner_read_timeout_ms,
+        pg_wire_timeout_ms: pf.pg_wire_timeout_ms,
+        probe_http_timeout_s: pf.probe_http_timeout_s,
+        max_pg_wire_frame_bytes: pf.max_pg_wire_frame_bytes,
+        max_pg_frames: pf.max_pg_frames,
+        max_ca_chain_depth: pf.max_ca_chain_depth,
+        max_s3_response_bytes: pf.max_s3_response_bytes,
+        max_cert_pem_bytes: u64::try_from(pf.max_cert_pem_bytes)
+            .map_err(|_| "max_cert_pem_bytes exceeds u64 range".to_string())?,
+        max_drill_marker_bytes: u64::try_from(pf.max_drill_marker_bytes)
+            .map_err(|_| "max_drill_marker_bytes exceeds u64 range".to_string())?,
+    })
 }
 
 pub fn current_unix_s() -> Result<i64, String> {
@@ -400,8 +321,9 @@ pub fn probe_tcp_reachability(
     name: &'static str,
     endpoint: &str,
     err_slot: ErrCodeSlot,
+    thresholds: &PreflightThresholds,
 ) -> RawProbeResult {
-    let timeout = Duration::from_millis(TCP_PROBE_TIMEOUT_MS);
+    let timeout = Duration::from_millis(thresholds.tcp_probe_timeout_ms);
     let resolved: Vec<SocketAddr> = match endpoint.to_socket_addrs() {
         Ok(addrs) => addrs.collect(),
         Err(err) => {
@@ -477,4 +399,10 @@ pub fn normalize_path_for_overlap(path: &Path) -> PathBuf {
         };
         probe = parent;
     }
+}
+
+#[cfg(test)]
+pub fn parse_preflight_thresholds_from(toml_text: &str) -> Result<PreflightThresholds, String> {
+    let cfg = grdr_schema::limits::parse_limits_toml(toml_text).map_err(|e| e.to_string())?;
+    thresholds_from_limits(&cfg)
 }

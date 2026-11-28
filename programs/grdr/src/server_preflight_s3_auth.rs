@@ -3,7 +3,7 @@
 
 use grdr_crypto::{encode_lower_hex, hmac_sha256, sha256_hex};
 use url::Url;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::server_preflight::probe_types::{S3AddressingStyle, is_loopback_hostport};
 
@@ -152,13 +152,12 @@ pub fn sign_aws_sigv4_headers(
         sha256_hex(canonical_request.as_bytes())
     );
 
-    let mut k_secret = format!("AWS4{}", creds.secret_key);
-    let k_date = hmac_sha256(k_secret.as_bytes(), date_stamp.as_bytes());
-    k_secret.zeroize();
-    let k_region = hmac_sha256(&k_date, creds.region.as_bytes());
-    let k_service = hmac_sha256(&k_region, b"s3");
-    let k_signing = hmac_sha256(&k_service, b"aws4_request");
-    let sig_hex = encode_lower_hex(&hmac_sha256(&k_signing, string_to_sign.as_bytes()));
+    let k_secret = Zeroizing::new(format!("AWS4{}", creds.secret_key));
+    let k_date = Zeroizing::new(hmac_sha256(k_secret.as_bytes(), date_stamp.as_bytes()));
+    let k_region = Zeroizing::new(hmac_sha256(&*k_date, creds.region.as_bytes()));
+    let k_service = Zeroizing::new(hmac_sha256(&*k_region, b"s3"));
+    let k_signing = Zeroizing::new(hmac_sha256(&*k_service, b"aws4_request"));
+    let sig_hex = encode_lower_hex(&hmac_sha256(&*k_signing, string_to_sign.as_bytes()));
 
     let auth_header = format!(
         "AWS4-HMAC-SHA256 Credential={}/{credential_scope}, SignedHeaders={signed_headers}, Signature={sig_hex}",
@@ -295,12 +294,30 @@ pub fn xml_contains_tag_value(xml: &str, tag: &str, expected: &str) -> bool {
     xml_tag_values(xml, tag).contains(&expected)
 }
 
+pub fn xml_has_element(xml: &str, tag: &str) -> bool {
+    let prefix = format!("<{tag}");
+    let mut rest = xml;
+    while let Some(start) = rest.find(&prefix) {
+        let Some(after_tag) = rest.get(start.saturating_add(prefix.len())..) else {
+            return false;
+        };
+        if matches!(
+            after_tag.chars().next(),
+            Some('>') | Some('/') | Some(' ') | Some('\t') | Some('\r') | Some('\n')
+        ) {
+            return true;
+        }
+        rest = after_tag;
+    }
+    false
+}
+
 pub fn assess_lifecycle_xml(raw_xml: &str) -> LifecycleAssessment {
     let clean = match sanitize_s3_xml(raw_xml) {
         Ok(c) => c,
         Err(e) => return LifecycleAssessment::Invalid(e),
     };
-    if !clean.contains("<LifecycleConfiguration") {
+    if !xml_has_element(&clean, "LifecycleConfiguration") {
         return LifecycleAssessment::Invalid(
             "Missing <LifecycleConfiguration> root element.".into(),
         );

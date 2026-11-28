@@ -11,7 +11,7 @@ use crate::server_preflight::probe_types::{
 use crate::server_preflight::s3_auth::{
     LifecycleAssessment, ObjectLockAssessment, S3Credentials, assess_lifecycle_xml,
     assess_object_lock_xml, build_bucket_url, sanitize_s3_xml, validate_s3_endpoint_url,
-    xml_contains_tag_value,
+    xml_contains_tag_value, xml_has_element,
 };
 use crate::server_preflight::s3_http::{
     build_s3_client, execute_signed_get, probe_http_date_skew, s3_res,
@@ -50,7 +50,7 @@ pub fn probe_s3_object_store(
             return out;
         }
     };
-    let client = match build_s3_client(cert_files) {
+    let client = match build_s3_client(cert_files, thresholds) {
         Ok(c) => c,
         Err(detail) => {
             out.push(s3_res(
@@ -88,6 +88,7 @@ pub fn probe_s3_object_store(
             b,
             &bucket_url,
             creds.as_ref(),
+            thresholds.max_s3_response_bytes,
             now_unix_s,
         ));
         out.push(query_lifecycle(
@@ -95,6 +96,7 @@ pub fn probe_s3_object_store(
             b,
             &bucket_url,
             creds.as_ref(),
+            thresholds.max_s3_response_bytes,
             now_unix_s,
         ));
     }
@@ -114,6 +116,7 @@ pub fn probe_s3_object_store(
             b,
             &backup_url,
             creds.as_ref(),
+            thresholds.max_s3_response_bytes,
             now_unix_s,
         ));
         out.push(query_object_lock(
@@ -122,6 +125,7 @@ pub fn probe_s3_object_store(
             &backup_url,
             creds.as_ref(),
             thresholds.pitr_window_days,
+            thresholds.max_s3_response_bytes,
             now_unix_s,
         ));
     }
@@ -173,10 +177,11 @@ fn query_versioning(
     bucket: &str,
     bucket_url: &str,
     creds: Option<&S3Credentials>,
+    max_response_bytes: usize,
     now_unix_s: i64,
 ) -> RawProbeResult {
     let url = format!("{bucket_url}?versioning");
-    match execute_signed_get(client, &url, creds, now_unix_s) {
+    match execute_signed_get(client, &url, creds, max_response_bytes, now_unix_s) {
         Ok((401 | 403, _)) => s3_res(
             "PF-04",
             check_name,
@@ -195,7 +200,7 @@ fn query_versioning(
         ),
         Ok((_, body)) => match sanitize_s3_xml(&body) {
             Ok(clean)
-                if clean.contains("<VersioningConfiguration")
+                if xml_has_element(&clean, "VersioningConfiguration")
                     && xml_contains_tag_value(&clean, "Status", "Enabled") =>
             {
                 s3_res(
@@ -236,10 +241,11 @@ fn query_lifecycle(
     bucket: &str,
     bucket_url: &str,
     creds: Option<&S3Credentials>,
+    max_response_bytes: usize,
     now_unix_s: i64,
 ) -> RawProbeResult {
     let url = format!("{bucket_url}?lifecycle");
-    match execute_signed_get(client, &url, creds, now_unix_s) {
+    match execute_signed_get(client, &url, creds, max_response_bytes, now_unix_s) {
         Ok((401 | 403, _)) => s3_res(
             "PF-04",
             "object_store_bucket_lifecycle",
@@ -286,10 +292,11 @@ fn query_object_lock(
     bucket_url: &str,
     creds: Option<&S3Credentials>,
     min_retention_days: u64,
+    max_response_bytes: usize,
     now_unix_s: i64,
 ) -> RawProbeResult {
     let url = format!("{bucket_url}?object-lock");
-    match execute_signed_get(client, &url, creds, now_unix_s) {
+    match execute_signed_get(client, &url, creds, max_response_bytes, now_unix_s) {
         Ok((401 | 403, _)) => s3_res(
             "PF-05",
             "backup_bucket_object_lock",

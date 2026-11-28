@@ -277,6 +277,8 @@ class DeployManifestTests(unittest.TestCase):
                 "storage.objectStore.backupBucket=grdr-backup",
                 "--set",
                 "storage.objectStore.pathStyle=true",
+                "--set",
+                "storage.objectStore.dir= /var/lib/grdr-objects ",
             ],
             cwd=ROOT,
             text=True,
@@ -287,11 +289,58 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn("/usr/share/grdr/operator-web", srv_rendered)
         self.assertIn("--strict", srv_rendered)
         self.assertIn("--check-pg-clock", srv_rendered)
-        self.assertIn("/var/lib/grdr-objects", srv_rendered)
+        self.assertIn('"/var/lib/grdr-objects"', srv_rendered)
+        self.assertIn('dir = "/var/lib/grdr-objects"', srv_rendered)
+        self.assertIn("memory: 256Mi", srv_rendered)
+        self.assertIn("cpu: 250m", srv_rendered)
         self.assertIn("GRDR_OPERATOR_TOKEN", srv_rendered)
-        self.assertIn("name: w5-grdr-server-metrics", srv_rendered)
-        self.assertIn("port: 9090", srv_rendered)
+        self.assertNotIn("name: w5-grdr-server-metrics", srv_rendered)
+        self.assertNotIn("containerPort: 9090", srv_rendered)
         self.assertIn("--object-store-path-style", srv_rendered)
+
+        srv_metrics_rendered = subprocess.check_output(
+            [
+                helm_bin,
+                "template",
+                "w5",
+                "deploy/helm/grdr-server",
+                "--set",
+                f"image.digest={TEST_DIGEST}",
+                "--set",
+                "operator.existingSecret=op-sec",
+                "--set",
+                "storage.database.existingSecret=db-sec",
+                "--set",
+                "metrics.enabled=true",
+            ],
+            cwd=ROOT,
+            text=True,
+        )
+        self.assertIn("name: w5-grdr-server-metrics", srv_metrics_rendered)
+        self.assertIn("containerPort: 9090", srv_metrics_rendered)
+        self.assertIn("port: 9090", srv_metrics_rendered)
+
+        srv_ca_rendered = subprocess.check_output(
+            [
+                helm_bin,
+                "template",
+                "w5-ca",
+                "deploy/helm/grdr-server",
+                "--set",
+                f"image.digest={TEST_DIGEST}",
+                "--set",
+                "operator.existingSecret=op-sec",
+                "--set",
+                "storage.database.existingSecret=db-sec",
+                "--set",
+                "secrets.privateCAConfigMap=corp-ca",
+            ],
+            cwd=ROOT,
+            text=True,
+        )
+        self.assertIn("mountPath: /etc/grdr/certs/ca.crt", srv_ca_rendered)
+        self.assertIn("subPath: ca.crt", srv_ca_rendered)
+        self.assertEqual(srv_ca_rendered.count("subPath: ca.crt"), 2)
 
         sensor_rendered = subprocess.check_output(
             [
@@ -307,6 +356,8 @@ class DeployManifestTests(unittest.TestCase):
                 "sidecar.enabled=true",
                 "--set",
                 "server.endpoint=https://grdr.example.invalid:8443",
+                "--set",
+                "server.caConfigMap=corp-ca",
             ],
             cwd=ROOT,
             text=True,
@@ -316,6 +367,8 @@ class DeployManifestTests(unittest.TestCase):
         self.assertNotIn("sensor.toml", daemon_block)
         self.assertIn("mountPath: /var/lib/guardrails", daemon_block)
         self.assertIn("mountPath: /run/guardrails", daemon_block)
+        self.assertIn("mountPath: /etc/grdr/certs/ca.crt", daemon_block)
+        self.assertEqual(sensor_rendered.count("subPath: ca.crt"), 2)
         self.assertIn("/var/lib/guardrails/run", sensor_rendered)
         self.assertIn("GRDR_SERVER_URL", sensor_rendered)
 

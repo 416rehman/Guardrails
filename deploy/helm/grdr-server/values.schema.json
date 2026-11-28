@@ -131,8 +131,11 @@
     "preflight": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled"],
-      "properties": { "enabled": { "type": "boolean" } }
+      "required": ["enabled", "resources"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "resources": { "type": "object" }
+      }
     },
     "pkcs11Sidecar": {
       "type": "object",
@@ -325,7 +328,7 @@
           "required": ["provider", "dir", "endpoint", "bucket", "backupBucket", "region", "pathStyle", "existingSecret"],
           "properties": {
             "provider": { "type": "string", "enum": ["s3", "gcs", "azure", "filesystem"] },
-            "dir": { "type": "string", "minLength": 1 },
+            "dir": { "type": "string", "minLength": 1, "pattern": "^\\s*\\S" },
             "endpoint": { "type": "string" },
             "bucket": { "type": "string" },
             "backupBucket": { "type": "string" },

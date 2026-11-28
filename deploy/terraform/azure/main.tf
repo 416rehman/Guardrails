@@ -378,7 +378,7 @@ resource "helm_release" "grdr_server" {
         }
       }
       metrics = {
-        enabled = true
+        enabled = false
         port    = 9090
       }
     })

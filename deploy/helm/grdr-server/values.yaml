@@ -30,6 +30,13 @@ serviceAccount:
 
 preflight:
   enabled: true
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "250m"
+      memory: "256Mi"
 
 pkcs11Sidecar:
   enabled: false
@@ -100,7 +107,8 @@ operator:
   existingSecret: ""
 
 metrics:
-  enabled: true
+  # Keep disabled until grdr-server exposes the --metrics-bind :9090 listener.
+  enabled: false
   port: 9090
   service:
     type: "ClusterIP"
