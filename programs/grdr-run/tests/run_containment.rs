@@ -697,6 +697,12 @@ fn execute_prepared_launch_enforces_real_os_containment_and_clears_secrets() {
                 .enforced_mechanisms
                 .contains(&EnforcedMechanism::NoNewPrivs)
         );
+    } else if cfg!(target_os = "macos") {
+        assert!(
+            report
+                .enforced_mechanisms
+                .contains(&EnforcedMechanism::MacOsSeatbelt)
+        );
     }
 }
 
