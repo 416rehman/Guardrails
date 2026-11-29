@@ -7,6 +7,7 @@ Notes from end-to-end reviews of single flows, for example how a policy goes fro
 | `adding-entities.md` | Adding a new kind of thing to the product |
 | `browser-compliance.md` | The browser extension and compliance |
 | `deep-tracing.md` | Following one action through every component |
+| `first-run-setup.md` | First-time setup for developers, companies, offline sites, partners and service providers |
 | `inventory.md` | Finding and listing agents |
 | `policy-lifecycle.md` | Writing, testing, promoting and retiring a policy |
 | `propagation.md` | How a change reaches every device |
