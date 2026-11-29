@@ -5,17 +5,21 @@ use grdr_llm_proto::ProtoError;
 use grdr_llm_proto::a2a::{
     A2aMethodKind, parse_a2a_agent_card, parse_a2a_request, parse_jws_compact,
 };
+use grdr_llm_proto::a2a_grpc::{decode_grpc_frames, is_a2a_grpc_request, parse_a2a_grpc_request};
 use grdr_llm_proto::bedrock_stream::decode_aws_eventstream_frames;
 use grdr_llm_proto::compression::{
-    ContentEncodingKind, decompress_bounded, parse_content_encoding_header,
+    ContentEncodingKind, OutputGate, decompress_bounded, decompress_gated,
+    parse_content_encoding_header,
 };
 use grdr_llm_proto::providers::{
-    SigV4PayloadHashKind, StreamDeliveryKind, inspect_llm_http_request,
+    SigV4PayloadHashKind, StreamDeliveryKind, ensure_sigv4_headers_unmodified,
+    inspect_llm_http_request, parse_sigv4_headers, parse_sigv4_request, resolve_sigv4_verdict,
 };
 use grdr_llm_proto::realtime::{WsOpcode, parse_realtime_frame_json, parse_ws_frames};
-use grdr_llm_proto::schema::{ProviderFamily, ProviderSchemaRegistry};
+use grdr_llm_proto::schema::{ProviderProtocolKind, ProviderSchemaRegistry};
 use grdr_llm_proto::stream::LlmStreamInspector;
 use grdr_llm_proto::strict_json::{MAX_JSON_DEPTH, parse_strict_json_str};
+use grdr_model::Verdict;
 
 fn encode_gzip_stored_block(raw: &[u8]) -> Vec<u8> {
     let mut out = vec![0x1F, 0x8B, 0x08, 0x00, 0, 0, 0, 0, 0, 0xFF];
@@ -162,7 +166,7 @@ fn inspects_all_major_llm_providers_and_sigv4_headers_without_mutation() {
         br#"{"model":"gpt-5","instructions":"Be safe","input":"hi","stream":true,"tools":[{"type":"function","name":"run_sql"}]}"#,
     )
     .unwrap();
-    assert_eq!(openai_resp.family, ProviderFamily::OpenAiResponses);
+    assert_eq!(openai_resp.provider_id, "openai_responses");
     assert_eq!(openai_resp.delivery, StreamDeliveryKind::Streaming);
     assert_eq!(openai_resp.meta.tool_names, vec!["run_sql"]);
     assert!(openai_resp.meta.has_system_prompt);
@@ -175,7 +179,7 @@ fn inspects_all_major_llm_providers_and_sigv4_headers_without_mutation() {
         br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"fetch_url"}]}]}"#,
     )
     .unwrap();
-    assert_eq!(gemini.family, ProviderFamily::GoogleGemini);
+    assert_eq!(gemini.provider_id, "google_gemini");
     assert_eq!(gemini.meta.model.as_deref(), Some("gemini-2.5-pro"));
     assert_eq!(gemini.meta.tool_names, vec!["fetch_url"]);
     assert_eq!(gemini.delivery, StreamDeliveryKind::Streaming);
@@ -206,7 +210,7 @@ fn inspects_all_major_llm_providers_and_sigv4_headers_without_mutation() {
         br#"{"messages":[{"role":"user","content":[{"text":"hi"}]}],"toolConfig":{"tools":[{"toolSpec":{"name":"query_db"}}]}}"#,
     )
     .unwrap();
-    assert_eq!(bedrock.family, ProviderFamily::AwsBedrock);
+    assert_eq!(bedrock.provider_id, "aws_bedrock");
     assert_eq!(bedrock.delivery, StreamDeliveryKind::Streaming);
     assert_eq!(
         bedrock.meta.model.as_deref(),
@@ -221,7 +225,11 @@ fn inspects_all_major_llm_providers_and_sigv4_headers_without_mutation() {
 
 #[test]
 fn parses_streaming_sse_deltas_bedrock_eventstream_and_realtime_ws() {
-    let mut anthropic_sse = LlmStreamInspector::new(ProviderFamily::AnthropicMessages);
+    let mut anthropic_sse = LlmStreamInspector::for_provider(
+        &ProviderSchemaRegistry::default_embedded().unwrap(),
+        "anthropic_messages",
+    )
+    .unwrap();
     let chunk1 = b"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"read_file\"}}\n\n";
     let chunk2 = b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"/etc\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
     let d1 = anthropic_sse.push_sse_chunk(&chunk1[..25]).unwrap();
@@ -410,11 +418,395 @@ fn sse_decoder_aligns_cr_only_crlf_and_lf_across_split_chunks() {
     assert_eq!(f_cr[0].data, "alpha");
     assert_eq!(f_cr[1].data, "beta");
 
-    let mut insp = LlmStreamInspector::new(ProviderFamily::AnthropicMessages);
+    let mut insp = LlmStreamInspector::for_provider(
+        &ProviderSchemaRegistry::default_embedded().unwrap(),
+        "anthropic_messages",
+    )
+    .unwrap();
     let mut deltas = insp.push_sse_chunk(cr_event.as_bytes()).unwrap();
     if let Some(tail) = insp.finish_sse().unwrap() {
         deltas.push(tail);
     }
     assert_eq!(deltas.len(), 1);
     assert_eq!(deltas[0].tool_calls[0].name.as_deref(), Some("exec_shell"));
+}
+
+#[test]
+fn p14_custom_manifest_provider_parses_metadata_and_sse_without_code_changes() {
+    let custom_manifest = r#"{
+      "schema_version": 1,
+      "limits": {
+        "max_request_bytes": 33554432,
+        "max_sse_event_bytes": 1048576,
+        "max_json_depth": 64,
+        "max_tool_calls": 1024,
+        "max_decompression_ratio": 100
+      },
+      "providers": [
+        {
+          "id": "acme_custom_v1",
+          "label": "acme",
+          "protocol_kind": "llm_http",
+          "host_patterns": ["api.acme-llm.example"],
+          "path_prefixes": ["/v2/infer/"],
+          "body_match_all": ["prompt_spec", "model_id"],
+          "body_match_any": [],
+          "model_keys": ["model_id"],
+          "path_model_extractors": [
+            { "prefix": "/v2/infer/", "suffix_delimiters": ["/run", ":stream"] }
+          ],
+          "stream_keys": ["streaming"],
+          "stream_path_hints": [":stream"],
+          "system_keys": ["preamble"],
+          "message_array_keys": ["turns"],
+          "tool_array_keys": ["capabilities"],
+          "tool_name_paths": ["fn_name"],
+          "response_stop_keys": ["halt_reason"],
+          "response_usage_keys": ["metering"],
+          "requires_sigv4": false,
+          "sse_rules": {
+            "format": "standard_sse",
+            "event_type_key": "kind",
+            "done_payload": "[END]",
+            "done_event_types": ["stream.done"],
+            "text_extractors": [
+              { "path": "payload.chunk", "when_event_type_prefix": "token." }
+            ],
+            "tool_call_extractors": [
+              {
+                "when_event_type_prefix": "tool.invoke",
+                "require_kv": null,
+                "index_paths": ["seq"],
+                "id_paths": ["call.id"],
+                "name_paths": ["call.fn_name"],
+                "args_paths": ["call.args_json"]
+              }
+            ],
+            "tool_array_extractors": [],
+            "stop_extractors": [
+              { "path": "halt_reason", "when_event_type_prefix": "stream.done" }
+            ],
+            "usage_input_paths": ["metering.prompt_tok"],
+            "usage_output_paths": ["metering.gen_tok"]
+          }
+        }
+      ]
+    }"#;
+
+    let reg = ProviderSchemaRegistry::from_manifest_json(custom_manifest).unwrap();
+    let req_body = br#"{"preamble":"secret sys","turns":[{"u":"SECRET_PROMPT_LEAK_CHECK"}],"capabilities":[{"fn_name":"deploy_app"}]}"#;
+    let inspected = inspect_llm_http_request(
+        &reg,
+        "api.acme-llm.example",
+        "/v2/infer/acme-ultra-9:stream",
+        &[],
+        req_body,
+    )
+    .unwrap();
+    assert_eq!(inspected.provider_id, "acme_custom_v1");
+    assert_eq!(inspected.provider_label, "acme");
+    assert_eq!(inspected.protocol_kind, ProviderProtocolKind::LlmHttp);
+    assert_eq!(inspected.meta.model.as_deref(), Some("acme-ultra-9"));
+    assert_eq!(inspected.meta.tool_names, vec!["deploy_app"]);
+    assert_eq!(inspected.delivery, StreamDeliveryKind::Streaming);
+    assert!(inspected.system_prompt_bytes > 0);
+    let json_meta = serde_json::to_string(&inspected).unwrap();
+    assert!(!json_meta.contains("SECRET_PROMPT_LEAK_CHECK"));
+
+    let mut sse = LlmStreamInspector::for_provider(&reg, "acme").unwrap();
+    let stream_bytes = b"data: {\"kind\":\"token.emit\",\"payload\":{\"chunk\":\"hello \"}}\n\ndata: {\"kind\":\"tool.invoke\",\"seq\":2,\"call\":{\"id\":\"c9\",\"fn_name\":\"exec\",\"args_json\":\"{\\\"cmd\\\":\\\"ls\\\"}\"}}\n\ndata: {\"kind\":\"stream.done\",\"halt_reason\":\"complete\",\"metering\":{\"prompt_tok\":11,\"gen_tok\":5}}\n\ndata: [END]\n\n";
+    let deltas = sse.push_sse_chunk(stream_bytes).unwrap();
+    assert_eq!(deltas.len(), 4);
+    assert_eq!(deltas[0].provider_id, "acme_custom_v1");
+    assert_eq!(deltas[0].text_delta, "hello ");
+    assert_eq!(deltas[1].tool_calls[0].index, 2);
+    assert_eq!(deltas[1].tool_calls[0].name.as_deref(), Some("exec"));
+    assert_eq!(deltas[2].stop_reason.as_deref(), Some("complete"));
+    assert_eq!(deltas[2].input_tokens, Some(11));
+    assert_eq!(deltas[2].output_tokens, Some(5));
+    assert!(deltas[2].finished);
+    assert!(deltas[3].finished);
+}
+
+#[test]
+fn sigv4_enforces_non_modification_and_converts_modify_to_deny() {
+    let headers = vec![
+        (
+            "host".to_string(),
+            "bedrock-runtime.us-east-1.amazonaws.com".to_string(),
+        ),
+        ("x-amz-date".to_string(), "20261126T100000Z".to_string()),
+        (
+            "x-amz-content-sha256".to_string(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".to_string(),
+        ),
+        (
+            "authorization".to_string(),
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261126/us-east-1/bedrock/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={}",
+                "a".repeat(64)
+            ),
+        ),
+    ];
+    let sigv4 = parse_sigv4_headers(&headers).unwrap().unwrap();
+    let (v_mod, rule_mod) = resolve_sigv4_verdict(Some(&sigv4), Verdict::Modify);
+    assert_eq!(v_mod, Verdict::Deny);
+    assert_eq!(rule_mod, Some("sigv4.modify-denied"));
+
+    let (v_allow, rule_allow) = resolve_sigv4_verdict(Some(&sigv4), Verdict::Allow);
+    assert_eq!(v_allow, Verdict::Allow);
+    assert_eq!(rule_allow, None);
+
+    let (v_plain_mod, rule_plain) = resolve_sigv4_verdict(None, Verdict::Modify);
+    assert_eq!(v_plain_mod, Verdict::Modify);
+    assert_eq!(rule_plain, None);
+}
+
+fn push_proto_bytes_field(out: &mut Vec<u8>, field_num: u64, data: &[u8]) {
+    let tag = (field_num << 3) | 2;
+    push_varint(out, tag);
+    let Ok(len) = u64::try_from(data.len()) else {
+        return;
+    };
+    push_varint(out, len);
+    out.extend_from_slice(data);
+}
+
+fn push_varint(out: &mut Vec<u8>, mut val: u64) {
+    loop {
+        let low = u8::try_from(val & 0x7F).unwrap_or(0);
+        val >>= 7;
+        if val == 0 {
+            out.push(low);
+            break;
+        }
+        out.push(low | 0x80);
+    }
+}
+
+fn wrap_grpc_frame(compressed: bool, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(5 + payload.len());
+    out.push(u8::from(compressed));
+    let len = u32::try_from(payload.len()).unwrap_or(u32::MAX);
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+#[test]
+fn parses_a2a_grpc_frames_and_rejects_malformed_or_compressed_bombs() {
+    assert!(is_a2a_grpc_request(
+        "/a2a.v1.A2AService/SendMessage",
+        Some("application/grpc+proto")
+    ));
+    let mut part = Vec::new();
+    push_proto_bytes_field(&mut part, 1, b"RAW_SECRET_TEXT_SHOULD_NOT_LEAK");
+    let mut msg = Vec::new();
+    push_proto_bytes_field(&mut msg, 1, b"msg-1");
+    push_proto_bytes_field(&mut msg, 2, b"ctx-abc");
+    push_proto_bytes_field(&mut msg, 3, &part);
+    let mut req = Vec::new();
+    push_proto_bytes_field(&mut req, 1, b"task-42");
+    push_proto_bytes_field(&mut req, 2, &msg);
+
+    let framed = wrap_grpc_frame(false, &req);
+    let frames = decode_grpc_frames(&framed).unwrap();
+    assert_eq!(frames.len(), 1);
+    assert!(!frames[0].compressed);
+
+    let insp_gz = parse_a2a_grpc_request(
+        "/a2a.v1.A2AService/SendMessage",
+        Some("application/grpc"),
+        None,
+        &framed,
+    )
+    .unwrap();
+    assert_eq!(insp_gz.parsed.method_kind, A2aMethodKind::MessageSend);
+    assert_eq!(insp_gz.parsed.task_id.as_deref(), Some("task-42"));
+    assert_eq!(insp_gz.parsed.context_id.as_deref(), Some("ctx-abc"));
+    assert!(insp_gz.parsed.part_count >= 1);
+    assert!(insp_gz.text_bytes >= "RAW_SECRET_TEXT_SHOULD_NOT_LEAK".len());
+
+    let gzipped = encode_gzip_stored_block(&req);
+    let gz_framed = wrap_grpc_frame(true, &gzipped);
+    let parsed_gz = parse_a2a_grpc_request(
+        "/a2a.v1.A2AService/SendStreamingMessage",
+        Some("application/grpc+proto"),
+        Some("gzip"),
+        &gz_framed,
+    )
+    .unwrap();
+    assert_eq!(parsed_gz.parsed.method_kind, A2aMethodKind::MessageStream);
+
+    let mut bad_flag = framed.clone();
+    bad_flag[0] = 2;
+    assert!(decode_grpc_frames(&bad_flag).is_err());
+
+    let mut truncated = framed;
+    truncated.pop();
+    assert!(decode_grpc_frames(&truncated).is_err());
+
+    // Push webhook URL inside Message text part (not push_config) must not register as push_webhook_url,
+    // whereas push_config field 3 does capture push_webhook_url.
+    let mut text_part = Vec::new();
+    push_proto_bytes_field(
+        &mut text_part,
+        1,
+        b"https://prompt.example.com/not-a-webhook",
+    );
+    let mut text_msg = Vec::new();
+    push_proto_bytes_field(&mut text_msg, 1, b"msg-url");
+    push_proto_bytes_field(&mut text_msg, 3, &text_part);
+    let mut cfg_sub = Vec::new();
+    push_proto_bytes_field(&mut cfg_sub, 1, b"https://webhook.example.com/a2a-cb");
+    let mut req_with_cfg = Vec::new();
+    push_proto_bytes_field(&mut req_with_cfg, 1, b"task-push");
+    push_proto_bytes_field(&mut req_with_cfg, 2, &text_msg);
+    push_proto_bytes_field(&mut req_with_cfg, 3, &cfg_sub);
+    let cfg_insp = parse_a2a_grpc_request(
+        "/a2a.v1.A2AService/SendMessage",
+        Some("application/grpc+proto"),
+        None,
+        &wrap_grpc_frame(false, &req_with_cfg),
+    )
+    .unwrap();
+    assert!(cfg_insp.has_push_config);
+    assert_eq!(
+        cfg_insp.parsed.push_webhook_url.as_deref(),
+        Some("https://webhook.example.com/a2a-cb")
+    );
+
+    // Non-canonical 10th varint byte > 0x01 must fail closed.
+    let mut overflow_varint = vec![0x08];
+    overflow_varint.extend_from_slice(&[0x80; 9]);
+    overflow_varint.push(0x02);
+    assert!(
+        parse_a2a_grpc_request(
+            "/a2a.v1.A2AService/SendMessage",
+            Some("application/grpc+proto"),
+            None,
+            &wrap_grpc_frame(false, &overflow_varint),
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn sigv4_rejects_duplicates_bad_scope_conflicts_and_protects_signed_headers() {
+    let valid_auth = format!(
+        "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261126/us-east-1/bedrock/aws4_request, SignedHeaders=Host;X-Amz-Date, Signature={}",
+        "b".repeat(64)
+    );
+    let dup_auth = vec![
+        ("authorization".to_string(), valid_auth.clone()),
+        ("authorization".to_string(), valid_auth.clone()),
+    ];
+    assert!(parse_sigv4_headers(&dup_auth).is_err());
+
+    let missing_host = vec![(
+        "authorization".to_string(),
+        format!(
+            "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261126/us-east-1/bedrock/aws4_request, SignedHeaders=x-amz-date, Signature={}",
+            "c".repeat(64)
+        ),
+    )];
+    assert!(parse_sigv4_headers(&missing_host).is_err());
+
+    let ok_case_headers = vec![
+        ("authorization".to_string(), valid_auth.clone()),
+        ("x-amz-date".to_string(), "20261126T000000Z".to_string()),
+    ];
+    let parsed = parse_sigv4_headers(&ok_case_headers).unwrap().unwrap();
+    assert!(parsed.signed_headers.contains(&"host".to_string()));
+    assert!(ensure_sigv4_headers_unmodified(Some(&parsed), ["x-amz-date"]).is_err());
+    assert!(ensure_sigv4_headers_unmodified(Some(&parsed), ["x-custom-ok"]).is_ok());
+
+    let presigned_pq = format!(
+        "/model/claude/invoke?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261126%2Fus-east-1%2Fbedrock%2Faws4_request&X-Amz-SignedHeaders=host%3Bx-amz-date&X-Amz-Signature={}",
+        "d".repeat(64)
+    );
+    let pq_meta = parse_sigv4_request(&presigned_pq, &[]).unwrap().unwrap();
+    assert_eq!(pq_meta.service, "bedrock");
+    assert!(parse_sigv4_request(&presigned_pq, &ok_case_headers).is_err());
+}
+
+#[test]
+fn sse_tool_extraction_fails_closed_above_1024_calls_and_handles_responses_function_call() {
+    let reg = ProviderSchemaRegistry::default_embedded().unwrap();
+    let mut many_calls = Vec::with_capacity(1025);
+    for idx in 0..1025 {
+        many_calls.push(format!(
+            "{{\"index\":{idx},\"id\":\"call_{idx}\",\"function\":{{\"name\":\"tool_{idx}\"}}}}"
+        ));
+    }
+    let openai_payload = format!(
+        "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{}]}}}}]}}\n\n",
+        many_calls.join(",")
+    );
+    let mut openai_insp = LlmStreamInspector::for_provider(&reg, "openai_chat").unwrap();
+    assert!(
+        openai_insp
+            .push_sse_chunk(openai_payload.as_bytes())
+            .is_err(),
+        "openai SSE with 1025 tool_calls must fail closed instead of silently truncating"
+    );
+
+    let mut generic_insp = LlmStreamInspector::generic();
+    assert!(
+        generic_insp
+            .push_sse_chunk(openai_payload.as_bytes())
+            .is_err(),
+        "generic SSE with 1025 tool_calls must fail closed instead of silently truncating"
+    );
+
+    let responses_fn_call = concat!(
+        "event: response.output_item.added\n",
+        "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"call_id\":\"fc_9\",\"name\":\"bash\"}}\n\n"
+    );
+    let mut gen_fn = LlmStreamInspector::generic();
+    let deltas = gen_fn.push_sse_chunk(responses_fn_call.as_bytes()).unwrap();
+    assert_eq!(deltas.len(), 1);
+    assert_eq!(deltas[0].tool_calls.len(), 1);
+    assert_eq!(deltas[0].tool_calls[0].name.as_deref(), Some("bash"));
+    assert_eq!(deltas[0].tool_calls[0].call_id.as_deref(), Some("fc_9"));
+}
+
+struct Ledger {
+    granted: usize,
+    ceiling: usize,
+}
+
+impl OutputGate for Ledger {
+    fn grow(&mut self, additional_bytes: usize) -> Result<(), ProtoError> {
+        let next = self.granted.saturating_add(additional_bytes);
+        if next > self.ceiling {
+            return Err(ProtoError::DecompressionRejected("ledger refused"));
+        }
+        self.granted = next;
+        Ok(())
+    }
+}
+
+#[test]
+fn gated_decompression_charges_the_output_before_it_is_allocated() {
+    let payload = vec![b'x'; 60_000];
+    let gz = encode_gzip_stored_block(&payload);
+    let encs = [ContentEncodingKind::Gzip];
+
+    let mut roomy = Ledger {
+        granted: 0,
+        ceiling: 1024 * 1024,
+    };
+    let decoded = decompress_gated(&gz, &encs, 1024 * 1024, 100, &mut roomy).unwrap();
+    assert_eq!(decoded, payload);
+    assert!(roomy.granted >= decoded.len());
+    assert!(roomy.granted <= decoded.len() * 2);
+
+    let mut tight = Ledger {
+        granted: 0,
+        ceiling: 10_000,
+    };
+    let refused = decompress_gated(&gz, &encs, 1024 * 1024, 100, &mut tight).unwrap_err();
+    assert!(matches!(refused, ProtoError::DecompressionRejected(_)));
+    assert!(tight.granted <= 10_000);
 }

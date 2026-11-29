@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use grdr_model::CodedError;
 use grdr_ports::CODE_LAKE_IO;
 
+use crate::segment_bounds::SegmentBounds;
 use crate::thrift_compact::{
     CT_BINARY, CT_I32, CT_I64, CT_LIST, CT_STRUCT, CompactReader, CompactWriter,
 };
@@ -14,7 +15,6 @@ const MAX_PARQUET_ROW_GROUPS: usize = 10_000;
 const MAX_PARQUET_COLUMNS: usize = 1_024;
 const MAX_PARQUET_KV: usize = 4_096;
 const MAX_PARQUET_PATH_LEN: usize = 64;
-pub(crate) const MAX_PARQUET_ROWS: usize = 1_000_000;
 
 const PARQUET_TYPE_INT64: i32 = 2;
 const PARQUET_TYPE_BYTE_ARRAY: i32 = 6;
@@ -166,7 +166,10 @@ pub(crate) fn encode_file_metadata(
     w.into_bytes()
 }
 
-pub(crate) fn decode_file_metadata(bytes: &[u8]) -> Result<DecodedParquetMeta, CodedError> {
+pub(crate) fn decode_file_metadata(
+    bytes: &[u8],
+    bounds: &SegmentBounds,
+) -> Result<DecodedParquetMeta, CodedError> {
     let mut r = CompactReader::new(bytes);
     r.begin_struct();
     let mut num_rows: usize = 0;
@@ -181,7 +184,7 @@ pub(crate) fn decode_file_metadata(bytes: &[u8]) -> Result<DecodedParquetMeta, C
                 }
                 let n = r.read_i64()?;
                 num_rows = usize::try_from(n).map_err(|_| parquet_err("negative num_rows"))?;
-                if num_rows > MAX_PARQUET_ROWS {
+                if num_rows > bounds.row_group_max_rows() {
                     return Err(parquet_err("Parquet num_rows exceeds limit"));
                 }
             }

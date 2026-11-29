@@ -873,7 +873,7 @@ fn updater_rejects_duplicate_dsse_keys_and_tampered_freshness_statement() {
     .unwrap();
     let mut fv = DualRootVerifier::with_timestamp(clean_proj, Some(dep_root), now)
         .unwrap()
-        .with_dsse_limits(DsseLimits::default());
+        .with_dsse_limits(DsseLimits::from_limits().expect("embedded limits"));
     let valid_dsse = sign_dsse_envelope(
         "application/vnd.grdr.binary-manifest+json",
         &stmt_b,

@@ -8,11 +8,10 @@ use std::process::ExitCode;
 
 use clap::Args;
 use grdr_model::InstallProfile;
-use grdr_update::RolloutHaltEntry;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::airgap::verify_airgap_tar_file;
+use crate::airgap::airgap_verify_flow::{AirgapVerifyRequest, verify_airgap_tar};
 use crate::egress::{NetworkMode, check_destination_allowed, parse_endpoint_host_port};
 use crate::enrol_state::{
     consume_enrol_credential, count_local_audit_entries, discover_final_policy_rules,
@@ -357,6 +356,24 @@ pub fn execute_protect(
     Ok((next, opts.apply, verified_sha))
 }
 
+fn verify_protect_bundle(
+    bundle: &Path,
+    override_root: Option<&Path>,
+    expected_fp: Option<&str>,
+    state_dir: Option<&Path>,
+    accept_terms: Option<&str>,
+) -> Result<String, EnrolCliError> {
+    let (_, manifest_sha) = verify_airgap_tar(&AirgapVerifyRequest {
+        override_root,
+        expected_fingerprint: expected_fp,
+        state_dir,
+        accept_terms_digest: accept_terms,
+        ..AirgapVerifyRequest::new(bundle, "local-operator")
+    })
+    .map_err(|e| EnrolCliError::UnverifiedArtifact(e.to_string()))?;
+    Ok(manifest_sha)
+}
+
 fn verify_protect_source(
     src: &Path,
     override_root: Option<&Path>,
@@ -384,19 +401,7 @@ fn verify_protect_source(
                 "bare package files without DSSE envelope and TUF metadata cannot be verified under project root".into(),
             ));
         }
-        let halts: [RolloutHaltEntry; 0] = [];
-        let (_, manifest_sha) = verify_airgap_tar_file(
-            src,
-            override_root,
-            expected_fp,
-            state_dir,
-            accept_terms,
-            "local-operator",
-            &halts,
-            None,
-        )
-        .map_err(|e| EnrolCliError::UnverifiedArtifact(e.to_string()))?;
-        return Ok(manifest_sha);
+        return verify_protect_bundle(src, override_root, expected_fp, state_dir, accept_terms);
     }
     if meta.is_dir() {
         let tar_candidate = src.join("grdr-airgap.tar");
@@ -404,19 +409,13 @@ fn verify_protect_source(
             && !cand_meta.file_type().is_symlink()
             && cand_meta.is_file()
         {
-            let halts: [RolloutHaltEntry; 0] = [];
-            let (_, manifest_sha) = verify_airgap_tar_file(
+            return verify_protect_bundle(
                 &tar_candidate,
                 override_root,
                 expected_fp,
                 state_dir,
                 accept_terms,
-                "local-operator",
-                &halts,
-                None,
-            )
-            .map_err(|e| EnrolCliError::UnverifiedArtifact(e.to_string()))?;
-            return Ok(manifest_sha);
+            );
         }
         return Err(EnrolCliError::UnverifiedArtifact(
             "mirror directory lacks verified TUF/DSSE air-gap bundle".into(),

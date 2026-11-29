@@ -19,11 +19,11 @@ use serde::{Deserialize, Serialize};
 use crate::dsse_guard::decode_ed25519_pubkey_b64_strict;
 use crate::error::UpdaterError;
 use crate::fs_safe::{atomic_write_bytes, path_exists_nofollow, read_bounded_bytes};
+use crate::limits::limits;
 
 const TUF_JOURNAL_FILE: &str = "tuf-state.journal.json";
 const TUF_JOURNAL_DOMAIN: &str = "grdr-tuf-state-v1";
 const TUF_SIG_DOMAIN: &str = "tuf.metadata.v1";
-const MAX_TUF_JOURNAL_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct TufJournalState {
@@ -64,6 +64,14 @@ pub(crate) fn load_or_init_tuf_state(
                 ),
             });
         }
+        if cli_project_root.signed.version == loaded.project_root.signed.version
+            && cli_project_root.signed != loaded.project_root.signed
+        {
+            return Err(UpdaterError::TufVerification {
+                detail: "CLI project root differs from the persisted root at the same version"
+                    .to_string(),
+            });
+        }
         if let (Some(cli_dep), Some(loaded_dep)) = (
             cli_deployment_root.as_ref(),
             loaded.deployment_root.as_ref(),
@@ -74,6 +82,16 @@ pub(crate) fn load_or_init_tuf_state(
                     "CLI deployment root version {} mismatches persisted {}",
                     cli_dep.signed.version, loaded_dep.signed.version
                 ),
+            });
+        }
+        if let (Some(cli_dep), Some(loaded_dep)) = (
+            cli_deployment_root.as_ref(),
+            loaded.deployment_root.as_ref(),
+        ) && cli_dep.signed != loaded_dep.signed
+        {
+            return Err(UpdaterError::TufVerification {
+                detail: "CLI deployment root differs from the persisted root at the same version"
+                    .to_string(),
             });
         }
         return Ok(loaded);
@@ -114,7 +132,7 @@ fn load_verified_tuf_journal(
     path: &Path,
     signer: &SigningKeypair,
 ) -> Result<TufJournalState, UpdaterError> {
-    let raw = read_bounded_bytes(path, MAX_TUF_JOURNAL_BYTES)?;
+    let raw = read_bounded_bytes(path, limits()?.max_tuf_journal_bytes)?;
     let envelope: SignedTufJournal =
         serde_json::from_slice(&raw).map_err(|e| UpdaterError::TufVerification {
             detail: format!("corrupt TUF journal: {e}"),
@@ -282,4 +300,61 @@ pub(crate) fn verify_freshness_statement_strict(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use grdr_crypto::SigningKeypair;
+    use grdr_model::SigningKeypairExt as _;
+    use grdr_update::{RootKeyRole, RootMetadata, TufRole, TufRootKind, sign_metadata};
+    use jiff::Timestamp;
+
+    use super::*;
+
+    fn project_root(
+        key: &SigningKeypair,
+        version: u64,
+        lifetime_s: i64,
+    ) -> SignedMetadata<RootMetadata> {
+        let role = RootKeyRole {
+            key_ids: vec![key.key_id().to_owned()],
+            threshold: 1,
+        };
+        let expires =
+            Timestamp::from_second(Timestamp::now().as_second().saturating_add(lifetime_s))
+                .unwrap();
+        sign_metadata(
+            RootMetadata {
+                root_kind: TufRootKind::Project,
+                version,
+                expires,
+                keys: BTreeMap::from([(key.key_id().to_owned(), key.public_info())]),
+                roles: BTreeMap::from([(TufRole::Root, role)]),
+            },
+            &[key],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn same_version_root_with_different_content_is_refused() {
+        let dir =
+            std::env::temp_dir().join(format!("grdr-journal-{}", uuid::Uuid::now_v7().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let signer = SigningKeypair::generate().unwrap();
+        let key = SigningKeypair::generate().unwrap();
+        let first = project_root(&key, 1, 86_400);
+        load_or_init_tuf_state(&dir, &signer, first.clone(), None).unwrap();
+
+        load_or_init_tuf_state(&dir, &signer, first, None).expect("same root reloads");
+        let different = project_root(&key, 1, 172_800);
+        let err = load_or_init_tuf_state(&dir, &signer, different, None).unwrap_err();
+        assert!(
+            err.to_string().contains("differs from the persisted root"),
+            "{err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -9,18 +9,19 @@ use base64::engine::general_purpose::STANDARD as B64;
 use grdr_crypto::{SigningKeypair, constant_time_eq, domain_sha256_digest};
 use grdr_model::TrustedKeyInfo;
 use grdr_update::{
-    AdmissionDecision, CeremonyIdentityConfig, CohortTelemetrySnapshot, DualSignedPayload,
-    FailClosedPqBackend, FipsMode, FipsSelfTestState, HaltReason, HandshakeContractOffer,
-    HandshakePolicy, HandshakeResolution, HostOsProfile, KatOutcome, LatencyDdSketch,
-    ML_DSA_65_PUBKEY_BYTES, ML_DSA_65_SIG_BYTES, MirrorExportKind, OperatorResumeStatement,
-    PackKind, PqPolicyActivation, PqPublicKeyRecord, PqSignatureEntry, PqVerifierBackend,
-    ReleasePublishStatus, ResumeAuthorization, RollbackTargetKind, RolloutCoordinator,
-    RolloutGatePolicy, RolloutPhase, RolloutScope, RootKeyRole, RootMetadata, SignatureAlgorithm,
-    SignerClass, SnapshotMetadata, SnapshotTargetRef, TargetDescriptor, TargetsMetadata, TufRole,
-    TufRootKind, UpdateError, YankReason, admit_device_at, canonical_sha256, default_canary_rings,
-    evaluate_mirror_convergence, evaluate_mirror_convergence_scoped, evaluate_offer_handshake,
-    issue_freshness_vouch, plan_mirror_export, run_deployment_root_ceremony,
-    run_fips_startup_self_test, run_project_root_ceremony, sign_metadata,
+    AdmissionDecision, CohortTelemetrySnapshot, DualSignedPayload, FailClosedPqBackend, FipsMode,
+    FipsSelfTestState, FreshnessVouchRequest, HaltReason, HandshakeContractOffer, HandshakePolicy,
+    HandshakeResolution, HostOsProfile, KatOutcome, LatencyDdSketch, ML_DSA_65_PUBKEY_BYTES,
+    ML_DSA_65_SIG_BYTES, MirrorExportKind, OperatorResumeStatement, PackKind, PqPolicyActivation,
+    PqPublicKeyRecord, PqSignatureEntry, PqVerifierBackend, ROLE_REBUILDER, ROLE_RELEASE_OPS,
+    ROLE_RELEASE_SIGNER, ReleasePublishStatus, ResumeAuthorization, RollbackTargetKind,
+    RolloutCoordinator, RolloutGatePolicy, RolloutPhase, RolloutScope, RootCeremonyBundle,
+    RootKeyRole, RootMetadata, SignatureAlgorithm, SignerClass, SnapshotMetadata,
+    SnapshotTargetRef, TargetDescriptor, TargetsMetadata, TufRole, TufRootKind, UpdateError,
+    YankReason, admit_device_at, canonical_sha256, combine_draft, contribute, default_canary_rings,
+    draft_deployment_root, draft_project_root, evaluate_mirror_convergence,
+    evaluate_mirror_convergence_scoped, evaluate_offer_handshake, issue_freshness_vouch,
+    plan_mirror_export, run_fips_startup_self_test, sign_draft, sign_metadata,
     verify_dual_signed_payload,
 };
 use jiff::Timestamp;
@@ -182,7 +183,7 @@ fn run_rollout_test() -> Result<(), Box<dyn Error>> {
     )?;
 
     let fleet = SigningKeypair::generate()?;
-    let dep = run_deployment_root_ceremony("c-op", "dep-42", &[&fleet], 1, expires, now)?;
+    let dep = deployment_root("c-op", &[&fleet], 1, expires, now)?;
     let resume_stmt = OperatorResumeStatement {
         release_id: "rel-2.1.0".into(),
         ring_index: 1,
@@ -239,7 +240,7 @@ fn run_rollout_test() -> Result<(), Box<dyn Error>> {
         Some(&dep.signed_root.signed),
         now,
     )?;
-    let active_plan = coord.to_signed_plan(now, 7_200, 10_000);
+    let active_plan = coord.to_signed_plan(now, 7_200, 10_000)?;
     let d1 = admit_device_at("device-alpha", &active_plan, true, "dep-42", now);
     check(
         matches!(d1, AdmissionDecision::Deferred { .. }),
@@ -263,12 +264,40 @@ fn run_rollout_test() -> Result<(), Box<dyn Error>> {
         later,
     );
     check(yank.reason == YankReason::Compromised, "yank reason")?;
-    let withdrawn_plan = coord.to_signed_plan(now, 7_200, 10_000);
+    let withdrawn_plan = coord.to_signed_plan(now, 7_200, 10_000)?;
     check(
         withdrawn_plan.publish_status == ReleasePublishStatus::Withdrawn,
         "withdrawn status",
     )?;
     Ok(())
+}
+
+fn deployment_root(
+    ceremony_id: &str,
+    custodians: &[&SigningKeypair],
+    threshold: u32,
+    expires: Timestamp,
+    now: Timestamp,
+) -> Result<RootCeremonyBundle, Box<dyn Error>> {
+    let contributions = custodians
+        .iter()
+        .enumerate()
+        .map(|(idx, kp)| {
+            contribute(
+                ceremony_id,
+                TufRootKind::Deployment,
+                &format!("custodian-{idx}"),
+                &format!("site-{idx}"),
+                kp,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let draft = draft_deployment_root(ceremony_id, &contributions, threshold, expires, now)?;
+    let signatures = custodians
+        .iter()
+        .map(|kp| sign_draft(&draft, kp))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(combine_draft(&draft, &signatures, now)?)
 }
 
 fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
@@ -277,47 +306,62 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
     let rel_signer = SigningKeypair::generate()?;
     let rebuilder = SigningKeypair::generate()?;
     let ops = SigningKeypair::generate()?;
-    let rekor = SigningKeypair::generate()?;
-    let tsa = SigningKeypair::generate()?;
-    let fulcio_ca = SigningKeypair::generate()?;
-    let id_cfg = CeremonyIdentityConfig::default();
 
+    let contribution = |role: &str, env: &str, kp: &SigningKeypair| {
+        contribute("ceremony-2026", TufRootKind::Project, role, env, kp)
+    };
+    let same_env = [
+        contribution(ROLE_RELEASE_SIGNER, "ci", &rel_signer)?,
+        contribution(ROLE_REBUILDER, "ci", &rebuilder)?,
+        contribution(ROLE_RELEASE_OPS, "ops", &ops)?,
+    ];
     check(
         matches!(
-            run_project_root_ceremony(
-                "c-dup",
-                &rel_signer,
-                &rel_signer,
-                &ops,
-                &rekor,
-                &tsa,
-                &fulcio_ca,
-                &id_cfg,
-                expires,
-                now
-            ),
+            draft_project_root("ceremony-2026", &same_env, expires, now),
             Err(UpdateError::UnauthorizedRoot(_))
         ),
-        "duplicate root ceremony signer rejected",
+        "custodians sharing one environment rejected",
+    )?;
+    let duplicate_key = [
+        contribution(ROLE_RELEASE_SIGNER, "env-a", &rel_signer)?,
+        contribution(ROLE_REBUILDER, "env-b", &rel_signer)?,
+        contribution(ROLE_RELEASE_OPS, "ops", &ops)?,
+    ];
+    check(
+        matches!(
+            draft_project_root("ceremony-2026", &duplicate_key, expires, now),
+            Err(UpdateError::UnauthorizedRoot(_))
+        ),
+        "duplicate root ceremony key rejected",
     )?;
 
-    let proj = run_project_root_ceremony(
-        "ceremony-2026",
-        &rel_signer,
-        &rebuilder,
-        &ops,
-        &rekor,
-        &tsa,
-        &fulcio_ca,
-        &id_cfg,
-        expires,
-        now,
+    let contributions = [
+        contribution(ROLE_RELEASE_SIGNER, "release-signer", &rel_signer)?,
+        contribution(ROLE_REBUILDER, "rebuilder", &rebuilder)?,
+        contribution(ROLE_RELEASE_OPS, "release-ops", &ops)?,
+    ];
+    let draft = draft_project_root("ceremony-2026", &contributions, expires, now)?;
+    let signer_sig = sign_draft(&draft, &rel_signer)?;
+    let rebuilder_sig = sign_draft(&draft, &rebuilder)?;
+    check(
+        sign_draft(&draft, &SigningKeypair::generate()?).is_err(),
+        "non-contributor cannot sign the draft",
     )?;
     check(
-        !proj.trusted_root.certificate_authorities.is_empty(),
-        "ceremony must populate certificate_authorities",
+        combine_draft(&draft, std::slice::from_ref(&signer_sig), now).is_err(),
+        "one environment alone cannot complete the 2-of-2 root",
     )?;
+    let proj = combine_draft(&draft, &[signer_sig, rebuilder_sig], now)?;
     check(proj.transcript.redaction_verified, "transcript redacted")?;
+    check(
+        proj.transcript
+            .participants
+            .iter()
+            .filter(|p| p.signed_root)
+            .count()
+            == 2,
+        "transcript records both signers",
+    )?;
     let transcript_json = serde_json::to_string(&proj.transcript)?;
     check(
         !transcript_json.contains(&rel_signer.seed_b64())
@@ -327,14 +371,7 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
 
     let dep_k1 = SigningKeypair::generate()?;
     let dep_k2 = SigningKeypair::generate()?;
-    let dep = run_deployment_root_ceremony(
-        "dep-cer",
-        "org-airgap",
-        &[&dep_k1, &dep_k2],
-        2,
-        expires,
-        now,
-    )?;
+    let dep = deployment_root("dep-cer", &[&dep_k1, &dep_k2], 2, expires, now)?;
 
     let mut targets_map = BTreeMap::new();
     targets_map.insert(
@@ -395,30 +432,30 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
 
     check(
         matches!(
-            issue_freshness_vouch(
-                &dep.signed_root.signed,
-                &[&dep_k1],
-                "org-airgap",
-                1,
-                &snap,
-                now,
-                now,
-                ts(now.as_second().saturating_add(86_400)),
-            ),
+            issue_freshness_vouch(&FreshnessVouchRequest {
+                deployment_root: &dep.signed_root.signed,
+                fleet_signers: &[&dep_k1],
+                deployment_id: "org-airgap",
+                project_root_version: 1,
+                project_snapshot: &snap,
+                imported_at: now,
+                issued_at: now,
+                expires: ts(now.as_second().saturating_add(86_400)),
+            }),
             Err(UpdateError::InvalidSignature(_))
         ),
         "threshold 2 enforced on vouch",
     )?;
-    let vouch = issue_freshness_vouch(
-        &dep.signed_root.signed,
-        &[&dep_k1, &dep_k2],
-        "org-airgap",
-        1,
-        &snap,
-        now,
-        now,
-        ts(now.as_second().saturating_add(86_400)),
-    )?;
+    let vouch = issue_freshness_vouch(&FreshnessVouchRequest {
+        deployment_root: &dep.signed_root.signed,
+        fleet_signers: &[&dep_k1, &dep_k2],
+        deployment_id: "org-airgap",
+        project_root_version: 1,
+        project_snapshot: &snap,
+        imported_at: now,
+        issued_at: now,
+        expires: ts(now.as_second().saturating_add(86_400)),
+    })?;
     check(vouch.signed.project_snapshot_version == 3, "vouch version")?;
 
     let bases = BTreeSet::from(["known-base".to_owned()]);

@@ -11,21 +11,26 @@ use grdr_update::{
     FreshnessStatement, SnapshotMetadata, SnapshotTargetRef, TargetsMetadata, TimestampMetadata,
     TufRole, TufRootKind, UpdateFreshness, UpdateTrust, canonical_sha256, sign_metadata,
 };
-use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::airgap::AirgapCliError;
+use crate::airgap::airgap_bundle_sign::BuildSigning;
 use crate::airgap::airgap_policy::{
     CopyleftCategory, DependenciesLockFile, LockedDependency, OpenVexDocument, OpenVexStatement,
     VexStatus, evaluate_openvex_exposure,
 };
 use crate::airgap::airgap_s31_artefact::s31_verify_artefact_offline_and_forgeries;
+use crate::airgap::airgap_s31_authority::{build_with_authority, create_authority};
 use crate::airgap::airgap_s31_extended::{
-    empty_s31_req, mk_s31_root, s31_ext_err, s31_mirror_convergence_and_yank,
-    s31_server_import_resumable_and_audit, write_s31_file,
+    empty_s31_req, mk_s31_root, s31_ext_err, s31_server_import_resumable_and_audit, write_s31_file,
 };
-use crate::airgap::{AirgapCliError, verify_airgap_tar_file};
-use crate::airgap_bundle::{AirgapBuildRequest, AirgapFullBuildRequest, build_full_airgap_tar};
+use crate::airgap::airgap_s31_mirror::s31_mirror_convergence_and_yank;
+use crate::airgap::airgap_verify_flow::{AirgapVerifyRequest, verify_airgap_tar};
+use crate::airgap_bundle::{
+    AirgapBuildOutcome, AirgapBuildRequest, AirgapFullBuildRequest, build_full_airgap_tar,
+};
 use crate::airgap_verify::{load_parsed_tar_bundle, verify_extended_bundle_rules};
+use jiff::Timestamp;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct S31ScenarioReport {
@@ -72,9 +77,8 @@ fn s31_build_multi_asset_split_tamper(root: &Path) -> Result<S31ScenarioReport, 
     let models = root.join("models");
     let csaf = root.join("csaf");
     let sources = root.join("sources");
-    let keys = root.join("keys");
     for d in [
-        &packs, &bins, &images, &charts, &apt, &rpm, &docs, &tf, &models, &csaf, &sources, &keys,
+        &packs, &bins, &images, &charts, &apt, &rpm, &docs, &tf, &models, &csaf, &sources,
     ] {
         fs::create_dir_all(d).map_err(|e| s31_ext_err("S31-01", &e.to_string()))?;
     }
@@ -116,7 +120,7 @@ fn s31_build_multi_asset_split_tamper(root: &Path) -> Result<S31ScenarioReport, 
 
     let tar_out = root.join("bundle.tar");
     let linux_only = vec!["linux-amd64".to_owned()];
-    let mut full_req = AirgapFullBuildRequest {
+    let full_req = AirgapFullBuildRequest {
         base: AirgapBuildRequest {
             packs_dir: &root.join("packs"),
             out: &tar_out,
@@ -124,8 +128,8 @@ fn s31_build_multi_asset_split_tamper(root: &Path) -> Result<S31ScenarioReport, 
             version: "2.0.0",
             expires_days: 90,
             halted_releases: &[],
-            key_dir: Some(&keys),
-            allow_ephemeral_dev_keys: false,
+            created_at: Timestamp::now(),
+            signing: BuildSigning::Stage,
         },
         binaries_dir: Some(&bins),
         images_dir: Some(&images),
@@ -150,13 +154,13 @@ fn s31_build_multi_asset_split_tamper(root: &Path) -> Result<S31ScenarioReport, 
         yanked_releases: &[],
         split_bytes: Some(12_000),
     };
-    if build_full_airgap_tar(&full_req).is_ok() {
+    let authority = create_authority(&root.join("authority"), "s31-multi")?;
+    if build_full_airgap_tar(&full_req).is_ok_and(|o| matches!(o, AirgapBuildOutcome::Built(_))) {
         return Err(s31_ext_err(
             "S31-01",
-            "missing signing keys without --ephemeral-dev-keys was accepted",
+            "a bundle was built without the custodians' signatures",
         ));
     }
-    full_req.base.allow_ephemeral_dev_keys = true;
     if build_full_airgap_tar(&full_req).is_ok() {
         return Err(s31_ext_err(
             "S31-01",
@@ -204,7 +208,7 @@ fn s31_build_multi_asset_split_tamper(root: &Path) -> Result<S31ScenarioReport, 
         &deps_lock,
         &serde_json::to_vec(&valid_deps).map_err(|e| s31_ext_err("S31-01", &e.to_string()))?,
     )?;
-    let summary = build_full_airgap_tar(&full_req)?;
+    let summary = build_with_authority(&full_req, &authority)?;
     if summary.parts_count < 2 {
         return Err(s31_ext_err(
             "S31-01",
@@ -214,16 +218,12 @@ fn s31_build_multi_asset_split_tamper(root: &Path) -> Result<S31ScenarioReport, 
 
     let parts_manifest = root.join("bundle.tar.parts.json");
     let extract_dir = root.join("extracted");
-    verify_airgap_tar_file(
-        &parts_manifest,
-        None,
-        Some(&summary.root_fingerprint),
-        None,
-        Some(&summary.manifest_sha256),
-        "op-s31",
-        &[],
-        Some(&extract_dir),
-    )?;
+    verify_airgap_tar(&AirgapVerifyRequest {
+        expected_fingerprint: Some(&summary.root_fingerprint),
+        accept_terms_digest: Some(&summary.manifest_sha256),
+        extract_dir: Some(&extract_dir),
+        ..AirgapVerifyRequest::new(&parts_manifest, "op-s31")
+    })?;
     if !extract_dir.join("binaries/linux-amd64/grdr").is_file()
         || extract_dir
             .join("binaries/windows-amd64/grdr.exe")
@@ -257,40 +257,31 @@ fn s31_build_multi_asset_split_tamper(root: &Path) -> Result<S31ScenarioReport, 
 
 fn s31_delta_upgrade_and_base_refusal(root: &Path) -> Result<S31ScenarioReport, AirgapCliError> {
     let packs = root.join("packs/essentials");
-    let keys = root.join("keys");
     fs::create_dir_all(&packs).map_err(|e| s31_ext_err("S31-02", &e.to_string()))?;
-    fs::create_dir_all(&keys).map_err(|e| s31_ext_err("S31-02", &e.to_string()))?;
+    let authority = create_authority(&root.join("authority"), "s31-delta")?;
     write_s31_file(&packs.join("pack.toml"), b"version = \"1.0.0\"\n")?;
 
     let packs_root = root.join("packs");
     let base_tar = root.join("n.tar");
-    let base_sum = build_full_airgap_tar(&empty_s31_req(
-        &packs_root,
-        &base_tar,
-        "b-1",
-        "1.0.0",
-        &keys,
-    ))?;
+    let base_sum = build_with_authority(
+        &empty_s31_req(&packs_root, &base_tar, "b-1", "1.0.0"),
+        &authority,
+    )?;
 
     write_s31_file(&packs.join("pack.toml"), b"version = \"1.1.0\"\n")?;
     let delta_tar = root.join("n-plus-1.tar");
-    let mut delta_req = empty_s31_req(&packs_root, &delta_tar, "b-1", "1.1.0", &keys);
+    let mut delta_req = empty_s31_req(&packs_root, &delta_tar, "b-1", "1.1.0");
     delta_req.delta_from_version = Some("1.0.0");
     delta_req.delta_from_manifest_sha256 = Some(&base_sum.manifest_sha256);
-    let delta_sum = build_full_airgap_tar(&delta_req)?;
+    let delta_sum = build_with_authority(&delta_req, &authority)?;
 
     let parsed = load_parsed_tar_bundle(&delta_tar)?;
     // Missing base without state_dir fails naming required base digest.
-    let no_base_err = verify_airgap_tar_file(
-        &delta_tar,
-        None,
-        Some(&delta_sum.root_fingerprint),
-        None,
-        Some(&delta_sum.manifest_sha256),
-        "op",
-        &[],
-        None,
-    )
+    let no_base_err = verify_airgap_tar(&AirgapVerifyRequest {
+        expected_fingerprint: Some(&delta_sum.root_fingerprint),
+        accept_terms_digest: Some(&delta_sum.manifest_sha256),
+        ..AirgapVerifyRequest::new(&delta_tar, "op")
+    })
     .err()
     .map(|e| e.to_string())
     .unwrap_or_default();
@@ -307,16 +298,12 @@ fn s31_delta_upgrade_and_base_refusal(root: &Path) -> Result<S31ScenarioReport, 
         &state_dir.join("installed-manifest.sha256"),
         base_sum.manifest_sha256.as_bytes(),
     )?;
-    let (ok_outcome, _) = verify_airgap_tar_file(
-        &delta_tar,
-        None,
-        Some(&delta_sum.root_fingerprint),
-        Some(&state_dir),
-        Some(&delta_sum.manifest_sha256),
-        "op",
-        &[],
-        None,
-    )?;
+    let (ok_outcome, _) = verify_airgap_tar(&AirgapVerifyRequest {
+        expected_fingerprint: Some(&delta_sum.root_fingerprint),
+        state_dir: Some(&state_dir),
+        accept_terms_digest: Some(&delta_sum.manifest_sha256),
+        ..AirgapVerifyRequest::new(&delta_tar, "op")
+    })?;
     verify_extended_bundle_rules(&parsed, &ok_outcome, Some(&base_sum.manifest_sha256), &[])?;
 
     let err_missing =

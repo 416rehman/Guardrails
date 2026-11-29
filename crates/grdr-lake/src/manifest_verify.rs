@@ -13,8 +13,9 @@ use grdr_ports::{
 };
 
 use crate::crypto::{derive_segment_dek, sha256_hex};
-use crate::parquet_modular::export_decrypted_par1;
+use crate::parquet_modular::{ParquetSliceDecryptCtx, export_decrypted_par1};
 use crate::schema::lake_sql_err;
+use crate::segment_bounds::SegmentBounds;
 
 const MANIFEST_SIG_DOMAIN: &[u8] = b"grdr:lake:manifest:v1\0";
 
@@ -58,6 +59,7 @@ pub(crate) fn export_segment_as_par1_conn<B: BlobPort>(
     conn: &Connection,
     blobs: &B,
     org_kek: &AeadKey,
+    bounds: &SegmentBounds,
     ctx: &TenantCtx,
     org_id: &OrgId,
     object_key: &str,
@@ -101,7 +103,15 @@ pub(crate) fn export_segment_as_par1_conn<B: BlobPort>(
         ));
     };
     let (_, day_dek) = derive_segment_dek(org_kek, org_id, &class_str, &day);
-    export_decrypted_par1(org_id, class, &day, object_key, &day_dek, &blob.bytes)
+    let decrypt = ParquetSliceDecryptCtx {
+        org_id,
+        class,
+        day: &day,
+        rel_key: object_key,
+        day_dek: &day_dek,
+        bounds,
+    };
+    export_decrypted_par1(&decrypt, &blob.bytes)
 }
 
 pub(crate) fn verify_manifest_chain_conn(

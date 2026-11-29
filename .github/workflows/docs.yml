@@ -46,6 +46,7 @@ jobs:
           BODY: ${{ github.event.pull_request.body }}
         run: node .claude/hooks/docs-check.mjs --ci
       - run: node --test .claude/hooks/branch-check.test.mjs .claude/hooks/ci-stop.test.mjs .claude/hooks/design-check.test.mjs .claude/hooks/docs-check.test.mjs .claude/hooks/security-audit-check.test.mjs .claude/hooks/structure-check.test.mjs .claude/hooks/visual-audit-check.test.mjs .agents/hooks/agy-pre-tool-use.test.mjs
+      - run: node --test scripts/check-architecture.test.mjs
       - run: node scripts/check-architecture.mjs
       - env:
           BASE: ${{ github.event.pull_request.base.sha }}

@@ -7,9 +7,14 @@ pub mod capture;
 pub mod cedar;
 pub mod codes;
 pub mod limits;
+mod limits_airgap;
 mod limits_parse;
+mod limits_proxy_mitm;
+mod limits_sections;
 mod limits_types;
+mod limits_updater;
 mod limits_validate;
+mod limits_validate_outbox;
 pub mod registry;
 
 use std::collections::BTreeMap;

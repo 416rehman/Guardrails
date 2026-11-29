@@ -5,6 +5,7 @@
 
 mod airgap_bundle_verify;
 pub mod ceremony;
+pub mod ceremony_phases;
 pub mod dsse;
 pub mod fips_pq;
 pub mod handshake;
@@ -14,18 +15,23 @@ pub mod rollout_admission;
 pub mod rollout_sketch;
 pub mod slots;
 pub mod tuf;
+mod tuf_artifact;
 mod tuf_helpers;
+mod tuf_rotation;
 pub mod tuf_types;
+mod updater_limits;
 
 #[cfg(test)]
 mod tests;
 
 pub use ceremony::{
-    CeremonyIdentityConfig, CeremonyParticipant, CeremonyTranscript, DeploymentCeremonyBundle,
-    MirrorConvergenceReport, MirrorExportKind, MirrorExportPlan, ProjectCeremonyBundle,
-    SigstoreTrustedRoot, TRUSTED_ROOT_MEDIA_TYPE, TrustedRootAuthority, TrustedRootLogEntry,
-    evaluate_mirror_convergence, evaluate_mirror_convergence_scoped, issue_freshness_vouch,
-    plan_mirror_export, run_deployment_root_ceremony, run_project_root_ceremony,
+    CeremonyParticipant, CeremonyTranscript, FreshnessVouchRequest, MirrorConvergenceReport,
+    MirrorExportKind, MirrorExportPlan, RootCeremonyBundle, evaluate_mirror_convergence,
+    evaluate_mirror_convergence_scoped, issue_freshness_vouch, plan_mirror_export,
+};
+pub use ceremony_phases::{
+    CeremonyContribution, DraftSignature, ROLE_REBUILDER, ROLE_RELEASE_OPS, ROLE_RELEASE_SIGNER,
+    RootDraft, combine_draft, contribute, draft_deployment_root, draft_project_root, sign_draft,
 };
 pub use dsse::{
     DsseEnvelope, DsseLimits, DsseSignature, DsseTargetStatement, dsse_pae, sign_dsse_envelope,
@@ -42,21 +48,21 @@ pub use handshake::{
 };
 pub use mirror::{DEFAULT_PLATFORM_MARKERS, target_matches_platforms};
 pub use rollout::{
-    AdmissionDecision, DEFAULT_SELF_HOSTED_JITTER_HOURS, DEFAULT_SELF_HOSTED_MIN_DELAY_HOURS,
-    HaltRollbackStatus, OperatorResumeStatement, ReleasePublishStatus, ResumeAuthorization,
-    RingDefinition, RolloutCoordinator, RolloutPhase, RolloutScope, SignedRolloutPlan,
-    admit_device_at, default_canary_rings,
+    AdmissionDecision, HaltRollbackStatus, OperatorResumeStatement, ReleasePublishStatus,
+    ResumeAuthorization, RingDefinition, RolloutCoordinator, RolloutPhase, RolloutScope,
+    SignedRolloutPlan, admit_device_at, default_canary_rings,
 };
 pub use rollout_sketch::{
-    BPS_DENOM, CohortGateVerdict, CohortTelemetrySnapshot, DDSKETCH_MAX_BUCKET_INDEX,
-    DDSKETCH_MAX_BUCKETS, HaltReason, LatencyDdSketch, RollbackDirective, RollbackTargetKind,
-    RolloutGatePolicy,
+    BPS_DENOM, CohortGateVerdict, CohortTelemetrySnapshot, DDSKETCH_MAX_BUCKET_INDEX, HaltReason,
+    LatencyDdSketch, RollbackDirective, RollbackTargetKind, RolloutGatePolicy,
 };
 pub use slots::{
     AirgapArtifact, AirgapBundleEntry, AirgapBundleManifest, AirgapVerificationOutcome,
     BundleApprovalState, RolloutHaltEntry, SlotState, UpdateSlot, verify_airgap_bundle,
 };
 pub use tuf::UpdateTrust;
+pub use tuf_artifact::TargetArtifact;
+pub use tuf_rotation::roles_to_reset;
 pub use tuf_types::{
     FreshnessEvaluation, FreshnessStatement, PackKind, RootKeyRole, RootMetadata,
     SignatureAlgorithm, SignedMetadata, SignerClass, SnapshotMetadata, SnapshotTargetRef,
@@ -64,6 +70,7 @@ pub use tuf_types::{
     TufRootKind, TufSignature, UpdateFreshness, YankReason, YankRecord, canonical_sha256,
     decode_base64, decode_ed25519_pubkey, encode_base64, sign_metadata, verify_root_self,
 };
+pub use updater_limits::updater_limits;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum UpdateError {

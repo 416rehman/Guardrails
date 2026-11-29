@@ -10,9 +10,9 @@ use grdr_model::TrustedKeyInfo;
 use serde::{Deserialize, Serialize};
 
 use crate::UpdateError;
+use crate::updater_limits::updater_limits;
 
 const DSSE_SIG_DOMAIN: &str = "dsse.v1";
-const DEFAULT_MAX_DSSE_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DsseLimits {
@@ -40,17 +40,18 @@ pub struct DsseTargetStatement {
     pub length: u64,
 }
 
-impl Default for DsseLimits {
-    fn default() -> Self {
-        Self {
-            max_payload_bytes: DEFAULT_MAX_DSSE_PAYLOAD_BYTES,
-        }
+impl DsseLimits {
+    /// The payload bound from `contracts/limits.toml` (`updater.dsse_max_payload_bytes`).
+    pub fn from_limits() -> Result<Self, UpdateError> {
+        Ok(Self {
+            max_payload_bytes: updater_limits()?.dsse_max_payload_bytes,
+        })
     }
 }
 
 impl DsseEnvelope {
     pub fn decode_payload(&self) -> Result<Vec<u8>, UpdateError> {
-        self.decode_payload_with_limits(&DsseLimits::default())
+        self.decode_payload_with_limits(&DsseLimits::from_limits()?)
     }
 
     pub fn decode_payload_with_limits(&self, limits: &DsseLimits) -> Result<Vec<u8>, UpdateError> {
@@ -128,7 +129,12 @@ pub fn verify_dsse_envelope(
     trusted_keys: &[TrustedKeyInfo],
     threshold: u32,
 ) -> Result<Vec<u8>, UpdateError> {
-    verify_dsse_envelope_with_limits(envelope, trusted_keys, threshold, &DsseLimits::default())
+    verify_dsse_envelope_with_limits(
+        envelope,
+        trusted_keys,
+        threshold,
+        &DsseLimits::from_limits()?,
+    )
 }
 
 pub fn verify_dsse_envelope_with_limits(

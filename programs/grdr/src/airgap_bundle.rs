@@ -3,27 +3,29 @@
 //! Air-gap OCI-layout / POSIX tar bundle construction helpers.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use grdr_update::{
     AirgapArtifact, AirgapBundleEntry, AirgapBundleManifest, RolloutHaltEntry, YankRecord,
-    canonical_sha256, sign_dsse_envelope,
+    canonical_sha256,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::airgap::AirgapCliError;
-pub use crate::airgap::airgap_bundle_tuf::root_fingerprint;
-use crate::airgap::airgap_bundle_tuf::{
-    build_project_root_metadata, build_signed_tuf_chain, resolve_signing_pair,
+use crate::airgap::airgap_bundle_sign::{
+    BuildSigning, assemble_manifest_dsse, load_ops_signer, load_pinned_project_root,
 };
+use crate::airgap::airgap_bundle_tuf::build_signed_tuf_chain;
+pub use crate::airgap::airgap_bundle_tuf::root_fingerprint;
 use crate::airgap::airgap_policy::{
     ArtefactClass, BundleTransferKind, DependenciesLockFile, ExtendedBundleDescriptor,
-    MAX_ASSET_FILE_BYTES, PATH_BUNDLE_EXTENDED, PATH_DEPS_LOCK, PATH_RELEASE_MANIFEST,
-    PATH_ROLLOUT_JSON, PATH_TRUSTED_ROOT, PATH_UPGRADE_PATH, PATH_YANKS_JSON, UpgradePathMetadata,
+    PATH_BUNDLE_EXTENDED, PATH_DEPS_LOCK, PATH_RELEASE_MANIFEST, PATH_ROLLOUT_JSON,
+    PATH_TRUSTED_ROOT, PATH_UPGRADE_PATH, PATH_YANKS_JSON, UpgradePathMetadata,
     collect_scoped_files, split_archive_to_parts, validate_dependencies_and_generate_notices,
     validate_real_dir,
 };
+use crate::airgap_limits::{airgap_limits, product_name};
 use crate::fs_safe::{atomic_write_bytes, read_bounded_regular};
 use crate::tar_archive::{TarEntry, encode_tar};
 
@@ -49,8 +51,10 @@ pub struct AirgapBuildRequest<'a> {
     pub version: &'a str,
     pub expires_days: i64,
     pub halted_releases: &'a [RolloutHaltEntry],
-    pub key_dir: Option<&'a Path>,
-    pub allow_ephemeral_dev_keys: bool,
+    /// Fixed build time: the manifest is a pure function of the inputs, so every custodian and
+    /// the rebuilder reproduce the same bytes before signing.
+    pub created_at: Timestamp,
+    pub signing: BuildSigning<'a>,
 }
 
 #[derive(Debug, Clone)]
@@ -93,9 +97,48 @@ pub struct AirgapBuildSummary {
     pub parts_count: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedManifest {
+    pub manifest_path: String,
+    pub manifest_sha256: String,
+    pub created_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AirgapBuildOutcome {
+    Staged(StagedManifest),
+    Built(AirgapBuildSummary),
+}
+
+impl AirgapBuildOutcome {
+    pub fn built(self) -> Result<AirgapBuildSummary, AirgapCliError> {
+        match self {
+            Self::Built(summary) => Ok(summary),
+            Self::Staged(staged) => Err(AirgapCliError::InvalidInput(format!(
+                "bundle staged at {} only; sign it and build again with --project-root",
+                staged.manifest_path
+            ))),
+        }
+    }
+}
+
+fn stage_manifest(
+    base: &AirgapBuildRequest<'_>,
+    manifest_bytes: &[u8],
+    manifest_sha256: String,
+) -> Result<AirgapBuildOutcome, AirgapCliError> {
+    let path = PathBuf::from(format!("{}.manifest.json", base.out.display()));
+    atomic_write_bytes(&path, manifest_bytes, false).map_err(|e| io_err(&path, &e.to_string()))?;
+    Ok(AirgapBuildOutcome::Staged(StagedManifest {
+        manifest_path: path.display().to_string(),
+        manifest_sha256,
+        created_at: base.created_at,
+    }))
+}
+
 pub fn build_full_airgap_tar(
     req: &AirgapFullBuildRequest<'_>,
-) -> Result<AirgapBuildSummary, AirgapCliError> {
+) -> Result<AirgapBuildOutcome, AirgapCliError> {
     let base = &req.base;
     validate_real_dir(base.packs_dir, "packs_dir")?;
 
@@ -164,7 +207,7 @@ pub fn build_full_airgap_tar(
     ];
     for (target_path, maybe_file, class) in optional_files {
         if let Some(src) = maybe_file {
-            let bytes = read_bounded_regular(src, MAX_ASSET_FILE_BYTES)
+            let bytes = read_bounded_regular(src, airgap_limits()?.max_asset_file_bytes)
                 .map_err(|e| io_err(src, &e.to_string()))?;
             files.push(AirgapArtifact {
                 path: target_path.into(),
@@ -204,17 +247,13 @@ pub fn build_full_airgap_tar(
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
 
-    let (signer_a, signer_b) = resolve_signing_pair(base.key_dir, base.allow_ephemeral_dev_keys)?;
-    let now = Timestamp::now();
+    let created_at = base.created_at;
     let expires = Timestamp::from_second(
-        now.as_second()
+        created_at
+            .as_second()
             .saturating_add(base.expires_days.max(1).saturating_mul(SECONDS_PER_DAY)),
     )
-    .unwrap_or(now);
-
-    let root_meta = build_project_root_metadata(&signer_a, &signer_b, expires)?;
-    let root_fp = root_fingerprint(&root_meta.signed)?;
-    let root_json = serde_json::to_vec_pretty(&root_meta).map_err(bad_input)?;
+    .map_err(|e| AirgapCliError::InvalidInput(format!("bundle expiry: {e}")))?;
 
     let mut manifest_entries = Vec::with_capacity(files.len());
     let mut tar_entries = Vec::new();
@@ -236,25 +275,37 @@ pub fn build_full_airgap_tar(
     let manifest = AirgapBundleManifest {
         bundle_id: base.bundle_id.to_owned(),
         bundle_version: base.version.to_owned(),
-        created_at: now,
+        created_at,
         entries: manifest_entries,
         halted_releases: base.halted_releases.to_vec(),
     };
     let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(bad_input)?;
     let manifest_sha = canonical_sha256(&manifest_bytes);
-    let dsse = sign_dsse_envelope(
-        AIRGAP_PAYLOAD_TYPE,
+    let BuildSigning::Assemble(assemble) = base.signing else {
+        return stage_manifest(base, &manifest_bytes, manifest_sha);
+    };
+    let project = load_pinned_project_root(
+        assemble.project_root,
+        assemble.expected_root_fingerprint,
+        created_at,
+    )?;
+    let dsse = assemble_manifest_dsse(
+        &project,
         &manifest_bytes,
-        &[&signer_a, &signer_b],
+        assemble.manifest_signatures,
+        created_at,
     )?;
     let dsse_bytes = serde_json::to_vec_pretty(&dsse).map_err(bad_input)?;
+    let ops_signer = load_ops_signer(assemble.ops_key, &project.root.signed)?;
     let (ts_json, snap_json, targets_json) = build_signed_tuf_chain(
-        &signer_a,
+        &ops_signer,
         base.version,
         &manifest_sha,
         &manifest_bytes,
         expires,
     )?;
+    let root_fp = project.fingerprint;
+    let root_json = project.root_json;
     let index_json = serde_json::to_vec_pretty(&serde_json::json!({
         "schemaVersion": 2,
         "mediaType": "application/vnd.oci.image.index.v1+json",
@@ -324,7 +375,7 @@ pub fn build_full_airgap_tar(
         None => (None, 0),
     };
 
-    Ok(AirgapBuildSummary {
+    Ok(AirgapBuildOutcome::Built(AirgapBuildSummary {
         bundle_id: base.bundle_id.to_owned(),
         bundle_version: base.version.to_owned(),
         root_fingerprint: root_fp,
@@ -333,7 +384,7 @@ pub fn build_full_airgap_tar(
         out: base.out.display().to_string(),
         parts_manifest,
         parts_count,
-    })
+    }))
 }
 
 fn resolve_notices_and_terms(
@@ -341,7 +392,7 @@ fn resolve_notices_and_terms(
     files: &[AirgapArtifact],
 ) -> Result<(String, String), AirgapCliError> {
     if let Some(lock_path) = req.dependencies_lock_path {
-        let raw = read_bounded_regular(lock_path, MAX_ASSET_FILE_BYTES)
+        let raw = read_bounded_regular(lock_path, airgap_limits()?.max_asset_file_bytes)
             .map_err(|e| io_err(lock_path, &e.to_string()))?;
         let deps: DependenciesLockFile = serde_json::from_slice(&raw).map_err(bad_input)?;
         let source_paths: BTreeSet<String> = files
@@ -357,7 +408,7 @@ fn resolve_notices_and_terms(
         );
     }
     Ok((
-        "Guardrails ADR (Apache-2.0).\n".to_owned(),
+        format!("{} (Apache-2.0).\n", product_name()?),
         format!(
             "bundle_id={}\nversion={}\nlicense=Apache-2.0\nnotices={PATH_NOTICES}\n",
             req.base.bundle_id, req.base.version

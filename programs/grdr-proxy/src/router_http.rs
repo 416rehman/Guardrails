@@ -12,9 +12,12 @@ use url::Url;
 
 use grdr_crypto::verify_ed25519_raw;
 use grdr_llm_proto::a2a::{parse_a2a_agent_card, parse_a2a_request};
-use grdr_llm_proto::providers::{inspect_llm_http_request, parse_sigv4_headers};
+use grdr_llm_proto::a2a_grpc::{is_a2a_grpc_request, parse_a2a_grpc_request};
+use grdr_llm_proto::providers::{inspect_llm_http_request, parse_sigv4_request};
 use grdr_llm_proto::realtime::{parse_realtime_frame_json, parse_ws_frames};
-use grdr_llm_proto::schema::{ProviderFamily, ProviderSchemaRegistry};
+use grdr_llm_proto::schema::{
+    GENERIC_PROVIDER_ID, ProviderProtocolKind, ProviderSchemaRegistry, ProviderSchemaSpec,
+};
 use grdr_llm_proto::strict_json::{MAX_JSON_DEPTH, MAX_LLM_REQUEST_BYTES, parse_strict_json_bytes};
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint, ProvenanceSource};
 use grdr_os_clock::{Clock, SystemClock};
@@ -35,7 +38,7 @@ pub struct ProxyAttemptInput<'a> {
 }
 
 struct InspectContext<'a> {
-    family: Option<ProviderFamily>,
+    spec: Option<&'a ProviderSchemaSpec>,
     registry: &'a ProviderSchemaRegistry,
     host_matched_spec: bool,
     target_path: &'a str,
@@ -63,6 +66,10 @@ pub fn copy_safe_outbound_headers(headers: &HeaderMap) -> HeaderMap {
         "x-forwarded-for".to_owned(),
         "x-forwarded-host".to_owned(),
         "x-forwarded-proto".to_owned(),
+        "x-original-url".to_owned(),
+        "x-rewrite-url".to_owned(),
+        "x-real-ip".to_owned(),
+        "proxy-connection".to_owned(),
         "grdr-session".to_owned(),
         "content-encoding".to_owned(),
         "accept-encoding".to_owned(),
@@ -86,7 +93,7 @@ pub fn copy_safe_outbound_headers(headers: &HeaderMap) -> HeaderMap {
     for (k, v) in headers {
         let lower = k.as_str().to_ascii_lowercase();
         if !skip_names.contains(&lower) {
-            outbound.insert(k.clone(), v.clone());
+            outbound.append(k.clone(), v.clone());
         }
     }
     outbound
@@ -145,16 +152,18 @@ pub fn build_proxy_attempt(input: ProxyAttemptInput<'_>) -> Result<ActionAttempt
         .now_wall()
         .map_err(|e| ProxyError::Transport(format!("wall clock unavailable: {e}")))?;
     let target_path = Url::parse(input.target_url)
-        .map(|u| u.path().to_owned())
+        .map(|u| match u.query() {
+            Some(q) => format!("{}?{q}", u.path()),
+            None => u.path().to_owned(),
+        })
         .unwrap_or_else(|_| "/".to_owned());
     let header_pairs: Vec<(String, String)> = input
         .headers
         .iter()
         .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
         .collect();
-    let sigv4_note = parse_sigv4_headers(&header_pairs)
-        .ok()
-        .flatten()
+    let sigv4_note = parse_sigv4_request(&target_path, &header_pairs)
+        .map_err(|e| ProxyError::Sr39Rejected(e.to_string()))?
         .map(|s| format!(" sigv4_region={} sigv4_svc={}", s.region, s.service))
         .unwrap_or_default();
 
@@ -165,14 +174,13 @@ pub fn build_proxy_attempt(input: ProxyAttemptInput<'_>) -> Result<ActionAttempt
         .flatten()
         .and_then(|v| v.as_object().cloned());
     let matched_spec = registry.match_request(input.route_host, &target_path, body_obj.as_ref());
-    let explicit_family =
-        resolve_route_family(&registry, input.provider, matched_spec.map(|s| s.family));
+    let explicit_spec = resolve_route_spec(&registry, input.provider, matched_spec);
 
     let host_matched_spec = registry
         .match_request(input.route_host, &target_path, None)
-        .is_some_and(|s| Some(s.family) == explicit_family);
+        .is_some_and(|s| explicit_spec.is_some_and(|e| e.id == s.id));
     let ctx = InspectContext {
-        family: explicit_family,
+        spec: explicit_spec,
         registry: &registry,
         host_matched_spec,
         target_path: &target_path,
@@ -202,7 +210,28 @@ fn inspect_route_payload_ctx(
     ctx: &InspectContext<'_>,
     input: &ProxyAttemptInput<'_>,
 ) -> Result<(ActionClass, String), ProxyError> {
-    if ctx.family == Some(ProviderFamily::A2a) {
+    let ct_hdr = input
+        .headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok());
+    if is_a2a_grpc_request(ctx.target_path, ct_hdr) {
+        let grpc_enc = input
+            .headers
+            .get("grpc-encoding")
+            .and_then(|v| v.to_str().ok());
+        let insp = parse_a2a_grpc_request(ctx.target_path, ct_hdr, grpc_enc, input.body)
+            .map_err(|e| ProxyError::Sr39Rejected(format!("invalid A2A gRPC frame: {e}")))?;
+        return Ok((
+            ActionClass::AgentSpawn,
+            format!(
+                "a2a-grpc method={:?} parts={}{}",
+                insp.parsed.method_kind, insp.parsed.part_count, ctx.sigv4_note
+            ),
+        ));
+    }
+
+    let protocol_kind = ctx.spec.map(|s| s.protocol_kind);
+    if protocol_kind == Some(ProviderProtocolKind::A2a) {
         if (ctx.target_path.ends_with("agent-card.json") || ctx.target_path.ends_with("agent.json"))
             && !input.body.is_empty()
         {
@@ -243,7 +272,7 @@ fn inspect_route_payload_ctx(
         ));
     }
 
-    if ctx.family == Some(ProviderFamily::OpenAiRealtime) && !input.body.is_empty() {
+    if protocol_kind == Some(ProviderProtocolKind::RealtimeWs) && !input.body.is_empty() {
         if input.body.first() == Some(&b'{') {
             let rt = parse_realtime_frame_json(input.body)
                 .map_err(|e| ProxyError::Sr39Rejected(format!("invalid realtime JSON: {e}")))?;
@@ -277,8 +306,8 @@ fn inspect_route_payload_ctx(
 
     let effective_host = if ctx.host_matched_spec {
         input.route_host.to_owned()
-    } else if let Some(fam) = ctx.family.filter(|f| *f != ProviderFamily::Generic) {
-        canonical_family_host(ctx.registry, fam, input.route_host)
+    } else if let Some(spec) = ctx.spec.filter(|s| s.id != GENERIC_PROVIDER_ID) {
+        canonical_spec_host(spec, input.route_host)
     } else {
         input.route_host.to_owned()
     };
@@ -299,7 +328,7 @@ fn inspect_route_payload_ctx(
         input.body,
     ) {
         Ok(insp) => {
-            if insp.family != ProviderFamily::Generic
+            if insp.provider_id != GENERIC_PROVIDER_ID
                 || insp.meta.model.is_some()
                 || insp.meta.message_count > 0
                 || !insp.meta.tool_names.is_empty()
@@ -327,7 +356,7 @@ fn inspect_route_payload_ctx(
         }
         Err(err) => {
             let trimmed = input.body.trim_ascii_start();
-            if ctx.family.is_some_and(|f| f != ProviderFamily::Generic)
+            if ctx.spec.is_some_and(|s| s.id != GENERIC_PROVIDER_ID)
                 || trimmed.starts_with(b"{")
                 || trimmed.starts_with(b"[")
             {
@@ -347,14 +376,7 @@ fn inspect_route_payload_ctx(
     }
 }
 
-fn canonical_family_host(
-    registry: &ProviderSchemaRegistry,
-    family: ProviderFamily,
-    fallback_host: &str,
-) -> String {
-    let Some(spec) = registry.find_by_family(family) else {
-        return fallback_host.to_owned();
-    };
+fn canonical_spec_host(spec: &ProviderSchemaSpec, fallback_host: &str) -> String {
     let Some(pat) = spec.host_patterns.first() else {
         return fallback_host.to_owned();
     };
@@ -367,42 +389,39 @@ fn canonical_family_host(
     }
 }
 
-pub(crate) fn resolve_route_family(
-    registry: &ProviderSchemaRegistry,
+pub(crate) fn resolve_route_spec<'a>(
+    registry: &'a ProviderSchemaRegistry,
     provider: &str,
-    matched_family: Option<ProviderFamily>,
-) -> Option<ProviderFamily> {
+    matched_spec: Option<&'a ProviderSchemaSpec>,
+) -> Option<&'a ProviderSchemaSpec> {
     let lower = provider.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return matched_spec;
+    }
     for spec in registry.providers() {
         let id_lower = spec.id.to_ascii_lowercase();
+        let label_lower = spec.display_label().to_ascii_lowercase();
         if lower == id_lower
-            || lower == family_label(spec.family)
+            || lower == label_lower
             || spec.host_patterns.iter().any(|p| lower.contains(p))
             || lower.contains(&id_lower)
         {
-            return Some(spec.family);
+            return Some(spec);
         }
     }
     if lower.contains("a2a") {
-        return Some(ProviderFamily::A2a);
+        return registry
+            .providers()
+            .iter()
+            .find(|s| s.protocol_kind == ProviderProtocolKind::A2a);
     }
     if lower.contains("realtime") {
-        return Some(ProviderFamily::OpenAiRealtime);
+        return registry
+            .providers()
+            .iter()
+            .find(|s| s.protocol_kind == ProviderProtocolKind::RealtimeWs);
     }
-    matched_family
-}
-
-fn family_label(family: ProviderFamily) -> &'static str {
-    match family {
-        ProviderFamily::AnthropicMessages => "anthropic",
-        ProviderFamily::OpenAiChat => "openai",
-        ProviderFamily::OpenAiResponses => "responses",
-        ProviderFamily::GoogleGemini => "gemini",
-        ProviderFamily::AwsBedrock => "bedrock",
-        ProviderFamily::OpenAiRealtime => "realtime",
-        ProviderFamily::A2a => "a2a",
-        ProviderFamily::Generic => "generic",
-    }
+    matched_spec
 }
 
 pub fn bad_gateway_response(err: &ProxyError) -> Response {

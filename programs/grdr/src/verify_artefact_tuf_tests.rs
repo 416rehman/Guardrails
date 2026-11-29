@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+//! Tests of the pinned TUF root and watermark rules of `grdr verify-artefact`.
+
+use std::collections::BTreeMap;
+
+use grdr_crypto::SigningKeypair;
+use grdr_model::SigningKeypairExt as _;
+use grdr_update::{RootKeyRole, SnapshotTargetRef, sign_metadata};
+
+use super::watermarks::ArtefactTufWatermarks;
+use super::*;
+
+fn pinned_root(
+    root_key: &SigningKeypair,
+    online_key: &SigningKeypair,
+    targets_key: &SigningKeypair,
+    version: u64,
+    lifetime_s: i64,
+) -> PinnedTufRoot {
+    let role = |key: &SigningKeypair| RootKeyRole {
+        key_ids: vec![key.key_id().to_owned()],
+        threshold: 1,
+    };
+    let expires =
+        Timestamp::from_second(Timestamp::now().as_second().saturating_add(lifetime_s)).unwrap();
+    let keys = [root_key, online_key, targets_key]
+        .iter()
+        .map(|key| (key.key_id().to_owned(), key.public_info()))
+        .collect();
+    let metadata = sign_metadata(
+        RootMetadata {
+            root_kind: TufRootKind::Project,
+            version,
+            expires,
+            keys,
+            roles: BTreeMap::from([
+                (TufRole::Root, role(root_key)),
+                (TufRole::Timestamp, role(online_key)),
+                (TufRole::Snapshot, role(online_key)),
+                (TufRole::Targets, role(targets_key)),
+            ]),
+        },
+        &[root_key],
+    )
+    .unwrap();
+    PinnedTufRoot {
+        fingerprint: root_fingerprint(&metadata.signed).unwrap(),
+        file_sha256: canonical_sha256(&serde_json::to_vec(&metadata).unwrap()),
+        metadata,
+    }
+}
+
+struct Chain {
+    timestamp: SignedMetadata<TimestampMetadata>,
+    snapshot: SignedMetadata<SnapshotMetadata>,
+    targets: SignedMetadata<TargetsMetadata>,
+}
+
+fn chain(key: &SigningKeypair, version: u64) -> Chain {
+    let expires = Timestamp::from_second(Timestamp::now().as_second() + 86_400).unwrap();
+    let reference = SnapshotTargetRef {
+        version,
+        sha256: "00".repeat(32),
+        length: 1,
+    };
+    Chain {
+        timestamp: sign_metadata(
+            TimestampMetadata {
+                version,
+                expires,
+                snapshot: reference,
+            },
+            &[key],
+        )
+        .unwrap(),
+        snapshot: sign_metadata(
+            SnapshotMetadata {
+                version,
+                expires,
+                meta: BTreeMap::new(),
+            },
+            &[key],
+        )
+        .unwrap(),
+        targets: sign_metadata(
+            TargetsMetadata {
+                role: TufRole::Targets,
+                version,
+                expires,
+                targets: BTreeMap::new(),
+            },
+            &[key],
+        )
+        .unwrap(),
+    }
+}
+
+fn recorded(root: &PinnedTufRoot, chain_version: u64) -> ArtefactTufWatermarks {
+    ArtefactTufWatermarks {
+        root_version: root.metadata.signed.version,
+        root_fingerprint: root.fingerprint.clone(),
+        roles: root.metadata.signed.roles.clone(),
+        timestamp_version: chain_version,
+        snapshot_version: chain_version,
+        targets_version: chain_version,
+    }
+}
+
+#[test]
+fn missing_expected_fingerprint_refuses_the_root_before_reading_it() {
+    let err =
+        load_pinned_tuf_root(Path::new("does-not-exist.json"), None, Timestamp::now()).unwrap_err();
+    assert!(
+        err.to_string().contains("--expected-root-fingerprint"),
+        "{err}"
+    );
+}
+
+#[test]
+fn same_version_root_with_another_identity_is_refused() {
+    let key = SigningKeypair::generate().unwrap();
+    let original = pinned_root(&key, &key, &key, 3, 86_400);
+    let swapped = pinned_root(&key, &key, &key, 3, 172_800);
+    let c = chain(&key, 9);
+    let err = check_watermarks(
+        &recorded(&original, 9),
+        &swapped,
+        &c.timestamp,
+        &c.snapshot,
+        &c.targets,
+    )
+    .unwrap_err();
+    assert!(matches!(err, UpdateError::MixAndMatchDetected(_)), "{err}");
+}
+
+#[test]
+fn lower_chain_versions_are_a_rollback_while_the_root_is_unchanged() {
+    let key = SigningKeypair::generate().unwrap();
+    let root = pinned_root(&key, &key, &key, 3, 86_400);
+    let c = chain(&key, 2);
+    let err = check_watermarks(
+        &recorded(&root, 9),
+        &root,
+        &c.timestamp,
+        &c.snapshot,
+        &c.targets,
+    )
+    .unwrap_err();
+    assert!(matches!(err, UpdateError::RollbackDetected { .. }), "{err}");
+}
+
+#[test]
+fn a_rotated_online_key_resets_timestamp_and_snapshot_but_not_targets() {
+    let key = SigningKeypair::generate().unwrap();
+    let new_online = SigningKeypair::generate().unwrap();
+    let old = pinned_root(&key, &key, &key, 3, 86_400);
+    let next = pinned_root(&key, &new_online, &key, 4, 86_400);
+
+    let low_targets = chain(&new_online, 2);
+    let err = check_watermarks(
+        &recorded(&old, 9),
+        &next,
+        &low_targets.timestamp,
+        &low_targets.snapshot,
+        &low_targets.targets,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, UpdateError::RollbackDetected { role, .. } if role == "targets"),
+        "{err}"
+    );
+
+    let mut recovered = chain(&new_online, 2);
+    recovered.targets = chain(&key, 9).targets;
+    check_watermarks(
+        &recorded(&old, 9),
+        &next,
+        &recovered.timestamp,
+        &recovered.snapshot,
+        &recovered.targets,
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_rotated_targets_key_keeps_the_timestamp_watermark() {
+    let key = SigningKeypair::generate().unwrap();
+    let new_targets = SigningKeypair::generate().unwrap();
+    let old = pinned_root(&key, &key, &key, 3, 86_400);
+    let next = pinned_root(&key, &key, &new_targets, 4, 86_400);
+    let low = chain(&key, 2);
+    let err = check_watermarks(
+        &recorded(&old, 9),
+        &next,
+        &low.timestamp,
+        &low.snapshot,
+        &low.targets,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, UpdateError::RollbackDetected { role, .. } if role == "timestamp"),
+        "{err}"
+    );
+}

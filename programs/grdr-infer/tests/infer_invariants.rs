@@ -1489,6 +1489,8 @@ fn w3_4_adversarial_onnx_oom_nan_zero_dim_cycle_and_pack_security() {
     let tmp = std::env::temp_dir().join(format!("grdr-pack-sec-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
+    // macOS temp dirs sit under the `/var` symlink, which the pack loader rejects before the signature check.
+    let tmp = tmp.canonicalize().unwrap();
     let bad_manifest = ModelPackManifest {
         pack_id: "untrusted".into(),
         version: "1".into(),

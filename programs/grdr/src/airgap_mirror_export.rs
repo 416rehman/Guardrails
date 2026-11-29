@@ -7,14 +7,18 @@ use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
 use grdr_update::mirror::plan_mirror_export;
-use grdr_update::{MirrorExportKind, SignedMetadata, SnapshotMetadata, TargetsMetadata};
+use grdr_update::{
+    MirrorExportKind, RootMetadata, SignedMetadata, SignedRolloutPlan, SnapshotMetadata,
+    TargetsMetadata, UpdateTrust,
+};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::airgap::AirgapCliError;
-use crate::airgap::airgap_mirror::{
-    MAX_MIRROR_JSON_BYTES, MAX_MIRROR_TARGET_BYTES, io_err, load_sync_state, parse_json_signed,
-};
+use crate::airgap::airgap_mirror::{io_err, load_sync_state, parse_json_signed};
+use crate::airgap::airgap_mirror_sync::{consistent_file_name, merged_targets};
 use crate::airgap::airgap_policy::split_archive_to_parts;
+use crate::airgap_limits::airgap_limits;
 use crate::fs_safe::{atomic_write_bytes, read_bounded_regular};
 use crate::tar_archive::{TarEntry, encode_tar, validate_archive_rel_path};
 
@@ -60,6 +64,7 @@ pub fn run_mirror_export(args: &MirrorExportArgs) -> Result<MirrorExportSummary,
         ("tuf/timestamp.json", true),
         ("tuf/snapshot.json", true),
         ("tuf/targets.json", true),
+        ("tuf/binaries.json", false),
         ("tuf/rollout.json", false),
     ] {
         let p = args.mirror_dir.join(rel);
@@ -69,7 +74,7 @@ pub fn run_mirror_export(args: &MirrorExportArgs) -> Result<MirrorExportSummary,
             }
             continue;
         }
-        let bytes = read_bounded_regular(&p, MAX_MIRROR_JSON_BYTES)
+        let bytes = read_bounded_regular(&p, airgap_limits()?.max_mirror_json_bytes)
             .map_err(|e| io_err(&p, &e.to_string()))?;
         meta_files.push((rel, bytes));
     }
@@ -97,6 +102,13 @@ pub fn run_mirror_export(args: &MirrorExportArgs) -> Result<MirrorExportSummary,
     let snap: SignedMetadata<SnapshotMetadata> = parse_json_signed(snap_bytes, "mirror snapshot")?;
     let targets: SignedMetadata<TargetsMetadata> =
         parse_json_signed(targets_bytes, "mirror targets")?;
+    let binaries: Option<SignedMetadata<TargetsMetadata>> = meta_files
+        .iter()
+        .find(|(rel, _)| *rel == "tuf/binaries.json")
+        .map(|(_, bytes)| parse_json_signed(bytes, "mirror binaries"))
+        .transpose()?;
+    let merged = merged_targets(&targets.signed, binaries.as_ref().map(|b| &b.signed))?;
+    verify_exported_rollout(&meta_files, &snap)?;
 
     let meta_pairs: Vec<(&str, u64)> = meta_files
         .iter()
@@ -117,7 +129,7 @@ pub fn run_mirror_export(args: &MirrorExportArgs) -> Result<MirrorExportSummary,
         &state.known_snapshot_digests,
         base_digests,
         &snap.signed,
-        &targets.signed,
+        &merged,
         &meta_pairs,
     )?;
 
@@ -130,13 +142,17 @@ pub fn run_mirror_export(args: &MirrorExportArgs) -> Result<MirrorExportSummary,
     }
     for rel in &plan.included_paths {
         validate_archive_rel_path(rel).map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
-        let src = rel
+        let descriptor = merged.targets.get(rel).ok_or_else(|| {
+            AirgapCliError::InvalidInput(format!("export plan names unknown target `{rel}`"))
+        })?;
+        let file_name = consistent_file_name(rel, descriptor)?;
+        let src = file_name
             .split('/')
             .fold(args.mirror_dir.join("targets"), |a, s| a.join(s));
-        let bytes = read_bounded_regular(&src, MAX_MIRROR_TARGET_BYTES)
+        let bytes = read_bounded_regular(&src, airgap_limits()?.max_mirror_target_bytes)
             .map_err(|e| io_err(&src, &e.to_string()))?;
         tar_entries.push(TarEntry {
-            path: rel.clone(),
+            path: format!("targets/{file_name}"),
             bytes,
         });
     }
@@ -167,4 +183,26 @@ pub fn run_mirror_export(args: &MirrorExportArgs) -> Result<MirrorExportSummary,
         metadata_files_exported: plan.included_metadata_paths.len(),
         parts_count,
     })
+}
+
+fn verify_exported_rollout(
+    meta_files: &[(&str, Vec<u8>)],
+    snapshot: &SignedMetadata<SnapshotMetadata>,
+) -> Result<(), AirgapCliError> {
+    let find = |name: &str| {
+        meta_files
+            .iter()
+            .find(|(rel, _)| *rel == name)
+            .map(|(_, bytes)| bytes)
+    };
+    let Some(rollout_bytes) = find("tuf/rollout.json") else {
+        return Ok(());
+    };
+    let root_bytes = find("tuf/root.json")
+        .ok_or_else(|| AirgapCliError::InvalidInput("mirror has no committed root".into()))?;
+    let root: SignedMetadata<RootMetadata> = parse_json_signed(root_bytes, "mirror root")?;
+    let plan: SignedMetadata<SignedRolloutPlan> =
+        parse_json_signed(rollout_bytes, "mirror rollout")?;
+    UpdateTrust::new(root, Timestamp::now())?.verify_rollout_plan(&plan, snapshot)?;
+    Ok(())
 }

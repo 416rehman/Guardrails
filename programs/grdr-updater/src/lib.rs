@@ -9,10 +9,12 @@
 pub mod cohort_fips;
 pub mod compat_config;
 mod compat_toml;
+pub mod confine;
 mod dsse_guard;
 pub mod error;
 pub mod fs_safe;
 pub mod handover;
+mod limits;
 pub mod p7_delta;
 mod slot_journal;
 pub mod slots;

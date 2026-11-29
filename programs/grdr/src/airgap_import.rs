@@ -10,39 +10,51 @@ use clap::{Args, Subcommand};
 use grdr_crypto::SigningKeypair;
 use grdr_ports::{OrgId, SingleCtx};
 use grdr_update::{
-    BundleApprovalState, RootMetadata, SignedMetadata, SnapshotMetadata, UpdateError, UpdateTrust,
-    canonical_sha256, issue_freshness_vouch, verify_airgap_bundle, verify_root_self,
+    BundleApprovalState, FreshnessVouchRequest, RootMetadata, SignedMetadata, SnapshotMetadata,
+    UpdateError, UpdateTrust, canonical_sha256, issue_freshness_vouch, verify_airgap_bundle,
+    verify_root_self,
 };
 use jiff::Timestamp;
 
 use crate::airgap::airgap_bundle_tuf::load_deployment_signers;
-#[allow(unused_imports)]
-pub use crate::airgap::airgap_import_ops::{
-    ResumableUploadState, ServerImportAuditEntry, UploadSessionStatus,
+use crate::airgap::airgap_cli_args::print_json_pretty;
+use crate::airgap::airgap_import_ops::{
+    BlobStagingPlan, ServerImportAuditEntry, append_audit_entry, stage_and_promote_bundle_blobs,
 };
-use crate::airgap::airgap_import_ops::{append_audit_entry, stage_and_promote_bundle_blobs};
 use crate::airgap::airgap_state::{
-    check_and_update_watermarks, load_yanks_for_verify, resolve_and_persist_trust_anchor,
-    validate_safe_path_segment, yanks_to_halts,
+    check_and_update_watermarks, checked_now, load_yanks_for_verify, read_installed_manifest_sha,
+    resolve_and_persist_trust_anchor, validate_safe_path_segment, yanks_to_halts,
 };
-use crate::airgap::{AirgapCliError, inspect_bundle_root};
+use crate::airgap::airgap_update_import::refuse_halted_release;
+use crate::airgap::airgap_verify_flow::inspect_bundle_root;
+use crate::airgap::{AirgapCliError, exit_code_of};
 use crate::airgap_bundle::{PATH_MANIFEST_JSON, root_fingerprint};
+use crate::airgap_limits::resolve_vouch_hours;
 use crate::airgap_verify::{
     ParsedTarBundle, extract_verified_artifacts, load_parsed_tar_bundle, read_root_metadata_file,
     verify_extended_bundle_rules, verify_required_bundle_envelope,
 };
-use crate::fs_safe::{atomic_write_bytes, ensure_safe_dir_all, read_bounded_regular};
+use crate::fs_safe::{atomic_write_bytes, ensure_safe_dir_all};
+
+const SECONDS_PER_HOUR: i64 = 3_600;
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum ServerAirgapCommand {
     /// Verify and import an air-gap bundle offline into server blob storage and local image archive.
-    Import(ServerAirgapImportArgs),
+    Import(Box<ServerAirgapImportArgs>),
 }
 
 #[derive(Debug, Clone, Args)]
 pub struct ServerAirgapImportArgs {
     #[arg(long)]
     pub bundle: PathBuf,
+    #[command(flatten)]
+    pub options: ImportOptions,
+}
+
+/// Everything an import needs besides the source, shared by `server airgap import` and `update import`.
+#[derive(Debug, Clone, Args)]
+pub struct ImportOptions {
     #[arg(long)]
     pub root: Option<PathBuf>,
     #[arg(long)]
@@ -51,6 +63,9 @@ pub struct ServerAirgapImportArgs {
     pub state_dir: PathBuf,
     #[arg(long)]
     pub blob_store_dir: PathBuf,
+    /// Site mirror (see `server mirror sync`): a halt in its signed `rollout.json` refuses the bundle's release.
+    #[arg(long)]
+    pub mirror_dir: Option<PathBuf>,
     #[arg(long, default_value = "airgap-site")]
     pub org_id: String,
     #[arg(long)]
@@ -69,60 +84,64 @@ pub struct ServerAirgapImportArgs {
     pub deployment_root: Option<PathBuf>,
     #[arg(long)]
     pub deployment_key_dir: Option<PathBuf>,
-    #[arg(long, default_value_t = 720)]
-    pub valid_hours: i64,
+    /// Freshness vouch validity in hours; defaults to and is capped by `airgap.*_freshness_vouch_hours`.
+    #[arg(long)]
+    pub valid_hours: Option<i64>,
     #[arg(long)]
     pub resume_session: Option<String>,
-    #[arg(long, default_value_t = 65_536)]
-    pub chunk_bytes: usize,
+    /// Stage at most this many new blobs, then pause until a later `--resume-session` run.
     #[arg(long)]
-    pub interrupt_after_blobs: Option<usize>,
+    pub pause_after_blobs: Option<usize>,
     #[arg(long, default_value_t = false)]
     pub json: bool,
 }
 
+impl std::ops::Deref for ServerAirgapImportArgs {
+    type Target = ImportOptions;
+
+    fn deref(&self) -> &ImportOptions {
+        &self.options
+    }
+}
+
+impl std::ops::DerefMut for ServerAirgapImportArgs {
+    fn deref_mut(&mut self) -> &mut ImportOptions {
+        &mut self.options
+    }
+}
+
 pub fn handle_server_airgap_command(cmd: ServerAirgapCommand) -> ExitCode {
     match cmd {
-        ServerAirgapCommand::Import(args) => handle_server_airgap_import(args),
+        ServerAirgapCommand::Import(args) => handle_server_airgap_import(*args),
     }
 }
 
 pub fn handle_server_airgap_import(args: ServerAirgapImportArgs) -> ExitCode {
+    exit_code_of(run_import_command(&args))
+}
+
+fn run_import_command(args: &ServerAirgapImportArgs) -> Result<ExitCode, AirgapCliError> {
     if args.print_root {
-        return match inspect_bundle_root(&args.bundle, args.root.as_deref()) {
-            Ok(report) => {
-                if args.json {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&report).unwrap_or_default()
-                    );
-                } else {
-                    println!(
-                        "Project root_fp={} version={} manifest_sha256={} (unverified; pass --accept-terms <sha> to import)",
-                        report.root_fingerprint, report.root_version, report.manifest_sha256
-                    );
-                }
-                ExitCode::SUCCESS
-            }
-            Err(err) => {
-                eprintln!("{err}");
-                ExitCode::FAILURE
-            }
-        };
+        let report = inspect_bundle_root(&args.bundle, args.root.as_deref())?;
+        if args.json {
+            print_json_pretty(&report)?;
+        } else {
+            println!(
+                "Project root_fp={} version={} manifest_sha256={} (unverified; pass --accept-terms <sha> to import)",
+                report.root_fingerprint, report.root_version, report.manifest_sha256
+            );
+        }
+        return Ok(ExitCode::SUCCESS);
     }
 
-    match run_server_airgap_import(&args) {
+    match run_server_airgap_import(args) {
         Ok(audit) => {
             if args.json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "apiVersion": "grdr.cli.v1alpha1",
-                        "type": "server.airgap.import",
-                        "audit": audit,
-                    }))
-                    .unwrap_or_default()
-                );
+                print_json_pretty(&serde_json::json!({
+                    "apiVersion": "grdr.cli.v1alpha1",
+                    "type": "server.airgap.import",
+                    "audit": audit,
+                }))?;
             } else {
                 println!(
                     "Imported bundle {}@{} (blobs={}, resumed_skipped={}, outbound_requests={}) operator={}",
@@ -134,23 +153,20 @@ pub fn handle_server_airgap_import(args: ServerAirgapImportArgs) -> ExitCode {
                     audit.operator_id
                 );
             }
-            ExitCode::SUCCESS
+            Ok(ExitCode::SUCCESS)
         }
         Err(err) => {
             if args.json {
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "apiVersion": "grdr.cli.v1alpha1",
-                        "type": "server.airgap.import",
-                        "ok": false,
-                        "error": err.to_string(),
-                    })
-                );
+                print_json_pretty(&serde_json::json!({
+                    "apiVersion": "grdr.cli.v1alpha1",
+                    "type": "server.airgap.import",
+                    "ok": false,
+                    "error": err.to_string(),
+                }))?;
             } else {
                 eprintln!("{err}");
             }
-            ExitCode::FAILURE
+            Ok(ExitCode::FAILURE)
         }
     }
 }
@@ -166,7 +182,7 @@ pub fn run_server_airgap_import(
     }
 
     let parsed = load_parsed_tar_bundle(&args.bundle)?;
-    let now = Timestamp::now();
+    let now = checked_now(Some(&args.state_dir))?;
     let trusted_root = resolve_and_persist_trust_anchor(
         args.root.as_deref(),
         Some(&args.state_dir),
@@ -175,6 +191,15 @@ pub fn run_server_airgap_import(
         now,
         false,
     )?;
+    if let Some(mirror_dir) = &args.mirror_dir {
+        refuse_halted_release(
+            mirror_dir,
+            &parsed.manifest.bundle_id,
+            &parsed.manifest.bundle_version,
+            &trusted_root,
+            now,
+        )?;
+    }
     let actual_root_fp = root_fingerprint(&trusted_root.signed)?;
     let root_version = trusted_root.signed.version;
     let mut trust = UpdateTrust::new(trusted_root, now)?;
@@ -245,15 +270,16 @@ pub fn run_server_airgap_import(
         }
     };
     let (imported_blobs, resumed_skipped_blobs) = stage_and_promote_bundle_blobs(
-        &args.blob_store_dir,
-        &args.state_dir,
-        &ctx,
-        &session_id,
-        &outcome.bundle_version,
-        &parsed.manifest_sha256,
-        &parsed.artifacts,
-        args.chunk_bytes,
-        args.interrupt_after_blobs,
+        &BlobStagingPlan {
+            blob_store_dir: &args.blob_store_dir,
+            state_dir: &args.state_dir,
+            ctx: &ctx,
+            session_id: &session_id,
+            bundle_version: &outcome.bundle_version,
+            manifest_sha256: &parsed.manifest_sha256,
+            artifacts: &parsed.artifacts,
+            pause_after_blobs: args.pause_after_blobs,
+        },
         now,
     )?;
 
@@ -371,35 +397,31 @@ fn prepare_freshness_vouch(
     verify_root_self(&dep_root, now)?;
     let fleet_keys = load_deployment_signers(dep_key_dir, &dep_root.signed)?;
     let key_refs: Vec<&SigningKeypair> = fleet_keys.iter().collect();
+    let valid_hours = resolve_vouch_hours(args.valid_hours)?;
     let vouch_exp = Timestamp::from_second(
         now.as_second()
-            .saturating_add(args.valid_hours.max(1).saturating_mul(3_600)),
+            .saturating_add(valid_hours.saturating_mul(SECONDS_PER_HOUR)),
     )
-    .unwrap_or(now);
-    let vouch = issue_freshness_vouch(
-        &dep_root.signed,
-        &key_refs,
-        &args.org_id,
-        root_version,
-        &snap.signed,
-        now,
-        now,
-        vouch_exp,
-    )?;
+    .map_err(|e| AirgapCliError::InvalidInput(format!("freshness vouch expiry: {e}")))?;
+    let vouch = issue_freshness_vouch(&FreshnessVouchRequest {
+        deployment_root: &dep_root.signed,
+        fleet_signers: &key_refs,
+        deployment_id: &args.org_id,
+        project_root_version: root_version,
+        project_snapshot: &snap.signed,
+        imported_at: now,
+        issued_at: now,
+        expires: vouch_exp,
+    })?;
     let vouch_bytes = serde_json::to_vec_pretty(&vouch)
         .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
     Ok(Some(vouch_bytes))
 }
 
 fn resolve_installed_base(override_base: Option<&str>, state_dir: &Path) -> Option<String> {
-    override_base.map(ToOwned::to_owned).or_else(|| {
-        let p = state_dir.join("installed-manifest.sha256");
-        p.is_file()
-            .then(|| read_bounded_regular(&p, 256).ok())
-            .flatten()
-            .and_then(|b| String::from_utf8(b).ok())
-            .map(|s| s.trim().to_owned())
-    })
+    override_base
+        .map(ToOwned::to_owned)
+        .or_else(|| read_installed_manifest_sha(state_dir))
 }
 
 fn io_err(path: &Path, detail: &str) -> AirgapCliError {

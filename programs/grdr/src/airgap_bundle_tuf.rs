@@ -7,29 +7,25 @@ use std::fs;
 use std::path::Path;
 
 use grdr_crypto::SigningKeypair;
-use grdr_model::SigningKeypairExt as _;
+use grdr_update::tuf_types::canonical_json;
 use grdr_update::{
-    PackKind, RootKeyRole, RootMetadata, SignedMetadata, SignerClass, SnapshotMetadata,
-    SnapshotTargetRef, TargetDescriptor, TargetsMetadata, TimestampMetadata, TufRole, TufRootKind,
-    UpdateError, canonical_sha256, decode_ed25519_pubkey, sign_metadata,
+    PackKind, RootMetadata, SignerClass, SnapshotMetadata, SnapshotTargetRef, TargetDescriptor,
+    TargetsMetadata, TimestampMetadata, TufRole, UpdateError, canonical_sha256,
+    decode_ed25519_pubkey, sign_metadata,
 };
 use jiff::Timestamp;
 use zeroize::Zeroize;
 
 use crate::airgap::AirgapCliError;
 use crate::airgap_bundle::PATH_MANIFEST_JSON;
-use crate::fs_safe::{
-    load_or_create_private_keypair, read_bounded_utf8, reject_symlinks_on_existing_prefixes,
-};
+use crate::airgap_limits::airgap_limits;
+use crate::fs_safe::{read_bounded_utf8, reject_symlinks_on_existing_prefixes};
 
-const MAX_KEY_FILE_BYTES: u64 = 4_096;
 pub type SignedTufChainJson = (Vec<u8>, Vec<u8>, Vec<u8>);
 
+/// The same fingerprint the ceremony transcript prints: SHA-256 of the canonical root JSON.
 pub fn root_fingerprint(root: &RootMetadata) -> Result<String, AirgapCliError> {
-    Ok(format!(
-        "fp_{}",
-        canonical_sha256(&serde_json::to_vec(root).map_err(bad_input)?)
-    ))
+    Ok(format!("fp_{}", canonical_sha256(&canonical_json(root)?)))
 }
 
 pub fn build_signed_tuf_chain(
@@ -96,48 +92,11 @@ pub fn build_signed_tuf_chain(
     ))
 }
 
-pub fn resolve_signing_pair(
-    key_dir: Option<&Path>,
-    allow_ephemeral_dev_keys: bool,
-) -> Result<(SigningKeypair, SigningKeypair), AirgapCliError> {
-    if let Some(dir) = key_dir {
-        let p1 = dir.join("release-signer.key");
-        let p2 = dir.join("rebuilder.key");
-        let (s1, s2) = if allow_ephemeral_dev_keys {
-            (
-                load_or_create_private_keypair(&p1).map_err(bad_input)?,
-                load_or_create_private_keypair(&p2).map_err(bad_input)?,
-            )
-        } else {
-            (
-                load_existing_private_keypair(&p1)?,
-                load_existing_private_keypair(&p2)?,
-            )
-        };
-        if s1.key_id() == s2.key_id() || s1.public_key_bytes() == s2.public_key_bytes() {
-            return Err(AirgapCliError::InvalidInput(
-                "GRDR-AIRGAP-0004: release-signer and rebuilder keys must be distinct".into(),
-            ));
-        }
-        return Ok((s1, s2));
-    }
-    if !allow_ephemeral_dev_keys {
-        return Err(AirgapCliError::InvalidInput(
-            "GRDR-AIRGAP-0003: --key-dir with existing release-signer.key and rebuilder.key is required unless --ephemeral-dev-keys is enabled"
-                .into(),
-        ));
-    }
-    Ok((
-        SigningKeypair::generate().map_err(bad_input)?,
-        SigningKeypair::generate().map_err(bad_input)?,
-    ))
-}
-
 pub fn load_existing_private_keypair(path: &Path) -> Result<SigningKeypair, AirgapCliError> {
     reject_symlinks_on_existing_prefixes(path).map_err(|e| io_err(path, &e.to_string()))?;
     let meta = fs::symlink_metadata(path).map_err(|e| {
         AirgapCliError::InvalidInput(format!(
-            "GRDR-AIRGAP-0003: missing required existing key `{}` ({e}); run keys-ceremony or pass --ephemeral-dev-keys",
+            "GRDR-AIRGAP-0003: missing required existing key `{}` ({e}); create the key with `grdr server keys init --ceremony --phase contribute` or pass --ephemeral-dev-keys",
             path.display()
         ))
     })?;
@@ -157,55 +116,11 @@ pub fn load_existing_private_keypair(path: &Path) -> Result<SigningKeypair, Airg
             ));
         }
     }
-    let mut raw =
-        read_bounded_utf8(path, MAX_KEY_FILE_BYTES).map_err(|e| io_err(path, &e.to_string()))?;
+    let mut raw = read_bounded_utf8(path, airgap_limits()?.max_key_file_bytes)
+        .map_err(|e| io_err(path, &e.to_string()))?;
     let kp = SigningKeypair::from_seed_b64(&raw).map_err(bad_input);
     raw.zeroize();
     kp
-}
-
-pub fn build_project_root_metadata(
-    signer_a: &SigningKeypair,
-    signer_b: &SigningKeypair,
-    expires: Timestamp,
-) -> Result<SignedMetadata<RootMetadata>, AirgapCliError> {
-    let mut keys = BTreeMap::new();
-    keys.insert(signer_a.key_id().to_owned(), signer_a.public_info());
-    keys.insert(signer_b.key_id().to_owned(), signer_b.public_info());
-    let mut roles = BTreeMap::new();
-    for role in [TufRole::Root, TufRole::Binaries, TufRole::Content] {
-        roles.insert(
-            role,
-            RootKeyRole {
-                key_ids: vec![signer_a.key_id().to_owned(), signer_b.key_id().to_owned()],
-                threshold: 2,
-            },
-        );
-    }
-    for role in [
-        TufRole::Timestamp,
-        TufRole::Snapshot,
-        TufRole::Targets,
-        TufRole::Rollout,
-    ] {
-        roles.insert(
-            role,
-            RootKeyRole {
-                key_ids: vec![signer_a.key_id().to_owned()],
-                threshold: 1,
-            },
-        );
-    }
-    Ok(sign_metadata(
-        RootMetadata {
-            root_kind: TufRootKind::Project,
-            version: 1,
-            expires,
-            keys,
-            roles,
-        },
-        &[signer_a, signer_b],
-    )?)
 }
 
 pub fn load_deployment_signers(

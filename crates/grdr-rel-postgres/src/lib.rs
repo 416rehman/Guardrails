@@ -31,6 +31,7 @@ pub use dialect::{
 pub use migrations::{MigrationPhase, POSTGRES_MIGRATIONS, PostgresMigration};
 pub use pool::{PgConnectionPool, PgPoolStats};
 pub use store::PostgresRelationalStore;
+pub use tls::tls_server_end_point_binding;
 pub use wire::{PostgresWireState, TransactionStatus, WireConnParams};
 
 #[cfg(test)]

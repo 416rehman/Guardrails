@@ -7,6 +7,7 @@
 //! poisoning/shadowing rejection, MCP 2025/2026 headers, and D-14 fail-closed bounds.
 
 pub mod decision;
+pub mod egress_controls;
 pub mod floor_fallback;
 pub mod http_upstream;
 pub mod ipc_client;

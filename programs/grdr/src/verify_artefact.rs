@@ -1,48 +1,50 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-//! Offline `grdr verify-artefact` Sigstore/SLSA v1, TUF chain, and platform attestation verifier.
+//! Offline `grdr verify-artefact`: Sigstore bundle, pinned release identity, TUF chain and
+//! platform attestation.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Args;
-use grdr_update::{
-    RootMetadata, SignedMetadata, SigstoreTrustedRoot, TargetsMetadata, UpdateError, UpdateTrust,
-    canonical_sha256,
-};
+use grdr_crypto::constant_time_eq;
+use grdr_ports::dist::load_embedded_dist_manifest;
+use grdr_update::{UpdateError, canonical_sha256};
 use jiff::Timestamp;
+use sigstore_verify::types::Artifact;
 
 use crate::airgap::AirgapCliError;
-pub use crate::airgap::verify_artefact_binding::VerifyArtefactTufInputs;
-use crate::airgap::verify_artefact_binding::{
-    MAX_META_JSON_BYTES, read_file_bounded, read_json_meta, resolve_platform_sig_status,
-    verify_release_manifest_binding, verify_tuf_targets_chain,
+use crate::airgap::verify_artefact_sigstore::{ReleaseIdentity, verify_sigstore_bundle};
+pub use crate::airgap::verify_artefact_tuf::VerifyArtefactTufInputs;
+use crate::airgap::verify_artefact_tuf::{
+    ManifestBinding, load_pinned_tuf_root, read_file_bounded, resolve_platform_sig_status,
+    trusted_root_is_pinned_by_targets, verify_release_manifest_binding, verify_tuf_targets_chain,
 };
-use crate::airgap::verify_artefact_sigstore::{
-    VerifyArtefactPolicy, decode_and_verify_slsa_dsse, verify_fulcio_certificate,
-    verify_rekor_inclusion, verify_signed_timestamp,
-};
-use crate::airgap::verify_artefact_types::{
-    ArtefactVerificationReport, DEFAULT_GITHUB_BUILDER, DEFAULT_SLSA_BUILD_TYPE,
-    OfflineSigstoreBundle, PlatformSignatureStatus,
-};
-
-const MAX_ARTEFACT_BYTES: u64 = 256 * 1024 * 1024;
+use crate::airgap::verify_artefact_types::{ArtefactVerificationReport, PlatformSignatureStatus};
+use crate::airgap_limits::airgap_limits;
 
 #[derive(Debug, Clone, Args)]
 pub struct VerifyArtefactCliArgs {
     #[arg(long)]
     pub artefact: PathBuf,
+    /// Sigstore bundle (`.sigstore.json`) published next to the artefact.
     #[arg(long)]
     pub bundle: PathBuf,
+    /// Sigstore `trusted_root.json`; must be pinned by `--trusted-root-sha256` or a verified TUF target.
     #[arg(long)]
     pub trusted_root: PathBuf,
+    /// SHA-256 of the pinned `trusted_root.json`, confirmed out of band.
+    #[arg(long)]
+    pub trusted_root_sha256: Option<String>,
     #[arg(long)]
     pub release_manifest: Option<PathBuf>,
     #[arg(long)]
     pub release_manifest_dsse: Option<PathBuf>,
     #[arg(long)]
     pub tuf_root: Option<PathBuf>,
+    /// Fingerprint of the project TUF root, confirmed out of band; required with `--tuf-root`.
+    #[arg(long)]
+    pub expected_root_fingerprint: Option<String>,
     #[arg(long)]
     pub tuf_timestamp: Option<PathBuf>,
     #[arg(long)]
@@ -57,55 +59,61 @@ pub struct VerifyArtefactCliArgs {
     pub tuf_state_dir: Option<PathBuf>,
     #[arg(long)]
     pub platform_sig: Option<PathBuf>,
-    #[arg(long, default_value = "https://token.actions.githubusercontent.com")]
-    pub expected_issuer: String,
-    #[arg(long, default_value = "416rehman/Guardrails")]
-    pub expected_repository: String,
-    #[arg(long, default_value = ".github/workflows/release.yml")]
-    pub expected_workflow: String,
-    #[arg(long, default_value = "refs/tags/v")]
-    pub expected_ref_prefix: String,
-    #[arg(long, default_value = DEFAULT_GITHUB_BUILDER)]
-    pub expected_builder: String,
-    #[arg(long, default_value = DEFAULT_SLSA_BUILD_TYPE)]
-    pub expected_build_type: String,
+    /// OIDC issuer of the release signer; defaults to the value pinned in this build's distribution data.
+    #[arg(long)]
+    pub expected_issuer: Option<String>,
+    /// Source repository of the release signer; defaults to this build's distribution data.
+    #[arg(long)]
+    pub expected_repository: Option<String>,
+    /// Release workflow path; defaults to this build's distribution data.
+    #[arg(long)]
+    pub expected_workflow: Option<String>,
+    /// Source ref the release was built from; a value ending in `/` pins a prefix. Defaults to this build's distribution data.
+    #[arg(long)]
+    pub expected_ref: Option<String>,
     #[arg(long, default_value_t = false)]
     pub require_platform_signature: bool,
     #[arg(long, default_value_t = false)]
     pub json: bool,
 }
 
+pub struct VerifyArtefactRequest<'a> {
+    pub artefact: &'a Path,
+    pub bundle: &'a Path,
+    pub trusted_root: &'a Path,
+    pub trusted_root_sha256: Option<&'a str>,
+    pub release_manifest: Option<&'a Path>,
+    pub tuf: &'a VerifyArtefactTufInputs<'a>,
+    pub platform_sig: Option<&'a Path>,
+    pub identity: &'a ReleaseIdentity,
+    pub require_platform_signature: bool,
+}
+
+impl VerifyArtefactCliArgs {
+    fn release_identity(&self) -> Result<ReleaseIdentity, AirgapCliError> {
+        let signing = load_embedded_dist_manifest()
+            .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?
+            .signing;
+        Ok(ReleaseIdentity {
+            issuer: self.expected_issuer.clone().unwrap_or(signing.oidc_issuer),
+            repository: self
+                .expected_repository
+                .clone()
+                .unwrap_or(signing.repository),
+            workflow_path: self
+                .expected_workflow
+                .clone()
+                .unwrap_or(signing.workflow_path),
+            source_ref: self.expected_ref.clone().unwrap_or(signing.source_ref),
+        })
+    }
+}
+
 pub fn handle_verify_artefact_args(args: VerifyArtefactCliArgs) -> ExitCode {
-    let policy = VerifyArtefactPolicy {
-        expected_issuer: &args.expected_issuer,
-        expected_repository: &args.expected_repository,
-        expected_workflow: &args.expected_workflow,
-        expected_ref_prefix: &args.expected_ref_prefix,
-        expected_builder: &args.expected_builder,
-        expected_build_type: &args.expected_build_type,
-        require_platform_signature: args.require_platform_signature,
-    };
-    let tuf_inputs = VerifyArtefactTufInputs {
-        tuf_root: args.tuf_root.as_deref(),
-        tuf_timestamp: args.tuf_timestamp.as_deref(),
-        tuf_snapshot: args.tuf_snapshot.as_deref(),
-        tuf_targets: args.tuf_targets.as_deref(),
-        deployment_root: args.deployment_root.as_deref(),
-        tuf_freshness: args.tuf_freshness.as_deref(),
-        tuf_state_dir: args.tuf_state_dir.as_deref(),
-        release_manifest_dsse: args.release_manifest_dsse.as_deref(),
-    };
-    match verify_artefact_offline_with_tuf(
-        &args.artefact,
-        &args.bundle,
-        &args.trusted_root,
-        args.release_manifest.as_deref(),
-        &tuf_inputs,
-        args.platform_sig.as_deref(),
-        &policy,
-    ) {
+    let json = args.json;
+    match run_verify_artefact(&args) {
         Ok(report) => {
-            if args.json {
+            if json {
                 match serde_json::to_string_pretty(&serde_json::json!({
                     "apiVersion": "grdr.cli.v1alpha1",
                     "type": "verify.artefact",
@@ -129,132 +137,117 @@ pub fn handle_verify_artefact_args(args: VerifyArtefactCliArgs) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Err(err) => {
-            if args.json {
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "apiVersion": "grdr.cli.v1alpha1",
-                        "type": "verify.artefact",
-                        "verified": false,
-                        "error": err.to_string(),
-                    })
-                );
-            } else {
-                eprintln!("{err}");
-            }
-            ExitCode::FAILURE
-        }
+        Err(err) => report_verify_failure(&err, json),
     }
 }
 
-pub fn verify_artefact_offline(
-    artefact_path: &Path,
-    bundle_path: &Path,
-    trusted_root_path: &Path,
-    release_manifest_path: Option<&Path>,
-    tuf_targets_path: Option<&Path>,
-    platform_sig_path: Option<&Path>,
-    policy: &VerifyArtefactPolicy<'_>,
+fn run_verify_artefact(
+    args: &VerifyArtefactCliArgs,
 ) -> Result<ArtefactVerificationReport, AirgapCliError> {
-    let tuf_inputs = VerifyArtefactTufInputs {
-        tuf_targets: tuf_targets_path,
-        ..VerifyArtefactTufInputs::default()
+    let identity = args.release_identity()?;
+    let tuf = VerifyArtefactTufInputs {
+        tuf_root: args.tuf_root.as_deref(),
+        expected_root_fingerprint: args.expected_root_fingerprint.as_deref(),
+        tuf_timestamp: args.tuf_timestamp.as_deref(),
+        tuf_snapshot: args.tuf_snapshot.as_deref(),
+        tuf_targets: args.tuf_targets.as_deref(),
+        deployment_root: args.deployment_root.as_deref(),
+        tuf_freshness: args.tuf_freshness.as_deref(),
+        tuf_state_dir: args.tuf_state_dir.as_deref(),
+        release_manifest_dsse: args.release_manifest_dsse.as_deref(),
     };
-    verify_artefact_offline_with_tuf(
-        artefact_path,
-        bundle_path,
-        trusted_root_path,
-        release_manifest_path,
-        &tuf_inputs,
-        platform_sig_path,
-        policy,
-    )
+    verify_artefact_offline(&VerifyArtefactRequest {
+        artefact: &args.artefact,
+        bundle: &args.bundle,
+        trusted_root: &args.trusted_root,
+        trusted_root_sha256: args.trusted_root_sha256.as_deref(),
+        release_manifest: args.release_manifest.as_deref(),
+        tuf: &tuf,
+        platform_sig: args.platform_sig.as_deref(),
+        identity: &identity,
+        require_platform_signature: args.require_platform_signature,
+    })
 }
 
-pub fn verify_artefact_offline_with_tuf(
-    artefact_path: &Path,
-    bundle_path: &Path,
-    trusted_root_path: &Path,
-    release_manifest_path: Option<&Path>,
-    tuf: &VerifyArtefactTufInputs<'_>,
-    platform_sig_path: Option<&Path>,
-    policy: &VerifyArtefactPolicy<'_>,
+pub fn verify_artefact_offline(
+    req: &VerifyArtefactRequest<'_>,
 ) -> Result<ArtefactVerificationReport, AirgapCliError> {
-    let artefact_bytes = read_file_bounded(artefact_path, MAX_ARTEFACT_BYTES)?;
+    let limits = airgap_limits()?;
+    let now = Timestamp::now();
+    let artefact_bytes = read_file_bounded(req.artefact, limits.max_artefact_bytes)?;
     let artefact_sha256 = canonical_sha256(&artefact_bytes);
+    let trusted_root_raw = read_file_bounded(req.trusted_root, limits.max_meta_json_bytes)?;
+    let trusted_root_sha256 = canonical_sha256(&trusted_root_raw);
 
-    let tr_raw = read_file_bounded(trusted_root_path, MAX_META_JSON_BYTES)?;
-    let trusted_root_sha256 = canonical_sha256(&tr_raw);
-    let trusted_root: SigstoreTrustedRoot = serde_json::from_slice(&tr_raw)
-        .map_err(|e| UpdateError::MalformedMetadata(format!("invalid trusted_root.json: {e}")))?;
-    let bundle: OfflineSigstoreBundle = read_json_meta(bundle_path, "Sigstore bundle")?;
-    if !bundle
-        .media_type
-        .starts_with("application/vnd.dev.sigstore.bundle+json")
-    {
-        return Err(UpdateError::MalformedMetadata(format!(
-            "unsupported Sigstore bundle mediaType `{}`",
-            bundle.media_type
+    let root = req
+        .tuf
+        .tuf_root
+        .map(|path| load_pinned_tuf_root(path, req.tuf.expected_root_fingerprint, now))
+        .transpose()?;
+    let verified_targets = match (req.tuf.tuf_targets, root.as_ref()) {
+        (Some(path), Some(root)) => Some(verify_tuf_targets_chain(
+            path,
+            root,
+            req.tuf,
+            &artefact_bytes,
+            &artefact_sha256,
+            now,
+        )?),
+        (Some(_), None) => {
+            return Err(
+                UpdateError::UnauthorizedRoot("--tuf-targets requires --tuf-root".into()).into(),
+            );
+        }
+        (None, _) => None,
+    };
+
+    let pinned_by_operator = req
+        .trusted_root_sha256
+        .is_some_and(|pin| constant_time_eq(pin.as_bytes(), trusted_root_sha256.as_bytes()));
+    let pinned_by_tuf = verified_targets
+        .as_ref()
+        .is_some_and(|targets| trusted_root_is_pinned_by_targets(targets, &trusted_root_sha256));
+    if !(pinned_by_operator || pinned_by_tuf) {
+        return Err(UpdateError::UnauthorizedRoot(format!(
+            "Sigstore trusted root sha256:{trusted_root_sha256} is not pinned: pass --trusted-root-sha256 or verify it as a TUF target"
         ))
         .into());
     }
 
-    let now = Timestamp::now();
-    let verified_ts = verify_signed_timestamp(&bundle, &trusted_root, &artefact_sha256)?;
-    verify_fulcio_certificate(&bundle, &trusted_root, verified_ts, policy)?;
-    let (stmt, dsse_payload_sha256) =
-        decode_and_verify_slsa_dsse(&bundle, &artefact_sha256, policy)?;
-    verify_rekor_inclusion(
-        &bundle,
-        &trusted_root,
-        &artefact_sha256,
-        &dsse_payload_sha256,
-        verified_ts,
+    let bundle_raw = read_file_bounded(req.bundle, limits.max_meta_json_bytes)?;
+    let bundle_json = std::str::from_utf8(&bundle_raw).map_err(|e| {
+        UpdateError::MalformedMetadata(format!("Sigstore bundle is not UTF-8: {e}"))
+    })?;
+    let trusted_root_json = std::str::from_utf8(&trusted_root_raw).map_err(|e| {
+        UpdateError::MalformedMetadata(format!("trusted_root.json is not UTF-8: {e}"))
+    })?;
+    let evidence = verify_sigstore_bundle(
+        Artifact::from_blob(&artefact_bytes),
+        bundle_json,
+        trusted_root_json,
+        req.identity,
     )?;
 
-    let tuf_root_info = match tuf.tuf_root {
-        Some(p) => {
-            let raw = read_file_bounded(p, MAX_META_JSON_BYTES)?;
-            let sha = canonical_sha256(&raw);
-            let meta: SignedMetadata<RootMetadata> = serde_json::from_slice(&raw)
-                .map_err(|e| UpdateError::MalformedMetadata(format!("invalid TUF root: {e}")))?;
-            let _ = UpdateTrust::new(meta.clone(), now)?;
-            Some((meta, sha))
-        }
-        None => None,
-    };
-    let verified_tuf_root = tuf_root_info.as_ref().map(|(m, _)| m);
-    let tuf_root_sha256 = tuf_root_info.as_ref().map(|(_, s)| s.as_str());
-    let verified_targets: Option<SignedMetadata<TargetsMetadata>> = tuf
-        .tuf_targets
-        .map(|p| verify_tuf_targets_chain(p, tuf, &artefact_bytes, &artefact_sha256, now))
-        .transpose()?;
-
-    if let Some(manifest_path) = release_manifest_path {
-        verify_release_manifest_binding(
-            manifest_path,
-            tuf.release_manifest_dsse,
-            verified_tuf_root,
-            tuf_root_sha256,
-            verified_targets.as_ref(),
-            &trusted_root,
-            &trusted_root_sha256,
-            policy,
-            &artefact_sha256,
+    if let Some(manifest) = req.release_manifest {
+        verify_release_manifest_binding(&ManifestBinding {
+            manifest_path: manifest,
+            manifest_dsse_path: req.tuf.release_manifest_dsse,
+            root: root.as_ref(),
+            verified_targets: verified_targets.as_ref(),
+            trusted_root_sha256: &trusted_root_sha256,
+            identity: req.identity,
+            artefact_sha256: &artefact_sha256,
             now,
-        )?;
+        })?;
     }
-
     let platform_signature_status = resolve_platform_sig_status(
-        platform_sig_path,
+        req.platform_sig,
         &artefact_sha256,
-        &trusted_root,
-        verified_tuf_root,
-        policy,
+        root.as_ref(),
+        req.identity,
         now,
     )?;
-    if policy.require_platform_signature
+    if req.require_platform_signature
         && platform_signature_status != PlatformSignatureStatus::Verified
     {
         return Err(UpdateError::InvalidSignature(format!(
@@ -266,32 +259,33 @@ pub fn verify_artefact_offline_with_tuf(
 
     Ok(ArtefactVerificationReport {
         verified: true,
-        artefact_path: artefact_path.display().to_string(),
+        artefact_path: req.artefact.display().to_string(),
         artefact_sha256,
-        verified_at_signed_timestamp: verified_ts,
-        oidc_issuer: bundle.verification_material.certificate.issuer,
-        repository: stmt
-            .predicate
-            .build_definition
-            .external_parameters
-            .workflow
-            .repository,
-        workflow_path: stmt
-            .predicate
-            .build_definition
-            .external_parameters
-            .workflow
-            .workflow_path,
-        source_ref: stmt
-            .predicate
-            .build_definition
-            .external_parameters
-            .workflow
-            .source_ref,
-        builder_id: stmt.predicate.run_details.builder.id,
+        verified_at_signed_timestamp: evidence.signed_at,
+        oidc_issuer: evidence.issuer,
+        repository: evidence.repository,
+        workflow_path: evidence.workflow_path,
+        source_ref: evidence.source_ref,
         platform_signature_status,
         offline_mode: true,
     })
+}
+
+fn report_verify_failure(err: &AirgapCliError, json: bool) -> ExitCode {
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "apiVersion": "grdr.cli.v1alpha1",
+                "type": "verify.artefact",
+                "verified": false,
+                "error": err.to_string(),
+            })
+        );
+    } else {
+        eprintln!("{err}");
+    }
+    ExitCode::FAILURE
 }
 
 const fn platform_status_label(status: PlatformSignatureStatus) -> &'static str {
@@ -302,3 +296,7 @@ const fn platform_status_label(status: PlatformSignatureStatus) -> &'static str 
         PlatformSignatureStatus::Invalid => "invalid",
     }
 }
+
+#[cfg(test)]
+#[path = "verify_artefact_tests.rs"]
+mod tests;

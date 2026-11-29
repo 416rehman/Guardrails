@@ -20,13 +20,12 @@ use crate::airgap_bundle::{
     PATH_NOTICES, PATH_OCI_LAYOUT, PATH_PROJECT_ROOT, PATH_TERMS, PATH_TUF_SNAPSHOT,
     PATH_TUF_TARGETS, PATH_TUF_TIMESTAMP, root_fingerprint,
 };
+use crate::airgap_limits::airgap_limits;
 use crate::fs_safe::{
     atomic_write_bytes, ensure_safe_dir_all, read_bounded_regular,
     reject_symlinks_on_existing_prefixes,
 };
 use crate::tar_archive::{decode_tar, read_tar_file, validate_archive_rel_path};
-
-const MAX_ROOT_METADATA_BYTES: u64 = 1024 * 1024;
 
 pub struct ParsedTarBundle {
     pub embedded_root: Option<SignedMetadata<RootMetadata>>,
@@ -145,7 +144,7 @@ fn parse_opt_json<T: serde::de::DeserializeOwned>(
 pub fn read_root_metadata_file(
     path: &Path,
 ) -> Result<SignedMetadata<RootMetadata>, AirgapCliError> {
-    let raw = read_bounded_regular(path, MAX_ROOT_METADATA_BYTES)
+    let raw = read_bounded_regular(path, airgap_limits()?.max_root_metadata_bytes)
         .map_err(|e| io_err(path, &e.to_string()))?;
     serde_json::from_slice(&raw)
         .map_err(|e| UpdateError::MalformedMetadata(format!("invalid root metadata: {e}")).into())

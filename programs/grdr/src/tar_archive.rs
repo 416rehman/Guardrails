@@ -5,12 +5,12 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use grdr_update::mirror::is_safe_relative_path;
+
+use crate::airgap_limits::airgap_limits;
 use crate::fs_safe::{atomic_write_bytes, read_bounded_regular};
 
 const BLOCK_BYTES: usize = 512;
-const MAX_ARCHIVE_ENTRIES: usize = 512;
-const MAX_ENTRY_BYTES: usize = 32 * 1024 * 1024;
-const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TarEntry {
@@ -28,22 +28,16 @@ pub enum TarError {
     MalformedArchive(String),
 }
 
+fn tar_limits() -> Result<&'static grdr_schema::limits::AirgapLimits, TarError> {
+    airgap_limits().map_err(|e| TarError::MalformedArchive(e.to_string()))
+}
+
 pub fn validate_archive_rel_path(path: &str) -> Result<(), TarError> {
-    if path.is_empty()
-        || path.len() > 250
-        || path.starts_with('/')
-        || path.contains('\\')
-        || path.contains(':')
-        || path.chars().any(char::is_control)
-    {
-        return Err(TarError::InvalidPath(path.to_owned()));
+    if is_safe_relative_path(path) {
+        Ok(())
+    } else {
+        Err(TarError::InvalidPath(path.to_owned()))
     }
-    for segment in path.split('/') {
-        if segment.is_empty() || segment == "." || segment == ".." {
-            return Err(TarError::InvalidPath(path.to_owned()));
-        }
-    }
-    Ok(())
 }
 
 pub fn write_tar_file(dest: &Path, entries: &[TarEntry]) -> Result<(), TarError> {
@@ -55,7 +49,7 @@ pub fn write_tar_file(dest: &Path, entries: &[TarEntry]) -> Result<(), TarError>
 }
 
 pub fn encode_tar(entries: &[TarEntry]) -> Result<Vec<u8>, TarError> {
-    if entries.len() > MAX_ARCHIVE_ENTRIES {
+    if entries.len() > tar_limits()?.max_archive_entries {
         return Err(TarError::MalformedArchive(
             "archive entry count exceeds maximum bound".into(),
         ));
@@ -70,7 +64,7 @@ pub fn encode_tar(entries: &[TarEntry]) -> Result<Vec<u8>, TarError> {
                 entry.path
             )));
         }
-        if entry.bytes.len() > MAX_ENTRY_BYTES {
+        if entry.bytes.len() > tar_limits()?.max_archive_entry_bytes {
             return Err(TarError::MalformedArchive(format!(
                 "entry `{}` exceeds maximum member size",
                 entry.path
@@ -90,10 +84,13 @@ pub fn encode_tar(entries: &[TarEntry]) -> Result<Vec<u8>, TarError> {
 }
 
 pub fn read_tar_file(src: &Path) -> Result<Vec<TarEntry>, TarError> {
-    let raw = read_bounded_regular(src, MAX_ARCHIVE_BYTES).map_err(|e| TarError::Io {
-        path: src.display().to_string(),
-        detail: e.to_string(),
-    })?;
+    let raw =
+        read_bounded_regular(src, tar_limits()?.max_reassembled_archive_bytes).map_err(|e| {
+            TarError::Io {
+                path: src.display().to_string(),
+                detail: e.to_string(),
+            }
+        })?;
     decode_tar(&raw)
 }
 
@@ -126,7 +123,7 @@ pub fn decode_tar(raw: &[u8]) -> Result<Vec<TarEntry>, TarError> {
             saw_eof_marker = true;
             break;
         }
-        if entries.len() >= MAX_ARCHIVE_ENTRIES {
+        if entries.len() >= tar_limits()?.max_archive_entries {
             return Err(TarError::MalformedArchive(
                 "archive entry count exceeds limit".into(),
             ));
@@ -149,7 +146,7 @@ pub fn decode_tar(raw: &[u8]) -> Result<Vec<TarEntry>, TarError> {
         }
 
         let size = parse_octal_field(hdr_slice.get(124..136).unwrap_or(&[]))?;
-        if size > MAX_ENTRY_BYTES {
+        if size > tar_limits()?.max_archive_entry_bytes {
             return Err(TarError::MalformedArchive(format!(
                 "member `{path}` size {size} exceeds bound"
             )));

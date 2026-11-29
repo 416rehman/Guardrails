@@ -202,7 +202,12 @@ impl PgStream {
     pub(crate) fn shutdown(&mut self) {
         if let Self::Tls { stream, .. } = self {
             stream.conn.send_close_notify();
-            let _ = stream.conn.complete_io(&mut stream.sock);
+            while stream.conn.wants_write() {
+                match stream.conn.complete_io(&mut stream.sock) {
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
         }
     }
 }
@@ -268,7 +273,7 @@ pub(crate) fn wrap_tls_stream(
     })
 }
 
-pub(crate) fn tls_server_end_point_binding(leaf_der: &[u8]) -> Vec<u8> {
+pub fn tls_server_end_point_binding(leaf_der: &[u8]) -> Vec<u8> {
     match detect_cert_endpoint_digest(leaf_der) {
         EndPointDigestAlg::Sha384 => sha384_binding(leaf_der),
         EndPointDigestAlg::Sha512 => sha512_digest(leaf_der).to_vec(),
@@ -404,12 +409,17 @@ fn load_root_store(ca_cert_pem: Option<&str>) -> Result<RootCertStore, CodedErro
         return Ok(store);
     }
 
-    let _ =
-        store.add_parsable_certificates(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().cloned());
-    let native = rustls_native_certs::load_native_certs();
-    for cert in native.certs {
-        let _ = store.add(cert);
+    for cert in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
+        store.add(cert.clone()).map_err(|e| {
+            CodedError::new(
+                CODE_PG_CONFIG,
+                format!("Failed loading built-in PostgreSQL CA certificate: {e}"),
+                "Verify built-in CA certificate store.",
+            )
+        })?;
     }
+    let native = rustls_native_certs::load_native_certs();
+    let (_native_added, _native_ignored) = store.add_parsable_certificates(native.certs);
     if store.is_empty() {
         return Err(CodedError::new(
             CODE_PG_CONFIG,

@@ -13,8 +13,8 @@ use grdr_model::api::TrustedKeyInfo;
 use grdr_os_clock::Clock;
 use grdr_update::{
     DsseEnvelope, DsseLimits, FreshnessStatement, PackKind, RootMetadata, SignedMetadata,
-    SnapshotMetadata, TargetsMetadata, TimestampMetadata, TufRole, TufRootKind, UpdateTrust,
-    canonical_sha256,
+    SnapshotMetadata, TargetArtifact, TargetsMetadata, TimestampMetadata, TufRole, TufRootKind,
+    UpdateTrust, canonical_sha256,
 };
 
 use crate::dsse_guard::{decode_ed25519_pubkey_b64_strict, verify_dsse_envelope_strict};
@@ -46,22 +46,6 @@ const DEFAULT_HOST_CAPABILITIES: [ProtocolCapability; 6] = [
 pub enum CdnFreshnessStatus {
     Current,
     ToleratedCdnLag { lag_s: i64 },
-}
-
-/// Cryptographically verified update artifact witness produced strictly by [`DualRootVerifier::verify_bundle`].
-///
-/// Private fields guarantee downstream slot activation cannot substitute unverified bytes or metadata.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct VerifiedUpdateArtifact {
-    root_kind: TufRootKind,
-    pack_kind: PackKind,
-    channel: String,
-    target_path: String,
-    version: String,
-    generation: u64,
-    sha256: String,
-    verified_bytes: Vec<u8>,
-    cdn_status: CdnFreshnessStatus,
 }
 
 /// Bundle passed to [`DualRootVerifier::verify_bundle`] prior to A/B slot activation.
@@ -97,53 +81,6 @@ pub struct DualRootVerifier {
     dsse_limits: DsseLimits,
     host_capabilities: Vec<ProtocolCapability>,
     persistence: Option<VerifierPersistence>,
-}
-
-impl VerifiedUpdateArtifact {
-    #[must_use]
-    pub fn sha256(&self) -> &str {
-        &self.sha256
-    }
-
-    #[must_use]
-    pub fn version(&self) -> &str {
-        &self.version
-    }
-
-    #[must_use]
-    pub const fn generation(&self) -> u64 {
-        self.generation
-    }
-
-    #[must_use]
-    pub const fn pack_kind(&self) -> PackKind {
-        self.pack_kind
-    }
-
-    #[must_use]
-    pub const fn root_kind(&self) -> TufRootKind {
-        self.root_kind
-    }
-
-    #[must_use]
-    pub fn channel(&self) -> &str {
-        &self.channel
-    }
-
-    #[must_use]
-    pub fn target_path(&self) -> &str {
-        &self.target_path
-    }
-
-    #[must_use]
-    pub fn verified_bytes(&self) -> &[u8] {
-        &self.verified_bytes
-    }
-
-    #[must_use]
-    pub const fn cdn_status(&self) -> CdnFreshnessStatus {
-        self.cdn_status
-    }
 }
 
 impl DualRootVerifier {
@@ -208,10 +145,18 @@ impl DualRootVerifier {
             project_root: project_meta,
             deployment_root: dep_meta,
             max_cdn_lag_s: DEFAULT_MAX_CDN_LAG_S,
-            dsse_limits: DsseLimits::default(),
+            dsse_limits: DsseLimits::from_limits().map_err(|e| UpdaterError::TufVerification {
+                detail: e.to_string(),
+            })?,
             host_capabilities: DEFAULT_HOST_CAPABILITIES.to_vec(),
             persistence: None,
         })
+    }
+
+    /// The project root the verifier trusts now: the persisted one after rotations, else the pinned one.
+    #[must_use]
+    pub fn project_root_signed(&self) -> Option<&SignedMetadata<RootMetadata>> {
+        self.persistence.as_ref().map(|p| &p.state.project_root)
     }
 
     /// Restrict supported host capabilities used during `D-71` compatibility negotiation.
@@ -390,9 +335,11 @@ impl DualRootVerifier {
                 bundle.snapshot,
                 target_meta,
                 bundle.freshness,
-                bundle.target_path,
-                bundle.artifact_bytes,
-                Some(bundle.dsse_envelope),
+                &TargetArtifact {
+                    path: bundle.target_path,
+                    bytes: bundle.artifact_bytes,
+                    dsse: Some(bundle.dsse_envelope),
+                },
                 now,
             )
             .map_err(|e| UpdaterError::TufVerification {
@@ -539,15 +486,6 @@ impl DualRootVerifier {
     }
 }
 
-/// Enforce `D-37` / `ARCH-004` separation between `Project` binaries and `Deployment` packs.
-pub fn enforce_pack_authority(
-    root_kind: TufRootKind,
-    pack_kind: PackKind,
-) -> Result<(), UpdaterError> {
-    if pack_kind == PackKind::Binary && root_kind != TufRootKind::Project {
-        return Err(UpdaterError::TufVerification {
-            detail: "Deployment root cannot authorize binary executables".to_string(),
-        });
-    }
-    Ok(())
-}
+#[path = "verify_artifact.rs"]
+mod artifact;
+pub use artifact::{VerifiedUpdateArtifact, enforce_pack_authority};

@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+#[path = "server_migrate_lake.rs"]
+mod lake;
+
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
-use rusqlite::Connection;
 use serde::Serialize;
+
+use crate::fs_safe;
 
 use grdr_blob::FilesystemBlobStore;
 use grdr_bus_log::SqliteLogBus;
@@ -18,6 +22,8 @@ use grdr_ports::{
 };
 use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
 use grdr_rel_sqlite::SqliteRelationalStore;
+
+const BUS_REPLAY_BATCH_LIMIT: usize = 1_024;
 
 pub const CODE_MIGRATE_BUCKET_NOT_EMPTY: &str = "GRDR-MIGRATE-0001";
 pub const CODE_MIGRATE_INVALID_TARGET: &str = "GRDR-MIGRATE-0002";
@@ -98,7 +104,9 @@ pub fn migrate_embedded_to_ha(opts: &MigrateHaOptions<'_>) -> Result<MigrationRe
     let rel_path = opts.from_data_dir.join("relational.sqlite3");
     let bus_path = opts.from_data_dir.join("bus.sqlite3");
     let blobs_dir = opts.from_data_dir.join("blobs");
-    if !rel_path.is_file() || !bus_path.is_file() {
+    let rel_ok = lake::verify_regular_source_file(&rel_path, "relational.sqlite3")?;
+    let bus_ok = lake::verify_regular_source_file(&bus_path, "bus.sqlite3")?;
+    if !rel_ok || !bus_ok {
         return Err(CodedError::new(
             CODE_MIGRATE_SOURCE_INVALID,
             format!(
@@ -108,12 +116,45 @@ pub fn migrate_embedded_to_ha(opts: &MigrateHaOptions<'_>) -> Result<MigrationRe
             "Point --from-data-dir at an initialized embedded server directory.",
         ));
     }
+    fs_safe::reject_symlinks_on_existing_prefixes(&blobs_dir).map_err(|e| {
+        CodedError::new(
+            CODE_MIGRATE_SOURCE_INVALID,
+            format!("Refused symlinked blobs dir `{}`: {e}", blobs_dir.display()),
+            "Ensure embedded blobs directory contains no symlinks.",
+        )
+    })?;
+    let has_blobs = match fs::symlink_metadata(&blobs_dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(CodedError::new(
+                    CODE_MIGRATE_SOURCE_INVALID,
+                    format!(
+                        "Source blobs path `{}` is not a regular directory.",
+                        blobs_dir.display()
+                    ),
+                    "Ensure embedded blobs directory is a real directory.",
+                ));
+            }
+            true
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => {
+            return Err(CodedError::new(
+                CODE_MIGRATE_SOURCE_INVALID,
+                format!(
+                    "Failed inspecting blobs dir `{}`: {err}",
+                    blobs_dir.display()
+                ),
+                "Verify permissions on source data directory.",
+            ));
+        }
+    };
 
     ensure_bucket_empty(opts.target_bucket_dir)?;
 
     let src_rel = SqliteRelationalStore::open(&rel_path)?;
     let src_bus = SqliteLogBus::open(&bus_path)?;
-    let src_blobs = if blobs_dir.is_dir() {
+    let src_blobs = if has_blobs {
         Some(FilesystemBlobStore::open(&blobs_dir)?)
     } else {
         None
@@ -188,6 +229,7 @@ pub fn migrate_embedded_to_ha(opts: &MigrateHaOptions<'_>) -> Result<MigrationRe
             )?;
         }
         replay_org_bus_tail(
+            &bus_path,
             &src_bus,
             dst_rel.as_ref(),
             &single_ctx,
@@ -198,8 +240,8 @@ pub fn migrate_embedded_to_ha(opts: &MigrateHaOptions<'_>) -> Result<MigrationRe
     }
 
     let lake_cat_src = opts.from_data_dir.join("lake-catalogue.sqlite3");
-    if lake_cat_src.is_file() {
-        report.lake_catalogue_rows_copied = copy_lake_catalogue(
+    if lake::verify_regular_source_file(&lake_cat_src, "lake-catalogue.sqlite3")? {
+        report.lake_catalogue_rows_copied = lake::copy_lake_catalogue(
             &lake_cat_src,
             opts.from_data_dir,
             opts.target_bucket_dir,
@@ -211,44 +253,64 @@ pub fn migrate_embedded_to_ha(opts: &MigrateHaOptions<'_>) -> Result<MigrationRe
 }
 
 fn ensure_bucket_empty(dir: &Path) -> Result<(), CodedError> {
-    if !dir.exists() {
-        return Ok(());
-    }
-    let mut entries = fs::read_dir(dir).map_err(|e| {
+    fs_safe::reject_symlinks_on_existing_prefixes(dir).map_err(|e| {
         CodedError::new(
             CODE_MIGRATE_BUCKET_NOT_EMPTY,
-            format!("Failed inspecting target bucket `{}`: {e}", dir.display()),
-            "Verify target bucket path permissions.",
+            format!("Refused symlinked target bucket `{}`: {e}", dir.display()),
+            "Point --target-bucket-dir at a real non-symlink empty directory.",
         )
     })?;
-    let first = entries.next().transpose().map_err(|e| {
-        CodedError::new(
-            CODE_MIGRATE_BUCKET_NOT_EMPTY,
-            format!("Failed reading target bucket `{}`: {e}", dir.display()),
-            "Verify target bucket directory entries are readable.",
-        )
-    })?;
-    if first.is_some() {
-        return Err(CodedError::new(
-            CODE_MIGRATE_BUCKET_NOT_EMPTY,
-            format!(
-                "Target HA bucket `{}` is not empty; refusing migration.",
-                dir.display()
-            ),
-            "Point --target-bucket-dir at an empty bucket before migrating.",
-        ));
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(CodedError::new(
+                    CODE_MIGRATE_BUCKET_NOT_EMPTY,
+                    format!(
+                        "Target HA bucket `{}` is a symlink or non-directory; refusing migration.",
+                        dir.display()
+                    ),
+                    "Point --target-bucket-dir at a real empty directory.",
+                ));
+            }
+            let mut entries = fs::read_dir(dir).map_err(|e| {
+                CodedError::new(
+                    CODE_MIGRATE_BUCKET_NOT_EMPTY,
+                    format!("Failed inspecting target bucket `{}`: {e}", dir.display()),
+                    "Verify target bucket path permissions.",
+                )
+            })?;
+            let first = entries.next().transpose().map_err(|e| {
+                CodedError::new(
+                    CODE_MIGRATE_BUCKET_NOT_EMPTY,
+                    format!("Failed reading target bucket `{}`: {e}", dir.display()),
+                    "Verify target bucket directory entries are readable.",
+                )
+            })?;
+            if first.is_some() {
+                return Err(CodedError::new(
+                    CODE_MIGRATE_BUCKET_NOT_EMPTY,
+                    format!(
+                        "Target HA bucket `{}` is not empty; refusing migration.",
+                        dir.display()
+                    ),
+                    "Point --target-bucket-dir at an empty bucket before migrating.",
+                ));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(CodedError::new(
+                CODE_MIGRATE_BUCKET_NOT_EMPTY,
+                format!("Failed inspecting target bucket `{}`: {err}", dir.display()),
+                "Verify target bucket path permissions.",
+            ));
+        }
     }
-    Ok(())
+    lake::ensure_target_state_dir_clean(dir)
 }
 
 fn discover_organisations(rel_path: &Path) -> Result<Vec<OrgId>, CodedError> {
-    let conn = Connection::open(rel_path).map_err(|e| {
-        CodedError::new(
-            CODE_MIGRATE_SOURCE_INVALID,
-            format!("Failed opening source SQLite DB: {e}"),
-            "Verify relational.sqlite3 is readable.",
-        )
-    })?;
+    let conn = lake::open_sqlite_readonly(rel_path)?;
     let mut orgs = BTreeSet::new();
     for table in [
         "device",
@@ -264,17 +326,17 @@ fn discover_organisations(rel_path: &Path) -> Result<Vec<OrgId>, CodedError> {
                 rusqlite::params![table],
                 |r| r.get(0),
             )
-            .map_err(migrate_sql_err)?;
+            .map_err(lake::migrate_sql_err)?;
         if exists == 0 {
             continue;
         }
         let sql = format!("SELECT DISTINCT organisation_id FROM {table}");
-        let mut stmt = conn.prepare(&sql).map_err(migrate_sql_err)?;
+        let mut stmt = conn.prepare(&sql).map_err(lake::migrate_sql_err)?;
         let rows = stmt
             .query_map([], |r| r.get::<_, String>(0))
-            .map_err(migrate_sql_err)?;
+            .map_err(lake::migrate_sql_err)?;
         for item in rows {
-            let raw = item.map_err(migrate_sql_err)?;
+            let raw = item.map_err(lake::migrate_sql_err)?;
             orgs.insert(OrgId::new(raw)?);
         }
     }
@@ -331,18 +393,18 @@ fn copy_org_kv(
     dry_run: bool,
     report: &mut MigrationReport,
 ) -> Result<(), CodedError> {
-    let conn = Connection::open(rel_path).map_err(migrate_sql_err)?;
+    let conn = lake::open_sqlite_readonly(rel_path)?;
     let mut stmt = conn
         .prepare("SELECT DISTINCT namespace FROM tenant_kv WHERE organisation_id = ?1")
-        .map_err(migrate_sql_err)?;
+        .map_err(lake::migrate_sql_err)?;
     let namespaces = stmt
         .query_map(
             rusqlite::params![single_ctx.organisation_id().as_str()],
             |r| r.get::<_, String>(0),
         )
-        .map_err(migrate_sql_err)?
+        .map_err(lake::migrate_sql_err)?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(migrate_sql_err)?;
+        .map_err(lake::migrate_sql_err)?;
 
     for ns in namespaces {
         for (key, val) in src.list_kv(read_ctx, &ns)? {
@@ -377,6 +439,7 @@ fn copy_org_blobs(
 }
 
 fn replay_org_bus_tail(
+    bus_path: &Path,
     src_bus: &SqliteLogBus,
     dst: Option<&PostgresRelationalStore>,
     single_ctx: &SingleCtx,
@@ -384,106 +447,46 @@ fn replay_org_bus_tail(
     dry_run: bool,
     report: &mut MigrationReport,
 ) -> Result<(), CodedError> {
+    let org_id = single_ctx.organisation_id().as_str();
     for stream in ["events", "decision"] {
-        let msgs = src_bus.fetch(read_ctx, stream, 0, None, usize::MAX)?;
-        for msg in msgs {
-            if !dry_run && let Some(target) = dst {
-                let encoded = serde_json::to_string(&msg).map_err(|e| {
-                    CodedError::new(
-                        CODE_MIGRATE_SOURCE_INVALID,
-                        format!("Failed encoding bus message for replay: {e}"),
-                        "Inspect source bus records.",
-                    )
-                })?;
-                target.put_kv(
-                    single_ctx,
-                    "bus_replay",
-                    &format!("{stream}/p{}/{}", msg.partition, msg.offset),
-                    &encoded,
+        for partition in lake::list_org_bus_partitions(bus_path, org_id, stream)? {
+            let mut after_offset = None;
+            loop {
+                let msgs = src_bus.fetch(
+                    read_ctx,
+                    stream,
+                    partition,
+                    after_offset,
+                    BUS_REPLAY_BATCH_LIMIT,
                 )?;
+                let batch_len = msgs.len();
+                if batch_len == 0 {
+                    break;
+                }
+                after_offset = msgs.last().map(|m| m.offset);
+                for msg in msgs {
+                    if !dry_run && let Some(target) = dst {
+                        let encoded = serde_json::to_string(&msg).map_err(|e| {
+                            CodedError::new(
+                                CODE_MIGRATE_SOURCE_INVALID,
+                                format!("Failed encoding bus message for replay: {e}"),
+                                "Inspect source bus records.",
+                            )
+                        })?;
+                        target.put_kv(
+                            single_ctx,
+                            "bus_replay",
+                            &format!("{stream}/p{}/{}", msg.partition, msg.offset),
+                            &encoded,
+                        )?;
+                    }
+                    report.bus_messages_replayed = report.bus_messages_replayed.saturating_add(1);
+                }
+                if batch_len < BUS_REPLAY_BATCH_LIMIT {
+                    break;
+                }
             }
-            report.bus_messages_replayed = report.bus_messages_replayed.saturating_add(1);
         }
     }
     Ok(())
-}
-
-fn copy_lake_catalogue(
-    src_cat: &Path,
-    from_data_dir: &Path,
-    target_bucket_dir: &Path,
-    dry_run: bool,
-) -> Result<usize, CodedError> {
-    let conn = Connection::open(src_cat).map_err(migrate_sql_err)?;
-    let mut row_count = 0usize;
-    for table in [
-        "lake_fencing",
-        "lake_segments",
-        "lake_archive_segments",
-        "lake_holds",
-        "lake_content_keys",
-        "lake_manifests",
-        "lake_observables",
-    ] {
-        let exists: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                rusqlite::params![table],
-                |r| r.get(0),
-            )
-            .map_err(migrate_sql_err)?;
-        if exists == 0 {
-            continue;
-        }
-        let sql = format!("SELECT COUNT(*) FROM {table}");
-        let count: i64 = conn
-            .query_row(&sql, [], |r| r.get(0))
-            .map_err(migrate_sql_err)?;
-        row_count = row_count.saturating_add(usize::try_from(count).unwrap_or(0));
-    }
-
-    if !dry_run {
-        let state_dir = target_state_dir(target_bucket_dir);
-        fs::create_dir_all(&state_dir).map_err(|e| {
-            CodedError::new(
-                CODE_MIGRATE_SOURCE_INVALID,
-                format!("Failed creating target HA state dir: {e}"),
-                "Verify write permissions.",
-            )
-        })?;
-        let dst_cat = state_dir.join("lake-catalogue.sqlite3");
-        let dst_cat_str = dst_cat.to_string_lossy().to_string();
-        let _ = fs::remove_file(&dst_cat);
-        conn.execute("VACUUM INTO ?1", rusqlite::params![dst_cat_str])
-            .map_err(migrate_sql_err)?;
-
-        let src_kek = from_data_dir.join("lake.kek");
-        if src_kek.is_file() {
-            fs::copy(&src_kek, state_dir.join("lake.kek")).map_err(|e| {
-                CodedError::new(
-                    CODE_MIGRATE_SOURCE_INVALID,
-                    format!("Failed copying lake.kek to HA state dir: {e}"),
-                    "Verify permissions on lake.kek.",
-                )
-            })?;
-        }
-    }
-    Ok(row_count)
-}
-
-fn target_state_dir(target_bucket_dir: &Path) -> PathBuf {
-    let name = target_bucket_dir
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "grdr".into());
-    target_bucket_dir.with_file_name(format!("{name}-state"))
-}
-
-fn migrate_sql_err(err: rusqlite::Error) -> CodedError {
-    CodedError::new(
-        CODE_MIGRATE_SOURCE_INVALID,
-        format!("Migration SQLite query failed: {err}"),
-        "Verify source SQLite databases are readable and valid.",
-    )
 }

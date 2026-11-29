@@ -11,8 +11,7 @@ use std::path::Path;
 
 use grdr_compat::{CompatMatrix, ProtocolCapability};
 use grdr_update::{
-    DsseEnvelope, DsseLimits, RootMetadata, SignedMetadata, TufRole, UpdateTrust,
-    verify_dsse_envelope_with_limits,
+    DsseEnvelope, RootMetadata, SignedMetadata, TufRole, UpdateTrust, verify_dsse_envelope,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -21,10 +20,10 @@ pub use crate::compat_toml::load_support_toml_compat_matrix;
 use crate::dsse_guard::decode_ed25519_pubkey_b64_strict;
 use crate::error::UpdaterError;
 use crate::fs_safe::{atomic_write_bytes, path_exists_nofollow, read_bounded_bytes};
+use crate::limits::limits;
 
 pub const COMPAT_MATRIX_DSSE_PAYLOAD_TYPE: &str = "application/vnd.guardrails.compat-matrix+json";
 const COMPAT_MATRIX_STATE_FILE: &str = "compat-matrix.dsse.json";
-const MAX_COMPAT_MATRIX_BYTES: u64 = 1_048_576;
 
 /// Signed, versioned, expiring `CompatMatrix` payload preventing policy rollback.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,7 +115,7 @@ fn load_persisted_compat_payload(
     let root = project_root.ok_or_else(|| UpdaterError::TufVerification {
         detail: "persisted compat-matrix.dsse.json requires pinned project root".to_string(),
     })?;
-    let raw = read_bounded_bytes(&persisted, MAX_COMPAT_MATRIX_BYTES)?;
+    let raw = read_bounded_bytes(&persisted, limits()?.max_compat_matrix_bytes)?;
     let env: DsseEnvelope =
         serde_json::from_slice(&raw).map_err(|e| UpdaterError::TufVerification {
             detail: format!("corrupt persisted compat-matrix.dsse.json: {e}"),
@@ -185,11 +184,11 @@ fn verify_signed_compat_dsse_inner(
             detail: "insufficient unique Targets keys for compat matrix DSSE threshold".to_string(),
         });
     }
-    let payload_bytes =
-        verify_dsse_envelope_with_limits(env, &keys, role_def.threshold, &DsseLimits::default())
-            .map_err(|e| UpdaterError::TufVerification {
-                detail: e.to_string(),
-            })?;
+    let payload_bytes = verify_dsse_envelope(env, &keys, role_def.threshold).map_err(|e| {
+        UpdaterError::TufVerification {
+            detail: e.to_string(),
+        }
+    })?;
     let payload: SignedCompatMatrixPayload =
         serde_json::from_slice(&payload_bytes).map_err(|e| {
             UpdaterError::CompatibilityRejected {

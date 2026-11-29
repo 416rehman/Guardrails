@@ -3,8 +3,7 @@
 //! Two-phase resumable blob staging/promotion and `O_NOFOLLOW`-safe audit logging for `grdr server airgap import`.
 
 use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions};
-use std::io::Write as _;
+use std::fs;
 use std::path::Path;
 
 use grdr_blob::FilesystemBlobStore;
@@ -14,12 +13,10 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::airgap::AirgapCliError;
+use crate::airgap_limits::airgap_limits;
 use crate::fs_safe::{
-    atomic_write_bytes, ensure_safe_dir_all, read_bounded_regular,
-    reject_symlinks_on_existing_prefixes,
+    append_regular_nofollow, atomic_write_bytes, ensure_safe_dir_all, read_bounded_regular,
 };
-
-const MAX_RESUME_JSON_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,19 +52,31 @@ pub struct ServerImportAuditEntry {
     pub imported_at: Timestamp,
 }
 
-#[allow(clippy::too_many_arguments)]
+pub struct BlobStagingPlan<'a> {
+    pub blob_store_dir: &'a Path,
+    pub state_dir: &'a Path,
+    pub ctx: &'a SingleCtx,
+    pub session_id: &'a str,
+    pub bundle_version: &'a str,
+    pub manifest_sha256: &'a str,
+    pub artifacts: &'a [AirgapArtifact],
+    pub pause_after_blobs: Option<usize>,
+}
+
 pub fn stage_and_promote_bundle_blobs(
-    blob_store_dir: &Path,
-    state_dir: &Path,
-    ctx: &SingleCtx,
-    session_id: &str,
-    bundle_version: &str,
-    manifest_sha256: &str,
-    artifacts: &[AirgapArtifact],
-    chunk_bytes: usize,
-    interrupt_after_blobs: Option<usize>,
+    plan: &BlobStagingPlan<'_>,
     now: Timestamp,
 ) -> Result<(usize, usize), AirgapCliError> {
+    let BlobStagingPlan {
+        blob_store_dir,
+        state_dir,
+        ctx,
+        session_id,
+        bundle_version,
+        manifest_sha256,
+        artifacts,
+        pause_after_blobs,
+    } = *plan;
     let blob_store = FilesystemBlobStore::open(blob_store_dir)
         .map_err(|e| io_err(blob_store_dir, &e.to_string()))?;
     let session_path = state_dir.join(format!("upload-{session_id}.json"));
@@ -82,7 +91,6 @@ pub fn stage_and_promote_bundle_blobs(
     let read_ctx = TenantCtx::Single(ctx.clone());
     let mut imported_blobs = 0usize;
     let mut resumed_skipped_blobs = 0usize;
-    let chunk_sz = chunk_bytes.max(1024);
 
     for item in artifacts {
         let staging_rel = format!("staging/{session_id}/{bundle_version}/{}", item.path);
@@ -113,19 +121,15 @@ pub fn stage_and_promote_bundle_blobs(
             continue;
         }
 
-        let mut staged = Vec::with_capacity(item.bytes.len());
-        for slice in item.bytes.chunks(chunk_sz) {
-            staged.extend_from_slice(slice);
-        }
         blob_store
-            .put(ctx, &staging_tp, &staged)
+            .put(ctx, &staging_tp, &item.bytes)
             .map_err(|e| io_err(blob_store_dir, &e.to_string()))?;
         upload_state.uploaded_paths.insert(item.path.clone());
         upload_state.updated_at = Timestamp::now();
         imported_blobs = imported_blobs.saturating_add(1);
         persist_upload_state(&session_path, &upload_state)?;
 
-        if let Some(limit) = interrupt_after_blobs
+        if let Some(limit) = pause_after_blobs
             && imported_blobs >= limit
         {
             return Err(AirgapCliError::InvalidInput(format!(
@@ -178,7 +182,7 @@ fn load_or_init_upload_state(
     now: Timestamp,
 ) -> Result<ResumableUploadState, AirgapCliError> {
     if fs::symlink_metadata(path).is_ok() {
-        let raw = read_bounded_regular(path, MAX_RESUME_JSON_BYTES)
+        let raw = read_bounded_regular(path, airgap_limits()?.max_resume_json_bytes)
             .map_err(|e| io_err(path, &e.to_string()))?;
         let state: ResumableUploadState = serde_json::from_slice(&raw)
             .map_err(|e| AirgapCliError::InvalidInput(format!("corrupt upload session: {e}")))?;
@@ -213,86 +217,13 @@ pub fn append_audit_entry(
     path: &Path,
     entry: &ServerImportAuditEntry,
 ) -> Result<(), AirgapCliError> {
-    reject_symlinks_on_existing_prefixes(path).map_err(|e| io_err(path, &e.to_string()))?;
     if let Some(parent) = path.parent() {
         ensure_safe_dir_all(parent, false).map_err(|e| io_err(parent, &e.to_string()))?;
     }
-    let pre_meta = match fs::symlink_metadata(path) {
-        Ok(m) => {
-            if is_symlink_or_reparse(&m) || !m.is_file() {
-                return Err(io_err(
-                    path,
-                    "audit log path must be a regular non-symlink file",
-                ));
-            }
-            Some(m)
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Err(err) => return Err(io_err(path, &err.to_string())),
-    };
-
-    let mut opts = OpenOptions::new();
-    opts.create(true).append(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        #[cfg(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "freebsd",
-            target_os = "openbsd",
-            target_os = "dragonfly"
-        ))]
-        const O_NOFOLLOW_FLAG: i32 = 0x0100;
-        #[cfg(target_os = "netbsd")]
-        const O_NOFOLLOW_FLAG: i32 = 0x0001_0000;
-        #[cfg(target_os = "linux")]
-        const O_NOFOLLOW_FLAG: i32 = 0o400_000;
-        opts.custom_flags(O_NOFOLLOW_FLAG);
-    }
-
-    let mut file = opts.open(path).map_err(|e| io_err(path, &e.to_string()))?;
-    let handle_meta = file.metadata().map_err(|e| io_err(path, &e.to_string()))?;
-    if is_symlink_or_reparse(&handle_meta) || !handle_meta.is_file() {
-        return Err(io_err(
-            path,
-            "opened audit log handle is not a regular file",
-        ));
-    }
-    #[cfg(unix)]
-    if let Some(ref pre) = pre_meta {
-        use std::os::unix::fs::MetadataExt as _;
-        if pre.dev() != handle_meta.dev() || pre.ino() != handle_meta.ino() {
-            return Err(io_err(path, "audit log file changed during open"));
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = pre_meta;
-
-    let line =
+    let mut line =
         serde_json::to_string(entry).map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
-    writeln!(file, "{line}").map_err(|e| io_err(path, &e.to_string()))?;
-    file.sync_all().map_err(|e| io_err(path, &e.to_string()))
-}
-
-fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        meta.file_type().is_symlink()
-            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-    }
-    #[cfg(not(windows))]
-    {
-        meta.file_type().is_symlink()
-    }
+    line.push('\n');
+    append_regular_nofollow(path, line.as_bytes()).map_err(|e| io_err(path, &e.to_string()))
 }
 
 fn io_err(path: &Path, detail: &str) -> AirgapCliError {

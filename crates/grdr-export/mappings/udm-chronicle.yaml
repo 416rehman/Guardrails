@@ -1,0 +1,34 @@
+schema: grdr.export-mapping.v1
+dialect: udm
+version: 1.0.0
+mapping_rev: udm-chronicle@r1
+class_uid: 2004
+category_uid: 2
+default_sourcetype: "GUARDRAILS_ADR"
+activity_ids:
+  allow: 1
+  modify: 1
+  step_up: 3
+  defer: 3
+  deny: 2
+severity_ids:
+  allow: 1
+  modify: 2
+  step_up: 3
+  defer: 3
+  deny: 4
+cef_severities:
+  allow: 2
+  modify: 4
+  step_up: 6
+  defer: 6
+  deny: 8
+field_bindings:
+  metadata.event_timestamp: decided_at_iso
+  metadata.event_type: "PROCESS_LAUNCH"
+  principal.asset.asset_id: device_id
+  target.application: agent_name
+  target.resource.name: target
+  security_result.action: verdict
+  security_result.rule_id: rule_id
+  security_result.summary: reason

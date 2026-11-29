@@ -10,9 +10,10 @@ use jiff::Timestamp;
 use crate::{
     AirgapArtifact, AirgapBundleEntry, AirgapBundleManifest, BundleApprovalState,
     FreshnessStatement, PackKind, RolloutHaltEntry, RootKeyRole, RootMetadata, SignedMetadata,
-    SignerClass, SlotState, SnapshotMetadata, SnapshotTargetRef, TargetDescriptor, TargetsMetadata,
-    TimestampMetadata, TufRole, TufRootKind, UpdateError, UpdateFreshness, UpdateSlot, UpdateTrust,
-    canonical_sha256, sign_dsse_envelope, sign_metadata, verify_airgap_bundle,
+    SignerClass, SlotState, SnapshotMetadata, SnapshotTargetRef, TargetArtifact, TargetDescriptor,
+    TargetsMetadata, TimestampMetadata, TufRole, TufRootKind, UpdateError, UpdateFreshness,
+    UpdateSlot, UpdateTrust, canonical_sha256, sign_dsse_envelope, sign_metadata,
+    verify_airgap_bundle,
 };
 
 fn ts(sec: i64) -> Timestamp {
@@ -275,9 +276,11 @@ fn dual_root_separates_binaries_from_deployment_policy() {
             &proj_snap,
             &proj_bins,
             None,
-            "binaries/linux/x86_64/grdr-daemon/1.0.0",
-            binary_payload,
-            Some(&partial_dsse),
+            &TargetArtifact {
+                path: "binaries/linux/x86_64/grdr-daemon/1.0.0",
+                bytes: binary_payload,
+                dsse: Some(&partial_dsse),
+            },
             now,
         ),
         Err(UpdateError::InvalidSignature(_))
@@ -295,9 +298,11 @@ fn dual_root_separates_binaries_from_deployment_policy() {
             &proj_snap,
             &proj_bins,
             None,
-            "binaries/linux/x86_64/grdr-daemon/1.0.0",
-            binary_payload,
-            Some(&dsse),
+            &TargetArtifact {
+                path: "binaries/linux/x86_64/grdr-daemon/1.0.0",
+                bytes: binary_payload,
+                dsse: Some(&dsse),
+            },
             now,
         )
         .expect("verified binary");
@@ -309,9 +314,11 @@ fn dual_root_separates_binaries_from_deployment_policy() {
             &proj_snap,
             &proj_bins,
             None,
-            "binaries/linux/x86_64/grdr-daemon/1.0.0",
-            binary_payload,
-            None,
+            &TargetArtifact {
+                path: "binaries/linux/x86_64/grdr-daemon/1.0.0",
+                bytes: binary_payload,
+                dsse: None,
+            },
             now,
         )
         .expect_err("deployment root must not authorize binary");
@@ -371,9 +378,11 @@ fn dual_root_separates_binaries_from_deployment_policy() {
                 &dep_snap,
                 &dep_targets,
                 None,
-                "policy/org/layer-1",
-                policy_bytes,
-                Some(&dep_dsse),
+                &TargetArtifact {
+                    path: "policy/org/layer-1",
+                    bytes: policy_bytes,
+                    dsse: Some(&dep_dsse),
+                },
                 now,
             )
             .is_ok()
@@ -739,9 +748,11 @@ fn rejects_role_confusion_dsse_mismatch_snapshot_len_airgap_traversal_and_stagin
             &proj_snap,
             &proj_bins,
             None,
-            "binaries/linux/x86_64/grdr-daemon/1.0.0",
-            b"bin-v1",
-            Some(&unrelated_dsse),
+            &TargetArtifact {
+                path: "binaries/linux/x86_64/grdr-daemon/1.0.0",
+                bytes: b"bin-v1",
+                dsse: Some(&unrelated_dsse),
+            },
             now,
         ),
         Err(UpdateError::MixAndMatchDetected(_))
@@ -794,9 +805,11 @@ fn rejects_role_confusion_dsse_mismatch_snapshot_len_airgap_traversal_and_stagin
             &layer_snap,
             &proj_layer_meta,
             None,
-            "policy/org/evil",
-            b"{}",
-            None,
+            &TargetArtifact {
+                path: "policy/org/evil",
+                bytes: b"{}",
+                dsse: None,
+            },
             now,
         ),
         Err(UpdateError::UnauthorizedRoot(_))
@@ -849,9 +862,11 @@ fn rejects_role_confusion_dsse_mismatch_snapshot_len_airgap_traversal_and_stagin
             &ts_role_snap,
             &ts_role_meta,
             None,
-            "content/detection/spoof",
-            b"rule",
-            None,
+            &TargetArtifact {
+                path: "content/detection/spoof",
+                bytes: b"rule",
+                dsse: None,
+            },
             now,
         ),
         Err(UpdateError::UnauthorizedRoot(_))
@@ -960,9 +975,11 @@ fn rejects_role_confusion_dsse_mismatch_snapshot_len_airgap_traversal_and_stagin
             &del_snap_v2,
             &del_v2,
             None,
-            "packs/policy/base.json",
-            b"{}",
-            None,
+            &TargetArtifact {
+                path: "packs/policy/base.json",
+                bytes: b"{}",
+                dsse: None,
+            },
             now,
         )
         .expect("delegated content v2 ok");
@@ -999,9 +1016,11 @@ fn rejects_role_confusion_dsse_mismatch_snapshot_len_airgap_traversal_and_stagin
             &del_snap_v1_bad_roll,
             &del_v1,
             None,
-            "packs/policy/base.json",
-            b"{}",
-            None,
+            &TargetArtifact {
+                path: "packs/policy/base.json",
+                bytes: b"{}",
+                dsse: None,
+            },
             now,
         ),
         Err(UpdateError::RollbackDetected { .. })
@@ -1012,9 +1031,11 @@ fn rejects_role_confusion_dsse_mismatch_snapshot_len_airgap_traversal_and_stagin
             &del_snap_v2,
             &del_v2,
             None,
-            "packs/policy/base.json",
-            b"{}",
-            None,
+            &TargetArtifact {
+                path: "packs/policy/base.json",
+                bytes: b"{}",
+                dsse: None,
+            },
             ts(expires.as_second().saturating_add(1)),
         ),
         Err(UpdateError::MetadataExpired { .. })
@@ -1075,5 +1096,70 @@ fn rejects_role_confusion_dsse_mismatch_snapshot_len_airgap_traversal_and_stagin
             failed_slot: UpdateSlot::SlotB,
             ..
         }
+    ));
+}
+
+#[test]
+fn root_rotation_with_new_timestamp_keys_recovers_from_a_fast_forward_attack() {
+    let now = ts(1_760_000_000);
+    let expires = ts(now.as_second().saturating_add(86_400 * 365));
+    let release_signer = SigningKeypair::generate().expect("release");
+    let rebuilder = SigningKeypair::generate().expect("rebuilder");
+    let mut trust = UpdateTrust::new(
+        build_project_root(&release_signer, &rebuilder, 1, expires),
+        now,
+    )
+    .expect("trust");
+
+    let (ts_v99, snap_v99, targets_v99, bins_v99) =
+        build_project_chain_with_keys(&release_signer, &rebuilder, expires, 99, b"bin-v99");
+    trust
+        .verify_project_chain(&ts_v99, &snap_v99, &targets_v99, Some(&bins_v99), None, now)
+        .expect("fast-forwarded chain is accepted before the key is rotated");
+
+    let next_release = SigningKeypair::generate().expect("next release");
+    let next_rebuilder = SigningKeypair::generate().expect("next rebuilder");
+    let next_root = sign_metadata(
+        build_project_root(&next_release, &next_rebuilder, 2, expires).signed,
+        &[&release_signer, &rebuilder, &next_release, &next_rebuilder],
+    )
+    .expect("cross-signed root");
+    trust
+        .rotate_root(TufRootKind::Project, next_root, now)
+        .expect("rotation");
+
+    let (ts_v2, snap_v2, targets_v2, bins_v2) =
+        build_project_chain_with_keys(&next_release, &next_rebuilder, expires, 2, b"bin-v2");
+    trust
+        .verify_project_chain(&ts_v2, &snap_v2, &targets_v2, Some(&bins_v2), None, now)
+        .expect("lower versions signed by the new keys are accepted after rotation");
+}
+
+#[test]
+fn root_rotation_keeping_the_signing_keys_keeps_the_rollback_watermarks() {
+    let now = ts(1_760_000_000);
+    let expires = ts(now.as_second().saturating_add(86_400 * 365));
+    let release_signer = SigningKeypair::generate().expect("release");
+    let rebuilder = SigningKeypair::generate().expect("rebuilder");
+    let mut trust = UpdateTrust::new(
+        build_project_root(&release_signer, &rebuilder, 1, expires),
+        now,
+    )
+    .expect("trust");
+    let (ts_v9, snap_v9, targets_v9, bins_v9) =
+        build_project_chain_with_keys(&release_signer, &rebuilder, expires, 9, b"bin-v9");
+    trust
+        .verify_project_chain(&ts_v9, &snap_v9, &targets_v9, Some(&bins_v9), None, now)
+        .expect("v9");
+
+    let same_keys_v2 = build_project_root(&release_signer, &rebuilder, 2, expires);
+    trust
+        .rotate_root(TufRootKind::Project, same_keys_v2, now)
+        .expect("rotation without key change");
+    let (ts_v3, snap_v3, targets_v3, bins_v3) =
+        build_project_chain_with_keys(&release_signer, &rebuilder, expires, 3, b"bin-v3");
+    assert!(matches!(
+        trust.verify_project_chain(&ts_v3, &snap_v3, &targets_v3, Some(&bins_v3), None, now),
+        Err(UpdateError::RollbackDetected { .. })
     ));
 }

@@ -181,7 +181,7 @@ impl<'a> JsonScanner<'a> {
     fn parse_primitive(&mut self, first: u8) -> Result<(), ProtoError> {
         match first {
             b'"' => {
-                let _ = self.parse_string()?;
+                drop(self.parse_string()?);
                 Ok(())
             }
             b't' => self.expect_literal(b"true"),

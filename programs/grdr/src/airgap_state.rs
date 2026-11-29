@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::airgap::AirgapCliError;
 use crate::airgap_bundle::root_fingerprint;
+use crate::airgap_limits::airgap_limits;
 use crate::airgap_verify::{ParsedTarBundle, read_root_metadata_file};
 use crate::fs_safe::{
     atomic_write_bytes, ensure_safe_dir_all, read_bounded_regular,
@@ -24,7 +25,6 @@ const PINNED_ROOT_FILE: &str = "project-root.json";
 const WATERMARKS_FILE: &str = "airgap-watermarks.json";
 const INSTALLED_MANIFEST_FILE: &str = "installed-manifest.sha256";
 const STATE_YANKS_FILE: &str = "yanks.json";
-const MAX_STATE_JSON_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AirgapStateWatermarks {
@@ -84,6 +84,13 @@ pub fn resolve_and_persist_trust_anchor(
         }
     } else {
         let initial = if let Some(root_path) = override_root {
+            if expected_fingerprint.is_none() {
+                return Err(UpdateError::UnauthorizedRoot(
+                    "bootstrapping from --root requires --expected-fingerprint (print it with --print-root and confirm it out of band)"
+                        .into(),
+                )
+                .into());
+            }
             read_root_metadata_file(root_path)?
         } else {
             let Some(expected_fp) = expected_fingerprint else {
@@ -208,7 +215,7 @@ pub fn check_and_update_watermarks(
     let candidate_ver = parse_bundle_semver(&outcome.bundle_version)?;
     let wm_path = state_dir.join(WATERMARKS_FILE);
     if fs::symlink_metadata(&wm_path).is_ok() {
-        let raw = read_bounded_regular(&wm_path, MAX_STATE_JSON_BYTES)
+        let raw = read_bounded_regular(&wm_path, airgap_limits()?.max_state_json_bytes)
             .map_err(|e| io_err(&wm_path, &e.to_string()))?;
         let prev: AirgapStateWatermarks = serde_json::from_slice(&raw)
             .map_err(|e| UpdateError::MalformedMetadata(format!("invalid watermarks: {e}")))?;
@@ -266,6 +273,38 @@ pub fn check_and_update_watermarks(
     Ok(())
 }
 
+pub fn checked_now(state_dir: Option<&Path>) -> Result<Timestamp, AirgapCliError> {
+    let now = Timestamp::now();
+    let Some(dir) = state_dir else {
+        return Ok(now);
+    };
+    let wm_path = dir.join(WATERMARKS_FILE);
+    if fs::symlink_metadata(&wm_path).is_err() {
+        return Ok(now);
+    }
+    let raw = read_bounded_regular(&wm_path, airgap_limits()?.max_state_json_bytes)
+        .map_err(|e| io_err(&wm_path, &e.to_string()))?;
+    let previous: AirgapStateWatermarks = serde_json::from_slice(&raw)
+        .map_err(|e| UpdateError::MalformedMetadata(format!("invalid watermarks: {e}")))?;
+    if now < previous.last_bundle_created_at {
+        return Err(AirgapCliError::InvalidInput(format!(
+            "GRDR-AIRGAP-0005: system clock {now} is earlier than the last imported bundle ({}); fix the clock before importing",
+            previous.last_bundle_created_at
+        )));
+    }
+    Ok(now)
+}
+
+pub fn read_installed_manifest_sha(state_dir: &Path) -> Option<String> {
+    let path = state_dir.join(INSTALLED_MANIFEST_FILE);
+    if !path.is_file() {
+        return None;
+    }
+    let max = airgap_limits().ok()?.max_installed_manifest_bytes;
+    let bytes = read_bounded_regular(&path, max).ok()?;
+    String::from_utf8(bytes).ok().map(|s| s.trim().to_owned())
+}
+
 pub fn load_yanks_for_verify(
     state_dir: Option<&Path>,
     yanks_file: Option<&Path>,
@@ -284,7 +323,7 @@ pub fn load_yanks_for_verify(
 }
 
 fn read_yanks_file(path: &Path) -> Result<Vec<YankRecord>, AirgapCliError> {
-    let raw = read_bounded_regular(path, MAX_STATE_JSON_BYTES)
+    let raw = read_bounded_regular(path, airgap_limits()?.max_state_json_bytes)
         .map_err(|e| io_err(path, &e.to_string()))?;
     serde_json::from_slice(&raw)
         .map_err(|e| UpdateError::MalformedMetadata(format!("invalid yanks JSON: {e}")).into())

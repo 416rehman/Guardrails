@@ -14,9 +14,13 @@ fn grdr_bin() -> &'static str {
 }
 
 fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .map_or_else(
+            || PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            Path::to_path_buf,
+        )
 }
 
 fn run_cli(args: &[&str], workdir: &Path) -> Result<Output, Box<dyn Error>> {
@@ -134,15 +138,130 @@ fn verify_egress_cli_flow() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+const BUILD_TIME: &str = "2026-11-01T00:00:00Z";
+
+struct CeremonyFiles {
+    root: PathBuf,
+    fingerprint: String,
+    release_signer_key: PathBuf,
+    rebuilder_key: PathBuf,
+    ops_key: PathBuf,
+}
+
+fn ceremony_step(dir: &Path, args: &[&str]) -> Result<Output, Box<dyn Error>> {
+    let mut full = vec!["server", "keys", "init", "--ceremony"];
+    full.extend_from_slice(args);
+    let out = run_cli(&full, dir)?;
+    check(out.status.success(), &String::from_utf8_lossy(&out.stderr))?;
+    Ok(out)
+}
+
+/// Runs the project ceremony through the CLI with one key directory per custodian environment.
+fn run_project_ceremony(dir: &Path) -> Result<CeremonyFiles, Box<dyn Error>> {
+    let work = dir.join("ceremony");
+    let roles = [
+        ("release-signer", "env-release-signer"),
+        ("rebuilder", "env-rebuilder"),
+        ("release-ops", "env-release-ops"),
+    ];
+    for (role, env) in roles {
+        let keys = work.join(format!("envs/{env}/keys"));
+        let out = work.join(format!("contributions/{role}.json"));
+        ceremony_step(
+            dir,
+            &[
+                "--phase",
+                "contribute",
+                "--kind",
+                "project",
+                "--ceremony-id",
+                "cli-e2e",
+                "--role",
+                role,
+                "--environment",
+                env,
+                "--key-dir",
+                p_str(&keys)?,
+                "--out",
+                p_str(&out)?,
+            ],
+        )?;
+    }
+    let draft = work.join("root.draft.json");
+    let mut draft_args = vec![
+        "--phase",
+        "draft",
+        "--kind",
+        "project",
+        "--ceremony-id",
+        "cli-e2e",
+    ];
+    let contributions: Vec<PathBuf> = roles
+        .iter()
+        .map(|(role, _)| work.join(format!("contributions/{role}.json")))
+        .collect();
+    for c in &contributions {
+        draft_args.push("--contribution");
+        draft_args.push(p_str(c)?);
+    }
+    draft_args.extend(["--out", p_str(&draft)?]);
+    ceremony_step(dir, &draft_args)?;
+
+    let mut signatures = Vec::new();
+    for (role, env) in &roles[..2] {
+        let keys = work.join(format!("envs/{env}/keys"));
+        let out = work.join(format!("signatures/{role}.json"));
+        ceremony_step(
+            dir,
+            &[
+                "--phase",
+                "sign",
+                "--role",
+                role,
+                "--key-dir",
+                p_str(&keys)?,
+                "--draft",
+                p_str(&draft)?,
+                "--out",
+                p_str(&out)?,
+            ],
+        )?;
+        signatures.push(out);
+    }
+    let out_dir = work.join("out");
+    let mut combine = vec!["--phase", "combine", "--draft", p_str(&draft)?];
+    for sig in &signatures {
+        combine.push("--signature");
+        combine.push(p_str(sig)?);
+    }
+    combine.extend(["--out-dir", p_str(&out_dir)?, "--json"]);
+    let out = ceremony_step(dir, &combine)?;
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    let fingerprint = doc
+        .get("root_fingerprint")
+        .and_then(|v| v.as_str())
+        .ok_or("ceremony printed no fingerprint")?
+        .to_owned();
+    Ok(CeremonyFiles {
+        root: out_dir.join("1.root.json"),
+        fingerprint,
+        release_signer_key: work.join("envs/env-release-signer/keys/release-signer.key"),
+        rebuilder_key: work.join("envs/env-rebuilder/keys/rebuilder.key"),
+        ops_key: work.join("envs/env-release-ops/keys/release-ops.key"),
+    })
+}
+
 fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
     let dir = std::env::temp_dir().join(format!("grdr-cli-e2e-{}", uuid::Uuid::now_v7().simple()));
     fs::create_dir_all(&dir)?;
     let packs_dir = repo_root().join("packs");
-    let keys_dir = dir.join("keys");
     let tar_path = dir.join("grdr-airgap-0.1.0.tar");
 
-    // Without --key-dir or --ephemeral-dev-keys, build refuses.
-    let no_keys = run_cli(
+    let ceremony = run_project_ceremony(&dir)?;
+    let tar_manifest = format!("{}.manifest.json", p_str(&tar_path)?);
+
+    // Without --project-root, build only stages the manifest and writes no bundle.
+    let staged = run_cli(
         &[
             "airgap",
             "build",
@@ -150,58 +269,109 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
             p_str(&packs_dir)?,
             "--out",
             p_str(&tar_path)?,
+            "--created-at",
+            BUILD_TIME,
             "--json",
         ],
         &dir,
     )?;
     check(
-        !no_keys.status.success(),
-        "build without --key-dir must fail",
+        staged.status.success(),
+        &String::from_utf8_lossy(&staged.stderr),
+    )?;
+    let staged_doc: serde_json::Value = serde_json::from_slice(&staged.stdout)?;
+    let staged_sha = staged_doc
+        .get("manifest_sha256")
+        .and_then(|v| v.as_str())
+        .ok_or("staging printed no manifest digest")?
+        .to_owned();
+    check(
+        !tar_path.exists() && Path::new(&tar_manifest).is_file(),
+        "staging must write the manifest and no bundle",
     )?;
 
-    // Empty --key-dir without existing keys or --ephemeral-dev-keys refuses.
-    fs::create_dir_all(&keys_dir)?;
-    let empty_keys_build = run_cli(
-        &[
-            "airgap",
-            "build",
-            "--packs-dir",
-            p_str(&packs_dir)?,
-            "--key-dir",
-            p_str(&keys_dir)?,
-            "--out",
-            p_str(&tar_path)?,
-            "--json",
-        ],
-        &dir,
-    )?;
-    check(
-        !empty_keys_build.status.success(),
-        "build with empty --key-dir without --ephemeral-dev-keys must fail",
-    )?;
-    check(
-        String::from_utf8_lossy(&empty_keys_build.stderr).contains("GRDR-AIRGAP-0003"),
-        &format!(
-            "expected GRDR-AIRGAP-0003 on empty --key-dir, got: {}",
-            String::from_utf8_lossy(&empty_keys_build.stderr)
-        ),
-    )?;
+    // Each custodian signs the staged manifest with its own key.
+    let mut signatures = Vec::new();
+    for (name, key) in [
+        ("release-signer", &ceremony.release_signer_key),
+        ("rebuilder", &ceremony.rebuilder_key),
+    ] {
+        let out = dir.join(format!("{name}.manifest-signature.json"));
+        let sign = run_cli(
+            &[
+                "airgap",
+                "sign-manifest",
+                "--manifest",
+                &tar_manifest,
+                "--expected-manifest-sha256",
+                &staged_sha,
+                "--key",
+                p_str(key)?,
+                "--out",
+                p_str(&out)?,
+            ],
+            &dir,
+        )?;
+        check(
+            sign.status.success(),
+            &String::from_utf8_lossy(&sign.stderr),
+        )?;
+        signatures.push(out);
+    }
 
-    let build = run_cli(
-        &[
-            "airgap",
-            "build",
-            "--packs-dir",
-            p_str(&packs_dir)?,
-            "--key-dir",
-            p_str(&keys_dir)?,
-            "--ephemeral-dev-keys",
-            "--out",
-            p_str(&tar_path)?,
-            "--json",
-        ],
-        &dir,
+    let assemble_args =
+        |fingerprint: &str, sigs: &[PathBuf]| -> Result<Vec<String>, Box<dyn Error>> {
+            let mut args: Vec<String> = [
+                "airgap",
+                "build",
+                "--packs-dir",
+                p_str(&packs_dir)?,
+                "--out",
+                p_str(&tar_path)?,
+                "--created-at",
+                BUILD_TIME,
+                "--project-root",
+                p_str(&ceremony.root)?,
+                "--expected-root-fingerprint",
+                fingerprint,
+                "--ops-key",
+                p_str(&ceremony.ops_key)?,
+                "--json",
+            ]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+            for sig in sigs {
+                args.push("--manifest-signature".into());
+                args.push(p_str(sig)?.to_owned());
+            }
+            Ok(args)
+        };
+    let run_assemble = |fingerprint: &str, sigs: &[PathBuf]| -> Result<Output, Box<dyn Error>> {
+        let args = assemble_args(fingerprint, sigs)?;
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        run_cli(&refs, &dir)
+    };
+    check(
+        !run_assemble("fp_not_the_ceremony_root", &signatures)?
+            .status
+            .success(),
+        "assembling against another root fingerprint must fail",
     )?;
+    check(
+        !run_assemble(
+            &ceremony.fingerprint,
+            signatures.get(..1).ok_or("missing signature")?,
+        )?
+        .status
+        .success(),
+        "one custodian signature must not meet the 2-of-2 threshold",
+    )?;
+    check(
+        !tar_path.exists(),
+        "a refused assembly must leave no bundle behind",
+    )?;
+    let build = run_assemble(&ceremony.fingerprint, &signatures)?;
     check(
         build.status.success(),
         &String::from_utf8_lossy(&build.stderr),
@@ -212,6 +382,10 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
         .and_then(|v| v.as_str())
         .ok_or("missing root_fingerprint")?
         .to_owned();
+    check(
+        fp == ceremony.fingerprint,
+        "the bundle must carry the ceremony root, not a new one",
+    )?;
     let manifest_sha = build_doc
         .get("manifest_sha256")
         .and_then(|v| v.as_str())
@@ -601,6 +775,270 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn verify_site_command_tree_cli_flow() -> Result<(), Box<dyn Error>> {
+    let dir = std::env::temp_dir().join(format!("grdr-cli-site-{}", uuid::Uuid::now_v7().simple()));
+    fs::create_dir_all(&dir)?;
+
+    let without_flag = run_cli(
+        &[
+            "server",
+            "keys",
+            "init",
+            "--phase",
+            "contribute",
+            "--kind",
+            "deployment",
+        ],
+        &dir,
+    )?;
+    check(
+        !without_flag.status.success()
+            && String::from_utf8_lossy(&without_flag.stderr).contains("--ceremony"),
+        "keys init without --ceremony must refuse and name the flag",
+    )?;
+
+    let project_dir = dir.join("project-ceremony");
+    let roles = [
+        ("release-signer", "ci-release-signer"),
+        ("rebuilder", "ci-rebuilder"),
+        ("release-ops", "ops-host"),
+    ];
+    for (role, env) in roles {
+        let key_dir = project_dir.join(format!("envs/{env}/keys"));
+        let out = project_dir.join(format!("contributions/{role}.json"));
+        let contribute = run_cli(
+            &[
+                "server",
+                "keys",
+                "init",
+                "--ceremony",
+                "--phase",
+                "contribute",
+                "--kind",
+                "project",
+                "--ceremony-id",
+                "cli-project",
+                "--role",
+                role,
+                "--environment",
+                env,
+                "--key-dir",
+                p_str(&key_dir)?,
+                "--out",
+                p_str(&out)?,
+            ],
+            &dir,
+        )?;
+        check(
+            contribute.status.success(),
+            &String::from_utf8_lossy(&contribute.stderr),
+        )?;
+    }
+    check(
+        !project_dir
+            .join("envs/ci-release-signer/keys/rebuilder.key")
+            .exists()
+            && !project_dir
+                .join("envs/ci-rebuilder/keys/release-signer.key")
+                .exists(),
+        "each environment must hold only its own private key",
+    )?;
+
+    let draft = project_dir.join("root.draft.json");
+    let draft_run = run_cli(
+        &[
+            "server",
+            "keys",
+            "init",
+            "--ceremony",
+            "--phase",
+            "draft",
+            "--kind",
+            "project",
+            "--ceremony-id",
+            "cli-project",
+            "--contribution",
+            p_str(&project_dir.join("contributions/release-signer.json"))?,
+            "--contribution",
+            p_str(&project_dir.join("contributions/rebuilder.json"))?,
+            "--contribution",
+            p_str(&project_dir.join("contributions/release-ops.json"))?,
+            "--out",
+            p_str(&draft)?,
+        ],
+        &dir,
+    )?;
+    check(
+        draft_run.status.success(),
+        &String::from_utf8_lossy(&draft_run.stderr),
+    )?;
+
+    for (role, env) in &roles[..2] {
+        let key_dir = project_dir.join(format!("envs/{env}/keys"));
+        let out = project_dir.join(format!("signatures/{role}.json"));
+        let sign = run_cli(
+            &[
+                "server",
+                "keys",
+                "init",
+                "--ceremony",
+                "--phase",
+                "sign",
+                "--role",
+                role,
+                "--key-dir",
+                p_str(&key_dir)?,
+                "--draft",
+                p_str(&draft)?,
+                "--out",
+                p_str(&out)?,
+            ],
+            &dir,
+        )?;
+        check(
+            sign.status.success(),
+            &String::from_utf8_lossy(&sign.stderr),
+        )?;
+    }
+
+    let one_signature = run_cli(
+        &[
+            "server",
+            "keys",
+            "init",
+            "--ceremony",
+            "--phase",
+            "combine",
+            "--draft",
+            p_str(&draft)?,
+            "--signature",
+            p_str(&project_dir.join("signatures/release-signer.json"))?,
+            "--out-dir",
+            p_str(&project_dir.join("rejected"))?,
+        ],
+        &dir,
+    )?;
+    check(
+        !one_signature.status.success(),
+        "one environment alone must not complete the 2-of-2 root",
+    )?;
+
+    let combine = run_cli(
+        &[
+            "server",
+            "keys",
+            "init",
+            "--ceremony",
+            "--phase",
+            "combine",
+            "--draft",
+            p_str(&draft)?,
+            "--signature",
+            p_str(&project_dir.join("signatures/release-signer.json"))?,
+            "--signature",
+            p_str(&project_dir.join("signatures/rebuilder.json"))?,
+            "--out-dir",
+            p_str(&project_dir.join("out"))?,
+            "--json",
+        ],
+        &dir,
+    )?;
+    check(
+        combine.status.success(),
+        &String::from_utf8_lossy(&combine.stderr),
+    )?;
+    let doc: serde_json::Value = serde_json::from_slice(&combine.stdout)?;
+    check(
+        doc.get("root_fingerprint")
+            .and_then(|v| v.as_str())
+            .is_some_and(|fp| fp.starts_with("fp_")),
+        "combine must print the root fingerprint",
+    )?;
+    check(
+        project_dir.join("out/1.root.json").is_file()
+            && project_dir.join("out/ceremony-transcript.json").is_file(),
+        "combine must write the root and the transcript",
+    )?;
+
+    let missing_origin = run_cli(
+        &[
+            "server",
+            "mirror",
+            "sync",
+            "--from",
+            p_str(&dir.join("no-origin"))?,
+            "--mirror-dir",
+            p_str(&dir.join("mirror"))?,
+            "--root",
+            p_str(&project_dir.join("out/1.root.json"))?,
+            "--expected-root-fingerprint",
+            doc.get("root_fingerprint")
+                .and_then(|v| v.as_str())
+                .ok_or("missing fingerprint")?,
+        ],
+        &dir,
+    )?;
+    let unpinned = run_cli(
+        &[
+            "server",
+            "mirror",
+            "sync",
+            "--from",
+            p_str(&dir.join("no-origin"))?,
+            "--mirror-dir",
+            p_str(&dir.join("mirror-unpinned"))?,
+            "--root",
+            p_str(&project_dir.join("out/1.root.json"))?,
+        ],
+        &dir,
+    )?;
+    check(
+        !unpinned.status.success()
+            && String::from_utf8_lossy(&unpinned.stderr).contains("--expected-root-fingerprint"),
+        "bootstrapping a mirror from --root must demand the fingerprint",
+    )?;
+    check(
+        !missing_origin.status.success()
+            && String::from_utf8_lossy(&missing_origin.stderr)
+                .contains("not found at mirror origin"),
+        "mirror sync from an empty origin must fail naming the missing metadata",
+    )?;
+
+    for relocated in [
+        ["airgap", "server-import"],
+        ["airgap", "mirror-sync"],
+        ["airgap", "mirror-export"],
+        ["airgap", "mirror-vouch"],
+        ["airgap", "keys-ceremony"],
+        ["airgap", "verify-artefact"],
+    ] {
+        let old = run_cli(&relocated, &dir)?;
+        check(
+            !old.status.success()
+                && String::from_utf8_lossy(&old.stderr).contains("unrecognized subcommand"),
+            &format!("`grdr {}` must be gone", relocated.join(" ")),
+        )?;
+    }
+
+    for help in [
+        &["verify-artefact", "--help"][..],
+        &["update", "import", "--help"][..],
+        &["server", "airgap", "import", "--help"][..],
+        &["server", "mirror", "sync", "--help"][..],
+        &["server", "mirror", "export", "--help"][..],
+        &["server", "mirror", "vouch", "--help"][..],
+    ] {
+        let out = run_cli(help, &dir)?;
+        check(
+            out.status.success(),
+            &format!("`grdr {}` must be wired", help.join(" ")),
+        )?;
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
 #[test]
 fn cli_egress_isolated_and_server_egress_enforce_allow_list() {
     let res = verify_egress_cli_flow();
@@ -611,4 +1049,10 @@ fn cli_egress_isolated_and_server_egress_enforce_allow_list() {
 fn cli_airgap_support_bundle_comply_and_enrol_end_to_end() {
     let res = verify_end_to_end_ops_cli_flow();
     assert!(res.is_ok(), "end-to-end ops cli flow failed: {res:?}");
+}
+
+#[test]
+fn cli_site_commands_use_the_design_names() {
+    let res = verify_site_command_tree_cli_flow();
+    assert!(res.is_ok(), "site command tree cli flow failed: {res:?}");
 }

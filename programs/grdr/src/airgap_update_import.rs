@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+//! `grdr update import <source>`: one verified path for a bundle, a mirror export archive or a
+//! directory, and the refusal of a release that an imported signed `rollout.json` halts.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::Args;
+use grdr_update::{
+    ReleasePublishStatus, RootMetadata, SignedMetadata, SignedRolloutPlan, SnapshotMetadata,
+    UpdateError, UpdateTrust,
+};
+use jiff::Timestamp;
+
+use crate::airgap::airgap_cli_args::print_json_pretty;
+use crate::airgap::airgap_import::{
+    ImportOptions, ServerAirgapImportArgs, handle_server_airgap_import,
+};
+use crate::airgap::airgap_mirror::{MirrorSyncArgs, parse_json_signed, run_mirror_sync};
+use crate::airgap::{AirgapCliError, exit_code_of};
+use crate::airgap_limits::airgap_limits;
+use crate::fs_safe::read_bounded_regular;
+use crate::tar_archive::read_tar_file;
+
+#[derive(Debug, Clone, Args)]
+pub struct UpdateImportArgs {
+    /// A bundle (`.tar` or `.parts.json`), a mirror export archive, or a directory holding either.
+    pub source: PathBuf,
+    #[command(flatten)]
+    pub options: ImportOptions,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportSource {
+    Bundle(PathBuf),
+    Mirror(PathBuf),
+}
+
+pub fn classify_source(source: &Path) -> Result<ImportSource, AirgapCliError> {
+    let meta = std::fs::symlink_metadata(source).map_err(|e| io_err(source, &e.to_string()))?;
+    if meta.file_type().is_symlink() {
+        return Err(io_err(source, "symlinks are refused as import sources"));
+    }
+    if meta.is_dir() {
+        return classify_directory(source);
+    }
+    if source.to_string_lossy().ends_with(".parts.json") {
+        return Ok(ImportSource::Bundle(source.to_path_buf()));
+    }
+    let entries = read_tar_file(source).map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
+    let has = |name: &str| entries.iter().any(|entry| entry.path == name);
+    if has("meta/airgap-manifest.json") {
+        Ok(ImportSource::Bundle(source.to_path_buf()))
+    } else if has("tuf/timestamp.json") {
+        Ok(ImportSource::Mirror(source.to_path_buf()))
+    } else {
+        Err(AirgapCliError::InvalidInput(format!(
+            "`{}` is neither an air-gap bundle nor a mirror export",
+            source.display()
+        )))
+    }
+}
+
+fn classify_directory(dir: &Path) -> Result<ImportSource, AirgapCliError> {
+    if dir.join("tuf/timestamp.json").is_file() {
+        return Ok(ImportSource::Mirror(dir.to_path_buf()));
+    }
+    let mut candidates = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| io_err(dir, &e.to_string()))? {
+        let path = entry.map_err(|e| io_err(dir, &e.to_string()))?.path();
+        let name = path.to_string_lossy();
+        if path.is_file() && (name.ends_with(".parts.json") || name.ends_with(".tar")) {
+            candidates.push(path);
+        }
+    }
+    match candidates.as_slice() {
+        [only] => Ok(ImportSource::Bundle(only.clone())),
+        [] => Err(AirgapCliError::InvalidInput(format!(
+            "`{}` holds no bundle and no mirror tree (tuf/timestamp.json)",
+            dir.display()
+        ))),
+        _ => Err(AirgapCliError::InvalidInput(format!(
+            "`{}` holds several bundles; name one",
+            dir.display()
+        ))),
+    }
+}
+
+pub fn handle_update_import(args: UpdateImportArgs) -> ExitCode {
+    exit_code_of(run_update_import(args))
+}
+
+fn run_update_import(args: UpdateImportArgs) -> Result<ExitCode, AirgapCliError> {
+    match classify_source(&args.source)? {
+        ImportSource::Bundle(bundle) => Ok(handle_server_airgap_import(ServerAirgapImportArgs {
+            bundle,
+            options: args.options,
+        })),
+        ImportSource::Mirror(from) => {
+            let options = args.options;
+            let mirror_dir = options.mirror_dir.ok_or_else(|| {
+                AirgapCliError::InvalidInput("importing a mirror export needs --mirror-dir".into())
+            })?;
+            let summary = run_mirror_sync(&MirrorSyncArgs {
+                from: from.display().to_string(),
+                http_timeout_secs: None,
+                mirror_dir,
+                root: options.root,
+                expected_root_fingerprint: options.expected_fingerprint,
+                deployment_root: options.deployment_root,
+                freshness: None,
+                platforms: Vec::new(),
+                all: true,
+                json: options.json,
+            })?;
+            if options.json {
+                print_json_pretty(&summary)?;
+            } else {
+                println!(
+                    "Mirror import: synced={} cache_hits={} converged={}",
+                    summary.synced_files,
+                    summary.cache_hits_immutable,
+                    summary.active_snapshot_committed
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+/// A bundle's release id in a signed `rollout.json` is `<bundle_id>@<bundle_version>`.
+/// Refuses a bundle whose release the mirror's `rollout.json` has halted or withdrawn. The plan is
+/// verified with the import's resolved trust root and the mirror's snapshot, never with a root the
+/// mirror supplies; a mirror without a committed `tuf/root.json` is refused, and only a missing
+/// `rollout.json` means "no plan".
+pub fn refuse_halted_release(
+    mirror_dir: &Path,
+    bundle_id: &str,
+    bundle_version: &str,
+    trusted_root: &SignedMetadata<RootMetadata>,
+    now: Timestamp,
+) -> Result<(), AirgapCliError> {
+    let committed_root = mirror_dir.join("tuf/root.json");
+    if !committed_root.is_file() {
+        return Err(io_err(
+            &committed_root,
+            "the mirror has no committed tuf/root.json; run `grdr server mirror sync` first",
+        ));
+    }
+    let rollout_path = mirror_dir.join("tuf/rollout.json");
+    match std::fs::symlink_metadata(&rollout_path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(io_err(&rollout_path, &e.to_string())),
+    }
+    let max = airgap_limits()?.max_mirror_json_bytes;
+    let read =
+        |path: &Path| read_bounded_regular(path, max).map_err(|e| io_err(path, &e.to_string()));
+    let plan: SignedMetadata<SignedRolloutPlan> =
+        parse_json_signed(&read(&rollout_path)?, "mirror rollout")?;
+    let snapshot: SignedMetadata<SnapshotMetadata> = parse_json_signed(
+        &read(&mirror_dir.join("tuf/snapshot.json"))?,
+        "mirror snapshot",
+    )?;
+    UpdateTrust::new(trusted_root.clone(), now)?.verify_rollout_plan(&plan, &snapshot)?;
+    let release = format!("{bundle_id}@{bundle_version}");
+    let stopped = matches!(
+        plan.signed.publish_status,
+        ReleasePublishStatus::Halted | ReleasePublishStatus::Withdrawn
+    );
+    if stopped && plan.signed.release_id == release {
+        return Err(UpdateError::HaltedRelease(format!(
+            "release {release} is {:?} by the imported rollout plan",
+            plan.signed.publish_status
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+fn io_err(path: &Path, detail: &str) -> AirgapCliError {
+    AirgapCliError::Io {
+        path: path.display().to_string(),
+        detail: detail.to_owned(),
+    }
+}
+
+#[cfg(test)]
+#[path = "airgap_update_import_tests.rs"]
+mod tests;

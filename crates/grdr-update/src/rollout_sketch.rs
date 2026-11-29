@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::UpdateError;
+use crate::updater_limits::updater_limits;
 
 pub const BPS_DENOM: u32 = 10_000;
-pub const DDSKETCH_MAX_BUCKETS: usize = 512;
 pub const DDSKETCH_MAX_BUCKET_INDEX: i32 = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,7 +118,9 @@ impl LatencyDdSketch {
 
     pub fn record_us(&mut self, value_us: u64) -> Result<(), UpdateError> {
         let bucket = ddsketch_bucket_index(value_us);
-        if !self.buckets.contains_key(&bucket) && self.buckets.len() >= DDSKETCH_MAX_BUCKETS {
+        if !self.buckets.contains_key(&bucket)
+            && self.buckets.len() >= updater_limits()?.ddsketch_max_buckets
+        {
             return Err(UpdateError::MalformedMetadata(
                 "DDSketch bucket cap exceeded".into(),
             ));
@@ -132,7 +134,7 @@ impl LatencyDdSketch {
     }
 
     pub fn validate(&self) -> Result<(), UpdateError> {
-        if self.buckets.len() > DDSKETCH_MAX_BUCKETS {
+        if self.buckets.len() > updater_limits()?.ddsketch_max_buckets {
             return Err(UpdateError::MalformedMetadata(
                 "DDSketch bucket count exceeds cap".into(),
             ));
@@ -164,7 +166,9 @@ impl LatencyDdSketch {
             return Ok(());
         }
         for (&bucket, &count) in &other.buckets {
-            if !self.buckets.contains_key(&bucket) && self.buckets.len() >= DDSKETCH_MAX_BUCKETS {
+            if !self.buckets.contains_key(&bucket)
+                && self.buckets.len() >= updater_limits()?.ddsketch_max_buckets
+            {
                 return Err(UpdateError::MalformedMetadata(
                     "DDSketch merge exceeded bucket cap".into(),
                 ));

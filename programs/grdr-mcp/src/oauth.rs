@@ -218,7 +218,7 @@ pub fn parse_rfc9728_metadata(
         ));
     }
     for authz in &meta.authorization_servers {
-        let _ = normalize_origin_url(authz, allow_loopback_http)?;
+        drop(normalize_origin_url(authz, allow_loopback_http)?);
     }
     Ok(meta)
 }

@@ -12,16 +12,17 @@ use std::path::PathBuf;
 use grdr_crypto::load_or_create_keypair;
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_update::{
-    DsseEnvelope, DsseLimits, FreshnessStatement, PackKind, RootMetadata, SignedMetadata,
-    SnapshotMetadata, TargetsMetadata, TimestampMetadata, TufRootKind, UpdateSlot,
+    DsseEnvelope, FreshnessStatement, PackKind, RootMetadata, SignedMetadata, SnapshotMetadata,
+    TargetsMetadata, TimestampMetadata, TufRootKind, UpdateSlot,
 };
 use grdr_wire::messages::{UpdaterCommandFrame, UpdaterEventFrame};
 use serde::Deserialize;
 
 use crate::cohort_fips::{worker_fips_self_test, worker_verify_handshake};
 use crate::compat_config::resolve_worker_compat_matrix;
+use crate::confine::confine_path_under_root;
 use crate::error::UpdaterError;
-use crate::fs_safe::{confine_path_under_root, ensure_safe_dir, path_exists_nofollow};
+use crate::fs_safe::{ensure_safe_dir, path_exists_nofollow};
 use crate::handover::{DEFAULT_HANDOVER_WINDOW_MS, HandoverCoordinator, boot_mono_ms};
 use crate::p7_delta::enforce_p7_json_purity;
 use crate::slots::{SlotActivationManager, UpdateAuthority};
@@ -39,51 +40,12 @@ pub struct UpdaterWorkerConfig {
     pub deployment_root: Option<SignedMetadata<RootMetadata>>,
 }
 
-#[derive(Debug, Deserialize)]
-struct HandoverDirective {
-    slot: String,
-    binary_path: PathBuf,
-    expected_sha256: String,
-    #[serde(default = "default_handover_ms")]
-    window_ms: u64,
-}
-
-#[derive(Debug, Deserialize)]
-struct RotateRootDirective {
-    root_kind: TufRootKind,
-    next_root: SignedMetadata<RootMetadata>,
-}
-
-#[derive(Debug, Deserialize)]
-struct VerifyAndActivateDirective {
-    channel: String,
-    target_path: String,
-    component_name: String,
-    snapshot_published_unix_s: i64,
-    artifact_bytes: Vec<u8>,
-    timestamp: SignedMetadata<TimestampMetadata>,
-    snapshot: SignedMetadata<SnapshotMetadata>,
-    targets: SignedMetadata<TargetsMetadata>,
-    binaries_targets: Option<SignedMetadata<TargetsMetadata>>,
-    freshness: Option<SignedMetadata<FreshnessStatement>>,
-    dsse_envelope: DsseEnvelope,
-    #[serde(default)]
-    compat_matrix_dsse: Option<DsseEnvelope>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct SignedBinaryStatement {
-    #[serde(default)]
-    security_floor: Option<u64>,
-}
-
 /// Stateful worker managing verified slot transitions, handover markers, and persistent TUF roots.
 pub struct UpdaterWorkerState {
     state_root: PathBuf,
     slots: SlotActivationManager,
     handover: HandoverCoordinator,
     verifier: Option<DualRootVerifier>,
-    project_root: Option<SignedMetadata<RootMetadata>>,
 }
 
 impl Default for UpdaterWorkerConfig {
@@ -142,7 +104,6 @@ impl UpdaterWorkerState {
                 INITIAL_SLOT_A_IMAGE,
             )?
         };
-        let project_root = config.project_root.clone();
         let verifier = match config.project_root {
             Some(proj) => Some(DualRootVerifier::open_or_init(
                 &state_root,
@@ -159,8 +120,13 @@ impl UpdaterWorkerState {
             slots,
             handover,
             verifier,
-            project_root,
         })
+    }
+
+    fn trusted_project_root(&self) -> Option<&SignedMetadata<RootMetadata>> {
+        self.verifier
+            .as_ref()
+            .and_then(DualRootVerifier::project_root_signed)
     }
 
     #[must_use]
@@ -197,7 +163,7 @@ impl UpdaterWorkerState {
                 worker_verify_handshake(
                     cmd,
                     &self.state_root,
-                    self.project_root.as_ref(),
+                    self.trusted_project_root(),
                     slot_label(a.slot),
                     &a.version,
                     self.slots.security_floor(),
@@ -374,11 +340,7 @@ impl UpdaterWorkerState {
             detail: e.to_string(),
         })?;
         let root_kind = dir.root_kind;
-        let next_root = dir.next_root.clone();
         verifier.rotate_root(root_kind, dir.next_root, now)?;
-        if root_kind == TufRootKind::Project {
-            self.project_root = Some(next_root);
-        }
         let active = self.slots.active_slot();
         Ok(UpdaterEventFrame {
             command_id: cmd.command_id.clone(),
@@ -411,7 +373,7 @@ impl UpdaterWorkerState {
         })?;
         let trusted_compat = resolve_worker_compat_matrix(
             Some(&self.state_root),
-            self.project_root.as_ref(),
+            self.trusted_project_root(),
             directive.compat_matrix_dsse.as_ref(),
             now,
         )?;
@@ -440,12 +402,11 @@ impl UpdaterWorkerState {
             },
             now,
         )?;
-        let decoded = directive
-            .dsse_envelope
-            .decode_payload_with_limits(&DsseLimits::default())
-            .map_err(|e| UpdaterError::TufVerification {
+        let decoded = directive.dsse_envelope.decode_payload().map_err(|e| {
+            UpdaterError::TufVerification {
                 detail: format!("failed to decode verified DSSE statement: {e}"),
-            })?;
+            }
+        })?;
         let signed_stmt: SignedBinaryStatement =
             serde_json::from_slice(&decoded).map_err(|e| UpdaterError::TufVerification {
                 detail: format!("invalid DSSE SignedBinaryStatement JSON: {e}"),
@@ -520,3 +481,9 @@ const fn slot_label(slot: UpdateSlot) -> &'static str {
         UpdateSlot::SlotB => "slot_b",
     }
 }
+
+#[path = "worker_directives.rs"]
+mod directives;
+use directives::{
+    HandoverDirective, RotateRootDirective, SignedBinaryStatement, VerifyAndActivateDirective,
+};

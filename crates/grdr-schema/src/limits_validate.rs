@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_airgap::validate_airgap;
 use crate::limits_parse::validate_broker;
+use crate::limits_proxy_mitm::validate_proxy_mitm;
 use crate::limits_types::{
     EndpointLimits, LIMITS_SCHEMA_V1ALPHA1, LimitsConfig, LimitsError, PackLimits, RetryLimits,
     ServerLimits, UplinkLimits,
 };
+use crate::limits_updater::validate_updater;
+use crate::limits_validate_outbox::validate_outbox;
 
 pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     if cfg.schema != LIMITS_SCHEMA_V1ALPHA1 {
@@ -19,10 +23,13 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     validate_retry(&cfg.retry)?;
     validate_server(&cfg.server)?;
     validate_broker(&cfg.broker)?;
+    validate_airgap(&cfg.airgap)?;
+    validate_updater(&cfg.updater)?;
     Ok(())
 }
 
 fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> {
+    validate_proxy_mitm(&ep.proxy_mitm)?;
     let mem = &ep.memory_mb;
     for (k, v) in [
         ("endpoint.memory_mb.daemon", mem.daemon),
@@ -287,6 +294,11 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             u64::from(s.tenancy.structural_default_retention_days),
         ),
         (
+            "server.lake.row_group_max_rows",
+            u64::from(s.lake.row_group_max_rows),
+        ),
+        ("server.lake.segment_max_bytes", s.lake.segment_max_bytes),
+        (
             "server.enrolment.max_devices_default",
             u64::from(s.enrolment.max_devices_default),
         ),
@@ -308,6 +320,148 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             "must be >= 1.0",
         ));
     }
+    for (k, v, min, max) in [
+        (
+            "server.preflight.backup_max_age_hours",
+            u64::from(s.preflight.backup_max_age_hours),
+            1,
+            8_760,
+        ),
+        (
+            "server.preflight.wal_lag_max_minutes",
+            u64::from(s.preflight.wal_lag_max_minutes),
+            1,
+            10_080,
+        ),
+        (
+            "server.preflight.sqlite_backup_max_age_minutes",
+            u64::from(s.preflight.sqlite_backup_max_age_minutes),
+            1,
+            10_080,
+        ),
+        (
+            "server.preflight.restore_drill_warn_days",
+            u64::from(s.preflight.restore_drill_warn_days),
+            1,
+            3_650,
+        ),
+        (
+            "server.preflight.restore_drill_fail_days",
+            u64::from(s.preflight.restore_drill_fail_days),
+            1,
+            3_650,
+        ),
+        (
+            "server.preflight.cert_min_validity_days",
+            u64::from(s.preflight.cert_min_validity_days),
+            1,
+            3_650,
+        ),
+        (
+            "server.preflight.clock_skew_pg_fail_s",
+            s.preflight.clock_skew_pg_fail_s,
+            1,
+            86_400,
+        ),
+        (
+            "server.preflight.clock_skew_http_warn_s",
+            s.preflight.clock_skew_http_warn_s,
+            1,
+            86_400,
+        ),
+        (
+            "server.preflight.clock_skew_http_fail_s",
+            s.preflight.clock_skew_http_fail_s,
+            1,
+            86_400,
+        ),
+        (
+            "server.preflight.disk_headroom_min_pct",
+            u64::from(s.preflight.disk_headroom_min_pct),
+            1,
+            100,
+        ),
+        (
+            "server.preflight.synthetic_alarm_max_age_days",
+            u64::from(s.preflight.synthetic_alarm_max_age_days),
+            1,
+            3_650,
+        ),
+        (
+            "server.preflight.tcp_probe_timeout_ms",
+            s.preflight.tcp_probe_timeout_ms,
+            1,
+            300_000,
+        ),
+        (
+            "server.preflight.tls_connect_timeout_ms",
+            s.preflight.tls_connect_timeout_ms,
+            1,
+            300_000,
+        ),
+        (
+            "server.preflight.tls_read_timeout_ms",
+            s.preflight.tls_read_timeout_ms,
+            1,
+            300_000,
+        ),
+        (
+            "server.preflight.nats_banner_read_timeout_ms",
+            s.preflight.nats_banner_read_timeout_ms,
+            1,
+            300_000,
+        ),
+        (
+            "server.preflight.pg_wire_timeout_ms",
+            s.preflight.pg_wire_timeout_ms,
+            1,
+            300_000,
+        ),
+        (
+            "server.preflight.probe_http_timeout_s",
+            s.preflight.probe_http_timeout_s,
+            1,
+            300,
+        ),
+        (
+            "server.preflight.max_pg_wire_frame_bytes",
+            u64::try_from(s.preflight.max_pg_wire_frame_bytes).unwrap_or(u64::MAX),
+            4,
+            16_777_216,
+        ),
+        (
+            "server.preflight.max_pg_frames",
+            u64::try_from(s.preflight.max_pg_frames).unwrap_or(u64::MAX),
+            1,
+            4_096,
+        ),
+        (
+            "server.preflight.max_ca_chain_depth",
+            u64::try_from(s.preflight.max_ca_chain_depth).unwrap_or(u64::MAX),
+            1,
+            64,
+        ),
+        (
+            "server.preflight.max_s3_response_bytes",
+            u64::try_from(s.preflight.max_s3_response_bytes).unwrap_or(u64::MAX),
+            1,
+            16_777_216,
+        ),
+        (
+            "server.preflight.max_cert_pem_bytes",
+            u64::try_from(s.preflight.max_cert_pem_bytes).unwrap_or(u64::MAX),
+            1,
+            16_777_216,
+        ),
+        (
+            "server.preflight.max_drill_marker_bytes",
+            u64::try_from(s.preflight.max_drill_marker_bytes).unwrap_or(u64::MAX),
+            1,
+            4_194_304,
+        ),
+    ] {
+        ensure_range(k, v, min, max)?;
+    }
     ensure_le(
         "server.preflight.restore_drill_warn_days",
         u64::from(s.preflight.restore_drill_warn_days),
@@ -318,11 +472,7 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
         s.preflight.clock_skew_http_warn_s,
         s.preflight.clock_skew_http_fail_s,
     )?;
-    ensure_le(
-        "server.preflight.disk_headroom_min_pct",
-        u64::from(s.preflight.disk_headroom_min_pct),
-        100,
-    )?;
+    validate_outbox(&s.outbox)?;
     ensure_le(
         "server.operator.rollback_circuit_breaker_pct",
         u64::from(s.operator.rollback_circuit_breaker_pct),
@@ -336,6 +486,13 @@ fn bound_err(key: &str, reason: &str) -> LimitsError {
         key: key.to_string(),
         reason: reason.to_string(),
     }
+}
+
+fn ensure_range(key: &str, value: u64, min: u64, max: u64) -> Result<(), LimitsError> {
+    if !(min..=max).contains(&value) {
+        return Err(bound_err(key, &format!("must be in {min}..={max}")));
+    }
+    Ok(())
 }
 
 fn ensure_positive_u64(key: &str, value: u64) -> Result<(), LimitsError> {

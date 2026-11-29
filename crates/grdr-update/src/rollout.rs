@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::UpdateError;
 pub use crate::rollout_admission::{
-    AdmissionDecision, DEFAULT_SELF_HOSTED_JITTER_HOURS, DEFAULT_SELF_HOSTED_MIN_DELAY_HOURS,
-    ReleasePublishStatus, RingDefinition, SignedRolloutPlan, admit_device_at, default_canary_rings,
+    AdmissionDecision, ReleasePublishStatus, RingDefinition, SignedRolloutPlan, admit_device_at,
+    default_canary_rings,
 };
 use crate::rollout_sketch::{
     CohortGateVerdict, CohortTelemetrySnapshot, HaltReason, RollbackDirective, RollbackTargetKind,
@@ -16,6 +16,7 @@ use crate::rollout_sketch::{
 use crate::tuf_types::{
     RootMetadata, SignedMetadata, TufRole, YankReason, YankRecord, verify_role_signatures,
 };
+use crate::updater_limits::updater_limits;
 
 const SECONDS_PER_HOUR: i64 = 3_600;
 
@@ -368,13 +369,13 @@ impl RolloutCoordinator {
         record
     }
 
-    #[must_use]
     pub fn to_signed_plan(
         &self,
         open_at: Timestamp,
         ramp_window_secs: u64,
         rate_scale_bps: u32,
-    ) -> SignedRolloutPlan {
+    ) -> Result<SignedRolloutPlan, UpdateError> {
+        let limits = updater_limits()?;
         let (publish_status, active_ring_index, halted_reason, yanked) = match &self.phase {
             RolloutPhase::Draft => (ReleasePublishStatus::Draft, 0, None, None),
             RolloutPhase::RingBaking { ring_index, .. } => {
@@ -399,20 +400,20 @@ impl RolloutCoordinator {
                 yanked.clone(),
             ),
         };
-        SignedRolloutPlan {
+        Ok(SignedRolloutPlan {
             release_id: self.release_id.clone(),
             generation: self.generation,
             open_at,
             ramp_window_secs,
             rate_scale_bps,
-            self_hosted_min_delay_hours: DEFAULT_SELF_HOSTED_MIN_DELAY_HOURS,
-            self_hosted_jitter_hours: DEFAULT_SELF_HOSTED_JITTER_HOURS,
+            self_hosted_min_delay_hours: limits.self_hosted_min_delay_hours,
+            self_hosted_jitter_hours: limits.self_hosted_jitter_hours,
             active_ring_index,
             rings: self.rings.clone(),
             publish_status,
             halted_reason,
             yanked,
-        }
+        })
     }
 }
 

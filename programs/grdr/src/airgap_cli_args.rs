@@ -10,10 +10,15 @@ use grdr_update::{AirgapVerificationOutcome, RolloutHaltEntry, YankReason, YankR
 use jiff::Timestamp;
 use serde::Serialize;
 
-use crate::airgap::{AirgapCliError, inspect_bundle_root, verify_airgap_tar_with_base};
-use crate::airgap_bundle::{
-    AirgapBuildRequest, AirgapBuildSummary, AirgapFullBuildRequest, build_full_airgap_tar,
+use crate::airgap::AirgapCliError;
+use crate::airgap::airgap_bundle_sign::{AssembleSigning, BuildSigning, sign_manifest_file};
+use crate::airgap::airgap_verify_flow::{
+    AirgapVerifyRequest, inspect_bundle_root, verify_airgap_tar,
 };
+use crate::airgap_bundle::{
+    AirgapBuildOutcome, AirgapBuildRequest, AirgapFullBuildRequest, build_full_airgap_tar,
+};
+use crate::airgap_limits::airgap_limits;
 
 #[derive(Debug, Clone, Args)]
 pub struct AirgapBuildArgs {
@@ -25,14 +30,26 @@ pub struct AirgapBuildArgs {
     pub bundle_id: String,
     #[arg(long, default_value = "0.1.0")]
     pub version: String,
-    #[arg(long, default_value_t = 365)]
-    pub expires_days: i64,
+    /// Bundle lifetime in days; defaults to `airgap.default_bundle_expires_days`.
+    #[arg(long)]
+    pub expires_days: Option<i64>,
     #[arg(long = "halt")]
     pub halts: Vec<String>,
+    /// Build time (RFC 3339). Fixed so the custodians and the rebuilder reproduce one manifest.
     #[arg(long)]
-    pub key_dir: Option<PathBuf>,
-    #[arg(long, default_value_t = false)]
-    pub ephemeral_dev_keys: bool,
+    pub created_at: String,
+    /// Ceremony `1.root.json`. Without it the manifest is only staged for signing.
+    #[arg(long, requires_all = ["expected_root_fingerprint", "ops_key", "manifest_signatures"])]
+    pub project_root: Option<PathBuf>,
+    /// Fingerprint of the ceremony root, confirmed out of band.
+    #[arg(long)]
+    pub expected_root_fingerprint: Option<String>,
+    /// The `release-ops` private key that signs timestamp, snapshot and targets.
+    #[arg(long)]
+    pub ops_key: Option<PathBuf>,
+    /// Custodian envelopes made by `grdr airgap sign-manifest`.
+    #[arg(long = "manifest-signature")]
+    pub manifest_signatures: Vec<PathBuf>,
     #[arg(long)]
     pub binaries_dir: Option<PathBuf>,
     #[arg(long)]
@@ -112,16 +129,19 @@ pub struct AirgapVerifyArgs {
 pub fn handle_build_args(args: &AirgapBuildArgs) -> Result<ExitCode, AirgapCliError> {
     let halted = parse_halts(&args.halts)?;
     let parsed_yanks = parse_yanks(&args.yanks)?;
+    let limits = airgap_limits()?;
     let summary = build_full_airgap_tar(&AirgapFullBuildRequest {
         base: AirgapBuildRequest {
             packs_dir: &args.packs_dir,
             out: &args.out,
             bundle_id: &args.bundle_id,
             version: &args.version,
-            expires_days: args.expires_days,
+            expires_days: args
+                .expires_days
+                .unwrap_or_else(|| i64::from(limits.default_bundle_expires_days)),
             halted_releases: &halted,
-            key_dir: args.key_dir.as_deref(),
-            allow_ephemeral_dev_keys: args.ephemeral_dev_keys,
+            created_at: parse_created_at(&args.created_at)?,
+            signing: build_signing(args)?,
         },
         binaries_dir: args.binaries_dir.as_deref(),
         images_dir: args.images_dir.as_deref(),
@@ -146,7 +166,32 @@ pub fn handle_build_args(args: &AirgapBuildArgs) -> Result<ExitCode, AirgapCliEr
         yanked_releases: &parsed_yanks,
         split_bytes: args.split_bytes,
     })?;
-    emit_build_summary(&summary, args.json)
+    emit_build_outcome(summary, args.json)
+}
+
+fn parse_created_at(raw: &str) -> Result<Timestamp, AirgapCliError> {
+    raw.parse()
+        .map_err(|e| AirgapCliError::InvalidInput(format!("--created-at `{raw}`: {e}")))
+}
+
+fn build_signing(args: &AirgapBuildArgs) -> Result<BuildSigning<'_>, AirgapCliError> {
+    let Some(project_root) = args.project_root.as_deref() else {
+        return Ok(BuildSigning::Stage);
+    };
+    let (Some(expected), Some(ops_key)) = (
+        args.expected_root_fingerprint.as_deref(),
+        args.ops_key.as_deref(),
+    ) else {
+        return Err(AirgapCliError::InvalidInput(
+            "--project-root needs --expected-root-fingerprint and --ops-key".into(),
+        ));
+    };
+    Ok(BuildSigning::Assemble(AssembleSigning {
+        project_root,
+        expected_root_fingerprint: expected,
+        ops_key,
+        manifest_signatures: &args.manifest_signatures,
+    }))
 }
 
 pub fn handle_verify_args(args: &AirgapVerifyArgs) -> Result<ExitCode, AirgapCliError> {
@@ -166,18 +211,17 @@ pub fn handle_verify_args(args: &AirgapVerifyArgs) -> Result<ExitCode, AirgapCli
         return Ok(ExitCode::SUCCESS);
     }
     let halted = parse_halts(&args.halts)?;
-    let res = verify_airgap_tar_with_base(
-        &args.bundle,
-        args.root.as_deref(),
-        args.expected_fingerprint.as_deref(),
-        args.state_dir.as_deref(),
-        args.installed_base_sha256.as_deref(),
-        args.accept_terms.as_deref(),
-        &args.operator_id,
-        &halted,
-        args.yanks_file.as_deref(),
-        args.extract.as_deref(),
-    );
+    let res = verify_airgap_tar(&AirgapVerifyRequest {
+        override_root: args.root.as_deref(),
+        expected_fingerprint: args.expected_fingerprint.as_deref(),
+        state_dir: args.state_dir.as_deref(),
+        installed_base_sha256: args.installed_base_sha256.as_deref(),
+        accept_terms_digest: args.accept_terms.as_deref(),
+        external_halts: &halted,
+        yanks_file: args.yanks_file.as_deref(),
+        extract_dir: args.extract.as_deref(),
+        ..AirgapVerifyRequest::new(&args.bundle, &args.operator_id)
+    });
     print_verify_result(res, args.json)
 }
 
@@ -190,24 +234,67 @@ pub fn print_json_pretty<T: Serialize>(value: &T) -> Result<(), AirgapCliError> 
     Ok(())
 }
 
-fn emit_build_summary(
-    summary: &AirgapBuildSummary,
-    json: bool,
-) -> Result<ExitCode, AirgapCliError> {
-    if json {
-        print_json_pretty(summary)?;
-    } else {
-        println!(
-            "Built {}@{} ({} entries, parts={}) -> {} (root_fp={} manifest_sha256={})",
-            summary.bundle_id,
-            summary.bundle_version,
-            summary.entries_count,
-            summary.parts_count,
-            summary.out,
-            summary.root_fingerprint,
-            summary.manifest_sha256
-        );
+fn emit_build_outcome(outcome: AirgapBuildOutcome, json: bool) -> Result<ExitCode, AirgapCliError> {
+    match outcome {
+        AirgapBuildOutcome::Staged(staged) => {
+            if json {
+                print_json_pretty(&staged)?;
+            } else {
+                println!(
+                    "Staged manifest {} (sha256={}); each custodian reproduces it, then runs `grdr airgap sign-manifest`",
+                    staged.manifest_path, staged.manifest_sha256
+                );
+            }
+        }
+        AirgapBuildOutcome::Built(summary) => {
+            if json {
+                print_json_pretty(&summary)?;
+            } else {
+                println!(
+                    "Built {}@{} ({} entries, parts={}) -> {} (root_fp={} manifest_sha256={})",
+                    summary.bundle_id,
+                    summary.bundle_version,
+                    summary.entries_count,
+                    summary.parts_count,
+                    summary.out,
+                    summary.root_fingerprint,
+                    summary.manifest_sha256
+                );
+            }
+        }
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct SignManifestArgs {
+    /// The staged manifest produced by `grdr airgap build` without `--project-root`.
+    #[arg(long)]
+    pub manifest: PathBuf,
+    /// SHA-256 of the staged manifest, confirmed out of band (printed by the staging run).
+    #[arg(long)]
+    pub expected_manifest_sha256: String,
+    /// This custodian's private key file (`release-signer.key` or `rebuilder.key`).
+    #[arg(long)]
+    pub key: PathBuf,
+    #[arg(long)]
+    pub out: PathBuf,
+}
+
+pub fn handle_sign_manifest_args(args: &SignManifestArgs) -> Result<ExitCode, AirgapCliError> {
+    let key_id = sign_manifest_file(
+        &args.manifest,
+        &args.expected_manifest_sha256,
+        &args.key,
+        &args.out,
+        &|summary| {
+            println!(
+                "Signing bundle {} {} (manifest sha256={})",
+                summary.bundle_id, summary.bundle_version, summary.sha256
+            );
+        },
+    )?;
+    println!("Signed with key {key_id} -> {}", args.out.display());
     Ok(ExitCode::SUCCESS)
 }
 

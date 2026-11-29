@@ -161,6 +161,35 @@ pub fn evaluate_mirror_convergence_scoped(
     }
 }
 
+/// TUF consistent-snapshot file name: the target's SHA-256 is prefixed to its file name, so one
+/// path can hold several versions side by side and a partial sync never replaces served bytes.
+pub fn consistent_target_path(rel_path: &str, sha256: &str) -> Result<String, UpdateError> {
+    let digest_ok = sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit());
+    if !digest_ok || !is_safe_relative_path(rel_path) {
+        return Err(UpdateError::MalformedMetadata(format!(
+            "target `{rel_path}` has an unsafe path or a malformed sha256"
+        )));
+    }
+    Ok(match rel_path.rsplit_once('/') {
+        Some((dir, file)) => format!("{dir}/{sha256}.{file}"),
+        None => format!("{sha256}.{rel_path}"),
+    })
+}
+
+/// The one rule for a path that is read from signed metadata or an archive and joined under a
+/// directory: relative, forward slashes, no empty, `.` or `..` segment, no drive, no control byte.
+#[must_use]
+pub fn is_safe_relative_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 250
+        && !path.starts_with('/')
+        && !path.contains(['\\', ':'])
+        && !path.chars().any(char::is_control)
+        && path
+            .split('/')
+            .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+}
+
 #[must_use]
 pub fn target_matches_platforms(rel_path: &str, platforms: &[String]) -> bool {
     if platforms.is_empty() {
@@ -173,4 +202,22 @@ pub fn target_matches_platforms(rel_path: &str, platforms: &[String]) -> bool {
         return true;
     }
     platforms.iter().any(|p| rel_path.contains(p.as_str()))
+}
+
+#[cfg(test)]
+mod consistent_path_tests {
+    use super::consistent_target_path;
+
+    #[test]
+    fn names_are_prefixed_and_unsafe_input_is_refused() {
+        let sha = "ab".repeat(32);
+        assert_eq!(
+            consistent_target_path("p/f.json", &sha).unwrap(),
+            format!("p/{sha}.f.json")
+        );
+        for bad in ["", "/abs", "p/../x", "p//x", "p\\x", "c:/x", "./x"] {
+            assert!(consistent_target_path(bad, &sha).is_err(), "{bad}");
+        }
+        assert!(consistent_target_path("p/f.json", "not-hex").is_err());
+    }
 }

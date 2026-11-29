@@ -8,9 +8,6 @@ use serde::{Deserialize, Serialize};
 use crate::rollout_sketch::BPS_DENOM;
 use crate::tuf_types::YankRecord;
 
-pub const DEFAULT_SELF_HOSTED_MIN_DELAY_HOURS: u64 = 48;
-pub const DEFAULT_SELF_HOSTED_JITTER_HOURS: u64 = 24;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReleasePublishStatus {
@@ -180,4 +177,15 @@ fn deterministic_u64(subject_id: &str, release_id: &str) -> u64 {
         *dst = *src;
     }
     u64::from_le_bytes(head)
+}
+
+impl SignedRolloutPlan {
+    /// The snapshot reference of a plan: SHA-256 and length of its canonical JSON.
+    pub fn snapshot_reference(&self) -> Result<(String, u64), crate::UpdateError> {
+        let bytes = crate::tuf_types::canonical_json(self)?;
+        Ok((
+            crate::tuf_types::canonical_sha256(&bytes),
+            u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+        ))
+    }
 }

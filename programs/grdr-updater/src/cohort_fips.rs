@@ -28,11 +28,10 @@ use crate::error::UpdaterError;
 use crate::fs_safe::{
     atomic_write_bytes, ensure_safe_dir, path_exists_nofollow, read_bounded_bytes,
 };
+use crate::limits::limits;
 
 const AGENT_CFG_JOURNAL_FILE: &str = "agent-config.journal.json";
 const AGENT_CFG_JOURNAL_DOMAIN: &str = "grdr.updater.agentcfg.v1";
-const MAX_JOURNAL_BYTES: u64 = 1_048_576;
-const MAX_FAILED_CONFIG_HISTORY: usize = 32;
 
 /// Recorded failed/reverted agent-config generation + digest preventing infinite crash-revert loops.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -306,11 +305,11 @@ pub fn revert_agent_config_journal(
         sha256: journal.active_sha256.clone(),
         reason: reason.clone(),
     });
-    if journal.failed_configs.len() > MAX_FAILED_CONFIG_HISTORY {
+    if journal.failed_configs.len() > limits()?.max_failed_config_history {
         let drop_n = journal
             .failed_configs
             .len()
-            .saturating_sub(MAX_FAILED_CONFIG_HISTORY);
+            .saturating_sub(limits()?.max_failed_config_history);
         journal.failed_configs.drain(..drop_n);
     }
     journal.active_generation = prev_gen;
@@ -419,7 +418,7 @@ fn load_verified_agent_config_journal(
     path: &Path,
     signer: &SigningKeypair,
 ) -> Result<AgentConfigJournal, UpdaterError> {
-    let raw = read_bounded_bytes(path, MAX_JOURNAL_BYTES)?;
+    let raw = read_bounded_bytes(path, limits()?.max_cohort_journal_bytes)?;
     let signed: SignedAgentConfigJournal =
         serde_json::from_slice(&raw).map_err(|e| UpdaterError::TufVerification {
             detail: format!("corrupt agent-config journal JSON: {e}"),

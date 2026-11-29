@@ -73,7 +73,7 @@ if [ -f "$SIGSTORE_BUNDLE" ]; then
     echo "GRDR-K3S-0010: missing or symlink Sigstore trusted_root.json (pass arg 3 or GRDR_TRUSTED_ROOT)" >&2
     exit 1
   fi
-  "${GRDR_BIN:-grdr}" airgap verify-artefact \
+  "${GRDR_BIN:-grdr}" verify-artefact \
     --artefact "$MANIFEST" \
     --bundle "$SIGSTORE_BUNDLE" \
     --trusted-root "$TRUST_ROOT" >/dev/null

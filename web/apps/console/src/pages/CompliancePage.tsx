@@ -82,6 +82,10 @@ export function CompliancePage({ onChanged }: { onChanged?: () => Promise<void> 
     queryKey: consoleQueryKeys.complianceWorkspace(),
     queryFn: () => api.getComplianceWorkspace(),
   });
+  const sessionsQuery = useQuery({
+    queryKey: ["compliance", "live-sessions"],
+    queryFn: () => api.listSessionsPage({ page_size: 10 }),
+  });
 
   const [matterRef, setMatterRef] = useState(`MATTER-${new Date().getFullYear()}-001`);
   const [customHoldTarget, setCustomHoldTarget] = useState<string | undefined>(undefined);
@@ -91,11 +95,12 @@ export function CompliancePage({ onChanged }: { onChanged?: () => Promise<void> 
   const [phase, setPhase] = useState<ComplyPhase>({ kind: "idle" });
 
   const ws = wsQuery.data;
+  const verifiedLiveScope = sessionsQuery.data?.items[0]?.id ?? "";
   const holdTarget =
     customHoldTarget ??
     ws?.subject_requests[0]?.subject_ref ??
     ws?.legal_holds[0]?.scope_summary ??
-    "";
+    verifiedLiveScope;
 
   async function runExport(format: ExportFormat) {
     setPhase({ kind: "busy", op: format });
@@ -459,6 +464,7 @@ export function CompliancePage({ onChanged }: { onChanged?: () => Promise<void> 
         onChangeHoldTarget={setCustomHoldTarget}
         holdReason={holdReason}
         onChangeHoldReason={setHoldReason}
+        defaultScopeRef={verifiedLiveScope}
         busy={phase.kind === "busy"}
         legalHolds={ws?.legal_holds ?? []}
         subjectRequests={ws?.subject_requests ?? []}
