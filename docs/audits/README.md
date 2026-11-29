@@ -6,6 +6,7 @@ Notes from end-to-end reviews of single flows, for example how a policy goes fro
 | --- | --- |
 | `adding-entities.md` | Adding a new kind of thing to the product |
 | `browser-compliance.md` | The browser extension and compliance |
+| `daily-use.md` | A working day for developers, approvers, analysts and admins |
 | `deep-tracing.md` | Following one action through every component |
 | `inventory.md` | Finding and listing agents |
 | `policy-lifecycle.md` | Writing, testing, promoting and retiring a policy |
