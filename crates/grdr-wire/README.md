@@ -1,0 +1,32 @@
+# grdr-wire
+
+How Guardrails programs on one machine talk to each other: the message framing, the checks on who is calling, and the signed floor file.
+
+## Who uses it
+
+The daemon, the hook, the engine, the proxy, the uplink, the updater and the other endpoint programs.
+
+## What it does
+
+- **Frames** (`frame`, `messages`): length-prefixed, versioned messages with size caps, replay detection and timestamp expiry.
+- **Peer checks** (`peer_auth`, `peer_policy`, `peer_types`): decides whether a connecting process is allowed to talk, based on what the operating system says about it (owner, privilege, path).
+- **Floor file** (`floor_bin`): reads the signed binary rule table that [`grdr-fastpath`](../grdr-fastpath/) evaluates.
+- **Dialer** (`dialer`, `endpoint`): in isolated network mode, checks an outbound destination against an allow-list before a connection is opened.
+- **Limits** (`limits`): the frame, credit and deadline limits, read from the embedded operating limits.
+- `GRDR-WIRE-NNNN` error codes.
+
+## Use it
+
+```toml
+grdr-wire = { workspace = true }
+```
+
+```sh
+cargo test -p grdr-wire --locked
+```
+
+## Related
+
+- [`grdr-ipc-os`](../grdr-ipc-os/): the sockets and named pipes these frames travel over.
+- [`grdr-peer-os`](../grdr-peer-os/): the operating-system lookups the peer checks rely on.
+- [`grdr-daemon`](../../programs/grdr-daemon/): the main server side.

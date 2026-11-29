@@ -1,0 +1,45 @@
+# contracts
+
+The agreements the rest of the code is built against: message formats, policy schemas, limits, error codes, wording and the support promise. They are data files, so they can be read and checked without running Guardrails.
+
+## Who uses it
+
+Contributors changing behaviour, integrators reading the API, and operators who want to see the limits and the support matrix.
+
+## What is here
+
+| Path | What it holds |
+| --- | --- |
+| [`proto/`](proto/) | Protobuf definitions of every message and service |
+| [`cedar/`](cedar/) | The Cedar schemas that policies are written against |
+| [`interface/`](interface/) | Words, icons, colours, routes, shortcuts and brand for every screen |
+| [`codes/`](codes/) | The register of every `GRDR-<AREA>-<NNNN>` error code |
+| `limits.toml` | Time-outs, size limits, memory budgets and retry policies, with sections for the endpoint, the server, the uplink, the broker and packs |
+| `architecture.toml` | Which crate sits in which layer, and which layer may depend on which |
+| `surfaces.toml` | The stability of each public crate and interface (all `experimental` today except one `internal`) |
+| `support.toml` | The support promise: release cadence, supported operating systems, Kubernetes, databases, buses and object stores, and the compatibility matrix |
+| `upgrade-path.json` | Which version upgrades are allowed directly and which need an intermediate step |
+| `plans.toml` | Quotas, retention, regions and support terms of the Free, Team, Enterprise, Provider wholesale and Self-hosted support plans. No plan switches a feature on or off |
+
+## Use it
+
+Check the contracts:
+
+```sh
+cargo run -p grdr-schema-lint -- check
+node scripts/check-architecture.mjs
+```
+
+Regenerate what is derived from the interface files:
+
+```sh
+cargo run -p grdr-interface-gen
+```
+
+## Status
+
+All message packages and schemas are at `v1alpha1`: they can still change before a stable release. Changes to a public contract go through an RFC; see [`rfcs/`](../rfcs/).
+
+## Related
+
+- [`grdr-schema`](../crates/grdr-schema/), [`grdr-proto`](../crates/grdr-proto/), [`grdr-compat`](../crates/grdr-compat/): the crates that read these files.
