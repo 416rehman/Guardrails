@@ -964,6 +964,18 @@
       "sealable": false
     },
     {
+      "path": "grdr.api.inventory.v1alpha1.DeviceCheckinRequest.last_refusal",
+      "package": "grdr.api.inventory.v1alpha1",
+      "message": "DeviceCheckinRequest",
+      "field": "last_refusal",
+      "number": 14,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
       "path": "grdr.api.inventory.v1alpha1.DeviceCheckinRequest.mcp_servers",
       "package": "grdr.api.inventory.v1alpha1",
       "message": "DeviceCheckinRequest",
@@ -9340,6 +9352,30 @@
       "sealable": false
     },
     {
+      "path": "grdr.common.v1alpha1.CheckinRefusal.code",
+      "package": "grdr.common.v1alpha1",
+      "message": "CheckinRefusal",
+      "field": "code",
+      "number": 1,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.common.v1alpha1.CheckinRefusal.refused_at",
+      "package": "grdr.common.v1alpha1",
+      "message": "CheckinRefusal",
+      "field": "refused_at",
+      "number": 2,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
       "path": "grdr.common.v1alpha1.ClockReading.epoch",
       "package": "grdr.common.v1alpha1",
       "message": "ClockReading",
@@ -9765,6 +9801,18 @@
       "message": "Device",
       "field": "install_profile",
       "number": 5,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
+      "path": "grdr.common.v1alpha1.Device.last_refusal",
+      "package": "grdr.common.v1alpha1",
+      "message": "Device",
+      "field": "last_refusal",
+      "number": 16,
       "data_class": "structural",
       "content_kind": null,
       "commitment_class": "structural",

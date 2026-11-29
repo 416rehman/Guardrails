@@ -7,22 +7,23 @@ use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use grdr_crypto::{SigningKeypair, sha256_digest, verify_bytes};
+use grdr_crypto::{SigningKeypair, verify_bytes};
+use grdr_wire::fleet_response::{
+    REQUIRED_RESPONSE_COVERED, RESPONSE_CERT_DOMAIN, RESPONSE_SIGNATURE_TAG,
+    compute_rfc9530_sha256_digest, max_response_cert_lifetime_s, max_response_signature_ttl_s,
+    response_signature_base, sign_response,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::error::UplinkError;
-use crate::rfc9421::{
-    MAX_RESPONSE_SIGNATURE_TTL_S, REQUEST_SIGNATURE_TTL_S, REQUIRED_RESPONSE_COVERED, int_param,
-    parse_rfc9421_params, quoted_param, sign_fleet_response_with_keyid, validate_rfc9421_token,
-};
+use crate::rfc9421::{int_param, parse_rfc9421_params, quoted_param, validate_rfc9421_token};
 
 pub use crate::auth_certs::{
-    KeyUse, MAX_RESPONSE_CERT_LIFETIME_S, MAX_TRANSPORT_CERT_LIFETIME_S, OutboundAuth, RequestKind,
-    ResponseKeyCertificate, TransportKeyCertificate, max_response_cert_lifetime_s,
+    KeyUse, MAX_TRANSPORT_CERT_LIFETIME_S, OutboundAuth, RequestKind, TransportKeyCertificate,
 };
-pub use crate::rfc9421::{
-    Rfc9421RequestHeaders, VerifiedResponseMeta, compute_rfc9530_sha256_digest,
-};
+pub use crate::auth_signer::EphemeralTransportSigner;
+pub use crate::rfc9421::{Rfc9421RequestHeaders, VerifiedResponseMeta};
+pub use grdr_wire::fleet_response::ResponseKeyCertificate;
 
 /// Maximum cached `ResponseKeyCertificate` entries to bound unprivileged daemon memory.
 pub const MAX_RESPONSE_CERT_CACHE_ENTRIES: usize = 64;
@@ -46,14 +47,6 @@ pub struct SignedResponse<'a> {
     pub response_cert: Option<&'a ResponseKeyCertificate>,
     pub server_time_unix_s: i64,
     pub body: &'a [u8],
-}
-
-/// Per-epoch RFC 9421 signer that never holds long-lived device identity private keys.
-#[derive(Clone)]
-pub struct EphemeralTransportSigner {
-    transport_keypair: SigningKeypair,
-    cert: TransportKeyCertificate,
-    cert_b64: String,
 }
 
 /// Stateful verifier enforcing `deployment_id` scoping, monotonic server clock tracking,
@@ -89,101 +82,6 @@ impl FleetTrustAnchor {
             }
         }
         Ok(())
-    }
-}
-
-impl EphemeralTransportSigner {
-    /// Construct a per-epoch uplink signer enforcing exact `key_id` and public-key match.
-    pub fn new(
-        transport_keypair: SigningKeypair,
-        cert: TransportKeyCertificate,
-    ) -> Result<Self, UplinkError> {
-        cert.validate(None)?;
-        if cert.transport_key_id != transport_keypair.key_id()
-            || cert.transport_public_key_b64 != transport_keypair.public_key_b64()
-        {
-            return Err(UplinkError::CertificateInvalid {
-                reason: "transport certificate key binding does not match ephemeral keypair"
-                    .to_string(),
-            });
-        }
-        let cert_b64 = cert.to_header_b64()?;
-        Ok(Self {
-            transport_keypair,
-            cert,
-            cert_b64,
-        })
-    }
-
-    /// Sign an outbound HTTP request per RFC 9421 (`tag="grdr-uplink-v1"`).
-    pub fn sign_request(
-        &self,
-        method: &str,
-        target_uri: &str,
-        body: &[u8],
-        kind: RequestKind,
-        created_unix_s: i64,
-        nonce: Option<&str>,
-    ) -> Result<Rfc9421RequestHeaders, UplinkError> {
-        validate_rfc9421_token("method", method)?;
-        validate_rfc9421_token("target_uri", target_uri)?;
-        if let Some(n) = nonce {
-            validate_rfc9421_token("nonce", n)?;
-        }
-        if created_unix_s < self.cert.not_before_unix_s
-            || created_unix_s > self.cert.not_after_unix_s
-        {
-            return Err(UplinkError::CertificateInvalid {
-                reason: "transport key certificate outside valid epoch window".to_string(),
-            });
-        }
-        if kind == RequestKind::CheckIn && nonce.is_none_or(|n| n.trim().is_empty()) {
-            return Err(UplinkError::SignatureCreationFailed {
-                detail: "CheckIn requests require a fresh anti-replay nonce".to_string(),
-            });
-        }
-
-        let content_digest = compute_rfc9530_sha256_digest(body);
-        let expires_unix_s = created_unix_s.saturating_add(REQUEST_SIGNATURE_TTL_S);
-        let keyid = &self.cert.transport_key_id;
-        let nonce_param = nonce
-            .filter(|n| !n.is_empty())
-            .map(|n| format!(";nonce=\"{n}\""))
-            .unwrap_or_default();
-
-        let params = format!(
-            "(\"@method\" \"@target-uri\" \"content-digest\" \"grdr-device\" \"grdr-cert\");created={created_unix_s};expires={expires_unix_s};keyid=\"{keyid}\";alg=\"ed25519\";tag=\"grdr-uplink-v1\"{nonce_param}"
-        );
-        let signature_base = format!(
-            "\"@method\": {}\n\"@target-uri\": {target_uri}\n\"content-digest\": {content_digest}\n\"grdr-device\": {}\n\"grdr-cert\": {}\n\"@signature-params\": {params}",
-            method.to_ascii_uppercase(),
-            self.cert.device_id,
-            self.cert_b64,
-        );
-        let sig_b64 = self
-            .transport_keypair
-            .sign_bytes("grdr-uplink-v1", signature_base.as_bytes());
-        let sig_hash = sha256_digest(sig_b64.as_bytes());
-        let request_sig_digest_b64 = STANDARD.encode(sig_hash);
-
-        Ok(Rfc9421RequestHeaders {
-            content_digest,
-            signature_input: format!("sig1={params}"),
-            signature: format!("sig1=:{sig_b64}:"),
-            grdr_device: self.cert.device_id.clone(),
-            grdr_cert_b64: self.cert_b64.clone(),
-            request_sig_digest_b64,
-            created_unix_s,
-        })
-    }
-}
-
-impl std::fmt::Debug for EphemeralTransportSigner {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EphemeralTransportSigner")
-            .field("device_id", &self.cert.device_id)
-            .field("transport_key_id", &self.cert.transport_key_id)
-            .finish_non_exhaustive()
     }
 }
 
@@ -258,7 +156,7 @@ impl ResponseVerifier {
         let created_s = int_param(&parsed.params, "created")?;
         let expires_s = int_param(&parsed.params, "expires")?;
 
-        if tag != "grdr-fleet-v1" {
+        if tag != RESPONSE_SIGNATURE_TAG {
             return Err(UplinkError::AckUnverified {
                 reason: format!("unexpected response signature tag '{tag}'"),
             });
@@ -275,9 +173,10 @@ impl ResponseVerifier {
             });
         }
 
+        let max_signature_ttl_s = max_response_signature_ttl_s().map_err(limits_unavailable)?;
         let monotonic_now_s = self.estimated_server_time_s(now_mono_ms);
         if created_s > expires_s
-            || expires_s.saturating_sub(created_s) > MAX_RESPONSE_SIGNATURE_TTL_S
+            || expires_s.saturating_sub(created_s) > max_signature_ttl_s
             || monotonic_now_s > expires_s.saturating_add(MAX_CLOCK_SKEW_S)
             || created_s < monotonic_now_s.saturating_sub(MAX_CLOCK_SKEW_S)
             || created_s > monotonic_now_s.saturating_add(MAX_CLOCK_SKEW_S)
@@ -344,13 +243,10 @@ impl ResponseVerifier {
                 reason: "malformed RFC 9421 Signature header".to_string(),
             })?;
 
-        let signature_base = format!(
-            "\"content-digest\": {}\n\"@signature-params\": {params}",
-            response.content_digest
-        );
+        let signature_base = response_signature_base(response.content_digest, params);
         verify_bytes(
             &signing_cert.response_public_key_b64,
-            "grdr-fleet-v1",
+            RESPONSE_SIGNATURE_TAG,
             signature_base.as_bytes(),
             sig_b64,
         )
@@ -442,7 +338,7 @@ impl ResponseVerifier {
             })?;
         verify_bytes(
             fleet_pub,
-            "grdr-response-cert-v1",
+            RESPONSE_CERT_DOMAIN,
             &canonical,
             &cert.fleet_signature_b64,
         )
@@ -450,7 +346,7 @@ impl ResponseVerifier {
             reason: "ResponseKeyCertificate fleet signature invalid".to_string(),
         })?;
 
-        let max_lifetime_s = max_response_cert_lifetime_s();
+        let max_lifetime_s = max_response_cert_lifetime_s().map_err(limits_unavailable)?;
         if cert.not_after_unix_s <= cert.not_before_unix_s
             || cert.not_after_unix_s.saturating_sub(cert.not_before_unix_s) > max_lifetime_s
         {
@@ -478,6 +374,12 @@ impl ResponseVerifier {
     }
 }
 
+fn limits_unavailable(err: grdr_wire::WireError) -> UplinkError {
+    UplinkError::AckUnverified {
+        reason: err.to_string(),
+    }
+}
+
 /// Sign a fleet server response matching `ResponseVerifier::verify_response`.
 pub fn sign_fleet_response(
     response_signer: &SigningKeypair,
@@ -487,11 +389,15 @@ pub fn sign_fleet_response(
     server_time_unix_s: i64,
 ) -> Result<(String, String, String), UplinkError> {
     let keyid = cert.map_or_else(|| response_signer.key_id(), |c| c.response_key_id.as_str());
-    sign_fleet_response_with_keyid(
+    let proof = sign_response(
         response_signer,
         keyid,
         request_sig_digest_b64,
         body,
         server_time_unix_s,
     )
+    .map_err(|e| UplinkError::SignatureCreationFailed {
+        detail: e.to_string(),
+    })?;
+    Ok((proof.content_digest, proof.signature_input, proof.signature))
 }

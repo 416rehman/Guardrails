@@ -34,6 +34,9 @@ pub struct EmbeddedLimits {
     pub tuf_timestamp_stale_s: u64,
     pub stale_after_days: u32,
     pub fleet_response_key_hours: u32,
+    pub fleet_response_signature_ttl_s: u64,
+    pub fleet_response_signature_max_ttl_s: u64,
+    pub checkin_reply_max_skew_s: u64,
     pub spine_interval_s: u64,
     pub heartbeat_interval_s: u64,
     pub reconnect_spread_ms: u64,
@@ -81,6 +84,8 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         .ok_or_else(|| "packs.max_pack_bundle_mb overflow".to_string())?;
     let max_batch_bytes = cfg.uplink.schedule.max_batch_bytes;
     let max_batch_events = cfg.uplink.schedule.max_batch_events;
+    let signature_ttl_s = cfg.uplink.schedule.fleet_response_signature_ttl_s;
+    let signature_max_ttl_s = cfg.uplink.schedule.fleet_response_signature_max_ttl_s;
 
     Ok(EmbeddedLimits {
         max_frame_bytes,
@@ -104,6 +109,9 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         tuf_timestamp_stale_s: cfg.uplink.schedule.tuf_timestamp_stale_s,
         stale_after_days: cfg.uplink.schedule.stale_after_days,
         fleet_response_key_hours: cfg.uplink.schedule.fleet_response_key_hours,
+        fleet_response_signature_ttl_s: signature_ttl_s,
+        fleet_response_signature_max_ttl_s: signature_max_ttl_s,
+        checkin_reply_max_skew_s: cfg.uplink.schedule.checkin_reply_max_skew_s,
         spine_interval_s: cfg.uplink.schedule.spine_interval_s,
         heartbeat_interval_s: cfg.uplink.schedule.heartbeat_interval_s,
         reconnect_spread_ms: cfg.uplink.schedule.reconnect_spread_ms,

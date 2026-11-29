@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Ephemeral transport key certificates and fleet-signed response certificates (`D-22`).
+//! Ephemeral transport key certificates and outbound credentials (`D-22`).
 
 use std::io::Read as _;
 use std::path::Path;
@@ -18,8 +18,6 @@ use crate::rfc9421::validate_rfc9421_token;
 
 /// Maximum lifetime permitted on an ephemeral per-epoch transport key certificate (24 hours).
 pub const MAX_TRANSPORT_CERT_LIFETIME_S: i64 = 86_400;
-/// Maximum lifetime permitted on a `ResponseKeyCertificate` (24 hours per `limits.toml`).
-pub const MAX_RESPONSE_CERT_LIFETIME_S: i64 = 86_400;
 
 /// Explicit purpose binding preventing transport keys from forging identity certs and vice versa.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -50,20 +48,6 @@ pub struct TransportKeyCertificate {
     pub not_after_unix_s: i64,
     pub device_key_id: String,
     pub device_signature_b64: String,
-}
-
-/// Short-lived fleet response-signing certificate anchored by a pinned fleet key.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ResponseKeyCertificate {
-    pub cert_version: u32,
-    pub fleet_key_id: String,
-    pub deployment_id: String,
-    pub cell_id: String,
-    pub response_key_id: String,
-    pub response_public_key_b64: String,
-    pub not_before_unix_s: i64,
-    pub not_after_unix_s: i64,
-    pub fleet_signature_b64: String,
 }
 
 /// Outbound bearer/enroll credentials provisioned securely via IPC or private `0600` file (never CLI argv).
@@ -195,58 +179,6 @@ impl TransportKeyCertificate {
     }
 }
 
-impl ResponseKeyCertificate {
-    /// Issue a fleet-signed response certificate anchored by the fleet keypair.
-    pub fn issue(
-        fleet_signer: &SigningKeypair,
-        deployment_id: impl Into<String>,
-        cell_id: impl Into<String>,
-        response_keypair: &SigningKeypair,
-        not_before_unix_s: i64,
-        not_after_unix_s: i64,
-    ) -> Result<Self, UplinkError> {
-        let max_ttl = max_response_cert_lifetime_s();
-        if not_after_unix_s <= not_before_unix_s
-            || not_after_unix_s.saturating_sub(not_before_unix_s) > max_ttl
-        {
-            return Err(UplinkError::CertificateInvalid {
-                reason: format!("response cert lifetime invalid or exceeds {max_ttl}s ceiling"),
-            });
-        }
-        let mut cert = Self {
-            cert_version: 1,
-            fleet_key_id: fleet_signer.key_id().to_string(),
-            deployment_id: deployment_id.into(),
-            cell_id: cell_id.into(),
-            response_key_id: response_keypair.key_id().to_string(),
-            response_public_key_b64: response_keypair.public_key_b64(),
-            not_before_unix_s,
-            not_after_unix_s,
-            fleet_signature_b64: String::new(),
-        };
-        let canonical = cert.canonical_payload()?;
-        cert.fleet_signature_b64 = fleet_signer.sign_bytes("grdr-response-cert-v1", &canonical);
-        Ok(cert)
-    }
-
-    /// Canonical tuple signed over by the fleet trust anchor.
-    pub fn canonical_payload(&self) -> Result<Vec<u8>, UplinkError> {
-        let signable = (
-            self.cert_version,
-            &self.fleet_key_id,
-            &self.deployment_id,
-            &self.cell_id,
-            &self.response_key_id,
-            &self.response_public_key_b64,
-            self.not_before_unix_s,
-            self.not_after_unix_s,
-        );
-        serde_json::to_vec(&signable).map_err(|e| UplinkError::CertificateInvalid {
-            reason: format!("canonical response cert encode failed: {e}"),
-        })
-    }
-}
-
 impl std::fmt::Debug for OutboundAuth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OutboundAuth")
@@ -318,15 +250,4 @@ impl OutboundAuth {
             detail: format!("invalid uplink auth JSON: {e}"),
         })
     }
-}
-
-/// Resolve response key certificate lifetime cap from embedded `contracts/limits.toml`.
-#[must_use]
-pub fn max_response_cert_lifetime_s() -> i64 {
-    grdr_wire::limits::embedded_limits()
-        .ok()
-        .map(|l| i64::from(l.fleet_response_key_hours))
-        .filter(|&h| h > 0)
-        .map(|h| h.saturating_mul(3_600))
-        .unwrap_or(MAX_RESPONSE_CERT_LIFETIME_S)
 }

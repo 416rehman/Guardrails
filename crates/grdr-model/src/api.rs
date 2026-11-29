@@ -75,6 +75,15 @@ pub struct Device {
     pub last_seen: Timestamp,
     #[serde(default)]
     pub public_key: Option<TrustedKeyInfo>,
+    #[serde(default)]
+    pub last_refusal: Option<CheckinRefusal>,
+}
+
+/// The last check-in reply a device refused, with the code that says why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckinRefusal {
+    pub code: String,
+    pub refused_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,6 +214,8 @@ pub struct DeviceCheckinRequest {
     pub user_display: Option<String>,
     #[serde(default)]
     pub device_public_key: Option<TrustedKeyInfo>,
+    #[serde(default)]
+    pub last_refusal: Option<CheckinRefusal>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -4,9 +4,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    ArtifactEntry, Device, DiscoveredAgent, Grant, KillSwitchState, McpServerEntry, PageInfo,
-    PolicyPack, RevisionMeta, TrustedKeyInfo, deployment_key_status_serde, install_profile_serde,
-    integration_category_serde, integration_health_state_serde, mdm_format_serde,
+    ArtifactEntry, CheckinRefusal, Device, DiscoveredAgent, Grant, KillSwitchState, McpServerEntry,
+    PageInfo, PolicyPack, RevisionMeta, TrustedKeyInfo, deployment_key_status_serde,
+    install_profile_serde, integration_category_serde, integration_health_state_serde,
+    mdm_format_serde,
 };
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -198,6 +199,9 @@ pub struct DeviceCheckinRequest {
     #[prost(message, optional, tag = "13")]
     #[serde(alias = "device_public_key")]
     pub device_public_key: Option<TrustedKeyInfo>,
+    #[prost(message, optional, tag = "14")]
+    #[serde(alias = "last_refusal")]
+    pub last_refusal: Option<CheckinRefusal>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

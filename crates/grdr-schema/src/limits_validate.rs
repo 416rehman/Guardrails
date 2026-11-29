@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_checkin::validate_checkin;
 use crate::limits_parse::validate_broker;
 use crate::limits_proxy_mitm::validate_proxy_mitm;
 use crate::limits_types::{
@@ -250,7 +251,7 @@ fn validate_uplink(u: &UplinkLimits) -> Result<(), LimitsError> {
             "max_batch_bytes and max_batch_events must be > 0",
         ));
     }
-    Ok(())
+    validate_checkin(s)
 }
 
 fn validate_retry(r: &RetryLimits) -> Result<(), LimitsError> {

@@ -5,10 +5,10 @@
 //! Cryptographic check-in, P8 metadata privacy validation, flush ack verification,
 //! and egress dial enforcement for `grdr-uplink`.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::net::IpAddr;
 
-use grdr_crypto::{sha256_hex, verify_bytes};
+use grdr_crypto::sha256_hex;
 use grdr_model::{DeviceCheckinRequest, TrustedKeyInfo};
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::UplinkEventFrame;
@@ -115,44 +115,6 @@ struct SignedFlushAckBody {
     device_id: Option<String>,
     #[serde(default)]
     lane: Option<String>,
-}
-
-/// Verify a check-in payload strictly against non-empty pinned trusted fleet keys without duplicates.
-pub fn verify_checkin_response_pinned(
-    pinned_keys: &[TrustedKeyInfo],
-    payload: &[u8],
-    signature_b64: &str,
-) -> Result<(), UplinkError> {
-    if pinned_keys.is_empty() {
-        return Err(UplinkError::AckUnverified {
-            reason: "refusing check-in verification without pinned trusted keys".to_string(),
-        });
-    }
-    if signature_b64.trim().is_empty() {
-        return Err(UplinkError::AckUnverified {
-            reason: "refusing unsigned check-in response".to_string(),
-        });
-    }
-    let mut key_map: BTreeMap<&str, &str> = BTreeMap::new();
-    for k in pinned_keys {
-        if key_map
-            .insert(k.key_id.as_str(), k.public_key_b64.as_str())
-            .is_some()
-        {
-            return Err(UplinkError::AckUnverified {
-                reason: format!("duplicate key_id '{}' in pinned keys", k.key_id),
-            });
-        }
-    }
-    if key_map
-        .values()
-        .any(|pk| verify_bytes(pk, "grdr.checkin.v1\0", payload, signature_b64).is_ok())
-    {
-        return Ok(());
-    }
-    Err(UplinkError::AckUnverified {
-        reason: "check-in signature did not verify against any pinned key".to_string(),
-    })
 }
 
 pub(crate) fn validate_checkin_p8(req: &DeviceCheckinRequest) -> Result<(), UplinkError> {
@@ -468,6 +430,7 @@ pub(crate) fn degraded_event(
         checkin_blob: Vec::new(),
         staged_manifest_path: String::new(),
         degraded_reason: err.to_string(),
+        ..UplinkEventFrame::default()
     }
 }
 

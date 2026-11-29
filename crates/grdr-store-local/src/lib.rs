@@ -65,6 +65,9 @@ pub struct PersistedDaemonSnapshot {
     pub receipts: Vec<DecisionReceipt>,
     pub pending_attempts: Vec<ActionAttempt>,
     pub pending_receipts: Vec<DecisionReceipt>,
+    /// Server time of the newest accepted check-in reply, kept so a restart cannot replay older ones.
+    #[serde(default)]
+    pub last_checkin_server_s: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -270,6 +273,7 @@ impl From<&PortSnapshot> for PersistedDaemonSnapshot {
             receipts: s.receipts.clone(),
             pending_attempts: s.pending_attempts.clone(),
             pending_receipts: s.pending_receipts.clone(),
+            last_checkin_server_s: None,
         }
     }
 }
@@ -369,6 +373,7 @@ mod tests {
             receipts: vec![receipt.clone()],
             pending_attempts: vec![],
             pending_receipts: vec![receipt.clone()],
+            last_checkin_server_s: Some(1_760_000_000),
         };
         store.save_snapshot(&snapshot).unwrap();
         store.append_receipt_wal(&receipt).unwrap();
@@ -384,6 +389,7 @@ mod tests {
         assert_eq!(loaded.pending_receipts.len(), 1);
         assert_eq!(loaded.trusted_keys.len(), 1);
         assert_eq!(loaded.revoked_grant_ids, vec!["gr-revoked-1"]);
+        assert_eq!(loaded.last_checkin_server_s, Some(1_760_000_000));
 
         let wal = reopened.read_receipt_wal().unwrap();
         assert_eq!(wal.len(), 1);

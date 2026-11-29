@@ -37,6 +37,7 @@ grdr-rel-sqlite = { workspace = true }
 grdr-review = { workspace = true }
 grdr-schema = { workspace = true }
 grdr-strings = { workspace = true }
+grdr-wire = { workspace = true }
 jiff = { workspace = true }
 prost = { workspace = true }
 reqwest = { workspace = true }
@@ -52,6 +53,10 @@ tracing-subscriber = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true }
+
+[dev-dependencies]
+grdr-os-clock = { workspace = true }
+grdr-uplink = { path = "../grdr-uplink" }
 
 [lints]
 workspace = true

@@ -155,6 +155,7 @@ pub(crate) fn demo_devices(now: Timestamp) -> Vec<Device> {
             ],
             last_seen: add_seconds(now, -12),
             public_key: None,
+            last_refusal: None,
         },
         Device {
             id: "dev-demo-02".into(),
@@ -208,6 +209,7 @@ pub(crate) fn demo_devices(now: Timestamp) -> Vec<Device> {
             }],
             last_seen: add_seconds(now, -25),
             public_key: None,
+            last_refusal: None,
         },
         Device {
             id: "dev-demo-03".into(),
@@ -254,6 +256,7 @@ pub(crate) fn demo_devices(now: Timestamp) -> Vec<Device> {
             }],
             last_seen: add_seconds(now, -40),
             public_key: None,
+            last_refusal: None,
         },
     ]
 }

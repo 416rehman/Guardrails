@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! RFC 9421 HTTP signature parameter parsing, header injection rejection,
-//! canonical digest computation, and fleet response signing helpers (`D-22`).
+//! RFC 9421 HTTP signature parameter parsing and header injection rejection (`D-22`).
 
 use std::collections::BTreeMap;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
-use grdr_crypto::{SigningKeypair, sha256_digest};
+use grdr_wire::fleet_response::is_valid_rfc9421_token;
 
 use crate::error::UplinkError;
 
@@ -16,10 +13,6 @@ use serde::{Deserialize, Serialize};
 
 /// Request signature validity window in seconds (5 minutes).
 pub const REQUEST_SIGNATURE_TTL_S: i64 = 300;
-/// Maximum permitted response signature TTL (`expires - created`, 15 minutes).
-pub const MAX_RESPONSE_SIGNATURE_TTL_S: i64 = 900;
-/// Exact covered components list required on every verified server response.
-pub const REQUIRED_RESPONSE_COVERED: &str = "(\"content-digest\")";
 
 /// Signed RFC 9421 headers emitted on outbound `grdr-uplink` HTTP requests.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,23 +42,12 @@ pub struct ParsedRfc9421<'a> {
 
 /// Validate a string safe for interpolation into RFC 9421 signature base and quoted headers.
 pub fn validate_rfc9421_token(field_name: &str, value: &str) -> Result<(), UplinkError> {
-    if value.is_empty()
-        || value
-            .bytes()
-            .any(|b| matches!(b, b'\r' | b'\n' | b'"' | b'\\' | b'\0') || b < 0x20 || b == 0x7f)
-    {
+    if !is_valid_rfc9421_token(value) {
         return Err(UplinkError::SignatureCreationFailed {
             detail: format!("unsafe character in RFC 9421 field '{field_name}'"),
         });
     }
     Ok(())
-}
-
-/// Format an RFC 9530 `Content-Digest` (`sha-256=:<base64>:`).
-#[must_use]
-pub fn compute_rfc9530_sha256_digest(body: &[u8]) -> String {
-    let digest = sha256_digest(body);
-    format!("sha-256=:{}:", STANDARD.encode(digest))
 }
 
 /// Parse RFC 9421 covered-components prefix and semicolon parameters, rejecting duplicates.
@@ -129,29 +111,4 @@ pub fn int_param(map: &BTreeMap<&str, &str>, name: &str) -> Result<i64, UplinkEr
     raw.parse::<i64>().map_err(|_| UplinkError::AckUnverified {
         reason: format!("invalid integer parameter '{name}'"),
     })
-}
-
-/// Sign a fleet server response matching `ResponseVerifier::verify_response`.
-pub fn sign_fleet_response_with_keyid(
-    response_signer: &SigningKeypair,
-    keyid: &str,
-    request_sig_digest_b64: &str,
-    body: &[u8],
-    server_time_unix_s: i64,
-) -> Result<(String, String, String), UplinkError> {
-    validate_rfc9421_token("keyid", keyid)?;
-    validate_rfc9421_token("req", request_sig_digest_b64)?;
-    let content_digest = compute_rfc9530_sha256_digest(body);
-    let expires_s = server_time_unix_s.saturating_add(REQUEST_SIGNATURE_TTL_S);
-    let params = format!(
-        "(\"content-digest\");created={server_time_unix_s};expires={expires_s};keyid=\"{keyid}\";alg=\"ed25519\";tag=\"grdr-fleet-v1\";req=\"{request_sig_digest_b64}\""
-    );
-    let signature_base =
-        format!("\"content-digest\": {content_digest}\n\"@signature-params\": {params}");
-    let sig_b64 = response_signer.sign_bytes("grdr-fleet-v1", signature_base.as_bytes());
-    Ok((
-        content_digest,
-        format!("sig1={params}"),
-        format!("sig1=:{sig_b64}:"),
-    ))
 }
