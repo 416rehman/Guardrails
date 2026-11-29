@@ -23,6 +23,7 @@ use grdr_wire::messages::EngineAuthoredRecord;
 use serde::{Deserialize, Serialize};
 
 use crate::dir_guard::{ensure_dir_secure, scrub_p8_json_bytes};
+use crate::intel_packs::sync_org_intel_packs;
 use crate::state::DaemonState;
 use crate::supervisor::SupervisedChild;
 
@@ -198,7 +199,7 @@ pub(crate) fn initialize_engine_child(
     child: &mut SupervisedChild,
     state: &DaemonState,
 ) -> Result<(), String> {
-    let (data_dir, state_dir, signing_key, device_id, epoch, pack_blobs, engine_keys, bundle) = {
+    let (data_dir, state_dir, signing_key, device_id, epoch, pack_blobs, trusted_keys, bundle) = {
         let guard = state
             .inner
             .lock()
@@ -207,8 +208,6 @@ pub(crate) fn initialize_engine_child(
         for pack in &guard.packs {
             pack_blobs.push(encode_pack_json(pack).map_err(|e| e.to_string())?);
         }
-        let mut engine_keys = guard.trusted_keys.clone();
-        engine_keys.push(guard.signing_key.public_info());
         let bundle = crate::receipt_audit::build_bundle_frame(&guard)?;
         (
             guard.data_dir.clone(),
@@ -217,10 +216,12 @@ pub(crate) fn initialize_engine_child(
             guard.device_id.clone(),
             guard.epoch,
             pack_blobs,
-            engine_keys,
+            guard.trusted_keys.clone(),
             bundle,
         )
     };
+    let mut engine_keys = trusted_keys.clone();
+    engine_keys.push(signing_key.public_info());
 
     let trust_payload = serde_json::to_vec(&TrustKeysSyncWire {
         trusted_keys: engine_keys.clone(),
@@ -230,6 +231,8 @@ pub(crate) fn initialize_engine_child(
     child
         .send_control_request(ENGINE_CMD_TRUST_KEYS_SYNC, trust_payload)
         .map_err(|e| e.to_string())?;
+
+    sync_org_intel_packs(child, state, &data_dir, &trusted_keys);
 
     let snapshot = load_encrypted_engine_snapshot(&data_dir, &state_dir, &signing_key, &device_id)?;
     let restore_env = SnapshotRestoreWire {
@@ -399,7 +402,7 @@ fn append_finding_jsonl(eng_dir: &Path, payload: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("write finding entry: {e}"))
 }
 
-fn verify_private_dir_if_exists(dir: &Path) -> Result<(), String> {
+pub(crate) fn verify_private_dir_if_exists(dir: &Path) -> Result<(), String> {
     check_no_ancestor_symlinks(dir)
         .map_err(|e| format!("unsafe path {}: {e}", redact_path_label(dir)))?;
     match std::fs::symlink_metadata(dir) {
@@ -420,7 +423,7 @@ fn verify_private_dir_if_exists(dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("untrusted dir {}: {e}", redact_path_label(dir)))
 }
 
-fn read_verified_private_text(path: &Path, max_bytes: u64) -> Result<String, String> {
+pub(crate) fn read_verified_private_text(path: &Path, max_bytes: u64) -> Result<String, String> {
     let mut file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0o600)
         .map_err(|e| format!("open {}: {e}", redact_path_label(path)))?;
     verify_open_file_trust(&file, false)
@@ -436,8 +439,17 @@ fn read_verified_private_text(path: &Path, max_bytes: u64) -> Result<String, Str
         ));
     }
     let mut buf = String::new();
-    file.read_to_string(&mut buf)
+    (&mut file)
+        .take(max_bytes.saturating_add(1))
+        .read_to_string(&mut buf)
         .map_err(|e| format!("read {}: {e}", redact_path_label(path)))?;
+    if u64::try_from(buf.len()).map_or(true, |len| len > max_bytes) {
+        return Err(format!(
+            "file {} grew past the {} byte cap while reading",
+            redact_path_label(path),
+            max_bytes
+        ));
+    }
     Ok(buf)
 }
 

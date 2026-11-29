@@ -20,6 +20,15 @@ use grdr_wire::messages::{
 use grdr_wire::peer_auth::{ClientIdentityPolicy, OsPeerClaims, Profile, open};
 use jiff::Timestamp;
 
+const SAMPLE_INTEL_PACK_JSON: &str =
+    include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
+
+#[derive(serde::Deserialize)]
+struct IntelSyncReport {
+    loaded: usize,
+    refused: Vec<String>,
+}
+
 struct ChildGuard(Child);
 
 impl Drop for ChildGuard {
@@ -758,7 +767,52 @@ fn run_intel_sigma_and_snapshot_checks() -> Result<(), Box<dyn Error>> {
             return Err(format!("unexpected bind result: {bind_res:?}").into());
         }
 
-        // Malicious PURL from embedded sample-intel-pack.json (`GRDRI-2026-00001`).
+        let intel_payload = serde_json::to_vec(&serde_json::json!({
+            "packs": [
+                {"name": "a-schema-invalid.json", "pack_json": "{\"not\":\"an intel pack\"}"},
+                {"name": "b-sample.json", "pack_json": SAMPLE_INTEL_PACK_JSON},
+            ]
+        }))?;
+        chan.send_frame(WireFrame::with_payload(
+            1,
+            2,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "ctl-intel-1".to_string(),
+                kind: LocalCommandKind::Unspecified as i32,
+                argument: "intel_packs_sync".to_string(),
+                payload: intel_payload,
+                limit: 0,
+            }),
+        ))?;
+        let intel_sync_res = recv_local_response(&mut chan)?;
+        let report: IntelSyncReport = serde_json::from_slice(&intel_sync_res.payload)?;
+        if !intel_sync_res.ok
+            || report.loaded != 1
+            || report.refused != ["a-schema-invalid.json"]
+            || !intel_sync_res
+                .message
+                .contains("Loaded 1 organisation intel pack(s), refused 1")
+        {
+            return Err(format!("unexpected intel sync result: {intel_sync_res:?}").into());
+        }
+
+        chan.send_frame(WireFrame::with_payload(
+            1,
+            2,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "ctl-intel-malformed".to_string(),
+                kind: LocalCommandKind::Unspecified as i32,
+                argument: "intel_packs_sync".to_string(),
+                payload: b"not json".to_vec(),
+                limit: 0,
+            }),
+        ))?;
+        let malformed_res = recv_local_response(&mut chan)?;
+        if malformed_res.ok || malformed_res.error_code != "GRDR-ENGINE-0003" {
+            return Err(format!("malformed intel sync must be refused: {malformed_res:?}").into());
+        }
+
+        // Malicious PURL from the org intel pack above (`GRDRI-2026-00001`).
         chan.send_frame(WireFrame::with_payload(
             1,
             2,
