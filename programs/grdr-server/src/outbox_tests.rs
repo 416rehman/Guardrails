@@ -90,6 +90,7 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::WebhookEd25519,
                 paused: false,
+                feed: Default::default(),
             },
         )
         .expect("register");
@@ -134,6 +135,7 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::WebhookEd25519,
                 paused: false,
+                feed: Default::default(),
             },
         )
         .expect("register probo");
@@ -162,6 +164,7 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::WebhookEd25519,
                 paused: false,
+                feed: Default::default(),
             },
         )
         .expect("re-register probo");
@@ -244,6 +247,7 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
                     index: "main".to_owned(),
                 },
                 paused: true,
+                feed: Default::default(),
             },
         )
         .expect("reg a");
@@ -271,8 +275,12 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
                 endpoint_url: format!("http://{addr}/splunk"),
                 allow_private_ranges: true,
                 host_constraints: Vec::new(),
-                sink_kind: OutboxSinkKind::Notification(NotificationChannelKind::Slack),
+                sink_kind: OutboxSinkKind::Notification {
+                    channel: NotificationChannelKind::Slack,
+                    routing_key_secret: None,
+                },
                 paused: false,
+                feed: Default::default(),
             },
         )
         .expect("reg b");
@@ -295,7 +303,6 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
                     author_principal_id: "u1".to_owned(),
                     created_at: Timestamp::UNIX_EPOCH,
                 },
-                routing_key: None,
                 buttons: ChatButtonPolicy {
                     buttons_enabled: false,
                 },
@@ -348,6 +355,7 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
                     index: "main".to_owned(),
                 },
                 paused: false,
+                feed: Default::default(),
             },
         )
         .expect("unpause a");
@@ -410,6 +418,7 @@ async fn outbox_memory_multi_retry_and_org_scoped_sync_work() {
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::WebhookEd25519,
                 paused: false,
+                feed: Default::default(),
             },
         )
         .expect("register");

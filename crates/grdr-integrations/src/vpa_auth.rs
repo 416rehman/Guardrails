@@ -14,10 +14,10 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::IntegrationError;
+use crate::vpa_jwks::verify_rs256;
 
 pub(crate) const REPLAY_TOLERANCE_SECS: i64 = 300;
 const MAX_REPLAY_ENTRIES: usize = 10_000;
-const SILENT_ENV_GAP_SECS: i64 = 86_400;
 const CLOCK_SKEW_TOLERANCE_SECS: i64 = 60;
 const MIN_KEY_BYTES: usize = 16;
 
@@ -28,6 +28,8 @@ pub struct CopilotEnvPolicy {
     pub allowed_appids: BTreeSet<String>,
     pub trusted_jwt_ed25519_keys: BTreeMap<String, Vec<u8>>,
     pub trusted_jwt_hs256_keys: BTreeMap<String, Vec<u8>>,
+    /// PKCS#1 `RSAPublicKey` DER by `kid`, for tokens an identity provider signs with RS256.
+    pub trusted_jwt_rs256_keys: BTreeMap<String, Vec<u8>>,
     pub pseudonym_key: Vec<u8>,
     pub trusted_pack_keys: Vec<TrustedKeyInfo>,
     pub vendor_on_failure: OnFailure,
@@ -37,13 +39,6 @@ pub struct CopilotEnvPolicy {
 #[derive(Debug, Default)]
 pub struct VpaReplayAndEnvTracker {
     seen_replay_tokens: Mutex<BTreeMap<String, i64>>,
-    last_env_call_secs: Mutex<BTreeMap<String, i64>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct VerifiedCopilotClaims {
-    pub(crate) jti: String,
-    pub(crate) expires_at_secs: i64,
 }
 
 #[derive(Deserialize)]
@@ -73,6 +68,9 @@ struct CopilotJwtClaims {
     nbf: Option<i64>,
     #[serde(default)]
     jti: String,
+    /// Entra access tokens carry their unique id here, not in `jti`.
+    #[serde(default)]
+    uti: Option<String>,
 }
 
 impl std::fmt::Debug for CopilotEnvPolicy {
@@ -88,6 +86,10 @@ impl std::fmt::Debug for CopilotEnvPolicy {
             .field(
                 "trusted_jwt_hs256_kids",
                 &self.trusted_jwt_hs256_keys.keys().collect::<Vec<_>>(),
+            )
+            .field(
+                "trusted_jwt_rs256_kids",
+                &self.trusted_jwt_rs256_keys.keys().collect::<Vec<_>>(),
             )
             .field("pseudonym_key", &"[REDACTED]")
             .field("trusted_pack_keys_len", &self.trusted_pack_keys.len())
@@ -162,42 +164,6 @@ impl VpaReplayAndEnvTracker {
         let exp = now_secs.saturating_add(REPLAY_TOLERANCE_SECS);
         self.insert_replay_token(format!("wh:{webhook_id}"), exp, now_secs, "webhook-id")
     }
-
-    pub fn record_jti(
-        &self,
-        jti: &str,
-        expires_at_secs: i64,
-        now_secs: i64,
-    ) -> Result<(), IntegrationError> {
-        let effective_exp = expires_at_secs.max(now_secs.saturating_add(REPLAY_TOLERANCE_SECS));
-        self.insert_replay_token(format!("jti:{jti}"), effective_exp, now_secs, "jwt jti")
-    }
-
-    pub fn record_environment_call(&self, env_id: &str, now_secs: i64) {
-        if let Ok(mut guard) = self.last_env_call_secs.lock() {
-            guard.insert(env_id.to_owned(), now_secs);
-        }
-    }
-
-    #[must_use]
-    pub fn find_silent_environments(
-        &self,
-        registered_envs: &[String],
-        now_secs: i64,
-    ) -> Vec<String> {
-        let Ok(guard) = self.last_env_call_secs.lock() else {
-            return registered_envs.to_vec();
-        };
-        registered_envs
-            .iter()
-            .filter(|env_id| {
-                guard
-                    .get(env_id.as_str())
-                    .is_none_or(|last| now_secs.saturating_sub(*last) >= SILENT_ENV_GAP_SECS)
-            })
-            .cloned()
-            .collect()
-    }
 }
 
 pub(crate) fn pseudonymise_actor(
@@ -269,7 +235,7 @@ pub(crate) fn verify_copilot_bearer_jwt(
     raw_token: &str,
     policy: &CopilotEnvPolicy,
     now_secs: i64,
-) -> Result<VerifiedCopilotClaims, IntegrationError> {
+) -> Result<(), IntegrationError> {
     let token = raw_token.trim();
     let token = token
         .get(..7)
@@ -347,6 +313,12 @@ pub(crate) fn verify_copilot_bearer_jwt(
                 ));
             }
         }
+        "RS256" => {
+            let public_key = policy.trusted_jwt_rs256_keys.get(kid).ok_or_else(|| {
+                IntegrationError::EgressDenied(format!("untrusted RS256 JWT key `{kid}`"))
+            })?;
+            verify_rs256(public_key, signing_input.as_bytes(), &sig_bytes)?;
+        }
         other => {
             return Err(IntegrationError::EgressDenied(format!(
                 "unsupported Copilot JWT algorithm `{other}`"
@@ -387,19 +359,16 @@ pub(crate) fn verify_copilot_bearer_jwt(
             "Copilot JWT not yet valid".to_owned(),
         ));
     }
-    if claims.jti.trim().is_empty()
-        || claims
-            .jti
-            .bytes()
-            .any(|b| b.is_ascii_control() || b == b' ')
-    {
+    let token_id = if claims.jti.trim().is_empty() {
+        claims.uti.clone().unwrap_or_default()
+    } else {
+        claims.jti.clone()
+    };
+    if token_id.trim().is_empty() || token_id.bytes().any(|b| b.is_ascii_control() || b == b' ') {
         return Err(IntegrationError::EgressDenied(
             "Copilot JWT missing valid `jti` claim".to_owned(),
         ));
     }
 
-    Ok(VerifiedCopilotClaims {
-        jti: claims.jti,
-        expires_at_secs: claims.exp,
-    })
+    Ok(())
 }

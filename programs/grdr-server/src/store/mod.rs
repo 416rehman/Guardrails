@@ -5,6 +5,7 @@ mod adapters;
 mod browser;
 mod connect;
 mod connect_mdm;
+mod connector_ingest;
 mod lake_ops;
 mod overview;
 mod persistence;
@@ -12,6 +13,7 @@ mod policy_ops;
 pub mod profile;
 mod query_ir;
 mod response_ops;
+mod retention;
 mod session_ops;
 mod surfaces_comply;
 mod surfaces_comply_helpers;
@@ -95,7 +97,6 @@ mod surfaces_why;
 pub(crate) mod users;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use jiff::Timestamp;
@@ -109,7 +110,7 @@ use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{
     ActionAttempt, ApprovalRequest, AuditEntry, BrowserAppPolicy, CodedError, DecisionReceipt,
     DeploymentKey, Device, Finding, Grant, IntegrationEntry, KillSwitchState, LiveEvent,
-    OrgPrivacyConfig, OtlpFanoutConfig, PolicyPack, SigningKeypairExt as _, StorageMode, Verdict,
+    OrgPrivacyConfig, OtlpFanoutConfig, PolicyPack, SigningKeypairExt as _, Verdict,
 };
 use grdr_ports::{ErasureReceipt, ProfileKind};
 #[cfg(test)]
@@ -119,17 +120,28 @@ use grdr_ports::{
 use grdr_proto::common::CollectionKind;
 
 use crate::aip::revision::RevisionTable;
+use crate::chat::ChatCallbacks;
 use crate::demo;
+use crate::feed::EventFeed;
+use crate::vpa::VpaHooks;
 use persistence::EmbeddedStorage;
-use profile::resolve_ha_dirs;
 #[cfg(test)]
 pub use profile::{
-    BlobAdapterKind, BusAdapterKind, LakeAdapterKind, ProfileAdapterSet, RelationalAdapterKind,
-    validate_profile_adapters,
+    BlobAdapterKind, BusAdapterKind, CODE_STORE_PROFILE_MISMATCH, LakeAdapterKind,
+    ProfileAdapterSet, RelationalAdapterKind, validate_profile_adapters,
 };
-pub use profile::{CODE_STORE_PROFILE_MISMATCH, StorageBackend, validate_backend_endpoints};
+pub use profile::{StorageBackend, validate_backend_endpoints};
+pub(crate) use surfaces_exports::outbox;
 
 pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
+
+/// The person a device belongs to, as bound when the device was admitted. A device's own
+/// check-in cannot set or change it, so it is what an Ask is attributed to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceOwner {
+    pub user_id: String,
+    pub bound_at: Timestamp,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoreData {
@@ -152,6 +164,8 @@ pub struct StoreData {
     pub approvals: Vec<ApprovalRequest>,
     pub grants: Vec<Grant>,
     pub findings: Vec<Finding>,
+    #[serde(default)]
+    pub device_owners: BTreeMap<String, DeviceOwner>,
     pub kill_switch: KillSwitchState,
     pub audit: Vec<AuditEntry>,
     #[serde(default)]
@@ -176,118 +190,25 @@ pub struct AppState {
     pub page_key: AeadKey,
     pub revisions: Arc<RevisionTable>,
     pub(crate) live_tickets: Arc<Mutex<BTreeMap<String, LiveStreamTicket>>>,
+    pub(crate) feed: Arc<EventFeed>,
+    pub(crate) vpa: Arc<VpaHooks>,
+    pub(crate) chat: Arc<ChatCallbacks>,
 }
 
-impl StorageBackend {
-    pub fn from_flags(memory: bool, data_dir: Option<PathBuf>) -> Self {
-        if memory {
-            Self::Memory
-        } else {
-            match data_dir {
-                Some(dir) => Self::Disk(dir),
-                None => Self::Memory,
-            }
-        }
-    }
-
-    pub fn from_profile_flags(
-        profile: ProfileKind,
-        memory: bool,
-        data_dir: Option<PathBuf>,
-        postgres_dsn: Option<String>,
-        nats_url: Option<String>,
-        object_store_dir: Option<PathBuf>,
-    ) -> Result<Self, CodedError> {
-        match profile {
-            ProfileKind::Embedded => {
-                if postgres_dsn.is_some() || nats_url.is_some() || object_store_dir.is_some() {
-                    return Err(CodedError::new(
-                        CODE_STORE_PROFILE_MISMATCH,
-                        "Embedded profile does not accept --postgres-dsn, --nats-url, or --object-store-dir.",
-                        "Use --profile ha or --profile distributed for external adapters.",
-                    ));
-                }
-                if memory && data_dir.is_some() {
-                    return Err(CodedError::new(
-                        CODE_STORE_PROFILE_MISMATCH,
-                        "Embedded --memory mode cannot be combined with --data-dir.",
-                        "Omit --data-dir for ephemeral memory or omit --memory for disk storage.",
-                    ));
-                }
-                Ok(Self::from_flags(memory, data_dir))
-            }
-            ProfileKind::Ha => {
-                if memory || nats_url.is_some() {
-                    return Err(CodedError::new(
-                        CODE_STORE_PROFILE_MISMATCH,
-                        "HA profile cannot be combined with --memory or --nats-url.",
-                        "Omit --memory/--nats-url or switch to --profile distributed.",
-                    ));
-                }
-                let dsn = postgres_dsn.ok_or_else(|| {
-                    CodedError::new(
-                        CODE_STORE_PROFILE_MISMATCH,
-                        "HA profile requires --postgres-dsn (GRDR_POSTGRES_DSN).",
-                        "Pass --postgres-dsn postgres://... or use --profile embedded.",
-                    )
-                })?;
-                let (object_store_dir, state_dir) =
-                    resolve_ha_dirs(data_dir, object_store_dir, "HA")?;
-                Ok(Self::Ha {
-                    postgres_dsn: dsn,
-                    object_store_dir,
-                    state_dir,
-                })
-            }
-            ProfileKind::Distributed => {
-                if memory {
-                    return Err(CodedError::new(
-                        CODE_STORE_PROFILE_MISMATCH,
-                        "Distributed profile cannot be combined with --memory.",
-                        "Omit --memory for Distributed mode.",
-                    ));
-                }
-                let dsn = postgres_dsn.ok_or_else(|| {
-                    CodedError::new(
-                        CODE_STORE_PROFILE_MISMATCH,
-                        "Distributed profile requires --postgres-dsn (GRDR_POSTGRES_DSN).",
-                        "Pass --postgres-dsn postgres://... or use --profile embedded.",
-                    )
-                })?;
-                let nats = nats_url.ok_or_else(|| {
-                    CodedError::new(
-                        CODE_STORE_PROFILE_MISMATCH,
-                        "Distributed profile requires --nats-url (GRDR_NATS_URL).",
-                        "Pass --nats-url nats://... or use --profile ha.",
-                    )
-                })?;
-                let (object_store_dir, state_dir) =
-                    resolve_ha_dirs(data_dir, object_store_dir, "Distributed")?;
-                Ok(Self::Distributed {
-                    postgres_dsn: dsn,
-                    nats_url: nats,
-                    object_store_dir,
-                    state_dir,
-                })
-            }
-        }
-    }
-
-    pub fn storage_mode(&self) -> StorageMode {
-        match self {
-            Self::Memory => StorageMode::Memory,
-            Self::Disk(dir) => StorageMode::Sqlite {
-                path: dir.display().to_string(),
+impl StoreData {
+    /// Binds a device to the person it was admitted for. Only an admission does this; a check-in
+    /// from the device never does.
+    pub fn bind_device_owner(&mut self, device_id: &str, owner: Option<&str>, now: Timestamp) {
+        let Some(user_id) = owner.map(str::trim).filter(|o| !o.is_empty()) else {
+            return;
+        };
+        self.device_owners.insert(
+            device_id.to_owned(),
+            DeviceOwner {
+                user_id: user_id.to_owned(),
+                bound_at: now,
             },
-            Self::Ha {
-                object_store_dir, ..
-            }
-            | Self::Distributed {
-                object_store_dir, ..
-            } => StorageMode::Sqlite {
-                path: object_store_dir.display().to_string(),
-            },
-        }
+        );
     }
 }
 
@@ -307,6 +228,7 @@ impl Default for StoreData {
             approvals: Vec::new(),
             grants: Vec::new(),
             findings: Vec::new(),
+            device_owners: BTreeMap::new(),
             kill_switch: KillSwitchState::Inactive,
             audit: Vec::new(),
             surfaces: surfaces_types::SurfacesGovernanceState::default(),
@@ -441,6 +363,9 @@ impl AppState {
             page_key,
             revisions: Arc::new(RevisionTable::new()),
             live_tickets: Arc::new(Mutex::new(BTreeMap::new())),
+            feed: Arc::new(EventFeed::new()),
+            vpa: Arc::new(VpaHooks::default()),
+            chat: Arc::new(ChatCallbacks::default()),
         })
     }
 
@@ -494,6 +419,7 @@ impl AppState {
             &self.signing_key,
             &data.respond,
         )?;
+        self.feed.observe(self, data);
         Ok(())
     }
 

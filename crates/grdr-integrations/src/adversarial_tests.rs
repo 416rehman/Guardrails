@@ -427,6 +427,7 @@ fn vpa_jwt_checks_importers_and_extender_scrubbing_hold() {
         allowed_appids: BTreeSet::from(["app".to_owned()]),
         trusted_jwt_ed25519_keys: BTreeMap::new(),
         trusted_jwt_hs256_keys: BTreeMap::from([("k1".to_owned(), b"0123456789abcdef".to_vec())]),
+        trusted_jwt_rs256_keys: BTreeMap::new(),
         pseudonym_key: b"0123456789abcdef".to_vec(),
         trusted_pack_keys: vec![kp.public_info()],
         vendor_on_failure: OnFailure::Closed,
@@ -454,7 +455,6 @@ fn vpa_jwt_checks_importers_and_extender_scrubbing_hold() {
             &cp_req,
             &policy,
             &[pack],
-            &tracker,
             Timestamp::from_second(ts).expect("ts")
         )
         .is_err()

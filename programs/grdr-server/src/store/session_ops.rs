@@ -16,7 +16,7 @@ use grdr_model::{
 };
 
 use super::AppState;
-use super::persistence::{
+use super::retention::{
     bump_rule_counters, expire_pending_approvals, find_rule_metadata, record_attempt_and_receipt,
     trim_retained,
 };
@@ -253,6 +253,7 @@ impl AppState {
                 }
                 guard.receipts.push(receipt);
             }
+            self.feed.observe(self, &guard);
             trim_retained(&mut guard);
             self.persist_store(&guard)?;
             if let Some(storage) = &self.storage

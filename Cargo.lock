@@ -946,6 +946,7 @@ dependencies = [
  "grdr-comply",
  "grdr-core",
  "grdr-crypto",
+ "grdr-integrations",
  "grdr-ipc-os",
  "grdr-llm-proto",
  "grdr-model",

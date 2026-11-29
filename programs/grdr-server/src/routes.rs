@@ -321,6 +321,8 @@ pub fn build_console_router_with_security(
         .merge(public_routes)
         .merge(device_routes)
         .merge(console_routes)
+        .merge(crate::vpa::routes())
+        .merge(crate::chat::routes())
         .with_state(state)
         .merge(crate::federation::public_routes(fed_state))
         .merge(fed_protected)

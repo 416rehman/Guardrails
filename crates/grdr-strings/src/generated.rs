@@ -45,6 +45,10 @@ pub enum MessageKey {
     WideningWarningTitle,
     PrivacyNoticeHeader,
     RenderWebNotice,
+    EmailApprovalBody,
+    EmailApprovalSubject,
+    EmailFindingBody,
+    EmailFindingSubject,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1075,6 +1079,10 @@ impl MessageKey {
             Self::WideningWarningTitle => "desktop.rules.widening_confirm",
             Self::PrivacyNoticeHeader => "desktop.privacy.disclosure",
             Self::RenderWebNotice => "desktop.render.web_fallback",
+            Self::EmailApprovalBody => "email.approval.body",
+            Self::EmailApprovalSubject => "email.approval.subject",
+            Self::EmailFindingBody => "email.finding.body",
+            Self::EmailFindingSubject => "email.finding.subject",
         }
     }
 
@@ -1102,6 +1110,10 @@ impl MessageKey {
             Self::WideningWarningTitle => "Guardrails will stop enforcing below this floor",
             Self::PrivacyNoticeHeader => "What Guardrails observes and retains on this device",
             Self::RenderWebNotice => "Running in Web tier. Opening local console.",
+            Self::EmailApprovalBody => "Decision needed, rule {$rule}: {$summary} {$url}",
+            Self::EmailApprovalSubject => "{$brand}: approval needed: {$title}",
+            Self::EmailFindingBody => "Rule {$rule}: {$summary} Open {$url}",
+            Self::EmailFindingSubject => "{$brand}: {$severity} finding: {$title}",
         }
     }
 }
@@ -1171,6 +1183,10 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "deployment_key_status.exhausted" => Some("Quota reached"),
         "deployment_key_status.expired" => Some("Expired"),
         "deployment_key_status.revoked" => Some("Revoked"),
+        "email.approval.body" => Some("Decision needed, rule {$rule}: {$summary} {$url}"),
+        "email.approval.subject" => Some("{$brand}: approval needed: {$title}"),
+        "email.finding.body" => Some("Rule {$rule}: {$summary} Open {$url}"),
+        "email.finding.subject" => Some("{$brand}: {$severity} finding: {$title}"),
         "grdr.brand.name" => Some("Guardrails ADR"),
         "grdr.brand.operator_subtitle" => Some("Operator plane"),
         "grdr.brand.subtitle" => Some("Agent protection"),

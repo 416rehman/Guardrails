@@ -568,3 +568,31 @@ desc = "Browser AI data class: Customer PII"
 max = 36
 risk = "normal"
 msg = "Customer PII"
+
+["email.finding.subject"]
+rust_variant = "EmailFindingSubject"
+desc = "Email subject for a new finding"
+max = 160
+risk = "normal"
+msg = "{$brand}: {$severity} finding: {$title}"
+
+["email.finding.body"]
+rust_variant = "EmailFindingBody"
+desc = "Email body for a new finding"
+max = 400
+risk = "normal"
+msg = "Rule {$rule}: {$summary} Open {$url}"
+
+["email.approval.subject"]
+rust_variant = "EmailApprovalSubject"
+desc = "Email subject for an Ask escalation waiting for a decision"
+max = 160
+risk = "normal"
+msg = "{$brand}: approval needed: {$title}"
+
+["email.approval.body"]
+rust_variant = "EmailApprovalBody"
+desc = "Email body for an Ask escalation waiting for a decision"
+max = 400
+risk = "normal"
+msg = "Decision needed, rule {$rule}: {$summary} {$url}"

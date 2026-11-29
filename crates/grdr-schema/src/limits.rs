@@ -161,7 +161,7 @@ fn parse_retry(sections: &SectionMap<'_>) -> Result<RetryLimits, LimitsError> {
 }
 
 fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> {
-    let (i, l, r, t, p, e, o, ob) = (
+    let (i, l, r, t, p, e, o, ob, ig) = (
         "server.ingest",
         "server.lake",
         "server.relational",
@@ -170,6 +170,7 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
         "server.enrolment",
         "server.operator",
         "server.outbox",
+        "server.integrations",
     );
     Ok(ServerLimits {
         ingest: ServerIngestLimits {
@@ -273,6 +274,21 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             store_busy_timeout_ms: req_u64(sections, ob, "store_busy_timeout_ms")?,
             queue_max_items: req_u32(sections, ob, "queue_max_items")?,
             queue_max_cursors: req_u32(sections, ob, "queue_max_cursors")?,
+        },
+        integrations: ServerIntegrationsLimits {
+            feed_batch_max_events: req_u32(sections, ig, "feed_batch_max_events")?,
+            feed_backlog_max_events: req_u32(sections, ig, "feed_backlog_max_events")?,
+            poller_tick_secs: req_u64(sections, ig, "poller_tick_secs")?,
+            poller_max_pages: req_u32(sections, ig, "poller_max_pages")?,
+            poller_sources_file_max_bytes: req_u64(sections, ig, "poller_sources_file_max_bytes")?,
+            poller_min_interval_secs: req_u64(sections, ig, "poller_min_interval_secs")?,
+            poller_max_interval_secs: req_u64(sections, ig, "poller_max_interval_secs")?,
+            poller_rate_per_minute: req_u32(sections, ig, "poller_rate_per_minute")?,
+            callout_max_timeout_ms: req_u64(sections, ig, "callout_max_timeout_ms")?,
+            callout_max_response_bytes: req_usize(sections, ig, "callout_max_response_bytes")?,
+            jwks_max_keys: req_usize(sections, ig, "jwks_max_keys")?,
+            deny_reason_max_chars: req_usize(sections, ig, "deny_reason_max_chars")?,
+            identifier_max_chars: req_usize(sections, ig, "identifier_max_chars")?,
         },
     })
 }

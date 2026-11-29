@@ -52,6 +52,12 @@ impl AppState {
         Ok(())
     }
 
+    /// Records the store as it is now, so only records written after startup reach destinations.
+    pub async fn start_event_feed(&self) -> Result<(), CodedError> {
+        let data = self.inner.read().await;
+        self.feed.baseline(&data)
+    }
+
     pub async fn export_compliance_artifact(
         &self,
         format: &str,

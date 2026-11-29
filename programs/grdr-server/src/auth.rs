@@ -15,6 +15,8 @@ use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
 use crate::store::AppState;
 
 pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
+/// The organisation this single-tenant server stores its records under.
+pub(crate) const CONSOLE_TENANT_ID: &str = "org-default";
 const ENROLL_HEADER: &str = "x-guardrails-enroll-token";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -288,7 +290,7 @@ pub async fn require_device_or_console_auth(
         };
         request.extensions_mut().insert(AuthContext {
             principal_id: "device-enroller".into(),
-            tenant_id: "org-default".into(),
+            tenant_id: CONSOLE_TENANT_ID.into(),
             plane: AuthPlane::Console,
             scopes,
             confirmation: ConfirmAssertion::None,
@@ -341,7 +343,7 @@ fn resolve_console_principal(
     {
         return Some(AuthContext {
             principal_id: "console-admin".into(),
-            tenant_id: "org-default".into(),
+            tenant_id: CONSOLE_TENANT_ID.into(),
             plane: AuthPlane::Console,
             scopes: vec!["*".into()],
             confirmation: hdr_confirm,

@@ -33,6 +33,7 @@ fn webhook(url: String, paused: bool) -> OutboxDestinationSpec {
         host_constraints: Vec::new(),
         sink_kind: OutboxSinkKind::WebhookEd25519,
         paused,
+        feed: Default::default(),
     }
 }
 
@@ -162,6 +163,7 @@ async fn unprovisioned_secret_defers_without_burning_attempts_or_dead_lettering(
                     index: "main".to_owned(),
                 },
                 paused: false,
+                feed: Default::default(),
             },
         )
         .expect("register");
@@ -203,6 +205,7 @@ async fn grc_push_to_a_splunk_destination_is_rejected_as_a_mismatch() {
                     index: "main".to_owned(),
                 },
                 paused: false,
+                feed: Default::default(),
             },
         )
         .expect("register");

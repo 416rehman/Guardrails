@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use crate::limits_types::{LimitsError, ServerOutboxLimits};
+use crate::limits_types::{LimitsError, ServerIntegrationsLimits, ServerOutboxLimits};
 
 const MAX_RECHECK_SECS: u64 = 3_600;
 
@@ -99,6 +99,106 @@ pub(crate) fn validate_outbox(o: &ServerOutboxLimits) -> Result<(), LimitsError>
     Ok(())
 }
 
+pub(crate) fn validate_integrations(g: &ServerIntegrationsLimits) -> Result<(), LimitsError> {
+    for (key, value, min, max) in [
+        (
+            "server.integrations.feed_batch_max_events",
+            u64::from(g.feed_batch_max_events),
+            1,
+            10_000,
+        ),
+        (
+            "server.integrations.feed_backlog_max_events",
+            u64::from(g.feed_backlog_max_events),
+            1,
+            10_000_000,
+        ),
+        (
+            "server.integrations.poller_tick_secs",
+            g.poller_tick_secs,
+            1,
+            3_600,
+        ),
+        (
+            "server.integrations.poller_max_pages",
+            u64::from(g.poller_max_pages),
+            1,
+            1_000,
+        ),
+        (
+            "server.integrations.poller_sources_file_max_bytes",
+            g.poller_sources_file_max_bytes,
+            1,
+            4_194_304,
+        ),
+        (
+            "server.integrations.poller_min_interval_secs",
+            g.poller_min_interval_secs,
+            1,
+            86_400,
+        ),
+        (
+            "server.integrations.poller_max_interval_secs",
+            g.poller_max_interval_secs,
+            1,
+            2_592_000,
+        ),
+        (
+            "server.integrations.poller_rate_per_minute",
+            u64::from(g.poller_rate_per_minute),
+            1,
+            100_000,
+        ),
+        (
+            "server.integrations.callout_max_timeout_ms",
+            g.callout_max_timeout_ms,
+            1,
+            60_000,
+        ),
+        (
+            "server.integrations.jwks_max_keys",
+            u64::try_from(g.jwks_max_keys).unwrap_or(u64::MAX),
+            1,
+            1_024,
+        ),
+        (
+            "server.integrations.deny_reason_max_chars",
+            u64::try_from(g.deny_reason_max_chars).unwrap_or(u64::MAX),
+            1,
+            4_096,
+        ),
+        (
+            "server.integrations.identifier_max_chars",
+            u64::try_from(g.identifier_max_chars).unwrap_or(u64::MAX),
+            1,
+            256,
+        ),
+        (
+            "server.integrations.callout_max_response_bytes",
+            u64::try_from(g.callout_max_response_bytes).unwrap_or(u64::MAX),
+            1,
+            1_048_576,
+        ),
+    ] {
+        if !(min..=max).contains(&value) {
+            return Err(bound(key, &format!("must be in {min}..={max}")));
+        }
+    }
+    if g.feed_batch_max_events > g.feed_backlog_max_events {
+        return Err(bound(
+            "server.integrations.feed_batch_max_events",
+            "must not exceed feed_backlog_max_events",
+        ));
+    }
+    if g.poller_min_interval_secs > g.poller_max_interval_secs {
+        return Err(bound(
+            "server.integrations.poller_min_interval_secs",
+            "must not exceed poller_max_interval_secs",
+        ));
+    }
+    Ok(())
+}
+
 fn bound(key: &str, reason: &str) -> LimitsError {
     LimitsError::InvalidBound {
         key: key.to_owned(),
@@ -132,6 +232,13 @@ mod tests {
             |l: &mut LimitsConfig| l.server.outbox.queue_max_items = 0,
             |l: &mut LimitsConfig| l.server.outbox.queue_max_cursors = 2_000_000,
             |l: &mut LimitsConfig| l.server.outbox.breaker_half_open_success_threshold = 99,
+            |l: &mut LimitsConfig| l.server.integrations.feed_batch_max_events = 0,
+            |l: &mut LimitsConfig| l.server.integrations.poller_tick_secs = 0,
+            |l: &mut LimitsConfig| l.server.integrations.callout_max_timeout_ms = 120_000,
+            |l: &mut LimitsConfig| {
+                l.server.integrations.poller_min_interval_secs = 600;
+                l.server.integrations.poller_max_interval_secs = 60;
+            },
         ] {
             let mut bad = good.clone();
             mutate(&mut bad);

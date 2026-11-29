@@ -35,6 +35,9 @@ struct EnrolVoucherDoc {
     readers: Vec<String>,
     #[serde(default)]
     locked_rules: Vec<String>,
+    /// The person the voucher was issued for.
+    #[serde(default)]
+    enrolled_user: Option<String>,
     verifier_ed25519_b64: Option<String>,
     signature_b64: Option<String>,
 }
@@ -43,6 +46,8 @@ pub struct ConsumedEnrolMaterial {
     pub server_org_id: String,
     pub readers: Vec<String>,
     pub locked_rules: Vec<String>,
+    /// Who the enrolment voucher names, when it names anyone.
+    pub enrolled_user: Option<String>,
 }
 
 pub fn validate_server_origin(server: &str) -> Result<(), EnrolCliError> {
@@ -206,10 +211,15 @@ fn parse_enrol_payload(
         } else {
             default_locked_rules
         };
+        let enrolled_user = doc
+            .enrolled_user
+            .map(|u| u.trim().to_owned())
+            .filter(|u| !u.is_empty());
         return Ok(ConsumedEnrolMaterial {
             server_org_id,
             readers,
             locked_rules,
+            enrolled_user,
         });
     }
 
@@ -227,6 +237,7 @@ fn parse_enrol_payload(
         server_org_id: derive_org_id(server, trimmed),
         readers,
         locked_rules: default_locked_rules,
+        enrolled_user: None,
     })
 }
 

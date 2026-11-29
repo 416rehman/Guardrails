@@ -1092,14 +1092,20 @@ cargo test -p grdr-agents --locked
 node scripts/check-architecture.mjs
 ```
 
-<!-- source: docs/extending/adding-an-integration-destination.md sha256:b29753b92372589f418e0db8773feb8351cc6bd7d0d74c1b6734753dbffb2c27 -->
+<!-- source: docs/extending/adding-an-integration-destination.md sha256:d989f2d5c22ceb651e776421906a2d15eba35797ae4a10a6282d8910181f93f6 -->
 # Adding a delivery destination
 
 A destination is where the server delivers evidence, alerts and exports. Declare it; do not edit code.
 
 ## What is fed today
 
-Only the GRC evidence push (targets `ciso-assistant` and `probo`) enqueues deliveries today. SIEM streaming, notification and email producers are tracked in #292. You can declare destinations of those kinds now, but nothing is delivered to them until that issue lands.
+Two things enqueue deliveries: the GRC evidence push (targets `ciso-assistant` and `probo`), and the event feed. The feed sends every finding, Ask escalation, non-default decision and audit entry the server records to each destination that subscribes to that stream. A destination subscribes with a `feed` block next to its sink:
+
+```json
+"feed": { "streams": ["finding", "decision", "audit"], "min_severity": "high" }
+```
+
+A destination with no `feed` receives only explicit pushes. Each sink carries only the streams it can: webhook, Splunk HEC, OTLP, syslog and object storage take every stream the server produces (`finding`, `approval`, `decision`, `audit`); Elastic bulk and Chronicle take `decision`; chat and paging sinks take `finding` and `approval` and need a `notify` block (console paths, buttons, quiet hours); mail takes `finding` and `approval` and needs an `email` block (sender, recipients, locale and console paths). The server's own console address, which alert links start with, is set once with `--console-url` or `GRDR_CONSOLE_URL`. Destinations are checked when they are registered, so a stream a sink cannot carry is refused at once. Email and object-storage destinations are fed like the rest. Only records written after a destination was first seen are sent; sending older records is an explicit replay (#291). Design 25 section 7 has the delivery rules.
 
 ## Declare it
 

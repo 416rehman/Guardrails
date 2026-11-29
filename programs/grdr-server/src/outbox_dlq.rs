@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use grdr_crypto::sha256_hex;
 use grdr_model::CodedError;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_ports::{JobEnqueueOutcome, JobEnqueueRequest, JobPort, OrgId, SingleCtx};
 use jiff::Timestamp;
 
-use super::dispatch::{DeadLetterEntry, StoredJobEnvelope, StoredOutboxJob, ensure_dest_queue};
+use super::dispatch::{
+    DeadLetterEntry, OutboxDispatchPayload, StoredJobEnvelope, StoredOutboxJob, ensure_dest_queue,
+};
 use super::engine::{ensure_queue_item, queue_key_for};
 use super::{OUTBOX_JOB_KIND, OutboxWorker};
+
+const ITEM_ID_HEX_CHARS: usize = 24;
 
 impl OutboxWorker {
     pub(super) fn requeue_dead_letters(
@@ -24,6 +29,53 @@ impl OutboxWorker {
                 self.retry_dead_letter(org_id, &entry.item_id)?;
             }
         }
+        Ok(())
+    }
+
+    /// Sets aside a feed record that cannot become a job, so it is listed with the destination's
+    /// dead letters and does not hold the destination's cursor back. The reason carries an error
+    /// code, never the record.
+    pub fn dead_letter_unqueueable(
+        &self,
+        org_id: &OrgId,
+        destination_id: &str,
+        dedup_key: &str,
+        reason: &str,
+    ) -> Result<(), CodedError> {
+        let digest = sha256_hex(format!("{destination_id}:{dedup_key}").as_bytes());
+        let item_id = format!(
+            "feed-{}",
+            digest.get(..ITEM_ID_HEX_CHARS).unwrap_or(&digest)
+        );
+        let route_fingerprint = self
+            .lock_engine()?
+            .route_fingerprint(org_id, destination_id);
+        let entry = DeadLetterEntry {
+            item_id: item_id.clone(),
+            destination_id: destination_id.to_owned(),
+            dedup_key: dedup_key.to_owned(),
+            reason: reason.to_owned(),
+            dead_lettered_at_secs: Timestamp::now().as_second(),
+            stored_job: StoredOutboxJob {
+                item_id: item_id.clone(),
+                destination_id: destination_id.to_owned(),
+                dedup_key: dedup_key.to_owned(),
+                route_fingerprint: route_fingerprint.clone(),
+                organisation_id: org_id.as_str().to_owned(),
+                dispatch: OutboxDispatchPayload::ExportEnvelopes {
+                    envelopes: Vec::new(),
+                },
+                attempts: 0,
+            },
+            route_fingerprint,
+        };
+        self.store.save_dead_letter(org_id, &entry)?;
+        self.lock_engine()?
+            .orgs
+            .entry(org_id.clone())
+            .or_default()
+            .dead_letters
+            .insert(item_id, entry);
         Ok(())
     }
 

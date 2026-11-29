@@ -12,9 +12,13 @@ mod comply_evidence;
 mod doctor;
 mod egress;
 mod enrol;
+mod enrol_output;
 mod enrol_state;
+#[cfg(test)]
+mod enrol_voucher_tests;
 mod fs_safe;
 mod hook;
+mod import;
 mod lineage;
 mod mcp_proxy;
 mod runner;
@@ -268,6 +272,11 @@ enum Command {
         #[command(subcommand)]
         action: comply::ComplyCommand,
     },
+    /// Bring another product's settings in as a draft pack and an import report.
+    Import {
+        #[command(subcommand)]
+        action: import::ImportCommand,
+    },
     /// Build or verify offline air-gap pack bundles.
     Airgap {
         #[command(subcommand)]
@@ -435,6 +444,7 @@ fn main() -> ExitCode {
         Command::Egress(args) => egress::handle_egress_args(args),
         Command::SupportBundle(args) => support_bundle::handle_support_bundle_args(args),
         Command::Comply { action } => comply::handle_comply_command(action),
+        Command::Import { action } => import::handle_import_command(action),
         Command::Airgap { action } => airgap::handle_airgap_command(action),
         Command::Join(args) => enrol::handle_join_args(args),
         Command::Leave(args) => enrol::handle_leave_args(args),

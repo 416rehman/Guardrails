@@ -34,6 +34,24 @@ pub enum ExportStream {
     Events,
 }
 
+impl ExportStream {
+    /// The stream name carried in the export envelope and its dedup key.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Finding => "finding",
+            Self::Incident => "incident",
+            Self::Decision => "decision",
+            Self::Response => "response",
+            Self::Approval => "approval",
+            Self::Inventory => "inventory",
+            Self::Health => "health",
+            Self::Audit => "audit",
+            Self::Events => "events",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum CircuitState {

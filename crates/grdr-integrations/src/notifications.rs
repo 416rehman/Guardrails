@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use crate::IntegrationError;
 use crate::notifications_ops::safe_console_url;
 pub use crate::notifications_ops::{
-    apply_ticket_sync, generate_soar_artifacts, verify_chat_callback_action,
+    apply_ticket_sync, chat_callback_json, generate_soar_artifacts, verify_chat_callback_action,
+    verify_chat_callback_signature,
 };
 use crate::saas::sanitize_inert_text;
 use crate::transport::{HttpRequestSpec, HttpTransportPolicy, execute_pinned_http};

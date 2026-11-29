@@ -54,24 +54,26 @@ fn json_binds_alert(val: &Value, expected_alert_id: &str) -> bool {
     false
 }
 
+/// The JSON a chat vendor posted: the body itself, or the `payload` field of a form-encoded body,
+/// which is how Slack and Slack-compatible services send button presses.
+#[must_use]
+pub fn chat_callback_json(raw_body: &[u8]) -> Option<Value> {
+    if let Ok(val) = serde_json::from_slice::<Value>(raw_body) {
+        return Some(val);
+    }
+    url::form_urlencoded::parse(raw_body)
+        .find(|(k, _)| k == "payload")
+        .and_then(|(_, v)| serde_json::from_str::<Value>(v.as_ref()).ok())
+}
+
 fn callback_body_binds_alert(raw_body: &[u8], expected_alert_id: &str) -> bool {
     if expected_alert_id.is_empty() {
         return false;
     }
-    if let Ok(val) = serde_json::from_slice::<Value>(raw_body) {
+    if let Some(val) = chat_callback_json(raw_body) {
         return json_binds_alert(&val, expected_alert_id);
     }
-    for (k, v) in url::form_urlencoded::parse(raw_body) {
-        if k == "payload"
-            && let Ok(val) = serde_json::from_str::<Value>(v.as_ref())
-        {
-            return json_binds_alert(&val, expected_alert_id);
-        }
-        if k == "alert_id" && v == expected_alert_id {
-            return true;
-        }
-    }
-    false
+    url::form_urlencoded::parse(raw_body).any(|(k, v)| k == "alert_id" && v == expected_alert_id)
 }
 
 fn record_callback_replay(replay_digest: &str, now_secs: i64) -> Result<(), IntegrationError> {
@@ -94,6 +96,42 @@ fn record_callback_replay(replay_digest: &str, now_secs: i64) -> Result<(), Inte
         guard.remove(&oldest_key);
     }
     guard.insert(replay_digest.to_owned(), now_secs);
+    Ok(())
+}
+
+/// Checks that a chat callback is fresh and signed by the vendor's key, and nothing else: it
+/// says nothing about the alert, the people or the rule, so a caller can run it before looking
+/// anything up.
+pub fn verify_chat_callback_signature(
+    callback_timestamp_secs: i64,
+    now_secs: i64,
+    signature_hex: &str,
+    signing_secret: &[u8],
+    raw_body: &[u8],
+) -> Result<(), IntegrationError> {
+    if signing_secret.is_empty() {
+        return Err(IntegrationError::EgressDenied(
+            "chat callback signing secret must not be empty".to_owned(),
+        ));
+    }
+    if now_secs.abs_diff(callback_timestamp_secs)
+        > u64::try_from(CALLBACK_REPLAY_WINDOW_SECS).unwrap_or(300)
+    {
+        return Err(IntegrationError::EgressDenied(
+            "chat callback timestamp outside 5-minute window".to_owned(),
+        ));
+    }
+    let mut base = format!("v0:{callback_timestamp_secs}:").into_bytes();
+    base.extend_from_slice(raw_body);
+    let expected_hex = format!(
+        "v0={}",
+        encode_lower_hex(&hmac_sha256(signing_secret, &base))
+    );
+    if !constant_time_eq(expected_hex.as_bytes(), signature_hex.as_bytes()) {
+        return Err(IntegrationError::EgressDenied(
+            "chat callback signature mismatch".to_owned(),
+        ));
+    }
     Ok(())
 }
 
@@ -124,27 +162,20 @@ pub fn verify_chat_callback_action(
             "chat callback approver cannot approve own item or be unmapped".to_owned(),
         ));
     }
-    if now_secs.abs_diff(callback_timestamp_secs)
-        > u64::try_from(CALLBACK_REPLAY_WINDOW_SECS).unwrap_or(300)
-    {
-        return Err(IntegrationError::EgressDenied(
-            "chat callback timestamp outside 5-minute window".to_owned(),
-        ));
-    }
-    let mut base = format!("v0:{callback_timestamp_secs}:").into_bytes();
-    base.extend_from_slice(raw_body);
-    let mac = hmac_sha256(signing_secret, &base);
-    let expected_hex = format!("v0={}", encode_lower_hex(&mac));
-    if !constant_time_eq(expected_hex.as_bytes(), signature_hex.as_bytes()) {
-        return Err(IntegrationError::EgressDenied(
-            "chat callback signature mismatch".to_owned(),
-        ));
-    }
+    verify_chat_callback_signature(
+        callback_timestamp_secs,
+        now_secs,
+        signature_hex,
+        signing_secret,
+        raw_body,
+    )?;
     if !callback_body_binds_alert(raw_body, &alert.alert_id) {
         return Err(IntegrationError::ForbiddenScope(
             "chat callback body is missing matching alert_id".to_owned(),
         ));
     }
+    let mut base = format!("v0:{callback_timestamp_secs}:").into_bytes();
+    base.extend_from_slice(raw_body);
     record_callback_replay(&sha256_hex(&base), now_secs)?;
     Ok(())
 }

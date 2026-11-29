@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use grdr_integrations::mailer::{SmtpAuthMode, SmtpSmartHostConfig, SmtpTlsMode, TextDirection};
+use grdr_integrations::manifest::SecretRef;
+use grdr_integrations::outbox::ExportStream;
+use grdr_model::FindingSeverity;
+use serde_json::Value;
+
+use super::support::*;
+use crate::auth::CONSOLE_TENANT_ID;
+use crate::feed::FeedSubscription;
+use crate::feed::record::{FeedEvent, changes_since};
+use crate::feed::render::{envelope, render_for_destination};
+use crate::feed::subscription::EmailPreferences;
+use crate::store::StoreData;
+use crate::store::outbox::dispatch::{OutboxDispatchPayload, OutboxSinkKind};
+
+fn events_of(data: &StoreData) -> Vec<FeedEvent> {
+    changes_since(data, &Default::default()).0
+}
+
+#[test]
+fn an_exported_record_keeps_its_ids_and_title_but_not_the_raw_target() {
+    let mut data = StoreData::default();
+    data.findings.push(finding("fnd_1", FindingSeverity::High));
+    let events = events_of(&data);
+    let envelope = envelope(CONSOLE_TENANT_ID, &events[0]).expect("envelope");
+    let text = serde_json::to_string(&envelope).expect("json");
+    assert!(text.contains("fnd_1") && text.contains("Credential read"));
+    assert!(!text.contains(".aws/credentials"), "{text}");
+    assert!(
+        envelope.record["target"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("[redacted p8"))
+    );
+    assert_eq!(envelope.dedup_key, "finding:fnd_1:1");
+}
+
+#[test]
+fn record_ids_from_devices_lose_control_characters_and_stay_bounded() {
+    let mut data = StoreData::default();
+    let hostile = format!("rcpt\r\n<13>injected\u{202e}{}", "x".repeat(5_000));
+    data.receipts.push(denied_receipt(&hostile));
+    let events = events_of(&data);
+    let id = &events[0].record_id;
+    assert!(!id.contains(['\r', '\n', '\u{202e}']), "{id}");
+    assert!(id.chars().count() <= 240, "{}", id.chars().count());
+    assert!(!events[0].dedup_key().contains('\n'));
+}
+
+#[test]
+fn observed_actions_a_policy_would_have_stopped_reach_the_decision_stream() {
+    let mut data = StoreData::default();
+    let mut receipt = denied_receipt("rcpt_obs");
+    receipt.verdict = grdr_model::Verdict::Allow;
+    receipt.would_be = Some(grdr_model::Verdict::Deny);
+    data.receipts.push(receipt);
+    let mut plain_allow = denied_receipt("rcpt_plain");
+    plain_allow.verdict = grdr_model::Verdict::Allow;
+    data.receipts.push(plain_allow);
+    let ids: Vec<String> = events_of(&data).into_iter().map(|e| e.record_id).collect();
+    assert_eq!(ids, vec!["rcpt_obs".to_owned()]);
+}
+
+#[test]
+fn every_sink_kind_gets_the_payload_shape_it_takes() {
+    let mut data = StoreData::default();
+    data.receipts.push(denied_receipt("rcpt_1"));
+    let events = events_of(&data);
+    let refs: Vec<&FeedEvent> = events.iter().collect();
+    let addr: std::net::SocketAddr = "127.0.0.1:9".parse().expect("addr");
+    let secret = SecretRef {
+        key: "tok".to_owned(),
+        store: "env".to_owned(),
+    };
+    let render = |sink: OutboxSinkKind| {
+        let dest = destination("d", addr, sink, subscription(&[ExportStream::Decision]));
+        render_for_destination(&dest, CONSOLE_TENANT_ID, &refs, None, 100).expect("render")
+    };
+
+    for sink in [
+        OutboxSinkKind::WebhookEd25519,
+        OutboxSinkKind::SplunkHec {
+            secret_ref: secret.clone(),
+            index: "main".to_owned(),
+        },
+        OutboxSinkKind::OtlpHttpJson,
+        OutboxSinkKind::OtlpHttpProtobuf,
+    ] {
+        let jobs = render(sink);
+        let OutboxDispatchPayload::ExportEnvelopes { envelopes } = &jobs[0].payload else {
+            panic!("expected envelopes");
+        };
+        assert_eq!(envelopes[0].dedup_key, "decision:rcpt_1:1");
+        assert_eq!(envelopes[0].schema.dialect, "ocsf");
+    }
+
+    let bulk = render(OutboxSinkKind::ElasticBulk {
+        index: "grdr-events".to_owned(),
+    });
+    let OutboxDispatchPayload::ElasticBulk { ndjson_body } = &bulk[0].payload else {
+        panic!("expected a bulk body");
+    };
+    assert!(ndjson_body.contains("grdr-events") && ndjson_body.contains("rcpt_1"));
+
+    let udm = render(OutboxSinkKind::ChronicleUdm { secret_ref: secret });
+    let OutboxDispatchPayload::ChronicleBatch { body_json } = &udm[0].payload else {
+        panic!("expected a UDM batch");
+    };
+    let parsed: Value = serde_json::from_str(body_json).expect("json");
+    assert_eq!(parsed["entries"].as_array().map(Vec::len), Some(1));
+
+    let syslog = render(OutboxSinkKind::SyslogRfc5425 {
+        port: 6514,
+        use_tls: true,
+    });
+    let OutboxDispatchPayload::SyslogLines { rfc5424_lines } = &syslog[0].payload else {
+        panic!("expected syslog lines");
+    };
+    assert!(rfc5424_lines[0].starts_with('<') && rfc5424_lines[0].contains("CEF:0|"));
+    assert!(!rfc5424_lines[0].contains(".aws/credentials"));
+}
+
+#[test]
+fn findings_and_ask_escalations_become_mail_in_the_recipients_language() {
+    let mut data = StoreData::default();
+    data.findings.push(finding("fnd_1", FindingSeverity::High));
+    data.approvals.push(pending_approval("apr_1"));
+    let events = events_of(&data);
+    let refs: Vec<&FeedEvent> = events.iter().collect();
+    let addr: std::net::SocketAddr = "127.0.0.1:9".parse().expect("addr");
+    let smtp = OutboxSinkKind::SmtpSmartHost {
+        config: SmtpSmartHostConfig {
+            host: "smtp.example.test".to_owned(),
+            port: 587,
+            ehlo_domain: "grdr.example.test".to_owned(),
+            tls: SmtpTlsMode::StartTls,
+            auth: SmtpAuthMode::None,
+            dkim_signing_enabled: false,
+            allow_private_ranges: false,
+        },
+    };
+    let mail_for = |locale: &str| {
+        let mut feed: FeedSubscription =
+            subscription(&[ExportStream::Finding, ExportStream::Approval]);
+        feed.email = Some(EmailPreferences {
+            from_addr: "alerts@example.test".to_owned(),
+            to_addrs: vec!["oncall@example.test".to_owned()],
+            locale: locale.to_owned(),
+            finding_path: "/findings/{id}".to_owned(),
+            approval_path: "/approvals/{id}".to_owned(),
+        });
+        let dest = destination("mail", addr, smtp.clone(), feed);
+        dest.feed.validate(&dest.sink_kind).expect("valid");
+        render_for_destination(&dest, CONSOLE_TENANT_ID, &refs, Some(CONSOLE_URL), 100)
+            .expect("render")
+    };
+
+    let english = mail_for("en-US");
+    assert_eq!(english.len(), 2);
+    let OutboxDispatchPayload::EmailMessage { message } = &english[0].payload else {
+        panic!("expected a mail");
+    };
+    assert_eq!(message.to_addrs, vec!["oncall@example.test".to_owned()]);
+    assert!(
+        message.rendered.subject.contains("Credential read"),
+        "{}",
+        message.rendered.subject
+    );
+    assert!(
+        message
+            .rendered
+            .text_body
+            .contains("console.example.test/findings/fnd_1")
+    );
+    assert!(english[0].dedup_key.starts_with("mail:finding:fnd_1:1"));
+
+    let arabic = mail_for("ar");
+    let OutboxDispatchPayload::EmailMessage { message } = &arabic[0].payload else {
+        panic!("expected a mail");
+    };
+    assert_eq!(message.rendered.direction, TextDirection::Rtl);
+}
+
+#[test]
+fn an_approval_alert_names_the_person_the_device_belongs_to_as_its_author() {
+    let mut data = StoreData::default();
+    data.devices.push(device("dev-1", None));
+    data.devices.push(device("dev-2", None));
+    data.device_owners.insert(
+        "dev-1".to_owned(),
+        crate::store::DeviceOwner {
+            user_id: "dana@acme.example".to_owned(),
+            bound_at: jiff::Timestamp::UNIX_EPOCH,
+        },
+    );
+    let mut second = pending_approval("apr_2");
+    second.device_id = "dev-2".to_owned();
+    data.approvals.push(pending_approval("apr_1"));
+    data.approvals.push(second);
+    let events = events_of(&data);
+    let author = |id: &str| {
+        let event = events.iter().find(|e| e.record_id == id).expect("event");
+        crate::feed::alert::alert_for(event, "/f/{id}", "/a/{id}", None)
+            .expect("alert")
+            .author_principal_id
+    };
+    assert_eq!(author("apr_1"), "dana@acme.example", "not the device id");
+    assert_eq!(
+        author("apr_2"),
+        "",
+        "an unowned device has no author to compare"
+    );
+}

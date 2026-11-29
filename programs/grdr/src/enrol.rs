@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::airgap::verify_airgap_tar_file;
 use crate::egress::{NetworkMode, check_destination_allowed, parse_endpoint_host_port};
+use crate::enrol_output::{print_enrol_error, print_lifecycle_output};
 use crate::enrol_state::{
     consume_enrol_credential, count_local_audit_entries, discover_final_policy_rules,
     load_enrolled_server, load_or_init_state, resolve_state_dir, save_state,
@@ -50,6 +51,10 @@ pub enum DeviceLifecycleState {
         readers: Vec<String>,
         locked_rules: Vec<String>,
         backfill_audit: bool,
+        /// The person the enrolment voucher named. The server binds a device to a person only
+        /// when an administrator admits it; this is what the voucher said at join time.
+        #[serde(default)]
+        enrolled_user: Option<String>,
         history_preserved_entries: usize,
         joined_at: Timestamp,
     },
@@ -259,6 +264,7 @@ pub fn execute_join(opts: &JoinOptions) -> Result<DeviceLifecycleState, EnrolCli
         readers: consumed.readers,
         locked_rules: consumed.locked_rules,
         backfill_audit: opts.backfill,
+        enrolled_user: consumed.enrolled_user,
         history_preserved_entries: history_count,
         joined_at: now,
     };
@@ -335,6 +341,7 @@ pub fn execute_protect(
             readers,
             locked_rules,
             backfill_audit,
+            enrolled_user,
             joined_at,
             ..
         } => DeviceLifecycleState::Enrolled {
@@ -346,6 +353,7 @@ pub fn execute_protect(
             readers,
             locked_rules,
             backfill_audit,
+            enrolled_user,
             history_preserved_entries: history_count,
             joined_at,
         },
@@ -425,38 +433,6 @@ fn verify_protect_source(
     Err(EnrolCliError::UnverifiedArtifact(
         "unsupported --from artifact type".into(),
     ))
-}
-
-fn print_lifecycle_output(kind: &str, state: &DeviceLifecycleState, json: bool) -> ExitCode {
-    if json {
-        println!(
-            "{}",
-            serde_json::json!({
-                "apiVersion": "grdr.cli.v1alpha1",
-                "type": kind,
-                "lifecycle": state,
-            })
-        );
-    } else {
-        println!("{kind}: {:?}", state);
-    }
-    ExitCode::SUCCESS
-}
-
-fn print_enrol_error(kind: &str, err: &EnrolCliError, json: bool) -> ExitCode {
-    if json {
-        println!(
-            "{}",
-            serde_json::json!({
-                "apiVersion": "grdr.cli.v1alpha1",
-                "type": format!("{kind}.error"),
-                "error": err.to_string(),
-            })
-        );
-    } else {
-        eprintln!("{err}");
-    }
-    ExitCode::FAILURE
 }
 
 #[cfg(test)]

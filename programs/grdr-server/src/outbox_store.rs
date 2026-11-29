@@ -37,6 +37,31 @@ CREATE TABLE IF NOT EXISTS outbox_delivery_stats (
     last_error TEXT,
     PRIMARY KEY (organisation_id, destination_id)
 );
+
+CREATE TABLE IF NOT EXISTS feed_log (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    organisation_id TEXT NOT NULL,
+    stream TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    occurred_at_ms INTEGER NOT NULL,
+    record_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS feed_cursor (
+    organisation_id TEXT NOT NULL,
+    destination_id TEXT NOT NULL,
+    high_water_seq INTEGER NOT NULL,
+    PRIMARY KEY (organisation_id, destination_id)
+);
+
+CREATE TABLE IF NOT EXISTS outbox_cursor (
+    organisation_id TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    cursor_key TEXT NOT NULL,
+    value_json TEXT NOT NULL,
+    PRIMARY KEY (organisation_id, scope, cursor_key)
+);
 "#;
 
 pub(crate) type DeliveryStatRow = (OrgId, String, u64, Option<String>);
@@ -48,7 +73,7 @@ pub struct OutboxStore {
     pub(crate) fail_dead_letter_writes: std::sync::atomic::AtomicBool,
 }
 
-fn sql_err(err: impl std::fmt::Display) -> CodedError {
+pub(super) fn sql_err(err: impl std::fmt::Display) -> CodedError {
     CodedError::new(
         CODE_STORE_IO,
         format!("Outbox SQLite store error: {err}"),
@@ -90,7 +115,7 @@ impl OutboxStore {
         self.is_persistent
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, CodedError> {
+    pub(super) fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, CodedError> {
         self.conn
             .lock()
             .map_err(|_| sql_err("outbox SQLite mutex poisoned"))

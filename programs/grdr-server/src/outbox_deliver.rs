@@ -5,14 +5,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use grdr_crypto::SigningKeypair;
-use grdr_export::ExportError;
 use grdr_export::egress::EgressPolicy;
 use grdr_export::replay::deliver_syslog_rfc5425;
+use grdr_export::signatures::AwsSigV4Credentials;
 use grdr_export::sinks::{
     DeliveryOutcome as ExportDeliveryOutcome, HttpExportConfig, OtlpWireFormat,
-    deliver_chronicle_udm, deliver_elastic_bulk, deliver_otlp_http, deliver_splunk_hec,
-    deliver_webhook_ed25519,
+    deliver_chronicle_udm, deliver_elastic_bulk, deliver_otlp_http, deliver_s3_sigv4_put,
+    deliver_splunk_hec, deliver_webhook_ed25519,
 };
+use grdr_export::{ExportError, compress_ndjson_zstd_frame};
 use grdr_integrations::IntegrationError;
 use grdr_integrations::mailer::{AddressSuppressionLedger, SmtpAuthMode, SmtpSmartHostMailer};
 use grdr_integrations::manifest::SecretRef;
@@ -21,6 +22,10 @@ use jiff::Timestamp;
 
 use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind};
 use super::tuning::tuning;
+
+const S3_SERVICE: &str = "s3";
+const AMZ_DATE_FORMAT: &str = "%Y%m%dT%H%M%SZ";
+const OBJECT_CONTENT_TYPE: &str = "application/zstd";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DispatchError {
@@ -156,11 +161,12 @@ pub async fn dispatch_to_destination(
                 .await
                 .map_err(DispatchError::from)
         }
-        (OutboxDispatchPayload::ElasticBulk { ndjson_body }, OutboxSinkKind::ElasticBulk) => {
-            deliver_elastic_bulk(&cfg, ndjson_body)
-                .await
-                .map_err(DispatchError::from)
-        }
+        (
+            OutboxDispatchPayload::ElasticBulk { ndjson_body },
+            OutboxSinkKind::ElasticBulk { .. },
+        ) => deliver_elastic_bulk(&cfg, ndjson_body)
+            .await
+            .map_err(DispatchError::from),
         (
             OutboxDispatchPayload::SyslogLines { rfc5424_lines },
             OutboxSinkKind::SyslogRfc5425 { port, use_tls },
@@ -182,13 +188,19 @@ pub async fn dispatch_to_destination(
         (
             OutboxDispatchPayload::Notification {
                 alert,
-                routing_key,
                 buttons,
                 quiet,
                 brand_name,
             },
-            OutboxSinkKind::Notification(channel),
+            OutboxSinkKind::Notification {
+                channel,
+                routing_key_secret,
+            },
         ) => {
+            let routing_key = routing_key_secret
+                .as_ref()
+                .map(|secret_ref| require_secret(org_secrets, secret_ref))
+                .transpose()?;
             let policy = grdr_integrations::transport::HttpTransportPolicy {
                 allow_private_ranges: dest.allow_private_ranges,
                 host_constraints: dest.host_constraints.clone(),
@@ -197,7 +209,7 @@ pub async fn dispatch_to_destination(
             let decision = dispatch_notification(
                 *channel,
                 &dest.endpoint_url,
-                routing_key.as_deref(),
+                routing_key.map(String::as_str),
                 alert,
                 buttons,
                 quiet,
@@ -240,6 +252,34 @@ pub async fn dispatch_to_destination(
                 http_status: 250,
                 bytes_sent: 1,
             })
+        }
+        (
+            OutboxDispatchPayload::ObjectBatch { object_key, ndjson },
+            OutboxSinkKind::ObjectStorage {
+                access_key_id,
+                secret_access_key,
+                region,
+            },
+        ) => {
+            let creds = AwsSigV4Credentials {
+                access_key_id: require_secret(org_secrets, access_key_id)?.clone(),
+                secret_access_key: require_secret(org_secrets, secret_access_key)?.clone(),
+                session_token: None,
+                region: region.clone(),
+                service: S3_SERVICE.to_owned(),
+            };
+            let url = format!("{}/{object_key}", dest.endpoint_url.trim_end_matches('/'));
+            let body = compress_ndjson_zstd_frame(ndjson.as_bytes())?;
+            deliver_s3_sigv4_put(
+                &url,
+                &cfg.egress,
+                &creds,
+                &now.strftime(AMZ_DATE_FORMAT).to_string(),
+                OBJECT_CONTENT_TYPE,
+                body,
+            )
+            .await
+            .map_err(DispatchError::from)
         }
         _ => Err(DispatchError::Permanent(
             "mismatched outbox payload and sink kind".to_owned(),

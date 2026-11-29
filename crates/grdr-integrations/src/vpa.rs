@@ -269,13 +269,10 @@ pub fn handle_copilot_studio_webhook(
     req: &CopilotStudioRequest,
     policy: &CopilotEnvPolicy,
     packs: &[PolicyPack],
-    tracker: &VpaReplayAndEnvTracker,
     now: Timestamp,
 ) -> Result<Value, IntegrationError> {
     let now_secs = now.as_second();
-    let claims = verify_copilot_bearer_jwt(&req.bearer_jwt, policy, now_secs)?;
-    tracker.record_jti(&claims.jti, claims.expires_at_secs, now_secs)?;
-    tracker.record_environment_call(&req.environment_id, now_secs);
+    verify_copilot_bearer_jwt(&req.bearer_jwt, policy, now_secs)?;
 
     let pseudo = req
         .user_id
@@ -332,6 +329,16 @@ pub fn handle_copilot_studio_webhook(
             "exceptionRoute": eval.exception_route,
         }
     }))
+}
+
+/// Checks a Copilot Studio bearer token against the instance's policy without recording its id,
+/// for the endpoint check the vendor makes before it sends real calls.
+pub fn verify_copilot_bearer(
+    raw_token: &str,
+    policy: &CopilotEnvPolicy,
+    now_secs: i64,
+) -> Result<(), IntegrationError> {
+    verify_copilot_bearer_jwt(raw_token, policy, now_secs)
 }
 
 pub fn apply_restrict_only_callout(

@@ -8,7 +8,9 @@ use grdr_crypto::fill_random;
 use grdr_integrations::outbox::{CircuitBreakerConfig, OutboxLimits};
 use grdr_model::CodedError;
 use grdr_model::error::CODE_INVALID_INPUT;
-use grdr_schema::limits::{RetryPolicy, ServerOutboxLimits, load_embedded_limits};
+use grdr_schema::limits::{
+    RetryPolicy, ServerIntegrationsLimits, ServerOutboxLimits, load_embedded_limits,
+};
 
 const MAX_BACKOFF_EXPONENT: u32 = 30;
 const SECS_PER_DAY: i64 = 86_400;
@@ -21,6 +23,7 @@ const MS_PER_SECOND: f64 = 1_000.0;
 pub(crate) struct OutboxTuning {
     pub(crate) retry: RetryPolicy,
     pub(crate) outbox: ServerOutboxLimits,
+    pub(crate) integrations: ServerIntegrationsLimits,
 }
 
 static TUNING: LazyLock<Result<OutboxTuning, String>> = LazyLock::new(|| {
@@ -28,6 +31,7 @@ static TUNING: LazyLock<Result<OutboxTuning, String>> = LazyLock::new(|| {
         .map(|limits| OutboxTuning {
             retry: limits.retry.webhook_deliver,
             outbox: limits.server.outbox,
+            integrations: limits.server.integrations,
         })
         .map_err(|e| e.to_string())
 });
