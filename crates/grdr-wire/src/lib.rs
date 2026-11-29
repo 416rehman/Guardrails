@@ -3,6 +3,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 pub mod codes;
+pub mod data_dirs;
 pub mod dialer;
 mod dialer_net;
 pub mod endpoint;

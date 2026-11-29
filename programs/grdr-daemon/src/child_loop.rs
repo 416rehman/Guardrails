@@ -136,16 +136,8 @@ pub(crate) fn supervise_children(state: &DaemonState, clock: &SystemClock, hb_se
     });
 
     supervise_engine_slot(state, hb_seq, mono, epoch, now, now_s, &active_digests);
-    supervise_auxiliary_slot(
-        &state.uplink_child,
-        hb_seq,
-        mono,
-        epoch,
-        now,
-        now_s,
-        Some(state),
-    );
-    supervise_auxiliary_slot(&state.updater_child, hb_seq, mono, epoch, now, now_s, None);
+    supervise_auxiliary_slot(&state.uplink_child, hb_seq, mono, epoch, now, now_s);
+    supervise_auxiliary_slot(&state.updater_child, hb_seq, mono, epoch, now, now_s);
 }
 
 fn supervise_engine_slot(
@@ -236,7 +228,6 @@ fn supervise_auxiliary_slot(
     epoch: u64,
     now: Timestamp,
     now_s: i64,
-    daemon_state: Option<&DaemonState>,
 ) {
     let Ok(mut slot) = slot_mutex.lock() else {
         return;
@@ -269,27 +260,7 @@ fn supervise_auxiliary_slot(
         return;
     };
     drop(slot);
-    if let Ok(mut child) = SupervisedChild::spawn(&spec, now) {
-        if spec.role == crate::supervisor::ChildRole::Uplink
-            && let Some(st) = daemon_state
-            && let Ok(guard) = st.inner.lock()
-        {
-            let data_dir = guard.data_dir.clone();
-            drop(guard);
-            if let Ok(Some(cfg)) = crate::uplink_config::load_persisted_uplink_config(&data_dir) {
-                let auth = (cfg.enroll_token.is_some() || cfg.bearer_token.is_some()).then_some(
-                    crate::uplink_config::UplinkAuthProvision {
-                        enroll_token: cfg.enroll_token.clone(),
-                        bearer_token: cfg.bearer_token.clone(),
-                    },
-                );
-                if let Err(err) =
-                    crate::uplink_config::provision_uplink_child_auth(&mut child, auth.as_ref())
-                {
-                    tracing::warn!(error = %err, "uplink auth reprovisioning failed on respawn");
-                }
-            }
-        }
+    if let Ok(child) = SupervisedChild::spawn(&spec, now) {
         if let Ok(mut slot) = slot_mutex.lock() {
             slot.child = Some(child);
             slot.retry_not_before_s = 0;

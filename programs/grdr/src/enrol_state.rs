@@ -7,22 +7,23 @@ use std::path::{Path, PathBuf};
 
 use grdr_crypto::verify_bytes;
 use grdr_model::InstallProfile;
+use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, ENROLMENT_RECORD_FILE};
 use grdr_update::canonical_sha256;
+use grdr_wire::data_dirs::data_dirs;
+use grdr_wire::limits::EmbeddedLimits;
 use jiff::Timestamp;
 use serde::Deserialize;
 use zeroize::Zeroize;
 
+use crate::brand::cli_limits;
+use crate::check::active_default_profile;
 use crate::egress::{parse_endpoint_host_port, unwrap_embedded_ipv4};
-use crate::enrol::{CaptureLevel, DeviceLifecycleState, EnrolCliError};
+use crate::enrol::EnrolCliError;
 use crate::fs_safe::{
     atomic_write_bytes, ensure_safe_dir_all, read_bounded_regular, read_bounded_utf8,
     secure_delete_file,
 };
 
-const MAX_ENROL_FILE_BYTES: u64 = 64 * 1024;
-const MAX_STATE_FILE_BYTES: u64 = 1024 * 1024;
-const MAX_AUDIT_SCAN_BYTES: u64 = 16 * 1024 * 1024;
-const STATE_FILE_NAME: &str = "enrolment-state.json";
 const LOCAL_AUDIT_FILE_NAME: &str = "audit.log.jsonl";
 const ENROL_VOUCHER_DOMAIN: &str = "grdr.enrol.voucher.v1";
 
@@ -43,6 +44,10 @@ pub struct ConsumedEnrolMaterial {
     pub server_org_id: String,
     pub readers: Vec<String>,
     pub locked_rules: Vec<String>,
+}
+
+fn limits() -> Result<EmbeddedLimits, EnrolCliError> {
+    cli_limits().map_err(EnrolCliError::Invalid)
 }
 
 pub fn validate_server_origin(server: &str) -> Result<(), EnrolCliError> {
@@ -122,7 +127,7 @@ pub fn consume_enrol_credential(
             "GRDR-ENROL-0002: --enrol-file enrolment credential is required".into(),
         )
     })?;
-    let mut raw = read_bounded_regular(path, MAX_ENROL_FILE_BYTES)
+    let mut raw = read_bounded_regular(path, limits()?.enrolment_credential_max_bytes)
         .map_err(|e| io_err(path, &e.to_string()))?;
     if raw.is_empty() {
         raw.zeroize();
@@ -240,7 +245,11 @@ pub fn discover_final_policy_rules(packs_dir: Option<&Path>) -> Vec<String> {
     let candidate = packs_dir
         .map(|p| p.join("essentials/rules/essentials.cedar"))
         .unwrap_or_else(|| PathBuf::from("packs/essentials/rules/essentials.cedar"));
-    if let Ok(src) = read_bounded_utf8(&candidate, MAX_STATE_FILE_BYTES) {
+    if let Some(pack_cap) = limits()
+        .ok()
+        .and_then(|l| u64::try_from(l.essentials_max_bytes).ok())
+        && let Ok(src) = read_bounded_utf8(&candidate, pack_cap)
+    {
         let mut locked = Vec::new();
         for block in src.split(';') {
             if !block.contains("@final(\"true\")") {
@@ -273,11 +282,11 @@ pub fn resolve_state_dir(override_dir: Option<&Path>) -> Result<PathBuf, EnrolCl
     let dir = match override_dir {
         Some(d) => d.to_path_buf(),
         None => {
-            let home = std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .map(PathBuf::from)
-                .unwrap_or_else(std::env::temp_dir);
-            home.join(".local").join("share").join("grdr").join("state")
+            data_dirs(active_default_profile())
+                .ok_or_else(|| {
+                    EnrolCliError::Invalid("brand manifest names no data directory".to_owned())
+                })?
+                .state_dir
         }
     };
     ensure_safe_dir_all(&dir, true).map_err(|e| io_err(&dir, &e.to_string()))?;
@@ -285,7 +294,7 @@ pub fn resolve_state_dir(override_dir: Option<&Path>) -> Result<PathBuf, EnrolCl
 }
 
 pub fn load_or_init_state(dir: &Path) -> Result<DeviceLifecycleState, EnrolCliError> {
-    let path = dir.join(STATE_FILE_NAME);
+    let path = dir.join(ENROLMENT_RECORD_FILE);
     match std::fs::symlink_metadata(&path) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.is_file() {
@@ -294,7 +303,7 @@ pub fn load_or_init_state(dir: &Path) -> Result<DeviceLifecycleState, EnrolCliEr
                     "state file must be a regular non-symlink file",
                 ));
             }
-            let raw = read_bounded_utf8(&path, MAX_STATE_FILE_BYTES)
+            let raw = read_bounded_utf8(&path, limits()?.enrolment_record_max_bytes)
                 .map_err(|e| io_err(&path, &e.to_string()))?;
             serde_json::from_str(&raw).map_err(|e| EnrolCliError::Invalid(e.to_string()))
         }
@@ -312,7 +321,10 @@ pub fn load_or_init_state(dir: &Path) -> Result<DeviceLifecycleState, EnrolCliEr
 }
 
 pub fn save_state(dir: &Path, state: &DeviceLifecycleState) -> Result<(), EnrolCliError> {
-    let path = dir.join(STATE_FILE_NAME);
+    state
+        .validate()
+        .map_err(|e| EnrolCliError::Invalid(format!("enrolment record rejected: {e}")))?;
+    let path = dir.join(ENROLMENT_RECORD_FILE);
     let json =
         serde_json::to_vec_pretty(state).map_err(|e| EnrolCliError::Invalid(e.to_string()))?;
     atomic_write_bytes(&path, &json, true).map_err(|e| io_err(&path, &e.to_string()))
@@ -320,8 +332,8 @@ pub fn save_state(dir: &Path, state: &DeviceLifecycleState) -> Result<(), EnrolC
 
 pub fn load_enrolled_server(state_dir: Option<&Path>) -> Option<String> {
     let dir = resolve_state_dir(state_dir).ok()?;
-    let path = dir.join(STATE_FILE_NAME);
-    let raw = read_bounded_utf8(&path, MAX_STATE_FILE_BYTES).ok()?;
+    let path = dir.join(ENROLMENT_RECORD_FILE);
+    let raw = read_bounded_utf8(&path, limits().ok()?.enrolment_record_max_bytes).ok()?;
     match serde_json::from_str::<DeviceLifecycleState>(&raw).ok()? {
         DeviceLifecycleState::Enrolled { server_url, .. } => Some(server_url),
         DeviceLifecycleState::Standalone { .. } => None,
@@ -330,7 +342,10 @@ pub fn load_enrolled_server(state_dir: Option<&Path>) -> Option<String> {
 
 pub fn count_local_audit_entries(dir: &Path) -> usize {
     let path = dir.join(LOCAL_AUDIT_FILE_NAME);
-    let Ok(raw) = read_bounded_utf8(&path, MAX_AUDIT_SCAN_BYTES) else {
+    let Some(cap) = limits().ok().map(|l| l.enrolment_audit_scan_max_bytes) else {
+        return 0;
+    };
+    let Ok(raw) = read_bounded_utf8(&path, cap) else {
         return 0;
     };
     raw.lines().filter(|l| !l.trim().is_empty()).count()

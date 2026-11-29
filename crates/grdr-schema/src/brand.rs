@@ -4,7 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
-const BRAND_MANIFEST_RAW: &str = include_str!("../../../contracts/interface/brand/brand.toml");
+pub(crate) const BRAND_MANIFEST_RAW: &str =
+    include_str!("../../../contracts/interface/brand/brand.toml");
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrandIdentity {
@@ -409,7 +410,7 @@ pub fn schema_base_uri() -> String {
     format!("https://{domain}/schemas/v1")
 }
 
-fn strip_toml_comment_quote_aware(line: &str) -> &str {
+pub(crate) fn strip_toml_comment_quote_aware(line: &str) -> &str {
     let mut quote: Option<char> = None;
     let mut escaped = false;
     for (idx, ch) in line.char_indices() {
@@ -438,7 +439,7 @@ fn strip_toml_comment_quote_aware(line: &str) -> &str {
     line
 }
 
-fn unquote_toml_scalar(raw: &str) -> String {
+pub(crate) fn unquote_toml_scalar(raw: &str) -> String {
     let s = raw.trim();
     if let Some(inner) = s.strip_prefix('"').and_then(|v| v.strip_suffix('"'))
         && !inner.contains('"')

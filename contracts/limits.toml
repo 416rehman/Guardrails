@@ -41,6 +41,11 @@ connect_timeout_ms = 500
 read_timeout_ms = 1500
 command_hold_max_ms = 1000
 
+[endpoint.enrolment]
+record_max_bytes = 65536
+credential_file_max_bytes = 65536
+audit_scan_max_bytes = 16777216
+
 [endpoint.prompts]
 median_per_dev_day = 3
 p95_per_dev_day = 8

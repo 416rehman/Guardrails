@@ -571,7 +571,7 @@ Above the `ha` ceiling a self-hoster runs `distributed` once its load test (S-24
 5. **Endpoints.**
    - `grdr mdm render --site offline --base-url`.
    - Install from the bundled apt and dnf trees on nginx and from `content`.
-   - Enrol by token file and by deployment-key file; a container with an empty OS trust store enrols through `server_tls_anchors`.
+   - Enrol by token file and by deployment-key file; a container with an empty OS trust store enrols against the server certificate pinned in the enrolment record's `spki_pins`.
    - A kind node enrols by projected token, and a self-managed GitLab-shaped issuer through `jwks-file`.
    - `grdr egress` lists only the server.
 6. **Policy.** An organisation Block rule is staged, replayed and ringed, and devices enforce it within 60 s.

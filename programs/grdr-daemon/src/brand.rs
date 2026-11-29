@@ -7,22 +7,14 @@
 const BRAND_TOML: &str = include_str!("../../../contracts/interface/brand/brand.toml");
 
 pub(crate) struct BrandIdentity {
-    #[cfg(not(windows))]
-    pub(crate) namespace: &'static str,
     pub(crate) short_name: &'static str,
     pub(crate) windows_daemon_service: &'static str,
-    #[cfg(windows)]
-    pub(crate) windows_data_dir: &'static str,
 }
 
 pub(crate) fn brand_identity() -> Result<BrandIdentity, String> {
     Ok(BrandIdentity {
-        #[cfg(not(windows))]
-        namespace: require_toml_value("identity", "namespace")?,
         short_name: require_toml_value("identity", "short_name")?,
         windows_daemon_service: require_toml_value("os_identity", "windows_daemon_service")?,
-        #[cfg(windows)]
-        windows_data_dir: require_toml_value("os_identity", "windows_data_dir")?,
     })
 }
 

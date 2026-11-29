@@ -94,7 +94,7 @@ contents:
       owner: root
       group: root
       mode: 0750
-  - dst: "/var/lib/guardrails"
+  - dst: "/var/lib/grdr"
     type: dir
     file_info:
       owner: root

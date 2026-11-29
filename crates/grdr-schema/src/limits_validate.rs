@@ -7,6 +7,7 @@ use crate::limits_types::{
     EndpointLimits, LIMITS_SCHEMA_V1ALPHA1, LimitsConfig, LimitsError, PackLimits, RetryLimits,
     ServerLimits, UplinkLimits,
 };
+use crate::limits_validate_enrolment::validate_enrolment;
 use crate::limits_validate_outbox::validate_outbox;
 
 pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
@@ -26,6 +27,7 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
 
 fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> {
     validate_proxy_mitm(&ep.proxy_mitm)?;
+    validate_enrolment(&ep.enrolment)?;
     let mem = &ep.memory_mb;
     for (k, v) in [
         ("endpoint.memory_mb.daemon", mem.daemon),

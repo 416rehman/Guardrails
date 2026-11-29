@@ -29,8 +29,9 @@ pub enum DaemonLifecycle {
     Degraded,
 }
 
-/// Whether this device was given a fleet server to check in with. Unlike [`UplinkState`], it never
-/// changes while the daemon runs, so a failing check-in cannot make an enrolled device look local.
+/// Whether the enrolment record gives this device a fleet server to check in with. Unlike
+/// [`UplinkState`], it changes only when the record does, so a failing check-in cannot make an
+/// enrolled device look local.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FleetEnrollment {
     Unenrolled,

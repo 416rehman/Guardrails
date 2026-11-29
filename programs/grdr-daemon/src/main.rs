@@ -11,6 +11,8 @@ mod catalogue_guard;
 mod child_loop;
 mod dir_guard;
 mod engine_snapshot;
+mod enrolment_record;
+mod fleet_trust;
 mod floor_compiler;
 mod grant_ops;
 mod ipc_server;
@@ -28,7 +30,7 @@ mod status_projection;
 mod supervisor;
 mod types;
 mod uplink;
-mod uplink_config;
+mod uplink_launch;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -43,24 +45,24 @@ use grdr_os_service::unix_control::{
     install_signal_handlers, send_systemd_notify, shutdown_requested, take_reload_requested,
 };
 use grdr_os_service::win_scm::{ScmState, register_scm_handler, report_scm_state};
+use grdr_wire::data_dirs::{DataDirs, data_dirs};
 use grdr_wire::messages::EndpointServiceKind;
 use grdr_wire::peer_auth::Profile;
 use thiserror::Error;
 
 use crate::brand::brand_identity;
-use crate::child_loop::{
-    build_engine_args, build_updater_args, build_uplink_args, kill_slot, supervise_children,
-};
+use crate::child_loop::{build_engine_args, build_updater_args, kill_slot, supervise_children};
 use crate::engine_snapshot::initialize_engine_child;
+use crate::enrolment_record::UplinkOverrides;
 use crate::ipc_server::{ListenerConfig, bind_endpoint, serve_bound_until};
 use crate::runtime_loops::{
     ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence, discover_trusted_sibling,
 };
 use crate::self_test::{run_ephemeral_self_test, run_readonly_self_test};
 use crate::sensor_loop::{PlatformSensor, poll_and_dispatch_sensors};
-use crate::state::{DaemonState, FleetEnrollment, now_wall};
+use crate::state::{DaemonState, now_wall};
 use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild};
-use crate::uplink_config::{provision_uplink_child_auth, resolve_effective_uplink_settings};
+use crate::uplink_launch::UplinkLauncher;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(crate) enum DaemonError {
@@ -191,47 +193,37 @@ fn run_daemon(args: &Args) -> Result<(), DaemonError> {
     }
     let cli_pinned_keys = parse_cli_pinned_keys(&args.pinned_key)?;
 
-    let data_dir = args
-        .data_dir
-        .clone()
-        .unwrap_or_else(|| default_data_dir(profile, &brand));
-    let state_dir = args
-        .state_dir
-        .clone()
-        .unwrap_or_else(|| data_dir.join("state"));
+    let defaults = data_dirs(profile).ok_or_else(|| {
+        DaemonError::InitFailed("brand manifest names no data directory".to_string())
+    })?;
+    let (data_dir, default_state_dir) = match args.data_dir.clone() {
+        Some(dir) => {
+            let under = DataDirs::under(dir);
+            (under.data_dir, under.state_dir)
+        }
+        None => (defaults.data_dir, defaults.state_dir),
+    };
+    let state_dir = args.state_dir.clone().unwrap_or(default_state_dir);
     let state = DaemonState::initialize(data_dir.clone(), state_dir.clone(), install_profile)
         .map_err(DaemonError::InitFailed)?;
-    let uplink_settings = resolve_effective_uplink_settings(
-        &data_dir,
+    let is_protected = profile == Profile::Protected;
+    let uplink_bin = args.uplink_bin.clone().or_else(|| {
+        is_protected
+            .then(|| discover_trusted_sibling("grdr-uplink", is_protected))
+            .flatten()
+    });
+    let mut uplink = UplinkLauncher::new(
+        uplink_bin,
         profile,
-        &state,
-        args.server.as_deref(),
-        args.deployment_id.as_deref(),
-        &args.spki_pin,
-        &cli_pinned_keys,
+        args.isolated,
+        UplinkOverrides {
+            server: args.server.clone(),
+            deployment_id: args.deployment_id.clone(),
+            spki_pins: args.spki_pin.clone(),
+            pinned_keys: cli_pinned_keys,
+        },
     )
     .map_err(DaemonError::InitFailed)?;
-    {
-        let mut guard = state
-            .inner
-            .lock()
-            .map_err(|_| DaemonError::InitFailed("daemon state lock poisoned".to_string()))?;
-        guard.fleet = if uplink_settings.server_url.is_some() {
-            FleetEnrollment::Enrolled
-        } else {
-            FleetEnrollment::Unenrolled
-        };
-        for pk in cli_pinned_keys {
-            if !guard
-                .trusted_keys
-                .iter()
-                .any(|existing| existing.key_id == pk.key_id)
-            {
-                guard.trusted_keys.push(pk);
-            }
-        }
-    }
-    let is_protected = profile == Profile::Protected;
     let device_id = state.device_id();
     let hostname = state
         .inner
@@ -246,11 +238,6 @@ fn run_daemon(args: &Args) -> Result<(), DaemonError> {
     let engine_bin = args.engine_bin.clone().or_else(|| {
         is_protected
             .then(|| discover_trusted_sibling("grdr-engine", is_protected))
-            .flatten()
-    });
-    let uplink_bin = args.uplink_bin.clone().or_else(|| {
-        is_protected
-            .then(|| discover_trusted_sibling("grdr-uplink", is_protected))
             .flatten()
     });
     let updater_bin = args.updater_bin.clone().or_else(|| {
@@ -287,34 +274,7 @@ fn run_daemon(args: &Args) -> Result<(), DaemonError> {
         }
     }
 
-    if let Some(ref uplink_path) = uplink_bin {
-        let uplink_args = build_uplink_args(
-            &state_dir,
-            &device_id,
-            uplink_settings.server_url.as_deref(),
-            args.isolated,
-            uplink_settings.deployment_id.as_deref(),
-            &uplink_settings.pinned_keys,
-            &uplink_settings.spki_pins,
-        );
-        let spec = RestartSpec {
-            role: ChildRole::Uplink,
-            bin_path: uplink_path.clone(),
-            extra_args: uplink_args,
-            work_dir: state_dir.clone(),
-            ladder_path: data_dir.join("uplink-ladder.bin"),
-            protected_profile: is_protected,
-        };
-        let mut child = SupervisedChild::spawn(&spec, now_wall())
-            .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
-        provision_uplink_child_auth(&mut child, uplink_settings.auth_envelope.as_ref())
-            .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
-        if let Ok(mut slot) = state.uplink_child.lock() {
-            slot.spec = Some(spec);
-            slot.last_ladder_rung = child.ladder.rung();
-            slot.child = Some(child);
-        }
-    }
+    uplink.start(&state).map_err(DaemonError::InitFailed)?;
 
     if let Some(ref updater_path) = updater_bin {
         let spec = RestartSpec {
@@ -397,6 +357,7 @@ fn run_daemon(args: &Args) -> Result<(), DaemonError> {
                 tracing::warn!(error = %err, "systemd READY notify failed");
             }
         }
+        uplink.follow_record(&state);
         supervise_children(&state, &clock, hb_seq);
         proxy_slot.start_or_supervise(now_wall().as_second());
         poll_and_dispatch_sensors(&state, &mut sensor);
@@ -469,54 +430,4 @@ fn parse_cli_pinned_keys(raw_args: &[String]) -> Result<Vec<TrustedKeyInfo>, Dae
         });
     }
     Ok(keys)
-}
-
-fn default_data_dir(profile: Profile, brand: &crate::brand::BrandIdentity) -> PathBuf {
-    if profile != Profile::Protected
-        && let Ok(d) = std::env::var("GRDR_STATE_DIR")
-        && !d.trim().is_empty()
-    {
-        return PathBuf::from(d);
-    }
-    #[cfg(windows)]
-    {
-        if profile != Profile::Protected
-            && let Ok(local) = std::env::var("LOCALAPPDATA")
-            && !local.trim().is_empty()
-        {
-            return PathBuf::from(local)
-                .join(brand.windows_data_dir)
-                .join("data");
-        }
-        if profile != Profile::Protected
-            && let Ok(program_data) = std::env::var("ProgramData")
-            && !program_data.trim().is_empty()
-        {
-            return PathBuf::from(program_data)
-                .join(brand.windows_data_dir)
-                .join("data");
-        }
-        if profile == Profile::Protected {
-            PathBuf::from(format!(r"C:\ProgramData\{}", brand.windows_data_dir))
-        } else {
-            PathBuf::from(format!(r"C:\ProgramData\{}\data", brand.windows_data_dir))
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        if profile != Profile::Protected
-            && let Ok(home) = std::env::var("HOME")
-            && !home.trim().is_empty()
-        {
-            return PathBuf::from(home)
-                .join(".local/state")
-                .join(brand.namespace)
-                .join("data");
-        }
-        if cfg!(target_os = "macos") {
-            PathBuf::from(format!("/Library/Application Support/{}", brand.namespace))
-        } else {
-            PathBuf::from(format!("/var/lib/{}", brand.namespace))
-        }
-    }
 }

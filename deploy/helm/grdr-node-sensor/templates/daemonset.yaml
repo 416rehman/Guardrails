@@ -115,7 +115,7 @@ spec:
               readOnly: true
             {{- end }}
             - name: state
-              mountPath: /var/lib/guardrails
+              mountPath: /var/lib/grdr
             - name: run
               mountPath: /run/guardrails
             - name: tmp

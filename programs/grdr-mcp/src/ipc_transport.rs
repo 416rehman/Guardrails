@@ -257,46 +257,16 @@ pub(crate) fn boot_mono_ms(clock: &SystemClock) -> Result<u64, String> {
 }
 
 pub(crate) fn default_state_dir(protected: bool) -> PathBuf {
-    if protected {
-        return system_state_dir();
-    }
-    #[cfg(windows)]
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        return PathBuf::from(local).join("Guardrails").join("state");
-    }
-    if let Some(xdg) = std::env::var_os("XDG_STATE_HOME") {
-        return PathBuf::from(xdg).join("guardrails");
-    }
-    if let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR") {
-        return PathBuf::from(rt).join("guardrails");
-    }
-    if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home)
-            .join(".local")
-            .join("state")
-            .join("guardrails");
-    }
-    system_state_dir()
+    let profile = if protected {
+        grdr_wire::peer_auth::Profile::Protected
+    } else {
+        grdr_wire::peer_auth::Profile::User
+    };
+    grdr_wire::data_dirs::state_dir(profile)
 }
 
 pub(crate) fn system_state_dir() -> PathBuf {
-    #[cfg(windows)]
-    {
-        PathBuf::from(
-            std::env::var_os("ProgramData")
-                .unwrap_or_else(|| std::ffi::OsString::from("C:\\ProgramData")),
-        )
-        .join("Guardrails")
-        .join("state")
-    }
-    #[cfg(target_os = "macos")]
-    {
-        PathBuf::from("/Library/Application Support/grdr/state")
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        PathBuf::from("/var/lib/guardrails")
-    }
+    grdr_wire::data_dirs::state_dir(grdr_wire::peer_auth::Profile::Protected)
 }
 
 fn current_platform() -> PlatformKind {

@@ -3,6 +3,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 pub mod brand;
+pub mod brand_dirs;
 pub mod capture;
 pub mod cedar;
 pub mod codes;
@@ -12,6 +13,7 @@ mod limits_proxy_mitm;
 mod limits_sections;
 mod limits_types;
 mod limits_validate;
+mod limits_validate_enrolment;
 mod limits_validate_outbox;
 pub mod registry;
 
@@ -27,6 +29,7 @@ pub use brand::{
     is_valid_brand_namespace, load_embedded_brand_display, parse_brand_display_toml,
     parse_brand_identity_toml, schema_base_uri,
 };
+pub use brand_dirs::{BrandDataDirs, brand_data_dirs, parse_brand_data_dirs_toml};
 
 pub const DRAFT_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
 
