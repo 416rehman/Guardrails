@@ -12,6 +12,7 @@ mod limits_proxy_mitm;
 mod limits_sections;
 mod limits_types;
 mod limits_validate;
+mod limits_validate_outbox;
 pub mod registry;
 
 use std::collections::BTreeMap;

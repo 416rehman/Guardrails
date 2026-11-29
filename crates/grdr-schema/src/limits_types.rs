@@ -182,6 +182,7 @@ pub struct ServerLimits {
     pub preflight: ServerPreflightLimits,
     pub enrolment: ServerEnrolmentLimits,
     pub operator: ServerOperatorLimits,
+    pub outbox: ServerOutboxLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,6 +263,22 @@ pub struct ServerEnrolmentLimits {
     pub vdi_pool_rate_per_hour: u32,
     pub max_devices_default: u32,
     pub token_ttl_hours: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerOutboxLimits {
+    pub max_destinations_file_bytes: u64,
+    pub secret_recheck_secs: u64,
+    pub quiet_hours_recheck_secs: u64,
+    pub breaker_failure_threshold: u32,
+    pub breaker_open_cooldown_secs: u64,
+    pub breaker_half_open_success_threshold: u32,
+    pub dead_letter_retention_days: u32,
+    pub worker_interval_ms: u64,
+    pub claim_lease_ms: u64,
+    pub store_busy_timeout_ms: u64,
+    pub queue_max_items: u32,
+    pub queue_max_cursors: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

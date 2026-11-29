@@ -238,6 +238,23 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "rollback_circuit_breaker_pct",
         ],
     ),
+    (
+        "server.outbox",
+        &[
+            "max_destinations_file_bytes",
+            "secret_recheck_secs",
+            "quiet_hours_recheck_secs",
+            "breaker_failure_threshold",
+            "breaker_open_cooldown_secs",
+            "breaker_half_open_success_threshold",
+            "dead_letter_retention_days",
+            "worker_interval_ms",
+            "claim_lease_ms",
+            "store_busy_timeout_ms",
+            "queue_max_items",
+            "queue_max_cursors",
+        ],
+    ),
     ("broker", &["max_worker_threads"]),
     (
         "broker.circuit_breaker",

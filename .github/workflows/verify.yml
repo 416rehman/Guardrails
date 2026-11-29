@@ -1,10 +1,11 @@
 name: verify
 
 # The quality gate: rustfmt, clippy, the tests and cargo-deny, the same commands a session runs
-# before it pushes. Pull requests run on Linux. The repository is public, so pushes to main, the
-# nightly run and a manual run cover Linux, macOS and Windows on GitHub's free standard runners
-# (owner instruction 28); a private copy falls back to Linux with no nightly run, because private
-# runner minutes are limited. Until a crate lands under crates/ or programs/ the workspace has no
+# before it pushes. The repository is public, so pull requests, pushes to main, the nightly run
+# and a manual run cover Linux, macOS and Windows on GitHub's free standard runners (owner
+# instruction 28), which compiles the cfg(windows) and cfg(macos) code before it merges; a
+# private copy falls back to Linux with no nightly run, because private runner minutes are
+# limited. Until a crate lands under crates/ or programs/ the workspace has no
 # members, Cargo refuses every command, and the Rust steps are skipped. The plan job runs
 # .github/actions/tree-paths/check_tree.py on the commit, and every job that checks out calls
 # the .github/actions/tree-paths action for the pinned toolchain. The tools job installs the
@@ -64,7 +65,7 @@ jobs:
         run: |
           visibility=$(gh api "repos/$REPOSITORY" --jq .visibility)
           systems="$LINUX"
-          if [ "$visibility" = public ] && [ "$EVENT" != pull_request ]; then systems="$ALL_SYSTEMS"; fi
+          if [ "$visibility" = public ]; then systems="$ALL_SYSTEMS"; fi
           run=true
           if [ "$EVENT" = schedule ] && [ "$visibility" != public ]; then run=false; fi
           rust=false

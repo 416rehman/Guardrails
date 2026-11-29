@@ -161,7 +161,7 @@ fn parse_retry(sections: &SectionMap<'_>) -> Result<RetryLimits, LimitsError> {
 }
 
 fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> {
-    let (i, l, r, t, p, e, o) = (
+    let (i, l, r, t, p, e, o, ob) = (
         "server.ingest",
         "server.lake",
         "server.relational",
@@ -169,6 +169,7 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
         "server.preflight",
         "server.enrolment",
         "server.operator",
+        "server.outbox",
     );
     Ok(ServerLimits {
         ingest: ServerIngestLimits {
@@ -252,6 +253,24 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             rto_relational_minutes: req_u32(sections, o, "rto_relational_minutes")?,
             rto_events_hours: req_u32(sections, o, "rto_events_hours")?,
             rollback_circuit_breaker_pct: req_u32(sections, o, "rollback_circuit_breaker_pct")?,
+        },
+        outbox: ServerOutboxLimits {
+            max_destinations_file_bytes: req_u64(sections, ob, "max_destinations_file_bytes")?,
+            secret_recheck_secs: req_u64(sections, ob, "secret_recheck_secs")?,
+            quiet_hours_recheck_secs: req_u64(sections, ob, "quiet_hours_recheck_secs")?,
+            breaker_failure_threshold: req_u32(sections, ob, "breaker_failure_threshold")?,
+            breaker_open_cooldown_secs: req_u64(sections, ob, "breaker_open_cooldown_secs")?,
+            breaker_half_open_success_threshold: req_u32(
+                sections,
+                ob,
+                "breaker_half_open_success_threshold",
+            )?,
+            dead_letter_retention_days: req_u32(sections, ob, "dead_letter_retention_days")?,
+            worker_interval_ms: req_u64(sections, ob, "worker_interval_ms")?,
+            claim_lease_ms: req_u64(sections, ob, "claim_lease_ms")?,
+            store_busy_timeout_ms: req_u64(sections, ob, "store_busy_timeout_ms")?,
+            queue_max_items: req_u32(sections, ob, "queue_max_items")?,
+            queue_max_cursors: req_u32(sections, ob, "queue_max_cursors")?,
         },
     })
 }

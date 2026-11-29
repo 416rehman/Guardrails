@@ -435,6 +435,51 @@ mod tests {
     use super::*;
     use crate::policy::{LinuxNamespaceMode, PrivilegePolicy, WindowsTokenMode};
 
+    fn workspace_spec(sbpl: &str) -> OsContainmentSpec {
+        OsContainmentSpec {
+            session_id: "sess-mac".into(),
+            agent_name: "agent".into(),
+            mode: ContainmentMode::WorkspaceContained,
+            workdir: None,
+            writable_paths: Vec::new(),
+            read_only_paths: Vec::new(),
+            deny_paths: Vec::new(),
+            extra_allow_env: Vec::new(),
+            strip_secret_env: true,
+            extra_env: Vec::new(),
+            memory_limit_bytes: 0,
+            active_process_limit: 0,
+            privilege: PrivilegePolicy::DropAll,
+            linux_namespace: LinuxNamespaceMode::Direct,
+            cgroup_dir: None,
+            seccomp_denied_syscalls: Vec::new(),
+            max_seccomp_rules: 64,
+            unshare_network: false,
+            macos_seatbelt_sbpl: Some(sbpl.into()),
+            windows_sandbox_sid: None,
+            windows_token: WindowsTokenMode::Restricted,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn profile_rejected_by_the_kernel_never_runs_the_program() {
+        let marker =
+            std::env::temp_dir().join(format!("grdr-seatbelt-marker-{}", std::process::id()));
+        let rejected = "(version 1)\n(deny default)\n(allow process-exec*)\n(allow file-read*)\n(allow network-outbound (remote ip \"127.0.0.1:18080\"))";
+        assert!(validate_sbpl_profile(rejected).is_ok());
+
+        let outcome = execute_macos(
+            "/usr/bin/touch",
+            &[marker.display().to_string()],
+            &workspace_spec(rejected),
+            &[("PATH".into(), "/usr/bin:/bin".into())],
+        );
+
+        assert!(matches!(outcome, Err(SandboxError::ProcessLaunch(_))));
+        assert!(!marker.exists(), "program ran without containment");
+    }
+
     #[test]
     fn validates_sbpl_and_builds_pre_exec_seatbelt_command() {
         let valid = "(version 1)\n(deny default)\n(allow process-exec*)\n(allow file-write* (literal \"/dev/null\"))\n(allow file-write* (subpath \"/private/var/tmp/grdr-sessions/s1/tmp\"))";
@@ -467,29 +512,7 @@ mod tests {
             );
         }
 
-        let spec = OsContainmentSpec {
-            session_id: "sess-mac".into(),
-            agent_name: "agent".into(),
-            mode: ContainmentMode::WorkspaceContained,
-            workdir: None,
-            writable_paths: Vec::new(),
-            read_only_paths: Vec::new(),
-            deny_paths: Vec::new(),
-            extra_allow_env: Vec::new(),
-            strip_secret_env: true,
-            extra_env: Vec::new(),
-            memory_limit_bytes: 0,
-            active_process_limit: 0,
-            privilege: PrivilegePolicy::DropAll,
-            linux_namespace: LinuxNamespaceMode::Direct,
-            cgroup_dir: None,
-            seccomp_denied_syscalls: Vec::new(),
-            max_seccomp_rules: 64,
-            unshare_network: false,
-            macos_seatbelt_sbpl: Some(valid.into()),
-            windows_sandbox_sid: None,
-            windows_token: WindowsTokenMode::Restricted,
-        };
+        let spec = workspace_spec(valid);
         assert_eq!(
             select_macos_sandbox_backend(&spec),
             MacOsSandboxBackend::LibSystemPreExecSeatbelt

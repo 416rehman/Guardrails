@@ -1,0 +1,33 @@
+schema: grdr.export-mapping.v1
+dialect: otel-genai
+version: 1.11.1
+mapping_rev: otel-genai-1.11.1@r1
+class_uid: 2004
+category_uid: 2
+default_sourcetype: "otlp.logs.v1"
+activity_ids:
+  allow: 1
+  modify: 1
+  step_up: 3
+  defer: 3
+  deny: 2
+severity_ids:
+  allow: 9
+  modify: 10
+  step_up: 13
+  defer: 13
+  deny: 17
+cef_severities:
+  allow: 2
+  modify: 4
+  step_up: 6
+  defer: 6
+  deny: 8
+field_bindings:
+  gen_ai.system: agent_name
+  gen_ai.operation.name: action_class
+  grdr.verdict: verdict
+  grdr.rule_id: rule_id
+  grdr.device_id: device_id
+  grdr.session_id: session_id
+  grdr.target: target
