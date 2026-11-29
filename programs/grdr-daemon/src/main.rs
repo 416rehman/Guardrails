@@ -21,8 +21,10 @@ mod receipt_audit;
 mod rule_ops;
 mod runtime_loops;
 mod self_test;
+mod sensor_health;
 mod sensor_loop;
 mod state;
+mod status_projection;
 mod supervisor;
 mod types;
 mod uplink;
@@ -395,7 +397,9 @@ fn run_daemon(args: &Args) -> Result<(), DaemonError> {
         poll_and_dispatch_sensors(&state, &mut sensor);
         scheduler.tick(hb_seq, &state, &state_dir);
         if scheduler.handover_requested {
-            let _ = notify_systemd_msg("STOPPING=1\n");
+            if let Err(err) = notify_systemd_msg("STOPPING=1\n") {
+                tracing::warn!(error = %err, "systemd STOPPING notify failed");
+            }
             break;
         }
         hb_seq = hb_seq.saturating_add(1);

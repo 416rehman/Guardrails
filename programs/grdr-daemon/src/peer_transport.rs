@@ -5,7 +5,6 @@
 //! OS-specific endpoint path checks, named pipe SDDL DACLs, Unix domain socket binding,
 //! and worker-side kernel peer credential verification (`1500 ms` handshake budget).
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use grdr_ipc_os::proto_io::ProtoIpcStream;
@@ -15,7 +14,7 @@ use grdr_os_clock::{Clock, SystemClock};
 use grdr_os_service::pipe_dacl::{
     NamedPipeAccessRight, PipeMandatoryLabel, PipeSecurityProfile, build_named_pipe_dacl,
 };
-use grdr_peer_os::{OsPeerReader, PeerReader as _};
+
 use grdr_wire::endpoint::ResolvedEndpoint;
 #[cfg(unix)]
 use grdr_wire::endpoint::{PathExpectation, check_directory_path};
@@ -114,11 +113,6 @@ pub fn authenticate_accepted_stream(
             .map_err(|e| format!("GRDR-DAEM-0004: pre-auth peer failed: {e}"))?;
     let expected_pid = pre_claims.pid;
     let expected_sid = pre_claims.peer_sid.clone();
-    let peer_exe = OsPeerReader
-        .read_exe_identity(expected_pid)
-        .ok()
-        .and_then(|id| id.exe_path)
-        .map(PathBuf::from);
     let win_elevated_admin = grdr_peer_os::windows_handle_is_elevated_admin(
         std::os::windows::io::AsHandle::as_handle(&proc_hold),
     )
@@ -157,7 +151,7 @@ pub fn authenticate_accepted_stream(
             }),
         )
         .map_err(|r| format!("handshake refused ({}): {r}", r.code()))?;
-    let info = build_client_info(chan.peer(), peer_exe.as_deref(), win_elevated_admin);
+    let info = build_client_info(chan.peer(), win_elevated_admin);
     Ok((chan, info))
 }
 
@@ -329,30 +323,20 @@ pub fn authenticate_accepted_stream(
             auth.max_frame_bytes,
         )
         .map_err(|r| format!("handshake refused ({}): {r}", r.code()))?;
-    let peer_exe = OsPeerReader
-        .read_exe_identity(peer_hold.claims.pid)
-        .ok()
-        .and_then(|id| id.exe_path)
-        .map(PathBuf::from);
-    let info = build_client_info(chan.peer(), peer_exe.as_deref(), None);
+    let info = build_client_info(chan.peer(), None);
     drop(peer_hold);
     Ok((chan, info))
 }
 
 fn build_client_info(
     peer: &grdr_wire::peer_auth::VerifiedPeer,
-    peer_exe: Option<&std::path::Path>,
     win_elevated_admin: Option<bool>,
 ) -> crate::state::AuthenticatedClientInfo {
     let principal = crate::state::CallerPrincipal::from_peer(peer);
     let privileged_local = crate::dir_guard::is_privileged_local_caller(peer, win_elevated_admin);
-    let agent_ancestry = crate::dir_guard::caller_has_agent_ancestry(peer.pid());
-    let verified_approve_exe =
-        crate::grant_ops::is_verified_approve_caller(peer_exe, peer.profile(), agent_ancestry);
     crate::state::AuthenticatedClientInfo {
         principal,
         privileged_local,
-        verified_approve_exe,
     }
 }
 

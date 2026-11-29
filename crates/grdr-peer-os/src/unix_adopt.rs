@@ -118,24 +118,20 @@ mod tests {
     #[test]
     fn adopts_listening_unix_socket_and_rejects_invalid_descriptors() {
         use super::adopt_unix_listener_fd;
-        use std::os::fd::IntoRawFd;
+        use std::os::fd::{AsRawFd, IntoRawFd};
         use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 
         assert!(adopt_unix_listener_fd(0).is_err());
         assert!(adopt_unix_listener_fd(2).is_err());
 
         let (stream_a, stream_b) = UnixStream::pair().expect("pair");
-        let stream_fd = stream_a.into_raw_fd();
-        assert!(adopt_unix_listener_fd(stream_fd).is_err());
-        // SAFETY: `stream_fd` was rejected before ownership transfer; close once.
-        unsafe { libc::close(stream_fd) };
+        assert!(adopt_unix_listener_fd(stream_a.as_raw_fd()).is_err());
+        drop(stream_a);
         drop(stream_b);
 
         let dgram = UnixDatagram::unbound().expect("dgram");
-        let dgram_fd = dgram.into_raw_fd();
-        assert!(adopt_unix_listener_fd(dgram_fd).is_err());
-        // SAFETY: `dgram_fd` was rejected before ownership transfer; close once.
-        unsafe { libc::close(dgram_fd) };
+        assert!(adopt_unix_listener_fd(dgram.as_raw_fd()).is_err());
+        drop(dgram);
 
         let dir = std::env::temp_dir().join(format!("grdr-adopt-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);

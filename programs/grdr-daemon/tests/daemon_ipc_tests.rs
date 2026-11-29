@@ -482,9 +482,10 @@ fn run_daemon_restart_grant_replay_check() -> Result<(), Box<dyn Error>> {
         signature: None,
     };
     keypair.sign_grant(&mut grant)?;
+    let caller_privileged_per_daemon = daemon_reports_privileged_caller(&mut ch1, 1)?;
     ch1.send_frame(WireFrame::with_payload(
         1,
-        1,
+        2,
         WirePayload::LocalRequest(LocalRequestFrame {
             request_id: "restart-issue-1".to_string(),
             kind: LocalCommandKind::IssueGrant as i32,
@@ -494,7 +495,7 @@ fn run_daemon_restart_grant_replay_check() -> Result<(), Box<dyn Error>> {
         }),
     ))?;
     let issued = ch1.recv_frame()?;
-    if test_process_in_agent_ancestry() {
+    if !caller_privileged_per_daemon {
         if !matches!(
             issued.payload,
             Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004"
@@ -514,7 +515,7 @@ fn run_daemon_restart_grant_replay_check() -> Result<(), Box<dyn Error>> {
     }
     ch1.send_frame(WireFrame::with_payload(
         1,
-        2,
+        3,
         WirePayload::LocalRequest(LocalRequestFrame {
             request_id: "restart-revoke-1".to_string(),
             kind: LocalCommandKind::RevokeGrant as i32,
@@ -734,7 +735,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         return Err(format!("unexpected daemon health summary: {lresp:?}").into());
     }
 
-    let under_agent = test_process_in_agent_ancestry();
+    let under_agent = !status_reports_privileged_caller(&lresp.payload)?;
     let eval_req = DecideRequestFrame {
         request_id: "local-eval-2".to_string(),
         hook_seq: 2,
@@ -971,9 +972,9 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         {
             return Err(format!("unexpected history response/P8 leak: {hresp:?}").into());
         }
-        // Unsigned IssueGrant from non-grdr-approve caller (`daemon_ipc_tests`) must fail closed.
+        // An unsigned IssueGrant must fail closed whatever executable the caller runs.
         let unsigned_grant = Grant {
-            grant_id: "gr-unsigned-non-approve".to_string(),
+            grant_id: "gr-unsigned".to_string(),
             rule_id: "essentials.credential-read".to_string(),
             session_id: "sess-e2e".to_string(),
             device_id: grant.device_id.clone(),
@@ -984,7 +985,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             granted_at: now_ts,
             expires_at: None,
             remaining_uses: Some(1),
-            note: "attempt unsigned grant from non-approve binary".to_string(),
+            note: "attempt unsigned grant".to_string(),
             key_id: None,
             signature: None,
         };
@@ -1004,10 +1005,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             unsigned_reply.payload,
             Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004"
         ) {
-            return Err(format!(
-                "unsigned IssueGrant from non-grdr-approve peer must fail closed: {unsigned_reply:?}"
-            )
-            .into());
+            return Err(format!("unsigned IssueGrant must fail closed: {unsigned_reply:?}").into());
         }
 
         // Reload command refreshes engine bundle + persisted engine.snapshot cleanly.
@@ -1418,52 +1416,33 @@ fn stage_trusted_test_bin(
     Ok(dst)
 }
 
-fn test_process_in_agent_ancestry() -> bool {
-    use grdr_peer_os::{MAX_PARENT_CHAIN_DEPTH, OsPeerReader, PeerReader};
+/// Whether the daemon treats this test process as a privileged caller (its own lineage rule).
+fn status_reports_privileged_caller(status_payload: &[u8]) -> Result<bool, Box<dyn Error>> {
+    let doc: serde_json::Value = serde_json::from_slice(status_payload)?;
+    doc.get("caller_privileged")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or_else(|| "status reply lacks caller_privileged".into())
+}
 
-    let cat_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("packs")
-        .join("catalogue")
-        .join("agents");
-    let mut agent_stems: Vec<String> = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&cat_dir) {
-        for entry in entries.flatten() {
-            if let Ok(raw) = std::fs::read_to_string(entry.path()) {
-                for line in raw.lines() {
-                    let trimmed = line.trim();
-                    for key in ["id:", "aliases:", "binaries:", "windows_exes:"] {
-                        if let Some(rest) = trimmed.strip_prefix(key) {
-                            let inner = rest.trim().trim_start_matches('[').trim_end_matches(']');
-                            for tok in inner.split(',') {
-                                let clean = tok
-                                    .trim()
-                                    .trim_matches('"')
-                                    .trim_matches('\'')
-                                    .trim_end_matches(".exe")
-                                    .to_ascii_lowercase();
-                                if !clean.is_empty() && !agent_stems.contains(&clean) {
-                                    agent_stems.push(clean);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let reader = OsPeerReader;
-    let Ok(chain) = reader.read_parent_chain(std::process::id(), MAX_PARENT_CHAIN_DEPTH) else {
-        return true;
+fn daemon_reports_privileged_caller(
+    chan: &mut grdr_wire::peer_auth::AuthenticatedChannel<ProtoIpcStream<PlatformTestLink>>,
+    seq: u64,
+) -> Result<bool, Box<dyn Error>> {
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        seq,
+        WirePayload::LocalRequest(LocalRequestFrame {
+            request_id: "caller-privilege-probe".to_string(),
+            kind: LocalCommandKind::Status as i32,
+            argument: String::new(),
+            payload: Vec::new(),
+            limit: 0,
+        }),
+    ))?;
+    let Some(WirePayload::LocalResponse(resp)) = chan.recv_frame()?.payload else {
+        return Err("expected LocalResponse for Status".into());
     };
-    chain.iter().any(|node| {
-        node.exe_path
-            .as_deref()
-            .and_then(|p| std::path::Path::new(p).file_stem())
-            .and_then(|s| s.to_str())
-            .is_some_and(|stem| agent_stems.iter().any(|a| a.eq_ignore_ascii_case(stem)))
-    })
+    status_reports_privileged_caller(&resp.payload)
 }
 
 fn connect_and_open(

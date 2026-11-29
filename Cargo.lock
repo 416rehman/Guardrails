@@ -1945,6 +1945,8 @@ dependencies = [
  "grdr-wire",
  "jiff 1.0.2",
  "reqwest",
+ "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "thiserror",

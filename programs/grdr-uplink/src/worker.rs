@@ -25,7 +25,9 @@ use crate::staging_fs::ensure_private_staging_dir;
 use crate::tls_pin::TlsPinPolicy;
 use crate::watermark::WatermarkTracker;
 use crate::worker_connect::decode_configure_auth_payload;
-use crate::worker_http::{execute_live_flush_batch, process_checkin_command};
+use crate::worker_http::{
+    FlushRequest, LiveEnv, execute_live_flush_batch, process_checkin_command,
+};
 use crate::worker_pool::WorkerHttpPool;
 use crate::worker_stage::{boot_mono_ms, handle_stage_artifact_command, parse_lane, wall_unix_s};
 use crate::worker_verify::{
@@ -372,20 +374,25 @@ impl UplinkWorkerState {
             None => match (effective_server, packed.as_ref()) {
                 (Some(srv), Some(batch)) => execute_live_flush_batch(
                     &mut self.http_pool,
-                    &self.network_mode,
-                    &self.tls_pins,
+                    LiveEnv {
+                        network_mode: &self.network_mode,
+                        tls_pins: &self.tls_pins,
+                        pinned_anchor: self.pinned_anchor.as_ref(),
+                        signer: self.transport_signer.as_ref(),
+                        outbound_auth: &self.outbound_auth,
+                        device_id: &self.device_id,
+                        now_wall_s,
+                        now_mono_ms: now_mono,
+                    },
                     self.verifier.as_mut(),
-                    self.transport_signer.as_ref(),
-                    &self.outbound_auth,
                     &mut self.watermarks,
                     &mut self.seen_request_digests,
-                    &self.device_id,
-                    lane,
-                    &srv,
-                    &directive.resolved_ips,
-                    batch,
-                    now_wall_s,
-                    now_mono,
+                    &FlushRequest {
+                        lane,
+                        server_url: &srv,
+                        resolved_ips: &directive.resolved_ips,
+                        batch,
+                    },
                 ),
                 _ => {
                     let err = UplinkError::AckUnverified {
@@ -482,16 +489,18 @@ impl UplinkWorkerState {
             &mut self.http_pool,
             cmd,
             self.server_url.as_deref(),
-            &self.network_mode,
-            &self.tls_pins,
-            self.pinned_anchor.as_ref(),
+            LiveEnv {
+                network_mode: &self.network_mode,
+                tls_pins: &self.tls_pins,
+                pinned_anchor: self.pinned_anchor.as_ref(),
+                signer: self.transport_signer.as_ref(),
+                outbound_auth: &self.outbound_auth,
+                device_id: &self.device_id,
+                now_wall_s,
+                now_mono_ms: now_mono,
+            },
             self.verifier.as_mut(),
-            self.transport_signer.as_ref(),
-            &self.outbound_auth,
             &mut self.seen_request_digests,
-            &self.device_id,
-            now_wall_s,
-            now_mono,
         ) {
             Ok(out) => out,
             Err(err) => {

@@ -9,8 +9,6 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
 use grdr_crypto::{encode_lower_hex, sha256_hex};
-use grdr_os_clock::SystemClock;
-use grdr_os_service::rss::child_process_rss_bytes;
 use grdr_store_local::fs_hardening::{atomic_write_private_in_verified_dir, redact_path_label};
 use grdr_store_local::spool_io::SpoolLane;
 use grdr_wire::frame::WirePayload;
@@ -82,10 +80,7 @@ impl ProxyProcessSlot {
         };
         if let Some(child) = self.child.as_mut() {
             match child.try_wait() {
-                Ok(None) => {
-                    let _ = child_process_rss_bytes(child);
-                    return;
-                }
+                Ok(None) => return,
                 Ok(Some(status)) => {
                     tracing::warn!(%status, "grdr-proxy exited; scheduling restart");
                     self.child = None;
@@ -363,12 +358,16 @@ fn run_updater_tick(seq: u64, state: &DaemonState, state_dir: &std::path::Path) 
             "slot={};version={};floor={}\n",
             ev.active_slot, ev.active_version, ev.security_floor
         );
-        let _ = atomic_write_private_in_verified_dir(
+        return match atomic_write_private_in_verified_dir(
             &state_dir.join("handover.stage"),
             marker.as_bytes(),
-        );
-        return true;
+        ) {
+            Ok(()) => true,
+            Err(err) => {
+                tracing::warn!(error = %err, "handover stage marker write failed");
+                false
+            }
+        };
     }
-    let _ = SystemClock::new();
     false
 }

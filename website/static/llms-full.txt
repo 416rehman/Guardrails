@@ -999,7 +999,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:63ed7ca4b2497cbc98f568b51980827c83346c8494a8090f48c4e1b6542cb9ca -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:2291410bbdb14aeac12c634efccf02ba43b431ef2b8c89e3f84cb9c6354e57db -->
 ---
 id: ref-error-codes
 type: reference
@@ -1021,7 +1021,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (472 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (473 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1097,6 +1097,7 @@ Generated automatically from `contracts/codes/registry.toml` (472 registered cod
 | `GRDR-CLI-0003` | `grdr` | `programs/grdr/src/runner.rs` |
 | `GRDR-CLI-0004` | `grdr` | `programs/grdr/src/hook.rs` |
 | `GRDR-CLI-0005` | `grdr` | `programs/grdr/src/server_preflight.rs` |
+| `GRDR-CLI-0006` | `grdr` | `programs/grdr/src/check.rs` |
 | `GRDR-CLOCK-0001` | `grdr-os-clock` | `crates/grdr-os-clock/src/lib.rs` |
 | `GRDR-CLOCK-0002` | `grdr-os-clock` | `crates/grdr-os-clock/src/lib.rs` |
 | `GRDR-CLOCK-0003` | `grdr-os-clock` | `crates/grdr-os-clock/src/lib.rs` |

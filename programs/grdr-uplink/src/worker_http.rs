@@ -7,26 +7,15 @@
 use std::collections::VecDeque;
 use std::net::IpAddr;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
-use grdr_crypto::sha256_digest;
-use grdr_model::proto_conv::{attempt_to_proto, receipt_to_proto};
-use grdr_model::{ActionAttempt, DecisionReceipt, TrustedKeyInfo};
-use grdr_proto::api::verdict::IngestBatchRequest;
-use grdr_proto::common as pb;
-use grdr_wire::generate_nonce;
 use grdr_wire::messages::UplinkCommandFrame;
-use reqwest::header::HeaderMap;
-use serde::Deserialize;
 
 use crate::auth::{
-    EphemeralTransportSigner, FleetTrustAnchor, OutboundAuth, RequestKind, ResponseKeyCertificate,
-    ResponseVerifier, Rfc9421RequestHeaders, SignedResponse,
+    EphemeralTransportSigner, FleetTrustAnchor, OutboundAuth, RequestKind, ResponseVerifier,
+    SignedResponse,
 };
 use crate::dialer::{DialPurpose, NetworkMode};
 use crate::error::UplinkError;
-use crate::lanes::{Lane, PackedPushBatch, QueuedRecord, WatermarkAdvance};
-use crate::rfc9421::compute_rfc9530_sha256_digest;
+use crate::lanes::{Lane, PackedPushBatch, WatermarkAdvance};
 use crate::tls_pin::TlsPinPolicy;
 use crate::watermark::WatermarkTracker;
 use crate::worker_connect::{
@@ -37,6 +26,32 @@ use crate::worker_verify::{
     CheckInDirective, SignedFlushAck, check_and_record_replay, prevalidate_checkin_directive,
     verify_checkin_response_pinned, verify_egress_and_directive, verify_flush_ack_and_advance,
 };
+use crate::worker_wire::{
+    anchor_to_trusted_keys, append_rpc_path, build_bound_request_headers,
+    build_ingest_batch_request, extract_body_sig_b64, extract_checkin_sig_b64,
+    extract_signed_response_headers, merge_directive_pins,
+};
+
+/// What every live fleet request needs besides the pool and the mutable verification state.
+#[derive(Clone, Copy)]
+pub(crate) struct LiveEnv<'a> {
+    pub(crate) network_mode: &'a NetworkMode,
+    pub(crate) tls_pins: &'a TlsPinPolicy,
+    pub(crate) pinned_anchor: Option<&'a FleetTrustAnchor>,
+    pub(crate) signer: Option<&'a EphemeralTransportSigner>,
+    pub(crate) outbound_auth: &'a OutboundAuth,
+    pub(crate) device_id: &'a str,
+    pub(crate) now_wall_s: i64,
+    pub(crate) now_mono_ms: u64,
+}
+
+/// The lane, destination and records of one spool flush.
+pub(crate) struct FlushRequest<'a> {
+    pub(crate) lane: Lane,
+    pub(crate) server_url: &'a str,
+    pub(crate) resolved_ips: &'a [IpAddr],
+    pub(crate) batch: &'a PackedPushBatch,
+}
 
 pub(crate) struct LiveCheckInReply {
     pub(crate) server_url: String,
@@ -50,28 +65,23 @@ pub(crate) struct LiveCheckInOutcome {
     pub(crate) response_body: Vec<u8>,
 }
 
-#[derive(Deserialize)]
-struct EnvelopeSigField {
-    #[serde(default)]
-    signature: Option<String>,
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn process_checkin_command(
     pool: &mut WorkerHttpPool,
     cmd: &UplinkCommandFrame,
     default_server_url: Option<&str>,
-    network_mode: &NetworkMode,
-    tls_pins: &TlsPinPolicy,
-    pinned_anchor: Option<&FleetTrustAnchor>,
+    env: LiveEnv<'_>,
     verifier: Option<&mut ResponseVerifier>,
-    signer: Option<&EphemeralTransportSigner>,
-    outbound_auth: &OutboundAuth,
     seen_digests: &mut VecDeque<String>,
-    expected_device_id: &str,
-    now_wall_s: i64,
-    now_mono_ms: u64,
 ) -> Result<LiveCheckInOutcome, UplinkError> {
+    let LiveEnv {
+        network_mode,
+        tls_pins,
+        pinned_anchor,
+        device_id: expected_device_id,
+        now_wall_s,
+        now_mono_ms,
+        ..
+    } = env;
     let mut directive = parse_checkin_command(cmd, default_server_url)?;
     if directive.server_url.trim().is_empty()
         && let Some(srv) = default_server_url
@@ -117,17 +127,13 @@ pub(crate) fn process_checkin_command(
     prevalidate_checkin_directive(pinned_anchor, expected_device_id, &directive)?;
     let reply = execute_live_checkin(
         pool,
-        network_mode,
-        &effective_pins,
-        pinned_anchor,
+        LiveEnv {
+            tls_pins: &effective_pins,
+            ..env
+        },
         verifier,
-        signer,
-        outbound_auth,
         seen_digests,
-        expected_device_id,
         &directive,
-        now_wall_s,
-        now_mono_ms,
     )?;
     Ok(LiveCheckInOutcome {
         server_url: reply.server_url,
@@ -165,21 +171,23 @@ fn parse_checkin_command(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn execute_live_checkin(
     pool: &mut WorkerHttpPool,
-    network_mode: &NetworkMode,
-    tls_pins: &TlsPinPolicy,
-    pinned_anchor: Option<&FleetTrustAnchor>,
+    env: LiveEnv<'_>,
     verifier: Option<&mut ResponseVerifier>,
-    signer: Option<&EphemeralTransportSigner>,
-    outbound_auth: &OutboundAuth,
     seen_digests: &mut VecDeque<String>,
-    expected_device_id: &str,
     directive: &CheckInDirective,
-    now_wall_s: i64,
-    now_mono_ms: u64,
 ) -> Result<LiveCheckInReply, UplinkError> {
+    let LiveEnv {
+        network_mode,
+        tls_pins,
+        pinned_anchor,
+        signer,
+        outbound_auth,
+        device_id: expected_device_id,
+        now_wall_s,
+        now_mono_ms,
+    } = env;
     let has_anchor = pinned_anchor.is_some() && verifier.is_some();
     if !has_anchor && !outbound_auth.has_credentials() && signer.is_none() {
         return Err(UplinkError::AckUnverified {
@@ -220,7 +228,6 @@ pub(crate) fn execute_live_checkin(
         &directive.request_json,
         &req_headers,
         outbound_auth,
-        tls_pins,
     )?;
     let has_signed = has_rfc9421_response_headers(&headers);
     let checkin_sig_b64 = extract_checkin_sig_b64(&headers, &body);
@@ -231,16 +238,15 @@ pub(crate) fn execute_live_checkin(
                     .to_string(),
             });
         };
-        let (content_digest, sig_input, sig_val, resp_cert, server_time_s) =
-            extract_signed_response_headers(&headers)?;
+        let proof = extract_signed_response_headers(&headers)?;
         let _meta = verifier.verify_response(
             &req_headers,
             &SignedResponse {
-                content_digest: &content_digest,
-                signature_input: &sig_input,
-                signature: &sig_val,
-                response_cert: resp_cert.as_ref(),
-                server_time_unix_s: server_time_s,
+                content_digest: &proof.content_digest,
+                signature_input: &proof.signature_input,
+                signature: &proof.signature,
+                response_cert: proof.response_cert.as_ref(),
+                server_time_unix_s: proof.server_time_unix_s,
                 body: &body,
             },
             now_wall_s,
@@ -269,24 +275,30 @@ pub(crate) fn execute_live_checkin(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn execute_live_flush_batch(
     pool: &mut WorkerHttpPool,
-    network_mode: &NetworkMode,
-    tls_pins: &TlsPinPolicy,
+    env: LiveEnv<'_>,
     verifier: Option<&mut ResponseVerifier>,
-    signer: Option<&EphemeralTransportSigner>,
-    outbound_auth: &OutboundAuth,
     watermarks: &mut WatermarkTracker,
     seen_digests: &mut VecDeque<String>,
-    device_id: &str,
-    lane: Lane,
-    server_url: &str,
-    resolved_ips: &[IpAddr],
-    batch: &PackedPushBatch,
-    now_wall_s: i64,
-    now_mono_ms: u64,
+    request: &FlushRequest<'_>,
 ) -> Result<(WatermarkAdvance, String), UplinkError> {
+    let LiveEnv {
+        network_mode,
+        tls_pins,
+        signer,
+        outbound_auth,
+        device_id,
+        now_wall_s,
+        now_mono_ms,
+        ..
+    } = env;
+    let FlushRequest {
+        lane,
+        server_url,
+        resolved_ips,
+        batch,
+    } = *request;
     if verifier.is_none() && !outbound_auth.has_credentials() && signer.is_none() {
         return Err(UplinkError::AckUnverified {
             reason: "offline-queued: awaiting pinned fleet trust anchor or credentials".to_string(),
@@ -327,18 +339,16 @@ pub(crate) fn execute_live_flush_batch(
         &req_bytes,
         &req_headers,
         outbound_auth,
-        tls_pins,
     )?;
     if verifier.is_some() || has_rfc9421_response_headers(&headers) {
-        let (content_digest, signature_input, signature, response_cert, server_time_unix_s) =
-            extract_signed_response_headers(&headers)?;
+        let proof = extract_signed_response_headers(&headers)?;
         let ack = SignedFlushAck {
             request_headers: req_headers,
-            content_digest,
-            signature_input,
-            signature,
-            response_cert,
-            server_time_unix_s,
+            content_digest: proof.content_digest,
+            signature_input: proof.signature_input,
+            signature: proof.signature,
+            response_cert: proof.response_cert,
+            server_time_unix_s: proof.server_time_unix_s,
             response_body: body,
         };
         return verify_flush_ack_and_advance(
@@ -355,179 +365,15 @@ pub(crate) fn execute_live_flush_batch(
     apply_connect_ingest_ack(watermarks, lane, batch.max_seq, expected_count, &body)
 }
 
-pub(crate) fn build_ingest_batch_request(
-    device_id: &str,
-    records: &[QueuedRecord],
-) -> Result<IngestBatchRequest, UplinkError> {
-    let mut attempts = Vec::new();
-    let mut receipts = Vec::new();
-    for rec in records {
-        if let Ok(r) = serde_json::from_slice::<DecisionReceipt>(&rec.payload) {
-            receipts.push(receipt_to_proto(&r));
-        } else if let Ok(a) = serde_json::from_slice::<ActionAttempt>(&rec.payload) {
-            attempts.push(attempt_to_proto(&a));
-        } else if let Ok(pr) = serde_json::from_slice::<pb::DecisionReceipt>(&rec.payload) {
-            receipts.push(pr);
-        } else if let Ok(pa) = serde_json::from_slice::<pb::ActionAttempt>(&rec.payload) {
-            attempts.push(pa);
-        } else {
-            return Err(UplinkError::InvalidEndpoint {
-                detail: format!(
-                    "flush_spool record seq={} is neither valid DecisionReceipt nor ActionAttempt JSON",
-                    rec.seq
-                ),
-            });
-        }
-    }
-    Ok(IngestBatchRequest {
-        device_id: device_id.to_string(),
-        attempts,
-        receipts,
-    })
-}
-
-fn build_bound_request_headers(
-    provided: Option<&Rfc9421RequestHeaders>,
-    signer: Option<&EphemeralTransportSigner>,
-    kind: RequestKind,
-    device_id: &str,
-    target_url: &str,
-    body: &[u8],
-    created_unix_s: i64,
-) -> Result<Rfc9421RequestHeaders, UplinkError> {
-    if let Some(h) = provided {
-        return Ok(h.clone());
-    }
-    let nonce = generate_nonce().map_err(|e| UplinkError::SignatureCreationFailed {
-        detail: e.to_string(),
-    })?;
-    if let Some(s) = signer {
-        return s.sign_request("POST", target_url, body, kind, created_unix_s, Some(&nonce));
-    }
-    let content_digest = compute_rfc9530_sha256_digest(body);
-    let binding_input = format!("{device_id}:{nonce}:{content_digest}");
-    let request_sig_digest_b64 = STANDARD.encode(sha256_digest(binding_input.as_bytes()));
-    Ok(Rfc9421RequestHeaders {
-        content_digest,
-        signature_input: format!(
-            "sig1=(\"@method\" \"@target-uri\" \"content-digest\" \"grdr-device\");created={created_unix_s};nonce=\"{nonce}\""
-        ),
-        signature: String::new(),
-        grdr_device: device_id.to_string(),
-        grdr_cert_b64: String::new(),
-        request_sig_digest_b64,
-        created_unix_s,
-    })
-}
-
-#[allow(clippy::type_complexity)]
-pub(crate) fn extract_signed_response_headers(
-    headers: &HeaderMap,
-) -> Result<(String, String, String, Option<ResponseKeyCertificate>, i64), UplinkError> {
-    let content_digest = header_str(headers, "content-digest").unwrap_or_default();
-    let signature_input =
-        header_str(headers, "signature-input").ok_or_else(|| UplinkError::AckUnverified {
-            reason: "fleet HTTP response missing Signature-Input header".to_string(),
-        })?;
-    let signature = header_str(headers, "signature").ok_or_else(|| UplinkError::AckUnverified {
-        reason: "fleet HTTP response missing Signature header".to_string(),
-    })?;
-    let response_cert = match header_str(headers, "grdr-response-cert") {
-        Some(raw_b64) if !raw_b64.trim().is_empty() => {
-            let decoded =
-                STANDARD
-                    .decode(raw_b64.trim())
-                    .map_err(|e| UplinkError::CertificateInvalid {
-                        reason: format!("invalid Grdr-Response-Cert base64: {e}"),
-                    })?;
-            let cert: ResponseKeyCertificate =
-                serde_json::from_slice(&decoded).map_err(|e| UplinkError::CertificateInvalid {
-                    reason: format!("invalid Grdr-Response-Cert JSON: {e}"),
-                })?;
-            Some(cert)
-        }
-        _ => None,
-    };
-    let server_time_s = header_str(headers, "x-grdr-server-time")
-        .and_then(|s| s.trim().parse::<i64>().ok())
-        .ok_or_else(|| UplinkError::AckUnverified {
-            reason: "fleet HTTP response missing valid x-grdr-server-time header".to_string(),
-        })?;
-    Ok((
-        content_digest,
-        signature_input,
-        signature,
-        response_cert,
-        server_time_s,
-    ))
-}
-
-fn extract_checkin_sig_b64(headers: &HeaderMap, body: &[u8]) -> String {
-    if let Some(sig) = header_str(headers, "x-grdr-checkin-signature")
-        && !sig.trim().is_empty()
-    {
-        return sig.trim().to_string();
-    }
-    extract_body_sig_b64(body)
-}
-
-fn extract_body_sig_b64(body: &[u8]) -> String {
-    serde_json::from_slice::<EnvelopeSigField>(body)
-        .ok()
-        .and_then(|f| f.signature)
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default()
-}
-
-fn anchor_to_trusted_keys(anchor: &FleetTrustAnchor) -> Vec<TrustedKeyInfo> {
-    anchor
-        .fleet_public_keys
-        .iter()
-        .map(|(k, v)| TrustedKeyInfo {
-            key_id: k.clone(),
-            public_key_b64: v.clone(),
-        })
-        .collect()
-}
-
-fn merge_directive_pins(base: &TlsPinPolicy, directive_pins: &[String]) -> TlsPinPolicy {
-    let mut merged = base.clone();
-    for pin in directive_pins {
-        let trimmed = pin.trim();
-        if !trimmed.is_empty()
-            && !merged
-                .pinned_spki_sha256
-                .iter()
-                .any(|p| p.eq_ignore_ascii_case(trimmed))
-        {
-            merged.pinned_spki_sha256.push(trimmed.to_string());
-        }
-    }
-    merged
-}
-
-fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers
-        .get(name)
-        .and_then(|v| v.to_str().ok())
-        .map(ToOwned::to_owned)
-}
-
-fn append_rpc_path(base: &str, suffix: &str) -> String {
-    let trimmed = base.trim_end_matches('/');
-    if trimmed.ends_with(suffix) {
-        trimmed.to_string()
-    } else {
-        format!("{trimmed}{suffix}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lanes::QueuedRecord;
     use grdr_crypto::SigningKeypair;
+    use grdr_model::DecisionReceipt;
     use grdr_model::{ActionClass, ControlPoint, Verdict};
     use jiff::Timestamp;
+    use reqwest::header::HeaderMap;
 
     use crate::auth::{RequestKind, TransportKeyCertificate};
 
@@ -583,7 +429,7 @@ mod tests {
 
         hdrs.insert("x-grdr-server-time", "1700000000".parse().expect("hdr"));
         let parsed = extract_signed_response_headers(&hdrs).expect("valid headers");
-        assert_eq!(parsed.4, 1_700_000_000);
+        assert_eq!(parsed.server_time_unix_s, 1_700_000_000);
     }
 
     #[test]

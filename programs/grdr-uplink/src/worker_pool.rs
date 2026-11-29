@@ -14,7 +14,7 @@ use crate::allowlist::parse_https_target;
 use crate::auth::{OutboundAuth, Rfc9421RequestHeaders};
 use crate::dialer::{DialPurpose, DialTarget, Dialer, NetworkMode, ProxySelection};
 use crate::error::UplinkError;
-use crate::tls_pin::{TlsPinPolicy, bounded_async_dns_resolve, verify_peer_spki_pin};
+use crate::tls_pin::{TlsPinPolicy, bounded_async_dns_resolve};
 
 const DEFAULT_MAX_HTTP_BODY_BYTES: usize = 1_048_576;
 const MAX_POOLED_CLIENTS: usize = 16;
@@ -136,7 +136,6 @@ impl WorkerHttpPool {
         body: &[u8],
         req_headers: &Rfc9421RequestHeaders,
         outbound_auth: &OutboundAuth,
-        tls_pins: &TlsPinPolicy,
     ) -> Result<(HeaderMap, Vec<u8>), UplinkError> {
         let max_bytes =
             embedded_limits().map_or(DEFAULT_MAX_HTTP_BODY_BYTES, |l| l.max_frame_bytes);
@@ -146,7 +145,6 @@ impl WorkerHttpPool {
             let body = body.to_vec();
             let headers_copy = req_headers.clone();
             let auth_copy = outbound_auth.clone();
-            let pins_copy = tls_pins.clone();
             return std::thread::spawn(move || {
                 let fallback_rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -160,7 +158,6 @@ impl WorkerHttpPool {
                     body,
                     &headers_copy,
                     &auth_copy,
-                    &pins_copy,
                     max_bytes,
                 ))
             })
@@ -175,7 +172,6 @@ impl WorkerHttpPool {
             body.to_vec(),
             req_headers,
             outbound_auth,
-            tls_pins,
             max_bytes,
         ))
     }
@@ -187,7 +183,6 @@ pub(crate) async fn execute_bounded_post(
     body: Vec<u8>,
     req_headers: &Rfc9421RequestHeaders,
     outbound_auth: &OutboundAuth,
-    tls_pins: &TlsPinPolicy,
     max_bytes: usize,
 ) -> Result<(HeaderMap, Vec<u8>), UplinkError> {
     let mut req = client
@@ -227,12 +222,6 @@ pub(crate) async fn execute_bounded_post(
         .map_err(|e| UplinkError::Transport {
             detail: format!("HTTPS POST failed: {e}"),
         })?;
-
-    let peer_cert_der = resp
-        .extensions()
-        .get::<reqwest::tls::TlsInfo>()
-        .and_then(|info| info.peer_certificate());
-    verify_peer_spki_pin(tls_pins, peer_cert_der)?;
 
     let status = resp.status();
     let headers = resp.headers().clone();

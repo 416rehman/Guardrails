@@ -66,13 +66,8 @@ pub fn handle_authenticated_client<S: FrameStream>(
                 handle_decide_frame(&mut chan, stream_id, &req, state, &clock, &client.principal);
             }
             Some(WirePayload::LocalRequest(req)) if service == EndpointServiceKind::Local => {
-                let resp = dispatch_local_command_with_approve(
-                    &req,
-                    state,
-                    client.privileged_local,
-                    client.verified_approve_exe,
-                    &client.principal,
-                );
+                let resp =
+                    dispatch_local_command(&req, state, client.privileged_local, &client.principal);
                 if chan
                     .send_frame(WireFrame::with_payload(
                         stream_id,
@@ -153,21 +148,10 @@ fn handle_decide_frame<S: FrameStream>(
     }
 }
 
-#[cfg(test)]
 pub fn dispatch_local_command(
     req: &LocalRequestFrame,
     state: &DaemonState,
     privileged_caller: bool,
-    caller: &CallerPrincipal,
-) -> LocalResponseFrame {
-    dispatch_local_command_with_approve(req, state, privileged_caller, false, caller)
-}
-
-pub fn dispatch_local_command_with_approve(
-    req: &LocalRequestFrame,
-    state: &DaemonState,
-    privileged_caller: bool,
-    verified_approve_caller: bool,
     caller: &CallerPrincipal,
 ) -> LocalResponseFrame {
     let kind = LocalCommandKind::try_from(req.kind).unwrap_or(LocalCommandKind::Unspecified);
@@ -176,11 +160,6 @@ pub fn dispatch_local_command_with_approve(
             kind,
             LocalCommandKind::Ping | LocalCommandKind::Status | LocalCommandKind::QuerySpool
         )
-        && !(verified_approve_caller
-            && matches!(
-                kind,
-                LocalCommandKind::IssueGrant | LocalCommandKind::Reload
-            ))
     {
         return local_err(
             req,
@@ -194,14 +173,11 @@ pub fn dispatch_local_command_with_approve(
         LocalCommandKind::Evaluate => handle_local_evaluate(req, state, caller),
         LocalCommandKind::ListReceipts => handle_list_receipts(req, state, caller),
         LocalCommandKind::SetKillSwitch => handle_kill_switch(req, state),
-        LocalCommandKind::IssueGrant => handle_issue_grant(req, state, verified_approve_caller),
+        LocalCommandKind::IssueGrant => handle_issue_grant(req, state),
         LocalCommandKind::RevokeGrant => handle_revoke_grant(req, state),
-        LocalCommandKind::Reload => crate::rule_ops::handle_local_reload(
-            req,
-            state,
-            privileged_caller,
-            verified_approve_caller,
-        ),
+        LocalCommandKind::Reload => {
+            crate::rule_ops::handle_local_reload(req, state, privileged_caller)
+        }
         LocalCommandKind::QueryHistory => handle_query_history(req, state),
         LocalCommandKind::QuerySpool => handle_query_spool(req, state),
         LocalCommandKind::Unspecified => {
@@ -261,8 +237,9 @@ fn handle_local_status(
                 }
             }
             let now = now_wall();
-            let grants = crate::rule_ops::collect_status_grants(&g, privileged_caller, now);
-            let rules = crate::rule_ops::collect_status_rules(&g);
+            let grants =
+                crate::status_projection::collect_status_grants(&g, privileged_caller, now);
+            let rules = crate::status_projection::collect_status_rules(&g);
             serde_json::to_vec(&serde_json::json!({
                 "device_id": g.device_id,
                 "hostname": g.hostname,
@@ -273,8 +250,10 @@ fn handle_local_status(
                 "grants_count": g.grants.len(),
                 "discovery": discovery,
                 "epoch": g.epoch,
+                "caller_privileged": privileged_caller,
                 "grants": grants,
                 "rules": rules,
+                "sensors": g.sensors,
             }))
             .ok()
         })
@@ -353,28 +332,12 @@ fn handle_kill_switch(req: &LocalRequestFrame, state: &DaemonState) -> LocalResp
     }
 }
 
-fn handle_issue_grant(
-    req: &LocalRequestFrame,
-    state: &DaemonState,
-    verified_approve_caller: bool,
-) -> LocalResponseFrame {
+fn handle_issue_grant(req: &LocalRequestFrame, state: &DaemonState) -> LocalResponseFrame {
     let Ok(grant) = decode_grant_json(&req.payload) else {
         return local_err(req, "GRDR-DAEM-0004", "invalid Grant JSON payload");
     };
     let id = grant.grant_id.clone();
-    let is_unsigned = grant.key_id.is_none() && grant.signature.is_none();
-    let res = if is_unsigned {
-        if !verified_approve_caller {
-            return local_err(
-                req,
-                "GRDR-DAEM-0004",
-                "unsigned grant requires verified grdr-approve caller",
-            );
-        }
-        state.issue_verified_approve_grant(grant)
-    } else {
-        state.issue_grant(grant)
-    };
+    let res = state.issue_grant(grant);
     match res {
         Ok(()) => local_ok(
             req,
@@ -725,7 +688,7 @@ mod tests {
     }
 
     #[test]
-    fn verified_grdr_approve_signs_unsigned_grant_while_non_approve_unsigned_fails_closed() {
+    fn callers_without_daemon_verified_approval_cannot_issue_grants_or_reload() {
         let dir = private_ephemeral_base_dir().join(format!(
             "grdr-daemon-approve-seam-{}",
             uuid::Uuid::now_v7().simple()
@@ -738,7 +701,6 @@ mod tests {
         )
         .expect("DaemonState init");
         let principal = default_principal();
-        let now = now_wall();
 
         let unsigned_grant = Grant {
             grant_id: "g-approve-1".into(),
@@ -749,7 +711,7 @@ mod tests {
             target_pattern: "cat ~/.ssh/id_ed25519.pub".into(),
             scope: GrantScope::Once,
             grade: ApprovalGrade::G2,
-            granted_at: now,
+            granted_at: now_wall(),
             expires_at: None,
             remaining_uses: Some(1),
             note: "os-step-up:biometric-verified".into(),
@@ -757,108 +719,223 @@ mod tests {
             signature: None,
         };
         let payload = encode_grant_json(&unsigned_grant).expect("encode grant");
+        let issue = |id: &str, payload: Vec<u8>, privileged: bool| {
+            dispatch_local_command(
+                &LocalRequestFrame {
+                    request_id: id.into(),
+                    kind: LocalCommandKind::IssueGrant as i32,
+                    argument: String::new(),
+                    payload,
+                    limit: 0,
+                },
+                &state,
+                privileged,
+                &principal,
+            )
+        };
 
-        // Any non-`grdr-approve` caller submitting an unsigned grant (even privileged_caller = true)
-        // must be rejected fail-closed with GRDR-DAEM-0004.
-        let non_approve_resp = dispatch_local_command_with_approve(
-            &LocalRequestFrame {
-                request_id: "non-approve-unsigned".into(),
-                kind: LocalCommandKind::IssueGrant as i32,
-                argument: String::new(),
-                payload: payload.clone(),
-                limit: 0,
-            },
-            &state,
+        // A same-image impostor is an unprivileged caller: the daemon trusts no executable identity.
+        let impostor = issue("impostor-unsigned", payload.clone(), false);
+        assert!(!impostor.ok);
+        assert_eq!(impostor.error_code, "GRDR-DAEM-0004");
+
+        // Even a privileged caller cannot make the daemon sign an unsigned grant.
+        let privileged_unsigned = issue("privileged-unsigned", payload, true);
+        assert!(!privileged_unsigned.ok);
+        assert_eq!(privileged_unsigned.error_code, "GRDR-DAEM-0004");
+
+        // A grant signed by a key the daemon does not trust is refused.
+        let mut forged = unsigned_grant;
+        forged.device_id = state.device_id();
+        grdr_crypto::SigningKeypair::generate()
+            .expect("keygen")
+            .sign_grant(&mut forged)
+            .expect("sign forged grant");
+        let forged_resp = issue(
+            "untrusted-signer",
+            encode_grant_json(&forged).expect("encode forged"),
             true,
-            false,
-            &principal,
         );
-        assert!(!non_approve_resp.ok);
-        assert_eq!(non_approve_resp.error_code, "GRDR-DAEM-0004");
+        assert!(!forged_resp.ok);
+        assert_eq!(forged_resp.error_code, "GRDR-DAEM-0004");
 
-        // Verified `grdr-approve` caller cannot invoke unrelated privileged commands like SetKillSwitch.
-        let approve_ks = dispatch_local_command_with_approve(
+        for (id, kind, argument) in [
+            (
+                "impostor-reload",
+                LocalCommandKind::Reload,
+                "ess.exec-ssh-private-key=allow",
+            ),
+            (
+                "impostor-kill",
+                LocalCommandKind::SetKillSwitch,
+                "hard_stop",
+            ),
+        ] {
+            let resp = dispatch_local_command(
+                &LocalRequestFrame {
+                    request_id: id.into(),
+                    kind: kind as i32,
+                    argument: argument.into(),
+                    payload: Vec::new(),
+                    limit: 0,
+                },
+                &state,
+                false,
+                &principal,
+            );
+            assert!(!resp.ok, "{id}: {resp:?}");
+            assert_eq!(resp.error_code, "GRDR-DAEM-0004");
+        }
+        assert!(state.inner.lock().expect("lock").grants.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sensor_coverage_gaps_surface_in_status_health_and_findings() {
+        use crate::sensor_health::{SensorCoverage, SensorReason, SensorReasonCode, SensorReport};
+
+        let dir = private_ephemeral_base_dir().join(format!(
+            "grdr-daemon-sensors-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state_dir = dir.join("state");
+        let state =
+            DaemonState::initialize(dir.join("data"), state_dir.clone(), InstallProfile::User)
+                .expect("DaemonState init");
+        let reports = vec![
+            SensorReport::new(
+                "kernel-events",
+                SensorCoverage::Unavailable(SensorReason::with_detail(
+                    SensorReasonCode::PollFailed,
+                    "read /home/alice/.ssh/id_rsa failed",
+                )),
+            ),
+            SensorReport::new(
+                "procfs",
+                SensorCoverage::Reduced(SensorReason::with_detail(
+                    SensorReasonCode::DispatchFailed,
+                    "",
+                )),
+            ),
+        ];
+        state.publish_sensor_reports(reports.clone());
+        state.publish_sensor_reports(reports);
+
+        let status = dispatch_local_command(
             &LocalRequestFrame {
-                request_id: "approve-ks".into(),
-                kind: LocalCommandKind::SetKillSwitch as i32,
-                argument: "hard_stop".into(),
+                request_id: "sensors-status".into(),
+                kind: LocalCommandKind::Status as i32,
+                argument: String::new(),
                 payload: Vec::new(),
                 limit: 0,
             },
             &state,
             false,
-            true,
-            &principal,
+            &default_principal(),
         );
-        assert!(!approve_ks.ok);
-        assert_eq!(approve_ks.error_code, "GRDR-DAEM-0004");
+        assert!(status.ok, "{status:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&status.payload).expect("status JSON");
+        let sensors = doc
+            .get("sensors")
+            .and_then(|v| v.as_array())
+            .expect("sensors");
+        assert_eq!(sensors.len(), 2);
+        assert_eq!(
+            sensors
+                .first()
+                .and_then(|s| s.pointer("/coverage/state"))
+                .and_then(|v| v.as_str()),
+            Some("unavailable")
+        );
+        let degraded = status.health.as_ref().map(|h| h.degraded_reason.clone());
+        assert_eq!(
+            degraded.as_deref(),
+            Some("sensor-unavailable:kernel-events:poll_failed")
+        );
 
-        // Verified `grdr-approve` caller with empty note or G0 is rejected fail-closed.
-        let mut missing_note = unsigned_grant.clone();
-        missing_note.note = "   ".into();
-        let bad_note_resp = dispatch_local_command_with_approve(
-            &LocalRequestFrame {
-                request_id: "approve-no-note".into(),
-                kind: LocalCommandKind::IssueGrant as i32,
-                argument: String::new(),
-                payload: encode_grant_json(&missing_note).expect("encode"),
-                limit: 0,
-            },
-            &state,
-            false,
-            true,
-            &principal,
+        let log = crate::engine_snapshot::engine_state_dir(&state_dir).join("findings-spool.jsonl");
+        let raw = std::fs::read_to_string(log).expect("findings log");
+        assert_eq!(
+            raw.lines().count(),
+            2,
+            "unchanged reports must not repeat findings"
         );
-        assert!(!bad_note_resp.ok);
-        assert_eq!(bad_note_resp.error_code, "GRDR-DAEM-0004");
+        assert!(raw.lines().all(|line| line.contains("coverage_gap")));
+        assert!(!raw.contains("alice"), "finding detail must be scrubbed");
+        let status_text = String::from_utf8_lossy(&status.payload);
+        assert!(
+            !status_text.contains("alice"),
+            "status detail must be scrubbed"
+        );
 
-        // Verified `grdr-approve` sibling (privileged_caller = false) succeeds without holding signing key;
-        // daemon binds device_id and signs the grant itself using protected daemon-signing.key.
-        let ok_resp = dispatch_local_command_with_approve(
-            &LocalRequestFrame {
-                request_id: "approve-ok".into(),
-                kind: LocalCommandKind::IssueGrant as i32,
-                argument: String::new(),
-                payload,
-                limit: 0,
-            },
-            &state,
-            false,
-            true,
-            &principal,
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_finding_write_is_counted_and_retried_on_the_next_publish() {
+        use crate::sensor_health::{SensorCoverage, SensorReason, SensorReasonCode, SensorReport};
+
+        let dir = private_ephemeral_base_dir().join(format!(
+            "grdr-daemon-sensor-retry-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state_dir = dir.join("state");
+        let state =
+            DaemonState::initialize(dir.join("data"), state_dir.clone(), InstallProfile::User)
+                .expect("DaemonState init");
+        let log = crate::engine_snapshot::engine_state_dir(&state_dir).join("findings-spool.jsonl");
+        std::fs::create_dir_all(&log).expect("block the findings log with a directory");
+        let reports = vec![SensorReport::new(
+            "kernel-events",
+            SensorCoverage::Unavailable(SensorReason::with_detail(
+                SensorReasonCode::PollFailed,
+                "",
+            )),
+        )];
+
+        state.publish_sensor_reports(reports.clone());
+        assert_eq!(
+            state.health_summary().degraded_reason,
+            "audit-persistence-fault:1"
         );
-        assert!(ok_resp.ok, "{ok_resp:?}");
-        {
-            let guard = state.inner.lock().expect("lock");
-            assert_eq!(guard.grants.len(), 1);
-            let stored = guard.grants.first().expect("stored grant");
-            assert_eq!(stored.device_id, guard.device_id);
-            assert!(stored.signature.is_some());
-            assert_eq!(stored.key_id.as_deref(), Some(guard.signing_key.key_id()));
+
+        std::fs::remove_dir_all(&log).expect("unblock the findings log");
+        state.publish_sensor_reports(reports.clone());
+        state.publish_sensor_reports(reports);
+        let raw = std::fs::read_to_string(&log).expect("findings log");
+        assert_eq!(raw.lines().count(), 1, "retried once, then recorded");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_persistent_failure_with_changing_error_text_records_one_finding() {
+        use crate::sensor_health::{SensorCoverage, SensorReason, SensorReasonCode, SensorReport};
+
+        let dir = private_ephemeral_base_dir().join(format!(
+            "grdr-daemon-sensor-detail-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state_dir = dir.join("state");
+        let state =
+            DaemonState::initialize(dir.join("data"), state_dir.clone(), InstallProfile::User)
+                .expect("DaemonState init");
+        for detail in ["os error 5", "os error 13", "os error 5"] {
+            state.publish_sensor_reports(vec![SensorReport::new(
+                "kernel-events",
+                SensorCoverage::Unavailable(SensorReason::with_detail(
+                    SensorReasonCode::PollFailed,
+                    detail,
+                )),
+            )]);
         }
-
-        // `is_verified_approve_caller` must fail closed for agent ancestry, missing exe, deleted exe, or other binary names.
-        assert!(!crate::grant_ops::is_verified_approve_caller(
-            None,
-            grdr_wire::peer_auth::Profile::Protected,
-            false
-        ));
-        let cur_exe = std::env::current_exe().expect("current exe");
-        assert!(!crate::grant_ops::is_verified_approve_caller(
-            Some(&cur_exe),
-            grdr_wire::peer_auth::Profile::User,
-            false
-        ));
-        assert!(!crate::grant_ops::is_verified_approve_caller(
-            Some(std::path::Path::new("/usr/bin/grdr-approve (deleted)")),
-            grdr_wire::peer_auth::Profile::User,
-            false
-        ));
-        assert!(!crate::grant_ops::is_verified_approve_caller(
-            Some(std::path::Path::new("/usr/bin/grdr-approve")),
-            grdr_wire::peer_auth::Profile::Protected,
-            true
-        ));
+        let log = crate::engine_snapshot::engine_state_dir(&state_dir).join("findings-spool.jsonl");
+        let raw = std::fs::read_to_string(log).expect("findings log");
+        assert_eq!(raw.lines().count(), 1, "same code, varying detail");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

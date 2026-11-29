@@ -4,6 +4,7 @@
 
 pub mod decision;
 pub mod fs_open;
+pub mod lineage;
 pub mod local_fs;
 pub mod path_check;
 mod scm_probe;
@@ -238,15 +239,7 @@ fn read_os_peer_observation(pid: u32) -> Result<PeerObservation, PeerError> {
         .map_err(|e| PeerError::Unverifiable(format!("cannot read /proc/{pid}/status: {e}")))?;
     let exe_path = match std::fs::read_link(dir.join("exe")) {
         Ok(path) => Some(path.display().to_string()),
-        Err(err)
-            if pid <= 2
-                && matches!(
-                    err.kind(),
-                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
-                ) =>
-        {
-            None
-        }
+        Err(err) if exe_hidden_across_trust_boundary(&err, pid, &status) => None,
         Err(err) => {
             return Err(PeerError::Unverifiable(format!(
                 "cannot read /proc/{pid}/exe: {err}"
@@ -259,6 +252,33 @@ fn read_os_peer_observation(pid: u32) -> Result<PeerObservation, PeerError> {
         return Err(PeerError::PidReuse);
     }
     parse_linux_proc_observation(pid, &status, &stat_after, exe_path)
+}
+
+#[cfg(target_os = "linux")]
+fn exe_hidden_across_trust_boundary(err: &std::io::Error, pid: u32, status: &str) -> bool {
+    match err.kind() {
+        std::io::ErrorKind::NotFound => pid <= lineage::UNIX_OS_ROOT_PID_MAX,
+        std::io::ErrorKind::PermissionDenied => {
+            pid <= lineage::UNIX_OS_ROOT_PID_MAX || peer_runs_as_other_principal(status)
+        }
+        _ => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn peer_runs_as_other_principal(peer_status: &str) -> bool {
+    let own_status = std::fs::read_to_string("/proc/self/status").ok();
+    let own = own_status.as_deref().and_then(status_effective_uid);
+    matches!((status_effective_uid(peer_status), own), (Some(peer), Some(own)) if peer != own)
+}
+
+#[cfg(target_os = "linux")]
+fn status_effective_uid(status: &str) -> Option<u32> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))
+        .and_then(|rest| rest.split_whitespace().nth(1))
+        .and_then(|uid| uid.parse().ok())
 }
 
 #[cfg(target_os = "linux")]
@@ -521,6 +541,42 @@ mod tests {
         assert!(matches!(
             collect_parent_chain(&reader2, 300, MAX_PARENT_CHAIN_DEPTH.saturating_add(1)),
             Err(PeerError::Unverifiable(_))
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hides_unreadable_exe_only_across_a_trust_boundary() {
+        use std::io::{Error, ErrorKind};
+
+        let denied = Error::from(ErrorKind::PermissionDenied);
+        let own_uid = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .as_deref()
+            .and_then(status_effective_uid)
+            .expect("own effective uid");
+        let other = format!(
+            "Uid:	0	{}	0	0
+",
+            own_uid.saturating_add(1)
+        );
+        let same = format!(
+            "Uid:	0	{own_uid}	0	0
+"
+        );
+
+        assert!(exe_hidden_across_trust_boundary(&denied, 4242, &other));
+        assert!(!exe_hidden_across_trust_boundary(&denied, 4242, &same));
+        assert!(!exe_hidden_across_trust_boundary(
+            &denied,
+            4242,
+            "no uid line"
+        ));
+        assert!(exe_hidden_across_trust_boundary(&denied, 1, &same));
+        assert!(!exe_hidden_across_trust_boundary(
+            &Error::from(ErrorKind::NotFound),
+            4242,
+            &other
         ));
     }
 

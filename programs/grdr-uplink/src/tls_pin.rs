@@ -11,6 +11,7 @@ use grdr_crypto::sha256_hex;
 use reqwest::ClientBuilder;
 
 use crate::error::UplinkError;
+use crate::tls_verifier::pinned_client_config;
 
 const DNS_RESOLVE_TIMEOUT_MS: u64 = 2_000;
 
@@ -72,15 +73,31 @@ impl TlsPinPolicy {
     }
 }
 
-/// Apply minimum TLS 1.2, `tls_info(true)`, and pinned root/leaf certificates to a `ClientBuilder`.
+/// True when both names are the same host: equal by IP value when both are IP literals (any
+/// spelling, brackets ignored), otherwise equal ignoring ASCII case.
+pub(crate) fn same_host(left: &str, right: &str) -> bool {
+    let unbracket = |host: &str| host.trim_matches(|c| c == '[' || c == ']').to_owned();
+    let (left, right) = (unbracket(left), unbracket(right));
+    match (left.parse::<IpAddr>(), right.parse::<IpAddr>()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => left.eq_ignore_ascii_case(&right),
+    }
+}
+
+/// Apply minimum TLS 1.2 and the pinned root certificates to a `ClientBuilder`; SPKI pins are
+/// enforced inside the TLS handshake by a custom verifier, never after the request is sent, and
+/// for every server name except `proxy_host` (the proxy hop is validated against the trust roots
+/// alone).
 pub(crate) fn apply_tls_pins_to_builder(
     mut builder: ClientBuilder,
     policy: &TlsPinPolicy,
+    proxy_host: Option<&str>,
 ) -> Result<ClientBuilder, UplinkError> {
     policy.validate()?;
-    builder = builder
-        .min_tls_version(reqwest::tls::Version::TLS_1_2)
-        .tls_info(true);
+    if !policy.pinned_spki_sha256.is_empty() {
+        return Ok(builder.tls_backend_preconfigured(pinned_client_config(policy, proxy_host)?));
+    }
+    builder = builder.min_tls_version(reqwest::tls::Version::TLS_1_2);
     if !policy.pinned_certs_der.is_empty() {
         let mut parsed = Vec::with_capacity(policy.pinned_certs_der.len());
         for der in &policy.pinned_certs_der {
@@ -96,7 +113,7 @@ pub(crate) fn apply_tls_pins_to_builder(
     Ok(builder)
 }
 
-/// Verify the server's negotiated leaf certificate SPKI SHA-256 against configured SPKI pins.
+/// Verify a server leaf certificate's SPKI SHA-256 against the configured SPKI pins.
 pub(crate) fn verify_peer_spki_pin(
     policy: &TlsPinPolicy,
     peer_cert_der: Option<&[u8]>,

@@ -27,8 +27,7 @@ use crate::catalogue_guard::discover_installed_agents;
 use crate::dir_guard::{default_principal, derive_device_id, ensure_dir_secure};
 use crate::floor_compiler::CompiledFloorCache;
 use crate::grant_ops::{
-    apply_local_kill_switch, consume_grant, revoke_grant_entry,
-    sign_and_insert_verified_approve_grant, validate_and_insert_grant,
+    apply_local_kill_switch, consume_grant, revoke_grant_entry, validate_and_insert_grant,
 };
 use crate::ladder_codec::{load_ladder_state, load_prior_floor_rules};
 use crate::receipt_audit::{
@@ -129,7 +128,8 @@ impl DaemonState {
             .map(|r| (r.receipt_id.clone(), default_principal()))
             .collect();
 
-        let _ = crate::engine_snapshot::load_encrypted_engine_snapshot(
+        // Startup integrity check: refuses a rolled-back or tampered snapshot before serving.
+        crate::engine_snapshot::load_encrypted_engine_snapshot(
             &data_dir,
             &state_dir,
             &signing_key,
@@ -167,6 +167,8 @@ impl DaemonState {
             receipt_owners,
             last_recorder_head_seq,
             persistence_errors: 0,
+            sensors: Vec::new(),
+            recorded_sensor_gaps: Vec::new(),
         };
         Ok(Self {
             inner: Arc::new(Mutex::new(data)),
@@ -178,7 +180,7 @@ impl DaemonState {
     }
 
     pub fn record_ipc_drop(&self) {
-        let _ = self.ipc_drops.fetch_add(1, Ordering::Relaxed);
+        self.ipc_drops.fetch_add(1, Ordering::Relaxed);
     }
 
     #[must_use]
@@ -261,6 +263,8 @@ impl DaemonState {
             format!("overload:ipc-drops={drops}")
         } else if guard.persistence_errors > 0 {
             format!("audit-persistence-fault:{}", guard.persistence_errors)
+        } else if let Some(reason) = crate::sensor_health::degraded_reason(&guard.sensors) {
+            reason
         } else {
             engine_partial
                 .or_else(|| guard.sandbox_partial_reason.clone())
@@ -279,6 +283,46 @@ impl DaemonState {
             rss_bytes,
             receipts_total: guard.receipts_total,
         }
+    }
+
+    /// Show the latest sensor coverage and record one coverage-gap finding per gap. A gap counts as
+    /// recorded only once its finding is written; a failed write is counted in
+    /// `persistence_errors` and retried on the next tick.
+    pub(crate) fn publish_sensor_reports(&self, reports: Vec<crate::sensor_health::SensorReport>) {
+        let Ok(mut guard) = self.inner.lock() else {
+            tracing::error!("daemon state lock poisoned; sensor coverage not published");
+            return;
+        };
+        let now = now_wall();
+        let pending: Vec<_> =
+            crate::sensor_health::unrecorded_gaps(&guard.recorded_sensor_gaps, &reports)
+                .into_iter()
+                .cloned()
+                .collect();
+        for gap in pending {
+            let written = gap
+                .coverage_finding(&guard.device_id, &guard.hostname, now)
+                .map(|finding| {
+                    crate::engine_snapshot::append_daemon_finding(&guard.state_dir, &finding)
+                });
+            match written {
+                Some(Ok(())) => {
+                    guard
+                        .recorded_sensor_gaps
+                        .retain(|done| done.source != gap.source);
+                    guard.recorded_sensor_gaps.push(gap);
+                }
+                Some(Err(err)) => {
+                    guard.persistence_errors = guard.persistence_errors.saturating_add(1);
+                    tracing::warn!(error = %err, source = %gap.source, "sensor coverage finding not recorded");
+                }
+                None => {}
+            }
+        }
+        guard
+            .recorded_sensor_gaps
+            .retain(|done| reports.iter().any(|current| current.same_condition(done)));
+        guard.sensors = reports;
     }
 
     pub fn decide_request(
@@ -423,19 +467,6 @@ impl DaemonState {
         self.push_bundle_to_engine_slot(bundle)
     }
 
-    pub fn issue_verified_approve_grant(&self, grant: Grant) -> Result<(), String> {
-        let now = now_wall_checked()?;
-        let bundle = {
-            let mut guard = self
-                .inner
-                .lock()
-                .map_err(|_| "daemon state lock poisoned".to_string())?;
-            sign_and_insert_verified_approve_grant(&mut guard, grant, now)?;
-            self.prepare_engine_bundle_from_data(&mut guard)?
-        };
-        self.push_bundle_to_engine_slot(bundle)
-    }
-
     pub fn revoke_grant(&self, grant_id: &str) -> Result<(), String> {
         let bundle = {
             let mut guard = self
@@ -448,25 +479,14 @@ impl DaemonState {
         self.push_bundle_to_engine_slot(bundle)
     }
 
-    pub fn set_rule_mode(
-        &self,
-        rule_id: &str,
-        next_mode: grdr_model::Mode,
-        verified_approve_caller: bool,
-    ) -> Result<(), String> {
+    pub fn set_rule_mode(&self, rule_id: &str, next_mode: grdr_model::Mode) -> Result<(), String> {
         let now = now_wall_checked()?;
         let bundle = {
             let mut guard = self
                 .inner
                 .lock()
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
-            crate::rule_ops::apply_rule_mode_mutation(
-                &mut guard,
-                rule_id,
-                next_mode,
-                verified_approve_caller,
-                now,
-            )?;
+            crate::rule_ops::apply_rule_mode_mutation(&mut guard, rule_id, next_mode, now)?;
             self.prepare_engine_bundle_from_data(&mut guard)?
         };
         self.push_bundle_to_engine_slot(bundle)

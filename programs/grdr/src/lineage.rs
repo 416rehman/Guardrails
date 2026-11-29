@@ -4,10 +4,12 @@
 
 //! D-31 / 23-24 process parent-chain and command-line agent lineage verification (`H-1`).
 
-use std::path::Path;
 use std::process::ExitCode;
 
 use grdr_agents::AgentCatalogue;
+use grdr_peer_os::lineage::{
+    AgentMarkers, chain_indicates_agent_or_untrusted, read_proc_cmdline_lower,
+};
 use grdr_peer_os::{OsPeerReader, ParentChainNode, PeerReader};
 
 const MAX_PARENT_CHAIN_DEPTH: usize = 256;
@@ -60,87 +62,20 @@ pub(crate) fn matches_agent_cmdline_from_catalogue(cmdline_lower: &str) -> bool 
     })
 }
 
-fn is_os_root_node(idx: usize, chain_len: usize, node: &ParentChainNode) -> bool {
-    let is_last = idx.saturating_add(1) == chain_len;
-    #[cfg(windows)]
-    {
-        node.pid == 0 || node.pid == 4 || (is_last && node.ppid == 0 && node.started_at_ticks <= 1)
-    }
-    #[cfg(not(windows))]
-    {
-        is_last && node.pid <= 2
-    }
-}
+struct EmbeddedCatalogueMarkers;
 
-#[cfg(target_os = "linux")]
-fn read_platform_cmdline_lower(pid: u32) -> Option<Result<String, ()>> {
-    use std::io::Read as _;
-    let Ok(mut file) = std::fs::File::open(format!("/proc/{pid}/cmdline")) else {
-        return Some(Err(()));
-    };
-    let mut buf = [0u8; 8192];
-    let Ok(n) = file.read(&mut buf) else {
-        return Some(Err(()));
-    };
-    let joined: Vec<u8> = buf
-        .get(..n)
-        .unwrap_or(&[])
-        .iter()
-        .map(|&b| if b == 0 { b' ' } else { b })
-        .collect();
-    Some(Ok(String::from_utf8_lossy(&joined).to_ascii_lowercase()))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn read_platform_cmdline_lower(_pid: u32) -> Option<Result<String, ()>> {
-    None
-}
-
-pub(crate) fn ancestor_chain_indicates_agent_with_cmdline<F>(
-    chain: &[ParentChainNode],
-    mut read_cmdline: F,
-) -> bool
-where
-    F: FnMut(u32) -> Option<Result<String, ()>>,
-{
-    if chain.is_empty() {
-        return true;
+impl AgentMarkers for EmbeddedCatalogueMarkers {
+    fn is_agent_exe_stem(&self, stem_lower: &str) -> bool {
+        is_agent_exe_stem_from_catalogue(stem_lower)
     }
-    for (idx, node) in chain.iter().enumerate() {
-        let os_root = is_os_root_node(idx, chain.len(), node);
-        let Some(ref exe) = node.exe_path else {
-            if !os_root {
-                return true;
-            }
-            continue;
-        };
-        if !os_root && exe.ends_with(" (deleted)") {
-            return true;
-        }
-        let stem = Path::new(exe)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if is_agent_exe_stem_from_catalogue(&stem) {
-            return true;
-        }
-        if !os_root {
-            match read_cmdline(node.pid) {
-                Some(Ok(cmdline_lower)) if matches_agent_cmdline_from_catalogue(&cmdline_lower) => {
-                    return true;
-                }
-                Some(Ok(_)) => {}
-                Some(Err(())) => return true,
-                None => {}
-            }
-        }
+
+    fn matches_agent_cmdline(&self, cmdline_lower: &str) -> bool {
+        matches_agent_cmdline_from_catalogue(cmdline_lower)
     }
-    false
 }
 
 pub(crate) fn ancestor_chain_indicates_agent_or_untrusted(chain: &[ParentChainNode]) -> bool {
-    ancestor_chain_indicates_agent_with_cmdline(chain, read_platform_cmdline_lower)
+    chain_indicates_agent_or_untrusted(chain, &EmbeddedCatalogueMarkers, read_proc_cmdline_lower)
 }
 
 pub(crate) fn caller_in_agent_lineage() -> bool {
@@ -161,6 +96,8 @@ pub(crate) fn refuse_mutating_command_from_agent(command_label: &str) -> Option<
 
 #[cfg(test)]
 mod tests {
+    use grdr_peer_os::lineage::CmdlineRead;
+
     use super::*;
 
     #[test]
@@ -193,26 +130,29 @@ mod tests {
             exe_path: Some("/usr/bin/node".to_owned()),
             started_at_ticks: 100,
         }];
-        assert!(ancestor_chain_indicates_agent_with_cmdline(
+        assert!(chain_indicates_agent_or_untrusted(
             &node_chain,
+            &EmbeddedCatalogueMarkers,
             |_| {
-                Some(Ok(
+                CmdlineRead::Text(
                     "node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js".to_owned(),
-                ))
+                )
             }
         ));
-        assert!(ancestor_chain_indicates_agent_with_cmdline(
+        assert!(chain_indicates_agent_or_untrusted(
             &node_chain,
-            |_| Some(Err(()))
+            &EmbeddedCatalogueMarkers,
+            |_| CmdlineRead::Unreadable
         ));
-        assert!(!ancestor_chain_indicates_agent_with_cmdline(
+        assert!(!chain_indicates_agent_or_untrusted(
             &[ParentChainNode {
                 pid: 4243,
                 ppid: 1,
                 exe_path: Some("/usr/bin/bash".to_owned()),
                 started_at_ticks: 100,
             }],
-            |_| Some(Ok("bash -lc ls".to_owned()))
+            &EmbeddedCatalogueMarkers,
+            |_| CmdlineRead::Text("bash -lc ls".to_owned())
         ));
     }
 }

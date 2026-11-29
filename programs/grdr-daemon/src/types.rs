@@ -20,6 +20,7 @@ use grdr_wire::floor_bin::FloorRuleRecord;
 use grdr_wire::peer_auth::VerifiedPeer;
 
 use crate::floor_compiler::CompiledFloorCache;
+use crate::sensor_health::SensorReport;
 use crate::supervisor::{RestartSpec, SupervisedChild};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +46,6 @@ pub struct CallerPrincipal {
 pub struct AuthenticatedClientInfo {
     pub principal: CallerPrincipal,
     pub privileged_local: bool,
-    pub verified_approve_exe: bool,
 }
 
 pub struct ChildSlot {
@@ -85,6 +85,8 @@ pub struct DaemonData {
     pub receipt_owners: Vec<(String, CallerPrincipal)>,
     pub last_recorder_head_seq: u64,
     pub persistence_errors: u64,
+    pub sensors: Vec<SensorReport>,
+    pub recorded_sensor_gaps: Vec<SensorReport>,
 }
 
 impl CallerPrincipal {

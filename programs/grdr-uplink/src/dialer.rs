@@ -16,7 +16,7 @@ use crate::allowlist::{
     parse_https_target, parse_proxy_host,
 };
 use crate::error::{OfflineReason, UplinkError, UplinkHealthCondition};
-use crate::tls_pin::{TlsPinPolicy, apply_tls_pins_to_builder};
+use crate::tls_pin::{TlsPinPolicy, apply_tls_pins_to_builder, same_host};
 
 /// Default sticky cache window for egress ladder probing (24 hours).
 pub const DEFAULT_LADDER_TTL_MS: u64 = 86_400_000;
@@ -313,6 +313,8 @@ impl Dialer {
         plan: Option<&ValidatedDialPlan>,
     ) -> Result<Client, UplinkError> {
         self.ensure_proxy_credential_compatible()?;
+        let explicit_proxy = self.canonical_explicit_proxy()?;
+        self.check_pins_cover_target(plan, explicit_proxy.as_ref())?;
         let verified_proxy_ip = self.validate_proxy_policy()?;
         let mut builder = Client::builder()
             .https_only(true)
@@ -330,6 +332,7 @@ impl Dialer {
             builder = builder.resolve(&p.host, SocketAddr::new(p.selected_ip, p.port));
         }
 
+        let mut proxy_host: Option<String> = None;
         builder = match (&self.network_mode, &self.proxy) {
             (NetworkMode::Isolated { .. }, ProxySelection::System { .. }) => {
                 return Err(err_unlisted(
@@ -344,8 +347,13 @@ impl Dialer {
                 ));
             }
             (_, ProxySelection::Direct) => builder.no_proxy(),
-            (_, ProxySelection::Explicit { host, port, .. }) => {
-                let parsed_proxy = parse_proxy_host(host)?;
+            (_, ProxySelection::Explicit { port, .. }) => {
+                let parsed_proxy = explicit_proxy.ok_or_else(|| {
+                    err_unlisted(
+                        "explicit-proxy",
+                        "explicit proxy host was not canonicalised",
+                    )
+                })?;
                 let proxy_ip = plan
                     .and_then(|p| p.selected_proxy_ip)
                     .or(verified_proxy_ip)
@@ -358,6 +366,7 @@ impl Dialer {
                 if parsed_proxy.host_ip.is_none() {
                     builder = builder.resolve(&parsed_proxy.host, SocketAddr::new(proxy_ip, *port));
                 }
+                proxy_host = Some(parsed_proxy.host.clone());
                 let formatted_host = if parsed_proxy.host.contains(':') {
                     format!("[{}]", parsed_proxy.host)
                 } else {
@@ -374,10 +383,41 @@ impl Dialer {
             }
         };
 
-        let builder = apply_tls_pins_to_builder(builder, &self.tls_pins)?;
+        let builder = apply_tls_pins_to_builder(builder, &self.tls_pins, proxy_host.as_deref())?;
         builder.build().map_err(|e| UplinkError::Transport {
             detail: format!("failed to build HTTPS client: {e}"),
         })
+    }
+
+    /// The configured explicit proxy host, trimmed and bracket-stripped once. The pin guard and the
+    /// TLS verifier both use this value, never the raw configured string.
+    fn canonical_explicit_proxy(&self) -> Result<Option<ValidatedProxyHost>, UplinkError> {
+        match &self.proxy {
+            ProxySelection::Explicit { host, .. } => parse_proxy_host(host).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    /// reqwest shares one TLS configuration between an explicit HTTPS proxy and its target, and the
+    /// pin skips the proxy name. With pins configured, that is only safe when the target is a
+    /// different host than the proxy; otherwise the target would be skipped too.
+    fn check_pins_cover_target(
+        &self,
+        plan: Option<&ValidatedDialPlan>,
+        proxy: Option<&ValidatedProxyHost>,
+    ) -> Result<(), UplinkError> {
+        let Some(proxy) = proxy else {
+            return Ok(());
+        };
+        if self.tls_pins.pinned_spki_sha256.is_empty() {
+            return Ok(());
+        }
+        match plan {
+            Some(p) if !same_host(&p.host, &proxy.host) => Ok(()),
+            _ => Err(UplinkError::InvalidEndpoint {
+                detail: "SPKI pins with an explicit proxy need a dial target that is a different host than the proxy".to_string(),
+            }),
+        }
     }
 
     fn ensure_proxy_credential_compatible(&self) -> Result<(), UplinkError> {

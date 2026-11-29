@@ -3,231 +3,266 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 //! Live OS sensor instantiation (`SensorPort`), periodic polling, and dispatch
-//! into the daemon evaluation pipeline (`DecideRequestFrame`).
+//! into the daemon evaluation pipeline (`DecideRequestFrame`). Every coverage gap and
+//! every failure is published as a [`SensorReport`] instead of being swallowed.
 
+#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_ports::SensorPort;
+#[cfg(target_os = "linux")]
+use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{DecideRequestFrame, WireActionClass, WireControlPoint};
 
-use crate::catalogue_guard::{build_linux_harness_catalogue, catalogue_specs};
+#[cfg(target_os = "linux")]
+use crate::catalogue_guard::build_linux_harness_catalogue;
 use crate::dir_guard::default_principal;
+use crate::sensor_health::{SensorCoverage, SensorReason, SensorReasonCode, SensorReport};
 use crate::state::DaemonState;
 
 const MAX_SENSOR_BATCH: usize = 16;
+const DISPATCH_SOURCE: &str = "sensor-dispatch";
 
 #[cfg(target_os = "linux")]
-type OsSensorInner = grdr_sensor_linux::LinuxSensor<NoopLinuxSource>;
-
+type OsSensor = grdr_sensor_linux::LinuxProcSensor;
 #[cfg(target_os = "macos")]
-struct MacOsSensorWrap {
-    sensor: grdr_sensor_macos::MacOsSensor<grdr_sensor_macos::NoopMacOsEventSource>,
-    fs_watch: grdr_sensor_macos::FseventsDirectoryWatch,
-    device_id: String,
-    device_name: String,
-}
-
+type OsSensor = grdr_sensor_macos::MacOsSensor<grdr_sensor_macos::MacOsTier1EventSource>;
 #[cfg(target_os = "windows")]
-type OsSensorInner = grdr_sensor_windows::WindowsSensor<grdr_sensor_windows::LiveWindowsEtwSource>;
+type OsSensor = grdr_sensor_windows::WindowsSensor<grdr_sensor_windows::LiveWindowsEtwSource>;
 
-#[cfg(target_os = "linux")]
-struct NoopLinuxSource;
+struct OsSensorSetup {
+    sensor: Option<OsSensor>,
+    reports: Vec<SensorReport>,
+    polled_source: &'static str,
+}
 
 pub(crate) struct PlatformSensor {
-    #[cfg(target_os = "linux")]
-    inner: OsSensorInner,
-    #[cfg(target_os = "macos")]
-    inner: MacOsSensorWrap,
-    #[cfg(target_os = "windows")]
-    inner: OsSensorInner,
+    sensor: Option<OsSensor>,
+    baseline: Vec<SensorReport>,
+    polled_source: &'static str,
+    poll_fault: Option<SensorReason>,
+    dispatch_fault: Option<SensorReason>,
     hook_seq: u64,
-}
-
-#[cfg(target_os = "linux")]
-impl grdr_sensor_linux::LinuxEventSource for NoopLinuxSource {
-    fn poll_raw_frames(
-        &mut self,
-        _max_frames: usize,
-    ) -> Result<Vec<grdr_sensor_linux::ebpf_decoder::RawLinuxFrame>, grdr_sensor_linux::SensorError>
-    {
-        Ok(Vec::new())
-    }
 }
 
 impl PlatformSensor {
     pub(crate) fn initialize(device_id: &str, device_name: &str) -> Self {
-        #[cfg(target_os = "linux")]
-        let inner = {
-            let catalogue = build_linux_harness_catalogue();
-            let proc_sensor = grdr_sensor_linux::LinuxProcSensor::new(
-                PathBuf::from("/proc"),
-                device_id,
-                device_name,
-            );
-            grdr_sensor_linux::LinuxSensor::new(NoopLinuxSource, catalogue, Some(proc_sensor))
-        };
-
-        #[cfg(target_os = "macos")]
-        let inner = {
-            let roots = collect_catalogue_watch_roots();
-            MacOsSensorWrap {
-                sensor: grdr_sensor_macos::MacOsSensor::new(
-                    grdr_sensor_macos::NoopMacOsEventSource,
-                    device_id,
-                    device_name,
-                ),
-                fs_watch: grdr_sensor_macos::FseventsDirectoryWatch::new(roots),
-                device_id: device_id.to_owned(),
-                device_name: device_name.to_owned(),
-            }
-        };
-
-        #[cfg(target_os = "windows")]
-        let inner = {
-            let mut source = grdr_sensor_windows::LiveWindowsEtwSource::with_default_descriptor();
-            if let Err(err) = source.start_session() {
-                tracing::debug!(error = %err, "ETW live session running in fallback/W0 mode");
-            }
-            grdr_sensor_windows::WindowsSensor::new(source, device_id, device_name)
-        };
-
-        Self { inner, hook_seq: 1 }
+        let setup = os_sensor_setup(device_id, device_name);
+        Self {
+            sensor: setup.sensor,
+            baseline: setup.reports,
+            polled_source: setup.polled_source,
+            poll_fault: None,
+            dispatch_fault: None,
+            hook_seq: 1,
+        }
     }
 
-    pub(crate) fn poll_attempts(&mut self) -> Vec<ActionAttempt> {
-        #[cfg(target_os = "linux")]
-        {
-            match self.inner.poll_events(MAX_SENSOR_BATCH) {
-                Ok(attempts) => attempts,
-                Err(err) => {
-                    tracing::debug!(error = %err, "linux sensor poll failed");
-                    Vec::new()
-                }
-            }
+    /// Coverage as it stands now: the startup baseline, with the polled source and the decision
+    /// dispatch marked unavailable while they are failing.
+    pub(crate) fn reports(&self) -> Vec<SensorReport> {
+        let mut reports: Vec<SensorReport> = self
+            .baseline
+            .iter()
+            .map(
+                |report| match (&self.poll_fault, report.source == self.polled_source) {
+                    (Some(fault), true) => SensorReport::new(
+                        &report.source,
+                        SensorCoverage::Unavailable(fault.clone()),
+                    ),
+                    _ => report.clone(),
+                },
+            )
+            .collect();
+        if let Some(fault) = &self.dispatch_fault {
+            reports.push(SensorReport::new(
+                DISPATCH_SOURCE,
+                SensorCoverage::Unavailable(fault.clone()),
+            ));
         }
+        reports
+    }
 
-        #[cfg(target_os = "macos")]
-        {
-            let mut out = match self.inner.sensor.poll_events(MAX_SENSOR_BATCH) {
-                Ok(events) => events,
-                Err(err) => {
-                    tracing::debug!(error = %err, "macos sensor poll failed");
-                    Vec::new()
-                }
-            };
-            if let Ok(changed) = self.inner.fs_watch.poll_changed_paths() {
-                let ts = crate::state::now_wall();
-                for path in changed.into_iter().take(MAX_SENSOR_BATCH) {
-                    out.push(ActionAttempt {
-                        id: format!("sens-mac-{}", uuid::Uuid::now_v7()),
-                        session_id: "sensor-fs".to_owned(),
-                        device_id: self.inner.device_id.clone(),
-                        device_name: self.inner.device_name.clone(),
-                        agent_name: "macos-fsevents".to_owned(),
-                        action_class: ActionClass::ConfigChange,
-                        control_point: ControlPoint::Sensor,
-                        target: path.display().to_string(),
-                        summary: "Agent configuration directory modified".to_owned(),
-                        timestamp: ts,
-                        ..ActionAttempt::default()
-                    });
-                }
+    fn poll_attempts(&mut self) -> Vec<ActionAttempt> {
+        let Some(sensor) = self.sensor.as_mut() else {
+            return Vec::new();
+        };
+        match sensor.poll_events(MAX_SENSOR_BATCH) {
+            Ok(attempts) => {
+                self.poll_fault = None;
+                attempts
             }
-            out
+            Err(err) => {
+                tracing::warn!(error = %err, sensor = self.polled_source, "sensor poll failed");
+                self.poll_fault = Some(SensorReason::with_detail(
+                    SensorReasonCode::PollFailed,
+                    &err.to_string(),
+                ));
+                Vec::new()
+            }
         }
+    }
+}
 
-        #[cfg(target_os = "windows")]
-        {
-            match self.inner.poll_events(MAX_SENSOR_BATCH) {
-                Ok(attempts) => attempts,
-                Err(err) => {
-                    tracing::debug!(error = %err, "windows sensor poll failed");
-                    Vec::new()
-                }
+#[cfg(target_os = "linux")]
+fn os_sensor_setup(device_id: &str, device_name: &str) -> OsSensorSetup {
+    let ebpf = SensorReport::new(
+        "linux-ebpf",
+        SensorCoverage::Unavailable(SensorReason::new(SensorReasonCode::RingBufferNotAttached)),
+    );
+    let (sensor, procfs) = match embedded_limits() {
+        Ok(limits) => (
+            Some(
+                grdr_sensor_linux::LinuxProcSensor::new(
+                    PathBuf::from("/proc"),
+                    device_id,
+                    device_name,
+                    limits.catalogue_file_max_bytes,
+                )
+                .with_catalogue(build_linux_harness_catalogue()),
+            ),
+            SensorCoverage::Reduced(SensorReason::new(SensorReasonCode::ProcfsPollOnly)),
+        ),
+        Err(err) => (
+            None,
+            SensorCoverage::Unavailable(SensorReason::with_detail(
+                SensorReasonCode::LimitsUnavailable,
+                &err.to_string(),
+            )),
+        ),
+    };
+    OsSensorSetup {
+        sensor,
+        reports: vec![ebpf, SensorReport::new("linux-procfs", procfs)],
+        polled_source: "linux-procfs",
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn os_sensor_setup(device_id: &str, device_name: &str) -> OsSensorSetup {
+    OsSensorSetup {
+        sensor: Some(grdr_sensor_macos::MacOsSensor::new(
+            grdr_sensor_macos::MacOsTier1EventSource::live(),
+            device_id,
+            device_name,
+        )),
+        reports: vec![SensorReport::new(
+            "macos-tier1",
+            SensorCoverage::Reduced(SensorReason::new(
+                SensorReasonCode::EndpointSecurityNotAttached,
+            )),
+        )],
+        polled_source: "macos-tier1",
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn os_sensor_setup(device_id: &str, device_name: &str) -> OsSensorSetup {
+    use grdr_sensor_windows::EtwSessionState;
+
+    let mut source = grdr_sensor_windows::LiveWindowsEtwSource::with_default_descriptor();
+    let coverage = match source.start_session() {
+        Ok(status) if status.session_state == EtwSessionState::Running => {
+            if status.failed_providers == 0 {
+                SensorCoverage::Full
+            } else {
+                SensorCoverage::Reduced(SensorReason::with_detail(
+                    SensorReasonCode::EtwProvidersFailed,
+                    &status.failed_providers.to_string(),
+                ))
             }
         }
+        Ok(status) if status.session_state == EtwSessionState::DegradedUnprivilegedW0 => {
+            SensorCoverage::Reduced(SensorReason::with_detail(
+                SensorReasonCode::EtwSessionDegraded,
+                &status.detail,
+            ))
+        }
+        Ok(status) => SensorCoverage::Unavailable(SensorReason::with_detail(
+            SensorReasonCode::EtwSessionNotRunning,
+            &status.detail,
+        )),
+        Err(err) => SensorCoverage::Unavailable(SensorReason::with_detail(
+            SensorReasonCode::EtwStartFailed,
+            &err.to_string(),
+        )),
+    };
+    OsSensorSetup {
+        sensor: Some(grdr_sensor_windows::WindowsSensor::new(
+            source,
+            device_id,
+            device_name,
+        )),
+        reports: vec![SensorReport::new("windows-etw", coverage)],
+        polled_source: "windows-etw",
     }
 }
 
 pub(crate) fn poll_and_dispatch_sensors(state: &DaemonState, sensor: &mut PlatformSensor) {
     let attempts = sensor.poll_attempts();
-    if attempts.is_empty() {
-        return;
-    }
-    let clock = SystemClock::new();
-    let mono_ms = clock
-        .boot_uptime()
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-    let principal = default_principal();
-
-    for attempt in attempts {
-        sensor.hook_seq = sensor.hook_seq.saturating_add(1);
-        let req = DecideRequestFrame {
-            request_id: if attempt.id.is_empty() {
-                uuid::Uuid::now_v7().to_string()
-            } else {
-                attempt.id.clone()
-            },
-            hook_seq: sensor.hook_seq,
-            agent: if attempt.agent_name.is_empty() {
-                "os-sensor".to_owned()
-            } else {
-                attempt.agent_name.clone()
-            },
-            control_point: map_control_point_to_wire(attempt.control_point) as i32,
-            action_class: map_action_class_to_wire(attempt.action_class) as i32,
-            session_id: if attempt.session_id.is_empty() {
-                "sensor".to_owned()
-            } else {
-                attempt.session_id.clone()
-            },
-            target: attempt.target.clone(),
-            summary: attempt.summary.clone(),
-            command_line: if matches!(
-                attempt.action_class,
-                ActionClass::Exec | ActionClass::Elevate
-            ) {
-                attempt.target.clone()
-            } else {
-                String::new()
-            },
-            cwd: String::new(),
-            sha256: String::new(),
-            emitted_mono_ms: mono_ms,
-            tool_name: "Sensor".to_owned(),
-            raw_payload: Vec::new(),
-        };
-        if let Err(err) = state.decide_request(&req, Some(&principal)) {
-            tracing::debug!(error = %err, "sensor event decide dispatch failed");
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn collect_catalogue_watch_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return roots;
-    };
-    for spec in catalogue_specs() {
-        for rel in &spec.state_dirs {
-            let p = home.join(rel.trim());
-            if p.is_dir() && !roots.contains(&p) {
-                roots.push(p);
+    let mut first_dispatch_error = None;
+    if !attempts.is_empty() {
+        let mono_ms = SystemClock::new()
+            .boot_uptime()
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let principal = default_principal();
+        for attempt in attempts {
+            sensor.hook_seq = sensor.hook_seq.saturating_add(1);
+            let req = decide_frame(&attempt, sensor.hook_seq, mono_ms);
+            if let Err(err) = state.decide_request(&req, Some(&principal)) {
+                tracing::warn!(error = %err, "sensor event decide dispatch failed");
+                first_dispatch_error.get_or_insert_with(|| {
+                    SensorReason::with_detail(SensorReasonCode::DispatchFailed, &err)
+                });
             }
         }
+        sensor.dispatch_fault = first_dispatch_error;
     }
-    roots
+    state.publish_sensor_reports(sensor.reports());
 }
 
-#[cfg(not(target_os = "macos"))]
-#[allow(dead_code)]
-fn _touch_catalogue_helpers() {
-    let _ = build_linux_harness_catalogue();
-    let _ = catalogue_specs();
-    let _ = PathBuf::new();
+fn decide_frame(
+    attempt: &ActionAttempt,
+    hook_seq: u64,
+    emitted_mono_ms: u64,
+) -> DecideRequestFrame {
+    let or_default = |value: &str, default: &str| {
+        if value.is_empty() {
+            default.to_owned()
+        } else {
+            value.to_owned()
+        }
+    };
+    let is_command = matches!(
+        attempt.action_class,
+        ActionClass::Exec | ActionClass::Elevate
+    );
+    DecideRequestFrame {
+        request_id: if attempt.id.is_empty() {
+            uuid::Uuid::now_v7().to_string()
+        } else {
+            attempt.id.clone()
+        },
+        hook_seq,
+        agent: or_default(&attempt.agent_name, "os-sensor"),
+        control_point: map_control_point_to_wire(attempt.control_point) as i32,
+        action_class: map_action_class_to_wire(attempt.action_class) as i32,
+        session_id: or_default(&attempt.session_id, "sensor"),
+        target: attempt.target.clone(),
+        summary: attempt.summary.clone(),
+        command_line: if is_command {
+            attempt.target.clone()
+        } else {
+            String::new()
+        },
+        cwd: String::new(),
+        sha256: String::new(),
+        emitted_mono_ms,
+        tool_name: "Sensor".to_owned(),
+        raw_payload: Vec::new(),
+    }
 }
 
 const fn map_control_point_to_wire(cp: ControlPoint) -> WireControlPoint {

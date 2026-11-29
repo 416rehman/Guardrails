@@ -13,7 +13,10 @@ use grdr_peer_os::fs_open::restrict_dir_mode_value;
 use grdr_peer_os::fs_open::{
     check_no_ancestor_symlinks, create_private_dir_all, open_nofollow_dir, verify_open_dir_trust,
 };
-use grdr_peer_os::{MAX_PARENT_CHAIN_DEPTH, OsPeerReader, ParentChainNode, PeerReader};
+use grdr_peer_os::lineage::{
+    AgentMarkers, chain_indicates_agent_or_untrusted, read_proc_cmdline_lower,
+};
+use grdr_peer_os::{MAX_PARENT_CHAIN_DEPTH, OsPeerReader, PeerReader};
 use grdr_store_local::fs_hardening::{is_symlink_or_reparse, redact_path_label};
 use grdr_wire::peer_auth::{Profile, VerifiedPeer};
 
@@ -404,75 +407,16 @@ fn is_protected_local_admin_sid(
         || win_elevated_admin == Some(true)
 }
 
-fn is_os_root_node(idx: usize, chain_len: usize, node: &ParentChainNode) -> bool {
-    let is_last = idx.saturating_add(1) == chain_len;
-    #[cfg(windows)]
-    {
-        node.pid == 0 || node.pid == 4 || (is_last && node.ppid == 0 && node.started_at_ticks <= 1)
-    }
-    #[cfg(not(windows))]
-    {
-        is_last && node.pid <= 2
-    }
-}
+struct CatalogueMarkers;
 
-pub(crate) fn chain_has_agent_or_missing_lineage(
-    chain: &[ParentChainNode],
-    inspect_linux_cmdline: bool,
-) -> bool {
-    if chain.is_empty() {
-        return true;
+impl AgentMarkers for CatalogueMarkers {
+    fn is_agent_exe_stem(&self, stem_lower: &str) -> bool {
+        crate::catalogue_guard::is_agent_exe_stem(stem_lower)
     }
-    for (idx, node) in chain.iter().enumerate() {
-        let os_root = is_os_root_node(idx, chain.len(), node);
-        let Some(ref exe) = node.exe_path else {
-            if !os_root {
-                return true;
-            }
-            continue;
-        };
-        if !os_root && exe.ends_with(" (deleted)") {
-            return true;
-        }
-        let stem = Path::new(exe)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if crate::catalogue_guard::is_agent_exe_stem(&stem) {
-            return true;
-        }
-        if inspect_linux_cmdline && !os_root && linux_proc_cmdline_suspicious(node.pid) {
-            return true;
-        }
+
+    fn matches_agent_cmdline(&self, cmdline_lower: &str) -> bool {
+        crate::catalogue_guard::matches_agent_cmdline_lower(cmdline_lower)
     }
-    false
-}
-
-#[cfg(target_os = "linux")]
-fn linux_proc_cmdline_suspicious(pid: u32) -> bool {
-    use std::io::Read as _;
-    let path = format!("/proc/{pid}/cmdline");
-    let Ok(mut file) = fs::File::open(path) else {
-        return true;
-    };
-    let mut buf = [0u8; 8192];
-    let Ok(n) = file.read(&mut buf) else {
-        return true;
-    };
-    let joined = buf
-        .get(..n)
-        .unwrap_or(&[])
-        .iter()
-        .map(|&b| if b == 0 { b' ' } else { b })
-        .collect::<Vec<u8>>();
-    let lower = String::from_utf8_lossy(&joined).to_ascii_lowercase();
-    crate::catalogue_guard::matches_agent_cmdline_lower(&lower)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn linux_proc_cmdline_suspicious(_pid: u32) -> bool {
-    false
 }
 
 pub(crate) fn caller_has_agent_ancestry(pid: Option<u32>) -> bool {
@@ -481,7 +425,9 @@ pub(crate) fn caller_has_agent_ancestry(pid: Option<u32>) -> bool {
     };
     let reader = OsPeerReader;
     match reader.read_parent_chain(pid, MAX_PARENT_CHAIN_DEPTH) {
-        Ok(chain) => chain_has_agent_or_missing_lineage(&chain, true),
+        Ok(chain) => {
+            chain_indicates_agent_or_untrusted(&chain, &CatalogueMarkers, read_proc_cmdline_lower)
+        }
         Err(_) => true,
     }
 }
@@ -585,25 +531,6 @@ mod tests {
             &user_wrong_sid,
             Some("S-1-5-21-9-9-9-1001"),
             1000,
-            false
-        ));
-
-        let missing_intermediate_exe = vec![
-            ParentChainNode {
-                pid: 42,
-                ppid: 1,
-                started_at_ticks: 100,
-                exe_path: None,
-            },
-            ParentChainNode {
-                pid: 1,
-                ppid: 0,
-                started_at_ticks: 1,
-                exe_path: None,
-            },
-        ];
-        assert!(chain_has_agent_or_missing_lineage(
-            &missing_intermediate_exe,
             false
         ));
 

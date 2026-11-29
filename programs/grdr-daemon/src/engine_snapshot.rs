@@ -331,6 +331,16 @@ pub(crate) fn persist_auxiliary_authored_record(
     }
 }
 
+pub(crate) fn append_daemon_finding(
+    state_dir: &Path,
+    finding: &grdr_model::Finding,
+) -> Result<(), String> {
+    let line = serde_json::to_vec(finding).map_err(|e| format!("encode finding: {e}"))?;
+    let eng_dir = engine_state_dir(state_dir);
+    ensure_dir_secure(&eng_dir, false)?;
+    append_finding_jsonl(&eng_dir, &scrub_p8_json_bytes(&line))
+}
+
 fn append_finding_jsonl(eng_dir: &Path, payload: &[u8]) -> Result<(), String> {
     if payload.is_empty() || payload.len() > MAX_FINDING_LINE_BYTES {
         return Err("finding payload empty or exceeds 64 KiB cap".to_owned());

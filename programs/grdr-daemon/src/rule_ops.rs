@@ -5,17 +5,16 @@
 //! Rule mode updates (`<rule_id>=<mode>`), `join-team` step-up note validation,
 //! and live `status` rule/grant projections for `grdr-daemon`.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 
 use grdr_model::eval::essentials_pack;
 use grdr_model::{
-    ActionClass, ApprovalGrade, Grant, GrantScope, Mode, PolicyPack, PolicyRule,
-    SigningKeypairExt as _,
+    ActionClass, ApprovalGrade, Grant, GrantScope, Mode, PolicyPack, SigningKeypairExt as _,
 };
 use grdr_wire::frame::{WireFrame, WirePayload};
 use grdr_wire::messages::{LocalRequestFrame, LocalResponseFrame, UplinkCommandFrame};
 use jiff::Timestamp;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer};
 
 use crate::dir_guard::scrub_p8_text;
 use crate::grant_ops::consume_grant;
@@ -35,32 +34,6 @@ pub(crate) struct GrantStepUpNotePayload {
     pub(crate) action_digest: String,
     #[serde(deserialize_with = "deserialize_step_up_grade")]
     pub(crate) grade: ApprovalGrade,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct StatusGrantEntry {
-    pub(crate) grant_id: String,
-    pub(crate) rule_id: String,
-    pub(crate) session_id: String,
-    pub(crate) action_class: ActionClass,
-    pub(crate) scope: GrantScope,
-    pub(crate) grade: ApprovalGrade,
-    pub(crate) target_pattern: String,
-    pub(crate) remaining_uses: Option<u32>,
-    pub(crate) expires_at_unix_s: Option<i64>,
-    pub(crate) granted_at_unix_s: i64,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct StatusRuleEntry {
-    pub(crate) id: String,
-    pub(crate) pack_id: String,
-    pub(crate) title: String,
-    pub(crate) description: String,
-    pub(crate) target_pattern: String,
-    pub(crate) mode: Mode,
-    pub(crate) floor_mode: Mode,
-    pub(crate) locked: bool,
 }
 
 fn deserialize_step_up_grade<'de, D>(deserializer: D) -> Result<ApprovalGrade, D::Error>
@@ -142,7 +115,6 @@ pub(crate) fn apply_rule_mode_mutation(
     guard: &mut DaemonData,
     rule_id: &str,
     next_mode: Mode,
-    verified_approve_caller: bool,
     now: Timestamp,
 ) -> Result<(), String> {
     let essentials = essentials_pack();
@@ -184,7 +156,6 @@ pub(crate) fn apply_rule_mode_mutation(
                 }
             }
             Some(_) => {}
-            None if verified_approve_caller => {}
             None => {
                 return Err(format!(
                     "GRDR-DAEM-0004: widening rule `{rule_id}` requires step-up grant"
@@ -257,128 +228,6 @@ fn config_change_grant_matches_rule(grant: &Grant, rule_id: &str) -> bool {
     pat == rule_id
 }
 
-pub(crate) fn collect_status_grants(
-    guard: &DaemonData,
-    privileged_caller: bool,
-    now: Timestamp,
-) -> Vec<StatusGrantEntry> {
-    if !privileged_caller {
-        return Vec::new();
-    }
-    guard
-        .grants
-        .iter()
-        .filter(|g| {
-            !guard.revoked_grant_ids.iter().any(|r| r == &g.grant_id)
-                && g.expires_at.is_none_or(|exp| exp > now)
-                && (!matches!(g.scope, GrantScope::Once) || g.remaining_uses.is_some_and(|u| u > 0))
-        })
-        .map(|g| StatusGrantEntry {
-            grant_id: g.grant_id.clone(),
-            rule_id: g.rule_id.clone(),
-            session_id: g.session_id.clone(),
-            action_class: g.action_class,
-            scope: g.scope,
-            grade: g.grade,
-            target_pattern: g.target_pattern.clone(),
-            remaining_uses: g.remaining_uses,
-            expires_at_unix_s: g.expires_at.map(|ts| ts.as_second()),
-            granted_at_unix_s: g.granted_at.as_second(),
-        })
-        .collect()
-}
-
-pub(crate) fn collect_status_rules(guard: &DaemonData) -> Vec<StatusRuleEntry> {
-    let essentials = essentials_pack();
-    let mut seen_ids = BTreeSet::new();
-    let mut out = Vec::new();
-    let daemon_ess = guard.packs.iter().find(|p| p.id == essentials.id);
-
-    for base_rule in &essentials.rules {
-        if !seen_ids.insert(base_rule.id.clone()) {
-            continue;
-        }
-        let active_rule = daemon_ess
-            .and_then(|p| p.rules.iter().find(|r| r.id == base_rule.id))
-            .unwrap_or(base_rule);
-        let forced = guard.forced_deny_rule_ids.contains(&base_rule.id);
-        let locked = active_rule.locked || forced;
-        let floor_mode = if forced { Mode::Block } else { base_rule.mode };
-        out.push(build_status_rule_entry(
-            &essentials.id,
-            active_rule,
-            floor_mode,
-            locked,
-        ));
-    }
-
-    for pack in &guard.packs {
-        if pack.id == essentials.id {
-            continue;
-        }
-        for rule in &pack.rules {
-            if !seen_ids.insert(rule.id.clone()) {
-                continue;
-            }
-            let forced = guard.forced_deny_rule_ids.contains(&rule.id);
-            let locked = rule.locked || forced;
-            let floor_mode = if forced {
-                Mode::Block
-            } else if locked {
-                rule.mode
-            } else {
-                Mode::Off
-            };
-            out.push(build_status_rule_entry(&pack.id, rule, floor_mode, locked));
-        }
-    }
-    out
-}
-
-fn build_status_rule_entry(
-    pack_id: &str,
-    rule: &PolicyRule,
-    floor_mode: Mode,
-    locked: bool,
-) -> StatusRuleEntry {
-    StatusRuleEntry {
-        id: rule.id.clone(),
-        pack_id: pack_id.to_owned(),
-        title: rule.title.clone(),
-        description: rule.description.clone(),
-        target_pattern: format_rule_target_pattern(rule),
-        mode: rule.mode,
-        floor_mode,
-        locked,
-    }
-}
-
-fn format_rule_target_pattern(rule: &PolicyRule) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    for pfx in &rule.matcher.target_prefixes {
-        let trimmed = pfx.trim();
-        if !trimmed.is_empty() {
-            parts.push(trimmed.to_owned());
-        }
-    }
-    for sub in &rule.matcher.target_contains {
-        let trimmed = sub.trim();
-        if !trimmed.is_empty() {
-            parts.push(trimmed.to_owned());
-        }
-    }
-    if parts.is_empty() {
-        for cls in &rule.matcher.action_classes {
-            parts.push(cls.as_str().to_owned());
-        }
-    }
-    if parts.is_empty() {
-        "*".to_owned()
-    } else {
-        parts.join(", ")
-    }
-}
-
 pub(crate) fn merge_narrowed_essentials_into_floor(
     packs: &[PolicyPack],
     essentials: &mut PolicyPack,
@@ -398,15 +247,14 @@ pub(crate) fn handle_local_reload(
     req: &LocalRequestFrame,
     state: &DaemonState,
     privileged_caller: bool,
-    verified_approve_caller: bool,
 ) -> LocalResponseFrame {
     let arg = req.argument.trim();
     if arg.starts_with('{') {
-        if !verified_approve_caller && !privileged_caller {
+        if !privileged_caller {
             return local_err(
                 req,
                 "GRDR-DAEM-0004",
-                "join-team confirmation requires verified grdr-approve or privileged caller",
+                "join-team confirmation requires a privileged caller",
             );
         }
         return match validate_join_team_step_up_note(arg) {
@@ -420,18 +268,18 @@ pub(crate) fn handle_local_reload(
         };
     }
     if arg.contains('=') {
-        if !privileged_caller && !verified_approve_caller {
+        if !privileged_caller {
             return local_err(
                 req,
                 "GRDR-DAEM-0004",
-                "rule mode update requires privileged caller or verified grdr-approve",
+                "rule mode update requires a privileged caller",
             );
         }
         let (rule_id, next_mode) = match parse_rule_mode_assignment(arg) {
             Ok(parsed) => parsed,
             Err(err) => return local_err(req, "GRDR-DAEM-0004", &scrub_p8_text(&err)),
         };
-        return match state.set_rule_mode(rule_id, next_mode, verified_approve_caller) {
+        return match state.set_rule_mode(rule_id, next_mode) {
             Ok(()) => local_ok(
                 req,
                 "mode-updated",
@@ -519,7 +367,7 @@ pub(crate) fn handle_local_reload(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::local_dispatch::dispatch_local_command_with_approve;
+    use crate::local_dispatch::dispatch_local_command;
     use crate::state::{CallerPrincipal, DaemonState};
     use grdr_model::{ActionClass, ApprovalGrade, Grant, GrantScope, InstallProfile};
     use grdr_wire::messages::{LocalCommandKind, LocalRequestFrame};
@@ -546,7 +394,7 @@ mod tests {
         };
 
         // Narrow unlocked rule -> succeeds and persists across Status + DaemonState restart.
-        let narrow = dispatch_local_command_with_approve(
+        let narrow = dispatch_local_command(
             &LocalRequestFrame {
                 request_id: "narrow-1".to_owned(),
                 kind: LocalCommandKind::Reload as i32,
@@ -556,13 +404,12 @@ mod tests {
             },
             &state,
             true,
-            false,
             &principal,
         );
         assert!(narrow.ok, "{narrow:?}");
         assert_eq!(narrow.message, "mode-updated");
 
-        let status_priv = dispatch_local_command_with_approve(
+        let status_priv = dispatch_local_command(
             &LocalRequestFrame {
                 request_id: "st-priv-1".to_owned(),
                 kind: LocalCommandKind::Status as i32,
@@ -572,7 +419,6 @@ mod tests {
             },
             &state,
             true,
-            false,
             &principal,
         );
         assert!(status_priv.ok);
@@ -600,7 +446,7 @@ mod tests {
             DaemonState::initialize(data_dir.clone(), state_dir.clone(), InstallProfile::User);
         assert!(restarted.is_ok(), "{:?}", restarted.as_ref().err());
         if let Ok(re_state) = restarted {
-            let st2 = dispatch_local_command_with_approve(
+            let st2 = dispatch_local_command(
                 &LocalRequestFrame {
                     request_id: "st-re".to_owned(),
                     kind: LocalCommandKind::Status as i32,
@@ -610,7 +456,6 @@ mod tests {
                 },
                 &re_state,
                 true,
-                false,
                 &principal,
             );
             let re_json: serde_json::Value =
@@ -632,8 +477,8 @@ mod tests {
             );
         }
 
-        // Locked rule widening must fail closed with GRDR-DAEM-0004 even with verified_approve_caller.
-        let locked_widen = dispatch_local_command_with_approve(
+        // Locked rule widening must fail closed with GRDR-DAEM-0004 even for a privileged caller.
+        let locked_widen = dispatch_local_command(
             &LocalRequestFrame {
                 request_id: "widen-locked".to_owned(),
                 kind: LocalCommandKind::Reload as i32,
@@ -643,14 +488,13 @@ mod tests {
             },
             &state,
             true,
-            true,
             &principal,
         );
         assert!(!locked_widen.ok);
         assert_eq!(locked_widen.error_code, "GRDR-DAEM-0004");
 
         // Unlocked widening without ConfigChange grant fails closed.
-        let widen_no_grant = dispatch_local_command_with_approve(
+        let widen_no_grant = dispatch_local_command(
             &LocalRequestFrame {
                 request_id: "widen-no-grant".to_owned(),
                 kind: LocalCommandKind::Reload as i32,
@@ -660,7 +504,6 @@ mod tests {
             },
             &state,
             true,
-            false,
             &principal,
         );
         assert!(!widen_no_grant.ok);
@@ -692,7 +535,7 @@ mod tests {
         assert!(state.issue_grant(cfg_grant).is_ok());
 
         // Privileged status exposes grant details; non-privileged status returns `grants: []`.
-        let st_unpriv = dispatch_local_command_with_approve(
+        let st_unpriv = dispatch_local_command(
             &LocalRequestFrame {
                 request_id: "st-unpriv".to_owned(),
                 kind: LocalCommandKind::Status as i32,
@@ -701,7 +544,6 @@ mod tests {
                 limit: 0,
             },
             &state,
-            false,
             false,
             &principal,
         );
@@ -715,7 +557,7 @@ mod tests {
             Some(0),
             "unprivileged Status must emit empty grants: {unpriv_json:?}"
         );
-        let st_with_grant = dispatch_local_command_with_approve(
+        let st_with_grant = dispatch_local_command(
             &LocalRequestFrame {
                 request_id: "st-priv-grant".to_owned(),
                 kind: LocalCommandKind::Status as i32,
@@ -725,7 +567,6 @@ mod tests {
             },
             &state,
             true,
-            false,
             &principal,
         );
         let priv_json: serde_json::Value =
@@ -749,7 +590,7 @@ mod tests {
         );
 
         // Widening consumes ConfigChange Once grant cleanly; subsequent widening fails closed.
-        let widen_ok = dispatch_local_command_with_approve(
+        let widen_ok = dispatch_local_command(
             &LocalRequestFrame {
                 request_id: "widen-ok".to_owned(),
                 kind: LocalCommandKind::Reload as i32,
@@ -759,11 +600,10 @@ mod tests {
             },
             &state,
             true,
-            false,
             &principal,
         );
         assert!(widen_ok.ok, "{widen_ok:?}");
-        let st_after_consume = dispatch_local_command_with_approve(
+        let st_after_consume = dispatch_local_command(
             &LocalRequestFrame {
                 request_id: "st-after".to_owned(),
                 kind: LocalCommandKind::Status as i32,
@@ -773,7 +613,6 @@ mod tests {
             },
             &state,
             true,
-            false,
             &principal,
         );
         let after_json: serde_json::Value =
@@ -788,10 +627,10 @@ mod tests {
 
         assert!(
             state
-                .set_rule_mode("essentials.secret-exfil-egress", Mode::Block, false)
+                .set_rule_mode("essentials.secret-exfil-egress", Mode::Block)
                 .is_ok()
         );
-        let widen_reused = dispatch_local_command_with_approve(
+        let widen_reused = dispatch_local_command(
             &LocalRequestFrame {
                 request_id: "widen-reused".to_owned(),
                 kind: LocalCommandKind::Reload as i32,
@@ -801,7 +640,6 @@ mod tests {
             },
             &state,
             true,
-            false,
             &principal,
         );
         assert!(!widen_reused.ok);
@@ -814,7 +652,7 @@ mod tests {
             "unknown.rule=block",
             "essentials.secret-exfil-egress=bogus",
         ] {
-            let bad = dispatch_local_command_with_approve(
+            let bad = dispatch_local_command(
                 &LocalRequestFrame {
                     request_id: "bad-reload".to_owned(),
                     kind: LocalCommandKind::Reload as i32,
@@ -824,15 +662,14 @@ mod tests {
                 },
                 &state,
                 true,
-                false,
                 &principal,
             );
             assert!(!bad.ok, "expected failure for `{bad_arg}`");
             assert_eq!(bad.error_code, "GRDR-DAEM-0004");
         }
 
-        // join-team step-up note validation: G0 and unprivileged non-approve rejected; G1 approve accepted.
-        let jt_g0 = dispatch_local_command_with_approve(
+        // join-team step-up note validation: G0 and unprivileged callers rejected; G1 from a privileged caller accepted.
+        let jt_g0 = dispatch_local_command(
             &LocalRequestFrame {
                 request_id: "jt-g0".to_owned(),
                 kind: LocalCommandKind::Reload as i32,
@@ -841,14 +678,13 @@ mod tests {
                 limit: 0,
             },
             &state,
-            false,
             true,
             &principal,
         );
         assert!(!jt_g0.ok);
         assert_eq!(jt_g0.error_code, "GRDR-DAEM-0004");
 
-        let jt_unauth = dispatch_local_command_with_approve(
+        let jt_unauth = dispatch_local_command(
             &LocalRequestFrame {
                 request_id: "jt-unauth".to_owned(),
                 kind: LocalCommandKind::Reload as i32,
@@ -858,13 +694,12 @@ mod tests {
             },
             &state,
             false,
-            false,
             &principal,
         );
         assert!(!jt_unauth.ok);
         assert_eq!(jt_unauth.error_code, "GRDR-DAEM-0004");
 
-        let jt_ok = dispatch_local_command_with_approve(
+        let jt_ok = dispatch_local_command(
             &LocalRequestFrame {
                 request_id: "jt-ok".to_owned(),
                 kind: LocalCommandKind::Reload as i32,
@@ -873,7 +708,6 @@ mod tests {
                 limit: 0,
             },
             &state,
-            false,
             true,
             &principal,
         );
