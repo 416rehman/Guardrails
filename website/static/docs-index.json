@@ -1,6 +1,6 @@
 {
   "schema": "grdr.docs-index.v1alpha1",
-  "total_documents": 35,
+  "total_documents": 37,
   "documents": [
     {
       "path": "docs/product/concepts/architecture-and-trust.md",
@@ -55,6 +55,12 @@
       "title": "Diagnostics, Support Bundles, and Offline Verification",
       "sha256": "30f391087b635cbf9ea867d078a4179d5152d331af35100563940404a5d88d4a",
       "bytes": 1337
+    },
+    {
+      "path": "docs/product/README.md",
+      "title": "product",
+      "sha256": "66c299f2232af8ee1fc7d4c6f7674c961bdcbc5c23d15e36e5333807be244ed9",
+      "bytes": 944
     },
     {
       "path": "docs/product/tutorials/quickstart.md",
@@ -147,6 +153,12 @@
       "bytes": 1929
     },
     {
+      "path": "docs/runbooks/README.md",
+      "title": "runbooks",
+      "sha256": "5d7cf326f499917e72e642d94fc898bd05b36172fea6130dc75756bb3ac2f749",
+      "bytes": 587
+    },
+    {
       "path": "docs/extending/adding-a-port-adapter.md",
       "title": "Adding a Port Adapter",
       "sha256": "883cbec7d475a51128f1c4a57dd5963dabff65f81cb29caa742468b0ec2e2280",
@@ -197,8 +209,8 @@
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "1c600633323e8a3d903e1b7441b3bb885a83ed5d5ce7f1cc3c9d6a5af8fe2dea",
-      "bytes": 36234
+      "sha256": "8b029b4588aba38c7b405c1c90f5f4850ae50748f692792503e13f4f1239db61",
+      "bytes": 36315
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",

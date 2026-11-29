@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const WEB_UI_CHANGE_RE = /^(?:web\/(?:packages|apps)\/|contracts\/interface\/brand\/)/;
 const DESKTOP_UI_CHANGE_RE = /^(?:desktop\/grdr-desktop\/src\/|crates\/grdr-ui-model\/)/;
+const DOCUMENTATION_RE = /\.md$/;
 const COMMITTED_SCREENSHOT_RE = /^(?:web|desktop)\/screenshots\/|\/__screenshots__\//i;
 export const AUDIT_RECORD_REL = ".git/grdr-visual-audit.json";
 
@@ -80,8 +81,9 @@ export function evaluateVisualAuditFiles(changedFiles, cwd = process.cwd()) {
       `visual-audit: screenshots must not be committed to the repository (${committedShots.join(", ")}). Keep them gitignored locally and attach them to GitHub issues or PRs instead.`,
     ];
   }
-  const needsWeb = normalized.some((f) => WEB_UI_CHANGE_RE.test(f));
-  const needsDesktop = normalized.some((f) => DESKTOP_UI_CHANGE_RE.test(f));
+  const rendered = normalized.filter((f) => !DOCUMENTATION_RE.test(f));
+  const needsWeb = rendered.some((f) => WEB_UI_CHANGE_RE.test(f));
+  const needsDesktop = rendered.some((f) => DESKTOP_UI_CHANGE_RE.test(f));
   if (!needsWeb && !needsDesktop) return [];
 
   const recordPath = resolveAuditRecordPath(cwd);
