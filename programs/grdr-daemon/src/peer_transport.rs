@@ -354,7 +354,15 @@ fn try_adopt_launchd_listener(
     Some(std::os::unix::net::UnixListener::from(fd))
 }
 
-#[cfg(unix)]
+/// systemd socket activation exists only on Linux.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn try_adopt_systemd_listener(
+    _service: EndpointServiceKind,
+) -> Result<Option<std::os::unix::net::UnixListener>, IpcServerError> {
+    Ok(None)
+}
+
+#[cfg(target_os = "linux")]
 fn try_adopt_systemd_listener(
     service: EndpointServiceKind,
 ) -> Result<Option<std::os::unix::net::UnixListener>, IpcServerError> {

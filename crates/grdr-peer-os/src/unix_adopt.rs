@@ -6,7 +6,6 @@
 
 use crate::PeerError;
 
-#[cfg(unix)]
 #[allow(
     unsafe_code,
     reason = "Validates inherited Unix domain listening socket fd before taking ownership"
@@ -114,7 +113,6 @@ pub fn adopt_unix_listener_fd(
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
     #[test]
     fn adopts_listening_unix_socket_and_rejects_invalid_descriptors() {
         use super::adopt_unix_listener_fd;

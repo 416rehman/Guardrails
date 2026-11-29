@@ -8,7 +8,7 @@ pub mod lineage;
 pub mod local_fs;
 pub mod path_check;
 mod scm_probe;
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 mod unix_adopt;
 pub mod unix_path;
 pub mod unix_peer;
@@ -48,7 +48,7 @@ pub use path_check::{
     PathCheckOutcome, PathEntryType, PathNodeKind, PathWalkNode, inspect_filesystem_ancestors,
     verify_unix_path_nodes,
 };
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 pub use unix_adopt::adopt_unix_listener_fd;
 #[cfg(windows)]
 pub use win_peer::windows_handle_is_elevated_admin;
