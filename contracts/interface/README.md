@@ -1,0 +1,41 @@
+# interface
+
+The single source for how Guardrails looks and reads on every surface: the web Console and Operator apps, the desktop app, the tray, the command line and notifications. Changing a word, icon, colour or route here changes it everywhere.
+
+## Who uses it
+
+Contributors who change wording, add a screen or add a language. Customers can read the vocabulary and the command-line contract.
+
+## What is here
+
+| File or folder | What it defines |
+| --- | --- |
+| `vocabulary.toml` | The product's terms and what each means: Mode, Verdict, Assurance level, Grant, Receipt, Finding, Incident and Sponsor |
+| `brand/` | The product name, short name, namespace, domain and the logo mark |
+| `strings/src/` | The English text of every sentence, in four files: `common`, `console`, `desktop` and `operator`. Each message has a description, a maximum length and a risk level |
+| `strings/tr/` | Translations: German, Spanish, French, Japanese and Arabic |
+| `strings/locales.toml` | The supported locales, including three pseudo-locales used to test layout |
+| `tokens.json`, `tokens/` | Design tokens: the spacing scale, fonts and colours |
+| `icons.toml`, `presentation.toml` | The icon set, and which label, description, icon and tone show for each Mode, Verdict and other value |
+| `routes.toml` | Every screen: id, title, icon and path |
+| `shortcuts.toml`, `notifications.toml` | Keyboard shortcuts and notification templates |
+| `cli.toml` | The command-line grammar and exit codes |
+| `patterns.toml` | The reusable interface parts (mode control, approval card, view-state frame and others) with their states |
+| `generated/` | Output written by [`grdr-interface-gen`](../../crates/grdr-interface-gen/). Do not edit by hand |
+
+## Use it
+
+After you change a source file, regenerate the outputs and check nothing is stale:
+
+```sh
+cargo run -p grdr-interface-gen
+cargo run -p grdr-interface-gen -- --check
+```
+
+## Status
+
+English is the source language, with translations in five other languages. The command-line exit codes in `cli.toml` (for example `1` for a verdict other than Allow) describe the intended contract; not every command follows them yet.
+
+## Related
+
+- [`grdr-strings`](../../crates/grdr-strings/), [`web/packages/i18n`](../../web/packages/i18n/), [`web/packages/tokens`](../../web/packages/tokens/): receive the generated output.

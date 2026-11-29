@@ -1,0 +1,50 @@
+# grdr
+
+The Guardrails command line. Use it to see which AI agents are on a machine, install or remove their hooks, check an action, run a command in a contained environment, produce compliance evidence and prepare a server.
+
+## Who uses it
+
+Developers and IT staff, on each machine where agents run, and server operators for the `server` commands.
+
+## Use it
+
+```sh
+cargo run -p grdr -- scan                  # find agents and Model Context Protocol (MCP) servers (read-only); add --json
+cargo run -p grdr -- doctor                # check readiness of this machine; add --strict or --json
+cargo run -p grdr -- check --action file.write --target .claude/settings.json
+cargo run -p grdr -- hook status --agent claude-code
+cargo run -p grdr -- hook install --agent claude-code           # preview only
+cargo run -p grdr -- hook install --agent claude-code --apply   # write the hook
+cargo run -p grdr -- hook uninstall --agent claude-code         # restore the original file
+cargo run -p grdr -- audit verify          # check the local hash-chained audit log
+```
+
+`grdr check` prints the Verdict, the rule, where the answer came from, the reason and the Receipt digest. It exits 0 for `Allow` and `Modify` and 2 for anything else.
+
+More commands (run each with `--help`):
+
+| Command | What it does |
+| --- | --- |
+| `run -- <command>` | Run a command with secrets stripped from its environment, contained by default |
+| `mcp-proxy -- <command>` | Wrap a stdio MCP server and judge each tool call |
+| `egress` | Show which outbound destinations this machine would use |
+| `support-bundle` | Build a redacted support bundle on the device |
+| `comply` | Evidence, exports, notices and deadlines for audits |
+| `airgap build` and `airgap verify` | Package and verify content for offline sites |
+| `join <server>`, `leave`, `protect` | Enrol with a server, return to standalone, or move to the Protected profile |
+| `server preflight` and `server migrate` | Check a server's storage; move an embedded install to PostgreSQL |
+
+## What works today
+
+The commands above exist and have tests. `scan`, `doctor`, `check`, `hook` and `audit verify` work on a single machine with no server.
+
+## Limits
+
+- `check` and `status` ask a service over HTTP at the address in `--daemon` or `GRDR_DAEMON_URL` (default `http://127.0.0.1:8788`). `check` waits 250 ms; if nothing answers it uses the built-in Essentials rules and prints `offline-essentials` as the source. `status` fails with an error. The endpoint daemon itself listens only on local sockets, not HTTP.
+- `hook install` previews by default and only changes files with `--apply`.
+
+## Related
+
+- [`grdr-hook`](../grdr-hook/): the program the installed hook runs.
+- [`grdr-daemon`](../grdr-daemon/): the background service.
+- [`grdr-agents`](../../crates/grdr-agents/), [`grdr-comply`](../../crates/grdr-comply/): the crates behind most commands.

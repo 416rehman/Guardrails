@@ -1,0 +1,32 @@
+# grdr-ui-model
+
+The data and the state changes behind every screen on the desktop, in the tray and in the approval prompt, with no drawing code.
+
+## Who uses it
+
+The desktop app ([`desktop/grdr-desktop`](../../desktop/grdr-desktop/)), the tray helper (`grdr-tray`) and the approval helper (`grdr-approve`). Because it holds no rendering code, each of them draws the same data in its own way.
+
+## What it holds
+
+- Screens and their view models: first run, home, activity, rules, privacy, settings, tray and notifications (`AppVm`, `HomeVm`, `RulesVm`, `TrayVm`, `PendingApprovalVm`, ...).
+- The common display states a screen can be in: loading, ready, empty, partial, stale, unreachable, error and others (`ViewState`).
+- User choices: theme, install profile, Mode level and rule presets (`Preferences`).
+- `reduce`: takes the current state and an `Intent` (a user action) and returns the new state plus the effects to run.
+- Paging for long lists (`PagingStore`).
+
+Strings come from [`grdr-strings`](../grdr-strings/) by key; no sentence is written here.
+
+## Use it
+
+```sh
+cargo test -p grdr-ui-model --locked
+```
+
+## Status
+
+`AppVm::demo()` builds a fixed sample state. Today the tray, the approval helper and the desktop app start from that sample; they are not yet connected to the daemon's live data.
+
+## Related
+
+- [`desktop/grdr-desktop`](../../desktop/grdr-desktop/), [`grdr-tray`](../../programs/grdr-tray/), [`grdr-approve`](../../programs/grdr-approve/): the users.
+- [`grdr-messages`](../grdr-messages/): builds the block cards shown in these views.

@@ -1,0 +1,42 @@
+# grdr-daemon
+
+The background service on each machine. It receives questions from the hook and the other endpoint programs, keeps the signing keys and the local records, and starts and watches the helper programs.
+
+## Who uses it
+
+IT staff install it as a service; developers run it by hand. Users never call it directly.
+
+## Use it
+
+Check that local connections work without changing anything on the machine:
+
+```sh
+cargo run -p grdr-daemon -- --self-test
+```
+
+Run it for one user with its helpers (build them first with `cargo build`):
+
+```sh
+cargo run -p grdr-daemon -- --profile user --data-dir ./grdr-daemon-data \
+  --engine-bin target/debug/grdr-engine \
+  --uplink-bin target/debug/grdr-uplink --server http://127.0.0.1:8787
+```
+
+Options: `--profile user|protected`, `--data-dir`, `--state-dir`, `--decide-endpoint`, `--local-endpoint`, `--engine-bin`, `--uplink-bin`, `--updater-bin`, `--server`, `--isolated` (no outbound connections beyond an allow-list), `--deployment-id` and `--pinned-key`.
+
+## What it does
+
+- Listens only on local sockets or named pipes, checks who each caller is, and has no HTTP or TCP listener.
+- Starts and supervises [`grdr-engine`](../grdr-engine/) (decisions), [`grdr-uplink`](../grdr-uplink/) (sending to the server) and [`grdr-updater`](../grdr-updater/) (updates) when you give their paths with `--engine-bin`, `--uplink-bin` and `--updater-bin`. `--server` is passed on to the uplink program.
+- Signs Receipts, owns the event spool and the local flight recorder ([`grdr-store-local`](../../crates/grdr-store-local/)).
+- Compiles and signs the floor file that the hook falls back to.
+- Restarts crashed helpers with back-off, and quarantines one that keeps failing.
+
+## Limits
+
+- The `protected` profile refuses the directory, helper, server and endpoint overrides above.
+- Installing it as a system service uses the files in [`deploy/packaging`](../../deploy/packaging/).
+
+## Related
+
+- [`grdr-hook`](../grdr-hook/), [`grdr`](../grdr/): its callers.
