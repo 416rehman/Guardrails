@@ -108,8 +108,11 @@ fn add_ref<V: 'static>(this: *mut c_void) -> u32 {
         unsafe_code,
         reason = "Increment the reference count of a live COM object."
     )]
-    // SAFETY: COM callers pass a pointer previously returned by new_object.
-    let object = unsafe { &*(this as *const ComObject<V>) };
+    // SAFETY: COM callers pass a pointer previously returned by new_object; null becomes None.
+    let object = unsafe { this.cast_const().cast::<ComObject<V>>().as_ref() };
+    let Some(object) = object else {
+        return 0;
+    };
     object
         .refs
         .fetch_add(1, Ordering::Relaxed)
@@ -121,11 +124,12 @@ fn release<V: 'static>(this: *mut c_void) -> u32 {
         unsafe_code,
         reason = "Decrement the reference count of a live COM object."
     )]
-    // SAFETY: COM callers pass a pointer previously returned by new_object.
-    let remaining = unsafe { &*(this as *const ComObject<V>) }
-        .refs
-        .fetch_sub(1, Ordering::AcqRel)
-        .saturating_sub(1);
+    // SAFETY: COM callers pass a pointer previously returned by new_object; null becomes None.
+    let object = unsafe { this.cast_const().cast::<ComObject<V>>().as_ref() };
+    let Some(object) = object else {
+        return 0;
+    };
+    let remaining = object.refs.fetch_sub(1, Ordering::AcqRel).saturating_sub(1);
     if remaining == 0 {
         #[allow(
             unsafe_code,

@@ -343,15 +343,18 @@ fn deny_ace_matches(dacl: *const ACL, index: u32, sid: PSID, mask: u32) -> bool 
     #[allow(unsafe_code, reason = "Fetch one ACE from a live DACL by index.")]
     // SAFETY: dacl is a valid ACL and index is below its ACE count.
     let got = unsafe { GetAce(dacl, index, &mut ace_ptr) };
-    if got == 0 || ace_ptr.is_null() {
+    if got == 0 {
         return false;
     }
     #[allow(
         unsafe_code,
         reason = "Inspect ACE header and mask of the fetched ACE."
     )]
-    // SAFETY: GetAce returned a pointer to an ACE inside the live ACL.
-    let ace = unsafe { &*(ace_ptr as *const ACCESS_DENIED_ACE) };
+    // SAFETY: GetAce returned a pointer to an ACE inside the live ACL; null becomes None.
+    let ace = unsafe { ace_ptr.cast_const().cast::<ACCESS_DENIED_ACE>().as_ref() };
+    let Some(ace) = ace else {
+        return false;
+    };
     if u32::from(ace.Header.AceType) != ACCESS_DENIED_ACE_TYPE || ace.Mask != mask {
         return false;
     }
