@@ -5,7 +5,8 @@
 //!
 //! A test names the service it needs. The harness reuses an already running
 //! instance when `GRDR_IT_<NAME>_<PORT>` holds its address, otherwise it starts
-//! the image with the local Docker CLI. Without a Docker engine the test skips
+//! the image with the local Docker CLI. Without a Docker engine running Linux
+//! containers (none installed, or a Windows-container engine) the test skips
 //! and says so, unless `GRDR_IT_REQUIRE_CONTAINERS` is set, which turns a
 //! missing engine into a failure for CI jobs that must exercise the services.
 
@@ -29,6 +30,13 @@ pub struct ServiceSpec {
 pub struct RunningService {
     addrs: Vec<(u16, SocketAddr)>,
     container_id: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Engine {
+    Unreachable,
+    OtherOs(String),
+    Linux,
 }
 
 impl RunningService {
@@ -61,10 +69,14 @@ pub fn acquire(spec: &ServiceSpec) -> Result<Option<RunningService>, String> {
     if let Some(service) = external_service(spec) {
         return Ok(Some(service));
     }
-    if !docker_engine_reachable() {
-        return unavailable(spec, "no Docker engine reachable");
+    match Engine::probe() {
+        Engine::Linux => start_container(spec).map(Some),
+        Engine::Unreachable => unavailable(spec, "no Docker engine reachable"),
+        Engine::OtherOs(os) => unavailable(
+            spec,
+            &format!("Docker engine runs {os} containers, the image needs Linux"),
+        ),
     }
-    start_container(spec).map(Some)
 }
 
 pub async fn wait_http_ok(url: &str) -> Result<(), String> {
@@ -109,13 +121,25 @@ fn external_service(spec: &ServiceSpec) -> Option<RunningService> {
     })
 }
 
-fn docker_engine_reachable() -> bool {
-    Command::new("docker")
-        .arg("info")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+impl Engine {
+    fn probe() -> Self {
+        let os_type = Command::new("docker")
+            .args(["info", "--format", "{{.OSType}}"])
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
+        Self::from_os_type(os_type.as_deref())
+    }
+
+    fn from_os_type(os_type: Option<&str>) -> Self {
+        match os_type.map(str::trim) {
+            None | Some("") => Self::Unreachable,
+            Some("linux") => Self::Linux,
+            Some(other) => Self::OtherOs(other.to_owned()),
+        }
+    }
 }
 
 fn start_container(spec: &ServiceSpec) -> Result<RunningService, String> {
@@ -169,4 +193,19 @@ fn wait_tcp(addr: SocketAddr) -> Result<(), String> {
         std::thread::sleep(READY_POLL);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Engine;
+
+    #[test]
+    fn only_a_linux_engine_can_run_the_service_images() {
+        assert_eq!(Engine::from_os_type(Some("linux\n")), Engine::Linux);
+        assert_eq!(
+            Engine::from_os_type(Some("windows\r\n")),
+            Engine::OtherOs("windows".to_owned())
+        );
+        assert_eq!(Engine::from_os_type(None), Engine::Unreachable);
+    }
 }
