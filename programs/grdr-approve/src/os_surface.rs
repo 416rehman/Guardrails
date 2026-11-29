@@ -348,49 +348,6 @@ pub(crate) fn choice_from_osascript_output(
         .map_or(ApprovalChoice::Deny, |(choice, _)| *choice)
 }
 
-#[cfg(test)]
-mod osascript_tests {
-    use super::*;
-
-    fn buttons() -> Vec<(ApprovalChoice, String)> {
-        vec![
-            (ApprovalChoice::Deny, "Deny".to_owned()),
-            (ApprovalChoice::AllowOnce, "Allow".to_owned()),
-            (
-                ApprovalChoice::AllowSession,
-                "Allow for the session".to_owned(),
-            ),
-        ]
-    }
-
-    #[test]
-    fn a_whole_label_answers_and_a_label_inside_another_does_not() {
-        assert_eq!(
-            choice_from_osascript_output(&buttons(), "button returned:Allow\n"),
-            ApprovalChoice::AllowOnce
-        );
-        assert_eq!(
-            choice_from_osascript_output(&buttons(), "Allow for the session\n"),
-            ApprovalChoice::AllowSession
-        );
-        assert_eq!(
-            choice_from_osascript_output(
-                &buttons(),
-                "button returned:Allow it anyway, gave up:false"
-            ),
-            ApprovalChoice::Deny
-        );
-        assert_eq!(
-            choice_from_osascript_output(&buttons(), "Do not Allow"),
-            ApprovalChoice::Deny
-        );
-        assert_eq!(
-            choice_from_osascript_output(&buttons(), ""),
-            ApprovalChoice::Deny
-        );
-    }
-}
-
 #[cfg(target_os = "linux")]
 fn present_linux_dialog(
     prompt: &CanonicalApprovalPrompt,
@@ -465,4 +422,47 @@ fn present_linux_dialog(
         ));
     }
     TerminalApprovalSurface.present_prompt(prompt)
+}
+
+#[cfg(test)]
+mod osascript_tests {
+    use super::*;
+
+    fn buttons() -> Vec<(ApprovalChoice, String)> {
+        vec![
+            (ApprovalChoice::Deny, "Deny".to_owned()),
+            (ApprovalChoice::AllowOnce, "Allow".to_owned()),
+            (
+                ApprovalChoice::AllowSession,
+                "Allow for the session".to_owned(),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_whole_label_answers_and_a_label_inside_another_does_not() {
+        assert_eq!(
+            choice_from_osascript_output(&buttons(), "button returned:Allow\n"),
+            ApprovalChoice::AllowOnce
+        );
+        assert_eq!(
+            choice_from_osascript_output(&buttons(), "Allow for the session\n"),
+            ApprovalChoice::AllowSession
+        );
+        assert_eq!(
+            choice_from_osascript_output(
+                &buttons(),
+                "button returned:Allow it anyway, gave up:false"
+            ),
+            ApprovalChoice::Deny
+        );
+        assert_eq!(
+            choice_from_osascript_output(&buttons(), "Do not Allow"),
+            ApprovalChoice::Deny
+        );
+        assert_eq!(
+            choice_from_osascript_output(&buttons(), ""),
+            ApprovalChoice::Deny
+        );
+    }
 }
