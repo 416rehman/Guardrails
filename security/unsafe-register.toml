@@ -2071,3 +2071,30 @@ lines = "230-274"
 invariant = "Probes CertGetEnhancedKeyUsage byte size <= MAX_EKU_BUFFER_BYTES into u64-aligned storage, bounds EKU pointer count <= MAX_EKU_COUNT, and skips null OID pointers."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_job.rs"
+symbol = "KillOnCloseJob::create"
+lines = "26-59"
+invariant = "Wraps the new non-null job HANDLE in OwnedHandle before use and sets JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE from an initialised, correctly sized limit structure that outlives the call."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_job.rs"
+symbol = "KillOnCloseJob::assign"
+lines = "63-76"
+invariant = "Passes only two live handles, the job owned by self and a BorrowedHandle that cannot outlive the call."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_job.rs"
+symbol = "KillOnCloseJob::terminate"
+lines = "79-87"
+invariant = "Passes only the live job handle owned by self."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]

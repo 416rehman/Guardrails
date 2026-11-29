@@ -77,24 +77,45 @@ export function createGuardrailsOpenCodePlugin(options = {}) {
         const rewritten = hookOut?.updatedInput ?? decision.updatedInput;
         if (rewritten !== undefined && output && typeof output === "object") {
           if (typeof rewritten === "string" && rewritten.length > 0) {
-            const baseArgs =
+            const sourceArgs =
               output.args && typeof output.args === "object" && !Array.isArray(output.args)
-                ? { ...output.args }
-                : {};
+                ? output.args
+                : input &&
+                    input.args &&
+                    typeof input.args === "object" &&
+                    !Array.isArray(input.args)
+                  ? input.args
+                  : {};
+            const baseArgs = sanitizePlainObject(sourceArgs);
             const field = resolveModifiedArgField(toolName, baseArgs);
-            baseArgs[field] = rewritten;
+            setArgField(baseArgs, field, rewritten);
             output.args = baseArgs;
           } else if (
             rewritten &&
             typeof rewritten === "object" &&
             !Array.isArray(rewritten)
           ) {
-            output.args = rewritten;
+            output.args = sanitizePlainObject(rewritten);
           }
         }
       },
     },
   };
+}
+
+function sanitizePlainObject(obj) {
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (k !== "__proto__" && k !== "constructor" && k !== "prototype") {
+      Object.defineProperty(out, k, {
+        value: v,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+  return out;
 }
 
 function resolveModifiedArgField(toolName, baseArgs) {
@@ -111,6 +132,23 @@ function resolveModifiedArgField(toolName, baseArgs) {
     return "url";
   }
   return "filePath";
+}
+
+function setArgField(target, field, value) {
+  switch (field) {
+    case "command": target.command = value; break;
+    case "cmd": target.cmd = value; break;
+    case "command_line": target.command_line = value; break;
+    case "CommandLine": target.CommandLine = value; break;
+    case "filePath": target.filePath = value; break;
+    case "file_path": target.file_path = value; break;
+    case "path": target.path = value; break;
+    case "TargetFile": target.TargetFile = value; break;
+    case "target_file": target.target_file = value; break;
+    case "url": target.url = value; break;
+    case "uri": target.uri = value; break;
+    default: target.filePath = value; break;
+  }
 }
 
 function decisionError(parsed, fallbackReason) {

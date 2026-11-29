@@ -331,13 +331,15 @@ fn doc06_lineage_graph_constraints_outward_identity_and_reconciliation() {
         vec!["sess-child"]
     );
 
-    let outward_key = b"0123456789abcdef0123456789abcdef";
+    let mut outward_key_buf = [0u8; 32];
+    grdr_crypto::fill_random(&mut outward_key_buf).unwrap();
+    let outward_key = &outward_key_buf[..];
     let p_named =
         try_format_outward_identity(IdentityMode::Named, "sess-123", outward_key).unwrap();
     let p_pseudo =
         try_format_outward_identity(IdentityMode::Pseudonymous, "sess-123", outward_key).unwrap();
     assert_eq!(
-        try_format_outward_identity(IdentityMode::Pseudonymous, "sess-123", b"short")
+        try_format_outward_identity(IdentityMode::Pseudonymous, "sess-123", &outward_key[..5])
             .unwrap_err()
             .code,
         "GRDR-SESS-0003"
@@ -547,8 +549,15 @@ fn doc05_doc06_security_invariants_freeze_downgrade_missing_hook_and_cycles() {
     let breaks = g.detect_lineage_breaks(&known);
     assert!(breaks.iter().any(|(id, kind)| id == "pid-42"
         && *kind == grdr_core::session::LineageBreakKind::PidReuseMismatch));
-    let key_a = b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1";
-    let key_b = b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2";
+    let mut key_a_buf = [0u8; 32];
+    let mut key_b_buf = [0u8; 32];
+    grdr_crypto::fill_random(&mut key_a_buf).unwrap();
+    grdr_crypto::fill_random(&mut key_b_buf).unwrap();
+    while key_b_buf == key_a_buf {
+        grdr_crypto::fill_random(&mut key_b_buf).unwrap();
+    }
+    let key_a = &key_a_buf[..];
+    let key_b = &key_b_buf[..];
     assert_ne!(
         try_format_outward_identity(IdentityMode::Pseudonymous, "c", key_a).unwrap(),
         try_format_outward_identity(IdentityMode::Pseudonymous, "b:c", key_b).unwrap()

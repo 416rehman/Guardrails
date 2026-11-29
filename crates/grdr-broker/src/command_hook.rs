@@ -16,7 +16,7 @@ use crate::providers::{
     MAX_PROVIDER_DEADLINE_MS, ProviderCapabilities, ProviderCaptureCeiling, ProviderKind,
     ProviderManifest, ProviderOnFailure,
 };
-use crate::providers_parse::brk_manifest_err;
+use crate::providers_parse::{brk_manifest_err, reject_symlinked_command_path};
 use crate::secret_rules::contains_secret_indicator;
 
 pub const MAX_COMMAND_HOOK_STDOUT_BYTES: usize = 64 * 1024;
@@ -113,6 +113,7 @@ pub fn render_provider_index_tsv(manifests: &[ProviderManifest]) -> Result<Strin
     for inst in collect_command_hook_instructions(manifests) {
         validate_tsv_field(&inst.provider_id, "provider_id", &inst.provider_id)?;
         validate_tsv_field(&inst.command, "command", &inst.provider_id)?;
+        reject_symlinked_command_path(&inst.command, &inst.provider_id)?;
         for arg in &inst.args {
             validate_tsv_field(arg, "arg", &inst.provider_id)?;
             if arg.contains(',') {

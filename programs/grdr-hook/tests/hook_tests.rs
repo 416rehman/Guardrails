@@ -1241,23 +1241,43 @@ dialects:
     assert!(execute_command_hook(&non_file_entry, b"{}", false).is_err());
 
     #[cfg(unix)]
-    let (shell_cmd, env_args, flood_args, sleep_cmd, sleep_args) = (
-        PathBuf::from("/bin/sh"),
-        vec![
-            "-c".into(),
-            "if [ -n \"$CARGO_MANIFEST_DIR\" ] || [ -n \"$PATH\" ]; then echo LEAK; else echo CLEAN; fi".into(),
-        ],
-        vec!["-c".into(), "head -c 70000 /dev/zero | tr '\\0' 'A'".into()],
-        PathBuf::from("/bin/sh"),
-        vec!["-c".into(), "sleep 5".into()],
-    );
+    {
+        let sym_target = dir.join("real_hook.sh");
+        fs::write(&sym_target, b"#!/bin/sh\nexit 0\n").unwrap();
+        let sym_path = dir.join("sym_hook.sh");
+        std::os::unix::fs::symlink(&sym_target, &sym_path).unwrap();
+        let sym_entry = ProviderIndexEntry {
+            provider_id: "p.symlink".into(),
+            command: sym_path.to_string_lossy().into_owned(),
+            args: Vec::new(),
+            timeout_ms: 200,
+            on_failure: ProviderFailureMode::FailClosed,
+        };
+        assert!(execute_command_hook(&sym_entry, b"{}", false).is_err());
+    }
+
+    #[cfg(unix)]
+    let (shell_cmd, env_args, flood_args, sleep_cmd, sleep_args) = {
+        let canon_sh =
+            std::fs::canonicalize("/bin/sh").unwrap_or_else(|_| PathBuf::from("/bin/sh"));
+        (
+            canon_sh.clone(),
+            vec![
+                "-c".into(),
+                "if [ -n \"$CARGO_MANIFEST_DIR\" ] || [ -n \"$PATH\" ]; then echo LEAK; else echo CLEAN; fi".into(),
+            ],
+            vec!["-c".into(), "head -c 70000 /dev/zero | tr '\\0' 'A'".into()],
+            canon_sh,
+            vec!["-c".into(), "sleep 5".into()],
+        )
+    };
     #[cfg(windows)]
     let (shell_cmd, env_args, flood_args, sleep_cmd, sleep_args) = {
         let sys_root = std::env::var_os("SystemRoot")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
         let cmd_exe = sys_root.join(r"System32\cmd.exe");
-        let chunk = "A".repeat(100);
+        let chunk = "A".repeat(1000);
         (
             cmd_exe.clone(),
             vec![
@@ -1268,7 +1288,7 @@ dialects:
             vec![
                 "/Q".into(),
                 "/C".into(),
-                format!("for /L %i in (1,1,750) do @echo {chunk}"),
+                format!("for /L %i in (1,1,80) do @echo {chunk}"),
             ],
             cmd_exe,
             vec![
@@ -1297,7 +1317,7 @@ dialects:
             provider_id: "p.flood".into(),
             command: shell_str,
             args: flood_args,
-            timeout_ms: 1_000,
+            timeout_ms: 3_000,
             on_failure: ProviderFailureMode::FailClosed,
         };
         let flood_out = execute_command_hook(&flood_entry, b"{}", false).expect("flood check runs");

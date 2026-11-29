@@ -6,12 +6,13 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use grdr_peer_os::fs_open::{
-    OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_file, verify_open_file_trust,
+    OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_dir, open_nofollow_file,
+    verify_open_dir_trust, verify_open_file_trust,
 };
 
 use crate::json_scan::HookCodecError;
@@ -20,6 +21,7 @@ pub use crate::provider_index::{
     ProviderHookOutcome, ProviderIndexEntry, evaluate_command_hook_outcome, failure_mode_outcome,
     lookup_provider_index, parse_provider_index_entry, verify_signed_provider_index,
 };
+use crate::provider_proc::ContainedChild;
 
 pub const MAX_PROVIDER_STDOUT_BYTES: usize = 64 * 1024;
 
@@ -31,6 +33,8 @@ pub struct CommandHookOutput {
     pub stdout_truncated: bool,
     pub timed_out: bool,
 }
+
+type BoundedStdout = Result<(Vec<u8>, bool), String>;
 
 pub fn read_native_messaging_frame<R: Read>(
     reader: &mut R,
@@ -86,11 +90,19 @@ pub fn write_native_messaging_frame<W: Write>(writer: &mut W, body: &[u8]) -> st
     writer.flush()
 }
 
+/// Runs one re-hosted provider. Every wait, including the stdout and stdin drains, ends at
+/// `entry.timeout_ms` after the call starts, so a descendant that inherits the pipes cannot stall
+/// the caller; an overrun is reported as `timed_out` and the process tree is killed.
 pub fn execute_command_hook(
     entry: &ProviderIndexEntry,
     stdin_payload: &[u8],
     protected: bool,
 ) -> Result<CommandHookOutput, String> {
+    let deadline = Instant::now()
+        .checked_add(Duration::from_millis(
+            entry.timeout_ms.clamp(1, MAX_COMMAND_HOOK_TIMEOUT_MS),
+        ))
+        .ok_or_else(|| "provider deadline overflow".to_string())?;
     let canon_cmd = resolve_canonical_executable(Path::new(&entry.command), protected)?;
     let mut cmd = Command::new(&canon_cmd);
     cmd.args(&entry.args)
@@ -98,103 +110,118 @@ pub fn execute_command_hook(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        cmd.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
-    }
-    let mut child = cmd.spawn().map_err(|e| {
+    let mut proc = ContainedChild::spawn(&mut cmd).map_err(|e| {
         format!(
             "failed spawning re-hosted provider `{}`: {e}",
             entry.provider_id
         )
     })?;
 
-    let stdout_handle = child.stdout.take().map(|out| {
-        std::thread::spawn(move || -> Result<(Vec<u8>, bool), String> {
-            let mut buf = Vec::new();
-            let cap =
-                u64::try_from(MAX_PROVIDER_STDOUT_BYTES.saturating_add(1)).unwrap_or(u64::MAX);
-            out.take(cap)
-                .read_to_end(&mut buf)
-                .map_err(|e| format!("stdout read error: {e}"))?;
-            let truncated = buf.len() > MAX_PROVIDER_STDOUT_BYTES;
-            if truncated {
-                buf.truncate(MAX_PROVIDER_STDOUT_BYTES);
-            }
-            Ok((buf, truncated))
-        })
-    });
+    let stdout_rx = spawn_stdout_reader(proc.child_mut().stdout.take());
+    let stdin_rx = spawn_stdin_writer(proc.child_mut().stdin.take(), stdin_payload.to_vec());
 
-    let owned_payload = stdin_payload.to_vec();
-    let stdin_handle = child.stdin.take().map(|mut child_stdin| {
-        std::thread::spawn(move || -> std::io::Result<()> {
-            child_stdin.write_all(&owned_payload)?;
-            child_stdin.flush()
-        })
-    });
-
-    let deadline = Instant::now()
-        .checked_add(Duration::from_millis(
-            entry.timeout_ms.clamp(1, MAX_COMMAND_HOOK_TIMEOUT_MS),
-        ))
-        .ok_or_else(|| "provider deadline overflow".to_string())?;
-
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                join_stdin_thread(stdin_handle, &entry.provider_id);
-                let (stdout_bounded, stdout_truncated) = match stdout_handle {
-                    Some(handle) => handle
-                        .join()
-                        .map_err(|_| "provider stdout reader thread panicked".to_string())??,
-                    None => (Vec::new(), false),
-                };
-                return Ok(CommandHookOutput {
-                    provider_id: entry.provider_id.clone(),
-                    exit_code: status.code().unwrap_or(1),
-                    stdout_bounded,
-                    stdout_truncated,
-                    timed_out: false,
-                });
-            }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    terminate_process_tree(&mut child);
-                    join_stdin_thread(stdin_handle, &entry.provider_id);
-                    if let Some(handle) = stdout_handle
-                        && handle.join().is_err()
-                    {
-                        eprintln!(
-                            "provider `{}` stdout thread panicked after kill",
-                            entry.provider_id
-                        );
-                    }
-                    return Ok(CommandHookOutput {
-                        provider_id: entry.provider_id.clone(),
-                        exit_code: if entry.is_fail_closed() { 2 } else { 0 },
-                        stdout_bounded: Vec::new(),
-                        stdout_truncated: false,
-                        timed_out: true,
-                    });
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
+    let exit_code = loop {
+        match proc.child_mut().try_wait() {
+            Ok(Some(status)) => break Some(status.code().unwrap_or(1)),
+            Ok(None) if Instant::now() >= deadline => break None,
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
             Err(err) => {
-                terminate_process_tree(&mut child);
-                join_stdin_thread(stdin_handle, &entry.provider_id);
+                proc.terminate();
                 return Err(format!(
                     "wait failed on provider `{}`: {err}",
                     entry.provider_id
                 ));
             }
         }
+    };
+
+    let Some(exit_code) = exit_code else {
+        proc.terminate();
+        return Ok(timed_out_output(entry));
+    };
+    proc.end_descendants();
+    let stdout = recv_before(&stdout_rx, deadline);
+    log_stdin_result(recv_before(&stdin_rx, deadline), &entry.provider_id);
+    match stdout {
+        Some(Ok((stdout_bounded, stdout_truncated))) => Ok(CommandHookOutput {
+            provider_id: entry.provider_id.clone(),
+            exit_code,
+            stdout_bounded,
+            stdout_truncated,
+            timed_out: false,
+        }),
+        Some(Err(err)) => Err(err),
+        None => Ok(timed_out_output(entry)),
+    }
+}
+
+fn timed_out_output(entry: &ProviderIndexEntry) -> CommandHookOutput {
+    CommandHookOutput {
+        provider_id: entry.provider_id.clone(),
+        exit_code: if entry.is_fail_closed() { 2 } else { 0 },
+        stdout_bounded: Vec::new(),
+        stdout_truncated: false,
+        timed_out: true,
+    }
+}
+
+fn spawn_stdout_reader(stdout: Option<ChildStdout>) -> mpsc::Receiver<BoundedStdout> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = match stdout {
+            Some(out) => read_bounded_stdout(out),
+            None => Ok((Vec::new(), false)),
+        };
+        if tx.send(result).is_err() {
+            eprintln!("provider stdout reader result dropped after deadline");
+        }
+    });
+    rx
+}
+
+fn read_bounded_stdout(out: ChildStdout) -> BoundedStdout {
+    let mut buf = Vec::new();
+    let cap = u64::try_from(MAX_PROVIDER_STDOUT_BYTES.saturating_add(1)).unwrap_or(u64::MAX);
+    out.take(cap)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("stdout read error: {e}"))?;
+    let truncated = buf.len() > MAX_PROVIDER_STDOUT_BYTES;
+    if truncated {
+        buf.truncate(MAX_PROVIDER_STDOUT_BYTES);
+    }
+    Ok((buf, truncated))
+}
+
+fn spawn_stdin_writer(
+    stdin: Option<ChildStdin>,
+    payload: Vec<u8>,
+) -> mpsc::Receiver<std::io::Result<()>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = match stdin {
+            Some(mut child_stdin) => child_stdin
+                .write_all(&payload)
+                .and_then(|()| child_stdin.flush()),
+            None => Ok(()),
+        };
+        if tx.send(result).is_err() {
+            eprintln!("provider stdin writer result dropped after deadline");
+        }
+    });
+    rx
+}
+
+fn recv_before<T>(rx: &mpsc::Receiver<T>, deadline: Instant) -> Option<T> {
+    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok()
+}
+
+fn log_stdin_result(result: Option<std::io::Result<()>>, provider_id: &str) {
+    match result {
+        Some(Err(err)) if err.kind() != ErrorKind::BrokenPipe => {
+            eprintln!("provider `{provider_id}` stdin write error: {err}");
+        }
+        Some(_) | None => {}
     }
 }
 
@@ -207,6 +234,9 @@ fn resolve_canonical_executable(path: &Path, protected: bool) -> Result<PathBuf,
         return Err("provider command must be an absolute canonical path".to_string());
     }
     check_no_ancestor_symlinks(path).map_err(|e| e.to_string())?;
+    if protected {
+        verify_parent_dir_trust(path)?;
+    }
     let file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0)
         .map_err(|e| format!("provider command binary unsafe: {e}"))?;
     verify_open_file_trust(&file, protected)
@@ -215,67 +245,12 @@ fn resolve_canonical_executable(path: &Path, protected: bool) -> Result<PathBuf,
     std::fs::canonicalize(path).map_err(|e| format!("cannot canonicalize provider command: {e}"))
 }
 
-fn terminate_process_tree(child: &mut Child) {
-    let pid = child.id();
-    #[cfg(windows)]
-    {
-        let taskkill = std::env::var_os("SystemRoot")
-            .map(PathBuf::from)
-            .filter(|root| root.is_absolute())
-            .map(|root| root.join("System32").join("taskkill.exe"))
-            .and_then(|candidate| std::fs::canonicalize(candidate).ok());
-        if let Some(exe) = taskkill {
-            match Command::new(exe)
-                .env_clear()
-                .args(["/F", "/T", "/PID", &pid.to_string()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-            {
-                Ok(_) => {}
-                Err(err) => eprintln!("taskkill failed for provider pid {pid}: {err}"),
-            }
-        }
-    }
-    #[cfg(unix)]
-    {
-        match Command::new("/bin/kill")
-            .env_clear()
-            .args(["-KILL", &format!("-{pid}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-        {
-            Ok(_) => {}
-            Err(err) => eprintln!("kill -KILL -{pid} failed: {err}"),
-        }
-    }
-    if let Err(err) = child.kill()
-        && err.kind() != ErrorKind::InvalidInput
-    {
-        eprintln!("child.kill failed for provider pid {pid}: {err}");
-    }
-    if let Err(err) = child.wait() {
-        eprintln!("child.wait failed for provider pid {pid}: {err}");
-    }
-}
-
-fn join_stdin_thread(
-    handle: Option<std::thread::JoinHandle<std::io::Result<()>>>,
-    provider_id: &str,
-) {
-    if let Some(h) = handle {
-        match h.join() {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) if err.kind() == ErrorKind::BrokenPipe => {}
-            Ok(Err(err)) => {
-                eprintln!("provider `{provider_id}` stdin write error: {err}");
-            }
-            Err(_) => {
-                eprintln!("provider `{provider_id}` stdin writer thread panicked");
-            }
-        }
-    }
+fn verify_parent_dir_trust(path: &Path) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "provider command has no parent directory".to_string())?;
+    let dir =
+        open_nofollow_dir(parent).map_err(|e| format!("provider command directory unsafe: {e}"))?;
+    verify_open_dir_trust(&dir, parent, true)
+        .map_err(|e| format!("provider command directory untrusted: {e}"))
 }

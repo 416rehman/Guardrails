@@ -25,10 +25,9 @@ use grdr_hook::json_scan::{ScannedHookInput, max_hook_stdin_bytes, scan_hook_jso
 use grdr_hook::offline_spool::{
     enqueue_offline_metadata, resolve_offline_spool_dir, resolve_protected_state_dir,
 };
-use grdr_hook::provider_exec::{
-    ProviderFailureMode, ProviderHookOutcome, evaluate_command_hook_outcome, execute_command_hook,
-    lookup_provider_index, read_native_messaging_frame_bounded, write_native_messaging_frame,
-};
+use grdr_hook::provider_exec::{read_native_messaging_frame_bounded, write_native_messaging_frame};
+use grdr_hook::rehost::{WATCHDOG_MARGIN_MS, apply_rehosted_providers};
+use grdr_hook::watchdog::{WatchdogWait, WorkerMessage, wait_for_worker};
 
 const DEFAULT_WATCHDOG_TIMEOUT_MS: u64 = 1950;
 
@@ -54,6 +53,8 @@ struct Args {
     #[arg(long)]
     native_messaging: bool,
 }
+
+type HeldVerdict = (Box<ScannedHookInput>, Box<HookVerdictOutcome>);
 
 enum WorkerResult {
     Evaluated {
@@ -120,11 +121,17 @@ fn main() -> ExitCode {
     let watchdog_ms = embedded_limits().map_or(DEFAULT_WATCHDOG_TIMEOUT_MS, |l| {
         l.shim_hang_max_ms.saturating_sub(50).max(250)
     });
-    let remaining_watchdog = Duration::from_millis(watchdog_ms)
-        .checked_sub(started.elapsed())
-        .unwrap_or(Duration::from_millis(1));
+    let watchdog_deadline = started
+        .checked_add(Duration::from_millis(watchdog_ms))
+        .unwrap_or(started);
+    let provider_deadline = started
+        .checked_add(Duration::from_millis(
+            watchdog_ms.saturating_sub(WATCHDOG_MARGIN_MS),
+        ))
+        .unwrap_or(started);
+    let remaining_watchdog = watchdog_deadline.saturating_duration_since(Instant::now());
 
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::channel::<WorkerMessage<HeldVerdict, WorkerResult>>();
     let state_worker = state_dir.clone();
     let cli_action = args.action;
     let cli_target = args.target;
@@ -160,11 +167,29 @@ fn main() -> ExitCode {
                     1,
                     started,
                 );
-                apply_rehosted_providers(&state_worker, protected, &raw_bytes, &mut outcome);
-                if outcome.floor_fallback || !outcome.degraded_reason.is_empty() {
-                    let spool_dir = resolve_offline_spool_dir(protected, &state_worker);
-                    record_offline(&spool_dir, &input, &outcome);
+                let mut publish = |held: Option<&HookVerdictOutcome>| {
+                    let message = match held {
+                        Some(verdict) => WorkerMessage::Interim((
+                            Box::new(input.clone()),
+                            Box::new(verdict.clone()),
+                        )),
+                        None => WorkerMessage::Cleared,
+                    };
+                    if let Err(err) = tx.send(message) {
+                        eprintln!("hook worker interim delivery stopped: {err}");
+                    }
+                };
+                if outcome.verdict != WireVerdict::Allow {
+                    publish(Some(&outcome));
                 }
+                apply_rehosted_providers(
+                    &state_worker,
+                    protected,
+                    &raw_bytes,
+                    provider_deadline,
+                    &mut outcome,
+                    &mut publish,
+                );
                 WorkerResult::Evaluated {
                     input: Box::new(input),
                     outcome,
@@ -175,35 +200,19 @@ fn main() -> ExitCode {
                 WorkerResult::InputRejected { dialect, message }
             }
         };
-        if let Err(err) = tx.send(result) {
+        if let Err(err) = tx.send(WorkerMessage::Done(result)) {
             eprintln!("hook worker result delivery stopped: {err}");
         }
     });
 
-    match rx.recv_timeout(remaining_watchdog) {
-        Ok(WorkerResult::Evaluated { input, outcome }) => {
-            if !emit_response(
-                cli_native_msg,
-                input.dialect,
-                &input.event_name,
-                outcome.verdict,
-                &outcome.reason,
-                &outcome.rule_id,
-                DecisionRenderExtras {
-                    retry_token: outcome.retry_token.as_deref(),
-                    modified_target: outcome.modified_target.as_deref(),
-                },
-            ) {
-                return ExitCode::from(2);
-            }
-            match outcome.verdict {
-                WireVerdict::Allow => ExitCode::SUCCESS,
-                WireVerdict::Ask | WireVerdict::Block | WireVerdict::Unspecified => {
-                    ExitCode::from(2)
-                }
-            }
+    match wait_for_worker(&rx, watchdog_deadline) {
+        WatchdogWait::Done(WorkerResult::Evaluated { input, outcome }) => {
+            finish_evaluated(cli_native_msg, protected, &state_dir, &input, &outcome)
         }
-        Ok(WorkerResult::InputRejected { dialect, message }) => {
+        WatchdogWait::TimedOutHolding((input, outcome)) => {
+            finish_evaluated(cli_native_msg, protected, &state_dir, &input, &outcome)
+        }
+        WatchdogWait::Done(WorkerResult::InputRejected { dialect, message }) => {
             if !emit_response(
                 cli_native_msg,
                 dialect,
@@ -217,7 +226,7 @@ fn main() -> ExitCode {
             }
             ExitCode::from(2)
         }
-        Err(_) => {
+        WatchdogWait::TimedOutEmpty => {
             let timeout_reason = if cli_strict {
                 "hook exceeded watchdog deadline in strict mode; failing closed"
             } else {
@@ -226,18 +235,6 @@ fn main() -> ExitCode {
             let timeout_verdict = if cli_strict {
                 WireVerdict::Block
             } else {
-                let spool_dir = resolve_offline_spool_dir(protected, &state_dir);
-                if let Err(err) = enqueue_offline_metadata(
-                    &spool_dir,
-                    default_dialect.as_agent_str(),
-                    cli_session.as_deref().unwrap_or_default(),
-                    "watchdog-timeout",
-                    "hook-timeout-open",
-                    timeout_reason,
-                    now_wall.as_millisecond(),
-                ) {
-                    eprintln!("hook timeout offline spool write failed: {}", err.kind());
-                }
                 WireVerdict::Allow
             };
             let emitted = emit_response(
@@ -253,6 +250,20 @@ fn main() -> ExitCode {
                 },
                 DecisionRenderExtras::default(),
             );
+            if !cli_strict {
+                let spool_dir = resolve_offline_spool_dir(protected, &state_dir);
+                if let Err(err) = enqueue_offline_metadata(
+                    &spool_dir,
+                    default_dialect.as_agent_str(),
+                    cli_session.as_deref().unwrap_or_default(),
+                    "watchdog-timeout",
+                    "hook-timeout-open",
+                    timeout_reason,
+                    now_wall.as_millisecond(),
+                ) {
+                    eprintln!("hook timeout offline spool write failed: {}", err.kind());
+                }
+            }
             if cli_strict || !emitted {
                 ExitCode::from(2)
             } else {
@@ -262,60 +273,44 @@ fn main() -> ExitCode {
     }
 }
 
-fn apply_rehosted_providers(
-    state_dir: &Path,
+/// Writes the verdict first; the offline spool record follows so disk I/O cannot delay a verdict.
+fn finish_evaluated(
+    native_messaging: bool,
     protected: bool,
-    raw_bytes: &[u8],
-    outcome: &mut HookVerdictOutcome,
-) {
-    let provider_ids = std::mem::take(&mut outcome.run_provider_ids);
-    for prov_id in provider_ids {
-        let entry = match lookup_provider_index(state_dir, &prov_id, protected) {
-            Ok(e) => e,
-            Err(err) => {
-                outcome.verdict = WireVerdict::Block;
-                outcome.rule_id = format!("provider/{prov_id}");
-                outcome.reason =
-                    format!("re-hosted provider `{prov_id}` failed index check: {err}");
-                outcome.degraded_reason = "provider-index-untrusted".to_string();
-                return;
-            }
-        };
-        let prov_outcome = match execute_command_hook(&entry, raw_bytes, protected) {
-            Ok(out) => evaluate_command_hook_outcome(&entry, &out),
-            Err(err) => {
-                let verdict = match entry.on_failure {
-                    ProviderFailureMode::FailClosed => WireVerdict::Block,
-                    ProviderFailureMode::StepUp => WireVerdict::Ask,
-                    ProviderFailureMode::Ignore => WireVerdict::Allow,
-                };
-                ProviderHookOutcome {
-                    verdict,
-                    rule_id: format!("provider/{prov_id}"),
-                    reason: format!("re-hosted provider `{prov_id}` execution error: {err}"),
-                    degraded_reason: format!("provider-exec-error: {err}"),
-                }
-            }
-        };
-        if !prov_outcome.degraded_reason.is_empty() {
-            outcome.degraded_reason = prov_outcome.degraded_reason;
-        }
-        if verdict_rank(prov_outcome.verdict) > verdict_rank(outcome.verdict) {
-            outcome.verdict = prov_outcome.verdict;
-            outcome.rule_id = prov_outcome.rule_id;
-            outcome.reason = prov_outcome.reason;
-        }
-        if outcome.verdict == WireVerdict::Block {
-            return;
-        }
+    state_dir: &Path,
+    input: &ScannedHookInput,
+    outcome: &HookVerdictOutcome,
+) -> ExitCode {
+    let code = emit_evaluated(native_messaging, input, outcome);
+    if outcome.floor_fallback || !outcome.degraded_reason.is_empty() {
+        let spool_dir = resolve_offline_spool_dir(protected, state_dir);
+        record_offline(&spool_dir, input, outcome);
     }
+    code
 }
 
-const fn verdict_rank(verdict: WireVerdict) -> u8 {
-    match verdict {
-        WireVerdict::Allow => 0,
-        WireVerdict::Ask => 1,
-        WireVerdict::Block | WireVerdict::Unspecified => 2,
+fn emit_evaluated(
+    native_messaging: bool,
+    input: &ScannedHookInput,
+    outcome: &HookVerdictOutcome,
+) -> ExitCode {
+    if !emit_response(
+        native_messaging,
+        input.dialect,
+        &input.event_name,
+        outcome.verdict,
+        &outcome.reason,
+        &outcome.rule_id,
+        DecisionRenderExtras {
+            retry_token: outcome.retry_token.as_deref(),
+            modified_target: outcome.modified_target.as_deref(),
+        },
+    ) {
+        return ExitCode::from(2);
+    }
+    match outcome.verdict {
+        WireVerdict::Allow => ExitCode::SUCCESS,
+        WireVerdict::Ask | WireVerdict::Block | WireVerdict::Unspecified => ExitCode::from(2),
     }
 }
 

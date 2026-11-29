@@ -247,6 +247,12 @@ fn normalize_template_path(raw: &str) -> String {
 mod tests {
     use super::*;
 
+    fn runtime_test_key(_env_name: &str, len: usize) -> Vec<u8> {
+        let mut out = vec![0u8; len];
+        grdr_crypto::fill_random(&mut out).unwrap();
+        out
+    }
+
     #[test]
     fn runtime_signer_falls_back_to_package_or_src_and_hmacs_private_paths() {
         let hints = IdentityHints {
@@ -261,13 +267,13 @@ mod tests {
         let id = ProgramIdentity::from_hints(&hints);
         assert_eq!(id.canonical_id(), "pkg:pypi:invoice-bot@1.0.0");
 
-        let key = b"tenant-hmac-key-at-least-32-bytes";
+        let key = runtime_test_key("GRDR_TEST_HMAC_KEY", 32);
         let private_src = ProgramIdentity::SourceTree {
             workspace: "git.internal/fin/bot".into(),
             digest: "d1".into(),
         };
         let declared = vec!["github.com/acme".to_string()];
-        let scoped_priv = private_src.try_scoped_identity_id(key, &declared).unwrap();
+        let scoped_priv = private_src.try_scoped_identity_id(&key, &declared).unwrap();
         assert!(scoped_priv.starts_with("src:hmac_"));
         assert!(!scoped_priv.contains("fin/bot"));
 
@@ -275,14 +281,14 @@ mod tests {
             workspace: "github.com/acme/bot".into(),
             digest: "d1".into(),
         };
-        let scoped_pub = pub_src.try_scoped_identity_id(key, &declared).unwrap();
+        let scoped_pub = pub_src.try_scoped_identity_id(&key, &declared).unwrap();
         assert_eq!(scoped_pub, "src:github.com/acme/bot:d1");
 
         // Private corporate image repository is HMACed even when containing '/'.
         let priv_img = ProgramIdentity::ImageDigest {
             sha256: "corp-registry.internal/team/agent".into(),
         };
-        let scoped_img = priv_img.try_scoped_identity_id(key, &declared).unwrap();
+        let scoped_img = priv_img.try_scoped_identity_id(&key, &declared).unwrap();
         assert!(scoped_img.starts_with("img:hmac_"));
         assert!(!scoped_img.contains("corp-registry"));
 
@@ -292,13 +298,13 @@ mod tests {
             digest: "d1".into(),
         };
         let scoped_other = other_org_src
-            .try_scoped_identity_id(key, &declared)
+            .try_scoped_identity_id(&key, &declared)
             .unwrap();
         assert!(scoped_other.starts_with("src:hmac_"));
 
         assert!(
             priv_img
-                .try_scoped_identity_id(b"short", &declared)
+                .try_scoped_identity_id(&key[..5], &declared)
                 .is_err()
         );
     }

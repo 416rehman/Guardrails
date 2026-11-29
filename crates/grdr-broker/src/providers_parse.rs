@@ -22,6 +22,36 @@ pub(crate) fn brk_manifest_err(msg: impl Into<String>) -> CodedError {
     )
 }
 
+pub(crate) fn reject_symlinked_command_path(
+    command: &str,
+    provider_id: &str,
+) -> Result<(), CodedError> {
+    for ancestor in Path::new(command).ancestors() {
+        let Ok(meta) = std::fs::symlink_metadata(ancestor) else {
+            continue;
+        };
+        if is_symlink_or_reparse(&meta) {
+            return Err(brk_manifest_err(format!(
+                "command-hook `{provider_id}` command path traverses symlink or reparse point `{}`; use the resolved path",
+                ancestor.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt as _;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
 pub(crate) fn is_valid_provider_id(id: &str) -> bool {
     !id.is_empty()
         && !id.contains("..")

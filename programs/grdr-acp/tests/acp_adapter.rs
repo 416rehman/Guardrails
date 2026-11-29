@@ -671,8 +671,11 @@ async fn peer_daemon_client_performs_peer_verified_ipc_and_signed_floor_fallback
         base_dir.join("decide.sock").to_string_lossy().into_owned()
     };
     let ep_srv = live_endpoint.clone();
-    let srv_handle = std::thread::spawn(move || serve_one_decide_ipc(&ep_srv));
-    std::thread::sleep(std::time::Duration::from_millis(60));
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let srv_handle = std::thread::spawn(move || serve_one_decide_ipc(&ep_srv, &ready_tx));
+    ready_rx
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .expect("decide server bound");
     attempt.id = "att-live-ipc-1".into();
     let live_client = PeerDaemonClient::new(
         grdr_wire::peer_auth::Profile::User,
@@ -700,7 +703,10 @@ async fn peer_daemon_client_performs_peer_verified_ipc_and_signed_floor_fallback
 }
 
 #[cfg(windows)]
-fn serve_one_decide_ipc(pipe_name: &str) -> Result<(), String> {
+fn serve_one_decide_ipc(
+    pipe_name: &str,
+    ready: &std::sync::mpsc::Sender<()>,
+) -> Result<(), String> {
     use grdr_ipc_os::proto_io::ProtoIpcStream;
     use grdr_ipc_os::windows_pipe_server::WindowsNamedPipeAcceptor;
     use grdr_wire::frame::{WireFrame, WirePayload};
@@ -714,6 +720,7 @@ fn serve_one_decide_ipc(pipe_name: &str) -> Result<(), String> {
     let sid = grdr_peer_os::win_peer::current_process_sid().map_err(|e| e.to_string())?;
     let sddl = format!("D:(A;;GA;;;{sid})");
     let mut acc = WindowsNamedPipeAcceptor::bind(pipe_name, &sddl).map_err(|e| e.to_string())?;
+    ready.send(()).map_err(|e| e.to_string())?;
     let stream = acc
         .accept(std::time::Duration::from_secs(3))
         .map_err(|e| e.to_string())?;
@@ -791,7 +798,10 @@ fn serve_one_decide_ipc(pipe_name: &str) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-fn serve_one_decide_ipc(sock_path: &str) -> Result<(), String> {
+fn serve_one_decide_ipc(
+    sock_path: &str,
+    ready: &std::sync::mpsc::Sender<()>,
+) -> Result<(), String> {
     use grdr_ipc_os::LocalEndpointAddress;
     use grdr_ipc_os::proto_io::ProtoIpcStream;
     use grdr_ipc_os::transport::{Acceptor, FixedTimestampSource, IpcDeadline};
@@ -810,6 +820,7 @@ fn serve_one_decide_ipc(sock_path: &str) -> Result<(), String> {
         0o600,
     )
     .map_err(|e| e.to_string())?;
+    ready.send(()).map_err(|e| e.to_string())?;
     let clock = SystemClock::new();
     let link = acc
         .accept(
@@ -1293,7 +1304,8 @@ async fn acp_v2_downgrade_mcp_validation_hmac_update_and_modify_confinement() {
     assert!(inject_mcp_broker_config(&serde_json::json!({"mcpServers": [123]}), &cfg).is_err());
 
     // 3. v2 -> v1 downgrade is forbidden; unauthenticated session/update with HMAC key is dropped.
-    let key = vec![0x42u8; 32];
+    let mut key = vec![0u8; 32];
+    grdr_crypto::fill_random(&mut key).unwrap();
     let hmac_cfg = AcpConductorConfig {
         acs_hmac_key: Some(Zeroizing::new(key.clone())),
         ..AcpConductorConfig::default()
@@ -1308,7 +1320,7 @@ async fn acp_v2_downgrade_mcp_validation_hmac_update_and_modify_confinement() {
         serde_json::json!(99),
         "acs/evaluate",
         serde_json::json!({"tool": "bash", "target": "ls"}),
-        "nonce-skew-99",
+        &generate_nonce().unwrap(),
         now.as_second().saturating_sub(120),
         &key,
     )

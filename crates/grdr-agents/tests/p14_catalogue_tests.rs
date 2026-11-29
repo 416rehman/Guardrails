@@ -1355,10 +1355,11 @@ fn pass4_fleet_triage_org_fingerprint_endpoints_creds_importers_and_abom() {
         executable_path: "/home/alice/secret/run".into(),
         ..IdentityHints::default()
     });
-    let tenant_salt = b"0123456789abcdef0123456789abcdef";
+    let mut tenant_salt = vec![0u8; 32];
+    grdr_crypto::fill_random(&mut tenant_salt).unwrap();
     let org_entry = generate_org_catalogue_entry(
         &priv_id,
-        tenant_salt,
+        &tenant_salt,
         &["github.com".into()],
         OrgEntryAttributes {
             agent_kind: "coding-agent".into(),
@@ -1374,7 +1375,7 @@ fn pass4_fleet_triage_org_fingerprint_endpoints_creds_importers_and_abom() {
     assert!(sanitize_upstream_proposal(&org_entry).is_none());
 
     // Model endpoint learn / declare / reject & secret-free credential inventory.
-    let mut reg = ModelEndpointRegistry::new(tenant_salt).unwrap();
+    let mut reg = ModelEndpointRegistry::new(&tenant_salt).unwrap();
     let gw = reg.declare_endpoint("openai", "gw.corp.internal", Some("corp"), Some("spki123"));
     assert_eq!(gw.state, ModelEndpointState::Declared);
     let learned = reg
@@ -1393,7 +1394,7 @@ fn pass4_fleet_triage_org_fingerprint_endpoints_creds_importers_and_abom() {
 
     let secret_raw = ["sk", "-", "ant", "-api03-secretvalue123456"].concat();
     let cred = build_credential_inventory_record(
-        tenant_salt,
+        &tenant_salt,
         "mcp.github.env.ANTHROPIC_API_KEY",
         Some("user"),
         Some(&secret_raw),
@@ -1478,9 +1479,9 @@ expected_children = [ "psql" ]
         std::slice::from_ref(&obs_one),
     );
     let bom_after = build_agent_bom("dev-1", &diff_one, &[obs_one]);
-    let cdx = export_cyclonedx_1_7(&bom_after, tenant_salt).unwrap();
+    let cdx = export_cyclonedx_1_7(&bom_after, &tenant_salt).unwrap();
     assert_eq!(cdx["specVersion"], "1.7");
-    let ocsf = export_ocsf_5020(&bom_after, tenant_salt).unwrap();
+    let ocsf = export_ocsf_5020(&bom_after, &tenant_salt).unwrap();
     assert_eq!(ocsf["class_uid"], 5020);
     assert_eq!(diff_agent_boms(&bom_before, &bom_after).len(), 1);
 }
@@ -1565,9 +1566,12 @@ fn section5_adversarial_canary_p8_secret_triage_abom_and_importer_checks() {
 
     // 2. Weak HMAC salts are rejected; plaintext secrets are never masked by keystore/vault field names;
     //    benign hyphenated tokens don't trigger locators; query/userinfo stripped cleanly.
-    let strong_salt = [0x5Au8; 32];
-    assert!(ModelEndpointRegistry::new(b"too-short").is_err());
-    assert!(build_credential_inventory_record(b"short", "a", None, Some("val"), None).is_err());
+    let mut strong_salt = vec![0u8; 32];
+    grdr_crypto::fill_random(&mut strong_salt).unwrap();
+    assert!(ModelEndpointRegistry::new(&strong_salt[..5]).is_err());
+    assert!(
+        build_credential_inventory_record(&strong_salt[..5], "a", None, Some("val"), None).is_err()
+    );
     let mut reg = ModelEndpointRegistry::new(&strong_salt).unwrap();
     let rec = reg
         .learn_from_env_base_url("OPENAI_BASE_URL", "https://user:pw@llm.local?api=1#frag")

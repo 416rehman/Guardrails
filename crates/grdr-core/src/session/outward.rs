@@ -270,9 +270,11 @@ mod tests {
 
     #[test]
     fn outward_sp_pseudonym_tags_and_git_notes_refspec_work() {
-        let key = b"device-hmac-key-32-bytes-minimum";
+        let mut key_buf = [0u8; 32];
+        grdr_crypto::fill_random(&mut key_buf).unwrap();
+        let key = &key_buf[..];
         assert!(format_session_pseudonym_sp("sess-abc", b"").is_err());
-        assert!(format_session_pseudonym_sp("sess-abc", b"short").is_err());
+        assert!(format_session_pseudonym_sp("sess-abc", &key[..5]).is_err());
 
         let sp = format_session_pseudonym_sp("sess-abc", key).unwrap();
         assert!(sp.starts_with("sp_"));

@@ -93,4 +93,49 @@ test("opencode plugin rewrites canonical structured fields and ignores array upd
   const keepOut = { args: { filePath: "README.md" } };
   arrayMod.hooks["tool.execute.before"]({ sessionID: "s1", tool: "read" }, keepOut);
   assert.deepEqual(keepOut.args, { filePath: "README.md" });
+
+  const fileMod = createGuardrailsOpenCodePlugin({
+    execFileSync: () =>
+      JSON.stringify({
+        hookSpecificOutput: {
+          permissionDecision: "allow",
+          updatedInput: "src/safe.ts",
+        },
+      }),
+  });
+  const fileOut = {};
+  fileMod.hooks["tool.execute.before"](
+    { sessionID: "s2", tool: "edit", args: { file_path: "src/secret.ts" } },
+    fileOut,
+  );
+  assert.equal(fileOut.args.file_path, "src/safe.ts");
+
+  const webMod = createGuardrailsOpenCodePlugin({
+    execFileSync: () =>
+      JSON.stringify({
+        hookSpecificOutput: {
+          permissionDecision: "allow",
+          updatedInput: "https://docs.example.test",
+        },
+      }),
+  });
+  const webOut = {};
+  webMod.hooks["tool.execute.before"]({ sessionID: "s3", tool: "webfetch" }, webOut);
+  assert.equal(webOut.args.url, "https://docs.example.test");
+
+  const protoPayload = JSON.parse('{"__proto__":{"polluted":true},"command":"echo ok"}');
+  const objMod = createGuardrailsOpenCodePlugin({
+    execFileSync: () =>
+      JSON.stringify({
+        hookSpecificOutput: {
+          permissionDecision: "allow",
+          updatedInput: protoPayload,
+        },
+      }),
+  });
+  const objOut = { args: { command: "id" } };
+  objMod.hooks["tool.execute.before"]({ sessionID: "s4", tool: "bash" }, objOut);
+  assert.equal(({}).polluted, undefined);
+  assert.equal(Object.hasOwn(objOut.args, "__proto__"), false);
+  assert.equal(objOut.args.command, "echo ok");
 });
