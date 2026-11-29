@@ -238,8 +238,8 @@ mod tests {
     use super::*;
 
     fn scratch_dir(tag: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("grdr-intel-packs-{tag}-{}", std::process::id()));
+        let dir = crate::dir_guard::private_ephemeral_base_dir()
+            .join(format!("grdr-intel-packs-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
