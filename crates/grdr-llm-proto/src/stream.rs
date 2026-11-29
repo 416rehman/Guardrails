@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+//! Incremental bounded SSE decoder and schema-driven streaming delta inspector.
+
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::error::ProtoError;
-use crate::schema::ProviderFamily;
-use crate::strict_json::{
-    MAX_JSON_DEPTH, MAX_SSE_EVENT_BYTES, decode_base64_std, parse_strict_json_str,
-};
+use crate::schema::{GENERIC_PROVIDER_ID, ProviderSchemaRegistry, SseExtractionRules};
+use crate::stream_rules::apply_sse_extraction_rules;
+use crate::strict_json::{MAX_JSON_DEPTH, MAX_SSE_EVENT_BYTES, parse_strict_json_str};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SseFrame {
     pub event: Option<String>,
     pub id: Option<String>,
@@ -29,7 +29,7 @@ pub struct StreamedToolCall {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LlmStreamDelta {
-    pub family: ProviderFamily,
+    pub provider_id: String,
     pub event_type: Option<String>,
     pub text_delta: String,
     pub tool_calls: Vec<StreamedToolCall>,
@@ -47,17 +47,24 @@ pub struct SseLineDecoder {
     data_lines: Vec<String>,
     retry_ms: Option<u64>,
     max_event_bytes: usize,
+    done_payload: String,
 }
 
 #[derive(Debug, Clone)]
 pub struct LlmStreamInspector {
-    family: ProviderFamily,
+    provider_id: String,
+    rules: Option<SseExtractionRules>,
     decoder: SseLineDecoder,
 }
 
 impl SseLineDecoder {
     #[must_use]
     pub fn new(max_event_bytes: usize) -> Self {
+        Self::with_done_payload(max_event_bytes, "[DONE]")
+    }
+
+    #[must_use]
+    pub fn with_done_payload(max_event_bytes: usize, done_payload: &str) -> Self {
         Self {
             pending: Vec::new(),
             event_name: None,
@@ -65,6 +72,7 @@ impl SseLineDecoder {
             data_lines: Vec::new(),
             retry_ms: None,
             max_event_bytes: max_event_bytes.min(MAX_SSE_EVENT_BYTES),
+            done_payload: done_payload.to_string(),
         }
     }
 
@@ -110,7 +118,7 @@ impl SseLineDecoder {
             return Ok(None);
         }
         let (field, val) = match line.split_once(':') {
-            Some((k, v)) => (k, v.strip_prefix(' ').unwrap_or(v)),
+            Some((f, v)) => (f, v.strip_prefix(' ').unwrap_or(v)),
             None => (line, ""),
         };
         match field {
@@ -122,12 +130,12 @@ impl SseLineDecoder {
                 }
             }
             "data" => {
-                let current_len: usize = self
+                let pending_data_bytes: usize = self
                     .data_lines
                     .iter()
-                    .map(|s| s.len().saturating_add(1))
+                    .map(|l| l.len().saturating_add(1))
                     .sum();
-                if current_len.saturating_add(val.len()) > self.max_event_bytes {
+                if pending_data_bytes.saturating_add(val.len()) > self.max_event_bytes {
                     return Err(ProtoError::PayloadTooLarge);
                 }
                 self.data_lines.push(val.to_string());
@@ -142,25 +150,50 @@ impl SseLineDecoder {
             return Ok(None);
         }
         let data = self.data_lines.join("\n");
-        self.data_lines.clear();
-        let is_done = data.trim() == "[DONE]";
-        Ok(Some(SseFrame {
+        let is_done = !self.done_payload.is_empty() && data.trim() == self.done_payload;
+        let frame = SseFrame {
             event: self.event_name.take(),
             id: self.event_id.take(),
             data,
             retry_ms: self.retry_ms.take(),
             is_done,
-        }))
+        };
+        self.data_lines.clear();
+        Ok(Some(frame))
     }
 }
 
 impl LlmStreamInspector {
     #[must_use]
-    pub fn new(family: ProviderFamily) -> Self {
+    pub fn from_rules(provider_id: impl Into<String>, rules: Option<SseExtractionRules>) -> Self {
+        let done_payload = rules
+            .as_ref()
+            .and_then(|r| r.done_payload.as_deref())
+            .unwrap_or("[DONE]");
+        let decoder = SseLineDecoder::with_done_payload(MAX_SSE_EVENT_BYTES, done_payload);
         Self {
-            family,
-            decoder: SseLineDecoder::new(MAX_SSE_EVENT_BYTES),
+            provider_id: provider_id.into(),
+            rules,
+            decoder,
         }
+    }
+
+    pub fn for_provider(
+        registry: &ProviderSchemaRegistry,
+        provider_id_or_label: &str,
+    ) -> Option<Self> {
+        let spec = registry.find_by_id_or_label(provider_id_or_label)?;
+        Some(Self::from_rules(spec.id.clone(), spec.sse_rules.clone()))
+    }
+
+    #[must_use]
+    pub fn generic() -> Self {
+        Self::from_rules(GENERIC_PROVIDER_ID, None)
+    }
+
+    #[must_use]
+    pub fn provider_id(&self) -> &str {
+        &self.provider_id
     }
 
     pub fn push_sse_chunk(&mut self, chunk: &[u8]) -> Result<Vec<LlmStreamDelta>, ProtoError> {
@@ -186,292 +219,20 @@ impl LlmStreamInspector {
 
     pub fn inspect_sse_frame(&self, frame: &SseFrame) -> Result<LlmStreamDelta, ProtoError> {
         if frame.is_done {
-            return Ok(empty_delta(self.family, frame.event.clone(), true));
+            return Ok(empty_delta(&self.provider_id, frame.event.clone(), true));
         }
         let trimmed = frame.data.trim();
         if trimmed.is_empty() {
-            return Ok(empty_delta(self.family, frame.event.clone(), false));
+            return Ok(empty_delta(&self.provider_id, frame.event.clone(), false));
         }
         let val = parse_strict_json_str(trimmed, MAX_SSE_EVENT_BYTES, MAX_JSON_DEPTH)?;
-        match self.family {
-            ProviderFamily::AnthropicMessages => parse_anthropic_delta(frame.event.clone(), &val),
-            ProviderFamily::OpenAiChat => parse_openai_chat_delta(frame.event.clone(), &val),
-            ProviderFamily::OpenAiResponses => {
-                parse_openai_responses_delta(frame.event.clone(), &val)
-            }
-            ProviderFamily::GoogleGemini => parse_gemini_delta(frame.event.clone(), &val),
-            ProviderFamily::AwsBedrock => parse_bedrock_json_delta(frame.event.clone(), &val),
-            _ => Ok(empty_delta(self.family, frame.event.clone(), false)),
-        }
+        apply_sse_extraction_rules(
+            &self.provider_id,
+            self.rules.as_ref(),
+            frame.event.clone(),
+            &val,
+        )
     }
-}
-
-fn parse_anthropic_delta(
-    event_hint: Option<String>,
-    val: &Value,
-) -> Result<LlmStreamDelta, ProtoError> {
-    let ev = val
-        .get("type")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .or(event_hint);
-    let mut delta = empty_delta(ProviderFamily::AnthropicMessages, ev.clone(), false);
-    match ev.as_deref() {
-        Some("content_block_start") => {
-            if let Some(cb) = val.get("content_block")
-                && cb.get("type").and_then(Value::as_str) == Some("tool_use")
-            {
-                let idx = usize::try_from(val.get("index").and_then(Value::as_u64).unwrap_or(0))
-                    .unwrap_or(0);
-                delta.tool_calls.push(StreamedToolCall {
-                    index: idx,
-                    call_id: cb.get("id").and_then(Value::as_str).map(str::to_string),
-                    name: cb.get("name").and_then(Value::as_str).map(str::to_string),
-                    arguments_delta: String::new(),
-                });
-            }
-        }
-        Some("content_block_delta") => {
-            if let Some(d) = val.get("delta") {
-                if let Some(txt) = d.get("text").and_then(Value::as_str) {
-                    delta.text_delta = txt.to_string();
-                } else if let Some(partial) = d.get("partial_json").and_then(Value::as_str) {
-                    let idx =
-                        usize::try_from(val.get("index").and_then(Value::as_u64).unwrap_or(0))
-                            .unwrap_or(0);
-                    delta.tool_calls.push(StreamedToolCall {
-                        index: idx,
-                        call_id: None,
-                        name: None,
-                        arguments_delta: partial.to_string(),
-                    });
-                }
-            }
-        }
-        Some("message_delta") => {
-            delta.stop_reason = val
-                .get("delta")
-                .and_then(|d| d.get("stop_reason"))
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            delta.output_tokens = val
-                .get("usage")
-                .and_then(|u| u.get("output_tokens"))
-                .and_then(Value::as_u64);
-        }
-        Some("message_start") => {
-            delta.input_tokens = val
-                .get("message")
-                .and_then(|m| m.get("usage"))
-                .and_then(|u| u.get("input_tokens"))
-                .and_then(Value::as_u64);
-        }
-        Some("message_stop") => delta.finished = true,
-        _ => {}
-    }
-    Ok(delta)
-}
-
-fn parse_openai_chat_delta(
-    event_hint: Option<String>,
-    val: &Value,
-) -> Result<LlmStreamDelta, ProtoError> {
-    let mut delta = empty_delta(ProviderFamily::OpenAiChat, event_hint, false);
-    if let Some(usage) = val.get("usage") {
-        delta.input_tokens = usage.get("prompt_tokens").and_then(Value::as_u64);
-        delta.output_tokens = usage.get("completion_tokens").and_then(Value::as_u64);
-    }
-    if let Some(choices) = val.get("choices").and_then(Value::as_array) {
-        for choice in choices {
-            if let Some(fr) = choice.get("finish_reason").and_then(Value::as_str) {
-                delta.stop_reason = Some(fr.to_string());
-                delta.finished = true;
-            }
-            if let Some(d) = choice.get("delta") {
-                if let Some(content) = d.get("content").and_then(Value::as_str) {
-                    delta.text_delta.push_str(content);
-                }
-                collect_openai_tool_deltas(d, &mut delta.tool_calls);
-            }
-        }
-    }
-    Ok(delta)
-}
-
-fn collect_openai_tool_deltas(d: &Value, out: &mut Vec<StreamedToolCall>) {
-    let Some(tcs) = d.get("tool_calls").and_then(Value::as_array) else {
-        return;
-    };
-    for tc in tcs {
-        let idx =
-            usize::try_from(tc.get("index").and_then(Value::as_u64).unwrap_or(0)).unwrap_or(0);
-        let func = tc.get("function");
-        out.push(StreamedToolCall {
-            index: idx,
-            call_id: tc.get("id").and_then(Value::as_str).map(str::to_string),
-            name: func
-                .and_then(|f| f.get("name"))
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            arguments_delta: func
-                .and_then(|f| f.get("arguments"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-        });
-    }
-}
-
-fn parse_openai_responses_delta(
-    event_hint: Option<String>,
-    val: &Value,
-) -> Result<LlmStreamDelta, ProtoError> {
-    let ev = val
-        .get("type")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .or(event_hint);
-    let mut delta = empty_delta(ProviderFamily::OpenAiResponses, ev.clone(), false);
-    match ev.as_deref() {
-        Some("response.output_text.delta") => {
-            if let Some(txt) = val.get("delta").and_then(Value::as_str) {
-                delta.text_delta = txt.to_string();
-            }
-        }
-        Some("response.output_item.added") => {
-            if let Some(item) = val.get("item")
-                && item.get("type").and_then(Value::as_str) == Some("function_call")
-            {
-                let idx =
-                    usize::try_from(val.get("output_index").and_then(Value::as_u64).unwrap_or(0))
-                        .unwrap_or(0);
-                delta.tool_calls.push(StreamedToolCall {
-                    index: idx,
-                    call_id: item
-                        .get("call_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    name: item.get("name").and_then(Value::as_str).map(str::to_string),
-                    arguments_delta: String::new(),
-                });
-            }
-        }
-        Some("response.function_call_arguments.delta") => {
-            let idx = usize::try_from(val.get("output_index").and_then(Value::as_u64).unwrap_or(0))
-                .unwrap_or(0);
-            delta.tool_calls.push(StreamedToolCall {
-                index: idx,
-                call_id: val
-                    .get("item_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                name: None,
-                arguments_delta: val
-                    .get("delta")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-            });
-        }
-        Some("response.completed") => {
-            delta.finished = true;
-            if let Some(resp) = val.get("response") {
-                delta.stop_reason = resp
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                if let Some(usage) = resp.get("usage") {
-                    delta.input_tokens = usage.get("input_tokens").and_then(Value::as_u64);
-                    delta.output_tokens = usage.get("output_tokens").and_then(Value::as_u64);
-                }
-            }
-        }
-        _ => {}
-    }
-    Ok(delta)
-}
-
-fn parse_gemini_delta(
-    event_hint: Option<String>,
-    val: &Value,
-) -> Result<LlmStreamDelta, ProtoError> {
-    let mut delta = empty_delta(ProviderFamily::GoogleGemini, event_hint, false);
-    if let Some(usage) = val.get("usageMetadata") {
-        delta.input_tokens = usage.get("promptTokenCount").and_then(Value::as_u64);
-        delta.output_tokens = usage.get("candidatesTokenCount").and_then(Value::as_u64);
-    }
-    let Some(cands) = val.get("candidates").and_then(Value::as_array) else {
-        return Ok(delta);
-    };
-    for cand in cands {
-        if let Some(fr) = cand.get("finishReason").and_then(Value::as_str) {
-            delta.stop_reason = Some(fr.to_string());
-            delta.finished = true;
-        }
-        let Some(parts) = cand
-            .get("content")
-            .and_then(|c| c.get("parts"))
-            .and_then(Value::as_array)
-        else {
-            continue;
-        };
-        for (idx, part) in parts.iter().enumerate() {
-            if let Some(txt) = part.get("text").and_then(Value::as_str) {
-                delta.text_delta.push_str(txt);
-            }
-            if let Some(fc) = part.get("functionCall") {
-                delta.tool_calls.push(StreamedToolCall {
-                    index: idx,
-                    call_id: None,
-                    name: fc.get("name").and_then(Value::as_str).map(str::to_string),
-                    arguments_delta: fc.get("args").map_or_else(String::new, Value::to_string),
-                });
-            }
-        }
-    }
-    Ok(delta)
-}
-
-fn parse_bedrock_json_delta(
-    event_hint: Option<String>,
-    val: &Value,
-) -> Result<LlmStreamDelta, ProtoError> {
-    if let Some(b64) = val.get("bytes").and_then(Value::as_str)
-        && let Some(raw) = decode_base64_std(b64)
-        && let Ok(text) = std::str::from_utf8(&raw)
-        && let Ok(inner) = parse_strict_json_str(text, MAX_SSE_EVENT_BYTES, MAX_JSON_DEPTH)
-    {
-        return parse_anthropic_delta(event_hint, &inner);
-    }
-    let mut delta = empty_delta(ProviderFamily::AwsBedrock, event_hint, false);
-    if let Some(txt) = val
-        .get("delta")
-        .and_then(|d| d.get("text"))
-        .and_then(Value::as_str)
-    {
-        delta.text_delta = txt.to_string();
-    }
-    if let Some(tu) = val.get("start").and_then(|s| s.get("toolUse")) {
-        delta.tool_calls.push(StreamedToolCall {
-            index: usize::try_from(
-                val.get("contentBlockIndex")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0),
-            )
-            .unwrap_or(0),
-            call_id: tu
-                .get("toolUseId")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            name: tu.get("name").and_then(Value::as_str).map(str::to_string),
-            arguments_delta: String::new(),
-        });
-    }
-    if let Some(sr) = val.get("stopReason").and_then(Value::as_str) {
-        delta.stop_reason = Some(sr.to_string());
-        delta.finished = true;
-    }
-    Ok(delta)
 }
 
 fn take_next_sse_line(pending: &mut Vec<u8>) -> Option<Vec<u8>> {
@@ -479,33 +240,35 @@ fn take_next_sse_line(pending: &mut Vec<u8>) -> Option<Vec<u8>> {
     while let Some(&b) = pending.get(i) {
         if b == b'\n' {
             let mut line: Vec<u8> = pending.drain(..i.saturating_add(1)).collect();
-            line.truncate(i);
+            line.truncate(line.len().saturating_sub(1));
+            if line.last().copied() == Some(b'\r') {
+                line.truncate(line.len().saturating_sub(1));
+            }
             return Some(line);
         }
         if b == b'\r' {
-            let next_pos = i.saturating_add(1);
-            let &next_b = pending.get(next_pos)?;
-            let drain_end = if next_b == b'\n' {
-                i.saturating_add(2)
-            } else {
-                next_pos
-            };
-            let mut line: Vec<u8> = pending.drain(..drain_end).collect();
-            line.truncate(i);
-            return Some(line);
+            if let Some(&next) = pending.get(i.saturating_add(1)) {
+                let drain_len = if next == b'\n' {
+                    i.saturating_add(2)
+                } else {
+                    i.saturating_add(1)
+                };
+                let mut line: Vec<u8> = pending.drain(..drain_len).collect();
+                while matches!(line.last().copied(), Some(b'\r' | b'\n')) {
+                    line.truncate(line.len().saturating_sub(1));
+                }
+                return Some(line);
+            }
+            return None;
         }
         i = i.saturating_add(1);
     }
     None
 }
 
-fn empty_delta(
-    family: ProviderFamily,
-    event_type: Option<String>,
-    finished: bool,
-) -> LlmStreamDelta {
+fn empty_delta(provider_id: &str, event_type: Option<String>, finished: bool) -> LlmStreamDelta {
     LlmStreamDelta {
-        family,
+        provider_id: provider_id.to_string(),
         event_type,
         text_delta: String::new(),
         tool_calls: Vec::new(),

@@ -203,6 +203,22 @@ seccomp_denied_rules_max = 64
 default_memory_limit_bytes = 2147483648
 default_cgroup_pids_max = 256
 
+[endpoint.proxy_mitm]
+body_read_deadline_s = 60
+body_read_idle_s = 15
+blocking_slots = 8
+session_budget_pct = 55
+response_delivery_deadline_s = 60
+upstream_request_deadline_s = 60
+delivery_slice_kib = 64
+body_budget_mib = 64
+h2_max_concurrent_streams = 32
+h2_stream_window_kib = 256
+h2_connection_window_kib = 1024
+stream_channel_frames = 8
+max_tunnels = 256
+max_tunnels_per_session = 32
+
 [broker]
 max_worker_threads = 8
 

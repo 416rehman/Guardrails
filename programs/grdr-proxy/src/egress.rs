@@ -129,6 +129,16 @@ pub async fn resolve_and_vet_chained_proxy(
     host: &str,
     port: u16,
 ) -> Result<VettedEndpoint, ProxyError> {
+    resolve_and_vet_chained_proxy_guarded(host, port, &[]).await
+}
+
+/// Validates a chained upstream proxy while rejecting loopback targets matching Guardrails' own
+/// listener ports so `HTTPS_PROXY` / `HTTP_PROXY` cannot create a self-referential tunnel loop.
+pub async fn resolve_and_vet_chained_proxy_guarded(
+    host: &str,
+    port: u16,
+    own_loopback_ports: &[u16],
+) -> Result<VettedEndpoint, ProxyError> {
     let trimmed = host.trim().trim_end_matches('.');
     if trimmed.is_empty() || port == 0 {
         return Err(ProxyError::SsrfDenied(
@@ -162,6 +172,15 @@ pub async fn resolve_and_vet_chained_proxy(
             return Err(ProxyError::SsrfDenied(format!(
                 "chained proxy IP `{}` denied",
                 addr.ip()
+            )));
+        }
+        let norm_ip = match addr.ip() {
+            IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+            v4 => v4,
+        };
+        if norm_ip.is_loopback() && own_loopback_ports.contains(&addr.port()) {
+            return Err(ProxyError::SsrfDenied(format!(
+                "GRDR-PROXY-0004: chained proxy resolved to own loopback listener `{addr}`"
             )));
         }
     }

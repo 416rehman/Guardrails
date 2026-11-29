@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
+
 const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ("", &["schema"]),
     (
@@ -72,6 +74,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "default_cgroup_pids_max",
         ],
     ),
+    (PROXY_MITM_SECTION, PROXY_MITM_KEYS),
     (
         "packs",
         &[

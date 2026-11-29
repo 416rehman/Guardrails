@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
+
 pub const LIMITS_SCHEMA_V1ALPHA1: &str = "grdr.limits.v1alpha1";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42,6 +44,7 @@ pub struct EndpointLimits {
     pub prompts: EndpointPromptLimits,
     pub linux_sensor: EndpointLinuxSensorLimits,
     pub sandbox: EndpointSandboxLimits,
+    pub proxy_mitm: EndpointProxyMitmLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

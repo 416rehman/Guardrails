@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 //! `McpRelay` Streamable HTTP routes (`/mcp-relay/{token}/{route_id}`) enforcing
-//! SR-39 instance token verification, MCP 2025/2026 header checks, descriptor pinning,
-//! tools/list filtering, bearer token reuse detection, RFC 9728 401 -> -32042, and SSE streaming.
+//! SR-39 instance token verification, runtime egress controls, MCP 2025/2026 header checks,
+//! descriptor pinning, tools/list filtering, bearer token reuse detection, RFC 9728 401 -> -32042,
+//! and SSE streaming (`B5`).
 
 use std::sync::Arc;
 
@@ -12,19 +13,23 @@ use axum::extract::{Path, State};
 use axum::http::header::{HeaderName, HeaderValue};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use uuid::Uuid;
 
 use grdr_llm_proto::compression::{decompress_bounded, parse_content_encoding_header};
-use grdr_mcp_proto::{
-    McpAttemptContext, McpMethod, McpRequest, mcp_call_to_attempt, parse_mcp_request,
-};
-use grdr_model::{ActionAttempt, ActionClass, ControlPoint, ProvenanceSource, Verdict};
+use grdr_llm_proto::providers::{SigV4Metadata, resolve_sigv4_verdict};
+use grdr_mcp_proto::{McpMethod, McpRequest};
+use grdr_model::eval::ObligationKind;
+use grdr_model::{ActionClass, Verdict};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_strings::sanitize_untrusted_text;
 
 use crate::egress::resolve_and_vet_target;
+use crate::mcp_relay_controls::{
+    body_targets_production, build_mcp_relay_attempt, enforce_mcp_runtime_controls, extract_bearer,
+    parse_mcp_post_req, parse_mcp_sigv4, read_bounded_bytes,
+};
 use crate::mcp_relay_sse::{handle_relay_401, stream_filtered_relay_sse};
 use crate::mcp_relay_state::validate_mcp_relay_headers;
+use crate::mitm_policy::verify_sigv4_immutability;
 use crate::router::{MAX_PROXY_BODY_BYTES, MAX_UPSTREAM_RESPONSE_BYTES, ProxyGatewayState};
 use crate::router_http::{
     bad_gateway_response, build_upstream_url, copy_safe_outbound_headers, denial_403,
@@ -39,8 +44,9 @@ struct McpUpstreamRequest {
     method: Method,
     target_url: String,
     inbound_headers: HeaderMap,
-    body: Vec<u8>,
+    body: Bytes,
     parsed_req: Option<McpRequest>,
+    sigv4: Option<SigV4Metadata>,
 }
 
 pub async fn handle_mcp_relay_root<C: ProxyDecisionClient + 'static>(
@@ -106,6 +112,12 @@ async fn handle_mcp_relay<C: ProxyDecisionClient + 'static>(
         Err(err) => return denial_403(&err),
     };
 
+    if let Err(err) =
+        enforce_mcp_runtime_controls(&state, &reg, &route, &method, &headers, &inspected_body).await
+    {
+        return denial_403(&err);
+    }
+
     if let Some(bearer) = extract_bearer(&headers)
         && let Err(err) = state
             .mcp_relay
@@ -139,7 +151,17 @@ async fn handle_mcp_relay<C: ProxyDecisionClient + 'static>(
         Ok(url) => url,
         Err(err) => return denial_403(&err),
     };
-    let attempt = match build_mcp_relay_attempt(
+    let tail_path = if tail.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("/{tail}")
+    };
+    let sigv4 = match parse_mcp_sigv4(&tail_path, &headers) {
+        Ok(s) => s,
+        Err(err) => return denial_403(&err),
+    };
+
+    let mut attempt = match build_mcp_relay_attempt(
         &reg.session_id,
         &reg.agent_name,
         &route_id,
@@ -151,18 +173,46 @@ async fn handle_mcp_relay<C: ProxyDecisionClient + 'static>(
         Err(err) => return denial_403(&err),
     };
 
+    let is_prod = {
+        let ctrl = state.controls.lock().await;
+        ctrl.is_production_target(&route.host) || body_targets_production(&ctrl, &inspected_body)
+    };
+    if is_prod {
+        attempt.action_class = ActionClass::DataFlow;
+        attempt.summary = format!("production-target {}", attempt.summary);
+    }
+
     let receipt = match state.decision_client.decide(&attempt).await {
         Ok(r) => r,
         Err(err) => return denial_403(&err),
     };
-    if receipt.verdict != Verdict::Allow {
+    let (mut final_verdict, sig_override) = resolve_sigv4_verdict(sigv4.as_ref(), receipt.verdict);
+    let mut denial_reason = receipt.reason.clone();
+    if let Some(rule) = sig_override {
+        return denial_403(&ProxyError::PolicyDenied(format!(
+            "GRDR-PROXY-0003: SigV4 non-modification rule enforced ({rule})"
+        )));
+    }
+    if final_verdict == Verdict::Allow
+        && (receipt.rule_id.as_deref() == Some("obligation.snapshot")
+            || receipt.reason.contains("obligation:snapshot"))
+        && let Err((rule_code, detail)) = state
+            .controls
+            .lock()
+            .await
+            .enforce_cow_snapshot_obligation(&[ObligationKind::Snapshot], Verdict::Allow)
+    {
+        final_verdict = Verdict::Deny;
+        denial_reason = format!("{rule_code}: {detail}");
+    }
+    if final_verdict != Verdict::Allow {
         return (
             StatusCode::FORBIDDEN,
             axum::Json(serde_json::json!({
-                "error": sanitize_untrusted_text(&receipt.reason),
+                "error": sanitize_untrusted_text(&denial_reason),
                 "code": "GRDR-PROXY-0003",
                 "receipt_id": receipt.receipt_id,
-                "verdict": format!("{:?}", receipt.verdict),
+                "verdict": format!("{final_verdict:?}"),
             })),
         )
             .into_response();
@@ -178,6 +228,7 @@ async fn handle_mcp_relay<C: ProxyDecisionClient + 'static>(
             inbound_headers: headers,
             body: inspected_body,
             parsed_req,
+            sigv4,
         },
     )
     .await
@@ -208,6 +259,7 @@ async fn execute_mcp_relay_upstream<C: ProxyDecisionClient + 'static>(
     if let Err(err) = req.route.tenant_headers.apply_overwrite(&mut outbound) {
         return denial_403(&err);
     }
+    let mut swapped_cred = false;
     if let Some(cred_id) = req.route.credential_id.as_deref() {
         let now = match SystemClock::new().now_wall() {
             Ok(t) => t,
@@ -222,17 +274,57 @@ async fn execute_mcp_relay_upstream<C: ProxyDecisionClient + 'static>(
             &mut outbound,
             now,
         ) {
+            drop(creds);
+            if err.to_string().to_ascii_lowercase().contains("phantom") {
+                state.controls.lock().await.record_phantom_misuse(
+                    &req.reg.session_id,
+                    &vetted.host,
+                    "mcp_relay",
+                );
+            }
             return denial_403(&err);
         }
+        swapped_cred = true;
+    } else if let Some(misuse) = state.credentials.lock().await.detect_phantom_misuse(
+        &req.reg,
+        &vetted.host,
+        &req.inbound_headers,
+    ) {
+        state.controls.lock().await.record_phantom_misuse(
+            &req.reg.session_id,
+            &vetted.host,
+            "mcp_relay",
+        );
+        return denial_403(&ProxyError::CredentialDenied(misuse));
     }
-    if let Some(signer) = state.web_bot_signer.lock().await.as_ref()
-        && let Err(err) = signer.sign_outbound_request(
+
+    if (!req.body.is_empty() || req.inbound_headers.contains_key("content-length"))
+        && let Ok(cl_hv) = HeaderValue::from_str(&req.body.len().to_string())
+    {
+        outbound.insert(HeaderName::from_static("content-length"), cl_hv);
+    }
+
+    let mut signed_added = false;
+    if let Some(signer) = state.web_bot_signer.lock().await.as_ref() {
+        if let Err(err) = signer.sign_outbound_request(
             req.method.as_str(),
             &req.target_url,
             &req.body,
             &mut outbound,
-        )
-    {
+        ) {
+            return denial_403(&err);
+        }
+        signed_added = true;
+    }
+
+    if let Err(err) = verify_sigv4_immutability(
+        req.sigv4.as_ref(),
+        &req.inbound_headers,
+        &outbound,
+        Some(&req.route.tenant_headers),
+        swapped_cred,
+        signed_added,
+    ) {
         return denial_403(&err);
     }
 
@@ -363,90 +455,4 @@ async fn execute_mcp_relay_upstream<C: ProxyDecisionClient + 'static>(
         resp.headers_mut().insert("content-type", hv);
     }
     resp
-}
-
-fn parse_mcp_post_req(method: &Method, body: &[u8]) -> Result<Option<McpRequest>, ProxyError> {
-    if method != Method::POST || body.is_empty() {
-        return Ok(None);
-    }
-    let body_str = std::str::from_utf8(body).map_err(|_| {
-        ProxyError::Sr39Rejected("McpRelay POST payload must be UTF-8 JSON-RPC".into())
-    })?;
-    parse_mcp_request(body_str)
-        .map(Some)
-        .map_err(|e| ProxyError::Sr39Rejected(format!("invalid MCP JSON-RPC: {e}")))
-}
-
-fn build_mcp_relay_attempt(
-    session_id: &str,
-    agent_name: &str,
-    route_id: &str,
-    method: &Method,
-    target_url: &str,
-    parsed_req: Option<&McpRequest>,
-) -> Result<ActionAttempt, ProxyError> {
-    let now = SystemClock::new()
-        .now_wall()
-        .map_err(|e| ProxyError::Transport(format!("wall clock unavailable: {e}")))?;
-    if let Some(parsed) = parsed_req {
-        let ctx = McpAttemptContext {
-            attempt_id: format!("att_{}", Uuid::now_v7().simple()),
-            session_id: session_id.to_owned(),
-            device_id: "dev-local".into(),
-            device_name: "local-host".into(),
-            agent_name: agent_name.to_owned(),
-            server_name: route_id.to_owned(),
-            timestamp: now,
-        };
-        let mut attempt = mcp_call_to_attempt(parsed, &ctx)
-            .map_err(|e| ProxyError::Sr39Rejected(format!("MCP attempt conversion failed: {e}")))?;
-        attempt.provenance = ProvenanceSource::Mediated;
-        attempt.summary = sanitize_untrusted_text(&attempt.summary);
-        return Ok(attempt);
-    }
-    let action_class = if method == Method::DELETE {
-        ActionClass::McpConnect
-    } else {
-        ActionClass::NetRequest
-    };
-    Ok(ActionAttempt {
-        id: format!("att_{}", Uuid::now_v7().simple()),
-        session_id: session_id.to_owned(),
-        device_id: "dev-local".into(),
-        device_name: "local-host".into(),
-        agent_name: agent_name.to_owned(),
-        action_class,
-        control_point: ControlPoint::McpBroker,
-        target: target_url.to_owned(),
-        summary: sanitize_untrusted_text(&format!("mcp-relay {method} {route_id}")),
-        timestamp: now,
-        provenance: ProvenanceSource::Mediated,
-        ..Default::default()
-    })
-}
-
-async fn read_bounded_bytes(
-    mut resp: reqwest::Response,
-    max_bytes: usize,
-) -> Result<Vec<u8>, ProxyError> {
-    let mut out = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| ProxyError::Transport(e.to_string()))?
-    {
-        if out.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(ProxyError::Transport(
-                "McpRelay upstream response exceeds bounded limit".into(),
-            ));
-        }
-        out.extend_from_slice(&chunk);
-    }
-    Ok(out)
-}
-
-fn extract_bearer(headers: &HeaderMap) -> Option<&str> {
-    let raw = headers.get("authorization")?.to_str().ok()?.trim();
-    raw.strip_prefix("Bearer ")
-        .or_else(|| raw.strip_prefix("bearer "))
 }
