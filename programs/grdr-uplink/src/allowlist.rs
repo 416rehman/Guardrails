@@ -208,11 +208,11 @@ pub fn parse_https_target(uri: &str) -> Result<ParsedHttpsTarget, UplinkError> {
                 .ok_or_else(|| UplinkError::InvalidEndpoint {
                     detail: format!("unclosed IPv6 literal in '{trimmed}'"),
                 })?;
-        if v6.parse::<Ipv6Addr>().is_err() {
-            return Err(UplinkError::InvalidEndpoint {
+        let v6_addr = v6
+            .parse::<Ipv6Addr>()
+            .map_err(|_| UplinkError::InvalidEndpoint {
                 detail: format!("invalid IPv6 literal in '{trimmed}'"),
-            });
-        }
+            })?;
         let port = if after_bracket.is_empty() {
             443
         } else if let Some(port_str) = after_bracket.strip_prefix(':') {
@@ -222,7 +222,7 @@ pub fn parse_https_target(uri: &str) -> Result<ParsedHttpsTarget, UplinkError> {
                 detail: format!("malformed IPv6 authority in '{trimmed}'"),
             });
         };
-        (v6.to_ascii_lowercase(), port)
+        (v6_addr.to_string(), port)
     } else if let Some((h, port_str)) = authority.rsplit_once(':') {
         if h.contains(':') {
             return Err(UplinkError::InvalidEndpoint {

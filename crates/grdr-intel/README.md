@@ -21,7 +21,7 @@ Nothing in this repository calls it yet. It is a tested library that is ready to
 cargo test -p grdr-intel --locked
 ```
 
-A sample pack is in [`packs/intel/`](../../packs/intel/).
+A sample pack is in [`tests/fixtures`](tests/fixtures/).
 
 ## Status
 

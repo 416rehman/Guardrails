@@ -66,9 +66,10 @@ impl CompiledFloorCache {
         state_dir: &Path,
         signing_key: &SigningKeypair,
     ) -> Result<Self, FloorCompileError> {
-        let essentials = essentials_pack();
+        let mut essentials = essentials_pack();
+        crate::rule_ops::merge_narrowed_essentials_into_floor(packs, &mut essentials);
         let mut combined: Vec<&PolicyPack> = Vec::with_capacity(packs.len().saturating_add(1));
-        // Always prepend built-in essentials_pack so custom/remote packs sharing its ID cannot displace it.
+        // Keep built-in essentials baseline ahead of other packs while merging daemon-narrowed modes.
         combined.push(&essentials);
         for pack in packs {
             if pack.id != essentials.id {

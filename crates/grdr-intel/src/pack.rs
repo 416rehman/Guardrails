@@ -544,8 +544,8 @@ mod tests {
             Err(IntelError::NonRestrictivePack(_))
         ));
 
-        let shipped = include_str!("../../../packs/intel/sample-intel-pack.json");
-        let parsed = validate_intel_pack_json(shipped).expect("shipped sample intel pack valid");
+        let fixture = include_str!("../tests/fixtures/sample-intel-pack.json");
+        let parsed = validate_intel_pack_json(fixture).expect("fixture intel pack valid");
         assert_eq!(parsed.active_malicious_count, 1);
         assert_eq!(parsed.active_vulnerable_count, 1);
     }

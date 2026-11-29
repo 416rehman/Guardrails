@@ -29,7 +29,6 @@ Security teams who want to read or change the rules, and contributors who add de
 | [`building-blocks`](building-blocks/) | Agent SDKs and frameworks to spot in a workspace |
 | [`compliance`](compliance/) | Frameworks, controls and evidence queries for audits |
 | [`lists`](lists/) | Shared lists: protected paths, signal patterns, network endpoints and more |
-| [`intel`](intel/) | A sample threat-intelligence pack |
 | [`trust-roots.toml`](trust-roots.toml) | The public key of the signer whose packs Guardrails trusts |
 
 ## Modes
