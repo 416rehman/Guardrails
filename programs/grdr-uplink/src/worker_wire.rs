@@ -11,6 +11,10 @@ use grdr_model::proto_conv::{attempt_to_proto, receipt_to_proto};
 use grdr_model::{ActionAttempt, DecisionReceipt, TrustedKeyInfo};
 use grdr_proto::api::verdict::IngestBatchRequest;
 use grdr_proto::common as pb;
+use grdr_wire::fleet_response::{
+    HEADER_CHECKIN_SIGNATURE, HEADER_CONTENT_DIGEST, HEADER_RESPONSE_CERT, HEADER_SERVER_TIME,
+    HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT, compute_rfc9530_sha256_digest,
+};
 use grdr_wire::generate_nonce;
 use reqwest::header::HeaderMap;
 
@@ -22,7 +26,6 @@ use crate::auth::{
 };
 use crate::error::UplinkError;
 use crate::lanes::QueuedRecord;
-use crate::rfc9421::compute_rfc9530_sha256_digest;
 use crate::tls_pin::TlsPinPolicy;
 
 #[derive(Deserialize)]
@@ -109,31 +112,26 @@ pub(crate) struct SignedResponseHeaders {
 pub(crate) fn extract_signed_response_headers(
     headers: &HeaderMap,
 ) -> Result<SignedResponseHeaders, UplinkError> {
-    let content_digest = header_str(headers, "content-digest").unwrap_or_default();
+    let content_digest = header_str(headers, HEADER_CONTENT_DIGEST).unwrap_or_default();
     let signature_input =
-        header_str(headers, "signature-input").ok_or_else(|| UplinkError::AckUnverified {
+        header_str(headers, HEADER_SIGNATURE_INPUT).ok_or_else(|| UplinkError::AckUnverified {
             reason: "fleet HTTP response missing Signature-Input header".to_string(),
         })?;
-    let signature = header_str(headers, "signature").ok_or_else(|| UplinkError::AckUnverified {
-        reason: "fleet HTTP response missing Signature header".to_string(),
-    })?;
-    let response_cert = match header_str(headers, "grdr-response-cert") {
-        Some(raw_b64) if !raw_b64.trim().is_empty() => {
-            let decoded =
-                STANDARD
-                    .decode(raw_b64.trim())
-                    .map_err(|e| UplinkError::CertificateInvalid {
-                        reason: format!("invalid Grdr-Response-Cert base64: {e}"),
-                    })?;
-            let cert: ResponseKeyCertificate =
-                serde_json::from_slice(&decoded).map_err(|e| UplinkError::CertificateInvalid {
-                    reason: format!("invalid Grdr-Response-Cert JSON: {e}"),
-                })?;
-            Some(cert)
-        }
+    let signature =
+        header_str(headers, HEADER_SIGNATURE).ok_or_else(|| UplinkError::AckUnverified {
+            reason: "fleet HTTP response missing Signature header".to_string(),
+        })?;
+    let response_cert = match header_str(headers, HEADER_RESPONSE_CERT) {
+        Some(raw_b64) if !raw_b64.trim().is_empty() => Some(
+            ResponseKeyCertificate::from_header_b64(&raw_b64).map_err(|e| {
+                UplinkError::CertificateInvalid {
+                    reason: e.to_string(),
+                }
+            })?,
+        ),
         _ => None,
     };
-    let server_time_s = header_str(headers, "x-grdr-server-time")
+    let server_time_s = header_str(headers, HEADER_SERVER_TIME)
         .and_then(|s| s.trim().parse::<i64>().ok())
         .ok_or_else(|| UplinkError::AckUnverified {
             reason: "fleet HTTP response missing valid x-grdr-server-time header".to_string(),
@@ -148,7 +146,7 @@ pub(crate) fn extract_signed_response_headers(
 }
 
 pub(crate) fn extract_checkin_sig_b64(headers: &HeaderMap, body: &[u8]) -> String {
-    if let Some(sig) = header_str(headers, "x-grdr-checkin-signature")
+    if let Some(sig) = header_str(headers, HEADER_CHECKIN_SIGNATURE)
         && !sig.trim().is_empty()
     {
         return sig.trim().to_string();

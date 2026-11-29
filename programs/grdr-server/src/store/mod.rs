@@ -120,6 +120,7 @@ use grdr_proto::common::CollectionKind;
 
 use crate::aip::revision::RevisionTable;
 use crate::demo;
+use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
 use persistence::EmbeddedStorage;
 use profile::resolve_ha_dirs;
 #[cfg(test)]
@@ -173,6 +174,7 @@ pub struct AppState {
     pub(crate) storage: Option<Arc<EmbeddedStorage>>,
     pub backend: StorageBackend,
     pub signing_key: SigningKeypair,
+    pub(crate) fleet_replies: Arc<FleetReplySigner>,
     pub page_key: AeadKey,
     pub revisions: Arc<RevisionTable>,
     pub(crate) live_tickets: Arc<Mutex<BTreeMap<String, LiveStreamTicket>>>,
@@ -432,12 +434,22 @@ impl AppState {
 
         let page_key = signing_key.derive_aead_key("aip158.page_token");
         let (live_tx, _) = broadcast::channel(256);
+        let identity_dir = match &backend {
+            StorageBackend::Disk(dir) => Some(dir.as_path()),
+            StorageBackend::Ha { state_dir, .. }
+            | StorageBackend::Distributed { state_dir, .. } => Some(state_dir.as_path()),
+            StorageBackend::Memory => None,
+        };
+        let fleet_replies = Arc::new(FleetReplySigner::new(load_or_create_deployment_id(
+            identity_dir,
+        )?));
         Ok(Self {
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,
             backend,
             signing_key,
+            fleet_replies,
             page_key,
             revisions: Arc::new(RevisionTable::new()),
             live_tickets: Arc::new(Mutex::new(BTreeMap::new())),

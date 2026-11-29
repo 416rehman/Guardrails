@@ -423,8 +423,8 @@ GRDR-UPLINK-0002 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/err
 GRDR-UPLINK-0003 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
 GRDR-UPLINK-0004 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
 GRDR-UPLINK-0005 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
-GRDR-UPLINK-0006 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
-GRDR-UPLINK-0007 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
+GRDR-UPLINK-0006 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs", shared_with = ["grdr-daemon"] }
+GRDR-UPLINK-0007 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs", shared_with = ["grdr-daemon"] }
 GRDR-UPLINK-0008 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
 GRDR-UPLINK-0009 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
 GRDR-UPLINK-0010 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }

@@ -5,8 +5,12 @@
 //! Standard `grdr-server` Connect JSON validation and IPC outbound credential decoding for `grdr-uplink`.
 
 use grdr_crypto::sha256_hex;
-use grdr_model::{DeviceCheckinResponse, SignatureStatus, verify_grant, verify_pack};
+use grdr_model::{SignatureStatus, verify_grant, verify_pack};
 use grdr_proto::api::verdict::IngestBatchResponse;
+use grdr_wire::checkin_reply::decode_checkin_reply;
+use grdr_wire::fleet_response::{
+    HEADER_RESPONSE_CERT, HEADER_SERVER_TIME, HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT,
+};
 use grdr_wire::limits::embedded_limits;
 use reqwest::header::HeaderMap;
 
@@ -19,10 +23,14 @@ const DEFAULT_MAX_CONNECT_BODY_BYTES: usize = 1_048_576;
 const MAX_CONNECT_TIME_SKEW_S: u64 = 3_600;
 
 pub(crate) fn has_rfc9421_response_headers(headers: &HeaderMap) -> bool {
-    headers.contains_key("signature-input")
-        || headers.contains_key("signature")
-        || headers.contains_key("x-grdr-server-time")
-        || headers.contains_key("grdr-response-cert")
+    [
+        HEADER_SIGNATURE_INPUT,
+        HEADER_SIGNATURE,
+        HEADER_SERVER_TIME,
+        HEADER_RESPONSE_CERT,
+    ]
+    .into_iter()
+    .any(|name| headers.contains_key(name))
 }
 
 pub(crate) fn decode_configure_auth_payload(raw: &[u8]) -> Result<OutboundAuth, UplinkError> {
@@ -47,10 +55,9 @@ pub(crate) fn validate_connect_checkin_response(
             reason: "Connect check_in response empty or exceeds limit".to_owned(),
         });
     }
-    let resp: DeviceCheckinResponse =
-        serde_json::from_slice(body).map_err(|e| UplinkError::AckUnverified {
-            reason: format!("Connect DeviceCheckinResponse JSON invalid: {e}"),
-        })?;
+    let resp = decode_checkin_reply(body).map_err(|e| UplinkError::AckUnverified {
+        reason: format!("Connect DeviceCheckinResponse invalid: {e}"),
+    })?;
     if resp.device.id != expected_device_id {
         return Err(UplinkError::AckUnverified {
             reason: format!(
@@ -119,10 +126,11 @@ mod tests {
 
     use grdr_crypto::SigningKeypair;
     use grdr_model::{
-        ActionClass, ControlPoint, DecisionReceipt, Device, DeviceCheckinRequest, InstallProfile,
-        KillSwitchState, TrustedKeyInfo, Verdict,
+        ActionClass, ControlPoint, DecisionReceipt, Device, DeviceCheckinRequest,
+        DeviceCheckinResponse, InstallProfile, KillSwitchState, TrustedKeyInfo, Verdict,
     };
     use grdr_os_clock::SystemClock;
+    use grdr_wire::checkin_reply::{checkin_reply_to_proto, sign_checkin_reply};
     use grdr_wire::messages::UplinkCommandFrame;
     use jiff::Timestamp;
 
@@ -254,6 +262,7 @@ mod tests {
                 user_display: None,
                 last_seen: now_ts,
                 public_key: None,
+                last_refusal: None,
             },
             packs: Vec::new(),
             grants: Vec::new(),
@@ -264,7 +273,8 @@ mod tests {
                 public_key_b64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
             }],
         };
-        let checkin_bytes = serde_json::to_vec(&checkin_resp).expect("checkin json");
+        let checkin_bytes =
+            serde_json::to_vec(&checkin_reply_to_proto(&checkin_resp)).expect("checkin json");
         let ingest_ok = serde_json::to_vec(&IngestBatchResponse {
             accepted: 1,
             findings_created: 0,
@@ -323,6 +333,7 @@ mod tests {
             user_id: None,
             user_display: None,
             device_public_key: None,
+            last_refusal: None,
         })
         .expect("req json");
 
@@ -555,16 +566,16 @@ mod tests {
             now_s,
         )
         .expect("sign resp");
-        let body_sig = fleet_kp.sign_bytes("grdr.checkin.v1\0", &checkin_bytes);
+        let body_sig = sign_checkin_reply(&resp_kp, &checkin_bytes);
         let (p3, _, s3) = spawn_connect_test_server(vec![(
             "200 OK",
             vec![
                 ("content-digest", sc_cd),
                 ("signature-input", sc_sin),
                 ("signature", sc_sig),
-                ("grdr-response-cert", rcert_b64),
+                ("grdr-response-cert", rcert_b64.clone()),
                 ("x-grdr-server-time", now_s.to_string()),
-                ("x-grdr-checkin-signature", body_sig),
+                ("x-grdr-checkin-signature", body_sig.clone()),
             ],
             checkin_bytes.clone(),
         )]);
@@ -586,6 +597,9 @@ mod tests {
         );
         assert!(signed_ev.degraded_reason.is_empty(), "{signed_ev:?}");
         assert_eq!(signed_ev.checkin_blob, checkin_bytes);
+        assert_eq!(signed_ev.checkin_signature_b64, body_sig);
+        assert_eq!(signed_ev.checkin_response_cert_b64, rcert_b64);
+        assert!(signed_ev.durable_through_hash.is_empty());
         let _ = s3.join();
         let _ = s2.join();
         let _ = std::fs::remove_dir_all(&stage_dir);

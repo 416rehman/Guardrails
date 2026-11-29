@@ -18,6 +18,15 @@ message TrustedKeyInfo {
   reserved 900 to 999;
 }
 
+// The last check-in reply that a device refused, reported back by the device.
+message CheckinRefusal {
+  // Stable GRDR error code of the refusal.
+  string code = 1 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 time at which the device refused the reply.
+  string refused_at = 2 [(data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
 // Assurance dimensions describing endpoint visibility and enforcement strength.
 message AssuranceRecord {
   reserved 900 to 999;
@@ -145,6 +154,8 @@ message Device {
   string last_seen = 14 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true, (sortable) = true];
   // Device Ed25519 signing public key metadata.
   optional TrustedKeyInfo public_key = 15 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Last check-in reply this device refused, until a later reply is accepted.
+  optional CheckinRefusal last_refusal = 16 [(data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 

@@ -1871,6 +1871,7 @@ dependencies = [
  "grdr-lake",
  "grdr-messages",
  "grdr-model",
+ "grdr-os-clock",
  "grdr-peer-os",
  "grdr-ports",
  "grdr-proto",
@@ -1879,6 +1880,8 @@ dependencies = [
  "grdr-review",
  "grdr-schema",
  "grdr-strings",
+ "grdr-uplink",
+ "grdr-wire",
  "jiff 1.0.2",
  "prost",
  "reqwest",
@@ -2026,9 +2029,11 @@ dependencies = [
 name = "grdr-wire"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "grdr-crypto",
  "grdr-fastpath",
  "grdr-model",
+ "grdr-proto",
  "grdr-schema",
  "jiff 1.0.2",
  "prost",

@@ -154,6 +154,9 @@ pub struct UplinkScheduleLimits {
     pub destructive_cmds_per_10m_max: u32,
     pub offline_renewal_days: u32,
     pub fleet_response_key_hours: u32,
+    pub fleet_response_signature_ttl_s: u64,
+    pub fleet_response_signature_max_ttl_s: u64,
+    pub checkin_reply_max_skew_s: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -77,6 +77,7 @@ impl DaemonState {
         let snap = local_store.load_snapshot().map_err(|err| {
             format!("GRDR-DAEM-0001: corrupt snapshot store refused fail-closed: {err}")
         })?;
+        let last_checkin_server_s = snap.as_ref().and_then(|s| s.last_checkin_server_s);
         let (
             device_id,
             packs,
@@ -156,7 +157,8 @@ impl DaemonState {
             signing_key,
             trusted_keys,
             kill_switch,
-            last_checkin_server_s: None,
+            last_checkin_server_s,
+            last_refusal: None,
             data_dir,
             state_dir,
             local_store,

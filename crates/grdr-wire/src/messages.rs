@@ -14,6 +14,8 @@
 use grdr_fastpath::FastActionClass;
 use grdr_model::{ActionClass, ControlPoint};
 
+pub use crate::uplink_frames::{UplinkCommandFrame, UplinkEventFrame};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
 #[repr(i32)]
 pub enum WireControlPoint {
@@ -386,38 +388,6 @@ pub struct BundleLoadFrame {
     pub kill_switch_active: bool,
     #[prost(string, tag = "5")]
     pub kill_switch_reason: String,
-}
-
-#[derive(Clone, PartialEq, Eq, prost::Message)]
-pub struct UplinkCommandFrame {
-    #[prost(string, tag = "1")]
-    pub command_id: String,
-    #[prost(string, tag = "2")]
-    pub action: String,
-    #[prost(string, tag = "3")]
-    pub lane: String,
-    #[prost(uint64, tag = "4")]
-    pub seq_hint: u64,
-    #[prost(bytes = "vec", tag = "5")]
-    pub payload: Vec<u8>,
-}
-
-#[derive(Clone, PartialEq, Eq, prost::Message)]
-pub struct UplinkEventFrame {
-    #[prost(string, tag = "1")]
-    pub command_id: String,
-    #[prost(string, tag = "2")]
-    pub ack_lane: String,
-    #[prost(uint64, tag = "3")]
-    pub durable_through_seq: u64,
-    #[prost(string, tag = "4")]
-    pub durable_through_hash: String,
-    #[prost(bytes = "vec", tag = "5")]
-    pub checkin_blob: Vec<u8>,
-    #[prost(string, tag = "6")]
-    pub staged_manifest_path: String,
-    #[prost(string, tag = "7")]
-    pub degraded_reason: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

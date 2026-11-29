@@ -70,6 +70,9 @@ policy_rollout_p99_s = 60
 destructive_cmds_per_10m_max = 3
 offline_renewal_days = 180
 fleet_response_key_hours = 24
+fleet_response_signature_ttl_s = 300
+fleet_response_signature_max_ttl_s = 900
+checkin_reply_max_skew_s = 300
 
 [retry.uplink_reconnect]
 max_attempts = 16

@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
+#[cfg(feature = "json-envelope")]
+pub mod checkin_reply;
 pub mod codes;
 pub mod dialer;
 mod dialer_net;
@@ -25,6 +27,8 @@ pub use dialer::{
     DialPurpose, Dialer, EgressDialPlan, EgressDialReceipt, EgressDialRequest, EgressRouteError,
     IsolatedAllowRule, NetworkMode, ProxySelection, validate_egress_request,
 };
+#[cfg(feature = "json-envelope")]
+pub mod fleet_response;
 pub mod floor_bin;
 mod floor_cursor;
 pub mod frame;
@@ -33,6 +37,7 @@ pub mod messages;
 pub mod peer_auth;
 pub mod peer_policy;
 pub mod peer_types;
+mod uplink_frames;
 
 #[cfg(feature = "json-envelope")]
 use std::collections::HashMap;

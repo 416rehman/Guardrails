@@ -2,15 +2,19 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Cryptographically verified device check-in state sync (pre-parse raw signature verification,
-//! device ID, freshness + monotonic server_time checks, floor recompilation, zero P8 username leak).
+//! Cryptographically verified device check-in state sync: the certificate chain and signature are
+//! checked against the pinned fleet keys before the reply is parsed, then the device id, the
+//! freshness window and a server time that never moves back, then floor recompilation. No
+//! USERNAME leaves the device (P8). A device with no pinned key refuses every reply.
 
-use grdr_crypto::verify_bytes;
 use grdr_model::{
-    DeviceCheckinRequest, DeviceCheckinResponse, SignatureStatus, TrustedKeyInfo, verify_grant,
-    verify_pack,
+    CheckinRefusal, DeviceCheckinRequest, DeviceCheckinResponse, SignatureStatus, TrustedKeyInfo,
+    verify_grant, verify_pack,
 };
-use grdr_store_local::daemon_codecs::{decode_checkin_response_json, encode_checkin_request_json};
+use grdr_store_local::daemon_codecs::encode_checkin_request_json;
+use grdr_wire::WireError;
+use grdr_wire::checkin_reply::open_checkin_reply;
+use grdr_wire::fleet_response::ResponseKeyCertificate;
 use grdr_wire::limits::embedded_limits;
 use jiff::Timestamp;
 
@@ -18,17 +22,31 @@ use crate::receipt_audit::now_wall_checked;
 use crate::state::{DaemonData, DaemonState, UplinkState};
 
 const MAX_CHECKIN_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
-const MAX_CHECKIN_TIME_SKEW_SECS: i64 = 3_600;
+const CODE_DAEMON_CHECKIN: &str = "GRDR-DAEM-0002";
+/// Uplink codes for a reply that failed verification or carried an invalid certificate.
+const WORKER_REFUSAL_CODES: [&str; 2] = ["GRDR-UPLINK-0006", "GRDR-UPLINK-0007"];
 
+/// A check-in reply the daemon refused, with the registered code that says why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckinRejected {
+    pub code: &'static str,
     pub reason: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CheckinTrustScope {
-    VerifiedEnvelope,
-    UnpinnedConnect,
+impl CheckinRejected {
+    fn local(detail: impl std::fmt::Display) -> Self {
+        Self {
+            code: CODE_DAEMON_CHECKIN,
+            reason: format!("{CODE_DAEMON_CHECKIN}: {detail}"),
+        }
+    }
+
+    fn wire(err: &WireError) -> Self {
+        Self {
+            code: err.code(),
+            reason: err.to_string(),
+        }
+    }
 }
 
 pub fn build_checkin_payload(state: &DaemonState) -> Result<Vec<u8>, String> {
@@ -45,6 +63,7 @@ pub fn apply_checkin_reply(
     server_url: &str,
     response_json: &[u8],
     signature_b64: &str,
+    response_cert_b64: &str,
 ) -> Result<(), String> {
     let now = now_wall_checked()?;
     let outcome = {
@@ -53,19 +72,27 @@ pub fn apply_checkin_reply(
             .lock()
             .map_err(|_| "daemon state lock poisoned".to_string())?;
         let pinned = guard.trusted_keys.clone();
-        let res = if !pinned.is_empty() || !signature_b64.trim().is_empty() {
-            apply_verified_checkin(&mut guard, response_json, &pinned, signature_b64, now)
-        } else {
-            apply_connect_checkin(&mut guard, response_json, now)
-        };
+        let res = apply_verified_checkin(
+            &mut guard,
+            response_json,
+            &pinned,
+            signature_b64,
+            response_cert_b64,
+            now,
+        );
         match res {
             Ok(()) => {
+                guard.last_refusal = None;
                 guard.uplink = UplinkState::Connected {
                     server_url: server_url.to_string(),
                 };
                 Ok(state.prepare_engine_bundle_from_data(&mut guard)?)
             }
             Err(rejected) => {
+                guard.last_refusal = Some(CheckinRefusal {
+                    code: rejected.code.to_owned(),
+                    refused_at: now,
+                });
                 guard.uplink = UplinkState::Degraded {
                     reason: rejected.reason.clone(),
                 };
@@ -82,24 +109,27 @@ pub fn apply_checkin_reply(
     }
 }
 
-fn apply_connect_checkin(
-    data: &mut DaemonData,
-    raw_response_json: &[u8],
-    now: Timestamp,
-) -> Result<(), CheckinRejected> {
-    let max_bytes = embedded_limits().map_or(MAX_CHECKIN_RESPONSE_BYTES, |l| {
-        l.max_frame_bytes.min(MAX_CHECKIN_RESPONSE_BYTES)
+/// Record a refusal that the uplink worker made before it ever handed over a reply. Failures that
+/// are not refusals, such as an unreachable server, are left alone. Only the code is stored: the
+/// worker's text carries server-supplied values.
+pub fn record_worker_refusal(state: &DaemonState, degraded_reason: &str) {
+    let Some(code) = WORKER_REFUSAL_CODES
+        .iter()
+        .copied()
+        .find(|code| degraded_reason.contains(code))
+    else {
+        return;
+    };
+    let (Ok(now), Ok(mut guard)) = (now_wall_checked(), state.inner.lock()) else {
+        return;
+    };
+    guard.last_refusal = Some(CheckinRefusal {
+        code: code.to_owned(),
+        refused_at: now,
     });
-    if raw_response_json.is_empty() || raw_response_json.len() > max_bytes {
-        return Err(CheckinRejected {
-            reason: "check-in response payload empty or exceeds size limit".to_string(),
-        });
-    }
-    let resp: DeviceCheckinResponse =
-        decode_checkin_response_json(raw_response_json).map_err(|err| CheckinRejected {
-            reason: format!("decode Connect check-in payload: {err}"),
-        })?;
-    apply_validated_checkin_response(data, resp, &[], CheckinTrustScope::UnpinnedConnect, now)
+    guard.uplink = UplinkState::Degraded {
+        reason: format!("{code}: uplink refused the check-in reply"),
+    };
 }
 
 #[must_use]
@@ -122,6 +152,7 @@ pub fn build_checkin_request(data: &DaemonData) -> DeviceCheckinRequest {
             key_id: data.signing_key.key_id().to_string(),
             public_key_b64: data.signing_key.public_key_b64().to_string(),
         }),
+        last_refusal: data.last_refusal.clone(),
     }
 }
 
@@ -130,125 +161,98 @@ pub fn apply_verified_checkin(
     raw_response_json: &[u8],
     pinned_keys: &[TrustedKeyInfo],
     signature_b64: &str,
+    response_cert_b64: &str,
     now: Timestamp,
 ) -> Result<(), CheckinRejected> {
     let max_bytes = embedded_limits().map_or(MAX_CHECKIN_RESPONSE_BYTES, |l| {
         l.max_frame_bytes.min(MAX_CHECKIN_RESPONSE_BYTES)
     });
     if raw_response_json.is_empty() || raw_response_json.len() > max_bytes {
-        return Err(CheckinRejected {
-            reason: "check-in response payload empty or exceeds size limit".to_string(),
-        });
+        return Err(CheckinRejected::local(
+            "check-in response payload empty or exceeds size limit",
+        ));
     }
-    if pinned_keys.is_empty() {
-        return Err(CheckinRejected {
-            reason: "refusing check-in response without pinned trusted keys".to_string(),
-        });
+    if response_cert_b64.trim().is_empty() {
+        return Err(CheckinRejected::local(
+            "refusing check-in reply without a response key certificate",
+        ));
     }
-    if signature_b64.trim().is_empty() {
-        return Err(CheckinRejected {
-            reason: "refusing unsigned check-in response".to_string(),
-        });
-    }
-
-    // Verify raw response bytes BEFORE invoking JSON parser.
-    let verified = pinned_keys.iter().any(|key| {
-        verify_bytes(
-            &key.public_key_b64,
-            "grdr.checkin.v1\0",
-            raw_response_json,
-            signature_b64,
-        )
-        .is_ok()
-    });
-    if !verified {
-        return Err(CheckinRejected {
-            reason: "check-in signature rejected against all pinned keys".to_string(),
-        });
-    }
-
-    let resp: DeviceCheckinResponse =
-        decode_checkin_response_json(raw_response_json).map_err(|err| CheckinRejected {
-            reason: format!("decode verified check-in payload: {err}"),
-        })?;
-    apply_validated_checkin_response(
-        data,
-        resp,
+    let response_cert = ResponseKeyCertificate::from_header_b64(response_cert_b64)
+        .map_err(|e| CheckinRejected::wire(&e))?;
+    let resp = open_checkin_reply(
         pinned_keys,
-        CheckinTrustScope::VerifiedEnvelope,
-        now,
+        raw_response_json,
+        signature_b64,
+        &response_cert,
     )
+    .map_err(|e| CheckinRejected::wire(&e))?;
+    apply_validated_checkin_response(data, resp, pinned_keys, now)
 }
 
 fn apply_validated_checkin_response(
     data: &mut DaemonData,
     resp: DeviceCheckinResponse,
     pinned_keys: &[TrustedKeyInfo],
-    trust_scope: CheckinTrustScope,
     now: Timestamp,
 ) -> Result<(), CheckinRejected> {
     if resp.device.id != data.device_id {
-        return Err(CheckinRejected {
-            reason: "check-in response device_id mismatch".to_string(),
-        });
+        return Err(CheckinRejected::local(
+            "check-in response device_id mismatch",
+        ));
     }
     let server_s = resp.server_time.as_second();
     if let Some(prev_s) = data.last_checkin_server_s
         && server_s < prev_s
     {
-        return Err(CheckinRejected {
-            reason: "check-in server_time regressed below prior verified response".to_string(),
-        });
+        return Err(CheckinRejected::local(
+            "check-in server_time regressed below prior verified response",
+        ));
     }
-    let skew_s = server_s.abs_diff(now.as_second());
-    if skew_s > u64::try_from(MAX_CHECKIN_TIME_SKEW_SECS).unwrap_or(3_600) {
-        return Err(CheckinRejected {
-            reason: format!(
-                "check-in server_time outside {MAX_CHECKIN_TIME_SKEW_SECS}s freshness window"
-            ),
-        });
+    let max_skew_s = embedded_limits()
+        .map_err(|e| CheckinRejected::local(format!("check-in freshness limit unavailable: {e}")))?
+        .checkin_reply_max_skew_s;
+    if server_s.abs_diff(now.as_second()) > max_skew_s {
+        return Err(CheckinRejected::local(format!(
+            "check-in server_time outside {max_skew_s}s freshness window"
+        )));
     }
 
-    let verification_keys: &[TrustedKeyInfo] = match trust_scope {
-        CheckinTrustScope::VerifiedEnvelope if !resp.trusted_keys.is_empty() => &resp.trusted_keys,
-        CheckinTrustScope::VerifiedEnvelope | CheckinTrustScope::UnpinnedConnect => pinned_keys,
+    let verification_keys: &[TrustedKeyInfo] = if resp.trusted_keys.is_empty() {
+        pinned_keys
+    } else {
+        &resp.trusted_keys
     };
     for pack in &resp.packs {
         if verify_pack(pack, verification_keys) != SignatureStatus::Verified {
-            return Err(CheckinRejected {
-                reason: format!(
-                    "check-in policy pack `{}` failed Ed25519 signature verification",
-                    pack.id
-                ),
-            });
+            return Err(CheckinRejected::local(format!(
+                "check-in policy pack `{}` failed Ed25519 signature verification",
+                pack.id
+            )));
         }
     }
     for grant in &resp.grants {
         if verify_grant(grant, verification_keys) != SignatureStatus::Verified {
-            return Err(CheckinRejected {
-                reason: format!(
-                    "check-in grant `{}` failed Ed25519 signature verification",
-                    grant.grant_id
-                ),
-            });
+            return Err(CheckinRejected::local(format!(
+                "check-in grant `{}` failed Ed25519 signature verification",
+                grant.grant_id
+            )));
         }
         if grant.device_id != "*" && grant.device_id != data.device_id {
-            return Err(CheckinRejected {
-                reason: format!("check-in grant `{}` device_id mismatch", grant.grant_id),
-            });
+            return Err(CheckinRejected::local(format!(
+                "check-in grant `{}` device_id mismatch",
+                grant.grant_id
+            )));
         }
         if data.revoked_grant_ids.iter().any(|r| r == &grant.grant_id) {
-            return Err(CheckinRejected {
-                reason: format!(
-                    "check-in grant `{}` replays locally revoked grant",
-                    grant.grant_id
-                ),
-            });
+            return Err(CheckinRejected::local(format!(
+                "check-in grant `{}` replays locally revoked grant",
+                grant.grant_id
+            )));
         }
     }
 
     data.last_checkin_server_s = Some(server_s);
-    if trust_scope == CheckinTrustScope::VerifiedEnvelope && !resp.trusted_keys.is_empty() {
+    if !resp.trusted_keys.is_empty() {
         data.trusted_keys = resp.trusted_keys;
     }
     if !resp.packs.is_empty() {
@@ -264,26 +268,147 @@ mod tests {
     use super::*;
     use crate::state::DaemonState;
     use grdr_crypto::SigningKeypair;
-    use grdr_model::{Device, DiscoveryReport, InstallProfile, KillSwitchState};
+    use grdr_model::{
+        Device, Grant, InstallProfile, KillScope, KillSwitchState, PolicyPack,
+        SigningKeypairExt as _,
+    };
+    use grdr_wire::checkin_reply::{checkin_reply_to_proto, sign_checkin_reply};
 
-    #[test]
-    fn checkin_rejects_unsigned_pack_or_grant_inside_signed_response() {
+    const NOW_S: i64 = 1_760_000_000;
+
+    struct Chain {
+        fleet: SigningKeypair,
+        response: SigningKeypair,
+        cert_b64: String,
+    }
+
+    impl Chain {
+        fn new(at: Timestamp) -> Self {
+            let fleet = SigningKeypair::generate().expect("fleet key");
+            let response = SigningKeypair::generate().expect("response key");
+            let cert = ResponseKeyCertificate::issue(
+                &fleet,
+                "dep-test",
+                "dep-test",
+                &response,
+                at.as_second().saturating_sub(3_600),
+                at.as_second().saturating_add(3_600),
+            )
+            .expect("certificate");
+            Self {
+                fleet,
+                response,
+                cert_b64: cert.to_header_b64().expect("certificate header"),
+            }
+        }
+
+        fn pinned(&self) -> Vec<TrustedKeyInfo> {
+            vec![self.fleet.public_info()]
+        }
+
+        fn sign(&self, bytes: &[u8]) -> String {
+            sign_checkin_reply(&self.response, bytes)
+        }
+    }
+
+    fn private_state(label: &str) -> (DaemonState, std::path::PathBuf) {
         let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
-            ".grdr-uplink-sig-{}",
+            ".grdr-uplink-{label}-{}",
             uuid::Uuid::now_v7().simple()
         ));
         let _ = std::fs::remove_dir_all(&base);
         let state =
             DaemonState::initialize(base.join("data"), base.join("state"), InstallProfile::User)
                 .expect("init daemon state");
+        (state, base)
+    }
+
+    fn reply_for(data: &DaemonData, at: Timestamp) -> DeviceCheckinResponse {
+        DeviceCheckinResponse {
+            device: Device {
+                id: data.device_id.clone(),
+                hostname: data.hostname.clone(),
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                install_profile: InstallProfile::User,
+                daemon_version: "0.1.0".to_string(),
+                online: true,
+                hook_effective: true,
+                agents: Vec::new(),
+                mcp_servers: Vec::new(),
+                artifacts: Vec::new(),
+                user_id: None,
+                user_display: None,
+                last_seen: at,
+                public_key: None,
+                last_refusal: None,
+            },
+            packs: Vec::new(),
+            grants: Vec::new(),
+            kill_switch: KillSwitchState::Inactive,
+            server_time: at,
+            trusted_keys: Vec::new(),
+        }
+    }
+
+    fn reply_json(resp: &DeviceCheckinResponse) -> Vec<u8> {
+        serde_json::to_vec(&checkin_reply_to_proto(resp)).expect("encode check-in reply")
+    }
+
+    fn signed_pack(fleet: &SigningKeypair) -> PolicyPack {
+        let mut pack = PolicyPack {
+            id: "pack.fleet".to_owned(),
+            name: "Fleet".to_owned(),
+            description: "signed by the fleet key".to_owned(),
+            version: "1.0.0".to_owned(),
+            channel: "test".to_owned(),
+            rules: Vec::new(),
+            key_id: None,
+            signature: None,
+        };
+        fleet.sign_pack(&mut pack).expect("sign pack");
+        pack
+    }
+
+    fn signed_grant(fleet: &SigningKeypair, device_id: &str, at: Timestamp) -> Grant {
+        let mut grant = Grant {
+            grant_id: "grant-1".to_owned(),
+            rule_id: "rule-1".to_owned(),
+            session_id: "sess-1".to_owned(),
+            device_id: device_id.to_owned(),
+            action_class: grdr_model::ActionClass::Exec,
+            target_pattern: "echo *".to_owned(),
+            scope: grdr_model::GrantScope::OneHour,
+            grade: grdr_model::ApprovalGrade::G2,
+            granted_at: at,
+            expires_at: at.checked_add(jiff::SignedDuration::from_secs(3_600)).ok(),
+            remaining_uses: None,
+            note: String::new(),
+            key_id: None,
+            signature: None,
+        };
+        fleet.sign_grant(&mut grant).expect("sign grant");
+        grant
+    }
+
+    fn killed(at: Timestamp) -> KillSwitchState {
+        KillSwitchState::Killed {
+            scope: KillScope::Organisation,
+            target_id: "org-default".to_owned(),
+            reason: "containment drill".to_owned(),
+            issued_at: at,
+        }
+    }
+
+    #[test]
+    fn checkin_rejects_unsigned_pack_or_grant_inside_signed_response() {
+        let (state, base) = private_state("sig");
         let mut guard = state.inner.lock().expect("lock");
-        let now = Timestamp::from_second(1_760_000_000).expect("ts");
-        let kp = SigningKeypair::generate().expect("keygen");
-        let trusted = [TrustedKeyInfo {
-            key_id: kp.key_id().to_string(),
-            public_key_b64: kp.public_key_b64(),
-        }];
-        let unsigned_pack = grdr_model::PolicyPack {
+        let now = Timestamp::from_second(NOW_S).expect("ts");
+        let chain = Chain::new(now);
+        let trusted = chain.pinned();
+        let mut resp = reply_for(&guard, now);
+        resp.packs = vec![PolicyPack {
             id: "pack.tampered".to_owned(),
             name: "Tampered".to_owned(),
             description: "missing sig".to_owned(),
@@ -292,260 +417,274 @@ mod tests {
             rules: Vec::new(),
             key_id: None,
             signature: None,
-        };
-        let resp = DeviceCheckinResponse {
-            device: Device {
-                id: guard.device_id.clone(),
-                hostname: guard.hostname.clone(),
-                os: "linux".to_string(),
-                arch: "x86_64".to_string(),
-                install_profile: InstallProfile::User,
-                daemon_version: "0.1.0".to_string(),
-                online: true,
-                hook_effective: true,
-                agents: Vec::new(),
-                mcp_servers: Vec::new(),
-                artifacts: Vec::new(),
-                user_id: None,
-                user_display: None,
-                last_seen: now,
-                public_key: None,
-            },
-            packs: vec![unsigned_pack],
-            grants: Vec::new(),
-            kill_switch: KillSwitchState::Inactive,
-            server_time: now,
-            trusted_keys: Vec::new(),
-        };
-        let canonical =
-            grdr_store_local::daemon_codecs::encode_checkin_response_json_for_test(&resp);
-        let sig = kp.sign_bytes("grdr.checkin.v1\0", &canonical);
-        assert!(apply_verified_checkin(&mut guard, &canonical, &trusted, &sig, now).is_err());
+        }];
+        let bytes = reply_json(&resp);
+        let sig = chain.sign(&bytes);
+        assert!(
+            apply_verified_checkin(&mut guard, &bytes, &trusted, &sig, &chain.cert_b64, now)
+                .is_err()
+        );
 
-        let mut signed_pack = resp.packs.first().cloned().expect("pack");
-        grdr_model::SigningKeypairExt::sign_pack(&kp, &mut signed_pack).expect("sign pack");
-        let signed_resp = DeviceCheckinResponse {
-            packs: vec![signed_pack],
-            ..resp
-        };
-        let ok_canonical =
-            grdr_store_local::daemon_codecs::encode_checkin_response_json_for_test(&signed_resp);
-        let ok_sig = kp.sign_bytes("grdr.checkin.v1\0", &ok_canonical);
-        assert!(apply_verified_checkin(&mut guard, &ok_canonical, &trusted, &ok_sig, now).is_ok());
+        resp.packs = vec![signed_pack(&chain.fleet)];
+        let ok_bytes = reply_json(&resp);
+        let ok_sig = chain.sign(&ok_bytes);
+        assert!(
+            apply_verified_checkin(
+                &mut guard,
+                &ok_bytes,
+                &trusted,
+                &ok_sig,
+                &chain.cert_b64,
+                now
+            )
+            .is_ok()
+        );
+        drop(guard);
         let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
     fn checkin_verifies_raw_bytes_device_id_and_freshness_and_omits_username() {
-        let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
-            ".grdr-uplink-unit-{}-{}",
-            std::process::id(),
-            uuid::Uuid::now_v7().simple()
-        ));
-        let _ = std::fs::remove_dir_all(&base);
-        let state =
-            DaemonState::initialize(base.join("data"), base.join("state"), InstallProfile::User)
-                .expect("init daemon state");
+        let (state, base) = private_state("unit");
         let mut guard = state.inner.lock().expect("lock");
         let req = build_checkin_request(&guard);
         assert!(req.user_id.is_none());
         assert!(req.user_display.is_none());
 
-        let now = Timestamp::from_second(1_760_000_000).expect("ts");
-        let resp = DeviceCheckinResponse {
-            device: Device {
-                id: guard.device_id.clone(),
-                hostname: guard.hostname.clone(),
-                os: "linux".to_string(),
-                arch: "x86_64".to_string(),
-                install_profile: InstallProfile::User,
-                daemon_version: "0.1.0".to_string(),
-                online: true,
-                hook_effective: true,
-                agents: Vec::new(),
-                mcp_servers: Vec::new(),
-                artifacts: Vec::new(),
-                user_id: None,
-                user_display: None,
-                last_seen: now,
-                public_key: None,
-            },
-            packs: Vec::new(),
-            grants: Vec::new(),
-            kill_switch: KillSwitchState::Inactive,
-            server_time: now,
-            trusted_keys: Vec::new(),
-        };
-        let canonical =
-            grdr_store_local::daemon_codecs::encode_checkin_response_json_for_test(&resp);
-        assert!(apply_verified_checkin(&mut guard, &canonical, &[], "AAAA", now).is_err());
-
-        let kp = SigningKeypair::generate().expect("keygen");
-        let sig = kp.sign_bytes("grdr.checkin.v1\0", &canonical);
-        let trusted = [TrustedKeyInfo {
-            key_id: kp.key_id().to_string(),
-            public_key_b64: kp.public_key_b64().to_string(),
-        }];
-        assert!(apply_verified_checkin(&mut guard, &canonical, &trusted, "bad-sig", now).is_err());
-        let stale_now = Timestamp::from_second(1_760_050_000).expect("stale ts");
-        assert!(apply_verified_checkin(&mut guard, &canonical, &trusted, &sig, stale_now).is_err());
-        assert!(apply_verified_checkin(&mut guard, &canonical, &trusted, &sig, now).is_ok());
-
-        // Monotonic server_time rejection against replay of older server_time.
-        let older = Timestamp::from_second(1_759_999_990).expect("older ts");
-        let old_resp = DeviceCheckinResponse {
-            server_time: older,
-            ..resp
-        };
-        let old_canonical =
-            grdr_store_local::daemon_codecs::encode_checkin_response_json_for_test(&old_resp);
-        let old_sig = kp.sign_bytes("grdr.checkin.v1\0", &old_canonical);
+        let now = Timestamp::from_second(NOW_S).expect("ts");
+        let chain = Chain::new(now);
+        let trusted = chain.pinned();
+        let resp = reply_for(&guard, now);
+        let bytes = reply_json(&resp);
+        let sig = chain.sign(&bytes);
+        let cert = &chain.cert_b64;
+        assert!(apply_verified_checkin(&mut guard, &bytes, &[], &sig, cert, now).is_err());
         assert!(
-            apply_verified_checkin(&mut guard, &old_canonical, &trusted, &old_sig, now).is_err()
+            apply_verified_checkin(&mut guard, &bytes, &trusted, "bad-sig", cert, now).is_err()
         );
+        assert!(apply_verified_checkin(&mut guard, &bytes, &trusted, &sig, "", now).is_err());
 
-        let _ = DiscoveryReport {
-            device_name: String::new(),
-            os: String::new(),
-            arch: String::new(),
-            install_profile: InstallProfile::User,
-            agents: Vec::new(),
-            mcp_servers: Vec::new(),
-            artifacts: Vec::new(),
-            scanned_paths: Vec::new(),
-            warnings: Vec::new(),
-            scanned_at: now,
-        };
+        let max_skew_s = i64::try_from(embedded_limits().expect("limits").checkin_reply_max_skew_s)
+            .expect("skew fits");
+        let stale_now = Timestamp::from_second(NOW_S.saturating_add(max_skew_s).saturating_add(1))
+            .expect("stale ts");
+        assert!(
+            apply_verified_checkin(&mut guard, &bytes, &trusted, &sig, cert, stale_now).is_err()
+        );
+        let edge_now = Timestamp::from_second(NOW_S.saturating_add(max_skew_s)).expect("edge ts");
+        assert!(apply_verified_checkin(&mut guard, &bytes, &trusted, &sig, cert, edge_now).is_ok());
+
+        let older = Timestamp::from_second(NOW_S.saturating_sub(10)).expect("older ts");
+        let old_bytes = reply_json(&reply_for(&guard, older));
+        let old_sig = chain.sign(&old_bytes);
+        assert!(
+            apply_verified_checkin(&mut guard, &old_bytes, &trusted, &old_sig, cert, now).is_err()
+        );
+        drop(guard);
         let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
-    fn connect_checkin_stays_connected_across_ticks_and_blocks_unauthenticated_tofu() {
-        let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
-            ".grdr-uplink-connect-tofu-{}-{}",
-            std::process::id(),
-            uuid::Uuid::now_v7().simple()
-        ));
-        let _ = std::fs::remove_dir_all(&base);
-        let init_res =
-            DaemonState::initialize(base.join("data"), base.join("state"), InstallProfile::User);
-        assert!(
-            init_res.is_ok(),
-            "init daemon state: {:?}",
-            init_res.as_ref().err()
-        );
-        let Ok(state) = init_res else {
-            return;
-        };
-        let (device_id, hostname) = match state.inner.lock() {
-            Ok(guard) => (guard.device_id.clone(), guard.hostname.clone()),
-            Err(_) => {
-                let _ = std::fs::remove_dir_all(&base);
-                return;
-            }
-        };
-
-        let server_kp_res = SigningKeypair::generate();
-        assert!(server_kp_res.is_ok(), "keygen");
-        let Ok(server_kp) = server_kp_res else {
-            let _ = std::fs::remove_dir_all(&base);
-            return;
-        };
-        let server_trusted = TrustedKeyInfo {
-            key_id: server_kp.key_id().to_string(),
-            public_key_b64: server_kp.public_key_b64(),
-        };
-        let t1 = jiff::Timestamp::now();
-        let tick1_resp = DeviceCheckinResponse {
-            device: Device {
-                id: device_id.clone(),
-                hostname: hostname.clone(),
-                os: "linux".to_string(),
-                arch: "x86_64".to_string(),
-                install_profile: InstallProfile::User,
-                daemon_version: "0.1.0".to_string(),
-                online: true,
-                hook_effective: true,
-                agents: Vec::new(),
-                mcp_servers: Vec::new(),
-                artifacts: Vec::new(),
-                user_id: None,
-                user_display: None,
-                last_seen: t1,
-                public_key: None,
-            },
-            packs: Vec::new(),
-            grants: Vec::new(),
-            kill_switch: KillSwitchState::Inactive,
-            server_time: t1,
-            trusted_keys: vec![server_trusted.clone()],
-        };
-        let tick1_json =
-            grdr_store_local::daemon_codecs::encode_checkin_response_json_for_test(&tick1_resp);
-        let r1 = apply_checkin_reply(
-            &state,
-            "https://connect.guardrailshq.example",
-            &tick1_json,
-            "",
-        );
-        assert!(
-            r1.is_ok(),
-            "tick 1 Connect checkin must succeed even with non-empty server trusted_keys: {r1:?}"
-        );
-        if let Ok(guard) = state.inner.lock() {
-            assert!(
-                guard.trusted_keys.is_empty(),
-                "unauthenticated Connect checkin must never TOFU-pin resp.trusted_keys"
-            );
-            assert!(matches!(guard.uplink, UplinkState::Connected { .. }));
-        }
-
-        // Tick 2 must remain Connected rather than failing closed on unsigned JSON.
-        let r2 = apply_checkin_reply(
-            &state,
-            "https://connect.guardrailshq.example",
-            &tick1_json,
-            "",
-        );
-        assert!(
-            r2.is_ok(),
-            "tick 2 Connect checkin must remain Connected: {r2:?}"
-        );
-        if let Ok(guard) = state.inner.lock() {
+    fn unpinned_device_refuses_every_reply_and_applies_nothing() {
+        let (state, base) = private_state("unpinned");
+        let now = Timestamp::now();
+        let chain = Chain::new(now);
+        let (bytes, sig) = {
+            let guard = state.inner.lock().expect("lock");
             assert!(guard.trusted_keys.is_empty());
-            assert!(matches!(guard.uplink, UplinkState::Connected { .. }));
+            let mut resp = reply_for(&guard, now);
+            resp.kill_switch = killed(now);
+            let bytes = reply_json(&resp);
+            let sig = chain.sign(&bytes);
+            (bytes, sig)
+        };
+
+        let err = apply_checkin_reply(
+            &state,
+            "https://fleet.example.test",
+            &bytes,
+            &sig,
+            &chain.cert_b64,
+        )
+        .expect_err("a device with no pinned key refuses the reply");
+        assert!(err.contains("GRDR-WIRE-0006"), "{err}");
+        let guard = state.inner.lock().expect("lock");
+        assert_eq!(guard.kill_switch, KillSwitchState::Inactive);
+        assert!(
+            matches!(&guard.uplink, UplinkState::Degraded { reason } if reason.contains("GRDR-WIRE-0006"))
+        );
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn pinned_state(label: &str, chain: &Chain) -> (DaemonState, std::path::PathBuf) {
+        let (state, base) = private_state(label);
+        state.inner.lock().expect("lock").trusted_keys = chain.pinned();
+        (state, base)
+    }
+
+    fn full_reply(state: &DaemonState, chain: &Chain, at: Timestamp) -> DeviceCheckinResponse {
+        let guard = state.inner.lock().expect("lock");
+        let mut reply = reply_for(&guard, at);
+        reply.packs = vec![signed_pack(&chain.fleet)];
+        reply.grants = vec![signed_grant(&chain.fleet, &guard.device_id, at)];
+        reply.kill_switch = killed(at);
+        reply.trusted_keys = chain.pinned();
+        reply
+    }
+
+    #[test]
+    fn signed_reply_is_applied_and_state_matches_the_reply() {
+        let now = Timestamp::now();
+        let chain = Chain::new(now);
+        let (state, base) = pinned_state("accept", &chain);
+        let reply = full_reply(&state, &chain, now);
+        let bytes = reply_json(&reply);
+        let sig = chain.sign(&bytes);
+
+        apply_checkin_reply(
+            &state,
+            "https://fleet.example.test",
+            &bytes,
+            &sig,
+            &chain.cert_b64,
+        )
+        .expect("reply certified back to the pinned key is accepted");
+
+        let guard = state.inner.lock().expect("lock");
+        assert_eq!(guard.packs, reply.packs);
+        assert_eq!(guard.grants, reply.grants);
+        assert_eq!(guard.kill_switch, reply.kill_switch);
+        assert_eq!(guard.trusted_keys, reply.trusted_keys);
+        assert!(matches!(guard.uplink, UplinkState::Connected { .. }));
+        let persisted = guard
+            .local_store
+            .load_snapshot()
+            .expect("snapshot")
+            .expect("snapshot exists");
+        assert_eq!(persisted.last_checkin_server_s, Some(now.as_second()));
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn server_time_persisted_in_the_snapshot_blocks_a_replay_after_restart() {
+        let now = Timestamp::now();
+        let chain = Chain::new(now);
+        let (state, base) = pinned_state("restart", &chain);
+        let bytes = reply_json(&full_reply(&state, &chain, now));
+        apply_checkin_reply(
+            &state,
+            "https://fleet.example.test",
+            &bytes,
+            &chain.sign(&bytes),
+            &chain.cert_b64,
+        )
+        .expect("first reply accepted");
+        drop(state);
+
+        let reopened =
+            DaemonState::initialize(base.join("data"), base.join("state"), InstallProfile::User)
+                .expect("reopen daemon state");
+        assert_eq!(
+            reopened.inner.lock().expect("lock").last_checkin_server_s,
+            Some(now.as_second())
+        );
+        let earlier = Timestamp::from_second(now.as_second().saturating_sub(5)).expect("earlier");
+        let replayed = reply_json(&full_reply(&reopened, &chain, earlier));
+        let err = apply_checkin_reply(
+            &reopened,
+            "https://fleet.example.test",
+            &replayed,
+            &chain.sign(&replayed),
+            &chain.cert_b64,
+        )
+        .expect_err("an older reply is refused after a restart");
+        assert!(err.contains("regressed"), "{err}");
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn tampered_or_unpinned_reply_is_refused_with_a_coded_status_and_reported_next() {
+        let now = Timestamp::now();
+        let chain = Chain::new(now);
+        let stranger = Chain::new(now);
+        let (state, base) = pinned_state("refuse", &chain);
+        let bytes = reply_json(&full_reply(&state, &chain, now));
+        let sig = chain.sign(&bytes);
+        let mut tampered = bytes.clone();
+        let last = tampered.last_mut().expect("non-empty reply");
+        *last ^= 1;
+        let stranger_sig = stranger.sign(&bytes);
+
+        for (label, body, signature, cert) in [
+            ("one changed byte", &tampered, &sig, &chain.cert_b64),
+            (
+                "unpinned fleet key",
+                &bytes,
+                &stranger_sig,
+                &stranger.cert_b64,
+            ),
+        ] {
+            let err =
+                apply_checkin_reply(&state, "https://fleet.example.test", body, signature, cert)
+                    .expect_err(label);
+            assert!(err.contains("GRDR-WIRE-0006"), "{label}: {err}");
+            let guard = state.inner.lock().expect("lock");
+            assert!(
+                matches!(&guard.uplink, UplinkState::Degraded { reason } if reason.contains("GRDR-WIRE-0006")),
+                "{label}: refusal must be recorded in daemon status"
+            );
+            assert!(guard.packs.is_empty() && guard.grants.is_empty(), "{label}");
+            assert_eq!(guard.kill_switch, KillSwitchState::Inactive, "{label}");
+            let reported = build_checkin_request(&guard).last_refusal;
+            assert_eq!(
+                reported.as_ref().map(|r| r.code.as_str()),
+                Some("GRDR-WIRE-0006"),
+                "{label}: the next check-in carries the refusal"
+            );
         }
 
-        // Unsigned Connect payload carrying a pack signed only by its self-asserted key must fail closed.
-        let mut unpinned_pack = grdr_model::PolicyPack {
-            id: "pack.unpinned".to_owned(),
-            name: "Unpinned".to_owned(),
-            description: "tofu pack".to_owned(),
-            version: "1.0.0".to_owned(),
-            channel: "test".to_owned(),
-            rules: Vec::new(),
-            key_id: None,
-            signature: None,
-        };
-        let sign_res = grdr_model::SigningKeypairExt::sign_pack(&server_kp, &mut unpinned_pack);
-        assert!(sign_res.is_ok(), "sign pack");
-        let injected_resp = DeviceCheckinResponse {
-            packs: vec![unpinned_pack],
-            trusted_keys: vec![server_trusted],
-            ..tick1_resp
-        };
-        let injected_json =
-            grdr_store_local::daemon_codecs::encode_checkin_response_json_for_test(&injected_resp);
-        let r_inj = apply_checkin_reply(
+        apply_checkin_reply(
             &state,
-            "https://connect.guardrailshq.example",
-            &injected_json,
-            "",
+            "https://fleet.example.test",
+            &bytes,
+            &sig,
+            &chain.cert_b64,
+        )
+        .expect("a good reply is accepted afterwards");
+        assert_eq!(
+            build_checkin_request(&state.inner.lock().expect("lock")).last_refusal,
+            None
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn worker_refusals_are_recorded_by_code_and_other_failures_are_not() {
+        let (state, base) = private_state("worker");
+        record_worker_refusal(
+            &state,
+            "[GRDR-UPLINK-0013] transport execution failed: timeout",
+        );
+        assert_eq!(
+            build_checkin_request(&state.inner.lock().expect("lock")).last_refusal,
+            None
+        );
+        record_worker_refusal(
+            &state,
+            "[GRDR-UPLINK-0006] server ack failed: key \"<b>x</b>\"",
+        );
+        let guard = state.inner.lock().expect("lock");
+        assert_eq!(
+            build_checkin_request(&guard).last_refusal.map(|r| r.code),
+            Some("GRDR-UPLINK-0006".to_owned())
         );
         assert!(
-            r_inj.is_err(),
-            "unpinned Connect checkin must reject packs signed only by unauthenticated resp.trusted_keys"
+            matches!(&guard.uplink, UplinkState::Degraded { reason } if !reason.contains("<b>"))
         );
+        drop(guard);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

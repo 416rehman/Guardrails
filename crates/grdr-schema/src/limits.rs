@@ -137,6 +137,13 @@ fn parse_uplink(sections: &SectionMap<'_>) -> Result<UplinkLimits, LimitsError> 
             destructive_cmds_per_10m_max: req_u32(sections, s, "destructive_cmds_per_10m_max")?,
             offline_renewal_days: req_u32(sections, s, "offline_renewal_days")?,
             fleet_response_key_hours: req_u32(sections, s, "fleet_response_key_hours")?,
+            fleet_response_signature_ttl_s: req_u64(sections, s, "fleet_response_signature_ttl_s")?,
+            fleet_response_signature_max_ttl_s: req_u64(
+                sections,
+                s,
+                "fleet_response_signature_max_ttl_s",
+            )?,
+            checkin_reply_max_skew_s: req_u64(sections, s, "checkin_reply_max_skew_s")?,
         },
     })
 }
