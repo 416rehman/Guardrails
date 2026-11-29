@@ -113,7 +113,15 @@ fn os_root_certificates() -> Result<Vec<CertificateDer<'static>>, ProxyError> {
                 .into(),
         ));
     }
-    Ok(loaded.certs)
+    Ok(in_stable_order(loaded.certs))
+}
+
+/// The platform may list its roots in a different order on every call, and the bundle's file name
+/// comes from its content, so the same roots must always render the same bytes.
+fn in_stable_order(mut certs: Vec<CertificateDer<'static>>) -> Vec<CertificateDer<'static>> {
+    certs.sort_by(|a, b| a.as_ref().cmp(b.as_ref()));
+    certs.dedup_by(|a, b| a.as_ref() == b.as_ref());
+    certs
 }
 
 fn render_pem_bundle<'a>(certs: impl Iterator<Item = &'a CertificateDer<'a>>) -> String {
@@ -306,6 +314,19 @@ mod tests {
             EphemeralMitmCa::generate(Profile::Protected, &manifest, 1_760_000_000).unwrap();
         let after_restart = export_trust_bundle(&restarted, &names(&manifest), &dir).unwrap();
         assert_ne!(after_restart.path, bundle.path, "a new CA gets a new path");
+    }
+
+    #[test]
+    fn the_same_roots_render_the_same_bundle_in_any_order() {
+        let cert = |bytes: &[u8]| CertificateDer::from(bytes.to_vec());
+        let forward = in_stable_order(vec![cert(b"c"), cert(b"a"), cert(b"b"), cert(b"a")]);
+        let backward = in_stable_order(vec![cert(b"b"), cert(b"a"), cert(b"c")]);
+        assert_eq!(forward, backward);
+        assert_eq!(forward.len(), 3);
+        assert_eq!(
+            render_pem_bundle(forward.iter()),
+            render_pem_bundle(backward.iter())
+        );
     }
 
     #[test]
