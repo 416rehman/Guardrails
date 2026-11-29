@@ -156,8 +156,8 @@ pub async fn resolve_pinned_url(
             let timeout = Duration::from_millis(policy.timeout_ms.max(100));
             let addrs = tokio::time::timeout(timeout, tokio::net::lookup_host((domain, port)))
                 .await
-                .map_err(|_| IntegrationError::EgressDenied("DNS lookup timed out".to_owned()))?
-                .map_err(|e| IntegrationError::EgressDenied(format!("DNS lookup failed: {e}")))?;
+                .map_err(|_| IntegrationError::Transient("DNS lookup timed out".to_owned()))?
+                .map_err(|e| IntegrationError::Transient(format!("DNS lookup failed: {e}")))?;
             addrs.collect()
         }
         None => {
@@ -167,6 +167,15 @@ pub async fn resolve_pinned_url(
         }
     };
     validate_ip_addrs(&resolved, policy.allow_private_ranges)?;
+    if url.scheme() == "http"
+        && !resolved
+            .iter()
+            .all(|addr| is_private_or_reserved_ip(addr.ip()))
+    {
+        return Err(IntegrationError::EgressDenied(
+            "plain http is only allowed to private or loopback addresses".to_owned(),
+        ));
+    }
 
     Ok(PinnedHttpTarget {
         url,
@@ -181,7 +190,7 @@ pub fn build_pinned_client(
     policy: &HttpTransportPolicy,
 ) -> Result<Client, IntegrationError> {
     let mut builder = Client::builder()
-        .https_only(!policy.allow_private_ranges)
+        .https_only(target.url.scheme() != "http")
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_millis(policy.timeout_ms.max(100)));
@@ -192,6 +201,16 @@ pub fn build_pinned_client(
     builder
         .build()
         .map_err(|e| IntegrationError::EgressDenied(format!("pinned client build failed: {e}")))
+}
+
+fn classify_send_error(err: reqwest::Error) -> IntegrationError {
+    let transient = err.is_connect() || err.is_timeout() || err.is_request() || err.is_body();
+    let detail = err.without_url().to_string();
+    if transient {
+        IntegrationError::Transient(format!("HTTP send failed: {detail}"))
+    } else {
+        IntegrationError::EgressDenied(format!("HTTP send failed: {detail}"))
+    }
 }
 
 pub async fn execute_pinned_http(
@@ -228,7 +247,7 @@ pub async fn execute_pinned_http(
         .body(req.body.clone())
         .send()
         .await
-        .map_err(|e| IntegrationError::EgressDenied(format!("HTTP send failed: {e}")))?;
+        .map_err(classify_send_error)?;
 
     let http_status = resp.status().as_u16();
     if (300..400).contains(&http_status) {

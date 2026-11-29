@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 
 use grdr_integrations::IntegrationError;
 use grdr_integrations::outbox::{
-    CircuitState, DeliveryOutcome as IntDeliveryOutcome, ExportEnvelope, ExportStream, OutboxQueue,
+    Admission, CircuitState, DeliveryOutcome as IntDeliveryOutcome, ExportEnvelope, ExportStream,
+    OutboxLimits, OutboxQueue,
 };
 use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
@@ -16,9 +17,10 @@ use zeroize::Zeroize;
 
 use super::dispatch::{
     DeadLetterEntry, DestinationRuntimeSnapshot, OutboxDestinationSpec, OutboxDrainSummary,
-    StoredOutboxJob, empty_snapshot, ensure_dest_queue,
+    StoredOutboxJob, empty_snapshot, ensure_dest_queue, ensure_dest_queue_with_limits,
 };
 use super::store::OutboxStore;
+use super::tuning::tuning;
 
 pub(crate) type ActiveTarget = (
     OrgId,
@@ -82,15 +84,27 @@ pub(crate) fn ensure_queue_item(
         replay: false,
         record: json!({ "job_id": job_id }),
     };
-    queue.enqueue(env, now).map_err(map_int_err)?;
+    queue.enqueue(env).map_err(map_int_err)?;
     Ok(())
 }
 
 impl OutboxEngineState {
-    pub(crate) fn hydrate_from_store(
+    pub(crate) fn load_from_store(
         store: &OutboxStore,
         cutoff_secs: i64,
         now: Timestamp,
+    ) -> Result<Self, CodedError> {
+        Self::load_with_limits(store, cutoff_secs, now, tuning()?.queue_limits())
+    }
+
+    /// Rebuilds the in-memory view from the store. A destination whose backlog is larger than
+    /// its queue is not a reason to stop the server: the surplus jobs stay in the journal and
+    /// are admitted when room frees up.
+    pub(crate) fn load_with_limits(
+        store: &OutboxStore,
+        cutoff_secs: i64,
+        now: Timestamp,
+        limits: OutboxLimits,
     ) -> Result<Self, CodedError> {
         let mut orgs: BTreeMap<OrgId, OrgOutboxState> = BTreeMap::new();
         for (org_id, spec) in store.load_destinations()? {
@@ -122,15 +136,23 @@ impl OutboxEngineState {
                 .copied()
                 .unwrap_or(0);
             let qkey = queue_key_for(&job.destination_id, &job.dedup_key, epoch);
-            let queue = ensure_dest_queue(&mut org_state.queues, &job.destination_id);
-            ensure_queue_item(
+            let queue =
+                ensure_dest_queue_with_limits(&mut org_state.queues, &job.destination_id, limits)?;
+            if let Err(err) = ensure_queue_item(
                 queue,
                 &qkey,
                 &job.dedup_key,
                 org_id.as_str(),
                 &job.item_id,
                 now,
-            )?;
+            ) {
+                tracing::error!(
+                    code = %err.code,
+                    destination = %job.destination_id,
+                    "outbox backlog exceeds the destination queue; surplus job stays in the journal"
+                );
+                continue;
+            }
             org_state.pending_jobs.insert(job.item_id.clone(), job);
         }
         Ok(Self { orgs })
@@ -184,22 +206,40 @@ impl OutboxEngineState {
             .copied()
             .unwrap_or(0);
         let qkey = queue_key_for(dest_id, &job.dedup_key, epoch);
-        let queue = ensure_dest_queue(&mut org_state.queues, dest_id);
-        ensure_queue_item(
+        let queue = ensure_dest_queue(&mut org_state.queues, dest_id)?;
+        if let Err(err) = ensure_queue_item(
             queue,
             &qkey,
             &job.dedup_key,
             org_id.as_str(),
             &job.item_id,
             now,
-        )?;
-        match queue.poll_dispatchable(now) {
-            Ok(_) => Ok(None),
+        ) {
+            tracing::error!(code = %err.code, destination = dest_id, "destination queue is full; job waits");
+            org_state.last_errors.insert(
+                dest_id.to_owned(),
+                "destination queue is full; waiting for room".to_owned(),
+            );
+            return Ok(Some(
+                now.as_millisecond()
+                    .saturating_add(tuning()?.worker_interval_ms_i64()),
+            ));
+        }
+        let queue = ensure_dest_queue(&mut org_state.queues, dest_id)?;
+        match queue.admit(&qkey, now) {
+            Ok(Admission::Dispatch) => Ok(None),
+            Ok(Admission::Defer) => Ok(Some(
+                now.as_millisecond()
+                    .saturating_add(tuning()?.worker_interval_ms_i64()),
+            )),
             Err(IntegrationError::CircuitOpen { .. }) => match queue.circuit_state() {
                 CircuitState::Open { retry_after_at, .. } => {
                     Ok(Some(retry_after_at.as_millisecond()))
                 }
-                _ => Ok(Some(now.as_millisecond().saturating_add(60_000))),
+                _ => Ok(Some(
+                    now.as_millisecond()
+                        .saturating_add(tuning()?.open_cooldown_ms()),
+                )),
             },
             Err(err) => Err(map_int_err(err)),
         }
@@ -226,9 +266,12 @@ impl OutboxEngineState {
             .copied()
             .unwrap_or(0);
         let qkey = queue_key_for(dest_id, &job.dedup_key, epoch);
-        ensure_dest_queue(&mut org_state.queues, dest_id)
+        let queue = ensure_dest_queue(&mut org_state.queues, dest_id)?;
+        queue
             .record_delivery(&qkey, IntDeliveryOutcome::Success, now)
-            .map_err(map_int_err)
+            .map_err(map_int_err)?;
+        queue.prune_finished();
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -238,8 +281,6 @@ impl OutboxEngineState {
         job: &StoredOutboxJob,
         dest_id: &str,
         next_job_id: String,
-        next_ms: i64,
-        retry_after_secs: Option<u64>,
         reason: String,
         now: Timestamp,
         summary: &mut OutboxDrainSummary,
@@ -251,11 +292,10 @@ impl OutboxEngineState {
             .copied()
             .unwrap_or(0);
         let qkey = queue_key_for(dest_id, &job.dedup_key, epoch);
-        ensure_dest_queue(&mut org_state.queues, dest_id)
+        ensure_dest_queue(&mut org_state.queues, dest_id)?
             .record_delivery(
                 &qkey,
                 IntDeliveryOutcome::RetryableFailure {
-                    retry_after_secs: i64::try_from(retry_after_secs.unwrap_or(5)).ok(),
                     reason: reason.clone(),
                 },
                 now,
@@ -265,10 +305,51 @@ impl OutboxEngineState {
         org_state.pending_jobs.remove(&job.item_id);
         let mut next_stored = job.clone();
         next_stored.item_id = next_job_id.clone();
-        next_stored.next_attempt_at_secs = next_ms / 1_000;
         org_state.pending_jobs.insert(next_job_id, next_stored);
         summary.retried = summary.retried.saturating_add(1);
         Ok(())
+    }
+
+    pub(crate) fn route_fingerprint(&self, org_id: &OrgId, dest_id: &str) -> String {
+        self.orgs
+            .get(org_id)
+            .and_then(|org| org.destinations.get(dest_id))
+            .map(OutboxDestinationSpec::route_fingerprint)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn record_last_error(&mut self, org_id: &OrgId, dest_id: &str, reason: String) {
+        self.orgs
+            .entry(org_id.clone())
+            .or_default()
+            .last_errors
+            .insert(dest_id.to_owned(), reason);
+    }
+
+    /// Gives back a half-open probe that was admitted but not sent.
+    pub(crate) fn release_probe(&mut self, org_id: &OrgId, dest_id: &str) {
+        if let Some(queue) = self
+            .orgs
+            .get_mut(org_id)
+            .and_then(|org| org.queues.get_mut(dest_id))
+        {
+            queue.release_probe();
+        }
+    }
+
+    pub(crate) fn record_deferral(
+        &mut self,
+        org_id: &OrgId,
+        job: &StoredOutboxJob,
+        next_job_id: String,
+        attempts: u32,
+    ) {
+        let org_state = self.orgs.entry(org_id.clone()).or_default();
+        org_state.pending_jobs.remove(&job.item_id);
+        let mut next_stored = job.clone();
+        next_stored.item_id = next_job_id.clone();
+        next_stored.attempts = attempts;
+        org_state.pending_jobs.insert(next_job_id, next_stored);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -290,16 +371,20 @@ impl OutboxEngineState {
             .copied()
             .unwrap_or(0);
         let qkey = queue_key_for(dest_id, &job.dedup_key, epoch);
-        ensure_dest_queue(&mut org_state.queues, dest_id)
-            .record_delivery(
-                &qkey,
-                IntDeliveryOutcome::NonRetryableFailure {
-                    status_code,
-                    reason: entry.reason.clone(),
-                },
-                now,
-            )
-            .map_err(map_int_err)?;
+        let queue = ensure_dest_queue(&mut org_state.queues, dest_id)?;
+        if queue.item(&qkey).is_some() {
+            queue
+                .record_delivery(
+                    &qkey,
+                    IntDeliveryOutcome::NonRetryableFailure {
+                        status_code,
+                        reason: entry.reason.clone(),
+                    },
+                    now,
+                )
+                .map_err(map_int_err)?;
+            queue.prune_finished();
+        }
         org_state
             .last_errors
             .insert(dest_id.to_owned(), entry.reason.clone());

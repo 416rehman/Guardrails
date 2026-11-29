@@ -948,6 +948,7 @@ dependencies = [
 name = "grdr-comply"
 version = "0.1.0"
 dependencies = [
+ "grdr-core",
  "grdr-crypto",
  "grdr-model",
  "grdr-schema",
@@ -1081,6 +1082,7 @@ dependencies = [
  "base64",
  "grdr-crypto",
  "grdr-model",
+ "grdr-schema",
  "jiff 1.0.3",
  "libc",
  "regex",
@@ -1267,7 +1269,6 @@ dependencies = [
  "grdr-model",
  "libc",
  "serde",
- "serde_json",
  "thiserror",
  "windows-sys 0.61.2",
 ]

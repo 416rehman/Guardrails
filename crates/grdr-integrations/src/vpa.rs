@@ -2,15 +2,14 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_core::policy::{
-    ContextField, CryptoEntropy, Engine, EngineInput, EngineOutput, RequestBuildOptions,
-    VerifiedBundle,
+    CompileOptions, ContextField, CryptoEntropy, Engine, EngineInput, EngineOutput,
+    RequestBuildOptions, VerifiedBundle, compile_packs_with_options,
 };
-use grdr_crypto::{SigningKeypair, fill_random, sha256_hex};
+use grdr_crypto::{fill_random, sha256_hex};
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, AssuranceLevel, AssuranceRecord, ControlPoint,
-    ControlStrength, DecisionReceipt, IdentityMode, InstallProfile, OnFailure, PolicyPack,
-    SignatureStatus, SigningKeypairExt, TamperGrade, TrustedKeyInfo, Verdict, Visibility,
-    verify_pack,
+    ControlStrength, DecisionReceipt, IdentityMode, InstallProfile, KillSwitchState, OnFailure,
+    PolicyPack, SignatureStatus, TamperGrade, TrustedKeyInfo, Verdict, Visibility, verify_pack,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -24,6 +23,8 @@ use crate::vpa_auth::{
 };
 
 const MAX_ANTHROPIC_REASON_CHARS: usize = 500;
+const VPA_SESSION_ID: &str = "vpa-stateless";
+const VPA_DEVICE_ID: &str = "vpa-callout";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VpaEvalResult {
@@ -88,10 +89,6 @@ pub fn evaluate_stateless_only(
             "VPA evaluation requires at least one trusted pack key".to_owned(),
         ));
     }
-    let mut bundle_keys = trusted_keys.to_vec();
-    let mut ephemeral_signer: Option<SigningKeypair> = None;
-    let mut stateless_packs = Vec::with_capacity(packs.len());
-
     for pack in packs {
         if verify_pack(pack, trusted_keys) != SignatureStatus::Verified {
             return Err(IntegrationError::InvalidManifest(format!(
@@ -99,30 +96,24 @@ pub fn evaluate_stateless_only(
                 pack.id
             )));
         }
-        let mut copy = pack.clone();
-        let before = copy.rules.len();
-        copy.rules
-            .retain(|r| !is_stateful_rule(r.cedar.as_deref(), &r.id));
-        if copy.rules.len() != before {
-            let signer = match &ephemeral_signer {
-                Some(s) => s,
-                None => {
-                    let s = SigningKeypair::generate().map_err(|e| {
-                        IntegrationError::OutboxState(format!("VPA ephemeral signer failed: {e}"))
-                    })?;
-                    bundle_keys.push(s.public_info());
-                    ephemeral_signer = Some(s);
-                    ephemeral_signer.as_ref().ok_or_else(|| {
-                        IntegrationError::OutboxState("VPA ephemeral signer missing".to_owned())
-                    })?
-                }
-            };
-            signer.sign_pack(&mut copy).map_err(|e| {
-                IntegrationError::OutboxState(format!("VPA derived pack signing failed: {e}"))
-            })?;
-        }
-        stateless_packs.push(copy);
     }
+    let compiled = compile_packs_with_options(
+        packs,
+        &KillSwitchState::Inactive,
+        VPA_SESSION_ID,
+        VPA_DEVICE_ID,
+        &CompileOptions::default(),
+        now,
+    )
+    .map_err(|e| IntegrationError::InvalidManifest(format!("VPA pack compile: {e}")))?;
+    if let Some(stateful) = compiled.active_rules.iter().find(|m| !m.stateless) {
+        return Err(IntegrationError::InvalidManifest(format!(
+            "VPA rule `{}` reads session state and cannot be evaluated statelessly",
+            stateful.rule_id
+        )));
+    }
+    let stateless_packs = packs.to_vec();
+    let bundle_keys = trusted_keys.to_vec();
 
     let bundle_hash = VerifiedBundle::compute_bundle_hash(
         &stateless_packs,
@@ -402,18 +393,6 @@ fn build_vpa_eval_result(
         stateless_only_enforced: true,
         pseudonymised_actor,
     }
-}
-
-fn is_stateful_rule(cedar: Option<&str>, rule_id: &str) -> bool {
-    if rule_id.contains("session") {
-        return true;
-    }
-    cedar.is_some_and(|src| {
-        src.contains("session_labels")
-            || src.contains("session.")
-            || src.contains("approval_streak")
-            || src.contains("taint")
-    })
 }
 
 fn map_claude_tool_to_action_class(tool_name: &str) -> ActionClass {

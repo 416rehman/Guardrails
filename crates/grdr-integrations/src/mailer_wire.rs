@@ -12,7 +12,7 @@ use grdr_crypto::{encode_lower_hex, fill_random};
 use rustls::ClientConfig;
 use rustls_pki_types::ServerName;
 use rustls_platform_verifier::BuilderVerifierExt;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use zeroize::Zeroize;
@@ -21,7 +21,7 @@ use crate::IntegrationError;
 use crate::mailer::{MailMessage, SmtpAuthMode, SmtpSmartHostConfig, SmtpTlsMode};
 use crate::transport::validate_ip_addrs;
 
-const MAX_SMTP_LINE_BYTES: usize = 4096;
+const MAX_SMTP_LINE_BYTES: u64 = 4096;
 const SMTP_IO_TIMEOUT_MS: u64 = 10_000;
 const MAX_SMTP_CONTINUATION_LINES: usize = 32;
 
@@ -63,8 +63,8 @@ pub(crate) async fn deliver_smtp_wire(
         tokio::net::lookup_host((config.host.as_str(), config.port)),
     )
     .await
-    .map_err(|_| IntegrationError::OutboxState("SMTP DNS lookup timed out".to_owned()))?
-    .map_err(|e| IntegrationError::OutboxState(format!("SMTP DNS lookup failed: {e}")))?
+    .map_err(|_| IntegrationError::Transient("SMTP DNS lookup timed out".to_owned()))?
+    .map_err(|e| IntegrationError::Transient(format!("SMTP DNS lookup failed: {e}")))?
     .collect();
     validate_ip_addrs(&resolved, config.allow_private_ranges)?;
     let addr = *resolved
@@ -73,8 +73,8 @@ pub(crate) async fn deliver_smtp_wire(
 
     let tcp = tokio::time::timeout(timeout, TcpStream::connect(addr))
         .await
-        .map_err(|_| IntegrationError::OutboxState("SMTP TCP connect timed out".to_owned()))?
-        .map_err(|e| IntegrationError::OutboxState(format!("SMTP TCP connect failed: {e}")))?;
+        .map_err(|_| IntegrationError::Transient("SMTP TCP connect timed out".to_owned()))?
+        .map_err(|e| IntegrationError::Transient(format!("SMTP TCP connect failed: {e}")))?;
 
     match config.tls {
         SmtpTlsMode::ImplicitTls => {
@@ -147,8 +147,8 @@ async fn upgrade_tls(
     })?;
     tokio::time::timeout(timeout, connector.connect(server_name, stream))
         .await
-        .map_err(|_| IntegrationError::OutboxState("SMTP TLS handshake timed out".to_owned()))?
-        .map_err(|e| IntegrationError::OutboxState(format!("SMTP TLS handshake failed: {e}")))
+        .map_err(|_| IntegrationError::Transient("SMTP TLS handshake timed out".to_owned()))?
+        .map_err(|e| IntegrationError::Transient(format!("SMTP TLS handshake failed: {e}")))
 }
 
 async fn run_smtp_session<S>(
@@ -250,12 +250,12 @@ where
 {
     tokio::time::timeout(timeout, reader.get_mut().write_all(cmd.as_bytes()))
         .await
-        .map_err(|_| IntegrationError::OutboxState("SMTP write timed out".to_owned()))?
-        .map_err(|e| IntegrationError::OutboxState(format!("SMTP write failed: {e}")))?;
+        .map_err(|_| IntegrationError::Transient("SMTP write timed out".to_owned()))?
+        .map_err(|e| IntegrationError::Transient(format!("SMTP write failed: {e}")))?;
     tokio::time::timeout(timeout, reader.get_mut().flush())
         .await
-        .map_err(|_| IntegrationError::OutboxState("SMTP flush timed out".to_owned()))?
-        .map_err(|e| IntegrationError::OutboxState(format!("SMTP flush failed: {e}")))
+        .map_err(|_| IntegrationError::Transient("SMTP flush timed out".to_owned()))?
+        .map_err(|e| IntegrationError::Transient(format!("SMTP flush failed: {e}")))
 }
 
 async fn read_smtp_reply<S>(
@@ -270,11 +270,16 @@ where
     let mut terminated = false;
     for _ in 0..MAX_SMTP_CONTINUATION_LINES {
         let mut line = String::new();
-        let n = tokio::time::timeout(timeout, reader.read_line(&mut line))
-            .await
-            .map_err(|_| IntegrationError::OutboxState("SMTP read timed out".to_owned()))?
-            .map_err(|e| IntegrationError::OutboxState(format!("SMTP read failed: {e}")))?;
-        if n == 0 || line.len() > MAX_SMTP_LINE_BYTES {
+        let n = tokio::time::timeout(
+            timeout,
+            reader
+                .take(MAX_SMTP_LINE_BYTES.saturating_add(1))
+                .read_line(&mut line),
+        )
+        .await
+        .map_err(|_| IntegrationError::Transient("SMTP read timed out".to_owned()))?
+        .map_err(|e| IntegrationError::Transient(format!("SMTP read failed: {e}")))?;
+        if n == 0 || u64::try_from(line.len()).unwrap_or(u64::MAX) > MAX_SMTP_LINE_BYTES {
             return Err(IntegrationError::OutboxState(
                 "unexpected EOF or oversized SMTP response line".to_owned(),
             ));
@@ -294,6 +299,11 @@ where
         return Err(IntegrationError::OutboxState(
             "SMTP reply exceeded maximum continuation lines".to_owned(),
         ));
+    }
+    if final_code != expected_code && (400..500).contains(&final_code) {
+        return Err(IntegrationError::Transient(format!(
+            "SMTP expected {expected_code}, received {final_code}"
+        )));
     }
     if final_code != expected_code {
         return Err(IntegrationError::OutboxState(format!(

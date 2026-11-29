@@ -937,6 +937,7 @@ dependencies = [
 name = "grdr"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "clap",
  "grdr-agents",
  "grdr-blob",
@@ -952,14 +953,22 @@ dependencies = [
  "grdr-rel-postgres",
  "grdr-rel-sqlite",
  "grdr-sandbox-engine",
+ "grdr-schema",
  "grdr-update",
  "jiff 1.0.2",
  "reqwest",
  "rusqlite",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-platform-verifier",
+ "rustls-webpki",
  "serde",
  "serde_json",
  "thiserror",
+ "unicode-normalization",
+ "url",
  "uuid",
+ "webpki-root-certs",
  "zeroize",
 ]
 
@@ -1102,6 +1111,7 @@ dependencies = [
 name = "grdr-comply"
 version = "0.1.0"
 dependencies = [
+ "grdr-core",
  "grdr-crypto",
  "grdr-model",
  "grdr-schema",
@@ -1289,6 +1299,7 @@ dependencies = [
  "base64",
  "grdr-crypto",
  "grdr-model",
+ "grdr-schema",
  "jiff 1.0.2",
  "libc",
  "regex",
@@ -1715,6 +1726,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-saas"
+version = "0.1.0"
+dependencies = [
+ "grdr-compat",
+ "grdr-crypto",
+ "grdr-model",
+ "grdr-ports",
+ "grdr-ports-testkit",
+ "grdr-schema",
+ "jiff 1.0.2",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "grdr-sandbox-engine"
 version = "0.1.0"
 dependencies = [
@@ -1771,10 +1799,10 @@ dependencies = [
  "grdr-model",
  "grdr-ports",
  "grdr-ports-testkit",
+ "grdr-schema",
  "jiff 1.0.2",
  "libc",
  "serde",
- "serde_json",
  "thiserror",
 ]
 
@@ -1810,16 +1838,19 @@ dependencies = [
  "grdr-core",
  "grdr-crypto",
  "grdr-export",
+ "grdr-identity",
  "grdr-integrations",
  "grdr-jobs",
  "grdr-lake",
  "grdr-messages",
  "grdr-model",
+ "grdr-peer-os",
  "grdr-ports",
  "grdr-proto",
  "grdr-rel-postgres",
  "grdr-rel-sqlite",
  "grdr-review",
+ "grdr-schema",
  "grdr-strings",
  "jiff 1.0.2",
  "prost",

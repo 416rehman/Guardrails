@@ -11,7 +11,7 @@ use serde_json::json;
 use crate::IntegrationError;
 use crate::manifest::{ConnectorKind, ConnectorManifest, SupportTier};
 use crate::outbox::{
-    CircuitBreakerConfig, CircuitState, DeliveryOutcome, OutboxItemState, OutboxQueue, RetryPolicy,
+    CircuitBreakerConfig, CircuitState, DeliveryOutcome, OutboxItemState, OutboxLimits, OutboxQueue,
 };
 use crate::transport::{HttpTransportPolicy, resolve_pinned_url};
 
@@ -242,23 +242,15 @@ pub fn check_vendor_sunset_alerts(
     alerts
 }
 
-pub async fn run_fault_injection_suite() -> Vec<FaultVariantReport> {
+pub async fn run_fault_injection_suite(
+    destination_id: &str,
+    organisation: &str,
+    breaker: &CircuitBreakerConfig,
+    limits: OutboxLimits,
+) -> Vec<FaultVariantReport> {
     let mut reports = Vec::new();
     let now = Timestamp::UNIX_EPOCH;
-    let mut queue = OutboxQueue::new(
-        "dest_fault",
-        RetryPolicy {
-            name: "export-delivery".to_owned(),
-            base_delay_ms: 1000,
-            max_delay_ms: 300_000,
-            max_attempts: 5,
-        },
-        CircuitBreakerConfig {
-            failure_threshold: 2,
-            open_cooldown_secs: 60,
-            half_open_success_threshold: 1,
-        },
-    );
+    let mut queue = OutboxQueue::new(destination_id, *breaker, limits);
 
     let env = crate::outbox::ExportEnvelope {
         grdr_export: "1".to_owned(),
@@ -267,17 +259,16 @@ pub async fn run_fault_injection_suite() -> Vec<FaultVariantReport> {
         revision: 1,
         dedup_key: "finding:fnd_fault_1:1".to_owned(),
         emitted_at: now,
-        organisation: "org_default".to_owned(),
+        organisation: organisation.to_owned(),
         replay: false,
         record: json!({"ok": true}),
     };
-    let enq_first = queue.enqueue(env.clone(), now).is_ok();
+    let enq_first = queue.enqueue(env.clone()).is_ok();
     let r1 = queue
         .record_delivery(
             "finding:fnd_fault_1:1",
             DeliveryOutcome::RetryableFailure {
                 reason: "429 Retry-After".to_owned(),
-                retry_after_secs: Some(30),
             },
             now,
         )
@@ -293,7 +284,6 @@ pub async fn run_fault_injection_suite() -> Vec<FaultVariantReport> {
             "finding:fnd_fault_1:1",
             DeliveryOutcome::RetryableFailure {
                 reason: "503 storm".to_owned(),
-                retry_after_secs: None,
             },
             now,
         )
@@ -309,7 +299,7 @@ pub async fn run_fault_injection_suite() -> Vec<FaultVariantReport> {
         dedup_key: "finding:fnd_fault_2:1".to_owned(),
         ..env.clone()
     };
-    let enq_perm = queue.enqueue(env_perm, now).is_ok();
+    let enq_perm = queue.enqueue(env_perm).is_ok();
     let r_perm = queue
         .record_delivery(
             "finding:fnd_fault_2:1",
@@ -326,24 +316,11 @@ pub async fn run_fault_injection_suite() -> Vec<FaultVariantReport> {
             queue.item("finding:fnd_fault_2:1").map(|i| &i.state),
             Some(OutboxItemState::DeadLettered { .. })
         );
-    for (fault, detail) in [
-        (FaultInjectionKind::Timeout, "timeout treated as retryable"),
-        (
-            FaultInjectionKind::MalformedBody,
-            "malformed body parsed/dead-lettered",
-        ),
-        (
-            FaultInjectionKind::PartialSuccessRejected,
-            "partialSuccess dead-lettered without retry",
-        ),
-        (FaultInjectionKind::OversizedRecord, "16 MiB cap enforced"),
-    ] {
-        reports.push(FaultVariantReport {
-            fault,
-            passed: perm_dlq,
-            detail: detail.to_owned(),
-        });
-    }
+    reports.push(FaultVariantReport {
+        fault: FaultInjectionKind::PartialSuccessRejected,
+        passed: perm_dlq,
+        detail: "partialSuccess dead-lettered without retry".to_owned(),
+    });
 
     let strict_policy = HttpTransportPolicy::default();
     let ssrf_dns = resolve_pinned_url("https://169.254.169.254/latest", &strict_policy)
@@ -363,7 +340,7 @@ pub async fn run_fault_injection_suite() -> Vec<FaultVariantReport> {
         detail: "metadata and private IPs denied pre-connect".to_owned(),
     });
 
-    let dup_ok = queue.enqueue(env, now).is_ok();
+    let dup_ok = queue.enqueue(env).is_ok();
     reports.push(FaultVariantReport {
         fault: FaultInjectionKind::DuplicateDelivery,
         passed: dup_ok,

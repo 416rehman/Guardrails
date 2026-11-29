@@ -1,24 +1,43 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+#[path = "outbox_bootstrap.rs"]
+pub mod bootstrap;
+#[path = "outbox_deliver.rs"]
+pub mod deliver;
 #[path = "outbox_dispatch.rs"]
 pub mod dispatch;
+#[path = "outbox_dlq.rs"]
+mod dlq;
 #[path = "outbox_engine.rs"]
 mod engine;
 #[path = "outbox_ops.rs"]
 mod ops;
 #[cfg(test)]
+#[path = "outbox_capacity_tests.rs"]
+mod outbox_capacity_tests;
+#[cfg(test)]
+#[path = "outbox_retry_tests.rs"]
+mod outbox_retry_tests;
+#[cfg(test)]
 #[path = "outbox_tests.rs"]
 mod outbox_tests;
+#[cfg(test)]
+#[path = "outbox_trust_tests.rs"]
+mod outbox_trust_tests;
+#[path = "outbox_secrets.rs"]
+mod secrets;
 #[path = "outbox_store.rs"]
 pub mod store;
+#[path = "outbox_tuning.rs"]
+mod tuning;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
 
 use grdr_crypto::SigningKeypair;
+use grdr_identity::keystore::OsKeystore;
 use grdr_integrations::mailer::AddressSuppressionLedger;
 use grdr_jobs::SqliteJobJournal;
 use grdr_model::CodedError;
@@ -27,21 +46,20 @@ use grdr_ports::{JobEnqueueOutcome, JobEnqueueRequest, JobPort, OrgId, SingleCtx
 use jiff::Timestamp;
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 
-#[cfg(test)]
-use self::dispatch::DeadLetterEntry;
+use self::bootstrap::{
+    declared_destinations, open_journal_and_store, resolve_org_id, storage_key_for_state,
+};
 use self::dispatch::{
     DestinationRuntimeSnapshot, OutboxDestinationSpec, OutboxDispatchPayload, OutboxDrainSummary,
     StoredJobEnvelope, StoredOutboxJob, collect_touched_snapshots, empty_snapshot,
-    ensure_dest_queue, env_seeded_destinations, open_journal_and_store, resolve_org_id,
-    storage_key_for_state, sync_connector_records,
+    ensure_dest_queue, sync_connector_records,
 };
 use self::engine::{OutboxEngineState, ensure_queue_item, queue_key_for};
 use self::store::OutboxStore;
+use self::tuning::tuning;
 use crate::store::AppState;
 
 const OUTBOX_JOB_KIND: &str = "outbox.deliver";
-const DEFAULT_WORKER_INTERVAL_MS: u64 = 1_500;
-const DEAD_LETTER_RETENTION_SECS: i64 = 30 * 86_400;
 
 static OUTBOX_WORKERS: OnceLock<Mutex<BTreeMap<String, Arc<OutboxWorker>>>> = OnceLock::new();
 
@@ -53,8 +71,10 @@ pub struct OutboxWorker {
     engine: Arc<Mutex<OutboxEngineState>>,
     drain_lock: AsyncMutex<()>,
     pub(crate) mail_ledger: Arc<AddressSuppressionLedger>,
+    keystore: Option<Arc<OsKeystore>>,
     wake_notify: Arc<Notify>,
     loop_started: AtomicBool,
+    keystore_usable: AtomicBool,
 }
 
 impl OutboxWorker {
@@ -72,13 +92,15 @@ impl OutboxWorker {
             return Ok(Arc::clone(existing));
         }
         let (journal, store) = open_journal_and_store(&state.backend)?;
-        let worker = Arc::new(Self::new(
+        let mut built = Self::new(
             key.clone(),
             Arc::new(journal),
             Arc::new(store),
             state.signing_key.clone(),
-        )?);
-        for (org_id, spec) in env_seeded_destinations()? {
+        )?;
+        built.keystore = secrets::open_keystore(&state.backend);
+        let worker = Arc::new(built);
+        for (org_id, spec) in declared_destinations()? {
             worker.register_destination(&org_id, spec)?;
         }
         guard.insert(key, Arc::clone(&worker));
@@ -92,18 +114,22 @@ impl OutboxWorker {
         signing_key: SigningKeypair,
     ) -> Result<Self, CodedError> {
         let now = Timestamp::now();
-        let cutoff = now.as_second().saturating_sub(DEAD_LETTER_RETENTION_SECS);
-        let hydrated = OutboxEngineState::hydrate_from_store(&store, cutoff, now)?;
+        let cutoff = now
+            .as_second()
+            .saturating_sub(tuning()?.dead_letter_retention_secs());
+        let loaded = OutboxEngineState::load_from_store(&store, cutoff, now)?;
         Ok(Self {
             storage_key,
             journal,
             store,
             signing_key,
-            engine: Arc::new(Mutex::new(hydrated)),
+            engine: Arc::new(Mutex::new(loaded)),
             drain_lock: AsyncMutex::new(()),
             mail_ledger: Arc::new(AddressSuppressionLedger::default()),
+            keystore: None,
             wake_notify: Arc::new(Notify::new()),
             loop_started: AtomicBool::new(false),
+            keystore_usable: AtomicBool::new(true),
         })
     }
 
@@ -119,19 +145,56 @@ impl OutboxWorker {
             self.loop_started.store(false, Ordering::SeqCst);
             return;
         }
+        let interval = match tuning() {
+            Ok(t) => t.worker_interval(),
+            Err(err) => {
+                tracing::error!(code = %err.code, "outbox worker not started: limits unusable");
+                self.loop_started.store(false, Ordering::SeqCst);
+                return;
+            }
+        };
         let worker = Arc::clone(self);
         let app_state = state.clone();
         tokio::spawn(async move {
+            worker.reprobe_keystore().await;
             loop {
                 tokio::select! {
                     _ = worker.wake_notify.notified() => {}
-                    _ = tokio::time::sleep(Duration::from_millis(DEFAULT_WORKER_INTERVAL_MS)) => {}
+                    _ = tokio::time::sleep(interval) => {}
                 }
                 if let Err(err) = worker.drain_once(Some(&app_state)).await {
-                    eprintln!("outbox background drain error: {}", err.code);
+                    tracing::error!(code = %err.code, "outbox background drain failed");
                 }
             }
         });
+    }
+
+    /// Checks the keystore and records whether keystore refs can resolve. Safe to repeat: a
+    /// keystore that recovers becomes usable again.
+    async fn reprobe_keystore(&self) {
+        let Some(store) = self.keystore.as_deref() else {
+            return;
+        };
+        match secrets::probe_keystore(store).await {
+            Ok(()) => {
+                if !self.keystore_usable.swap(true, Ordering::SeqCst) {
+                    tracing::info!("outbox keystore is usable again");
+                }
+            }
+            Err(detail) => {
+                self.keystore_usable.store(false, Ordering::SeqCst);
+                tracing::error!(
+                    detail,
+                    "outbox keystore is unavailable, so keystore SecretRefs cannot resolve; use env SecretRefs or run where the keystore works"
+                );
+            }
+        }
+    }
+
+    fn usable_keystore(&self) -> Option<&OsKeystore> {
+        self.keystore
+            .as_deref()
+            .filter(|_| self.keystore_usable.load(Ordering::SeqCst))
     }
 
     pub fn register_destination(
@@ -139,14 +202,33 @@ impl OutboxWorker {
         org_id: &OrgId,
         spec: OutboxDestinationSpec,
     ) -> Result<(), CodedError> {
+        secrets::validate_secret_refs(&spec)?;
         self.store.save_destination(org_id, &spec)?;
-        let mut guard = self.lock_engine()?;
-        guard
+        let destination_id = spec.destination_id.clone();
+        let replaced = self
+            .lock_engine()?
             .orgs
             .entry(org_id.clone())
             .or_default()
             .destinations
-            .insert(spec.destination_id.clone(), spec);
+            .insert(destination_id.clone(), spec.clone());
+        if replaced.is_some_and(|previous| previous != spec) {
+            self.requeue_dead_letters(org_id, &destination_id, &spec.route_fingerprint())?;
+        }
+        Ok(())
+    }
+
+    pub async fn provision_secret(
+        &self,
+        org_id: &OrgId,
+        key: &str,
+        value: &str,
+    ) -> Result<(), CodedError> {
+        if !self.keystore_usable.load(Ordering::SeqCst) {
+            self.reprobe_keystore().await;
+        }
+        secrets::provision_secret(self.usable_keystore(), org_id, key, value).await?;
+        self.wake_notify.notify_one();
         Ok(())
     }
 
@@ -193,9 +275,26 @@ impl OutboxWorker {
         let now = Timestamp::now();
         let org = resolve_org_id(organisation_id)?;
         let ctx = SingleCtx::new(org.clone());
+        let pinned_route = {
+            let mut guard = self.lock_engine()?;
+            let route = guard.route_fingerprint(&org, destination_id);
+            let org_state = guard.orgs.entry(org.clone()).or_default();
+            let epoch = org_state.queue_epochs.get(dedup_key).copied().unwrap_or(0);
+            let qkey = queue_key_for(destination_id, dedup_key, epoch);
+            if !ensure_dest_queue(&mut org_state.queues, destination_id)?.can_accept(&qkey) {
+                return Err(CodedError::new(
+                    CODE_STORE_IO,
+                    "The destination's outbox queue is full.",
+                    "Wait for queued deliveries to drain or fix the destination.",
+                ));
+            }
+            route
+        };
         let env_payload = StoredJobEnvelope {
             destination_id: destination_id.to_owned(),
             dedup_key: dedup_key.to_owned(),
+            settled_claims: 0,
+            route_fingerprint: pinned_route.clone(),
             dispatch: dispatch.clone(),
             attempt_count: 0,
         };
@@ -225,16 +324,25 @@ impl OutboxWorker {
                     item_id: job_id.clone(),
                     destination_id: destination_id.to_owned(),
                     dedup_key: dedup_key.to_owned(),
+                    route_fingerprint: pinned_route,
                     organisation_id: organisation_id.to_owned(),
                     dispatch,
                     attempts: 0,
-                    next_attempt_at_secs: now.as_second(),
                 },
             );
             let epoch = org_state.queue_epochs.get(dedup_key).copied().unwrap_or(0);
             let qkey = queue_key_for(destination_id, dedup_key, epoch);
-            let queue = ensure_dest_queue(&mut org_state.queues, destination_id);
-            ensure_queue_item(queue, &qkey, dedup_key, organisation_id, &job_id, now)?;
+            let queued =
+                ensure_dest_queue(&mut org_state.queues, destination_id).and_then(|queue| {
+                    ensure_queue_item(queue, &qkey, dedup_key, organisation_id, &job_id, now)
+                });
+            if let Err(err) = queued {
+                tracing::error!(
+                    code = %err.code,
+                    destination = destination_id,
+                    "outbox queue could not take a committed job; the journal keeps it"
+                );
+            }
         }
         drop(guard);
         self.wake_notify.notify_one();
@@ -255,7 +363,9 @@ impl OutboxWorker {
     ) -> Result<OutboxDrainSummary, CodedError> {
         let _drain_guard = self.drain_lock.lock().await;
         let now = Timestamp::now();
-        let cutoff = now.as_second().saturating_sub(DEAD_LETTER_RETENTION_SECS);
+        let cutoff = now
+            .as_second()
+            .saturating_sub(tuning()?.dead_letter_retention_secs());
         self.store.prune_dead_letters(cutoff)?;
         let (active_targets, awaiting_endpoint) =
             self.lock_engine()?.collect_active_targets(cutoff);
@@ -264,16 +374,24 @@ impl OutboxWorker {
             delivered: 0,
             retried: 0,
             dead_lettered: 0,
+            deferred: 0,
             awaiting_endpoint,
         };
         let mut touched: BTreeSet<(OrgId, String)> = BTreeSet::new();
 
-        for (org_id, dest_id, dest, org_secrets) in active_targets {
+        for (org_id, dest_id, dest, preset_secrets) in active_targets {
             if let Some(filter_org) = scope_org
                 && filter_org != &org_id
             {
                 continue;
             }
+            let org_secrets = secrets::resolve_destination_secrets(
+                self.usable_keystore(),
+                &org_id,
+                &dest,
+                &preset_secrets,
+            )
+            .await;
             let ctx = SingleCtx::new(org_id.clone());
             let job_kind = format!("{OUTBOX_JOB_KIND}.{dest_id}");
             while let Some(claimed) = self.journal.claim(
@@ -281,20 +399,33 @@ impl OutboxWorker {
                 &[job_kind.as_str()],
                 &self.storage_key,
                 now.as_millisecond(),
-                30_000,
+                tuning()?.claim_lease_ms(),
             )? {
                 touched.insert((org_id.clone(), dest_id.clone()));
                 summary.processed = summary.processed.saturating_add(1);
-                self.process_claimed(
-                    &ctx,
-                    &org_id,
-                    &dest,
-                    &org_secrets,
-                    &claimed,
-                    now,
-                    &mut summary,
-                )
-                .await?;
+                if let Err(err) = self
+                    .process_claimed(
+                        &ctx,
+                        &org_id,
+                        &dest,
+                        &org_secrets,
+                        &claimed,
+                        now,
+                        &mut summary,
+                    )
+                    .await
+                {
+                    self.handle_local_failure(
+                        &ctx,
+                        &org_id,
+                        &dest_id,
+                        &claimed,
+                        &err.code,
+                        now,
+                        &mut summary,
+                    );
+                    break;
+                }
             }
         }
         if let Some(state) = app_state
@@ -304,96 +435,6 @@ impl OutboxWorker {
             sync_connector_records(state, &snaps, scope_org, now).await;
         }
         Ok(summary)
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    pub fn list_dead_letters(&self, org_id: &OrgId) -> Vec<DeadLetterEntry> {
-        self.engine
-            .lock()
-            .ok()
-            .and_then(|g| {
-                g.orgs
-                    .get(org_id)
-                    .map(|o| o.dead_letters.values().cloned().collect())
-            })
-            .unwrap_or_default()
-    }
-
-    #[cfg(test)]
-    pub fn retry_dead_letter(&self, org_id: &OrgId, item_id: &str) -> Result<(), CodedError> {
-        let now = Timestamp::now();
-        let Some(dl) = self.store.remove_dead_letter(org_id, item_id)? else {
-            return Err(CodedError::new(
-                CODE_INVALID_INPUT,
-                format!("Dead-letter item `{item_id}` not found."),
-                "List DLQ first.",
-            ));
-        };
-        let next_epoch = {
-            let mut guard = self.lock_engine()?;
-            let org_state = guard.orgs.entry(org_id.clone()).or_default();
-            org_state.dead_letters.remove(item_id);
-            let e = org_state
-                .queue_epochs
-                .get(&dl.dedup_key)
-                .copied()
-                .unwrap_or(0)
-                .saturating_add(1);
-            org_state.queue_epochs.insert(dl.dedup_key.clone(), e);
-            e
-        };
-        let ctx = SingleCtx::new(org_id.clone());
-        let env_payload = StoredJobEnvelope {
-            destination_id: dl.destination_id.clone(),
-            dedup_key: dl.dedup_key.clone(),
-            dispatch: dl.stored_job.dispatch,
-            attempt_count: 0,
-        };
-        let payload_json = serde_json::to_string(&env_payload).map_err(|e| {
-            CodedError::new(CODE_INVALID_INPUT, e.to_string(), "Verify DLQ payload.")
-        })?;
-        let job_req = JobEnqueueRequest {
-            kind: format!("{OUTBOX_JOB_KIND}.{}", dl.destination_id),
-            idempotency_key: format!(
-                "{}:{}:dlq:{next_epoch}:{}",
-                dl.destination_id,
-                dl.dedup_key,
-                now.as_nanosecond()
-            ),
-            payload_json,
-            not_before_ms: now.as_millisecond(),
-        };
-        let new_job_id = match self.journal.enqueue(&ctx, &job_req)? {
-            JobEnqueueOutcome::Enqueued(r) | JobEnqueueOutcome::AlreadyExists(r) => r.id,
-        };
-        let mut guard = self.lock_engine()?;
-        let org_state = guard.orgs.entry(org_id.clone()).or_default();
-        org_state.pending_jobs.insert(
-            new_job_id.clone(),
-            StoredOutboxJob {
-                item_id: new_job_id.clone(),
-                destination_id: dl.destination_id.clone(),
-                dedup_key: dl.dedup_key.clone(),
-                organisation_id: org_id.as_str().to_owned(),
-                dispatch: env_payload.dispatch,
-                attempts: 0,
-                next_attempt_at_secs: now.as_second(),
-            },
-        );
-        let qkey = queue_key_for(&dl.destination_id, &dl.dedup_key, next_epoch);
-        let queue = ensure_dest_queue(&mut org_state.queues, &dl.destination_id);
-        ensure_queue_item(
-            queue,
-            &qkey,
-            &dl.dedup_key,
-            org_id.as_str(),
-            &new_job_id,
-            now,
-        )?;
-        drop(guard);
-        self.wake_notify.notify_one();
-        Ok(())
     }
 
     #[must_use]

@@ -188,8 +188,8 @@ pub async fn resolve_and_pin_target(
             let timeout = Duration::from_millis(policy.timeout_ms.max(100));
             let addrs = tokio::time::timeout(timeout, tokio::net::lookup_host((domain, port)))
                 .await
-                .map_err(|_| ExportError::SinkUnavailable("DNS resolution timed out".to_owned()))?
-                .map_err(|e| ExportError::SinkUnavailable(format!("DNS resolution failed: {e}")))?;
+                .map_err(|_| ExportError::Transient("DNS resolution timed out".to_owned()))?
+                .map_err(|e| ExportError::Transient(format!("DNS resolution failed: {e}")))?;
             addrs.collect()
         }
         None => {
@@ -200,6 +200,11 @@ pub async fn resolve_and_pin_target(
     };
 
     validate_resolved_addrs(&resolved, policy.allow_private_ranges)?;
+    if url.scheme() == "http" && !all_private_or_reserved(&resolved) {
+        return Err(ExportError::SinkUnavailable(
+            "plain http is only allowed to private or loopback addresses".to_owned(),
+        ));
+    }
     Ok(ValidatedEgressTarget {
         url,
         host: host_str,
@@ -208,12 +213,16 @@ pub async fn resolve_and_pin_target(
     })
 }
 
+fn all_private_or_reserved(addrs: &[SocketAddr]) -> bool {
+    addrs.iter().all(|a| is_private_or_reserved_ip(a.ip()))
+}
+
 pub fn build_pinned_http_client(
     target: &ValidatedEgressTarget,
     policy: &EgressPolicy,
 ) -> Result<Client, ExportError> {
     let mut builder = Client::builder()
-        .https_only(!policy.allow_private_ranges)
+        .https_only(target.url.scheme() != "http")
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_millis(policy.timeout_ms.max(100)));

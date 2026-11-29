@@ -517,7 +517,121 @@ async fn wasm_runtime_extender_sdk_cassettes_and_fault_suite_pass() {
     );
     assert!(check_cassette_freshness(&scrubbed, SupportTier::Tier1, 1_720_000_000).is_err());
 
-    let faults = run_fault_injection_suite().await;
-    assert_eq!(faults.len(), 9);
+    let faults = run_fault_injection_suite(
+        "dest_fault",
+        "org_fault_suite",
+        &CircuitBreakerConfig {
+            failure_threshold: 2,
+            open_cooldown_secs: 60,
+            half_open_success_threshold: 1,
+        },
+        OutboxLimits {
+            max_items: 64,
+            max_cursors: 64,
+        },
+    )
+    .await;
+    assert_eq!(faults.len(), 6);
     assert!(faults.iter().all(|f| f.passed));
+}
+
+fn vpa_attempt(target: &str) -> ActionAttempt {
+    ActionAttempt {
+        id: "att-vpa-neg".to_owned(),
+        session_id: "s1".to_owned(),
+        device_id: "d1".to_owned(),
+        device_name: "host".to_owned(),
+        agent_name: "Claude Code".to_owned(),
+        action_class: ActionClass::FileRead,
+        control_point: ControlPoint::Connector,
+        target: target.to_owned(),
+        summary: "read".to_owned(),
+        timestamp: Timestamp::UNIX_EPOCH,
+        user_id: None,
+        user_display: None,
+        turn_index: 0,
+        span_id: None,
+        parent_span_id: None,
+        span_kind: Default::default(),
+        duration_ms: 0,
+        provenance: Default::default(),
+        secondary_actions: Vec::new(),
+        skill_used: None,
+        compaction: false,
+    }
+}
+
+#[test]
+fn vpa_refuses_stateful_forbids_instead_of_dropping_them() {
+    let kp = SigningKeypair::generate().expect("kp");
+    let mut pack = grdr_model::eval::essentials_pack();
+    pack.rules.push(PolicyRule {
+        id: "custom.session-trifecta".to_owned(),
+        title: "Block flow after untrusted and sensitive reads".to_owned(),
+        description: "stateful".to_owned(),
+        mode: Mode::Block,
+        min_grade: ApprovalGrade::G1,
+        enabled: true,
+        locked: false,
+        matcher: RuleMatch {
+            action_classes: vec![ActionClass::DataFlow],
+            target_prefixes: Vec::new(),
+            target_contains: Vec::new(),
+            agents: Vec::new(),
+        },
+        hits: 0,
+        would_ask_hits: 0,
+        would_block_hits: 0,
+        reason_template: "blocked".to_owned(),
+        cedar: Some(
+            r#"@id("custom.session-trifecta") @class("out-of-boundary")
+            forbid (principal is Grdr::Session, action == Grdr::Action::"data.flow", resource is Grdr::Sink)
+            when { context.session.labels.containsAll(["untrusted", "sensitive"]) };"#
+                .to_owned(),
+        ),
+    });
+    kp.sign_pack(&mut pack).expect("sign");
+    let err = evaluate_stateless_only(
+        &[pack],
+        &[kp.public_info()],
+        &vpa_attempt("~/notes.txt"),
+        OnFailure::Closed,
+        false,
+        None,
+        Timestamp::UNIX_EPOCH,
+    )
+    .expect_err("stateful forbid must fail closed");
+    assert!(err.to_string().contains("custom.session-trifecta"), "{err}");
+}
+
+#[test]
+fn vpa_denies_a_stateless_forbid_with_shadow_off_and_rejects_untrusted_signers() {
+    let kp = SigningKeypair::generate().expect("kp");
+    let mut pack = grdr_model::eval::essentials_pack();
+    kp.sign_pack(&mut pack).expect("sign");
+    let verdict = evaluate_stateless_only(
+        std::slice::from_ref(&pack),
+        &[kp.public_info()],
+        &vpa_attempt("~/.ssh/id_rsa"),
+        OnFailure::Closed,
+        false,
+        None,
+        Timestamp::UNIX_EPOCH,
+    )
+    .expect("eval");
+    assert_eq!(verdict.verdict, Verdict::Deny);
+
+    let other = SigningKeypair::generate().expect("other kp");
+    assert!(
+        evaluate_stateless_only(
+            &[pack],
+            &[other.public_info()],
+            &vpa_attempt("~/.ssh/id_rsa"),
+            OnFailure::Closed,
+            false,
+            None,
+            Timestamp::UNIX_EPOCH,
+        )
+        .is_err()
+    );
 }

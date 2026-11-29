@@ -9,9 +9,9 @@ use grdr_model::error::CODE_STORE_IO;
 use grdr_ports::{JobState, OrgId};
 use rusqlite::{Connection, params};
 
-use super::dispatch::{
-    DeadLetterEntry, OutboxDestinationSpec, StoredJobEnvelope, StoredOutboxJob, resolve_org_id,
-};
+use super::bootstrap::resolve_org_id;
+use super::dispatch::{DeadLetterEntry, OutboxDestinationSpec, StoredJobEnvelope, StoredOutboxJob};
+use super::tuning::tuning;
 use crate::store::StorageBackend;
 
 const OUTBOX_SCHEMA_SQL: &str = r#"
@@ -44,6 +44,8 @@ pub(crate) type DeliveryStatRow = (OrgId, String, u64, Option<String>);
 pub struct OutboxStore {
     conn: Mutex<Connection>,
     is_persistent: bool,
+    #[cfg(test)]
+    pub(crate) fail_dead_letter_writes: std::sync::atomic::AtomicBool,
 }
 
 fn sql_err(err: impl std::fmt::Display) -> CodedError {
@@ -64,11 +66,12 @@ impl OutboxStore {
                 fs::create_dir_all(dir).map_err(sql_err)?;
                 let path = dir.join("outbox-jobs.sqlite3");
                 let conn = Connection::open(&path).map_err(sql_err)?;
-                conn.execute_batch(
+                conn.execute_batch(&format!(
                     "PRAGMA journal_mode = WAL;
                      PRAGMA synchronous = NORMAL;
-                     PRAGMA busy_timeout = 5000;",
-                )
+                     PRAGMA busy_timeout = {};",
+                    tuning()?.outbox.store_busy_timeout_ms
+                ))
                 .map_err(sql_err)?;
                 (conn, true)
             }
@@ -77,6 +80,8 @@ impl OutboxStore {
         Ok(Self {
             conn: Mutex::new(conn),
             is_persistent,
+            #[cfg(test)]
+            fail_dead_letter_writes: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -124,8 +129,10 @@ impl OutboxStore {
         for item in rows {
             let (org_raw, spec_json) = item.map_err(sql_err)?;
             let org_id = resolve_org_id(&org_raw)?;
-            let spec: OutboxDestinationSpec = serde_json::from_str(&spec_json).map_err(sql_err)?;
-            out.push((org_id, spec));
+            match serde_json::from_str::<OutboxDestinationSpec>(&spec_json) {
+                Ok(spec) => out.push((org_id, spec)),
+                Err(err) => quarantine("destination", &org_raw, &err),
+            }
         }
         Ok(out)
     }
@@ -137,7 +144,7 @@ impl OutboxStore {
         let conn = self.lock()?;
         let mut stmt = conn
             .prepare(
-                "SELECT organisation_id, id, payload_json, attempts, not_before_ms
+                "SELECT organisation_id, id, payload_json, attempts
                  FROM job
                  WHERE kind LIKE 'outbox.deliver.%' AND status_tag IN ('queued', 'running')
                  ORDER BY not_before_ms ASC, id ASC",
@@ -150,16 +157,20 @@ impl OutboxStore {
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, i64>(3)?,
-                    row.get::<_, i64>(4)?,
                 ))
             })
             .map_err(sql_err)?;
         let mut out = Vec::new();
         for row in rows {
-            let (org_raw, item_id, payload_json, attempts_i64, not_before_ms) =
-                row.map_err(sql_err)?;
+            let (org_raw, item_id, payload_json, attempts_i64) = row.map_err(sql_err)?;
             let org_id = resolve_org_id(&org_raw)?;
-            let env: StoredJobEnvelope = serde_json::from_str(&payload_json).map_err(sql_err)?;
+            let env = match serde_json::from_str::<StoredJobEnvelope>(&payload_json) {
+                Ok(env) => env,
+                Err(err) => {
+                    quarantine("job", &item_id, &err);
+                    continue;
+                }
+            };
             let attempts = env
                 .attempt_count
                 .max(u32::try_from(attempts_i64.max(0)).unwrap_or(0));
@@ -169,10 +180,10 @@ impl OutboxStore {
                     item_id,
                     destination_id: env.destination_id,
                     dedup_key: env.dedup_key,
+                    route_fingerprint: env.route_fingerprint,
                     organisation_id: org_id.as_str().to_owned(),
                     dispatch: env.dispatch,
                     attempts,
-                    next_attempt_at_secs: not_before_ms / 1_000,
                 },
             ));
         }
@@ -184,6 +195,7 @@ impl OutboxStore {
         cutoff_secs: i64,
     ) -> Result<Vec<(OrgId, DeadLetterEntry)>, CodedError> {
         let conn = self.lock()?;
+        warn_expiring_dead_letters(&conn, cutoff_secs)?;
         conn.execute(
             "DELETE FROM outbox_dlq WHERE dead_lettered_at_secs < ?1",
             params![cutoff_secs],
@@ -201,8 +213,10 @@ impl OutboxStore {
         for row in rows {
             let (org_raw, entry_json) = row.map_err(sql_err)?;
             let org_id = resolve_org_id(&org_raw)?;
-            let entry: DeadLetterEntry = serde_json::from_str(&entry_json).map_err(sql_err)?;
-            out.push((org_id, entry));
+            match serde_json::from_str::<DeadLetterEntry>(&entry_json) {
+                Ok(entry) => out.push((org_id, entry)),
+                Err(err) => quarantine("dead letter", &org_raw, &err),
+            }
         }
         Ok(out)
     }
@@ -212,6 +226,13 @@ impl OutboxStore {
         org_id: &OrgId,
         entry: &DeadLetterEntry,
     ) -> Result<(), CodedError> {
+        #[cfg(test)]
+        if self
+            .fail_dead_letter_writes
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(sql_err("injected dead-letter write failure"));
+        }
         let entry_json = serde_json::to_string(entry).map_err(sql_err)?;
         let conn = self.lock()?;
         conn.execute(
@@ -231,7 +252,6 @@ impl OutboxStore {
         Ok(())
     }
 
-    #[cfg(test)]
     pub fn remove_dead_letter(
         &self,
         org_id: &OrgId,
@@ -359,4 +379,33 @@ impl OutboxStore {
         .map_err(sql_err)?;
         Ok(())
     }
+}
+
+fn quarantine(kind: &str, row_ref: &str, err: &serde_json::Error) {
+    tracing::error!(
+        kind,
+        row_ref,
+        error = %err,
+        "outbox row could not be read and was left in place for repair"
+    );
+}
+
+fn warn_expiring_dead_letters(conn: &Connection, cutoff_secs: i64) -> Result<(), CodedError> {
+    let mut stmt = conn
+        .prepare("SELECT organisation_id, item_id FROM outbox_dlq WHERE dead_lettered_at_secs < ?1")
+        .map_err(sql_err)?;
+    let rows = stmt
+        .query_map(params![cutoff_secs], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(sql_err)?;
+    for row in rows {
+        let (org, item) = row.map_err(sql_err)?;
+        tracing::warn!(
+            organisation = %org,
+            item = %item,
+            "expiring an undelivered dead-lettered outbox item that was never replayed"
+        );
+    }
+    Ok(())
 }

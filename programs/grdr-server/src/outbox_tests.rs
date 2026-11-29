@@ -20,10 +20,8 @@ use jiff::Timestamp;
 use tokio::net::TcpListener;
 
 use super::OutboxWorker;
-use super::dispatch::{
-    OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind, open_journal_and_store,
-    resolve_org_id,
-};
+use super::bootstrap::{open_journal_and_store, resolve_org_id};
+use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind};
 use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
 use crate::store::{AppState, StorageBackend};
 
@@ -100,12 +98,9 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
         .push_grc_evidence("ciso-assistant", &auth)
         .await
         .expect("push grc");
-    assert_eq!(
-        resp.outbox_state,
-        "delivered",
-        "resp={resp:?} snap={:?}",
-        worker.snapshot_destination(&org_id, "ciso-assistant")
-    );
+    assert_eq!(resp.outbox_state, "queued");
+    let drained = worker.drain_once(Some(&state)).await.expect("drain");
+    assert_eq!(drained.delivered, 1, "{drained:?}");
 
     {
         let captured = received.lock().expect("lock");
@@ -147,7 +142,9 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
         .push_grc_evidence("probo", &auth)
         .await
         .expect("push probo");
-    assert_eq!(rej_resp.outbox_state, "dead_lettered");
+    assert_eq!(rej_resp.outbox_state, "queued");
+    let rejected = worker.drain_once(Some(&state)).await.expect("drain probo");
+    assert_eq!(rejected.dead_lettered, 1, "{rejected:?}");
     let dlq = worker.list_dead_letters(&org_id);
     assert_eq!(dlq.len(), 1);
     assert_eq!(dlq[0].destination_id, "probo");
@@ -168,6 +165,11 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
             },
         )
         .expect("re-register probo");
+    assert_eq!(
+        worker.list_dead_letters(&org_id).len(),
+        1,
+        "a changed route keeps its dead letters for an explicit replay"
+    );
     worker
         .retry_dead_letter(&org_id, &dlq[0].item_id)
         .expect("retry dlq");
@@ -261,7 +263,7 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
         assert_eq!(w1.snapshot_destination(&org_b, "siem").queued_count, 0);
         assert_eq!(w1.snapshot_destination(&org_a, "siem").queued_count, 1);
 
-        // Quiet hours deferred notification maps to retryable failure, not Delivered.
+        // Quiet hours defer the notification without counting an attempt or a breaker failure.
         w1.register_destination(
             &org_b,
             OutboxDestinationSpec {
@@ -308,7 +310,8 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
         )
         .expect("enq b2");
         let drain1 = w1.drain_once(None).await.expect("drain1");
-        assert!(drain1.retried >= 1);
+        assert!(drain1.deferred >= 1);
+        assert_eq!(drain1.retried, 0);
         assert_eq!(
             w1.snapshot_destination(&org_b, "slack-quiet")
                 .delivered_count,
@@ -423,10 +426,10 @@ async fn outbox_memory_multi_retry_and_org_scoped_sync_work() {
 
     let d1 = worker.drain_once(Some(&state)).await.expect("drain 1");
     assert_eq!(d1.retried, 1);
-    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
     let d2 = worker.drain_once(Some(&state)).await.expect("drain 2");
     assert_eq!(d2.retried, 1);
-    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    tokio::time::sleep(Duration::from_millis(3_800)).await;
     let d3 = worker.drain_once(Some(&state)).await.expect("drain 3");
     assert_eq!(d3.delivered, 1);
     assert_eq!(hits.load(Ordering::SeqCst), 3);

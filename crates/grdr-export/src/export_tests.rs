@@ -612,3 +612,41 @@ async fn egress_blocks_ipv6_imds_transitions_redirects_oversize_and_syslog_timeo
         crate::redaction::strip_control_and_bidi("a\u{00AD}b\u{034F}c\u{2060}d\u{E0001}e", 64);
     assert_eq!(cleaned, "abcde");
 }
+
+#[tokio::test]
+async fn refused_connection_is_transient_and_error_text_omits_the_url() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    drop(listener);
+    let cfg = HttpExportConfig {
+        endpoint_url: format!("http://{addr}/secret-webhook-path"),
+        egress: EgressPolicy {
+            allow_private_ranges: true,
+            ..EgressPolicy::default()
+        },
+        extra_headers: BTreeMap::new(),
+    };
+    let err = deliver_http_post(&cfg, "application/json", b"{}".to_vec())
+        .await
+        .expect_err("connection refused");
+    assert!(matches!(err, ExportError::Transient(_)), "{err:?}");
+    let text = err.to_string();
+    assert!(!text.contains("secret-webhook-path"), "{text}");
+    assert!(!text.contains(&addr.port().to_string()), "{text}");
+}
+
+#[tokio::test]
+async fn plain_http_is_refused_for_public_addresses_even_with_private_ranges_allowed() {
+    let cfg = HttpExportConfig {
+        endpoint_url: "http://8.8.8.8/hook".to_owned(),
+        egress: EgressPolicy {
+            allow_private_ranges: true,
+            ..EgressPolicy::default()
+        },
+        extra_headers: BTreeMap::new(),
+    };
+    let err = deliver_http_post(&cfg, "application/json", b"{}".to_vec())
+        .await
+        .expect_err("public plain http");
+    assert!(matches!(err, ExportError::SinkUnavailable(_)), "{err:?}");
+}

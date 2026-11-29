@@ -2,19 +2,16 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::BTreeMap;
-use std::future::Future;
-use std::sync::{OnceLock, mpsc};
 
 use grdr_crypto::SigningKeypair;
-use jiff::Timestamp;
 use reqwest::Method;
 use reqwest::header::{
     AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER,
 };
 use serde::{Deserialize, Serialize};
-use tokio::runtime::{Handle, Runtime, RuntimeFlavor};
 use url::Host;
 
+use crate::ExportError;
 use crate::codecs::{
     StreamExportEnvelope, encode_otlp_logs_protobuf, format_agent365_otlp_payload,
     format_otlp_logs_json, format_splunk_hec_payload, parse_elastic_bulk_errors,
@@ -28,11 +25,6 @@ use crate::signatures::{
     AwsSigV4Credentials, sign_aws_sigv4_put, sign_standard_webhook_ed25519,
     sign_standard_webhook_hmac,
 };
-use crate::{ExportError, ExportSink, SignedExportBundle};
-
-type ExportBridgeTx = mpsc::Sender<Box<dyn FnOnce() + Send>>;
-static SHARED_EXPORT_RT: OnceLock<Result<Runtime, String>> = OnceLock::new();
-static CURRENT_THREAD_BRIDGE: OnceLock<Result<ExportBridgeTx, String>> = OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
@@ -54,6 +46,10 @@ pub enum DeliveryOutcome {
         rejected_count: u64,
         reason: String,
     },
+    Deferred {
+        retry_after_secs: u64,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,30 +66,11 @@ pub struct HttpExportConfig {
     pub extra_headers: BTreeMap<String, String>,
 }
 
-#[derive(Clone)]
-pub struct LiveWebhookSink {
-    pub sink_id: String,
-    pub endpoint_url: String,
-    pub egress: EgressPolicy,
-    pub signing_key: SigningKeypair,
-}
-
 struct HttpRawResponse {
     http_status: u16,
     retry_after_secs: Option<u64>,
     bytes_sent: usize,
     body_text: String,
-}
-
-impl std::fmt::Debug for LiveWebhookSink {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LiveWebhookSink")
-            .field("sink_id", &self.sink_id)
-            .field("endpoint_url", &self.endpoint_url)
-            .field("egress", &self.egress)
-            .field("signing_key_id", &self.signing_key.key_id())
-            .finish()
-    }
 }
 
 pub async fn deliver_http_post(
@@ -298,37 +275,6 @@ pub async fn deliver_s3_sigv4_put(
     Ok(classify_http_status(&raw))
 }
 
-impl ExportSink for LiveWebhookSink {
-    fn sink_name(&self) -> &'static str {
-        "live-webhook-export-sink"
-    }
-
-    fn emit_bundle(&mut self, bundle: &SignedExportBundle) -> Result<(), ExportError> {
-        let cfg = HttpExportConfig {
-            endpoint_url: self.endpoint_url.clone(),
-            egress: self.egress.clone(),
-            extra_headers: BTreeMap::new(),
-        };
-        let body =
-            serde_json::to_string(bundle).map_err(|e| ExportError::Serialization(e.to_string()))?;
-        let bundle_id = bundle.bundle_id.clone();
-        let now_secs = Timestamp::now().as_second();
-        let keypair = self.signing_key.clone();
-
-        let outcome = run_blocking_export(async move {
-            deliver_webhook_ed25519(&cfg, &bundle_id, &body, &keypair, now_secs).await
-        })?;
-        match outcome {
-            DeliveryOutcome::Delivered { .. } => Ok(()),
-            DeliveryOutcome::RetryableFailure { reason, .. }
-            | DeliveryOutcome::DeadLetter { reason, .. }
-            | DeliveryOutcome::PartialSuccessRejected { reason, .. } => {
-                Err(ExportError::SinkUnavailable(reason))
-            }
-        }
-    }
-}
-
 async fn execute_pinned_request(
     endpoint_url: &str,
     egress: &EgressPolicy,
@@ -359,7 +305,7 @@ async fn execute_resolved_request(
         .body(body)
         .send()
         .await
-        .map_err(|e| ExportError::SinkUnavailable(format!("HTTP request failed: {e}")))?;
+        .map_err(classify_send_error)?;
 
     let http_status = resp.status().as_u16();
     let retry_after_secs = resp
@@ -378,65 +324,18 @@ async fn execute_resolved_request(
     })
 }
 
+fn classify_send_error(err: reqwest::Error) -> ExportError {
+    let transient = err.is_connect() || err.is_timeout() || err.is_request() || err.is_body();
+    let detail = err.without_url().to_string();
+    if transient {
+        ExportError::Transient(format!("HTTP request failed: {detail}"))
+    } else {
+        ExportError::SinkUnavailable(format!("HTTP request failed: {detail}"))
+    }
+}
+
 fn strip_auth_headers(headers: &mut BTreeMap<String, String>) {
     headers.retain(|k, _| !k.eq_ignore_ascii_case("authorization"));
-}
-
-fn run_blocking_export<F, T>(fut: F) -> Result<T, ExportError>
-where
-    F: Future<Output = Result<T, ExportError>> + Send + 'static,
-    T: Send + 'static,
-{
-    if let Ok(handle) = Handle::try_current() {
-        if handle.runtime_flavor() == RuntimeFlavor::MultiThread {
-            return tokio::task::block_in_place(|| handle.block_on(fut));
-        }
-        let sender_res = CURRENT_THREAD_BRIDGE.get_or_init(|| {
-            let (tx, rx) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
-            std::thread::Builder::new()
-                .name("grdr-export-sync".to_owned())
-                .spawn(move || {
-                    for job in rx {
-                        job();
-                    }
-                })
-                .map(|_| tx)
-                .map_err(|e| format!("shared export worker thread failed: {e}"))
-        });
-        let sender = sender_res
-            .as_ref()
-            .map_err(|e| ExportError::SinkUnavailable(e.clone()))?;
-        let (done_tx, done_rx) = mpsc::sync_channel(1);
-        sender
-            .send(Box::new(move || {
-                let res = match shared_export_runtime() {
-                    Ok(rt) => rt.block_on(fut),
-                    Err(e) => Err(e),
-                };
-                if let Err(err) = done_tx.send(res) {
-                    drop(err);
-                }
-            }))
-            .map_err(|_| {
-                ExportError::SinkUnavailable("shared export runtime worker stopped".to_owned())
-            })?;
-        return done_rx.recv().map_err(|_| {
-            ExportError::SinkUnavailable("shared export runtime worker aborted".to_owned())
-        })?;
-    }
-    shared_export_runtime()?.block_on(fut)
-}
-
-fn shared_export_runtime() -> Result<&'static Runtime, ExportError> {
-    let res = SHARED_EXPORT_RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .map_err(|e| format!("shared export runtime init failed: {e}"))
-    });
-    res.as_ref()
-        .map_err(|e| ExportError::SinkUnavailable(e.clone()))
 }
 
 fn build_header_map(

@@ -3,7 +3,10 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::arithmetic_side_effects)]
 
+pub mod compile_targets;
 pub mod egress;
+pub mod enrichment;
+#[cfg(test)]
 pub mod extender_sdk;
 pub mod grc;
 pub mod importers;
@@ -13,24 +16,32 @@ pub mod manifest;
 pub mod notifications;
 pub(crate) mod notifications_ops;
 pub mod outbox;
+#[cfg(test)]
 pub(crate) mod plugin_creds;
 pub mod pollers;
 pub mod saas;
 pub mod transport;
 pub mod vpa;
 pub(crate) mod vpa_auth;
+#[cfg(test)]
 pub mod wasm_runtime;
+#[cfg(test)]
 pub(crate) mod wasm_verify;
 pub mod yaml_manifest;
 
 #[cfg(test)]
 mod adversarial_tests;
 #[cfg(test)]
+mod outbox_probe_tests;
+#[cfg(test)]
 mod sdk_tests;
 #[cfg(test)]
 mod tests;
 
+pub use compile_targets::{CompileTargetKind, CompileTargetOutput, compile_down_to_target};
 pub use egress::{is_valid_dns_suffix, validate_egress_url};
+pub use enrichment::{AssetThreatContext, EnrichedFinding, enrich_finding_context};
+#[cfg(test)]
 pub use extender_sdk::{
     CassetteInteraction, FaultInjectionKind, FaultVariantReport, HttpCassette,
     ScaffoldedIntegration, SunsetWorkItemAlert, check_cassette_freshness,
@@ -43,10 +54,9 @@ pub use grc::{
     build_grc_evidence_push_with_limits,
 };
 pub use importers::{
-    AssetThreatContext, CompileTargetKind, CompileTargetOutput, DeclaredSourceEntity,
-    EnrichedFinding, ForeignHookEntry, ImportExactness, ImportOutcome, ImportedItemReport,
-    compile_down_to_target, enrich_finding_context, import_claude_code_settings,
-    import_codex_requirements, import_copilot_settings, parse_numbat_ndjson, parse_openshell_yaml,
+    DeclaredSourceEntity, ForeignHookEntry, ImportExactness, ImportOutcome, ImportedItemReport,
+    import_claude_code_settings, import_codex_requirements, import_copilot_settings,
+    parse_numbat_ndjson, parse_openshell_yaml,
 };
 pub use mailer::{
     AddressSuppressionLedger, EmailDeliveryStatus, EmailTemplateArg, EmailTemplateRequest,
@@ -68,7 +78,7 @@ pub use notifications::{
 };
 pub use outbox::{
     CircuitBreakerConfig, CircuitState, DeliveryOutcome, ExportCursor, ExportEnvelope,
-    ExportStream, OutboxItem, OutboxItemState, OutboxLimits, OutboxQueue, RetryPolicy,
+    ExportStream, OutboxItem, OutboxItemState, OutboxLimits, OutboxQueue,
 };
 pub use pollers::{
     McpRegistryEntry, McpRegistryPage, TimeWindowSlice, parse_defender_agents_info,
@@ -91,6 +101,7 @@ pub use vpa::{
     VerdictProviderAdapter, VpaEvalResult, VpaReplayAndEnvTracker, apply_restrict_only_callout,
     evaluate_stateless_only, handle_anthropic_inference_hook, handle_copilot_studio_webhook,
 };
+#[cfg(test)]
 pub use wasm_runtime::{
     ComponentLifecycle, EmittedConnectorRecord, HighWaterCursor, MintedShortLivedCredential,
     PluginCredentialKind, PluginRegistration, PortableIntegrationMember, ReconcilePlan,
@@ -121,4 +132,6 @@ pub enum IntegrationError {
     CircuitOpen { retry_after_at: String },
     #[error("GRDR-INT-0009: outbox item `{0}` not found or invalid state")]
     OutboxState(String),
+    #[error("GRDR-INT-0010: transient transport failure: {0}")]
+    Transient(String),
 }

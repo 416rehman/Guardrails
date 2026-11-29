@@ -83,8 +83,8 @@ pub async fn deliver_syslog_rfc5425(
         tokio::net::lookup_host((clean_host.as_str(), port)),
     )
     .await
-    .map_err(|_| ExportError::SinkUnavailable("syslog DNS lookup timed out".to_owned()))?
-    .map_err(|e| ExportError::SinkUnavailable(format!("syslog DNS lookup failed: {e}")))?;
+    .map_err(|_| ExportError::Transient("syslog DNS lookup timed out".to_owned()))?
+    .map_err(|e| ExportError::Transient(format!("syslog DNS lookup failed: {e}")))?;
     let resolved: Vec<std::net::SocketAddr> = resolved_iter.collect();
     validate_resolved_addrs(&resolved, policy.allow_private_ranges)?;
     let addr = *resolved
@@ -100,8 +100,8 @@ pub async fn deliver_syslog_rfc5425(
 
     let stream = tokio::time::timeout(io_timeout, TcpStream::connect(addr))
         .await
-        .map_err(|_| ExportError::SinkUnavailable("syslog TCP connect timed out".to_owned()))?
-        .map_err(|e| ExportError::SinkUnavailable(format!("syslog TCP connect failed: {e}")))?;
+        .map_err(|_| ExportError::Transient("syslog TCP connect timed out".to_owned()))?
+        .map_err(|e| ExportError::Transient(format!("syslog TCP connect failed: {e}")))?;
     if use_tls {
         let tls_cfg = build_rustls_client_config()?;
         let connector = TlsConnector::from(Arc::new(tls_cfg));
@@ -110,20 +110,16 @@ pub async fn deliver_syslog_rfc5425(
         let mut tls_stream =
             tokio::time::timeout(io_timeout, connector.connect(server_name, stream))
                 .await
-                .map_err(|_| {
-                    ExportError::SinkUnavailable("syslog TLS handshake timed out".to_owned())
-                })?
-                .map_err(|e| {
-                    ExportError::SinkUnavailable(format!("syslog TLS handshake failed: {e}"))
-                })?;
+                .map_err(|_| ExportError::Transient("syslog TLS handshake timed out".to_owned()))?
+                .map_err(|e| ExportError::Transient(format!("syslog TLS handshake failed: {e}")))?;
         tokio::time::timeout(io_timeout, tls_stream.write_all(&payload))
             .await
-            .map_err(|_| ExportError::SinkUnavailable("syslog TLS write timed out".to_owned()))?
-            .map_err(|e| ExportError::SinkUnavailable(format!("syslog TLS write failed: {e}")))?;
+            .map_err(|_| ExportError::Transient("syslog TLS write timed out".to_owned()))?
+            .map_err(|e| ExportError::Transient(format!("syslog TLS write failed: {e}")))?;
         tokio::time::timeout(io_timeout, tls_stream.flush())
             .await
-            .map_err(|_| ExportError::SinkUnavailable("syslog TLS flush timed out".to_owned()))?
-            .map_err(|e| ExportError::SinkUnavailable(format!("syslog TLS flush failed: {e}")))?;
+            .map_err(|_| ExportError::Transient("syslog TLS flush timed out".to_owned()))?
+            .map_err(|e| ExportError::Transient(format!("syslog TLS flush failed: {e}")))?;
     } else {
         if !policy.allow_private_ranges {
             return Err(ExportError::SinkUnavailable(
@@ -134,12 +130,12 @@ pub async fn deliver_syslog_rfc5425(
         let mut tcp = stream;
         tokio::time::timeout(io_timeout, tcp.write_all(&payload))
             .await
-            .map_err(|_| ExportError::SinkUnavailable("syslog TCP write timed out".to_owned()))?
-            .map_err(|e| ExportError::SinkUnavailable(format!("syslog TCP write failed: {e}")))?;
+            .map_err(|_| ExportError::Transient("syslog TCP write timed out".to_owned()))?
+            .map_err(|e| ExportError::Transient(format!("syslog TCP write failed: {e}")))?;
         tokio::time::timeout(io_timeout, tcp.flush())
             .await
-            .map_err(|_| ExportError::SinkUnavailable("syslog TCP flush timed out".to_owned()))?
-            .map_err(|e| ExportError::SinkUnavailable(format!("syslog TCP flush failed: {e}")))?;
+            .map_err(|_| ExportError::Transient("syslog TCP flush timed out".to_owned()))?
+            .map_err(|e| ExportError::Transient(format!("syslog TCP flush failed: {e}")))?;
     }
     Ok(total_bytes)
 }

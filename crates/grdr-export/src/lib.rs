@@ -12,6 +12,7 @@ pub mod replay;
 pub mod signatures;
 pub mod sinks;
 pub mod syslog;
+pub mod webhook_sink;
 
 #[cfg(test)]
 mod export_tests;
@@ -60,7 +61,7 @@ pub use signatures::{
     sign_standard_webhook_hmac, verify_standard_webhook_ed25519, verify_standard_webhook_hmac,
 };
 pub use sinks::{
-    DeliveryOutcome, HttpExportConfig, LiveWebhookSink, OtlpWireFormat, deliver_agent365_otlp,
+    DeliveryOutcome, HttpExportConfig, OtlpWireFormat, deliver_agent365_otlp,
     deliver_chronicle_udm, deliver_elastic_bulk, deliver_http_post, deliver_otlp_http,
     deliver_s3_sigv4_put, deliver_splunk_hec, deliver_webhook_ed25519, deliver_webhook_hmac,
 };
@@ -68,6 +69,7 @@ pub use syslog::{
     ParsedSyslogEvent, format_cef_line, format_leef_line, format_rfc5424_syslog,
     frame_rfc6587_octet, parse_cef_line, parse_leef_line,
 };
+pub use webhook_sink::LiveWebhookSink;
 
 const EXPORT_DOMAIN: &str = "export_bundle";
 
@@ -81,6 +83,8 @@ pub enum ExportError {
     VerificationFailed,
     #[error("GRDR-EXP-0004: export sink unavailable: {0}")]
     SinkUnavailable(String),
+    #[error("GRDR-EXP-0005: transient export transport failure: {0}")]
+    Transient(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
