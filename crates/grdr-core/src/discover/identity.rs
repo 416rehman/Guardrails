@@ -247,10 +247,12 @@ fn normalize_template_path(raw: &str) -> String {
 mod tests {
     use super::*;
 
-    fn runtime_test_key(_env_name: &str, len: usize) -> Vec<u8> {
-        let mut out = vec![0u8; len];
-        grdr_crypto::fill_random(&mut out).unwrap();
-        out
+    fn runtime_test_key() -> Vec<u8> {
+        let (first, second) = (
+            grdr_crypto::random_bytes_16().unwrap(),
+            grdr_crypto::random_bytes_16().unwrap(),
+        );
+        [first, second].concat()
     }
 
     #[test]
@@ -267,7 +269,7 @@ mod tests {
         let id = ProgramIdentity::from_hints(&hints);
         assert_eq!(id.canonical_id(), "pkg:pypi:invoice-bot@1.0.0");
 
-        let key = runtime_test_key("GRDR_TEST_HMAC_KEY", 32);
+        let key = runtime_test_key();
         let private_src = ProgramIdentity::SourceTree {
             workspace: "git.internal/fin/bot".into(),
             digest: "d1".into(),

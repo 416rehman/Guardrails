@@ -1355,8 +1355,11 @@ fn pass4_fleet_triage_org_fingerprint_endpoints_creds_importers_and_abom() {
         executable_path: "/home/alice/secret/run".into(),
         ..IdentityHints::default()
     });
-    let mut tenant_salt = vec![0u8; 32];
-    grdr_crypto::fill_random(&mut tenant_salt).unwrap();
+    let tenant_salt = [
+        grdr_crypto::random_bytes_16().unwrap(),
+        grdr_crypto::random_bytes_16().unwrap(),
+    ]
+    .concat();
     let org_entry = generate_org_catalogue_entry(
         &priv_id,
         &tenant_salt,
@@ -1566,8 +1569,11 @@ fn section5_adversarial_canary_p8_secret_triage_abom_and_importer_checks() {
 
     // 2. Weak HMAC salts are rejected; plaintext secrets are never masked by keystore/vault field names;
     //    benign hyphenated tokens don't trigger locators; query/userinfo stripped cleanly.
-    let mut strong_salt = vec![0u8; 32];
-    grdr_crypto::fill_random(&mut strong_salt).unwrap();
+    let strong_salt = [
+        grdr_crypto::random_bytes_16().unwrap(),
+        grdr_crypto::random_bytes_16().unwrap(),
+    ]
+    .concat();
     assert!(ModelEndpointRegistry::new(&strong_salt[..5]).is_err());
     assert!(
         build_credential_inventory_record(&strong_salt[..5], "a", None, Some("val"), None).is_err()
