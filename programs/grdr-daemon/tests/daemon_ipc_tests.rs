@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use grdr_crypto::load_or_create_keypair;
+use grdr_crypto::{SigningKeypair, load_or_create_keypair};
 use grdr_ipc_os::LocalEndpointAddress;
 use grdr_ipc_os::proto_io::ProtoIpcStream;
 use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, SystemConnector};
@@ -31,6 +31,10 @@ use grdr_wire::peer_auth::{ClientIdentityPolicy, OsPeerClaims, Profile, open};
 use jiff::Timestamp;
 use prost::Message;
 
+const ORG_INTEL_SIGNATURE_DOMAIN: &str = "grdr.org-intel-pack.v1";
+const SAMPLE_INTEL_PACK_JSON: &str =
+    include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
+
 struct ChildGuard(Child);
 
 impl Drop for ChildGuard {
@@ -38,6 +42,16 @@ impl Drop for ChildGuard {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+fn signed_org_intel(key: &SigningKeypair, pack: &str) -> String {
+    serde_json::json!({
+        "kind": "org-intel",
+        "key_id": key.key_id(),
+        "signature": key.sign_bytes(ORG_INTEL_SIGNATURE_DOMAIN, pack.as_bytes()),
+        "pack": pack,
+    })
+    .to_string()
 }
 
 #[test]
@@ -237,6 +251,29 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
         .expect("stage trusted grdr-engine test binary");
     let (d1, l1) = test_endpoints(&root, base_id);
 
+    let deployment_key = SigningKeypair::generate().expect("generate deployment key");
+    let deployment_pin = format!(
+        "{}={}",
+        deployment_key.key_id(),
+        deployment_key.public_key_b64()
+    );
+    let intel_dir = data_dir.join("intel-packs");
+    grdr_peer_os::fs_open::create_private_dir_all(&intel_dir).expect("create intel-packs dir");
+    let unsigned_only_pack =
+        SAMPLE_INTEL_PACK_JSON.replace("guardrails-fake-helper", "guardrails-unsigned-helper");
+    std::fs::write(
+        intel_dir.join("a-schema-invalid.json"),
+        signed_org_intel(&deployment_key, "{\"not\":\"an intel pack\"}"),
+    )
+    .expect("stage signed but schema-invalid pack");
+    std::fs::write(
+        intel_dir.join("b-sample.json"),
+        signed_org_intel(&deployment_key, SAMPLE_INTEL_PACK_JSON),
+    )
+    .expect("stage signed org-intel pack");
+    std::fs::write(intel_dir.join("c-unsigned.json"), &unsigned_only_pack)
+        .expect("stage unsigned pack that must be refused");
+
     let stderr_log = root.join("daemon1.stderr");
     std::fs::create_dir_all(&root).expect("create test root");
     let daemon1 = ChildGuard(
@@ -247,6 +284,8 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
             .arg(&state_dir)
             .args(["--decide-endpoint", &d1])
             .args(["--local-endpoint", &l1])
+            .args(["--deployment-id", "test-deployment"])
+            .args(["--pinned-key", &deployment_pin])
             .args(["--engine-bin"])
             .arg(&staged_engine)
             .stdout(Stdio::null())
@@ -293,6 +332,39 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
     assert!(
         !verdict.floor_fallback,
         "expected live grdr-engine evaluation"
+    );
+
+    dchan
+        .send_frame(WireFrame::with_payload(
+            1,
+            2,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: "eng-intel-unsigned".into(),
+                hook_seq: 1,
+                agent: "claude-code".into(),
+                control_point: WireControlPoint::Hook as i32,
+                action_class: WireActionClass::Exec as i32,
+                session_id: "sess-eng-unsigned".into(),
+                target: "Bash".into(),
+                summary: "npm install".into(),
+                command_line: "npm install pkg:npm/guardrails-unsigned-helper@1.0.5".into(),
+                cwd: "/".into(),
+                sha256: String::new(),
+                emitted_mono_ms: 12,
+                tool_name: "Bash".into(),
+                raw_payload: Vec::new(),
+            }),
+        ))
+        .expect("send unsigned-indicator DecideRequest");
+    let _ack_unsigned = dchan.recv_frame().expect("recv ack unsigned");
+    let unsigned_frame = dchan.recv_frame().expect("recv verdict unsigned");
+    let Some(WirePayload::DecideVerdict(unsigned_verdict)) = unsigned_frame.payload else {
+        panic!("expected DecideVerdictFrame for the unsigned indicator");
+    };
+    assert_eq!(
+        unsigned_verdict.verdict,
+        WireVerdict::Allow as i32,
+        "an unsigned org-intel pack must be refused, so its indicator must not block: {unsigned_verdict:?}"
     );
 
     dchan

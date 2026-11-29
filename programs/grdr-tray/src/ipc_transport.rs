@@ -192,8 +192,10 @@ pub fn send_local_command(
         .map_err(|e| TrayError::DaemonIpc(format!("daemon offline: {e}")))?;
 
     #[cfg(unix)]
-    if let (Some(mut facts), Some(exp)) = (pre_facts, expectation) {
-        grdr_peer_os::unix_peer::refresh_unix_path_post_connect(&mut facts).map_err(|e| {
+    if let (LocalEndpointAddress::UnixSocket { path }, Some(mut facts), Some(exp)) =
+        (&addr, pre_facts, expectation)
+    {
+        grdr_peer_os::unix_peer::refresh_unix_path_post_connect(&mut facts, path).map_err(|e| {
             TrayError::DaemonIpc(format!("inspect Unix endpoint after connect: {e}"))
         })?;
         check_path(&facts, &exp)

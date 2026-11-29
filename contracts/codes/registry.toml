@@ -123,6 +123,7 @@ GRDR-DAEM-0003 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/ipc_s
 GRDR-DAEM-0004 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/ipc_server.rs", shared_with = ["grdr"] }
 GRDR-DAEM-0005 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/supervisor.rs" }
 GRDR-DAEM-0006 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/floor_compiler.rs" }
+GRDR-DAEM-0007 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/intel_packs.rs" }
 GRDR-DEC-0001 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DEC-0002 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DESK-0001 = { owner = "grdr-desktop", file = "desktop/grdr-desktop/src/ipc_client.rs" }

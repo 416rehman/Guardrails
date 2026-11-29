@@ -333,8 +333,10 @@ pub fn send_daemon_ipc(
         .map_err(|e| format!("daemon offline: {e}"))?;
 
     #[cfg(unix)]
-    if let (Some(mut facts), Some(exp)) = (pre_facts, expectation) {
-        grdr_peer_os::unix_peer::refresh_unix_path_post_connect(&mut facts)
+    if let (LocalEndpointAddress::UnixSocket { path }, Some(mut facts), Some(exp)) =
+        (&addr, pre_facts, expectation)
+    {
+        grdr_peer_os::unix_peer::refresh_unix_path_post_connect(&mut facts, path)
             .map_err(|e| format!("inspect Unix endpoint after connect: {e}"))?;
         grdr_wire::endpoint::check_path(&facts, &exp)
             .map_err(|e| format!("Unix endpoint TOCTOU check failed: {e}"))?;

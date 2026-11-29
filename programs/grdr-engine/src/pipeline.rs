@@ -47,7 +47,7 @@ pub(crate) struct StatelessEngine {
     bundle: VerifiedBundle,
     policy: Engine,
     latest_snapshot: EngineSnapshot,
-    detector: DetectorBridge,
+    pub(crate) detector: DetectorBridge,
     trusted_keys: Vec<TrustedKeyInfo>,
     enforce_signatures: bool,
     eval_counts: BTreeMap<String, u64>,
