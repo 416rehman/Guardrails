@@ -148,6 +148,18 @@ clock_skew_http_warn_s = 2
 clock_skew_http_fail_s = 60
 disk_headroom_min_pct = 30
 synthetic_alarm_max_age_days = 7
+tcp_probe_timeout_ms = 1500
+tls_connect_timeout_ms = 1500
+tls_read_timeout_ms = 1500
+nats_banner_read_timeout_ms = 250
+pg_wire_timeout_ms = 1500
+probe_http_timeout_s = 3
+max_pg_wire_frame_bytes = 65536
+max_pg_frames = 64
+max_ca_chain_depth = 8
+max_s3_response_bytes = 65536
+max_cert_pem_bytes = 2097152
+max_drill_marker_bytes = 65536
 
 [server.enrolment]
 default_rate_per_hour = 6000
