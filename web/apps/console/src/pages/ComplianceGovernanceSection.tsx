@@ -33,6 +33,7 @@ interface ComplianceGovernanceSectionProps {
   onChangeHoldTarget: (v: string) => void;
   holdReason: string;
   onChangeHoldReason: (v: string) => void;
+  defaultScopeRef?: string;
   busy: boolean;
   legalHolds: LegalHoldEntry[];
   subjectRequests: SubjectRequestEntry[];
@@ -51,6 +52,7 @@ export function ComplianceGovernanceSection({
   onChangeHoldTarget,
   holdReason,
   onChangeHoldReason,
+  defaultScopeRef,
   busy,
   legalHolds,
   subjectRequests,
@@ -62,7 +64,11 @@ export function ComplianceGovernanceSection({
   const [dsarState, setDsarState] = useState<DsarSubmissionState>({ kind: "idle" });
 
   const dsarSubject =
-    customSubject ?? subjectRequests[0]?.subject_ref ?? legalHolds[0]?.scope_summary ?? "";
+    customSubject ??
+    subjectRequests[0]?.subject_ref ??
+    legalHolds[0]?.scope_summary ??
+    defaultScopeRef ??
+    "";
 
   const matchingActiveHolds = legalHolds.filter(
     (h) =>
