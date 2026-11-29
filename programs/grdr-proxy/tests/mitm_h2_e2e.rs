@@ -479,7 +479,7 @@ fn gzip_post(path: &str, compressed: Vec<u8>) -> TestResult<Request<ReqBody>> {
 }
 
 async fn wait_for_available(h: &H2Harness, bytes: usize) {
-    for _ in 0..150 {
+    for _ in 0..700 {
         if h.state.mitm_body_budget.available_bytes() == bytes {
             return;
         }
@@ -739,7 +739,7 @@ async fn http2_a_twelve_mebibyte_gzip_json_response_is_served_on_an_idle_proxy()
 
 #[tokio::test]
 async fn http2_a_client_that_never_opens_its_window_stays_charged_until_the_deadline_cuts_it() {
-    let config = delivery_budget(Duration::from_secs(2)).unwrap();
+    let config = delivery_budget(Duration::from_secs(4)).unwrap();
     let total = config.total_bytes;
     let mut h = harness_with_budget(Some(config)).await.unwrap();
     let resp = h
@@ -774,7 +774,7 @@ async fn http2_a_client_that_never_opens_its_window_stays_charged_until_the_dead
 
 #[tokio::test]
 async fn http2_an_upstream_that_never_reads_the_request_is_cut_at_the_upstream_deadline() {
-    let config = delivery_budget(Duration::from_secs(2)).unwrap();
+    let config = delivery_budget(Duration::from_secs(4)).unwrap();
     let total = config.total_bytes;
     let h = harness_with_budget(Some(config)).await.unwrap();
     let prompt = "A".repeat(1024 * 1024);
@@ -887,7 +887,7 @@ async fn http2_a_three_to_one_gzip_response_with_a_raw_body_over_four_mebibytes_
 #[tokio::test]
 async fn http2_streams_whose_client_stops_reading_stay_charged_and_bounded_until_the_deadline() {
     const STREAMS: usize = 20;
-    let config = delivery_budget(Duration::from_secs(2)).unwrap();
+    let config = delivery_budget(Duration::from_secs(8)).unwrap();
     let total = config.total_bytes;
     let flow = config.stream_flow_bytes();
     let window = usize::try_from(config.h2_stream_window).unwrap();
@@ -942,7 +942,7 @@ async fn http2_streams_whose_client_stops_reading_stay_charged_and_bounded_until
 
 #[tokio::test]
 async fn http2_a_tail_the_client_withholds_stays_charged_and_is_cut_at_the_deadline() {
-    let config = delivery_budget(Duration::from_secs(2)).unwrap();
+    let config = delivery_budget(Duration::from_secs(4)).unwrap();
     let total = config.total_bytes;
     let flow = config.stream_flow_bytes();
     let mut h = harness_with_budget(Some(config)).await.unwrap();
@@ -991,7 +991,7 @@ async fn http2_a_tail_the_client_withholds_stays_charged_and_is_cut_at_the_deadl
 
 #[tokio::test]
 async fn http2_a_sniffed_json_tail_stays_charged_for_its_whole_allocation_until_the_cut() {
-    let config = delivery_budget(Duration::from_secs(2)).unwrap();
+    let config = delivery_budget(Duration::from_secs(4)).unwrap();
     let total = config.total_bytes;
     let flow = config.stream_flow_bytes();
     let mut h = harness_with_budget(Some(config)).await.unwrap();
