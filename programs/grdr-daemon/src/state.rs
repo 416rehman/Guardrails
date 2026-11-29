@@ -148,6 +148,7 @@ impl DaemonState {
             lifecycle: DaemonLifecycle::Healthy,
             degraded_reason: String::new(),
             sandbox_partial_reason: None,
+            org_intel_degraded_reason: String::new(),
             discovery,
             packs,
             grants,
@@ -269,6 +270,8 @@ impl DaemonState {
             format!("audit-persistence-fault:{}", guard.persistence_errors)
         } else if let Some(reason) = crate::sensor_health::degraded_reason(&guard.sensors) {
             reason
+        } else if !guard.org_intel_degraded_reason.is_empty() {
+            guard.org_intel_degraded_reason.clone()
         } else {
             engine_partial
                 .or_else(|| guard.sandbox_partial_reason.clone())
