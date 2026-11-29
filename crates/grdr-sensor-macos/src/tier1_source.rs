@@ -12,7 +12,7 @@ use crate::brand::MacOsLimitsSnapshot;
 use crate::catalogue::HarnessCatalogue;
 use crate::es_tree::{EsAuditToken, EsEventPayload, ProcessTreeKey};
 use crate::macos_probes::{
-    FseventsDirectoryWatch, MacOsProcessIdentity, enumerate_macos_processes,
+    FseventsDirectoryWatch, MAX_QUEUED_EVENTS, MacOsProcessIdentity, enumerate_macos_processes,
 };
 use crate::transcript_tail::{TranscriptCanaryOutcome, TranscriptDeltaParser, TranscriptTailer};
 use crate::{MacOsEventSource, MacOsRawEvent, MacOsSensorError};
@@ -51,6 +51,7 @@ pub struct MacOsTier1EventSource<P = LiveProcessProbe> {
     parser: Option<Box<dyn TranscriptDeltaParser + Send>>,
     tracked_roots: BTreeMap<u32, TrackedAgentRoot>,
     pending_handoffs: VecDeque<PathBuf>,
+    pending_config_changes: VecDeque<PathBuf>,
     seq_counter: u64,
     max_transcript_bytes: usize,
 }
@@ -124,6 +125,7 @@ impl<P: ProcessDiscoveryProbe> MacOsTier1EventSource<P> {
             parser: None,
             tracked_roots: BTreeMap::new(),
             pending_handoffs: VecDeque::new(),
+            pending_config_changes: VecDeque::new(),
             seq_counter: 1,
             max_transcript_bytes: config.max_transcript_bytes.max(1),
         }
@@ -250,11 +252,20 @@ impl<P: ProcessDiscoveryProbe> MacOsEventSource for MacOsTier1EventSource<P> {
         }
 
         if events.len() < max_events {
-            let changed_paths = self.watch.poll_changed_paths()?;
-            for path in changed_paths {
-                if events.len() >= max_events {
+            let backlog_room = MAX_QUEUED_EVENTS.saturating_sub(self.pending_config_changes.len());
+            let changed_paths = self.watch.poll_changed_paths(backlog_room)?;
+            let lost_events = self.watch.take_lost_events();
+            self.pending_config_changes.extend(changed_paths);
+            if lost_events > 0 {
+                events.push(MacOsRawEvent::FseventsGap {
+                    lost_events,
+                    timestamp: now,
+                });
+            }
+            while events.len() < max_events {
+                let Some(path) = self.pending_config_changes.pop_front() else {
                     break;
-                }
+                };
                 if self.tailers.iter().any(|t| t.path() == path) {
                     continue;
                 }
@@ -354,6 +365,87 @@ mod tests {
             }
             Ok(out)
         }
+    }
+
+    #[test]
+    fn config_changes_beyond_max_events_carry_over_to_the_next_poll() {
+        let dir = std::env::temp_dir().join(format!("grdr-tier1-carry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg_dir = dir.join(".claude");
+        std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
+        let written: BTreeSet<String> = (0..5)
+            .map(|n| {
+                let file = cfg_dir.join(format!("f{n}.json"));
+                std::fs::write(&file, b"{}").expect("write cfg");
+                file.display().to_string()
+            })
+            .collect();
+        let cfg = MacOsTier1Config {
+            home_dir: Some(dir.clone()),
+            workspace_root: None,
+            watch_roots: vec![cfg_dir],
+            transcript_paths: Vec::new(),
+            max_transcript_bytes: 8_192,
+        };
+        let probe = ScriptedProcessProbe {
+            batches: VecDeque::new(),
+        };
+        let mut src = MacOsTier1EventSource::new(probe, HarnessCatalogue::embedded().clone(), cfg);
+
+        let mut reported = BTreeSet::new();
+        for _ in 0..3 {
+            let batch = src.poll_raw_events(2).expect("poll");
+            assert!(batch.len() <= 2);
+            for event in batch {
+                if let MacOsRawEvent::FseventsConfigWatch { target, .. } = event {
+                    reported.insert(target);
+                }
+            }
+        }
+        assert_eq!(reported, written);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn more_changes_than_the_backlog_holds_are_all_reported_over_several_polls() {
+        const MAX_EVENTS: usize = 1_000;
+        const POLLS: usize = 30;
+        let dir = std::env::temp_dir().join(format!("grdr-tier1-backlog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg_dir = dir.join(".claude");
+        std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
+        let written: BTreeSet<String> = (0..(MAX_QUEUED_EVENTS + 400))
+            .map(|n| {
+                let file = cfg_dir.join(format!("f{n}.json"));
+                std::fs::write(&file, b"{}").expect("write cfg");
+                file.display().to_string()
+            })
+            .collect();
+        let cfg = MacOsTier1Config {
+            home_dir: Some(dir.clone()),
+            workspace_root: None,
+            watch_roots: vec![cfg_dir],
+            transcript_paths: Vec::new(),
+            max_transcript_bytes: 8_192,
+        };
+        let probe = ScriptedProcessProbe {
+            batches: VecDeque::new(),
+        };
+        let mut src = MacOsTier1EventSource::new(probe, HarnessCatalogue::embedded().clone(), cfg);
+
+        let mut reported = BTreeSet::new();
+        for _ in 0..POLLS {
+            for event in src.poll_raw_events(MAX_EVENTS).expect("poll") {
+                if let MacOsRawEvent::FseventsConfigWatch { target, .. } = event {
+                    reported.insert(target);
+                }
+            }
+            if reported.len() >= written.len() {
+                break;
+            }
+        }
+        assert_eq!(reported, written);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
