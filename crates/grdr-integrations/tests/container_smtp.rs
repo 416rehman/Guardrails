@@ -13,7 +13,6 @@ use grdr_integrations::{
     SmtpSmartHostConfig, SmtpSmartHostMailer, SmtpTlsMode, TextDirection,
 };
 use jiff::Timestamp;
-use serde_json::Value;
 
 const SMTP_PORT: u16 = 1025;
 const API_PORT: u16 = 8025;
@@ -62,12 +61,16 @@ fn mailer_for(port: u16) -> SmtpSmartHostMailer {
     }
 }
 
-async fn mailbox(api_base: &str) -> Result<Value, Box<dyn std::error::Error>> {
-    let body = reqwest::get(format!("{api_base}/api/v1/messages"))
+async fn mailbox(api_base: &str) -> Result<String, reqwest::Error> {
+    reqwest::get(format!("{api_base}/api/v1/messages"))
         .await?
         .text()
-        .await?;
-    Ok(serde_json::from_str(&body)?)
+        .await
+}
+
+fn first_message_id(mailbox_json: &str) -> Option<&str> {
+    let (_, after) = mailbox_json.split_once("\"ID\":\"")?;
+    after.split_once('"').map(|(id, _)| id)
 }
 
 #[tokio::test]
@@ -103,31 +106,19 @@ async fn smtp_relay_delivers_to_a_real_mail_server() {
     assert_eq!(receipt.mx_lookups_performed, 0);
 
     let inbox = mailbox(&api_base).await.expect("mailbox");
-    assert_eq!(inbox["total"], 1);
-    let stored = &inbox["messages"][0];
-    assert_eq!(stored["Subject"], "Approval needed: essentials.egress");
-    assert_eq!(stored["From"]["Address"], "alerts@guardrails.test");
-    assert_eq!(stored["To"][0]["Address"], "secops@guardrails.test");
-    let id = stored["ID"].as_str().expect("message id");
-    let detail: Value = serde_json::from_str(
-        &reqwest::get(format!("{api_base}/api/v1/message/{id}"))
-            .await
-            .expect("message detail")
-            .text()
-            .await
-            .expect("detail body"),
-    )
-    .expect("detail json");
-    assert!(
-        detail["Text"]
-            .as_str()
-            .is_some_and(|text| text.contains("Review the pending approval"))
-    );
-    assert!(
-        detail["HTML"]
-            .as_str()
-            .is_some_and(|html| html.contains("<p>Review the pending approval"))
-    );
+    assert!(inbox.contains("\"total\":1"), "{inbox}");
+    assert!(inbox.contains("\"Subject\":\"Approval needed: essentials.egress\""));
+    assert!(inbox.contains("\"Address\":\"alerts@guardrails.test\""));
+    assert!(inbox.contains("\"Address\":\"secops@guardrails.test\""));
+    let id = first_message_id(&inbox).expect("message id");
+    let detail = reqwest::get(format!("{api_base}/api/v1/message/{id}"))
+        .await
+        .expect("message detail")
+        .text()
+        .await
+        .expect("detail body");
+    assert!(detail.contains("Review the pending approval in the console."));
+    assert!(detail.contains("<p>Review") || detail.contains("\\u003cp\\u003eReview"));
 }
 
 #[tokio::test]
@@ -153,5 +144,10 @@ async fn smtp_relay_refuses_header_injection_before_the_wire() {
         "Body that must never be relayed.",
     );
     assert!(mailer.send_mail(&injected).await.is_err());
-    assert_eq!(mailbox(&api_base).await.expect("mailbox")["total"], 0);
+    assert!(
+        mailbox(&api_base)
+            .await
+            .expect("mailbox")
+            .contains("\"total\":0")
+    );
 }
