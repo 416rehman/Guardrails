@@ -1,3 +1,22 @@
+---
+id: product-mandate
+type: explanation
+personas:
+  - contributor
+  - operator
+shapes:
+  - self-hosted
+  - standalone
+  - embedded
+  - msp
+covers:
+  - mandate
+  - audit
+owner_squad: agent-kit
+stability: beta
+title: Product Mandate
+---
+
 # Product mandate
 
 Standing instructions from the owner for everyone building Guardrails, human or agent. Work runs as a continuous `/grdr-build` + `/autopilot` loop: file issues, work them in parallel, land them, repeat. Do not stop at a demo.

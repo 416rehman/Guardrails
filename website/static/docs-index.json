@@ -1,6 +1,6 @@
 {
   "schema": "grdr.docs-index.v1alpha1",
-  "total_documents": 33,
+  "total_documents": 34,
   "documents": [
     {
       "path": "docs/product/concepts/architecture-and-trust.md",
@@ -31,6 +31,12 @@
       "title": "Releases, Support Windows, and Upgrades",
       "sha256": "a4bf1d1f934c866e0fc47c2bfbbc31cd0a0fe03e13730cd9b8c87e9144716762",
       "bytes": 1620
+    },
+    {
+      "path": "docs/product/MANDATE.md",
+      "title": "Product mandate",
+      "sha256": "9d042f0caad0c61ade9a493d45f68c0642173cc877e80242cca22b91ec3232d7",
+      "bytes": 3329
     },
     {
       "path": "docs/product/operate/saas-cells.md",
