@@ -1264,7 +1264,7 @@ dialects:
             canon_sh.clone(),
             vec![
                 "-c".into(),
-                "if [ -n \"$CARGO_MANIFEST_DIR\" ] || [ -n \"$PATH\" ]; then echo LEAK; else echo CLEAN; fi".into(),
+                "if [ -n \"$CARGO_MANIFEST_DIR\" ] || [ -n \"$HOME\" ]; then echo LEAK; else echo CLEAN; fi".into(),
             ],
             vec!["-c".into(), "head -c 70000 /dev/zero | tr '\\0' 'A'".into()],
             canon_sh,
