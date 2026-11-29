@@ -6,7 +6,7 @@ Signature   = "$Windows NT$"
 Class       = "ActivityMonitor"
 ClassGuid   = {b86dff51-a31e-4bac-b3cf-e8cfe75c9fc2}
 Provider    = %ManufacturerName%
-DriverVer   = 11/27/2026,0.1.0.0
+DriverVer   = 11/26/2026,0.1.0.0
 CatalogFile = grdr_driver.cat
 PnpLockdown = 1
 
@@ -42,9 +42,6 @@ ErrorControl     = 1
 LoadOrderGroup   = "FSFilter Activity Monitor"
 AddReg           = Grdr.AddRegistry
 
-[Grdr.Service.Security]
-"D:P(A;;GA;;;SY)(A;;GA;;;BA)"
-
 [Grdr.AddRegistry]
 HKR,,"SupportedFeatures",0x00010001,0x3
 HKR,"Instances","DefaultInstance",0x00000000,%DefaultInstance%
@@ -61,6 +58,6 @@ grdr_driver.sys = 1,,
 ManufacturerName   = "Guardrails ADR"
 ServiceName        = "grdr-driver"
 ServiceDescription = "Guardrails ADR Optional Kernel Filter Driver"
-DefaultInstance    = "GrdrActivityInstance"
-InstanceAltitude   = "370500"
-DiskId1            = "Grdr Driver Installation Disk"
+DefaultInstance    = "GuardrailsInstance"
+InstanceAltitude   = "325900"
+DiskId1            = "Guardrails Driver Installation Disk"

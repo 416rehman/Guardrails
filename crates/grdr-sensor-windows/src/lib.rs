@@ -7,8 +7,10 @@ pub mod containment;
 pub mod dev_drive;
 pub mod driver_seam;
 pub mod etw;
+mod etw_tamper;
 pub mod eventlog;
 pub mod powershell;
+mod sensor_limits;
 pub mod sysmon;
 pub mod wfp;
 pub mod win_amsi_host;
@@ -19,6 +21,8 @@ pub mod win_odr;
 pub mod win_process;
 pub mod win_wfp;
 pub mod win_wsl_host;
+mod wsl_enroll;
+mod wsl_tokens;
 
 #[cfg(windows)]
 mod win_acl_sys;
@@ -32,6 +36,14 @@ mod win_containment_lowil;
 mod win_containment_sys;
 #[cfg(windows)]
 mod win_driver_sys;
+mod win_etw_clock;
+#[cfg(windows)]
+mod win_etw_events;
+mod win_etw_exits;
+mod win_etw_handles;
+mod win_etw_lineage;
+mod win_etw_rebuild;
+mod win_etw_state;
 #[cfg(windows)]
 mod win_etw_sys;
 #[cfg(windows)]
@@ -41,13 +53,23 @@ mod win_etw_tdh_mof;
 #[cfg(windows)]
 mod win_eventlog_sys;
 #[cfg(windows)]
+mod win_odr_accounts;
+#[cfg(windows)]
 mod win_odr_sys;
 #[cfg(windows)]
 mod win_odr_trust;
 #[cfg(windows)]
+mod win_pipe_client;
+#[cfg(windows)]
+mod win_pipe_io;
+#[cfg(windows)]
+mod win_process_probe;
+#[cfg(windows)]
 mod win_wfp_filters;
 #[cfg(windows)]
 mod win_wfp_sys;
+#[cfg(windows)]
+mod win_wsl_listener;
 
 use std::collections::VecDeque;
 
@@ -57,9 +79,11 @@ use grdr_model::{
     InstallProfile, OnFailure, TamperGrade, Visibility,
 };
 use grdr_ports::SensorPort;
+use jiff::Timestamp;
 
 pub use brand_config::{
-    WfpRuntimeConfig, WindowsBrandConfig, load_windows_brand_config, resolve_runtime_proxy_port,
+    WfpRuntimeConfig, WindowsBrandConfig, WslGuestLayout, load_windows_brand_config,
+    resolve_runtime_proxy_port,
 };
 pub use containment::{
     DenyAcePlan, JobObjectPlan, LaunchRoute, SandboxPrincipalKind, ToolContainmentPlan,
@@ -71,14 +95,15 @@ pub use dev_drive::{
 };
 pub use driver_seam::{
     DRIVER_ACTIVITY_MONITOR_ALTITUDE_MAX, DRIVER_ACTIVITY_MONITOR_ALTITUDE_MIN,
-    DRIVER_PROTOCOL_MAGIC, DRIVER_PROTOCOL_VERSION, DRIVER_REPLY_DEADLINE_MS, DriverAttachmentKind,
-    DriverBootGuard, DriverConnectionState, DriverFloorVerdict, DriverProtocolHeader,
-    LiveOptionalDriverSeam, WindowsDriverBackend, validate_driver_altitude,
+    DRIVER_PROTOCOL_MAGIC, DRIVER_PROTOCOL_VERSION, DriverAttachmentKind, DriverBootGuard,
+    DriverConnectionState, DriverFloorVerdict, DriverProtocolHeader, LiveOptionalDriverSeam,
+    WindowsDriverBackend, validate_driver_altitude,
 };
 pub use etw::{
-    ETW_SESSION_NAME, EtwLossMetrics, EtwNormalizationOutcome, EtwProvenanceGrade, EtwProviderKind,
-    EtwProviderSpec, EtwSessionDescriptor, EtwSource, NoopEtwSource, RawEtwRecord,
-    default_etw_session_descriptor, evaluate_etw_loss, normalize_etw_record,
+    ClaimedPid, ETW_SESSION_NAME, EtwDegradation, EtwLossMetrics, EtwNormalizationOutcome,
+    EtwProvenanceGrade, EtwProviderKind, EtwProviderSpec, EtwSessionDescriptor, EtwSource,
+    LineageStanding, NoopEtwSource, RawEtwRecord, default_etw_session_descriptor,
+    etw_degradation_finding, evaluate_etw_loss, normalize_etw_record,
 };
 pub use eventlog::{
     CapturedWindowsEvent, ChannelProbeStatus, EventLogChannelKind, EventLogSubscriptionState,
@@ -88,6 +113,7 @@ pub use powershell::{
     CaptureLevel, NormalizedScriptBlock, RawScriptBlockEvent, normalize_script_block_4104,
     parse_ps4104_event_xml,
 };
+pub use sensor_limits::windows_sensor_limits;
 pub use sysmon::{ParsedWindowsEventXml, SysmonNormalizationOutcome, parse_sysmon_event_xml};
 pub use wfp::{
     WfpFilterAction, WfpFilterRule, WfpLayer, WfpPrincipalKey, WfpSublayerPlan,
@@ -95,11 +121,13 @@ pub use wfp::{
     validate_sid_syntax,
 };
 pub use win_amsi_host::{
-    AMSI_FORWARD_MAGIC, AmsiForwardRequest, AmsiTamperState, probe_amsi_tamper_state,
-    tamper_state_to_finding,
+    AMSI_FAULT_MAGIC, AMSI_FORWARD_MAGIC, AmsiForwardRequest, AmsiFrameHeader, AmsiTamperState,
+    amsi_fault_report_finding, probe_amsi_tamper_state, tamper_state_to_finding,
 };
 #[cfg(windows)]
 pub use win_amsi_host::{AmsiLineageBitmapWriter, AmsiPipeServer};
+#[cfg(windows)]
+pub use win_amsi_sys::{AmsiAccept, AmsiClientOutcome};
 pub use win_containment::{
     AclJournalEntry, AppContainerProvisioned, WinJobObjectHandle, WinRestrictedTokenHandle,
     WinSecurityCapabilitiesHandle, apply_deny_aces, provision_app_container, remove_app_container,
@@ -113,11 +141,16 @@ pub use win_etw::{
     EtwSessionState, LiveEtwSessionStatus, LiveWindowsEtwSource, ParsedGuid, filetime_to_timestamp,
     parse_guid_str,
 };
+pub use win_etw_exits::ExitTime;
+pub use win_etw_lineage::{LineageAdmission, LineageMember, ProcessLineage, ProcessStart};
+pub use win_etw_rebuild::{LineageRebuild, SnapshotProcess};
 pub use win_odr::{
     AgentOsPrincipal, OdrMcpServerRecord, OdrProbeOutcome, OdrRegistrationRoute,
     enumerate_agent_os_principals, is_dollar_agent_account, parse_odr_mcp_list_output,
     probe_odr_mcp_inventory,
 };
+#[cfg(windows)]
+pub use win_pipe_client::{PipeAccess, PipeClientError, VerifiedPipeClient};
 pub use win_process::{
     NativeProcessSnapshot, ProcessTreeDelta, WindowsProcessKey, WindowsProcessTree,
     inspect_process_by_pid, snapshot_native_processes,
@@ -128,10 +161,13 @@ pub use win_wfp::{
 };
 #[cfg(windows)]
 pub use win_wsl_host::WslEnrollPipeServer;
-pub use win_wsl_host::{
-    SingleUseWslToken, WslEnrollmentTokenStore, WslGuestStreamRecord, brand_wsl_guest_path,
-    decode_wsl_guest_vsock_frame,
+pub use win_wsl_host::{WslGuestStreamRecord, brand_wsl_guest_path, decode_wsl_guest_vsock_frame};
+#[cfg(windows)]
+pub use win_wsl_listener::{
+    WslEnrollmentEvent, WslGuestListener, register_guest_service, vsock_service_guid,
 };
+pub use wsl_enroll::{accept_enrollment, read_enrollment_frame};
+pub use wsl_tokens::{SingleUseWslToken, TokenRedemption, WslEnrollmentTokenStore};
 
 pub const CODE_WINSENS_ETW: &str = "GRDR-WINSENS-0001";
 pub const CODE_WINSENS_WFP: &str = "GRDR-WINSENS-0002";
@@ -139,7 +175,8 @@ pub const CODE_WINSENS_CONTAINMENT: &str = "GRDR-WINSENS-0003";
 pub const CODE_WINSENS_DEV_DRIVE: &str = "GRDR-WINSENS-0004";
 pub const CODE_WINSENS_DRIVER: &str = "GRDR-WINSENS-0005";
 pub const CODE_WINSENS_SYSMON: &str = "GRDR-WINSENS-0006";
-pub const MAX_BUFFERED_FINDINGS: usize = 1_024;
+pub const CODE_WINSENS_LIMITS: &str = "GRDR-WINSENS-0007";
+pub const CODE_WINSENS_ENROLL: &str = "GRDR-WINSENS-0008";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum WindowsSensorError {
@@ -155,6 +192,10 @@ pub enum WindowsSensorError {
     Driver(String),
     #[error("GRDR-WINSENS-0006: Sysmon event XML fault: {0}")]
     Sysmon(String),
+    #[error("GRDR-WINSENS-0007: Windows sensor limits fault: {0}")]
+    Limits(String),
+    #[error("GRDR-WINSENS-0008: WSL enrollment fault: {0}")]
+    Enroll(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -172,6 +213,7 @@ pub struct WindowsSensor<S> {
     device_name: String,
     tamper_findings: VecDeque<Finding>,
     dropped_findings_count: u64,
+    max_buffered_findings: usize,
 }
 
 impl From<WindowsSensorError> for CodedError {
@@ -183,6 +225,8 @@ impl From<WindowsSensorError> for CodedError {
             WindowsSensorError::DevDrive(_) => CODE_WINSENS_DEV_DRIVE,
             WindowsSensorError::Driver(_) => CODE_WINSENS_DRIVER,
             WindowsSensorError::Sysmon(_) => CODE_WINSENS_SYSMON,
+            WindowsSensorError::Limits(_) => CODE_WINSENS_LIMITS,
+            WindowsSensorError::Enroll(_) => CODE_WINSENS_ENROLL,
         };
         CodedError::new(
             code,
@@ -192,21 +236,20 @@ impl From<WindowsSensorError> for CodedError {
     }
 }
 
-impl Default for WindowsSensor<NoopEtwSource> {
-    fn default() -> Self {
-        Self::new(NoopEtwSource, "local-windows", "windows-host")
-    }
-}
-
 impl<S: EtwSource> WindowsSensor<S> {
-    pub fn new(source: S, device_id: impl Into<String>, device_name: impl Into<String>) -> Self {
-        Self {
+    pub fn new(
+        source: S,
+        device_id: impl Into<String>,
+        device_name: impl Into<String>,
+    ) -> Result<Self, WindowsSensorError> {
+        Ok(Self {
             source,
             device_id: device_id.into(),
             device_name: device_name.into(),
             tamper_findings: VecDeque::new(),
             dropped_findings_count: 0,
-        }
+            max_buffered_findings: windows_sensor_limits()?.max_buffered_findings,
+        })
     }
 
     pub fn drain_tamper_findings(&mut self) -> Vec<Finding> {
@@ -218,7 +261,7 @@ impl<S: EtwSource> WindowsSensor<S> {
     }
 
     fn push_finding(&mut self, finding: Finding) {
-        if self.tamper_findings.len() >= MAX_BUFFERED_FINDINGS {
+        if self.tamper_findings.len() >= self.max_buffered_findings {
             self.tamper_findings.pop_front();
             self.dropped_findings_count = self.dropped_findings_count.saturating_add(1);
         }
@@ -242,6 +285,17 @@ impl<S: EtwSource> SensorPort for WindowsSensor<S> {
                 "Verify Windows ETW session state and permissions.",
             )
         })?;
+        let degradation = self.source.take_degradation();
+        if degradation.is_degraded() {
+            let finding = etw_degradation_finding(
+                &degradation,
+                &self.device_id,
+                &self.device_name,
+                self.source.session_name(),
+                Timestamp::now(),
+            );
+            self.push_finding(finding);
+        }
         let mut attempts = Vec::new();
         for record in records {
             if attempts.len() >= max_events {
@@ -249,6 +303,10 @@ impl<S: EtwSource> SensorPort for WindowsSensor<S> {
             }
             match normalize_etw_record(&record, &self.device_id, &self.device_name) {
                 EtwNormalizationOutcome::Attempt(attempt) => attempts.push(attempt),
+                EtwNormalizationOutcome::AttemptWithTamper(attempt, finding) => {
+                    attempts.push(attempt);
+                    self.push_finding(*finding);
+                }
                 EtwNormalizationOutcome::TamperFinding(finding) => {
                     self.push_finding(finding);
                 }
@@ -394,7 +452,6 @@ const fn is_windows_os_core_class(class: ActionClass) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jiff::Timestamp;
 
     struct ScriptedEtwSource {
         queue: VecDeque<RawEtwRecord>,
@@ -427,10 +484,10 @@ mod tests {
             provider: EtwProviderKind::KernelProcess,
             event_id: 1,
             kernel_header_pid: 4200,
-            claimed_pid: 4200,
+            claimed_pid: ClaimedPid::Claimed(4200),
             parent_pid: 1000,
             process_image: "claude.exe".into(),
-            in_agent_lineage: true,
+            lineage: LineageStanding::Member,
             target: "git status".into(),
             session_id: "sess-win-1".into(),
             agent_name: "claude-code".into(),
@@ -441,7 +498,8 @@ mod tests {
             ScriptedEtwSource { queue },
             "dev-win-1",
             "win11-workstation",
-        );
+        )
+        .expect("sensor limits");
         assert!(grdr_ports_testkit::assert_sensor_port_contract(&mut sensor).is_ok());
 
         let user_rec = compute_windows_assurance(

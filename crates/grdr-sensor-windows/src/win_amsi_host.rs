@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
+use grdr_windows_wire::amsi_frame::parse_header;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -10,13 +11,11 @@ use grdr_model::{Finding, FindingClass, FindingLifecycle, FindingSeverity};
 use crate::WindowsSensorError;
 use crate::brand_config::load_windows_brand_config;
 
-pub const AMSI_FORWARD_MAGIC: u32 = 0x4752_414D;
-pub const AMSI_LINEAGE_BITMAP_BITS: usize = 65_536;
-pub const AMSI_LINEAGE_BITMAP_BYTES: usize = AMSI_LINEAGE_BITMAP_BITS / 8;
-pub const AMSI_MAX_PAYLOAD_BYTES: usize = 256 * 1024;
-pub const AMSI_HEADER_BYTES: usize = 12;
-pub const AMSI_VERDICT_ALLOW: u32 = 0;
-pub const AMSI_VERDICT_DETECTED: u32 = 1;
+pub use grdr_windows_wire::amsi_frame::{
+    AMSI_FAULT_MAGIC, AMSI_FORWARD_MAGIC, AMSI_HEADER_BYTES, AMSI_LINEAGE_BITMAP_BITS,
+    AMSI_LINEAGE_BITMAP_BYTES, AMSI_MAX_PAYLOAD_BYTES, AMSI_VERDICT_ALLOW, AMSI_VERDICT_DETECTED,
+    AmsiFrameHeader,
+};
 
 #[cfg(windows)]
 pub use crate::win_amsi_bitmap::AmsiLineageBitmapWriter;
@@ -36,32 +35,8 @@ pub struct AmsiTamperState {
     pub detail: String,
 }
 
-pub fn parse_amsi_header(header: &[u8]) -> Result<(u32, usize), WindowsSensorError> {
-    let magic = read_u32_le(header, 0)
-        .ok_or_else(|| WindowsSensorError::Sysmon("AMSI forward header truncated".to_string()))?;
-    if magic != AMSI_FORWARD_MAGIC {
-        return Err(WindowsSensorError::Sysmon(format!(
-            "invalid AMSI forward magic 0x{magic:08x}"
-        )));
-    }
-    let pid = read_u32_le(header, 4)
-        .ok_or_else(|| WindowsSensorError::Sysmon("AMSI forward header truncated".to_string()))?;
-    let raw_len = read_u32_le(header, 8)
-        .ok_or_else(|| WindowsSensorError::Sysmon("AMSI forward header truncated".to_string()))?;
-    let content_bytes = usize::try_from(raw_len)
-        .map_err(|_| WindowsSensorError::Sysmon("invalid AMSI content length".to_string()))?;
-    if content_bytes == 0 || content_bytes > AMSI_MAX_PAYLOAD_BYTES {
-        return Err(WindowsSensorError::Sysmon(format!(
-            "AMSI payload length {content_bytes} out of bounds"
-        )));
-    }
-    Ok((pid, content_bytes))
-}
-
-fn read_u32_le(bytes: &[u8], offset: usize) -> Option<u32> {
-    let slice = bytes.get(offset..offset.saturating_add(4))?;
-    let arr: [u8; 4] = slice.try_into().ok()?;
-    Some(u32::from_le_bytes(arr))
+pub fn parse_amsi_header(header: &[u8]) -> Result<AmsiFrameHeader, WindowsSensorError> {
+    parse_header(header).map_err(|err| WindowsSensorError::Sysmon(err.to_string()))
 }
 
 pub fn probe_amsi_tamper_state() -> AmsiTamperState {
@@ -116,6 +91,38 @@ pub fn tamper_state_to_finding(
     })
 }
 
+pub fn amsi_fault_report_finding(
+    reporting_pid: u32,
+    device_id: &str,
+    device_name: &str,
+    session_id: &str,
+) -> Finding {
+    let detected_at = Timestamp::now();
+    Finding {
+        id: format!(
+            "fnd-amsi-fault-{reporting_pid}-{}",
+            detected_at.as_nanosecond()
+        ),
+        title: "AMSI provider fault reported by an unprivileged host".to_string(),
+        class: FindingClass::Tamper,
+        finding_class_other: None,
+        severity: FindingSeverity::Medium,
+        lifecycle: FindingLifecycle::Open,
+        device_id: device_id.to_string(),
+        device_name: device_name.to_string(),
+        session_id: session_id.to_string(),
+        agent_name: String::new(),
+        rule_id: Some("windows.amsi.provider_fault".to_string()),
+        summary: format!(
+            "AMSI provider reported an internal fault in process {reporting_pid}; the crash counter could not be persisted from that host"
+        ),
+        target: load_windows_brand_config()
+            .map(|b| b.amsi_display_name)
+            .unwrap_or_else(|_| "amsi-provider".to_string()),
+        detected_at,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,7 +133,13 @@ mod tests {
         hdr.extend_from_slice(&AMSI_FORWARD_MAGIC.to_le_bytes());
         hdr.extend_from_slice(&4242u32.to_le_bytes());
         hdr.extend_from_slice(&1024u32.to_le_bytes());
-        assert_eq!(parse_amsi_header(&hdr).unwrap(), (4242, 1024));
+        assert_eq!(
+            parse_amsi_header(&hdr).unwrap(),
+            AmsiFrameHeader::Scan {
+                pid: 4242,
+                content_bytes: 1024
+            }
+        );
 
         hdr[0] = 0;
         assert!(parse_amsi_header(&hdr).is_err());
@@ -136,6 +149,9 @@ mod tests {
         too_big.extend_from_slice(&4242u32.to_le_bytes());
         too_big.extend_from_slice(&512_000u32.to_le_bytes());
         assert!(parse_amsi_header(&too_big).is_err());
+
+        let fault = amsi_fault_report_finding(7, "dev-1", "win", "sess-1");
+        assert_eq!(fault.class, FindingClass::Tamper);
 
         let finding = tamper_state_to_finding(
             &AmsiTamperState {

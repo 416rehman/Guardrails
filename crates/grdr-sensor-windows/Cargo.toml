@@ -16,9 +16,12 @@ grdr-model = { workspace = true }
 grdr-os-service = { workspace = true }
 grdr-ports = { workspace = true }
 grdr-schema = { workspace = true }
+grdr-windows-wire = { workspace = true }
 jiff = { workspace = true }
 serde = { workspace = true }
+subtle = { workspace = true }
 thiserror = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 grdr-ports-testkit = { workspace = true }
@@ -56,6 +59,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security_WinTrust",
     "Win32_Storage_FileSystem",
     "Win32_Storage_InstallableFileSystems",
+    "Win32_Networking_WinSock",
+    "Win32_System_Hypervisor",
     "Win32_System_Diagnostics_Etw",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_EventLog",
@@ -65,6 +70,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_Rpc",
+    "Win32_System_Services",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_System_Time",

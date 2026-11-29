@@ -1089,7 +1089,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:63ed7ca4b2497cbc98f568b51980827c83346c8494a8090f48c4e1b6542cb9ca -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:d3208ca775c8e0575d91384910028b0ba5f792206878e98e88140f3a135dba3c -->
 ---
 id: ref-error-codes
 type: reference
@@ -1111,7 +1111,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (472 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (474 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1549,6 +1549,8 @@ Generated automatically from `contracts/codes/registry.toml` (472 registered cod
 | `GRDR-WINSENS-0004` | `grdr-sensor-windows` | `crates/grdr-sensor-windows/src/lib.rs` |
 | `GRDR-WINSENS-0005` | `grdr-sensor-windows` | `crates/grdr-sensor-windows/src/lib.rs` |
 | `GRDR-WINSENS-0006` | `grdr-sensor-windows` | `crates/grdr-sensor-windows/src/lib.rs` |
+| `GRDR-WINSENS-0007` | `grdr-sensor-windows` | `crates/grdr-sensor-windows/src/lib.rs` |
+| `GRDR-WINSENS-0008` | `grdr-sensor-windows` | `crates/grdr-sensor-windows/src/lib.rs` |
 | `GRDR-WIRE-0001` | `grdr-wire` | `crates/grdr-wire/src/lib.rs` |
 | `GRDR-WIRE-0002` | `grdr-wire` | `crates/grdr-wire/src/lib.rs` |
 | `GRDR-WIRE-0003` | `grdr-wire` | `crates/grdr-wire/src/lib.rs` |
@@ -1588,7 +1590,7 @@ Generated automatically from `contracts/codes/registry.toml` (472 registered cod
 | `GRDR-WIRE-0038` | `grdr-wire` | `crates/grdr-wire/src/frame.rs` |
 | `GRDR-WIRE-0039` | `grdr-wire` | `crates/grdr-wire/src/codes.rs` |
 
-<!-- source: docs/product/reference/_generated/crate-layers.md sha256:60630af676aaadcdd345be9e35860b7735c110a6a304956116df4226235917da -->
+<!-- source: docs/product/reference/_generated/crate-layers.md sha256:1ffbcf75a7c6a9fcb85dc398b5787124c4a6ff0f046af8b4f0e067300c64cfb1 -->
 ---
 id: ref-crate-layers
 type: reference
@@ -1608,7 +1610,7 @@ title: Workspace Crate Layers
 
 # Workspace Crate Layers (`contracts/architecture.toml`)
 
-Generated automatically from `contracts/architecture.toml` (62 registered crates).
+Generated automatically from `contracts/architecture.toml` (66 registered crates).
 
 | Layer | Crate |
 | --- | --- |
@@ -1656,8 +1658,10 @@ Generated automatically from `contracts/architecture.toml` (62 registered crates
 | `3` | `grdr-store-local` |
 | `3` | `grdr-ui-model` |
 | `3` | `grdr-update` |
+| `3` | `grdr-windows-wire` |
 | `4` | `grdr` |
 | `4` | `grdr-acp` |
+| `4` | `grdr-amsi` |
 | `4` | `grdr-approve` |
 | `4` | `grdr-daemon` |
 | `4` | `grdr-engine` |
@@ -1671,6 +1675,8 @@ Generated automatically from `contracts/architecture.toml` (62 registered crates
 | `4` | `grdr-tray` |
 | `4` | `grdr-updater` |
 | `4` | `grdr-uplink` |
+| `4` | `grdr-wsl-guest` |
+| `4` | `grdr-wsl-plugin` |
 | `tool` | `grdr-conformance` |
 | `tool` | `grdr-policy-ref` |
 | `tool` | `grdr-schema-lint` |

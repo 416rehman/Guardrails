@@ -16,8 +16,8 @@ pub struct AppContainerProvisioned {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AclJournalEntry {
     pub target_path: String,
-    pub prior_dacl_sddl: String,
-    pub protected_dacl: bool,
+    pub sandbox_sid: String,
+    pub access_mask: u32,
 }
 
 #[derive(Debug)]
@@ -349,6 +349,65 @@ mod tests {
     }
 
     #[cfg(windows)]
+    fn plan_for(target: &str, sid: &str) -> DenyAcePlan {
+        DenyAcePlan {
+            target_path: target.to_string(),
+            sandbox_sid: sid.to_string(),
+            deny_read_write: true,
+            deny_execute: false,
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn overlapping_sessions_remove_only_their_own_deny_ace() {
+        const SID_A: &str = "S-1-5-80-4101-1";
+        const SID_B: &str = "S-1-5-80-4102-1";
+        let dir = std::env::temp_dir().join(format!("grdr-acl-overlap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let target = dir.to_string_lossy().into_owned();
+        let count = |sid: &str, mask: u32| {
+            crate::win_acl_sys::count_deny_aces(&target, sid, mask).expect("count deny aces")
+        };
+
+        let session_a = apply_deny_aces(&[plan_for(&target, SID_A)]).expect("session A");
+        let session_b = apply_deny_aces(&[plan_for(&target, SID_B)]).expect("session B");
+        let mask_a = session_a.first().expect("entry A").access_mask;
+        let mask_b = session_b.first().expect("entry B").access_mask;
+        assert_eq!((count(SID_A, mask_a), count(SID_B, mask_b)), (1, 1));
+
+        restore_deny_aces(&session_a).expect("restore A");
+        assert_eq!(count(SID_A, mask_a), 0, "A removed");
+        assert_eq!(count(SID_B, mask_b), 1, "B untouched by A restore");
+
+        restore_deny_aces(&session_b).expect("restore B");
+        assert_eq!(count(SID_B, mask_b), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sessions_sharing_one_sid_keep_the_ace_until_the_last_restore() {
+        const SID: &str = "S-1-5-80-4103-1";
+        let dir = std::env::temp_dir().join(format!("grdr-acl-shared-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let target = dir.to_string_lossy().into_owned();
+
+        let first = apply_deny_aces(&[plan_for(&target, SID)]).expect("first");
+        let second = apply_deny_aces(&[plan_for(&target, SID)]).expect("second");
+        let mask = first.first().expect("entry").access_mask;
+        let count =
+            || crate::win_acl_sys::count_deny_aces(&target, SID, mask).expect("count deny aces");
+        assert_eq!(count(), 1, "one shared ACE");
+
+        restore_deny_aces(&first).expect("restore first");
+        assert_eq!(count(), 1, "second session still protected");
+        restore_deny_aces(&second).expect("restore second");
+        assert_eq!(count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
     #[test]
     fn provisions_app_container_and_applies_reversible_deny_ace_journal() {
         let profile = format!("grdr.unit.ac.{}", std::process::id());
@@ -367,14 +426,20 @@ mod tests {
         }])
         .expect("apply Deny ACE");
         assert_eq!(entries.len(), 1);
-        assert!(
-            entries
-                .first()
-                .is_some_and(|e| e.prior_dacl_sddl.starts_with("D:"))
+        let applied = entries.first().expect("journal entry");
+        assert_eq!(
+            crate::win_acl_sys::count_deny_aces(&target, &ac.sid_string, applied.access_mask)
+                .expect("count after apply"),
+            1
         );
 
-        let restored = restore_deny_aces(&entries).expect("restore prior DACL");
+        let restored = restore_deny_aces(&entries).expect("remove session Deny ACE");
         assert_eq!(restored, 1);
+        assert_eq!(
+            crate::win_acl_sys::count_deny_aces(&target, &ac.sid_string, applied.access_mask)
+                .expect("count after restore"),
+            0
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
         remove_app_container(&profile).expect("cleanup AppContainer profile");

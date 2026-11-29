@@ -45,10 +45,12 @@ schema = "grdr.architecture.v1"
   "grdr-store-local",
   "grdr-ui-model",
   "grdr-update",
+  "grdr-windows-wire",
 ]
 4 = [
   "grdr",
   "grdr-acp",
+  "grdr-amsi",
   "grdr-approve",
   "grdr-daemon",
   "grdr-engine",
@@ -62,6 +64,8 @@ schema = "grdr.architecture.v1"
   "grdr-tray",
   "grdr-updater",
   "grdr-uplink",
+  "grdr-wsl-guest",
+  "grdr-wsl-plugin",
 ]
 tool = ["grdr-conformance", "grdr-policy-ref", "grdr-schema-lint"]
 
@@ -79,7 +83,7 @@ tool = ["grdr-conformance", "grdr-policy-ref", "grdr-schema-lint"]
 "grdr-ports-testkit" = ["grdr-ports"]
 "grdr-review" = ["grdr-crypto", "grdr-model"]
 "grdr-sandbox-engine" = ["grdr-sensor-windows"]
-"grdr-sensor-windows" = ["grdr-os-service"]
+"grdr-sensor-windows" = ["grdr-os-service", "grdr-windows-wire"]
 "grdr-wasm" = ["grdr-core", "grdr-fastpath", "grdr-model"]
 
 [crypto_boundary]

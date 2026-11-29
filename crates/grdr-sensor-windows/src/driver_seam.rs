@@ -6,12 +6,11 @@ use serde::{Deserialize, Serialize};
 use grdr_fastpath::{FastActionClass, FastVerdict, FloorRuleRef, evaluate_floor_entries};
 
 use crate::WindowsSensorError;
+use crate::sensor_limits::windows_sensor_limits;
 
 pub const DRIVER_PROTOCOL_MAGIC: [u8; 8] = *b"GRDRWM01";
 pub const DRIVER_PROTOCOL_VERSION: u32 = 1;
-pub const DRIVER_REPLY_DEADLINE_MS: u64 = 50;
 pub const MAX_DRIVER_PAYLOAD_LEN: u32 = 64 * 1024;
-pub const MAX_DRIVER_REPLY_DEADLINE_MS: u32 = 1_000;
 pub const MAX_EARLY_BUGCHECKS: u32 = 2;
 pub const DRIVER_ACTIVITY_MONITOR_ALTITUDE_MIN: u32 = 360_000;
 pub const DRIVER_ACTIVITY_MONITOR_ALTITUDE_MAX: u32 = 389_999;
@@ -63,7 +62,7 @@ pub enum DriverFloorVerdict {
 
 pub trait WindowsDriverBackend: Send + Sync {
     fn attachment_kind(&self) -> DriverAttachmentKind;
-    fn reply_deadline_ms(&self) -> u64;
+    fn reply_deadline_ms(&self) -> Result<u64, WindowsSensorError>;
     fn evaluate_kernel_floor(
         &self,
         floor: &[FloorRuleRef<'_>],
@@ -82,19 +81,27 @@ pub struct DriverBootGuard {
     driver_disabled: bool,
 }
 
-impl Default for DriverProtocolHeader {
-    fn default() -> Self {
-        Self {
+impl DriverProtocolHeader {
+    pub fn new(message_kind: u32, payload_len: u32) -> Result<Self, WindowsSensorError> {
+        Ok(Self {
             magic: DRIVER_PROTOCOL_MAGIC,
             version: DRIVER_PROTOCOL_VERSION,
-            message_kind: 1,
+            message_kind,
+            payload_len,
+            reply_deadline_ms: windows_sensor_limits()?.driver_reply_deadline_ms,
+        })
+    }
+
+    pub const fn zeroed() -> Self {
+        Self {
+            magic: [0; 8],
+            version: 0,
+            message_kind: 0,
             payload_len: 0,
-            reply_deadline_ms: u32::try_from(DRIVER_REPLY_DEADLINE_MS).unwrap_or(50),
+            reply_deadline_ms: 0,
         }
     }
-}
 
-impl DriverProtocolHeader {
     pub fn validate(&self) -> Result<(), WindowsSensorError> {
         if self.magic != DRIVER_PROTOCOL_MAGIC {
             return Err(WindowsSensorError::Driver(
@@ -118,10 +125,11 @@ impl DriverProtocolHeader {
                 self.payload_len, MAX_DRIVER_PAYLOAD_LEN
             )));
         }
-        if self.reply_deadline_ms == 0 || self.reply_deadline_ms > MAX_DRIVER_REPLY_DEADLINE_MS {
+        let max_deadline_ms = windows_sensor_limits()?.driver_reply_deadline_max_ms;
+        if self.reply_deadline_ms == 0 || self.reply_deadline_ms > max_deadline_ms {
             return Err(WindowsSensorError::Driver(format!(
-                "driver reply_deadline_ms {} must be in 1..={}",
-                self.reply_deadline_ms, MAX_DRIVER_REPLY_DEADLINE_MS
+                "driver reply_deadline_ms {} must be in 1..={max_deadline_ms}",
+                self.reply_deadline_ms
             )));
         }
         Ok(())
@@ -133,8 +141,8 @@ impl WindowsDriverBackend for FallbackUserModeDriverSeam {
         DriverAttachmentKind::UserModeOnly
     }
 
-    fn reply_deadline_ms(&self) -> u64 {
-        DRIVER_REPLY_DEADLINE_MS
+    fn reply_deadline_ms(&self) -> Result<u64, WindowsSensorError> {
+        Ok(u64::from(windows_sensor_limits()?.driver_reply_deadline_ms))
     }
 
     fn evaluate_kernel_floor(
@@ -237,8 +245,8 @@ impl WindowsDriverBackend for LiveOptionalDriverSeam {
         }
     }
 
-    fn reply_deadline_ms(&self) -> u64 {
-        DRIVER_REPLY_DEADLINE_MS
+    fn reply_deadline_ms(&self) -> Result<u64, WindowsSensorError> {
+        Ok(u64::from(windows_sensor_limits()?.driver_reply_deadline_ms))
     }
 
     fn evaluate_kernel_floor(
@@ -292,32 +300,42 @@ mod tests {
 
     #[test]
     fn driver_seam_validates_header_evaluates_floor_and_disables_after_two_bugchecks() {
-        let mut hdr = DriverProtocolHeader::default();
+        let mut hdr = DriverProtocolHeader::new(1, 0).expect("header");
         assert!(hdr.validate().is_ok());
         hdr.magic = *b"BADMAGIC";
         assert!(hdr.validate().is_err());
 
         let zero_deadline = DriverProtocolHeader {
             reply_deadline_ms: 0,
-            ..Default::default()
+            ..DriverProtocolHeader::new(1, 0).expect("header")
         };
         assert!(zero_deadline.validate().is_err());
 
+        let max_deadline = windows_sensor_limits()
+            .expect("limits")
+            .driver_reply_deadline_max_ms;
         let huge_deadline = DriverProtocolHeader {
-            reply_deadline_ms: MAX_DRIVER_REPLY_DEADLINE_MS + 1,
-            ..Default::default()
+            reply_deadline_ms: max_deadline + 1,
+            ..DriverProtocolHeader::new(1, 0).expect("header")
         };
         assert!(huge_deadline.validate().is_err());
 
         let huge_payload = DriverProtocolHeader {
             payload_len: MAX_DRIVER_PAYLOAD_LEN + 1,
-            ..Default::default()
+            ..DriverProtocolHeader::new(1, 0).expect("header")
         };
         assert!(huge_payload.validate().is_err());
 
         let seam = FallbackUserModeDriverSeam;
         assert_eq!(seam.attachment_kind(), DriverAttachmentKind::UserModeOnly);
-        assert_eq!(seam.reply_deadline_ms(), DRIVER_REPLY_DEADLINE_MS);
+        assert_eq!(
+            seam.reply_deadline_ms().expect("deadline"),
+            u64::from(
+                windows_sensor_limits()
+                    .expect("limits")
+                    .driver_reply_deadline_ms
+            )
+        );
 
         let rules = [FloorRuleRef {
             rule_id: "floor.cred",

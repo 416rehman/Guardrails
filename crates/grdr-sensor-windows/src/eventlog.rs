@@ -2,10 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-use std::collections::BTreeSet;
 #[cfg(windows)]
 use std::collections::VecDeque;
-#[cfg(windows)]
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -17,10 +15,11 @@ use grdr_model::{Finding, FindingClass, FindingLifecycle, FindingSeverity};
 use crate::WindowsSensorError;
 use crate::etw::EtwProvenanceGrade;
 use crate::powershell::{RawScriptBlockEvent, parse_ps4104_event_xml};
+use crate::sensor_limits::windows_sensor_limits;
 use crate::sysmon::{SysmonNormalizationOutcome, parse_sysmon_event_xml, parse_windows_event_xml};
+use crate::win_etw::timestamp_to_filetime;
+use crate::win_etw_lineage::ProcessLineage;
 use crate::win_process::WindowsProcessKey;
-
-const MAX_AI_PAYLOAD_CHARS: usize = 2_048;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -77,7 +76,7 @@ pub enum CapturedWindowsEvent {
 }
 
 pub struct LiveWindowsEventLogCollector {
-    agent_keys: Mutex<BTreeSet<WindowsProcessKey>>,
+    lineage: Arc<ProcessLineage>,
     expected_sysmon_pid: Mutex<Option<WindowsProcessKey>>,
     statuses: Vec<ChannelProbeStatus>,
     #[cfg(windows)]
@@ -147,42 +146,48 @@ impl EventLogChannelKind {
     }
 }
 
-impl Default for LiveWindowsEventLogCollector {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl LiveWindowsEventLogCollector {
-    pub fn new() -> Self {
-        Self {
-            agent_keys: Mutex::new(BTreeSet::new()),
+    pub fn new() -> Result<Self, WindowsSensorError> {
+        let lineage = ProcessLineage::from_limits(windows_sensor_limits()?)?;
+        Self::with_lineage(Arc::new(lineage))
+    }
+
+    /// Shares the lineage the ETW session maintains, so event-log records from agent
+    /// descendants are attributed the same way as ETW events.
+    pub fn with_lineage(lineage: Arc<ProcessLineage>) -> Result<Self, WindowsSensorError> {
+        #[cfg(windows)]
+        let queue_cap = windows_sensor_limits()?.eventlog_xml_queue_max;
+        Ok(Self {
+            lineage,
             expected_sysmon_pid: Mutex::new(crate::sysmon::detect_sysmon_key()),
             statuses: Vec::new(),
             #[cfg(windows)]
             shared: Arc::new(crate::win_eventlog_sys::EvtSharedQueue {
                 items: Mutex::new(VecDeque::new()),
+                cap: queue_cap,
             }),
             #[cfg(windows)]
             subscriptions: Vec::new(),
-        }
+        })
     }
 
     pub fn track_agent_key(&self, key: WindowsProcessKey) {
-        if let Ok(mut guard) = self.agent_keys.lock() {
-            guard.insert(key);
-        }
+        self.lineage.track_root(key, String::new());
     }
 
     pub fn track_agent_pid(&self, pid: u32) {
         #[cfg(windows)]
         {
-            let (creation_time_100ns, _) = crate::win_process::query_process_identity_fields(pid);
+            let (creation_time_100ns, image) =
+                crate::win_process::query_process_identity_fields(pid);
             if creation_time_100ns != 0 {
-                self.track_agent_key(WindowsProcessKey {
-                    pid,
-                    creation_time_100ns,
-                });
+                self.lineage.track_root(
+                    WindowsProcessKey {
+                        pid,
+                        creation_time_100ns,
+                    },
+                    image.unwrap_or_default(),
+                );
             }
         }
         #[cfg(not(windows))]
@@ -312,7 +317,7 @@ impl LiveWindowsEventLogCollector {
         match channel {
             EventLogChannelKind::PowerShellOperational => {
                 let meta = parse_windows_event_xml(xml)?;
-                let in_lineage = self.is_pid_tracked(meta.system_pid);
+                let in_lineage = self.is_pid_tracked(meta.system_pid, meta.timestamp);
                 #[cfg(windows)]
                 let host_image = crate::win_process::query_process_identity_fields(meta.system_pid)
                     .1
@@ -361,7 +366,7 @@ impl LiveWindowsEventLogCollector {
                     .get("ProcessId")
                     .and_then(|s| s.parse::<u32>().ok())
                     .unwrap_or(meta.system_pid);
-                let in_lineage = self.is_pid_tracked(target_pid);
+                let in_lineage = self.is_pid_tracked(target_pid, meta.timestamp);
                 let outcome = parse_sysmon_event_xml(
                     xml,
                     Some(sysmon_pid),
@@ -417,27 +422,11 @@ impl LiveWindowsEventLogCollector {
         refreshed.map(|k| k.pid)
     }
 
-    fn is_pid_tracked(&self, pid: u32) -> bool {
-        if pid == 0 {
-            return false;
-        }
-        let Ok(guard) = self.agent_keys.lock() else {
-            return false;
-        };
-        if guard.is_empty() {
-            return false;
-        }
-        #[cfg(windows)]
-        {
-            let (creation_time_100ns, _) = crate::win_process::query_process_identity_fields(pid);
-            creation_time_100ns != 0
-                && guard.contains(&WindowsProcessKey {
-                    pid,
-                    creation_time_100ns,
-                })
-        }
-        #[cfg(not(windows))]
-        guard.iter().any(|k| k.pid == pid)
+    fn is_pid_tracked(&self, pid: u32, event_time: Timestamp) -> bool {
+        pid != 0
+            && self
+                .lineage
+                .is_member(pid, timestamp_to_filetime(event_time))
     }
 }
 
@@ -445,6 +434,7 @@ pub fn parse_win_ai_event_xml(
     channel: EventLogChannelKind,
     xml: &str,
 ) -> Result<WinAiChannelRecord, WindowsSensorError> {
+    let payload_cap = windows_sensor_limits()?.ai_payload_max_chars;
     let parsed = parse_windows_event_xml(xml)?;
     let raw_payload: String = parsed
         .data
@@ -453,7 +443,7 @@ pub fn parse_win_ai_event_xml(
         .collect::<Vec<_>>()
         .join(" ")
         .chars()
-        .take(MAX_AI_PAYLOAD_CHARS)
+        .take(payload_cap)
         .collect();
     let inventory_kind = match channel {
         EventLogChannelKind::AiModelContextProtocolOperational
@@ -481,6 +471,7 @@ pub fn parse_win_ai_event_xml(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::win_etw_lineage::ProcessStart;
 
     #[test]
     fn normalizes_win_ai_channel_xml_to_inventory_unparsed() {
@@ -497,7 +488,7 @@ mod tests {
     <Data Name="param1">Registered MCP server local-fs via MSIX</Data>
   </EventData>
 </Event>"#;
-        let collector = LiveWindowsEventLogCollector::new();
+        let collector = LiveWindowsEventLogCollector::new().expect("limits");
         let rec = collector
             .normalize_xml(
                 EventLogChannelKind::AiModelContextProtocolOperational,
@@ -518,7 +509,7 @@ mod tests {
 
     #[test]
     fn sysmon_and_ps4104_fail_closed_when_host_unverified() {
-        let collector = LiveWindowsEventLogCollector::new();
+        let collector = LiveWindowsEventLogCollector::new().expect("limits");
         let sysmon_xml = r#"<Event><System><EventID>1</EventID><TimeCreated SystemTime="2026-11-27T01:00:00Z"/><Execution ProcessID="4000"/></System><EventData><Data Name="ProcessId">5100</Data><Data Name="Image">C:\Windows\System32\cmd.exe</Data></EventData></Event>"#;
         let outcome = collector
             .normalize_xml(
@@ -551,8 +542,54 @@ mod tests {
     }
 
     #[test]
+    fn powershell_4104_from_an_agent_descendant_is_in_lineage() {
+        let lineage = Arc::new(ProcessLineage::new(16));
+        let collector =
+            LiveWindowsEventLogCollector::with_lineage(Arc::clone(&lineage)).expect("limits");
+        let xml_time = "2026-11-27T01:00:00Z";
+        let event_ft = timestamp_to_filetime(xml_time.parse().expect("timestamp"));
+        let root_ct = event_ft - 100_000_000;
+        lineage.track_root(
+            WindowsProcessKey {
+                pid: 100,
+                creation_time_100ns: root_ct,
+            },
+            "agent.exe".into(),
+        );
+        lineage.record_process_start(ProcessStart {
+            pid: 200,
+            create_time_100ns: root_ct + 10_000_000,
+            parent_pid: 100,
+            creator_pid: 100,
+            image: "powershell.exe".into(),
+        });
+
+        let ps_xml = |pid: u32| {
+            format!(
+                r#"<Event><System><EventID>4104</EventID><TimeCreated SystemTime="{xml_time}"/><Execution ProcessID="{pid}"/></System><EventData><Data Name="ScriptBlockText">Write-Output ok</Data><Data Name="ScriptBlockId">sb-1</Data></EventData></Event>"#
+            )
+        };
+        let in_lineage = |pid: u32| match collector
+            .normalize_xml(
+                EventLogChannelKind::PowerShellOperational,
+                &ps_xml(pid),
+                "sess-1",
+                "dev-1",
+                "win",
+            )
+            .expect("normalize")
+        {
+            CapturedWindowsEvent::PowerShellScriptBlock(ev) => ev.in_agent_lineage,
+            other => panic!("unexpected {other:?}"),
+        };
+        assert!(in_lineage(100), "root");
+        assert!(in_lineage(200), "descendant inherits lineage");
+        assert!(!in_lineage(300), "unrelated process");
+    }
+
+    #[test]
     fn collector_probe_and_subscribe_degrade_cleanly_on_absent_channels() {
-        let mut collector = LiveWindowsEventLogCollector::new();
+        let mut collector = LiveWindowsEventLogCollector::new().expect("limits");
         let probed = collector.probe_channels();
         assert_eq!(probed.len(), EventLogChannelKind::all().len());
         let subs = collector.start_default_subscriptions();

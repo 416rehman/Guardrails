@@ -3,58 +3,59 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
-use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use grdr_os_service::{
     NamedPipeAccessRight, NamedPipeDaclSpec, PipeMandatoryLabel, PipeSecurityProfile,
     build_named_pipe_dacl,
 };
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GetLastError, HANDLE,
-    INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FlushFileBuffers, PIPE_ACCESS_DUPLEX,
-    ReadFile, WriteFile,
 };
-use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows_sys::Win32::System::IO::OVERLAPPED;
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
     PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
     PIPE_WAIT,
 };
-use windows_sys::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 
 use crate::WindowsSensorError;
 use crate::brand_config::load_windows_brand_config;
+use crate::sensor_limits::windows_sensor_limits;
 use crate::win_amsi_bitmap::{encode_utf16_nul, parse_sddl_descriptor};
 use crate::win_amsi_host::{
     AMSI_HEADER_BYTES, AMSI_MAX_PAYLOAD_BYTES, AMSI_VERDICT_ALLOW, AMSI_VERDICT_DETECTED,
-    AmsiForwardRequest, parse_amsi_header,
+    AmsiForwardRequest, AmsiFrameHeader, parse_amsi_header,
+};
+use crate::win_pipe_io::{
+    create_overlapped_event, deadline_after_ms, read_exact_pipe_overlapped, wait_overlapped,
+    write_all_pipe_overlapped,
 };
 
 const LOCAL_SYSTEM_SID: &str = "S-1-5-18";
-const AMSI_IO_TIMEOUT_MS: u32 = 500;
+const PIPE_INBOUND_BUFFER_BYTES: u32 = 64;
+const PIPE_DEFAULT_WAIT_MS: u32 = 50;
 
 pub struct AmsiPipeServer {
     dacl_spec: NamedPipeDaclSpec,
     pipe: OwnedHandle,
 }
 
-struct OverlappedEvent(HANDLE);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmsiAccept {
+    Connected,
+    TimedOut,
+}
 
-impl Drop for OverlappedEvent {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            #[allow(unsafe_code, reason = "Close Win32 CreateEventW handle on Drop.")]
-            // SAFETY: self.0 came from CreateEventW and is closed once on Drop.
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-            self.0 = null_mut();
-        }
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmsiClientOutcome {
+    Scanned { pid: u32, detected: bool },
+    FaultReported { pid: u32 },
+    Malformed,
 }
 
 impl AmsiPipeServer {
@@ -120,7 +121,7 @@ impl AmsiPipeServer {
             bInheritHandle: 0,
         };
         let buf_sz = u32::try_from(AMSI_MAX_PAYLOAD_BYTES.saturating_add(AMSI_HEADER_BYTES))
-            .unwrap_or(262_144);
+            .map_err(|_| WindowsSensorError::Containment("AMSI pipe buffer exceeds u32".into()))?;
         let open_mode = PIPE_ACCESS_DUPLEX
             | FILE_FLAG_OVERLAPPED
             | if first_instance {
@@ -139,9 +140,9 @@ impl AmsiPipeServer {
                 open_mode,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 PIPE_UNLIMITED_INSTANCES,
-                64,
+                PIPE_INBOUND_BUFFER_BYTES,
                 buf_sz,
-                50,
+                PIPE_DEFAULT_WAIT_MS,
                 &sa,
             )
         };
@@ -162,21 +163,8 @@ impl AmsiPipeServer {
         &self.dacl_spec
     }
 
-    pub fn accept_and_eval_one<F>(&self, eval_fn: F) -> Result<bool, WindowsSensorError>
-    where
-        F: FnMut(&AmsiForwardRequest) -> bool,
-    {
-        self.accept_and_eval_one_timeout(AMSI_IO_TIMEOUT_MS, eval_fn)
-    }
-
-    pub fn accept_and_eval_one_timeout<F>(
-        &self,
-        timeout_ms: u32,
-        mut eval_fn: F,
-    ) -> Result<bool, WindowsSensorError>
-    where
-        F: FnMut(&AmsiForwardRequest) -> bool,
-    {
+    /// Waits up to `timeout_ms` for one client to connect to this pipe instance.
+    pub fn accept(&self, timeout_ms: u32) -> Result<AmsiAccept, WindowsSensorError> {
         let h = self.pipe.as_raw_handle() as HANDLE;
         let ev = create_overlapped_event()?;
         let mut conn_ov = OVERLAPPED {
@@ -186,185 +174,279 @@ impl AmsiPipeServer {
         #[allow(unsafe_code, reason = "Accept AMSI pipe client using overlapped I/O.")]
         // SAFETY: h is overlapped named pipe server HANDLE and conn_ov references ev.0.
         let conn_ok = unsafe { ConnectNamedPipe(h, &mut conn_ov) };
-        if conn_ok == 0 {
-            #[allow(unsafe_code, reason = "Inspect GetLastError after ConnectNamedPipe.")]
-            // SAFETY: Immediate same-thread error inspection.
-            let err = unsafe { GetLastError() };
-            if err == ERROR_IO_PENDING {
-                let mut dummy: u32 = 0;
-                if !wait_overlapped(h, &mut conn_ov, timeout_ms, &mut dummy) {
-                    return Err(WindowsSensorError::Containment(format!(
-                        "ConnectNamedPipe timed out after {timeout_ms}ms on `{}`",
-                        self.dacl_spec.pipe_name
-                    )));
-                }
-            } else if err != ERROR_PIPE_CONNECTED {
-                return Err(WindowsSensorError::Containment(format!(
-                    "ConnectNamedPipe failed on `{}` ({err})",
-                    self.dacl_spec.pipe_name
-                )));
-            }
+        if conn_ok != 0 {
+            return Ok(AmsiAccept::Connected);
         }
+        #[allow(unsafe_code, reason = "Inspect GetLastError after ConnectNamedPipe.")]
+        // SAFETY: Immediate same-thread error inspection.
+        let err = unsafe { GetLastError() };
+        match err {
+            ERROR_PIPE_CONNECTED => Ok(AmsiAccept::Connected),
+            ERROR_IO_PENDING => {
+                let mut transferred = 0u32;
+                if wait_overlapped(h, &mut conn_ov, timeout_ms, &mut transferred) {
+                    Ok(AmsiAccept::Connected)
+                } else {
+                    Ok(AmsiAccept::TimedOut)
+                }
+            }
+            other => Err(WindowsSensorError::Containment(format!(
+                "ConnectNamedPipe failed on `{}` ({other})",
+                self.dacl_spec.pipe_name
+            ))),
+        }
+    }
 
-        let mut verdict = AMSI_VERDICT_ALLOW;
+    /// Serves one connected client within `timeout_ms` in total, then disconnects it.
+    pub fn exchange<E, F>(
+        &self,
+        timeout_ms: u32,
+        eval_fn: E,
+        fault_fn: F,
+    ) -> Result<AmsiClientOutcome, WindowsSensorError>
+    where
+        E: Fn(&AmsiForwardRequest) -> bool,
+        F: Fn(u32),
+    {
+        let h = self.pipe.as_raw_handle() as HANDLE;
+        let ev = create_overlapped_event()?;
+        let deadline = deadline_after_ms(timeout_ms);
         let mut client_pid: u32 = 0;
         #[allow(unsafe_code, reason = "Authenticate AMSI pipe client PID via Win32.")]
         // SAFETY: h is connected pipe handle and client_pid points to stack u32.
         let pid_ok = unsafe { GetNamedPipeClientProcessId(h, &mut client_pid) };
+
+        let mut outcome = AmsiClientOutcome::Malformed;
+        let mut verdict = AMSI_VERDICT_ALLOW;
         let mut header_buf = [0u8; AMSI_HEADER_BYTES];
         if pid_ok != 0
             && client_pid != 0
-            && read_exact_pipe_overlapped(h, &mut header_buf, ev.0, timeout_ms)
-            && let Ok((wire_pid, payload_len)) = parse_amsi_header(&header_buf)
-            && wire_pid == client_pid
+            && read_exact_pipe_overlapped(h, &mut header_buf, ev.0, deadline)
         {
-            let mut payload = vec![0u8; payload_len];
-            if read_exact_pipe_overlapped(h, &mut payload, ev.0, timeout_ms) {
-                let req = AmsiForwardRequest {
-                    pid: client_pid,
-                    payload,
-                };
-                if eval_fn(&req) {
-                    verdict = AMSI_VERDICT_DETECTED;
+            match parse_amsi_header(&header_buf) {
+                Ok(AmsiFrameHeader::Scan { pid, content_bytes }) if pid == client_pid => {
+                    let mut payload = vec![0u8; content_bytes];
+                    if read_exact_pipe_overlapped(h, &mut payload, ev.0, deadline) {
+                        let detected = eval_fn(&AmsiForwardRequest { pid, payload });
+                        if detected {
+                            verdict = AMSI_VERDICT_DETECTED;
+                        }
+                        outcome = AmsiClientOutcome::Scanned { pid, detected };
+                    }
                 }
+                Ok(AmsiFrameHeader::Fault { pid }) if pid == client_pid => {
+                    fault_fn(pid);
+                    outcome = AmsiClientOutcome::FaultReported { pid };
+                }
+                _ => {}
             }
         }
 
-        let reply_bytes = verdict.to_le_bytes();
-        let _ = write_all_pipe_overlapped(h, &reply_bytes, ev.0, timeout_ms);
+        let _written = write_all_pipe_overlapped(h, &verdict.to_le_bytes(), ev.0, deadline);
         #[allow(unsafe_code, reason = "Flush and disconnect AMSI pipe client.")]
         // SAFETY: h is connected pipe HANDLE owned by self.
         unsafe {
             let _ = FlushFileBuffers(h);
             let _ = DisconnectNamedPipe(h);
         }
-        Ok(verdict == AMSI_VERDICT_DETECTED)
+        Ok(outcome)
     }
-}
 
-fn create_overlapped_event() -> Result<OverlappedEvent, WindowsSensorError> {
-    #[allow(
-        unsafe_code,
-        reason = "Create manual-reset event for overlapped pipe I/O."
-    )]
-    // SAFETY: All pointers null, creates unnamed manual-reset event.
-    let ev = unsafe { CreateEventW(null(), 1, 0, null()) };
-    if ev.is_null() {
-        return Err(WindowsSensorError::Containment(
-            "CreateEventW failed for AMSI overlapped pipe".to_string(),
-        ));
+    /// Accepts one client and serves it on the calling thread.
+    pub fn accept_and_eval_one<E, F>(
+        &self,
+        timeout_ms: u32,
+        eval_fn: E,
+        fault_fn: F,
+    ) -> Result<Option<AmsiClientOutcome>, WindowsSensorError>
+    where
+        E: Fn(&AmsiForwardRequest) -> bool,
+        F: Fn(u32),
+    {
+        match self.accept(timeout_ms)? {
+            AmsiAccept::TimedOut => Ok(None),
+            AmsiAccept::Connected => self.exchange(timeout_ms, eval_fn, fault_fn).map(Some),
+        }
     }
-    Ok(OverlappedEvent(ev))
-}
 
-fn wait_overlapped(h: HANDLE, ov: &mut OVERLAPPED, timeout_ms: u32, transferred: &mut u32) -> bool {
-    #[allow(
-        unsafe_code,
-        reason = "Wait with bounded timeout on overlapped pipe event."
-    )]
-    // SAFETY: ov.hEvent is valid event HANDLE created by CreateEventW.
-    let rc = unsafe { WaitForSingleObject(ov.hEvent, timeout_ms) };
-    if rc != WAIT_OBJECT_0 {
+    /// Serves clients concurrently until `stop` is set.
+    ///
+    /// Each connected client moves to its own worker thread and the next pipe instance is
+    /// created before the worker starts, so a silent client cannot hold up other callers.
+    /// Beyond `amsi_server_max_clients` busy workers a new client is answered "allow" and
+    /// dropped at once.
+    pub fn serve<E, F>(
+        self,
+        stop: &AtomicBool,
+        eval_fn: E,
+        fault_fn: F,
+    ) -> Result<(), WindowsSensorError>
+    where
+        E: Fn(&AmsiForwardRequest) -> bool + Sync,
+        F: Fn(u32) + Sync,
+    {
+        let limits = windows_sensor_limits()?;
+        let max_clients = usize::try_from(limits.amsi_server_max_clients).map_err(|_| {
+            WindowsSensorError::Limits("amsi_server_max_clients exceeds usize".into())
+        })?;
+        let io_timeout_ms = limits.amsi_server_io_timeout_ms;
+        let busy = AtomicUsize::new(0);
+        let mut pending = self;
+        std::thread::scope(|scope| {
+            while !stop.load(Ordering::Relaxed) {
+                if pending.accept(io_timeout_ms)? == AmsiAccept::TimedOut {
+                    continue;
+                }
+                let next = pending.spawn_instance()?;
+                let connected = std::mem::replace(&mut pending, next);
+                if busy.load(Ordering::Relaxed) >= max_clients {
+                    connected.turn_away(io_timeout_ms);
+                    continue;
+                }
+                busy.fetch_add(1, Ordering::Relaxed);
+                let (eval_ref, fault_ref, busy_ref) = (&eval_fn, &fault_fn, &busy);
+                scope.spawn(move || {
+                    let _outcome = connected.exchange(io_timeout_ms, eval_ref, fault_ref);
+                    busy_ref.fetch_sub(1, Ordering::Relaxed);
+                });
+            }
+            Ok(())
+        })
+    }
+
+    fn turn_away(&self, timeout_ms: u32) {
+        let h = self.pipe.as_raw_handle() as HANDLE;
+        if let Ok(ev) = create_overlapped_event() {
+            let deadline = deadline_after_ms(timeout_ms);
+            let _written =
+                write_all_pipe_overlapped(h, &AMSI_VERDICT_ALLOW.to_le_bytes(), ev.0, deadline);
+        }
         #[allow(
             unsafe_code,
-            reason = "Cancel timed-out overlapped I/O before returning."
+            reason = "Disconnect an AMSI client turned away at capacity."
         )]
-        // SAFETY: h and ov remain valid until GetOverlappedResult completes below.
+        // SAFETY: h is a connected pipe HANDLE owned by self.
         unsafe {
-            let _ = CancelIoEx(h, ov);
-            let mut dummy: u32 = 0;
-            let _ = GetOverlappedResult(h, ov, &mut dummy, 1);
+            let _ = DisconnectNamedPipe(h);
         }
-        return false;
-    }
-    #[allow(
-        unsafe_code,
-        reason = "Fetch overlapped byte count after WAIT_OBJECT_0."
-    )]
-    // SAFETY: ov completed cleanly on HANDLE h.
-    unsafe {
-        GetOverlappedResult(h, ov, transferred, 0) != 0
     }
 }
 
-fn read_exact_pipe_overlapped(h: HANDLE, buf: &mut [u8], ev: HANDLE, timeout_ms: u32) -> bool {
-    let mut offset = 0usize;
-    while offset < buf.len() {
-        let Some(slice) = buf.get_mut(offset..) else {
-            return false;
-        };
-        #[allow(unsafe_code, reason = "Reset overlapped manual event before ReadFile.")]
-        // SAFETY: ev is valid manual-reset event handle.
-        unsafe {
-            let _ = ResetEvent(ev);
-        }
-        let mut ov = OVERLAPPED {
-            hEvent: ev,
-            ..Default::default()
-        };
-        let to_read = u32::try_from(slice.len()).unwrap_or(u32::MAX);
-        let mut read_bytes: u32 = 0;
-        #[allow(unsafe_code, reason = "Read exact overlapped AMSI chunk from pipe.")]
-        // SAFETY: h is overlapped connected pipe and slice points to writable bytes.
-        let ok = unsafe { ReadFile(h, slice.as_mut_ptr(), to_read, &mut read_bytes, &mut ov) };
-        if ok == 0 {
-            #[allow(unsafe_code, reason = "Check ERROR_IO_PENDING on overlapped ReadFile.")]
-            // SAFETY: Immediate same-thread GetLastError inspection.
-            if unsafe { GetLastError() } != ERROR_IO_PENDING {
-                return false;
-            }
-            if !wait_overlapped(h, &mut ov, timeout_ms, &mut read_bytes) {
-                return false;
-            }
-        }
-        if read_bytes == 0 {
-            return false;
-        }
-        offset = offset.saturating_add(usize::try_from(read_bytes).unwrap_or(0));
-    }
-    true
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::win_amsi_bitmap::current_process_owner_sid;
+    use grdr_windows_wire::amsi_frame::{encode_fault_header, encode_scan_header};
+    use std::io::{Read, Write};
+    use std::sync::Mutex;
+    use std::time::Duration;
+    use std::time::Instant;
 
-fn write_all_pipe_overlapped(h: HANDLE, buf: &[u8], ev: HANDLE, timeout_ms: u32) -> bool {
-    let mut offset = 0usize;
-    while offset < buf.len() {
-        let Some(slice) = buf.get(offset..) else {
-            return false;
-        };
-        #[allow(
-            unsafe_code,
-            reason = "Reset overlapped manual event before WriteFile."
-        )]
-        // SAFETY: ev is valid manual-reset event handle.
-        unsafe {
-            let _ = ResetEvent(ev);
-        }
-        let mut ov = OVERLAPPED {
-            hEvent: ev,
-            ..Default::default()
-        };
-        let to_write = u32::try_from(slice.len()).unwrap_or(u32::MAX);
-        let mut written: u32 = 0;
-        #[allow(unsafe_code, reason = "Write overlapped AMSI verdict reply to pipe.")]
-        // SAFETY: h is connected pipe and slice holds initialized bytes.
-        let ok = unsafe { WriteFile(h, slice.as_ptr(), to_write, &mut written, &mut ov) };
-        if ok == 0 {
-            #[allow(
-                unsafe_code,
-                reason = "Check ERROR_IO_PENDING on overlapped WriteFile."
-            )]
-            // SAFETY: Immediate same-thread GetLastError inspection.
-            if unsafe { GetLastError() } != ERROR_IO_PENDING {
-                return false;
+    fn open_client(pipe_name: &str) -> std::fs::File {
+        for _ in 0..50 {
+            if let Ok(file) = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(pipe_name)
+            {
+                return file;
             }
-            if !wait_overlapped(h, &mut ov, timeout_ms, &mut written) {
-                return false;
-            }
+            std::thread::sleep(Duration::from_millis(20));
         }
-        if written == 0 {
-            return false;
-        }
-        offset = offset.saturating_add(usize::try_from(written).unwrap_or(0));
+        panic!("pipe client could not connect to {pipe_name}");
     }
-    true
+
+    fn scan(pipe_name: &str, payload: &[u8]) -> u32 {
+        let mut client = open_client(pipe_name);
+        let len = u32::try_from(payload.len()).expect("payload len");
+        client
+            .write_all(&encode_scan_header(std::process::id(), len))
+            .expect("header");
+        client.write_all(payload).expect("payload");
+        let mut reply = [0u8; 4];
+        client.read_exact(&mut reply).expect("verdict");
+        u32::from_le_bytes(reply)
+    }
+
+    #[test]
+    fn concurrent_clients_are_served_while_a_silent_client_holds_a_connection() {
+        let pipe_name = format!(r"\\.\pipe\grdr-amsi-test-{}", std::process::id());
+        let owner = current_process_owner_sid().expect("owner sid");
+        let server = AmsiPipeServer::bind_user_pipe(&pipe_name, &owner).expect("bind");
+        let stop = AtomicBool::new(false);
+        let faults = Mutex::new(Vec::new());
+        let io_timeout_ms = windows_sensor_limits()
+            .expect("limits")
+            .amsi_server_io_timeout_ms;
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                server
+                    .serve(
+                        &stop,
+                        |req| req.payload.starts_with(b"evil"),
+                        |pid| faults.lock().expect("faults lock").push(pid),
+                    )
+                    .expect("serve");
+            });
+
+            let silent = open_client(&pipe_name);
+            let started = Instant::now();
+            assert_eq!(scan(&pipe_name, b"evil payload"), AMSI_VERDICT_DETECTED);
+            assert_eq!(scan(&pipe_name, b"benign"), AMSI_VERDICT_ALLOW);
+
+            let mut reporter = open_client(&pipe_name);
+            reporter
+                .write_all(&encode_fault_header(std::process::id()))
+                .expect("fault header");
+            let mut reply = [0u8; 4];
+            reporter.read_exact(&mut reply).expect("fault reply");
+            assert_eq!(u32::from_le_bytes(reply), AMSI_VERDICT_ALLOW);
+
+            assert!(
+                started.elapsed() < Duration::from_millis(u64::from(io_timeout_ms) / 2),
+                "silent client must not delay other callers"
+            );
+            drop(silent);
+            stop.store(true, Ordering::Relaxed);
+        });
+
+        assert_eq!(
+            faults.lock().expect("faults lock").as_slice(),
+            &[std::process::id()]
+        );
+    }
+
+    #[test]
+    fn spoofed_wire_pid_is_not_evaluated() {
+        let pipe_name = format!(r"\\.\pipe\grdr-amsi-spoof-{}", std::process::id());
+        let owner = current_process_owner_sid().expect("owner sid");
+        let server = AmsiPipeServer::bind_user_pipe(&pipe_name, &owner).expect("bind");
+        let seen = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            let client = scope.spawn(|| {
+                let mut file = open_client(&pipe_name);
+                let other_pid = std::process::id().wrapping_add(1);
+                file.write_all(&encode_scan_header(other_pid, 4))
+                    .expect("header");
+                file.write_all(b"evil").expect("payload");
+                let mut reply = [0u8; 4];
+                file.read_exact(&mut reply).expect("reply");
+                u32::from_le_bytes(reply)
+            });
+            let outcome = server
+                .accept_and_eval_one(
+                    2_000,
+                    |_| {
+                        seen.fetch_add(1, Ordering::Relaxed);
+                        true
+                    },
+                    |_| {},
+                )
+                .expect("exchange");
+            assert_eq!(outcome, Some(AmsiClientOutcome::Malformed));
+            assert_eq!(client.join().expect("client"), AMSI_VERDICT_ALLOW);
+        });
+        assert_eq!(seen.load(Ordering::Relaxed), 0);
+    }
 }

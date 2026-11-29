@@ -6,6 +6,7 @@ use crate::limits_types::{
     EndpointLimits, LIMITS_SCHEMA_V1ALPHA1, LimitsConfig, LimitsError, PackLimits, RetryLimits,
     ServerLimits, UplinkLimits,
 };
+use crate::limits_validate_windows::validate_windows_sensor;
 
 pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     if cfg.schema != LIMITS_SCHEMA_V1ALPHA1 {
@@ -164,6 +165,7 @@ fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> {
     ] {
         ensure_positive_u64(k, v)?;
     }
+    validate_windows_sensor(&ep.windows_sensor)?;
     ensure_le(
         "endpoint.linux_sensor.trampoline_slots_enforce",
         u64::from(ep.linux_sensor.trampoline_slots_enforce),
@@ -482,14 +484,14 @@ fn ensure_range(key: &str, value: u64, min: u64, max: u64) -> Result<(), LimitsE
     Ok(())
 }
 
-fn ensure_positive_u64(key: &str, value: u64) -> Result<(), LimitsError> {
+pub(crate) fn ensure_positive_u64(key: &str, value: u64) -> Result<(), LimitsError> {
     if value == 0 {
         return Err(bound_err(key, "must be > 0"));
     }
     Ok(())
 }
 
-fn ensure_le(key: &str, low: u64, high: u64) -> Result<(), LimitsError> {
+pub(crate) fn ensure_le(key: &str, low: u64, high: u64) -> Result<(), LimitsError> {
     if low > high {
         return Err(bound_err(key, &format!("{low} exceeds upper bound {high}")));
     }

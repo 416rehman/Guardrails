@@ -7,16 +7,6 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use crate::etw::EtwProviderKind;
 
 const MAX_TDH_TARGET_CHARS: usize = 512;
-const SYNTHETIC_TLV_MAGIC: &[u8; 4] = b"GTDH";
-pub(crate) const TAG_CLAIMED_PID: u8 = 1;
-pub(crate) const TAG_PARENT_PID: u8 = 2;
-pub(crate) const TAG_IMAGE_NAME: u8 = 3;
-pub(crate) const TAG_COMMAND_LINE: u8 = 4;
-pub(crate) const TAG_FILE_NAME: u8 = 5;
-pub(crate) const TAG_KEY_NAME: u8 = 6;
-pub(crate) const TAG_QUERY_NAME: u8 = 7;
-pub(crate) const TAG_REMOTE_ADDR: u8 = 8;
-pub(crate) const TAG_REMOTE_PORT: u8 = 9;
 const AF_INET_FAMILY: u16 = 2;
 const AF_INET6_FAMILY: u16 = 23;
 const TDH_IN_ANSISTRING: u16 = 2;
@@ -37,6 +27,7 @@ const TDH_OUT_SOCKETADDRESS: u16 = 25;
 pub struct DecodedEtwPayload {
     pub claimed_pid: Option<u32>,
     pub parent_pid: Option<u32>,
+    pub create_time_100ns: Option<u64>,
     pub process_image: Option<String>,
     pub command_line: Option<String>,
     pub file_name: Option<String>,
@@ -104,6 +95,11 @@ pub(crate) fn apply_named_property(
                 out.claimed_pid = Some(val);
             }
         }
+        "createtime" => {
+            if let Some(val) = decode_u64_prop(raw) {
+                out.create_time_100ns = Some(val);
+            }
+        }
         "parentprocessid" | "parentid" | "creatingprocessid" => {
             if let Some(val) = decode_u32_prop(raw) {
                 out.parent_pid = Some(val);
@@ -157,51 +153,6 @@ pub(crate) fn apply_named_property(
         }
         _ => {}
     }
-}
-
-pub(crate) fn decode_fallback_user_data(
-    kind: EtwProviderKind,
-    event_id: u16,
-    pointer_size: usize,
-    bytes: &[u8],
-) -> Option<DecodedEtwPayload> {
-    if bytes.starts_with(SYNTHETIC_TLV_MAGIC) {
-        return decode_tlv_payload(bytes);
-    }
-    decode_classic_mof(kind, event_id, pointer_size, bytes)
-}
-
-fn decode_tlv_payload(bytes: &[u8]) -> Option<DecodedEtwPayload> {
-    let mut cursor = SYNTHETIC_TLV_MAGIC.len();
-    let mut out = DecodedEtwPayload::default();
-    while cursor < bytes.len() {
-        let tag = *bytes.get(cursor)?;
-        cursor = cursor.saturating_add(1);
-        let len = usize::from(u16::from_le_bytes(read_array_at::<2>(bytes, cursor)?));
-        cursor = cursor.saturating_add(2);
-        let val = bytes.get(cursor..cursor.saturating_add(len))?;
-        cursor = cursor.saturating_add(len);
-        match tag {
-            TAG_CLAIMED_PID => out.claimed_pid = decode_u32_prop(val),
-            TAG_PARENT_PID => out.parent_pid = decode_u32_prop(val),
-            TAG_IMAGE_NAME => out.process_image = decode_utf8_clean(val),
-            TAG_COMMAND_LINE => out.command_line = decode_utf8_clean(val),
-            TAG_FILE_NAME => out.file_name = decode_utf8_clean(val),
-            TAG_KEY_NAME => out.key_name = decode_utf8_clean(val),
-            TAG_QUERY_NAME => out.query_name = decode_utf8_clean(val),
-            TAG_REMOTE_ADDR => {
-                if let Some((ip, maybe_port)) = decode_ip_or_sockaddr(val, 0, TDH_OUT_IPV4) {
-                    out.remote_addr = Some(ip);
-                    if out.remote_port.is_none() {
-                        out.remote_port = maybe_port;
-                    }
-                }
-            }
-            TAG_REMOTE_PORT => out.remote_port = decode_port_prop(val, TDH_OUT_PORT),
-            _ => {}
-        }
-    }
-    Some(out)
 }
 
 fn decode_classic_mof(
@@ -311,6 +262,12 @@ fn decode_u32_prop(raw: &[u8]) -> Option<u32> {
     }
 }
 
+fn decode_u64_prop(raw: &[u8]) -> Option<u64> {
+    read_array_at::<8>(raw, 0)
+        .filter(|_| raw.len() == 8)
+        .map(u64::from_le_bytes)
+}
+
 fn decode_port_prop(raw: &[u8], out_type: u16) -> Option<u16> {
     match raw.len() {
         2 => read_array_at::<2>(raw, 0).map(|arr| {
@@ -389,6 +346,74 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
+pub(crate) fn decode_fallback_user_data(
+    kind: EtwProviderKind,
+    event_id: u16,
+    pointer_size: usize,
+    bytes: &[u8],
+) -> Option<DecodedEtwPayload> {
+    #[cfg(test)]
+    if bytes.starts_with(SYNTHETIC_TLV_MAGIC) {
+        return decode_tlv_payload(bytes);
+    }
+    decode_classic_mof(kind, event_id, pointer_size, bytes)
+}
+
+#[cfg(test)]
+const SYNTHETIC_TLV_MAGIC: &[u8; 4] = b"GTDH";
+#[cfg(test)]
+pub(crate) const TAG_CLAIMED_PID: u8 = 1;
+#[cfg(test)]
+pub(crate) const TAG_PARENT_PID: u8 = 2;
+#[cfg(test)]
+pub(crate) const TAG_IMAGE_NAME: u8 = 3;
+#[cfg(test)]
+pub(crate) const TAG_COMMAND_LINE: u8 = 4;
+#[cfg(test)]
+pub(crate) const TAG_FILE_NAME: u8 = 5;
+#[cfg(test)]
+pub(crate) const TAG_KEY_NAME: u8 = 6;
+#[cfg(test)]
+pub(crate) const TAG_QUERY_NAME: u8 = 7;
+#[cfg(test)]
+pub(crate) const TAG_REMOTE_ADDR: u8 = 8;
+#[cfg(test)]
+pub(crate) const TAG_REMOTE_PORT: u8 = 9;
+
+#[cfg(test)]
+fn decode_tlv_payload(bytes: &[u8]) -> Option<DecodedEtwPayload> {
+    let mut cursor = SYNTHETIC_TLV_MAGIC.len();
+    let mut out = DecodedEtwPayload::default();
+    while cursor < bytes.len() {
+        let tag = *bytes.get(cursor)?;
+        cursor = cursor.saturating_add(1);
+        let len = usize::from(u16::from_le_bytes(read_array_at::<2>(bytes, cursor)?));
+        cursor = cursor.saturating_add(2);
+        let val = bytes.get(cursor..cursor.saturating_add(len))?;
+        cursor = cursor.saturating_add(len);
+        match tag {
+            TAG_CLAIMED_PID => out.claimed_pid = decode_u32_prop(val),
+            TAG_PARENT_PID => out.parent_pid = decode_u32_prop(val),
+            TAG_IMAGE_NAME => out.process_image = decode_utf8_clean(val),
+            TAG_COMMAND_LINE => out.command_line = decode_utf8_clean(val),
+            TAG_FILE_NAME => out.file_name = decode_utf8_clean(val),
+            TAG_KEY_NAME => out.key_name = decode_utf8_clean(val),
+            TAG_QUERY_NAME => out.query_name = decode_utf8_clean(val),
+            TAG_REMOTE_ADDR => {
+                if let Some((ip, maybe_port)) = decode_ip_or_sockaddr(val, 0, TDH_OUT_IPV4) {
+                    out.remote_addr = Some(ip);
+                    if out.remote_port.is_none() {
+                        out.remote_port = maybe_port;
+                    }
+                }
+            }
+            TAG_REMOTE_PORT => out.remote_port = decode_port_prop(val, TDH_OUT_PORT),
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 pub(crate) fn encode_synthetic_tlv(entries: &[(u8, &[u8])]) -> Vec<u8> {
     let mut buf = SYNTHETIC_TLV_MAGIC.to_vec();
@@ -404,7 +429,9 @@ pub(crate) fn encode_synthetic_tlv(entries: &[(u8, &[u8])]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::etw::{EtwNormalizationOutcome, RawEtwRecord, normalize_etw_record};
+    use crate::etw::{
+        ClaimedPid, EtwNormalizationOutcome, LineageStanding, RawEtwRecord, normalize_etw_record,
+    };
     use grdr_model::FindingClass;
     use jiff::Timestamp;
 
@@ -431,10 +458,10 @@ mod tests {
             provider: EtwProviderKind::DnsClient,
             event_id: 3008,
             kernel_header_pid: 9999,
-            claimed_pid: decoded.claimed_pid.unwrap_or(9999),
+            claimed_pid: ClaimedPid::from_payload(decoded.claimed_pid, false),
             parent_pid: decoded.parent_pid.unwrap_or(0),
             process_image: decoded.process_image.clone().unwrap_or_default(),
-            in_agent_lineage: true,
+            lineage: LineageStanding::Member,
             target: decoded.build_target(EtwProviderKind::DnsClient, 3008),
             session_id: "sess-spoof".into(),
             agent_name: "agent".into(),

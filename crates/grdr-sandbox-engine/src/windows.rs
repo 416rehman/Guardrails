@@ -254,7 +254,7 @@ pub fn execute_windows(
     let mut warnings = Vec::new();
     let mut partial_parts: Vec<String> = Vec::new();
 
-    let (_ac_profile_guard, effective_sandbox_sid) = match spec.windows_sandbox_sid.as_deref() {
+    let (ac_profile_guard, effective_sandbox_sid) = match spec.windows_sandbox_sid.as_deref() {
         Some(sid)
             if sid.starts_with("S-1-15-2-")
                 && !is_kernel_appcontainer_package_sid(sid)
@@ -306,6 +306,14 @@ pub fn execute_windows(
 
     let _acl_guard = if !spec.deny_paths.is_empty() {
         if let Some(sid) = effective_sandbox_sid.as_deref() {
+            if ac_profile_guard.0.is_none() {
+                return Err(SandboxError::ContainmentSetup(
+                    "deny_paths need the per-launch AppContainer the engine provisions from a \
+                     symbolic S-1-15-2 SID: an account or caller-supplied package SID is shared \
+                     between launches, so one launch's Deny ACE would outlive or undo another's"
+                        .into(),
+                ));
+            }
             let plans: Vec<DenyAcePlan> = spec
                 .deny_paths
                 .iter()
@@ -662,7 +670,7 @@ mod tests {
             max_seccomp_rules: 64,
             unshare_network: true,
             macos_seatbelt_sbpl: None,
-            windows_sandbox_sid: Some(ac.sid_string.clone()),
+            windows_sandbox_sid: Some("S-1-15-2-1".into()),
             windows_token: WindowsTokenMode::Restricted,
         };
         let ac_report = execute_windows(
@@ -682,6 +690,25 @@ mod tests {
                 .enforced_mechanisms
                 .contains(&EnforcedMechanism::WindowsRestrictedToken)
         );
+
+        for shared_sid in [
+            "S-1-5-21-1000-2000-3000-1001".to_string(),
+            ac.sid_string.clone(),
+        ] {
+            let shared_sid_spec = OsContainmentSpec {
+                windows_sandbox_sid: Some(shared_sid),
+                ..ac_spec.clone()
+            };
+            assert!(matches!(
+                execute_windows(
+                    "C:\\Windows\\System32\\cmd.exe",
+                    &["/C".into(), "exit".into(), "0".into()],
+                    &shared_sid_spec,
+                    &inherited,
+                ),
+                Err(SandboxError::ContainmentSetup(reason)) if reason.contains("per-launch")
+            ));
+        }
 
         let engine_spec = OsContainmentSpec {
             session_id: "sess-win-engine".into(),

@@ -2,40 +2,51 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::ptr::null_mut;
+use std::sync::Mutex;
 
 use windows_sys::Win32::Foundation::{
-    FALSE, GENERIC_EXECUTE, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
-    TRUE,
+    GENERIC_EXECUTE, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSecurityDescriptorToStringSecurityDescriptorW,
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, DENY_ACCESS,
-    EXPLICIT_ACCESS_W, GetSecurityInfo, SE_FILE_OBJECT, SetEntriesInAclW, SetSecurityInfo,
-    TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+    ConvertStringSidToSidW, DENY_ACCESS, EXPLICIT_ACCESS_W, GetSecurityInfo, SE_FILE_OBJECT,
+    SetEntriesInAclW, SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
-    ACL, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl,
-    GetSecurityDescriptorDacl, NO_INHERITANCE, OBJECT_INHERIT_ACE,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
-    UNPROTECTED_DACL_SECURITY_INFORMATION,
+    ACCESS_DENIED_ACE, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, CONTAINER_INHERIT_ACE,
+    DACL_SECURITY_INFORMATION, DeleteAce, EqualSid, GetAce, GetAclInformation, NO_INHERITANCE,
+    OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR, PSID,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
     FILE_SHARE_WRITE, GetFileInformationByHandle, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
 };
+use windows_sys::Win32::System::SystemServices::ACCESS_DENIED_ACE_TYPE;
 
 use crate::WindowsSensorError;
 use crate::containment::DenyAcePlan;
 use crate::win_containment::AclJournalEntry;
 use crate::win_containment_sys::encode_utf16_nul;
 
-const SDDL_REVISION_1: u32 = 1;
-const MAX_SDDL_WCHARS: usize = 262_144;
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct DenyKey {
+    path: String,
+    sid: String,
+}
+
+/// Sessions that currently rely on one Deny ACE, keyed by object and sandbox SID.
+///
+/// Holding the lock for a whole apply or restore serialises every DACL edit made by
+/// this process, so overlapping sessions never overwrite each other's changes. Another
+/// process cannot share an entry: the engine applies Deny ACEs only for the ephemeral
+/// AppContainer it provisions for that launch, and refuses account and caller-supplied
+/// package SIDs.
+static ACTIVE_DENIES: Mutex<BTreeMap<DenyKey, usize>> = Mutex::new(BTreeMap::new());
 
 struct LocalMemGuard {
     ptr: *mut core::ffi::c_void,
@@ -54,13 +65,39 @@ impl Drop for LocalMemGuard {
     }
 }
 
+fn lock_ledger()
+-> Result<std::sync::MutexGuard<'static, BTreeMap<DenyKey, usize>>, WindowsSensorError> {
+    ACTIVE_DENIES
+        .lock()
+        .map_err(|_| WindowsSensorError::Containment("Deny ACE ledger lock poisoned".to_string()))
+}
+
+fn deny_mask(plan: &DenyAcePlan) -> u32 {
+    let mut mask = 0u32;
+    if plan.deny_read_write {
+        mask |= GENERIC_READ | GENERIC_WRITE;
+    }
+    if plan.deny_execute {
+        mask |= GENERIC_EXECUTE;
+    }
+    mask
+}
+
+fn deny_key(path: &str, sid: &str) -> DenyKey {
+    DenyKey {
+        path: path.to_ascii_lowercase(),
+        sid: sid.to_ascii_uppercase(),
+    }
+}
+
 pub(crate) fn apply_win_deny_aces(
     plans: &[DenyAcePlan],
 ) -> Result<Vec<AclJournalEntry>, WindowsSensorError> {
+    let mut ledger = lock_ledger()?;
     let mut journal = Vec::with_capacity(plans.len());
     for plan in plans {
-        if let Err(err) = apply_single_deny_ace(plan, &mut journal) {
-            let _ = restore_win_deny_aces(&journal);
+        if let Err(err) = apply_single_deny_ace(&mut ledger, plan, &mut journal) {
+            let _ = restore_entries(&mut ledger, &journal);
             return Err(err);
         }
     }
@@ -68,28 +105,26 @@ pub(crate) fn apply_win_deny_aces(
 }
 
 fn apply_single_deny_ace(
+    ledger: &mut BTreeMap<DenyKey, usize>,
     plan: &DenyAcePlan,
     journal: &mut Vec<AclJournalEntry>,
 ) -> Result<(), WindowsSensorError> {
+    let access_mask = deny_mask(plan);
+    let entry = AclJournalEntry {
+        target_path: plan.target_path.clone(),
+        sandbox_sid: plan.sandbox_sid.clone(),
+        access_mask,
+    };
+    let key = deny_key(&plan.target_path, &plan.sandbox_sid);
+    if let Some(holders) = ledger.get_mut(&key) {
+        *holders = holders.saturating_add(1);
+        journal.push(entry);
+        return Ok(());
+    }
+
     let (handle_guard, is_dir) = open_non_reparse_acl_handle(&plan.target_path)?;
     let obj_handle = handle_guard.as_raw_handle() as HANDLE;
-    let (prior_dacl_sddl, protected_dacl) = read_handle_dacl_sddl(obj_handle)?;
-
-    let sid_wide = encode_utf16_nul(&plan.sandbox_sid)?;
-    let mut target_sid: PSID = null_mut();
-    #[allow(
-        unsafe_code,
-        reason = "Convert target sandbox SID string for Deny ACE."
-    )]
-    // SAFETY: sid_wide is NUL-terminated UTF-16 and target_sid receives LocalAlloc SID.
-    let sid_ok = unsafe { ConvertStringSidToSidW(sid_wide.as_ptr(), &mut target_sid) };
-    if sid_ok == 0 || target_sid.is_null() {
-        return Err(WindowsSensorError::Containment(format!(
-            "ConvertStringSidToSidW failed for `{}`",
-            plan.sandbox_sid
-        )));
-    }
-    let _sid_guard = LocalMemGuard { ptr: target_sid };
+    let target_sid = convert_sid(&plan.sandbox_sid)?;
 
     let mut cur_dacl: *mut ACL = null_mut();
     let mut cur_sd: PSECURITY_DESCRIPTOR = null_mut();
@@ -118,13 +153,6 @@ fn apply_single_deny_ace(
     }
     let _sd_guard = LocalMemGuard { ptr: cur_sd };
 
-    let mut access_mask = 0u32;
-    if plan.deny_read_write {
-        access_mask |= GENERIC_READ | GENERIC_WRITE;
-    }
-    if plan.deny_execute {
-        access_mask |= GENERIC_EXECUTE;
-    }
     let ea = EXPLICIT_ACCESS_W {
         grfAccessPermissions: access_mask,
         grfAccessMode: DENY_ACCESS,
@@ -138,7 +166,7 @@ fn apply_single_deny_ace(
             MultipleTrusteeOperation: 0,
             TrusteeForm: TRUSTEE_IS_SID,
             TrusteeType: TRUSTEE_IS_UNKNOWN,
-            ptstrName: target_sid as windows_sys::core::PWSTR,
+            ptstrName: target_sid.ptr as windows_sys::core::PWSTR,
         },
     };
     let mut new_dacl: *mut ACL = null_mut();
@@ -154,12 +182,118 @@ fn apply_single_deny_ace(
     let _new_dacl_guard = LocalMemGuard {
         ptr: new_dacl as *mut core::ffi::c_void,
     };
+    write_dacl(obj_handle, new_dacl, &plan.target_path)?;
+    ledger.insert(key, 1);
+    journal.push(entry);
+    Ok(())
+}
 
+pub(crate) fn restore_win_deny_aces(
+    entries: &[AclJournalEntry],
+) -> Result<usize, WindowsSensorError> {
+    let mut ledger = lock_ledger()?;
+    restore_entries(&mut ledger, entries)
+}
+
+fn restore_entries(
+    ledger: &mut BTreeMap<DenyKey, usize>,
+    entries: &[AclJournalEntry],
+) -> Result<usize, WindowsSensorError> {
+    let mut restored = 0usize;
+    let mut first_err: Option<WindowsSensorError> = None;
+    for entry in entries.iter().rev() {
+        match release_deny_ace(ledger, entry) {
+            Ok(()) => restored = restored.saturating_add(1),
+            Err(err) => {
+                first_err.get_or_insert(err);
+            }
+        }
+    }
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(restored),
+    }
+}
+
+fn release_deny_ace(
+    ledger: &mut BTreeMap<DenyKey, usize>,
+    entry: &AclJournalEntry,
+) -> Result<(), WindowsSensorError> {
+    let key = deny_key(&entry.target_path, &entry.sandbox_sid);
+    if let Some(holders) = ledger.get_mut(&key)
+        && *holders > 1
+    {
+        *holders = holders.saturating_sub(1);
+        return Ok(());
+    }
+    ledger.remove(&key);
+    remove_session_deny_ace(entry)
+}
+
+/// Deletes only the Deny ACE this session added, leaving every other entry untouched.
+fn remove_session_deny_ace(entry: &AclJournalEntry) -> Result<(), WindowsSensorError> {
+    let (handle_guard, _) = open_non_reparse_acl_handle(&entry.target_path)?;
+    let obj_handle = handle_guard.as_raw_handle() as HANDLE;
+    let sid = convert_sid(&entry.sandbox_sid)?;
+
+    let mut dacl: *mut ACL = null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+    #[allow(
+        unsafe_code,
+        reason = "Read current DACL so only this session's Deny ACE is removed."
+    )]
+    // SAFETY: obj_handle is open and sd receives a LocalAlloc descriptor freed by LocalMemGuard.
+    let get_rc = unsafe {
+        GetSecurityInfo(
+            obj_handle,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut dacl,
+            null_mut(),
+            &mut sd,
+        )
+    };
+    if get_rc != 0 {
+        return Err(WindowsSensorError::Containment(format!(
+            "GetSecurityInfo failed on `{}` (win32={get_rc})",
+            entry.target_path
+        )));
+    }
+    let _sd_guard = LocalMemGuard { ptr: sd };
+    if dacl.is_null() {
+        return Ok(());
+    }
+    let Some(index) = find_deny_ace_index(dacl, sid.ptr, entry.access_mask) else {
+        return Ok(());
+    };
+    #[allow(
+        unsafe_code,
+        reason = "Delete the session Deny ACE from the private DACL copy returned by GetSecurityInfo."
+    )]
+    // SAFETY: dacl points into the live descriptor owned by _sd_guard and index is a valid ACE slot.
+    let deleted = unsafe { DeleteAce(dacl, index) };
+    if deleted == 0 {
+        return Err(WindowsSensorError::Containment(format!(
+            "DeleteAce failed on `{}` ({})",
+            entry.target_path,
+            std::io::Error::last_os_error()
+        )));
+    }
+    write_dacl(obj_handle, dacl, &entry.target_path)
+}
+
+fn write_dacl(
+    obj_handle: HANDLE,
+    dacl: *mut ACL,
+    target_path: &str,
+) -> Result<(), WindowsSensorError> {
     #[allow(
         unsafe_code,
         reason = "Apply updated DACL on verified non-reparse object handle."
     )]
-    // SAFETY: obj_handle and new_dacl are valid for SetSecurityInfo.
+    // SAFETY: obj_handle is an open file handle and dacl is a valid ACL for SetSecurityInfo.
     let set_rc = unsafe {
         SetSecurityInfo(
             obj_handle,
@@ -167,119 +301,86 @@ fn apply_single_deny_ace(
             DACL_SECURITY_INFORMATION,
             null_mut(),
             null_mut(),
-            new_dacl,
+            dacl,
             null_mut(),
         )
     };
     if set_rc != 0 {
         return Err(WindowsSensorError::Containment(format!(
-            "SetSecurityInfo failed on `{}` (win32={set_rc})",
-            plan.target_path
+            "SetSecurityInfo failed on `{target_path}` (win32={set_rc})"
         )));
     }
-    journal.push(AclJournalEntry {
-        target_path: plan.target_path.clone(),
-        prior_dacl_sddl,
-        protected_dacl,
-    });
     Ok(())
 }
 
-pub(crate) fn restore_win_deny_aces(
-    entries: &[AclJournalEntry],
-) -> Result<usize, WindowsSensorError> {
-    let mut restored = 0usize;
-    let mut first_err: Option<WindowsSensorError> = None;
-    for entry in entries.iter().rev() {
-        match restore_single_win_deny_ace(entry) {
-            Ok(()) => restored = restored.saturating_add(1),
-            Err(err) => {
-                if first_err.is_none() {
-                    first_err = Some(err);
-                }
-            }
-        }
-    }
-    if let Some(err) = first_err {
-        return Err(err);
-    }
-    Ok(restored)
-}
-
-fn restore_single_win_deny_ace(entry: &AclJournalEntry) -> Result<(), WindowsSensorError> {
-    let (handle_guard, _) = open_non_reparse_acl_handle(&entry.target_path)?;
-    let obj_handle = handle_guard.as_raw_handle() as HANDLE;
-    let wide_sddl = encode_utf16_nul(&entry.prior_dacl_sddl)?;
-    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
-    let mut sd_size: u32 = 0;
+fn convert_sid(sid_text: &str) -> Result<SidGuard, WindowsSensorError> {
+    let wide = encode_utf16_nul(sid_text)?;
+    let mut sid: PSID = null_mut();
     #[allow(
         unsafe_code,
-        reason = "Parse journaled SDDL back into security descriptor."
+        reason = "Convert sandbox SID string for Deny ACE matching."
     )]
-    // SAFETY: wide_sddl is NUL-terminated UTF-16 and sd receives LocalAlloc descriptor.
+    // SAFETY: wide is NUL-terminated UTF-16 and sid receives a LocalAlloc SID freed by SidGuard.
+    let ok = unsafe { ConvertStringSidToSidW(wide.as_ptr(), &mut sid) };
+    if ok == 0 || sid.is_null() {
+        return Err(WindowsSensorError::Containment(format!(
+            "ConvertStringSidToSidW failed for `{sid_text}`"
+        )));
+    }
+    Ok(SidGuard {
+        ptr: sid,
+        _free: LocalMemGuard { ptr: sid },
+    })
+}
+
+struct SidGuard {
+    ptr: PSID,
+    _free: LocalMemGuard,
+}
+
+fn deny_ace_matches(dacl: *const ACL, index: u32, sid: PSID, mask: u32) -> bool {
+    let mut ace_ptr: *mut core::ffi::c_void = null_mut();
+    #[allow(unsafe_code, reason = "Fetch one ACE from a live DACL by index.")]
+    // SAFETY: dacl is a valid ACL and index is below its ACE count.
+    let got = unsafe { GetAce(dacl, index, &mut ace_ptr) };
+    if got == 0 || ace_ptr.is_null() {
+        return false;
+    }
+    #[allow(
+        unsafe_code,
+        reason = "Inspect ACE header and mask of the fetched ACE."
+    )]
+    // SAFETY: GetAce returned a pointer to an ACE inside the live ACL.
+    let ace = unsafe { &*(ace_ptr as *const ACCESS_DENIED_ACE) };
+    if u32::from(ace.Header.AceType) != ACCESS_DENIED_ACE_TYPE || ace.Mask != mask {
+        return false;
+    }
+    let ace_sid = (&ace.SidStart as *const u32)
+        .cast_mut()
+        .cast::<core::ffi::c_void>();
+    #[allow(unsafe_code, reason = "Compare the ACE SID with the session SID.")]
+    // SAFETY: SidStart begins a valid SID inside the ACE and sid is a valid SID.
+    unsafe {
+        EqualSid(ace_sid, sid) != 0
+    }
+}
+
+fn find_deny_ace_index(dacl: *const ACL, sid: PSID, mask: u32) -> Option<u32> {
+    let mut info = ACL_SIZE_INFORMATION::default();
+    #[allow(unsafe_code, reason = "Read ACE count of a live DACL.")]
+    // SAFETY: dacl is a valid ACL and info is a correctly sized stack struct.
     let ok = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            wide_sddl.as_ptr(),
-            SDDL_REVISION_1,
-            &mut sd,
-            &mut sd_size,
-        )
-    };
-    if ok == 0 || sd.is_null() {
-        return Err(WindowsSensorError::Containment(format!(
-            "SDDL parse failed while restoring `{}`",
-            entry.target_path
-        )));
-    }
-    let _sd_guard = LocalMemGuard { ptr: sd };
-
-    let mut dacl_present = FALSE;
-    let mut dacl_defaulted = FALSE;
-    let mut dacl: *mut ACL = null_mut();
-    #[allow(
-        unsafe_code,
-        reason = "Extract prior DACL from journaled security descriptor."
-    )]
-    let dacl_ok = {
-        // SAFETY: sd is a valid security descriptor owned by _sd_guard.
-        unsafe { GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl, &mut dacl_defaulted) }
-    };
-    if dacl_ok == 0 || dacl_present != TRUE || dacl.is_null() {
-        return Err(WindowsSensorError::Containment(format!(
-            "missing or null DACL in SDDL restore for `{}`",
-            entry.target_path
-        )));
-    }
-
-    let sec_info = DACL_SECURITY_INFORMATION
-        | if entry.protected_dacl {
-            PROTECTED_DACL_SECURITY_INFORMATION
-        } else {
-            UNPROTECTED_DACL_SECURITY_INFORMATION
-        };
-    #[allow(
-        unsafe_code,
-        reason = "Restore journaled pre-containment DACL and protection flag on handle."
-    )]
-    // SAFETY: obj_handle is open non-reparse handle and dacl points inside live _sd_guard.
-    let rc = unsafe {
-        SetSecurityInfo(
-            obj_handle,
-            SE_FILE_OBJECT,
-            sec_info,
-            null_mut(),
-            null_mut(),
+        GetAclInformation(
             dacl,
-            null_mut(),
+            (&mut info as *mut ACL_SIZE_INFORMATION).cast(),
+            u32::try_from(std::mem::size_of::<ACL_SIZE_INFORMATION>()).ok()?,
+            AclSizeInformation,
         )
     };
-    if rc != 0 {
-        return Err(WindowsSensorError::Containment(format!(
-            "SetSecurityInfo restore failed for `{}` (win32={rc})",
-            entry.target_path
-        )));
+    if ok == 0 {
+        return None;
     }
-    Ok(())
+    (0..info.AceCount).find(|&index| deny_ace_matches(dacl, index, sid, mask))
 }
 
 fn open_non_reparse_acl_handle(
@@ -354,98 +455,53 @@ fn open_non_reparse_acl_handle(
     Ok((owned, is_dir))
 }
 
-fn read_handle_dacl_sddl(handle: HANDLE) -> Result<(String, bool), WindowsSensorError> {
+#[cfg(test)]
+pub(crate) fn count_deny_aces(
+    target_path: &str,
+    sandbox_sid: &str,
+    mask: u32,
+) -> Result<usize, WindowsSensorError> {
+    let (handle_guard, _) = open_non_reparse_acl_handle(target_path)?;
+    let sid = convert_sid(sandbox_sid)?;
+    let mut dacl: *mut ACL = null_mut();
     let mut sd: PSECURITY_DESCRIPTOR = null_mut();
-    #[allow(
-        unsafe_code,
-        reason = "Capture original DACL descriptor on handle for ACL journal."
-    )]
-    // SAFETY: handle is valid open object HANDLE and sd receives LocalAlloc descriptor.
+    #[allow(unsafe_code, reason = "Read DACL for test assertions.")]
+    // SAFETY: handle is open and sd is freed by LocalMemGuard.
     let rc = unsafe {
         GetSecurityInfo(
-            handle,
+            handle_guard.as_raw_handle() as HANDLE,
             SE_FILE_OBJECT,
             DACL_SECURITY_INFORMATION,
             null_mut(),
             null_mut(),
-            null_mut(),
+            &mut dacl,
             null_mut(),
             &mut sd,
         )
     };
-    if rc != 0 || sd.is_null() {
+    if rc != 0 || dacl.is_null() {
         return Err(WindowsSensorError::Containment(format!(
-            "GetSecurityInfo SDDL read failed (win32={rc})"
+            "GetSecurityInfo failed (win32={rc})"
         )));
     }
     let _sd_guard = LocalMemGuard { ptr: sd };
-
-    let mut control: u16 = 0;
-    let mut revision: u32 = 0;
-    #[allow(
-        unsafe_code,
-        reason = "Check SE_DACL_PROTECTED control flag on original security descriptor."
-    )]
-    let ctrl_ok = {
-        // SAFETY: sd is live security descriptor owned by _sd_guard.
-        unsafe { GetSecurityDescriptorControl(sd, &mut control, &mut revision) }
-    };
-    if ctrl_ok == 0 {
-        return Err(WindowsSensorError::Containment(
-            "GetSecurityDescriptorControl failed".to_string(),
-        ));
-    }
-    let protected = (control & SE_DACL_PROTECTED) != 0;
-
-    let mut sddl_ptr: windows_sys::core::PWSTR = null_mut();
-    let mut sddl_len: u32 = 0;
-    #[allow(
-        unsafe_code,
-        reason = "Serialize prior DACL into reversible SDDL string."
-    )]
-    // SAFETY: sd is live and sddl_ptr receives LocalAlloc UTF-16 buffer freed by _sddl_guard.
-    let sddl_ok = unsafe {
-        ConvertSecurityDescriptorToStringSecurityDescriptorW(
-            sd,
-            SDDL_REVISION_1,
-            DACL_SECURITY_INFORMATION,
-            &mut sddl_ptr,
-            &mut sddl_len,
+    let mut info = ACL_SIZE_INFORMATION::default();
+    #[allow(unsafe_code, reason = "Read ACE count for test assertions.")]
+    // SAFETY: dacl is valid and info is a correctly sized stack struct.
+    let ok = unsafe {
+        GetAclInformation(
+            dacl,
+            (&mut info as *mut ACL_SIZE_INFORMATION).cast(),
+            u32::try_from(std::mem::size_of::<ACL_SIZE_INFORMATION>()).unwrap_or(0),
+            AclSizeInformation,
         )
     };
-    if sddl_ok == 0 || sddl_ptr.is_null() {
+    if ok == 0 {
         return Err(WindowsSensorError::Containment(
-            "ConvertSecurityDescriptorToStringSecurityDescriptorW failed".to_string(),
+            "GetAclInformation failed".to_string(),
         ));
     }
-    let _sddl_guard = LocalMemGuard {
-        ptr: sddl_ptr as *mut core::ffi::c_void,
-    };
-    let declared_len = usize::try_from(sddl_len)
-        .map_err(|_| WindowsSensorError::Containment("SDDL length overflows usize".to_string()))?;
-    if declared_len > MAX_SDDL_WCHARS {
-        return Err(WindowsSensorError::Containment(format!(
-            "SDDL descriptor length {declared_len} exceeds 262144 code unit limit"
-        )));
-    }
-    let mut len = 0usize;
-    while len < declared_len {
-        #[allow(
-            unsafe_code,
-            reason = "Find first NUL terminator in bounded SDDL UTF-16 buffer."
-        )]
-        // SAFETY: sddl_ptr is valid up to declared_len WCHARs as returned by Windows.
-        let ch = unsafe { *sddl_ptr.add(len) };
-        if ch == 0 {
-            break;
-        }
-        len = len.saturating_add(1);
-    }
-    #[allow(
-        unsafe_code,
-        reason = "Convert serialized SDDL UTF-16 string to Rust String."
-    )]
-    // SAFETY: sddl_ptr is NUL-free for len UTF-16 code units.
-    let slice = unsafe { std::slice::from_raw_parts(sddl_ptr, len) };
-    Ok((String::from_utf16_lossy(slice), protected))
+    Ok((0..info.AceCount)
+        .filter(|&index| deny_ace_matches(dacl, index, sid.ptr, mask))
+        .count())
 }

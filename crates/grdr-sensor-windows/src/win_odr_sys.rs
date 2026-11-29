@@ -12,14 +12,10 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_MORE_DATA, FALSE, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, LocalFree, STILL_ACTIVE,
-    SetHandleInformation, TRUE, WAIT_OBJECT_0,
+    FALSE, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, STILL_ACTIVE, SetHandleInformation, TRUE,
+    WAIT_OBJECT_0,
 };
-use windows_sys::Win32::NetworkManagement::NetManagement::{
-    FILTER_NORMAL_ACCOUNT, MAX_PREFERRED_LENGTH, NetApiBufferFree, NetUserEnum, USER_INFO_0,
-};
-use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
-use windows_sys::Win32::Security::{LookupAccountNameW, PSID, SECURITY_ATTRIBUTES};
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
@@ -30,50 +26,13 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::containment::JobObjectPlan;
+use crate::sensor_limits::windows_sensor_limits;
 use crate::win_containment_sys::WinJobHandle;
-use crate::win_odr::{
-    AgentOsPrincipal, OdrProbeOutcome, is_dollar_agent_account, parse_odr_mcp_list_output,
-};
+use crate::win_odr::{OdrProbeOutcome, parse_odr_mcp_list_output};
 
-const MAX_ODR_OUTPUT_BYTES: usize = 1_048_576;
-const ODR_TIMEOUT_MS: u32 = 5_000;
-const ODR_MAX_USER_PAGES: usize = 64;
 static ODR_JOB_SEQ: AtomicU64 = AtomicU64::new(1);
 
-struct NetApiBufferGuard(*mut c_void);
-
-struct LocalAllocGuard(*mut c_void);
-
 struct OdrScopedAttrList(Vec<u64>);
-
-impl Drop for NetApiBufferGuard {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            #[allow(
-                unsafe_code,
-                reason = "Release NetUserEnum allocation via NetApiBufferFree."
-            )]
-            // SAFETY: self.0 came from NetUserEnum and is freed once on Drop.
-            unsafe {
-                let _ = NetApiBufferFree(self.0);
-            }
-            self.0 = null_mut();
-        }
-    }
-}
-
-impl Drop for LocalAllocGuard {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            #[allow(unsafe_code, reason = "Free LocalAlloc SID string buffer.")]
-            // SAFETY: self.0 came from ConvertSidToStringSidW and is freed once on Drop.
-            unsafe {
-                let _ = LocalFree(self.0);
-            }
-            self.0 = null_mut();
-        }
-    }
-}
 
 impl Drop for OdrScopedAttrList {
     fn drop(&mut self) {
@@ -208,6 +167,15 @@ fn create_odr_stdout_pipe() -> Result<(OwnedHandle, OwnedHandle), String> {
 }
 
 pub(crate) fn run_odr_mcp_list(_path: &Path, path_str: &str) -> OdrProbeOutcome {
+    let limits = match windows_sensor_limits() {
+        Ok(limits) => limits,
+        Err(err) => {
+            return OdrProbeOutcome::Failed {
+                reason: format!("odr.exe probe budgets unavailable: {err}"),
+            };
+        }
+    };
+    let (output_cap, timeout_ms) = (limits.odr_output_max_bytes, limits.odr_timeout_ms);
     let job_seq = ODR_JOB_SEQ.fetch_add(1, Ordering::Relaxed);
     let job_plan = JobObjectPlan {
         job_name: format!("grdr-odr-{}-{}", std::process::id(), job_seq),
@@ -330,7 +298,7 @@ pub(crate) fn run_odr_mcp_list(_path: &Path, path_str: &str) -> OdrProbeOutcome 
 
     let reader_handle = std::thread::spawn(move || {
         let mut buf = Vec::new();
-        let cap = u64::try_from(MAX_ODR_OUTPUT_BYTES).unwrap_or(1_048_576);
+        let cap = u64::try_from(output_cap).unwrap_or(u64::MAX);
         let mut reader = File::from(read_pipe);
         let _ = reader.by_ref().take(cap).read_to_end(&mut buf);
         buf
@@ -342,7 +310,7 @@ pub(crate) fn run_odr_mcp_list(_path: &Path, path_str: &str) -> OdrProbeOutcome 
         reason = "Wait with bounded timeout for confined odr.exe completion."
     )]
     // SAFETY: proc_raw is a live process handle owned by proc_handle.
-    let wait_rc = unsafe { WaitForSingleObject(proc_raw, ODR_TIMEOUT_MS) };
+    let wait_rc = unsafe { WaitForSingleObject(proc_raw, timeout_ms) };
     if wait_rc != WAIT_OBJECT_0 {
         let _ = job.terminate(1);
         #[allow(unsafe_code, reason = "Drain exit wait after odr.exe timeout kill.")]
@@ -352,7 +320,7 @@ pub(crate) fn run_odr_mcp_list(_path: &Path, path_str: &str) -> OdrProbeOutcome 
         }
         let _ = reader_handle.join();
         return OdrProbeOutcome::Failed {
-            reason: format!("odr.exe mcp list timed out after {ODR_TIMEOUT_MS} ms"),
+            reason: format!("odr.exe mcp list timed out after {timeout_ms} ms"),
         };
     }
 
@@ -375,147 +343,4 @@ pub(crate) fn run_odr_mcp_list(_path: &Path, path_str: &str) -> OdrProbeOutcome 
         servers: parse_odr_mcp_list_output(&text),
         egress_unconfined: true,
     }
-}
-
-pub(crate) fn win32_enumerate_dollar_accounts() -> Vec<AgentOsPrincipal> {
-    let mut resume: u32 = 0;
-    let mut principals = Vec::new();
-    let computer = std::env::var("COMPUTERNAME").ok();
-
-    for _ in 0..ODR_MAX_USER_PAGES {
-        let mut raw_buf: *mut u8 = null_mut();
-        let mut entries_read: u32 = 0;
-        let mut total_entries: u32 = 0;
-        #[allow(
-            unsafe_code,
-            reason = "Enumerate local Windows user accounts via NetUserEnum for $-agent discovery."
-        )]
-        // SAFETY: local null servername allocates USER_INFO_0 slice guarded by NetApiBufferGuard.
-        let rc = unsafe {
-            NetUserEnum(
-                null(),
-                0,
-                FILTER_NORMAL_ACCOUNT,
-                &mut raw_buf,
-                MAX_PREFERRED_LENGTH,
-                &mut entries_read,
-                &mut total_entries,
-                &mut resume,
-            )
-        };
-        let _guard = NetApiBufferGuard(raw_buf.cast());
-        if (rc != 0 && rc != ERROR_MORE_DATA) || raw_buf.is_null() {
-            break;
-        }
-        let remaining = 4_096usize.saturating_sub(principals.len());
-        let count = usize::try_from(entries_read).unwrap_or(0).min(remaining);
-        #[allow(
-            unsafe_code,
-            reason = "Slice USER_INFO_0 entries allocated by NetUserEnum."
-        )]
-        // SAFETY: NetUserEnum guarantees raw_buf points to entries_read initialized USER_INFO_0 items.
-        let users = unsafe { std::slice::from_raw_parts(raw_buf as *const USER_INFO_0, count) };
-        for user in users {
-            if user.usri0_name.is_null() {
-                continue;
-            }
-            let name = read_wide_z(user.usri0_name);
-            if is_dollar_agent_account(&name, computer.as_deref())
-                && let Some(sid) = lookup_account_sid_string(&name)
-            {
-                principals.push(AgentOsPrincipal {
-                    account_name: name,
-                    sid,
-                    session_id: None,
-                    evidence_tag: "os-principal".to_string(),
-                });
-            }
-        }
-        if rc != ERROR_MORE_DATA || principals.len() >= 4_096 {
-            break;
-        }
-    }
-    principals
-}
-
-fn lookup_account_sid_string(account_name: &str) -> Option<String> {
-    let acct_w: Vec<u16> = account_name
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let mut sid_size: u32 = 0;
-    let mut domain_len: u32 = 0;
-    let mut sid_use: i32 = 0;
-    #[allow(
-        unsafe_code,
-        reason = "Query required SID and domain buffer sizes via LookupAccountNameW."
-    )]
-    // SAFETY: acct_w is NUL-terminated UTF-16 and out-sizes point to stack locals.
-    let _ = unsafe {
-        LookupAccountNameW(
-            null(),
-            acct_w.as_ptr(),
-            null_mut(),
-            &mut sid_size,
-            null_mut(),
-            &mut domain_len,
-            &mut sid_use,
-        )
-    };
-    if sid_size == 0 || sid_size > 256 {
-        return None;
-    }
-    let mut sid_buf = vec![0u8; usize::try_from(sid_size).ok()?];
-    let mut dom_buf = vec![0u16; usize::try_from(domain_len).unwrap_or(1).max(1)];
-    #[allow(
-        unsafe_code,
-        reason = "Resolve Windows account SID via LookupAccountNameW."
-    )]
-    // SAFETY: sid_buf and dom_buf match sizes returned by LookupAccountNameW.
-    let ok = unsafe {
-        LookupAccountNameW(
-            null(),
-            acct_w.as_ptr(),
-            sid_buf.as_mut_ptr().cast(),
-            &mut sid_size,
-            dom_buf.as_mut_ptr(),
-            &mut domain_len,
-            &mut sid_use,
-        )
-    };
-    if ok == 0 {
-        return None;
-    }
-    let mut sid_str_ptr: windows_sys::core::PWSTR = null_mut();
-    #[allow(
-        unsafe_code,
-        reason = "Format looked-up PSID via ConvertSidToStringSidW."
-    )]
-    // SAFETY: sid_buf holds initialized binary SID and sid_str_ptr is owned by LocalAllocGuard.
-    let fmt_ok = unsafe { ConvertSidToStringSidW(sid_buf.as_mut_ptr() as PSID, &mut sid_str_ptr) };
-    if fmt_ok == 0 || sid_str_ptr.is_null() {
-        return None;
-    }
-    let _guard = LocalAllocGuard(sid_str_ptr.cast());
-    Some(read_wide_z(sid_str_ptr))
-}
-
-fn read_wide_z(ptr: *const u16) -> String {
-    let mut len = 0usize;
-    while len < 512 {
-        #[allow(
-            unsafe_code,
-            reason = "Scan NUL-terminated UTF-16 Win32 name up to 512 WCHARs."
-        )]
-        // SAFETY: ptr points to NUL-terminated UTF-16 buffer from Win32 API.
-        let ch = unsafe { *ptr.add(len) };
-        if ch == 0 {
-            break;
-        }
-        len = len.saturating_add(1);
-    }
-    #[allow(unsafe_code, reason = "Copy bounded UTF-16 Win32 string slice.")]
-    // SAFETY: Verified NUL-terminated length <= 512 WCHARs.
-    let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
-    String::from_utf16_lossy(slice)
 }

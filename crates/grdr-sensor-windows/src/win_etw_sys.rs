@@ -14,18 +14,15 @@ use windows_sys::Win32::System::Diagnostics::Etw::{
 };
 
 use crate::WindowsSensorError;
-use crate::etw::{EtwLossMetrics, RawEtwRecord};
+use crate::etw::EtwLossMetrics;
+use crate::sensor_limits::windows_sensor_limits;
 use crate::win_etw::{
-    ETW_CHANNEL_CAP, EtwSessionState, EtwSharedQueue, LiveEtwSessionStatus, ParsedGuid,
-    filetime_to_timestamp, parse_guid_str,
+    EtwSessionState, EtwSharedQueue, LiveEtwSessionStatus, ParsedGuid, parse_guid_str,
 };
+use crate::win_etw_events::handle_event_record;
 
 const WIN32_ERROR_ACCESS_DENIED: u32 = 5;
 const WIN32_ERROR_ALREADY_EXISTS: u32 = 183;
-const ETW_BUFFER_SIZE_KB: u32 = 64;
-const ETW_MIN_BUFFERS: u32 = 4;
-const ETW_MAX_BUFFERS: u32 = 64;
-const ETW_FLUSH_TIMER_SECS: u32 = 1;
 
 #[derive(Debug)]
 pub(crate) struct WinEtwHandle {
@@ -85,7 +82,9 @@ impl EtwPropertiesBuf {
             .map_err(|_| WindowsSensorError::Etw("ETW properties size exceeds u32".into()))?;
         let mut words = vec![0u64; total_bytes.div_ceil(8)];
         let props_ptr = words.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES;
-        let logger_offset = u32::try_from(header_bytes).unwrap_or(120);
+        let logger_offset = u32::try_from(header_bytes)
+            .map_err(|_| WindowsSensorError::Etw("ETW properties header exceeds u32".into()))?;
+        let limits = windows_sensor_limits()?;
 
         #[allow(
             unsafe_code,
@@ -100,10 +99,10 @@ impl EtwPropertiesBuf {
                 p.Wnode.Guid = to_win_guid(session_guid());
                 p.Wnode.ClientContext = 1;
                 p.Wnode.Flags = 0x0002_0000;
-                p.BufferSize = ETW_BUFFER_SIZE_KB;
-                p.MinimumBuffers = ETW_MIN_BUFFERS;
-                p.MaximumBuffers = ETW_MAX_BUFFERS;
-                p.FlushTimer = ETW_FLUSH_TIMER_SECS;
+                p.BufferSize = limits.etw_buffer_size_kb;
+                p.MinimumBuffers = limits.etw_min_buffers;
+                p.MaximumBuffers = limits.etw_max_buffers;
+                p.FlushTimer = limits.etw_flush_timer_secs;
                 p.LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
             }
         }
@@ -281,6 +280,7 @@ pub(crate) fn query_win_etw_loss(
         buffers_lost,
         prior_rate_per_sec,
         current_rate_per_sec,
+        degradation: crate::etw::EtwDegradation::default(),
     })
 }
 
@@ -351,72 +351,25 @@ fn enable_etw_providers(trace_handle: u64, guids: &[ParsedGuid]) -> (usize, usiz
 )]
 // SAFETY: Checks null pointers before reading EVENT_RECORD or UserContext and catches panics across ABI.
 unsafe extern "system" fn etw_event_record_callback(event_record: *mut EVENT_RECORD) {
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if event_record.is_null() {
-            return;
+    if event_record.is_null() {
+        return;
+    }
+    // SAFETY: Verified non-null EVENT_RECORD pointer from ProcessTrace.
+    let rec = unsafe { &*event_record };
+    if rec.UserContext.is_null() {
+        return;
+    }
+    // SAFETY: UserContext points to EtwSharedQueue kept alive by thread_shared Arc in ProcessTrace thread.
+    let shared = unsafe { &*(rec.UserContext as *const EtwSharedQueue) };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        handle_event_record(shared, rec)
+    })) {
+        Ok(Some(record)) => shared.push_record(record),
+        Ok(None) => {}
+        Err(_) => {
+            shared.callback_panics.fetch_add(1, Ordering::Relaxed);
         }
-        // SAFETY: Verified non-null EVENT_RECORD pointer from ProcessTrace.
-        let rec = unsafe { &*event_record };
-        if rec.UserContext.is_null() {
-            return;
-        }
-        // SAFETY: UserContext points to EtwSharedQueue kept alive by thread_shared Arc in ProcessTrace thread.
-        let shared = unsafe { &*(rec.UserContext as *const EtwSharedQueue) };
-        let prov = from_win_guid(rec.EventHeader.ProviderId);
-        let Some(kind) = shared
-            .providers
-            .iter()
-            .find(|(g, _)| *g == prov)
-            .map(|(_, k)| *k)
-        else {
-            return;
-        };
-        let pid = rec.EventHeader.ProcessId;
-        let event_id = rec.EventHeader.EventDescriptor.Id;
-        shared.event_count.fetch_add(1, Ordering::Relaxed);
-        let decoded = crate::win_etw_tdh::decode_event_record_tdh(rec, kind);
-        let (start_100ns, image_opt) = crate::win_process::query_process_identity_fields(pid);
-        let os_parent_pid = crate::win_process::query_process_parent_pid(pid).unwrap_or(0);
-        let lineage_parent_pid = if matches!(kind, crate::etw::EtwProviderKind::KernelProcess) {
-            decoded.parent_pid.unwrap_or(os_parent_pid)
-        } else {
-            os_parent_pid
-        };
-        let parent_pid = decoded.parent_pid.unwrap_or(os_parent_pid);
-        let event_ts_100ns = u64::try_from(rec.EventHeader.TimeStamp).unwrap_or(0);
-        let in_agent_lineage =
-            shared.is_in_lineage(pid, start_100ns, lineage_parent_pid, event_ts_100ns);
-        let process_image = image_opt
-            .filter(|img| !img.is_empty())
-            .or_else(|| {
-                if kind.grade() == crate::etw::EtwProvenanceGrade::ObservedUser {
-                    None
-                } else {
-                    decoded.process_image.clone().filter(|img| !img.is_empty())
-                }
-            })
-            .unwrap_or_default();
-        let target = decoded.build_target(kind, event_id);
-        let claimed_pid = decoded.claimed_pid.unwrap_or(pid);
-        if let Ok(mut guard) = shared.queue.lock() {
-            if guard.len() >= ETW_CHANNEL_CAP {
-                guard.pop_front();
-            }
-            guard.push_back(RawEtwRecord {
-                provider: kind,
-                event_id,
-                kernel_header_pid: pid,
-                claimed_pid,
-                parent_pid,
-                process_image,
-                in_agent_lineage,
-                target,
-                session_id: shared.session_id.clone(),
-                agent_name: String::new(),
-                timestamp: filetime_to_timestamp(rec.EventHeader.TimeStamp),
-            });
-        }
-    }));
+    }
 }
 
 fn encode_utf16_nul(value: &str) -> Result<Vec<u16>, WindowsSensorError> {
@@ -441,15 +394,6 @@ const fn session_guid() -> ParsedGuid {
 
 const fn to_win_guid(g: ParsedGuid) -> windows_sys::core::GUID {
     windows_sys::core::GUID {
-        data1: g.data1,
-        data2: g.data2,
-        data3: g.data3,
-        data4: g.data4,
-    }
-}
-
-const fn from_win_guid(g: windows_sys::core::GUID) -> ParsedGuid {
-    ParsedGuid {
         data1: g.data1,
         data2: g.data2,
         data3: g.data3,

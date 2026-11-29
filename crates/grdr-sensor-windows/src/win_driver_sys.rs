@@ -16,8 +16,8 @@ use grdr_fastpath::{FastActionClass, FastVerdict};
 
 use crate::WindowsSensorError;
 use crate::driver_seam::{
-    DRIVER_PROTOCOL_MAGIC, DRIVER_PROTOCOL_VERSION, DRIVER_REPLY_DEADLINE_MS,
-    DriverConnectionState, DriverFloorVerdict, DriverProtocolHeader,
+    DRIVER_PROTOCOL_MAGIC, DRIVER_PROTOCOL_VERSION, DriverConnectionState, DriverFloorVerdict,
+    DriverProtocolHeader,
 };
 
 const MSG_KIND_FLOOR_EVAL: u32 = 4;
@@ -103,13 +103,7 @@ impl WinMinifilterPort {
             .saturating_add(target_bytes.len());
         let payload_len = u32::try_from(body_len)
             .map_err(|_| WindowsSensorError::Driver("driver message overflow".to_string()))?;
-        let hdr = DriverProtocolHeader {
-            magic: DRIVER_PROTOCOL_MAGIC,
-            version: DRIVER_PROTOCOL_VERSION,
-            message_kind: MSG_KIND_FLOOR_EVAL,
-            payload_len,
-            reply_deadline_ms: u32::try_from(DRIVER_REPLY_DEADLINE_MS).unwrap_or(50),
-        };
+        let hdr = DriverProtocolHeader::new(MSG_KIND_FLOOR_EVAL, payload_len)?;
         hdr.validate()?;
 
         let mut msg = Vec::with_capacity(
@@ -127,7 +121,7 @@ impl WinMinifilterPort {
         msg.extend_from_slice(target_bytes);
 
         let mut reply = DriverVerdictReplyWire {
-            header: DriverProtocolHeader::default(),
+            header: DriverProtocolHeader::zeroed(),
             verdict: VERDICT_ALLOW_CODE,
             flags: 0,
         };

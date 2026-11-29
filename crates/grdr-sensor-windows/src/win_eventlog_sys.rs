@@ -17,7 +17,6 @@ use windows_sys::Win32::System::EventLog::{
 
 use crate::eventlog::{EventLogChannelKind, EventLogSubscriptionState};
 
-const MAX_EVENTLOG_XML_QUEUE: usize = 2_048;
 const MAX_EVT_XML_BYTES: u32 = 131_072;
 const ERROR_EVT_CHANNEL_NOT_FOUND: u32 = 15_007;
 
@@ -30,6 +29,7 @@ pub(crate) struct EvtRawRecord {
 #[derive(Debug)]
 pub(crate) struct EvtSharedQueue {
     pub(crate) items: Mutex<VecDeque<EvtRawRecord>>,
+    pub(crate) cap: usize,
 }
 
 struct EvtChannelCtx {
@@ -160,7 +160,7 @@ unsafe extern "system" fn evt_subscribe_callback(
             return;
         };
         if let Ok(mut guard) = ctx.queue.items.lock() {
-            if guard.len() >= MAX_EVENTLOG_XML_QUEUE {
+            if guard.len() >= ctx.queue.cap {
                 guard.pop_front();
             }
             guard.push_back(EvtRawRecord {

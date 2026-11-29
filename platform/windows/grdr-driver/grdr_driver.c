@@ -2,31 +2,74 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 /*
- * Optional Windows Kernel Sensor Driver (W2 tier) entry & lifecycle management.
+ * Guardrails ADR Optional Windows Kernel Sensor Driver (W2 tier).
  * [EXT] Production signing requires WDK build + EV certificate + WHCP HLK certification.
  */
 
-#include "grdr_driver_internal.h"
+#include <fltKernel.h>
+#include <ntddk.h>
 
-GrdrDriverGlobals g_grdr = { 0 };
-const uint8_t k_protocol_magic[8] = GRDR_DRIVER_PROTOCOL_MAGIC_BYTES;
+#include "grdr_driver_protocol.h"
 
-/* {67726472-0002-4000-8000-000000000010} */
-const GUID GRDR_WFP_CALLOUT_CONNECT_V4_GUID = {
-    0x67726472u,
-    0x0002u,
-    0x4000u,
-    { 0x80u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x10u }
-};
+#define GRDR_POOL_TAG 'rdrG'
+#define GRDR_BOOT_COUNTER_VALUE_NAME L"EarlyBugcheckCount"
+#define GRDR_MAX_PATH_WCHARS 260u
+
+typedef struct GrdrDriverEventMessage {
+    GrdrDriverProtocolHeader header;
+    uint32_t actor_pid;
+    uint32_t target_pid;
+    uint32_t path_bytes;
+    uint32_t reserved;
+    wchar_t path_preview[GRDR_MAX_PATH_WCHARS];
+} GrdrDriverEventMessage;
+
+typedef struct GrdrDriverGlobals {
+    PFLT_FILTER filter_handle;
+    PFLT_PORT server_port;
+    volatile PFLT_PORT client_port;
+    EX_RUNDOWN_REF client_rundown;
+    FAST_MUTEX connect_lock;
+    BOOLEAN notify_registered;
+    volatile LONG active_state;
+    volatile LONG fail_closed_on_fault;
+    USHORT registry_path_len;
+    wchar_t registry_path_buf[GRDR_MAX_PATH_WCHARS];
+} GrdrDriverGlobals;
+
+static GrdrDriverGlobals g_grdr = { 0 };
+static const uint8_t k_protocol_magic[8] = GRDR_DRIVER_PROTOCOL_MAGIC_BYTES;
 
 DRIVER_INITIALIZE DriverEntry;
+static NTSTATUS GrdrCheckBootGuard(_In_ PUNICODE_STRING registry_path, _Out_ PBOOLEAN disabled_out);
+static VOID GrdrWriteBootGuardCounter(_In_ PUNICODE_STRING registry_path, _In_ ULONG count);
+static NTSTATUS GrdrBuildSystemOnlySecurityDescriptor(
+    _Out_ PSECURITY_DESCRIPTOR sd_out,
+    _Outptr_ PACL* dacl_out
+);
+static BOOLEAN GrdrCallerIsLocalSystem(VOID);
+static NTSTATUS GrdrConnectNotify(
+    _In_ PFLT_PORT client_port,
+    _In_opt_ PVOID server_port_cookie,
+    _In_reads_bytes_opt_(size_of_context) PVOID connection_context,
+    _In_ ULONG size_of_context,
+    _Outptr_result_maybenull_ PVOID* connection_cookie
+);
+static VOID GrdrDisconnectNotify(_In_opt_ PVOID connection_cookie);
+static FLT_PREOP_CALLBACK_STATUS GrdrPreCreateCallback(
+    _Inout_ PFLT_CALLBACK_DATA data,
+    _In_ PCFLT_RELATED_OBJECTS flt_objects,
+    _Outptr_result_maybenull_ PVOID* completion_context
+);
 static NTSTATUS GrdrFilterUnload(_In_ FLT_FILTER_UNLOAD_FLAGS flags);
-static KDEFERRED_ROUTINE GrdrBootGuardTimerDpc;
-static FLT_GENERIC_WORKITEM_ROUTINE GrdrBootGuardResetWorkItem;
+static VOID GrdrProcessNotifyEx2(
+    _Inout_ PEPROCESS process,
+    _In_ HANDLE process_id,
+    _Inout_opt_ PPS_CREATE_NOTIFY_INFO create_info
+);
 
 static const FLT_OPERATION_REGISTRATION g_callbacks[] = {
     { IRP_MJ_CREATE, 0, GrdrPreCreateCallback, NULL },
-    { IRP_MJ_SET_INFORMATION, 0, GrdrPreSetInfoCallback, NULL },
     { IRP_MJ_OPERATION_END }
 };
 
@@ -47,100 +90,93 @@ static const FLT_REGISTRATION g_filter_registration = {
     NULL
 };
 
-static NTSTATUS GrdrCheckBootGuard(_In_ PUNICODE_STRING registry_path, _Out_ PBOOLEAN disabled_out) {
-    *disabled_out = FALSE;
-    if (registry_path == NULL) {
-        return STATUS_SUCCESS;
+NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT driver_object, _In_ PUNICODE_STRING registry_path) {
+    ExInitializeFastMutex(&g_grdr.connect_lock);
+    ExInitializeRundownProtection(&g_grdr.client_rundown);
+    ExRundownCompleted(&g_grdr.client_rundown);
+
+    BOOLEAN boot_disabled = FALSE;
+    NTSTATUS status = GrdrCheckBootGuard(registry_path, &boot_disabled);
+    if (!NT_SUCCESS(status) || boot_disabled) {
+        return STATUS_CANCELLED;
     }
-    HANDLE key_handle = NULL;
-    OBJECT_ATTRIBUTES oa;
-    InitializeObjectAttributes(&oa, registry_path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    NTSTATUS status = ZwOpenKey(&key_handle, KEY_READ | KEY_WRITE, &oa);
+
+    if (registry_path != NULL && registry_path->Buffer != NULL) {
+        USHORT copy_bytes = registry_path->Length;
+        USHORT max_bytes = (USHORT)((GRDR_MAX_PATH_WCHARS - 1u) * sizeof(wchar_t));
+        if (copy_bytes > max_bytes) {
+            copy_bytes = max_bytes;
+        }
+        RtlCopyMemory(g_grdr.registry_path_buf, registry_path->Buffer, copy_bytes);
+        g_grdr.registry_path_buf[copy_bytes / sizeof(wchar_t)] = L'\0';
+        g_grdr.registry_path_len = copy_bytes;
+    }
+
+    status = FltRegisterFilter(driver_object, &g_filter_registration, &g_grdr.filter_handle);
     if (!NT_SUCCESS(status)) {
-        return STATUS_SUCCESS;
+        return status;
     }
-    UNICODE_STRING val_name = RTL_CONSTANT_STRING(GRDR_BOOT_COUNTER_VALUE_NAME);
-    UCHAR buf[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)];
-    ULONG result_len = 0;
-    ULONG current_count = 0;
-    status = ZwQueryValueKey(key_handle, &val_name, KeyValuePartialInformation, buf, sizeof(buf), &result_len);
-    if (NT_SUCCESS(status)) {
-        PKEY_VALUE_PARTIAL_INFORMATION info = (PKEY_VALUE_PARTIAL_INFORMATION)buf;
-        if (info->Type == REG_DWORD && info->DataLength == sizeof(ULONG)) {
-            current_count = *(ULONG*)info->Data;
-            if (current_count >= GRDR_MAX_EARLY_BUGCHECKS) {
-                *disabled_out = TRUE;
-                ZwClose(key_handle);
-                return STATUS_SUCCESS;
-            }
-        }
-    }
-    ULONG next_count = current_count + 1u;
-    (void)ZwSetValueKey(key_handle, &val_name, 0, REG_DWORD, &next_count, sizeof(next_count));
-    ZwClose(key_handle);
-    return STATUS_SUCCESS;
-}
 
-static VOID GrdrWriteBootGuardCounter(_In_ PUNICODE_STRING registry_path, _In_ ULONG count) {
-    if (registry_path == NULL || registry_path->Buffer == NULL || registry_path->Length == 0) {
-        return;
+    SECURITY_DESCRIPTOR sd_storage = { 0 };
+    PACL system_dacl = NULL;
+    status = GrdrBuildSystemOnlySecurityDescriptor(&sd_storage, &system_dacl);
+    if (!NT_SUCCESS(status)) {
+        FltUnregisterFilter(g_grdr.filter_handle);
+        g_grdr.filter_handle = NULL;
+        return status;
     }
-    HANDLE key_handle = NULL;
+
+    UNICODE_STRING port_name = RTL_CONSTANT_STRING(GRDR_PORT_NAME);
     OBJECT_ATTRIBUTES oa;
-    InitializeObjectAttributes(&oa, registry_path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    if (NT_SUCCESS(ZwOpenKey(&key_handle, KEY_WRITE, &oa))) {
-        UNICODE_STRING val_name = RTL_CONSTANT_STRING(GRDR_BOOT_COUNTER_VALUE_NAME);
-        (void)ZwSetValueKey(key_handle, &val_name, 0, REG_DWORD, &count, sizeof(count));
-        ZwClose(key_handle);
-    }
-}
+    InitializeObjectAttributes(
+        &oa,
+        &port_name,
+        OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+        NULL,
+        &sd_storage
+    );
 
-static VOID GrdrBootGuardTimerDpc(
-    _In_ PKDPC dpc,
-    _In_opt_ PVOID deferred_context,
-    _In_opt_ PVOID sys_arg1,
-    _In_opt_ PVOID sys_arg2
-) {
-    UNREFERENCED_PARAMETER(dpc);
-    UNREFERENCED_PARAMETER(deferred_context);
-    UNREFERENCED_PARAMETER(sys_arg1);
-    UNREFERENCED_PARAMETER(sys_arg2);
-    if (InterlockedCompareExchange(&g_grdr.active_state, 0, 0) == 0 || g_grdr.boot_workitem == NULL) {
-        return;
+    status = FltCreateCommunicationPort(
+        g_grdr.filter_handle,
+        &g_grdr.server_port,
+        &oa,
+        NULL,
+        GrdrConnectNotify,
+        GrdrDisconnectNotify,
+        NULL,
+        1
+    );
+    ExFreePoolWithTag(system_dacl, GRDR_POOL_TAG);
+    if (!NT_SUCCESS(status)) {
+        FltUnregisterFilter(g_grdr.filter_handle);
+        g_grdr.filter_handle = NULL;
+        return status;
     }
-    if (InterlockedCompareExchange(&g_grdr.workitem_queued, 1, 0) == 0) {
-        KeClearEvent(&g_grdr.workitem_done_event);
-        NTSTATUS q = FltQueueGenericWorkItem(
-            g_grdr.boot_workitem,
-            g_grdr.filter_handle,
-            GrdrBootGuardResetWorkItem,
-            DelayedWorkQueue,
-            NULL
-        );
-        if (!NT_SUCCESS(q)) {
-            InterlockedExchange(&g_grdr.workitem_queued, 0);
-            KeSetEvent(&g_grdr.workitem_done_event, IO_NO_INCREMENT, FALSE);
-        }
-    }
-}
 
-static VOID GrdrBootGuardResetWorkItem(
-    _In_ PFLT_GENERIC_WORKITEM work_item,
-    _In_ PVOID flt_object,
-    _In_opt_ PVOID context
-) {
-    UNREFERENCED_PARAMETER(work_item);
-    UNREFERENCED_PARAMETER(flt_object);
-    UNREFERENCED_PARAMETER(context);
+    status = PsSetCreateProcessNotifyRoutineEx2(
+        PsCreateProcessNotifySubsystems,
+        GrdrProcessNotifyEx2,
+        FALSE
+    );
+    if (NT_SUCCESS(status)) {
+        g_grdr.notify_registered = TRUE;
+    }
+
+    status = FltStartFiltering(g_grdr.filter_handle);
+    if (!NT_SUCCESS(status)) {
+        GrdrFilterUnload(0);
+        return status;
+    }
+
+    InterlockedExchange(&g_grdr.active_state, 1);
     if (g_grdr.registry_path_len > 0) {
-        UNICODE_STRING reg_path;
-        reg_path.Length = g_grdr.registry_path_len;
-        reg_path.MaximumLength = (USHORT)sizeof(g_grdr.registry_path_buf);
-        reg_path.Buffer = g_grdr.registry_path_buf;
-        GrdrWriteBootGuardCounter(&reg_path, 0);
+        UNICODE_STRING init_reg;
+        init_reg.Length = g_grdr.registry_path_len;
+        init_reg.MaximumLength = (USHORT)sizeof(g_grdr.registry_path_buf);
+        init_reg.Buffer = g_grdr.registry_path_buf;
+        GrdrWriteBootGuardCounter(&init_reg, 0);
     }
-    InterlockedExchange(&g_grdr.workitem_queued, 0);
-    KeSetEvent(&g_grdr.workitem_done_event, IO_NO_INCREMENT, FALSE);
+    return STATUS_SUCCESS;
 }
 
 static NTSTATUS GrdrBuildSystemOnlySecurityDescriptor(
@@ -180,7 +216,7 @@ static NTSTATUS GrdrBuildSystemOnlySecurityDescriptor(
     return STATUS_SUCCESS;
 }
 
-BOOLEAN GrdrCallerIsLocalSystem(VOID) {
+static BOOLEAN GrdrCallerIsLocalSystem(VOID) {
     if (SeExports == NULL || SeExports->SeLocalSystemSid == NULL) {
         return FALSE;
     }
@@ -199,108 +235,242 @@ BOOLEAN GrdrCallerIsLocalSystem(VOID) {
     return is_system;
 }
 
-NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT driver_object, _In_ PUNICODE_STRING registry_path) {
-    ExInitializeFastMutex(&g_grdr.connect_lock);
-    KeInitializeSpinLock(&g_grdr.pid_lock);
-    FltInitializePushLock(&g_grdr.floor_lock);
-    ExInitializeRundownProtection(&g_grdr.client_rundown);
-    ExRundownCompleted(&g_grdr.client_rundown);
-    KeInitializeEvent(&g_grdr.workitem_done_event, NotificationEvent, TRUE);
-    GrdrSeedDefaultFloorPatterns();
-
-    if (registry_path != NULL && registry_path->Buffer != NULL) {
-        USHORT max_bytes = (USHORT)((GRDR_MAX_PATH_WCHARS - 1u) * sizeof(wchar_t));
-        if (registry_path->Length > max_bytes) {
-            return STATUS_NAME_TOO_LONG;
-        }
-        RtlCopyMemory(g_grdr.registry_path_buf, registry_path->Buffer, registry_path->Length);
-        g_grdr.registry_path_buf[registry_path->Length / sizeof(wchar_t)] = L'\0';
-        g_grdr.registry_path_len = registry_path->Length;
+static NTSTATUS GrdrCheckBootGuard(_In_ PUNICODE_STRING registry_path, _Out_ PBOOLEAN disabled_out) {
+    *disabled_out = FALSE;
+    if (registry_path == NULL) {
+        return STATUS_SUCCESS;
     }
 
-    BOOLEAN boot_disabled = FALSE;
-    NTSTATUS status = GrdrCheckBootGuard(registry_path, &boot_disabled);
-    if (!NT_SUCCESS(status) || boot_disabled) {
-        return STATUS_CANCELLED;
-    }
-
-    status = FltRegisterFilter(driver_object, &g_filter_registration, &g_grdr.filter_handle);
-    if (!NT_SUCCESS(status)) {
-        return status;
-    }
-
-    SECURITY_DESCRIPTOR sd_storage = { 0 };
-    PACL system_dacl = NULL;
-    status = GrdrBuildSystemOnlySecurityDescriptor(&sd_storage, &system_dacl);
-    if (!NT_SUCCESS(status)) {
-        FltUnregisterFilter(g_grdr.filter_handle);
-        g_grdr.filter_handle = NULL;
-        return status;
-    }
-
-    UNICODE_STRING port_name = RTL_CONSTANT_STRING(GRDR_PORT_NAME);
+    HANDLE key_handle = NULL;
     OBJECT_ATTRIBUTES oa;
-    InitializeObjectAttributes(&oa, &port_name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, &sd_storage);
-    status = FltCreateCommunicationPort(
-        g_grdr.filter_handle,
-        &g_grdr.server_port,
-        &oa,
-        NULL,
-        GrdrConnectNotify,
-        GrdrDisconnectNotify,
-        GrdrMessageNotify,
-        1
-    );
-    ExFreePoolWithTag(system_dacl, GRDR_POOL_TAG);
+    InitializeObjectAttributes(&oa, registry_path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    NTSTATUS status = ZwOpenKey(&key_handle, KEY_READ | KEY_WRITE, &oa);
     if (!NT_SUCCESS(status)) {
-        FltUnregisterFilter(g_grdr.filter_handle);
-        g_grdr.filter_handle = NULL;
-        return status;
+        return STATUS_SUCCESS;
     }
 
-    status = PsSetCreateProcessNotifyRoutineEx2(PsCreateProcessNotifySubsystems, GrdrProcessNotifyEx2, FALSE);
+    UNICODE_STRING val_name = RTL_CONSTANT_STRING(GRDR_BOOT_COUNTER_VALUE_NAME);
+    UCHAR buf[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)];
+    ULONG result_len = 0;
+    ULONG current_count = 0;
+    status = ZwQueryValueKey(key_handle, &val_name, KeyValuePartialInformation, buf, sizeof(buf), &result_len);
     if (NT_SUCCESS(status)) {
-        g_grdr.notify_registered = TRUE;
+        PKEY_VALUE_PARTIAL_INFORMATION info = (PKEY_VALUE_PARTIAL_INFORMATION)buf;
+        if (info->Type == REG_DWORD && info->DataLength == sizeof(ULONG)) {
+            current_count = *(ULONG*)info->Data;
+            if (current_count >= GRDR_MAX_EARLY_BUGCHECKS) {
+                *disabled_out = TRUE;
+                ZwClose(key_handle);
+                return STATUS_SUCCESS;
+            }
+        }
     }
-
-    (void)GrdrRegisterWfpCallout(driver_object);
-
-    status = FltStartFiltering(g_grdr.filter_handle);
-    if (!NT_SUCCESS(status)) {
-        GrdrFilterUnload(0);
-        return status;
-    }
-
-    g_grdr.boot_workitem = FltAllocateGenericWorkItem();
-    if (g_grdr.boot_workitem != NULL && g_grdr.registry_path_len > 0) {
-        KeInitializeTimer(&g_grdr.boot_reset_timer);
-        KeInitializeDpc(&g_grdr.boot_reset_dpc, GrdrBootGuardTimerDpc, NULL);
-        LARGE_INTEGER due;
-        due.QuadPart = -((LONGLONG)GRDR_UPTIME_RESET_MS * 10000LL);
-        InterlockedExchange(&g_grdr.timer_armed, 1);
-        KeSetTimer(&g_grdr.boot_reset_timer, due, &g_grdr.boot_reset_dpc);
-    }
-
-    InterlockedExchange(&g_grdr.active_state, 1);
+    ULONG next_count = current_count + 1u;
+    (void)ZwSetValueKey(key_handle, &val_name, 0, REG_DWORD, &next_count, sizeof(next_count));
+    ZwClose(key_handle);
     return STATUS_SUCCESS;
+}
+
+static VOID GrdrWriteBootGuardCounter(_In_ PUNICODE_STRING registry_path, _In_ ULONG count) {
+    if (registry_path == NULL || registry_path->Buffer == NULL || registry_path->Length == 0) {
+        return;
+    }
+    HANDLE key_handle = NULL;
+    OBJECT_ATTRIBUTES oa;
+    InitializeObjectAttributes(&oa, registry_path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (NT_SUCCESS(ZwOpenKey(&key_handle, KEY_WRITE, &oa))) {
+        UNICODE_STRING val_name = RTL_CONSTANT_STRING(GRDR_BOOT_COUNTER_VALUE_NAME);
+        (void)ZwSetValueKey(key_handle, &val_name, 0, REG_DWORD, &count, sizeof(count));
+        ZwClose(key_handle);
+    }
+}
+
+static NTSTATUS GrdrConnectNotify(
+    _In_ PFLT_PORT client_port,
+    _In_opt_ PVOID server_port_cookie,
+    _In_reads_bytes_opt_(size_of_context) PVOID connection_context,
+    _In_ ULONG size_of_context,
+    _Outptr_result_maybenull_ PVOID* connection_cookie
+) {
+    UNREFERENCED_PARAMETER(server_port_cookie);
+    UNREFERENCED_PARAMETER(connection_context);
+    UNREFERENCED_PARAMETER(size_of_context);
+    if (connection_cookie != NULL) {
+        *connection_cookie = NULL;
+    }
+    if (!GrdrCallerIsLocalSystem()) {
+        return STATUS_ACCESS_DENIED;
+    }
+
+    ExAcquireFastMutex(&g_grdr.connect_lock);
+    if (g_grdr.client_port != NULL) {
+        ExReleaseFastMutex(&g_grdr.connect_lock);
+        return STATUS_CONNECTION_ACTIVE;
+    }
+    ExReInitializeRundownProtection(&g_grdr.client_rundown);
+    InterlockedExchangePointer((volatile PVOID*)&g_grdr.client_port, client_port);
+    ExReleaseFastMutex(&g_grdr.connect_lock);
+    return STATUS_SUCCESS;
+}
+
+static VOID GrdrDisconnectNotify(_In_opt_ PVOID connection_cookie) {
+    UNREFERENCED_PARAMETER(connection_cookie);
+    ExAcquireFastMutex(&g_grdr.connect_lock);
+    PFLT_PORT port = (PFLT_PORT)InterlockedExchangePointer((volatile PVOID*)&g_grdr.client_port, NULL);
+    ExWaitForRundownProtectionRelease(&g_grdr.client_rundown);
+    if (port != NULL) {
+        FltCloseClientPort(g_grdr.filter_handle, &port);
+    }
+    ExReleaseFastMutex(&g_grdr.connect_lock);
+}
+
+static BOOLEAN GrdrReplyIsValid(_In_ const GrdrDriverVerdictReply* reply, _In_ ULONG reply_len) {
+    if (reply_len < sizeof(GrdrDriverVerdictReply)) {
+        return FALSE;
+    }
+    if (!RtlEqualMemory(reply->header.magic, k_protocol_magic, sizeof(k_protocol_magic))) {
+        return FALSE;
+    }
+    if (reply->header.version != GRDR_DRIVER_PROTOCOL_VERSION) {
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static VOID GrdrPopulatePath(_Out_ GrdrDriverEventMessage* msg, _In_opt_ PCUNICODE_STRING path) {
+    RtlZeroMemory(msg->path_preview, sizeof(msg->path_preview));
+    msg->path_bytes = 0;
+    if (path == NULL || path->Buffer == NULL || path->Length == 0) {
+        return;
+    }
+    USHORT max_bytes = (USHORT)((GRDR_MAX_PATH_WCHARS - 1u) * sizeof(wchar_t));
+    USHORT copy_bytes = (path->Length > max_bytes) ? max_bytes : path->Length;
+    RtlCopyMemory(msg->path_preview, path->Buffer, copy_bytes);
+    msg->path_bytes = copy_bytes;
+}
+
+static NTSTATUS GrdrSendVerdictSync(
+    _In_ uint32_t kind,
+    _In_ uint32_t actor_pid,
+    _In_ uint32_t target_pid,
+    _In_opt_ PCUNICODE_STRING path,
+    _Out_ PBOOLEAN deny_out
+) {
+    *deny_out = FALSE;
+    if (!ExAcquireRundownProtection(&g_grdr.client_rundown)) {
+        return STATUS_PORT_DISCONNECTED;
+    }
+    PFLT_PORT local_port = (PFLT_PORT)InterlockedCompareExchangePointer((volatile PVOID*)&g_grdr.client_port, NULL, NULL);
+    if (local_port == NULL) {
+        ExReleaseRundownProtection(&g_grdr.client_rundown);
+        return STATUS_PORT_DISCONNECTED;
+    }
+
+    GrdrDriverEventMessage msg = { 0 };
+    RtlCopyMemory(msg.header.magic, k_protocol_magic, sizeof(k_protocol_magic));
+    msg.header.version = GRDR_DRIVER_PROTOCOL_VERSION;
+    msg.header.message_kind = kind;
+    msg.actor_pid = actor_pid;
+    msg.target_pid = target_pid;
+    GrdrPopulatePath(&msg, path);
+    msg.header.payload_len = (uint32_t)(sizeof(msg.actor_pid) + sizeof(msg.target_pid)
+        + sizeof(msg.path_bytes) + sizeof(msg.reserved) + msg.path_bytes);
+    msg.header.reply_deadline_ms = GRDR_DRIVER_REPLY_DEADLINE_MS;
+
+    GrdrDriverVerdictReply reply = { 0 };
+    ULONG reply_len = sizeof(reply);
+    LARGE_INTEGER timeout;
+    timeout.QuadPart = -((LONGLONG)GRDR_DRIVER_REPLY_DEADLINE_MS * 10000LL);
+
+    NTSTATUS status = FltSendMessage(
+        g_grdr.filter_handle,
+        &local_port,
+        &msg,
+        sizeof(GrdrDriverProtocolHeader) + msg.header.payload_len,
+        &reply,
+        &reply_len,
+        &timeout
+    );
+    ExReleaseRundownProtection(&g_grdr.client_rundown);
+
+    if (NT_SUCCESS(status) && GrdrReplyIsValid(&reply, reply_len) && reply.verdict == GRDR_VERDICT_DENY) {
+        *deny_out = TRUE;
+    }
+    return status;
+}
+
+static FLT_PREOP_CALLBACK_STATUS GrdrPreCreateCallback(
+    _Inout_ PFLT_CALLBACK_DATA data,
+    _In_ PCFLT_RELATED_OBJECTS flt_objects,
+    _Outptr_result_maybenull_ PVOID* completion_context
+) {
+    if (completion_context != NULL) {
+        *completion_context = NULL;
+    }
+    if (ExGetPreviousMode() == KernelMode || InterlockedCompareExchange(&g_grdr.active_state, 0, 0) == 0) {
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    }
+
+    uint32_t req_pid = IoGetRequestorProcessId(data);
+    PCUNICODE_STRING target_name = (flt_objects != NULL && flt_objects->FileObject != NULL)
+        ? &flt_objects->FileObject->FileName
+        : NULL;
+    BOOLEAN deny = FALSE;
+    NTSTATUS ipc_status = GrdrSendVerdictSync(
+        GRDR_MSG_FILE_PRE_CREATE,
+        req_pid,
+        req_pid,
+        target_name,
+        &deny
+    );
+    if (!NT_SUCCESS(ipc_status) && InterlockedCompareExchange(&g_grdr.fail_closed_on_fault, 0, 0) != 0) {
+        deny = TRUE;
+    }
+    if (deny) {
+        data->IoStatus.Status = STATUS_ACCESS_DENIED;
+        data->IoStatus.Information = 0;
+        return FLT_PREOP_COMPLETE;
+    }
+    return FLT_PREOP_SUCCESS_NO_CALLBACK;
+}
+
+static VOID GrdrProcessNotifyEx2(
+    _Inout_ PEPROCESS process,
+    _In_ HANDLE process_id,
+    _Inout_opt_ PPS_CREATE_NOTIFY_INFO create_info
+) {
+    UNREFERENCED_PARAMETER(process);
+    if (create_info == NULL || InterlockedCompareExchange(&g_grdr.active_state, 0, 0) == 0) {
+        return;
+    }
+
+    uint32_t actor_pid = HandleToULong(PsGetCurrentProcessId());
+    uint32_t target_pid = HandleToULong(process_id);
+    BOOLEAN deny = FALSE;
+    NTSTATUS ipc_status = GrdrSendVerdictSync(
+        GRDR_MSG_PROCESS_CREATE,
+        actor_pid,
+        target_pid,
+        create_info->ImageFileName,
+        &deny
+    );
+    if (!NT_SUCCESS(ipc_status) && InterlockedCompareExchange(&g_grdr.fail_closed_on_fault, 0, 0) != 0) {
+        deny = TRUE;
+    }
+    if (deny) {
+        create_info->CreationStatus = STATUS_ACCESS_DENIED;
+    }
 }
 
 static NTSTATUS GrdrFilterUnload(_In_ FLT_FILTER_UNLOAD_FLAGS flags) {
     UNREFERENCED_PARAMETER(flags);
     InterlockedExchange(&g_grdr.active_state, 0);
-    if (InterlockedExchange(&g_grdr.timer_armed, 0) != 0) {
-        (void)KeCancelTimer(&g_grdr.boot_reset_timer);
-        KeFlushQueuedDpcs();
-    }
-    KeWaitForSingleObject(&g_grdr.workitem_done_event, Executive, KernelMode, FALSE, NULL);
-    if (g_grdr.boot_workitem != NULL) {
-        FltFreeGenericWorkItem(g_grdr.boot_workitem);
-        g_grdr.boot_workitem = NULL;
-    }
-
-    GrdrUnregisterWfpCallout();
     if (g_grdr.notify_registered) {
-        PsSetCreateProcessNotifyRoutineEx2(PsCreateProcessNotifySubsystems, GrdrProcessNotifyEx2, TRUE);
+        PsSetCreateProcessNotifyRoutineEx2(
+            PsCreateProcessNotifySubsystems,
+            GrdrProcessNotifyEx2,
+            TRUE
+        );
         g_grdr.notify_registered = FALSE;
     }
     GrdrDisconnectNotify(NULL);
@@ -312,6 +482,12 @@ static NTSTATUS GrdrFilterUnload(_In_ FLT_FILTER_UNLOAD_FLAGS flags) {
         FltUnregisterFilter(g_grdr.filter_handle);
         g_grdr.filter_handle = NULL;
     }
-    FltDeletePushLock(&g_grdr.floor_lock);
+    if (g_grdr.registry_path_len > 0) {
+        UNICODE_STRING reg_path;
+        reg_path.Length = g_grdr.registry_path_len;
+        reg_path.MaximumLength = (USHORT)sizeof(g_grdr.registry_path_buf);
+        reg_path.Buffer = g_grdr.registry_path_buf;
+        GrdrWriteBootGuardCounter(&reg_path, 0);
+    }
     return STATUS_SUCCESS;
 }

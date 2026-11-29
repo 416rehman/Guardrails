@@ -8,9 +8,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::WindowsSensorError;
 
-#[cfg(windows)]
-const MAX_SNAPSHOT_PROCESSES: usize = 65_536;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct WindowsProcessKey {
     pub pid: u32,
@@ -224,6 +221,7 @@ fn win32_snapshot_processes() -> Result<Vec<NativeProcessSnapshot>, WindowsSenso
     // SAFETY: raw_snap was validated non-null and not INVALID_HANDLE_VALUE immediately above.
     let snap_guard = unsafe { OwnedHandle::from_raw_handle(raw_snap as RawHandle) };
     let snap_handle = snap_guard.as_raw_handle() as HANDLE;
+    let process_cap = crate::sensor_limits::windows_sensor_limits()?.process_snapshot_max;
 
     let mut entry = PROCESSENTRY32W {
         dwSize: u32::try_from(std::mem::size_of::<PROCESSENTRY32W>()).unwrap_or(0),
@@ -234,7 +232,7 @@ fn win32_snapshot_processes() -> Result<Vec<NativeProcessSnapshot>, WindowsSenso
     #[allow(unsafe_code, reason = "Read first entry from ToolHelp snapshot.")]
     // SAFETY: snap_handle is live and entry.dwSize is initialized to size_of::<PROCESSENTRY32W>().
     let mut has_next = unsafe { Process32FirstW(snap_handle, &mut entry) } != 0;
-    while has_next && results.len() < MAX_SNAPSHOT_PROCESSES {
+    while has_next && results.len() < process_cap {
         let pid = entry.th32ProcessID;
         let ppid = entry.th32ParentProcessID;
         let exe_name = utf16_z_to_string(&entry.szExeFile);
@@ -255,6 +253,12 @@ fn win32_snapshot_processes() -> Result<Vec<NativeProcessSnapshot>, WindowsSenso
         let next_ok = unsafe { Process32NextW(snap_handle, &mut entry) } != 0;
         has_next = next_ok;
     }
+    if has_next {
+        return Err(WindowsSensorError::Containment(
+            "process snapshot hit endpoint.windows_sensor.process_snapshot_max and is incomplete"
+                .to_string(),
+        ));
+    }
     Ok(results)
 }
 
@@ -271,7 +275,7 @@ pub(crate) fn open_verified_process_handle(
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::System::Threading::{
-        GetProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     };
 
     if key.pid == 0 || key.creation_time_100ns == 0 {
@@ -281,8 +285,14 @@ pub(crate) fn open_verified_process_handle(
         unsafe_code,
         reason = "Open limited process handle to pin EPROCESS against PID reuse."
     )]
-    // SAFETY: OpenProcess with PROCESS_QUERY_LIMITED_INFORMATION returns null on access denial or exit.
-    let raw_proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, key.pid) };
+    // SAFETY: OpenProcess with query and synchronize rights returns null on access denial or exit.
+    let raw_proc = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            key.pid,
+        )
+    };
     if raw_proc.is_null() {
         return None;
     }
@@ -311,23 +321,53 @@ pub(crate) fn open_verified_process_handle(
 }
 
 #[cfg(windows)]
-fn process_handle_still_active(handle: &std::os::windows::io::OwnedHandle) -> bool {
+pub(crate) fn process_handle_still_active(handle: &std::os::windows::io::OwnedHandle) -> bool {
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::{HANDLE, STILL_ACTIVE};
-    use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+    use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
-    let mut exit_code: u32 = 0;
     #[allow(
         unsafe_code,
-        reason = "Query exit status on held OwnedHandle to detect process termination."
+        reason = "Poll the process object on a held handle to detect termination."
     )]
-    // SAFETY: handle is a live OwnedHandle process handle and exit_code is a stack local.
-    let ok = unsafe { GetExitCodeProcess(handle.as_raw_handle() as HANDLE, &mut exit_code) };
-    ok != 0 && exit_code == u32::try_from(STILL_ACTIVE).unwrap_or(259)
+    // SAFETY: handle is a live OwnedHandle process handle opened with SYNCHRONIZE access.
+    let wait = unsafe { WaitForSingleObject(handle.as_raw_handle() as HANDLE, 0) };
+    wait != WAIT_OBJECT_0
+}
+
+/// The exit time the process object itself records, for a handle whose process has exited.
+#[cfg(windows)]
+pub(crate) fn read_process_exit_100ns(handle: &std::os::windows::io::OwnedHandle) -> Option<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{FILETIME, HANDLE};
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
+
+    let mut creation = FILETIME::default();
+    let mut exit = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    #[allow(
+        unsafe_code,
+        reason = "Read the exit FILETIME the process object records."
+    )]
+    // SAFETY: the handle is a live process handle and all four out-pointers are stack locals.
+    let times_ok = unsafe {
+        GetProcessTimes(
+            handle.as_raw_handle() as HANDLE,
+            &mut creation,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    let exited = (u64::from(exit.dwHighDateTime) << 32) | u64::from(exit.dwLowDateTime);
+    (times_ok != 0 && exited != 0).then_some(exited)
 }
 
 #[cfg(windows)]
-fn read_process_creation_100ns(proc_handle: windows_sys::Win32::Foundation::HANDLE) -> u64 {
+pub(crate) fn read_process_creation_100ns(
+    proc_handle: windows_sys::Win32::Foundation::HANDLE,
+) -> u64 {
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::Threading::GetProcessTimes;
 
@@ -354,55 +394,6 @@ fn read_process_creation_100ns(proc_handle: windows_sys::Win32::Foundation::HAND
     } else {
         0
     }
-}
-
-#[cfg(windows)]
-pub(crate) fn query_process_parent_pid(pid: u32) -> Option<u32> {
-    if pid == 0 {
-        return None;
-    }
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
-    use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-        TH32CS_SNAPPROCESS,
-    };
-
-    #[allow(
-        unsafe_code,
-        reason = "Capture ToolHelp snapshot to verify parent PID."
-    )]
-    // SAFETY: CreateToolhelp32Snapshot takes no pointers and returns handle or INVALID_HANDLE_VALUE.
-    let raw_snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    if raw_snap == INVALID_HANDLE_VALUE || raw_snap.is_null() {
-        return None;
-    }
-    #[allow(unsafe_code, reason = "Wrap snapshot HANDLE in RAII OwnedHandle.")]
-    // SAFETY: raw_snap was verified valid immediately above.
-    let snap_guard = unsafe { OwnedHandle::from_raw_handle(raw_snap as RawHandle) };
-    let snap_handle = snap_guard.as_raw_handle() as HANDLE;
-    let mut entry = PROCESSENTRY32W {
-        dwSize: u32::try_from(std::mem::size_of::<PROCESSENTRY32W>()).unwrap_or(0),
-        ..Default::default()
-    };
-    #[allow(
-        unsafe_code,
-        reason = "Iterate ToolHelp snapshot to locate target process."
-    )]
-    // SAFETY: snap_handle is live and entry.dwSize is initialized.
-    let mut has_next = unsafe { Process32FirstW(snap_handle, &mut entry) } != 0;
-    let mut steps = 0usize;
-    while has_next && steps < MAX_SNAPSHOT_PROCESSES {
-        if entry.th32ProcessID == pid {
-            return Some(entry.th32ParentProcessID);
-        }
-        #[allow(unsafe_code, reason = "Advance ToolHelp snapshot cursor.")]
-        // SAFETY: snap_handle stays open and entry.dwSize remains initialized.
-        let next_ok = unsafe { Process32NextW(snap_handle, &mut entry) } != 0;
-        has_next = next_ok;
-        steps = steps.saturating_add(1);
-    }
-    None
 }
 
 #[cfg(windows)]

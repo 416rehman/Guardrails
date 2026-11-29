@@ -4,6 +4,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::WindowsSensorError;
+#[cfg(windows)]
+use crate::sensor_limits::windows_sensor_limits;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OdrRegistrationRoute {
@@ -155,14 +159,17 @@ pub fn probe_odr_mcp_inventory() -> OdrProbeOutcome {
     }
 }
 
-pub fn enumerate_agent_os_principals() -> Vec<AgentOsPrincipal> {
+pub fn enumerate_agent_os_principals() -> Result<Vec<AgentOsPrincipal>, WindowsSensorError> {
     #[cfg(windows)]
     {
-        crate::win_odr_sys::win32_enumerate_dollar_accounts()
+        let cap = windows_sensor_limits()?.odr_dollar_accounts_max;
+        Ok(crate::win_odr_accounts::win32_enumerate_dollar_accounts(
+            cap,
+        ))
     }
     #[cfg(not(windows))]
     {
-        Vec::new()
+        Ok(Vec::new())
     }
 }
 
@@ -205,6 +212,6 @@ mod tests {
     #[test]
     fn probes_odr_and_agent_accounts_safely() {
         let _ = probe_odr_mcp_inventory();
-        let _ = enumerate_agent_os_principals();
+        assert!(enumerate_agent_os_principals().is_ok());
     }
 }

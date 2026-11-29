@@ -5,15 +5,12 @@
 use serde::{Deserialize, Serialize};
 
 use crate::WindowsSensorError;
+use crate::driver_seam::validate_driver_altitude;
 
 const ENV_PROXY_PORT: &str = "GRDR_PROXY_PORT";
-const ENV_WSL_GUEST_BIN: &str = "GRDR_WSL_GUEST_BIN";
 const ENV_AMSI_PIPE_NAME: &str = "GRDR_AMSI_PIPE_NAME";
 const ENV_WSL_ENROLL_PIPE_NAME: &str = "GRDR_WSL_ENROLL_PIPE_NAME";
 const ENV_DRIVER_ALTITUDE: &str = "GRDR_DRIVER_ALTITUDE";
-const ACTIVITY_MONITOR_ALTITUDE_MIN: u32 = 360_000;
-const ACTIVITY_MONITOR_ALTITUDE_MAX: u32 = 389_999;
-const DEFAULT_ACTIVITY_MONITOR_ALTITUDE: &str = "370500";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowsBrandConfig {
@@ -21,6 +18,8 @@ pub struct WindowsBrandConfig {
     pub product_name: String,
     pub short_name: String,
     pub windows_program_dir: String,
+    pub daemon_service_name: String,
+    pub wsl_vsock_port: u32,
     pub wfp_provider_name: String,
     pub wfp_provider_description: String,
     pub wfp_sublayer_name: String,
@@ -30,8 +29,17 @@ pub struct WindowsBrandConfig {
     pub amsi_pipe_name: String,
     pub amsi_lineage_map_name: String,
     pub wsl_enroll_pipe_name: String,
-    pub wsl_guest_rel_path: String,
+    pub wsl_guest_layout: WslGuestLayout,
+    pub wsl_guest_install_dir: String,
     pub driver_altitude: String,
+}
+
+/// Where the guest helper sits inside the WSL VM, split from the one manifest path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WslGuestLayout {
+    pub mount_dir: String,
+    pub mount_name: String,
+    pub file_name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,14 +50,61 @@ pub struct WfpRuntimeConfig {
     pub sublayer_name: String,
 }
 
+impl WslGuestLayout {
+    fn parse(path: &str) -> Result<Self, WindowsSensorError> {
+        let invalid = || {
+            WindowsSensorError::Enroll(format!(
+                "WSL guest path `{path}` must be an absolute path of a mount folder and a file"
+            ))
+        };
+        let (mount_dir, file_name) = path.rsplit_once('/').ok_or_else(invalid)?;
+        let (_, mount_name) = mount_dir.rsplit_once('/').ok_or_else(invalid)?;
+        let valid = path.starts_with('/')
+            && !path.contains("..")
+            && path.chars().all(|c| c.is_ascii_graphic())
+            && !mount_name.is_empty()
+            && !file_name.is_empty();
+        if !valid {
+            return Err(invalid());
+        }
+        Ok(Self {
+            mount_dir: mount_dir.to_string(),
+            mount_name: mount_name.to_string(),
+            file_name: file_name.to_string(),
+        })
+    }
+
+    pub fn guest_path(&self) -> String {
+        format!("{}/{}", self.mount_dir, self.file_name)
+    }
+}
+
 impl WindowsBrandConfig {
     pub fn from_manifest() -> Result<Self, WindowsSensorError> {
+        Self::build(read_nonempty_env)
+    }
+
+    /// Manifest values only. Native components that load into other processes use this
+    /// form so an environment variable in that process cannot redirect them.
+    pub fn from_manifest_defaults() -> Result<Self, WindowsSensorError> {
+        Self::build(|_| None)
+    }
+
+    fn build(env: impl Fn(&str) -> Option<String>) -> Result<Self, WindowsSensorError> {
         let display =
             grdr_schema::load_embedded_brand_display().map_err(WindowsSensorError::Containment)?;
+        let windows =
+            grdr_schema::load_embedded_brand_windows().map_err(WindowsSensorError::Containment)?;
         let ns_cap = capitalize_ascii(&display.namespace);
         let default_amsi_pipe = format!(r"\\.\pipe\{}-amsi-eval", display.namespace);
         let default_wsl_pipe = format!(r"\\.\pipe\{}-wsl-enroll", display.namespace);
-        let default_guest = format!("/usr/local/libexec/{}/wsl-guest", display.namespace);
+
+        let wsl_vsock_port = windows.wsl_vsock_port.parse::<u32>().map_err(|_| {
+            WindowsSensorError::Enroll(format!(
+                "invalid WSL vsock port `{}`",
+                windows.wsl_vsock_port
+            ))
+        })?;
 
         Ok(Self {
             wfp_provider_name: display.product_name.clone(),
@@ -64,16 +119,21 @@ impl WindowsBrandConfig {
             ),
             wfp_rule_description: format!("{} session containment rule", display.short_name),
             amsi_display_name: format!("{} AMSI Provider", display.product_name),
-            amsi_pipe_name: read_nonempty_env(ENV_AMSI_PIPE_NAME).unwrap_or(default_amsi_pipe),
+            amsi_pipe_name: env(ENV_AMSI_PIPE_NAME).unwrap_or(default_amsi_pipe),
             amsi_lineage_map_name: format!(r"Global\{ns_cap}AmsiLineageBitmapV1"),
-            wsl_enroll_pipe_name: read_nonempty_env(ENV_WSL_ENROLL_PIPE_NAME)
-                .unwrap_or(default_wsl_pipe),
-            wsl_guest_rel_path: read_nonempty_env(ENV_WSL_GUEST_BIN).unwrap_or(default_guest),
-            driver_altitude: read_validated_altitude(),
+            wsl_enroll_pipe_name: env(ENV_WSL_ENROLL_PIPE_NAME).unwrap_or(default_wsl_pipe),
+            wsl_guest_layout: WslGuestLayout::parse(&windows.wsl_guest_path)?,
+            wsl_guest_install_dir: windows.wsl_guest_install_dir,
+            driver_altitude: resolve_driver_altitude(
+                env(ENV_DRIVER_ALTITUDE),
+                &windows.driver_altitude,
+            )?,
             namespace: display.namespace,
             product_name: display.product_name,
             short_name: display.short_name,
             windows_program_dir: display.windows_program_dir,
+            daemon_service_name: windows.daemon_service,
+            wsl_vsock_port,
         })
     }
 
@@ -134,14 +194,13 @@ fn read_nonempty_env(key: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn read_validated_altitude() -> String {
-    if let Some(raw) = read_nonempty_env(ENV_DRIVER_ALTITUDE)
-        && let Ok(num) = raw.parse::<u32>()
-        && (ACTIVITY_MONITOR_ALTITUDE_MIN..=ACTIVITY_MONITOR_ALTITUDE_MAX).contains(&num)
-    {
-        return raw;
-    }
-    DEFAULT_ACTIVITY_MONITOR_ALTITUDE.to_string()
+fn resolve_driver_altitude(
+    override_altitude: Option<String>,
+    manifest_altitude: &str,
+) -> Result<String, WindowsSensorError> {
+    let candidate = override_altitude.unwrap_or_else(|| manifest_altitude.to_string());
+    validate_driver_altitude(&candidate)?;
+    Ok(candidate)
 }
 
 fn capitalize_ascii(raw: &str) -> String {
@@ -207,8 +266,21 @@ mod tests {
         assert!(!cfg.namespace.is_empty());
         assert!(cfg.amsi_pipe_name.contains(&cfg.namespace));
         assert!(cfg.wsl_enroll_pipe_name.contains(&cfg.namespace));
-        let alt: u32 = cfg.driver_altitude.parse().expect("numeric altitude");
-        assert!((ACTIVITY_MONITOR_ALTITUDE_MIN..=ACTIVITY_MONITOR_ALTITUDE_MAX).contains(&alt));
+        assert!(validate_driver_altitude(&cfg.driver_altitude).is_ok());
+    }
+
+    #[test]
+    fn guest_layout_is_split_from_the_one_manifest_path() {
+        let layout = WslGuestLayout::parse("/mnt/wsl/ns-guest/ns-wsl-guest").expect("layout");
+        assert_eq!(layout.mount_dir, "/mnt/wsl/ns-guest");
+        assert_eq!(layout.mount_name, "ns-guest");
+        assert_eq!(layout.file_name, "ns-wsl-guest");
+        assert_eq!(layout.guest_path(), "/mnt/wsl/ns-guest/ns-wsl-guest");
+        for bad in ["", "guest", "guest/file", "/file", "/a/../b/file", "/a/b/"] {
+            assert!(WslGuestLayout::parse(bad).is_err(), "{bad}");
+        }
+        let cfg = load_windows_brand_config().expect("brand manifest load");
+        assert_eq!(cfg.wsl_guest_layout.mount_name, "grdr-guest");
     }
 
     #[test]

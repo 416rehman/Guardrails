@@ -23,6 +23,8 @@ use windows_sys::Win32::System::Memory::{
 use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
+use grdr_windows_wire::amsi_frame::{lineage_bit, lineage_bit_index};
+
 use crate::WindowsSensorError;
 use crate::brand_config::load_windows_brand_config;
 use crate::win_amsi_host::{AMSI_LINEAGE_BITMAP_BITS, AMSI_LINEAGE_BITMAP_BYTES, AmsiTamperState};
@@ -156,7 +158,7 @@ impl AmsiLineageBitmapWriter {
     }
 
     pub fn set_pid_active(&mut self, pid: u32, active: bool) {
-        let bit_idx = usize::try_from(pid).unwrap_or(0) % AMSI_LINEAGE_BITMAP_BITS;
+        let bit_idx = lineage_bit_index(pid);
         let Some(ref_slot) = self.slot_refs.get_mut(bit_idx) else {
             return;
         };
@@ -197,9 +199,7 @@ impl AmsiLineageBitmapWriter {
     }
 
     pub fn is_pid_active(&self, pid: u32) -> bool {
-        let bit_idx = usize::try_from(pid).unwrap_or(0) % AMSI_LINEAGE_BITMAP_BITS;
-        let byte_idx = bit_idx / 8;
-        let bit_mask = 1u8 << (bit_idx % 8);
+        let (byte_idx, bit_mask) = lineage_bit(pid);
         #[allow(
             unsafe_code,
             reason = "Inspect bit in mapped AMSI lineage bitmap slice."
@@ -274,7 +274,7 @@ pub(crate) fn parse_sddl_descriptor(
     Ok(LocalSdGuard(sd))
 }
 
-fn current_process_owner_sid() -> Result<String, WindowsSensorError> {
+pub(crate) fn current_process_owner_sid() -> Result<String, WindowsSensorError> {
     let mut raw_tok: HANDLE = null_mut();
     #[allow(
         unsafe_code,
