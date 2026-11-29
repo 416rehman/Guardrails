@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+#[path = "../outbox.rs"]
+pub(crate) mod outbox;
+
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -15,6 +18,8 @@ use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{AssuranceLevel, CodedError, Verdict};
 use grdr_proto::api::surfaces::{ExportComplianceArtifactResponse, PushGrcEvidenceResponse};
 
+use self::outbox::OutboxWorker;
+use self::outbox::dispatch::OutboxDispatchPayload;
 use crate::auth::AuthContext;
 
 use super::AppState;
@@ -24,6 +29,29 @@ use super::surfaces_holds::push_compliance_audit;
 use super::surfaces_types::DisclosureRecord;
 
 impl AppState {
+    pub async fn provision_outbox_secret(
+        &self,
+        org_and_key: &str,
+        value: &str,
+    ) -> Result<(), CodedError> {
+        let Some((org, key)) = org_and_key.split_once(':') else {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "Outbox secret target must be ORG:KEY.",
+                "Pass the organisation and the SecretRef key separated by a colon.",
+            ));
+        };
+        let org_id = self::outbox::bootstrap::resolve_org_id(org)?;
+        OutboxWorker::for_app_state(self)?
+            .provision_secret(&org_id, key, value)
+            .await
+    }
+
+    pub fn start_outbox_delivery(&self) -> Result<(), CodedError> {
+        OutboxWorker::for_app_state(self)?.ensure_background_loop(self);
+        Ok(())
+    }
+
     pub async fn export_compliance_artifact(
         &self,
         format: &str,
@@ -245,6 +273,7 @@ impl AppState {
             )
         })?;
 
+        let org_id = self::outbox::bootstrap::resolve_org_id(&auth.tenant_id)?;
         let preview = serde_json::to_string_pretty(&envelope).map_err(|e| {
             CodedError::new(
                 CODE_INVALID_INPUT,
@@ -252,35 +281,63 @@ impl AppState {
                 "Verify GRC payload fields.",
             )
         })?;
-        let circuit_state = if let Some(ref mut comp) = guard.surfaces.compliance
+        let envelope_id = envelope.dedup_key.clone();
+        let worker = OutboxWorker::for_app_state(self)?;
+        let _job_id = worker.enqueue_dispatch(
+            &target_norm,
+            &envelope_id,
+            &auth.tenant_id,
+            OutboxDispatchPayload::GrcEnvelope(envelope),
+        )?;
+
+        if let Some(ref mut comp) = guard.surfaces.compliance
             && let Some(conn) = comp.connectors.iter_mut().find(|c| c.id == target_norm)
         {
             conn.queued_items = conn.queued_items.saturating_add(1);
-            conn.circuit_state.clone()
+        }
+        drop(guard);
+
+        let configured = worker.has_configured_destination(&org_id, &target_norm);
+        let snap = worker.snapshot_destination(&org_id, &target_norm);
+        let (audit_action, summary) = if configured {
+            (
+                "compliance.grc.queued",
+                format!(
+                    "Signed GRC evidence envelope {envelope_id} queued for delivery to {target_norm}"
+                ),
+            )
         } else {
-            "closed".to_owned()
+            (
+                "compliance.grc.queued",
+                format!(
+                    "Signed GRC evidence envelope {envelope_id} durably queued for {target_norm} (awaiting a configured destination)"
+                ),
+            )
+        };
+        let outbox_state = "queued".to_owned();
+
+        let mut guard = self.inner.write().await;
+        let circuit_state = match snap.circuit_state {
+            grdr_integrations::outbox::CircuitState::Closed { .. } => "closed".to_owned(),
+            grdr_integrations::outbox::CircuitState::Open { .. } => "open".to_owned(),
+            grdr_integrations::outbox::CircuitState::HalfOpen { .. } => "half_open".to_owned(),
         };
         push_compliance_audit(
             &mut guard,
             now,
-            "compliance.grc.queued",
+            audit_action,
             auth.principal_id.clone(),
-            format!(
-                "Queued signed GRC evidence envelope {} for {target_norm} outbox",
-                envelope.dedup_key
-            ),
+            summary.clone(),
             target_norm.clone(),
         );
         self.persist_store(&guard)?;
 
         Ok(PushGrcEvidenceResponse {
             target: target_norm,
-            envelope_id: envelope.dedup_key,
-            outbox_state: "queued".to_owned(),
+            envelope_id,
+            outbox_state,
             circuit_state,
-            summary: format!(
-                "Signed evidence envelope queued in outbox for {target:?} (awaiting configured webhook delivery)"
-            ),
+            summary,
             payload_preview: preview,
         })
     }

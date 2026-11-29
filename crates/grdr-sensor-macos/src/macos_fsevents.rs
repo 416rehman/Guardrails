@@ -2,14 +2,14 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-use std::collections::{BTreeSet, VecDeque};
-use std::ffi::{CStr, CString, c_char, c_void};
-use std::path::{Path, PathBuf};
+use std::ffi::{CString, c_char, c_void};
+use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 
-use crate::seatbelt::canonicalize_macos_path;
+use crate::fsevents_queue::{DrainedChanges, FseventsQueue};
+use crate::macos_fsevents_events::{fsevents_callback, resolve_watch_ancestors};
 
 const CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 const K_CF_RUN_LOOP_ENTRY: usize = 1 << 0;
@@ -17,8 +17,6 @@ const K_FS_EVENT_STREAM_EVENT_ID_SINCE_NOW: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 const K_FS_EVENT_STREAM_CREATE_FLAG_NO_DEFER: u32 = 0x0000_0002;
 const K_FS_EVENT_STREAM_CREATE_FLAG_FILE_EVENTS: u32 = 0x0000_0010;
 const FSEVENTS_LATENCY_SECS: f64 = 0.05;
-const MAX_QUEUED_EVENTS: usize = 8_192;
-const MAX_CALLBACK_BATCH: usize = 4_096;
 
 type FSEventStreamCallback = unsafe extern "C" fn(
     stream_ref: *const c_void,
@@ -54,13 +52,6 @@ struct SendRunLoop(*const c_void);
 struct EntrySignalState {
     ready_tx: Mutex<Option<mpsc::Sender<Option<SendRunLoop>>>>,
     run_loop: *const c_void,
-}
-
-#[derive(Debug, Default)]
-struct FseventsQueue {
-    target_prefixes: Vec<PathBuf>,
-    paths: VecDeque<PathBuf>,
-    dropped_events: u64,
 }
 
 #[derive(Debug)]
@@ -160,15 +151,11 @@ impl std::fmt::Debug for SendRunLoop {
 
 impl DarwinFseventsStream {
     pub(crate) fn start(roots: &[PathBuf]) -> Option<Self> {
-        let (watch_ancestors, target_prefixes) = resolve_watch_ancestors(roots);
+        let (watch_ancestors, targets) = resolve_watch_ancestors(roots);
         if watch_ancestors.is_empty() {
             return None;
         }
-        let queue = Arc::new(Mutex::new(FseventsQueue {
-            target_prefixes,
-            paths: VecDeque::new(),
-            dropped_events: 0,
-        }));
+        let queue = Arc::new(Mutex::new(FseventsQueue::new(targets)));
         let worker_queue = Arc::clone(&queue);
         let (tx, rx) = mpsc::channel::<Option<SendRunLoop>>();
 
@@ -190,18 +177,26 @@ impl DarwinFseventsStream {
         }
     }
 
-    pub(crate) fn drain_paths(&self) -> Vec<PathBuf> {
-        let Ok(mut guard) = self.queue.lock() else {
-            return Vec::new();
-        };
-        let mut seen = BTreeSet::new();
-        let mut out = Vec::new();
-        while let Some(path) = guard.paths.pop_front() {
-            if seen.insert(path.clone()) {
-                out.push(path);
+    /// Returns at most `room` paths; work that did not fit, and scans that ran out of room,
+    /// go back in the queue for the next poll.
+    pub(crate) fn drain(&self, room: usize) -> DrainedChanges {
+        let pending = match self.queue.lock() {
+            Ok(mut guard) => guard.take_pending(),
+            Err(_) => {
+                return DrainedChanges {
+                    lost_events: 1,
+                    ..DrainedChanges::default()
+                };
             }
+        };
+        let mut drained = pending.expand(room);
+        let deferred = std::mem::take(&mut drained.deferred);
+        let continued = std::mem::take(&mut drained.continued);
+        match self.queue.lock() {
+            Ok(mut guard) => guard.requeue(deferred, continued),
+            Err(_) => drained.lost_events = drained.lost_events.saturating_add(1),
         }
-        out
+        drained
     }
 }
 
@@ -226,28 +221,6 @@ impl Drop for DarwinFseventsStream {
     }
 }
 
-fn resolve_watch_ancestors(roots: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let mut ancestors = BTreeSet::new();
-    let mut targets = Vec::new();
-    for raw_root in roots {
-        let canon = PathBuf::from(canonicalize_macos_path(&raw_root.to_string_lossy()));
-        targets.push(canon.clone());
-        for anc in canon.ancestors() {
-            if anc.components().count() < 3 {
-                break;
-            }
-            if let Ok(meta) = std::fs::symlink_metadata(anc)
-                && !meta.file_type().is_symlink()
-                && meta.file_type().is_dir()
-            {
-                ancestors.insert(anc.to_path_buf());
-                break;
-            }
-        }
-    }
-    (ancestors.into_iter().collect(), targets)
-}
-
 fn run_fsevents_loop(
     roots: Vec<PathBuf>,
     queue: Arc<Mutex<FseventsQueue>>,
@@ -262,7 +235,9 @@ fn run_fsevents_loop(
         return;
     }
 
-    let info_raw = Arc::into_raw(Arc::clone(&queue)).cast::<c_void>();
+    let info_raw = Arc::into_raw(Arc::clone(&queue))
+        .cast::<c_void>()
+        .cast_mut();
     let mut ctx = FSEventStreamContext {
         version: 0,
         info: info_raw,
@@ -313,7 +288,9 @@ fn run_fsevents_loop(
             ready_tx: Mutex::new(Some(ready_tx)),
             run_loop: rl_retained,
         });
-        let obs_raw = Arc::into_raw(Arc::clone(&entry_state)).cast::<c_void>();
+        let obs_raw = Arc::into_raw(Arc::clone(&entry_state))
+            .cast::<c_void>()
+            .cast_mut();
         let mut obs_ctx = CFRunLoopObserverContext {
             version: 0,
             info: obs_raw,
@@ -463,62 +440,6 @@ unsafe extern "C" fn arc_release<T>(info: *const c_void) {
         // SAFETY: Matches prior Arc::into_raw / arc_retain.
         unsafe {
             Arc::decrement_strong_count(info.cast::<T>());
-        }
-    }
-}
-
-#[allow(
-    unsafe_code,
-    reason = "CoreServices FSEvents callback receiving C-string array of changed paths."
-)]
-// SAFETY: CoreServices invokes fsevents_callback with valid event_paths array of num_events pointers.
-unsafe extern "C" fn fsevents_callback(
-    _stream_ref: *const c_void,
-    client_call_back_info: *mut c_void,
-    num_events: usize,
-    event_paths: *mut c_void,
-    _event_flags: *const u32,
-    _event_ids: *const u64,
-) {
-    if client_call_back_info.is_null() || event_paths.is_null() || num_events == 0 {
-        return;
-    }
-    let count = num_events.min(MAX_CALLBACK_BATCH);
-    #[allow(
-        unsafe_code,
-        reason = "Borrow FseventsQueue Arc and C-string path slice."
-    )]
-    // SAFETY: CoreServices retains context and supplies count non-null C-strings during callback.
-    let (paths, queue) = unsafe {
-        let pt_slice = std::slice::from_raw_parts(event_paths.cast::<*const c_char>(), count);
-        let collected: Vec<PathBuf> = pt_slice
-            .iter()
-            .filter(|&&p| !p.is_null())
-            .filter_map(|&p| {
-                let s = CStr::from_ptr(p).to_string_lossy();
-                (!s.is_empty()).then(|| PathBuf::from(canonicalize_macos_path(s.as_ref())))
-            })
-            .collect();
-        (
-            collected,
-            &*client_call_back_info.cast::<Mutex<FseventsQueue>>(),
-        )
-    };
-    if let Ok(mut guard) = queue.lock() {
-        let prefixes = guard.target_prefixes.clone();
-        for p in paths {
-            let relevant = prefixes.is_empty()
-                || prefixes
-                    .iter()
-                    .any(|pref| p.starts_with(pref) || pref.starts_with(&p));
-            if !relevant {
-                continue;
-            }
-            if guard.paths.len() >= MAX_QUEUED_EVENTS {
-                guard.paths.pop_front();
-                guard.dropped_events = guard.dropped_events.saturating_add(1);
-            }
-            guard.paths.push_back(p);
         }
     }
 }

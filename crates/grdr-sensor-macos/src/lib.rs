@@ -13,6 +13,9 @@ pub mod ffi;
 mod ffi_common;
 pub mod ffi_net;
 pub mod ffi_types;
+#[cfg(any(target_os = "macos", test))]
+mod fsevents_queue;
+mod fsevents_walk;
 pub mod macos_probes;
 pub mod network_ext;
 pub mod seatbelt;
@@ -22,6 +25,8 @@ pub mod transcript_tail;
 
 #[cfg(target_os = "macos")]
 mod macos_fsevents;
+#[cfg(target_os = "macos")]
+mod macos_fsevents_events;
 #[cfg(target_os = "macos")]
 mod macos_seccode;
 #[cfg(target_os = "macos")]
@@ -140,6 +145,10 @@ pub enum MacOsRawEvent {
         session_id: String,
         agent_name: String,
         target: String,
+        timestamp: Timestamp,
+    },
+    FseventsGap {
+        lost_events: u64,
         timestamp: Timestamp,
     },
     TranscriptClaim {
@@ -330,6 +339,18 @@ impl<S: MacOsEventSource> SensorPort for MacOsSensor<S> {
                         timestamp,
                     ));
                 }
+                MacOsRawEvent::FseventsGap {
+                    lost_events,
+                    timestamp,
+                } => {
+                    // FSEvents carries no sequence numbers; only `lost_events` is meaningful.
+                    self.push_gap(HealthGapEvent {
+                        expected_seq: 0,
+                        observed_seq: 0,
+                        lost_events,
+                        occurred_at: timestamp,
+                    });
+                }
                 MacOsRawEvent::TranscriptClaim {
                     session_id,
                     agent_name,
@@ -379,6 +400,22 @@ mod tests {
             }
             Ok(out)
         }
+    }
+
+    #[test]
+    fn fsevents_gap_surfaces_as_a_health_gap_and_not_as_an_attempt() {
+        let ts = Timestamp::from_second(1_700_000_000).unwrap();
+        let mut queue = VecDeque::new();
+        queue.push_back(MacOsRawEvent::FseventsGap {
+            lost_events: 5,
+            timestamp: ts,
+        });
+        let mut sensor = MacOsSensor::new(ScriptedMacSource { queue }, "dev-mac-1", "macbook-pro");
+        assert!(sensor.poll_events(10).unwrap().is_empty());
+        let gaps = sensor.drain_health_gaps();
+        assert_eq!(gaps.len(), 1);
+        assert_eq!(gaps[0].lost_events, 5);
+        assert_eq!(gaps[0].occurred_at, ts);
     }
 
     #[test]

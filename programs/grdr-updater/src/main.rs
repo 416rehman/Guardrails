@@ -15,9 +15,8 @@ use grdr_os_clock::SystemClock;
 use grdr_update::{RootMetadata, SignedMetadata, UpdateSlot};
 use tracing_subscriber::EnvFilter;
 
-use grdr_updater::fs_safe::{
-    confine_path_under_root, ensure_safe_dir, path_exists_nofollow, read_bounded_bytes,
-};
+use grdr_updater::confine::confine_path_under_root;
+use grdr_updater::fs_safe::{ensure_safe_dir, path_exists_nofollow, read_bounded_bytes};
 use grdr_updater::handover::{
     DEFAULT_HANDOVER_WINDOW_MS, HandoverCoordinator, run_updater_self_test,
 };
