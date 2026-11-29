@@ -214,10 +214,11 @@ pub(crate) fn write_mirror_tuf_meta(
     version: u64,
     map: BTreeMap<String, TargetDescriptor>,
 ) -> Result<(), AirgapCliError> {
-    write_mirror_tuf_meta_with_rollout(origin, k, expires, version, map, None)
+    write_mirror_tuf_meta_with_rollout(origin, k, expires, version, map, None, &[])
 }
 
-/// Writes the chain and, when given, a `rollout.json` that the snapshot lists.
+/// Writes the chain and, when given, a `rollout.json` that the snapshot lists. Each role in
+/// `unserved` is listed in the snapshot with no file behind it, as a hostile origin would.
 pub(crate) fn write_mirror_tuf_meta_with_rollout(
     origin: &Path,
     k: &SigningKeypair,
@@ -225,8 +226,19 @@ pub(crate) fn write_mirror_tuf_meta_with_rollout(
     version: u64,
     map: BTreeMap<String, TargetDescriptor>,
     rollout: Option<&SignedRolloutPlan>,
+    unserved: &[TufRole],
 ) -> Result<(), AirgapCliError> {
     let mut snapshot_meta = BTreeMap::new();
+    for role in unserved {
+        snapshot_meta.insert(
+            *role,
+            SnapshotTargetRef {
+                version,
+                sha256: canonical_sha256(b"unserved"),
+                length: 1,
+            },
+        );
+    }
     let targets = sign_metadata(
         TargetsMetadata {
             role: TufRole::Targets,
@@ -317,6 +329,16 @@ impl SignedOrigin {
         version: u64,
         rollout: Option<&SignedRolloutPlan>,
     ) -> Result<(), AirgapCliError> {
+        self.publish_listing(version, rollout, &[])
+    }
+
+    /// Publishes a snapshot that lists `unserved` roles the origin does not serve.
+    pub fn publish_listing(
+        &self,
+        version: u64,
+        rollout: Option<&SignedRolloutPlan>,
+        unserved: &[TufRole],
+    ) -> Result<(), AirgapCliError> {
         write_mirror_tuf_meta_with_rollout(
             &self.origin,
             &self.key,
@@ -324,6 +346,7 @@ impl SignedOrigin {
             version,
             self.descriptors.clone(),
             rollout,
+            unserved,
         )
     }
 }

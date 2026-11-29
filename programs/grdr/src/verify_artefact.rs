@@ -112,7 +112,7 @@ impl VerifyArtefactCliArgs {
 pub fn handle_verify_artefact_args(args: VerifyArtefactCliArgs) -> ExitCode {
     let json = args.json;
     match run_verify_artefact(&args) {
-        Ok(report) => {
+        Ok((report, identity)) => {
             if json {
                 match serde_json::to_string_pretty(&serde_json::json!({
                     "apiVersion": "grdr.cli.v1alpha1",
@@ -127,11 +127,11 @@ pub fn handle_verify_artefact_args(args: VerifyArtefactCliArgs) -> ExitCode {
                 }
             } else {
                 println!(
-                    "Verified offline artefact {} (sha256={}, workflow={}@{}, platform_sig={})",
+                    "Verified offline artefact {} (sha256={}, signed by the pinned {}@{}, platform_sig={})",
                     report.artefact_path,
                     report.artefact_sha256,
-                    report.workflow_path,
-                    report.source_ref,
+                    identity.workflow_path,
+                    identity.source_ref,
                     platform_status_label(report.platform_signature_status)
                 );
             }
@@ -143,7 +143,7 @@ pub fn handle_verify_artefact_args(args: VerifyArtefactCliArgs) -> ExitCode {
 
 fn run_verify_artefact(
     args: &VerifyArtefactCliArgs,
-) -> Result<ArtefactVerificationReport, AirgapCliError> {
+) -> Result<(ArtefactVerificationReport, ReleaseIdentity), AirgapCliError> {
     let identity = args.release_identity()?;
     let tuf = VerifyArtefactTufInputs {
         tuf_root: args.tuf_root.as_deref(),
@@ -156,7 +156,7 @@ fn run_verify_artefact(
         tuf_state_dir: args.tuf_state_dir.as_deref(),
         release_manifest_dsse: args.release_manifest_dsse.as_deref(),
     };
-    verify_artefact_offline(&VerifyArtefactRequest {
+    let report = verify_artefact_offline(&VerifyArtefactRequest {
         artefact: &args.artefact,
         bundle: &args.bundle,
         trusted_root: &args.trusted_root,
@@ -166,7 +166,8 @@ fn run_verify_artefact(
         platform_sig: args.platform_sig.as_deref(),
         identity: &identity,
         require_platform_signature: args.require_platform_signature,
-    })
+    })?;
+    Ok((report, identity))
 }
 
 pub fn verify_artefact_offline(

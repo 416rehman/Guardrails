@@ -496,4 +496,57 @@ mod tests {
         run_mirror_sync(&args).unwrap();
         let _ = std::fs::remove_dir_all(&work);
     }
+
+    #[test]
+    fn a_snapshot_without_a_rollout_entry_clears_the_mirrors_old_plan() {
+        use crate::airgap::airgap_mirror::run_mirror_sync;
+        use grdr_update::ReleasePublishStatus::Active;
+
+        let work = fixture_tree();
+        let fixture = signed_origin(&work, 1).unwrap();
+        let args = sync_args(
+            fixture.origin.display().to_string(),
+            &fixture,
+            fixture.mirror.clone(),
+        );
+        fixture
+            .publish(2, Some(&plan("rel", 1, Active, "")))
+            .unwrap();
+        run_mirror_sync(&args).unwrap();
+        assert!(fixture.mirror.join("tuf/rollout.json").is_file());
+
+        std::fs::remove_file(fixture.origin.join("tuf/rollout.json")).unwrap();
+        fixture.publish(3, None).unwrap();
+        run_mirror_sync(&args).unwrap();
+        assert!(!fixture.mirror.join("tuf/rollout.json").exists());
+
+        fixture.publish(4, None).unwrap();
+        run_mirror_sync(&args).unwrap();
+        let _ = std::fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn an_origin_that_withholds_a_listed_binaries_file_is_refused() {
+        use crate::airgap::airgap_mirror::run_mirror_sync;
+        use grdr_update::TufRole;
+
+        let work = fixture_tree();
+        let fixture = signed_origin(&work, 1).unwrap();
+        let args = sync_args(
+            fixture.origin.display().to_string(),
+            &fixture,
+            fixture.mirror.clone(),
+        );
+        run_mirror_sync(&args).unwrap();
+        let held = fixture.mirror.join("tuf/binaries.json");
+        std::fs::write(&held, b"{}").unwrap();
+
+        fixture
+            .publish_listing(2, None, &[TufRole::Binaries])
+            .unwrap();
+        let refused = run_mirror_sync(&args).unwrap_err().to_string();
+        assert!(refused.contains("lists binaries.json"), "{refused}");
+        assert_eq!(std::fs::read(&held).unwrap(), b"{}");
+        let _ = std::fs::remove_dir_all(&work);
+    }
 }

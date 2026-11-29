@@ -121,6 +121,12 @@ pub fn run_mirror_sync(args: &MirrorSyncArgs) -> Result<MirrorSyncSummary, Airga
         freshness.as_ref(),
         now,
     )?;
+    if binaries_raw.is_none() && snap.signed.meta.contains_key(&TufRole::Binaries) {
+        return Err(UpdateError::MixAndMatchDetected(
+            "snapshot lists binaries.json but the origin has none".into(),
+        )
+        .into());
+    }
     let accepted_plan = match &rollout_raw {
         Some(raw) => {
             let plan: SignedMetadata<SignedRolloutPlan> = parse_json_signed(raw, "rollout")?;
@@ -206,11 +212,14 @@ pub fn run_mirror_sync(args: &MirrorSyncArgs) -> Result<MirrorSyncSummary, Airga
         let root_raw = serde_json::to_vec_pretty(&active_root)
             .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
         let mut metadata: Vec<(&str, &[u8])> = vec![("tuf/root.json", &root_raw)];
-        if let Some(raw) = &binaries_raw {
-            metadata.push(("tuf/binaries.json", raw));
+        let mut dropped: Vec<&str> = Vec::new();
+        match &binaries_raw {
+            Some(raw) => metadata.push(("tuf/binaries.json", raw)),
+            None => dropped.push("tuf/binaries.json"),
         }
-        if let Some(raw) = &rollout_raw {
-            metadata.push(("tuf/rollout.json", raw));
+        match &rollout_raw {
+            Some(raw) => metadata.push(("tuf/rollout.json", raw)),
+            None => dropped.push("tuf/rollout.json"),
         }
         metadata.push(("tuf/targets.json", &targets_raw));
         metadata.push(("tuf/snapshot.json", &snap_raw));
@@ -218,6 +227,9 @@ pub fn run_mirror_sync(args: &MirrorSyncArgs) -> Result<MirrorSyncSummary, Airga
         for (rel, bytes) in metadata {
             let path = args.mirror_dir.join(rel);
             atomic_write_bytes(&path, bytes, false).map_err(|e| io_err(&path, &e.to_string()))?;
+        }
+        for rel in dropped {
+            remove_stale_metadata(&args.mirror_dir.join(rel))?;
         }
         let target_digests: BTreeMap<String, String> = merged
             .targets
@@ -251,6 +263,16 @@ pub fn run_mirror_sync(args: &MirrorSyncArgs) -> Result<MirrorSyncSummary, Airga
         convergence,
         active_snapshot_committed,
     })
+}
+
+/// A role the new snapshot no longer lists must not survive from an earlier sync, or the mirror
+/// holds a file its own snapshot does not vouch for.
+fn remove_stale_metadata(path: &std::path::Path) -> Result<(), AirgapCliError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(io_err(path, &e.to_string())),
+    }
 }
 
 fn check_rollout_not_replayed(
