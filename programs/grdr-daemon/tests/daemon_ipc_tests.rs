@@ -443,6 +443,72 @@ fn daemon_persists_revoked_grant_ids_across_daemon_restart() {
     assert!(res.is_ok(), "{res:?}");
 }
 
+#[test]
+fn reload_reports_the_fleet_check_in_only_for_an_enrolled_device() {
+    let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
+    let Some(uplink_exe) = daemon_exe
+        .parent()
+        .map(|p| p.join(format!("grdr-uplink{}", std::env::consts::EXE_SUFFIX)))
+        .filter(|p| p.is_file())
+    else {
+        return;
+    };
+    for (enrolled, base_offset) in [(false, 800_000u32), (true, 810_000u32)] {
+        let base_id = std::process::id().saturating_add(base_offset);
+        let root = test_root_dir(base_id);
+        let _ = std::fs::remove_dir_all(&root);
+        let staged_uplink =
+            stage_trusted_test_bin(&root.join("bin"), &uplink_exe).expect("stage grdr-uplink");
+        let (decide_ep, local_ep) = test_endpoints(&root, base_id);
+        let mut cmd = Command::new(&daemon_exe);
+        cmd.args(["--profile", "user", "--data-dir"])
+            .arg(root.join("data"))
+            .args(["--state-dir"])
+            .arg(root.join("state"))
+            .args(["--decide-endpoint", &decide_ep])
+            .args(["--local-endpoint", &local_ep])
+            .args(["--uplink-bin"])
+            .arg(&staged_uplink)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if enrolled {
+            cmd.args(["--server", "https://fleet.example.test"]);
+        }
+        let _daemon = ChildGuard(cmd.spawn().expect("spawn daemon"));
+        let mut chan = connect_and_open(&endpoint_to_addr(&local_ep), EndpointServiceKind::Local)
+            .expect("connect local");
+        if !daemon_reports_privileged_caller(&mut chan, 1).expect("status probe") {
+            let _ = std::fs::remove_dir_all(&root);
+            continue;
+        }
+        chan.send_frame(WireFrame::with_payload(
+            1,
+            2,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: "reload-fleet".to_string(),
+                kind: LocalCommandKind::Reload as i32,
+                argument: String::new(),
+                payload: Vec::new(),
+                limit: 0,
+            }),
+        ))
+        .expect("send reload");
+        let Some(WirePayload::LocalResponse(resp)) =
+            chan.recv_frame().expect("reload reply").payload
+        else {
+            panic!("expected LocalResponse for Reload");
+        };
+        if enrolled {
+            assert!(!resp.ok, "{resp:?}");
+            assert_eq!(resp.error_code, "GRDR-DAEM-0002", "{resp:?}");
+        } else {
+            assert!(resp.ok, "{resp:?}");
+            assert_eq!(resp.message, "floor-reloaded");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 fn run_daemon_restart_grant_replay_check() -> Result<(), Box<dyn Error>> {
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
     let base_id = std::process::id().saturating_add(400_000);

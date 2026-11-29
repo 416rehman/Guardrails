@@ -29,6 +29,14 @@ pub enum DaemonLifecycle {
     Degraded,
 }
 
+/// Whether this device was given a fleet server to check in with. Unlike [`UplinkState`], it never
+/// changes while the daemon runs, so a failing check-in cannot make an enrolled device look local.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FleetEnrollment {
+    Unenrolled,
+    Enrolled,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UplinkState {
     LocalOnly,
@@ -60,6 +68,7 @@ pub struct DaemonData {
     pub hostname: String,
     pub install_profile: InstallProfile,
     pub uplink: UplinkState,
+    pub fleet: FleetEnrollment,
     pub lifecycle: DaemonLifecycle,
     pub degraded_reason: String,
     pub sandbox_partial_reason: Option<String>,

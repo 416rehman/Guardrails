@@ -36,7 +36,8 @@ use crate::receipt_audit::{
 };
 use crate::supervisor::SupervisedChild;
 pub use crate::types::{
-    AuthenticatedClientInfo, CallerPrincipal, ChildSlot, DaemonData, DaemonLifecycle, UplinkState,
+    AuthenticatedClientInfo, CallerPrincipal, ChildSlot, DaemonData, DaemonLifecycle,
+    FleetEnrollment, UplinkState,
 };
 
 #[derive(Clone)]
@@ -142,6 +143,7 @@ impl DaemonState {
             hostname,
             install_profile: profile,
             uplink: UplinkState::LocalOnly,
+            fleet: FleetEnrollment::Unenrolled,
             lifecycle: DaemonLifecycle::Healthy,
             degraded_reason: String::new(),
             sandbox_partial_reason: None,

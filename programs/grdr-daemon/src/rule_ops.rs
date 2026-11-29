@@ -19,8 +19,8 @@ use serde::{Deserialize, Deserializer};
 use crate::dir_guard::scrub_p8_text;
 use crate::grant_ops::consume_grant;
 use crate::local_dispatch::{local_err, local_ok};
+use crate::state::FleetEnrollment;
 use crate::state::{DaemonData, DaemonState};
-use crate::types::UplinkState;
 
 const MAX_STEP_UP_NOTE_BYTES: usize = 8 * 1024;
 const MAX_RULE_ID_LEN: usize = 128;
@@ -313,7 +313,7 @@ pub(crate) fn handle_local_reload(
     if state
         .inner
         .lock()
-        .is_ok_and(|guard| matches!(guard.uplink, UplinkState::LocalOnly))
+        .is_ok_and(|guard| guard.fleet == FleetEnrollment::Unenrolled)
     {
         return local_ok(
             req,
@@ -340,33 +340,38 @@ pub(crate) fn handle_local_reload(
             })
         })
     };
-    if let Some(reply_res) = reply {
-        match reply_res {
-            Ok(WireFrame {
-                payload: Some(WirePayload::UplinkEvent(ev)),
-                ..
-            }) => {
-                if !ev.degraded_reason.is_empty() && ev.checkin_blob.is_empty() {
-                    return local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&ev.degraded_reason));
-                }
-                if !ev.checkin_blob.is_empty()
-                    && ev.ack_lane != "local-checkin-validated"
-                    && let Err(err) = crate::uplink::apply_checkin_reply(
-                        state,
-                        &ev.ack_lane,
-                        &ev.checkin_blob,
-                        &ev.durable_through_hash,
-                    )
-                {
-                    return local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&err));
-                }
+    let Some(reply_res) = reply else {
+        return local_err(
+            req,
+            "GRDR-DAEM-0002",
+            "enrolled device has no running uplink worker for the fleet check-in",
+        );
+    };
+    match reply_res {
+        Ok(WireFrame {
+            payload: Some(WirePayload::UplinkEvent(ev)),
+            ..
+        }) => {
+            if !ev.degraded_reason.is_empty() && ev.checkin_blob.is_empty() {
+                return local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&ev.degraded_reason));
             }
-            Ok(_) => {
-                return local_err(req, "GRDR-DAEM-0002", "unexpected reply from uplink worker");
+            if !ev.checkin_blob.is_empty()
+                && ev.ack_lane != "local-checkin-validated"
+                && let Err(err) = crate::uplink::apply_checkin_reply(
+                    state,
+                    &ev.ack_lane,
+                    &ev.checkin_blob,
+                    &ev.durable_through_hash,
+                )
+            {
+                return local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&err));
             }
-            Err(err) => {
-                return local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&err.to_string()));
-            }
+        }
+        Ok(_) => {
+            return local_err(req, "GRDR-DAEM-0002", "unexpected reply from uplink worker");
+        }
+        Err(err) => {
+            return local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&err.to_string()));
         }
     }
     local_ok(
@@ -381,7 +386,7 @@ pub(crate) fn handle_local_reload(
 mod tests {
     use super::*;
     use crate::local_dispatch::dispatch_local_command;
-    use crate::state::{CallerPrincipal, DaemonState};
+    use crate::state::{CallerPrincipal, DaemonState, FleetEnrollment};
     use grdr_model::{ActionClass, ApprovalGrade, Grant, GrantScope, InstallProfile};
     use grdr_wire::messages::{LocalCommandKind, LocalRequestFrame};
 
@@ -728,5 +733,48 @@ mod tests {
         assert_eq!(jt_ok.message, "join-team-confirmed");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn reload_with_fleet(fleet: FleetEnrollment) -> grdr_wire::messages::LocalResponseFrame {
+        let dir = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            ".grdr-reload-fleet-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state =
+            DaemonState::initialize(dir.join("data"), dir.join("state"), InstallProfile::User)
+                .expect("DaemonState init");
+        state.inner.lock().expect("lock").fleet = fleet;
+        let response = dispatch_local_command(
+            &LocalRequestFrame {
+                request_id: "reload-fleet".to_owned(),
+                kind: LocalCommandKind::Reload as i32,
+                argument: String::new(),
+                payload: Vec::new(),
+                limit: 0,
+            },
+            &state,
+            true,
+            &CallerPrincipal {
+                uid: Some(1000),
+                windows_sid: None,
+            },
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        response
+    }
+
+    #[test]
+    fn reload_of_an_unenrolled_device_reloads_the_floor_without_fleet_contact() {
+        let response = reload_with_fleet(FleetEnrollment::Unenrolled);
+        assert!(response.ok, "{response:?}");
+        assert_eq!(response.message, "floor-reloaded");
+    }
+
+    #[test]
+    fn reload_of_an_enrolled_device_never_reports_success_without_the_fleet_check_in() {
+        let response = reload_with_fleet(FleetEnrollment::Enrolled);
+        assert!(!response.ok, "{response:?}");
+        assert_eq!(response.error_code, "GRDR-DAEM-0002");
     }
 }

@@ -58,7 +58,7 @@ use crate::runtime_loops::{
 };
 use crate::self_test::{run_ephemeral_self_test, run_readonly_self_test};
 use crate::sensor_loop::{PlatformSensor, poll_and_dispatch_sensors};
-use crate::state::{DaemonState, now_wall};
+use crate::state::{DaemonState, FleetEnrollment, now_wall};
 use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild};
 use crate::uplink_config::{provision_uplink_child_auth, resolve_effective_uplink_settings};
 
@@ -211,11 +211,16 @@ fn run_daemon(args: &Args) -> Result<(), DaemonError> {
         &cli_pinned_keys,
     )
     .map_err(DaemonError::InitFailed)?;
-    if !cli_pinned_keys.is_empty() {
+    {
         let mut guard = state
             .inner
             .lock()
             .map_err(|_| DaemonError::InitFailed("daemon state lock poisoned".to_string()))?;
+        guard.fleet = if uplink_settings.server_url.is_some() {
+            FleetEnrollment::Enrolled
+        } else {
+            FleetEnrollment::Unenrolled
+        };
         for pk in cli_pinned_keys {
             if !guard
                 .trusted_keys
