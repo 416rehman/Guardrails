@@ -71,6 +71,18 @@ No demo, mock, hardcoded, or temporary code in the product. This is a product me
 - Every issue opens with a plain, user-facing summary that a customer can understand on its own: what is wrong or missing and what changes for them. No references to other documents, decision ids, anchors, or internal jargon in that summary. Technical scope and references go below it.
 - Every pull request that changes the UI carries real screenshots of the rendered UI (web on desktop and mobile widths, or the desktop app).
 
-## 11. Engineering rules that came out of this
+## 11. Data-driven, modular, one source of truth
+These rules hold at all times, for every issue, pull request, and feature.
+- No rigid, hardcoded, static, or compile-time-only behaviour where data can carry it. Build the mechanism once, then express each case as a data declaration. Example: Guardrails never hardcodes Claude support; it has an agent-adapter system, and Claude is one declarative catalogue entry next to every other agent. The same goes for providers, sinks, detections, policies, limits, brands, and UI surfaces.
+- Prefer dynamic, flexible, modular architecture: components behind clear interfaces, swappable without touching their callers.
+- One source of truth for every fact, rule, value, and list. No duplication: a second copy is either derived from the first or deleted.
+
+## 12. Axiomatic design for every change
+Every issue, pull request, and feature is designed with MIT axiomatic design (Suh):
+- **Independence axiom:** list the functional requirements (what it must do) and the design parameters (what satisfies each). Each requirement maps to its own parameter, so the design matrix is uncoupled (diagonal) or at worst decoupled (triangular, changed in order). A coupled design, where one parameter serves several requirements in conflict, is redesigned before it is built.
+- **Information axiom:** among designs that satisfy independence, pick the one with the least information content: fewest assumptions, fewest special cases, least that must be known or configured to make it work.
+- Issues state the requirements, the parameters, and the matrix. Pull requests show how the change keeps the matrix uncoupled. Reviewers fail a change that couples requirements, hardcodes what data should carry, or duplicates a source of truth.
+
+## 13. Engineering rules that came out of this
 - Rust only for native code: no C, C++, or Objective-C, ever.
 - UI changes pass the UI judge (`grdr-visual-audit`) with real screenshots; non-UI changes pass the security judge (`grdr-security-audit`); changes touching both pass both.
