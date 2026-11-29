@@ -25,4 +25,4 @@ To add or change a rule, see [Adding a rule or pack](../../docs/extending/adding
 
 ## Related
 
-- [`intel`](../intel/): a sample pack of known-bad packages.
+- [`grdr-intel`](../../crates/grdr-intel/): threat-intelligence feeds and lookup.
