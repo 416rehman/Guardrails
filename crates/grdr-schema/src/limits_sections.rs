@@ -170,6 +170,8 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "hunt_bg_threshold_gb",
             "wal_bytes_per_event_max",
             "archive_lag_p99_s",
+            "row_group_max_rows",
+            "segment_max_bytes",
         ],
     ),
     (

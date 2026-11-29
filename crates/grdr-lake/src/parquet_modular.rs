@@ -14,13 +14,13 @@ use crate::parquet_codec::{
     LAKE_COLUMNS, ParquetColumnExtent, decode_file_metadata, encode_column_data_page,
     encode_file_metadata, encode_standard_par1, parquet_err, reconstruct_records,
 };
+use crate::segment_bounds::SegmentBounds;
 
 pub(crate) const PARQUET_MAGIC_PARE: &[u8; 4] = b"PARE";
 const PARQUET_COL_DOMAIN: &str = "grdr.lake.parquet.col.v1";
 const PARQUET_FOOTER_DOMAIN: &str = "grdr.lake.parquet.footer.v1";
 const MAX_PARE_HEADER_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PARE_FOOTER_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_PARE_COL_CHUNK_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct SealedParquetSliceHeader {
@@ -48,6 +48,7 @@ pub(crate) struct ParquetSliceDecryptCtx<'a> {
     pub(crate) day: &'a str,
     pub(crate) rel_key: &'a str,
     pub(crate) day_dek: &'a AeadKey,
+    pub(crate) bounds: &'a SegmentBounds,
 }
 
 pub(crate) fn seal_modular_parquet(
@@ -161,14 +162,18 @@ pub(crate) fn parse_pare_header(bytes: &[u8]) -> Result<SealedParquetSliceHeader
 }
 
 pub(crate) fn open_modular_parquet(
-    org_id: &OrgId,
-    class: RetentionClass,
-    day: &str,
-    rel_key: &str,
-    day_dek: &AeadKey,
+    decrypt: &ParquetSliceDecryptCtx<'_>,
     bytes: &[u8],
     projected_cols: Option<&[&str]>,
 ) -> Result<Vec<LakeRecord>, CodedError> {
+    let ParquetSliceDecryptCtx {
+        org_id,
+        class,
+        day,
+        rel_key,
+        day_dek,
+        bounds,
+    } = *decrypt;
     let hdr = parse_pare_header(bytes)?;
     let f_start =
         usize::try_from(hdr.footer_offset).map_err(|_| parquet_err("footer offset overflow"))?;
@@ -185,7 +190,7 @@ pub(crate) fn open_modular_parquet(
     let footer_aad = build_aad(&[org_id.as_str(), class.as_str(), day, rel_key, "footer"]);
     let footer_plain = open_token(day_dek, PARQUET_FOOTER_DOMAIN, &footer_aad, sealed_footer)
         .map_err(|_| parquet_err("footer authentication failed"))?;
-    let meta = decode_file_metadata(&footer_plain)?;
+    let meta = decode_file_metadata(&footer_plain, bounds)?;
     if meta
         .key_value_metadata
         .get("grdr.org_id")
@@ -201,6 +206,9 @@ pub(crate) fn open_modular_parquet(
     for extent in &meta.columns {
         if !want_col(&extent.name) {
             continue;
+        }
+        if extent.compressed_size > bounds.segment_max_bytes() {
+            return Err(parquet_err("PARE column chunk length out of bounds"));
         }
         let start = usize::try_from(extent.file_offset)
             .map_err(|_| parquet_err("column offset overflow"))?;
@@ -224,7 +232,7 @@ pub(crate) fn open_modular_parquet(
         col_pages.insert(extent.name.clone(), page_plain);
     }
 
-    reconstruct_records(num_rows, &col_pages)
+    reconstruct_records(num_rows, &col_pages, bounds)
 }
 
 pub(crate) fn read_modular_parquet_projected<B: BlobPort>(
@@ -240,20 +248,13 @@ pub(crate) fn read_modular_parquet_projected<B: BlobPort>(
     let day = decrypt.day;
     let rel_key = decrypt.rel_key;
     let day_dek = decrypt.day_dek;
+    let bounds = decrypt.bounds;
     if projected_cols.is_none() || size_hint < 128 {
         let Some(blob) = blobs.get(ctx, path)? else {
             return Ok(None);
         };
         let bytes_read = u64::try_from(blob.bytes.len()).unwrap_or(0);
-        let recs = open_modular_parquet(
-            org_id,
-            class,
-            day,
-            rel_key,
-            day_dek,
-            &blob.bytes,
-            projected_cols,
-        )?;
+        let recs = open_modular_parquet(decrypt, &blob.bytes, projected_cols)?;
         return Ok(Some((recs, bytes_read)));
     }
 
@@ -276,15 +277,7 @@ pub(crate) fn read_modular_parquet_projected<B: BlobPort>(
             return Ok(None);
         };
         let bytes_read = u64::try_from(blob.bytes.len()).unwrap_or(0);
-        let recs = open_modular_parquet(
-            org_id,
-            class,
-            day,
-            rel_key,
-            day_dek,
-            &blob.bytes,
-            projected_cols,
-        )?;
+        let recs = open_modular_parquet(decrypt, &blob.bytes, projected_cols)?;
         return Ok(Some((recs, bytes_read)));
     }
 
@@ -365,7 +358,7 @@ pub(crate) fn read_modular_parquet_projected<B: BlobPort>(
     let footer_aad = build_aad(&[org_id.as_str(), class.as_str(), day, rel_key, "footer"]);
     let footer_plain = open_token(day_dek, PARQUET_FOOTER_DOMAIN, &footer_aad, sealed_footer)
         .map_err(|_| parquet_err("footer authentication failed"))?;
-    let meta = decode_file_metadata(&footer_plain)?;
+    let meta = decode_file_metadata(&footer_plain, bounds)?;
     if meta
         .key_value_metadata
         .get("grdr.org_id")
@@ -381,7 +374,7 @@ pub(crate) fn read_modular_parquet_projected<B: BlobPort>(
         if !want_col(&extent.name) {
             continue;
         }
-        if extent.compressed_size == 0 || extent.compressed_size > MAX_PARE_COL_CHUNK_BYTES {
+        if extent.compressed_size == 0 || extent.compressed_size > bounds.segment_max_bytes() {
             return Err(parquet_err("PARE column chunk length out of bounds"));
         }
         let col_end = extent
@@ -415,23 +408,19 @@ pub(crate) fn read_modular_parquet_projected<B: BlobPort>(
         col_pages.insert(extent.name.clone(), page_plain);
     }
 
-    let records = reconstruct_records(meta.num_rows, &col_pages)?;
+    let records = reconstruct_records(meta.num_rows, &col_pages, bounds)?;
     Ok(Some((records, total_read)))
 }
 
 pub(crate) fn export_decrypted_par1(
-    org_id: &OrgId,
-    class: RetentionClass,
-    day: &str,
-    rel_key: &str,
-    day_dek: &AeadKey,
+    decrypt: &ParquetSliceDecryptCtx<'_>,
     pare_bytes: &[u8],
 ) -> Result<Vec<u8>, CodedError> {
-    let records = open_modular_parquet(org_id, class, day, rel_key, day_dek, pare_bytes, None)?;
+    let records = open_modular_parquet(decrypt, pare_bytes, None)?;
     let mut kv = BTreeMap::new();
-    kv.insert("grdr.org_id".into(), org_id.as_str().to_string());
-    kv.insert("grdr.retention_class".into(), class.as_str().into());
-    kv.insert("grdr.day".into(), day.to_string());
+    kv.insert("grdr.org_id".into(), decrypt.org_id.as_str().to_string());
+    kv.insert("grdr.retention_class".into(), decrypt.class.as_str().into());
+    kv.insert("grdr.day".into(), decrypt.day.to_string());
     encode_standard_par1(&records, &kv)
 }
 

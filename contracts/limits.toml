@@ -121,6 +121,8 @@ agg_30d_high_s = 60
 hunt_bg_threshold_gb = 50
 wal_bytes_per_event_max = 1536
 archive_lag_p99_s = 120
+row_group_max_rows = 131072
+segment_max_bytes = 67108864
 
 [server.relational]
 transaction_life_ms = 5000
