@@ -15,15 +15,19 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use grdr_broker::BrokerOutcome;
+use grdr_core::policy::default_control_point_caps;
 use grdr_mcp_proto::{
     McpAttemptContext, McpMethod, McpRequest, McpResponse, ToolDescriptor,
     is_progressive_read_tool, parse_mcp_request, parse_strict_mcp_json, progressive_read_tools,
 };
-use grdr_model::{CompiledFloorTable, TrustedKeyInfo, Verdict};
+use grdr_model::{CompiledFloorTable, ControlPoint, TrustedKeyInfo, Verdict};
 use grdr_os_clock::{Clock, SystemClock};
 
 use crate::McpBrokerError;
-use crate::decision::{AsyncDecisionSource, mediate_mcp_request, synthetic_floor_receipt};
+use crate::decision::{
+    AsyncDecisionSource, mediate_mcp_request_with_controls, synthetic_floor_receipt,
+};
+use crate::egress_controls::McpRuntimeControls;
 use crate::http_upstream::{
     HttpUpstreamConfig, handle_http_mcp_delete, handle_http_mcp_get, handle_http_mcp_post,
 };
@@ -52,6 +56,7 @@ pub struct McpBrokerService<S> {
     pub tokens: TokenDigestRegistry,
     pub issuer_pins: OAuthIssuerPinRegistry,
     pub include_progressive_tools: bool,
+    pub controls: McpRuntimeControls,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -64,13 +69,15 @@ struct RawWireToolDescriptor {
 }
 
 impl<S: AsyncDecisionSource> McpBrokerService<S> {
-    pub fn new(
+    pub fn try_new(
         source: S,
         server_name: impl Into<String>,
         agent_name: impl Into<String>,
         session_id: impl Into<String>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, McpBrokerError> {
+        let controls =
+            McpRuntimeControls::try_new(default_control_point_caps(ControlPoint::McpBroker, None))?;
+        Ok(Self {
             source,
             pins: PinRegistry::new(),
             sessions: McpSessionStore::new(),
@@ -86,7 +93,8 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
             tokens: TokenDigestRegistry::new(),
             issuer_pins: OAuthIssuerPinRegistry::new(),
             include_progressive_tools: false,
-        }
+            controls,
+        })
     }
 
     #[must_use]
@@ -169,7 +177,17 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
             .as_ref()
             .map(|(table, keys)| (table, keys.as_slice()));
 
-        match mediate_mcp_request(&self.source, &self.pins, req, desc, &ctx, floor_ref).await {
+        match mediate_mcp_request_with_controls(
+            &self.source,
+            &self.pins,
+            req,
+            desc,
+            &ctx,
+            floor_ref,
+            Some(&self.controls),
+        )
+        .await
+        {
             Ok(res) => {
                 self.degraded = res.degraded;
                 match res.outcome {

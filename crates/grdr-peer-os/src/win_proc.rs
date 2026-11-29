@@ -214,7 +214,7 @@ fn parent_missing_or_newer(
 }
 
 #[cfg(windows)]
-fn is_trusted_win_root_exe(exe_path: &str) -> bool {
+pub(crate) fn is_trusted_win_root_exe(exe_path: &str) -> bool {
     let Some(win_dir) = windows_system_directory() else {
         return false;
     };

@@ -14,9 +14,13 @@ fn grdr_bin() -> &'static str {
 }
 
 fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .map_or_else(
+            || PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            Path::to_path_buf,
+        )
 }
 
 fn run_cli(args: &[&str], workdir: &Path) -> Result<Output, Box<dyn Error>> {
@@ -25,6 +29,7 @@ fn run_cli(args: &[&str], workdir: &Path) -> Result<Output, Box<dyn Error>> {
         .current_dir(workdir)
         .env("HOME", workdir)
         .env("USERPROFILE", workdir)
+        .env("GRDR_TEST_CALLER", "person")
         .output()?)
 }
 

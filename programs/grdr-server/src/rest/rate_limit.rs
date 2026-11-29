@@ -10,9 +10,10 @@ use jiff::Timestamp;
 use serde_json::json;
 use tokio::sync::Mutex;
 
-use super::limits::rest_limits;
+use grdr_schema::limits::LimitsConfig;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum TrafficClass {
     Ingest,
     Critical,
@@ -24,6 +25,11 @@ pub enum TrafficClass {
 pub struct RateLimitConfig {
     pub window_seconds: i64,
     pub default_limit: u32,
+    pub max_buckets: usize,
+    /// Share of the limit, in percent, at which bulk requests are shed.
+    pub bulk_shed_percent: u32,
+    /// Share of the limit, in percent, at which standard requests are shed.
+    pub standard_shed_percent: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -54,19 +60,19 @@ pub struct TenantRateLimiter {
     buckets: Arc<Mutex<BTreeMap<BucketKey, BucketWindow>>>,
 }
 
-impl Default for RateLimitConfig {
-    fn default() -> Self {
-        let limits = rest_limits();
+impl RateLimitConfig {
+    /// The per-minute limit plus the configured burst allowance, over the configured window.
+    pub fn from_limits(limits: &LimitsConfig) -> Self {
+        let rest = &limits.server.rest;
         Self {
-            window_seconds: limits.rate_limit_window_secs,
-            default_limit: limits.rate_limit_default_per_min,
+            window_seconds: i64::try_from(rest.rate_limit_window_secs).unwrap_or(i64::MAX),
+            default_limit: rest
+                .rate_limit_default_per_min
+                .saturating_add(rest.rate_limit_burst),
+            max_buckets: rest.rate_limit_buckets,
+            bulk_shed_percent: rest.shed_bulk_percent,
+            standard_shed_percent: rest.shed_standard_percent,
         }
-    }
-}
-
-impl Default for TenantRateLimiter {
-    fn default() -> Self {
-        Self::new(RateLimitConfig::default())
     }
 }
 
@@ -108,7 +114,7 @@ impl TenantRateLimiter {
 
         let effective_limit = limit.max(1);
         let window_secs = self.config.window_seconds.max(1);
-        let max_buckets = rest_limits().max_cache_entries.max(1);
+        let max_buckets = self.config.max_buckets.max(1);
         let key = BucketKey {
             tenant_id: tenant_id.to_owned(),
             principal_id: principal_id.to_owned(),
@@ -146,8 +152,8 @@ impl TenantRateLimiter {
         let reset = window_secs.saturating_sub(elapsed).max(1);
 
         let shed_threshold = match class {
-            TrafficClass::Bulk => effective_limit.saturating_mul(70) / 100,
-            TrafficClass::Standard => effective_limit.saturating_mul(90) / 100,
+            TrafficClass::Bulk => share_of(effective_limit, self.config.bulk_shed_percent),
+            TrafficClass::Standard => share_of(effective_limit, self.config.standard_shed_percent),
             TrafficClass::Critical | TrafficClass::Ingest => effective_limit,
         };
         let threshold = shed_threshold.max(1);
@@ -176,6 +182,10 @@ impl TenantRateLimiter {
             reason: "OK",
         }
     }
+}
+
+fn share_of(limit: u32, percent: u32) -> u32 {
+    limit.saturating_mul(percent) / 100
 }
 
 pub fn attach_rate_limit_headers(

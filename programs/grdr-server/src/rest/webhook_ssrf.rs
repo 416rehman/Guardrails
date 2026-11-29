@@ -10,8 +10,6 @@ use tokio::net::lookup_host;
 
 use crate::connect_error::ApiError;
 
-use super::limits::rest_limits;
-
 #[derive(Debug, Clone)]
 pub struct ValidatedWebhookTarget {
     pub scheme: String,
@@ -111,6 +109,7 @@ pub fn validate_webhook_url(raw: &str) -> Result<ValidatedWebhookTarget, ApiErro
 pub async fn deliver_webhook_ssrf_safe(
     target_url: &str,
     signed: &SignedWebhookHeaders,
+    timeout_ms: u64,
 ) -> Result<u16, ApiError> {
     let target = validate_webhook_url(target_url)?;
     if target.scheme != "https" && target.scheme != "http" {
@@ -132,7 +131,7 @@ pub async fn deliver_webhook_ssrf_safe(
     }
     let addr = public_addr.ok_or_else(|| ssrf_error("Webhook hostname did not resolve."))?;
 
-    let timeout = Duration::from_millis(rest_limits().webhook_timeout_ms);
+    let timeout = Duration::from_millis(timeout_ms);
     let client = reqwest::Client::builder()
         .timeout(timeout)
         .connect_timeout(timeout)

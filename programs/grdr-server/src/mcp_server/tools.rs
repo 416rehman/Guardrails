@@ -11,7 +11,8 @@ use crate::auth::AuthContext;
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 use crate::store::AppState;
 
-use super::super::gitops::{CreatePolicyChangeRequest, GitopsStore};
+use super::super::gitops::GitopsStore;
+use super::policy_parse::{ProposalBounds, parse_policy_change_request};
 use super::proposals::McpProposalStore;
 use super::read_dispatch::{
     coverage_filtered, execute_allowlisted_read_method, search_inventory_filtered,
@@ -274,7 +275,7 @@ pub async fn execute_tool(
                         || f.title.to_ascii_lowercase().contains(&q)
                         || f.target.to_ascii_lowercase().contains(&q)
                 })
-                .take(50)
+                .take(state.limits.server.rest.mcp_read_page_max)
                 .map(sanitize_finding_for_mcp)
                 .collect();
             json!({ "findings": items })
@@ -353,7 +354,7 @@ pub async fn execute_tool(
                 .await
                 .into_iter()
                 .filter(|s| !is_self_lineage(auth, Some(&s.id), Some(&s.agent_name)))
-                .take(50)
+                .take(state.limits.server.rest.mcp_read_page_max)
                 .map(|s| sanitize_session_summary_for_mcp(&s))
                 .collect();
             json!({ "sessions": sessions })
@@ -379,20 +380,16 @@ pub async fn execute_tool(
                 .findings
                 .iter()
                 .filter(|f| !is_self_lineage(auth, Some(&f.session_id), Some(&f.agent_name)))
-                .take(20)
+                .take(state.limits.server.rest.mcp_hunt_match_max)
                 .map(sanitize_finding_for_mcp)
                 .collect();
             json!({ "huntId": hunt, "matchedFindings": findings })
         }
         "propose_policy_change" => {
-            let req: CreatePolicyChangeRequest = serde_json::from_value(args).map_err(|e| {
-                ApiError::invalid_argument(
-                    CODE_INVALID_INPUT,
-                    "INVALID_PROPOSAL",
-                    e.to_string(),
-                    "Provide valid operations.",
-                )
-            })?;
+            let req = parse_policy_change_request(
+                &args,
+                ProposalBounds::from_limits(&state.limits.server.rest),
+            )?;
             let rec = proposals
                 .propose_policy_change(state, gitops, auth, req)
                 .await?;

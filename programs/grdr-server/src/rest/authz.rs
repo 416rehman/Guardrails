@@ -101,7 +101,7 @@ pub fn authorize_rest(auth: &AuthContext, policy: RestPolicy) -> Result<(), ApiE
             CODE_POLICY_DENIED,
             "STEP_UP_REQUIRED",
             "Step-up authentication is required for this operation.",
-            "Provide a verified step-up token via X-Grdr-Step-Up.",
+            "Request a challenge at POST /v1/step-up:challenge, sign it with your approval key and send both headers.",
         ));
     }
     if policy.assurance != AssuranceRule::None && !auth.confirmation.is_confirmed() {

@@ -4,51 +4,43 @@
 pub mod binding;
 pub mod binding_verify;
 pub mod diff;
+mod diff_classify;
 pub mod lifecycle;
+pub mod lock_ops;
 pub mod operations;
+pub mod operator;
+mod pack_edit;
 pub mod simulate;
 pub mod store;
 pub mod types;
 
 #[cfg(test)]
+mod lock_tests;
+#[cfg(test)]
+mod rollout_race_tests;
+#[cfg(test)]
+mod step_up_tests;
+#[cfg(test)]
 mod tests;
 
+use axum::Json;
 use axum::extract::{Extension, Path, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::{Json, Router};
 use serde_json::{Value, json};
 
-use crate::auth::{AuthContext, AuthLayerState};
+use crate::auth::AuthContext;
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
 use crate::routes::rest::authz::{ActorRule, AssuranceRule, PlaneRule, RestPolicy, authorize_rest};
+use crate::routes::rest::etag::{check_if_match, with_etag};
+use crate::routes::rest::json_scan::{JsonBounds, obj_opt_str, parse_json_bytes};
 use crate::store::AppState;
 
 pub use store::GitopsStore;
 pub use types::{
-    ApproveChangeRequest, CreatePolicyChangeRequest, DenyChangeRequest, EditAnywayRequest,
-    PolicyChangeState, ReconcileBundleRequest, UpsertGitopsBindingRequest,
+    ApproveChangeRequest, CreatePolicyChangeRequest, DenyChangeRequest, PolicyChangeState,
 };
-
-pub fn gitops_router() -> Router<AppState> {
-    Router::new()
-        .route("/policy-changes", get(list_changes).post(create_change))
-        .route(
-            "/policy-changes/{id}",
-            get(get_change).post(dispatch_change_action),
-        )
-        .route(
-            "/gitops-binding",
-            get(get_binding)
-                .put(upsert_binding)
-                .post(dispatch_binding_action),
-        )
-        .route("/gitops-binding:edit-anyway", post(edit_anyway))
-        .route("/gitops-binding:reconcile", post(reconcile_bundle))
-        .route("/gitops-bundle", get(export_bundle))
-}
 
 pub async fn enforce_gitops_lock_middleware(
     Extension(gitops): Extension<GitopsStore>,
@@ -72,50 +64,50 @@ pub fn api_error_json_response(err: &ApiError) -> Response {
     encode_connect_error(WireEncoding::Json, "rest-gitops", err)
 }
 
-async fn list_changes(
-    Extension(gitops): Extension<GitopsStore>,
-    Extension(auth): Extension<AuthContext>,
-) -> Response {
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy {
-            scope: "policy:read",
-            alt_scope: Some("mcp:propose"),
-            assurance: AssuranceRule::None,
-            actor: ActorRule::AnyAuthenticated,
-            plane: PlaneRule::ConsoleOnly,
-        },
-    ) {
-        return api_error_json_response(&err);
-    }
-    let changes = gitops.list_changes(&auth).await;
-    (StatusCode::OK, Json(json!({ "changes": changes }))).into_response()
+const READ_POLICY: RestPolicy = RestPolicy {
+    scope: "policy:read",
+    alt_scope: Some("mcp:propose"),
+    assurance: AssuranceRule::None,
+    actor: ActorRule::AnyAuthenticated,
+    plane: PlaneRule::ConsoleOnly,
+};
+
+fn change_response(change: types::PolicyChangeRecord) -> Response {
+    let version = change.version;
+    with_etag(
+        (StatusCode::OK, Json(json!({ "change": change }))).into_response(),
+        version,
+    )
 }
 
-async fn get_change(
+pub(crate) async fn list_changes(
     Extension(gitops): Extension<GitopsStore>,
     Extension(auth): Extension<AuthContext>,
-    Path(id): Path<String>,
 ) -> Response {
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy {
-            scope: "policy:read",
-            alt_scope: Some("mcp:propose"),
-            assurance: AssuranceRule::None,
-            actor: ActorRule::AnyAuthenticated,
-            plane: PlaneRule::ConsoleOnly,
-        },
-    ) {
+    if let Err(err) = authorize_rest(&auth, READ_POLICY) {
         return api_error_json_response(&err);
     }
-    match gitops.get_change(&auth, &id).await {
-        Ok(change) => (StatusCode::OK, Json(json!({ "change": change }))).into_response(),
+    match gitops.list_changes(&auth).await {
+        Ok(changes) => (StatusCode::OK, Json(json!({ "changes": changes }))).into_response(),
         Err(err) => api_error_json_response(&err),
     }
 }
 
-async fn create_change(
+pub(crate) async fn get_change(
+    Extension(gitops): Extension<GitopsStore>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(err) = authorize_rest(&auth, READ_POLICY) {
+        return api_error_json_response(&err);
+    }
+    match gitops.get_change(&auth, &id).await {
+        Ok(change) => change_response(change),
+        Err(err) => api_error_json_response(&err),
+    }
+}
+
+pub(crate) async fn create_change(
     Extension(gitops): Extension<GitopsStore>,
     Extension(auth): Extension<AuthContext>,
     Json(req): Json<CreatePolicyChangeRequest>,
@@ -124,25 +116,57 @@ async fn create_change(
         &auth,
         RestPolicy {
             scope: "policy:write",
-            alt_scope: Some("mcp:propose"),
             assurance: AssuranceRule::Confirmed,
-            actor: ActorRule::AnyAuthenticated,
-            plane: PlaneRule::ConsoleOnly,
+            ..READ_POLICY
         },
     ) {
         return api_error_json_response(&err);
     }
     match gitops.create_change(&auth, req, false).await {
-        Ok(change) => (StatusCode::OK, Json(json!({ "change": change }))).into_response(),
+        Ok(change) => change_response(change),
         Err(err) => api_error_json_response(&err),
     }
 }
 
-async fn dispatch_change_action(
+fn action_policy(action: &str) -> Option<RestPolicy> {
+    let write = RestPolicy {
+        scope: "policy:write",
+        ..READ_POLICY
+    };
+    match action {
+        "check" | "simulate" => Some(write),
+        "apply" => Some(RestPolicy {
+            assurance: AssuranceRule::Confirmed,
+            ..write
+        }),
+        "approve" => Some(RestPolicy::human_write(
+            "policy:approve",
+            AssuranceRule::Confirmed,
+        )),
+        "deny" | "cancel" | "resume" => Some(RestPolicy {
+            alt_scope: Some("policy:approve"),
+            assurance: AssuranceRule::Confirmed,
+            actor: ActorRule::HumanOnly,
+            ..write
+        }),
+        _ => None,
+    }
+}
+
+pub(crate) fn bad_request(message: &str) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({ "code": "invalid_argument", "message": message })),
+    )
+        .into_response()
+}
+
+pub(crate) async fn dispatch_change_action(
     State(state): State<AppState>,
     Extension(gitops): Extension<GitopsStore>,
     Extension(auth): Extension<AuthContext>,
     Path(action_path): Path<String>,
+    headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
     let Some((id, action)) = action_path.split_once(':') else {
@@ -152,84 +176,67 @@ async fn dispatch_change_action(
         )
             .into_response();
     };
-    let policy = match action {
-        "check" | "simulate" => RestPolicy {
-            scope: "policy:write",
-            alt_scope: Some("mcp:propose"),
-            assurance: AssuranceRule::None,
-            actor: ActorRule::AnyAuthenticated,
-            plane: PlaneRule::ConsoleOnly,
-        },
-        "apply" => RestPolicy {
-            scope: "policy:write",
-            alt_scope: Some("mcp:propose"),
-            assurance: AssuranceRule::Confirmed,
-            actor: ActorRule::AnyAuthenticated,
-            plane: PlaneRule::ConsoleOnly,
-        },
-        "approve" => RestPolicy::human_write("policy:approve", AssuranceRule::Confirmed),
-        "deny" | "cancel" | "resume" => RestPolicy {
-            scope: "policy:write",
-            alt_scope: Some("policy:approve"),
-            assurance: AssuranceRule::Confirmed,
-            actor: ActorRule::HumanOnly,
-            plane: PlaneRule::ConsoleOnly,
-        },
-        _ => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(json!({ "code": "not_found", "message": "Unsupported action" })),
-            )
-                .into_response();
-        }
+    let Some(policy) = action_policy(action) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "code": "not_found", "message": "Unsupported action" })),
+        )
+            .into_response();
     };
     if let Err(err) = authorize_rest(&auth, policy) {
         return api_error_json_response(&err);
     }
-
+    match gitops.get_change(&auth, id).await {
+        Ok(current) => {
+            if let Err(err) = check_if_match(&headers, current.version) {
+                return api_error_json_response(&err);
+            }
+        }
+        Err(err) => return api_error_json_response(&err),
+    }
+    let bounds = JsonBounds::request(&state.limits.server.rest);
     let result = match action {
         "check" => gitops.check_change(&state, &auth, id).await,
         "simulate" => gitops.simulate_change(&state, &auth, id).await,
         "apply" => gitops.apply_change(&state, &auth, id).await,
-        "approve" => {
-            let parsed: ApproveChangeRequest = if body.is_empty() {
-                ApproveChangeRequest::default()
-            } else {
-                match serde_json::from_slice(&body) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        return (
-                            StatusCode::BAD_REQUEST,
-                            Json(json!({ "code": "invalid_argument", "message": e.to_string() })),
-                        )
-                            .into_response();
-                    }
-                }
-            };
-            gitops.approve_change(&state, &auth, id, parsed).await
-        }
-        "deny" => {
-            let parsed: DenyChangeRequest = serde_json::from_slice(&body).unwrap_or_default();
-            gitops.deny_change(&auth, id, parsed).await
-        }
+        "approve" => match parse_optional_json_object(&body, bounds) {
+            Ok(obj) => {
+                let note = obj
+                    .as_ref()
+                    .and_then(|o| obj_opt_str(o, "note", "note"))
+                    .unwrap_or_default();
+                gitops
+                    .approve_change(&state, &auth, id, ApproveChangeRequest { note })
+                    .await
+            }
+            Err(msg) => return bad_request(&msg),
+        },
+        "deny" => match parse_optional_json_object(&body, bounds) {
+            Ok(obj) => {
+                let reason = obj
+                    .as_ref()
+                    .and_then(|o| obj_opt_str(o, "reason", "reason"))
+                    .unwrap_or_default();
+                gitops
+                    .deny_change(&auth, id, DenyChangeRequest { reason })
+                    .await
+            }
+            Err(msg) => return bad_request(&msg),
+        },
         "cancel" => gitops.cancel_change(&auth, id).await,
         "resume" => gitops.resume_change(&state, &auth, id).await,
-        _ => unreachable_action_error(),
+        _ => Err(binding::failed_precondition(
+            "UNKNOWN_ACTION",
+            "Unsupported policy-change action.",
+        )),
     };
     match result {
-        Ok(change) => (StatusCode::OK, Json(json!({ "change": change }))).into_response(),
+        Ok(change) => change_response(change),
         Err(err) => api_error_json_response(&err),
     }
 }
 
-fn unreachable_action_error() -> Result<types::PolicyChangeRecord, ApiError> {
-    Err(binding::failed_precondition(
-        "UNKNOWN_ACTION",
-        "Unsupported policy-change action.",
-    ))
-}
-
-async fn get_binding(
+pub(crate) async fn get_binding(
     State(state): State<AppState>,
     Extension(gitops): Extension<GitopsStore>,
     Extension(auth): Extension<AuthContext>,
@@ -237,108 +244,19 @@ async fn get_binding(
     if let Err(err) = authorize_rest(&auth, RestPolicy::read("policy:read")) {
         return api_error_json_response(&err);
     }
-    let binding = gitops.get_binding(&state, &auth).await;
-    (StatusCode::OK, Json(json!({ "binding": binding }))).into_response()
-}
-
-async fn upsert_binding(
-    State(state): State<AppState>,
-    Extension(gitops): Extension<GitopsStore>,
-    Extension(auth): Extension<AuthContext>,
-    Json(req): Json<UpsertGitopsBindingRequest>,
-) -> Response {
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy::human_write("policy:write", AssuranceRule::Confirmed),
-    ) {
-        return api_error_json_response(&err);
-    }
-    match gitops.upsert_binding(&state, &auth, req).await {
-        Ok(binding) => (StatusCode::OK, Json(json!({ "binding": binding }))).into_response(),
+    match gitops.get_binding(&state).await {
+        Ok(binding) => {
+            let version = binding.version;
+            with_etag(
+                (StatusCode::OK, Json(json!({ "binding": binding }))).into_response(),
+                version,
+            )
+        }
         Err(err) => api_error_json_response(&err),
     }
 }
 
-async fn dispatch_binding_action(
-    State(state): State<AppState>,
-    Extension(gitops): Extension<GitopsStore>,
-    Extension(auth): Extension<AuthContext>,
-    Extension(auth_state): Extension<AuthLayerState>,
-    headers: HeaderMap,
-    Json(val): Json<Value>,
-) -> Response {
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy::human_write("policy:write", AssuranceRule::Confirmed),
-    ) {
-        return api_error_json_response(&err);
-    }
-    if val.get("bundle").is_some()
-        && let Ok(req) = serde_json::from_value::<ReconcileBundleRequest>(val.clone())
-    {
-        return match gitops.reconcile_bundle(&state, &auth, req).await {
-            Ok(binding) => (StatusCode::OK, Json(json!({ "binding": binding }))).into_response(),
-            Err(err) => api_error_json_response(&err),
-        };
-    }
-    match serde_json::from_value::<EditAnywayRequest>(val) {
-        Ok(req) => match gitops
-            .edit_anyway(&state, &auth, &auth_state.security, &headers, req)
-            .await
-        {
-            Ok(binding) => (StatusCode::OK, Json(json!({ "binding": binding }))).into_response(),
-            Err(err) => api_error_json_response(&err),
-        },
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "code": "invalid_argument", "message": e.to_string() })),
-        )
-            .into_response(),
-    }
-}
-
-async fn edit_anyway(
-    State(state): State<AppState>,
-    Extension(gitops): Extension<GitopsStore>,
-    Extension(auth): Extension<AuthContext>,
-    Extension(auth_state): Extension<AuthLayerState>,
-    headers: HeaderMap,
-    Json(req): Json<EditAnywayRequest>,
-) -> Response {
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy::human_write("policy:write", AssuranceRule::Confirmed),
-    ) {
-        return api_error_json_response(&err);
-    }
-    match gitops
-        .edit_anyway(&state, &auth, &auth_state.security, &headers, req)
-        .await
-    {
-        Ok(binding) => (StatusCode::OK, Json(json!({ "binding": binding }))).into_response(),
-        Err(err) => api_error_json_response(&err),
-    }
-}
-
-async fn reconcile_bundle(
-    State(state): State<AppState>,
-    Extension(gitops): Extension<GitopsStore>,
-    Extension(auth): Extension<AuthContext>,
-    Json(req): Json<ReconcileBundleRequest>,
-) -> Response {
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy::human_write("policy:write", AssuranceRule::Confirmed),
-    ) {
-        return api_error_json_response(&err);
-    }
-    match gitops.reconcile_bundle(&state, &auth, req).await {
-        Ok(binding) => (StatusCode::OK, Json(json!({ "binding": binding }))).into_response(),
-        Err(err) => api_error_json_response(&err),
-    }
-}
-
-async fn export_bundle(
+pub(crate) async fn export_bundle(
     State(state): State<AppState>,
     Extension(gitops): Extension<GitopsStore>,
     Extension(auth): Extension<AuthContext>,
@@ -346,9 +264,22 @@ async fn export_bundle(
     if let Err(err) = authorize_rest(&auth, RestPolicy::read("policy:read")) {
         return api_error_json_response(&err);
     }
-    (
-        StatusCode::OK,
-        Json(gitops.export_bundle(&state, &auth).await),
-    )
-        .into_response()
+    match gitops.export_bundle(&state).await {
+        Ok(bundle) => (StatusCode::OK, Json(bundle)).into_response(),
+        Err(err) => api_error_json_response(&err),
+    }
+}
+
+pub(crate) fn parse_optional_json_object(
+    body: &[u8],
+    bounds: JsonBounds,
+) -> Result<Option<serde_json::Map<String, Value>>, String> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    match parse_json_bytes(body, bounds) {
+        Ok(Value::Object(obj)) => Ok(Some(obj)),
+        Ok(_) => Err("expected JSON object".to_string()),
+        Err(msg) => Err(msg),
+    }
 }

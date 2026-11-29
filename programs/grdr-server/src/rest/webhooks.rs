@@ -4,25 +4,27 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use grdr_crypto::SigningKeypair;
-use grdr_integrations::outbox::{
-    CircuitBreakerConfig, DeliveryOutcome, ExportEnvelope, ExportStream, OutboxQueue, RetryPolicy,
-};
+use grdr_crypto::{AeadKey, SigningKeypair, open_token, seal_token};
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_proto::common::ErrorClass;
+use grdr_schema::limits::LimitsConfig;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use tokio::sync::RwLock;
+use serde_json::json;
 use uuid::Uuid;
 
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
+use crate::store::kv::{DurableKv, Expect, Versioned, etag_mismatch};
 
-use super::limits::rest_limits;
 use super::webhook_signing::{
     generate_signing_material, not_found_endpoint, sign_webhook_header, to_public_endpoint,
 };
 use super::webhook_ssrf::{SignedWebhookHeaders, validate_webhook_url};
+
+const NS_ENDPOINTS: &str = "rest.webhook_endpoints";
+const TEST_TOPIC: &str = "webhook.test";
+const SEAL_DOMAIN: &str = "grdr.webhook.signing.v1";
+const DEFAULT_TOPICS: [&str; 2] = ["finding.opened", "approval.requested"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -54,6 +56,7 @@ pub struct SigningMaterial {
 #[derive(Debug, Clone)]
 pub struct StoredWebhookEndpoint {
     pub id: String,
+    pub version: u64,
     pub tenant_id: String,
     pub url: String,
     pub topics: Vec<String>,
@@ -61,15 +64,37 @@ pub struct StoredWebhookEndpoint {
     pub state: WebhookEndpointState,
     pub primary: SigningMaterial,
     pub previous: Option<SigningMaterial>,
-    pub outbox: OutboxQueue,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SealedMaterial {
+    alg: WebhookSigningAlg,
+    key_id: String,
+    expires_at_unix: Option<i64>,
+    sealed_secret: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct EndpointRecord {
+    id: String,
+    tenant_id: String,
+    url: String,
+    topics: Vec<String>,
+    signing_algorithm: WebhookSigningAlg,
+    state: WebhookEndpointState,
+    primary: SealedMaterial,
+    previous: Option<SealedMaterial>,
+    created_at: String,
+    updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PublicWebhookEndpoint {
     pub id: String,
+    pub version: u64,
     pub url: String,
     pub topics: Vec<String>,
     pub signing_algorithm: WebhookSigningAlg,
@@ -79,17 +104,6 @@ pub struct PublicWebhookEndpoint {
     pub previous_key_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChangeFeedEntry {
-    pub seq: u64,
-    pub id: String,
-    pub topic: String,
-    pub tenant_id: String,
-    pub timestamp: String,
-    pub payload: Value,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -102,34 +116,25 @@ pub struct CreateWebhookEndpointRequest {
     pub signing_algorithm: WebhookSigningAlg,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct SendTestWebhookRequest {
+/// Fields an endpoint may change in place; the signing algorithm is fixed at creation.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateWebhookEndpointRequest {
     #[serde(default)]
-    pub topic: Option<String>,
+    pub url: Option<String>,
     #[serde(default)]
-    pub payload: Option<Value>,
+    pub topics: Option<Vec<String>>,
+    #[serde(default)]
+    pub signing_algorithm: Option<WebhookSigningAlg>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct ChangeFeedQuery {
-    #[serde(default)]
-    pub cursor: Option<String>,
-    #[serde(default)]
-    pub limit: Option<usize>,
-}
-
-#[derive(Debug, Clone, Default)]
+/// Webhook endpoints and the change feed, in the durable store. Signing secrets are sealed with a
+/// key derived from the server signing key before they are written.
+#[derive(Clone)]
 pub struct WebhookStore {
-    inner: Arc<RwLock<WebhookStoreInner>>,
-}
-
-#[derive(Debug, Default)]
-struct WebhookStoreInner {
-    endpoints: BTreeMap<String, StoredWebhookEndpoint>,
-    change_feed: Vec<ChangeFeedEntry>,
-    next_seq: u64,
+    pub(super) kv: DurableKv,
+    pub(super) limits: Arc<LimitsConfig>,
+    seal_key: AeadKey,
 }
 
 impl std::fmt::Debug for SigningMaterial {
@@ -144,15 +149,166 @@ impl std::fmt::Debug for SigningMaterial {
     }
 }
 
+/// Refuses a write whose `If-Match` version is not the stored one. Callers hold the store lock.
+fn check_expected_version(expected: Option<u64>, stored: u64) -> Result<(), ApiError> {
+    match expected {
+        Some(want) if want != stored => Err(etag_mismatch(
+            "If-Match does not match the resource's current etag.",
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn corrupt(message: &str) -> ApiError {
+    ApiError::from_coded(grdr_model::CodedError::new(
+        grdr_model::error::CODE_STORE_CORRUPT,
+        message,
+        "Inspect relational database state.",
+    ))
+}
+
+fn endpoint_key(tenant_id: &str, id: &str) -> String {
+    format!("{tenant_id}/{id}")
+}
+
 impl WebhookStore {
-    pub async fn list_endpoints(&self, tenant_id: &str) -> Vec<PublicWebhookEndpoint> {
-        self.inner
-            .read()
-            .await
-            .endpoints
-            .values()
-            .filter(|e| e.tenant_id == tenant_id)
-            .map(to_public_endpoint)
+    pub fn new(kv: DurableKv, limits: Arc<LimitsConfig>, seal_key: AeadKey) -> Self {
+        Self {
+            kv,
+            limits,
+            seal_key,
+        }
+    }
+
+    fn seal(
+        &self,
+        tenant_id: &str,
+        id: &str,
+        mat: &SigningMaterial,
+    ) -> Result<SealedMaterial, ApiError> {
+        let secret = match (&mat.ed25519, &mat.hmac_secret) {
+            (Some(kp), _) => kp.seed_b64().into_bytes(),
+            (None, Some(hmac)) => hmac.clone(),
+            (None, None) => return Err(corrupt("Webhook signing material is empty.")),
+        };
+        let aad = endpoint_key(tenant_id, id);
+        let sealed_secret = seal_token(&self.seal_key, SEAL_DOMAIN, aad.as_bytes(), &secret)
+            .map_err(|e| corrupt(&format!("Sealing webhook secret failed: {e}")))?;
+        Ok(SealedMaterial {
+            alg: mat.alg,
+            key_id: mat.key_id.clone(),
+            expires_at_unix: mat.expires_at_unix,
+            sealed_secret,
+        })
+    }
+
+    fn open(
+        &self,
+        tenant_id: &str,
+        id: &str,
+        sealed: &SealedMaterial,
+    ) -> Result<SigningMaterial, ApiError> {
+        let aad = endpoint_key(tenant_id, id);
+        let secret = open_token(
+            &self.seal_key,
+            SEAL_DOMAIN,
+            aad.as_bytes(),
+            &sealed.sealed_secret,
+        )
+        .map_err(|_| corrupt("Webhook signing secret could not be opened."))?;
+        let (ed25519, hmac_secret) = match sealed.alg {
+            WebhookSigningAlg::Ed25519 => {
+                let seed = String::from_utf8(secret)
+                    .map_err(|_| corrupt("Webhook signing seed is not valid text."))?;
+                let kp = SigningKeypair::from_seed_b64(&seed)
+                    .map_err(|e| corrupt(&format!("Webhook signing seed is invalid: {e}")))?;
+                (Some(kp), None)
+            }
+            WebhookSigningAlg::HmacSha256 => (None, Some(secret)),
+        };
+        Ok(SigningMaterial {
+            alg: sealed.alg,
+            ed25519,
+            hmac_secret,
+            key_id: sealed.key_id.clone(),
+            expires_at_unix: sealed.expires_at_unix,
+        })
+    }
+
+    fn hydrate(
+        &self,
+        versioned: Versioned<EndpointRecord>,
+    ) -> Result<StoredWebhookEndpoint, ApiError> {
+        let rec = versioned.value;
+        let primary = self.open(&rec.tenant_id, &rec.id, &rec.primary)?;
+        let previous = rec
+            .previous
+            .as_ref()
+            .map(|p| self.open(&rec.tenant_id, &rec.id, p))
+            .transpose()?;
+        Ok(StoredWebhookEndpoint {
+            id: rec.id,
+            version: versioned.version,
+            tenant_id: rec.tenant_id,
+            url: rec.url,
+            topics: rec.topics,
+            signing_algorithm: rec.signing_algorithm,
+            state: rec.state,
+            primary,
+            previous,
+            created_at: rec.created_at,
+            updated_at: rec.updated_at,
+        })
+    }
+
+    fn dehydrate(&self, ep: &StoredWebhookEndpoint) -> Result<EndpointRecord, ApiError> {
+        Ok(EndpointRecord {
+            id: ep.id.clone(),
+            tenant_id: ep.tenant_id.clone(),
+            url: ep.url.clone(),
+            topics: ep.topics.clone(),
+            signing_algorithm: ep.signing_algorithm,
+            state: ep.state,
+            primary: self.seal(&ep.tenant_id, &ep.id, &ep.primary)?,
+            previous: ep
+                .previous
+                .as_ref()
+                .map(|p| self.seal(&ep.tenant_id, &ep.id, p))
+                .transpose()?,
+            created_at: ep.created_at.clone(),
+            updated_at: ep.updated_at.clone(),
+        })
+    }
+
+    fn load(&self, tenant_id: &str, id: &str) -> Result<StoredWebhookEndpoint, ApiError> {
+        let found = self
+            .kv
+            .get::<EndpointRecord>(NS_ENDPOINTS, &endpoint_key(tenant_id, id))?
+            .ok_or_else(|| not_found_endpoint(id))?;
+        self.hydrate(found)
+    }
+
+    fn store(&self, ep: &mut StoredWebhookEndpoint) -> Result<(), ApiError> {
+        ep.updated_at = Timestamp::now().to_string();
+        let record = self.dehydrate(ep)?;
+        ep.version = self.kv.put(
+            NS_ENDPOINTS,
+            &endpoint_key(&ep.tenant_id, &ep.id),
+            Expect::Version(ep.version),
+            &record,
+        )?;
+        Ok(())
+    }
+
+    pub async fn list_endpoints(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<PublicWebhookEndpoint>, ApiError> {
+        let rows = self
+            .kv
+            .list::<EndpointRecord>(NS_ENDPOINTS, &format!("{tenant_id}/"))?;
+        rows.into_iter()
+            .map(|(_, v)| self.hydrate(v).map(|ep| to_public_endpoint(&ep)))
             .collect()
     }
 
@@ -161,13 +317,7 @@ impl WebhookStore {
         tenant_id: &str,
         id: &str,
     ) -> Result<PublicWebhookEndpoint, ApiError> {
-        let guard = self.inner.read().await;
-        let ep = guard
-            .endpoints
-            .get(id)
-            .filter(|e| e.tenant_id == tenant_id)
-            .ok_or_else(|| not_found_endpoint(id))?;
-        Ok(to_public_endpoint(ep))
+        self.load(tenant_id, id).map(|ep| to_public_endpoint(&ep))
     }
 
     pub async fn create_endpoint(
@@ -177,15 +327,15 @@ impl WebhookStore {
     ) -> Result<(PublicWebhookEndpoint, Option<String>), ApiError> {
         validate_webhook_url(&req.url)?;
         let (primary, created_secret) = generate_signing_material(req.signing_algorithm)?;
-        let id = format!("wh_{}", Uuid::now_v7().simple());
         let now = Timestamp::now().to_string();
         let topics = if req.topics.is_empty() {
-            vec!["finding.opened".into(), "approval.requested".into()]
+            DEFAULT_TOPICS.iter().map(|t| (*t).to_owned()).collect()
         } else {
             req.topics
         };
-        let ep = StoredWebhookEndpoint {
-            id: id.clone(),
+        let mut ep = StoredWebhookEndpoint {
+            id: format!("wh_{}", Uuid::now_v7().simple()),
+            version: 0,
             tenant_id: tenant_id.to_owned(),
             url: req.url,
             topics,
@@ -193,23 +343,15 @@ impl WebhookStore {
             state: WebhookEndpointState::Active,
             primary,
             previous: None,
-            outbox: OutboxQueue::new(
-                id.clone(),
-                RetryPolicy::export_delivery_default(),
-                CircuitBreakerConfig::default(),
-            ),
             created_at: now.clone(),
             updated_at: now,
         };
-        let public = to_public_endpoint(&ep);
-        let max_endpoints = rest_limits().max_store_items.max(1);
-        let mut guard = self.inner.write().await;
-        let tenant_count = guard
-            .endpoints
-            .values()
-            .filter(|e| e.tenant_id == tenant_id)
-            .count();
-        if tenant_count >= max_endpoints {
+        let _gate = self.kv.lock().await;
+        let existing = self
+            .kv
+            .list::<EndpointRecord>(NS_ENDPOINTS, &format!("{tenant_id}/"))?
+            .len();
+        if existing >= self.limits.server.rest.webhook_endpoints_per_tenant {
             return Err(ApiError::new(ApiErrorInner {
                 code: ConnectCode::FailedPrecondition,
                 grdr_code: crate::connect_error::CODE_API_BAD_REQUEST.into(),
@@ -220,20 +362,63 @@ impl WebhookStore {
                 metadata: BTreeMap::new(),
             }));
         }
-        guard.endpoints.insert(id, ep);
-        Ok((public, created_secret))
+        let record = self.dehydrate(&ep)?;
+        ep.version = self.kv.put(
+            NS_ENDPOINTS,
+            &endpoint_key(tenant_id, &ep.id),
+            Expect::Absent,
+            &record,
+        )?;
+        Ok((to_public_endpoint(&ep), created_secret))
     }
 
-    pub async fn delete_endpoint(&self, tenant_id: &str, id: &str) -> Result<(), ApiError> {
-        let mut guard = self.inner.write().await;
-        let matches_tenant = guard
-            .endpoints
-            .get(id)
-            .is_some_and(|e| e.tenant_id == tenant_id);
-        if !matches_tenant {
-            return Err(not_found_endpoint(id));
+    pub async fn update_endpoint(
+        &self,
+        tenant_id: &str,
+        id: &str,
+        req: UpdateWebhookEndpointRequest,
+        expected_version: Option<u64>,
+    ) -> Result<PublicWebhookEndpoint, ApiError> {
+        if let Some(url) = &req.url {
+            validate_webhook_url(url)?;
         }
-        guard.endpoints.remove(id);
+        let _gate = self.kv.lock().await;
+        let mut ep = self.load(tenant_id, id)?;
+        check_expected_version(expected_version, ep.version)?;
+        if req
+            .signing_algorithm
+            .is_some_and(|alg| alg != ep.signing_algorithm)
+        {
+            return Err(ApiError::new(ApiErrorInner {
+                code: ConnectCode::InvalidArgument,
+                grdr_code: crate::connect_error::CODE_API_BAD_REQUEST.into(),
+                reason: "WEBHOOK_ALGORITHM_IMMUTABLE".into(),
+                class: ErrorClass::Validation,
+                message: "The signing algorithm of an endpoint cannot change.".into(),
+                fix: "Create a new endpoint with the algorithm you need.".into(),
+                metadata: BTreeMap::new(),
+            }));
+        }
+        if let Some(url) = req.url {
+            ep.url = url;
+        }
+        if let Some(topics) = req.topics {
+            ep.topics = topics;
+        }
+        self.store(&mut ep)?;
+        Ok(to_public_endpoint(&ep))
+    }
+
+    pub async fn delete_endpoint(
+        &self,
+        tenant_id: &str,
+        id: &str,
+        expected_version: Option<u64>,
+    ) -> Result<(), ApiError> {
+        let _gate = self.kv.lock().await;
+        let ep = self.load(tenant_id, id)?;
+        check_expected_version(expected_version, ep.version)?;
+        self.kv.delete(NS_ENDPOINTS, &endpoint_key(tenant_id, id))?;
         Ok(())
     }
 
@@ -241,38 +426,29 @@ impl WebhookStore {
         &self,
         tenant_id: &str,
         id: &str,
+        expected_version: Option<u64>,
     ) -> Result<(PublicWebhookEndpoint, Option<String>), ApiError> {
-        let mut guard = self.inner.write().await;
-        let ep = guard
-            .endpoints
-            .get_mut(id)
-            .filter(|e| e.tenant_id == tenant_id)
-            .ok_or_else(|| not_found_endpoint(id))?;
+        let _gate = self.kv.lock().await;
+        let mut ep = self.load(tenant_id, id)?;
+        check_expected_version(expected_version, ep.version)?;
         let (next_primary, next_secret) = generate_signing_material(ep.signing_algorithm)?;
         let mut old = ep.primary.clone();
-        old.expires_at_unix = Some(
-            Timestamp::now()
-                .as_second()
-                .saturating_add(rest_limits().idempotency_ttl_secs),
-        );
+        let grace = i64::try_from(self.limits.server.rest.idempotency_ttl_secs).unwrap_or(i64::MAX);
+        old.expires_at_unix = Some(Timestamp::now().as_second().saturating_add(grace));
         ep.previous = Some(old);
         ep.primary = next_primary;
-        ep.updated_at = Timestamp::now().to_string();
-        Ok((to_public_endpoint(ep), next_secret))
+        self.store(&mut ep)?;
+        Ok((to_public_endpoint(&ep), next_secret))
     }
 
+    /// Builds the fixed, server-authored test delivery. The caller chooses nothing but the
+    /// endpoint: the body is always marked `test: true`.
     pub async fn prepare_signed_test_delivery(
         &self,
         tenant_id: &str,
         id: &str,
-        req: SendTestWebhookRequest,
     ) -> Result<(String, SignedWebhookHeaders), ApiError> {
-        let mut guard = self.inner.write().await;
-        let ep = guard
-            .endpoints
-            .get_mut(id)
-            .filter(|e| e.tenant_id == tenant_id)
-            .ok_or_else(|| not_found_endpoint(id))?;
+        let ep = self.load(tenant_id, id)?;
         if ep.state == WebhookEndpointState::DisabledGone {
             return Err(ApiError::invalid_argument(
                 CODE_INVALID_INPUT,
@@ -281,34 +457,18 @@ impl WebhookStore {
                 "Create a new webhook endpoint.",
             ));
         }
-        let now = Timestamp::now();
-        let ts_unix = now.as_second();
+        let ts_unix = Timestamp::now().as_second();
         let msg_id = format!("msg_{}", Uuid::now_v7().simple());
-        let topic = req.topic.unwrap_or_else(|| "webhook.test".into());
-        let body_val = req.payload.unwrap_or_else(|| {
-            json!({
-                "id": msg_id,
-                "topic": topic,
-                "tenantId": tenant_id,
-                "test": true,
-            })
-        });
-        let body = serde_json::to_vec(&body_val).unwrap_or_else(|_| b"{}".to_vec());
-        let envelope = ExportEnvelope {
-            grdr_export: "1.0".into(),
-            stream: ExportStream::Events,
-            record_id: msg_id.clone(),
-            revision: 1,
-            dedup_key: msg_id.clone(),
-            emitted_at: now,
-            organisation: tenant_id.to_owned(),
-            replay: false,
-            record: body_val,
-        };
-        let _ = ep.outbox.enqueue(envelope, now);
-        let signature = sign_webhook_header(ep, &msg_id, ts_unix, &body);
+        let body = serde_json::to_vec(&json!({
+            "id": msg_id,
+            "topic": TEST_TOPIC,
+            "tenantId": tenant_id,
+            "test": true,
+        }))
+        .map_err(|e| corrupt(&format!("Webhook test payload is not serialisable: {e}")))?;
+        let signature = sign_webhook_header(&ep, &msg_id, ts_unix, &body);
         Ok((
-            ep.url.clone(),
+            ep.url,
             SignedWebhookHeaders {
                 webhook_id: msg_id,
                 webhook_timestamp: ts_unix,
@@ -318,105 +478,22 @@ impl WebhookStore {
         ))
     }
 
+    /// Records the outcome of a delivery attempt on the endpoint: a 2xx re-activates it and a
+    /// 410 Gone disables it for good.
     pub async fn record_delivery_status(
         &self,
         tenant_id: &str,
         endpoint_id: &str,
-        msg_id: &str,
         http_status: Option<u16>,
-        err_msg: Option<&str>,
-    ) -> Option<WebhookEndpointState> {
-        let now = Timestamp::now();
-        let mut guard = self.inner.write().await;
-        let ep = guard
-            .endpoints
-            .get_mut(endpoint_id)
-            .filter(|e| e.tenant_id == tenant_id)?;
+    ) -> Result<WebhookEndpointState, ApiError> {
+        let _gate = self.kv.lock().await;
+        let mut ep = self.load(tenant_id, endpoint_id)?;
         match http_status {
-            Some(code) if (200..300).contains(&code) => {
-                let _ = ep
-                    .outbox
-                    .record_delivery(msg_id, DeliveryOutcome::Success, now);
-                ep.state = WebhookEndpointState::Active;
-            }
-            Some(410) => {
-                let _ = ep.outbox.record_delivery(
-                    msg_id,
-                    DeliveryOutcome::NonRetryableFailure {
-                        status_code: 410,
-                        reason: "endpoint returned 410 Gone".into(),
-                    },
-                    now,
-                );
-                ep.state = WebhookEndpointState::DisabledGone;
-            }
-            Some(code) => {
-                let _ = ep.outbox.record_delivery(
-                    msg_id,
-                    DeliveryOutcome::RetryableFailure {
-                        retry_after_secs: None,
-                        reason: format!("HTTP {code}"),
-                    },
-                    now,
-                );
-            }
-            None => {
-                let _ = ep.outbox.record_delivery(
-                    msg_id,
-                    DeliveryOutcome::RetryableFailure {
-                        retry_after_secs: None,
-                        reason: err_msg.unwrap_or("transport failure").to_owned(),
-                    },
-                    now,
-                );
-            }
+            Some(code) if (200..300).contains(&code) => ep.state = WebhookEndpointState::Active,
+            Some(410) => ep.state = WebhookEndpointState::DisabledGone,
+            _ => {}
         }
-        ep.updated_at = now.to_string();
-        Some(ep.state)
-    }
-
-    pub async fn append_change_event(&self, tenant_id: &str, topic: &str, payload: Value) {
-        let max_feed = rest_limits().max_store_items.max(1);
-        let mut guard = self.inner.write().await;
-        if guard.change_feed.len() >= max_feed {
-            let overflow = guard
-                .change_feed
-                .len()
-                .saturating_sub(max_feed)
-                .saturating_add(1);
-            guard.change_feed.drain(..overflow);
-        }
-        guard.next_seq = guard.next_seq.saturating_add(1);
-        let seq = guard.next_seq;
-        guard.change_feed.push(ChangeFeedEntry {
-            seq,
-            id: format!("chg_evt_{seq}"),
-            topic: topic.to_owned(),
-            tenant_id: tenant_id.to_owned(),
-            timestamp: Timestamp::now().to_string(),
-            payload,
-        });
-    }
-
-    pub async fn read_change_feed(
-        &self,
-        tenant_id: &str,
-        after_seq: u64,
-        limit: usize,
-    ) -> (Vec<ChangeFeedEntry>, String) {
-        let cap = limit.clamp(1, 200);
-        let guard = self.inner.read().await;
-        let items: Vec<ChangeFeedEntry> = guard
-            .change_feed
-            .iter()
-            .filter(|e| e.tenant_id == tenant_id && e.seq > after_seq)
-            .take(cap)
-            .cloned()
-            .collect();
-        let next_cursor = items
-            .last()
-            .map(|e| e.seq.to_string())
-            .unwrap_or_else(|| after_seq.to_string());
-        (items, next_cursor)
+        self.store(&mut ep)?;
+        Ok(ep.state)
     }
 }

@@ -12,37 +12,30 @@ use uuid::Uuid;
 
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 
+use super::diff_classify::{classify_rule_delta, locked_rule_unchanged, mode_rank};
+use super::pack_edit::{
+    delete_rule_from_packs, index_pack_rules, replace_pack, set_rule_mode, upsert_rule_into_packs,
+};
 use super::simulate::index_all_rules;
 use super::types::{DiffEffect, PolicyChangeOp, PolicyDiffEntry, PolicyDiffSummary};
 
 const HASH_DOMAIN: &str = "grdr-gitops-effective-hash-v1";
 const RESERVED_BASE_PACK: &str = "grdr.base";
 
-fn mode_rank(mode: Mode) -> u8 {
-    match mode {
-        Mode::Off => 0,
-        Mode::Watch => 1,
-        Mode::Ask => 2,
-        Mode::Block => 3,
-    }
-}
-
-fn grade_rank(grade: ApprovalGrade) -> u8 {
-    match grade {
-        ApprovalGrade::G0 => 0,
-        ApprovalGrade::G1 => 1,
-        ApprovalGrade::G2 => 2,
-        ApprovalGrade::G3 => 3,
-    }
-}
-
 pub fn is_reserved_base_pack(pack_id: &str) -> bool {
     pack_id.trim().eq_ignore_ascii_case(RESERVED_BASE_PACK)
 }
 
-pub fn compute_effective_hash(packs: &[PolicyPack]) -> String {
-    let encoded = serde_json::to_vec(packs).unwrap_or_default();
-    domain_sha256_hex(HASH_DOMAIN, &encoded)
+pub fn compute_effective_hash(packs: &[PolicyPack]) -> Result<String, ApiError> {
+    let encoded = serde_json::to_vec(packs).map_err(|e| {
+        ApiError::invalid_argument(
+            CODE_INVALID_INPUT,
+            "PACKS_NOT_SERIALISABLE",
+            format!("Policy packs could not be serialised for hashing: {e}"),
+            "Report this to the operator; the stored packs are malformed.",
+        )
+    })?;
+    Ok(domain_sha256_hex(HASH_DOMAIN, &encoded))
 }
 
 pub fn validate_candidate_rule(pack_id: &str, rule: &PolicyRule) -> Result<(), String> {
@@ -77,7 +70,7 @@ pub fn compute_policy_diff(
         }));
     }
 
-    let before_hash = compute_effective_hash(current_packs);
+    let before_hash = compute_effective_hash(current_packs)?;
     let mut next_packs = current_packs.to_vec();
     let mut check_errors = Vec::new();
     let mut entries = Vec::new();
@@ -361,7 +354,7 @@ pub fn compute_policy_diff(
         }
     }
 
-    let after_hash = compute_effective_hash(&next_packs);
+    let after_hash = compute_effective_hash(&next_packs)?;
     let summary_effect = if is_widening {
         DiffEffect::Widening
     } else if entries.iter().any(|e| e.effect == DiffEffect::Narrowing) {
@@ -382,123 +375,4 @@ pub fn compute_policy_diff(
         next_packs,
         check_errors,
     ))
-}
-
-fn classify_rule_delta(prev: &PolicyRule, next: &PolicyRule) -> (DiffEffect, bool, Option<String>) {
-    let prev_effective = if prev.enabled {
-        mode_rank(prev.mode)
-    } else {
-        0
-    };
-    let next_effective = if next.enabled {
-        mode_rank(next.mode)
-    } else {
-        0
-    };
-    let cedar_changed = prev.cedar != next.cedar;
-    let matcher_changed = prev.matcher != next.matcher;
-    let grade_weakened = grade_rank(next.min_grade) < grade_rank(prev.min_grade);
-    let promo = next_effective > prev_effective && matches!(next.mode, Mode::Ask | Mode::Block);
-
-    if next_effective < prev_effective {
-        return (
-            DiffEffect::Widening,
-            false,
-            Some(format!(
-                "Rule {} weakened from {:?} (enabled={}) to {:?} (enabled={})",
-                next.id, prev.mode, prev.enabled, next.mode, next.enabled
-            )),
-        );
-    }
-    if grade_weakened {
-        return (
-            DiffEffect::Widening,
-            promo,
-            Some(format!(
-                "Rule {} approval grade weakened from {:?} to {:?}",
-                next.id, prev.min_grade, next.min_grade
-            )),
-        );
-    }
-    if cedar_changed || matcher_changed {
-        return (
-            DiffEffect::Widening,
-            promo,
-            Some(format!(
-                "Rule {} predicate or Cedar source modified",
-                next.id
-            )),
-        );
-    }
-    if next_effective > prev_effective {
-        (DiffEffect::Narrowing, promo, None)
-    } else {
-        (DiffEffect::Neutral, false, None)
-    }
-}
-
-pub fn locked_rule_unchanged(prev: &PolicyRule, next: &PolicyRule) -> bool {
-    prev.mode == next.mode
-        && prev.min_grade == next.min_grade
-        && prev.enabled == next.enabled
-        && prev.locked == next.locked
-        && prev.matcher == next.matcher
-        && prev.cedar == next.cedar
-}
-
-fn index_pack_rules(packs: &[PolicyPack], pack_id: &str) -> BTreeMap<String, PolicyRule> {
-    let mut map = BTreeMap::new();
-    for pack in packs {
-        if pack.id == pack_id {
-            for rule in &pack.rules {
-                map.insert(rule.id.clone(), rule.clone());
-            }
-        }
-    }
-    map
-}
-
-fn upsert_rule_into_packs(packs: &mut Vec<PolicyPack>, pack_id: &str, rule: PolicyRule) {
-    if let Some(pack) = packs.iter_mut().find(|p| p.id == pack_id) {
-        if let Some(slot) = pack.rules.iter_mut().find(|r| r.id == rule.id) {
-            *slot = rule;
-        } else {
-            pack.rules.push(rule);
-        }
-        return;
-    }
-    packs.push(PolicyPack {
-        id: pack_id.to_owned(),
-        name: pack_id.to_owned(),
-        description: "GitOps managed policy pack".into(),
-        version: "1.0.0".into(),
-        channel: "gitops".into(),
-        rules: vec![rule],
-        key_id: None,
-        signature: None,
-    });
-}
-
-fn set_rule_mode(packs: &mut [PolicyPack], rule_id: &str, mode: Mode) {
-    for pack in packs {
-        for rule in &mut pack.rules {
-            if rule.id == rule_id {
-                rule.mode = mode;
-            }
-        }
-    }
-}
-
-fn delete_rule_from_packs(packs: &mut [PolicyPack], rule_id: &str) {
-    for pack in packs {
-        pack.rules.retain(|r| r.id != rule_id);
-    }
-}
-
-fn replace_pack(packs: &mut Vec<PolicyPack>, replacement: PolicyPack) {
-    if let Some(slot) = packs.iter_mut().find(|p| p.id == replacement.id) {
-        *slot = replacement;
-    } else {
-        packs.push(replacement);
-    }
 }

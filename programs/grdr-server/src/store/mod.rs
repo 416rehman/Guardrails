@@ -5,6 +5,7 @@ mod adapters;
 mod browser;
 mod connect;
 mod connect_mdm;
+pub(crate) mod kv;
 mod lake_ops;
 mod overview;
 mod persistence;
@@ -111,11 +112,10 @@ use grdr_model::{
     DeploymentKey, Device, Finding, Grant, IntegrationEntry, KillSwitchState, LiveEvent,
     OrgPrivacyConfig, OtlpFanoutConfig, PolicyPack, SigningKeypairExt as _, StorageMode, Verdict,
 };
-use grdr_ports::ProfileKind;
+use grdr_ports::{ErasureReceipt, ProfileKind};
 #[cfg(test)]
 use grdr_ports::{
-    ErasureReceipt, LakeCompactionResult, LakeFlushResult, LakeManifest, LakeQueryIr,
-    LakeQueryResult,
+    LakeCompactionResult, LakeFlushResult, LakeManifest, LakeQueryIr, LakeQueryResult,
 };
 use grdr_proto::common::CollectionKind;
 
@@ -177,6 +177,8 @@ pub struct AppState {
     pub page_key: AeadKey,
     pub revisions: Arc<RevisionTable>,
     pub(crate) live_tickets: Arc<Mutex<BTreeMap<String, LiveStreamTicket>>>,
+    pub limits: Arc<grdr_schema::limits::LimitsConfig>,
+    pub kv: kv::DurableKv,
 }
 
 impl StorageBackend {
@@ -433,7 +435,17 @@ impl AppState {
 
         let page_key = signing_key.derive_aead_key("aip158.page_token");
         let (live_tx, _) = broadcast::channel(256);
+        let limits = grdr_schema::limits::load_embedded_limits().map_err(|e| {
+            CodedError::new(
+                CODE_STORE_IO,
+                format!("Embedded operational limits failed to load: {e}"),
+                "Restore contracts/limits.toml.",
+            )
+        })?;
+        let kv = kv::DurableKv::new(storage.clone())?;
         Ok(Self {
+            limits: Arc::new(limits),
+            kv,
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,
@@ -544,7 +556,6 @@ impl AppState {
         store.query_lake(query)
     }
 
-    #[cfg(test)]
     pub(crate) fn erase_lake_session(
         &self,
         root_session_id: &str,

@@ -1,130 +1,296 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
+#![deny(clippy::arithmetic_side_effects)]
 
-use std::io::{BufRead, BufReader, Write};
+#[cfg(test)]
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::time::Duration;
 
-use jiff::Timestamp;
-use uuid::Uuid;
-
-use grdr_core::policy;
+use grdr_core::policy::{ReceiptDigestInput, compute_receipt_digest};
+#[cfg(test)]
 use grdr_llm_proto::{
     McpRequestKind, build_jsonrpc_denial, build_mcp_target, parse_mcp_jsonrpc_line,
 };
-use grdr_model::{
-    ActionAttempt, ActionClass, ControlPoint, DecideInput, DecisionReceipt, KillSwitchState,
-    Verdict,
+#[cfg(test)]
+use grdr_model::ControlPoint;
+use grdr_model::{ActionAttempt, ActionClass, DecisionReceipt, Mode, Verdict};
+use grdr_peer_os::fs_open::{
+    OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_dir, open_nofollow_file,
+    verify_open_dir_trust, verify_open_file_trust,
 };
+use grdr_wire::messages::{DecideVerdictFrame, WireActionClass, WireVerdict};
+use grdr_wire::peer_auth::Profile;
+use jiff::Timestamp;
+use uuid::Uuid;
+
+use crate::status::sanitize_endpoint_override;
+
+const SAFE_PROXY_ENV_KEYS: &[&str] = &[
+    "PATH",
+    "SYSTEMROOT",
+    "COMSPEC",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "HOME",
+    "USERPROFILE",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "XDG_RUNTIME_DIR",
+    "LANG",
+    "TERM",
+    "RUST_LOG",
+];
 
 pub fn evaluate_via_daemon_or_offline(
     attempt: &ActionAttempt,
-    daemon_url: &str,
-) -> (DecisionReceipt, &'static str) {
-    let url = format!("{}/local/v1/decide", daemon_url.trim_end_matches('/'));
-    let payload = DecideInput {
-        session_id: Some(attempt.session_id.clone()),
-        device_id: Some(attempt.device_id.clone()),
-        device_name: Some(attempt.device_name.clone()),
-        agent_name: attempt.agent_name.clone(),
-        action_class: attempt.action_class,
-        control_point: Some(attempt.control_point),
-        target: attempt.target.clone(),
-        summary: Some(attempt.summary.clone()),
-    };
-
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_millis(250))
-        .build();
-
-    if let Ok(client) = client
-        && let Ok(resp) = client.post(&url).json(&payload).send()
-        && resp.status().is_success()
-        && let Ok(parsed) = resp.json::<DecisionReceipt>()
-    {
-        return (parsed, "daemon");
-    }
-
-    let packs = vec![policy::essentials_pack()];
-    (
-        policy::evaluate(
-            attempt,
-            &packs,
-            &[],
-            &KillSwitchState::Inactive,
-            attempt.timestamp,
-        ),
-        "offline-essentials",
-    )
+    daemon_override: &str,
+) -> Result<(DecisionReceipt, &'static str), String> {
+    crate::check::evaluate_via_daemon_or_offline(attempt, daemon_override)
 }
 
 pub fn run_mcp_proxy(
     server_name: &str,
     agent: &str,
     session_id: &str,
-    daemon_url: &str,
+    requested_profile: Option<Profile>,
+    endpoint_override: Option<&str>,
     command: &[String],
 ) -> ExitCode {
-    let Some((program, args)) = command.split_first() else {
-        eprintln!("GRDR-CLI-0002: mcp-proxy requires a child MCP server command.");
-        return ExitCode::FAILURE;
-    };
-
-    let mut child = match Command::new(program)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(err) => {
-            eprintln!("Failed starting MCP server `{program}`: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
-
-    let Some(child_stdin) = child.stdin.take() else {
-        let _ = child.kill();
-        return ExitCode::FAILURE;
-    };
-    let Some(child_stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        return ExitCode::FAILURE;
-    };
-
-    let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    let result = proxy_mcp_stream(
-        BufReader::new(stdin.lock()),
-        stdout.lock(),
-        child_stdin,
-        BufReader::new(child_stdout),
+    run_mcp_proxy_with_host_profile(
         server_name,
         agent,
         session_id,
-        |attempt| evaluate_via_daemon_or_offline(attempt, daemon_url).0,
-    );
+        requested_profile,
+        endpoint_override,
+        command,
+        crate::check::active_default_profile(),
+    )
+}
 
-    if let Err(err) = result {
-        eprintln!("MCP proxy stream error: {err}");
-        let _ = child.kill();
+pub fn run_mcp_proxy_with_host_profile(
+    server_name: &str,
+    agent: &str,
+    session_id: &str,
+    requested_profile: Option<Profile>,
+    endpoint_override: Option<&str>,
+    command: &[String],
+    host_default: Profile,
+) -> ExitCode {
+    let profile = match crate::check::resolve_requested_profile(requested_profile, host_default) {
+        Ok(p) => p,
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::from(4);
+        }
+    };
+    if command.is_empty() {
+        eprintln!("GRDR-CLI-0002: mcp-proxy requires a child MCP server command.");
         return ExitCode::FAILURE;
     }
+    let sanitized = match sanitize_endpoint_override(endpoint_override) {
+        Ok(val) => val,
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::from(2);
+        }
+    };
+    if profile == Profile::Protected && sanitized.is_some() {
+        eprintln!("GRDR-CLI-0002: Protected profile prohibits MCP proxy daemon overrides.");
+        return ExitCode::from(4);
+    }
 
-    match child.wait() {
+    let Some(mcp_bin) = resolve_trusted_grdr_mcp_bin(profile == Profile::Protected) else {
+        eprintln!("GRDR-CLI-0002: trusted `grdr-mcp` broker executable not found.");
+        return ExitCode::FAILURE;
+    };
+
+    let mut args = build_grdr_mcp_args(
+        server_name,
+        agent,
+        session_id,
+        profile,
+        sanitized.as_deref(),
+        command,
+    );
+    let _ = &args;
+    let mut cmd = Command::new(&mcp_bin);
+    cmd.env_clear();
+    for &key in SAFE_PROXY_ENV_KEYS {
+        if let Ok(val) = std::env::var(key)
+            && !val.is_empty()
+        {
+            cmd.env(key, val);
+        }
+    }
+    cmd.args(args.drain(..))
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    match cmd.status() {
         Ok(status) if status.success() => ExitCode::SUCCESS,
         Ok(status) => status
             .code()
             .and_then(|c| u8::try_from(c).ok())
             .map_or(ExitCode::FAILURE, ExitCode::from),
         Err(err) => {
-            eprintln!("Failed waiting on MCP child server: {err}");
+            eprintln!("GRDR-CLI-0002: failed starting `grdr-mcp` broker: {err}");
             ExitCode::FAILURE
         }
     }
 }
 
+fn build_grdr_mcp_args(
+    server_name: &str,
+    agent: &str,
+    session_id: &str,
+    profile: Profile,
+    endpoint_override: Option<&str>,
+    command: &[String],
+) -> Vec<String> {
+    let mut args = Vec::new();
+    if profile == Profile::Protected {
+        args.push("--protected".to_owned());
+    } else if let Some(ep) = endpoint_override {
+        args.push("--daemon-endpoint".to_owned());
+        args.push(ep.to_owned());
+    }
+    args.push("--server-name".to_owned());
+    args.push(server_name.to_owned());
+    args.push("--agent-name".to_owned());
+    args.push(agent.to_owned());
+    args.push("--session-id".to_owned());
+    args.push(session_id.to_owned());
+    args.push("stdio".to_owned());
+    args.push("--".to_owned());
+    args.extend(command.iter().cloned());
+    args
+}
+
+fn resolve_trusted_grdr_mcp_bin(protected: bool) -> Option<PathBuf> {
+    let bin_name = if cfg!(windows) {
+        "grdr-mcp.exe"
+    } else {
+        "grdr-mcp"
+    };
+    let exe = std::env::current_exe().ok()?;
+    let parent = exe.parent()?;
+    let sibling = parent.join(bin_name);
+    if sibling.is_file() && check_binary_trust(&sibling, protected) {
+        return Some(sibling);
+    }
+    None
+}
+
+fn check_binary_trust(path: &Path, protected: bool) -> bool {
+    if !path.is_absolute() || check_no_ancestor_symlinks(path).is_err() {
+        return false;
+    }
+    for anc in path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc.parent().is_none() {
+            continue;
+        }
+        let Ok(dir) = open_nofollow_dir(anc) else {
+            return false;
+        };
+        if verify_open_dir_trust(&dir, anc, protected).is_err() {
+            return false;
+        }
+    }
+    let Ok(file) = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0o600) else {
+        return false;
+    };
+    verify_open_file_trust(&file, protected).is_ok()
+}
+
+pub(crate) fn verdict_to_receipt(
+    attempt: &ActionAttempt,
+    frame: DecideVerdictFrame,
+    now: Timestamp,
+) -> DecisionReceipt {
+    let verdict = match WireVerdict::try_from(frame.verdict).unwrap_or(WireVerdict::Block) {
+        WireVerdict::Allow => Verdict::Allow,
+        WireVerdict::Ask => Verdict::StepUp,
+        WireVerdict::Block | WireVerdict::Unspecified => Verdict::Deny,
+    };
+    let rule = if frame.rule_id.is_empty() {
+        "daemon.policy"
+    } else {
+        &frame.rule_id
+    };
+    let reason = if frame.reason.is_empty() {
+        "daemon verdict"
+    } else {
+        &frame.reason
+    };
+    let next_step = match verdict {
+        Verdict::Allow => "",
+        Verdict::StepUp => "Step-up approval required",
+        _ => "Blocked by daemon policy",
+    };
+    let receipt_id = if frame.receipt_id.is_empty() {
+        format!("rcp_{}", Uuid::now_v7().simple())
+    } else {
+        frame.receipt_id
+    };
+    let digest = compute_receipt_digest(&ReceiptDigestInput {
+        attempt_id: &attempt.id,
+        session_id: &attempt.session_id,
+        agent_name: &attempt.agent_name,
+        action_class: attempt.action_class,
+        target: &attempt.target,
+        verdict,
+        rule_id: Some(rule),
+        decided_at: now,
+    });
+    DecisionReceipt {
+        receipt_id,
+        attempt_id: attempt.id.clone(),
+        session_id: attempt.session_id.clone(),
+        device_id: attempt.device_id.clone(),
+        agent_name: attempt.agent_name.clone(),
+        action_class: attempt.action_class,
+        control_point: attempt.control_point,
+        target: attempt.target.clone(),
+        verdict,
+        would_be: None,
+        rule_id: Some(rule.to_owned()),
+        pack_id: Some("grdr-daemon".to_owned()),
+        mode_applied: Some(Mode::Block),
+        grant_id: None,
+        reason: reason.to_owned(),
+        next_step: next_step.to_owned(),
+        receipt_digest: digest,
+        decided_at: now,
+        key_id: None,
+        signature: None,
+        signature_verified: None,
+    }
+}
+
+pub(crate) fn model_to_wire_action(class: ActionClass) -> WireActionClass {
+    match class {
+        ActionClass::Exec => WireActionClass::Exec,
+        ActionClass::FileRead => WireActionClass::FileRead,
+        ActionClass::FileWrite => WireActionClass::FileWrite,
+        ActionClass::FileDelete => WireActionClass::FileDelete,
+        ActionClass::NetConnect => WireActionClass::NetConnect,
+        ActionClass::NetRequest => WireActionClass::NetRequest,
+        ActionClass::LlmRequest => WireActionClass::LlmRequest,
+        ActionClass::McpConnect => WireActionClass::McpConnect,
+        ActionClass::McpCall => WireActionClass::McpCall,
+        ActionClass::CredUse => WireActionClass::CredUse,
+        ActionClass::AgentSpawn => WireActionClass::AgentSpawn,
+        ActionClass::ConfigChange => WireActionClass::ConfigChange,
+        ActionClass::Elevate => WireActionClass::Elevate,
+        ActionClass::UiAct => WireActionClass::UiAct,
+        ActionClass::DataFlow => WireActionClass::DataFlow,
+    }
+}
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn proxy_mcp_stream<R, W, SIn, SOut, E>(
     mut client_in: R,
@@ -229,9 +395,84 @@ mod tests {
     use super::*;
     use std::io::Cursor;
 
+    use grdr_core::policy;
     use grdr_llm_proto::JSONRPC_ERR_DENIED;
-    use grdr_model::{ApprovalGrade, Mode, PolicyPack, PolicyRule, RuleMatch};
+    use grdr_model::{ApprovalGrade, KillSwitchState, Mode, PolicyPack, PolicyRule, RuleMatch};
     use serde_json::Value;
+
+    #[test]
+    fn mcp_proxy_delegation_validates_protected_overrides_http_and_args() {
+        assert_eq!(
+            run_mcp_proxy(
+                "srv",
+                "claude",
+                "s1",
+                Some(Profile::User),
+                Some("http://127.0.0.1:8788"),
+                &["echo".into()]
+            ),
+            ExitCode::from(2)
+        );
+        assert_eq!(
+            run_mcp_proxy(
+                "srv",
+                "claude",
+                "s1",
+                Some(Profile::Protected),
+                Some("pipe-x"),
+                &["echo".into()]
+            ),
+            ExitCode::from(4)
+        );
+        assert_eq!(
+            run_mcp_proxy_with_host_profile(
+                "srv",
+                "claude",
+                "s1",
+                Some(Profile::User),
+                None,
+                &["echo".into()],
+                Profile::Protected,
+            ),
+            ExitCode::from(4)
+        );
+        assert_eq!(
+            run_mcp_proxy_with_host_profile(
+                "srv",
+                "claude",
+                "s1",
+                None,
+                Some("pipe-x"),
+                &["echo".into()],
+                Profile::Protected,
+            ),
+            ExitCode::from(4)
+        );
+        let args = build_grdr_mcp_args(
+            "github",
+            "claude-code",
+            "sess-1",
+            Profile::Protected,
+            None,
+            &["npx-srv".into(), "--flag".into()],
+        );
+        assert_eq!(
+            args,
+            vec![
+                "--protected",
+                "--server-name",
+                "github",
+                "--agent-name",
+                "claude-code",
+                "--session-id",
+                "sess-1",
+                "stdio",
+                "--",
+                "npx-srv",
+                "--flag",
+            ]
+        );
+    }
 
     #[test]
     fn mcp_proxy_blocks_denied_tools_call_and_relays_allowed_requests() {
@@ -314,5 +555,6 @@ mod tests {
         assert_eq!(client_lines[1]["error"]["code"], JSONRPC_ERR_DENIED);
         assert_eq!(client_lines[2]["id"], 3);
         assert!(client_lines[2]["result"].is_object());
+        assert!(!check_binary_trust(Path::new("relative-mcp"), false));
     }
 }

@@ -19,8 +19,9 @@ use grdr_update::{
 use grdr_wire::messages::{UpdaterCommandFrame, UpdaterEventFrame};
 use serde::Deserialize;
 
+use crate::confine::confine_path_under_root;
 use crate::error::UpdaterError;
-use crate::fs_safe::{confine_path_under_root, ensure_safe_dir, path_exists_nofollow};
+use crate::fs_safe::{ensure_safe_dir, path_exists_nofollow};
 use crate::handover::{DEFAULT_HANDOVER_WINDOW_MS, HandoverCoordinator, boot_mono_ms};
 use crate::p7_delta::enforce_p7_json_purity;
 use crate::slots::{SlotActivationManager, UpdateAuthority};

@@ -143,7 +143,7 @@ pub async fn execute_allowlisted_read_method(
                 .await
                 .into_iter()
                 .filter(|s| !is_self_lineage(auth, Some(&s.id), Some(&s.agent_name)))
-                .take(50)
+                .take(state.limits.server.rest.mcp_read_page_max)
                 .map(|s| sanitize_session_summary_for_mcp(&s))
                 .collect();
             Ok(json!({ "sessions": sessions }))

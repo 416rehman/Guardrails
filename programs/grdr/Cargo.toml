@@ -10,7 +10,13 @@ privilege = "untrusted"
 surface = "internal"
 renders = "person"
 
+[features]
+# Lets a test fix who the caller is. Only the test build of this package turns it on (the
+# dev-dependency below); no workflow, release or install command does.
+test-caller-override = []
+
 [dependencies]
+base64 = { workspace = true }
 clap = { workspace = true }
 grdr-agents = { workspace = true }
 grdr-blob = { workspace = true }
@@ -19,22 +25,37 @@ grdr-bus-nats = { workspace = true }
 grdr-comply = { workspace = true }
 grdr-core = { workspace = true }
 grdr-crypto = { workspace = true }
+grdr-ipc-os = { workspace = true }
 grdr-llm-proto = { workspace = true }
 grdr-model = { workspace = true }
+grdr-os-clock = { workspace = true }
 grdr-peer-os = { workspace = true }
 grdr-ports = { workspace = true }
 grdr-rel-postgres = { workspace = true }
 grdr-rel-sqlite = { workspace = true }
 grdr-sandbox-engine = { workspace = true }
+grdr-schema = { workspace = true }
+grdr-strings = { workspace = true }
 grdr-update = { workspace = true }
+grdr-wire = { workspace = true }
 jiff = { workspace = true }
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "charset"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "json", "charset"] }
 rusqlite = { workspace = true }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-pki-types = "1.16"
+rustls-platform-verifier = "0.7"
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+unicode-normalization = { workspace = true }
+url = { workspace = true }
 uuid = { workspace = true }
+webpki-root-certs = "1.0"
 zeroize = { workspace = true }
+
+[dev-dependencies]
+grdr = { path = ".", features = ["test-caller-override"] }
 
 [lints]
 workspace = true

@@ -10,9 +10,9 @@ use grdr_model::proto_conv::{
     verdict_to_proto,
 };
 use grdr_model::{ActionClass, BatchEventsInput, ControlPoint, DecideInput};
-use grdr_proto::api::verdict::{EvaluateRequest, IngestBatchRequest};
-use grdr_proto::common::CollectionKind;
-use serde::Deserialize;
+use grdr_proto::api::verdict::IngestBatchRequest;
+use grdr_proto::common::{ActionClass as ProtoActionClass, CollectionKind};
+use grdr_proto::serde_proto::ProtoEnumCodec;
 use serde_json::{Value, json};
 
 use crate::auth::AuthContext;
@@ -20,99 +20,82 @@ use crate::store::AppState;
 
 use super::super::gitops::api_error_json_response;
 use super::authz::{RestPolicy, authorize_rest};
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RestGuardRequest {
-    #[serde(default)]
-    pub session_id: Option<String>,
-    #[serde(default)]
-    pub device_id: Option<String>,
-    #[serde(default)]
-    pub device_name: Option<String>,
-    #[serde(alias = "agent_name")]
-    pub agent_name: String,
-    #[serde(alias = "action_class")]
-    pub action_class: Value,
-    #[serde(default, alias = "control_point")]
-    pub control_point: Option<Value>,
-    pub target: String,
-    #[serde(default)]
-    pub summary: Option<String>,
-}
+use super::json_scan::{JsonBounds, obj_strict_opt_str, parse_json_bytes};
 
 pub async fn post_guard(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-    Json(raw): Json<Value>,
+    body: axum::body::Bytes,
 ) -> Response {
     if let Err(err) = authorize_rest(&auth, RestPolicy::read("verdict:evaluate")) {
         return api_error_json_response(&err);
     }
-    if let Ok(proto_req) = serde_json::from_value::<EvaluateRequest>(raw.clone())
-        && let Some(action_class) = proto_to_action_class(proto_req.action_class)
+    let Ok(Value::Object(obj)) =
+        parse_json_bytes(&body, JsonBounds::request(&state.limits.server.rest))
+    else {
+        return bad_guard_request("Invalid /v1/guard request: expected JSON object");
+    };
+    let Some(action_val) = obj.get("actionClass").or_else(|| obj.get("action_class")) else {
+        return bad_action_class();
+    };
+    let proto_action = action_val
+        .as_i64()
+        .and_then(|n| i32::try_from(n).ok())
+        .and_then(proto_to_action_class);
+    let Some(action_class) = proto_action.or_else(|| parse_action_class(action_val)) else {
+        return bad_action_class();
+    };
+    let agent_name = match obj_strict_opt_str(&obj, "agentName", "agent_name") {
+        Ok(Some(name)) => name,
+        Ok(None) if proto_action.is_some() => String::new(),
+        Ok(None) => return bad_guard_request("Invalid /v1/guard request: missing agent_name"),
+        Err(msg) => return bad_guard_request(&msg),
+    };
+    let target = match obj_strict_opt_str(&obj, "target", "target") {
+        Ok(Some(t)) => t,
+        Ok(None) if proto_action.is_some() => String::new(),
+        Ok(None) => return bad_guard_request("Invalid /v1/guard request: missing target"),
+        Err(msg) => return bad_guard_request(&msg),
+    };
+    let control_point = match obj
+        .get("controlPoint")
+        .or_else(|| obj.get("control_point"))
+        .filter(|v| !v.is_null())
     {
-        return run_guard(
-            &state,
-            DecideInput {
-                session_id: proto_req.session_id,
-                device_id: proto_req.device_id,
-                device_name: proto_req.device_name,
-                agent_name: proto_req.agent_name,
-                action_class,
-                control_point: proto_req
-                    .control_point
-                    .and_then(proto_to_control_point)
-                    .or(Some(ControlPoint::Gateway)),
-                target: proto_req.target,
-                summary: proto_req.summary,
-            },
-        )
-        .await;
-    }
-
-    let req: RestGuardRequest = match serde_json::from_value(raw) {
-        Ok(r) => r,
-        Err(err) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({
-                    "code": "invalid_argument",
-                    "reason": "INVALID_GUARD_REQUEST",
-                    "message": format!("Invalid /v1/guard request: {err}"),
-                })),
-            )
-                .into_response();
-        }
+        Some(v) => match parse_control_point(v) {
+            Some(cp) => Some(cp),
+            None => return bad_guard_request("Invalid /v1/guard request: invalid control_point"),
+        },
+        None => Some(ControlPoint::Gateway),
     };
-    let Some(action_class) = parse_action_class(&req.action_class) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "code": "invalid_argument",
-                "reason": "INVALID_ACTION_CLASS",
-                "message": "Provide valid action_class string (e.g. exec, file.read, net.request).",
-            })),
-        )
-            .into_response();
+    let session_id = match obj_strict_opt_str(&obj, "sessionId", "session_id") {
+        Ok(v) => v,
+        Err(msg) => return bad_guard_request(&msg),
     };
-    let control_point = req
-        .control_point
-        .as_ref()
-        .and_then(parse_control_point)
-        .or(Some(ControlPoint::Gateway));
+    let device_id = match obj_strict_opt_str(&obj, "deviceId", "device_id") {
+        Ok(v) => v,
+        Err(msg) => return bad_guard_request(&msg),
+    };
+    let device_name = match obj_strict_opt_str(&obj, "deviceName", "device_name") {
+        Ok(v) => v,
+        Err(msg) => return bad_guard_request(&msg),
+    };
+    let summary = match obj_strict_opt_str(&obj, "summary", "summary") {
+        Ok(v) => v,
+        Err(msg) => return bad_guard_request(&msg),
+    };
 
     run_guard(
         &state,
         DecideInput {
-            session_id: req.session_id,
-            device_id: req.device_id,
-            device_name: req.device_name,
-            agent_name: req.agent_name,
+            session_id,
+            device_id,
+            device_name,
+            agent_name,
             action_class,
             control_point,
-            target: req.target,
-            summary: req.summary,
+            target,
+            summary,
         },
     )
     .await
@@ -126,7 +109,19 @@ pub async fn post_ingest(
     if let Err(err) = authorize_rest(&auth, RestPolicy::read("ingest:write")) {
         return api_error_json_response(&err);
     }
-    let mut attempts = Vec::with_capacity(req.attempts.len());
+    let max_events = state.limits.server.rest.max_batch_events;
+    if req.attempts.len().saturating_add(req.receipts.len()) > max_events {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "code": "invalid_argument",
+                "reason": "BATCH_TOO_LARGE",
+                "message": format!("Ingest batch exceeds max_batch_events ({max_events})"),
+            })),
+        )
+            .into_response();
+    }
+    let mut attempts = Vec::with_capacity(req.attempts.len().min(max_events));
     for a in req.attempts {
         match proto_to_attempt(a) {
             Ok(parsed) => attempts.push(parsed),
@@ -143,7 +138,7 @@ pub async fn post_ingest(
             }
         }
     }
-    let mut receipts = Vec::with_capacity(req.receipts.len());
+    let mut receipts = Vec::with_capacity(req.receipts.len().min(max_events));
     for r in req.receipts {
         match proto_to_receipt(r) {
             Ok(parsed) => receipts.push(parsed),
@@ -228,46 +223,61 @@ async fn run_guard(state: &AppState, input: DecideInput) -> Response {
     }
 }
 
+fn bad_guard_request(message: &str) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({
+            "code": "invalid_argument",
+            "reason": "INVALID_GUARD_REQUEST",
+            "message": message,
+        })),
+    )
+        .into_response()
+}
+
+fn bad_action_class() -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({
+            "code": "invalid_argument",
+            "reason": "INVALID_ACTION_CLASS",
+            "message": "Provide valid action_class string (e.g. exec, file.read, net.request).",
+        })),
+    )
+        .into_response()
+}
+
+fn normalize_enum_token(raw: &str) -> String {
+    raw.trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| !matches!(c, '_' | '.' | '-'))
+        .collect()
+}
+
 fn parse_action_class(val: &Value) -> Option<ActionClass> {
-    if let Ok(ac) = serde_json::from_value::<ActionClass>(val.clone()) {
-        return Some(ac);
+    if let Some(n) = val.as_i64().and_then(|v| i32::try_from(v).ok()) {
+        return proto_to_action_class(n);
     }
-    let s = val.as_str()?.trim().to_ascii_lowercase();
-    match s.as_str() {
-        "exec" | "action_class_exec" => Some(ActionClass::Exec),
-        "file.read" | "file_read" | "action_class_file_read" => Some(ActionClass::FileRead),
-        "file.write" | "file_write" | "action_class_file_write" => Some(ActionClass::FileWrite),
-        "file.delete" | "file_delete" | "action_class_file_delete" => Some(ActionClass::FileDelete),
-        "net.connect" | "net_connect" | "action_class_net_connect" => Some(ActionClass::NetConnect),
-        "net.request" | "net_request" | "action_class_net_request" => Some(ActionClass::NetRequest),
-        "llm.request" | "llm_request" | "action_class_llm_request" => Some(ActionClass::LlmRequest),
-        "mcp.connect" | "mcp_connect" | "action_class_mcp_connect" => Some(ActionClass::McpConnect),
-        "mcp.call" | "mcp_call" | "action_class_mcp_call" => Some(ActionClass::McpCall),
-        "cred.use" | "cred_use" | "action_class_cred_use" => Some(ActionClass::CredUse),
-        "agent.spawn" | "agent_spawn" | "action_class_agent_spawn" => Some(ActionClass::AgentSpawn),
-        "config.change" | "config_change" | "action_class_config_change" => {
-            Some(ActionClass::ConfigChange)
-        }
-        "elevate" | "action_class_elevate" => Some(ActionClass::Elevate),
-        "ui.act" | "ui_act" | "action_class_ui_act" => Some(ActionClass::UiAct),
-        "data.flow" | "data_flow" | "action_class_data_flow" => Some(ActionClass::DataFlow),
-        _ => None,
-    }
+    ProtoActionClass::from_proto_str(val.as_str()?).and_then(proto_to_action_class)
 }
 
 fn parse_control_point(val: &Value) -> Option<ControlPoint> {
-    if let Ok(cp) = serde_json::from_value::<ControlPoint>(val.clone()) {
-        return Some(cp);
+    if let Some(n) = val.as_i64().and_then(|v| i32::try_from(v).ok()) {
+        return proto_to_control_point(n);
     }
-    let s = val.as_str()?.trim().to_ascii_lowercase();
-    match s.as_str() {
-        "hook" | "control_point_hook" => Some(ControlPoint::Hook),
-        "mcp-broker" | "mcp_broker" | "control_point_mcp_broker" => Some(ControlPoint::McpBroker),
-        "proxy" | "control_point_proxy" => Some(ControlPoint::Proxy),
-        "sandbox" | "control_point_sandbox" => Some(ControlPoint::Sandbox),
-        "sensor" | "control_point_sensor" => Some(ControlPoint::Sensor),
-        "browser" | "control_point_browser" => Some(ControlPoint::Browser),
-        "gateway" | "control_point_gateway" => Some(ControlPoint::Gateway),
+    let normalized = normalize_enum_token(val.as_str()?);
+    let key = normalized
+        .strip_prefix("controlpoint")
+        .unwrap_or(&normalized);
+    match key {
+        "hook" => Some(ControlPoint::Hook),
+        "mcpbroker" => Some(ControlPoint::McpBroker),
+        "proxy" => Some(ControlPoint::Proxy),
+        "sandbox" => Some(ControlPoint::Sandbox),
+        "sensor" => Some(ControlPoint::Sensor),
+        "browser" => Some(ControlPoint::Browser),
+        "gateway" => Some(ControlPoint::Gateway),
         _ => None,
     }
 }

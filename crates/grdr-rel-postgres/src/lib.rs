@@ -12,6 +12,7 @@ pub mod migrations;
 pub mod pool;
 mod repos;
 mod repos_core;
+mod repos_kv;
 mod scram;
 mod store;
 mod tls;
@@ -31,6 +32,7 @@ pub use dialect::{
 pub use migrations::{MigrationPhase, POSTGRES_MIGRATIONS, PostgresMigration};
 pub use pool::{PgConnectionPool, PgPoolStats};
 pub use store::PostgresRelationalStore;
+pub use tls::tls_server_end_point_binding;
 pub use wire::{PostgresWireState, TransactionStatus, WireConnParams};
 
 #[cfg(test)]
@@ -81,6 +83,7 @@ mod tests {
     fn postgres_offline_passes_relational_port_contract() {
         let store = PostgresRelationalStore::open_offline().unwrap();
         grdr_ports_testkit::assert_relational_store_contract(&store).unwrap();
+        grdr_ports_testkit::assert_kv_conditional_write_race(&store).unwrap();
         assert_eq!(store.applied_migrations().unwrap().len(), 3);
     }
 

@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "adapters": [
+    {
+      "id": "grdr_guard_v1",
+      "display_name": "Guardrails Gateway Guard API v1",
+      "route_path": "/v1/guard",
+      "default_on_failure": "closed",
+      "visibility": "observed",
+      "control_strength": "scoped_boundary",
+      "tamper_grade": "admin",
+      "supports_authzen": false
+    },
+    {
+      "id": "authzen_evaluation_v1",
+      "display_name": "OpenID AuthZEN Evaluation API v1.0",
+      "route_path": "/access/v1/evaluation",
+      "default_on_failure": "closed",
+      "visibility": "observed",
+      "control_strength": "scoped_boundary",
+      "tamper_grade": "admin",
+      "supports_authzen": true
+    },
+    {
+      "id": "litellm_generic_guardrail",
+      "display_name": "LiteLLM Generic Guardrail API",
+      "route_path": "/beta/litellm_basic_guardrail_api",
+      "default_on_failure": "closed",
+      "visibility": "observed",
+      "control_strength": "scoped_boundary",
+      "tamper_grade": "user",
+      "supports_authzen": false
+    },
+    {
+      "id": "agentgateway_ext_mcp",
+      "display_name": "agentgateway ExtMCP / LLM Guardrail",
+      "route_path": "/v1/adapters/agentgateway",
+      "default_on_failure": "closed",
+      "visibility": "observed",
+      "control_strength": "scoped_boundary",
+      "tamper_grade": "admin",
+      "supports_authzen": false
+    },
+    {
+      "id": "agent_router_ext_proc",
+      "display_name": "Agent Router ext_authz / ext_proc",
+      "route_path": "/v1/adapters/agent-router",
+      "default_on_failure": "closed",
+      "visibility": "observed",
+      "control_strength": "scoped_boundary",
+      "tamper_grade": "admin",
+      "supports_authzen": false
+    },
+    {
+      "id": "kong_ai_proxy",
+      "display_name": "Kong AI Proxy Guardrail Adapter",
+      "route_path": "/v1/adapters/kong",
+      "default_on_failure": "closed",
+      "visibility": "observed",
+      "control_strength": "scoped_boundary",
+      "tamper_grade": "admin",
+      "supports_authzen": false
+    }
+  ],
+  "sensitive_sinks": [
+    {
+      "sink_kind": "a2a_send_message",
+      "method_names": [
+        "message/send",
+        "message/stream",
+        "SendMessage",
+        "SendStreamingMessage"
+      ],
+      "blocked_session_labels": [
+        "credential_accessed",
+        "secret_read",
+        "tainted_exfil_risk"
+      ],
+      "rule_id": "a2a.secret-read-sink-blocked"
+    }
+  ],
+  "host_bypass_forbidden_headers": [
+    "x-forwarded-host",
+    "x-original-url",
+    "x-rewrite-url",
+    "forwarded"
+  ],
+  "template_injection_tokens": [
+    "${",
+    "{{",
+    "<#",
+    "os.environ",
+    "master_key",
+    "proxy_master_key",
+    "config.general_settings"
+  ]
+}

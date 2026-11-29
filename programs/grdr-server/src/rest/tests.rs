@@ -17,11 +17,9 @@ use crate::store::{AppState, StorageBackend};
 
 use super::idempotency::{IdempotencyCache, IdempotencyLookup};
 use super::webhook_ssrf::validate_webhook_url;
-use super::webhooks::{
-    CreateWebhookEndpointRequest, SendTestWebhookRequest, WebhookSigningAlg, WebhookStore,
-};
+use super::webhooks::{CreateWebhookEndpointRequest, WebhookSigningAlg, WebhookStore};
 
-fn server_app() -> axum::Router {
+pub(super) fn server_app() -> axum::Router {
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
     routes::build_console_router_with_security(
         state,
@@ -29,7 +27,19 @@ fn server_app() -> axum::Router {
         ServerSecurityConfig {
             api_token: Some("rest-tok".into()),
             operator_token: Some("op-tok".into()),
-            step_up_token: Some("step-up".into()),
+            ..Default::default()
+        },
+    )
+}
+
+pub(super) fn operator_app() -> axum::Router {
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    routes::build_operator_router_with_security(
+        state,
+        None,
+        ServerSecurityConfig {
+            api_token: Some("rest-tok".into()),
+            operator_token: Some("op-tok".into()),
             ..Default::default()
         },
     )
@@ -128,12 +138,12 @@ async fn openapi_etag_conditional_get_guard_and_idempotency() {
     assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
 
     // Same key + same payload replays; different payload -> 422 IDEMPOTENCY_KEY_REUSED
-    let payload_a = serde_json::to_vec(&json!({ "name": "eng-sec" })).unwrap();
-    let payload_b = serde_json::to_vec(&json!({ "name": "other-team" })).unwrap();
+    let payload_a = serde_json::to_vec(&json!({ "label": "eng-sec", "wave": "w1", "installProfile": "standard", "maxUses": 5, "ttlDays": 7 })).unwrap();
+    let payload_b = serde_json::to_vec(&json!({ "label": "other-team", "wave": "w1", "installProfile": "standard", "maxUses": 5, "ttlDays": 7 })).unwrap();
     let r1 = app
         .clone()
         .oneshot(
-            Request::post("/v1/tenancy/groups")
+            Request::post("/v1/deployment-keys")
                 .header(header::AUTHORIZATION, "Bearer rest-tok")
                 .header("x-grdr-confirm", "confirmed")
                 .header("idempotency-key", "idem-grp-1")
@@ -148,7 +158,7 @@ async fn openapi_etag_conditional_get_guard_and_idempotency() {
     let r2 = app
         .clone()
         .oneshot(
-            Request::post("/v1/tenancy/groups")
+            Request::post("/v1/deployment-keys")
                 .header(header::AUTHORIZATION, "Bearer rest-tok")
                 .header("x-grdr-confirm", "confirmed")
                 .header("idempotency-key", "idem-grp-1")
@@ -164,7 +174,7 @@ async fn openapi_etag_conditional_get_guard_and_idempotency() {
     let r_conflict = app
         .clone()
         .oneshot(
-            Request::post("/v1/tenancy/groups")
+            Request::post("/v1/deployment-keys")
                 .header(header::AUTHORIZATION, "Bearer rest-tok")
                 .header("x-grdr-confirm", "confirmed")
                 .header("idempotency-key", "idem-grp-1")
@@ -212,7 +222,14 @@ async fn webhooks_block_ssrf_sign_v1_v1a_rotate_keys_and_handle_410_gone() {
     }
     assert!(validate_webhook_url("https://hooks.example.com/events").is_ok());
 
-    let store = WebhookStore::default();
+    let app_state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let store = WebhookStore::new(
+        app_state.kv.clone(),
+        app_state.limits.clone(),
+        app_state
+            .signing_key
+            .derive_aead_key("grdr.test.webhook.seal"),
+    );
     let (ep_ed, secret_ed) = store
         .create_endpoint(
             "org-1",
@@ -228,22 +245,22 @@ async fn webhooks_block_ssrf_sign_v1_v1a_rotate_keys_and_handle_410_gone() {
     assert!(ep_ed.public_key_b64.is_some());
 
     let (_, hdrs) = store
-        .prepare_signed_test_delivery("org-1", &ep_ed.id, SendTestWebhookRequest::default())
+        .prepare_signed_test_delivery("org-1", &ep_ed.id)
         .await
         .unwrap();
     assert!(hdrs.webhook_signature.starts_with("v1a,"));
 
     // Rotate key produces two space-separated v1a signatures during transition window.
-    store.rotate_key("org-1", &ep_ed.id).await.unwrap();
+    store.rotate_key("org-1", &ep_ed.id, None).await.unwrap();
     let (_, hdrs_rot) = store
-        .prepare_signed_test_delivery("org-1", &ep_ed.id, SendTestWebhookRequest::default())
+        .prepare_signed_test_delivery("org-1", &ep_ed.id)
         .await
         .unwrap();
     assert_eq!(hdrs_rot.webhook_signature.split_whitespace().count(), 2);
 
     // HTTP 410 Gone disables endpoint permanently.
     let next_state = store
-        .record_delivery_status("org-1", &ep_ed.id, &hdrs_rot.webhook_id, Some(410), None)
+        .record_delivery_status("org-1", &ep_ed.id, Some(410))
         .await
         .unwrap();
     assert_eq!(
@@ -252,7 +269,7 @@ async fn webhooks_block_ssrf_sign_v1_v1a_rotate_keys_and_handle_410_gone() {
     );
     assert!(
         store
-            .prepare_signed_test_delivery("org-1", &ep_ed.id, SendTestWebhookRequest::default())
+            .prepare_signed_test_delivery("org-1", &ep_ed.id)
             .await
             .is_err()
     );
@@ -273,7 +290,7 @@ async fn webhooks_block_ssrf_sign_v1_v1a_rotate_keys_and_handle_410_gone() {
         .decode(whsec.unwrap().strip_prefix("whsec_").unwrap())
         .unwrap();
     let (_, hmac_hdrs) = store
-        .prepare_signed_test_delivery("org-1", &ep_hmac.id, SendTestWebhookRequest::default())
+        .prepare_signed_test_delivery("org-1", &ep_hmac.id)
         .await
         .unwrap();
     let mut signed =
@@ -284,8 +301,13 @@ async fn webhooks_block_ssrf_sign_v1_v1a_rotate_keys_and_handle_410_gone() {
 
     // Cross-tenant isolation: org-2 cannot read, rotate, or delete org-1 endpoints.
     assert!(store.get_endpoint("org-2", &ep_hmac.id).await.is_err());
-    assert!(store.rotate_key("org-2", &ep_hmac.id).await.is_err());
-    assert!(store.delete_endpoint("org-2", &ep_hmac.id).await.is_err());
+    assert!(store.rotate_key("org-2", &ep_hmac.id, None).await.is_err());
+    assert!(
+        store
+            .delete_endpoint("org-2", &ep_hmac.id, None)
+            .await
+            .is_err()
+    );
     let _ = verify_bytes;
 }
 
@@ -313,6 +335,16 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
         },
     );
     principal_tokens.insert(
+        "op-writer".into(),
+        PrincipalIdentity {
+            principal_id: "op-writer".into(),
+            tenant_id: "operator-realm".into(),
+            plane: AuthPlane::Operator,
+            scopes: vec!["policy:write".into()],
+            assurance: ConfirmAssertion::ConfirmedIntent,
+        },
+    );
+    principal_tokens.insert(
         "agent-tok".into(),
         PrincipalIdentity {
             principal_id: "agent:triage".into(),
@@ -325,7 +357,6 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
     let security = ServerSecurityConfig {
         api_token: Some("rest-tok".into()),
         operator_token: Some("op-tok".into()),
-        step_up_token: Some("step-up".into()),
         principal_tokens,
         ..Default::default()
     };
@@ -335,25 +366,30 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
         routes::build_console_router_with_security(state.clone(), None, security.clone());
     let operator_app = routes::build_operator_router_with_security(state, None, security);
 
-    // D-70 isolation: /v1/operator/settings is absent from Console and isolated on Operator plane.
-    let console_op = console_app
+    // D-70 isolation: the GitOps lock is administered on the Operator plane only.
+    let console_put = console_app
         .clone()
         .oneshot(
-            Request::get("/v1/operator/settings")
+            Request::put("/v1/gitops-binding")
                 .header(header::AUTHORIZATION, "Bearer human-admin")
-                .body(Body::empty())
+                .header("x-grdr-confirm", "confirmed")
+                .header("idempotency-key", "idem-bind-console")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(b"{\"source\":\"none\"}".as_slice()))
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(console_op.status(), StatusCode::NOT_FOUND);
+    assert_eq!(console_put.status(), StatusCode::METHOD_NOT_ALLOWED);
 
     let op_with_console_tok = operator_app
         .clone()
         .oneshot(
-            Request::get("/v1/operator/settings")
+            Request::put("/v1/gitops-binding")
                 .header(header::AUTHORIZATION, "Bearer human-admin")
-                .body(Body::empty())
+                .header("idempotency-key", "idem-bind-wrongtok")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(b"{\"source\":\"none\"}".as_slice()))
                 .unwrap(),
         )
         .await
@@ -363,14 +399,12 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
     let op_ok = operator_app
         .clone()
         .oneshot(
-            Request::post("/v1/operator/settings")
-                .header(header::AUTHORIZATION, "Bearer op-tok")
+            Request::put("/v1/gitops-binding")
+                .header(header::AUTHORIZATION, "Bearer op-writer")
                 .header("x-grdr-confirm", "confirmed")
                 .header("idempotency-key", "idem-op-1")
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    serde_json::to_vec(&json!({ "name": "maintenance", "value": "on" })).unwrap(),
-                ))
+                .body(Body::from(b"{\"source\":\"none\"}".as_slice()))
                 .unwrap(),
         )
         .await
@@ -386,8 +420,8 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
         ),
         (
             "narrow-reader",
-            "/v1/provider/organisations",
-            json!({ "name": "org-x" }),
+            "/v1/webhook-endpoints",
+            json!({ "url": "https://hooks.example.com/e" }),
         ),
         ("agent-tok", "/v1/deployment-keys", json!({ "name": "k1" })),
         (
@@ -395,7 +429,6 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
             "/v1/webhook-endpoints",
             json!({ "url": "https://hooks.example.com/e" }),
         ),
-        ("agent-tok", "/v1/tenancy/groups", json!({ "name": "g1" })),
     ] {
         let resp = console_app
             .clone()
@@ -416,37 +449,6 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
             "expected 403 for {tok} on {path}"
         );
     }
-
-    // Resource catalog redacts secret fields.
-    let cred_resp = console_app
-        .clone()
-        .oneshot(
-            Request::post("/v1/tenancy/identity-providers")
-                .header(header::AUTHORIZATION, "Bearer human-admin")
-                .header("x-grdr-confirm", "confirmed")
-                .header("idempotency-key", "idem-idp-1")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    serde_json::to_vec(&json!({
-                        "name": "okta",
-                        "clientSecret": "super-secret-value",
-                        "nested": { "api_token": "tok-123" }
-                    }))
-                    .unwrap(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(cred_resp.status(), StatusCode::OK);
-    let cred_json: Value = serde_json::from_slice(
-        &axum::body::to_bytes(cred_resp.into_body(), usize::MAX)
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(cred_json["clientSecret"], "[REDACTED]");
-    assert_eq!(cred_json["nested"]["api_token"], "[REDACTED]");
 
     // New REST endpoints: /v1/ingest, /v1/browser-policies, PUT /v1/kill-switch, and quoted ETags.
     let bp_list = console_app
@@ -513,28 +515,248 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
     assert_eq!(packs_304.status(), StatusCode::NOT_MODIFIED);
 
     // IdempotencyCache preserves exact raw bytes & content-type for non-JSON responses.
-    let cache = IdempotencyCache::default();
+    let cache_state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let cache = IdempotencyCache::new(cache_state.kv.clone(), cache_state.limits.clone());
     let key = IdempotencyCache::composite_key("org-1", "alice", "POST", "/v1/export", "k-raw");
     assert!(matches!(
-        cache.begin(key.clone(), b"{}").await,
+        cache.begin("org-1", &key, b"{}").await,
         IdempotencyLookup::Miss
     ));
     cache
         .finish(
+            "org-1",
             &key,
             b"{}",
             200,
             Some("text/plain".into()),
-            b"line1\nline2".to_vec(),
+            b"line1
+line2",
         )
-        .await;
-    match cache.begin(key, b"{}").await {
+        .await
+        .unwrap();
+    match cache.begin("org-1", &key, b"{}").await {
         IdempotencyLookup::Replay {
             content_type, body, ..
         } => {
             assert_eq!(content_type.as_deref(), Some("text/plain"));
-            assert_eq!(body, b"line1\nline2");
+            assert_eq!(
+                body,
+                b"line1
+line2"
+            );
         }
         other => panic!("expected replay, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions() {
+    let mut principal_tokens = BTreeMap::new();
+    principal_tokens.insert(
+        "human-admin".into(),
+        PrincipalIdentity {
+            principal_id: "alice".into(),
+            tenant_id: "org-1".into(),
+            plane: AuthPlane::Console,
+            scopes: vec!["*".into()],
+            assurance: ConfirmAssertion::StepUpVerified,
+        },
+    );
+    let security = ServerSecurityConfig {
+        api_token: Some("rest-tok".into()),
+        principal_tokens,
+        ..Default::default()
+    };
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let over_batch = state.limits.server.rest.max_batch_events + 1;
+    let app = routes::build_console_router_with_security(state, None, security);
+
+    // 1. post_ingest rejects > max_batch_events.
+    let ingest_resp = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/ingest")
+                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .header("idempotency-key", "idem-ingest-over")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "device_id": "dev-1",
+                        "attempts": vec![json!({}); over_batch],
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ingest_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Invalid update_browser_policy, put_kill_switch, and webhook :send-test payloads rejected.
+    let bp_bad = app
+        .clone()
+        .oneshot(
+            Request::put("/v1/browser-policies/bp-1")
+                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .header("x-grdr-confirm", "confirmed")
+                .header("idempotency-key", "idem-bp-bad")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(b"{not-json".as_slice()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bp_bad.status(), StatusCode::BAD_REQUEST);
+
+    let ks_bad = app
+        .clone()
+        .oneshot(
+            Request::put("/v1/kill-switch")
+                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .header("x-grdr-confirm", "confirmed")
+                .header("idempotency-key", "idem-ks-bad")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(b"{not-json".as_slice()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ks_bad.status(), StatusCode::BAD_REQUEST);
+
+    let wh_create = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/webhook-endpoints")
+                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .header("x-grdr-confirm", "confirmed")
+                .header("idempotency-key", "idem-wh-create-1")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "url": "https://hooks.example.com/events",
+                        "topics": ["finding.opened"],
+                        "signingAlgorithm": "hmac_sha256"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wh_create.status(), StatusCode::OK);
+    let wh_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(wh_create.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let ep_id = wh_json["endpoint"]["id"].as_str().unwrap().to_owned();
+
+    let send_unkeyed = app
+        .clone()
+        .oneshot(
+            Request::post(format!("/v1/webhook-endpoints/{ep_id}:send-test"))
+                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .header("x-grdr-confirm", "confirmed")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(send_unkeyed.status(), StatusCode::BAD_REQUEST);
+
+    // 3. Valid /v1/rules/{id}:replay and :mode before GitOps lock.
+    let create_rule_resp = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/rules")
+                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .header("x-grdr-confirm", "confirmed")
+                .header("idempotency-key", "idem-rule-create-1")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "pack_id": "pack-essentials-slice0",
+                        "title": "REST test watch rule",
+                        "description": "Created in REST test",
+                        "mode": 2,
+                        "matcher": {
+                            "action_classes": [1],
+                            "target_prefixes": [],
+                            "target_contains": ["rest-boundary"],
+                            "agents": []
+                        },
+                        "reason_template": "REST test"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_rule_resp.status(), StatusCode::OK);
+    let rule_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(create_rule_resp.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let rule_id = rule_json["rule"]["id"].as_str().unwrap().to_owned();
+
+    let replay_resp = app
+        .clone()
+        .oneshot(
+            Request::post(format!("/v1/rules/{rule_id}:replay"))
+                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .header("idempotency-key", "idem-rule-replay-1")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "candidateMode": "block" })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replay_resp.status(), StatusCode::OK);
+
+    let mode_resp = app
+        .clone()
+        .oneshot(
+            Request::post(format!("/v1/rules/{rule_id}:mode"))
+                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .header("x-grdr-confirm", "confirmed")
+                .header("idempotency-key", "idem-rule-mode-1")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "mode": "ask" })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mode_resp.status(), StatusCode::OK);
+
+    // 4. The signed bundle export carries the next bundle version for the GitOps pipeline.
+    let bundle_resp = app
+        .oneshot(
+            Request::get("/v1/gitops-bundle")
+                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bundle_resp.status(), StatusCode::OK);
+    let bundle_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(bundle_resp.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(bundle_json["version"], 1);
+    assert!(
+        bundle_json["signatureB64"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
 }

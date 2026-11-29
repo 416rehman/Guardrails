@@ -5,7 +5,6 @@ use axum::Json;
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use grdr_model::proto_conv::{
@@ -15,10 +14,7 @@ use grdr_model::proto_conv::{
 use grdr_model::{
     CreateRuleInput, UpdateBrowserAppPolicyInput, UpdateRuleInput, UpdateRuleModeInput,
 };
-use grdr_proto::api::policy::{
-    CreateRuleRequest, ReplayRuleRequest, UpdateBrowserPolicyRequest, UpdateRuleModeRequest,
-    UpdateRuleRequest,
-};
+use grdr_proto::api::policy::{CreateRuleRequest, UpdateRuleRequest};
 use grdr_proto::common::CollectionKind;
 
 use crate::auth::AuthContext;
@@ -28,19 +24,7 @@ use crate::store::AppState;
 use super::super::gitops::{GitopsStore, api_error_json_response};
 use super::authz::{AssuranceRule, RestPolicy, authorize_rest};
 use super::collections::{etag_not_modified, with_etag};
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RestBrowserPolicyBody {
-    #[serde(default)]
-    pub mode: Option<Value>,
-    #[serde(default, alias = "block_file_uploads")]
-    pub block_file_uploads: Option<bool>,
-    #[serde(default, alias = "block_secret_paste")]
-    pub block_secret_paste: Option<bool>,
-    #[serde(default, alias = "managed_extension_only")]
-    pub managed_extension_only: Option<bool>,
-}
+use super::json_scan::{JsonBounds, obj_opt_bool, obj_strict_opt_bool, parse_json_bytes};
 
 pub async fn list_packs(
     State(state): State<AppState>,
@@ -79,7 +63,9 @@ pub async fn list_browser_policies(
         .iter()
         .map(browser_policy_to_proto)
         .collect();
-    Json(json!({ "policies": policies })).into_response()
+    let tag =
+        super::etag::source_etag(&state, &auth, super::endpoints::EtagSource::BrowserPolicies);
+    super::etag::with_tag(Json(json!({ "policies": policies })).into_response(), &tag)
 }
 
 pub async fn update_browser_policy(
@@ -87,7 +73,7 @@ pub async fn update_browser_policy(
     Extension(gitops): Extension<GitopsStore>,
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
-    Json(raw): Json<Value>,
+    body: axum::body::Bytes,
 ) -> Response {
     if let Err(err) = authorize_rest(
         &auth,
@@ -98,41 +84,38 @@ pub async fn update_browser_policy(
     if let Err(err) = gitops.require_unlocked_for_direct_write(&auth).await {
         return api_error_json_response(&err);
     }
-    let input = if let Ok(mut proto_req) =
-        serde_json::from_value::<UpdateBrowserPolicyRequest>(raw.clone())
-    {
-        if proto_req.id.is_empty() {
-            proto_req.id = id.clone();
-        }
-        UpdateBrowserAppPolicyInput {
-            mode: proto_req.mode.and_then(proto_to_mode),
-            block_file_uploads: proto_req.block_file_uploads,
-            block_secret_paste: proto_req.block_secret_paste,
-            managed_extension_only: proto_req.managed_extension_only,
-        }
-    } else {
-        let Ok(body) = serde_json::from_value::<RestBrowserPolicyBody>(raw) else {
-            return bad_arg("Invalid UpdateBrowserPolicy JSON");
+    let Ok(Value::Object(obj)) =
+        parse_json_bytes(&body, JsonBounds::request(&state.limits.server.rest))
+    else {
+        return bad_arg("Invalid UpdateBrowserPolicy JSON");
+    };
+    let mode = match obj.get("mode").filter(|v| !v.is_null()) {
+        Some(v) => match parse_mode_value(v) {
+            Some(m) => Some(m),
+            None => return bad_arg("Invalid browser policy mode"),
+        },
+        None => None,
+    };
+    let block_file_uploads =
+        match obj_strict_opt_bool(&obj, "blockFileUploads", "block_file_uploads") {
+            Ok(v) => v,
+            Err(msg) => return bad_arg(&msg),
         };
-        let mode = match body.mode {
-            Some(ref v) => match v.as_str().map(str::to_ascii_lowercase).as_deref() {
-                Some("off" | "mode_off") => Some(grdr_model::Mode::Off),
-                Some("watch" | "mode_watch") => Some(grdr_model::Mode::Watch),
-                Some("ask" | "mode_ask") => Some(grdr_model::Mode::Ask),
-                Some("block" | "mode_block") => Some(grdr_model::Mode::Block),
-                _ => v
-                    .as_i64()
-                    .and_then(|n| i32::try_from(n).ok())
-                    .and_then(proto_to_mode),
-            },
-            None => None,
+    let block_secret_paste =
+        match obj_strict_opt_bool(&obj, "blockSecretPaste", "block_secret_paste") {
+            Ok(v) => v,
+            Err(msg) => return bad_arg(&msg),
         };
-        UpdateBrowserAppPolicyInput {
-            mode,
-            block_file_uploads: body.block_file_uploads,
-            block_secret_paste: body.block_secret_paste,
-            managed_extension_only: body.managed_extension_only,
-        }
+    let managed_extension_only =
+        match obj_strict_opt_bool(&obj, "managedExtensionOnly", "managed_extension_only") {
+            Ok(v) => v,
+            Err(msg) => return bad_arg(&msg),
+        };
+    let input = UpdateBrowserAppPolicyInput {
+        mode,
+        block_file_uploads,
+        block_secret_paste,
+        managed_extension_only,
     };
     match state.update_browser_policy(&id, input).await {
         Ok(updated) => {
@@ -277,19 +260,22 @@ pub async fn rule_action(
             if let Err(err) = gitops.require_unlocked_for_direct_write(&auth).await {
                 return api_error_json_response(&err);
             }
-            let Ok(req) = serde_json::from_slice::<UpdateRuleModeRequest>(&body) else {
+            let Ok(Value::Object(obj)) =
+                parse_json_bytes(&body, JsonBounds::request(&state.limits.server.rest))
+            else {
                 return bad_arg("Invalid UpdateRuleModeRequest JSON");
             };
-            let Some(mode) = proto_to_mode(req.mode) else {
+            let Some(mode) = obj.get("mode").and_then(parse_mode_value) else {
                 return bad_arg("Invalid mode");
             };
+            let replay_confirmed = obj_opt_bool(&obj, "replayConfirmed", "replay_confirmed");
             match state
                 .update_rule_mode(
                     id,
                     UpdateRuleModeInput {
                         mode,
                         actor: Some(auth.principal_id),
-                        replay_confirmed: req.replay_confirmed,
+                        replay_confirmed,
                     },
                 )
                 .await
@@ -305,10 +291,16 @@ pub async fn rule_action(
             if let Err(err) = authorize_rest(&auth, RestPolicy::read("policy:read")) {
                 return api_error_json_response(&err);
             }
-            let Ok(req) = serde_json::from_slice::<ReplayRuleRequest>(&body) else {
+            let Ok(Value::Object(obj)) =
+                parse_json_bytes(&body, JsonBounds::request(&state.limits.server.rest))
+            else {
                 return bad_arg("Invalid ReplayRuleRequest JSON");
             };
-            let Some(candidate_mode) = proto_to_mode(req.candidate_mode) else {
+            let Some(candidate_mode) = obj
+                .get("candidateMode")
+                .or_else(|| obj.get("candidate_mode"))
+                .and_then(parse_mode_value)
+            else {
                 return bad_arg("Invalid candidate_mode");
             };
             match state.replay_rule(id, candidate_mode).await {
@@ -317,6 +309,19 @@ pub async fn rule_action(
             }
         }
         _ => (StatusCode::NOT_FOUND, Json(json!({ "code": "not_found" }))).into_response(),
+    }
+}
+
+fn parse_mode_value(val: &Value) -> Option<grdr_model::Mode> {
+    if let Some(n) = val.as_i64().and_then(|v| i32::try_from(v).ok()) {
+        return proto_to_mode(n);
+    }
+    match val.as_str()?.trim().to_ascii_lowercase().as_str() {
+        "off" | "mode_off" => Some(grdr_model::Mode::Off),
+        "watch" | "mode_watch" => Some(grdr_model::Mode::Watch),
+        "ask" | "mode_ask" => Some(grdr_model::Mode::Ask),
+        "block" | "mode_block" => Some(grdr_model::Mode::Block),
+        _ => None,
     }
 }
 

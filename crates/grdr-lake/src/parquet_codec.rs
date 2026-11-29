@@ -7,9 +7,10 @@ use grdr_model::CodedError;
 use grdr_ports::{LakeObservable, LakeRecord, RetentionClass};
 
 pub(crate) use crate::parquet_schema::{
-    LAKE_COLUMNS, LakeColKind, LakeColumnSpec, MAX_PARQUET_ROWS, ParquetColumnExtent,
-    decode_file_metadata, encode_file_metadata, parquet_err,
+    LAKE_COLUMNS, LakeColKind, LakeColumnSpec, ParquetColumnExtent, decode_file_metadata,
+    encode_file_metadata, parquet_err,
 };
+use crate::segment_bounds::SegmentBounds;
 use crate::thrift_compact::{CT_I32, CT_STRUCT, CompactReader, CompactWriter};
 
 pub(crate) const PARQUET_MAGIC_PAR1: &[u8; 4] = b"PAR1";
@@ -127,6 +128,7 @@ pub(crate) fn encode_standard_par1(
 #[cfg(test)]
 pub(crate) fn decode_par1_footer(
     bytes: &[u8],
+    bounds: &SegmentBounds,
 ) -> Result<crate::parquet_schema::DecodedParquetMeta, CodedError> {
     if bytes.len() < 12
         || bytes.get(..4) != Some(PARQUET_MAGIC_PAR1)
@@ -148,20 +150,24 @@ pub(crate) fn decode_par1_footer(
     let meta_slice = bytes
         .get(meta_start..len_start)
         .ok_or_else(|| parquet_err("corrupt PAR1 metadata slice"))?;
-    decode_file_metadata(meta_slice)
+    decode_file_metadata(meta_slice, bounds)
 }
 
 pub(crate) fn reconstruct_records(
     num_rows: usize,
     col_pages: &BTreeMap<String, Vec<u8>>,
+    bounds: &SegmentBounds,
 ) -> Result<Vec<LakeRecord>, CodedError> {
-    if num_rows > MAX_PARQUET_ROWS {
+    if num_rows > bounds.row_group_max_rows() {
         return Err(parquet_err("Parquet row count exceeds limit"));
     }
     let mut decoded = BTreeMap::new();
     for spec in LAKE_COLUMNS {
         if let Some(page_bytes) = col_pages.get(spec.name) {
-            decoded.insert(spec.name, decode_column_page(spec, num_rows, page_bytes)?);
+            decoded.insert(
+                spec.name,
+                decode_column_page(spec, num_rows, page_bytes, bounds)?,
+            );
         }
     }
 
@@ -236,6 +242,7 @@ fn decode_column_page(
     spec: &LakeColumnSpec,
     expected_rows: usize,
     page_bytes: &[u8],
+    bounds: &SegmentBounds,
 ) -> Result<DecodedColumnValues, CodedError> {
     let mut r = CompactReader::new(page_bytes);
     r.begin_struct();
@@ -282,7 +289,7 @@ fn decode_column_page(
     }
     r.end_struct();
 
-    if num_values != expected_rows || num_values > MAX_PARQUET_ROWS {
+    if num_values != expected_rows || num_values > bounds.row_group_max_rows() {
         return Err(parquet_err(
             "Parquet column page row count mismatch or exceeded limit",
         ));

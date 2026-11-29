@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+pub mod bearer;
+pub mod policy_parse;
 pub mod proposals;
 pub mod read_dispatch;
 pub mod secrecy;
@@ -11,24 +13,23 @@ mod tests;
 
 use axum::Json;
 use axum::Router;
-use axum::body::Body;
-use axum::extract::{Extension, Request, State};
+use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::middleware::{self, Next};
+use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::auth::{
-    AuthContext, AuthLayerState, AuthPlane, ServerSecurityConfig, require_console_auth,
-};
+use crate::auth::{AuthContext, AuthPlane, ServerSecurityConfig};
+use crate::federation::FederationState;
+use crate::routes::rest::json_scan::{JsonBounds, parse_json_bytes};
 use crate::store::AppState;
 
 use super::gitops::{GitopsStore, api_error_json_response};
 use super::rest::BrandInfo;
-use super::rest::limits::rest_limits;
 use super::rest::rate_limit::rate_limited_response;
+use bearer::{McpAuthState, require_mcp_bearer, unauthorized_challenge};
 use tools::{
     SCOPE_MCP_API_READ, SCOPE_MCP_PROPOSE, SCOPE_MCP_READ, execute_tool, has_scope,
     is_proposal_write_tool, list_tools_json, wrap_tool_result_mcp,
@@ -37,6 +38,10 @@ use tools::{
 pub use proposals::McpProposalStore;
 
 pub const MCP_PROTOCOL_VERSION: &str = "2026-07-28";
+pub const MCP_PATH: &str = "/mcp";
+/// RFC 9728 section 3.1 form for a resource with a path, so it never overlaps the issuer-level
+/// `/.well-known/oauth-protected-resource` served by the federation routes.
+pub const PROTECTED_RESOURCE_METADATA_PATH: &str = "/.well-known/oauth-protected-resource/mcp";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct JsonRpcRequest {
@@ -51,61 +56,40 @@ pub struct JsonRpcRequest {
 pub fn mcp_public_router() -> Router<AppState> {
     Router::new()
         .route(
-            "/.well-known/oauth-protected-resource",
+            PROTECTED_RESOURCE_METADATA_PATH,
             get(get_protected_resource_metadata),
         )
         .route("/mcp/register", post(reject_dynamic_client_registration))
 }
 
-pub fn mcp_router(auth_state: AuthLayerState) -> Router<AppState> {
-    let security = auth_state.security.clone();
+pub fn mcp_router(security: ServerSecurityConfig, federation: FederationState) -> Router<AppState> {
     Router::new()
         .route(
-            "/mcp",
+            MCP_PATH,
             post(handle_mcp_rpc)
                 .get(reject_stateless_stream)
                 .delete(reject_stateless_stream),
         )
         .route_layer(middleware::from_fn_with_state(
-            auth_state,
-            require_console_auth,
+            McpAuthState {
+                security,
+                federation,
+            },
+            require_mcp_bearer,
         ))
-        .route_layer(middleware::from_fn_with_state(
-            security,
-            mcp_www_authenticate_middleware,
-        ))
-}
-
-async fn mcp_www_authenticate_middleware(
-    State(security): State<ServerSecurityConfig>,
-    request: Request<Body>,
-    next: Next,
-) -> Response {
-    let brand = BrandInfo::embedded();
-    let origin = resolve_request_origin(request.headers(), Some(&security), &brand);
-    let mut response = next.run(request).await;
-    if response.status() == StatusCode::UNAUTHORIZED
-        && !response.headers().contains_key(header::WWW_AUTHENTICATE)
-    {
-        let challenge = format!(
-            r#"Bearer error="invalid_token", resource_metadata="{origin}/.well-known/oauth-protected-resource""#
-        );
-        if let Ok(hv) = HeaderValue::from_str(&challenge) {
-            response.headers_mut().insert(header::WWW_AUTHENTICATE, hv);
-        }
-    }
-    response
 }
 
 async fn get_protected_resource_metadata(
     security: Option<Extension<ServerSecurityConfig>>,
+    Extension(federation): Extension<FederationState>,
     headers: HeaderMap,
 ) -> Json<Value> {
     let brand = BrandInfo::embedded();
     let sec_ref = security.as_ref().map(|Extension(cfg)| cfg);
     let origin = resolve_request_origin(&headers, sec_ref, &brand);
     Json(json!({
-        "resource": format!("{origin}/mcp"),
+        "resource": format!("{origin}{MCP_PATH}"),
+        "authorization_servers": [federation.issuer_url().await],
         "resource_name": format!("{} MCP Server", brand.product_name),
         "scopes_supported": [SCOPE_MCP_READ, SCOPE_MCP_PROPOSE, SCOPE_MCP_API_READ],
         "bearer_methods_supported": ["header"],
@@ -159,9 +143,6 @@ async fn handle_mcp_rpc(
             "Operator plane credentials cannot access /mcp (D-70).",
         );
     }
-    if let Err(err_msg) = validate_mcp_audience(&headers, &req.params, sec_ref, &brand) {
-        return unauthorized_challenge(&origin, err_msg);
-    }
 
     if req.jsonrpc != "2.0" {
         return (
@@ -188,7 +169,7 @@ async fn handle_mcp_rpc(
         )
             .into_response();
         let challenge = format!(
-            r#"Bearer error="insufficient_scope", scope="mcp:read mcp:propose", resource_metadata="{origin}/.well-known/oauth-protected-resource""#
+            r#"Bearer error="insufficient_scope", scope="mcp:read mcp:propose", resource_metadata="{origin}{PROTECTED_RESOURCE_METADATA_PATH}""#
         );
         if let Ok(hv) = HeaderValue::from_str(&challenge) {
             resp.headers_mut().insert(header::WWW_AUTHENTICATE, hv);
@@ -243,9 +224,10 @@ async fn handle_mcp_rpc(
             let quota = proposals.check_tool_quota(&auth, is_prop).await;
             if !quota.allowed {
                 let win = if is_prop {
-                    rest_limits().mcp_propose_window_secs
+                    i64::try_from(state.limits.server.mcp.propose_window_secs).unwrap_or(i64::MAX)
                 } else {
-                    rest_limits().rate_limit_window_secs
+                    i64::try_from(state.limits.server.rest.rate_limit_window_secs)
+                        .unwrap_or(i64::MAX)
                 };
                 return rate_limited_response(&quota, win);
             }
@@ -264,7 +246,8 @@ async fn handle_mcp_rpc(
                 .into_response(),
                 Err(err) => {
                     let resp = api_error_json_response(&err);
-                    let msg = extract_api_error_message(resp).await;
+                    let bounds = JsonBounds::error_body(&state.limits.server.rest);
+                    let msg = extract_api_error_message(resp, bounds).await;
                     Json(json!({
                         "jsonrpc": "2.0",
                         "id": req.id,
@@ -286,7 +269,7 @@ async fn handle_mcp_rpc(
     }
 }
 
-fn canonical_mcp_origins(
+pub(crate) fn canonical_mcp_origins(
     security: Option<&ServerSecurityConfig>,
     brand: &BrandInfo,
 ) -> Vec<String> {
@@ -332,7 +315,7 @@ fn normalize_origin(raw: &str) -> Option<String> {
     Some(format!("{scheme}://{authority}"))
 }
 
-fn resolve_request_origin(
+pub(crate) fn resolve_request_origin(
     headers: &HeaderMap,
     security: Option<&ServerSecurityConfig>,
     brand: &BrandInfo,
@@ -361,66 +344,17 @@ fn resolve_request_origin(
         .unwrap_or_else(|| format!("https://{}", brand.domain))
 }
 
-fn validate_mcp_audience(
-    headers: &HeaderMap,
-    params: &Value,
-    security: Option<&ServerSecurityConfig>,
-    brand: &BrandInfo,
-) -> Result<(), &'static str> {
-    let candidate = headers
-        .get("x-grdr-token-audience")
-        .or_else(|| headers.get("x-oauth-audience"))
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .or_else(|| {
-            params
-                .get("audience")
-                .and_then(Value::as_str)
-                .map(str::trim)
-        });
-    let Some(aud) = candidate.filter(|s| !s.is_empty()) else {
-        return Ok(());
-    };
-    let clean = aud.trim_end_matches('/');
-    let matched = canonical_mcp_origins(security, brand)
-        .into_iter()
-        .any(|origin| clean.eq_ignore_ascii_case(&format!("{origin}/mcp")));
-    if matched {
-        Ok(())
-    } else {
-        Err("Token audience does not match this MCP resource (RFC 8707).")
-    }
-}
-
-fn unauthorized_challenge(origin: &str, msg: &str) -> Response {
-    let mut resp = (
-        StatusCode::UNAUTHORIZED,
-        Json(json!({
-            "error": "invalid_token",
-            "message": msg,
-        })),
-    )
-        .into_response();
-    let challenge = format!(
-        r#"Bearer error="invalid_token", resource_metadata="{origin}/.well-known/oauth-protected-resource""#
-    );
-    if let Ok(hv) = HeaderValue::from_str(&challenge) {
-        resp.headers_mut().insert(header::WWW_AUTHENTICATE, hv);
-    }
-    resp
-}
-
 fn has_any_mcp_scope(auth: &AuthContext) -> bool {
     has_scope(auth, SCOPE_MCP_READ)
         || has_scope(auth, SCOPE_MCP_PROPOSE)
         || has_scope(auth, SCOPE_MCP_API_READ)
 }
 
-async fn extract_api_error_message(resp: Response) -> String {
-    let Ok(bytes) = axum::body::to_bytes(resp.into_body(), 16_384).await else {
+async fn extract_api_error_message(resp: Response, bounds: JsonBounds) -> String {
+    let Ok(bytes) = axum::body::to_bytes(resp.into_body(), bounds.max_bytes).await else {
         return "MCP tool call failed.".into();
     };
-    serde_json::from_slice::<Value>(&bytes)
+    parse_json_bytes(&bytes, bounds)
         .ok()
         .and_then(|v| v.get("message").and_then(Value::as_str).map(str::to_owned))
         .unwrap_or_else(|| "MCP tool call failed.".into())

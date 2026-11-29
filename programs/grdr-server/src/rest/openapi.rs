@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use grdr_crypto::sha256_hex;
 use grdr_proto::common::{ALL_METHODS, SURFACES_AND_OPERATOR_METHODS};
 use grdr_proto::descriptor::load_embedded_descriptor_set;
+use grdr_schema::{brand_identity, load_embedded_brand_display};
 use serde_json::{Map, Value, json};
 
-use super::openapi_spec::{path_is_collection, rest_endpoint_specs};
+use crate::aip::pagination::PageBounds;
+use crate::store::AppState;
 
-pub const BRAND_TOML_RAW: &str = include_str!("../../../../contracts/interface/brand/brand.toml");
+use super::endpoints::{EndpointManifestError, EndpointPlane, EndpointSpec, rest_endpoints};
+use super::idempotency::idempotency_error_response;
 
 #[derive(Debug, Clone)]
 pub struct BrandInfo {
@@ -18,93 +22,97 @@ pub struct BrandInfo {
     pub short_name: String,
     pub namespace: String,
     pub domain: String,
-    pub copyright_holder: String,
 }
 
 impl BrandInfo {
     pub fn embedded() -> Self {
-        Self::from_toml(BRAND_TOML_RAW)
-    }
-
-    pub fn from_toml(raw: &str) -> Self {
+        let (product_name, short_name) = load_embedded_brand_display()
+            .map(|display| (display.product_name, display.short_name))
+            .unwrap_or_default();
+        let identity = brand_identity();
         Self {
-            product_name: toml_str(raw, "product_name"),
-            short_name: toml_str(raw, "short_name"),
-            namespace: toml_str(raw, "namespace"),
-            domain: toml_str(raw, "domain"),
-            copyright_holder: toml_str(raw, "copyright_holder"),
+            product_name,
+            short_name,
+            namespace: identity.namespace,
+            domain: identity.domain,
         }
     }
 }
 
-fn toml_str(raw: &str, key: &str) -> String {
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if let Some((lhs, rhs)) = trimmed.split_once('=')
-            && lhs.trim() == key
-            && let Some(inner) = rhs
-                .trim()
-                .strip_prefix('"')
-                .and_then(|v| v.strip_suffix('"'))
-        {
-            return inner.to_owned();
-        }
+fn operation_parameters(endpoint: &EndpointSpec, page: PageBounds) -> Vec<Value> {
+    let mut params: Vec<Value> = endpoint
+        .path_parameters()
+        .into_iter()
+        .map(|name| json!({ "name": name, "in": "path", "required": true, "schema": { "type": "string" } }))
+        .collect();
+    if endpoint.paginated {
+        params.extend([
+            json!({ "name": "page_size", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": page.max, "default": page.default } }),
+            json!({ "name": "page_token", "in": "query", "schema": { "type": "string" } }),
+            json!({ "name": "filter", "in": "query", "schema": { "type": "string" } }),
+            json!({ "name": "order_by", "in": "query", "schema": { "type": "string" } }),
+        ]);
     }
-    String::new()
+    if endpoint.idempotent {
+        params.push(json!({ "name": "Idempotency-Key", "in": "header", "required": true, "schema": { "type": "string", "format": "uuid" } }));
+    }
+    params
 }
 
-pub fn build_openapi_document() -> Value {
+fn operation_object(endpoint: &EndpointSpec, page: PageBounds) -> Value {
+    let mut op = Map::new();
+    op.insert("summary".into(), json!(endpoint.summary));
+    op.insert("operationId".into(), json!(endpoint.operation_id));
+    let params = operation_parameters(endpoint, page);
+    if !params.is_empty() {
+        op.insert("parameters".into(), Value::Array(params));
+    }
+    if let Some(items_field) = &endpoint.items_field {
+        op.insert("x-grdr-items-field".into(), json!(items_field));
+    }
+    if endpoint.paginated {
+        op.insert("x-grdr-paginated".into(), json!(true));
+    }
+    if endpoint.plane != EndpointPlane::Console {
+        op.insert(
+            "x-grdr-plane".into(),
+            json!(format!("{:?}", endpoint.plane).to_lowercase()),
+        );
+    }
+    if !endpoint.terraform.is_empty()
+        && let Ok(value) = serde_json::to_value(&endpoint.terraform)
+    {
+        op.insert("x-grdr-terraform".into(), value);
+    }
+    if endpoint.agent_runtime {
+        op.insert("x-grdr-agent-runtime".into(), json!(true));
+    }
+    op.insert(
+        "responses".into(),
+        json!({
+            "200": { "description": "Success", "content": { "application/json": { "schema": { "type": "object" } } } },
+            "400": { "$ref": "#/components/responses/ErrorResponse" },
+            "401": { "$ref": "#/components/responses/ErrorResponse" },
+            "403": { "$ref": "#/components/responses/ErrorResponse" },
+            "412": { "$ref": "#/components/responses/ErrorResponse" },
+            "429": { "$ref": "#/components/responses/ErrorResponse" }
+        }),
+    );
+    Value::Object(op)
+}
+
+pub fn build_openapi_document(page: PageBounds) -> Result<Value, &'static EndpointManifestError> {
     let brand = BrandInfo::embedded();
     let mut paths = Map::new();
-
-    for &(path, method, summary, needs_idem) in rest_endpoint_specs() {
-        let mut op = Map::new();
-        op.insert("summary".into(), json!(summary));
-        op.insert(
-            "operationId".into(),
-            json!(format!(
-                "{}_{}",
-                method,
-                path.replace(['/', '{', '}', ':', '-'], "_")
-            )),
-        );
-        if method == "get" && path_is_collection(path) {
-            op.insert(
-                "parameters".into(),
-                json!([
-                    { "name": "page_size", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 1000 } },
-                    { "name": "page_token", "in": "query", "schema": { "type": "string" } },
-                    { "name": "filter", "in": "query", "schema": { "type": "string" } },
-                    { "name": "order_by", "in": "query", "schema": { "type": "string" } }
-                ]),
-            );
-        } else if needs_idem {
-            op.insert(
-                "parameters".into(),
-                json!([
-                    { "name": "Idempotency-Key", "in": "header", "required": true, "schema": { "type": "string", "format": "uuid" } }
-                ]),
-            );
-        }
-        op.insert(
-            "responses".into(),
-            json!({
-                "200": { "description": "Success", "content": { "application/json": { "schema": { "type": "object" } } } },
-                "400": { "$ref": "#/components/responses/ErrorResponse" },
-                "401": { "$ref": "#/components/responses/ErrorResponse" },
-                "403": { "$ref": "#/components/responses/ErrorResponse" },
-                "412": { "$ref": "#/components/responses/ErrorResponse" },
-                "429": { "$ref": "#/components/responses/ErrorResponse" }
-            }),
-        );
+    for endpoint in rest_endpoints()? {
         let entry = paths
-            .entry(path)
+            .entry(endpoint.path.clone())
             .or_insert_with(|| Value::Object(Map::new()));
         if let Value::Object(obj) = entry {
-            obj.insert(method.into(), Value::Object(op));
+            obj.insert(
+                endpoint.method.as_str().into(),
+                operation_object(endpoint, page),
+            );
         }
     }
 
@@ -129,7 +137,7 @@ pub fn build_openapi_document() -> Value {
         .map(|d| d.files.len())
         .unwrap_or(0);
 
-    json!({
+    Ok(json!({
         "openapi": "3.1.0",
         "jsonSchemaDialect": "https://spec.openapis.org/oas/3.1/dialect/base",
         "info": {
@@ -137,7 +145,7 @@ pub fn build_openapi_document() -> Value {
             "version": env!("CARGO_PKG_VERSION"),
             "description": format!("Versioned REST /v1 and Connect gateway for {}.", brand.short_name),
             "contact": {
-                "name": brand.copyright_holder,
+                "name": brand.product_name,
                 "url": format!("https://{}", brand.domain),
             },
             "license": {
@@ -212,11 +220,23 @@ pub fn build_openapi_document() -> Value {
                 }
             }
         }
-    })
+    }))
 }
 
-pub async fn get_openapi_json(headers: axum::http::HeaderMap) -> Response {
-    let doc = build_openapi_document();
+pub async fn get_openapi_json(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let doc = match build_openapi_document(PageBounds::from_limits(&state.limits.server.rest)) {
+        Ok(doc) => doc,
+        Err(err) => {
+            return idempotency_error_response(
+                "INTERNAL",
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &err.to_string(),
+            );
+        }
+    };
     let body = serde_json::to_vec(&doc).unwrap_or_else(|_| b"{}".to_vec());
     let etag = format!(
         "\"openapi-{}\"",

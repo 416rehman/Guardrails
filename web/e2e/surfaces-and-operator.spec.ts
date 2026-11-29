@@ -109,8 +109,12 @@ test.describe("Web Console Surfaces, WhyCard, and Operator Plane", () => {
     await waitRpcsSettled();
     await assertNoHorizontalOverflow(page, "Compliance page");
     await captureVerifiedScreenshot(page, testInfo.project.name, "07-compliance");
+    const holdScopeInput = page.getByLabel("Pseudonym or session");
+    await holdScopeInput.fill("   ");
+    await expect(page.getByRole("button", { name: "Place legal hold (1/2)" })).toBeDisabled();
+    await holdScopeInput.fill("sess-qa-seed-ask");
     await page.getByRole("button", { name: "Place legal hold (1/2)" }).click();
-    await expect(page.getByText(/Staged legal hold/)).toBeVisible();
+    await expect(page.getByText(/Staged legal hold .* on sess-qa-seed-ask/)).toBeVisible();
     await waitRpcsSettled();
 
     await navigateConsoleSection(page, isMobile, "Settings & privacy");

@@ -5,7 +5,6 @@ use axum::Json;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use grdr_model::proto_conv::{
@@ -17,9 +16,7 @@ use grdr_model::{
     KillScope, KillSwitchInput, UpdateFindingInput,
 };
 use grdr_proto::api::inventory::CreateDeploymentKeyRequest;
-use grdr_proto::api::response::{
-    DecideApprovalRequest, SetKillSwitchRequest, UpdateFindingRequest,
-};
+use grdr_proto::api::response::{DecideApprovalRequest, UpdateFindingRequest};
 use grdr_proto::common::CollectionKind;
 
 use crate::auth::AuthContext;
@@ -27,20 +24,10 @@ use crate::store::AppState;
 
 use super::super::gitops::{GitopsStore, api_error_json_response};
 use super::authz::{AssuranceRule, RestPolicy, authorize_rest};
+use super::endpoints::EtagSource;
+use super::etag::{source_etag, with_tag};
+use super::json_scan::{JsonBounds, obj_strict_opt_i64, obj_strict_opt_str, parse_json_bytes};
 use super::policy_rest::bad_arg;
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RestKillSwitchBody {
-    pub action: Value,
-    pub scope: Value,
-    #[serde(default, alias = "target_id")]
-    pub target_id: String,
-    #[serde(default)]
-    pub reason: String,
-    #[serde(default, alias = "duration_minutes")]
-    pub duration_minutes: Option<i64>,
-}
 
 pub async fn get_kill_switch(
     State(state): State<AppState>,
@@ -50,13 +37,17 @@ pub async fn get_kill_switch(
         return api_error_json_response(&err);
     }
     let ks = state.inner.read().await.kill_switch.clone();
-    Json(json!({ "killSwitch": kill_switch_to_proto(&ks) })).into_response()
+    let tag = super::etag::source_etag(&state, &auth, super::endpoints::EtagSource::KillSwitch);
+    super::etag::with_tag(
+        Json(json!({ "killSwitch": kill_switch_to_proto(&ks) })).into_response(),
+        &tag,
+    )
 }
 
 pub async fn put_kill_switch(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-    Json(raw): Json<Value>,
+    body: axum::body::Bytes,
 ) -> Response {
     if let Err(err) = authorize_rest(
         &auth,
@@ -64,35 +55,35 @@ pub async fn put_kill_switch(
     ) {
         return api_error_json_response(&err);
     }
-    let input = if let Ok(proto_req) = serde_json::from_value::<SetKillSwitchRequest>(raw.clone())
-        && let (Some(action), Some(scope)) = (
-            proto_to_kill_action(proto_req.action),
-            proto_to_kill_scope(proto_req.scope),
-        ) {
-        KillSwitchInput {
-            action,
-            scope,
-            target_id: proto_req.target_id,
-            reason: proto_req.reason,
-            duration_minutes: proto_req.duration_minutes,
-        }
-    } else {
-        let Ok(body) = serde_json::from_value::<RestKillSwitchBody>(raw) else {
-            return bad_arg("Invalid kill-switch JSON payload");
-        };
-        let Some(action) = parse_kill_action(&body.action) else {
-            return bad_arg("Missing or invalid kill-switch action");
-        };
-        let Some(scope) = parse_kill_scope(&body.scope) else {
-            return bad_arg("Missing or invalid kill-switch scope");
-        };
-        KillSwitchInput {
-            action,
-            scope,
-            target_id: body.target_id,
-            reason: body.reason,
-            duration_minutes: body.duration_minutes,
-        }
+    let Ok(Value::Object(obj)) =
+        parse_json_bytes(&body, JsonBounds::request(&state.limits.server.rest))
+    else {
+        return bad_arg("Invalid kill-switch JSON payload");
+    };
+    let Some(action) = obj.get("action").and_then(parse_kill_action) else {
+        return bad_arg("Missing or invalid kill-switch action");
+    };
+    let Some(scope) = obj.get("scope").and_then(parse_kill_scope) else {
+        return bad_arg("Missing or invalid kill-switch scope");
+    };
+    let target_id = match obj_strict_opt_str(&obj, "targetId", "target_id") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(msg) => return bad_arg(&msg),
+    };
+    let reason = match obj_strict_opt_str(&obj, "reason", "reason") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(msg) => return bad_arg(&msg),
+    };
+    let duration_minutes = match obj_strict_opt_i64(&obj, "durationMinutes", "duration_minutes") {
+        Ok(v) => v,
+        Err(msg) => return bad_arg(&msg),
+    };
+    let input = KillSwitchInput {
+        action,
+        scope,
+        target_id,
+        reason,
+        duration_minutes,
     };
     match state.set_kill_switch(input).await {
         Ok(ks) => {
@@ -167,7 +158,10 @@ pub async fn decide_approval(
         )
         .await
     {
-        Ok(approval) => Json(json!({ "approval": approval_to_proto(&approval) })).into_response(),
+        Ok(approval) => {
+            state.bump_revision(CollectionKind::Approvals);
+            Json(json!({ "approval": approval_to_proto(&approval) })).into_response()
+        }
         Err(err) => api_error_json_response(&err.into()),
     }
 }
@@ -186,6 +180,52 @@ pub async fn list_integrations(
         .map(integration_to_proto)
         .collect();
     Json(json!({ "integrations": integrations })).into_response()
+}
+
+pub async fn list_deployment_keys(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Response {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::read("keys:read")) {
+        return api_error_json_response(&err);
+    }
+    let keys: Vec<_> = state
+        .inner
+        .read()
+        .await
+        .deployment_keys
+        .iter()
+        .map(deployment_key_to_proto)
+        .collect();
+    let tag = source_etag(&state, &auth, EtagSource::Keys);
+    with_tag(Json(json!({ "keys": keys })).into_response(), &tag)
+}
+
+pub async fn get_deployment_key(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::read("keys:read")) {
+        return api_error_json_response(&err);
+    }
+    let found = state
+        .inner
+        .read()
+        .await
+        .deployment_keys
+        .iter()
+        .find(|k| k.id == id)
+        .map(deployment_key_to_proto);
+    let Some(key) = found else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "code": "not_found", "message": "Deployment key not found" })),
+        )
+            .into_response();
+    };
+    let tag = source_etag(&state, &auth, EtagSource::Keys);
+    with_tag(Json(json!({ "key": key })).into_response(), &tag)
 }
 
 pub async fn create_deployment_key(
@@ -209,11 +249,14 @@ pub async fn create_deployment_key(
         })
         .await
     {
-        Ok(out) => Json(json!({
-            "key": deployment_key_to_proto(&out.key),
-            "plaintextToken": out.plaintext_token,
-        }))
-        .into_response(),
+        Ok(out) => {
+            state.bump_revision(CollectionKind::Keys);
+            Json(json!({
+                "key": deployment_key_to_proto(&out.key),
+                "plaintextToken": out.plaintext_token,
+            }))
+            .into_response()
+        }
         Err(err) => api_error_json_response(&err.into()),
     }
 }
@@ -230,7 +273,10 @@ pub async fn delete_deployment_key(
         return api_error_json_response(&err);
     }
     match state.revoke_deployment_key(&id).await {
-        Ok(key) => Json(json!({ "key": deployment_key_to_proto(&key) })).into_response(),
+        Ok(key) => {
+            state.bump_revision(CollectionKind::Keys);
+            Json(json!({ "key": deployment_key_to_proto(&key) })).into_response()
+        }
         Err(err) => api_error_json_response(&err.into()),
     }
 }

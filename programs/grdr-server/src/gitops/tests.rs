@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use grdr_crypto::{SigningKeypair, sha256_digest};
+use grdr_model::SigningKeypairExt as _;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
@@ -12,7 +14,7 @@ use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurity
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
-fn test_security() -> ServerSecurityConfig {
+pub(super) fn test_security() -> ServerSecurityConfig {
     let mut tokens = BTreeMap::new();
     tokens.insert(
         "human-admin".into(),
@@ -64,15 +66,63 @@ fn test_security() -> ServerSecurityConfig {
             assurance: ConfirmAssertion::ConfirmedIntent,
         },
     );
+    for (token, principal, assurance) in [
+        ("op-alice", "op-alice", ConfirmAssertion::StepUpVerified),
+        ("op-bob", "op-bob", ConfirmAssertion::StepUpVerified),
+        ("op-carol", "op-carol", ConfirmAssertion::StepUpVerified),
+        ("op-plain", "op-plain", ConfirmAssertion::ConfirmedIntent),
+    ] {
+        tokens.insert(
+            token.into(),
+            PrincipalIdentity {
+                principal_id: principal.into(),
+                tenant_id: "operator-realm".into(),
+                plane: AuthPlane::Operator,
+                scopes: vec!["policy:read".into(), "policy:write".into()],
+                assurance,
+            },
+        );
+    }
+    let step_up_public_keys = ["op-alice", "op-bob", "op-carol", "bob"]
+        .iter()
+        .map(|name| ((*name).to_owned(), operator_key(name).public_key_b64()))
+        .collect();
     ServerSecurityConfig {
+        step_up_public_keys,
         api_token: Some("console-fallback".into()),
-        step_up_token: Some("step-up-secret".into()),
         principal_tokens: tokens,
         ..Default::default()
     }
 }
 
-async fn send_req(
+/// Each operator's approval key. The server only ever holds the public half.
+pub(super) fn operator_key(name: &str) -> SigningKeypair {
+    SigningKeypair::from_seed(sha256_digest(name.as_bytes()))
+}
+
+/// The key the policy repository's CI signs bundles with.
+pub(super) fn ci_key() -> SigningKeypair {
+    SigningKeypair::from_seed(sha256_digest(b"policy-repository-ci"))
+}
+
+pub(super) fn both_apps(state: AppState) -> (axum::Router, axum::Router) {
+    let console = routes::build_console_router_with_security(state.clone(), None, test_security());
+    let operator = routes::build_operator_router_with_security(state, None, test_security());
+    (console, operator)
+}
+
+pub(super) fn git_binding_body() -> Value {
+    json!({
+        "source": "git",
+        "repoUrl": "https://git.example/security-policy",
+        "branch": "main",
+        "path": "packs/",
+        "commit": "c0ffee",
+        "signers": [ci_key().public_info()],
+    })
+}
+
+pub(super) async fn send_req(
     app: &axum::Router,
     method: &str,
     path: &str,
@@ -80,11 +130,26 @@ async fn send_req(
     idem: Option<&str>,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
+    send_req_with(app, method, path, token, idem, body, &[]).await
+}
+
+pub(super) async fn send_req_with(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    token: &str,
+    idem: Option<&str>,
+    body: Option<Value>,
+    extra_headers: &[(&str, String)],
+) -> (StatusCode, Value) {
     let mut builder = Request::builder()
         .method(method)
         .uri(path)
         .header(header::AUTHORIZATION, format!("Bearer {token}"))
         .header("x-grdr-confirm", "confirmed");
+    for (name, value) in extra_headers {
+        builder = builder.header(*name, value);
+    }
     if let Some(k) = idem {
         builder = builder.header("idempotency-key", k);
     }
@@ -276,81 +341,112 @@ async fn policy_change_narrowing_autostarts_while_widening_and_agent_require_hum
 }
 
 #[tokio::test]
-async fn gitops_lock_blocks_direct_writes_supports_dual_approver_edit_anyway_and_reconciles() {
+async fn apply_refuses_a_change_checked_against_packs_that_have_since_changed() {
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
     let app = routes::build_console_router_with_security(state, None, test_security());
+    let watch_rule = |id: &str, target: &str| {
+        json!({
+            "title": id,
+            "operations": [{
+                "kind": "upsert_rule",
+                "pack_id": "pack-essentials-slice0",
+                "id": id,
+                "title": id,
+                "description": "stale snapshot probe",
+                "mode": "watch",
+                "matcher": {
+                    "action_classes": ["net.request"],
+                    "target_prefixes": [],
+                    "target_contains": [target],
+                    "agents": []
+                },
+                "reason_template": "probe"
+            }]
+        })
+    };
 
-    let (st_b, bound) = send_req(
-        &app,
-        "PUT",
-        "/v1/gitops-binding",
-        "human-admin",
-        Some("idem-bind-1"),
-        Some(json!({
-            "source": "git",
-            "repoUrl": "https://git.example/security-policy",
-            "branch": "main",
-            "path": "packs/"
-        })),
-    )
-    .await;
-    assert_eq!(st_b, StatusCode::OK);
-    assert_eq!(bound["binding"]["driftStatus"], "IN_SYNC");
-
-    // Direct REST rule creation fails closed with GITOPS_LOCKED (412).
-    let (st_rest, err_rest) = send_req(
-        &app,
-        "POST",
-        "/v1/rules",
-        "human-admin",
-        Some("idem-lock-1"),
-        Some(json!({
-            "title": "Blocked UI rule",
-            "description": "must fail",
-            "mode": "MODE_WATCH",
-            "reasonTemplate": "blocked",
-            "matcher": { "actionClasses": ["ACTION_CLASS_EXEC"] }
-        })),
-    )
-    .await;
-    assert_eq!(st_rest, StatusCode::PRECONDITION_FAILED);
-    assert_eq!(err_rest["details"][0]["debug"]["reason"], "GITOPS_LOCKED");
-
-    // Direct Connect PolicyService/CreateRule ALSO fails closed with GITOPS_LOCKED!
-    let (st_rpc, err_rpc) = send_req(
+    let (_, first) = send_req(
         &app,
         "POST",
-        "/grdr.api.policy.v1alpha1.PolicyService/CreateRule",
+        "/v1/policy-changes",
+        "human-admin",
+        Some("idem-stale-1"),
+        Some(watch_rule("custom.first", "first.example")),
+    )
+    .await;
+    let first_id = first["change"]["id"].as_str().unwrap().to_owned();
+    let (_, second) = send_req(
+        &app,
+        "POST",
+        "/v1/policy-changes",
+        "human-admin",
+        Some("idem-stale-2"),
+        Some(watch_rule("custom.second", "second.example")),
+    )
+    .await;
+    let second_id = second["change"]["id"].as_str().unwrap().to_owned();
+
+    for id in [&first_id, &second_id] {
+        let (st, _) = send_req(
+            &app,
+            "POST",
+            &format!("/v1/policy-changes/{id}:check"),
+            "human-admin",
+            None,
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    let (st_second, applied) = send_req(
+        &app,
+        "POST",
+        &format!("/v1/policy-changes/{second_id}:apply"),
+        "human-admin",
+        Some("idem-stale-apply-2"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_second, StatusCode::OK);
+    assert_eq!(applied["change"]["state"], "ROLLING_OUT");
+
+    // The first change was checked against the packs as they were before the second one landed.
+    let (st_first, stale) = send_req(
+        &app,
+        "POST",
+        &format!("/v1/policy-changes/{first_id}:apply"),
+        "human-admin",
+        Some("idem-stale-apply-1"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_first, StatusCode::CONFLICT);
+    assert_eq!(stale["details"][0]["debug"]["reason"], "ETAG_MISMATCH");
+    let (_, reread) = send_req(
+        &app,
+        "GET",
+        &format!("/v1/policy-changes/{first_id}"),
         "human-admin",
         None,
-        Some(json!({
-            "title": "Blocked RPC rule",
-            "description": "must fail",
-            "mode": "MODE_WATCH",
-            "reasonTemplate": "blocked",
-            "matcher": { "actionClasses": ["ACTION_CLASS_EXEC"] }
-        })),
+        None,
     )
     .await;
-    assert_eq!(st_rpc, StatusCode::PRECONDITION_FAILED);
-    assert_eq!(err_rpc["details"][0]["debug"]["reason"], "GITOPS_LOCKED");
+    assert_eq!(reread["change"]["state"], "DRAFT");
+}
 
-    // Export current bundle before drift bypass so we can reconcile back later.
-    let (st_exp, bundle_doc) =
-        send_req(&app, "GET", "/v1/gitops-bundle", "human-admin", None, None).await;
-    assert_eq!(st_exp, StatusCode::OK);
-
-    // Single-approver or unverified EditAnyway JSON is rejected.
-    let (st_single, _) = send_req(
+#[tokio::test]
+async fn if_match_gates_policy_change_actions() {
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let app = routes::build_console_router_with_security(state, None, test_security());
+    let (_, created) = send_req(
         &app,
         "POST",
-        "/v1/gitops-binding:edit-anyway",
+        "/v1/policy-changes",
         "human-admin",
-        Some("idem-ea-1"),
+        Some("idem-etag-create"),
         Some(json!({
-            "reason": "emergency",
-            "secondApproverId": "bob",
-            "secondApproverConfirmed": true,
+            "title": "etag probe",
             "operations": [{
                 "kind": "update_rule_mode",
                 "rule_id": "essentials.credential-stores",
@@ -359,137 +455,47 @@ async fn gitops_lock_blocks_direct_writes_supports_dual_approver_edit_anyway_and
         })),
     )
     .await;
-    assert_eq!(st_single, StatusCode::PRECONDITION_FAILED);
-
-    // Agent token or non-step-up second approver token cannot co-approve EditAnyway.
-    let (st_ea_agent, _) = send_req(
-        &app,
-        "POST",
-        "/v1/gitops-binding:edit-anyway",
-        "human-admin",
-        Some("idem-ea-agent"),
-        Some(json!({
-            "reason": "emergency",
-            "secondApproverToken": "agent-tok",
-            "operations": [{
-                "kind": "update_rule_mode",
-                "rule_id": "essentials.credential-stores",
-                "mode": "watch"
-            }]
-        })),
-    )
-    .await;
-    assert_eq!(st_ea_agent, StatusCode::FORBIDDEN);
-
-    let (st_ea_nostep, _) = send_req(
-        &app,
-        "POST",
-        "/v1/gitops-binding:edit-anyway",
-        "human-admin",
-        Some("idem-ea-nostep"),
-        Some(json!({
-            "reason": "emergency",
-            "secondApproverToken": "human-normal",
-            "operations": [{
-                "kind": "update_rule_mode",
-                "rule_id": "essentials.credential-stores",
-                "mode": "watch"
-            }]
-        })),
-    )
-    .await;
-    assert_eq!(st_ea_nostep, StatusCode::FORBIDDEN);
-
-    // Dual StepUpVerified human approver EditAnyway succeeds, marks DRIFTED, and emits a drift finding.
-    let (st_ea, drifted) = send_req(
-        &app,
-        "POST",
-        "/v1/gitops-binding:edit-anyway",
-        "human-admin",
-        Some("idem-ea-2"),
-        Some(json!({
-            "reason": "emergency break-glass",
-            "secondApproverId": "carol",
-            "secondApproverToken": "human-reviewer",
-            "operations": [{
-                "kind": "update_rule_mode",
-                "rule_id": "essentials.credential-stores",
-                "mode": "watch"
-            }]
-        })),
-    )
-    .await;
-    assert_eq!(st_ea, StatusCode::OK);
-    assert_eq!(drifted["binding"]["driftStatus"], "DRIFTED");
-
-    // Tampered bundle hash rejected (400), and matching hash with unsigned pack rejected (403).
-    let mut bad_bundle_hash = bundle_doc.clone();
-    bad_bundle_hash["packs"][0]["signature"] = json!(null);
-    let (st_bad_hash, _) = send_req(
-        &app,
-        "POST",
-        "/v1/gitops-binding:reconcile",
-        "human-admin",
-        Some("idem-rec-bad-hash"),
-        Some(json!({ "bundle": bad_bundle_hash })),
-    )
-    .await;
-    assert_eq!(st_bad_hash, StatusCode::BAD_REQUEST);
-
-    let mut bad_bundle_sig = bad_bundle_hash;
-    let unsigned_packs: Vec<grdr_model::PolicyPack> =
-        serde_json::from_value(bad_bundle_sig["packs"].clone()).unwrap();
-    bad_bundle_sig["effectiveHash"] = json!(super::diff::compute_effective_hash(&unsigned_packs));
-    let (st_bad_sig, _) = send_req(
-        &app,
-        "POST",
-        "/v1/gitops-binding:reconcile",
-        "human-admin",
-        Some("idem-rec-bad-sig"),
-        Some(json!({ "bundle": bad_bundle_sig })),
-    )
-    .await;
-    assert_eq!(st_bad_sig, StatusCode::FORBIDDEN);
-
-    // Reconcile committed bundle restores IN_SYNC.
-    let (st_rec, reconciled) = send_req(
-        &app,
-        "POST",
-        "/v1/gitops-binding:reconcile",
-        "human-admin",
-        Some("idem-rec-1"),
-        Some(json!({ "bundle": bundle_doc })),
-    )
-    .await;
-    assert_eq!(st_rec, StatusCode::OK);
-    assert_eq!(reconciled["binding"]["driftStatus"], "IN_SYNC");
+    let id = created["change"]["id"].as_str().unwrap().to_owned();
+    let request = |if_match: &str| {
+        Request::builder()
+            .method("POST")
+            .uri(format!("/v1/policy-changes/{id}:cancel"))
+            .header(header::AUTHORIZATION, "Bearer human-admin")
+            .header("x-grdr-confirm", "confirmed")
+            .header("idempotency-key", format!("idem-etag-cancel-{if_match}"))
+            .header(header::IF_MATCH, if_match)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap()
+    };
+    let stale = app.clone().oneshot(request("\"99\"")).await.unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let current = app.clone().oneshot(request("\"1\"")).await.unwrap();
+    assert_eq!(current.status(), StatusCode::OK);
+    assert!(current.headers().get(header::ETAG).is_some());
 }
 
 #[tokio::test]
 async fn gitops_cross_tenant_isolation_lock_on_apply_terminal_states_and_diff_hardening() {
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
-    let app = routes::build_console_router_with_security(state, None, test_security());
+    let body = git_binding_body();
+    let (app, op_app) = both_apps(state);
 
-    // Bind org-1 to Git. org-2 must stay unlocked and isolated.
+    // The lock guards server-wide packs, so one binding locks every tenant.
     let (st_b, _) = send_req(
-        &app,
+        &op_app,
         "PUT",
         "/v1/gitops-binding",
-        "human-admin",
+        "op-alice",
         Some("idem-b-t1"),
-        Some(json!({
-            "source": "git",
-            "repoUrl": "https://git.example/org1",
-            "branch": "main",
-            "path": "packs/"
-        })),
+        Some(body),
     )
     .await;
     assert_eq!(st_b, StatusCode::OK);
 
     let (st_b2, b2) = send_req(&app, "GET", "/v1/gitops-binding", "org2-admin", None, None).await;
     assert_eq!(st_b2, StatusCode::OK);
-    assert_eq!(b2["binding"]["source"], "none");
+    assert_eq!(b2["binding"]["source"], "git");
 
     // Org-1 PolicyChange cannot bypass GITOPS_LOCKED via :apply, and org-2 cannot access it.
     let (_, c1) = send_req(
@@ -541,28 +547,18 @@ async fn gitops_cross_tenant_isolation_lock_on_apply_terminal_states_and_diff_ha
     .await;
     assert_eq!(st_cross, StatusCode::NOT_FOUND);
 
-    // Non-step-up cannot unlock GitOps binding to source=none; StepUpVerified can.
+    // Nobody can drop the lock with a plain PUT; it takes the two-operator removal flow.
     let (st_unlock_fail, _) = send_req(
-        &app,
+        &op_app,
         "PUT",
         "/v1/gitops-binding",
-        "human-normal",
+        "op-alice",
         Some("idem-unlock-fail"),
         Some(json!({ "source": "none" })),
     )
     .await;
-    assert_eq!(st_unlock_fail, StatusCode::FORBIDDEN);
-
-    let (st_unlock_ok, _) = send_req(
-        &app,
-        "PUT",
-        "/v1/gitops-binding",
-        "human-admin",
-        Some("idem-unlock-ok"),
-        Some(json!({ "source": "none" })),
-    )
-    .await;
-    assert_eq!(st_unlock_ok, StatusCode::OK);
+    assert_eq!(st_unlock_fail, StatusCode::PRECONDITION_FAILED);
+    super::lock_tests::remove_lock(&op_app).await;
 
     // Promoted enforcement (Ask -> Block) awaits human step-up; Watch addition auto-starts rollout.
     let (st_app_ok, app_ok) = send_req(
@@ -961,20 +957,16 @@ async fn rest_gitops_conformance_vectors_hold_end_to_end() {
 
     let lock_rules = &vec_doc["gitops_lock_rules"];
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
-    let app = routes::build_console_router_with_security(state, None, test_security());
+    let mut bind_body = git_binding_body();
+    bind_body["source"] = json!(lock_rules["locked_source"].as_str().unwrap());
+    let (app, op_app) = both_apps(state);
     let (st_bind, _) = send_req(
-        &app,
+        &op_app,
         "PUT",
         "/v1/gitops-binding",
-        "human-admin",
+        "op-alice",
         Some("idem-conf-lock"),
-        Some(json!({
-            "source": lock_rules["locked_source"].as_str().unwrap(),
-            "repoUrl": "https://git.example/policies",
-            "branch": "main",
-            "path": "packs/",
-            "expectedEffectiveHash": ""
-        })),
+        Some(bind_body),
     )
     .await;
     assert_eq!(st_bind, StatusCode::OK);

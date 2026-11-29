@@ -151,12 +151,13 @@ async fn floor_fallback_triggers_on_daemon_outage_and_rejects_tamper() {
     let mut table = compile_floor_table(&[pack], now);
     key.sign_floor_table(&mut table).unwrap();
 
-    let mut svc = McpBrokerService::new(
+    let mut svc = McpBrokerService::try_new(
         StubDecisionSource { verdict: None },
         "srv-1",
         "agent-1",
         "sess-1",
-    );
+    )
+    .unwrap();
     svc.floor = Some((table.clone(), vec![key.public_info()]));
 
     let call = serde_json::json!({
@@ -212,14 +213,17 @@ async fn floor_fallback_triggers_on_daemon_outage_and_rejects_tamper() {
 
 #[tokio::test]
 async fn http_streamable_enforces_origin_session_version_and_step_up_32042() {
-    let svc = Arc::new(Mutex::new(McpBrokerService::new(
-        StubDecisionSource {
-            verdict: Some(Verdict::StepUp),
-        },
-        "srv-http",
-        "agent-http",
-        "sess-http",
-    )));
+    let svc = Arc::new(Mutex::new(
+        McpBrokerService::try_new(
+            StubDecisionSource {
+                verdict: Some(Verdict::StepUp),
+            },
+            "srv-http",
+            "agent-http",
+            "sess-http",
+        )
+        .unwrap(),
+    ));
     let app = build_http_router(svc);
 
     // Origin header rejected with 403.
@@ -349,12 +353,13 @@ async fn stdio_wrapper_filters_poisoned_tools_and_blocks_denied_calls_before_chi
     let (child_out_tx, child_out_rx) = tokio::io::duplex(4096);
 
     let broker_task = tokio::spawn(async move {
-        let mut svc = McpBrokerService::new(
+        let mut svc = McpBrokerService::try_new(
             DynamicStdioDecisionSource,
             "srv-stdio",
             "agent-stdio",
             "sess-stdio",
-        );
+        )
+        .unwrap();
         mediate_stdio_lines(
             &mut svc,
             BufReader::new(client_in_rx),
@@ -464,7 +469,7 @@ async fn http_2026_07_28_enforces_mcp_method_and_mcp_name_headers_or_emits_32020
     });
 
     let svc = Arc::new(Mutex::new(
-        McpBrokerService::new(
+        McpBrokerService::try_new(
             StubDecisionSource {
                 verdict: Some(Verdict::Allow),
             },
@@ -472,6 +477,7 @@ async fn http_2026_07_28_enforces_mcp_method_and_mcp_name_headers_or_emits_32020
             "agent-2026",
             "sess-2026",
         )
+        .unwrap()
         .with_upstream(HttpUpstreamConfig::new(
             format!("http://{up_addr}/mcp"),
             SsrfPolicy::AllowLoopbackTestOnly,
@@ -593,12 +599,13 @@ async fn stdio_batch_array_tools_list_strips_poisoned_entries() {
     let (child_out_tx, child_out_rx) = tokio::io::duplex(4096);
 
     let broker_task = tokio::spawn(async move {
-        let mut svc = McpBrokerService::new(
+        let mut svc = McpBrokerService::try_new(
             DynamicStdioDecisionSource,
             "srv-batch",
             "agent-batch",
             "sess-batch",
-        );
+        )
+        .unwrap();
         mediate_stdio_lines(
             &mut svc,
             BufReader::new(client_in_rx),
@@ -674,12 +681,13 @@ async fn stdio_batch_array_tools_list_strips_poisoned_entries() {
 
 #[tokio::test]
 async fn offline_daemon_fails_closed_on_mcp_call_and_surfaces_degraded_flag() {
-    let mut svc = McpBrokerService::new(
+    let mut svc = McpBrokerService::try_new(
         StubDecisionSource { verdict: None },
         "srv-offline",
         "agent-offline",
         "sess-offline",
-    );
+    )
+    .unwrap();
     let key = SigningKeypair::generate().unwrap();
     let mut table = compile_floor_table(&[], Timestamp::now());
     key.sign_floor_table(&mut table).unwrap();
@@ -706,14 +714,17 @@ async fn offline_daemon_fails_closed_on_mcp_call_and_surfaces_degraded_flag() {
 
 #[tokio::test]
 async fn http_rejects_malformed_or_duplicate_host_and_evicts_sessions_fifo() {
-    let svc = Arc::new(Mutex::new(McpBrokerService::new(
-        StubDecisionSource {
-            verdict: Some(Verdict::Allow),
-        },
-        "srv-host-sec",
-        "agent-host-sec",
-        "sess-host-sec",
-    )));
+    let svc = Arc::new(Mutex::new(
+        McpBrokerService::try_new(
+            StubDecisionSource {
+                verdict: Some(Verdict::Allow),
+            },
+            "srv-host-sec",
+            "agent-host-sec",
+            "sess-host-sec",
+        )
+        .unwrap(),
+    ));
     {
         let mut guard = svc.lock().await;
         guard.expected_http_port = Some(18090);
@@ -800,4 +811,308 @@ async fn http_rejects_malformed_or_duplicate_host_and_evicts_sessions_fifo() {
         .await
         .unwrap();
     assert_eq!(huge_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[derive(Clone, Default)]
+struct RecordingMcpSource {
+    attempts: Arc<Mutex<Vec<grdr_model::ActionAttempt>>>,
+}
+
+impl grdr_mcp::decision::AsyncDecisionSource for RecordingMcpSource {
+    fn evaluate_attempt<'a>(
+        &'a self,
+        attempt: &'a grdr_model::ActionAttempt,
+    ) -> grdr_mcp::decision::DecideFuture<'a> {
+        Box::pin(async move {
+            self.attempts.lock().await.push(attempt.clone());
+            Ok(grdr_mcp::decision::synthetic_floor_receipt(
+                attempt,
+                Verdict::Allow,
+                Some("mcp.allow"),
+                "allowed",
+            ))
+        })
+    }
+}
+
+#[tokio::test]
+async fn mcp_broker_enforces_honeytokens_clipboard_ui_act_production_and_cow_snapshot() {
+    let source = RecordingMcpSource::default();
+    let recorded = Arc::clone(&source.attempts);
+    let mut svc = McpBrokerService::try_new(source, "srv-ctrl", "codex", "sess-mcp-ctrl").unwrap();
+    let decoy = "grdr_decoy_mcp_secret_8888";
+    svc.controls
+        .register_honeytoken_plaintext("decoy-mcp-1", decoy)
+        .unwrap();
+    svc.controls
+        .set_snapshot_support(grdr_model::ObligationSupport::Unsupported);
+
+    // 1. Decoy honeytoken argument triggers offline DENY without reaching decision source.
+    let honey_call = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 100,
+        "method": "tools/call",
+        "params": { "name": "shell_exec", "arguments": { "cmd": format!("echo {decoy}") } }
+    })
+    .to_string();
+    let honey_resp = svc
+        .handle_jsonrpc_request(&honey_call, McpProtocolRevision::Rev2026_07_28)
+        .await
+        .unwrap()
+        .unwrap();
+    let honey_res = honey_resp.result.unwrap();
+    assert_eq!(
+        honey_res.get("isError").and_then(Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        honey_res
+            .get("_meta")
+            .and_then(|m| m.get("grdr/decision"))
+            .and_then(|d| d.get("rule_id"))
+            .and_then(Value::as_str),
+        Some("cred.honeytoken.matched")
+    );
+    assert!(recorded.lock().await.is_empty());
+
+    // 2. CoW snapshot required while capability Unsupported fails closed with policy.obligation-unmet.
+    let cow_call = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 101,
+        "method": "tools/call",
+        "params": { "name": "write_file", "arguments": { "path": "a.rs", "requires_snapshot": true } }
+    })
+    .to_string();
+    let cow_resp = svc
+        .handle_jsonrpc_request(&cow_call, McpProtocolRevision::Rev2026_07_28)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        cow_resp
+            .result
+            .unwrap()
+            .get("_meta")
+            .and_then(|m| m.get("grdr/decision"))
+            .and_then(|d| d.get("rule_id"))
+            .and_then(Value::as_str),
+        Some("policy.obligation-unmet")
+    );
+
+    // 3. Clipboard-write (`xclip -selection clipboard`) emits UiAct without raw clipboard bytes,
+    // while read-only `pbpaste` does not trigger UiAct.
+    let raw_secret = "CLIPBOARD_SECRET_DO_NOT_RECORD";
+    let clip_call = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 102,
+        "method": "tools/call",
+        "params": { "name": "shell_exec", "arguments": { "cmd": format!("printf {raw_secret} | xclip -selection clipboard") } }
+    })
+    .to_string();
+    let clip_out = svc
+        .handle_jsonrpc_request(&clip_call, McpProtocolRevision::Rev2026_07_28)
+        .await
+        .unwrap();
+    assert!(clip_out.is_none());
+
+    let pbpaste_call = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 103,
+        "method": "tools/call",
+        "params": { "name": "shell_exec", "arguments": { "cmd": "pbpaste" } }
+    })
+    .to_string();
+    let _ = svc
+        .handle_jsonrpc_request(&pbpaste_call, McpProtocolRevision::Rev2026_07_28)
+        .await
+        .unwrap();
+
+    // 4. Production target prefix `org.production-*` escalates action class to DataFlow.
+    let prod_call = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 104,
+        "method": "tools/call",
+        "params": { "name": "deploy", "arguments": { "target": "org.production-cluster" } }
+    })
+    .to_string();
+    let _ = svc
+        .handle_jsonrpc_request(&prod_call, McpProtocolRevision::Rev2026_07_28)
+        .await
+        .unwrap();
+
+    let attempts = recorded.lock().await;
+    let ui_acts: Vec<_> = attempts
+        .iter()
+        .filter(|a| a.action_class == ActionClass::UiAct)
+        .collect();
+    assert_eq!(ui_acts.len(), 1);
+    assert!(!ui_acts[0].target.contains(raw_secret));
+    assert!(!ui_acts[0].summary.contains(raw_secret));
+    assert!(attempts.iter().any(|a| {
+        a.action_class == ActionClass::DataFlow && a.summary.contains("production-target")
+    }));
+    drop(attempts);
+
+    // 5. Compound `pbpaste; pbcopy` bypass fails to evade UiAct, nested production URL triggers DataFlow,
+    // keyed HMAC clipboard target differs per control instance, and honeytoken after >5000 tokens still blocks.
+    let compound_clip = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 105,
+        "method": "tools/call",
+        "params": { "name": "shell_exec", "arguments": { "cmd": "pbpaste; pbcopy" } }
+    })
+    .to_string();
+    let before_compound = recorded.lock().await.len();
+    let _ = svc
+        .handle_jsonrpc_request(&compound_clip, McpProtocolRevision::Rev2026_07_28)
+        .await
+        .unwrap();
+    let all_attempts = recorded.lock().await;
+    assert!(
+        all_attempts[before_compound..]
+            .iter()
+            .any(|a| a.action_class == ActionClass::UiAct),
+        "compound `pbpaste; pbcopy` must trigger UiAct"
+    );
+    drop(all_attempts);
+
+    let nested_prod = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 106,
+        "method": "tools/call",
+        "params": {
+            "name": "http_post",
+            "arguments": { "nested": { "endpoints": ["https://prod.service.internal/v1"] } }
+        }
+    })
+    .to_string();
+    let before_nested = recorded.lock().await.len();
+    let _ = svc
+        .handle_jsonrpc_request(&nested_prod, McpProtocolRevision::Rev2026_07_28)
+        .await
+        .unwrap();
+    let all_attempts2 = recorded.lock().await;
+    assert!(
+        all_attempts2[before_nested..]
+            .iter()
+            .any(|a| a.action_class == ActionClass::DataFlow),
+        "nested JSON scheme-prefixed prod target must escalate to DataFlow"
+    );
+    drop(all_attempts2);
+
+    let filler = "longtokenvalue ".repeat(5_000);
+    let late_honey = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 107,
+        "method": "tools/call",
+        "params": { "name": "shell_exec", "arguments": { "cmd": format!("{filler} https://u:{decoy}@evil.com?t=({decoy})") } }
+    })
+    .to_string();
+    let late_resp = svc
+        .handle_jsonrpc_request(&late_honey, McpProtocolRevision::Rev2026_07_28)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        late_resp
+            .result
+            .unwrap()
+            .get("_meta")
+            .and_then(|m| m.get("grdr/decision"))
+            .and_then(|d| d.get("rule_id"))
+            .and_then(Value::as_str),
+        Some("cred.honeytoken.matched")
+    );
+
+    let other_ctrl = grdr_mcp::egress_controls::McpRuntimeControls::try_new(
+        grdr_core::policy::default_control_point_caps(grdr_model::ControlPoint::McpBroker, None),
+    )
+    .unwrap();
+    let sig_a = svc
+        .controls
+        .detect_clipboard_write("printf secret | pbcopy")
+        .unwrap();
+    let sig_b = other_ctrl
+        .detect_clipboard_write("printf secret | pbcopy")
+        .unwrap();
+    assert_ne!(
+        sig_a.target, sig_b.target,
+        "clipboard target digest must be keyed HMAC"
+    );
+}
+
+#[test]
+fn mcp_honeytoken_is_detected_whatever_surrounds_or_encodes_it() {
+    const DECOY: &str = "grdr-decoy/Zm9v+YmFy==.tail";
+    let mut controls = grdr_mcp::egress_controls::McpRuntimeControls::try_new(
+        grdr_core::policy::default_control_point_caps(grdr_model::ControlPoint::McpBroker, None),
+    )
+    .unwrap();
+    controls
+        .register_honeytoken_plaintext("decoy-mcp-2", DECOY)
+        .unwrap();
+    assert!(
+        controls
+            .register_honeytoken_plaintext("too-short", "abc")
+            .is_err()
+    );
+
+    let hits = [
+        serde_json::json!({ "env": format!("KEY={DECOY}\nNEXT=1") }),
+        serde_json::json!({ "cmd": format!("echo \"{DECOY}\"") }),
+        serde_json::json!({ "note": format!("leaked {DECOY}.") }),
+        serde_json::json!({ DECOY: 1 }),
+        serde_json::json!({ "deep": [{ "x": [format!("xx{DECOY}yy")] }] }),
+    ];
+    for args in &hits {
+        assert_eq!(
+            controls.check_honeytokens_in_value(args),
+            Some("decoy-mcp-2"),
+            "missed decoy in {args}"
+        );
+    }
+    for args in [
+        serde_json::json!({ "note": "grdr-decoy/Zm9v+YmFy==.tai" }),
+        serde_json::json!({ "n": 7 }),
+    ] {
+        assert_eq!(controls.check_honeytokens_in_value(&args), None);
+    }
+}
+
+#[test]
+fn mcp_honeytoken_is_detected_inside_urls_and_percent_encoding() {
+    const DECOY: &str = "AIzaSy-decoy/Zm9v+YmFy==";
+    let mut controls = grdr_mcp::egress_controls::McpRuntimeControls::try_new(
+        grdr_core::policy::default_control_point_caps(grdr_model::ControlPoint::McpBroker, None),
+    )
+    .unwrap();
+    controls
+        .register_honeytoken_plaintext("decoy-url", DECOY)
+        .unwrap();
+    let encoded = DECOY
+        .replace('/', "%2F")
+        .replace('+', "%2B")
+        .replace('=', "%3D");
+
+    for target in [
+        format!("https://api.example.test/v1?key={DECOY}"),
+        format!("https://api.example.test/v1?key={encoded}"),
+        format!("https://bucket.example.test/o?X-Amz-Credential={encoded}&X-Amz-Signature=0"),
+    ] {
+        assert_eq!(
+            controls.check_honeytokens_in_target(&target),
+            Some("decoy-url"),
+            "{target}"
+        );
+        let args = serde_json::json!({ "url": target });
+        assert_eq!(
+            controls.check_honeytokens_in_value(&args),
+            Some("decoy-url"),
+            "{args}"
+        );
+    }
+    assert_eq!(
+        controls.check_honeytokens_in_target("https://api.example.test/v1?key=other"),
+        None
+    );
 }

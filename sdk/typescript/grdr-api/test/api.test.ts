@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import {
   ApiError,
   GrdrApiClient,
+  OPERATIONS,
   WebhookVerificationError,
   signV1Hmac,
   verifyWebhook,
@@ -110,24 +111,27 @@ describe("@grdr/api TypeScript Control-Plane SDK", () => {
 
   it("handles cursor pagination, ETag 304, and Idempotency-Key conflicts", async () => {
     const client = new GrdrApiClient({ baseUrl, token: "tok" });
-    const devices = await client.listDevices();
+    const devices: Array<Record<string, unknown>> = [];
+    for await (const device of client.iterate(OPERATIONS.listDevices)) {
+      devices.push(device);
+    }
     assert.deepEqual(
       devices.map((d) => d.id),
       ["dev-1", "dev-2"],
     );
 
-    const first = await client.getConditional("/v1/health");
+    const first = await client.getConditional(OPERATIONS.getHealth);
     assert.equal(first.modified, true);
-    const second = await client.getConditional("/v1/health");
+    const second = await client.getConditional(OPERATIONS.getHealth);
     assert.equal(second.modified, false);
     assert.equal(second.body, null);
 
-    const r1 = await client.createRule({ title: "one" }, "idem-ts-1");
+    const r1 = await client.createRule({ title: "one" }, { idempotencyKey: "idem-ts-1" });
     assert.equal(r1.replayed, false);
-    const r2 = await client.createRule({ title: "one" }, "idem-ts-1");
+    const r2 = await client.createRule({ title: "one" }, { idempotencyKey: "idem-ts-1" });
     assert.equal(r2.replayed, true);
     await assert.rejects(
-      () => client.createRule({ title: "two" }, "idem-ts-1"),
+      () => client.createRule({ title: "two" }, { idempotencyKey: "idem-ts-1" }),
       (err: unknown) => err instanceof ApiError && err.reason === "IDEMPOTENCY_KEY_REUSED",
     );
   });

@@ -1,5 +1,19 @@
 {
   "schema": "grdr.cli.v1alpha1",
+  "control": "request",
+  "interpreters": [
+    "node",
+    "nodejs",
+    "deno",
+    "bun",
+    "python",
+    "pythonw",
+    "ruby",
+    "perl",
+    "java",
+    "dotnet",
+    "php"
+  ],
   "exit_codes": [
     {
       "code": 0,
@@ -44,7 +58,9 @@
         "--lang",
         "--context"
       ],
-      "agent_callable": true
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": []
     },
     {
       "name": "scan",
@@ -57,7 +73,9 @@
         "--lang",
         "--context"
       ],
-      "agent_callable": true
+      "agent_callable": true,
+      "effect": "read",
+      "read_verbs": []
     },
     {
       "name": "protect",
@@ -70,7 +88,9 @@
         "--lang",
         "--context"
       ],
-      "agent_callable": false
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": []
     },
     {
       "name": "join",
@@ -83,7 +103,9 @@
         "--lang",
         "--context"
       ],
-      "agent_callable": false
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": []
     },
     {
       "name": "leave",
@@ -96,7 +118,9 @@
         "--lang",
         "--context"
       ],
-      "agent_callable": false
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": []
     },
     {
       "name": "uninstall",
@@ -109,7 +133,9 @@
         "--lang",
         "--context"
       ],
-      "agent_callable": false
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": []
     },
     {
       "name": "status",
@@ -122,7 +148,9 @@
         "--lang",
         "--context"
       ],
-      "agent_callable": true
+      "agent_callable": true,
+      "effect": "read",
+      "read_verbs": []
     },
     {
       "name": "why",
@@ -135,7 +163,9 @@
         "--lang",
         "--context"
       ],
-      "agent_callable": true
+      "agent_callable": true,
+      "effect": "read",
+      "read_verbs": []
     },
     {
       "name": "run",
@@ -148,7 +178,9 @@
         "--lang",
         "--context"
       ],
-      "agent_callable": false
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": []
     },
     {
       "name": "doctor",
@@ -161,7 +193,9 @@
         "--lang",
         "--context"
       ],
-      "agent_callable": true
+      "agent_callable": true,
+      "effect": "read",
+      "read_verbs": []
     },
     {
       "name": "egress",
@@ -174,7 +208,9 @@
         "--lang",
         "--context"
       ],
-      "agent_callable": true
+      "agent_callable": true,
+      "effect": "read",
+      "read_verbs": []
     },
     {
       "name": "support-bundle",
@@ -187,7 +223,9 @@
         "--lang",
         "--context"
       ],
-      "agent_callable": false
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": []
     },
     {
       "name": "login",
@@ -200,7 +238,9 @@
         "--lang",
         "--context"
       ],
-      "agent_callable": false
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": []
     },
     {
       "name": "logout",
@@ -213,7 +253,9 @@
         "--lang",
         "--context"
       ],
-      "agent_callable": false
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": []
     },
     {
       "name": "policy",
@@ -224,7 +266,8 @@
         "create",
         "update",
         "delete",
-        "replay"
+        "replay",
+        "apply"
       ],
       "desc": "Manage policy packs and rules",
       "flags": [
@@ -233,7 +276,13 @@
         "--lang",
         "--context"
       ],
-      "agent_callable": true
+      "agent_callable": true,
+      "effect": "propose",
+      "read_verbs": [
+        "list",
+        "get",
+        "replay"
+      ]
     },
     {
       "name": "mode",
@@ -249,7 +298,11 @@
         "--lang",
         "--context"
       ],
-      "agent_callable": false
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": [
+        "get"
+      ]
     },
     {
       "name": "privacy",
@@ -266,7 +319,12 @@
         "--lang",
         "--context"
       ],
-      "agent_callable": true
+      "agent_callable": true,
+      "effect": "propose",
+      "read_verbs": [
+        "get",
+        "export"
+      ]
     },
     {
       "name": "console",
@@ -282,7 +340,9 @@
         "--lang",
         "--context"
       ],
-      "agent_callable": false
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": []
     },
     {
       "name": "response",
@@ -301,7 +361,11 @@
         "--lang",
         "--context"
       ],
-      "agent_callable": false
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": [
+        "list"
+      ]
     },
     {
       "name": "server",
@@ -318,7 +382,9 @@
         "--lang",
         "--context"
       ],
-      "agent_callable": false
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": []
     },
     {
       "name": "operator",
@@ -336,7 +402,155 @@
         "--lang",
         "--context"
       ],
-      "agent_callable": false
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": []
+    },
+    {
+      "name": "check",
+      "kind": "top-level",
+      "verbs": [],
+      "desc": "Evaluate one action attempt against local policy",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": true,
+      "effect": "read",
+      "read_verbs": []
+    },
+    {
+      "name": "hook",
+      "kind": "noun",
+      "verbs": [
+        "status",
+        "install",
+        "uninstall"
+      ],
+      "desc": "Inspect, install or remove agent hooks",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": [
+        "status",
+        "install"
+      ]
+    },
+    {
+      "name": "install-hook",
+      "kind": "top-level",
+      "verbs": [],
+      "desc": "Install agent hooks",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": true,
+      "effect": "read",
+      "read_verbs": []
+    },
+    {
+      "name": "uninstall-hook",
+      "kind": "top-level",
+      "verbs": [],
+      "desc": "Remove agent hooks and restore the agent configuration",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": []
+    },
+    {
+      "name": "audit",
+      "kind": "noun",
+      "verbs": [
+        "verify"
+      ],
+      "desc": "Verify local audit log integrity",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": true,
+      "effect": "read",
+      "read_verbs": []
+    },
+    {
+      "name": "mcp-proxy",
+      "kind": "top-level",
+      "verbs": [],
+      "desc": "Wrap a stdio MCP server and enforce policy on its tool calls",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": true,
+      "effect": "read",
+      "read_verbs": []
+    },
+    {
+      "name": "comply",
+      "kind": "top-level",
+      "verbs": [],
+      "desc": "Evaluate, export and verify compliance artefacts",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": true,
+      "effect": "read",
+      "read_verbs": []
+    },
+    {
+      "name": "airgap",
+      "kind": "top-level",
+      "verbs": [],
+      "desc": "Build or verify offline air-gap pack bundles",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": []
+    },
+    {
+      "name": "exceptions",
+      "kind": "noun",
+      "verbs": [
+        "request"
+      ],
+      "desc": "Request an exception or grant",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": true,
+      "effect": "propose",
+      "read_verbs": []
     }
   ]
 }

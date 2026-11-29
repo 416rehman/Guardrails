@@ -291,50 +291,7 @@ pub fn path_exists_nofollow(path: &Path) -> Result<bool, UpdaterError> {
     }
 }
 
-/// Verify `candidate_path` is confined lexically inside `canonical_root` BEFORE resolving via `canonicalize`.
-pub fn confine_path_under_root(
-    canonical_root: &Path,
-    candidate_path: &Path,
-) -> Result<PathBuf, UpdaterError> {
-    reject_parent_traversal(candidate_path)?;
-    reject_network_or_device_prefix(candidate_path)?;
-    if !candidate_path.is_absolute() {
-        return Err(UpdaterError::PathUnsafe {
-            detail: format!("relative path disallowed in {}", candidate_path.display()),
-        });
-    }
-    let norm_root = normalize_lexical_components(canonical_root);
-    let norm_cand = normalize_lexical_components(candidate_path);
-    if norm_root.is_empty() || !norm_cand.starts_with(&norm_root) {
-        return Err(UpdaterError::PathUnsafe {
-            detail: format!(
-                "path {} falls outside confined root {}",
-                candidate_path.display(),
-                canonical_root.display()
-            ),
-        });
-    }
-    ensure_not_symlink(candidate_path)?;
-    let canonical_target =
-        std::fs::canonicalize(candidate_path).map_err(|e| UpdaterError::PathUnsafe {
-            detail: format!(
-                "failed to canonicalize target path {}: {e}",
-                candidate_path.display()
-            ),
-        })?;
-    if !canonical_target.starts_with(canonical_root) {
-        return Err(UpdaterError::PathUnsafe {
-            detail: format!(
-                "path {} escapes confined state root {}",
-                canonical_target.display(),
-                canonical_root.display()
-            ),
-        });
-    }
-    Ok(canonical_target)
-}
-
-fn reject_network_or_device_prefix(path: &Path) -> Result<(), UpdaterError> {
+pub(crate) fn reject_network_or_device_prefix(path: &Path) -> Result<(), UpdaterError> {
     let raw = path.to_string_lossy();
     if raw.contains('\0') || raw.starts_with("\\\\") || raw.starts_with("//") {
         let is_verbatim_disk = path.components().next().is_some_and(|c| {
@@ -365,41 +322,6 @@ fn reject_network_or_device_prefix(path: &Path) -> Result<(), UpdaterError> {
         }
     }
     Ok(())
-}
-
-fn normalize_lexical_components(path: &Path) -> Vec<String> {
-    let mut parts = Vec::new();
-    for comp in path.components() {
-        match comp {
-            Component::Prefix(pfx) => {
-                let raw = pfx.as_os_str().to_string_lossy();
-                let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
-                parts.push(clean.to_ascii_lowercase());
-            }
-            Component::RootDir => parts.push("/".to_string()),
-            Component::CurDir => {}
-            Component::ParentDir => parts.push("..".to_string()),
-            Component::Normal(seg) => {
-                let text = seg.to_string_lossy();
-                if cfg!(windows) {
-                    parts.push(text.to_ascii_lowercase());
-                } else {
-                    parts.push(text.into_owned());
-                }
-            }
-        }
-    }
-    if parts.len() >= 3
-        && parts.first().map(String::as_str) == Some("/")
-        && parts.get(1).map(String::as_str) == Some("private")
-        && matches!(
-            parts.get(2).map(String::as_str),
-            Some("var" | "tmp" | "etc")
-        )
-    {
-        parts.remove(1);
-    }
-    parts
 }
 
 /// Reject `..` parent directory segments cleanly.

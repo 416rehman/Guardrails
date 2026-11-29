@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
+
 pub const LIMITS_SCHEMA_V1ALPHA1: &str = "grdr.limits.v1alpha1";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -14,6 +16,14 @@ pub struct LimitsConfig {
     pub retry: RetryLimits,
     pub server: ServerLimits,
     pub broker: BrokerLimits,
+    pub cli: CliLimits,
+}
+
+/// Bounds of the `grdr` command line program.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CliLimits {
+    /// How long the helper that reads ancestor command lines may run, in milliseconds.
+    pub lineage_query_timeout_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +52,7 @@ pub struct EndpointLimits {
     pub prompts: EndpointPromptLimits,
     pub linux_sensor: EndpointLinuxSensorLimits,
     pub sandbox: EndpointSandboxLimits,
+    pub proxy_mitm: EndpointProxyMitmLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,11 +192,45 @@ pub struct ServerLimits {
     pub operator: ServerOperatorLimits,
     pub rest: ServerRestLimits,
     pub mcp: ServerMcpLimits,
+    pub outbox: ServerOutboxLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerRestLimits {
     pub rate_limit_default_per_min: u32,
+    pub rate_limit_window_secs: u64,
+    pub rate_limit_burst: u32,
+    pub rate_limit_buckets: usize,
+    pub page_size_default: u32,
+    pub page_size_max: u32,
+    pub shed_bulk_percent: u32,
+    pub shed_standard_percent: u32,
+    pub max_body_bytes: usize,
+    pub max_batch_events: usize,
+    pub webhook_timeout_ms: u64,
+    pub webhook_endpoints_per_tenant: usize,
+    pub change_feed_entries: usize,
+    pub change_feed_page_default: usize,
+    pub change_feed_page_max: usize,
+    pub mcp_error_body_max_bytes: usize,
+    pub json_max_depth: usize,
+    pub json_max_collection_items: usize,
+    pub replay_default_days: u32,
+    pub mcp_policy_ops_max: usize,
+    pub mcp_replace_packs_max: usize,
+    pub mcp_pack_rules_max: usize,
+    pub mcp_matcher_items_max: usize,
+    pub mcp_read_page_max: usize,
+    pub mcp_hunt_match_max: usize,
+    pub idempotency_ttl_secs: u64,
+    pub idempotency_in_flight_secs: u64,
+    pub edit_anyway_ttl_secs: u64,
+    pub step_up_challenge_secs: u64,
+    pub idempotency_entries_per_tenant: usize,
+    pub policy_changes_per_tenant: usize,
+    pub cancelled_operations_per_tenant: usize,
+    pub managed_resources_per_collection: usize,
+    pub mcp_proposals_per_tenant: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,6 +265,8 @@ pub struct ServerLakeLimits {
     pub hunt_bg_threshold_gb: u32,
     pub wal_bytes_per_event_max: u32,
     pub archive_lag_p99_s: u32,
+    pub row_group_max_rows: u32,
+    pub segment_max_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,6 +300,18 @@ pub struct ServerPreflightLimits {
     pub clock_skew_http_fail_s: u64,
     pub disk_headroom_min_pct: u32,
     pub synthetic_alarm_max_age_days: u32,
+    pub tcp_probe_timeout_ms: u64,
+    pub tls_connect_timeout_ms: u64,
+    pub tls_read_timeout_ms: u64,
+    pub nats_banner_read_timeout_ms: u64,
+    pub pg_wire_timeout_ms: u64,
+    pub probe_http_timeout_s: u64,
+    pub max_pg_wire_frame_bytes: usize,
+    pub max_pg_frames: usize,
+    pub max_ca_chain_depth: usize,
+    pub max_s3_response_bytes: usize,
+    pub max_cert_pem_bytes: usize,
+    pub max_drill_marker_bytes: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,6 +320,22 @@ pub struct ServerEnrolmentLimits {
     pub vdi_pool_rate_per_hour: u32,
     pub max_devices_default: u32,
     pub token_ttl_hours: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerOutboxLimits {
+    pub max_destinations_file_bytes: u64,
+    pub secret_recheck_secs: u64,
+    pub quiet_hours_recheck_secs: u64,
+    pub breaker_failure_threshold: u32,
+    pub breaker_open_cooldown_secs: u64,
+    pub breaker_half_open_success_threshold: u32,
+    pub dead_letter_retention_days: u32,
+    pub worker_interval_ms: u64,
+    pub claim_lease_ms: u64,
+    pub store_busy_timeout_ms: u64,
+    pub queue_max_items: u32,
+    pub queue_max_cursors: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -13,6 +13,7 @@ from urllib import error as urllib_error
 from urllib import request as urllib_request
 import uuid
 
+from ._endpoints import AGENT_ENDPOINTS
 from .types import (
     ActionBlocked,
     AgentDeclaration,
@@ -57,7 +58,7 @@ class ClientConfig:
     @classmethod
     def from_env(cls) -> ClientConfig:
         return cls(
-            endpoint=os.environ.get("GRDR_ENDPOINT", "http://127.0.0.1:8787"),
+            endpoint=os.environ.get("GRDR_ENDPOINT", ""),
             token=os.environ.get("GRDR_TOKEN", ""),
             timeout_seconds=float(os.environ.get("GRDR_TIMEOUT_SECONDS", "5.0")),
             on_unreachable=FailurePolicy.parse(os.environ.get("GRDR_ON_UNREACHABLE")),
@@ -74,6 +75,8 @@ class GuardrailsClient:
         local_floor: LocalFloorEvaluator | None = None,
     ) -> None:
         self.config = config or ClientConfig.from_env()
+        if not self.config.endpoint.strip():
+            raise GuardrailsError("endpoint required: set GRDR_ENDPOINT or pass ClientConfig(endpoint=...)")
         self._local_floor = local_floor
         self._declarations: list[AgentDeclaration] = []
 
@@ -98,7 +101,7 @@ class GuardrailsClient:
         return SessionHandle(client=self, agent_name=agent_name, session_id=sid)
 
     def decide(self, attempt: DecideInput, *, raise_on_deny: bool = False) -> DecisionReceipt:
-        """Evaluate an ActionAttempt against /v1/guard or apply GRDR_ON_UNREACHABLE."""
+        """Evaluate an ActionAttempt against the guard endpoint or apply GRDR_ON_UNREACHABLE."""
         receipt = self._post_guard(attempt)
         if raise_on_deny:
             if receipt.verdict is Verdict.ASK:
@@ -117,7 +120,7 @@ class GuardrailsClient:
         session_id: str | None = None,
         summary: str | None = None,
     ) -> dict[str, Any]:
-        """Report post-execution outcome telemetry back to /v1/ingest."""
+        """Report post-execution outcome telemetry back to the ingest endpoint."""
         body = {
             "device_id": os.environ.get("GRDR_DEVICE_ID", "sdk-local"),
             "attempts": [
@@ -139,7 +142,7 @@ class GuardrailsClient:
                 }
             ],
         }
-        return self._http_post("/v1/ingest", body)
+        return self._http_post(AGENT_ENDPOINTS["ingest"], body)
 
     def guard(
         self,
@@ -174,10 +177,10 @@ class GuardrailsClient:
 
     def _post_guard(self, attempt: DecideInput) -> DecisionReceipt:
         try:
-            response = self._http_post("/v1/guard", attempt.to_wire_dict())
+            response = self._http_post(AGENT_ENDPOINTS["guard"], attempt.to_wire_dict())
             raw_receipt = response.get("receipt", response)
             if not isinstance(raw_receipt, dict):
-                raise GuardrailsError("invalid receipt payload from /v1/guard")
+                raise GuardrailsError("invalid receipt payload from guard endpoint")
             return DecisionReceipt.from_wire_dict(raw_receipt)
         except (urllib_error.URLError, TimeoutError, OSError) as exc:
             return self._handle_unreachable(attempt, exc)
@@ -267,19 +270,27 @@ class SessionHandle:
         )
 
 
-_DEFAULT_CLIENT = GuardrailsClient()
+_default_client_instance: GuardrailsClient | None = None
+
+
+def _default_client() -> GuardrailsClient:
+    """Builds the environment-configured client on first use, so importing needs no endpoint."""
+    global _default_client_instance
+    if _default_client_instance is None:
+        _default_client_instance = GuardrailsClient()
+    return _default_client_instance
 
 
 def declare(declaration: AgentDeclaration) -> str:
-    return _DEFAULT_CLIENT.declare(declaration)
+    return _default_client().declare(declaration)
 
 
 def session(agent_name: str, session_id: str | None = None) -> SessionHandle:
-    return _DEFAULT_CLIENT.session(agent_name, session_id=session_id)
+    return _default_client().session(agent_name, session_id=session_id)
 
 
 def decide(attempt: DecideInput, *, raise_on_deny: bool = False) -> DecisionReceipt:
-    return _DEFAULT_CLIENT.decide(attempt, raise_on_deny=raise_on_deny)
+    return _default_client().decide(attempt, raise_on_deny=raise_on_deny)
 
 
 def report(
@@ -291,7 +302,7 @@ def report(
     session_id: str | None = None,
     summary: str | None = None,
 ) -> dict[str, Any]:
-    return _DEFAULT_CLIENT.report(
+    return _default_client().report(
         agent_name,
         action_class,
         target,
@@ -309,7 +320,7 @@ def guard(
     control_point: str = "gateway",
     session_id: str | None = None,
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    return _DEFAULT_CLIENT.guard(
+    return _default_client().guard(
         agent_name=agent_name,
         action_class=action_class,
         target=target,

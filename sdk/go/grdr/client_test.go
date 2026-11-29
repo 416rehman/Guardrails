@@ -74,32 +74,32 @@ func TestGoClientPaginationETagAndIdempotency(t *testing.T) {
 	client := NewClient(ClientOptions{BaseURL: srv.URL, Token: "tok"})
 	ctx := context.Background()
 
-	devices, err := client.ListDevices(ctx, "")
+	devices, err := client.Iterate(ctx, OpListDevices, nil)
 	if err != nil {
-		t.Fatalf("ListDevices failed: %v", err)
+		t.Fatalf("Iterate failed: %v", err)
 	}
 	if len(devices) != 2 || devices[0]["id"] != "dev-1" || devices[1]["id"] != "dev-2" {
 		t.Fatalf("unexpected devices: %#v", devices)
 	}
 
-	changed1, h1, err := client.GetConditional(ctx, "/v1/health")
+	changed1, h1, err := client.GetConditional(ctx, OpGetHealth, nil)
 	if err != nil || !changed1 || h1["status"] != "healthy" {
 		t.Fatalf("first GetConditional unexpected: changed=%v body=%v err=%v", changed1, h1, err)
 	}
-	changed2, h2, err := client.GetConditional(ctx, "/v1/health")
+	changed2, h2, err := client.GetConditional(ctx, OpGetHealth, nil)
 	if err != nil || changed2 || h2 != nil {
 		t.Fatalf("second GetConditional should return 304: changed=%v body=%v err=%v", changed2, h2, err)
 	}
 
-	out1, err := client.Mutate(ctx, http.MethodPost, "/v1/rules", map[string]any{"title": "a"}, "idem-go-1")
+	out1, err := client.CreateRule(ctx, map[string]any{"title": "a"}, WithIdempotencyKey("idem-go-1"))
 	if err != nil || out1["replayed"] != false {
-		t.Fatalf("first Mutate unexpected: out=%v err=%v", out1, err)
+		t.Fatalf("first CreateRule unexpected: out=%v err=%v", out1, err)
 	}
-	out2, err := client.Mutate(ctx, http.MethodPost, "/v1/rules", map[string]any{"title": "a"}, "idem-go-1")
+	out2, err := client.CreateRule(ctx, map[string]any{"title": "a"}, WithIdempotencyKey("idem-go-1"))
 	if err != nil || out2["replayed"] != true {
-		t.Fatalf("replay Mutate unexpected: out=%v err=%v", out2, err)
+		t.Fatalf("replay CreateRule unexpected: out=%v err=%v", out2, err)
 	}
-	_, err = client.Mutate(ctx, http.MethodPost, "/v1/rules", map[string]any{"title": "b"}, "idem-go-1")
+	_, err = client.CreateRule(ctx, map[string]any{"title": "b"}, WithIdempotencyKey("idem-go-1"))
 	var apiErr *ApiError
 	if !errors.As(err, &apiErr) || apiErr.Reason != "IDEMPOTENCY_KEY_REUSED" {
 		t.Fatalf("expected IDEMPOTENCY_KEY_REUSED, got: %v", err)
@@ -266,7 +266,7 @@ func TestGoClientGuardConformanceAndRedirectProtection(t *testing.T) {
 	if !errors.As(err, &apiErr) || apiErr.Reason != "REDIRECT_BLOCKED" || redirectTargetHit {
 		t.Fatalf("expected REDIRECT_BLOCKED without following redirect, got err=%v hit=%v", err, redirectTargetHit)
 	}
-	escapedOut, err := client.CheckPolicyChange(ctx, "chg/1?evil=2")
+	escapedOut, err := client.CheckPolicyChange(ctx, "chg/1?evil=2", nil)
 	if err != nil || escapedOut["escapedRawPath"] != "/v1/policy-changes/chg%2F1%3Fevil=2:check" {
 		t.Fatalf("expected URL-encoded path, got %v err=%v", escapedOut, err)
 	}

@@ -22,6 +22,8 @@ use crate::auth::{
 use crate::rpc;
 use crate::store::AppState;
 
+const WEBHOOK_SEAL_DOMAIN: &str = "grdr.webhook.signing.key.v1";
+
 #[cfg(test)]
 pub fn build_router(state: AppState, web_dir: Option<PathBuf>) -> Router {
     build_console_router_with_security(
@@ -49,6 +51,16 @@ pub fn build_console_router_with_security(
     state: AppState,
     web_dir: Option<PathBuf>,
     security: ServerSecurityConfig,
+) -> Router {
+    let fed_state = crate::federation::FederationState::from_app(state.clone());
+    build_console_router_with_federation(state, web_dir, security, fed_state)
+}
+
+pub fn build_console_router_with_federation(
+    state: AppState,
+    web_dir: Option<PathBuf>,
+    security: ServerSecurityConfig,
+    fed_state: crate::federation::FederationState,
 ) -> Router {
     let cors = auth::build_cors_layer(&security);
     let auth_state = AuthLayerState {
@@ -323,12 +335,21 @@ pub fn build_console_router_with_security(
             require_console_auth,
         ));
 
-    let gitops_store = gitops::GitopsStore::default();
-    let idempotency_cache = rest::idempotency::IdempotencyCache::default();
-    let rate_limiter = rest::rate_limit::TenantRateLimiter::default();
-    let webhook_store = rest::WebhookStore::default();
-    let catalog_store = rest::ResourceCatalogStore::default();
-    let mcp_proposals = mcp_server::McpProposalStore::default();
+    let gitops_store = gitops::GitopsStore::new(state.kv.clone(), state.limits.clone());
+    let idempotency_cache =
+        rest::idempotency::IdempotencyCache::new(state.kv.clone(), state.limits.clone());
+    let rate_limiter = rest::rate_limit::TenantRateLimiter::new(
+        rest::rate_limit::RateLimitConfig::from_limits(&state.limits),
+    );
+    let webhook_store = rest::WebhookStore::new(
+        state.kv.clone(),
+        state.limits.clone(),
+        state.signing_key.derive_aead_key(WEBHOOK_SEAL_DOMAIN),
+    );
+    let mcp_proposals = mcp_server::McpProposalStore::new(state.kv.clone(), state.limits.clone());
+    let fed_protected = crate::federation::protected_routes(fed_state.clone()).layer(
+        middleware::from_fn_with_state(auth_state.clone(), require_console_auth),
+    );
 
     let api = Router::new()
         .merge(public_routes)
@@ -337,13 +358,15 @@ pub fn build_console_router_with_security(
         .merge(rest::public_v1_router())
         .merge(rest::v1_router(auth_state.clone()))
         .merge(mcp_server::mcp_public_router())
-        .merge(mcp_server::mcp_router(auth_state))
+        .merge(mcp_server::mcp_router(security.clone(), fed_state.clone()))
         .with_state(state)
+        .merge(crate::federation::public_routes(fed_state.clone()))
+        .merge(fed_protected)
+        .layer(Extension(fed_state))
         .layer(Extension(gitops_store))
         .layer(Extension(idempotency_cache))
         .layer(Extension(rate_limiter))
         .layer(Extension(webhook_store))
-        .layer(Extension(catalog_store))
         .layer(Extension(mcp_proposals))
         .layer(Extension(security.clone()))
         .layer(DefaultBodyLimit::max(security.max_body_bytes))
@@ -422,9 +445,12 @@ pub fn build_operator_router_with_security(
             require_dedicated_operator_auth,
         ));
 
-    let op_idempotency = rest::idempotency::IdempotencyCache::default();
-    let op_limiter = rest::rate_limit::TenantRateLimiter::default();
-    let op_catalog = rest::ResourceCatalogStore::default();
+    let op_gitops = gitops::GitopsStore::new(state.kv.clone(), state.limits.clone());
+    let op_idempotency =
+        rest::idempotency::IdempotencyCache::new(state.kv.clone(), state.limits.clone());
+    let op_limiter = rest::rate_limit::TenantRateLimiter::new(
+        rest::rate_limit::RateLimitConfig::from_limits(&state.limits),
+    );
 
     let api = Router::new()
         .merge(public_routes)
@@ -433,7 +459,7 @@ pub fn build_operator_router_with_security(
         .with_state(state)
         .layer(Extension(op_idempotency))
         .layer(Extension(op_limiter))
-        .layer(Extension(op_catalog))
+        .layer(Extension(op_gitops))
         .layer(DefaultBodyLimit::max(security.max_body_bytes))
         .layer(cors);
 

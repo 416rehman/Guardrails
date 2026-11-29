@@ -12,11 +12,16 @@ renders = "none"
 
 [dependencies]
 clap = { workspace = true }
+grdr-agents = { workspace = true }
 grdr-core = { workspace = true }
+grdr-crypto = { workspace = true }
+grdr-intel = { workspace = true }
 grdr-ipc-os = { workspace = true }
 grdr-model = { workspace = true }
 grdr-os-clock = { workspace = true }
 grdr-os-service = { workspace = true }
+grdr-peer-os = { workspace = true }
+grdr-ports = { workspace = true }
 grdr-wire = { workspace = true }
 jiff = { workspace = true }
 serde = { workspace = true }

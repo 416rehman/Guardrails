@@ -15,10 +15,11 @@ use uuid::Uuid;
 
 use crate::auth::AuthContext;
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
-use crate::routes::rest::limits::rest_limits;
 
-use super::binding::failed_precondition;
-use super::store::GitopsStore;
+use crate::store::kv::Expect;
+
+use super::binding::{failed_precondition, invalid_arg};
+use super::store::{GitopsStore, NS_CANCELLED_OPS, tenant_key, tenant_prefix};
 use super::types::GitopsBinding;
 
 impl GitopsStore {
@@ -27,21 +28,16 @@ impl GitopsStore {
         auth: &AuthContext,
         job_id: &str,
     ) -> Result<Option<Value>, ApiError> {
-        let Some(jobs) = self.jobs() else {
-            return Ok(None);
-        };
+        let jobs = self.kv.jobs_journal();
         let org = OrgId::new(safe_org(&auth.tenant_id)).map_err(ApiError::from_coded)?;
         let ctx = TenantCtx::Single(SingleCtx::new(org));
         let Some(mut job) = jobs.get_job(&ctx, job_id).map_err(ApiError::from_coded)? else {
             return Ok(None);
         };
         let cancelled_at = self
-            .inner
-            .read()
-            .await
-            .cancelled_operations
-            .get(&(auth.tenant_id.clone(), job_id.to_owned()))
-            .copied();
+            .kv
+            .get::<i64>(NS_CANCELLED_OPS, &tenant_key(&auth.tenant_id, job_id))?
+            .map(|v| v.value);
         if let Some(finished_at_ms) = cancelled_at
             && matches!(job.state, JobState::Queued | JobState::Running { .. })
         {
@@ -63,25 +59,20 @@ impl GitopsStore {
                 "Require a human operator.",
             ));
         }
-        let Some(jobs) = self.jobs() else {
-            return Err(operation_not_found(job_id));
-        };
+        let jobs = self.kv.jobs_journal();
         let org = OrgId::new(safe_org(&auth.tenant_id)).map_err(ApiError::from_coded)?;
         let single_ctx = SingleCtx::new(org);
         let tenant_ctx = TenantCtx::Single(single_ctx.clone());
+        let _gate = self.kv.lock().await;
         let mut job = jobs
             .get_job(&tenant_ctx, job_id)
             .map_err(ApiError::from_coded)?
             .ok_or_else(|| operation_not_found(job_id))?;
+        let key = tenant_key(&auth.tenant_id, job_id);
         if matches!(
             job.state,
             JobState::Completed { .. } | JobState::Failed { .. } | JobState::Cancelled { .. }
-        ) || self
-            .inner
-            .read()
-            .await
-            .cancelled_operations
-            .contains_key(&(auth.tenant_id.clone(), job_id.to_owned()))
+        ) || self.kv.get::<i64>(NS_CANCELLED_OPS, &key)?.is_some()
         {
             return Err(failed_precondition(
                 "INVALID_OPERATION_STATE",
@@ -90,28 +81,36 @@ impl GitopsStore {
         }
         let now_ms = Timestamp::now().as_millisecond();
         if let JobState::Running { fence, .. } = job.state {
-            let _ = jobs.fail(
+            jobs.fail(
                 &single_ctx,
                 job_id,
                 fence,
                 "CANCELLED",
                 "Cancelled by operator",
                 now_ms,
-            );
+            )
+            .map_err(ApiError::from_coded)?;
         }
         job.state = JobState::Cancelled {
             finished_at_ms: now_ms,
         };
-        let mut guard = self.inner.write().await;
-        if guard.cancelled_operations.len() >= rest_limits().max_store_items.max(1)
-            && let Some(oldest) = guard.cancelled_operations.keys().next().cloned()
-        {
-            guard.cancelled_operations.remove(&oldest);
-        }
-        guard
-            .cancelled_operations
-            .insert((auth.tenant_id.clone(), job_id.to_owned()), now_ms);
+        self.trim_cancelled(&auth.tenant_id)?;
+        self.kv.put(NS_CANCELLED_OPS, &key, Expect::Any, &now_ms)?;
         Ok(serde_json::to_value(job).unwrap_or_else(|_| json!({})))
+    }
+
+    fn trim_cancelled(&self, tenant_id: &str) -> Result<(), ApiError> {
+        let cap = self.limits.server.rest.cancelled_operations_per_tenant;
+        let rows = self
+            .kv
+            .list::<i64>(NS_CANCELLED_OPS, &tenant_prefix(tenant_id))?;
+        if rows.len() < cap {
+            return Ok(());
+        }
+        if let Some((oldest, _)) = rows.iter().min_by_key(|(_, v)| v.value) {
+            self.kv.delete(NS_CANCELLED_OPS, oldest)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn record_simulation_job(
@@ -120,39 +119,46 @@ impl GitopsStore {
         change_id: &str,
         summary: &FourBucketSummary,
     ) -> Result<Option<String>, ApiError> {
-        let Some(journal) = self.jobs() else {
-            return Ok(None);
-        };
+        let journal = self.kv.jobs_journal();
         let org = OrgId::new(safe_org(tenant_id)).map_err(ApiError::from_coded)?;
         let ctx = SingleCtx::new(org);
         let now_ms = Timestamp::now().as_millisecond();
+        let payload_json = serde_json::to_string(summary)
+            .map_err(|e| invalid_arg("SUMMARY_NOT_SERIALISABLE", &e.to_string()))?;
         let req = JobEnqueueRequest {
             kind: "policy_change.simulate".into(),
             idempotency_key: format!("sim:{change_id}:{}", Uuid::now_v7().simple()),
-            payload_json: serde_json::to_string(summary).unwrap_or_else(|_| "{}".into()),
+            payload_json,
             not_before_ms: now_ms,
         };
         let job_id = match journal.enqueue(&ctx, &req).map_err(ApiError::from_coded)? {
             JobEnqueueOutcome::Enqueued(job) | JobEnqueueOutcome::AlreadyExists(job) => job.id,
         };
-        if let Ok(Some(claimed)) = journal.claim(
-            &ctx,
-            &["policy_change.simulate"],
-            "grdr-server",
-            now_ms,
-            60_000,
-        ) && let JobState::Running { fence, .. } = claimed.state
-        {
-            let _ = journal.record_step(
+        if let Some(claimed) = journal
+            .claim(
                 &ctx,
-                &claimed.id,
-                0,
-                "replay_4bucket",
-                fence,
-                &req.payload_json,
+                &["policy_change.simulate"],
+                "grdr-server",
                 now_ms,
-            );
-            let _ = journal.complete(&ctx, &claimed.id, fence, now_ms);
+                60_000,
+            )
+            .map_err(ApiError::from_coded)?
+            && let JobState::Running { fence, .. } = claimed.state
+        {
+            journal
+                .record_step(
+                    &ctx,
+                    &claimed.id,
+                    0,
+                    "replay_4bucket",
+                    fence,
+                    &req.payload_json,
+                    now_ms,
+                )
+                .map_err(ApiError::from_coded)?;
+            journal
+                .complete(&ctx, &claimed.id, fence, now_ms)
+                .map_err(ApiError::from_coded)?;
         }
         Ok(Some(job_id))
     }

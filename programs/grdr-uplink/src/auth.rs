@@ -17,7 +17,7 @@ use crate::rfc9421::{
 };
 
 pub use crate::auth_certs::{
-    KeyUse, MAX_RESPONSE_CERT_LIFETIME_S, MAX_TRANSPORT_CERT_LIFETIME_S, RequestKind,
+    KeyUse, MAX_RESPONSE_CERT_LIFETIME_S, MAX_TRANSPORT_CERT_LIFETIME_S, OutboundAuth, RequestKind,
     ResponseKeyCertificate, TransportKeyCertificate, max_response_cert_lifetime_s,
 };
 pub use crate::rfc9421::{
@@ -49,6 +49,7 @@ pub struct SignedResponse<'a> {
 }
 
 /// Per-epoch RFC 9421 signer that never holds long-lived device identity private keys.
+#[derive(Clone)]
 pub struct EphemeralTransportSigner {
     transport_keypair: SigningKeypair,
     cert: TransportKeyCertificate,
@@ -174,6 +175,15 @@ impl EphemeralTransportSigner {
             request_sig_digest_b64,
             created_unix_s,
         })
+    }
+}
+
+impl std::fmt::Debug for EphemeralTransportSigner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EphemeralTransportSigner")
+            .field("device_id", &self.cert.device_id)
+            .field("transport_key_id", &self.cert.transport_key_id)
+            .finish_non_exhaustive()
     }
 }
 

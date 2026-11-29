@@ -4,21 +4,22 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use grdr_schema::limits::LimitsConfig;
+
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
 use grdr_proto::common::ErrorClass;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::RwLock;
 use uuid::Uuid;
 
 use crate::auth::AuthContext;
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
-use crate::routes::rest::limits::rest_limits;
 use crate::routes::rest::rate_limit::{
     RateDecision, RateLimitConfig, TenantRateLimiter, TrafficClass,
 };
 use crate::store::AppState;
+use crate::store::kv::{DurableKv, Expect};
 
 use super::super::gitops::{CreatePolicyChangeRequest, GitopsStore, PolicyChangeState};
 use super::secrecy::{is_self_lineage, self_lineage_err, wrap_untrusted_text};
@@ -54,31 +55,43 @@ pub struct McpProposalRecord {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone)]
+const NS_PROPOSALS: &str = "mcp.proposals";
+
+/// MCP policy proposals in the durable store, with per-principal read and propose quotas.
+#[derive(Clone)]
 pub struct McpProposalStore {
-    proposals: Arc<RwLock<BTreeMap<String, McpProposalRecord>>>,
+    kv: DurableKv,
+    limits: Arc<LimitsConfig>,
     read_limiter: TenantRateLimiter,
     propose_limiter: TenantRateLimiter,
 }
 
-impl Default for McpProposalStore {
-    fn default() -> Self {
-        let limits = rest_limits();
+impl McpProposalStore {
+    pub fn new(kv: DurableKv, limits: Arc<LimitsConfig>) -> Self {
+        let mcp = &limits.server.mcp;
+        let window = i64::try_from(limits.server.rest.rate_limit_window_secs).unwrap_or(i64::MAX);
+        let read_limiter = TenantRateLimiter::new(RateLimitConfig {
+            window_seconds: window,
+            default_limit: mcp.read_limit_per_min,
+            max_buckets: limits.server.rest.rate_limit_buckets,
+            bulk_shed_percent: limits.server.rest.shed_bulk_percent,
+            standard_shed_percent: limits.server.rest.shed_standard_percent,
+        });
+        let propose_limiter = TenantRateLimiter::new(RateLimitConfig {
+            window_seconds: i64::try_from(mcp.propose_window_secs).unwrap_or(i64::MAX),
+            default_limit: mcp.propose_limit_per_hour,
+            max_buckets: limits.server.rest.rate_limit_buckets,
+            bulk_shed_percent: limits.server.rest.shed_bulk_percent,
+            standard_shed_percent: limits.server.rest.shed_standard_percent,
+        });
         Self {
-            proposals: Arc::new(RwLock::new(BTreeMap::new())),
-            read_limiter: TenantRateLimiter::new(RateLimitConfig {
-                window_seconds: limits.rate_limit_window_secs,
-                default_limit: limits.mcp_read_limit_per_min,
-            }),
-            propose_limiter: TenantRateLimiter::new(RateLimitConfig {
-                window_seconds: limits.mcp_propose_window_secs,
-                default_limit: limits.mcp_propose_limit_per_hour,
-            }),
+            kv,
+            limits,
+            read_limiter,
+            propose_limiter,
         }
     }
-}
 
-impl McpProposalStore {
     pub async fn check_tool_quota(&self, auth: &AuthContext, is_proposal: bool) -> RateDecision {
         if is_proposal {
             self.propose_limiter
@@ -109,7 +122,7 @@ impl McpProposalStore {
             .map_err(mask_policy_oracle_err)?;
         let final_change =
             if checked.state == PolicyChangeState::Checked && checked.check_errors.is_empty() {
-                let _ = gitops
+                gitops
                     .simulate_change(app_state, auth, &draft.id)
                     .await
                     .map_err(mask_policy_oracle_err)?;
@@ -257,12 +270,10 @@ impl McpProposalStore {
         id: &str,
     ) -> Result<McpProposalRecord, ApiError> {
         let mut rec = self
-            .proposals
-            .read()
-            .await
-            .get(id)
-            .filter(|p| p.tenant_id == auth.tenant_id && p.proposer_id == auth.principal_id)
-            .cloned()
+            .kv
+            .get::<McpProposalRecord>(NS_PROPOSALS, &proposal_key(&auth.tenant_id, id))?
+            .map(|v| v.value)
+            .filter(|p| p.proposer_id == auth.principal_id)
             .ok_or_else(|| {
                 ApiError::invalid_argument(
                     CODE_NOT_FOUND,
@@ -292,16 +303,17 @@ impl McpProposalStore {
         prop_id: String,
         rec: McpProposalRecord,
     ) -> Result<(), ApiError> {
-        let max_items = rest_limits().max_store_items.max(1);
-        let mut guard = self.proposals.write().await;
-        if guard.len() >= max_items {
-            let terminal = guard
+        let cap = self.limits.server.rest.mcp_proposals_per_tenant;
+        let prefix = format!("{}/", rec.tenant_id);
+        let _gate = self.kv.lock().await;
+        let rows = self.kv.list::<McpProposalRecord>(NS_PROPOSALS, &prefix)?;
+        if rows.len() >= cap {
+            let reviewed = rows
                 .iter()
-                .find(|(_, p)| p.state != McpProposalState::AwaitingApproval)
+                .filter(|(_, p)| p.value.state != McpProposalState::AwaitingApproval)
+                .min_by(|a, b| a.1.value.created_at.cmp(&b.1.value.created_at))
                 .map(|(k, _)| k.clone());
-            if let Some(evict) = terminal {
-                guard.remove(&evict);
-            } else {
+            let Some(evict) = reviewed else {
                 return Err(ApiError::new(ApiErrorInner {
                     code: ConnectCode::FailedPrecondition,
                     grdr_code: CODE_POLICY_DENIED.into(),
@@ -311,11 +323,21 @@ impl McpProposalStore {
                     fix: "Wait for pending proposals to be reviewed.".into(),
                     metadata: BTreeMap::new(),
                 }));
-            }
+            };
+            self.kv.delete(NS_PROPOSALS, &evict)?;
         }
-        guard.insert(prop_id, rec);
+        self.kv.put(
+            NS_PROPOSALS,
+            &proposal_key(&rec.tenant_id, &prop_id),
+            Expect::Absent,
+            &rec,
+        )?;
         Ok(())
     }
+}
+
+fn proposal_key(tenant_id: &str, id: &str) -> String {
+    format!("{tenant_id}/{id}")
 }
 
 async fn ensure_finding_not_self_lineage(

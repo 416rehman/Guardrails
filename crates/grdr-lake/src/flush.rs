@@ -12,17 +12,20 @@ use grdr_crypto::{AeadKey, SigningKeypair};
 use grdr_model::CodedError;
 use grdr_ports::{
     BlobPort, CODE_LAKE_IO, FencingToken, LakeBatch, LakeFlushResult, LakeManifest,
-    LakeManifestEntry, LakeObservable, LakeRecord, OrgId, RetentionClass, SingleCtx, TenantPath,
+    LakeManifestEntry, LakeRecord, OrgId, RetentionClass, SingleCtx, TenantPath,
 };
 
 use crate::compaction::{record_daily_data_objects, reserve_daily_puts};
 use crate::crypto::{
     ArchivePayload, archive_seal_domain, day_from_ms, derive_segment_dek, seal_envelope, sha256_hex,
 };
-use crate::fuse_filter::ObservableFuseFilter;
 use crate::manifest_verify::manifest_sig_message;
-use crate::parquet_modular::seal_modular_parquet;
 use crate::schema::lake_sql_err;
+use crate::segment_bounds::SegmentBounds;
+use crate::segment_catalogue::insert_segment_rows;
+use crate::segment_split::{
+    SealedSegment, SegmentOrigin, SegmentSealer, seal_bounded_segments, sort_segment_records,
+};
 
 const MS_PER_DAY: i64 = 86_400_000;
 const MAX_BACKDATE_MS: i64 = 30 * MS_PER_DAY;
@@ -33,6 +36,7 @@ pub(crate) struct FlushContext<'a> {
     pub(crate) manifest_seq: u64,
     pub(crate) now_ms: i64,
     pub(crate) signing_key: Option<&'a SigningKeypair>,
+    pub(crate) bounds: &'a SegmentBounds,
 }
 
 struct ManifestMeta<'a> {
@@ -42,20 +46,6 @@ struct ManifestMeta<'a> {
     entries_json: &'a str,
     signature_b64: Option<&'a str>,
     signer_pubkey_b64: Option<&'a str>,
-}
-
-struct SegmentInsert {
-    seg_id: String,
-    class: RetentionClass,
-    day: String,
-    rel_key: String,
-    row_count: u64,
-    size_bytes: u64,
-    digest: String,
-    data_key_id: String,
-    records: Vec<LakeRecord>,
-    filter_bytes: Vec<u8>,
-    observable_count: usize,
 }
 
 struct ArchiveInsert {
@@ -142,76 +132,32 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
     }
 
     let mut manifest_entries = Vec::new();
-    let mut segment_uploads = Vec::new();
+    let mut segment_uploads: Vec<SealedSegment> = Vec::new();
     for ((class, day), mut records) in grouped {
-        records.sort_by(|a, b| {
-            (
-                &a.device_id,
-                &a.root_session_id,
-                a.epoch,
-                a.monotonic_ns,
-                &a.lane,
-                a.seq,
-            )
-                .cmp(&(
-                    &b.device_id,
-                    &b.root_session_id,
-                    b.epoch,
-                    b.monotonic_ns,
-                    &b.lane,
-                    b.seq,
-                ))
-        });
-        flush_ctx.snapshot_seq = flush_ctx.snapshot_seq.saturating_add(1);
-        let seg_id = format!("seg-{}-{}", class.as_str(), Uuid::now_v7().simple());
-        let rel_key = format!("class={}/day={day}/{seg_id}.parquet", class.as_str());
-        let (data_key_id, seg_dek) = derive_segment_dek(org_kek, org_id, class.as_str(), &day);
-        let bytes = seal_modular_parquet(
+        sort_segment_records(&mut records);
+        let sealer = SegmentSealer {
             org_id,
+            org_kek,
             class,
-            &day,
-            &rel_key,
-            &data_key_id,
-            &seg_dek,
-            &records,
-        )?;
-        let digest = sha256_hex(&bytes);
-        let size_bytes = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        let row_count = u64::try_from(records.len()).unwrap_or(u64::MAX);
-        let all_obs: Vec<LakeObservable> = records
-            .iter()
-            .flat_map(|r| r.observables.iter().cloned())
-            .collect();
-        let filter_bytes = ObservableFuseFilter::build(&all_obs).encode();
-
-        let count = planned_puts.entry(day.clone()).or_insert(0);
-        *count = count.saturating_add(1);
-        manifest_entries.push(LakeManifestEntry {
-            object_key: rel_key.clone(),
-            retention_class: class,
-            day: day.clone(),
-            row_count,
-            size_bytes,
-            digest_sha256: digest.clone(),
-            schema_rev: 1,
-            data_key_id: data_key_id.clone(),
-        });
-        segment_uploads.push((
-            SegmentInsert {
-                seg_id,
-                class,
-                day,
-                rel_key,
-                row_count,
-                size_bytes,
-                digest,
-                data_key_id,
-                records,
-                filter_bytes,
-                observable_count: all_obs.len(),
-            },
-            bytes,
-        ));
+            day: &day,
+            origin: SegmentOrigin::Flush,
+        };
+        for seg in seal_bounded_segments(&sealer, flush_ctx.bounds, records)? {
+            flush_ctx.snapshot_seq = flush_ctx.snapshot_seq.saturating_add(1);
+            let count = planned_puts.entry(day.clone()).or_insert(0);
+            *count = count.saturating_add(1);
+            manifest_entries.push(LakeManifestEntry {
+                object_key: seg.object_key.clone(),
+                retention_class: class,
+                day: day.clone(),
+                row_count: seg.row_count(),
+                size_bytes: seg.size_bytes,
+                digest_sha256: seg.digest.clone(),
+                schema_rev: 1,
+                data_key_id: seg.data_key_id.clone(),
+            });
+            segment_uploads.push(seg);
+        }
     }
 
     flush_ctx.manifest_seq = flush_ctx.manifest_seq.saturating_add(1);
@@ -258,11 +204,9 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
         archive_rows.push(row);
     }
 
-    let mut segment_inserts = Vec::with_capacity(segment_uploads.len());
-    for (seg, bytes) in segment_uploads {
-        let tenant_path = TenantPath::parse(ctx, &seg.rel_key)?;
-        blobs.put(ctx, &tenant_path, &bytes)?;
-        segment_inserts.push(seg);
+    for seg in &segment_uploads {
+        let tenant_path = TenantPath::parse(ctx, &seg.object_key)?;
+        blobs.put(ctx, &tenant_path, &seg.bytes)?;
     }
 
     blobs.put(
@@ -283,7 +227,7 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
         None => (None, None),
     };
 
-    let segments_written = segment_inserts.len();
+    let segments_written = segment_uploads.len();
     let archive_segments_written = archive_rows.len();
     let meta = ManifestMeta {
         prev_digest: prev_digest.as_deref(),
@@ -299,7 +243,7 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
         &flush_ctx,
         &meta,
         archive_rows,
-        segment_inserts,
+        segment_uploads,
     )?;
 
     Ok(LakeFlushResult {
@@ -319,7 +263,7 @@ fn commit_flush_tx(
     flush_ctx: &FlushContext<'_>,
     meta: &ManifestMeta<'_>,
     archive_rows: Vec<ArchiveInsert>,
-    segment_inserts: Vec<SegmentInsert>,
+    segment_uploads: Vec<SealedSegment>,
 ) -> Result<(), CodedError> {
     let tx = conn.transaction().map_err(lake_sql_err)?;
     for arch in archive_rows {
@@ -341,98 +285,36 @@ fn commit_flush_tx(
         .map_err(lake_sql_err)?;
     }
 
-    for seg in segment_inserts {
+    for seg in segment_uploads {
         record_daily_data_objects(&tx, org_id, &seg.day, 1)?;
-        let device_ids: Vec<String> = seg
-            .records
-            .iter()
-            .map(|r| r.device_id.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let session_ids: Vec<String> = seg
-            .records
-            .iter()
-            .map(|r| r.root_session_id.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let min_obs = seg
-            .records
-            .iter()
-            .map(|r| r.observed_time_ms)
-            .min()
-            .unwrap_or(flush_ctx.now_ms);
-        let max_obs = seg
-            .records
-            .iter()
-            .map(|r| r.observed_time_ms)
-            .max()
-            .unwrap_or(flush_ctx.now_ms);
-        tx.execute(
-            "INSERT INTO lake_segments (
-                organisation_id, segment_id, retention_class, day, object_key, row_count, size_bytes,
-                digest_sha256, schema_rev, data_key_id, device_ids_json, root_session_ids_json,
-                min_observed_ms, max_observed_ms, fence, logical_deleted_at_ms, physical_deleted_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?10, ?11, ?12, ?13, ?14, NULL, NULL)",
-            rusqlite::params![
-                org_id.as_str(),
-                seg.seg_id,
-                seg.class.as_str(),
-                seg.day,
-                seg.rel_key,
-                i64::try_from(seg.row_count).unwrap_or(i64::MAX),
-                i64::try_from(seg.size_bytes).unwrap_or(i64::MAX),
-                seg.digest,
-                seg.data_key_id,
-                serde_json::to_string(&device_ids).map_err(json_io_err)?,
-                serde_json::to_string(&session_ids).map_err(json_io_err)?,
-                min_obs,
-                max_obs,
-                i64::try_from(flush_ctx.fence.value()).unwrap_or(i64::MAX)
-            ],
-        )
-        .map_err(lake_sql_err)?;
-        tx.execute(
-            "INSERT INTO lake_segment_filters (organisation_id, segment_id, filter_blob, observable_count)
-             VALUES (?1, ?2, ?3, ?4)",
-            rusqlite::params![
-                org_id.as_str(),
-                seg.seg_id,
-                seg.filter_bytes,
-                i64::try_from(seg.observable_count).unwrap_or(i64::MAX)
-            ],
-        )
-        .map_err(lake_sql_err)?;
-
-        for rec in seg.records {
+        insert_segment_rows(
+            &tx,
+            org_id,
+            &seg,
+            i64::try_from(flush_ctx.fence.value()).unwrap_or(i64::MAX),
+        )?;
+        let mut events_per_category: BTreeMap<&str, u64> = BTreeMap::new();
+        for rec in &seg.records {
+            let events = events_per_category
+                .entry(rec.category.as_str())
+                .or_insert(0);
+            *events = events.saturating_add(1);
+        }
+        for (category, events) in events_per_category {
             tx.execute(
                 "INSERT INTO lake_agg_daily (organisation_id, day, retention_class, category, event_count)
-                 VALUES (?1, ?2, ?3, ?4, 1)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(organisation_id, day, retention_class, category)
-                 DO UPDATE SET event_count = lake_agg_daily.event_count + 1",
+                 DO UPDATE SET event_count = lake_agg_daily.event_count + excluded.event_count",
                 rusqlite::params![
                     org_id.as_str(),
                     seg.day,
                     seg.class.as_str(),
-                    rec.category
+                    category,
+                    i64::try_from(events).unwrap_or(i64::MAX)
                 ],
             )
             .map_err(lake_sql_err)?;
-            for obs in rec.observables {
-                tx.execute(
-                    "INSERT OR IGNORE INTO lake_observables (organisation_id, observable_type, value, segment_id, event_id)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    rusqlite::params![
-                        org_id.as_str(),
-                        obs.observable_type,
-                        obs.value,
-                        seg.seg_id,
-                        rec.event_id
-                    ],
-                )
-                .map_err(lake_sql_err)?;
-            }
         }
     }
 

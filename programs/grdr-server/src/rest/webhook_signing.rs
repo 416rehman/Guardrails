@@ -106,6 +106,7 @@ fn sign_one(mat: &SigningMaterial, msg: &[u8]) -> Option<String> {
 pub(crate) fn to_public_endpoint(ep: &StoredWebhookEndpoint) -> PublicWebhookEndpoint {
     PublicWebhookEndpoint {
         id: ep.id.clone(),
+        version: ep.version,
         url: ep.url.clone(),
         topics: ep.topics.clone(),
         signing_algorithm: ep.signing_algorithm,

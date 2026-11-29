@@ -5,6 +5,8 @@ use crate::limits_parse::{
     SectionMap, parse_broker, parse_schema_version, parse_sections, req_f64, req_u16, req_u32,
     req_u64, req_usize,
 };
+pub use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
+use crate::limits_proxy_mitm::parse_proxy_mitm;
 pub use crate::limits_types::*;
 pub use crate::limits_validate::validate_limits;
 
@@ -25,6 +27,7 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
         retry: parse_retry(&sections)?,
         server: parse_server(&sections)?,
         broker: parse_broker(&sections)?,
+        cli: crate::limits_cli::parse_cli(&sections)?,
     };
     validate_limits(&cfg)?;
     Ok(cfg)
@@ -100,6 +103,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             default_memory_limit_bytes: req_u64(sections, sb, "default_memory_limit_bytes")?,
             default_cgroup_pids_max: req_u32(sections, sb, "default_cgroup_pids_max")?,
         },
+        proxy_mitm: parse_proxy_mitm(sections)?,
     })
 }
 
@@ -158,7 +162,7 @@ fn parse_retry(sections: &SectionMap<'_>) -> Result<RetryLimits, LimitsError> {
 }
 
 fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> {
-    let (i, l, r, t, p, e, o, rest, mcp) = (
+    let (i, l, r, t, p, e, o, ob) = (
         "server.ingest",
         "server.lake",
         "server.relational",
@@ -166,8 +170,7 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
         "server.preflight",
         "server.enrolment",
         "server.operator",
-        "server.rest",
-        "server.mcp",
+        "server.outbox",
     );
     Ok(ServerLimits {
         ingest: ServerIngestLimits {
@@ -196,6 +199,8 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             hunt_bg_threshold_gb: req_u32(sections, l, "hunt_bg_threshold_gb")?,
             wal_bytes_per_event_max: req_u32(sections, l, "wal_bytes_per_event_max")?,
             archive_lag_p99_s: req_u32(sections, l, "archive_lag_p99_s")?,
+            row_group_max_rows: req_u32(sections, l, "row_group_max_rows")?,
+            segment_max_bytes: req_u64(sections, l, "segment_max_bytes")?,
         },
         relational: ServerRelationalLimits {
             transaction_life_ms: req_u64(sections, r, "transaction_life_ms")?,
@@ -227,6 +232,18 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             clock_skew_http_fail_s: req_u64(sections, p, "clock_skew_http_fail_s")?,
             disk_headroom_min_pct: req_u32(sections, p, "disk_headroom_min_pct")?,
             synthetic_alarm_max_age_days: req_u32(sections, p, "synthetic_alarm_max_age_days")?,
+            tcp_probe_timeout_ms: req_u64(sections, p, "tcp_probe_timeout_ms")?,
+            tls_connect_timeout_ms: req_u64(sections, p, "tls_connect_timeout_ms")?,
+            tls_read_timeout_ms: req_u64(sections, p, "tls_read_timeout_ms")?,
+            nats_banner_read_timeout_ms: req_u64(sections, p, "nats_banner_read_timeout_ms")?,
+            pg_wire_timeout_ms: req_u64(sections, p, "pg_wire_timeout_ms")?,
+            probe_http_timeout_s: req_u64(sections, p, "probe_http_timeout_s")?,
+            max_pg_wire_frame_bytes: req_usize(sections, p, "max_pg_wire_frame_bytes")?,
+            max_pg_frames: req_usize(sections, p, "max_pg_frames")?,
+            max_ca_chain_depth: req_usize(sections, p, "max_ca_chain_depth")?,
+            max_s3_response_bytes: req_usize(sections, p, "max_s3_response_bytes")?,
+            max_cert_pem_bytes: req_usize(sections, p, "max_cert_pem_bytes")?,
+            max_drill_marker_bytes: req_usize(sections, p, "max_drill_marker_bytes")?,
         },
         enrolment: ServerEnrolmentLimits {
             default_rate_per_hour: req_u32(sections, e, "default_rate_per_hour")?,
@@ -240,13 +257,25 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             rto_events_hours: req_u32(sections, o, "rto_events_hours")?,
             rollback_circuit_breaker_pct: req_u32(sections, o, "rollback_circuit_breaker_pct")?,
         },
-        rest: ServerRestLimits {
-            rate_limit_default_per_min: req_u32(sections, rest, "rate_limit_default_per_min")?,
-        },
-        mcp: ServerMcpLimits {
-            read_limit_per_min: req_u32(sections, mcp, "read_limit_per_min")?,
-            propose_limit_per_hour: req_u32(sections, mcp, "propose_limit_per_hour")?,
-            propose_window_secs: req_u64(sections, mcp, "propose_window_secs")?,
+        rest: crate::limits_rest::parse_rest(sections)?,
+        mcp: crate::limits_rest::parse_mcp(sections)?,
+        outbox: ServerOutboxLimits {
+            max_destinations_file_bytes: req_u64(sections, ob, "max_destinations_file_bytes")?,
+            secret_recheck_secs: req_u64(sections, ob, "secret_recheck_secs")?,
+            quiet_hours_recheck_secs: req_u64(sections, ob, "quiet_hours_recheck_secs")?,
+            breaker_failure_threshold: req_u32(sections, ob, "breaker_failure_threshold")?,
+            breaker_open_cooldown_secs: req_u64(sections, ob, "breaker_open_cooldown_secs")?,
+            breaker_half_open_success_threshold: req_u32(
+                sections,
+                ob,
+                "breaker_half_open_success_threshold",
+            )?,
+            dead_letter_retention_days: req_u32(sections, ob, "dead_letter_retention_days")?,
+            worker_interval_ms: req_u64(sections, ob, "worker_interval_ms")?,
+            claim_lease_ms: req_u64(sections, ob, "claim_lease_ms")?,
+            store_busy_timeout_ms: req_u64(sections, ob, "store_busy_timeout_ms")?,
+            queue_max_items: req_u32(sections, ob, "queue_max_items")?,
+            queue_max_cursors: req_u32(sections, ob, "queue_max_cursors")?,
         },
     })
 }
@@ -265,6 +294,8 @@ mod tests {
         assert_eq!(cfg.uplink.schedule.max_batch_bytes, 262_144);
         assert_eq!(cfg.retry.uplink_reconnect.max_attempts, 16);
         assert_eq!(cfg.server.ingest.max_body_bytes, 10_485_760);
+        assert_eq!(cfg.server.preflight.tcp_probe_timeout_ms, 1_500);
+        assert_eq!(cfg.server.preflight.max_pg_wire_frame_bytes, 65_536);
         assert_eq!(cfg.server.operator.rollback_circuit_breaker_pct, 15);
         assert_eq!(cfg.server.rest.rate_limit_default_per_min, 120);
         assert_eq!(cfg.server.mcp.read_limit_per_min, 60);
@@ -280,6 +311,38 @@ mod tests {
     }
 
     #[test]
+    fn proxy_mitm_section_loads_and_is_validated() {
+        let cfg = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        let mitm = &cfg.endpoint.proxy_mitm;
+        assert_eq!(mitm.body_read_deadline_s, 60);
+        assert_eq!(mitm.body_read_idle_s, 15);
+        assert_eq!(mitm.blocking_slots, 8);
+        assert_eq!(mitm.session_budget_pct, 55);
+        assert_eq!(mitm.body_budget_mib, 64);
+        assert_eq!(mitm.h2_max_concurrent_streams, 32);
+        assert_eq!(mitm.h2_stream_window_kib, 256);
+        assert_eq!(mitm.h2_connection_window_kib, 1024);
+        assert_eq!(mitm.stream_channel_frames, 8);
+        assert_eq!(mitm.max_tunnels, 256);
+        assert_eq!(mitm.max_tunnels_per_session, 32);
+        assert_eq!(mitm.response_delivery_deadline_s, 60);
+        assert_eq!(mitm.upstream_request_deadline_s, 60);
+        assert_eq!(mitm.delivery_slice_kib, 64);
+
+        let idle_past_deadline =
+            EMBEDDED_LIMITS_TOML.replace("body_read_idle_s = 15", "body_read_idle_s = 61");
+        assert!(matches!(
+            parse_limits_toml(&idle_past_deadline),
+            Err(LimitsError::InvalidBound { .. })
+        ));
+        let missing = EMBEDDED_LIMITS_TOML.replace("blocking_slots = 8\n", "");
+        assert!(matches!(
+            parse_limits_toml(&missing),
+            Err(LimitsError::MissingKey { .. })
+        ));
+    }
+
+    #[test]
     fn rejects_wrong_schema_and_inverted_bounds() {
         let wrong_schema = EMBEDDED_LIMITS_TOML.replace(LIMITS_SCHEMA_V1ALPHA1, "grdr.limits.v99");
         assert!(matches!(
@@ -291,6 +354,26 @@ mod tests {
         assert!(matches!(
             parse_limits_toml(&inverted),
             Err(LimitsError::InvalidBound { .. })
+        ));
+    }
+
+    #[test]
+    fn server_rest_limits_load_and_reject_out_of_range_values() {
+        let cfg = load_embedded_limits().expect("embedded limits parse");
+        assert_eq!(cfg.server.rest.rate_limit_window_secs, 60);
+        assert_eq!(cfg.server.rest.idempotency_ttl_secs, 86_400);
+        assert_eq!(cfg.server.rest.policy_changes_per_tenant, 1_000);
+
+        let zero_window = EMBEDDED_LIMITS_TOML
+            .replace("rate_limit_window_secs = 60", "rate_limit_window_secs = 0");
+        assert!(matches!(
+            parse_limits_toml(&zero_window),
+            Err(LimitsError::InvalidBound { .. })
+        ));
+        let missing = EMBEDDED_LIMITS_TOML.replace("webhook_timeout_ms = 5000", "");
+        assert!(matches!(
+            parse_limits_toml(&missing),
+            Err(LimitsError::MissingKey { .. })
         ));
     }
 
@@ -330,7 +413,7 @@ mod tests {
             Err(LimitsError::UnsupportedSchema { .. })
         ));
 
-        for (needle, zeroed) in [
+        for (needle, bad_val) in [
             ("policy_1000_p99 = 1", "policy_1000_p99 = 0"),
             ("stale_after_days = 14", "stale_after_days = 0"),
             (
@@ -342,14 +425,119 @@ mod tests {
                 "fleet_response_key_hours = 0",
             ),
             ("max_devices_default = 10000", "max_devices_default = 0"),
+            ("backup_max_age_hours = 24", "backup_max_age_hours = 0"),
+            ("wal_lag_max_minutes = 5", "wal_lag_max_minutes = 0"),
+            (
+                "sqlite_backup_max_age_minutes = 10",
+                "sqlite_backup_max_age_minutes = 0",
+            ),
+            (
+                "restore_drill_warn_days = 35",
+                "restore_drill_warn_days = 0",
+            ),
+            (
+                "restore_drill_fail_days = 90",
+                "restore_drill_fail_days = 0",
+            ),
+            ("cert_min_validity_days = 14", "cert_min_validity_days = 0"),
+            ("clock_skew_pg_fail_s = 1", "clock_skew_pg_fail_s = 0"),
+            ("clock_skew_http_warn_s = 2", "clock_skew_http_warn_s = 0"),
+            ("clock_skew_http_fail_s = 60", "clock_skew_http_fail_s = 0"),
+            ("disk_headroom_min_pct = 30", "disk_headroom_min_pct = 0"),
+            ("disk_headroom_min_pct = 30", "disk_headroom_min_pct = 101"),
+            (
+                "synthetic_alarm_max_age_days = 7",
+                "synthetic_alarm_max_age_days = 0",
+            ),
+            ("tcp_probe_timeout_ms = 1500", "tcp_probe_timeout_ms = 0"),
+            (
+                "tcp_probe_timeout_ms = 1500",
+                "tcp_probe_timeout_ms = 300001",
+            ),
+            (
+                "tls_connect_timeout_ms = 1500",
+                "tls_connect_timeout_ms = 0",
+            ),
+            (
+                "tls_connect_timeout_ms = 1500",
+                "tls_connect_timeout_ms = 300001",
+            ),
+            ("tls_read_timeout_ms = 1500", "tls_read_timeout_ms = 0"),
+            ("tls_read_timeout_ms = 1500", "tls_read_timeout_ms = 300001"),
+            (
+                "nats_banner_read_timeout_ms = 250",
+                "nats_banner_read_timeout_ms = 0",
+            ),
+            (
+                "nats_banner_read_timeout_ms = 250",
+                "nats_banner_read_timeout_ms = 300001",
+            ),
+            ("pg_wire_timeout_ms = 1500", "pg_wire_timeout_ms = 0"),
+            ("pg_wire_timeout_ms = 1500", "pg_wire_timeout_ms = 300001"),
+            ("probe_http_timeout_s = 3", "probe_http_timeout_s = 0"),
+            ("probe_http_timeout_s = 3", "probe_http_timeout_s = 301"),
+            (
+                "max_pg_wire_frame_bytes = 65536",
+                "max_pg_wire_frame_bytes = 2",
+            ),
+            (
+                "max_pg_wire_frame_bytes = 65536",
+                "max_pg_wire_frame_bytes = 16777217",
+            ),
+            ("max_pg_frames = 64", "max_pg_frames = 0"),
+            ("max_pg_frames = 64", "max_pg_frames = 4097"),
+            ("max_ca_chain_depth = 8", "max_ca_chain_depth = 0"),
+            ("max_ca_chain_depth = 8", "max_ca_chain_depth = 65"),
+            ("max_s3_response_bytes = 65536", "max_s3_response_bytes = 0"),
+            (
+                "max_s3_response_bytes = 65536",
+                "max_s3_response_bytes = 16777217",
+            ),
+            ("max_cert_pem_bytes = 2097152", "max_cert_pem_bytes = 0"),
+            (
+                "max_cert_pem_bytes = 2097152",
+                "max_cert_pem_bytes = 16777217",
+            ),
+            (
+                "max_drill_marker_bytes = 65536",
+                "max_drill_marker_bytes = 0",
+            ),
+            (
+                "max_drill_marker_bytes = 65536",
+                "max_drill_marker_bytes = 4194305",
+            ),
         ] {
-            let bad = EMBEDDED_LIMITS_TOML.replace(needle, zeroed);
+            let bad = EMBEDDED_LIMITS_TOML.replace(needle, bad_val);
             assert!(
                 matches!(
                     parse_limits_toml(&bad),
                     Err(LimitsError::InvalidBound { .. })
                 ),
-                "expected InvalidBound for {zeroed}"
+                "expected InvalidBound for {bad_val}"
+            );
+        }
+
+        for preflight_line in [
+            "tcp_probe_timeout_ms = 1500\n",
+            "tls_connect_timeout_ms = 1500\n",
+            "tls_read_timeout_ms = 1500\n",
+            "nats_banner_read_timeout_ms = 250\n",
+            "pg_wire_timeout_ms = 1500\n",
+            "probe_http_timeout_s = 3\n",
+            "max_pg_wire_frame_bytes = 65536\n",
+            "max_pg_frames = 64\n",
+            "max_ca_chain_depth = 8\n",
+            "max_s3_response_bytes = 65536\n",
+            "max_cert_pem_bytes = 2097152\n",
+            "max_drill_marker_bytes = 65536\n",
+        ] {
+            let missing = EMBEDDED_LIMITS_TOML.replace(preflight_line, "");
+            assert!(
+                matches!(
+                    parse_limits_toml(&missing),
+                    Err(LimitsError::MissingKey { .. })
+                ),
+                "expected MissingKey when removing {preflight_line}"
             );
         }
     }

@@ -231,6 +231,41 @@ pub fn assert_relational_store_contract(store: &impl RelationalStorePort) -> Res
         return Err("kv delete failed".into());
     }
 
+    let cas = |expected: Option<&str>, value: &str| {
+        store
+            .put_kv_if_unchanged(&single_a, "config", "cas", expected, value)
+            .map_err(|e| e.to_string())
+    };
+    if !cas(None, "{\"version\":1}")? {
+        return Err("conditional insert into an empty slot must win".into());
+    }
+    if cas(None, "{\"version\":9}")? {
+        return Err("conditional insert over an existing entry must lose".into());
+    }
+    let stored = store
+        .get_kv(&read_a, "config", "cas")
+        .map_err(|e| e.to_string())?
+        .ok_or("conditional insert did not store the entry")?;
+    if !cas(Some(&stored), "{\"version\":2}")? {
+        return Err("conditional update with the current value must win".into());
+    }
+    if cas(Some(&stored), "{\"version\":3}")? {
+        return Err("conditional update with a stale value must lose".into());
+    }
+    let after = store
+        .get_kv(&read_a, "config", "cas")
+        .map_err(|e| e.to_string())?
+        .ok_or("conditional entry disappeared")?;
+    if !after.contains('2') {
+        return Err("the losing conditional write must not change the entry".into());
+    }
+    if store
+        .put_kv_if_unchanged(&single_b, "config", "cas", Some(&after), "{\"version\":4}")
+        .map_err(|e| e.to_string())?
+    {
+        return Err("a conditional update must stay inside its own organisation".into());
+    }
+
     let search_hits = store
         .search_entities(&read_a, "laptop", 10)
         .map_err(|e| e.to_string())?;

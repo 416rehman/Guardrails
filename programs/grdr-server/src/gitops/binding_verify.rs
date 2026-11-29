@@ -3,173 +3,88 @@
 
 use std::collections::BTreeMap;
 
-use axum::http::HeaderMap;
+use grdr_crypto::verify_bytes;
 use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
 use grdr_model::{
     AuditEntry, Finding, PolicyPack, PolicyRule, SignatureStatus, SigningKeypairExt as _,
-    verify_pack,
+    TrustedKeyInfo, verify_pack,
 };
 use grdr_proto::common::{CollectionKind, ErrorClass};
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use crate::auth::{
-    AuthContext, AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig,
-    constant_time_eq,
-};
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 use crate::store::AppState;
+use crate::store::kv::etag_mismatch;
 
-use super::diff::{is_reserved_base_pack, locked_rule_unchanged, validate_candidate_rule};
-use super::types::EditAnywayRequest;
+use super::diff::{compute_effective_hash, is_reserved_base_pack, validate_candidate_rule};
+use super::diff_classify::locked_rule_unchanged;
+use super::types::{GitopsBinding, GitopsBundle};
 
-pub(crate) fn verify_second_approver(
-    primary: &AuthContext,
-    security: &ServerSecurityConfig,
-    headers: &HeaderMap,
-    req: &EditAnywayRequest,
-) -> Result<PrincipalIdentity, ApiError> {
-    let token = headers
-        .get("x-grdr-second-approver-token")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            req.second_approver_token
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        })
-        .ok_or_else(|| {
-            failed_precondition(
-                "DUAL_APPROVER_REQUIRED",
-                "EditAnyway requires a server-verifiable second human approver credential.",
-            )
-        })?;
+pub(crate) const BUNDLE_SIGNING_DOMAIN: &str = "grdr.gitops.bundle.v1";
 
-    let second = resolve_second_principal(security, token).ok_or_else(|| {
-        ApiError::new(ApiErrorInner {
-            code: ConnectCode::PermissionDenied,
-            grdr_code: CODE_POLICY_DENIED.into(),
-            reason: "INVALID_SECOND_APPROVER".into(),
-            class: ErrorClass::Permission,
-            message: "Second approver credential failed verification.".into(),
-            fix: "Provide a valid tenant Console human token for the second approver.".into(),
-            metadata: BTreeMap::new(),
-        })
-    })?;
-
-    if second.tenant_id != primary.tenant_id || second.principal_id == primary.principal_id {
-        return Err(failed_precondition(
-            "DUAL_APPROVER_REQUIRED",
-            "EditAnyway requires two distinct confirmed human approvers in the same tenant.",
-        ));
-    }
-    if !req.second_approver_id.trim().is_empty()
-        && req.second_approver_id.trim() != second.principal_id
-    {
-        return Err(failed_precondition(
-            "SECOND_APPROVER_MISMATCH",
-            "Verified second approver identity does not match declared secondApproverId.",
-        ));
-    }
-    if second.principal_id.starts_with("agent:")
-        || second.principal_id.starts_with("session:")
-        || second
-            .scopes
-            .iter()
-            .any(|s| s.starts_with("mcp:") || s == "agent:session")
-    {
-        return Err(ApiError::new(ApiErrorInner {
-            code: ConnectCode::PermissionDenied,
-            grdr_code: CODE_POLICY_DENIED.into(),
-            reason: "AGENT_SESSION_PROPOSE_ONLY".into(),
-            class: ErrorClass::Permission,
-            message: "AgentSession or session principals cannot co-approve EditAnyway.".into(),
-            fix: "Authenticate a second human approver.".into(),
-            metadata: BTreeMap::new(),
-        }));
-    }
-    let has_approve_scope = second
-        .scopes
-        .iter()
-        .any(|s| s == "*" || s == "policy:*" || s == "policy:approve" || s == "policy:write");
-    if !has_approve_scope {
-        return Err(ApiError::new(ApiErrorInner {
-            code: ConnectCode::PermissionDenied,
-            grdr_code: CODE_POLICY_DENIED.into(),
-            reason: "SECOND_APPROVER_MISSING_SCOPE".into(),
-            class: ErrorClass::Permission,
-            message: "Second approver lacks policy approval scope.".into(),
-            fix: "Use a second human approver with `policy:approve` or `policy:write`.".into(),
-            metadata: BTreeMap::new(),
-        }));
-    }
-
-    let second_step_up_hdr = headers
-        .get("x-grdr-second-approver-step-up")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            req.second_approver_step_up
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        });
-    let valid_step_up = second.assurance == ConfirmAssertion::StepUpVerified
-        || (second_step_up_hdr.is_some()
-            && security.step_up_token.as_deref().is_some_and(|exp| {
-                !exp.is_empty() && second_step_up_hdr.is_some_and(|got| constant_time_eq(got, exp))
-            }));
-    if !valid_step_up {
-        return Err(ApiError::new(ApiErrorInner {
-            code: ConnectCode::PermissionDenied,
-            grdr_code: CODE_POLICY_DENIED.into(),
-            reason: "STEP_UP_REQUIRED".into(),
-            class: ErrorClass::Permission,
-            message: "Second approver requires StepUpVerified confirmation.".into(),
-            fix: "Supply second approver step-up proof or verified principal token.".into(),
-            metadata: BTreeMap::new(),
-        }));
-    }
-    Ok(second)
+/// The fields a bundle signature covers: version, source repo and commit, and the pack hash.
+pub(crate) fn bundle_signing_payload(bundle: &GitopsBundle) -> Vec<u8> {
+    serde_json::to_vec(&(
+        &bundle.schema,
+        bundle.version,
+        &bundle.repo_url,
+        &bundle.commit,
+        &bundle.effective_hash,
+    ))
+    .unwrap_or_default()
 }
 
-fn resolve_second_principal(
-    security: &ServerSecurityConfig,
-    token: &str,
-) -> Option<PrincipalIdentity> {
-    if security
-        .operator_token
-        .as_deref()
-        .is_some_and(|op| constant_time_eq(token, op))
-    {
-        return None;
+/// Accepts a bundle only when it is newer than the last reconciled one, comes from the bound
+/// repository and carries a signature from one of the binding's configured signers.
+pub(crate) fn verify_bundle_envelope(
+    binding: &GitopsBinding,
+    signers: &[TrustedKeyInfo],
+    bundle: &GitopsBundle,
+) -> Result<(), ApiError> {
+    if bundle.repo_url != binding.repo_url || bundle.commit.trim().is_empty() {
+        return Err(failed_precondition(
+            "BUNDLE_BINDING_MISMATCH",
+            "Bundle repository or commit does not match the GitOps binding.",
+        ));
     }
-    if let Some(api) = security.api_token.as_deref()
-        && constant_time_eq(token, api)
-    {
-        return Some(PrincipalIdentity {
-            principal_id: "console-admin".into(),
-            tenant_id: "org-default".into(),
-            plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
-            assurance: ConfirmAssertion::None,
-        });
+    if bundle.version <= binding.bundle_version {
+        return Err(failed_precondition(
+            "BUNDLE_VERSION_STALE",
+            "Bundle version is not newer than the last reconciled bundle.",
+        ));
     }
-    for (cand, id) in &security.principal_tokens {
-        if id.plane == AuthPlane::Console && constant_time_eq(token, cand) {
-            return Some(id.clone());
-        }
-    }
-    None
+    let signer = signers
+        .iter()
+        .find(|s| s.key_id == bundle.key_id)
+        .ok_or_else(|| {
+            untrusted_bundle("Bundle signer is not configured on the GitOps binding.")
+        })?;
+    verify_bytes(
+        &signer.public_key_b64,
+        BUNDLE_SIGNING_DOMAIN,
+        &bundle_signing_payload(bundle),
+        &bundle.signature_b64,
+    )
+    .map_err(|_| untrusted_bundle("Bundle signature failed verification."))
+}
+
+fn untrusted_bundle(message: &str) -> ApiError {
+    ApiError::new(ApiErrorInner {
+        code: ConnectCode::PermissionDenied,
+        grdr_code: CODE_POLICY_DENIED.into(),
+        reason: "UNTRUSTED_BUNDLE_SIGNATURE".into(),
+        class: ErrorClass::Permission,
+        message: message.into(),
+        fix: "Sign the bundle with a key configured on the GitOps binding.".into(),
+        metadata: BTreeMap::new(),
+    })
 }
 
 pub(crate) fn verify_reconcile_packs(
     current_packs: &[PolicyPack],
     incoming_packs: &[PolicyPack],
-    trusted_keys: &[grdr_model::TrustedKeyInfo],
+    trusted_keys: &[TrustedKeyInfo],
 ) -> Result<(), ApiError> {
     let incoming_by_id: BTreeMap<&str, &PolicyPack> =
         incoming_packs.iter().map(|p| (p.id.as_str(), p)).collect();
@@ -190,9 +105,7 @@ pub(crate) fn verify_reconcile_packs(
                     "PolicyPack `{}` failed Ed25519 signature verification.",
                     pack.id
                 ),
-                fix:
-                    "Export and reconcile a bundle signed by the trusted control plane signing key."
-                        .into(),
+                fix: "Reconcile a bundle whose packs are signed by a configured signer.".into(),
                 metadata: BTreeMap::new(),
             }));
         }
@@ -242,18 +155,37 @@ pub(crate) fn verify_reconcile_packs(
     Ok(())
 }
 
+/// Replaces the policy packs when they still hash to `expected_before`, signs them, and writes
+/// packs, finding and audit entry to the durable store. In-memory state is restored when the
+/// write fails, so memory and storage never disagree.
 pub async fn apply_packs_to_store(
     app_state: &AppState,
     mut next_packs: Vec<PolicyPack>,
+    expected_before: Option<&str>,
     actor: &str,
     summary: &str,
     drift_finding: Option<Finding>,
-) {
+) -> Result<(), ApiError> {
     for pack in &mut next_packs {
-        let _ = app_state.signing_key.sign_pack(pack);
+        app_state.signing_key.sign_pack(pack).map_err(|e| {
+            ApiError::from_coded(grdr_model::CodedError::new(
+                grdr_model::error::CODE_STORE_IO,
+                format!("Signing policy pack `{}` failed: {e}", pack.id),
+                "Check the server signing key and retry.",
+            ))
+        })?;
     }
     let mut store = app_state.inner.write().await;
-    store.packs = next_packs;
+    if let Some(expected) = expected_before
+        && compute_effective_hash(&store.packs)? != expected
+    {
+        return Err(etag_mismatch(
+            "Policy packs changed since this change was checked; re-check and apply again.",
+        ));
+    }
+    let previous_packs = std::mem::replace(&mut store.packs, next_packs);
+    let previous_findings = store.findings.clone();
+    let previous_audit = store.audit.clone();
     if let Some(finding) = drift_finding {
         store.findings.insert(0, finding);
     }
@@ -268,10 +200,46 @@ pub async fn apply_packs_to_store(
             target: "policy".into(),
         },
     );
+    if let Err(err) = app_state.persist_store(&store) {
+        store.packs = previous_packs;
+        store.findings = previous_findings;
+        store.audit = previous_audit;
+        return Err(ApiError::from_coded(err));
+    }
     drop(store);
     app_state.bump_revision(CollectionKind::Packs);
     app_state.bump_revision(CollectionKind::AuditEvents);
     app_state.bump_revision(CollectionKind::Findings);
+    Ok(())
+}
+
+/// Appends one audit entry and writes it durably; the in-memory list is restored on failure.
+pub async fn append_audit_entry(
+    app_state: &AppState,
+    actor: &str,
+    kind: &str,
+    summary: &str,
+) -> Result<(), ApiError> {
+    let mut store = app_state.inner.write().await;
+    let previous = store.audit.clone();
+    store.audit.insert(
+        0,
+        AuditEntry {
+            id: format!("aud_{}", Uuid::now_v7().simple()),
+            timestamp: Timestamp::now(),
+            kind: kind.to_owned(),
+            actor: actor.to_owned(),
+            summary: summary.to_owned(),
+            target: "policy".into(),
+        },
+    );
+    if let Err(err) = app_state.persist_store(&store) {
+        store.audit = previous;
+        return Err(ApiError::from_coded(err));
+    }
+    drop(store);
+    app_state.bump_revision(CollectionKind::AuditEvents);
+    Ok(())
 }
 
 pub(crate) fn not_found_change(id: &str) -> ApiError {

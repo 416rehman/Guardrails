@@ -7,7 +7,7 @@
 //! Unprivileged Guardrails fleet uplink binary (`grdr-uplink`).
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, ToSocketAddrs as _};
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -16,9 +16,10 @@ use grdr_os_clock::{Clock, SystemClock};
 use tracing_subscriber::EnvFilter;
 
 use grdr_uplink::allowlist::{AllowEntry, parse_https_target};
-use grdr_uplink::auth::FleetTrustAnchor;
+use grdr_uplink::auth::{FleetTrustAnchor, OutboundAuth};
 use grdr_uplink::dialer::{DialPurpose, DialTarget, Dialer, NetworkMode, ProxySelection};
 use grdr_uplink::herd_sim::{HerdSimConfig, run_s23_suite};
+use grdr_uplink::tls_pin::{TlsPinPolicy, resolve_host_bounded};
 use grdr_uplink::worker::{UplinkWorkerConfig, run_stdio_daemon_worker_with_config};
 
 #[derive(Debug, Parser)]
@@ -62,6 +63,8 @@ enum UplinkCommand {
         staging_root: PathBuf,
         #[arg(long)]
         device_id: Option<String>,
+        #[arg(long)]
+        server: Option<String>,
         #[arg(long, default_value_t = false)]
         isolated: bool,
         #[arg(long = "allow")]
@@ -70,6 +73,10 @@ enum UplinkCommand {
         deployment_id: Option<String>,
         #[arg(long = "pinned-key")]
         pinned_keys: Vec<String>,
+        #[arg(long = "spki-pin")]
+        spki_pins: Vec<String>,
+        #[arg(long)]
+        auth_file: Option<PathBuf>,
     },
 }
 
@@ -132,15 +139,12 @@ fn run_cli(cli: Cli) -> Result<(), String> {
             let resolved = if !resolved_ips.is_empty() || parsed.host_ip.is_some() {
                 resolved_ips
             } else {
-                let addr_str = format!("{}:{}", parsed.host, parsed.port);
-                let addrs: Vec<IpAddr> = addr_str
-                    .to_socket_addrs()
-                    .map_err(|e| format!("DNS resolution failed for {addr_str}: {e}"))?
-                    .map(|sock| sock.ip())
-                    .collect();
+                let addrs =
+                    resolve_host_bounded(&parsed.host, parsed.port).map_err(|e| e.to_string())?;
                 if addrs.is_empty() {
                     return Err(format!(
-                        "DNS resolution returned zero addresses for {addr_str}"
+                        "DNS resolution returned zero addresses for {}:{}",
+                        parsed.host, parsed.port
                     ));
                 }
                 addrs
@@ -200,10 +204,13 @@ fn run_cli(cli: Cli) -> Result<(), String> {
         UplinkCommand::DaemonWorker {
             staging_root,
             device_id,
+            server,
             isolated,
             allow_list,
             deployment_id,
             pinned_keys,
+            spki_pins,
+            auth_file,
         } => {
             let network_mode = if isolated {
                 let parsed = allow_list
@@ -219,9 +226,12 @@ fn run_cli(cli: Cli) -> Result<(), String> {
                 Some(dep_id) => {
                     let mut keys = BTreeMap::new();
                     for item in pinned_keys {
-                        let (kid, pk) = item.split_once('=').ok_or_else(|| {
-                            "invalid --pinned-key format (expected id=b64)".to_string()
-                        })?;
+                        let (kid, pk) = item
+                            .split_once('=')
+                            .or_else(|| item.split_once(':'))
+                            .ok_or_else(|| {
+                                "invalid --pinned-key format (expected id=b64)".to_string()
+                            })?;
                         keys.insert(kid.to_string(), pk.to_string());
                     }
                     let anchor = FleetTrustAnchor {
@@ -240,10 +250,25 @@ fn run_cli(cli: Cli) -> Result<(), String> {
                 Some(id) if !id.trim().is_empty() => id,
                 _ => format!("uplink-{}", uuid::Uuid::now_v7().simple()),
             };
+            let tls_pins = TlsPinPolicy {
+                pinned_spki_sha256: spki_pins,
+                pinned_certs_der: Vec::new(),
+            };
+            tls_pins.validate().map_err(|e| e.to_string())?;
+            let outbound_auth = match auth_file {
+                Some(ref path) => {
+                    OutboundAuth::from_verified_file(path).map_err(|e| e.to_string())?
+                }
+                None => OutboundAuth::default(),
+            };
             let config = UplinkWorkerConfig {
                 device_id: resolved_device_id,
+                server_url: server.filter(|s| !s.trim().is_empty()),
                 network_mode,
                 pinned_anchor,
+                tls_pins,
+                transport_signer: None,
+                outbound_auth,
             };
             run_stdio_daemon_worker_with_config(staging_root, config)
         }

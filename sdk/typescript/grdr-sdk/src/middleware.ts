@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 import type { GuardrailsClient } from "./client.ts";
+import { AGENT_ENDPOINTS } from "./generated/endpoints.ts";
 import type { AgentDeclaration, DecisionReceipt } from "./types.ts";
 
 export interface ToolCallRequest {
@@ -31,7 +32,7 @@ export function declareFrameworkAgent(
     tools: opts.tools ?? [],
     mcp_servers: opts.mcpServers ?? [],
     egress_hosts: opts.egressHosts ?? [],
-    control_paths: [`sdk:ts:${opts.framework}`, "gateway:/v1/guard"],
+    control_paths: [`sdk:ts:${opts.framework}`, `gateway:${AGENT_ENDPOINTS.guard}`],
     covered_by: ["grdr-sdk"],
     uncovered_hosted_tools: opts.uncoveredHostedTools ?? [],
   };

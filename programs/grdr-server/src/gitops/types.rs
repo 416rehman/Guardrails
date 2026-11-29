@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_model::eval::FourBucketSummary;
-use grdr_model::{ApprovalGrade, Mode, PolicyPack, RuleMatch};
+use grdr_model::{ApprovalGrade, Mode, PolicyPack, RuleMatch, TrustedKeyInfo};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +110,8 @@ pub struct PolicyDiffSummary {
 #[serde(rename_all = "camelCase")]
 pub struct PolicyChangeRecord {
     pub id: String,
+    #[serde(default)]
+    pub version: u64,
     pub tenant_id: String,
     pub title: String,
     pub description: String,
@@ -134,10 +136,18 @@ pub struct PolicyChangeRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct GitopsBinding {
+    #[serde(default)]
+    pub version: u64,
     pub source: GitopsSourceKind,
     pub repo_url: String,
     pub branch: String,
     pub path: String,
+    #[serde(default)]
+    pub commit: String,
+    #[serde(default)]
+    pub signers: Vec<TrustedKeyInfo>,
+    #[serde(default)]
+    pub bundle_version: u64,
     pub drift_status: DriftStatus,
     pub expected_effective_hash: String,
     pub actual_effective_hash: String,
@@ -151,8 +161,13 @@ pub struct GitopsBinding {
 #[serde(rename_all = "camelCase")]
 pub struct GitopsBundle {
     pub schema: String,
+    pub version: u64,
+    pub repo_url: String,
+    pub commit: String,
     pub effective_hash: String,
     pub source_ref: String,
+    pub key_id: String,
+    pub signature_b64: String,
     pub packs: Vec<PolicyPack>,
 }
 
@@ -183,7 +198,7 @@ pub struct DenyChangeRequest {
     pub reason: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpsertGitopsBindingRequest {
     pub source: GitopsSourceKind,
@@ -194,6 +209,10 @@ pub struct UpsertGitopsBindingRequest {
     #[serde(default)]
     pub path: String,
     #[serde(default)]
+    pub commit: String,
+    #[serde(default)]
+    pub signers: Vec<TrustedKeyInfo>,
+    #[serde(default)]
     pub expected_effective_hash: String,
 }
 
@@ -201,13 +220,70 @@ pub struct UpsertGitopsBindingRequest {
 #[serde(rename_all = "camelCase")]
 pub struct EditAnywayRequest {
     pub reason: String,
-    #[serde(default)]
-    pub second_approver_id: String,
-    #[serde(default)]
-    pub second_approver_token: Option<String>,
-    #[serde(default)]
-    pub second_approver_step_up: Option<String>,
     pub operations: Vec<PolicyChangeOp>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BindingChangeRequest {
+    pub reason: String,
+    pub binding: UpsertGitopsBindingRequest,
+}
+
+/// What a two-person operation does once both operators have proved themselves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LockChange {
+    EditPolicy { operations: Vec<PolicyChangeOp> },
+    ReplaceBinding { binding: UpsertGitopsBindingRequest },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitopsOperationState {
+    AwaitingAttestations,
+    Applied,
+    Expired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssuedChallenge {
+    pub principal_id: String,
+    pub nonce: String,
+    pub expires_unix: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attestation {
+    pub principal_id: String,
+    pub at_unix: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitopsOperation {
+    pub id: String,
+    #[serde(default)]
+    pub version: u64,
+    pub requested_by: String,
+    pub reason: String,
+    pub change: LockChange,
+    pub diff_hash: String,
+    pub effective_hash_before: String,
+    pub state: GitopsOperationState,
+    pub challenges: Vec<IssuedChallenge>,
+    pub attestations: Vec<Attestation>,
+    pub created_unix: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttestRequest {
+    pub diff_hash: String,
+    pub challenge: String,
+    pub proof: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

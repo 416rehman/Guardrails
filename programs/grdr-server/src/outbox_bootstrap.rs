@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use std::io::Read as _;
+use std::path::Path;
+use std::sync::Arc;
+
+use grdr_jobs::SqliteJobJournal;
+use grdr_model::CodedError;
+use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_IO};
+use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file, verify_open_file_trust};
+use grdr_ports::OrgId;
+use serde::Deserialize;
+
+use super::dispatch::OutboxDestinationSpec;
+use super::secrets::validate_secret_refs;
+use super::store::OutboxStore;
+use super::tuning::tuning;
+use crate::store::{AppState, StorageBackend};
+
+const DESTINATIONS_FILE_ENV: &str = "GRDR_OUTBOX_DESTINATIONS_FILE";
+
+pub fn storage_key_for_state(state: &AppState) -> String {
+    match &state.backend {
+        StorageBackend::Memory => format!(
+            "mem:{:p}:{}",
+            Arc::as_ptr(&state.inner),
+            state.signing_key.key_id()
+        ),
+        StorageBackend::Disk(dir) => format!("disk:{}", dir.display()),
+        StorageBackend::Ha { state_dir, .. } => format!("ha:{}", state_dir.display()),
+        StorageBackend::Distributed { state_dir, .. } => format!("dist:{}", state_dir.display()),
+    }
+}
+
+pub fn open_journal_and_store(
+    backend: &StorageBackend,
+) -> Result<(SqliteJobJournal, OutboxStore), CodedError> {
+    let journal = match backend {
+        StorageBackend::Memory => SqliteJobJournal::open_in_memory()?,
+        StorageBackend::Disk(dir) => SqliteJobJournal::open(&dir.join("outbox-jobs.sqlite3"))?,
+        StorageBackend::Ha { state_dir, .. } | StorageBackend::Distributed { state_dir, .. } => {
+            SqliteJobJournal::open(&state_dir.join("outbox-jobs.sqlite3"))?
+        }
+    };
+    let store = OutboxStore::open_for_backend(backend)?;
+    Ok((journal, store))
+}
+
+pub fn resolve_org_id(raw: &str) -> Result<OrgId, CodedError> {
+    OrgId::new(raw)
+}
+
+/// One destination declared in the operator-owned destinations file (bootstrap source).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct DeclaredDestination {
+    organisation_id: String,
+    #[serde(flatten)]
+    destination: OutboxDestinationSpec,
+}
+
+pub fn declared_destinations() -> Result<Vec<(OrgId, OutboxDestinationSpec)>, CodedError> {
+    let Some(path) = std::env::var_os(DESTINATIONS_FILE_ENV) else {
+        return Ok(Vec::new());
+    };
+    let text = read_trusted_destinations_file(Path::new(&path))?;
+    parse_declared_destinations(&text)
+}
+
+/// The file decides where alerts and evidence are sent, so it must be a regular file that only
+/// the server user or root can write, and it must stay small.
+pub(crate) fn read_trusted_destinations_file(path: &Path) -> Result<String, CodedError> {
+    let refuse = |why: String| {
+        CodedError::new(
+            CODE_STORE_IO,
+            format!("Outbox destinations file refused: {why}"),
+            "Use a regular file owned by the server user or root, writable by no one else.",
+        )
+    };
+    let max_bytes = tuning()?.outbox.max_destinations_file_bytes;
+    let file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0)
+        .map_err(|e| refuse(e.to_string()))?;
+    let declared_len = file.metadata().map_err(|e| refuse(e.to_string()))?.len();
+    if declared_len > max_bytes {
+        return Err(refuse(format!("larger than {max_bytes} bytes")));
+    }
+    verify_open_file_trust(&file, false).map_err(|e| refuse(e.to_string()))?;
+    let mut text = String::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_string(&mut text)
+        .map_err(|e| refuse(e.to_string()))?;
+    if u64::try_from(text.len()).unwrap_or(u64::MAX) > max_bytes {
+        return Err(refuse(format!("larger than {max_bytes} bytes")));
+    }
+    Ok(text)
+}
+
+pub(crate) fn parse_declared_destinations(
+    text: &str,
+) -> Result<Vec<(OrgId, OutboxDestinationSpec)>, CodedError> {
+    let declared: Vec<DeclaredDestination> = serde_json::from_str(text).map_err(|e| {
+        CodedError::new(
+            CODE_INVALID_INPUT,
+            format!("Outbox destinations file is not valid: {e}"),
+            "Fix the destinations file.",
+        )
+    })?;
+    declared
+        .into_iter()
+        .map(|d| {
+            validate_secret_refs(&d.destination)?;
+            Ok((resolve_org_id(&d.organisation_id)?, d.destination))
+        })
+        .collect()
+}

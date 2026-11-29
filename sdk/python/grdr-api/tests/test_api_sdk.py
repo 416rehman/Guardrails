@@ -14,6 +14,7 @@ import unittest
 from grdr_api import (
     ApiError,
     GrdrApiClient,
+    OPERATIONS,
     WebhookVerificationError,
     sign_v1_hmac,
     verify_webhook,
@@ -111,13 +112,13 @@ class PythonApiSdkTests(unittest.TestCase):
 
     def test_pagination_etag_and_idempotency(self) -> None:
         client = GrdrApiClient(self.base_url, token="tok")
-        devices = client.list_devices()
+        devices = list(client.iterate(OPERATIONS["list_devices"]))
         self.assertEqual([d["id"] for d in devices], ["dev-1", "dev-2"])
 
-        changed1, body1 = client.get_conditional("/v1/health")
+        changed1, body1 = client.get_conditional(OPERATIONS["get_health"])
         self.assertTrue(changed1)
         self.assertEqual(body1, {"status": "healthy"})
-        changed2, body2 = client.get_conditional("/v1/health")
+        changed2, body2 = client.get_conditional(OPERATIONS["get_health"])
         self.assertFalse(changed2)
         self.assertIsNone(body2)
 

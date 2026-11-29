@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: The Guardrails ADR Authors
 """Guardrails ADR Control-Plane REST /v1 Python SDK."""
 
+from ._generated import API_PREFIX, API_VERSION, OPERATIONS, Operation
 from .client import ApiError, GrdrApiClient
 from .webhooks import (
     VerifiedWebhook,
@@ -12,8 +13,12 @@ from .webhooks import (
 )
 
 __all__ = [
+    "API_PREFIX",
+    "API_VERSION",
     "ApiError",
     "GrdrApiClient",
+    "OPERATIONS",
+    "Operation",
     "VerifiedWebhook",
     "WebhookVerificationError",
     "decode_whsec",

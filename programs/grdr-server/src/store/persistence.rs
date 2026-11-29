@@ -25,13 +25,11 @@ use grdr_model::{
     PolicyPack, Verdict, summarize_sessions,
 };
 use grdr_ports::{
-    BusAppendMessage, EventsPort, FencingToken, JobPort, LakeManifest, LeaseAcquireOutcome,
-    LeaseState, OrgId, SingleCtx, TenantCtx, TenantUserRecord,
+    BusAppendMessage, ErasureReceipt, EventsPort, FencingToken, JobPort, LakeManifest,
+    LeaseAcquireOutcome, LeaseState, OrgId, SingleCtx, TenantCtx, TenantUserRecord,
 };
 #[cfg(test)]
-use grdr_ports::{
-    ErasureReceipt, LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult,
-};
+use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
 use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
 use grdr_rel_sqlite::SqliteRelationalStore;
 
@@ -159,6 +157,35 @@ impl EmbeddedStorage {
             lake,
             bus_fence: Mutex::new(sub.fence),
         })
+    }
+
+    pub(crate) fn kv_get(&self, namespace: &str, key: &str) -> Result<Option<String>, CodedError> {
+        let ctx = TenantCtx::Single(self.org_ctx.clone());
+        self.relational.get_kv(&ctx, namespace, key)
+    }
+
+    pub(crate) fn kv_put_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: Option<&str>,
+        value: &str,
+    ) -> Result<bool, CodedError> {
+        self.relational
+            .put_kv_if_unchanged(&self.org_ctx, namespace, key, expected, value)
+    }
+
+    pub(crate) fn kv_delete(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
+        self.relational.delete_kv(&self.org_ctx, namespace, key)
+    }
+
+    pub(crate) fn kv_list(&self, namespace: &str) -> Result<Vec<(String, String)>, CodedError> {
+        let ctx = TenantCtx::Single(self.org_ctx.clone());
+        self.relational.list_kv(&ctx, namespace)
+    }
+
+    pub(crate) fn jobs(&self) -> &SqliteJobJournal {
+        &self.jobs
     }
 
     pub(crate) fn load_store_data(&self) -> Result<StoreData, CodedError> {
@@ -398,7 +425,6 @@ impl EmbeddedStorage {
         self.lake.execute_query_ir(&read_ctx, query)
     }
 
-    #[cfg(test)]
     pub(crate) fn erase_lake_session(
         &self,
         root_session_id: &str,

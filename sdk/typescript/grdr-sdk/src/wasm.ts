@@ -77,8 +77,8 @@ export function createWasmFloorEvaluator(
         reason?: string;
         error?: string;
       };
-      if (rc !== 0 && parsed.error) {
-        throw new GuardrailsError(parsed.error);
+      if (rc !== 0) {
+        throw new GuardrailsError(parsed.error ?? `WASM evaluation failed (rc=${rc})`);
       }
       const verdict: Verdict = parseVerdict(parsed.verdict ?? "block");
       return {

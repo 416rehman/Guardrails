@@ -567,9 +567,9 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -937,7 +937,9 @@ dependencies = [
 name = "grdr"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "clap",
+ "grdr",
  "grdr-agents",
  "grdr-blob",
  "grdr-bus-log",
@@ -945,21 +947,33 @@ dependencies = [
  "grdr-comply",
  "grdr-core",
  "grdr-crypto",
+ "grdr-ipc-os",
  "grdr-llm-proto",
  "grdr-model",
+ "grdr-os-clock",
  "grdr-peer-os",
  "grdr-ports",
  "grdr-rel-postgres",
  "grdr-rel-sqlite",
  "grdr-sandbox-engine",
+ "grdr-schema",
+ "grdr-strings",
  "grdr-update",
+ "grdr-wire",
  "jiff 1.0.2",
  "reqwest",
  "rusqlite",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-platform-verifier",
+ "rustls-webpki",
  "serde",
  "serde_json",
  "thiserror",
+ "unicode-normalization",
+ "url",
  "uuid",
+ "webpki-root-certs",
  "zeroize",
 ]
 
@@ -1102,6 +1116,7 @@ dependencies = [
 name = "grdr-comply"
 version = "0.1.0"
 dependencies = [
+ "grdr-core",
  "grdr-crypto",
  "grdr-model",
  "grdr-schema",
@@ -1188,15 +1203,22 @@ dependencies = [
  "grdr-os-clock",
  "grdr-os-service",
  "grdr-peer-os",
+ "grdr-ports",
  "grdr-sandbox-engine",
+ "grdr-sensor-linux",
+ "grdr-sensor-macos",
+ "grdr-sensor-windows",
  "grdr-store-local",
  "grdr-wire",
  "jiff 1.0.2",
  "prost",
+ "serde",
+ "serde_json",
  "thiserror",
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -1204,11 +1226,16 @@ name = "grdr-engine"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "grdr-agents",
  "grdr-core",
+ "grdr-crypto",
+ "grdr-intel",
  "grdr-ipc-os",
  "grdr-model",
  "grdr-os-clock",
  "grdr-os-service",
+ "grdr-peer-os",
+ "grdr-ports",
  "grdr-wire",
  "jiff 1.0.2",
  "serde",
@@ -1220,14 +1247,27 @@ dependencies = [
 name = "grdr-export"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "base64",
  "grdr-crypto",
  "grdr-model",
  "grdr-ports",
  "grdr-schema",
+ "idna",
+ "ipnet",
  "jiff 1.0.2",
+ "reqwest",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "url",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -1276,6 +1316,7 @@ dependencies = [
  "base64",
  "grdr-crypto",
  "grdr-model",
+ "grdr-schema",
  "jiff 1.0.2",
  "libc",
  "regex",
@@ -1316,13 +1357,28 @@ dependencies = [
 name = "grdr-integrations"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "base64",
+ "grdr-core",
  "grdr-crypto",
  "grdr-model",
+ "grdr-ports",
+ "grdr-schema",
+ "idna",
+ "ipnet",
  "jiff 1.0.2",
+ "reqwest",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -1578,6 +1634,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64",
+ "bytes",
  "clap",
  "futures-util",
  "grdr-core",
@@ -1591,15 +1648,25 @@ dependencies = [
  "grdr-os-clock",
  "grdr-os-service",
  "grdr-peer-os",
+ "grdr-schema",
  "grdr-strings",
  "grdr-wire",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "jiff 1.0.2",
  "prost",
  "reqwest",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tower",
  "tracing",
  "tracing-subscriber",
@@ -1687,6 +1754,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-saas"
+version = "0.1.0"
+dependencies = [
+ "grdr-compat",
+ "grdr-crypto",
+ "grdr-model",
+ "grdr-ports",
+ "grdr-ports-testkit",
+ "grdr-schema",
+ "jiff 1.0.2",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "grdr-sandbox-engine"
 version = "0.1.0"
 dependencies = [
@@ -1743,10 +1827,10 @@ dependencies = [
  "grdr-model",
  "grdr-ports",
  "grdr-ports-testkit",
+ "grdr-schema",
  "jiff 1.0.2",
  "libc",
  "serde",
- "serde_json",
  "thiserror",
 ]
 
@@ -1781,20 +1865,25 @@ dependencies = [
  "grdr-comply",
  "grdr-core",
  "grdr-crypto",
+ "grdr-export",
+ "grdr-identity",
  "grdr-integrations",
  "grdr-jobs",
  "grdr-lake",
  "grdr-messages",
  "grdr-model",
+ "grdr-peer-os",
  "grdr-ports",
  "grdr-proto",
  "grdr-rel-postgres",
  "grdr-rel-sqlite",
  "grdr-review",
+ "grdr-schema",
  "grdr-strings",
  "jiff 1.0.2",
  "prost",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "tokio",
@@ -1803,7 +1892,9 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -1908,6 +1999,8 @@ dependencies = [
  "grdr-wire",
  "jiff 1.0.2",
  "reqwest",
+ "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "thiserror",
@@ -1943,6 +2036,25 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "h2"
+version = "0.4.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d29020232d6aa3fb1daca64c1127cf662cf97f254ae16c18c05b8ab635fc118"
+dependencies = [
+ "atomic-waker",
+ "bytes",
+ "fnv",
+ "futures-core",
+ "futures-sink",
+ "http",
+ "indexmap 2.14.2",
+ "slab",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]
@@ -2037,7 +2149,9 @@ checksum = "2c3e324da4c95177d6291d4c8730197c0d1822f8a9766814a4a44fa5ab797c9c"
 dependencies = [
  "atomic-waker",
  "bytes",
+ "futures-channel",
  "futures-core",
+ "h2",
  "http",
  "http-body",
  "httparse",
@@ -3758,6 +3872,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "libc",
  "pin-project-lite",
  "tokio",
 ]

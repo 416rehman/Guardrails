@@ -21,6 +21,7 @@ mod tests {
     fn sqlite_relational_passes_port_contract() {
         let store = SqliteRelationalStore::open_in_memory().unwrap();
         grdr_ports_testkit::assert_relational_store_contract(&store).unwrap();
+        grdr_ports_testkit::assert_kv_conditional_write_race(&store).unwrap();
     }
 
     #[test]

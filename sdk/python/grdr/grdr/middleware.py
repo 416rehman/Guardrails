@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from ._endpoints import AGENT_ENDPOINTS
 from .client import GuardrailsClient
 from .types import (
     AgentDeclaration,
@@ -35,7 +36,7 @@ def declare_framework_agent(
         tools=list(tools or []),
         mcp_servers=list(mcp_servers or []),
         egress_hosts=list(egress_hosts or []),
-        control_paths=[f"sdk:python:{framework}", "gateway:/v1/guard"],
+        control_paths=[f"sdk:python:{framework}", f"gateway:{AGENT_ENDPOINTS['guard']}"],
         covered_by=["grdr-sdk"],
         uncovered_hosted_tools=list(uncovered_hosted_tools or []),
     )

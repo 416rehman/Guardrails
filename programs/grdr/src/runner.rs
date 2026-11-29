@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
+#![deny(clippy::arithmetic_side_effects)]
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -18,7 +19,7 @@ pub fn check_spawn_policy(
     agent: &str,
     session_id: &str,
     daemon_url: &str,
-) -> DecisionReceipt {
+) -> Result<DecisionReceipt, String> {
     let device_name = detect_hostname();
     let target = command.join(" ");
     let attempt = ActionAttempt {
@@ -34,7 +35,7 @@ pub fn check_spawn_policy(
         timestamp: Timestamp::now(),
         ..Default::default()
     };
-    evaluate_via_daemon_or_offline(&attempt, daemon_url).0
+    evaluate_via_daemon_or_offline(&attempt, daemon_url).map(|(receipt, _)| receipt)
 }
 
 pub fn run_contained_command(
@@ -51,7 +52,13 @@ pub fn run_contained_command(
         return ExitCode::FAILURE;
     };
 
-    let receipt = check_spawn_policy(command, agent, session_id, daemon_url);
+    let receipt = match check_spawn_policy(command, agent, session_id, daemon_url) {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::from(2);
+        }
+    };
     if matches!(
         receipt.verdict,
         Verdict::Deny | Verdict::StepUp | Verdict::Defer
@@ -126,11 +133,19 @@ mod tests {
             "claude".to_string(),
             "--dangerously-skip-permissions".to_string(),
         ];
+        let code =
+            run_contained_command(true, None, "claude-code", "sess-run-block", "", &[], &cmd);
+        assert_eq!(code, ExitCode::from(2));
+    }
+
+    #[test]
+    fn invalid_endpoint_override_fails_closed_even_for_benign_command() {
+        let cmd = vec!["echo".to_string(), "hello".to_string()];
         let code = run_contained_command(
             true,
             None,
             "claude-code",
-            "sess-run-block",
+            "sess-run-bad-ep",
             "http://127.0.0.1:19999",
             &[],
             &cmd,

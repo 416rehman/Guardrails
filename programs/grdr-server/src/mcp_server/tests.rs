@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
 use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
+use crate::federation::FederationState;
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
@@ -103,6 +104,36 @@ fn mcp_security() -> ServerSecurityConfig {
     }
 }
 
+const MCP_AUDIENCE: &str = "https://console.acme.example:8787/mcp";
+const TOKEN_TTL_SECS: i64 = 3600;
+
+type Tokens = BTreeMap<String, String>;
+
+/// Boots the console router with a federation state and one real access token per principal.
+async fn mcp_app(state: AppState) -> (axum::Router, Tokens, FederationState) {
+    let security = mcp_security();
+    let fed = FederationState::from_app(state.clone());
+    let mut tokens = BTreeMap::new();
+    for (alias, id) in &security.principal_tokens {
+        let subject = id
+            .principal_id
+            .strip_prefix("agent:")
+            .unwrap_or(&id.principal_id);
+        let jwt = fed
+            .mint_test_token(
+                &id.tenant_id,
+                subject,
+                &id.scopes.join(" "),
+                MCP_AUDIENCE,
+                TOKEN_TTL_SECS,
+            )
+            .await;
+        tokens.insert(alias.clone(), jwt);
+    }
+    let app = routes::build_console_router_with_federation(state, None, security, fed.clone());
+    (app, tokens, fed)
+}
+
 async fn mcp_rpc(
     app: &axum::Router,
     token: &str,
@@ -138,12 +169,12 @@ async fn mcp_rpc(
 #[tokio::test]
 async fn mcp_enforces_rfc9728_stateless_http_scopes_and_rejects_dcr() {
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
-    let app = routes::build_console_router_with_security(state, None, mcp_security());
+    let (app, tokens, _fed) = mcp_app(state).await;
 
     let meta = app
         .clone()
         .oneshot(
-            Request::get("/.well-known/oauth-protected-resource")
+            Request::get("/.well-known/oauth-protected-resource/mcp")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -174,7 +205,10 @@ async fn mcp_enforces_rfc9728_stateless_http_scopes_and_rejects_dcr() {
         .clone()
         .oneshot(
             Request::get("/mcp")
-                .header(header::AUTHORIZATION, "Bearer tok-mcp-read")
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", tokens["tok-mcp-read"]),
+                )
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -182,7 +216,8 @@ async fn mcp_enforces_rfc9728_stateless_http_scopes_and_rejects_dcr() {
         .unwrap();
     assert_eq!(get_mcp.status(), StatusCode::METHOD_NOT_ALLOWED);
 
-    let (st_no_scope, hdrs, _) = mcp_rpc(&app, "tok-no-mcp", "tools/list", json!({})).await;
+    let (st_no_scope, hdrs, _) =
+        mcp_rpc(&app, &tokens["tok-no-mcp"], "tools/list", json!({})).await;
     assert_eq!(st_no_scope, StatusCode::FORBIDDEN);
     let www = hdrs
         .get(header::WWW_AUTHENTICATE)
@@ -192,7 +227,7 @@ async fn mcp_enforces_rfc9728_stateless_http_scopes_and_rejects_dcr() {
     assert!(www.contains("insufficient_scope"));
 
     let (st_init, hdrs_init, init_res) =
-        mcp_rpc(&app, "tok-mcp-read", "initialize", json!({})).await;
+        mcp_rpc(&app, &tokens["tok-mcp-read"], "initialize", json!({})).await;
     assert_eq!(st_init, StatusCode::OK);
     assert_eq!(hdrs_init.get("mcp-protocol-version").unwrap(), "2026-07-28");
     assert_eq!(init_res["result"]["protocolVersion"], "2026-07-28");
@@ -220,10 +255,10 @@ async fn mcp_secrecy_untrusted_wrapping_and_propose_only_mutations() {
             detected_at: Timestamp::now(),
         },
     );
-    let app = routes::build_console_router_with_security(state.clone(), None, mcp_security());
+    let (app, tokens, _fed) = mcp_app(state.clone()).await;
 
     // Policy secrecy (23-22): read-only tool list excludes propose/policy tools.
-    let (_, _, list_read) = mcp_rpc(&app, "tok-mcp-read", "tools/list", json!({})).await;
+    let (_, _, list_read) = mcp_rpc(&app, &tokens["tok-mcp-read"], "tools/list", json!({})).await;
     let tool_names: Vec<&str> = list_read["result"]["tools"]
         .as_array()
         .unwrap()
@@ -237,7 +272,7 @@ async fn mcp_secrecy_untrusted_wrapping_and_propose_only_mutations() {
     // Untrusted field sanitization wraps finding fields and omits Cedar rule_id.
     let (_, _, fnd_res) = mcp_rpc(
         &app,
-        "tok-mcp-read",
+        &tokens["tok-mcp-read"],
         "tools/call",
         json!({ "name": "get_finding", "arguments": { "id": "fnd-inj-1" } }),
     )
@@ -261,7 +296,7 @@ async fn mcp_secrecy_untrusted_wrapping_and_propose_only_mutations() {
     ] {
         let (_, _, err_res) = mcp_rpc(
             &app,
-            "tok-mcp-full",
+            &tokens["tok-mcp-full"],
             "tools/call",
             json!({ "name": "call_read_method", "arguments": { "method": blocked_rpc } }),
         )
@@ -275,7 +310,7 @@ async fn mcp_secrecy_untrusted_wrapping_and_propose_only_mutations() {
     // Safe descriptor-allowlisted read RPC works
     let (_, _, ok_rpc) = mcp_rpc(
         &app,
-        "tok-mcp-full",
+        &tokens["tok-mcp-full"],
         "tools/call",
         json!({ "name": "call_read_method", "arguments": { "method": "/grdr.api.overview.v1alpha1.OverviewService/GetOverview" } }),
     )
@@ -286,7 +321,7 @@ async fn mcp_secrecy_untrusted_wrapping_and_propose_only_mutations() {
     let packs_before = state.inner.read().await.packs.clone();
     let (_, _, prop_res) = mcp_rpc(
         &app,
-        "tok-mcp-full",
+        &tokens["tok-mcp-full"],
         "tools/call",
         json!({
             "name": "propose_policy_change",
@@ -320,7 +355,7 @@ async fn mcp_secrecy_untrusted_wrapping_and_propose_only_mutations() {
     // get_proposal rejects read-only callers and distinct proposers, while allowing owner proposer.
     let (_, _, deny_read_prop) = mcp_rpc(
         &app,
-        "tok-mcp-read",
+        &tokens["tok-mcp-read"],
         "tools/call",
         json!({ "name": "get_proposal", "arguments": { "id": prop_id } }),
     )
@@ -329,7 +364,7 @@ async fn mcp_secrecy_untrusted_wrapping_and_propose_only_mutations() {
 
     let (_, _, deny_other_prop) = mcp_rpc(
         &app,
-        "tok-mcp-other-agent",
+        &tokens["tok-mcp-other-agent"],
         "tools/call",
         json!({ "name": "get_proposal", "arguments": { "id": prop_id } }),
     )
@@ -338,7 +373,7 @@ async fn mcp_secrecy_untrusted_wrapping_and_propose_only_mutations() {
 
     let (_, _, get_prop) = mcp_rpc(
         &app,
-        "tok-mcp-full",
+        &tokens["tok-mcp-full"],
         "tools/call",
         json!({ "name": "get_proposal", "arguments": { "id": prop_id } }),
     )
@@ -355,7 +390,7 @@ async fn mcp_secrecy_untrusted_wrapping_and_propose_only_mutations() {
     // Direct mutation tool names refused with AGENT_SESSION_PROPOSE_ONLY
     let (_, _, direct_err) = mcp_rpc(
         &app,
-        "tok-mcp-full",
+        &tokens["tok-mcp-full"],
         "tools/call",
         json!({ "name": "create_rule", "arguments": {} }),
     )
@@ -407,12 +442,12 @@ async fn mcp_enforces_rpc_scopes_self_lineage_hiding_rfc9728_and_quotas() {
             detected_at: Timestamp::now(),
         });
     }
-    let app = routes::build_console_router_with_security(state, None, mcp_security());
+    let (app, tokens, fed) = mcp_app(state).await;
 
     // 1. Self-lineage hiding on search_findings & get_finding
     let (_, _, listed) = mcp_rpc(
         &app,
-        "tok-mcp-read",
+        &tokens["tok-mcp-read"],
         "tools/call",
         json!({ "name": "search_findings", "arguments": {} }),
     )
@@ -423,7 +458,7 @@ async fn mcp_enforces_rpc_scopes_self_lineage_hiding_rfc9728_and_quotas() {
 
     let (_, _, self_get) = mcp_rpc(
         &app,
-        "tok-mcp-read",
+        &tokens["tok-mcp-read"],
         "tools/call",
         json!({ "name": "get_finding", "arguments": { "id": "fnd-self-lineage" } }),
     )
@@ -433,7 +468,7 @@ async fn mcp_enforces_rpc_scopes_self_lineage_hiding_rfc9728_and_quotas() {
     // 2. call_read_method requires underlying RPC scope (`overview:read`)
     let (_, _, missing_underlying) = mcp_rpc(
         &app,
-        "tok-mcp-no-underlying",
+        &tokens["tok-mcp-no-underlying"],
         "tools/call",
         json!({ "name": "call_read_method", "arguments": { "method": "/grdr.api.overview.v1alpha1.OverviewService/GetOverview" } }),
     )
@@ -467,12 +502,27 @@ async fn mcp_enforces_rpc_scopes_self_lineage_hiding_rfc9728_and_quotas() {
         .unwrap();
     assert!(www.contains("https://console.acme.example:8787/.well-known/oauth-protected-resource"));
 
-    let bad_aud = app
+    // The audience comes from the token's own `aud`; a header can neither fix nor break it.
+    let attacker_token = fed
+        .mint_test_token(
+            "org-1",
+            "analyst",
+            "mcp:read",
+            "https://attacker.example/mcp",
+            TOKEN_TTL_SECS,
+        )
+        .await;
+    let (st_bad_aud, _, _) = mcp_rpc(&app, &attacker_token, "ping", json!({})).await;
+    assert_eq!(st_bad_aud, StatusCode::UNAUTHORIZED);
+    let spoofed_header = app
         .clone()
         .oneshot(
             Request::post("/mcp")
                 .header(header::HOST, "console.acme.example")
-                .header(header::AUTHORIZATION, "Bearer tok-mcp-read")
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", tokens["tok-mcp-read"]),
+                )
                 .header("x-grdr-token-audience", "https://attacker.example/mcp")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))
@@ -480,13 +530,13 @@ async fn mcp_enforces_rpc_scopes_self_lineage_hiding_rfc9728_and_quotas() {
         )
         .await
         .unwrap();
-    assert_eq!(bad_aud.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(spoofed_header.status(), StatusCode::OK);
 
     // 4. Propose rate limit (10/hr) returns HTTP 429 on 11th call.
     for i in 0..10 {
         let (st, _, _) = mcp_rpc(
             &app,
-            "tok-mcp-other-agent",
+            &tokens["tok-mcp-other-agent"],
             "tools/call",
             json!({
                 "name": "propose_suppression",
@@ -502,7 +552,7 @@ async fn mcp_enforces_rpc_scopes_self_lineage_hiding_rfc9728_and_quotas() {
     }
     let (st_429, _, _) = mcp_rpc(
         &app,
-        "tok-mcp-other-agent",
+        &tokens["tok-mcp-other-agent"],
         "tools/call",
         json!({
             "name": "propose_suppression",
@@ -545,12 +595,12 @@ async fn mcp_masks_policy_oracle_pins_audience_and_filters_nested_device_lineage
             }
         }
     }
-    let app = routes::build_console_router_with_security(state, None, mcp_security());
+    let (app, tokens, fed) = mcp_app(state).await;
 
     // 1. Policy secrecy oracle: nonexistent rule vs locked rule vs reserved pack produce identical masked rejection.
     let (_, _, err_missing) = mcp_rpc(
         &app,
-        "tok-mcp-full",
+        &tokens["tok-mcp-full"],
         "tools/call",
         json!({
             "name": "propose_policy_change",
@@ -563,7 +613,7 @@ async fn mcp_masks_policy_oracle_pins_audience_and_filters_nested_device_lineage
     .await;
     let (_, _, err_locked) = mcp_rpc(
         &app,
-        "tok-mcp-full",
+        &tokens["tok-mcp-full"],
         "tools/call",
         json!({
             "name": "propose_policy_change",
@@ -576,7 +626,7 @@ async fn mcp_masks_policy_oracle_pins_audience_and_filters_nested_device_lineage
     .await;
     let (_, _, err_reserved) = mcp_rpc(
         &app,
-        "tok-mcp-full",
+        &tokens["tok-mcp-full"],
         "tools/call",
         json!({
             "name": "propose_policy_change",
@@ -593,7 +643,7 @@ async fn mcp_masks_policy_oracle_pins_audience_and_filters_nested_device_lineage
     .await;
     let (_, _, err_mode_missing) = mcp_rpc(
         &app,
-        "tok-mcp-full",
+        &tokens["tok-mcp-full"],
         "tools/call",
         json!({
             "name": "propose_policy_change",
@@ -610,7 +660,7 @@ async fn mcp_masks_policy_oracle_pins_audience_and_filters_nested_device_lineage
     .await;
     let (_, _, err_mode_locked) = mcp_rpc(
         &app,
-        "tok-mcp-full",
+        &tokens["tok-mcp-full"],
         "tools/call",
         json!({
             "name": "propose_policy_change",
@@ -670,26 +720,22 @@ async fn mcp_masks_policy_oracle_pins_audience_and_filters_nested_device_lineage
     assert!(!fwd_www.contains("evil.example"));
     assert!(fwd_www.contains("https://guardrailshq.com/.well-known/oauth-protected-resource"));
 
-    let fwd_aud_bypass = app
-        .clone()
-        .oneshot(
-            Request::post("/mcp")
-                .header(header::HOST, "evil.example")
-                .header("x-forwarded-host", "evil.example")
-                .header("x-grdr-token-audience", "https://evil.example/mcp")
-                .header(header::AUTHORIZATION, "Bearer tok-mcp-read")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))
-                .unwrap(),
+    let evil_audience_token = fed
+        .mint_test_token(
+            "org-1",
+            "analyst",
+            "mcp:read",
+            "https://evil.example/mcp",
+            TOKEN_TTL_SECS,
         )
-        .await
-        .unwrap();
-    assert_eq!(fwd_aud_bypass.status(), StatusCode::UNAUTHORIZED);
+        .await;
+    let (st_fwd_aud, _, _) = mcp_rpc(&app, &evil_audience_token, "ping", json!({})).await;
+    assert_eq!(st_fwd_aud, StatusCode::UNAUTHORIZED);
 
     let meta_spoof = app
         .clone()
         .oneshot(
-            Request::get("/.well-known/oauth-protected-resource")
+            Request::get("/.well-known/oauth-protected-resource/mcp")
                 .header(header::HOST, "evil.example")
                 .header("x-forwarded-host", "evil.example")
                 .body(Body::empty())
@@ -708,7 +754,7 @@ async fn mcp_masks_policy_oracle_pins_audience_and_filters_nested_device_lineage
     // 3. ListDevices, ListArtifacts, and search_inventory filter nested self-lineage and wrap sourceAgent.
     let (_, _, inv_res) = mcp_rpc(
         &app,
-        "tok-mcp-read",
+        &tokens["tok-mcp-read"],
         "tools/call",
         json!({ "name": "search_inventory", "arguments": {} }),
     )
@@ -722,7 +768,7 @@ async fn mcp_masks_policy_oracle_pins_audience_and_filters_nested_device_lineage
 
     let (_, _, rpc_devs) = mcp_rpc(
         &app,
-        "tok-mcp-inventory",
+        &tokens["tok-mcp-inventory"],
         "tools/call",
         json!({
             "name": "call_read_method",
@@ -746,4 +792,98 @@ async fn mcp_masks_policy_oracle_pins_audience_and_filters_nested_device_lineage
         wrapped_src.is_some(),
         "expected sourceAgent to be wrapped as untrusted Restricted data"
     );
+
+    // 4. Manual propose_policy_change parser rejects unknown kinds, unknown pack fields, and over-cap ops.
+    let (_, _, bad_op_kind) = mcp_rpc(
+        &app,
+        &tokens["tok-mcp-full"],
+        "tools/call",
+        json!({
+            "name": "propose_policy_change",
+            "arguments": {
+                "title": "Bad kind",
+                "operations": [{ "kind": "drop_all_packs" }]
+            }
+        }),
+    )
+    .await;
+    assert_eq!(bad_op_kind["error"]["code"], -32003);
+    assert!(
+        bad_op_kind["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("unsupported operation kind"))
+    );
+
+    let (_, _, over_ops) = mcp_rpc(
+        &app,
+        &tokens["tok-mcp-full"],
+        "tools/call",
+        json!({
+            "name": "propose_policy_change",
+            "arguments": {
+                "title": "Too many ops",
+                "operations": vec![json!({ "kind": "delete_rule", "rule_id": "r1" }); 33]
+            }
+        }),
+    )
+    .await;
+    assert_eq!(over_ops["error"]["code"], -32003);
+    assert!(
+        over_ops["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("exceeds maximum"))
+    );
+}
+
+#[tokio::test]
+async fn mcp_rejects_static_tokens_missing_audience_expired_and_tampered_tokens() {
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let (app, tokens, fed) = mcp_app(state).await;
+
+    // Static console credentials, including the admin token, never authenticate at /mcp.
+    for static_token in ["admin", "*", "tok-mcp-read", "tok-mcp-full"] {
+        let (st, hdrs, _) = mcp_rpc(&app, static_token, "ping", json!({})).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "static token {static_token}");
+        assert!(hdrs.get(header::WWW_AUTHENTICATE).is_some());
+    }
+
+    let (st_ok, _, _) = mcp_rpc(&app, &tokens["tok-mcp-read"], "ping", json!({})).await;
+    assert_eq!(st_ok, StatusCode::OK);
+
+    let no_audience = fed
+        .mint_test_token("org-1", "analyst", "mcp:read", "", TOKEN_TTL_SECS)
+        .await;
+    let (st_no_aud, _, _) = mcp_rpc(&app, &no_audience, "ping", json!({})).await;
+    assert_eq!(st_no_aud, StatusCode::UNAUTHORIZED);
+
+    let expired = fed
+        .mint_test_token("org-1", "analyst", "mcp:read", MCP_AUDIENCE, -10)
+        .await;
+    let (st_expired, _, _) = mcp_rpc(&app, &expired, "ping", json!({})).await;
+    assert_eq!(st_expired, StatusCode::UNAUTHORIZED);
+
+    // A token signed by some other key, or with a tampered body, fails signature verification.
+    let mut tampered = tokens["tok-mcp-read"].clone();
+    tampered.push('x');
+    let (st_tampered, _, _) = mcp_rpc(&app, &tampered, "ping", json!({})).await;
+    assert_eq!(st_tampered, StatusCode::UNAUTHORIZED);
+
+    // The metadata advertises the authorization server that issues acceptable tokens.
+    let meta = app
+        .clone()
+        .oneshot(
+            Request::get("/.well-known/oauth-protected-resource/mcp")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let meta_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(meta.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let issuer = fed.issuer_url().await;
+    assert_eq!(meta_json["authorization_servers"], json!([issuer]));
 }

@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use grdr_crypto::{SigningKeypair, sha256_hex};
 use grdr_wire::generate_nonce;
 
-use grdr_uplink::allowlist::AllowEntry;
+use grdr_uplink::allowlist::{AllowEntry, parse_https_target};
 use grdr_uplink::auth::{
     EphemeralTransportSigner, FleetTrustAnchor, RequestKind, ResponseKeyCertificate,
     ResponseVerifier, SignedResponse, TransportKeyCertificate, sign_fleet_response,
@@ -23,7 +23,7 @@ use grdr_uplink::control::{
 };
 use grdr_uplink::dialer::{
     DialPurpose, DialTarget, Dialer, NetworkCondition, NetworkFingerprint, NetworkMode,
-    PinVerification, ProxyCredentialKind, ProxySelection, TransportRung,
+    PinVerification, ProxyCredentialKind, ProxySelection, TransportRung, ValidatedDialPlan,
 };
 use grdr_uplink::error::{OfflineReason, UplinkError, UplinkHealthCondition};
 use grdr_uplink::lanes::{
@@ -31,6 +31,7 @@ use grdr_uplink::lanes::{
     PreemptionOutcome, QueuedRecord, WatermarkAdvance, WatermarkTracker,
 };
 use grdr_uplink::schedule::{ClampOutcome, FleetSchedule, ScheduleManager, deterministic_phase_ms};
+use grdr_uplink::tls_pin::TlsPinPolicy;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -971,4 +972,79 @@ fn run_control_channel_fallback_and_staging() -> TestResult {
     )?;
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
+}
+
+#[test]
+fn ipv6_literals_are_canonicalised_so_every_spelling_names_one_host() {
+    for raw in [
+        "https://[0:0:0:0:0:0:0:1]:8443/x",
+        "https://[::0001]:8443/x",
+        "https://[::1]:8443/x",
+    ] {
+        let parsed = parse_https_target(raw).expect("valid IPv6 target");
+        assert_eq!(parsed.host, "::1", "{raw}");
+        assert_eq!(parsed.host_ip, Some(IpAddr::V6(Ipv6Addr::LOCALHOST)));
+        assert_eq!(parsed.port, 8443);
+    }
+    let long = parse_https_target("https://[2001:0DB8:0:0:0:0:0:1]/").expect("valid IPv6 target");
+    assert_eq!(long.host, "2001:db8::1");
+}
+
+#[test]
+fn pins_with_an_explicit_proxy_refuse_a_target_that_is_the_proxy_host() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    listener.set_nonblocking(true).expect("non-blocking");
+    let port = listener.local_addr().expect("addr").port();
+    let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    for configured in [
+        "127.0.0.1",
+        " 127.0.0.1",
+        "127.0.0.1 ",
+        "\t127.0.0.1\t",
+        "[::1]",
+    ] {
+        let (target, target_ip) = if configured.trim() == "[::1]" {
+            ("::1", IpAddr::V6(Ipv6Addr::LOCALHOST))
+        } else {
+            ("127.0.0.1", loopback)
+        };
+        let proxy = ProxySelection::Explicit {
+            host: configured.to_owned(),
+            port,
+            resolved_ips: vec![target_ip],
+            credential: ProxyCredentialKind::None,
+        };
+        let dialer =
+            Dialer::new(NetworkMode::Standard, proxy.clone()).with_tls_pins(TlsPinPolicy {
+                pinned_spki_sha256: vec!["0".repeat(64)],
+                pinned_certs_der: Vec::new(),
+            });
+        let plan = ValidatedDialPlan {
+            host: target.to_owned(),
+            port,
+            selected_ip: target_ip,
+            selected_proxy_ip: Some(target_ip),
+            proxy,
+            rung: TransportRung::ExplicitProxyHttp11,
+            health: UplinkHealthCondition::Healthy,
+        };
+
+        let same_host = dialer.build_http_client_for_plan(Some(&plan));
+        assert!(
+            matches!(same_host, Err(UplinkError::InvalidEndpoint { ref detail }) if detail.contains("SPKI pins")),
+            "{configured:?}: {same_host:?}"
+        );
+        let no_plan = dialer.build_http_client_for_plan(None);
+        assert!(
+            matches!(no_plan, Err(UplinkError::InvalidEndpoint { .. })),
+            "{configured:?}: {no_plan:?}"
+        );
+    }
+    assert_eq!(
+        listener
+            .accept()
+            .expect_err("no connection may be opened")
+            .kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }

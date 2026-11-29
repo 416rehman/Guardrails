@@ -1,0 +1,35 @@
+schema: grdr.export-mapping.v1
+dialect: asim
+version: 0.1.0
+mapping_rev: asim-agent-event@r1
+class_uid: 2004
+category_uid: 2
+default_sourcetype: "ASimAgentEvent_CL"
+activity_ids:
+  allow: 1
+  modify: 1
+  step_up: 3
+  defer: 3
+  deny: 2
+severity_ids:
+  allow: 1
+  modify: 2
+  step_up: 3
+  defer: 3
+  deny: 4
+cef_severities:
+  allow: 2
+  modify: 4
+  step_up: 6
+  defer: 6
+  deny: 8
+field_bindings:
+  TimeGenerated: decided_at_iso
+  EventSchema: "AgentEvent"
+  EventSchemaVersion: "0.1.0"
+  EventResult: verdict
+  DvcId: device_id
+  ActingAppName: agent_name
+  TargetResource: target
+  RuleName: rule_id
+  EventMessage: reason

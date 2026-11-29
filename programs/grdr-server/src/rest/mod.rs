@@ -4,126 +4,72 @@
 pub mod authz;
 pub mod collections;
 pub mod collections_ops;
+pub mod endpoints;
+pub mod etag;
 pub mod guard;
 pub mod idempotency;
-pub mod limits;
+pub mod json_scan;
 pub mod openapi;
-pub mod openapi_spec;
 pub mod policy_rest;
 pub mod rate_limit;
-pub mod resources;
 pub mod response_rest;
+pub mod route_table;
+pub mod webhook_feed;
 pub mod webhook_handlers;
 pub mod webhook_signing;
 pub mod webhook_ssrf;
 pub mod webhooks;
 
 #[cfg(test)]
+mod concurrency_tests;
+#[cfg(test)]
+mod durability_tests;
+#[cfg(test)]
+mod endpoint_parity_tests;
+#[cfg(test)]
 mod tests;
 
+use axum::Router;
 use axum::body::Body;
-use axum::extract::{Extension, Path, Request};
-use axum::http::{Method, StatusCode, header};
+use axum::extract::{Extension, Request, State};
+use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::{Json, Router};
-use serde_json::{Map, Value};
 
 use crate::auth::{
     AuthContext, AuthLayerState, require_console_auth, require_dedicated_operator_auth,
 };
 use crate::store::AppState;
 
-use super::gitops::gitops_router;
+use endpoints::{EndpointPlane, find_endpoint, requires_idempotency_key, traffic_class};
+use etag::{check_if_match_tag, source_etag};
 use idempotency::{
     IdempotencyCache, IdempotencyLookup, idempotency_error_response, replay_response,
 };
-use limits::rest_limits;
-use rate_limit::{
-    TenantRateLimiter, TrafficClass, attach_rate_limit_headers, rate_limited_response,
-};
+use rate_limit::{TenantRateLimiter, attach_rate_limit_headers, rate_limited_response};
 
 pub use openapi::BrandInfo;
-pub use resources::ResourceCatalogStore;
 pub use webhooks::WebhookStore;
 
 pub fn public_v1_router() -> Router<AppState> {
-    Router::new()
-        .route("/v1/openapi.json", get(openapi::get_openapi_json))
-        .route("/v1/health", get(collections::get_health))
+    Router::new().nest("/v1", route_table::mount_plane(EndpointPlane::Public))
 }
 
 pub fn v1_router(auth_state: AuthLayerState) -> Router<AppState> {
-    let protected = Router::new()
-        .route("/overview", get(collections::get_overview))
-        .route("/guard", post(guard::post_guard))
-        .route("/ingest", post(guard::post_ingest))
-        .route("/devices", get(collections::list_devices))
-        .route("/agents", get(collections::list_agents))
-        .route("/mcp-servers", get(collections::list_mcp_servers))
-        .route("/artifacts", get(collections::list_artifacts))
-        .route("/sessions", get(collections::list_sessions))
-        .route("/sessions/{id}", get(collections::get_session))
-        .route("/findings", get(collections_ops::list_findings))
-        .route(
-            "/findings/{id}",
-            axum::routing::patch(response_rest::update_finding),
-        )
-        .route("/incidents", get(collections_ops::list_incidents))
-        .route("/approvals", get(collections_ops::list_approvals))
-        .route(
-            "/approvals/{action_path}",
-            post(response_rest::decide_approval),
-        )
-        .route(
-            "/kill-switch",
-            get(response_rest::get_kill_switch).put(response_rest::put_kill_switch),
-        )
-        .route("/audit-events", get(collections_ops::list_audit_events))
-        .route("/users", get(collections_ops::list_users))
-        .route("/packs", get(policy_rest::list_packs))
-        .route("/browser-policies", get(policy_rest::list_browser_policies))
-        .route(
-            "/browser-policies/{id}",
-            axum::routing::put(policy_rest::update_browser_policy),
-        )
-        .route("/rules", post(policy_rest::create_rule))
-        .route(
-            "/rules/{id}",
-            axum::routing::patch(policy_rest::update_rule)
-                .delete(policy_rest::delete_rule)
-                .post(policy_rest::rule_action),
-        )
-        .route("/integrations", get(response_rest::list_integrations))
-        .route(
-            "/deployment-keys",
-            post(response_rest::create_deployment_key),
-        )
-        .route(
-            "/deployment-keys/{id}",
-            axum::routing::delete(response_rest::delete_deployment_key),
-        )
-        .route(
-            "/operations/{id}",
-            get(response_rest::get_operation).post(response_rest::operation_action),
-        )
-        .route(
-            "/webhook-endpoints",
-            get(webhook_handlers::list_endpoints).post(webhook_handlers::create_endpoint),
-        )
-        .route(
-            "/webhook-endpoints/{id}",
-            get(webhook_handlers::get_endpoint)
-                .delete(webhook_handlers::delete_endpoint)
-                .post(webhook_handlers::dispatch_endpoint_action),
-        )
-        .route("/change-feed", get(webhook_handlers::get_change_feed))
-        .merge(gitops_router())
-        .merge(managed_resource_routes())
+    let protected = route_table::mount_plane(EndpointPlane::Console)
         .layer(Extension(auth_state.clone()))
-        .layer(middleware::from_fn(idempotency_middleware))
-        .layer(middleware::from_fn(rate_limit_middleware))
+        .layer(middleware::from_fn_with_state(
+            auth_state.app.clone(),
+            if_match_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            auth_state.app.clone(),
+            idempotency_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            auth_state.app.clone(),
+            rate_limit_middleware,
+        ))
         .route_layer(middleware::from_fn_with_state(
             auth_state,
             require_console_auth,
@@ -133,10 +79,16 @@ pub fn v1_router(auth_state: AuthLayerState) -> Router<AppState> {
 }
 
 pub fn operator_v1_router(auth_state: AuthLayerState) -> Router<AppState> {
-    let protected = Router::new()
-        .merge(collection_crud("/operator/settings", "settings"))
-        .layer(middleware::from_fn(idempotency_middleware))
-        .layer(middleware::from_fn(rate_limit_middleware))
+    let protected = route_table::mount_plane(EndpointPlane::Operator)
+        .layer(Extension(auth_state.clone()))
+        .layer(middleware::from_fn_with_state(
+            auth_state.app.clone(),
+            idempotency_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            auth_state.app.clone(),
+            rate_limit_middleware,
+        ))
         .route_layer(middleware::from_fn_with_state(
             auth_state,
             require_dedicated_operator_auth,
@@ -145,65 +97,29 @@ pub fn operator_v1_router(auth_state: AuthLayerState) -> Router<AppState> {
     Router::new().nest("/v1", protected)
 }
 
-fn managed_resource_routes() -> Router<AppState> {
-    Router::new()
-        .merge(collection_crud("/tenancy/groups", "groups"))
-        .merge(collection_crud("/tenancy/role-bindings", "roleBindings"))
-        .merge(collection_crud(
-            "/tenancy/service-accounts",
-            "serviceAccounts",
-        ))
-        .merge(collection_crud(
-            "/tenancy/federated-identities",
-            "federatedIdentities",
-        ))
-        .merge(collection_crud(
-            "/tenancy/identity-providers",
-            "identityProviders",
-        ))
-        .merge(collection_crud("/tenancy/roles", "roles"))
-        .merge(collection_crud("/export-destinations", "destinations"))
-        .merge(collection_crud("/provider/organisations", "organisations"))
-        .merge(collection_crud(
-            "/provider/organisation-sets",
-            "organisationSets",
-        ))
-        .merge(collection_crud("/provider/delegations", "delegations"))
-        .merge(collection_crud(
-            "/provider/branding-profiles",
-            "brandingProfiles",
-        ))
-}
-
-fn collection_crud(base_path: &'static str, items_key: &'static str) -> Router<AppState> {
-    let item_path = format!("{base_path}/{{id}}");
-    Router::new()
-        .route(
-            base_path,
-            get(move |ext, auth| {
-                resources::list_collection_handler(ext, auth, base_path, items_key)
-            })
-            .post(move |ext, auth, Json(payload): Json<Map<String, Value>>| {
-                resources::create_collection_handler(ext, auth, base_path, payload)
-            }),
-        )
-        .route(
-            &item_path,
-            get(move |ext, auth, id: Path<String>| {
-                resources::get_collection_handler(ext, auth, base_path, id)
-            })
-            .put(
-                move |ext, auth, id: Path<String>, Json(payload): Json<Map<String, Value>>| {
-                    resources::update_collection_handler(ext, auth, base_path, id, payload)
-                },
-            )
-            .delete(move |ext, auth, id: Path<String>| {
-                resources::delete_collection_handler(ext, auth, base_path, id)
-            }),
-        )
+/// AIP-154: a mutation naming `If-Match` is refused when the resource's etag has moved on.
+async fn if_match_middleware(
+    State(app): State<AppState>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    if request.method() == axum::http::Method::GET
+        || !request.headers().contains_key(header::IF_MATCH)
+    {
+        return next.run(request).await;
+    }
+    let source = find_endpoint(request.method(), request.uri().path()).and_then(|e| e.etag);
+    let auth = request.extensions().get::<AuthContext>().cloned();
+    if let (Some(source), Some(auth)) = (source, auth)
+        && let Err(err) = check_if_match_tag(request.headers(), &source_etag(&app, &auth, source))
+    {
+        return crate::routes::gitops::api_error_json_response(&err);
+    }
+    next.run(request).await
 }
 
 async fn rate_limit_middleware(
+    State(app): State<AppState>,
     Extension(limiter): Extension<TenantRateLimiter>,
     request: Request<Body>,
     next: Next,
@@ -216,8 +132,9 @@ async fn rate_limit_middleware(
         );
     };
     let path = request.uri().path();
-    let class = classify_traffic(path, request.method());
-    let window_secs = rest_limits().rate_limit_window_secs;
+    let class = traffic_class(request.method(), path);
+    let window_secs =
+        i64::try_from(app.limits.server.rest.rate_limit_window_secs).unwrap_or(i64::MAX);
     let decision = limiter
         .check(&auth.tenant_id, &auth.principal_id, class)
         .await;
@@ -229,52 +146,39 @@ async fn rate_limit_middleware(
     response
 }
 
-fn classify_traffic(path: &str, method: &Method) -> TrafficClass {
-    let p = path.strip_prefix("/v1").unwrap_or(path);
-    if p == "/ingest" {
-        TrafficClass::Ingest
-    } else if p == "/guard" || *method != Method::GET {
-        TrafficClass::Critical
-    } else if p == "/change-feed" || p == "/audit-events" || p == "/findings" {
-        TrafficClass::Bulk
-    } else {
-        TrafficClass::Standard
-    }
+fn storage_unavailable() -> Response {
+    idempotency_error_response(
+        "IDEMPOTENCY_STORE_UNAVAILABLE",
+        StatusCode::SERVICE_UNAVAILABLE,
+        "The idempotency store could not be read; the request was not processed.",
+    )
 }
 
 async fn idempotency_middleware(
+    State(app): State<AppState>,
     Extension(cache): Extension<IdempotencyCache>,
     request: Request<Body>,
     next: Next,
 ) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
-    if method != Method::POST
-        && method != Method::PUT
-        && method != Method::PATCH
-        && method != Method::DELETE
-    {
+    if !requires_idempotency_key(&method, &path) {
         return next.run(request).await;
     }
 
-    let key_header = request
+    let Some(idem_key) = request
         .headers()
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
-
-    let requires_key = requires_idempotency_key(&method, &path);
-    let Some(idem_key) = key_header else {
-        if requires_key {
-            return idempotency_error_response(
-                "IDEMPOTENCY_KEY_MISSING",
-                StatusCode::BAD_REQUEST,
-                "Mutating REST requests require an Idempotency-Key header.",
-            );
-        }
-        return next.run(request).await;
+        .map(ToOwned::to_owned)
+    else {
+        return idempotency_error_response(
+            "IDEMPOTENCY_KEY_MISSING",
+            StatusCode::BAD_REQUEST,
+            "Mutating REST requests require an Idempotency-Key header.",
+        );
     };
 
     let Some(auth) = request.extensions().get::<AuthContext>().cloned() else {
@@ -292,7 +196,7 @@ async fn idempotency_middleware(
         &idem_key,
     );
 
-    let max_body = rest_limits().max_idempotent_body_bytes;
+    let max_body = app.limits.server.rest.max_body_bytes;
     let (parts, body) = request.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, max_body).await else {
         return idempotency_error_response(
@@ -302,7 +206,7 @@ async fn idempotency_middleware(
         );
     };
 
-    match cache.begin(composite.clone(), &bytes).await {
+    match cache.begin(&auth.tenant_id, &composite, &bytes).await {
         IdempotencyLookup::InFlight => {
             return idempotency_error_response(
                 "REQUEST_IN_FLIGHT",
@@ -317,6 +221,14 @@ async fn idempotency_middleware(
                 "Idempotency-Key was reused with a different request payload.",
             );
         }
+        IdempotencyLookup::QuotaExceeded => {
+            return idempotency_error_response(
+                "IDEMPOTENCY_QUOTA_EXCEEDED",
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many requests are awaiting completion for this tenant.",
+            );
+        }
+        IdempotencyLookup::Unavailable => return storage_unavailable(),
         IdempotencyLookup::Replay {
             status,
             content_type,
@@ -337,32 +249,31 @@ async fn idempotency_middleware(
         .map(ToOwned::to_owned);
     let (resp_parts, resp_body) = response.into_parts();
     let Ok(resp_bytes) = axum::body::to_bytes(resp_body, max_body).await else {
-        cache.abort(&composite).await;
+        if cache.abort(&auth.tenant_id, &composite).await.is_err() {
+            return storage_unavailable();
+        }
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    if status.is_server_error() {
-        cache.abort(&composite).await;
+    let recorded = if status.is_server_error() {
+        cache.abort(&auth.tenant_id, &composite).await
     } else {
         cache
             .finish(
+                &auth.tenant_id,
                 &composite,
                 &bytes,
                 status.as_u16(),
                 content_type,
-                resp_bytes.to_vec(),
+                &resp_bytes,
             )
-            .await;
+            .await
+    };
+    let mut response = Response::from_parts(resp_parts, Body::from(resp_bytes));
+    if recorded.is_err() {
+        response.headers_mut().insert(
+            "idempotency-record-failed",
+            header::HeaderValue::from_static("true"),
+        );
     }
-    Response::from_parts(resp_parts, Body::from(resp_bytes))
-}
-
-fn requires_idempotency_key(method: &Method, path: &str) -> bool {
-    let p = path.strip_prefix("/v1").unwrap_or(path);
-    *method == Method::POST
-        && p != "/guard"
-        && p != "/ingest"
-        && !p.ends_with(":check")
-        && !p.ends_with(":simulate")
-        && !p.ends_with(":replay")
-        && !p.ends_with(":send-test")
+    response
 }

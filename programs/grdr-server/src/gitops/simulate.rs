@@ -9,8 +9,6 @@ use grdr_model::{ActionAttempt, PolicyPack, PolicyRule};
 
 use super::types::PolicyDiffSummary;
 
-const REPLAY_DEFAULT_DAYS: u32 = 7;
-
 pub fn index_all_rules(packs: &[PolicyPack]) -> BTreeMap<String, (String, PolicyRule)> {
     let mut map = BTreeMap::new();
     for pack in packs {
@@ -25,6 +23,7 @@ pub fn run_four_bucket_simulation(
     attempts: &[ActionAttempt],
     candidate_packs: &[PolicyPack],
     diff: &PolicyDiffSummary,
+    watch_days: u32,
 ) -> FourBucketSummary {
     let records: Vec<ReplayAttemptRecord> = attempts
         .iter()
@@ -43,7 +42,7 @@ pub fn run_four_bucket_simulation(
         almost_matched: 0,
         not_matched: 0,
         not_evaluable: 0,
-        watch_days: REPLAY_DEFAULT_DAYS,
+        watch_days,
         median_prompts_per_dev_day: 0,
         p95_prompts_per_dev_day: 0,
         promotion_ready: true,
@@ -52,7 +51,7 @@ pub fn run_four_bucket_simulation(
     for entry in &diff.entries {
         if let Some((_, rule)) = candidate_index.get(&entry.rule_id) {
             let mode = entry.candidate_mode.unwrap_or(rule.mode);
-            if let Ok(res) = replay_pack_4bucket(&records, rule, mode, REPLAY_DEFAULT_DAYS, 1) {
+            if let Ok(res) = replay_pack_4bucket(&records, rule, mode, watch_days, 1) {
                 agg.matched = agg.matched.saturating_add(res.summary.matched);
                 agg.almost_matched = agg
                     .almost_matched

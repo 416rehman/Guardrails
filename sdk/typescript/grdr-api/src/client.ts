@@ -3,19 +3,26 @@
 
 import * as crypto from "node:crypto";
 
+import {
+  API_PREFIX,
+  API_VERSION,
+  GeneratedOperations,
+  type Invocation,
+  type JsonObject,
+  type ListQuery,
+  type Operation,
+} from "./generated/operations.ts";
+
+const DEFAULT_TIMEOUT_MS = 10_000;
+const BODY_METHODS: ReadonlySet<string> = new Set(["POST", "PUT", "PATCH"]);
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly reason: string;
-  readonly details: Record<string, unknown>;
+  readonly details: JsonObject;
 
-  constructor(
-    status: number,
-    code: string,
-    reason: string,
-    message: string,
-    details: Record<string, unknown>,
-  ) {
+  constructor(status: number, code: string, reason: string, message: string, details: JsonObject) {
     super(`HTTP ${status} [${code}/${reason}]: ${message}`);
     this.name = "ApiError";
     this.status = status;
@@ -32,48 +39,75 @@ export interface PageInfo {
   hasMore?: boolean;
 }
 
-export class GrdrApiClient {
+export interface ClientOptions {
+  baseUrl: string;
+  token?: string;
+  timeoutMs?: number;
+  userAgent?: string;
+}
+
+export interface HttpResult {
+  status: number;
+  body: JsonObject;
+  headers: Headers;
+}
+
+export class GrdrApiClient extends GeneratedOperations {
   private readonly baseUrl: string;
   private readonly token: string;
   private readonly userAgent: string;
   private readonly timeoutMs: number;
   private readonly etags = new Map<string, string>();
 
-  constructor(opts: {
-    baseUrl: string;
-    token?: string;
-    timeoutMs?: number;
-    userAgent?: string;
-  }) {
+  constructor(opts: ClientOptions) {
+    super();
     this.baseUrl = opts.baseUrl.replace(/\/+$/, "");
     this.token = opts.token ?? "";
-    this.timeoutMs = opts.timeoutMs ?? 10_000;
-    this.userAgent = opts.userAgent ?? "grdr-api-ts/0.1.0";
+    this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.userAgent = opts.userAgent ?? `grdr-api-ts/${API_VERSION}`;
   }
 
-  async openApiSpec(): Promise<Record<string, unknown>> {
-    return (await this.request("GET", "/v1/openapi.json")).body;
+  protected async invoke(operation: Operation, call: Invocation): Promise<JsonObject> {
+    const headers: Record<string, string> = {};
+    if (operation.idempotent) {
+      headers["Idempotency-Key"] = call.idempotencyKey ?? crypto.randomUUID();
+    }
+    const body = BODY_METHODS.has(operation.method) ? (call.body ?? {}) : undefined;
+    const target = `${resolvePath(operation, call.pathParams)}${encodeQuery(call.query)}`;
+    return (await this.request(operation.method, target, body, headers)).body;
   }
 
-  async health(): Promise<Record<string, unknown>> {
-    return (await this.request("GET", "/v1/health")).body;
-  }
-
-  async overview(): Promise<Record<string, unknown>> {
-    return (await this.request("GET", "/v1/overview")).body;
-  }
-
-  async guard(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
-    return this.mutate("POST", "/v1/guard", payload);
+  async *iterate(
+    operation: Operation,
+    opts: { pathParams?: readonly string[]; pageSize?: number; filter?: string; orderBy?: string } = {},
+  ): AsyncGenerator<JsonObject> {
+    const itemsField = operation.itemsField;
+    if (itemsField === null) {
+      throw new Error(`operation ${operation.id} does not return a collection`);
+    }
+    const query: ListQuery = { pageSize: opts.pageSize, filter: opts.filter, orderBy: opts.orderBy };
+    do {
+      const page = await this.invoke(operation, { pathParams: opts.pathParams ?? [], query });
+      const items = page[itemsField];
+      if (Array.isArray(items)) {
+        for (const item of items) {
+          yield item as JsonObject;
+        }
+      }
+      const info = (page.pageInfo ?? {}) as PageInfo;
+      query.pageToken = operation.paginated ? info.nextPageToken || undefined : undefined;
+    } while (query.pageToken !== undefined);
   }
 
   async getConditional(
-    reqPath: string,
-  ): Promise<{ modified: boolean; body: Record<string, unknown> | null }> {
-    const etag = this.etags.get(reqPath);
+    operation: Operation,
+    pathParams: readonly string[] = [],
+  ): Promise<{ modified: boolean; body: JsonObject | null }> {
+    const target = resolvePath(operation, pathParams);
+    const etag = this.etags.get(target);
     const res = await this.request(
       "GET",
-      reqPath,
+      target,
       undefined,
       etag ? { "If-None-Match": etag } : undefined,
     );
@@ -82,139 +116,17 @@ export class GrdrApiClient {
     }
     const nextEtag = res.headers.get("etag");
     if (nextEtag) {
-      this.etags.set(reqPath, nextEtag);
+      this.etags.set(target, nextEtag);
     }
     return { modified: true, body: res.body };
-  }
-
-  async *iterCollection<T = Record<string, unknown>>(
-    reqPath: string,
-    itemsField: string,
-    opts?: { pageSize?: number; filter?: string; orderBy?: string },
-  ): AsyncGenerator<T> {
-    let pageToken = "";
-    while (true) {
-      const qs = new URLSearchParams();
-      qs.set("page_size", String(opts?.pageSize ?? 50));
-      if (pageToken) {
-        qs.set("page_token", pageToken);
-      }
-      if (opts?.filter) {
-        qs.set("filter", opts.filter);
-      }
-      if (opts?.orderBy) {
-        qs.set("order_by", opts.orderBy);
-      }
-      const { body } = await this.request("GET", `${reqPath}?${qs.toString()}`);
-      const items = body[itemsField];
-      if (Array.isArray(items)) {
-        for (const item of items) {
-          yield item as T;
-        }
-      }
-      const pageInfo = (body.pageInfo ?? body.page_info ?? {}) as PageInfo;
-      const next = pageInfo.nextPageToken ?? "";
-      if (!next) {
-        break;
-      }
-      pageToken = next;
-    }
-  }
-
-  async listDevices(opts?: {
-    pageSize?: number;
-    filter?: string;
-  }): Promise<Array<Record<string, unknown>>> {
-    const out: Array<Record<string, unknown>> = [];
-    for await (const item of this.iterCollection<Record<string, unknown>>(
-      "/v1/devices",
-      "devices",
-      opts,
-    )) {
-      out.push(item);
-    }
-    return out;
-  }
-
-  async createRule(
-    payload: Record<string, unknown>,
-    idempotencyKey?: string,
-  ): Promise<Record<string, unknown>> {
-    return this.mutate("POST", "/v1/rules", payload, idempotencyKey);
-  }
-
-  async createPolicyChange(
-    payload: Record<string, unknown>,
-    idempotencyKey?: string,
-  ): Promise<Record<string, unknown>> {
-    return this.mutate("POST", "/v1/policy-changes", payload, idempotencyKey);
-  }
-
-  async checkPolicyChange(changeId: string): Promise<Record<string, unknown>> {
-    return this.mutate("POST", `/v1/policy-changes/${encodeURIComponent(changeId)}:check`, {});
-  }
-
-  async simulatePolicyChange(changeId: string): Promise<Record<string, unknown>> {
-    return this.mutate("POST", `/v1/policy-changes/${encodeURIComponent(changeId)}:simulate`, {});
-  }
-
-  async applyPolicyChange(
-    changeId: string,
-    idempotencyKey?: string,
-  ): Promise<Record<string, unknown>> {
-    return this.mutate(
-      "POST",
-      `/v1/policy-changes/${encodeURIComponent(changeId)}:apply`,
-      {},
-      idempotencyKey,
-    );
-  }
-
-  async approvePolicyChange(
-    changeId: string,
-    payload: Record<string, unknown> = {},
-  ): Promise<Record<string, unknown>> {
-    return this.mutate(
-      "POST",
-      `/v1/policy-changes/${encodeURIComponent(changeId)}:approve`,
-      payload,
-    );
-  }
-
-  async getGitopsBinding(): Promise<Record<string, unknown>> {
-    return (await this.request("GET", "/v1/gitops-binding")).body;
-  }
-
-  async upsertGitopsBinding(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
-    return this.mutate("PUT", "/v1/gitops-binding", payload);
-  }
-
-  async createWebhookEndpoint(
-    payload: Record<string, unknown>,
-    idempotencyKey?: string,
-  ): Promise<Record<string, unknown>> {
-    return this.mutate("POST", "/v1/webhook-endpoints", payload, idempotencyKey);
-  }
-
-  async mutate(
-    method: "POST" | "PUT" | "PATCH" | "DELETE",
-    reqPath: string,
-    payload: Record<string, unknown>,
-    idempotencyKey?: string,
-  ): Promise<Record<string, unknown>> {
-    return (
-      await this.request(method, reqPath, payload, {
-        "Idempotency-Key": idempotencyKey ?? crypto.randomUUID(),
-      })
-    ).body;
   }
 
   async request(
     method: string,
     reqPath: string,
-    payload?: Record<string, unknown>,
+    payload?: JsonObject,
     extraHeaders?: Record<string, string>,
-  ): Promise<{ status: number; body: Record<string, unknown>; headers: Headers }> {
+  ): Promise<HttpResult> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
@@ -254,7 +166,7 @@ export class GrdrApiClient {
       const parsed: unknown = text ? JSON.parse(text) : {};
       const obj =
         parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
-          ? (parsed as Record<string, unknown>)
+          ? (parsed as JsonObject)
           : { value: parsed };
       if (!resp.ok) {
         throw new ApiError(
@@ -270,4 +182,31 @@ export class GrdrApiClient {
       clearTimeout(timer);
     }
   }
+}
+
+function resolvePath(operation: Operation, pathParams: readonly string[]): string {
+  let index = 0;
+  const path = operation.path.replace(/\{[^}]+\}/g, () => encodeURIComponent(pathParams[index++] ?? ""));
+  return `${API_PREFIX}${path}`;
+}
+
+function encodeQuery(query: ListQuery | undefined): string {
+  if (query === undefined) {
+    return "";
+  }
+  const params = new URLSearchParams();
+  if (query.pageSize !== undefined) {
+    params.set("page_size", String(query.pageSize));
+  }
+  if (query.pageToken) {
+    params.set("page_token", query.pageToken);
+  }
+  if (query.filter) {
+    params.set("filter", query.filter);
+  }
+  if (query.orderBy) {
+    params.set("order_by", query.orderBy);
+  }
+  const text = params.toString();
+  return text ? `?${text}` : "";
 }

@@ -24,6 +24,8 @@ use crate::store::AppState;
 use super::super::gitops::api_error_json_response;
 use super::authz::{RestPolicy, authorize_rest};
 use super::collections::CollectionQuery;
+use super::endpoints::EtagSource;
+use super::etag::{source_etag, with_tag};
 
 pub async fn list_findings(
     State(state): State<AppState>,
@@ -39,7 +41,7 @@ pub async fn list_findings(
         &auth,
         rows,
         PageParams {
-            page_size: q.page_size.unwrap_or(50),
+            page_size: q.page_size.unwrap_or_default(),
             page_token: q.page_token.as_deref().unwrap_or(""),
             filter: q.filter.as_deref().unwrap_or(""),
             order_by: q.order_by.as_deref().unwrap_or(""),
@@ -54,8 +56,12 @@ pub async fn list_findings(
     ) {
         Ok((paged, rev)) => {
             let items: Vec<_> = paged.items.iter().map(finding_to_proto).collect();
-            Json(json!({ "findings": items, "pageInfo": paged.page_info, "revision": rev }))
-                .into_response()
+            let tag = source_etag(&state, &auth, EtagSource::Findings);
+            with_tag(
+                Json(json!({ "findings": items, "pageInfo": paged.page_info, "revision": rev }))
+                    .into_response(),
+                &tag,
+            )
         }
         Err(err) => api_error_json_response(&err),
     }
@@ -75,7 +81,7 @@ pub async fn list_incidents(
         &auth,
         rows,
         PageParams {
-            page_size: q.page_size.unwrap_or(50),
+            page_size: q.page_size.unwrap_or_default(),
             page_token: q.page_token.as_deref().unwrap_or(""),
             filter: q.filter.as_deref().unwrap_or(""),
             order_by: q.order_by.as_deref().unwrap_or(""),
@@ -111,7 +117,7 @@ pub async fn list_approvals(
         &auth,
         rows,
         PageParams {
-            page_size: q.page_size.unwrap_or(50),
+            page_size: q.page_size.unwrap_or_default(),
             page_token: q.page_token.as_deref().unwrap_or(""),
             filter: q.filter.as_deref().unwrap_or(""),
             order_by: q.order_by.as_deref().unwrap_or(""),
@@ -126,8 +132,12 @@ pub async fn list_approvals(
     ) {
         Ok((paged, rev)) => {
             let items: Vec<_> = paged.items.iter().map(approval_to_proto).collect();
-            Json(json!({ "approvals": items, "pageInfo": paged.page_info, "revision": rev }))
-                .into_response()
+            let tag = source_etag(&state, &auth, EtagSource::Approvals);
+            with_tag(
+                Json(json!({ "approvals": items, "pageInfo": paged.page_info, "revision": rev }))
+                    .into_response(),
+                &tag,
+            )
         }
         Err(err) => api_error_json_response(&err),
     }
@@ -147,7 +157,7 @@ pub async fn list_audit_events(
         &auth,
         rows,
         PageParams {
-            page_size: q.page_size.unwrap_or(50),
+            page_size: q.page_size.unwrap_or_default(),
             page_token: q.page_token.as_deref().unwrap_or(""),
             filter: q.filter.as_deref().unwrap_or(""),
             order_by: q.order_by.as_deref().unwrap_or(""),
@@ -183,7 +193,7 @@ pub async fn list_users(
         &auth,
         rows,
         PageParams {
-            page_size: q.page_size.unwrap_or(50),
+            page_size: q.page_size.unwrap_or_default(),
             page_token: q.page_token.as_deref().unwrap_or(""),
             filter: q.filter.as_deref().unwrap_or(""),
             order_by: q.order_by.as_deref().unwrap_or(""),

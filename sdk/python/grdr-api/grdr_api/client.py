@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: The Guardrails ADR Authors
-"""Guardrails ADR Control-Plane REST /v1 API SDK."""
+"""Guardrails ADR Control-Plane REST /v1 API SDK transport.
+
+The operation methods come from `_generated.py`, produced from the server's OpenAPI document.
+"""
 
 from __future__ import annotations
 
@@ -11,6 +14,11 @@ from urllib import error as urllib_error
 from urllib import parse as urllib_parse
 from urllib import request as urllib_request
 import uuid
+
+from ._generated import API_PREFIX, API_VERSION, GeneratedOperations, JsonObject, Operation
+
+DEFAULT_TIMEOUT_SECONDS = 10.0
+BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 
 
 class _NoRedirectHandler(urllib_request.HTTPRedirectHandler):
@@ -43,16 +51,30 @@ class ApiError(Exception):
         return f"HTTP {self.status} [{self.code}/{self.reason}]: {self.message}"
 
 
-class GrdrApiClient:
-    """Versioned REST /v1 OpenAPI client supporting ETag, Idempotency-Key, and cursor pagination."""
+def resolve_path(operation: Operation, path_params: tuple[str, ...]) -> str:
+    """Fill the `{name}` placeholders of an operation path with percent-encoded values."""
+    values = iter(path_params)
+    parts: list[str] = []
+    rest = operation.path
+    while "{" in rest:
+        head, _, tail = rest.partition("{")
+        _, _, rest = tail.partition("}")
+        parts.append(head)
+        parts.append(urllib_parse.quote(next(values, ""), safe=""))
+    parts.append(rest)
+    return API_PREFIX + "".join(parts)
+
+
+class GrdrApiClient(GeneratedOperations):
+    """Versioned REST /v1 OpenAPI client supporting ETag, Idempotency-Key and cursor pagination."""
 
     def __init__(
         self,
         base_url: str,
         *,
         token: str = "",
-        timeout_seconds: float = 10.0,
-        user_agent: str = "grdr-api-python/0.1.0",
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        user_agent: str = f"grdr-api-python/{API_VERSION}",
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.token = token
@@ -60,143 +82,74 @@ class GrdrApiClient:
         self.user_agent = user_agent
         self._etags: dict[str, str] = {}
 
-    def openapi_spec(self) -> dict[str, Any]:
-        status, body, _ = self.request("GET", "/v1/openapi.json")
-        if status != 200:
-            raise RuntimeError(f"unexpected OpenAPI status {status}")
-        return body
-
-    def health(self) -> dict[str, Any]:
-        return self._get_json("/v1/health")
-
-    def overview(self) -> dict[str, Any]:
-        return self._get_json("/v1/overview")
-
-    def guard(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return self._mutate("POST", "/v1/guard", payload)
-
-    def iter_collection(
+    def _invoke(
         self,
-        path: str,
-        items_field: str,
+        operation: Operation,
+        path_params: tuple[str, ...],
         *,
+        query: dict[str, str] | None = None,
+        body: JsonObject | None = None,
+        idempotency_key: str | None = None,
+    ) -> JsonObject:
+        target = resolve_path(operation, path_params)
+        if query:
+            target = f"{target}?{urllib_parse.urlencode(query)}"
+        headers: dict[str, str] = {}
+        if operation.idempotent:
+            headers["Idempotency-Key"] = idempotency_key or str(uuid.uuid4())
+        payload = (body or {}) if operation.method in BODY_METHODS else None
+        _, parsed, _ = self.request(operation.method, target, body=payload, headers=headers)
+        return parsed
+
+    def iterate(
+        self,
+        operation: Operation,
+        *path_params: str,
         page_size: int = 50,
         filter_expr: str = "",
         order_by: str = "",
-    ) -> Iterator[dict[str, Any]]:
-        page_token = ""
+    ) -> Iterator[JsonObject]:
+        """Yield every item of a collection operation, following cursors when it paginates."""
+        if operation.items_field is None:
+            raise ValueError(f"operation {operation.id} does not return a collection")
+        query: dict[str, str] = {"page_size": str(page_size)} if operation.paginated else {}
+        if operation.paginated and filter_expr:
+            query["filter"] = filter_expr
+        if operation.paginated and order_by:
+            query["order_by"] = order_by
         while True:
-            params: dict[str, str] = {"page_size": str(page_size)}
-            if page_token:
-                params["page_token"] = page_token
-            if filter_expr:
-                params["filter"] = filter_expr
-            if order_by:
-                params["order_by"] = order_by
-            query = urllib_parse.urlencode(params)
-            data = self._get_json(f"{path}?{query}")
-            for item in data.get(items_field, []):
-                yield item
-            page_info = data.get("pageInfo") or data.get("page_info") or {}
-            next_tok = page_info.get("nextPageToken") or page_info.get("next_page_token") or ""
-            if not next_tok:
-                break
-            page_token = str(next_tok)
+            page = self._invoke(operation, path_params, query=dict(query))
+            yield from page.get(operation.items_field, [])
+            page_info = page.get("pageInfo") or {}
+            next_token = page_info.get("nextPageToken") if operation.paginated else None
+            if not next_token:
+                return
+            query["page_token"] = str(next_token)
 
-    def list_devices(self, *, page_size: int = 50, filter_expr: str = "") -> list[dict[str, Any]]:
-        return list(self.iter_collection("/v1/devices", "devices", page_size=page_size, filter_expr=filter_expr))
-
-    def list_rules(self) -> list[dict[str, Any]]:
-        packs = self._get_json("/v1/packs").get("packs", [])
-        rules: list[dict[str, Any]] = []
-        for pack in packs:
-            rules.extend(pack.get("rules", []))
-        return rules
-
-    def create_rule(self, payload: dict[str, Any], *, idempotency_key: str | None = None) -> dict[str, Any]:
-        return self._mutate("POST", "/v1/rules", payload, idempotency_key=idempotency_key)
-
-    def create_policy_change(
-        self, payload: dict[str, Any], *, idempotency_key: str | None = None
-    ) -> dict[str, Any]:
-        return self._mutate("POST", "/v1/policy-changes", payload, idempotency_key=idempotency_key)
-
-    def check_policy_change(self, change_id: str) -> dict[str, Any]:
-        safe_id = urllib_parse.quote(change_id, safe="")
-        return self._mutate("POST", f"/v1/policy-changes/{safe_id}:check", {})
-
-    def simulate_policy_change(self, change_id: str) -> dict[str, Any]:
-        safe_id = urllib_parse.quote(change_id, safe="")
-        return self._mutate("POST", f"/v1/policy-changes/{safe_id}:simulate", {})
-
-    def apply_policy_change(
-        self, change_id: str, *, idempotency_key: str | None = None
-    ) -> dict[str, Any]:
-        safe_id = urllib_parse.quote(change_id, safe="")
-        return self._mutate("POST", f"/v1/policy-changes/{safe_id}:apply", {}, idempotency_key=idempotency_key)
-
-    def approve_policy_change(
-        self, change_id: str, payload: dict[str, Any] | None = None
-    ) -> dict[str, Any]:
-        safe_id = urllib_parse.quote(change_id, safe="")
-        return self._mutate("POST", f"/v1/policy-changes/{safe_id}:approve", payload or {})
-
-    def get_gitops_binding(self) -> dict[str, Any]:
-        return self._get_json("/v1/gitops-binding")
-
-    def upsert_gitops_binding(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return self._mutate("PUT", "/v1/gitops-binding", payload)
-
-    def create_webhook_endpoint(
-        self, payload: dict[str, Any], *, idempotency_key: str | None = None
-    ) -> dict[str, Any]:
-        return self._mutate("POST", "/v1/webhook-endpoints", payload, idempotency_key=idempotency_key)
-
-    def get_operation(self, operation_id: str) -> dict[str, Any]:
-        safe_id = urllib_parse.quote(operation_id, safe="")
-        return self._get_json(f"/v1/operations/{safe_id}")
-
-    def get_conditional(self, path: str) -> tuple[bool, dict[str, Any] | None]:
+    def get_conditional(
+        self, operation: Operation, *path_params: str
+    ) -> tuple[bool, JsonObject | None]:
+        """GET with If-None-Match; returns (False, None) when the server answers 304."""
+        target = resolve_path(operation, path_params)
         headers: dict[str, str] = {}
-        if path in self._etags:
-            headers["If-None-Match"] = self._etags[path]
-        status, body, resp_headers = self.request("GET", path, headers=headers)
+        if target in self._etags:
+            headers["If-None-Match"] = self._etags[target]
+        status, body, resp_headers = self.request("GET", target, headers=headers)
         if status == 304:
             return False, None
         etag = resp_headers.get("etag")
         if etag:
-            self._etags[path] = etag
+            self._etags[target] = etag
         return True, body
-
-    def _get_json(self, path: str) -> dict[str, Any]:
-        _, body, _ = self.request("GET", path)
-        return body
-
-    def _mutate(
-        self,
-        method: str,
-        path: str,
-        payload: dict[str, Any],
-        *,
-        idempotency_key: str | None = None,
-    ) -> dict[str, Any]:
-        key = idempotency_key or str(uuid.uuid4())
-        _, body, _ = self.request(
-            method,
-            path,
-            body=payload,
-            headers={"Idempotency-Key": key},
-        )
-        return body
 
     def request(
         self,
         method: str,
         path: str,
         *,
-        body: dict[str, Any] | None = None,
+        body: JsonObject | None = None,
         headers: dict[str, str] | None = None,
-    ) -> tuple[int, dict[str, Any], dict[str, str]]:
+    ) -> tuple[int, JsonObject, dict[str, str]]:
         url = f"{self.base_url}{path}"
         req_headers: dict[str, str] = {
             "Accept": "application/json",

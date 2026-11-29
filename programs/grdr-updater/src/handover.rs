@@ -10,10 +10,9 @@ use grdr_os_clock::Clock;
 use grdr_update::{UpdateSlot, canonical_sha256};
 use serde::{Deserialize, Serialize};
 
+use crate::confine::confine_path_under_root;
 use crate::error::UpdaterError;
-use crate::fs_safe::{
-    atomic_write_bytes, confine_path_under_root, ensure_safe_dir, read_bounded_bytes,
-};
+use crate::fs_safe::{atomic_write_bytes, ensure_safe_dir, read_bounded_bytes};
 
 /// Default handover retry ceiling matching the shim retry window (`1,800ms < 2,000ms` SLA).
 pub const DEFAULT_HANDOVER_WINDOW_MS: u64 = 1_800;

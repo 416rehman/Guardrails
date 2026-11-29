@@ -280,11 +280,14 @@ pub unsafe extern "C" fn grdr_fastpath_assess_host_profile(
     if !profile.is_aligned() {
         return GrdrFastStatus::ErrInvalidArg as i32;
     }
-    // SAFETY: Caller provided a non-null, aligned `GrdrFpHostProfileC` pointer.
-    let raw = unsafe { *profile };
-    if raw.struct_size != core::mem::size_of::<GrdrFpHostProfileC>() {
+    // SAFETY: Caller provided a non-null, aligned pointer; only the leading size field is read
+    // here, so a caller that declares a different layout is refused before the rest is copied.
+    let declared_size = unsafe { core::ptr::addr_of!((*profile).struct_size).read() };
+    if declared_size != core::mem::size_of::<GrdrFpHostProfileC>() {
         return GrdrFastStatus::ErrInvalidArg as i32;
     }
+    // SAFETY: The declared size matches this build's layout, so the whole struct is readable.
+    let raw = unsafe { *profile };
     host_bridge::assess_host_profile_mask_c(raw, req_mask) as i32
 }
 

@@ -123,7 +123,7 @@ pub async fn list_devices(
         &auth,
         items,
         PageParams {
-            page_size: q.page_size.unwrap_or(50),
+            page_size: q.page_size.unwrap_or_default(),
             page_token: q.page_token.as_deref().unwrap_or(""),
             filter: q.filter.as_deref().unwrap_or(""),
             order_by: q.order_by.as_deref().unwrap_or(""),
@@ -182,7 +182,7 @@ pub async fn list_agents(
         &auth,
         rows,
         PageParams {
-            page_size: q.page_size.unwrap_or(50),
+            page_size: q.page_size.unwrap_or_default(),
             page_token: q.page_token.as_deref().unwrap_or(""),
             filter: q.filter.as_deref().unwrap_or(""),
             order_by: q.order_by.as_deref().unwrap_or(""),
@@ -240,7 +240,7 @@ pub async fn list_mcp_servers(
         &auth,
         rows,
         PageParams {
-            page_size: q.page_size.unwrap_or(50),
+            page_size: q.page_size.unwrap_or_default(),
             page_token: q.page_token.as_deref().unwrap_or(""),
             filter: q.filter.as_deref().unwrap_or(""),
             order_by: q.order_by.as_deref().unwrap_or(""),
@@ -286,7 +286,7 @@ pub async fn list_artifacts(
         &auth,
         rows,
         PageParams {
-            page_size: q.page_size.unwrap_or(50),
+            page_size: q.page_size.unwrap_or_default(),
             page_token: q.page_token.as_deref().unwrap_or(""),
             filter: q.filter.as_deref().unwrap_or(""),
             order_by: q.order_by.as_deref().unwrap_or(""),
@@ -322,7 +322,7 @@ pub async fn list_sessions(
         &auth,
         rows,
         PageParams {
-            page_size: q.page_size.unwrap_or(50),
+            page_size: q.page_size.unwrap_or_default(),
             page_token: q.page_token.as_deref().unwrap_or(""),
             filter: q.filter.as_deref().unwrap_or(""),
             order_by: q.order_by.as_deref().unwrap_or(""),

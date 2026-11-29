@@ -4,6 +4,8 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+
+import { AGENT_ENDPOINTS } from "./generated/endpoints.ts";
 import {
   ActionBlocked,
   ApprovalRequired,
@@ -61,6 +63,14 @@ export class SessionHandle {
   }
 }
 
+function requireEndpoint(raw: string | undefined): string {
+  const endpoint = raw?.trim().replace(/\/+$/, "");
+  if (!endpoint) {
+    throw new GuardrailsError("endpoint required: set GRDR_ENDPOINT or pass `endpoint`");
+  }
+  return endpoint;
+}
+
 export class GuardrailsClient {
   private readonly config: Required<ClientConfig>;
   private readonly localFloor?: LocalFloorEvaluator;
@@ -69,10 +79,7 @@ export class GuardrailsClient {
   constructor(config?: Partial<ClientConfig>, localFloor?: LocalFloorEvaluator) {
     const envPolicy = parseFailurePolicy(process.env.GRDR_ON_UNREACHABLE);
     this.config = {
-      endpoint: (config?.endpoint ?? process.env.GRDR_ENDPOINT ?? "http://127.0.0.1:8787").replace(
-        /\/+$/,
-        "",
-      ),
+      endpoint: requireEndpoint(config?.endpoint ?? process.env.GRDR_ENDPOINT),
       token: config?.token ?? process.env.GRDR_TOKEN ?? "",
       timeoutMs: config?.timeoutMs ?? 5000,
       onUnreachable: config?.onUnreachable ?? envPolicy,
@@ -147,7 +154,7 @@ export class GuardrailsClient {
         },
       ],
     };
-    const res = await this.postJson("/v1/ingest", body);
+    const res = await this.postJson(AGENT_ENDPOINTS.ingest, body);
     const acceptedRaw = res.accepted;
     return { accepted: typeof acceptedRaw === "number" ? acceptedRaw : 0 };
   }
@@ -181,7 +188,7 @@ export class GuardrailsClient {
 
   private async postGuard(attempt: DecideInput): Promise<DecisionReceipt> {
     try {
-      const res = await this.postJson("/v1/guard", {
+      const res = await this.postJson(AGENT_ENDPOINTS.guard, {
         agent_name: attempt.agent_name,
         action_class: attempt.action_class,
         control_point: attempt.control_point ?? "gateway",
@@ -215,7 +222,7 @@ export class GuardrailsClient {
         degraded: candidate.degraded === true,
       };
     } catch (err) {
-      if (err instanceof GuardrailsError && err.message.startsWith("gateway rejected")) {
+      if (err instanceof GuardrailsError) {
         throw err;
       }
       return this.handleUnreachable(attempt, err);
@@ -251,7 +258,12 @@ export class GuardrailsClient {
       if (!resp.ok) {
         throw new Error(`HTTP ${resp.status}: ${text}`);
       }
-      const parsed: unknown = text ? JSON.parse(text) : {};
+      let parsed: unknown;
+      try {
+        parsed = text ? JSON.parse(text) : {};
+      } catch {
+        throw new GuardrailsError("gateway returned a response that is not valid JSON");
+      }
       if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
         throw new GuardrailsError("expected JSON object from gateway");
       }
