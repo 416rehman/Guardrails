@@ -13,6 +13,7 @@ mod dir_guard;
 mod engine_snapshot;
 mod floor_compiler;
 mod grant_ops;
+mod intel_packs;
 mod ipc_server;
 mod ladder_codec;
 mod local_dispatch;
