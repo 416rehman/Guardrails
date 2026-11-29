@@ -194,6 +194,8 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             hunt_bg_threshold_gb: req_u32(sections, l, "hunt_bg_threshold_gb")?,
             wal_bytes_per_event_max: req_u32(sections, l, "wal_bytes_per_event_max")?,
             archive_lag_p99_s: req_u32(sections, l, "archive_lag_p99_s")?,
+            row_group_max_rows: req_u32(sections, l, "row_group_max_rows")?,
+            segment_max_bytes: req_u64(sections, l, "segment_max_bytes")?,
         },
         relational: ServerRelationalLimits {
             transaction_life_ms: req_u64(sections, r, "transaction_life_ms")?,

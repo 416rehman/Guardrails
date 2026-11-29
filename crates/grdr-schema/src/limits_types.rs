@@ -206,6 +206,8 @@ pub struct ServerLakeLimits {
     pub hunt_bg_threshold_gb: u32,
     pub wal_bytes_per_event_max: u32,
     pub archive_lag_p99_s: u32,
+    pub row_group_max_rows: u32,
+    pub segment_max_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
