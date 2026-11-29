@@ -25,7 +25,7 @@ Flow 6 of the audit epic (#202), audit issue #217. Standing instructions: `docs/
 
 The question was whether a team can change policy safely: write a rule, test it against recorded activity, review it, roll it out gradually through Off, Watch, Ask and Block, watch the effect, roll it back, and confirm that the endpoint, the server and the console agree on what is in force. The short answer for this version is **no**:
 
-- **The rules that run are not the rules that ship.** Every program enforces a hand-written Rust copy of Essentials. The signed pack folders are a second copy with different rule ids, and the other default packs are loaded only by tests.
+- **The rules that run are not the rules that ship.** Every program enforces a hand-written Rust copy of Essentials. The signed pack folders are a second copy with different rule ids, and the other default packs are loaded only by tests. The console's Code view shows yet another rendering, built in the browser.
 - **Every console edit is live, global and permanent.** There is no draft, no revision, no rollback, no second reviewer and no rollout by group. The pack version stays `1.0.0` whatever changes.
 - **The Watch-first gate is advisory.** Rules can be created in Ask, moved from Off to Block, or edited into Block without a replay. The audit log says "replay verified" when no replay ran.
 - **Nobody can tell what a device enforces.** Devices report no policy revision. In the run, the server blocked an action that the endpoint allowed.
@@ -56,11 +56,17 @@ Steps run for real:
 9. **Audit trail.** `ListAuditEvents` after all changes.
 10. **Endpoint.** `grdr check` with no daemon reachable, for the action the server now blocks. `grdr policy` and `grdr --help`.
 11. **Air gap.** `grdr airgap build --packs-dir packs --ephemeral-dev-keys`.
+12. **Web console.** Steps 2 to 9 were repeated on a fresh data folder, with the console built from this commit (`pnpm --dir web/apps/console run build`) and served by `grdr-server --web-dir`. The console was then driven in the desktop app's built-in browser, with the test token in session storage, covering:
+    - Home;
+    - Protect in its Simple, Advanced and Code views;
+    - a Watch to Block promotion, and an Ask to Off to Block change;
+    - the New rule form.
+
+    No screenshots are committed (repository rule).
 
 Not run, read in code only:
 
 - The daemon and engine applying a check-in. The inventory audit (#224) ran the daemon and found that it never checks in (#314).
-- The web console Protect and Tester pages. A local `pnpm install` was still linking packages when the run ended, on a nearly full disk. The behaviour described comes from `ProtectPage.tsx`, `ProtectRuleViews.tsx` and `TesterPage.tsx`, and every server effect they cause was reproduced through the same API calls.
 - The desktop app's Rules screen. Read in `crates/grdr-ui-model/src/reduce.rs` and `desktop/grdr-desktop/src/kit.rs`.
 - PR #180's GitOps flow.
 
@@ -74,9 +80,13 @@ What does not:
 
 - **Three copies of Essentials (code).** The enforced copy is `crates/grdr-model/src/eval_rules.rs`, under the pack id `pack-essentials-slice0`. The signed pack is `packs/essentials/rules/essentials.cedar`, id `grdr.essentials`, with 8 rules and different ids: `essentials.cred-store.read` against `essentials.credential-stores`. The third copy is `packs/rules/essentials-parity.cedar`. `canonical_essentials_pack()` verifies and merges the signed copy, but no program calls it. (#356)
 - **Default packs are not enforced (code and run).** `packs/base`, `destructive`, `egress`, `secrets`, `supply-chain`, `agents`, `cloud`, `elevate` and `mcp` have Cedar rules. They are loaded only from `tests_wave1.rs`, and the server listed none of them. (#356)
-- **Customer rules go inside the vendor pack (run).** Every new rule was appended to `pack-essentials-slice0`. `CreateRule` with `packId: org-acme` returned 404, and nothing creates a pack. An unlocked Essentials rule was renamed in place, so a vendor update to it would clash. (#357)
+- **A fourth copy in the browser (console run).**
+  - The Code view, titled "Read-only Cedar projection", is rendered in TypeScript (`ProtectRuleViews.tsx::formatCedarPolicySource`) from each rule's matcher, as `resource.target like "*.claude/*"`.
+  - The engine enforces the stored `cedar` field instead, which reads `resource.classes.containsAny(["agent-control", ...])`.
+  - So what an administrator reviews is not what runs. (#371, #356)
+- **Customer rules go inside the vendor pack (run).** In the console, the custom rule "Block pushing to main" was listed under "Essentials (1.0.0) · Built-in pack". Every new rule was appended to `pack-essentials-slice0`. `CreateRule` with `packId: org-acme` returned 404, and nothing creates a pack. An unlocked Essentials rule was renamed in place, so a vendor update to it would clash. (#357)
 - **No layers (code).** There are no organisation, group, provider or user layers. Only vendor rules can be locked. The layer merge in `crates/grdr-core/src/policy/layers.rs` and the reference model in `grdr-policy-ref` are unused. (#357)
-- **The form is too narrow (code).** The console form sends one action class and one substring (`target_contains`), so "git push" also matches unrelated commands containing it. `views.rs` already has the Simple and Advanced views and Cedar round-trips, but nothing calls them. There is no diff before save. (#371)
+- **The form is too narrow (console run and code).** The New rule form has one action class, one "Target contains pattern" and "Initial mode" preset to Ask, with no pack or scope choice. It sends one action class and one substring (`target_contains`), so "git push" also matches unrelated commands containing it. `views.rs` already has the Simple and Advanced views and Cedar round-trips, but nothing calls them. There is no diff before save. (#371)
 - **Policy as code (code).** There is no `grdr policy` command (run: "unrecognized subcommand 'policy'") and no repository layout (`grdr.toml`, `layers/`, `packs/`). (#366)
 
 ### 2. Test it against recorded sessions before it is live
@@ -85,7 +95,7 @@ What does not:
 - **The window label is fixed (run).** The replay reported `windowLabel: "Last 7 days"` with `totalScanned: 6`, which was every stored attempt. The label is a literal in `replay.rs`. (#361)
 - **"Current" is recomputed, not recorded (run).** Two uploads that were answered `ALLOW` when they happened were shown as `currentVerdict: VERDICT_DENY`, because replay recomputes from the rule's present mode. (#361)
 - **One rule at a time (code).** Replay has no almost-matched or not-evaluable buckets and gives no prompts-per-developer estimate. `replay_pack_4bucket` is unused on main. PR #180 uses it for `PolicyChange` simulation, but with `watch_days` fixed at 7 and `promotion_ready` starting as `true`. (#361)
-- **The Tester writes real records (code and run).** `Evaluate` signs and stores a receipt and an attempt, emits a live event, and passes the real grants mutably, so a test can spend a single-use approval. When the caller leaves the session or device out, it falls back to `sess-live-eval` and `dev-demo-01`. The three tester calls in this run were counted by the later replay. (#362)
+- **The Tester writes real records (code and run).** `Evaluate` signs and stores a receipt and an attempt, emits a live event, and passes the real grants mutably, so a test can spend a single-use approval. When the caller leaves the session or device out, it falls back to `sess-live-eval` and `dev-demo-01`. The three tester calls in this run were counted by the later replay. On the console's Home page, the test of `rm -rf build/` appeared as "1 action waiting for your decision" with a real approval request, and the paste test appeared as an open finding. (#362)
 
 ### 3. Review and merge through GitOps
 
@@ -110,7 +120,7 @@ Without a binding, the direct console methods stay open and unreviewed, so there
   - Watch to Block with `replayConfirmed` omitted succeeded.
   - Watch to Block with `replayConfirmed: true` and no replay succeeded and was logged "(replay verified)".
   - An edit moved an Ask rule to Block.
-  - The console asks for a replay only on Watch to Ask or Block. Off to Block and the edit form skip it, and the create form defaults to Ask.
+  - In the console, Watch to Block opened the replay card ("Window chosen: Last 7 days", "Scanned: 3", no way to choose the window). Moving the credential-store rule from Ask to Off and then to Block applied at once, with no card, and the rule then read "Applies in Block mode". The edit form also skips the card, and the create form defaults to Ask.
   - `promotion_gate_passes` is never called. (#360)
 - **No staged rollout (code).** The check-in returns the same `guard.packs` to every device. PR #180 sets `rollout_ring = Some(1)` and moves straight to `RollingOut` or `Applied`, with no groups, rings or gates. (#364)
 
@@ -128,6 +138,9 @@ Without a binding, the direct console methods stay open and unreviewed, so there
   - `grdr check` on the endpoint answered "Verdict: Allow | Rule: none | Source: offline-essentials".
   - The console cannot show which devices have which policy. (#359)
 - **Rules are never removed from a device (code).** The daemon keeps its packs when the server sends an empty list (`if !resp.packs.is_empty()` in `uplink.rs`), so removing the last customer rule never reaches devices. (#359)
+- **The console claims more than it knows (console run).**
+  - Home showed "8 Active rules · Compiled locally", although no device had reported compiling anything.
+  - Each rule read "Applies in Block mode across 0 sandboxed devices", with an enrolled device present and nothing about which policy it held. (#359)
 - **Delivery depends on a check-in (code).** The daemon checks in only on a local `Reload` that nothing sends, as #314 found. The push channel for urgent changes is #209. Both are noted, not re-filed.
 
 ## Perspectives
@@ -198,7 +211,7 @@ Severity:
 | 13 | Medium | Air-gapped | The organisation's own policy cannot be exported as a signed bundle or imported offline | #368 |
 | 14 | Medium | OEM | No host policy API with partner-locked settings | #369 |
 | 15 | Medium | MSP | The provider workbench shows seeded, made-up customers, and "advance ring" moves no policy | #370 |
-| 16 | Medium | Enterprise | The rule form allows one action class and one substring, with no code view and no diff before save | #371 |
+| 16 | Medium | Enterprise | The rule form allows one action class and one substring with no diff before save, and the Code view shows Cedar rendered in the browser, not the enforced rule | #371 |
 
 Existing issues extended rather than duplicated:
 - #314 (daemon check-in): policy delivery to devices depends on it; the check-in should carry the desired revision of #359.
@@ -235,6 +248,7 @@ Each finding issue carries an "Axiomatic design" section with its functional req
 
 **Duplicated sources of truth**
 - Essentials: `eval_rules.rs`, `packs/essentials/rules/essentials.cedar` and `packs/rules/essentials-parity.cedar`, with different rule ids (#356).
+- Rule text: the stored `cedar` field the engine enforces, and the console's own TypeScript projection in the Code view (#371).
 - Rule identity: receipts and grants use one set of ids, and the signed pack another (#356).
 - Write paths: direct console methods, and PR #180's `PolicyChange` (#363).
 - Mode changes: `UpdateRuleMode` and the `mode` field of `UpdateRule` (#360).
