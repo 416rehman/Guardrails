@@ -225,6 +225,18 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             clock_skew_http_fail_s: req_u64(sections, p, "clock_skew_http_fail_s")?,
             disk_headroom_min_pct: req_u32(sections, p, "disk_headroom_min_pct")?,
             synthetic_alarm_max_age_days: req_u32(sections, p, "synthetic_alarm_max_age_days")?,
+            tcp_probe_timeout_ms: req_u64(sections, p, "tcp_probe_timeout_ms")?,
+            tls_connect_timeout_ms: req_u64(sections, p, "tls_connect_timeout_ms")?,
+            tls_read_timeout_ms: req_u64(sections, p, "tls_read_timeout_ms")?,
+            nats_banner_read_timeout_ms: req_u64(sections, p, "nats_banner_read_timeout_ms")?,
+            pg_wire_timeout_ms: req_u64(sections, p, "pg_wire_timeout_ms")?,
+            probe_http_timeout_s: req_u64(sections, p, "probe_http_timeout_s")?,
+            max_pg_wire_frame_bytes: req_usize(sections, p, "max_pg_wire_frame_bytes")?,
+            max_pg_frames: req_usize(sections, p, "max_pg_frames")?,
+            max_ca_chain_depth: req_usize(sections, p, "max_ca_chain_depth")?,
+            max_s3_response_bytes: req_usize(sections, p, "max_s3_response_bytes")?,
+            max_cert_pem_bytes: req_usize(sections, p, "max_cert_pem_bytes")?,
+            max_drill_marker_bytes: req_usize(sections, p, "max_drill_marker_bytes")?,
         },
         enrolment: ServerEnrolmentLimits {
             default_rate_per_hour: req_u32(sections, e, "default_rate_per_hour")?,
@@ -255,6 +267,8 @@ mod tests {
         assert_eq!(cfg.uplink.schedule.max_batch_bytes, 262_144);
         assert_eq!(cfg.retry.uplink_reconnect.max_attempts, 16);
         assert_eq!(cfg.server.ingest.max_body_bytes, 10_485_760);
+        assert_eq!(cfg.server.preflight.tcp_probe_timeout_ms, 1_500);
+        assert_eq!(cfg.server.preflight.max_pg_wire_frame_bytes, 65_536);
         assert_eq!(cfg.server.operator.rollback_circuit_breaker_pct, 15);
         assert_eq!(
             cfg.endpoint.linux_sensor.catalogue_file_max_bytes,
@@ -316,7 +330,7 @@ mod tests {
             Err(LimitsError::UnsupportedSchema { .. })
         ));
 
-        for (needle, zeroed) in [
+        for (needle, bad_val) in [
             ("policy_1000_p99 = 1", "policy_1000_p99 = 0"),
             ("stale_after_days = 14", "stale_after_days = 0"),
             (
@@ -328,14 +342,119 @@ mod tests {
                 "fleet_response_key_hours = 0",
             ),
             ("max_devices_default = 10000", "max_devices_default = 0"),
+            ("backup_max_age_hours = 24", "backup_max_age_hours = 0"),
+            ("wal_lag_max_minutes = 5", "wal_lag_max_minutes = 0"),
+            (
+                "sqlite_backup_max_age_minutes = 10",
+                "sqlite_backup_max_age_minutes = 0",
+            ),
+            (
+                "restore_drill_warn_days = 35",
+                "restore_drill_warn_days = 0",
+            ),
+            (
+                "restore_drill_fail_days = 90",
+                "restore_drill_fail_days = 0",
+            ),
+            ("cert_min_validity_days = 14", "cert_min_validity_days = 0"),
+            ("clock_skew_pg_fail_s = 1", "clock_skew_pg_fail_s = 0"),
+            ("clock_skew_http_warn_s = 2", "clock_skew_http_warn_s = 0"),
+            ("clock_skew_http_fail_s = 60", "clock_skew_http_fail_s = 0"),
+            ("disk_headroom_min_pct = 30", "disk_headroom_min_pct = 0"),
+            ("disk_headroom_min_pct = 30", "disk_headroom_min_pct = 101"),
+            (
+                "synthetic_alarm_max_age_days = 7",
+                "synthetic_alarm_max_age_days = 0",
+            ),
+            ("tcp_probe_timeout_ms = 1500", "tcp_probe_timeout_ms = 0"),
+            (
+                "tcp_probe_timeout_ms = 1500",
+                "tcp_probe_timeout_ms = 300001",
+            ),
+            (
+                "tls_connect_timeout_ms = 1500",
+                "tls_connect_timeout_ms = 0",
+            ),
+            (
+                "tls_connect_timeout_ms = 1500",
+                "tls_connect_timeout_ms = 300001",
+            ),
+            ("tls_read_timeout_ms = 1500", "tls_read_timeout_ms = 0"),
+            ("tls_read_timeout_ms = 1500", "tls_read_timeout_ms = 300001"),
+            (
+                "nats_banner_read_timeout_ms = 250",
+                "nats_banner_read_timeout_ms = 0",
+            ),
+            (
+                "nats_banner_read_timeout_ms = 250",
+                "nats_banner_read_timeout_ms = 300001",
+            ),
+            ("pg_wire_timeout_ms = 1500", "pg_wire_timeout_ms = 0"),
+            ("pg_wire_timeout_ms = 1500", "pg_wire_timeout_ms = 300001"),
+            ("probe_http_timeout_s = 3", "probe_http_timeout_s = 0"),
+            ("probe_http_timeout_s = 3", "probe_http_timeout_s = 301"),
+            (
+                "max_pg_wire_frame_bytes = 65536",
+                "max_pg_wire_frame_bytes = 2",
+            ),
+            (
+                "max_pg_wire_frame_bytes = 65536",
+                "max_pg_wire_frame_bytes = 16777217",
+            ),
+            ("max_pg_frames = 64", "max_pg_frames = 0"),
+            ("max_pg_frames = 64", "max_pg_frames = 4097"),
+            ("max_ca_chain_depth = 8", "max_ca_chain_depth = 0"),
+            ("max_ca_chain_depth = 8", "max_ca_chain_depth = 65"),
+            ("max_s3_response_bytes = 65536", "max_s3_response_bytes = 0"),
+            (
+                "max_s3_response_bytes = 65536",
+                "max_s3_response_bytes = 16777217",
+            ),
+            ("max_cert_pem_bytes = 2097152", "max_cert_pem_bytes = 0"),
+            (
+                "max_cert_pem_bytes = 2097152",
+                "max_cert_pem_bytes = 16777217",
+            ),
+            (
+                "max_drill_marker_bytes = 65536",
+                "max_drill_marker_bytes = 0",
+            ),
+            (
+                "max_drill_marker_bytes = 65536",
+                "max_drill_marker_bytes = 4194305",
+            ),
         ] {
-            let bad = EMBEDDED_LIMITS_TOML.replace(needle, zeroed);
+            let bad = EMBEDDED_LIMITS_TOML.replace(needle, bad_val);
             assert!(
                 matches!(
                     parse_limits_toml(&bad),
                     Err(LimitsError::InvalidBound { .. })
                 ),
-                "expected InvalidBound for {zeroed}"
+                "expected InvalidBound for {bad_val}"
+            );
+        }
+
+        for preflight_line in [
+            "tcp_probe_timeout_ms = 1500\n",
+            "tls_connect_timeout_ms = 1500\n",
+            "tls_read_timeout_ms = 1500\n",
+            "nats_banner_read_timeout_ms = 250\n",
+            "pg_wire_timeout_ms = 1500\n",
+            "probe_http_timeout_s = 3\n",
+            "max_pg_wire_frame_bytes = 65536\n",
+            "max_pg_frames = 64\n",
+            "max_ca_chain_depth = 8\n",
+            "max_s3_response_bytes = 65536\n",
+            "max_cert_pem_bytes = 2097152\n",
+            "max_drill_marker_bytes = 65536\n",
+        ] {
+            let missing = EMBEDDED_LIMITS_TOML.replace(preflight_line, "");
+            assert!(
+                matches!(
+                    parse_limits_toml(&missing),
+                    Err(LimitsError::MissingKey { .. })
+                ),
+                "expected MissingKey when removing {preflight_line}"
             );
         }
     }
