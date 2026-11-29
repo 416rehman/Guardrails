@@ -183,25 +183,43 @@ pub(crate) fn resolve_system32_disk_path(
     Some(format!("{sys_norm}\\{leaf}"))
 }
 
-/// The record of a process the caller could not open, when it runs in session 0. A parent that is
-/// gone or started after its child (a reused pid) ends the walk at this process.
-pub(crate) fn hidden_session_zero_process(
+/// A service account: `SYSTEM`, `LocalService`, `NetworkService` or a service's own SID. A person's
+/// account is never one, and neither is a group such as `Administrators`.
+pub(crate) fn is_service_account_sid(sid: &str) -> bool {
+    matches!(sid, "S-1-5-18" | "S-1-5-19" | "S-1-5-20") || sid.starts_with("S-1-5-80-")
+}
+
+/// A process the caller could not open for a query counts as owned by a more privileged account
+/// only when its owner SID was read and is a service account. An owner that could not be read, the
+/// caller's own SID, any other person's SID, and a parent that is gone or started later (a reused
+/// pid) all fail closed.
+pub(crate) fn hidden_by_privileged_owner(
     process: &crate::win_tcb_sys::KernelProcess,
+    owner_sid: Option<&str>,
     parent_created_100ns: Option<u64>,
     exe_path: Option<String>,
-) -> Option<HiddenProcess> {
-    if process.session_id != 0 {
-        return None;
-    }
-    let parent_pid = match parent_created_100ns {
-        Some(parent_created) if parent_created <= process.created_100ns => process.parent_pid,
-        _ => 0,
+) -> Result<HiddenProcess, PeerError> {
+    let pid = process.pid;
+    let Some(owner) = owner_sid else {
+        return Err(PeerError::Unverifiable(format!(
+            "pid {pid} cannot be opened and its owner cannot be read"
+        )));
     };
-    Some(HiddenProcess {
-        parent_pid,
-        started_at_ticks: process.created_100ns,
-        exe_path,
-    })
+    if !is_service_account_sid(owner) {
+        return Err(PeerError::Unverifiable(format!(
+            "pid {pid} cannot be opened and is owned by {owner}, not a service account"
+        )));
+    }
+    match parent_created_100ns {
+        Some(parent_created) if parent_created <= process.created_100ns => Ok(HiddenProcess {
+            parent_pid: process.parent_pid,
+            started_at_ticks: process.created_100ns,
+            exe_path,
+        }),
+        _ => Err(PeerError::Unverifiable(format!(
+            "pid {pid} has a parent that is gone or started later"
+        ))),
+    }
 }
 
 pub(crate) fn check_parent_start_order(
@@ -245,7 +263,7 @@ fn verify_tcb_live(
         .ok_or_else(|| PeerError::Unverifiable("invalid Windows System32 path prefix".into()))?;
     let dos_dev = crate::win_tcb_sys::query_dos_device(drive_prefix)?;
     let nt_path = crate::win_tcb_sys::query_kernel_process_image_path(pid)?;
-    let session_id = crate::win_tcb_sys::query_process_session_id(pid)?;
+    let session_id = crate::win_tcb_sys::kernel_process(pid)?.session_id;
     let candidate_disk = resolve_system32_disk_path(&nt_path, &dos_dev, &sys_dir)
         .ok_or_else(|| PeerError::Unverifiable(format!("pid {pid} not in System32")))?;
     crate::win_tcb_trust::ensure_no_reparse_points(&sys_dir, &candidate_disk)?;
@@ -375,34 +393,66 @@ mod tests {
         assert_eq!(check_parent_start_order(300, 250), Err(PeerError::PidReuse));
     }
 
-    fn kernel_process(session_id: u32) -> crate::win_tcb_sys::KernelProcess {
+    const OWN_USER: &str = "S-1-5-21-1111-2222-3333-1001";
+    const OTHER_USER: &str = "S-1-5-21-1111-2222-3333-1002";
+
+    fn kernel_process() -> crate::win_tcb_sys::KernelProcess {
         crate::win_tcb_sys::KernelProcess {
+            pid: 4242,
             parent_pid: 700,
             created_100ns: 5_000,
-            session_id,
+            session_id: 0,
+        }
+    }
+
+    fn hidden_with(
+        owner: Option<&str>,
+        parent_created: Option<u64>,
+    ) -> Result<HiddenProcess, PeerError> {
+        hidden_by_privileged_owner(&kernel_process(), owner, parent_created, None)
+    }
+
+    #[test]
+    fn only_a_service_account_owner_makes_an_unopenable_process_hidden() {
+        for service in [
+            "S-1-5-18",
+            "S-1-5-19",
+            "S-1-5-20",
+            "S-1-5-80-956008885-3418522649-1831038044",
+        ] {
+            let hidden = hidden_with(Some(service), Some(4_000)).expect(service);
+            assert_eq!(hidden.parent_pid, 700);
+            assert_eq!(hidden.started_at_ticks, 5_000);
         }
     }
 
     #[test]
-    fn an_unopenable_session_zero_process_is_hidden_and_a_user_session_one_is_not() {
-        let exe =
-            Some("\\Device\\HarddiskVolume3\\Windows\\System32\\wbem\\WmiPrvSE.exe".to_owned());
-        let hidden = hidden_session_zero_process(&kernel_process(0), Some(4_000), exe.clone())
-            .expect("session 0 is hidden");
-        assert_eq!(hidden.parent_pid, 700);
-        assert_eq!(hidden.started_at_ticks, 5_000);
-        assert_eq!(hidden.exe_path, exe);
-        assert!(hidden_session_zero_process(&kernel_process(1), Some(4_000), None).is_none());
-        assert!(hidden_session_zero_process(&kernel_process(2), None, None).is_none());
+    fn an_own_user_session_zero_process_that_cannot_be_opened_is_untrusted() {
+        assert!(matches!(
+            hidden_with(Some(OWN_USER), Some(4_000)),
+            Err(PeerError::Unverifiable(_))
+        ));
     }
 
     #[test]
-    fn a_missing_or_newer_parent_ends_the_walk_at_the_hidden_process() {
-        let gone = hidden_session_zero_process(&kernel_process(0), None, None).expect("hidden");
-        assert_eq!(gone.parent_pid, 0);
-        let reused =
-            hidden_session_zero_process(&kernel_process(0), Some(9_000), None).expect("hidden");
-        assert_eq!(reused.parent_pid, 0);
+    fn another_users_session_zero_process_that_cannot_be_opened_is_untrusted() {
+        assert!(matches!(
+            hidden_with(Some(OTHER_USER), Some(4_000)),
+            Err(PeerError::Unverifiable(_))
+        ));
+    }
+
+    #[test]
+    fn an_owner_that_cannot_be_read_or_is_a_group_is_untrusted() {
+        assert!(hidden_with(None, Some(4_000)).is_err());
+        assert!(hidden_with(Some("S-1-5-32-544"), Some(4_000)).is_err());
+        assert!(hidden_with(Some("S-1-1-0"), Some(4_000)).is_err());
+    }
+
+    #[test]
+    fn a_missing_or_newer_parent_fails_closed() {
+        assert!(hidden_with(Some("S-1-5-18"), None).is_err());
+        assert!(hidden_with(Some("S-1-5-18"), Some(9_000)).is_err());
     }
 
     #[cfg(windows)]

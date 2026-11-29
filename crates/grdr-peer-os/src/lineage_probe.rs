@@ -13,20 +13,27 @@
 
 use std::time::Duration;
 
+use crate::ProcessKey;
 use crate::lineage::CmdlineRead;
 
-/// A command-line reader for the processes in `pids`, to hand to
+/// A command-line reader for the walked processes, to hand to
 /// [`crate::lineage::chain_indicates_agent_or_untrusted`]. On Linux each process is read from
-/// `/proc`; on Windows from the kernel; on macOS one trusted helper call answers for all of them.
-pub fn cmdline_reader(pids: &[u32], deadline: Duration) -> impl FnMut(u32) -> CmdlineRead + use<> {
-    let batch = read_batch(pids, deadline);
+/// `/proc`; on Windows from the kernel, and only while the process still started when the walk saw
+/// it; on macOS one trusted helper call answers for all of them.
+pub fn cmdline_reader(
+    nodes: &[ProcessKey],
+    deadline: Duration,
+) -> impl FnMut(u32) -> CmdlineRead + use<> {
+    let batch = read_batch(nodes, deadline);
     move |pid| batch.read(pid)
 }
 
 /// What the platform gives: a per-process source, one helper answer for all, or nothing.
 enum Batch {
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(target_os = "linux")]
     PerProcess,
+    #[cfg(windows)]
+    Bound(std::collections::BTreeMap<u32, u64>),
     #[cfg(any(target_os = "macos", test))]
     Lines(Option<std::collections::BTreeMap<u32, String>>),
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
@@ -39,7 +46,14 @@ impl Batch {
             #[cfg(target_os = "linux")]
             Self::PerProcess => crate::lineage::read_proc_cmdline_lower(pid),
             #[cfg(windows)]
-            Self::PerProcess => crate::win_cmdline::read_command_line(pid)
+            Self::Bound(starts) => starts
+                .get(&pid)
+                .and_then(|&started_at_ticks| {
+                    crate::win_cmdline::read_command_line(ProcessKey {
+                        pid,
+                        started_at_ticks,
+                    })
+                })
                 .map_or(CmdlineRead::Unreadable, |line| {
                     CmdlineRead::Text(line.to_ascii_lowercase())
                 }),
@@ -61,13 +75,24 @@ impl Batch {
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
-fn read_batch(_pids: &[u32], _deadline: Duration) -> Batch {
+#[cfg(target_os = "linux")]
+fn read_batch(_nodes: &[ProcessKey], _deadline: Duration) -> Batch {
     Batch::PerProcess
 }
 
+#[cfg(windows)]
+fn read_batch(nodes: &[ProcessKey], _deadline: Duration) -> Batch {
+    Batch::Bound(
+        nodes
+            .iter()
+            .map(|node| (node.pid, node.started_at_ticks))
+            .collect(),
+    )
+}
+
 #[cfg(target_os = "macos")]
-fn read_batch(pids: &[u32], deadline: Duration) -> Batch {
+fn read_batch(nodes: &[ProcessKey], deadline: Duration) -> Batch {
+    let pids: Vec<u32> = nodes.iter().map(|node| node.pid).collect();
     let list = pids
         .iter()
         .map(u32::to_string)
@@ -78,12 +103,12 @@ fn read_batch(pids: &[u32], deadline: Duration) -> Batch {
         &["-ww", "-o", "pid=,command=", "-p", &list],
         deadline,
     )
-    .and_then(|out| parse_ps_lines(&String::from_utf8_lossy(&out), pids));
+    .and_then(|out| parse_ps_lines(&String::from_utf8_lossy(&out), &pids));
     Batch::Lines(lines)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-fn read_batch(_pids: &[u32], _deadline: Duration) -> Batch {
+fn read_batch(_nodes: &[ProcessKey], _deadline: Duration) -> Batch {
     Batch::Unsupported
 }
 
@@ -156,6 +181,7 @@ fn parse_ps_lines(text: &str, wanted: &[u32]) -> Option<std::collections::BTreeM
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PeerReader as _;
 
     #[test]
     fn a_forged_duplicate_or_unknown_line_makes_the_answer_unusable() {
@@ -165,9 +191,35 @@ mod tests {
         assert_eq!(ok.get(&12).map(String::as_str), Some("node a.js"));
     }
 
+    /// This process as the walk would have recorded it.
+    fn own_key() -> ProcessKey {
+        let pid = std::process::id();
+        let started_at_ticks = crate::OsPeerReader
+            .read_peer(pid)
+            .map_or(0, |observed| observed.started_at_ticks);
+        ProcessKey {
+            pid,
+            started_at_ticks,
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_command_line_is_not_read_for_a_process_that_started_at_another_time() {
+        let key = own_key();
+        let mut read = cmdline_reader(&[key], Duration::from_secs(20));
+        assert!(matches!(read(key.pid), CmdlineRead::Text(_)));
+        let reused = ProcessKey {
+            started_at_ticks: key.started_at_ticks.saturating_add(1),
+            ..key
+        };
+        let mut read = cmdline_reader(&[reused], Duration::from_secs(20));
+        assert_eq!(read(key.pid), CmdlineRead::Unreadable);
+    }
+
     #[test]
     fn the_platform_reader_returns_this_processs_own_command_line() {
-        let mut read = cmdline_reader(&[std::process::id()], Duration::from_secs(20));
+        let mut read = cmdline_reader(&[own_key()], Duration::from_secs(20));
         match read(std::process::id()) {
             CmdlineRead::Text(line) => assert!(line.contains("grdr_peer_os"), "{line}"),
             CmdlineRead::Argv(args) => assert!(args.join(" ").contains("grdr_peer_os")),
@@ -178,7 +230,7 @@ mod tests {
     #[test]
     fn a_process_that_was_not_asked_for_is_unreadable() {
         if cfg!(any(windows, target_os = "macos")) {
-            let mut read = cmdline_reader(&[std::process::id()], Duration::from_secs(20));
+            let mut read = cmdline_reader(&[own_key()], Duration::from_secs(20));
             assert_eq!(read(u32::MAX), CmdlineRead::Unreadable);
         }
     }

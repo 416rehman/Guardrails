@@ -124,25 +124,40 @@ pub(crate) fn read_windows_peer_observation(pid: u32) -> Result<PeerObservation,
                 Ok((verified_exe, started_100ns)) => {
                     Ok(tcb_root_observation(pid, started_100ns, Some(verified_exe)))
                 }
-                Err(unverified) => Err(hidden_service_process(pid).unwrap_or(unverified)),
+                Err(unverified) => Err(hidden_by_service_owner(pid, unverified)),
             }
         }
         Err((_, err)) => Err(err),
     }
 }
 
-/// A process the caller cannot open that the kernel list places in session 0, where only services
-/// and the system run. The caller's own user cannot start a process there, so an owner it cannot
-/// open is a more privileged account: the lineage walk goes on past it.
+/// A process the caller cannot open for a query is passed over only when its owner can be read and
+/// is a service account. The kernel list is read before and after the owner so a reused pid is not
+/// taken for the process that was asked about.
 #[cfg(windows)]
-fn hidden_service_process(pid: u32) -> Option<PeerError> {
-    let process = crate::win_tcb_sys::kernel_process(pid).ok()?;
+fn hidden_by_service_owner(pid: u32, unverified: PeerError) -> PeerError {
+    let Ok(process) = crate::win_tcb_sys::kernel_process(pid) else {
+        return unverified;
+    };
+    let owner_sid = crate::win_owner::read_process_owner_sid(pid);
+    let same_process = crate::win_tcb_sys::kernel_process(pid)
+        .is_ok_and(|again| again.created_100ns == process.created_100ns);
+    if !same_process {
+        return PeerError::PidReuse;
+    }
     let parent_created_100ns = crate::win_tcb_sys::kernel_process(process.parent_pid)
         .ok()
         .map(|parent| parent.created_100ns);
     let exe_path = crate::win_tcb_sys::query_kernel_process_image_path(pid).ok();
-    crate::win_tcb::hidden_session_zero_process(&process, parent_created_100ns, exe_path)
-        .map(PeerError::HiddenByPrivilegedOwner)
+    match crate::win_tcb::hidden_by_privileged_owner(
+        &process,
+        owner_sid.as_deref(),
+        parent_created_100ns,
+        exe_path,
+    ) {
+        Ok(hidden) => PeerError::HiddenByPrivilegedOwner(hidden),
+        Err(refused) => refused,
+    }
 }
 
 #[cfg(windows)]

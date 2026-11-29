@@ -12,7 +12,8 @@ use std::os::windows::io::AsRawHandle;
 
 use windows_sys::Win32::Foundation::HANDLE;
 
-use crate::win_proc::{open_limited_query, read_process_id};
+use crate::ProcessKey;
+use crate::win_proc::{open_limited_query, read_process_id, read_process_start_time_100ns};
 
 const PROCESS_COMMAND_LINE_INFORMATION_CLASS: u32 = 60;
 /// A command line holds at most 32,767 UTF-16 units; the rest is the `UNICODE_STRING` header.
@@ -37,12 +38,14 @@ unsafe extern "system" {
     ) -> i32;
 }
 
-/// The command line of `pid`, or `None` when the process cannot be opened, has gone, or has an
-/// empty or oversized command line.
-pub(crate) fn read_command_line(pid: u32) -> Option<String> {
-    let process = open_limited_query(pid).ok()?;
-    let handle = process.as_raw_handle() as HANDLE;
-    if read_process_id(handle).ok()? != pid {
+/// The command line of `process`, or `None` when it cannot be opened, is not the process the walk
+/// saw (a reused pid starts at another time), or has an empty or oversized command line.
+pub(crate) fn read_command_line(process: ProcessKey) -> Option<String> {
+    let opened = open_limited_query(process.pid).ok()?;
+    let handle = opened.as_raw_handle() as HANDLE;
+    if read_process_id(handle).ok()? != process.pid
+        || read_process_start_time_100ns(handle).ok()? != process.started_at_ticks
+    {
         return None;
     }
     let line = query_command_line(handle)?;
@@ -89,12 +92,37 @@ mod tests {
 
     #[test]
     fn reads_the_command_line_of_a_running_process() {
-        let own = read_command_line(std::process::id()).expect("own command line");
+        let own = read_command_line(own_key()).expect("own command line");
         assert!(own.to_ascii_lowercase().contains("grdr_peer_os"), "{own}");
+    }
+
+    fn own_key() -> ProcessKey {
+        let pid = std::process::id();
+        let handle = open_limited_query(pid).expect("open self");
+        let started_at_ticks =
+            read_process_start_time_100ns(handle.as_raw_handle() as HANDLE).expect("start time");
+        ProcessKey {
+            pid,
+            started_at_ticks,
+        }
     }
 
     #[test]
     fn a_pid_that_is_not_running_has_no_command_line() {
-        assert_eq!(read_command_line(u32::MAX), None);
+        let gone = ProcessKey {
+            pid: u32::MAX,
+            started_at_ticks: 1,
+        };
+        assert_eq!(read_command_line(gone), None);
+    }
+
+    #[test]
+    fn a_process_that_started_at_another_time_has_no_command_line() {
+        let key = own_key();
+        let other = ProcessKey {
+            started_at_ticks: key.started_at_ticks.saturating_add(1),
+            ..key
+        };
+        assert_eq!(read_command_line(other), None);
     }
 }

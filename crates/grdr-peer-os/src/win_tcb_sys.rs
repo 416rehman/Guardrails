@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Win32 kernel system process queries (`NtQuerySystemInformation`, `QueryDosDeviceW`, `ProcessIdToSessionId`, SCM).
+//! Win32 kernel system process queries (`NtQuerySystemInformation`, `QueryDosDeviceW`, SCM).
 
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -57,6 +57,7 @@ struct SystemProcessInfoPrefix {
 
 /// What the kernel process list says about one process, readable without opening it.
 pub(crate) struct KernelProcess {
+    pub(crate) pid: u32,
     pub(crate) parent_pid: u32,
     pub(crate) created_100ns: u64,
     pub(crate) session_id: u32,
@@ -78,13 +79,9 @@ unsafe extern "system" {
     ) -> i32;
 }
 
-#[allow(
-    unsafe_code,
-    reason = "Win32 kernel32 QueryDosDeviceW and ProcessIdToSessionId ABI bindings"
-)]
+#[allow(unsafe_code, reason = "Win32 kernel32 QueryDosDeviceW ABI binding")]
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn ProcessIdToSessionId(dw_process_id: u32, p_session_id: *mut u32) -> i32;
     fn QueryDosDeviceW(lp_device_name: *const u16, lp_target_path: *mut u16, ucch_max: u32) -> u32;
 }
 
@@ -131,23 +128,6 @@ pub(crate) fn query_dos_device(drive_prefix: &str) -> Result<String, PeerError> 
     let slice = out.get(..used).unwrap_or(&[]);
     let nul = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
     Ok(String::from_utf16_lossy(slice.get(..nul).unwrap_or(&[])))
-}
-
-#[allow(
-    unsafe_code,
-    reason = "Win32 ProcessIdToSessionId kernel session lookup"
-)]
-pub(crate) fn query_process_session_id(pid: u32) -> Result<u32, PeerError> {
-    let mut session_id = 0u32;
-    // SAFETY: `session_id` is valid stack storage for output u32.
-    let ok = unsafe { ProcessIdToSessionId(pid, &mut session_id) };
-    if ok == 0 {
-        return Err(PeerError::Unverifiable(format!(
-            "ProcessIdToSessionId({pid}) failed: {}",
-            std::io::Error::last_os_error()
-        )));
-    }
-    Ok(session_id)
 }
 
 #[allow(
@@ -269,6 +249,7 @@ pub(crate) fn kernel_process(pid: u32) -> Result<KernelProcess, PeerError> {
                         PeerError::Unverifiable(format!("invalid kernel CreateTime for {pid}"))
                     })?;
                 return Ok(KernelProcess {
+                    pid,
                     parent_pid: u32::try_from(rec.inherited_from_unique_process_id).unwrap_or(0),
                     created_100ns,
                     session_id: rec.session_id,

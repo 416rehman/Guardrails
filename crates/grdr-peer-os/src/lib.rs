@@ -19,6 +19,8 @@ mod win_acl;
 mod win_cmdline;
 #[cfg(windows)]
 pub mod win_job;
+#[cfg(windows)]
+mod win_owner;
 pub mod win_peer;
 #[cfg(windows)]
 mod win_proc;

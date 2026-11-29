@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use grdr_agents::AgentCatalogue;
 use grdr_peer_os::lineage::{AgentMarkers, CmdlineRead, walk_finding};
 use grdr_peer_os::lineage_probe::cmdline_reader;
-use grdr_peer_os::{OsPeerReader, PeerReader};
+use grdr_peer_os::{OsPeerReader, PeerReader, ProcessKey};
 
 const MAX_PARENT_CHAIN_DEPTH: usize = 256;
 
@@ -84,20 +84,23 @@ pub(crate) fn caller_in_agent_lineage() -> bool {
     let deadline = std::time::Duration::from_millis(limits.cli.lineage_query_timeout_ms);
     let walk = OsPeerReader.read_parent_chain(std::process::id(), MAX_PARENT_CHAIN_DEPTH);
     let own = std::process::id();
-    let pids: Vec<u32> = walk
+    let nodes: Vec<ProcessKey> = walk
         .as_ref()
         .map(|chain| {
             chain
                 .iter()
-                .map(|n| n.pid)
-                .filter(|pid| *pid != own)
+                .filter(|node| node.pid != own)
+                .map(|node| ProcessKey {
+                    pid: node.pid,
+                    started_at_ticks: node.started_at_ticks,
+                })
                 .collect()
         })
         .unwrap_or_default();
     let finding = walk_finding(
         walk,
         &EmbeddedCatalogueMarkers,
-        without_own_arguments(own, cmdline_reader(&pids, deadline)),
+        without_own_arguments(own, cmdline_reader(&nodes, deadline)),
     );
     if let Some(reason) = &finding {
         eprintln!("GRDR-CLI-0006: caller treated as an agent: {reason}.");
