@@ -25,6 +25,7 @@ crates/grdr-sensor-linux/**
 crates/grdr-sensor-macos/**
 crates/grdr-sensor-windows/**
 crates/grdr-export/**
+crates/grdr-saas/**
 crates/grdr-store-local/**
 crates/grdr-compat/**
 crates/grdr-model/src/log_safe.rs
@@ -59,6 +60,7 @@ programs/grdr-mcp/**
 programs/grdr-acp/**
 programs/grdr-run/**
 programs/grdr-server/src/auth.rs
+programs/grdr-server/src/federation/**
 programs/grdr-server/src/routes.rs
 programs/grdr-server/src/rpc/**
 programs/grdr-server/src/store/surfaces_operator.rs
