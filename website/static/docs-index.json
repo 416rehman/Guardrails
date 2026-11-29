@@ -1,6 +1,6 @@
 {
   "schema": "grdr.docs-index.v1alpha1",
-  "total_documents": 35,
+  "total_documents": 37,
   "documents": [
     {
       "path": "docs/product/concepts/architecture-and-trust.md",
@@ -55,6 +55,12 @@
       "title": "Diagnostics, Support Bundles, and Offline Verification",
       "sha256": "30f391087b635cbf9ea867d078a4179d5152d331af35100563940404a5d88d4a",
       "bytes": 1337
+    },
+    {
+      "path": "docs/product/README.md",
+      "title": "product",
+      "sha256": "66c299f2232af8ee1fc7d4c6f7674c961bdcbc5c23d15e36e5333807be244ed9",
+      "bytes": 944
     },
     {
       "path": "docs/product/tutorials/quickstart.md",
@@ -145,6 +151,12 @@
       "title": "Guardrails ADR Operational Runbook Index",
       "sha256": "54408a71b56eeb2de7508f9b4d70f4e832a713d8ec66e4c0ffb5cb90d52a0fb7",
       "bytes": 1929
+    },
+    {
+      "path": "docs/runbooks/README.md",
+      "title": "runbooks",
+      "sha256": "5d7cf326f499917e72e642d94fc898bd05b36172fea6130dc75756bb3ac2f749",
+      "bytes": 587
     },
     {
       "path": "docs/extending/adding-a-port-adapter.md",
