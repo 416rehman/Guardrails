@@ -3,7 +3,7 @@
 Guardrails ADR is an open-source agent detection and response (ADR) platform (`grdr`).
 
 ## Product mandate
-Read `docs/product/MANDATE.md` before planning or reviewing work. It holds the owner's standing instructions: audit every flow from every deployment perspective, think like a customer, production-only code (no demo, mock, hardcoded or temporary paths), Rust-only native code, and a customer-facing README for every module.
+Read `docs/product/MANDATE.md` before planning or reviewing work. It holds the owner's standing instructions: audit every flow from every deployment perspective, think like a customer, production-only code (no demo, mock, hardcoded or temporary paths), Rust-only native code, a customer-facing README for every module, and issue-driven development (one issue, one PR; every issue opens with a plain user-facing summary free of doc references; UI PRs carry real screenshots).
 
 ## Shipping & workflow
 - Build directly from the architecture design docs (`docs/design/00-decisions.md`, `03`, `11`, `12`, `20`, `23`, `27`). Follow issue-first development: create self-contained GitHub issue(s) before starting implementation (quoting the user request, design doc refs, exact scope, and verification commands so any cold agent can execute them; split multi-part work into separate issues). Multi-issue waves can run in parallel isolated `Workspace: "share"` worktrees.

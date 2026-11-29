@@ -66,6 +66,11 @@ Every module and directory has its own standalone README that a customer can rea
 ## 9. Production only
 No demo, mock, hardcoded, or temporary code in the product. This is a product meant for production.
 
-## 10. Engineering rules that came out of this
+## 10. Issue-driven development
+- One issue, one pull request. No work starts without an issue, and an issue never gets a second pull request.
+- Every issue opens with a plain, user-facing summary that a customer can understand on its own: what is wrong or missing and what changes for them. No references to other documents, decision ids, anchors, or internal jargon in that summary. Technical scope and references go below it.
+- Every pull request that changes the UI carries real screenshots of the rendered UI (web on desktop and mobile widths, or the desktop app).
+
+## 11. Engineering rules that came out of this
 - Rust only for native code: no C, C++, or Objective-C, ever.
 - UI changes pass the UI judge (`grdr-visual-audit`) with real screenshots; non-UI changes pass the security judge (`grdr-security-audit`); changes touching both pass both.

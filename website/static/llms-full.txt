@@ -229,7 +229,7 @@ Release cadence, upgrade hops, deprecations, and platform support tiers are defi
 
 Pre-release prototype REST JSON endpoints and loopback daemon HTTP ports were removed prior to `v0.1.0` in favor of typed Connect/Protobuf services and OS peer-authenticated IPC (`docs/lifecycle/deprecations.toml`).
 
-<!-- source: docs/product/MANDATE.md sha256:9d042f0caad0c61ade9a493d45f68c0642173cc877e80242cca22b91ec3232d7 -->
+<!-- source: docs/product/MANDATE.md sha256:570f04bafbd640d1d09ae15dc287420dd82864a97a64f0de88ac6ed8ef70b0c2 -->
 ---
 id: product-mandate
 type: explanation
@@ -298,7 +298,12 @@ Every module and directory has its own standalone README that a customer can rea
 ## 9. Production only
 No demo, mock, hardcoded, or temporary code in the product. This is a product meant for production.
 
-## 10. Engineering rules that came out of this
+## 10. Issue-driven development
+- One issue, one pull request. No work starts without an issue, and an issue never gets a second pull request.
+- Every issue opens with a plain, user-facing summary that a customer can understand on its own: what is wrong or missing and what changes for them. No references to other documents, decision ids, anchors, or internal jargon in that summary. Technical scope and references go below it.
+- Every pull request that changes the UI carries real screenshots of the rendered UI (web on desktop and mobile widths, or the desktop app).
+
+## 11. Engineering rules that came out of this
 - Rust only for native code: no C, C++, or Objective-C, ever.
 - UI changes pass the UI judge (`grdr-visual-audit`) with real screenshots; non-UI changes pass the security judge (`grdr-security-audit`); changes touching both pass both.
 
