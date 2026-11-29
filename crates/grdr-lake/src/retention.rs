@@ -15,6 +15,7 @@ use grdr_ports::{
 use crate::compaction::coalesce_day_segments;
 use crate::crypto::day_from_ms;
 use crate::schema::lake_sql_err;
+use crate::segment_bounds::SegmentBounds;
 
 pub(crate) fn load_active_holds(
     conn: &Connection,
@@ -86,6 +87,7 @@ pub(crate) fn run_retention_and_compaction<B: BlobPort>(
     conn: &mut Connection,
     blobs: &B,
     org_kek: &AeadKey,
+    bounds: &SegmentBounds,
     ctx: &SingleCtx,
     now_ms: i64,
     pitr_lag_ms: i64,
@@ -186,7 +188,8 @@ pub(crate) fn run_retention_and_compaction<B: BlobPort>(
         }
     }
 
-    let _compaction = coalesce_day_segments(conn, blobs, org_kek, ctx, &active_holds, now_ms)?;
+    let _compaction =
+        coalesce_day_segments(conn, blobs, org_kek, bounds, ctx, &active_holds, now_ms)?;
     let keys_destroyed = expire_old_keys(conn, org_id, &active_holds, now_ms)?;
     let active_after: i64 = conn
         .query_row(

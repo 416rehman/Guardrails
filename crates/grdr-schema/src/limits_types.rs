@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
+
 pub const LIMITS_SCHEMA_V1ALPHA1: &str = "grdr.limits.v1alpha1";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43,6 +45,7 @@ pub struct EndpointLimits {
     pub linux_sensor: EndpointLinuxSensorLimits,
     pub windows_sensor: EndpointWindowsSensorLimits,
     pub sandbox: EndpointSandboxLimits,
+    pub proxy_mitm: EndpointProxyMitmLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,6 +247,8 @@ pub struct ServerLakeLimits {
     pub hunt_bg_threshold_gb: u32,
     pub wal_bytes_per_event_max: u32,
     pub archive_lag_p99_s: u32,
+    pub row_group_max_rows: u32,
+    pub segment_max_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

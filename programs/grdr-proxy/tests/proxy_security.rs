@@ -361,11 +361,21 @@ async fn policy_deny_returns_403_otlp_marks_claimed_and_connect_blocks_metadata(
         .unwrap();
     assert_eq!(denied_http_resp.status(), StatusCode::FORBIDDEN);
 
-    let dynamic_sk = format!("sk-{}", random_hex_suffix(8));
+    let dynamic_sk = format!("sk-{}", random_hex_suffix(16));
     let otlp_payload = serde_json::json!({
-        "session_id": "sess-otlp-1",
-        "agent_name": "codex",
-        "summary": format!("used {dynamic_sk}")
+        "resourceLogs": [{
+            "resource": {
+                "attributes": [
+                    { "key": "session.id", "value": { "stringValue": "sess-otlp-1" } },
+                    { "key": "service.name", "value": { "stringValue": "codex" } }
+                ]
+            },
+            "scopeLogs": [{
+                "logRecords": [{
+                    "body": { "stringValue": format!("used {dynamic_sk}") }
+                }]
+            }]
+        }]
     })
     .to_string();
     let denied_otlp_resp = app
@@ -763,7 +773,7 @@ async fn blocking_round_1_ssrf_traversal_chained_407_and_otlp_redactions() {
 
     // Test Authorization: Bearer <tok>, compact JSON fallback without summary, and PEM standalone.
     let bearer_tok = random_hex_suffix(10);
-    let pat_tok = format!("github_pat_{}", random_hex_suffix(10));
+    let pat_tok = format!("github_pat_{}", random_hex_suffix(12));
     let ghs_tok = format!("ghs_{}", random_hex_suffix(10));
     let jwt_tok = format!(
         "eyJ{}.{}.{}",
@@ -772,9 +782,19 @@ async fn blocking_round_1_ssrf_traversal_chained_407_and_otlp_redactions() {
         random_hex_suffix(6)
     );
     let otlp_bearer = serde_json::json!({
-        "session_id": "sess-redact-1",
-        "agent_name": "codex",
-        "summary": format!("Authorization: Bearer {bearer_tok} {pat_tok} {ghs_tok} {jwt_tok}")
+        "resourceLogs": [{
+            "resource": {
+                "attributes": [
+                    { "key": "session.id", "value": { "stringValue": "sess-redact-1" } },
+                    { "key": "service.name", "value": { "stringValue": "codex" } }
+                ]
+            },
+            "scopeLogs": [{
+                "logRecords": [{
+                    "body": { "stringValue": format!("Authorization: Bearer {bearer_tok} {pat_tok} {ghs_tok} {jwt_tok}") }
+                }]
+            }]
+        }]
     })
     .to_string();
     let redact_bearer_resp = app
@@ -804,10 +824,22 @@ async fn blocking_round_1_ssrf_traversal_chained_407_and_otlp_redactions() {
     let compact_secret = random_hex_suffix(10);
     let dsn_secret = random_hex_suffix(10);
     let compact_json = serde_json::json!({
-        "session_id": "sess-redact-2",
-        "agent_name": "codex",
-        "authorization": format!("Bearer {compact_secret}"),
-        "dsn": format!("postgres://svc:{dsn_secret}@db.internal/app")
+        "resourceLogs": [{
+            "resource": {
+                "attributes": [
+                    { "key": "session.id", "value": { "stringValue": "sess-redact-2" } },
+                    { "key": "service.name", "value": { "stringValue": "codex" } }
+                ]
+            },
+            "scopeLogs": [{
+                "logRecords": [{
+                    "attributes": [
+                        { "key": "authorization", "value": { "stringValue": format!("Bearer {compact_secret}") } },
+                        { "key": "dsn", "value": { "stringValue": format!("postgres://svc:{dsn_secret}@db.internal/app") } }
+                    ]
+                }]
+            }]
+        }]
     })
     .to_string();
     let compact_resp = app
@@ -834,9 +866,19 @@ async fn blocking_round_1_ssrf_traversal_chained_407_and_otlp_redactions() {
     }
 
     let otlp_pem = serde_json::json!({
-        "session_id": "sess-redact-3",
-        "agent_name": "codex",
-        "summary": "-----BEGIN PRIVATE KEY-----"
+        "resourceLogs": [{
+            "resource": {
+                "attributes": [
+                    { "key": "session.id", "value": { "stringValue": "sess-redact-3" } },
+                    { "key": "service.name", "value": { "stringValue": "codex" } }
+                ]
+            },
+            "scopeLogs": [{
+                "logRecords": [{
+                    "body": { "stringValue": "-----BEGIN PRIVATE KEY-----" }
+                }]
+            }]
+        }]
     })
     .to_string();
     let pem_resp = app
@@ -932,7 +974,7 @@ async fn blocking_round_1_ssrf_traversal_chained_407_and_otlp_redactions() {
 
     // Oversize OTLP payload (> MAX_OTLP_BODY_BYTES) rejected fail-closed with 403.
     let huge_otlp = format!(
-        "{{\"session_id\":\"s\",\"agent_name\":\"a\",\"summary\":\"{}\"}}",
+        "{{\"resourceLogs\":[{{\"scopeLogs\":[{{\"logRecords\":[{{\"body\":{{\"stringValue\":\"{}\"}}}}]}}]}}]}}",
         "x".repeat(grdr_proxy::otlp::MAX_OTLP_BODY_BYTES + 64)
     );
     let otlp_huge_resp = build_proxy_router(state)

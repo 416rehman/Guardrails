@@ -11,35 +11,37 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::http::header::{HeaderName, HeaderValue};
-use axum::http::{HeaderMap, Method, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::extract::DefaultBodyLimit;
+use axum::http::HeaderMap;
 use axum::routing::{any, post};
-use grdr_model::Verdict;
-use grdr_os_clock::{Clock, SystemClock};
-use grdr_strings::sanitize_untrusted_text;
+use grdr_core::policy::default_control_point_caps;
+use grdr_model::ControlPoint;
+use grdr_schema::limits::load_embedded_limits;
 use grdr_wire::peer_auth::Profile;
+use rustls_pki_types::CertificateDer;
 use tokio::sync::{Mutex, watch};
 
 use crate::cred_inject::ProxyCredentialManager;
-use crate::egress::{EgressGuardConfig, resolve_and_vet_chained_proxy, resolve_and_vet_target};
+use crate::egress::{EgressGuardConfig, resolve_and_vet_chained_proxy_guarded};
+use crate::egress_controls::ProxyRuntimeControls;
+use crate::gateway::mount_gateway_routes;
+use crate::gateway_manifest::{
+    GatewayAdapterManifest, GatewayAssuranceTracker, GatewayOnFailure, embedded_gateway_manifest,
+};
 use crate::mcp_relay::{handle_mcp_relay_root, handle_mcp_relay_tail};
 use crate::mcp_relay_state::McpRelayState;
+use crate::mitm_budget::{MitmBodyBudget, MitmBudgetConfig};
 use crate::otlp::{OtlpUpstreamShipper, SanitizedOtlpEvent};
-use crate::router_http::{
-    ProxyAttemptInput, bad_gateway_response, build_proxy_attempt, build_upstream_url,
-    copy_safe_outbound_headers, denial_403,
-};
+use crate::router_forward::{handle_base_url_root, handle_base_url_tail};
 use crate::router_otlp::{handle_otlp_logs, handle_otlp_metrics, handle_otlp_traces};
-use crate::sr39::{InstanceTokenRegistry, RouteUpstream, SessionRegistration};
-use crate::streaming::{inspect_and_decompress_request_body, stream_upstream_response};
+use crate::sr39::InstanceTokenRegistry;
+use crate::tls_ca::{EphemeralMitmCa, PinningFailureCache, TlsInterceptionMode};
 use crate::tls_policy::{
     SwgCoexistenceManifest, SwgDetectionResult, detect_enterprise_swg,
     load_swg_coexistence_manifest,
 };
 use crate::tunnel::UpstreamProxyConfig;
+use crate::tunnel_admission::TunnelAdmission;
 use crate::web_bot_auth::WebBotAuthSigner;
 use crate::{ProxyDecisionClient, ProxyError};
 
@@ -59,6 +61,7 @@ pub struct ProxyGatewayState<C> {
     pub profile: Profile,
     pub decision_client: C,
     pub listener_port: u16,
+    pub tunnel_port: Option<u16>,
     pub egress_config: EgressGuardConfig,
     pub upstream_chain: Option<UpstreamProxyConfig>,
     pub registry: Mutex<InstanceTokenRegistry>,
@@ -73,6 +76,16 @@ pub struct ProxyGatewayState<C> {
     pub trusted_a2a_keys: Mutex<BTreeMap<String, [u8; 32]>>,
     pub allowed_route_tools: Mutex<BTreeMap<String, BTreeSet<String>>>,
     pub mcp_relay: Mutex<McpRelayState>,
+    pub controls: Mutex<ProxyRuntimeControls>,
+    pub mitm_ca: Mutex<Option<Arc<EphemeralMitmCa>>>,
+    pub pinning_cache: PinningFailureCache,
+    pub mitm_body_budget: MitmBodyBudget,
+    pub tunnels: TunnelAdmission,
+    pub extra_upstream_roots: Mutex<Vec<CertificateDer<'static>>>,
+    pub gateway_manifest: GatewayAdapterManifest,
+    pub gateway_assurance: Mutex<GatewayAssuranceTracker>,
+    pub gateway_shared_secret: Mutex<Option<zeroize::Zeroizing<String>>>,
+    pub adapter_on_failure: Mutex<BTreeMap<String, GatewayOnFailure>>,
     http_clients: Mutex<BTreeMap<ClientCacheKey, reqwest::Client>>,
 }
 
@@ -91,14 +104,29 @@ impl<C: ProxyDecisionClient> ProxyGatewayState<C> {
         listener_port: u16,
         egress_config: EgressGuardConfig,
     ) -> Result<Self, ProxyError> {
+        let limits = load_embedded_limits()
+            .map_err(|e| ProxyError::Transport(format!("embedded limits.toml invalid: {e}")))?;
+        let budget_config = MitmBudgetConfig::from_limits(&limits)?;
+        if MAX_PROXY_BODY_BYTES.saturating_add(MAX_UPSTREAM_RESPONSE_BYTES)
+            > budget_config.total_bytes
+        {
+            return Err(ProxyError::Transport(
+                "proxy buffer caps exceed the contracts/limits.toml endpoint.proxy_mitm.body_budget_mib budget".into(),
+            ));
+        }
         let (cut_watch, _) = watch::channel(0_u64);
         let swg_manifest = load_swg_coexistence_manifest(profile)?;
         let empty_env = BTreeMap::new();
         let swg_detection = detect_enterprise_swg(&empty_env, &[], None, &swg_manifest);
+        let gateway_manifest = embedded_gateway_manifest()?.clone();
+        let gateway_assurance = GatewayAssuranceTracker::new(&gateway_manifest);
+        let controls =
+            ProxyRuntimeControls::try_new(default_control_point_caps(ControlPoint::Proxy, None))?;
         Ok(Self {
             profile,
             decision_client,
             listener_port,
+            tunnel_port: None,
             egress_config,
             upstream_chain: None,
             registry: Mutex::new(InstanceTokenRegistry::new()),
@@ -113,14 +141,89 @@ impl<C: ProxyDecisionClient> ProxyGatewayState<C> {
             trusted_a2a_keys: Mutex::new(BTreeMap::new()),
             allowed_route_tools: Mutex::new(BTreeMap::new()),
             mcp_relay: Mutex::new(McpRelayState::new()),
+            controls: Mutex::new(controls),
+            mitm_ca: Mutex::new(None),
+            pinning_cache: PinningFailureCache::default(),
+            tunnels: TunnelAdmission::new(
+                budget_config.max_tunnels,
+                budget_config.max_tunnels_per_session,
+            ),
+            mitm_body_budget: MitmBodyBudget::new(budget_config),
+            extra_upstream_roots: Mutex::new(Vec::new()),
+            gateway_manifest,
+            gateway_assurance: Mutex::new(gateway_assurance),
+            gateway_shared_secret: Mutex::new(None),
+            adapter_on_failure: Mutex::new(BTreeMap::new()),
             http_clients: Mutex::new(BTreeMap::new()),
         })
+    }
+
+    pub async fn set_gateway_shared_secret(&self, secret: Option<String>) {
+        *self.gateway_shared_secret.lock().await = secret.map(zeroize::Zeroizing::new);
+    }
+
+    pub async fn set_adapter_on_failure(
+        &self,
+        adapter_id: impl Into<String>,
+        on_failure: GatewayOnFailure,
+    ) {
+        self.adapter_on_failure
+            .lock()
+            .await
+            .insert(adapter_id.into(), on_failure);
+    }
+
+    pub async fn enable_selective_tls_interception(
+        &self,
+        mode: TlsInterceptionMode,
+        now_s: i64,
+    ) -> Result<Option<Arc<EphemeralMitmCa>>, ProxyError> {
+        if mode == TlsInterceptionMode::Off {
+            *self.mitm_ca.lock().await = None;
+            return Ok(None);
+        }
+        let ca = Arc::new(EphemeralMitmCa::generate(
+            self.profile,
+            &self.swg_manifest,
+            now_s,
+        )?);
+        *self.mitm_ca.lock().await = Some(Arc::clone(&ca));
+        Ok(Some(ca))
+    }
+
+    /// Replaces the shared MITM body budget (tests and operators sizing it below the default).
+    #[must_use]
+    pub fn with_mitm_budget(mut self, config: MitmBudgetConfig) -> Self {
+        self.tunnels = TunnelAdmission::new(config.max_tunnels, config.max_tunnels_per_session);
+        self.mitm_body_budget = MitmBodyBudget::new(config);
+        self
     }
 
     #[must_use]
     pub fn with_upstream_chain(mut self, upstream_chain: Option<UpstreamProxyConfig>) -> Self {
         self.upstream_chain = upstream_chain;
         self
+    }
+
+    #[must_use]
+    pub fn with_tunnel_port(mut self, tunnel_port: Option<u16>) -> Self {
+        self.tunnel_port = tunnel_port.filter(|&p| p != 0);
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn own_loopback_ports(&self) -> Vec<u16> {
+        let mut ports = Vec::with_capacity(2);
+        if self.listener_port != 0 {
+            ports.push(self.listener_port);
+        }
+        if let Some(tunnel_port) = self.tunnel_port
+            && tunnel_port != 0
+            && !ports.contains(&tunnel_port)
+        {
+            ports.push(tunnel_port);
+        }
+        ports
     }
 
     #[must_use]
@@ -151,7 +254,9 @@ impl<C: ProxyDecisionClient> ProxyGatewayState<C> {
     pub fn set_global_kill_switch(&self, active: bool) {
         self.global_kill_switch.store(active, Ordering::SeqCst);
         let next = self.cut_watch.borrow().saturating_add(1);
-        let _ = self.cut_watch.send(next);
+        if self.cut_watch.send(next).is_err() {
+            tracing::debug!("no active tunnel subscribers on global kill switch");
+        }
     }
 
     #[must_use]
@@ -178,7 +283,10 @@ impl<C: ProxyDecisionClient> ProxyGatewayState<C> {
         pinned_addr: SocketAddr,
     ) -> Result<(reqwest::Client, SocketAddr), ProxyError> {
         let chain_target = if let Some(chain) = self.upstream_chain.as_ref() {
-            let chain_vetted = resolve_and_vet_chained_proxy(&chain.host, chain.port).await?;
+            let own_ports = self.own_loopback_ports();
+            chain.reject_self_ports(&own_ports)?;
+            let chain_vetted =
+                resolve_and_vet_chained_proxy_guarded(&chain.host, chain.port, &own_ports).await?;
             let Some(&chain_addr) = chain_vetted.pinned_addrs.first() else {
                 return Err(ProxyError::SsrfDenied(
                     "chained proxy produced empty pinned address list".into(),
@@ -245,7 +353,7 @@ impl<C: ProxyDecisionClient> ProxyGatewayState<C> {
 pub fn build_proxy_router<C: ProxyDecisionClient + 'static>(
     state: Arc<ProxyGatewayState<C>>,
 ) -> Router {
-    Router::new()
+    let base = Router::new()
         .route("/v1/traces", post(handle_otlp_traces::<C>))
         .route("/v1/logs", post(handle_otlp_logs::<C>))
         .route("/v1/metrics", post(handle_otlp_metrics::<C>))
@@ -261,198 +369,68 @@ pub fn build_proxy_router<C: ProxyDecisionClient + 'static>(
         .route(
             "/mcp-relay/{token}/{route_id}/{*tail}",
             any(handle_mcp_relay_tail::<C>),
-        )
+        );
+    mount_gateway_routes(base)
         .layer(DefaultBodyLimit::max(MAX_PROXY_BODY_BYTES))
         .with_state(state)
 }
 
-async fn handle_base_url_root<C: ProxyDecisionClient + 'static>(
-    State(state): State<Arc<ProxyGatewayState<C>>>,
-    Path((token, route_id)): Path<(String, String)>,
-    method: Method,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    handle_base_url(state, token, route_id, String::new(), method, headers, body).await
-}
-
-async fn handle_base_url_tail<C: ProxyDecisionClient + 'static>(
-    State(state): State<Arc<ProxyGatewayState<C>>>,
-    Path((token, route_id, tail)): Path<(String, String, String)>,
-    method: Method,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    handle_base_url(state, token, route_id, tail, method, headers, body).await
-}
-
-async fn handle_base_url<C: ProxyDecisionClient + 'static>(
-    state: Arc<ProxyGatewayState<C>>,
-    token: String,
-    route_id: String,
-    tail: String,
-    method: Method,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if state.is_globally_killed() {
-        return denial_403(&ProxyError::SessionEgressCut("global-kill-switch".into()));
-    }
-    let inspected_body = match inspect_and_decompress_request_body(&headers, &body) {
-        Ok(b) => b,
-        Err(err) => return denial_403(&err),
-    };
-
-    let (reg, route) = match state.registry.lock().await.resolve_sr39_route(
-        &headers,
-        state.listener_port,
-        &token,
-        &route_id,
-        !inspected_body.is_empty(),
-    ) {
-        Ok(found) => found,
-        Err(err) => return denial_403(&err),
-    };
-
-    let target_url = match build_upstream_url(&route.base_url, &tail) {
-        Ok(url) => url,
-        Err(err) => return denial_403(&err),
-    };
-    let trusted_a2a = state.trusted_a2a_keys.lock().await.clone();
-    let attempt = match build_proxy_attempt(ProxyAttemptInput {
-        session_id: &reg.session_id,
-        agent_name: &reg.agent_name,
-        provider: &route.provider,
-        route_host: &route.host,
-        target_url: &target_url,
-        headers: &headers,
-        body: &inspected_body,
-        trusted_a2a_keys: &trusted_a2a,
-    }) {
-        Ok(a) => a,
-        Err(err) => return denial_403(&err),
-    };
-
-    let receipt = match state.decision_client.decide(&attempt).await {
-        Ok(r) => r,
-        Err(err) => return denial_403(&err),
-    };
-    if receipt.verdict != Verdict::Allow {
-        return (
-            StatusCode::FORBIDDEN,
-            axum::Json(serde_json::json!({
-                "error": sanitize_untrusted_text(&receipt.reason),
-                "code": "GRDR-PROXY-0003",
-                "receipt_id": receipt.receipt_id,
-                "verdict": format!("{:?}", receipt.verdict),
-            })),
-        )
-            .into_response();
-    }
-
-    execute_pinned_route_request(
-        state,
-        reg,
-        route,
-        method,
-        target_url,
-        headers,
-        inspected_body,
-    )
-    .await
-}
-
-pub(crate) async fn execute_pinned_route_request<C: ProxyDecisionClient + 'static>(
-    state: Arc<ProxyGatewayState<C>>,
-    reg: SessionRegistration,
-    route: RouteUpstream,
-    method: Method,
-    target_url: String,
-    inbound_headers: HeaderMap,
-    outbound_body: Vec<u8>,
-) -> Response {
-    let vetted = match resolve_and_vet_target(&route.host, route.port, &state.egress_config).await {
-        Ok(v) => v,
-        Err(err) => return denial_403(&err),
-    };
-    let Some(&pinned_addr) = vetted.pinned_addrs.first() else {
-        return denial_403(&ProxyError::SsrfDenied(
-            "SSRF guard produced empty pinned address list".into(),
-        ));
-    };
-
-    let mut outbound_headers = copy_safe_outbound_headers(&inbound_headers);
-    outbound_headers.insert(
-        HeaderName::from_static("accept-encoding"),
-        HeaderValue::from_static("identity"),
-    );
-    if let Err(err) = route.tenant_headers.apply_overwrite(&mut outbound_headers) {
-        return denial_403(&err);
-    }
-
-    if let Some(cred_id) = route.credential_id.as_deref() {
-        let now = match SystemClock::new().now_wall() {
-            Ok(t) => t,
-            Err(e) => return denial_403(&ProxyError::Transport(format!("clock unavailable: {e}"))),
-        };
-        let mut creds = state.credentials.lock().await;
-        if let Err(err) = creds.inject_for_route(
-            &reg,
-            cred_id,
-            &vetted.host,
-            &inbound_headers,
-            &mut outbound_headers,
-            now,
-        ) {
-            return denial_403(&err);
+pub(crate) fn verify_host_consistency(
+    connect_host: &str,
+    connect_port: u16,
+    headers: &HeaderMap,
+    uri: &axum::http::Uri,
+) -> Result<(), ProxyError> {
+    let expected = connect_host.trim().to_ascii_lowercase();
+    let mut host_count = 0usize;
+    for host_val in headers.get_all("host") {
+        host_count = host_count.saturating_add(1);
+        if host_count > 1 {
+            return Err(ProxyError::SniMismatch(
+                "GRDR-PROXY-0008: duplicate HTTP Host header rejected".into(),
+            ));
+        }
+        let host_hdr = host_val.to_str().map_err(|_| {
+            ProxyError::SniMismatch("GRDR-PROXY-0008: non-ASCII Host header rejected".into())
+        })?;
+        let host_only = strip_port_ci(host_hdr);
+        if host_only != expected {
+            return Err(ProxyError::SniMismatch(format!(
+                "GRDR-PROXY-0008: HTTP Host `{host_hdr}` conflicts with CONNECT host `{connect_host}:{connect_port}`"
+            )));
         }
     }
-
-    let clean_session = sanitize_untrusted_text(&reg.session_id);
-    if let Ok(session_val) = HeaderValue::from_str(&clean_session) {
-        outbound_headers.insert(HeaderName::from_static("grdr-session"), session_val);
-    }
-
-    if let Some(signer) = state.web_bot_signer.lock().await.as_ref()
-        && let Err(err) = signer.sign_outbound_request(
-            method.as_str(),
-            &target_url,
-            &outbound_body,
-            &mut outbound_headers,
-        )
-    {
-        return denial_403(&err);
-    }
-
-    let (pinned_client, expected_peer) = match state
-        .build_pinned_route_client(&vetted.host, pinned_addr)
-        .await
-    {
-        Ok(pair) => pair,
-        Err(err) => return denial_403(&err),
-    };
-
-    let req_builder = pinned_client
-        .request(method, target_url)
-        .headers(outbound_headers)
-        .body(outbound_body);
-
-    match req_builder.send().await {
-        Ok(upstream_resp) => {
-            if upstream_resp.remote_addr() != Some(expected_peer) {
-                return denial_403(&ProxyError::SsrfDenied(
-                    "upstream remote_addr did not match pinned SSRF socket".into(),
-                ));
-            }
-            stream_upstream_response(
-                state,
-                reg.session_id,
-                route.route_id,
-                &route.provider,
-                upstream_resp,
-            )
-            .await
+    if let Some(auth) = uri.authority() {
+        let auth_only = strip_port_ci(auth.as_str());
+        if auth_only != expected {
+            return Err(ProxyError::SniMismatch(format!(
+                "GRDR-PROXY-0008: URI authority `{}` conflicts with CONNECT host `{connect_host}`",
+                auth.as_str()
+            )));
         }
-        Err(err) => bad_gateway_response(&ProxyError::Transport(err.to_string())),
+    }
+    Ok(())
+}
+
+fn strip_port_ci(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix('[') {
+        if let Some((ip6, after)) = rest.split_once(']')
+            && (after.is_empty()
+                || after
+                    .strip_prefix(':')
+                    .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())))
+        {
+            return ip6.to_owned();
+        }
+        return lower;
+    }
+    match lower.rsplit_once(':') {
+        Some((h, p))
+            if !h.contains(':') && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            h.to_owned()
+        }
+        _ => lower,
     }
 }

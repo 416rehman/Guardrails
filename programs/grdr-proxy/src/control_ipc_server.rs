@@ -31,7 +31,8 @@ use jiff::Timestamp;
 
 use crate::ipc_transport::resolve_service_address;
 use crate::local_control::{
-    ProxyControlUpdate, apply_local_control_payload, apply_local_control_update,
+    ControlApplyReport, ControlReply, ProxyControlUpdate, apply_local_control_payload_with_replies,
+    apply_local_control_update,
 };
 use crate::router::ProxyGatewayState;
 use crate::{ProxyDecisionClient, ProxyError};
@@ -56,6 +57,29 @@ struct InnerBoundControlEndpoint {
     acceptor: grdr_ipc_os::windows_pipe_server::WindowsNamedPipeAcceptor,
     #[cfg(unix)]
     acceptor: grdr_ipc_os::unix_domain::UnixDomainAcceptor,
+}
+struct ControlDispatch {
+    applied: usize,
+    message: String,
+    replies: Vec<ControlReply>,
+}
+
+impl ControlDispatch {
+    fn message_only(applied: usize, message: &str) -> Self {
+        Self {
+            applied,
+            message: message.to_owned(),
+            replies: Vec::new(),
+        }
+    }
+
+    fn from_report(report: ControlApplyReport, message: &str) -> Self {
+        Self {
+            applied: report.applied,
+            message: message.to_owned(),
+            replies: report.replies,
+        }
+    }
 }
 
 pub fn bind_local_control_endpoint(
@@ -215,7 +239,14 @@ fn serve_blocking_cycle<C: ProxyDecisionClient + 'static>(
         ));
     };
 
-    let (applied, message) = handle.block_on(dispatch_control_request(state, &req))?;
+    let dispatched = handle.block_on(dispatch_control_request(state, &req))?;
+    let applied = dispatched.applied;
+    let reply_payload = if dispatched.replies.is_empty() {
+        Vec::new()
+    } else {
+        serde_json::to_vec(&dispatched.replies)
+            .map_err(|e| ProxyError::Transport(format!("encode control reply: {e}")))?
+    };
     let reply = WireFrame::with_payload(
         frame.stream_id,
         frame.seq.saturating_add(1),
@@ -223,8 +254,8 @@ fn serve_blocking_cycle<C: ProxyDecisionClient + 'static>(
             request_id: req.request_id,
             ok: true,
             error_code: String::new(),
-            message,
-            payload: Vec::new(),
+            message: dispatched.message,
+            payload: reply_payload,
             health: None,
         }),
     );
@@ -236,14 +267,19 @@ fn serve_blocking_cycle<C: ProxyDecisionClient + 'static>(
 async fn dispatch_control_request<C: ProxyDecisionClient>(
     state: &ProxyGatewayState<C>,
     req: &grdr_wire::messages::LocalRequestFrame,
-) -> Result<(usize, String), ProxyError> {
+) -> Result<ControlDispatch, ProxyError> {
     let kind = LocalCommandKind::try_from(req.kind).unwrap_or(LocalCommandKind::Unspecified);
     match kind {
-        LocalCommandKind::Ping | LocalCommandKind::Status => Ok((0, "pong".to_string())),
+        LocalCommandKind::Ping | LocalCommandKind::Status => {
+            Ok(ControlDispatch::message_only(0, "pong"))
+        }
         LocalCommandKind::SetKillSwitch => {
             if !req.payload.is_empty() {
-                let count = apply_local_control_payload(state, &req.payload).await?;
-                return Ok((count, "applied kill-switch payload".to_string()));
+                let report = apply_local_control_payload_with_replies(state, &req.payload).await?;
+                return Ok(ControlDispatch::from_report(
+                    report,
+                    "applied kill-switch payload",
+                ));
             }
             let session_id = req.argument.trim();
             if session_id.is_empty() {
@@ -255,7 +291,7 @@ async fn dispatch_control_request<C: ProxyDecisionClient>(
                     },
                 )
                 .await?;
-                Ok((1, msg))
+                Ok(ControlDispatch::message_only(1, &msg))
             } else {
                 let msg = apply_local_control_update(
                     state,
@@ -265,12 +301,13 @@ async fn dispatch_control_request<C: ProxyDecisionClient>(
                     },
                 )
                 .await?;
-                Ok((1, msg))
+                Ok(ControlDispatch::message_only(1, &msg))
             }
         }
         LocalCommandKind::Reload => {
-            let count = apply_local_control_payload(state, &req.payload).await?;
-            Ok((count, format!("applied {count} control updates")))
+            let report = apply_local_control_payload_with_replies(state, &req.payload).await?;
+            let message = format!("applied {} control updates", report.applied);
+            Ok(ControlDispatch::from_report(report, &message))
         }
         _ => Err(ProxyError::Sr39Rejected(
             "unsupported LocalCommandKind on proxy control IPC".to_string(),

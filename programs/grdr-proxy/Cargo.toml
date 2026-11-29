@@ -13,6 +13,7 @@ renders = "none"
 [dependencies]
 axum = { workspace = true }
 base64 = { workspace = true }
+bytes = "1"
 clap = { workspace = true }
 futures-util = { workspace = true }
 grdr-core = { workspace = true }
@@ -26,15 +27,25 @@ grdr-model = { workspace = true }
 grdr-os-clock = { workspace = true }
 grdr-os-service = { workspace = true }
 grdr-peer-os = { workspace = true }
+grdr-schema = { workspace = true }
 grdr-strings = { workspace = true }
 grdr-wire = { workspace = true }
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1.1", features = ["client", "http1", "http2", "server"] }
+hyper-util = { version = "0.1.12", features = ["client", "http1", "http2", "server", "tokio"] }
 jiff = { workspace = true }
 prost = { workspace = true }
 reqwest = { workspace = true }
+rustls = { version = "0.23.4", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-pki-types = { version = "1.9.0", features = ["std"] }
+rustls-native-certs = "0.8"
+rustls-platform-verifier = ">=0.6.0, <0.8.0"
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 unicode-normalization = "0.1"

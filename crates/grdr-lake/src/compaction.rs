@@ -4,37 +4,71 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::Connection;
-use uuid::Uuid;
 
 use grdr_crypto::AeadKey;
 use grdr_model::CodedError;
 use grdr_ports::{
-    BlobPort, CODE_LAKE_IO, LakeObservable, LegalHold, OrgId, RetentionClass, SingleCtx, TenantCtx,
+    BlobPort, CODE_LAKE_IO, LakeRecord, LegalHold, OrgId, RetentionClass, SingleCtx, TenantCtx,
     TenantPath,
 };
 
 use crate::crypto::{derive_segment_dek, sha256_hex};
-use crate::fuse_filter::ObservableFuseFilter;
-use crate::parquet_modular::{open_modular_parquet, seal_modular_parquet};
+use crate::parquet_modular::{ParquetSliceDecryptCtx, open_modular_parquet};
 use crate::schema::lake_sql_err;
+use crate::segment_bounds::SegmentBounds;
+use crate::segment_catalogue::{insert_segment_rows, retire_segment};
+use crate::segment_split::{
+    SegmentOrigin, SegmentSealer, seal_bounded_segments, sort_segment_records,
+};
 
 #[derive(Debug, Clone)]
-struct CompactCandidate {
-    segment_id: String,
-    retention_class: RetentionClass,
-    day: String,
-    object_key: String,
-    device_ids: Vec<String>,
-    session_ids: Vec<String>,
-    min_observed_ms: i64,
-    max_observed_ms: i64,
-    fence: i64,
+pub(crate) struct ActiveSegment {
+    pub(crate) segment_id: String,
+    pub(crate) retention_class: RetentionClass,
+    pub(crate) day: String,
+    pub(crate) object_key: String,
+    pub(crate) digest_sha256: String,
+    pub(crate) device_ids: Vec<String>,
+    pub(crate) session_ids: Vec<String>,
+    pub(crate) row_count: u64,
+    pub(crate) size_bytes: u64,
+    pub(crate) fence: i64,
 }
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CompactionPassStats {
     pub(crate) compacted_groups: usize,
     pub(crate) retired_source_segments: usize,
+}
+
+pub(crate) struct ReplacePlan<'a> {
+    pub(crate) ctx: &'a SingleCtx,
+    pub(crate) org_kek: &'a AeadKey,
+    pub(crate) bounds: &'a SegmentBounds,
+    pub(crate) class: RetentionClass,
+    pub(crate) day: &'a str,
+    pub(crate) origin: SegmentOrigin,
+    pub(crate) retired_segment_ids: &'a [&'a str],
+    pub(crate) fence: i64,
+    pub(crate) now_ms: i64,
+}
+
+pub(crate) enum ReplaceOutcome {
+    Replaced { created: usize },
+    PutBudgetExhausted,
+}
+
+impl ActiveSegment {
+    pub(crate) fn is_held_by(&self, active_holds: &[LegalHold]) -> bool {
+        active_holds.iter().any(|hold| {
+            hold.covers(
+                self.retention_class,
+                &self.day,
+                &self.device_ids,
+                &self.session_ids,
+            )
+        })
+    }
 }
 
 pub(crate) fn lake_daily_put_limit() -> Result<u64, CodedError> {
@@ -46,23 +80,6 @@ pub(crate) fn lake_daily_put_limit() -> Result<u64, CodedError> {
         )
     })?;
     Ok(u64::from(cfg.server.lake.small_org_day_max_puts))
-}
-
-pub(crate) fn lake_target_objects_per_day() -> Result<usize, CodedError> {
-    let cfg = grdr_schema::limits::load_embedded_limits().map_err(|e| {
-        CodedError::new(
-            CODE_LAKE_IO,
-            format!("Failed loading embedded limits config: {e}"),
-            "Verify embedded contracts/limits.toml configuration.",
-        )
-    })?;
-    usize::try_from(cfg.server.lake.small_org_day_max_objects).map_err(|_| {
-        CodedError::new(
-            CODE_LAKE_IO,
-            "Embedded small_org_day_max_objects exceeds usize.",
-            "Verify embedded contracts/limits.toml configuration.",
-        )
-    })
 }
 
 pub(crate) fn reserve_daily_puts(
@@ -166,227 +183,181 @@ pub(crate) fn coalesce_day_segments<B: BlobPort>(
     conn: &mut Connection,
     blobs: &B,
     org_kek: &AeadKey,
+    bounds: &SegmentBounds,
     ctx: &SingleCtx,
     active_holds: &[LegalHold],
     now_ms: i64,
 ) -> Result<CompactionPassStats, CodedError> {
     let org_id = ctx.organisation_id();
-    let candidates = load_compact_candidates(conn, org_id.as_str())?;
-    let mut by_partition: BTreeMap<(RetentionClass, String), Vec<CompactCandidate>> =
-        BTreeMap::new();
-    for item in candidates {
-        let held = active_holds.iter().any(|h| {
-            h.covers(
-                item.retention_class,
-                &item.day,
-                &item.device_ids,
-                &item.session_ids,
-            )
-        });
-        if !held {
+    let mut by_partition: BTreeMap<(RetentionClass, String), Vec<ActiveSegment>> = BTreeMap::new();
+    for seg in load_active_segments(conn, org_id.as_str())? {
+        if !seg.is_held_by(active_holds) && bounds.is_small(seg.row_count, seg.size_bytes) {
             by_partition
-                .entry((item.retention_class, item.day.clone()))
+                .entry((seg.retention_class, seg.day.clone()))
                 .or_default()
-                .push(item);
+                .push(seg);
         }
     }
 
     let max_puts = lake_daily_put_limit()?;
-    let target_max_objects = lake_target_objects_per_day()?;
-    let read_ctx = TenantCtx::Single(ctx.clone());
     let mut stats = CompactionPassStats::default();
     for ((class, day), group) in by_partition {
-        if group.len() < 2 && group.len() <= target_max_objects {
+        if group.len() < 2 {
             continue;
         }
         let (put_count, _) = read_daily_put_stats(conn, org_id, &day)?;
         if put_count.saturating_add(1) > max_puts {
             continue;
         }
-
-        let mut merged_records = Vec::new();
-        let mut seen = BTreeSet::new();
-        let mut all_obs: Vec<LakeObservable> = Vec::new();
-        let mut dev_set = BTreeSet::new();
-        let mut sess_set = BTreeSet::new();
-        let mut min_obs = i64::MAX;
-        let mut max_obs = i64::MIN;
-        let mut max_fence = 0i64;
-
-        for seg in &group {
-            max_fence = max_fence.max(seg.fence);
-            min_obs = min_obs.min(seg.min_observed_ms);
-            max_obs = max_obs.max(seg.max_observed_ms);
-            for d in &seg.device_ids {
-                dev_set.insert(d.clone());
-            }
-            for s in &seg.session_ids {
-                sess_set.insert(s.clone());
-            }
-            let path = TenantPath::parse(ctx, &seg.object_key)?;
-            let Some(blob) = blobs.get(&read_ctx, &path)? else {
-                return Err(CodedError::new(
-                    CODE_LAKE_IO,
-                    format!(
-                        "Compaction source segment `{}` missing in object store.",
-                        seg.object_key
-                    ),
-                    "Restore missing segment blob before compacting.",
-                ));
-            };
-            let (_, dek) = derive_segment_dek(org_kek, org_id, class.as_str(), &day);
-            let recs = open_modular_parquet(
-                org_id,
-                class,
-                &day,
-                &seg.object_key,
-                &dek,
-                &blob.bytes,
-                None,
-            )?;
-            for rec in recs {
-                let k = (rec.device_id.clone(), rec.epoch, rec.lane.clone(), rec.seq);
-                if seen.insert(k) {
-                    all_obs.extend(rec.observables.iter().cloned());
-                    merged_records.push(rec);
-                }
-            }
-        }
-        if merged_records.is_empty() {
+        let records = read_group_records(blobs, ctx, org_kek, class, &day, &group)?;
+        if records.is_empty() {
             continue;
         }
-        merged_records.sort_by(|a, b| {
-            (
-                &a.device_id,
-                &a.root_session_id,
-                a.epoch,
-                a.monotonic_ns,
-                &a.lane,
-                a.seq,
-            )
-                .cmp(&(
-                    &b.device_id,
-                    &b.root_session_id,
-                    b.epoch,
-                    b.monotonic_ns,
-                    &b.lane,
-                    b.seq,
-                ))
-        });
-
-        let new_seg_id = format!("seg-{}-compact-{}", class.as_str(), Uuid::now_v7().simple());
-        let new_key = format!("class={}/day={day}/{new_seg_id}.parquet", class.as_str());
-        let (data_key_id, day_dek) = derive_segment_dek(org_kek, org_id, class.as_str(), &day);
-        let new_bytes = seal_modular_parquet(
-            org_id,
+        let retired_segment_ids: Vec<&str> = group.iter().map(|s| s.segment_id.as_str()).collect();
+        let plan = ReplacePlan {
+            ctx,
+            org_kek,
+            bounds,
             class,
-            &day,
-            &new_key,
-            &data_key_id,
-            &day_dek,
-            &merged_records,
-        )?;
-        let digest = sha256_hex(&new_bytes);
-        let filter_bytes = ObservableFuseFilter::build(&all_obs).encode();
-        let planned_put = BTreeMap::from([(day.clone(), 1u64)]);
-        reserve_daily_puts(conn, org_id, &planned_put)?;
-        blobs.put(ctx, &TenantPath::parse(ctx, &new_key)?, &new_bytes)?;
-
-        let tx = conn.transaction().map_err(lake_sql_err)?;
-        record_daily_data_objects(&tx, org_id, &day, 1)?;
-        let dev_json = serde_json::to_string(&dev_set.into_iter().collect::<Vec<_>>())
-            .map_err(crate::flush::json_io_err)?;
-        let sess_json = serde_json::to_string(&sess_set.into_iter().collect::<Vec<_>>())
-            .map_err(crate::flush::json_io_err)?;
-
-        tx.execute(
-            "INSERT INTO lake_segments (
-                organisation_id, segment_id, retention_class, day, object_key, row_count, size_bytes,
-                digest_sha256, schema_rev, data_key_id, device_ids_json, root_session_ids_json,
-                min_observed_ms, max_observed_ms, fence, logical_deleted_at_ms, physical_deleted_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?10, ?11, ?12, ?13, ?14, NULL, NULL)",
-            rusqlite::params![
-                org_id.as_str(),
-                new_seg_id,
-                class.as_str(),
-                day,
-                new_key,
-                i64::try_from(merged_records.len()).unwrap_or(i64::MAX),
-                i64::try_from(new_bytes.len()).unwrap_or(i64::MAX),
-                digest,
-                data_key_id,
-                dev_json,
-                sess_json,
-                min_obs,
-                max_obs,
-                max_fence
-            ],
-        )
-        .map_err(lake_sql_err)?;
-        tx.execute(
-            "INSERT INTO lake_segment_filters (organisation_id, segment_id, filter_blob, observable_count)
-             VALUES (?1, ?2, ?3, ?4)",
-            rusqlite::params![
-                org_id.as_str(),
-                new_seg_id,
-                filter_bytes,
-                i64::try_from(all_obs.len()).unwrap_or(i64::MAX)
-            ],
-        )
-        .map_err(lake_sql_err)?;
-
-        for rec in &merged_records {
-            for obs in &rec.observables {
-                tx.execute(
-                    "INSERT OR IGNORE INTO lake_observables (organisation_id, observable_type, value, segment_id, event_id)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    rusqlite::params![
-                        org_id.as_str(),
-                        obs.observable_type,
-                        obs.value,
-                        new_seg_id,
-                        rec.event_id
-                    ],
-                )
-                .map_err(lake_sql_err)?;
-            }
+            day: &day,
+            origin: SegmentOrigin::Compaction,
+            retired_segment_ids: &retired_segment_ids,
+            fence: group.iter().map(|s| s.fence).max().unwrap_or_default(),
+            now_ms,
+        };
+        if let ReplaceOutcome::Replaced { .. } = replace_segments(conn, blobs, &plan, records)? {
+            stats.compacted_groups = stats.compacted_groups.saturating_add(1);
+            stats.retired_source_segments =
+                stats.retired_source_segments.saturating_add(group.len());
         }
-        for old in &group {
-            tx.execute(
-                "UPDATE lake_segments SET logical_deleted_at_ms = ?3
-                 WHERE organisation_id = ?1 AND segment_id = ?2",
-                rusqlite::params![org_id.as_str(), old.segment_id, now_ms],
-            )
-            .map_err(lake_sql_err)?;
-            tx.execute(
-                "DELETE FROM lake_observables
-                 WHERE organisation_id = ?1 AND segment_id = ?2",
-                rusqlite::params![org_id.as_str(), old.segment_id],
-            )
-            .map_err(lake_sql_err)?;
-            tx.execute(
-                "DELETE FROM lake_segment_filters
-                 WHERE organisation_id = ?1 AND segment_id = ?2",
-                rusqlite::params![org_id.as_str(), old.segment_id],
-            )
-            .map_err(lake_sql_err)?;
-            stats.retired_source_segments = stats.retired_source_segments.saturating_add(1);
-        }
-        tx.commit().map_err(lake_sql_err)?;
-        stats.compacted_groups = stats.compacted_groups.saturating_add(1);
     }
 
     Ok(stats)
 }
 
-fn load_compact_candidates(
+/// Seals `records` into bounded segments, commits them and retires the
+/// segments they replace in one catalogue transaction.
+pub(crate) fn replace_segments<B: BlobPort>(
+    conn: &mut Connection,
+    blobs: &B,
+    plan: &ReplacePlan<'_>,
+    records: Vec<LakeRecord>,
+) -> Result<ReplaceOutcome, CodedError> {
+    let org_id = plan.ctx.organisation_id();
+    let sealer = SegmentSealer {
+        org_id,
+        org_kek: plan.org_kek,
+        class: plan.class,
+        day: plan.day,
+        origin: plan.origin,
+    };
+    let new_segments = seal_bounded_segments(&sealer, plan.bounds, records)?;
+    let planned_puts = u64::try_from(new_segments.len()).unwrap_or(u64::MAX);
+    let (put_count, _) = read_daily_put_stats(conn, org_id, plan.day)?;
+    if put_count.saturating_add(planned_puts) > lake_daily_put_limit()? {
+        return Ok(ReplaceOutcome::PutBudgetExhausted);
+    }
+    reserve_daily_puts(
+        conn,
+        org_id,
+        &BTreeMap::from([(plan.day.to_string(), planned_puts)]),
+    )?;
+    for seg in &new_segments {
+        blobs.put(
+            plan.ctx,
+            &TenantPath::parse(plan.ctx, &seg.object_key)?,
+            &seg.bytes,
+        )?;
+    }
+
+    let tx = conn.transaction().map_err(lake_sql_err)?;
+    record_daily_data_objects(&tx, org_id, plan.day, planned_puts)?;
+    for seg in &new_segments {
+        insert_segment_rows(&tx, org_id, seg, plan.fence)?;
+    }
+    for segment_id in plan.retired_segment_ids {
+        retire_segment(&tx, org_id, segment_id, plan.now_ms)?;
+    }
+    tx.commit().map_err(lake_sql_err)?;
+    Ok(ReplaceOutcome::Replaced {
+        created: new_segments.len(),
+    })
+}
+
+pub(crate) fn read_group_records<B: BlobPort>(
+    blobs: &B,
+    ctx: &SingleCtx,
+    org_kek: &AeadKey,
+    class: RetentionClass,
+    day: &str,
+    group: &[ActiveSegment],
+) -> Result<Vec<LakeRecord>, CodedError> {
+    let org_id = ctx.organisation_id();
+    let read_ctx = TenantCtx::Single(ctx.clone());
+    let (_, day_dek) = derive_segment_dek(org_kek, org_id, class.as_str(), day);
+    let mut seen = BTreeSet::new();
+    let mut merged = Vec::new();
+    for seg in group {
+        let path = TenantPath::parse(ctx, &seg.object_key)?;
+        let Some(blob) = blobs.get(&read_ctx, &path)? else {
+            return Err(CodedError::new(
+                CODE_LAKE_IO,
+                format!(
+                    "Compaction source segment `{}` missing in object store.",
+                    seg.object_key
+                ),
+                "Restore missing segment blob before compacting.",
+            ));
+        };
+        if sha256_hex(&blob.bytes) != seg.digest_sha256 {
+            return Err(CodedError::new(
+                CODE_LAKE_IO,
+                format!(
+                    "Lake segment `{}` does not match its catalogue digest.",
+                    seg.object_key
+                ),
+                "Restore the segment blob from backup before rewriting it.",
+            ));
+        }
+        let bounds = SegmentBounds::for_segment(seg.row_count, seg.size_bytes)?;
+        let decrypt = ParquetSliceDecryptCtx {
+            org_id,
+            class,
+            day,
+            rel_key: &seg.object_key,
+            day_dek: &day_dek,
+            bounds: &bounds,
+        };
+        let records = open_modular_parquet(&decrypt, &blob.bytes, None)?;
+        if u64::try_from(records.len()) != Ok(seg.row_count) {
+            return Err(CodedError::new(
+                CODE_LAKE_IO,
+                format!(
+                    "Lake segment `{}` holds a different row count than its catalogue row.",
+                    seg.object_key
+                ),
+                "Restore the segment blob from backup before rewriting it.",
+            ));
+        }
+        for rec in records {
+            let key = (rec.device_id.clone(), rec.epoch, rec.lane.clone(), rec.seq);
+            if seen.insert(key) {
+                merged.push(rec);
+            }
+        }
+    }
+    sort_segment_records(&mut merged);
+    Ok(merged)
+}
+
+pub(crate) fn load_active_segments(
     conn: &Connection,
     org_id: &str,
-) -> Result<Vec<CompactCandidate>, CodedError> {
+) -> Result<Vec<ActiveSegment>, CodedError> {
     let mut stmt = conn
         .prepare(
-            "SELECT segment_id, retention_class, day, object_key, device_ids_json,
-                    root_session_ids_json, min_observed_ms, max_observed_ms, fence
+            "SELECT segment_id, retention_class, day, object_key, digest_sha256, device_ids_json,
+                    root_session_ids_json, row_count, size_bytes, fence
              FROM lake_segments
              WHERE organisation_id = ?1 AND logical_deleted_at_ms IS NULL
              ORDER BY day ASC, retention_class ASC, segment_id ASC",
@@ -401,31 +372,31 @@ fn load_compact_candidates(
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
                 r.get::<_, String>(5)?,
-                r.get::<_, i64>(6)?,
+                r.get::<_, String>(6)?,
                 r.get::<_, i64>(7)?,
                 r.get::<_, i64>(8)?,
+                r.get::<_, i64>(9)?,
             ))
         })
         .map_err(lake_sql_err)?;
 
     let mut out = Vec::new();
     for row in rows {
-        let (seg_id, cls_str, day, key, dev_json, sess_json, min_ms, max_ms, fence) =
+        let (seg_id, cls_str, day, key, digest, dev_json, sess_json, row_count, size_bytes, fence) =
             row.map_err(lake_sql_err)?;
         let Some(retention_class) = RetentionClass::parse(&cls_str) else {
             continue;
         };
-        let device_ids = serde_json::from_str(&dev_json).map_err(crate::flush::json_io_err)?;
-        let session_ids = serde_json::from_str(&sess_json).map_err(crate::flush::json_io_err)?;
-        out.push(CompactCandidate {
+        out.push(ActiveSegment {
             segment_id: seg_id,
             retention_class,
             day,
             object_key: key,
-            device_ids,
-            session_ids,
-            min_observed_ms: min_ms,
-            max_observed_ms: max_ms,
+            digest_sha256: digest,
+            device_ids: serde_json::from_str(&dev_json).map_err(crate::flush::json_io_err)?,
+            session_ids: serde_json::from_str(&sess_json).map_err(crate::flush::json_io_err)?,
+            row_count: u64::try_from(row_count).unwrap_or(0),
+            size_bytes: u64::try_from(size_bytes).unwrap_or(0),
             fence,
         });
     }

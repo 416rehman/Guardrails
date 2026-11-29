@@ -10,108 +10,617 @@
   "providers": [
     {
       "id": "anthropic_messages",
-      "family": "anthropic_messages",
-      "host_patterns": ["api.anthropic.com"],
-      "path_prefixes": ["/v1/messages"],
-      "model_keys": ["model"],
-      "stream_keys": ["stream"],
-      "system_keys": ["system"],
-      "message_array_keys": ["messages"],
-      "tool_array_keys": ["tools"],
-      "tool_name_paths": ["name"],
-      "response_stop_keys": ["stop_reason"],
-      "response_usage_keys": ["usage", "input_tokens", "output_tokens"],
-      "requires_sigv4": false
+      "host_patterns": [
+        "api.anthropic.com"
+      ],
+      "path_prefixes": [
+        "/v1/messages"
+      ],
+      "model_keys": [
+        "model"
+      ],
+      "stream_keys": [
+        "stream"
+      ],
+      "system_keys": [
+        "system"
+      ],
+      "message_array_keys": [
+        "messages"
+      ],
+      "tool_array_keys": [
+        "tools"
+      ],
+      "tool_name_paths": [
+        "name"
+      ],
+      "response_stop_keys": [
+        "stop_reason"
+      ],
+      "response_usage_keys": [
+        "usage",
+        "input_tokens",
+        "output_tokens"
+      ],
+      "requires_sigv4": false,
+      "label": "anthropic",
+      "protocol_kind": "llm_http",
+      "body_match_all": [
+        "system",
+        "messages"
+      ],
+      "body_match_any": [],
+      "path_model_extractors": [],
+      "stream_path_hints": [],
+      "sse_rules": {
+        "format": "standard_sse",
+        "event_type_key": "type",
+        "done_payload": null,
+        "done_event_types": [
+          "message_stop"
+        ],
+        "text_extractors": [
+          {
+            "path": "delta.text"
+          },
+          {
+            "path": "content_block.text"
+          }
+        ],
+        "tool_call_extractors": [
+          {
+            "when_event_type_prefix": "content_block_start",
+            "require_kv": {
+              "path": "content_block.type",
+              "equals": "tool_use"
+            },
+            "index_paths": [
+              "index"
+            ],
+            "id_paths": [
+              "content_block.id"
+            ],
+            "name_paths": [
+              "content_block.name"
+            ],
+            "args_paths": []
+          },
+          {
+            "when_event_type_prefix": "content_block_delta",
+            "require_kv": null,
+            "index_paths": [
+              "index"
+            ],
+            "id_paths": [],
+            "name_paths": [],
+            "args_paths": [
+              "delta.partial_json"
+            ]
+          }
+        ],
+        "tool_array_extractors": [],
+        "stop_extractors": [
+          {
+            "path": "delta.stop_reason",
+            "when_event_type_prefix": "message_delta"
+          }
+        ],
+        "usage_input_paths": [
+          "message.usage.input_tokens",
+          "usage.input_tokens"
+        ],
+        "usage_output_paths": [
+          "usage.output_tokens"
+        ]
+      }
     },
     {
       "id": "openai_chat",
-      "family": "openai_chat",
-      "host_patterns": ["api.openai.com", ".openai.azure.com"],
-      "path_prefixes": ["/v1/chat/completions", "/openai/deployments/"],
-      "model_keys": ["model"],
-      "stream_keys": ["stream"],
+      "host_patterns": [
+        "api.openai.com",
+        ".openai.azure.com"
+      ],
+      "path_prefixes": [
+        "/v1/chat/completions",
+        "/openai/deployments/"
+      ],
+      "model_keys": [
+        "model"
+      ],
+      "stream_keys": [
+        "stream"
+      ],
       "system_keys": [],
-      "message_array_keys": ["messages"],
-      "tool_array_keys": ["tools", "functions"],
-      "tool_name_paths": ["function.name", "name"],
-      "response_stop_keys": ["finish_reason"],
-      "response_usage_keys": ["usage", "prompt_tokens", "completion_tokens"],
-      "requires_sigv4": false
+      "message_array_keys": [
+        "messages"
+      ],
+      "tool_array_keys": [
+        "tools",
+        "functions"
+      ],
+      "tool_name_paths": [
+        "function.name",
+        "name"
+      ],
+      "response_stop_keys": [
+        "finish_reason"
+      ],
+      "response_usage_keys": [
+        "usage",
+        "prompt_tokens",
+        "completion_tokens"
+      ],
+      "requires_sigv4": false,
+      "label": "openai",
+      "protocol_kind": "llm_http",
+      "body_match_all": [],
+      "body_match_any": [
+        "messages"
+      ],
+      "path_model_extractors": [
+        {
+          "prefix": "/openai/deployments/",
+          "suffix_delimiters": [
+            "/"
+          ]
+        }
+      ],
+      "stream_path_hints": [],
+      "sse_rules": {
+        "format": "standard_sse",
+        "event_type_key": null,
+        "done_payload": "[DONE]",
+        "done_event_types": [],
+        "text_extractors": [
+          {
+            "path": "choices[].delta.content"
+          }
+        ],
+        "tool_call_extractors": [],
+        "tool_array_extractors": [
+          {
+            "array_path": "choices[].delta.tool_calls[]",
+            "require_object_at": null,
+            "index_paths": [
+              "index"
+            ],
+            "id_paths": [
+              "id"
+            ],
+            "name_paths": [
+              "function.name"
+            ],
+            "args_paths": [
+              "function.arguments"
+            ]
+          }
+        ],
+        "stop_extractors": [
+          {
+            "path": "choices[].finish_reason"
+          }
+        ],
+        "usage_input_paths": [
+          "usage.prompt_tokens"
+        ],
+        "usage_output_paths": [
+          "usage.completion_tokens"
+        ]
+      }
     },
     {
       "id": "openai_responses",
-      "family": "openai_responses",
-      "host_patterns": ["api.openai.com"],
-      "path_prefixes": ["/v1/responses"],
-      "model_keys": ["model"],
-      "stream_keys": ["stream"],
-      "system_keys": ["instructions"],
-      "message_array_keys": ["input"],
-      "tool_array_keys": ["tools"],
-      "tool_name_paths": ["name", "function.name", "type"],
-      "response_stop_keys": ["status"],
-      "response_usage_keys": ["usage", "input_tokens", "output_tokens"],
-      "requires_sigv4": false
+      "host_patterns": [
+        "api.openai.com"
+      ],
+      "path_prefixes": [
+        "/v1/responses"
+      ],
+      "model_keys": [
+        "model"
+      ],
+      "stream_keys": [
+        "stream"
+      ],
+      "system_keys": [
+        "instructions"
+      ],
+      "message_array_keys": [
+        "input"
+      ],
+      "tool_array_keys": [
+        "tools"
+      ],
+      "tool_name_paths": [
+        "name",
+        "function.name",
+        "type"
+      ],
+      "response_stop_keys": [
+        "status"
+      ],
+      "response_usage_keys": [
+        "usage",
+        "input_tokens",
+        "output_tokens"
+      ],
+      "requires_sigv4": false,
+      "label": "responses",
+      "protocol_kind": "llm_http",
+      "body_match_all": [
+        "input",
+        "model"
+      ],
+      "body_match_any": [],
+      "path_model_extractors": [],
+      "stream_path_hints": [],
+      "sse_rules": {
+        "format": "standard_sse",
+        "event_type_key": "type",
+        "done_payload": "[DONE]",
+        "done_event_types": [
+          "response.completed"
+        ],
+        "text_extractors": [
+          {
+            "path": "delta",
+            "when_event_type_prefix": "response.output_text"
+          }
+        ],
+        "tool_call_extractors": [
+          {
+            "when_event_type_prefix": "response.output_item",
+            "require_kv": {
+              "path": "item.type",
+              "equals": "function_call"
+            },
+            "index_paths": [
+              "output_index"
+            ],
+            "id_paths": [
+              "item.call_id",
+              "item.id"
+            ],
+            "name_paths": [
+              "item.name"
+            ],
+            "args_paths": [
+              "item.arguments"
+            ]
+          },
+          {
+            "when_event_type_prefix": "response.function_call_arguments",
+            "require_kv": null,
+            "index_paths": [
+              "output_index"
+            ],
+            "id_paths": [
+              "item_id"
+            ],
+            "name_paths": [],
+            "args_paths": [
+              "delta"
+            ]
+          }
+        ],
+        "tool_array_extractors": [],
+        "stop_extractors": [
+          {
+            "path": "response.status",
+            "when_event_type_prefix": "response.completed"
+          }
+        ],
+        "usage_input_paths": [
+          "response.usage.input_tokens",
+          "usage.input_tokens"
+        ],
+        "usage_output_paths": [
+          "response.usage.output_tokens",
+          "usage.output_tokens"
+        ]
+      }
     },
     {
       "id": "google_gemini",
-      "family": "google_gemini",
-      "host_patterns": ["generativelanguage.googleapis.com", "-aiplatform.googleapis.com"],
-      "path_prefixes": ["/v1/models/", "/v1beta/models/", "/v1/projects/"],
-      "model_keys": ["model"],
+      "host_patterns": [
+        "generativelanguage.googleapis.com",
+        "-aiplatform.googleapis.com"
+      ],
+      "path_prefixes": [
+        "/v1/models/",
+        "/v1beta/models/",
+        "/v1/projects/"
+      ],
+      "model_keys": [
+        "model"
+      ],
       "stream_keys": [],
-      "system_keys": ["systemInstruction", "system_instruction"],
-      "message_array_keys": ["contents"],
-      "tool_array_keys": ["tools"],
-      "tool_name_paths": ["functionDeclarations[*].name"],
-      "response_stop_keys": ["finishReason"],
-      "response_usage_keys": ["usageMetadata", "promptTokenCount", "candidatesTokenCount"],
-      "requires_sigv4": false
+      "system_keys": [
+        "systemInstruction",
+        "system_instruction"
+      ],
+      "message_array_keys": [
+        "contents"
+      ],
+      "tool_array_keys": [
+        "tools"
+      ],
+      "tool_name_paths": [
+        "functionDeclarations[*].name"
+      ],
+      "response_stop_keys": [
+        "finishReason"
+      ],
+      "response_usage_keys": [
+        "usageMetadata",
+        "promptTokenCount",
+        "candidatesTokenCount"
+      ],
+      "requires_sigv4": false,
+      "label": "gemini",
+      "protocol_kind": "llm_http",
+      "body_match_all": [],
+      "body_match_any": [
+        "contents"
+      ],
+      "path_model_extractors": [
+        {
+          "prefix": "/models/",
+          "suffix_delimiters": [
+            ":",
+            "/"
+          ]
+        }
+      ],
+      "stream_path_hints": [
+        "streamGenerateContent"
+      ],
+      "sse_rules": {
+        "format": "standard_sse",
+        "event_type_key": null,
+        "done_payload": null,
+        "done_event_types": [],
+        "text_extractors": [
+          {
+            "path": "candidates[].content.parts[].text"
+          }
+        ],
+        "tool_call_extractors": [],
+        "tool_array_extractors": [
+          {
+            "array_path": "candidates[].content.parts[]",
+            "require_object_at": "functionCall",
+            "index_paths": [],
+            "id_paths": [],
+            "name_paths": [
+              "functionCall.name"
+            ],
+            "args_paths": [
+              "functionCall.args"
+            ]
+          }
+        ],
+        "stop_extractors": [
+          {
+            "path": "candidates[].finishReason"
+          }
+        ],
+        "usage_input_paths": [
+          "usageMetadata.promptTokenCount"
+        ],
+        "usage_output_paths": [
+          "usageMetadata.candidatesTokenCount"
+        ]
+      }
     },
     {
       "id": "aws_bedrock",
-      "family": "aws_bedrock",
-      "host_patterns": [".amazonaws.com"],
-      "path_prefixes": ["/model/"],
-      "model_keys": ["modelId"],
+      "host_patterns": [
+        ".amazonaws.com"
+      ],
+      "path_prefixes": [
+        "/model/"
+      ],
+      "model_keys": [
+        "modelId"
+      ],
       "stream_keys": [],
-      "system_keys": ["system"],
-      "message_array_keys": ["messages"],
-      "tool_array_keys": ["toolConfig.tools"],
-      "tool_name_paths": ["toolSpec.name", "name"],
-      "response_stop_keys": ["stopReason", "stop_reason"],
-      "response_usage_keys": ["usage", "inputTokens", "outputTokens"],
-      "requires_sigv4": true
+      "system_keys": [
+        "system"
+      ],
+      "message_array_keys": [
+        "messages"
+      ],
+      "tool_array_keys": [
+        "toolConfig.tools"
+      ],
+      "tool_name_paths": [
+        "toolSpec.name",
+        "name"
+      ],
+      "response_stop_keys": [
+        "stopReason",
+        "stop_reason"
+      ],
+      "response_usage_keys": [
+        "usage",
+        "inputTokens",
+        "outputTokens"
+      ],
+      "requires_sigv4": true,
+      "label": "bedrock",
+      "protocol_kind": "llm_http",
+      "body_match_all": [],
+      "body_match_any": [
+        "toolConfig",
+        "anthropic_version"
+      ],
+      "path_model_extractors": [
+        {
+          "prefix": "/model/",
+          "suffix_delimiters": [
+            "/converse",
+            "/invoke"
+          ]
+        }
+      ],
+      "stream_path_hints": [
+        "/converse-stream",
+        "/invoke-with-response-stream"
+      ],
+      "sse_rules": {
+        "format": "aws_event_stream",
+        "event_type_key": null,
+        "done_payload": null,
+        "done_event_types": [
+          "messageStop"
+        ],
+        "text_extractors": [
+          {
+            "path": "contentBlockDelta.delta.text"
+          },
+          {
+            "path": "delta.text"
+          }
+        ],
+        "tool_call_extractors": [
+          {
+            "when_event_type_prefix": null,
+            "require_kv": null,
+            "index_paths": [
+              "contentBlockStart.contentBlockIndex",
+              "contentBlockIndex"
+            ],
+            "id_paths": [
+              "contentBlockStart.start.toolUse.toolUseId",
+              "start.toolUse.toolUseId"
+            ],
+            "name_paths": [
+              "contentBlockStart.start.toolUse.name",
+              "start.toolUse.name"
+            ],
+            "args_paths": []
+          },
+          {
+            "when_event_type_prefix": null,
+            "require_kv": null,
+            "index_paths": [
+              "contentBlockDelta.contentBlockIndex",
+              "contentBlockIndex"
+            ],
+            "id_paths": [],
+            "name_paths": [],
+            "args_paths": [
+              "contentBlockDelta.delta.toolUse.input",
+              "delta.toolUse.input"
+            ]
+          }
+        ],
+        "tool_array_extractors": [],
+        "stop_extractors": [
+          {
+            "path": "messageStop.stopReason"
+          },
+          {
+            "path": "stopReason"
+          }
+        ],
+        "usage_input_paths": [
+          "metadata.usage.inputTokens",
+          "usage.inputTokens"
+        ],
+        "usage_output_paths": [
+          "metadata.usage.outputTokens",
+          "usage.outputTokens"
+        ]
+      }
     },
     {
       "id": "openai_realtime",
-      "family": "openai_realtime",
-      "host_patterns": ["api.openai.com"],
-      "path_prefixes": ["/v1/realtime"],
-      "model_keys": ["model"],
+      "host_patterns": [
+        "api.openai.com"
+      ],
+      "path_prefixes": [
+        "/v1/realtime"
+      ],
+      "model_keys": [
+        "model"
+      ],
       "stream_keys": [],
-      "system_keys": ["instructions"],
-      "message_array_keys": ["item", "items"],
-      "tool_array_keys": ["tools"],
-      "tool_name_paths": ["name"],
-      "response_stop_keys": ["status"],
-      "response_usage_keys": ["usage", "input_tokens", "output_tokens"],
-      "requires_sigv4": false
+      "system_keys": [
+        "instructions"
+      ],
+      "message_array_keys": [
+        "item",
+        "items"
+      ],
+      "tool_array_keys": [
+        "tools"
+      ],
+      "tool_name_paths": [
+        "name"
+      ],
+      "response_stop_keys": [
+        "status"
+      ],
+      "response_usage_keys": [
+        "usage",
+        "input_tokens",
+        "output_tokens"
+      ],
+      "requires_sigv4": false,
+      "label": "realtime",
+      "protocol_kind": "realtime_ws",
+      "body_match_all": [],
+      "body_match_any": [
+        "session",
+        "type"
+      ],
+      "path_model_extractors": [],
+      "stream_path_hints": [],
+      "sse_rules": null
     },
     {
       "id": "a2a",
-      "family": "a2a",
       "host_patterns": [],
-      "path_prefixes": ["/.well-known/agent-card.json", "/.well-known/agent.json", "/v1/message:", "/v1/tasks"],
+      "path_prefixes": [
+        "/.well-known/agent-card.json",
+        "/.well-known/agent.json",
+        "/v1/message:",
+        "/v1/tasks",
+        "/a2a.v1.A2AService/"
+      ],
       "model_keys": [],
       "stream_keys": [],
       "system_keys": [],
-      "message_array_keys": ["parts"],
-      "tool_array_keys": ["skills"],
-      "tool_name_paths": ["id", "name"],
-      "response_stop_keys": ["state"],
+      "message_array_keys": [
+        "parts"
+      ],
+      "tool_array_keys": [
+        "skills"
+      ],
+      "tool_name_paths": [
+        "id",
+        "name"
+      ],
+      "response_stop_keys": [
+        "state"
+      ],
       "response_usage_keys": [],
-      "requires_sigv4": false
+      "requires_sigv4": false,
+      "label": "a2a",
+      "protocol_kind": "a2a",
+      "body_match_all": [
+        "jsonrpc",
+        "method"
+      ],
+      "body_match_any": [],
+      "path_model_extractors": [],
+      "stream_path_hints": [
+        "/message:stream",
+        "/SendStreamingMessage"
+      ],
+      "sse_rules": null
     }
   ]
 }
