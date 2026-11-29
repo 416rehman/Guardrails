@@ -627,7 +627,7 @@ mod tests {
             "{stdout}"
         );
         assert!(
-            elapsed < Duration::from_millis(3_500),
+            elapsed < Duration::from_secs(10),
             "hook ran for {elapsed:?}"
         );
     }

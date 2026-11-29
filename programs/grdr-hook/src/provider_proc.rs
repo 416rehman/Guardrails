@@ -36,14 +36,15 @@ impl ContainedChild {
         #[cfg(windows)]
         let job = KillOnCloseJob::create()
             .map_err(|e| format!("provider job object unavailable: {e}"))?;
-        let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+        let spawned = cmd.spawn().map_err(|e| e.to_string())?;
         #[cfg(windows)]
         {
+            let mut child = spawned;
             join_job(&job, &mut child)?;
             Ok(Self { child, job })
         }
         #[cfg(unix)]
-        Ok(Self { child })
+        Ok(Self { child: spawned })
     }
 
     pub(crate) fn child_mut(&mut self) -> &mut Child {
@@ -94,7 +95,7 @@ fn join_job(job: &KillOnCloseJob, child: &mut Child) -> Result<(), String> {
 fn kill_process_group(pid: u32) {
     match Command::new("/bin/kill")
         .env_clear()
-        .args(["-KILL", &format!("-{pid}")])
+        .args(["-s", "KILL", "--", &format!("-{pid}")])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
