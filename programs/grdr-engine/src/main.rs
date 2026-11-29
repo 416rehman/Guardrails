@@ -37,10 +37,11 @@ use grdr_wire::peer_auth::{
 
 use crate::pipeline::StatelessEngine;
 use crate::types::{
-    Args, CREDIT_REPLENISH_BATCH, DAEMON_HEARTBEAT_TIMEOUT_MS, EngineError,
-    LOCAL_CMD_SNAPSHOT_EXPORT, LOCAL_CMD_SNAPSHOT_SYNC, LOCAL_CMD_TRUST_KEYS_SYNC,
-    RECORD_TYPE_COMPILED_DOWN, SnapshotRestoreEnvelope, TrustKeysSyncEnvelope,
-    parse_install_profile, resolve_default_detect_mode,
+    Args, CREDIT_REPLENISH_BATCH, DAEMON_HEARTBEAT_TIMEOUT_MS, ERROR_CODE_INVALID_BUNDLE,
+    EngineError, IntelPacksSyncEnvelope, LOCAL_CMD_INTEL_PACKS_SYNC, LOCAL_CMD_SNAPSHOT_EXPORT,
+    LOCAL_CMD_SNAPSHOT_SYNC, LOCAL_CMD_TRUST_KEYS_SYNC, RECORD_TYPE_COMPILED_DOWN,
+    SnapshotRestoreEnvelope, TrustKeysSyncEnvelope, parse_install_profile,
+    resolve_default_detect_mode,
 };
 
 fn main() -> ExitCode {
@@ -255,14 +256,24 @@ fn run_inherited_loop(
             }
             Some(WirePayload::LocalRequest(req)) => {
                 engine.last_daemon_hb_mono_ms = mono_ms_checked(&clock)?;
-                let (message, payload) = handle_control_request(&mut engine, &req, now_wall)?;
+                let (ok, error_code, message, payload) =
+                    match handle_control_request(&mut engine, &req, now_wall) {
+                        Ok((message, payload)) => (true, String::new(), message, payload),
+                        Err(err) if req.argument == LOCAL_CMD_INTEL_PACKS_SYNC => (
+                            false,
+                            ERROR_CODE_INVALID_BUNDLE.to_owned(),
+                            err.to_string(),
+                            Vec::new(),
+                        ),
+                        Err(err) => return Err(err),
+                    };
                 let reply = WireFrame::with_payload(
                     frame.stream_id,
                     0,
                     WirePayload::LocalResponse(LocalResponseFrame {
                         request_id: req.request_id,
-                        ok: true,
-                        error_code: String::new(),
+                        ok,
+                        error_code,
                         message,
                         payload,
                         health: None,
@@ -313,10 +324,30 @@ fn handle_control_request(
             })?;
             Ok((engine.sync_trust_keys(env), Vec::new()))
         }
+        LOCAL_CMD_INTEL_PACKS_SYNC => sync_intel_packs(engine, &req.payload),
         other => Err(EngineError::ProtocolError(format!(
             "unsupported engine control request `{other}`"
         ))),
     }
+}
+
+fn sync_intel_packs(
+    engine: &mut StatelessEngine,
+    payload: &[u8],
+) -> Result<(String, Vec<u8>), EngineError> {
+    let env: IntelPacksSyncEnvelope = serde_json::from_slice(payload).map_err(|_| {
+        EngineError::InvalidBundle("intel_packs_sync payload is malformed".to_owned())
+    })?;
+    let report = engine.detector.sync_org_intel(&env.packs);
+    let encoded = serde_json::to_vec(&report).map_err(|_| {
+        EngineError::InvalidBundle("intel_packs_sync report could not be encoded".to_owned())
+    })?;
+    let message = format!(
+        "Loaded {} organisation intel pack(s), refused {}.",
+        report.loaded,
+        report.refused.len()
+    );
+    Ok((message, encoded))
 }
 
 fn send_with_credit_grant<S: grdr_wire::peer_auth::FrameStream>(
