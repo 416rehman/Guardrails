@@ -2198,3 +2198,21 @@ lines = "79-87"
 invariant = "Passes only the live job handle owned by self."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_cmdline.rs"
+symbol = "<top-level>"
+lines = "28-38"
+invariant = "Extern system ABI declaration matches the ntdll NtQueryInformationProcess signature."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_cmdline.rs"
+symbol = "query_command_line"
+lines = "52-84"
+invariant = "Queries into a heap buffer sized for the longest command line plus the header, rejects a failed status, and bounds the string slice against the buffer before decoding."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]

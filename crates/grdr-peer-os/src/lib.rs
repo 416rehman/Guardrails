@@ -16,6 +16,8 @@ pub mod unix_peer;
 #[cfg(windows)]
 mod win_acl;
 #[cfg(windows)]
+mod win_cmdline;
+#[cfg(windows)]
 pub mod win_job;
 pub mod win_peer;
 #[cfg(windows)]

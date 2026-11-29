@@ -315,7 +315,7 @@ fn snapshot_process_map() -> Result<BTreeMap<u32, SnapshotProcEntry>, PeerError>
     unsafe_code,
     reason = "Win32 OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) wrapped in OwnedHandle"
 )]
-fn open_limited_query(pid: u32) -> Result<OwnedHandle, (Option<u32>, PeerError)> {
+pub(crate) fn open_limited_query(pid: u32) -> Result<OwnedHandle, (Option<u32>, PeerError)> {
     // SAFETY: opens target PID with limited query access and checks validity before wrapping.
     let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if raw.is_null() || raw == INVALID_HANDLE_VALUE {

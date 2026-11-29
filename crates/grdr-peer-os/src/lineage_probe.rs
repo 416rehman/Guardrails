@@ -2,13 +2,14 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Command-line source for the agent-lineage rule on the platforms where `/proc` has none.
+//! Command-line source for the agent-lineage rule.
 //!
-//! A command line is attacker-influenced text, so nothing about it is trusted to be well formed:
-//! Windows sends it hex-encoded, every list is checked against the pids asked for, and a pid that
-//! appears twice makes the whole answer unusable. The helper programs are called by absolute path
-//! and run under a deadline; a failed, late or unusable query is `Unreadable`, which the rule
-//! treats as untrusted, never as an empty answer.
+//! A command line is attacker-influenced text, so nothing about it is trusted to be well formed.
+//! Linux reads `/proc` and Windows asks the kernel for each process, so neither parses a helper's
+//! output. macOS has one `ps` call, by absolute path and under a deadline, whose lines are checked
+//! against the pids asked for; a pid that appears twice makes the whole answer unusable. A failed,
+//! late or unusable query is `Unreadable`, which the rule treats as untrusted, never as an empty
+//! answer.
 
 use std::time::Duration;
 
@@ -16,7 +17,7 @@ use crate::lineage::CmdlineRead;
 
 /// A command-line reader for the processes in `pids`, to hand to
 /// [`crate::lineage::chain_indicates_agent_or_untrusted`]. On Linux each process is read from
-/// `/proc`; on macOS and Windows one trusted helper call answers for all of them.
+/// `/proc`; on Windows from the kernel; on macOS one trusted helper call answers for all of them.
 pub fn cmdline_reader(pids: &[u32], deadline: Duration) -> impl FnMut(u32) -> CmdlineRead + use<> {
     let batch = read_batch(pids, deadline);
     move |pid| batch.read(pid)
@@ -24,9 +25,9 @@ pub fn cmdline_reader(pids: &[u32], deadline: Duration) -> impl FnMut(u32) -> Cm
 
 /// What the platform gives: a per-process source, one helper answer for all, or nothing.
 enum Batch {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     PerProcess,
-    #[cfg(any(target_os = "macos", windows, test))]
+    #[cfg(any(target_os = "macos", test))]
     Lines(Option<std::collections::BTreeMap<u32, String>>),
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     Unsupported,
@@ -37,14 +38,19 @@ impl Batch {
         match self {
             #[cfg(target_os = "linux")]
             Self::PerProcess => crate::lineage::read_proc_cmdline_lower(pid),
-            #[cfg(any(target_os = "macos", windows, test))]
+            #[cfg(windows)]
+            Self::PerProcess => crate::win_cmdline::read_command_line(pid)
+                .map_or(CmdlineRead::Unreadable, |line| {
+                    CmdlineRead::Text(line.to_ascii_lowercase())
+                }),
+            #[cfg(any(target_os = "macos", test))]
             Self::Lines(Some(lines)) => lines
                 .get(&pid)
                 .filter(|line| !line.trim().is_empty())
                 .map_or(CmdlineRead::Unreadable, |line| {
                     CmdlineRead::Text(line.to_ascii_lowercase())
                 }),
-            #[cfg(any(target_os = "macos", windows, test))]
+            #[cfg(any(target_os = "macos", test))]
             Self::Lines(None) => CmdlineRead::Unreadable,
             #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
             Self::Unsupported => {
@@ -55,7 +61,7 @@ impl Batch {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn read_batch(_pids: &[u32], _deadline: Duration) -> Batch {
     Batch::PerProcess
 }
@@ -76,31 +82,6 @@ fn read_batch(pids: &[u32], deadline: Duration) -> Batch {
     Batch::Lines(lines)
 }
 
-#[cfg(windows)]
-fn read_batch(pids: &[u32], deadline: Duration) -> Batch {
-    let lines = crate::win_tcb_sys::system32_directory()
-        .ok()
-        .and_then(|system32| {
-            let program =
-                std::path::Path::new(&system32).join(r"WindowsPowerShell\v1.0\powershell.exe");
-            let filter = pids
-                .iter()
-                .map(|pid| format!("ProcessId={pid}"))
-                .collect::<Vec<_>>()
-                .join(" OR ");
-            let script = format!(
-                "Get-CimInstance Win32_Process -Filter '{filter}' | ForEach-Object {{ $b = [Text.Encoding]::UTF8.GetBytes([string]$_.CommandLine); \"$($_.ProcessId)`t$(($b | ForEach-Object {{ $_.ToString('x2') }}) -join '')\" }}"
-            );
-            run_with_deadline(
-                &program,
-                &["-NoProfile", "-NonInteractive", "-Command", &script],
-                deadline,
-            )
-        })
-        .and_then(|out| parse_hex_lines(&String::from_utf8_lossy(&out), pids));
-    Batch::Lines(lines)
-}
-
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn read_batch(_pids: &[u32], _deadline: Duration) -> Batch {
     Batch::Unsupported
@@ -108,7 +89,7 @@ fn read_batch(_pids: &[u32], _deadline: Duration) -> Batch {
 
 /// Runs `program` with `args` and returns its output when it exits successfully before `deadline`.
 /// The child is killed when the deadline passes.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 fn run_with_deadline(
     program: &std::path::Path,
     args: &[&str],
@@ -156,41 +137,6 @@ fn run_with_deadline(
     }
 }
 
-/// `pid<TAB>hex` lines, one per process asked for. A malformed line, a pid nobody asked for or a
-/// pid seen twice makes the answer unusable.
-#[cfg(any(windows, test))]
-fn parse_hex_lines(text: &str, wanted: &[u32]) -> Option<std::collections::BTreeMap<u32, String>> {
-    let mut map = std::collections::BTreeMap::new();
-    for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        let (pid, hex) = line.split_once('\t')?;
-        let pid: u32 = pid.trim().parse().ok()?;
-        if !wanted.contains(&pid) {
-            return None;
-        }
-        let command = decode_hex(hex.trim())?;
-        if map.insert(pid, command).is_some() {
-            return None;
-        }
-    }
-    Some(map)
-}
-
-#[cfg(any(windows, test))]
-fn decode_hex(hex: &str) -> Option<String> {
-    if !hex.len().is_multiple_of(2) {
-        return None;
-    }
-    let bytes: Option<Vec<u8>> = hex
-        .as_bytes()
-        .chunks(2)
-        .map(|pair| {
-            let text = std::str::from_utf8(pair).ok()?;
-            u8::from_str_radix(text, 16).ok()
-        })
-        .collect();
-    Some(String::from_utf8_lossy(&bytes?).into_owned())
-}
-
 /// `pid command` lines. The same rules apply; a command with a newline in it breaks them, which
 /// is the point.
 #[cfg(any(target_os = "macos", test))]
@@ -212,26 +158,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hex_lines_are_read_by_pid() {
-        let node = "6e6f6465206167656e742e6a73"; // "node agent.js"
-        let map = parse_hex_lines(&format!("12\t{node}\n14\t\n"), &[12, 14]).unwrap();
-        assert_eq!(map.get(&12).map(String::as_str), Some("node agent.js"));
-        assert_eq!(map.get(&14).map(String::as_str), Some(""));
-    }
-
-    #[test]
-    fn a_forged_duplicate_unknown_or_malformed_line_makes_the_answer_unusable() {
-        // A command line cannot add a line: hex has no newline. A forged line has to be raw text.
-        assert!(
-            parse_hex_lines("12\t6e\n12\t6f\n", &[12]).is_none(),
-            "repeated pid"
-        );
-        assert!(
-            parse_hex_lines("99\t6e\n", &[12]).is_none(),
-            "pid nobody asked for"
-        );
-        assert!(parse_hex_lines("12\tzz\n", &[12]).is_none(), "not hex");
-        assert!(parse_hex_lines("12 node\n", &[12]).is_none(), "no tab");
+    fn a_forged_duplicate_or_unknown_line_makes_the_answer_unusable() {
         assert!(parse_ps_lines("12 node a.js\n12 node forged\n", &[12]).is_none());
         assert!(parse_ps_lines("12 node a.js\n13 forged\n", &[12]).is_none());
         let ok = parse_ps_lines("  12 node a.js\n", &[12]).unwrap();
