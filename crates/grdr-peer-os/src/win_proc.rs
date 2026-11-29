@@ -156,6 +156,9 @@ fn hidden_by_service_owner(pid: u32, unverified: PeerError) -> PeerError {
         exe_path,
     ) {
         Ok(hidden) => PeerError::HiddenByPrivilegedOwner(hidden),
+        Err(PeerError::Unverifiable(reason)) => {
+            PeerError::Unverifiable(format!("{reason}; system process check: {unverified}"))
+        }
         Err(refused) => refused,
     }
 }

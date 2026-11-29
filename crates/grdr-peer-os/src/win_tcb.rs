@@ -200,14 +200,15 @@ pub(crate) fn hidden_by_privileged_owner(
     exe_path: Option<String>,
 ) -> Result<HiddenProcess, PeerError> {
     let pid = process.pid;
+    let image = exe_path.as_deref().unwrap_or("an unknown image");
     let Some(owner) = owner_sid else {
         return Err(PeerError::Unverifiable(format!(
-            "pid {pid} cannot be opened and its owner cannot be read"
+            "pid {pid} ({image}) cannot be opened and its owner cannot be read"
         )));
     };
     if !is_service_account_sid(owner) {
         return Err(PeerError::Unverifiable(format!(
-            "pid {pid} cannot be opened and is owned by {owner}, not a service account"
+            "pid {pid} ({image}) cannot be opened and is owned by {owner}, not a service account"
         )));
     }
     match parent_created_100ns {
