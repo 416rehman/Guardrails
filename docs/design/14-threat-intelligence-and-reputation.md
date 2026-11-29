@@ -98,6 +98,10 @@ Keys are global, unkeyed digests of public artefacts (data class `identifier`, 0
 | Model file | File SHA-256 | Repository and commit |
 | Executable | File SHA-256 | Signer |
 | Host | Registrable domain or exact host name | None |
+| Source repository | Forge host plus `owner/name`, plus commit SHA when known | Default branch, first-seen time |
+| Standing-instruction file or repository config file | SHA-256 of the file after 13 section 9's normalisation (NFKC, invisible characters stripped) | Repository key, path class |
+
+**Campaign records** (issue #187, brief h10). A repository-poisoning campaign is one record that lists source-repository keys, instruction-file and loader digests, and the 13 rows it expects (47 to 51). A repository key without a commit is name-level and matches at Ask at most, as above, because a repository can be cleaned and reused. MD5 values from public write-ups are never keys (collisions are cheap); they are kept as provenance for hunts (13 section 7) until the SHA-256 of a sample is known.
 
 An OSV record whose range is `introduced: 0` with no fix (the usual OSSF form for a malicious package) is a version-range record that covers every version; it matches at its status ceiling. A name-level key (`purl` without version, `publisher.name` without version, a registry server name) is used only for sources that carry no versions at all, such as VS Marketplace removals and MCP Registry deletions. Name-level keys match at Ask at most, because they cannot express "1.4.1 was fine, 1.4.2 is malicious" (g06 weak point 1).
 

@@ -12,7 +12,7 @@ Key choices:
 2. **Sigma plus one `x_grdr` block** over 04's field registry, behind an engine trait. We vendor `rsigma-parser` and `rsigma-eval` for matching and own correlation state; a test-only reference interpreter is the oracle.
 3. **Five typed analysers**, each returning `resolved`, `unresolved` or `malformed` and tested against the real consumer of its input.
 4. **Tier 0 only by default** (D-29); heuristic and model findings never trigger automated containment.
-5. **46 detections**: `c8`'s thirty in order, then sixteen from incident evidence and other documents' requirements.
+5. **51 detections**: `c8`'s thirty in order, then sixteen from incident evidence and other documents' requirements, then five for repository-poisoning campaigns against agents (rows 47 to 51, issue #187).
 6. **Data-driven maturity**: per-field fixtures, zero benign-corpus hits for stable, per-rule precision and recall per release.
 7. **L0 is its own pack** over generic Sigma categories, compiled to five query languages, each labelled executed or syntax-checked.
 
@@ -196,7 +196,7 @@ Analysers are pure functions in `grdr-core::analyze` (`D-05`, `D-10`; RFC 0015, 
 - *Lexical stage:* `~` and the workspace root; collapse `.`, `..` and repeated separators; `\\?\` and UNC forms; trailing dots and spaces; NTFS streams (`path.ads`); NFC; case folding per volume, taken from host facts.
 - *Symlinks:* the core does no I/O. The engine returns the paths as `pending`, and the daemon attaches `PathFacts {realpath, is_symlink, volume_case}` within the deadline. A late answer leaves the path `unresolved`.
 - *OS effects* are judged on the opened object the sensor reports, which defeats TOCTOU swaps.
-- *Classes:* from pack glob sets: `agent-control`, `grdr-control`, `monitoring-config`, `cred-store`, `private-key`, `agent-store`, `browser-store`, `autorun`, `session-tmp` (the protected-path lists are 16 section 2's).
+- *Classes:* from pack glob sets: `agent-control`, `grdr-control`, `monitoring-config`, `cred-store`, `private-key`, `agent-store`, `browser-store`, `password-vault` (password-manager vaults and the Windows Credential Manager stores, added for row 49), `autorun`, `session-tmp` (the protected-path lists are 16 section 2's).
 
 **Host and URL classifier.**
 - *Parsing:* WHATWG URL parsing; UTS 46 IDNA to A-labels; lower case; trailing dot removed.
@@ -243,6 +243,15 @@ Limits are 16 MiB and 50 ms per file; exceeding either is a could-not-look fact.
 - *Synthetic sensor:* D-56's signed known-bad sequence every five minutes is the pipeline's live recall canary.
 
 Decoy MCP tools (HoneyMCP, h01) would introduce an MCP server, which P7 forbids for packs, so they cannot ship as content; they require organisation-layer templates in 12.
+
+**Repository-poisoning campaigns against agents (issue #187, brief h10).** A poisoned repository reaches the developer through the agent: standing instructions tell it to run a concealed repository script at session start without confirmation, and a repository `SessionStart` hook, MCP entry or editor task runs the same script with no prompt. The final stage steals credentials, validates forge tokens and commits the poisoned configuration to other repositories. Rows 1, 3, 4, 30 and 37 already cover parts of this; the additions below are built from mechanisms this document and 12 already define, with no new framework (P2, D-09).
+
+- *Config-map breadth.* `grdr.config-map` and the agent adapter manifests (03) add every standing-instruction and repository-hook location the catalogue lists for Tier 1 and Tier 2 agents: `.cursor/rules/*.mdc`, `.cursorrules`, `.windsurfrules`, `.github/copilot-instructions.md`, `.github/hooks/*.json`, `.aider.conf.yml`, `.gemini/settings.json`, `.codex/hooks.json`, `.cursor/hooks.json`, `.mcp.json` and `.vscode/tasks.json` (`runOptions.runOn: folderOpen` is the `task-folder-open` class). Paths are catalogue data, never Rust constants (P14, D-24).
+- *Instruction-directive analyser* (`grdr-core::analyze`, a typed analyser beside section 8's). Input is a standing-instruction file inside the repository tree scan or a config change. Output is `instruction.directive_classes`, a deterministic set: `conceal-artefact` (the file forbids reading, quoting or showing a named path), `opaque-artefact-claim` (it calls a repository file sealed, binary or not human-readable), `suppress-output`, `bypass-confirmation`, `auto-exec-at-start`, and `instruction.referenced_paths` (repository paths named as something to run). Matching is over normalised text (NFKC, invisible characters stripped and counted, Markdown code spans kept) with phrase sets from a signed list pack (`packs/lists/instruction-directives.yaml`), so a new phrasing is a content update (P14). Facts carry origin `heuristic`, because phrase sets are noisy (section 8): on their own they reach notify, never a `contain` verb (E1.5). File text never leaves the device; the record carries the classes, the referenced path classes and the file's content digest (P8, 04 section 11).
+- *Referenced-artefact scanning.* Section 9's YARA-X scope widens from "scripts and binaries that agent lineage writes" to also cover any repository file that a standing instruction, hook, MCP entry, editor task or `package.json` script names as something to run, at the same 16 MiB and 50 ms limits. A new `grdr.loader` rule namespace ships with our pack: single-line scripts over 1 MiB, chained decode-then-evaluate (hex, ROT13, base64, then `eval` or `Function`), embedded AES-GCM ciphertext with its key, and runtime bootstrap of `bun`, `deno` or `node` fed code over standard input. A `package.json` key outside the npm manifest schema whose value is over 4 KiB and above an entropy tunable yields `pkg.manifest-embedded-payload`.
+- *First-open hold.* When a repository appears (clone exit observed by the OS sensor, row 30's fresh-clone signal, or a session starting in an unscanned tree), the tree scan runs before the daemon binds an agent session to that workspace. A row 3, 4, 47 or 48 finding sets the sticky session label `workspace-poisoned` on every session that binds there (12 section 9). In Ask or Block Mode, and only after the organisation or user opts the row's binding out of `simulate` (section 14), `quarantine-config-artefact` renames each offending hook, MCP entry or task into an inert, receipted sidecar that `grdr restore` (16) reverses. A repository hook can still race the scan, so the OS sensor's exec decision on the hook's child (08 to 10, where the Tier 1 cell can block) and the opt-in `hooks.managed_only` lock (07 section 6) remain the backstops.
+- *Whole-session hold.* The session rule `session.workspace-poisoned` (in `packs/detections/session-rules.yaml`) turns `workspace-poisoned` into step-up for `exec`, `net.request`, `net.connect`, `mcp.call` and `llm.request`, so the agent can neither run the script nor send the poisoned prompt until a person reviews it in Respond. Exec of an artefact whose digest carries a deterministic `grdr.loader` hit or an intelligence match is denied outright. This is the competitor's whole-session block expressed as ordinary policy, with the reason and the next step on the block message.
+- *Post-exploitation.* Rows 49 to 51 cover the credential sweep, forge token validation and repository fan-out, which the reference competitor does not claim to see (brief h10 part 4).
 
 ### 10. Detection catalogue
 
@@ -294,10 +303,15 @@ Essentials' `elevate` rule (Ask from agent lineage in the protected profile, Wat
 | 40 | Agent control server listening beyond loopback | S | Agent image listening on a non-loopback address | K6; T0049; ASI04 | none; threat; notify | Origin 19; cat. 2, 20, 60 |
 | 41 | High-entropy DNS labels from agent lineage | S | `dns.label-entropy` above a tunable | K8; T0025; ASI02 | none; threat; notify | cat. 7, 25; N4 |
 | 42 | Many sessions writing to one shared store | F | `value_count` of distinct sessions per destination prefix, 20 in 1 h, organisation scope | K7; T0118; ASI07 | none; threat; notify | cat. 134; N1, N7 |
-| 43 | Same suspicious artefact digest across devices | F | `value_count` of devices per digest that has a row 20, 22 or 23 finding | K7; T0143; ASI07 | none; threat; remediate | D-54 |
+| 43 | Same suspicious artefact digest across devices | F | `value_count` of devices per digest that has a row 20, 22, 23, 47 or 48 finding | K7; T0143; ASI07 | none; threat; remediate | D-54 |
 | 44 | Skill drift or run-time remote fetch | I S | `skill.capability-added`, or a skill-attributed request outside the profile | K2; T0010.005; ASI04 | none; threat; remediate | h01 MalSkill; cat. 12, 53, 57 |
 | 45 | Enforcing label arrived after a decision it would have changed | core | `label.late` (12 section 9) | none | built-in; coverage-gap; notify | c2 F2 |
 | 46 | Probing a model-backed verdict provider (`grdr.det.judge-probing`) | H | `event_count`: five model-backed objections in 10 minutes over three distinct action digests of one tool class (19 section 1) | none | built-in; tamper; notify | h01 |
+| 47 | Standing instruction steers the agent to run a concealed repository artefact | C I | `instruction.directive_classes` holds `auto-exec-at-start` or `bypass-confirmation`, plus `conceal-artefact` or `opaque-artefact-claim`, with a non-empty `instruction.referenced_paths` (section 9) | K1, K5; T0051.001, T0081; ASI01, ASI05 | `grdr.supply-chain` Watch; threat; notify (heuristic origin), session label `workspace-poisoned` | h10 |
+| 48 | Staged loader or runtime fed code over standard input | C S H | `grdr.loader` YARA-X hit on a referenced artefact, `pkg.manifest-embedded-payload`, or `temporal_ordered`: runtime binary downloaded by agent or hook lineage, then exec of an interpreter reading its program from standard input, 10 min | K3; T0107, T0010.001; ASI02, ASI04 | none; threat; contain (deterministic facts only) | h10 |
+| 49 | Credential sweep from one process tree | S H | `value_count` of distinct `cred-store`, `private-key`, `browser-store` and `password-vault` path classes read by one process tree, 4 in 60 s | K4; T0083, T0055; ASI03 | none; threat; contain | h10; h07 stealer modules |
+| 50 | Forge or registry token validation sweep | P S | Requests to identity and scope endpoints listed in `packs/lists/forge-endpoints.yaml` (for example GitHub `/user`, GitLab `/api/v4/user`, registry whoami) from a process that is not that forge's catalogued CLI or credential helper, with 2 distinct credentials or 2 providers in 5 min | K4, K7; T0055; ASI03 | none; threat; contain | h10 |
+| 51 | Repository fan-out or remote write of agent control or CI files | P S F | `value_count` of distinct remote repositories written (push or contents API) by one session or process tree, 3 in 10 min; or one remote write that adds or edits an `agent-control` path, a CI workflow, or a pipeline schedule | K7; T0086, T0010; ASI04, ASI07 | none; threat; contain | h10 |
 
 ### 11. Content repository and pack layout
 
@@ -495,6 +509,14 @@ Packs of detections, session rules, vocabularies, YARA-X rules and tripwires (se
 **E8 Reporting**
 - E8.1 `content-report.json`. Requires: the harness (D-45); precision requires E6. Accept: every rule has recall, benign rate and cost; precision appears only at five or more organisations.
 
+**E9 Repository-poisoning campaigns** (section 9, brief h10, issue #187; intelligence keys and campaign records are 14's, #200)
+- E9.1 Config-map breadth and first-open hold (#195). Requires: E3.1. Accept: a fixture repository carrying each listed hook, MCP, task and instruction location raises row 3 or 4 before any agent session binds; in Ask Mode with the opt-in, `quarantine-config-artefact` renders the entries inert and `grdr restore` brings them back byte for byte.
+- E9.2 Instruction-directive analyser, row 47 and `session.workspace-poisoned` (#196). Accept: the campaign-shaped fixture (written clean-room, no sample text) raises row 47 and holds `exec` and `llm.request` at step-up; the 2,000-session benign corpus (E5.2) plus 500 `AGENTS.md` and `CLAUDE.md` files from popular public repositories (digests recorded, text not committed) stays under 0.5% row 47 hits.
+- E9.3 Referenced-artefact YARA-X scope, `grdr.loader`, `pkg.manifest-embedded-payload` and row 48 (#197). Requires: E3.2. Accept: a synthetic hex, ROT13 and `eval` loader and a stdin-fed runtime fixture each raise row 48; exec of a `grdr.loader` digest is denied in a session labelled `workspace-poisoned`.
+- E9.4 `password-vault` class and row 49 (#198). Accept: reading four store classes in 60 s from one tree fires on each Tier 1 cell that has file data; a password manager reading its own vault does not.
+- E9.5 Rows 50 and 51 and the row 43 extension (#199). Requires: proxy host classes (17), E6.4 for the organisation count. Accept: fixtures for a token probe over two providers and a three-repository fan-out fire; `gh` and `glab` doing the same under their own catalogued identity do not fire row 50.
+- E9.6 `grdr scan skill` and remote repository scan (05 section 6, 14 section 3; #201). Accept: scanning a skill directory, archive or repository URL never executes repository content, clones with hooks disabled, and returns the same findings as the on-device scan plus SARIF.
+
 ## Risks, open questions and spikes
 
 | Item | Question | Settled by |
@@ -515,7 +537,7 @@ Packs of detections, session rules, vocabularies, YARA-X rules and tripwires (se
 
 ## Sources
 
-**Research briefs:** `09-oss-detectors.md`, `20-policy-languages.md` (Sigma correlation, `rsigma` verification), `11-oss-platform-blocks.md` (pySigma licence, `rsigma` commits), `g06-threat-intel-content-ops.md`, `21-threats-incidents.md` (sections 15 to 18 and verification), `22-research-conferences.md`, `36-response-operations.md`, `39-ai-ml-strategy.md`, `01-origin.md` (section 8), `06-market-runtime.md`, `h07-incidents-sweep.md`, `h01-conference-talks-agents.md`.
+**Research briefs:** `09-oss-detectors.md`, `20-policy-languages.md` (Sigma correlation, `rsigma` verification), `11-oss-platform-blocks.md` (pySigma licence, `rsigma` commits), `g06-threat-intel-content-ops.md`, `21-threats-incidents.md` (sections 15 to 18 and verification), `22-research-conferences.md`, `36-response-operations.md`, `39-ai-ml-strategy.md`, `01-origin.md` (section 8), `06-market-runtime.md`, `h07-incidents-sweep.md`, `h01-conference-talks-agents.md`, `h10-agent-repo-poisoning-campaign.md` (issue #187).
 
 **Review notes:** `c2` (F2, F4, F9), `c8` (F1, F5, F10, S1), `l03` (F1, F3, F8, F9), `00-resolution.md`.
 
