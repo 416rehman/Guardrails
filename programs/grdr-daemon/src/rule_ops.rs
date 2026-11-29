@@ -20,6 +20,7 @@ use crate::dir_guard::scrub_p8_text;
 use crate::grant_ops::consume_grant;
 use crate::local_dispatch::{local_err, local_ok};
 use crate::state::{DaemonData, DaemonState};
+use crate::types::UplinkState;
 
 const MAX_STEP_UP_NOTE_BYTES: usize = 8 * 1024;
 const MAX_RULE_ID_LEN: usize = 128;
@@ -308,6 +309,18 @@ pub(crate) fn handle_local_reload(
     }
     if let Err(err) = state.recompile_floor(None) {
         return local_err(req, "GRDR-DAEM-0006", &scrub_p8_text(&err));
+    }
+    if state
+        .inner
+        .lock()
+        .is_ok_and(|guard| matches!(guard.uplink, UplinkState::LocalOnly))
+    {
+        return local_ok(
+            req,
+            "floor-reloaded",
+            Vec::new(),
+            Some(state.health_summary()),
+        );
     }
     let payload = match crate::uplink::build_checkin_payload(state) {
         Ok(bytes) => bytes,

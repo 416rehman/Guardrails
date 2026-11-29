@@ -237,6 +237,8 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
         .expect("stage trusted grdr-engine test binary");
     let (d1, l1) = test_endpoints(&root, base_id);
 
+    let stderr_log = root.join("daemon1.stderr");
+    std::fs::create_dir_all(&root).expect("create test root");
     let daemon1 = ChildGuard(
         Command::new(&daemon_exe)
             .args(["--profile", "user", "--data-dir"])
@@ -248,13 +250,18 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
             .args(["--engine-bin"])
             .arg(&staged_engine)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::from(
+                std::fs::File::create(&stderr_log).expect("create daemon stderr log"),
+            ))
             .spawn()
             .expect("spawn daemon1 with engine"),
     );
 
     let mut dchan = connect_and_open(&endpoint_to_addr(&d1), EndpointServiceKind::Decide)
-        .expect("connect decide 1");
+        .unwrap_or_else(|err| {
+            let daemon_stderr = std::fs::read_to_string(&stderr_log).unwrap_or_default();
+            panic!("connect decide 1: {err}; daemon stderr: {daemon_stderr}")
+        });
     dchan
         .send_frame(WireFrame::with_payload(
             1,
