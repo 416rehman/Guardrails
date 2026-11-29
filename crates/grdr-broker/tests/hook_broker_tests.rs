@@ -4,7 +4,9 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use grdr_broker::{
     BrokerBrand, CircuitBreakerState, HookBrokerEngine, ProviderCapabilities,
@@ -484,27 +486,84 @@ impl VerdictProvider for PanickingProvider {
     }
 }
 
-struct StallingProvider(ProviderCapabilities);
+const STALL_CEILING: Duration = Duration::from_secs(10);
 
-impl VerdictProvider for StallingProvider {
+struct StallProbe {
+    release: mpsc::Sender<()>,
+    started: mpsc::Receiver<u64>,
+    finished: Arc<AtomicBool>,
+}
+
+struct StalledProvider {
+    caps: ProviderCapabilities,
+    release: Mutex<mpsc::Receiver<()>>,
+    started: mpsc::Sender<u64>,
+    finished: Arc<AtomicBool>,
+}
+
+impl VerdictProvider for StalledProvider {
     fn capabilities(&self) -> &ProviderCapabilities {
-        &self.0
+        &self.caps
     }
 
     fn evaluate(
         &self,
-        _request: &ProviderEvalRequest,
+        request: &ProviderEvalRequest,
     ) -> Result<ProviderVerdictResponse, ProviderEvalError> {
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        self.started.send(request.deadline_ms).ok();
+        let gate = self
+            .release
+            .lock()
+            .map_err(|_| ProviderEvalError::Unavailable("stall gate poisoned".into()))?;
+        gate.recv_timeout(STALL_CEILING).ok();
+        self.finished.store(true, Ordering::Release);
         Ok(ProviderVerdictResponse {
-            provider_id: self.0.provider_id.clone(),
+            provider_id: self.caps.provider_id.clone(),
             verdict: ProviderVerdictKind::Allow,
             reason_code: "late".into(),
             reason: "late".into(),
             rewritten_target: None,
-            latency_ms: 500,
+            latency_ms: 0,
         })
     }
+}
+
+fn stalled_provider(caps: ProviderCapabilities) -> (Arc<dyn VerdictProvider>, StallProbe) {
+    let (release, gate) = mpsc::channel();
+    let (started_tx, started) = mpsc::channel();
+    let finished = Arc::new(AtomicBool::new(false));
+    let provider = StalledProvider {
+        caps,
+        release: Mutex::new(gate),
+        started: started_tx,
+        finished: Arc::clone(&finished),
+    };
+    let probe = StallProbe {
+        release,
+        started,
+        finished,
+    };
+    (Arc::new(provider), probe)
+}
+
+fn assert_returned_at_deadline_not_at_provider(
+    decision: &grdr_broker::FanoutDecision,
+    probe: &StallProbe,
+    provider_id: &str,
+    expected_deadline_ms: u64,
+) {
+    assert_eq!(decision.verdict, ProviderVerdictKind::Deny);
+    assert!(
+        !probe.finished.load(Ordering::Acquire),
+        "broker waited for the stalled provider instead of its deadline"
+    );
+    assert_eq!(
+        probe.started.recv_timeout(STALL_CEILING),
+        Ok(expected_deadline_ms)
+    );
+    let timeout_diag = format!("provider-error:{provider_id}:Timeout");
+    assert!(decision.diagnostics.contains(&timeout_diag));
+    assert!(probe.release.send(()).is_ok());
 }
 
 #[test]
@@ -613,19 +672,17 @@ fn broker_rejects_ssrf_endpoints_short_circuits_core_deny_and_handles_panics_and
     let panic_dec = panic_broker.evaluate_action(&sample_attempt("ls"), Some(&mut engine), 2_000);
     assert_eq!(panic_dec.verdict, ProviderVerdictKind::Deny);
 
-    let stalling: Arc<dyn VerdictProvider> = Arc::new(StallingProvider(caps(
+    let (stalling, stall_probe) = stalled_provider(caps(
         "p.stall",
         ProviderTrustModel::DeterministicRule,
         false,
         ProviderOnFailure::FailClosed,
-    )));
+    ));
     let mut stall_broker =
         HookBrokerEngine::with_deadline(vec![stalling], BrokerBrand::workspace_default(), 40)
             .unwrap();
-    let started = std::time::Instant::now();
     let stall_dec = stall_broker.evaluate_action(&sample_attempt("ls"), Some(&mut engine), 3_000);
-    assert_eq!(stall_dec.verdict, ProviderVerdictKind::Deny);
-    assert!(started.elapsed() < std::time::Duration::from_millis(250));
+    assert_returned_at_deadline_not_at_provider(&stall_dec, &stall_probe, "p.stall", 40);
 }
 
 #[test]
@@ -954,14 +1011,12 @@ capabilities:
         ProviderOnFailure::FailClosed,
     );
     short_caps.timeout_ms = 40;
-    let short_stall: Arc<dyn VerdictProvider> = Arc::new(StallingProvider(short_caps));
+    let (short_stall, short_probe) = stalled_provider(short_caps);
     let mut capped_broker =
         HookBrokerEngine::with_deadline(vec![short_stall], BrokerBrand::workspace_default(), 600)
             .unwrap();
-    let started = std::time::Instant::now();
     let cap_dec = capped_broker.evaluate_action(&sample_attempt("ls"), Some(&mut engine), 10_450);
-    assert_eq!(cap_dec.verdict, ProviderVerdictKind::Deny);
-    assert!(started.elapsed() < std::time::Duration::from_millis(300));
+    assert_returned_at_deadline_not_at_provider(&cap_dec, &short_probe, "p.short-stall", 40);
 
     let quick_prov: Arc<dyn VerdictProvider> = Arc::new(StubProvider {
         caps: caps(
