@@ -6,14 +6,16 @@
 //! CoW snapshot obligation enforcement, and clipboard-write `ui.act` sensing.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use grdr_crypto::{constant_time_eq, domain_hmac_sha256, encode_lower_hex, fill_random};
+use grdr_crypto::{domain_hmac_sha256, encode_lower_hex, fill_random};
 use grdr_model::eval::ObligationKind;
 use grdr_model::{ControlPointCaps, ObligationSupport, SessionLabel, Verdict};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::ProxyError;
+use crate::honeytoken::{HoneytokenMatcher, new_honeytoken_matcher, register_honeytoken};
 
 const DEFAULT_EGRESS_CONTROLS_MANIFEST: &str = include_str!("../manifests/egress_controls.json");
 const MAX_RETAINED_FINDINGS: usize = 1_024;
@@ -55,12 +57,6 @@ pub struct EgressControlsManifest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HoneytokenDescriptor {
-    pub token_id: String,
-    pub hmac_digest: [u8; 32],
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClipboardUiActSignal {
     pub rule_id: String,
     pub binary: String,
@@ -80,9 +76,8 @@ pub struct ProxyRuntimeControls {
     pub replica_state: ReplicaSyncState,
     pub sharded_kill_sessions: BTreeSet<String>,
     pub session_labels: BTreeMap<String, BTreeSet<SessionLabel>>,
-    pub honeytokens: Vec<HoneytokenDescriptor>,
-    pub honeytoken_hmac_domain: String,
-    honeytoken_hmac_key: ZeroizedHmacKey,
+    honeytokens: Arc<HoneytokenMatcher>,
+    clipboard_hmac_key: ZeroizedHmacKey,
     pub production_targets: BTreeSet<String>,
     pub manifest: EgressControlsManifest,
     pub control_point_caps: ControlPointCaps,
@@ -116,16 +111,14 @@ impl ProxyRuntimeControls {
     pub fn try_new(control_point_caps: ControlPointCaps) -> Result<Self, ProxyError> {
         let manifest = EgressControlsManifest::default_embedded()?;
         let mut raw_key = Zeroizing::new([0u8; 32]);
-        fill_random(raw_key.as_mut()).map_err(|e| {
-            ProxyError::Transport(format!("CSPRNG honeytoken key init failed: {e}"))
-        })?;
+        fill_random(raw_key.as_mut())
+            .map_err(|e| ProxyError::Transport(format!("CSPRNG clipboard key init failed: {e}")))?;
         Ok(Self {
             replica_state: ReplicaSyncState::Synchronized,
             sharded_kill_sessions: BTreeSet::new(),
             session_labels: BTreeMap::new(),
-            honeytokens: Vec::new(),
-            honeytoken_hmac_domain: "grdr.decoy.honeytoken.v1".to_string(),
-            honeytoken_hmac_key: ZeroizedHmacKey(raw_key),
+            honeytokens: Arc::new(new_honeytoken_matcher()?),
+            clipboard_hmac_key: ZeroizedHmacKey(raw_key),
             production_targets: BTreeSet::new(),
             manifest,
             control_point_caps,
@@ -186,47 +179,23 @@ impl ProxyRuntimeControls {
         })
     }
 
-    pub fn set_honeytoken_hmac_key(&mut self, key: [u8; 32]) {
-        self.honeytoken_hmac_key = ZeroizedHmacKey(Zeroizing::new(key));
+    pub fn register_honeytoken_plaintext(
+        &mut self,
+        token_id: &str,
+        token_value: &str,
+    ) -> Result<(), ProxyError> {
+        register_honeytoken(Arc::make_mut(&mut self.honeytokens), token_id, token_value)
     }
 
-    pub fn register_honeytoken_plaintext(&mut self, token_id: &str, token_value: &str) {
-        let digest = domain_hmac_sha256(
-            self.honeytoken_hmac_key.0.as_slice(),
-            &self.honeytoken_hmac_domain,
-            token_value.as_bytes(),
-        );
-        self.honeytokens.push(HoneytokenDescriptor {
-            token_id: token_id.to_string(),
-            hmac_digest: digest,
-        });
-    }
-
-    pub fn register_honeytoken_digest(&mut self, token_id: &str, hmac_digest: [u8; 32]) {
-        self.honeytokens.push(HoneytokenDescriptor {
-            token_id: token_id.to_string(),
-            hmac_digest,
-        });
+    /// A cheap snapshot for scanning large payloads without holding the controls lock.
+    #[must_use]
+    pub fn honeytoken_matcher(&self) -> Arc<HoneytokenMatcher> {
+        Arc::clone(&self.honeytokens)
     }
 
     #[must_use]
     pub fn check_honeytokens(&self, text: &str) -> Option<&str> {
-        if self.honeytokens.is_empty() || text.is_empty() {
-            return None;
-        }
-        for candidate in extract_candidate_tokens(text) {
-            let probe = domain_hmac_sha256(
-                self.honeytoken_hmac_key.0.as_slice(),
-                &self.honeytoken_hmac_domain,
-                candidate.as_bytes(),
-            );
-            for decoy in &self.honeytokens {
-                if constant_time_eq(&probe, &decoy.hmac_digest) {
-                    return Some(&decoy.token_id);
-                }
-            }
-        }
-        None
+        self.honeytokens.find_in_text(text)
     }
 
     pub fn add_production_target(&mut self, target: &str) {
@@ -302,7 +271,7 @@ impl ProxyRuntimeControls {
                     continue;
                 }
                 let digest = domain_hmac_sha256(
-                    self.honeytoken_hmac_key.0.as_slice(),
+                    self.clipboard_hmac_key.0.as_slice(),
                     CLIPBOARD_HMAC_DOMAIN,
                     command_or_args.as_bytes(),
                 );
@@ -401,32 +370,4 @@ fn extract_host_from_target(lower: &str) -> &str {
 fn basename_eq(token: &str, expected: &str) -> bool {
     let base = token.rsplit(['/', '\\']).next().unwrap_or(token);
     base == expected
-}
-
-fn extract_candidate_tokens(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| {
-        c.is_whitespace()
-            || matches!(
-                c,
-                '"' | '\''
-                    | ','
-                    | ';'
-                    | '='
-                    | '{'
-                    | '}'
-                    | '['
-                    | ']'
-                    | '<'
-                    | '>'
-                    | '&'
-                    | '('
-                    | ')'
-                    | ':'
-                    | '/'
-                    | '@'
-                    | '?'
-                    | '|'
-            )
-    })
-    .filter(|s| s.len() >= 8)
 }

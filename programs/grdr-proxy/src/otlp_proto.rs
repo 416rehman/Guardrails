@@ -11,11 +11,11 @@ use crate::ProxyError;
 use crate::otlp::{OtlpSignalKind, OtlpWireFormat};
 use crate::otlp_json::decode_otlp_json;
 pub use crate::otlp_redact::{
-    DecodedOtlpSignal, OtlpSecretPatternsManifest, otlp_secret_patterns, redact_otlp_text,
+    DecodedOtlpSignal, OtlpSecretPatternsManifest, redact_otlp_text, try_otlp_secret_patterns,
 };
 use crate::otlp_redact::{
     OtlpExtractAcc, check_otlp_depth, finalize_decoded, matches_any_ci, push_summary,
-    record_attr_for_acc, redact_otlp_attr_key, scrub_wire_bytes_value, try_otlp_secret_patterns,
+    record_attr_for_acc, redact_otlp_attr_key, scrub_wire_bytes_value,
 };
 use crate::otlp_wire::{
     AnyValue, Exemplar, ExportLogsServiceRequest, ExportMetricsServiceRequest,

@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::ProxyError;
+use crate::peer_provenance::PeerProcess;
 use crate::tls_ca_der::{LeafCertSpec, build_ca_cert_der, build_leaf_cert_der};
 use crate::tls_policy::{SwgCoexistenceManifest, host_matches_rule};
 
@@ -29,6 +30,7 @@ pub const EPHEMERAL_LEAF_VALIDITY_SECS: i64 = 24 * 3_600;
 pub const LEAF_CACHE_MAX_ENTRIES: usize = 256;
 pub const PINNING_FAILURE_TTL_SECS: i64 = 24 * 3_600;
 pub const PINNING_CACHE_MAX_ENTRIES: usize = 1_024;
+pub const PINNING_COVERAGE_GAP_RULE: &str = "net.pinning.coverage-gap";
 const CLOCK_SKEW_LEEWAY_SECS: i64 = 60;
 const LEAF_RENEW_SAFETY_SECS: i64 = 300;
 
@@ -69,10 +71,19 @@ pub struct EphemeralMitmCa {
     leaf_cache: Mutex<LeafCacheState>,
 }
 
+type PinningKey = (String, String, u32, u32);
+
+/// Outcome of reporting a client's refusal of the interception leaf.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinningRecord {
+    Recorded,
+    PeerUnattributed,
+}
+
 #[derive(Debug, Default)]
 struct PinningCacheState {
-    failures: BTreeMap<(String, String), i64>,
-    order: VecDeque<(String, String)>,
+    failures: BTreeMap<PinningKey, i64>,
+    order: VecDeque<PinningKey>,
 }
 
 #[derive(Debug, Default)]
@@ -273,13 +284,21 @@ impl EphemeralMitmCa {
 }
 
 impl PinningFailureCache {
-    pub fn record_failure(&self, host: &str, program: &str, now_s: i64) {
-        let key = (
-            host.trim().to_ascii_lowercase(),
-            program.trim().to_ascii_lowercase(),
-        );
+    /// Marks `host` as pinned for one OS process only. A session token can be held by several
+    /// processes, so a refusal by one of them must never switch inspection off for the others;
+    /// a peer the kernel cannot attribute is not recorded.
+    pub fn record_failure(
+        &self,
+        host: &str,
+        program: &str,
+        peer: PeerProcess,
+        now_s: i64,
+    ) -> PinningRecord {
+        let Some(key) = pinning_key(host, program, peer) else {
+            return PinningRecord::PeerUnattributed;
+        };
         let Ok(mut state) = self.state.lock() else {
-            return;
+            return PinningRecord::PeerUnattributed;
         };
         state.order.retain(|existing| existing != &key);
         if !state.failures.contains_key(&key) {
@@ -292,14 +311,14 @@ impl PinningFailureCache {
         }
         state.failures.insert(key.clone(), now_s);
         state.order.push_back(key);
+        PinningRecord::Recorded
     }
 
     #[must_use]
-    pub fn is_degraded(&self, host: &str, program: &str, now_s: i64) -> bool {
-        let key = (
-            host.trim().to_ascii_lowercase(),
-            program.trim().to_ascii_lowercase(),
-        );
+    pub fn is_degraded(&self, host: &str, program: &str, peer: PeerProcess, now_s: i64) -> bool {
+        let Some(key) = pinning_key(host, program, peer) else {
+            return false;
+        };
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
@@ -314,6 +333,18 @@ impl PinningFailureCache {
             false
         }
     }
+}
+
+fn pinning_key(host: &str, program: &str, peer: PeerProcess) -> Option<PinningKey> {
+    let PeerProcess::Attributed { uid, pid } = peer else {
+        return None;
+    };
+    Some((
+        host.trim().to_ascii_lowercase(),
+        program.trim().to_ascii_lowercase(),
+        uid,
+        pid,
+    ))
 }
 
 pub fn build_upstream_verifier(
@@ -534,31 +565,81 @@ mod tests {
         assert!(g2 > g1);
     }
 
+    const PEER_A: PeerProcess = PeerProcess::Attributed {
+        uid: 1000,
+        pid: 4_001,
+    };
+    const PEER_B: PeerProcess = PeerProcess::Attributed {
+        uid: 1000,
+        pid: 4_002,
+    };
+
     #[test]
     fn pinning_failure_cache_dedups_and_bounds_eviction() {
         let cache = PinningFailureCache::default();
         let t0 = 1_760_000_000_i64;
-        assert!(!cache.is_degraded("api.anthropic.com", "claude-code", t0));
-        cache.record_failure("api.anthropic.com", "claude-code", t0);
-        cache.record_failure("api.anthropic.com", "claude-code", t0 + 10);
+        assert!(!cache.is_degraded("api.anthropic.com", "claude-code", PEER_A, t0));
+        assert_eq!(
+            cache.record_failure("api.anthropic.com", "claude-code", PEER_A, t0),
+            PinningRecord::Recorded
+        );
+        cache.record_failure("api.anthropic.com", "claude-code", PEER_A, t0 + 10);
         {
             let guard = cache.state.lock().unwrap();
             assert_eq!(guard.order.len(), 1);
             assert_eq!(guard.failures.len(), 1);
         }
-        assert!(cache.is_degraded("API.Anthropic.com", "Claude-Code", t0 + 3_600));
-        assert!(!cache.is_degraded("api.openai.com", "claude-code", t0 + 3_600));
+        assert!(cache.is_degraded("API.Anthropic.com", "Claude-Code", PEER_A, t0 + 3_600));
+        assert!(!cache.is_degraded("api.openai.com", "claude-code", PEER_A, t0 + 3_600));
         assert!(!cache.is_degraded(
             "api.anthropic.com",
             "claude-code",
+            PEER_A,
             t0 + PINNING_FAILURE_TTL_SECS + 11
         ));
 
         for idx in 0..(PINNING_CACHE_MAX_ENTRIES + 50) {
-            cache.record_failure(&format!("host-{idx}.example"), "agent", t0 + 20_000);
+            cache.record_failure(&format!("host-{idx}.example"), "agent", PEER_A, t0 + 20_000);
         }
         let guard = cache.state.lock().unwrap();
         assert!(guard.failures.len() <= PINNING_CACHE_MAX_ENTRIES);
         assert_eq!(guard.order.len(), guard.failures.len());
+    }
+
+    #[test]
+    fn one_refusing_process_cannot_switch_inspection_off_for_another() {
+        let cache = PinningFailureCache::default();
+        let t0 = 1_760_000_000_i64;
+        cache.record_failure("api.anthropic.com", "claude-code", PEER_A, t0);
+        assert!(cache.is_degraded("api.anthropic.com", "claude-code", PEER_A, t0 + 1));
+        assert!(
+            !cache.is_degraded("api.anthropic.com", "claude-code", PEER_B, t0 + 1),
+            "a second process of the same session must stay inspected"
+        );
+        assert_eq!(
+            cache.record_failure(
+                "api.anthropic.com",
+                "claude-code",
+                PeerProcess::Unattributed,
+                t0
+            ),
+            PinningRecord::PeerUnattributed
+        );
+        assert!(!cache.is_degraded(
+            "api.anthropic.com",
+            "claude-code",
+            PeerProcess::Unattributed,
+            t0 + 1
+        ));
+    }
+
+    #[test]
+    fn ca_name_constraints_exclude_the_amazonaws_com_apex() {
+        let manifest =
+            crate::tls_policy::load_swg_coexistence_manifest(Profile::Protected).unwrap();
+        let subtrees = collect_permitted_dns_subtrees(&manifest).unwrap();
+        assert!(!subtrees.iter().any(|s| s == "amazonaws.com"));
+        assert!(subtrees.contains(&"bedrock-runtime.us-east-1.amazonaws.com".to_owned()));
+        assert!(subtrees.contains(&"api.anthropic.com".to_owned()));
     }
 }

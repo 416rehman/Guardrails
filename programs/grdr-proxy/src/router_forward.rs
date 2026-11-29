@@ -36,7 +36,7 @@ pub(crate) struct PinnedForwardInput {
     pub(crate) method: Method,
     pub(crate) target_url: String,
     pub(crate) inbound_headers: HeaderMap,
-    pub(crate) outbound_body: Vec<u8>,
+    pub(crate) outbound_body: Bytes,
     pub(crate) sigv4: Option<grdr_llm_proto::providers::SigV4Metadata>,
 }
 

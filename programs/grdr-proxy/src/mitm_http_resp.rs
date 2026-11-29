@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! HTTP/1.1 MITM response framing, SSE keepalive/delta enforcement, AWS EventStream inspection,
+//! MITM response framing, SSE keepalive/delta enforcement, AWS EventStream inspection,
 //! and unary JSON decompression + tool_calls enforcement (`B4`).
 
 use std::collections::BTreeSet;
@@ -11,24 +11,29 @@ use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Response, StatusCode};
 use http_body_util::BodyExt;
 use hyper::body::{Frame, Incoming};
-use tokio::sync::mpsc;
+
 use tokio::time::timeout;
 
 use grdr_llm_proto::bedrock_stream::decode_aws_eventstream_frames;
-use grdr_llm_proto::compression::{ContentEncodingKind, decompress_bounded};
+use grdr_llm_proto::compression::ContentEncodingKind;
 use grdr_llm_proto::stream::LlmStreamInspector;
 use grdr_llm_proto::strict_json::{MAX_JSON_DEPTH, MAX_SSE_EVENT_BYTES, parse_strict_json_bytes};
 
-use crate::h2_wire::is_this_session_cut;
-use crate::mitm_http::{MitmBoxBody, mitm_denial_response, read_bounded_incoming};
+use crate::mitm_body::{
+    BufferedBody, Direction, buffer_failure_response, decode_charged, read_bounded_incoming,
+};
+use crate::mitm_budget::SessionBudget;
+use crate::mitm_delivery::{DeadlineStart, DeliveryWatch, charged_body};
+use crate::mitm_http::is_this_session_cut;
+use crate::mitm_http::{MitmBoxBody, mitm_denial_response};
+use crate::mitm_stream_out::{StreamCharge, StreamOut};
 use crate::router::{MAX_UPSTREAM_RESPONSE_BYTES, ProxyGatewayState};
 use crate::streaming::{
     DEFAULT_SSE_KEEPALIVE_INTERVAL, MAX_SSE_FRAME_BUFFER_BYTES, find_sse_event_boundary,
 };
 use crate::streaming_policy::{
-    MAX_DECOMPRESSION_RATIO, collect_json_tool_names, enforce_sse_deltas,
-    enforce_streamed_tool_calls, enforce_uncompressed_unary_json, first_non_ascii_ws_byte,
-    is_json_leading_byte,
+    collect_json_tool_names, enforce_sse_deltas, enforce_streamed_tool_calls,
+    enforce_uncompressed_unary_json, first_non_ascii_ws_byte, is_json_leading_byte,
 };
 use crate::{ProxyDecisionClient, ProxyError};
 
@@ -41,6 +46,8 @@ pub(crate) struct MitmUnaryRespInput {
     pub(crate) resp_headers: HeaderMap,
     pub(crate) encodings: Vec<ContentEncodingKind>,
     pub(crate) incoming: Incoming,
+    pub(crate) budget: SessionBudget,
+    pub(crate) delivery: DeliveryWatch,
 }
 
 pub(crate) enum MitmStreamFlavor {
@@ -60,7 +67,7 @@ pub(crate) enum MitmStreamFlavor {
     },
 }
 
-pub(crate) async fn inspect_and_forward_unary_h1_response<C: ProxyDecisionClient + 'static>(
+pub(crate) async fn inspect_and_forward_unary_response<C: ProxyDecisionClient + 'static>(
     state: Arc<ProxyGatewayState<C>>,
     input: MitmUnaryRespInput,
 ) -> Response<MitmBoxBody> {
@@ -71,28 +78,26 @@ pub(crate) async fn inspect_and_forward_unary_h1_response<C: ProxyDecisionClient
         mut resp_headers,
         encodings,
         incoming,
+        budget,
+        delivery,
     } = input;
-    let raw = match read_bounded_incoming(incoming, MAX_UPSTREAM_RESPONSE_BYTES).await {
+    let buffered = match read_bounded_incoming(incoming, MAX_UPSTREAM_RESPONSE_BYTES, &budget).await
+    {
         Ok(b) => b,
-        Err(err) => return mitm_denial_response(&err),
+        Err(err) => return buffer_failure_response(err, Direction::Response),
     };
-    let decoded = if encodings.is_empty() {
-        raw
+    let buffered = if encodings.is_empty() {
+        buffered
     } else {
-        match decompress_bounded(
-            &raw,
-            &encodings,
-            MAX_UPSTREAM_RESPONSE_BYTES,
-            MAX_DECOMPRESSION_RATIO,
-        ) {
+        match decode_charged(buffered, encodings, MAX_UPSTREAM_RESPONSE_BYTES, &budget).await {
             Ok(b) => b,
-            Err(err) => {
-                return mitm_denial_response(&ProxyError::Sr39Rejected(format!(
-                    "compressed upstream MITM response rejected: {err}"
-                )));
-            }
+            Err(err) => return buffer_failure_response(err, Direction::Response),
         }
     };
+    let BufferedBody {
+        bytes: decoded,
+        reservation,
+    } = buffered;
     let ct_json = resp_headers
         .get("content-type")
         .and_then(|v| v.to_str().ok())
@@ -115,13 +120,19 @@ pub(crate) async fn inspect_and_forward_unary_h1_response<C: ProxyDecisionClient
     if let Ok(cl_hv) = HeaderValue::from_str(&decoded.len().to_string()) {
         resp_headers.insert(HeaderName::from_static("content-length"), cl_hv);
     }
-    let body = http_body_util::Full::new(Bytes::from(decoded))
-        .map_err(|never| -> ProxyError { match never {} })
-        .boxed();
-    build_h1_outbound_response(status, &resp_headers, body, true)
+    let config = budget.config();
+    let body = charged_body(
+        decoded,
+        reservation,
+        config.delivery_slice_bytes,
+        config.response_delivery_deadline,
+        DeadlineStart::Now,
+        &delivery,
+    );
+    build_outbound_response(status, &resp_headers, body, true)
 }
 
-pub(crate) fn build_h1_outbound_response(
+pub(crate) fn build_outbound_response(
     status: StatusCode,
     resp_headers: &HeaderMap,
     body: MitmBoxBody,
@@ -142,19 +153,20 @@ pub(crate) fn build_h1_outbound_response(
     out
 }
 
-pub(crate) async fn pump_h1_response_frames<C: ProxyDecisionClient + 'static>(
+pub(crate) async fn pump_response_frames<C: ProxyDecisionClient + 'static>(
     mut body: Incoming,
     mut flavor: MitmStreamFlavor,
     state: Arc<ProxyGatewayState<C>>,
     session_id: String,
     route_id: String,
-    tx: mpsc::Sender<Result<Frame<Bytes>, ProxyError>>,
+    out: StreamOut,
+    charge: StreamCharge,
 ) {
     let mut cut_rx = state.cut_watch.subscribe();
     let mut sent = 0usize;
     loop {
         if is_this_session_cut(&state, &session_id).await {
-            if tx
+            if out
                 .send(Err(ProxyError::SessionEgressCut(session_id)))
                 .await
                 .is_err()
@@ -164,9 +176,10 @@ pub(crate) async fn pump_h1_response_frames<C: ProxyDecisionClient + 'static>(
             break;
         }
         let next_step = tokio::select! {
+            () = out.closed() => break,
             changed = cut_rx.changed() => {
                 if changed.is_err() || is_this_session_cut(&state, &session_id).await {
-                    if tx.send(Err(ProxyError::SessionEgressCut(session_id))).await.is_err() {
+                    if out.send(Err(ProxyError::SessionEgressCut(session_id))).await.is_err() {
                         tracing::debug!("downstream closed during egress cut");
                     }
                     break;
@@ -180,17 +193,17 @@ pub(crate) async fn pump_h1_response_frames<C: ProxyDecisionClient + 'static>(
                         let ping = Bytes::from_static(b": keepalive\n\n");
                         sent = sent.saturating_add(ping.len());
                         if sent > MAX_UPSTREAM_RESPONSE_BYTES {
-                            if tx.send(Err(ProxyError::Sr39Rejected("stream keepalive exceeded max bytes".into()))).await.is_err() {
+                            if out.send(Err(ProxyError::Sr39Rejected("stream keepalive exceeded max bytes".into()))).await.is_err() {
                                 tracing::debug!("downstream closed on keepalive limit");
                             }
                             break;
                         }
-                        if tx.send(Ok(Frame::data(ping))).await.is_err() {
+                        if out.send(Ok(Frame::data(ping))).await.is_err() {
                             break;
                         }
                         continue;
                     }
-                    if tx
+                    if out
                         .send(Err(ProxyError::Transport(
                             "upstream MITM response idle timeout".into(),
                         )))
@@ -206,7 +219,7 @@ pub(crate) async fn pump_h1_response_frames<C: ProxyDecisionClient + 'static>(
         let frame = match next_step {
             Some(Ok(frame)) => frame,
             Some(Err(err)) => {
-                if tx
+                if out
                     .send(Err(ProxyError::Transport(format!(
                         "upstream MITM frame read error: {err}"
                     ))))
@@ -220,13 +233,13 @@ pub(crate) async fn pump_h1_response_frames<C: ProxyDecisionClient + 'static>(
             None => {
                 match finish_mitm_eof(&mut flavor, &state, &session_id, &route_id).await {
                     Ok(Some(tail_bytes)) => {
-                        if tx.send(Ok(Frame::data(tail_bytes))).await.is_err() {
+                        if out.send(Ok(Frame::data(tail_bytes))).await.is_err() {
                             tracing::debug!("downstream closed on trailing SSE bytes");
                         }
                     }
                     Ok(None) => {}
                     Err(err) => {
-                        if tx.send(Err(err)).await.is_err() {
+                        if out.send(Err(err)).await.is_err() {
                             tracing::debug!("downstream closed on EOF inspection denial");
                         }
                     }
@@ -237,7 +250,7 @@ pub(crate) async fn pump_h1_response_frames<C: ProxyDecisionClient + 'static>(
         if let Some(chunk) = frame.data_ref() {
             sent = sent.saturating_add(chunk.len());
             if sent > MAX_UPSTREAM_RESPONSE_BYTES {
-                if tx
+                if out
                     .send(Err(ProxyError::Sr39Rejected(
                         "MITM response stream exceeded byte limit".into(),
                     )))
@@ -254,24 +267,23 @@ pub(crate) async fn pump_h1_response_frames<C: ProxyDecisionClient + 'static>(
                 &state,
                 &session_id,
                 &route_id,
+                &charge,
             )
             .await
             {
                 Ok(out_frames) => {
-                    for out in out_frames {
-                        if tx.send(Ok(out)).await.is_err() {
-                            return;
-                        }
+                    if out.send_batch(out_frames).await.is_err() {
+                        return;
                     }
                 }
                 Err(err) => {
-                    if tx.send(Err(err)).await.is_err() {
+                    if out.send(Err(err)).await.is_err() {
                         tracing::debug!("downstream closed on stream policy abort");
                     }
                     break;
                 }
             }
-        } else if tx.send(Ok(frame)).await.is_err() {
+        } else if out.send(Ok(frame)).await.is_err() {
             break;
         }
     }
@@ -347,11 +359,12 @@ async fn inspect_and_collect_mitm_frames<C: ProxyDecisionClient + 'static>(
     state: &Arc<ProxyGatewayState<C>>,
     session_id: &str,
     route_id: &str,
+    charge: &StreamCharge,
 ) -> Result<Vec<Frame<Bytes>>, ProxyError> {
     match flavor {
         MitmStreamFlavor::Plain => Ok(vec![Frame::data(chunk.clone())]),
         MitmStreamFlavor::SniffPlain { ws_buf } => {
-            ws_buf.extend_from_slice(chunk);
+            charge.extend(ws_buf, chunk, MAX_UPSTREAM_RESPONSE_BYTES)?;
             let Some(first_byte) = first_non_ascii_ws_byte(ws_buf) else {
                 return Ok(Vec::new());
             };
@@ -365,7 +378,7 @@ async fn inspect_and_collect_mitm_frames<C: ProxyDecisionClient + 'static>(
             }
         }
         MitmStreamFlavor::BufferedUnaryJson { body_buf } => {
-            body_buf.extend_from_slice(chunk);
+            charge.extend(body_buf, chunk, MAX_UPSTREAM_RESPONSE_BYTES)?;
             Ok(Vec::new())
         }
         MitmStreamFlavor::Sse {
@@ -381,7 +394,7 @@ async fn inspect_and_collect_mitm_frames<C: ProxyDecisionClient + 'static>(
                     "GRDR-PROXY-0006: MITM SSE frame exceeded 2 MiB buffer bound".into(),
                 ));
             }
-            raw_event_buf.extend_from_slice(chunk);
+            charge.extend(raw_event_buf, chunk, MAX_SSE_FRAME_BUFFER_BYTES)?;
             let mut ready = Vec::new();
             while let Some(end_idx) = find_sse_event_boundary(raw_event_buf) {
                 let event_bytes: Vec<u8> = raw_event_buf.drain(..end_idx).collect();
@@ -414,7 +427,7 @@ async fn inspect_and_collect_mitm_frames<C: ProxyDecisionClient + 'static>(
             {
                 return Err(ProxyError::Sr39Rejected("EventStream overflow".into()));
             }
-            buf.extend_from_slice(chunk);
+            charge.extend(buf, chunk, MAX_AWS_BUFFER_BYTES)?;
             let (frames, consumed) = decode_aws_eventstream_frames(buf, MAX_AWS_BUFFER_BYTES)
                 .map_err(|e| ProxyError::Sr39Rejected(e.to_string()))?;
             if consumed == 0 {

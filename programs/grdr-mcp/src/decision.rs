@@ -106,7 +106,11 @@ pub async fn mediate_mcp_request_with_controls<S: AsyncDecisionSource>(
         req.arguments
     );
     if let Some(ctrl) = controls {
-        if let Some(decoy_id) = ctrl.check_honeytokens(&arg_text) {
+        let decoy_hit = ctrl
+            .check_honeytokens(&arg_text)
+            .or_else(|| ctrl.check_honeytokens_in_target(req.target_hint.as_deref().unwrap_or("")))
+            .or_else(|| ctrl.check_honeytokens_in_value(&req.arguments));
+        if let Some(decoy_id) = decoy_hit {
             let receipt = synthetic_floor_receipt(
                 &attempt,
                 Verdict::Deny,

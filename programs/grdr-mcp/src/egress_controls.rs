@@ -5,16 +5,20 @@
 //! production target identification (`A5`), and clipboard-write `ui.act` sensing (`G3`).
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
-use grdr_crypto::{constant_time_eq, domain_hmac_sha256, encode_lower_hex, fill_random};
+use grdr_crypto::{domain_hmac_sha256, encode_lower_hex, fill_random};
+use grdr_llm_proto::decoy_registry::{DecoyDigest, DecoyRegistry};
 use grdr_model::eval::ObligationKind;
 use grdr_model::{ControlPointCaps, ObligationSupport, Verdict};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use zeroize::Zeroizing;
 
 use crate::McpBrokerError;
 
 const DEFAULT_MCP_EGRESS_MANIFEST: &str = include_str!("../manifests/egress_controls.json");
+const HONEYTOKEN_HMAC_DOMAIN: &str = "grdr.mcp.decoy.honeytoken.v1";
 const CLIPBOARD_HMAC_DOMAIN: &str = "grdr.mcp.clipboard.ui_act.v1";
 
 #[derive(Clone)]
@@ -53,17 +57,10 @@ pub struct ClipboardUiActSignal {
     pub target: String,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-pub struct HoneytokenDescriptor {
-    pub token_id: String,
-    pub hmac_digest: [u8; 32],
-}
-
 #[derive(Debug, Clone)]
 pub struct McpRuntimeControls {
-    honeytokens: Vec<HoneytokenDescriptor>,
-    hmac_domain: String,
-    hmac_key: ZeroizedHmacKey,
+    honeytokens: DecoyRegistry,
+    clipboard_hmac_key: ZeroizedHmacKey,
     production_targets: BTreeSet<String>,
     manifest: McpEgressControlsManifest,
     pub control_point_caps: ControlPointCaps,
@@ -72,15 +69,6 @@ pub struct McpRuntimeControls {
 impl std::fmt::Debug for ZeroizedHmacKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("[REDACTED_HMAC_KEY]")
-    }
-}
-
-impl std::fmt::Debug for HoneytokenDescriptor {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HoneytokenDescriptor")
-            .field("token_id", &self.token_id)
-            .field("hmac_digest", &"[HMAC_DIGEST]")
-            .finish()
     }
 }
 
@@ -98,6 +86,19 @@ impl McpEgressControlsManifest {
     }
 }
 
+fn new_decoy_registry() -> Result<DecoyRegistry, McpBrokerError> {
+    let mut key = Zeroizing::new([0u8; 32]);
+    fill_random(key.as_mut())
+        .map_err(|e| McpBrokerError::Transport(format!("CSPRNG MCP decoy key init failed: {e}")))?;
+    let mut seed = [0u8; 8];
+    fill_random(&mut seed).map_err(|e| {
+        McpBrokerError::Transport(format!("CSPRNG MCP fingerprint init failed: {e}"))
+    })?;
+    let digest: DecoyDigest =
+        Arc::new(move |value| domain_hmac_sha256(key.as_slice(), HONEYTOKEN_HMAC_DOMAIN, value));
+    Ok(DecoyRegistry::new(u64::from_le_bytes(seed), digest))
+}
+
 impl McpRuntimeControls {
     pub fn try_new(control_point_caps: ControlPointCaps) -> Result<Self, McpBrokerError> {
         let manifest = McpEgressControlsManifest::default_embedded()?;
@@ -105,46 +106,45 @@ impl McpRuntimeControls {
         fill_random(raw_key.as_mut()).map_err(|e| {
             McpBrokerError::Transport(format!("CSPRNG MCP hmac key init failed: {e}"))
         })?;
+        let honeytokens = new_decoy_registry()?;
         Ok(Self {
-            honeytokens: Vec::new(),
-            hmac_domain: "grdr.mcp.decoy.honeytoken.v1".into(),
-            hmac_key: ZeroizedHmacKey(raw_key),
+            honeytokens,
+            clipboard_hmac_key: ZeroizedHmacKey(raw_key),
             production_targets: BTreeSet::new(),
             manifest,
             control_point_caps,
         })
     }
 
-    pub fn register_honeytoken_plaintext(&mut self, token_id: &str, token_value: &str) {
-        let digest = domain_hmac_sha256(
-            self.hmac_key.0.as_slice(),
-            &self.hmac_domain,
-            token_value.as_bytes(),
-        );
-        self.honeytokens.push(HoneytokenDescriptor {
-            token_id: token_id.to_owned(),
-            hmac_digest: digest,
-        });
+    pub fn register_honeytoken_plaintext(
+        &mut self,
+        token_id: &str,
+        token_value: &str,
+    ) -> Result<(), McpBrokerError> {
+        self.honeytokens
+            .register(token_id, token_value)
+            .map_err(|err| {
+                McpBrokerError::FailClosed(format!("decoy honeytoken `{token_id}`: {err}"))
+            })
     }
 
+    /// Finds a registered decoy anywhere in `text`, whatever characters surround it.
     #[must_use]
     pub fn check_honeytokens(&self, text: &str) -> Option<&str> {
-        if self.honeytokens.is_empty() || text.is_empty() {
-            return None;
-        }
-        for candidate in extract_candidate_tokens(text) {
-            let probe = domain_hmac_sha256(
-                self.hmac_key.0.as_slice(),
-                &self.hmac_domain,
-                candidate.as_bytes(),
-            );
-            for decoy in &self.honeytokens {
-                if constant_time_eq(&probe, &decoy.hmac_digest) {
-                    return Some(&decoy.token_id);
-                }
-            }
-        }
-        None
+        self.honeytokens.find_in_text(text)
+    }
+
+    /// Finds a registered decoy in a URL-like text, as written and percent-decoded.
+    #[must_use]
+    pub fn check_honeytokens_in_target(&self, target: &str) -> Option<&str> {
+        self.honeytokens.find_in_uri(target)
+    }
+
+    /// Finds a registered decoy in tool arguments: in every JSON string with its escapes
+    /// resolved, and in the serialised form.
+    #[must_use]
+    pub fn check_honeytokens_in_value(&self, value: &Value) -> Option<&str> {
+        self.honeytokens.find_in_value(value)
     }
 
     pub fn add_production_target(&mut self, target: &str) {
@@ -220,7 +220,7 @@ impl McpRuntimeControls {
                     continue;
                 }
                 let digest = domain_hmac_sha256(
-                    self.hmac_key.0.as_slice(),
+                    self.clipboard_hmac_key.0.as_slice(),
                     CLIPBOARD_HMAC_DOMAIN,
                     command_or_args.as_bytes(),
                 );
@@ -285,32 +285,4 @@ fn extract_host_from_target(lower: &str) -> &str {
 fn basename_eq(token: &str, expected: &str) -> bool {
     let base = token.rsplit(['/', '\\']).next().unwrap_or(token);
     base == expected
-}
-
-fn extract_candidate_tokens(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| {
-        c.is_whitespace()
-            || matches!(
-                c,
-                '"' | '\''
-                    | ','
-                    | ';'
-                    | '='
-                    | '{'
-                    | '}'
-                    | '['
-                    | ']'
-                    | '<'
-                    | '>'
-                    | '&'
-                    | '('
-                    | ')'
-                    | ':'
-                    | '/'
-                    | '@'
-                    | '?'
-                    | '|'
-            )
-    })
-    .filter(|s| s.len() >= 8)
 }

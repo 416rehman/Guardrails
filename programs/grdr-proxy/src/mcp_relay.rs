@@ -44,7 +44,7 @@ struct McpUpstreamRequest {
     method: Method,
     target_url: String,
     inbound_headers: HeaderMap,
-    body: Vec<u8>,
+    body: Bytes,
     parsed_req: Option<McpRequest>,
     sigv4: Option<SigV4Metadata>,
 }

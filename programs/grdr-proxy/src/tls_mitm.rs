@@ -21,12 +21,14 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
-use crate::h2_mitm::serve_http2_mitm;
+use crate::cred_inject::resolve_tcp_loopback_provenance;
+use crate::mitm_h2::serve_http2_mitm;
 use crate::mitm_http::serve_http1_mitm;
 use crate::router::ProxyGatewayState;
 use crate::sr39::SessionRegistration;
 use crate::tls_ca::{
-    EphemeralMitmCa, build_upstream_client_config_with_verifier, build_upstream_verifier,
+    EphemeralMitmCa, PINNING_COVERAGE_GAP_RULE, PinningRecord,
+    build_upstream_client_config_with_verifier, build_upstream_verifier,
 };
 use crate::{ProxyDecisionClient, ProxyError};
 
@@ -149,6 +151,7 @@ pub async fn run_selective_tls_mitm<C: ProxyDecisionClient + 'static>(
     mitm_ca: Arc<EphemeralMitmCa>,
     state: Arc<ProxyGatewayState<C>>,
 ) -> Result<(), ProxyError> {
+    let peer = resolve_tcp_loopback_provenance(&client).process();
     let connect_host = target.host;
     let connect_port = target.port;
     let client_alpn = target.client_alpn;
@@ -226,13 +229,29 @@ pub async fn run_selective_tls_mitm<C: ProxyDecisionClient + 'static>(
         Ok(Ok(stream)) => stream,
         Ok(Err(err)) => {
             if is_tls_cert_rejection_alert(&err) {
-                state
-                    .pinning_cache
-                    .record_failure(connect_host, &reg.caller_program, now_s);
+                let title = match state.pinning_cache.record_failure(
+                    connect_host,
+                    &reg.caller_program,
+                    peer,
+                    now_s,
+                ) {
+                    PinningRecord::Recorded => {
+                        "TLS inspection lost: client refused the interception certificate; host passes through for this process for 24 hours"
+                    }
+                    PinningRecord::PeerUnattributed => {
+                        "TLS inspection lost: client refused the interception certificate and its process could not be attributed, so the host stays inspected and the client fails"
+                    }
+                };
+                state.controls.lock().await.record_finding(
+                    PINNING_COVERAGE_GAP_RULE,
+                    &reg.session_id,
+                    title,
+                    connect_host,
+                );
                 tracing::warn!(
                     host = connect_host,
                     program = %reg.caller_program,
-                    "downstream TLS client sent cert rejection alert; recorded 24h pinning failure: {err}"
+                    "downstream TLS client sent cert rejection alert: {err}"
                 );
             }
             return Err(ProxyError::Transport(format!(

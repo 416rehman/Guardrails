@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use jiff::Timestamp;
 use uuid::Uuid;
@@ -25,16 +26,16 @@ use grdr_strings::sanitize_untrusted_text;
 
 use crate::cred_inject::PeerSocketProvenance;
 use crate::egress_controls::ClipboardUiActSignal;
+use crate::honeytoken::{DecoyScanInput, find_decoy_off_runtime};
 use crate::router::{MAX_PROXY_BODY_BYTES, ProxyGatewayState};
 use crate::router_http::{ProxyAttemptInput, build_proxy_attempt, copy_safe_outbound_headers};
 use crate::sr39::{EgressState, SessionRegistration};
-use crate::streaming_policy::inspect_and_decompress_request;
 use crate::tls_mitm::TlsRevocationStatus;
 use crate::{ProxyDecisionClient, ProxyError};
 
 pub(crate) struct MitmPolicyOutcome {
     pub(crate) outbound_headers: HeaderMap,
-    pub(crate) outbound_body: Vec<u8>,
+    pub(crate) outbound_body: Bytes,
     pub(crate) provider_id: String,
     pub(crate) route_id: String,
 }
@@ -46,7 +47,7 @@ pub(crate) struct MitmEvalRequest<'a> {
     pub(crate) method: &'a str,
     pub(crate) path_and_query: &'a str,
     pub(crate) inbound_headers: &'a HeaderMap,
-    pub(crate) raw_body: &'a [u8],
+    pub(crate) decoded_body: Bytes,
     pub(crate) revocation: TlsRevocationStatus,
     pub(crate) peer_provenance: PeerSocketProvenance,
 }
@@ -57,7 +58,7 @@ pub(crate) struct ContentTaintCheck<'a> {
     pub(crate) method: &'a str,
     pub(crate) path_and_query: &'a str,
     pub(crate) headers: &'a HeaderMap,
-    pub(crate) decoded_body: &'a [u8],
+    pub(crate) decoded_body: &'a Bytes,
     pub(crate) now: &'a Timestamp,
 }
 
@@ -72,7 +73,7 @@ pub(crate) async fn evaluate_and_prepare_mitm_request<C: ProxyDecisionClient + '
         method,
         path_and_query,
         inbound_headers,
-        raw_body,
+        decoded_body,
         revocation,
         peer_provenance,
     } = req;
@@ -97,7 +98,6 @@ pub(crate) async fn evaluate_and_prepare_mitm_request<C: ProxyDecisionClient + '
         return Err(ProxyError::SessionEgressCut(live_reg.session_id));
     }
 
-    let decoded_body = inspect_and_decompress_request(inbound_headers, raw_body)?;
     let now = SystemClock::new()
         .now_wall()
         .map_err(|e| ProxyError::Transport(format!("clock unavailable: {e}")))?;
@@ -344,13 +344,19 @@ pub(crate) async fn run_content_and_taint_checks<C: ProxyDecisionClient + 'stati
             header_text.push('\n');
         }
     }
-    let body_str = std::str::from_utf8(decoded_body).unwrap_or("");
-    let decoy_hit: Option<String> = {
-        let ctrl = state.controls.lock().await;
-        ctrl.check_honeytokens(&header_text)
-            .or_else(|| ctrl.check_honeytokens(body_str))
-            .map(str::to_string)
-    };
+    let body_text = String::from_utf8_lossy(decoded_body);
+    let body_str = body_text.as_ref();
+    let matcher = state.controls.lock().await.honeytoken_matcher();
+    let decoy_hit = find_decoy_off_runtime(
+        matcher,
+        DecoyScanInput {
+            headers: header_text,
+            target: path_and_query.to_owned(),
+            payload: decoded_body.clone(),
+        },
+        &state.mitm_body_budget,
+    )
+    .await?;
     if let Some(token_id) = decoy_hit {
         return Err(ProxyError::PolicyDenied(format!(
             "GRDR-PROXY-0003: decoy honeytoken `{token_id}` detected in plaintext egress"
@@ -542,6 +548,151 @@ mod tests {
             verify_host_consistency("api.anthropic.com", 443, &dup, &uri).is_err(),
             "duplicate Host header must be rejected to prevent request smuggling"
         );
+    }
+
+    const DECOY: &str = "grdr-decoy/Zm9v+YmFy==.tail";
+
+    async fn decoy_check(body: &[u8]) -> Result<(), ProxyError> {
+        decoy_check_at("/v1/messages", body).await
+    }
+
+    async fn decoy_check_at(target: &str, body: &[u8]) -> Result<(), ProxyError> {
+        let body = Bytes::copy_from_slice(body);
+        let state = Arc::new(
+            ProxyGatewayState::new(AllowDecisionClient, 18080, EgressGuardConfig::default())
+                .unwrap(),
+        );
+        state
+            .controls
+            .lock()
+            .await
+            .register_honeytoken_plaintext("decoy-1", DECOY)
+            .unwrap();
+        let reg = SessionRegistration {
+            session_id: "sess-binary".into(),
+            spiffe_id: "spiffe://guardrails.local/agent/sess-binary".into(),
+            device_id: "dev-1".into(),
+            agent_name: "claude-code".into(),
+            caller_program: "claude-code".into(),
+            instance_token: crate::sr39::InstanceTokenRegistry::issue_token().unwrap(),
+            egress: EgressState::Active,
+            attribution_grade: 4,
+            has_session_container: true,
+            containment: grdr_identity::ContainmentStatus::Contained,
+            lifecycle: grdr_identity::AgentLifecycle::Active,
+            expected_phantom_tokens: Default::default(),
+            routes: Default::default(),
+        };
+        let now = Timestamp::now();
+        run_content_and_taint_checks(
+            &state,
+            ContentTaintCheck {
+                reg: &reg,
+                connect_host: "api.anthropic.com",
+                method: "POST",
+                path_and_query: target,
+                headers: &HeaderMap::new(),
+                decoded_body: &body,
+                now: &now,
+            },
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn honeytoken_is_detected_whatever_surrounds_or_encodes_it() {
+        let mut binary = vec![0xff, 0xfe, 0x00];
+        binary.extend_from_slice(format!(" {DECOY} ").as_bytes());
+        binary.extend_from_slice(&[0xc3, 0x28]);
+        let escaped_slash = DECOY.replace('/', "\\/");
+        let shapes: Vec<(&str, Vec<u8>)> = vec![
+            ("binary body", binary),
+            (
+                "key=value then JSON newline escape",
+                format!(r#"{{"env":"KEY={DECOY}\nNEXT=1"}}"#).into_bytes(),
+            ),
+            (
+                "wrapped in escaped quotes",
+                format!(r#"{{"cmd":"echo \"{DECOY}\""}}"#).into_bytes(),
+            ),
+            (
+                "followed by a full stop",
+                format!(r#"{{"note":"leaked {DECOY}."}}"#).into_bytes(),
+            ),
+            (
+                "solidus written as a JSON escape",
+                format!(r#"{{"note":"{escaped_slash}"}}"#).into_bytes(),
+            ),
+            (
+                "shadowed by a duplicate key",
+                format!(r#"{{"a":"{escaped_slash}","a":"x"}}"#).into_bytes(),
+            ),
+            (
+                "glued to neighbouring letters",
+                format!("xx{DECOY}yy").into_bytes(),
+            ),
+            (
+                "decoy used as a JSON object key",
+                format!(r#"{{"{escaped_slash}":1}}"#).into_bytes(),
+            ),
+        ];
+        for (name, body) in shapes {
+            let err = decoy_check(&body)
+                .await
+                .expect_err(&format!("{name}: decoy must be blocked"));
+            assert!(
+                err.to_string().contains("decoy honeytoken `decoy-1`"),
+                "{name}: {err}"
+            );
+        }
+    }
+    #[tokio::test]
+    async fn honeytoken_in_the_request_target_is_blocked() {
+        let encoded = DECOY
+            .replace('/', "%2F")
+            .replace('+', "%2B")
+            .replace('=', "%3D");
+        for (name, target) in [
+            (
+                "query key as written",
+                format!("/v1beta/models/m:generate?key={DECOY}"),
+            ),
+            (
+                "query key percent-encoded",
+                format!("/v1beta/models/m:generate?key={encoded}"),
+            ),
+            (
+                "presigned credential parameter",
+                format!("/bucket/object?X-Amz-Credential={encoded}&X-Amz-Signature=00"),
+            ),
+            ("path segment", format!("/v1/{encoded}/messages")),
+            (
+                "lower-case escapes",
+                format!("/q?k={}", DECOY.replace('/', "%2f")),
+            ),
+        ] {
+            let err = decoy_check_at(&target, b"{}")
+                .await
+                .expect_err(&format!("{name}: decoy must be blocked"));
+            assert!(
+                err.to_string().contains("decoy honeytoken `decoy-1`"),
+                "{name}: {err}"
+            );
+        }
+        decoy_check_at("/v1beta/models/m:generate?key=other&alt=sse", b"{}")
+            .await
+            .expect("a target without the decoy passes");
+    }
+
+    #[tokio::test]
+    async fn honeytoken_check_passes_payloads_without_the_decoy() {
+        for body in [
+            &br#"{"note":"grdr-decoy/Zm9v+YmFy==.tai"}"#[..],
+            b"plain text without the credential",
+            b"",
+        ] {
+            decoy_check(body).await.expect("no decoy, no block");
+        }
     }
 
     #[tokio::test]

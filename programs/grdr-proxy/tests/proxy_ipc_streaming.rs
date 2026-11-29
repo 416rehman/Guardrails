@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+#[allow(dead_code, reason = "helpers are shared by several test binaries")]
+mod common;
+
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -24,7 +27,7 @@ use grdr_model::{ActionAttempt, ActionClass, ControlPoint, Verdict};
 use grdr_proxy::control_ipc_server::{bind_local_control_endpoint, serve_local_control_once};
 use grdr_proxy::egress::{EgressGuardConfig, LoopbackUpstreamPolicy};
 use grdr_proxy::local_control::{
-    ControlCredentialSpec, ControlRouteSpec, ControlSessionSpec, ProxyControlUpdate,
+    ControlCredentialSpec, ControlReply, ControlRouteSpec, ControlSessionSpec, ProxyControlUpdate,
 };
 use grdr_proxy::otlp::{OtlpCollectorConfig, OtlpUpstreamShipper};
 use grdr_proxy::router::{ProxyGatewayState, build_proxy_router};
@@ -32,7 +35,7 @@ use grdr_proxy::sr39::InstanceTokenRegistry;
 use grdr_proxy::streaming::stream_upstream_response_with_options;
 use grdr_proxy::tls_policy::{
     CallerClass, EchPolicy, LocalCaTrust, MitmBypassReason, MitmDenyReason, MitmRoutingDecision,
-    PinningHealth, SelectiveMitmInput, SwgOverrideMode, detect_enterprise_swg,
+    PinningHealth, SelectiveMitmInput, SessionContainer, SwgOverrideMode, detect_enterprise_swg,
     evaluate_selective_mitm_policy, load_swg_coexistence_manifest, peek_tls_client_hello,
 };
 use grdr_proxy::tunnel::handle_tunnel_connection;
@@ -46,6 +49,7 @@ use grdr_wire::floor_bin::{
 use grdr_wire::frame::{IPC_WIRE_VERSION, WireFrame, WirePayload, embedded_max_frame_bytes};
 use grdr_wire::messages::{
     ChannelProfileKind, EndpointServiceKind, HelloFrame, LocalCommandKind, LocalRequestFrame,
+    LocalResponseFrame,
 };
 use grdr_wire::peer_auth::Profile;
 use url::Url;
@@ -96,62 +100,6 @@ fn test_state_dir(tag: &str) -> std::path::PathBuf {
         let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     }
     dir
-}
-
-fn build_gzip_zeros(count: usize) -> Vec<u8> {
-    let mut deflate = Vec::new();
-    let mut bits: u32 = 0;
-    let mut bit_len: u8 = 0;
-    let push_bits = |val: u32, width: u8, b: &mut u32, bl: &mut u8, out: &mut Vec<u8>| {
-        *b |= (val & ((1_u32 << width) - 1)) << *bl;
-        *bl = bl.saturating_add(width);
-        while *bl >= 8 {
-            out.push((*b & 0xFF) as u8);
-            *b >>= 8;
-            *bl = bl.saturating_sub(8);
-        }
-    };
-    let push_huff = |code: u32, width: u8, b: &mut u32, bl: &mut u8, out: &mut Vec<u8>| {
-        let mut rev = 0_u32;
-        for i in 0..width {
-            if (code & (1_u32 << i)) != 0 {
-                rev |= 1_u32 << (width - 1 - i);
-            }
-        }
-        push_bits(rev, width, b, bl, out);
-    };
-    push_bits(0b011, 3, &mut bits, &mut bit_len, &mut deflate);
-    push_huff(0b0011_0000, 8, &mut bits, &mut bit_len, &mut deflate);
-    let mut emitted = 1usize;
-    while emitted < count {
-        if count - emitted >= 258 {
-            push_huff(0b1100_0101, 8, &mut bits, &mut bit_len, &mut deflate);
-            push_huff(0, 5, &mut bits, &mut bit_len, &mut deflate);
-            emitted += 258;
-        } else {
-            push_huff(0b0011_0000, 8, &mut bits, &mut bit_len, &mut deflate);
-            emitted += 1;
-        }
-    }
-    push_huff(0, 7, &mut bits, &mut bit_len, &mut deflate);
-    if bit_len > 0 {
-        deflate.push((bits & 0xFF) as u8);
-    }
-
-    let payload = vec![0u8; count];
-    let mut crc: u32 = 0xFFFF_FFFF;
-    for &b in &payload {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
-    }
-    let mut out = vec![0x1F, 0x8B, 0x08, 0x00, 0, 0, 0, 0, 0, 0xFF];
-    out.extend_from_slice(&deflate);
-    out.extend_from_slice(&(!crc).to_le_bytes());
-    out.extend_from_slice(&(count as u32).to_le_bytes());
-    out
 }
 
 fn build_tls_client_hello(sni: &str, alpn: &[&str], include_ech: bool) -> Vec<u8> {
@@ -212,6 +160,13 @@ fn build_tls_client_hello(sni: &str, alpn: &[&str], include_ech: bool) -> Vec<u8
 }
 
 fn send_local_control_ipc_command(endpoint: &str, payload: Vec<u8>) -> Result<String, String> {
+    send_local_control_ipc_reply(endpoint, payload).map(|reply| reply.message)
+}
+
+fn send_local_control_ipc_reply(
+    endpoint: &str,
+    payload: Vec<u8>,
+) -> Result<LocalResponseFrame, String> {
     use grdr_ipc_os::LocalEndpointAddress;
     use grdr_ipc_os::proto_io::ProtoIpcStream;
     use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, SystemConnector};
@@ -319,7 +274,7 @@ fn send_local_control_ipc_command(endpoint: &str, payload: Vec<u8>) -> Result<St
     chan.send_frame(frame).map_err(|e| e.to_string())?;
     let reply = chan.recv_frame().map_err(|e| e.to_string())?;
     match reply.payload {
-        Some(WirePayload::LocalResponse(resp)) if resp.ok => Ok(resp.message),
+        Some(WirePayload::LocalResponse(resp)) if resp.ok => Ok(resp),
         other => Err(format!("unexpected local reply: {other:?}")),
     }
 }
@@ -597,6 +552,68 @@ fn serve_one_decide_ipc(sock_path: &str) -> Result<(), String> {
 }
 
 #[tokio::test]
+async fn trust_bundle_export_reply_reaches_the_ipc_caller_as_a_typed_payload() {
+    let dir = test_state_dir("ctrl-ipc-bundle");
+    let ctrl_ep = if cfg!(windows) {
+        format!(
+            r"\\.\pipe\grdr-proxy-ctrl-{}",
+            uuid::Uuid::now_v7().simple()
+        )
+    } else {
+        dir.join("ctrl.sock").to_string_lossy().into_owned()
+    };
+    let state = Arc::new(
+        ProxyGatewayState::new_with_profile(
+            Profile::Protected,
+            RecordingDecisionClient::new(Verdict::Allow),
+            18080,
+            EgressGuardConfig::default(),
+        )
+        .unwrap(),
+    );
+    let now_s = Timestamp::now().as_second();
+    state
+        .enable_selective_tls_interception(
+            grdr_proxy::tls_ca::TlsInterceptionMode::Selective,
+            now_s,
+        )
+        .await
+        .unwrap();
+
+    let bundle_dir = dir.join("bundles");
+    std::fs::create_dir_all(&bundle_dir).unwrap();
+    let payload = serde_json::to_vec(&vec![ProxyControlUpdate::ExportTrustBundle {
+        directory: bundle_dir.to_string_lossy().into_owned(),
+    }])
+    .unwrap();
+
+    let bound = bind_local_control_endpoint(Profile::User, Some(&ctrl_ep)).unwrap();
+    let state_srv = Arc::clone(&state);
+    let srv_handle =
+        tokio::spawn(async move { serve_local_control_once(&bound, state_srv, 4_000).await });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let ep_copy = ctrl_ep.clone();
+    let reply =
+        tokio::task::spawn_blocking(move || send_local_control_ipc_reply(&ep_copy, payload))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(srv_handle.await.unwrap().unwrap(), 1);
+
+    let replies: Vec<ControlReply> = serde_json::from_slice(&reply.payload).unwrap();
+    let [ControlReply::TrustBundle(bundle)] = replies.as_slice() else {
+        panic!("expected exactly one trust bundle reply, got {replies:?}");
+    };
+    assert!(bundle.path.starts_with(&bundle_dir));
+    assert!(bundle.path.is_file());
+    assert_eq!(
+        bundle.env.get("SSL_CERT_FILE").map(String::as_str),
+        bundle.path.to_str()
+    );
+    assert!(bundle.env.contains_key("NODE_EXTRA_CA_CERTS"));
+}
+
+#[tokio::test]
 async fn local_control_ipc_registers_session_credential_and_cuts_active_tunnel() {
     let dir = test_state_dir("ctrl-ipc");
     let ctrl_ep = if cfg!(windows) {
@@ -828,7 +845,7 @@ async fn incremental_sse_streaming_flows_without_buffering_and_rejects_gzip_bomb
     );
 
     // Verify >100:1 gzip bomb is rejected fail-closed with 403.
-    let bomb = build_gzip_zeros(65_536);
+    let bomb = common::gzip_of_zeros(65_536);
     assert!(
         65_536 / bomb.len() > 100,
         "bomb len {} must be >100:1",
@@ -1181,6 +1198,7 @@ async fn tls_client_hello_peeking_selective_mitm_and_connect_sni_mismatch_work()
             pinning_health: PinningHealth::Healthy,
             ech_policy: EchPolicy::PassthroughOnEch,
             swg_override: SwgOverrideMode::RespectStandDown,
+            session_container: SessionContainer::Present,
             swg,
             client_hello: Some(parsed.clone()),
         },
@@ -1202,6 +1220,7 @@ async fn tls_client_hello_peeking_selective_mitm_and_connect_sni_mismatch_work()
             pinning_health: PinningHealth::Healthy,
             ech_policy: EchPolicy::PassthroughOnEch,
             swg_override: SwgOverrideMode::RespectStandDown,
+            session_container: SessionContainer::Present,
             swg: clean_swg.clone(),
             client_hello: Some(mismatch_parsed),
         },
@@ -1223,6 +1242,7 @@ async fn tls_client_hello_peeking_selective_mitm_and_connect_sni_mismatch_work()
             pinning_health: PinningHealth::Healthy,
             ech_policy: EchPolicy::RejectWhenMitmRequired,
             swg_override: SwgOverrideMode::RespectStandDown,
+            session_container: SessionContainer::Present,
             swg: clean_swg.clone(),
             client_hello: Some(ech_parsed),
         },
@@ -1241,6 +1261,7 @@ async fn tls_client_hello_peeking_selective_mitm_and_connect_sni_mismatch_work()
             pinning_health: PinningHealth::Healthy,
             ech_policy: EchPolicy::PassthroughOnEch,
             swg_override: SwgOverrideMode::RespectStandDown,
+            session_container: SessionContainer::Present,
             swg: clean_swg,
             client_hello: Some(parsed),
         },

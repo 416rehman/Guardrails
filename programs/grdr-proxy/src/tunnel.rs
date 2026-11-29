@@ -12,7 +12,6 @@ use grdr_os_clock::{Clock, SystemClock};
 use grdr_wire::peer_auth::Profile;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Semaphore;
 use tokio::time::timeout;
 use url::Url;
 use uuid::Uuid;
@@ -27,7 +26,10 @@ use crate::tunnel_io::{
 use crate::tunnel_socks::handle_socks5;
 use crate::{ProxyDecisionClient, ProxyError};
 
-const MAX_CONCURRENT_TUNNELS: usize = 256;
+const LISTENER_FULL_REPLY: &[u8] =
+    b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Length: 0\r\n\r\n";
+const SESSION_FULL_REPLY: &[u8] =
+    b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\n\r\n";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpstreamProxyConfig {
@@ -141,14 +143,16 @@ pub async fn run_tunnel_listener<C: ProxyDecisionClient + 'static>(
     state: Arc<ProxyGatewayState<C>>,
     upstream_chain: Option<UpstreamProxyConfig>,
 ) -> Result<(), ProxyError> {
-    let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TUNNELS));
     loop {
         let (stream, _) = listener
             .accept()
             .await
             .map_err(|e| ProxyError::Transport(e.to_string()))?;
-        let Ok(permit) = Arc::clone(&sem).acquire_owned().await else {
-            return Err(ProxyError::Transport("tunnel semaphore closed".into()));
+        let Some(permit) = state.tunnels.admit_connection() else {
+            if stream.try_write(LISTENER_FULL_REPLY).is_err() {
+                tracing::debug!("tunnel listener full; refusal not delivered");
+            }
+            continue;
         };
         let state_clone = Arc::clone(&state);
         let chain_clone = upstream_chain.clone();
@@ -227,6 +231,14 @@ async fn handle_http_connect<C: ProxyDecisionClient + 'static>(
                 b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
             )
             .await;
+            return Err(err);
+        }
+    };
+
+    let _slot = match state.tunnels.admit_session(&reg.session_id) {
+        Ok(slot) => slot,
+        Err(err) => {
+            send_tunnel_bytes(&mut client, SESSION_FULL_REPLY).await;
             return Err(err);
         }
     };

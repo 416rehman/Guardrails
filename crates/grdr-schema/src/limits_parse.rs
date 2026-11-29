@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
 use crate::limits_types::{
     BrokerCircuitBreakerLimits, BrokerLimits, LIMITS_SCHEMA_V1ALPHA1, LimitsError,
 };
@@ -80,6 +81,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "default_cgroup_pids_max",
         ],
     ),
+    (PROXY_MITM_SECTION, PROXY_MITM_KEYS),
     (
         "packs",
         &[

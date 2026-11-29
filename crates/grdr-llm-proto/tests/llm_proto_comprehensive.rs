@@ -8,7 +8,8 @@ use grdr_llm_proto::a2a::{
 use grdr_llm_proto::a2a_grpc::{decode_grpc_frames, is_a2a_grpc_request, parse_a2a_grpc_request};
 use grdr_llm_proto::bedrock_stream::decode_aws_eventstream_frames;
 use grdr_llm_proto::compression::{
-    ContentEncodingKind, decompress_bounded, parse_content_encoding_header,
+    ContentEncodingKind, OutputGate, decompress_bounded, decompress_gated,
+    parse_content_encoding_header,
 };
 use grdr_llm_proto::providers::{
     SigV4PayloadHashKind, StreamDeliveryKind, ensure_sigv4_headers_unmodified,
@@ -768,4 +769,44 @@ fn sse_tool_extraction_fails_closed_above_1024_calls_and_handles_responses_funct
     assert_eq!(deltas[0].tool_calls.len(), 1);
     assert_eq!(deltas[0].tool_calls[0].name.as_deref(), Some("bash"));
     assert_eq!(deltas[0].tool_calls[0].call_id.as_deref(), Some("fc_9"));
+}
+
+struct Ledger {
+    granted: usize,
+    ceiling: usize,
+}
+
+impl OutputGate for Ledger {
+    fn grow(&mut self, additional_bytes: usize) -> Result<(), ProtoError> {
+        let next = self.granted.saturating_add(additional_bytes);
+        if next > self.ceiling {
+            return Err(ProtoError::DecompressionRejected("ledger refused"));
+        }
+        self.granted = next;
+        Ok(())
+    }
+}
+
+#[test]
+fn gated_decompression_charges_the_output_before_it_is_allocated() {
+    let payload = vec![b'x'; 60_000];
+    let gz = encode_gzip_stored_block(&payload);
+    let encs = [ContentEncodingKind::Gzip];
+
+    let mut roomy = Ledger {
+        granted: 0,
+        ceiling: 1024 * 1024,
+    };
+    let decoded = decompress_gated(&gz, &encs, 1024 * 1024, 100, &mut roomy).unwrap();
+    assert_eq!(decoded, payload);
+    assert!(roomy.granted >= decoded.len());
+    assert!(roomy.granted <= decoded.len() * 2);
+
+    let mut tight = Ledger {
+        granted: 0,
+        ceiling: 10_000,
+    };
+    let refused = decompress_gated(&gz, &encs, 1024 * 1024, 100, &mut tight).unwrap_err();
+    assert!(matches!(refused, ProtoError::DecompressionRejected(_)));
+    assert!(tight.granted <= 10_000);
 }

@@ -17,6 +17,7 @@ pub use crate::tls_hello::peek_tls_client_hello;
 
 const EMBEDDED_SWG_MANIFEST_JSON: &str = include_str!("../manifests/swg_coexistence.json");
 const MAX_SWG_MANIFEST_BYTES: usize = 1_048_576;
+const REGION_PLACEHOLDER: &str = "{region}";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientHelloMetadata {
@@ -42,6 +43,9 @@ pub struct SwgProductRule {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InterceptEligibleHost {
     pub host_suffix: String,
+    /// Values for a `{region}` placeholder in `host_suffix`; expanded to one entry per region on load.
+    #[serde(default)]
+    pub regions: Vec<String>,
     pub provider_family: String,
     pub route_kind: String,
 }
@@ -96,6 +100,9 @@ pub struct SwgCoexistenceManifest {
     pub ech_policy: ProfileEchConfig,
     pub intercept_eligible_hosts: Vec<InterceptEligibleHost>,
     pub bypass_pinned_hosts: Vec<String>,
+    /// Environment variables that point interception clients at the exported CA bundle.
+    #[serde(default)]
+    pub trust_bundle_env_vars: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +124,13 @@ pub enum PinningHealth {
     FailureRecorded,
 }
 
+/// Whether the flow comes from an agent's session container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionContainer {
+    Present,
+    Absent,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwgOverrideMode {
     RespectStandDown,
@@ -131,6 +145,7 @@ pub struct SelectiveMitmInput {
     pub pinning_health: PinningHealth,
     pub ech_policy: EchPolicy,
     pub swg_override: SwgOverrideMode,
+    pub session_container: SessionContainer,
     pub swg: SwgDetectionResult,
     pub client_hello: Option<ClientHelloMetadata>,
 }
@@ -138,6 +153,7 @@ pub struct SelectiveMitmInput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MitmBypassReason {
     HostNotInterceptEligible,
+    NoSessionContainer,
     BypassPinnedHost,
     ExcludedCallerClass,
     EnterpriseSwgStandDown,
@@ -196,6 +212,13 @@ impl CallerClass {
 }
 
 impl SwgCoexistenceManifest {
+    pub fn from_json(raw: &str) -> Result<Self, String> {
+        let mut manifest: Self = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+        manifest.intercept_eligible_hosts =
+            expand_region_templates(std::mem::take(&mut manifest.intercept_eligible_hosts))?;
+        Ok(manifest)
+    }
+
     #[must_use]
     pub fn classify_caller_program(&self, program: &str) -> CallerClass {
         let lower = program.trim().to_ascii_lowercase();
@@ -227,6 +250,50 @@ impl SwgCoexistenceManifest {
     }
 }
 
+fn expand_region_templates(
+    entries: Vec<InterceptEligibleHost>,
+) -> Result<Vec<InterceptEligibleHost>, String> {
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let has_placeholder = entry.host_suffix.contains(REGION_PLACEHOLDER);
+        match (has_placeholder, entry.regions.is_empty()) {
+            (false, true) => out.push(entry),
+            (false, false) => {
+                return Err(format!(
+                    "intercept_eligible_hosts `{}` lists regions but has no {REGION_PLACEHOLDER}",
+                    entry.host_suffix
+                ));
+            }
+            (true, true) => {
+                return Err(format!(
+                    "intercept_eligible_hosts `{}` has {REGION_PLACEHOLDER} but no regions",
+                    entry.host_suffix
+                ));
+            }
+            (true, false) => {
+                for region in &entry.regions {
+                    let valid = !region.is_empty()
+                        && region
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+                    if !valid {
+                        return Err(format!(
+                            "invalid region `{region}` in intercept_eligible_hosts"
+                        ));
+                    }
+                    out.push(InterceptEligibleHost {
+                        host_suffix: entry.host_suffix.replace(REGION_PLACEHOLDER, region),
+                        regions: Vec::new(),
+                        provider_family: entry.provider_family.clone(),
+                        route_kind: entry.route_kind.clone(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 pub fn load_swg_coexistence_manifest(
     profile: Profile,
 ) -> Result<SwgCoexistenceManifest, ProxyError> {
@@ -239,12 +306,12 @@ pub fn load_swg_coexistence_manifest(
                 ));
             }
             let raw = read_bounded_regular_manifest(Path::new(trimmed))?;
-            return serde_json::from_str::<SwgCoexistenceManifest>(&raw).map_err(|e| {
+            return SwgCoexistenceManifest::from_json(&raw).map_err(|e| {
                 ProxyError::Sr39Rejected(format!("invalid external SWG manifest JSON: {e}"))
             });
         }
     }
-    serde_json::from_str::<SwgCoexistenceManifest>(EMBEDDED_SWG_MANIFEST_JSON).map_err(|e| {
+    SwgCoexistenceManifest::from_json(EMBEDDED_SWG_MANIFEST_JSON).map_err(|e| {
         ProxyError::Transport(format!("invalid embedded SWG coexistence manifest: {e}"))
     })
 }
@@ -376,6 +443,10 @@ pub fn evaluate_selective_mitm_policy(
         };
     };
 
+    if input.session_container == SessionContainer::Absent {
+        return MitmRoutingDecision::Passthrough(MitmBypassReason::NoSessionContainer);
+    }
+
     if input.pinning_health == PinningHealth::FailureRecorded {
         return MitmRoutingDecision::Passthrough(MitmBypassReason::PinningFailureRecorded);
     }
@@ -470,6 +541,7 @@ mod tests {
                     pinning_health: pinning,
                     ech_policy: EchPolicy::RejectWhenMitmRequired,
                     swg_override: SwgOverrideMode::RespectStandDown,
+                    session_container: SessionContainer::Present,
                     swg: swg.clone(),
                     client_hello: None,
                 },
@@ -508,5 +580,107 @@ mod tests {
             manifest.ech_policy_for_profile(Profile::Protected),
             EchPolicy::RejectWhenMitmRequired
         );
+    }
+
+    fn decide(
+        manifest: &SwgCoexistenceManifest,
+        host: &str,
+        session_container: SessionContainer,
+    ) -> MitmRoutingDecision {
+        evaluate_selective_mitm_policy(
+            &SelectiveMitmInput {
+                connect_host: host.into(),
+                caller_class: CallerClass::ManagedAgent,
+                local_ca_trust: LocalCaTrust::Trusted,
+                pinning_health: PinningHealth::Healthy,
+                ech_policy: EchPolicy::RejectWhenMitmRequired,
+                swg_override: SwgOverrideMode::RespectStandDown,
+                session_container,
+                swg: detect_enterprise_swg(&BTreeMap::new(), &[], None, manifest),
+                client_hello: Some(ClientHelloMetadata {
+                    record_version: (3, 1),
+                    hello_version: (3, 3),
+                    sni_host: Some(host.into()),
+                    alpn_protocols: vec!["h2".into()],
+                    has_ech: false,
+                }),
+            },
+            manifest,
+        )
+    }
+
+    #[test]
+    fn only_bedrock_model_endpoints_of_amazonaws_com_are_interceptable() {
+        let manifest = load_swg_coexistence_manifest(Profile::Protected).unwrap();
+        for host in [
+            "bedrock-runtime.us-east-1.amazonaws.com",
+            "bedrock-agent-runtime.eu-west-1.amazonaws.com",
+        ] {
+            assert!(
+                matches!(
+                    decide(&manifest, host, SessionContainer::Present),
+                    MitmRoutingDecision::InterceptTls { .. }
+                ),
+                "{host} must be interceptable"
+            );
+        }
+        for host in [
+            "my-bucket.s3.us-east-1.amazonaws.com",
+            "s3.amazonaws.com",
+            "sts.us-east-1.amazonaws.com",
+            "secretsmanager.us-east-1.amazonaws.com",
+            "bedrock-runtime.not-a-region.amazonaws.com",
+            "evil.bedrock-runtime.us-east-1.amazonaws.com.attacker.example",
+        ] {
+            assert_eq!(
+                decide(&manifest, host, SessionContainer::Present),
+                MitmRoutingDecision::Passthrough(MitmBypassReason::HostNotInterceptEligible),
+                "{host} must pass through untouched"
+            );
+        }
+    }
+
+    #[test]
+    fn flows_outside_a_session_container_are_never_intercepted() {
+        let manifest = load_swg_coexistence_manifest(Profile::Protected).unwrap();
+        assert_eq!(
+            decide(&manifest, "api.anthropic.com", SessionContainer::Absent),
+            MitmRoutingDecision::Passthrough(MitmBypassReason::NoSessionContainer)
+        );
+        assert!(matches!(
+            decide(&manifest, "api.anthropic.com", SessionContainer::Present),
+            MitmRoutingDecision::InterceptTls { .. }
+        ));
+    }
+
+    #[test]
+    fn region_templates_must_pair_placeholder_and_regions() {
+        let base = |host: &str, regions: &str| {
+            format!(
+                r#"{{"schema_version":1,"swg_products":[],"excluded_caller_classes":[],"intercept_eligible_hosts":[{{"host_suffix":"{host}","regions":{regions},"provider_family":"p","route_kind":"llm"}}],"bypass_pinned_hosts":[]}}"#
+            )
+        };
+        assert!(
+            SwgCoexistenceManifest::from_json(&base("svc.{region}.example.com", "[]")).is_err()
+        );
+        assert!(
+            SwgCoexistenceManifest::from_json(&base("svc.example.com", r#"["us-east-1"]"#))
+                .is_err()
+        );
+        assert!(
+            SwgCoexistenceManifest::from_json(&base("svc.{region}.example.com", r#"["Bad/1"]"#))
+                .is_err()
+        );
+        let ok = SwgCoexistenceManifest::from_json(&base(
+            "svc.{region}.example.com",
+            r#"["a-1","b-2"]"#,
+        ))
+        .unwrap();
+        let hosts: Vec<_> = ok
+            .intercept_eligible_hosts
+            .iter()
+            .map(|h| h.host_suffix.as_str())
+            .collect();
+        assert_eq!(hosts, ["svc.a-1.example.com", "svc.b-2.example.com"]);
     }
 }

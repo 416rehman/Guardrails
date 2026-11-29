@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::Value;
@@ -40,30 +40,31 @@ pub(crate) struct UnaryDecompressArgs {
     pub(crate) expect_json: bool,
 }
 
-pub(crate) fn inspect_and_decompress_request(
+pub(crate) fn request_encodings(
     headers: &HeaderMap,
-    raw_body: &[u8],
-) -> Result<Vec<u8>, ProxyError> {
+) -> Result<Vec<ContentEncodingKind>, ProxyError> {
     let Some(enc_hdr) = headers.get("content-encoding") else {
-        if raw_body.len() > MAX_PROXY_BODY_BYTES {
-            return Err(ProxyError::Sr39Rejected(
-                "request body exceeds bounded proxy limit".to_string(),
-            ));
-        }
-        return Ok(raw_body.to_vec());
+        return Ok(Vec::new());
     };
     let enc_str = enc_hdr
         .to_str()
         .map_err(|_| ProxyError::Sr39Rejected("non-ASCII Content-Encoding header".to_string()))?;
-    let encodings = parse_content_encoding_header(enc_str)
-        .map_err(|e| ProxyError::Sr39Rejected(format!("Content-Encoding rejected: {e}")))?;
+    parse_content_encoding_header(enc_str)
+        .map_err(|e| ProxyError::Sr39Rejected(format!("Content-Encoding rejected: {e}")))
+}
+
+pub(crate) fn inspect_and_decompress_request(
+    headers: &HeaderMap,
+    raw_body: &Bytes,
+) -> Result<Bytes, ProxyError> {
+    let encodings = request_encodings(headers)?;
     if encodings.is_empty() {
         if raw_body.len() > MAX_PROXY_BODY_BYTES {
             return Err(ProxyError::Sr39Rejected(
                 "request body exceeds bounded proxy limit".to_string(),
             ));
         }
-        return Ok(raw_body.to_vec());
+        return Ok(raw_body.clone());
     }
     decompress_bounded(
         raw_body,
@@ -71,6 +72,7 @@ pub(crate) fn inspect_and_decompress_request(
         MAX_PROXY_BODY_BYTES,
         MAX_DECOMPRESSION_RATIO,
     )
+    .map(Bytes::from)
     .map_err(|e| {
         ProxyError::Sr39Rejected(format!(
             "compressed request rejected (>100:1 bomb or malformed): {e}"

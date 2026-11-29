@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use crate::limits_parse::validate_broker;
+use crate::limits_proxy_mitm::validate_proxy_mitm;
 use crate::limits_types::{
     EndpointLimits, LIMITS_SCHEMA_V1ALPHA1, LimitsConfig, LimitsError, PackLimits, RetryLimits,
     ServerLimits, UplinkLimits,
@@ -23,6 +24,7 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
 }
 
 fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> {
+    validate_proxy_mitm(&ep.proxy_mitm)?;
     let mem = &ep.memory_mb;
     for (k, v) in [
         ("endpoint.memory_mb.daemon", mem.daemon),

@@ -25,7 +25,25 @@ pub enum PeerSocketProvenance {
     Unverified,
 }
 
+/// The OS process behind a loopback connection, when the kernel socket table names one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PeerProcess {
+    Attributed { uid: u32, pid: u32 },
+    Unattributed,
+}
+
 impl PeerSocketProvenance {
+    #[must_use]
+    pub const fn process(self) -> PeerProcess {
+        match self {
+            Self::LoopbackOsVerified {
+                uid,
+                pid: Some(pid),
+            } => PeerProcess::Attributed { uid, pid },
+            _ => PeerProcess::Unattributed,
+        }
+    }
+
     #[must_use]
     pub const fn is_os_verified(self) -> bool {
         matches!(self, Self::LoopbackOsVerified { .. })

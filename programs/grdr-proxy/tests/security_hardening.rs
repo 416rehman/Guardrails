@@ -33,7 +33,7 @@ use grdr_proxy::sr39::{EgressState, InstanceTokenRegistry, RouteUpstream, Sessio
 use grdr_proxy::streaming::stream_upstream_response_with_options;
 use grdr_proxy::tls_policy::{
     CallerClass, ClientHelloMetadata, EchPolicy, LocalCaTrust, MitmDenyReason, MitmRoutingDecision,
-    PinningHealth, SelectiveMitmInput, SwgOverrideMode, detect_enterprise_swg,
+    PinningHealth, SelectiveMitmInput, SessionContainer, SwgOverrideMode, detect_enterprise_swg,
     evaluate_selective_mitm_policy, load_swg_coexistence_manifest, peek_tls_client_hello,
 };
 use grdr_proxy::tunnel::{UpstreamProxyConfig, handle_tunnel_connection};
@@ -132,6 +132,7 @@ fn protected_control_endpoint_rejects_override_and_swg_blocks_lookalikes() {
                 pinning_health: PinningHealth::Healthy,
                 ech_policy: EchPolicy::RejectWhenMitmRequired,
                 swg_override: SwgOverrideMode::RespectStandDown,
+                session_container: SessionContainer::Present,
                 swg: clean_swg.clone(),
                 client_hello: Some(ClientHelloMetadata {
                     record_version: (0x03, 0x01),
@@ -231,6 +232,7 @@ async fn intercept_tls_connect_fails_closed_without_mitm_engine() {
             pinning_health: PinningHealth::Healthy,
             ech_policy: EchPolicy::RejectWhenMitmRequired,
             swg_override: SwgOverrideMode::RespectStandDown,
+            session_container: SessionContainer::Present,
             swg: clean_swg,
             client_hello: Some(ClientHelloMetadata {
                 record_version: (0x03, 0x01),
@@ -580,7 +582,8 @@ async fn mcp_relay_enforces_2026_headers_bearer_isolation_pin_drift_and_401_ssrf
 #[tokio::test]
 async fn otlp_hardening_url_parsing_web_bot_auth_and_a2a_jws_work() {
     // 1. OTLP JSON colon redaction preserves `:` separator and scrubs the secret token.
-    let redacted_json = redact_secret_tokens("{\"api_key\":\"supersecret123\"}");
+    let redacted_json = redact_secret_tokens("{\"api_key\":\"supersecret123\"}")
+        .expect("embedded OTLP patterns parse");
     assert!(!redacted_json.contains("supersecret123"));
     assert!(redacted_json.contains(':'));
     assert!(redacted_json.contains("[REDACTED_TOKEN]"));
@@ -1148,7 +1151,8 @@ async fn mcp_relay_sse_mediates_requests_preserves_metadata_checks_401_nonloopba
 #[tokio::test]
 async fn p14_gemini_bedrock_responses_inspection_otlp_equals_and_tunnel_plaintext_work() {
     let scrubbed =
-        redact_secret_tokens("token:c2VjcmV0== api_key:xyz= password:Zm9v= bearer:YWJjZA==");
+        redact_secret_tokens("token:c2VjcmV0== api_key:xyz= password:Zm9v= bearer:YWJjZA==")
+            .expect("embedded OTLP patterns parse");
     for secret in ["c2VjcmV0", "xyz", "Zm9v", "YWJjZA"] {
         assert!(
             !scrubbed.contains(secret),
@@ -1345,6 +1349,7 @@ async fn p14_gemini_bedrock_responses_inspection_otlp_equals_and_tunnel_plaintex
             pinning_health: PinningHealth::Healthy,
             ech_policy: EchPolicy::RejectWhenMitmRequired,
             swg_override: SwgOverrideMode::RespectStandDown,
+            session_container: SessionContainer::Present,
             swg: clean_swg,
             client_hello: None,
         },

@@ -24,12 +24,12 @@ const EMBEDDED_OTLP_PATTERNS_JSON: &str = include_str!("../manifests/otlp_secret
 const MAX_SUMMARY_ITEMS: usize = 64;
 
 static CACHED_OTLP_PATTERNS: OnceLock<Result<OtlpSecretPatternsManifest, String>> = OnceLock::new();
-static FALLBACK_OTLP_PATTERNS: OnceLock<OtlpSecretPatternsManifest> = OnceLock::new();
 
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct OtlpSecretPatternsManifest {
     #[serde(default = "default_redacted_marker")]
     pub redacted_marker: String,
+    /// Token prefixes the shared recogniser pack does not cover yet.
     #[serde(default)]
     pub secret_prefixes: Vec<String>,
     #[serde(default)]
@@ -108,13 +108,6 @@ pub fn try_otlp_secret_patterns() -> Result<&'static OtlpSecretPatternsManifest,
     match cached {
         Ok(cfg) => Ok(cfg),
         Err(err) => Err(ProxyError::Sr39Rejected(err.clone())),
-    }
-}
-
-pub fn otlp_secret_patterns() -> &'static OtlpSecretPatternsManifest {
-    match try_otlp_secret_patterns() {
-        Ok(cfg) => cfg,
-        Err(_) => FALLBACK_OTLP_PATTERNS.get_or_init(OtlpSecretPatternsManifest::default),
     }
 }
 
@@ -350,7 +343,8 @@ fn is_exact_redacted_marker(token: &str, cfg_marker: &str) -> bool {
 
 fn value_looks_secret(val: &str, cfg: &OtlpSecretPatternsManifest) -> bool {
     let lower = val.to_ascii_lowercase();
-    let has_secret_prefix = cfg
+    let matches_secret_pack = redact_sensitive_text(val) != val;
+    let has_gap_prefix = cfg
         .secret_prefixes
         .iter()
         .any(|pfx| !pfx.is_empty() && lower.contains(&pfx.to_ascii_lowercase()));
@@ -360,7 +354,7 @@ fn value_looks_secret(val: &str, cfg: &OtlpSecretPatternsManifest) -> bool {
         || lower.starts_with("bearer=")
         || lower.starts_with("basic="))
         && val.len() > 7;
-    has_secret_prefix || looks_like_jwt || inline_auth
+    matches_secret_pack || has_gap_prefix || looks_like_jwt || inline_auth
 }
 
 fn first_kv_separator(s: &str) -> Option<(char, usize)> {

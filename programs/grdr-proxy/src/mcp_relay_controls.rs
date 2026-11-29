@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use axum::body::Bytes;
 use axum::http::{HeaderMap, Method};
 use serde_json::Value;
 use uuid::Uuid;
@@ -18,6 +19,7 @@ use grdr_os_clock::{Clock, SystemClock};
 use grdr_strings::sanitize_untrusted_text;
 
 use crate::egress_controls::{ClipboardUiActSignal, ProxyRuntimeControls};
+use crate::honeytoken::{DecoyScanInput, find_decoy_off_runtime};
 use crate::router::{MAX_PROXY_BODY_BYTES, ProxyGatewayState};
 use crate::sr39::{RouteUpstream, SessionRegistration};
 use crate::{ProxyDecisionClient, ProxyError};
@@ -28,7 +30,7 @@ pub(crate) async fn enforce_mcp_runtime_controls<C: ProxyDecisionClient + 'stati
     route: &RouteUpstream,
     method: &Method,
     headers: &HeaderMap,
-    inspected_body: &[u8],
+    inspected_body: &Bytes,
 ) -> Result<(), ProxyError> {
     let mut header_text = String::new();
     for (k, v) in headers {
@@ -39,19 +41,30 @@ pub(crate) async fn enforce_mcp_runtime_controls<C: ProxyDecisionClient + 'stati
             header_text.push('\n');
         }
     }
-    let body_str = std::str::from_utf8(inspected_body).unwrap_or("");
-    let ui_signal: Option<ClipboardUiActSignal> = {
-        let mut ctrl = state.controls.lock().await;
+    let body_text = String::from_utf8_lossy(inspected_body);
+    let body_str = body_text.as_ref();
+    let matcher = {
+        let ctrl = state.controls.lock().await;
         if let Some(reason) = ctrl.is_session_blocked_by_kill_or_reset(&reg.session_id) {
             return Err(ProxyError::PolicyDenied(format!(
                 "GRDR-PROXY-0005: McpRelay egress blocked by {reason}"
             )));
         }
-        if let Some(decoy_id) = ctrl
-            .check_honeytokens(&header_text)
-            .or_else(|| ctrl.check_honeytokens(body_str))
-            .map(str::to_owned)
-        {
+        ctrl.honeytoken_matcher()
+    };
+    let decoy_hit = find_decoy_off_runtime(
+        matcher,
+        DecoyScanInput {
+            headers: header_text,
+            target: String::new(),
+            payload: inspected_body.clone(),
+        },
+        &state.mitm_body_budget,
+    )
+    .await?;
+    let ui_signal: Option<ClipboardUiActSignal> = {
+        let mut ctrl = state.controls.lock().await;
+        if let Some(decoy_id) = decoy_hit {
             ctrl.record_finding(
                 "cred.honeytoken.matched",
                 &reg.session_id,

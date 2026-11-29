@@ -5,6 +5,8 @@ use crate::limits_parse::{
     SectionMap, parse_broker, parse_schema_version, parse_sections, req_f64, req_u16, req_u32,
     req_u64, req_usize,
 };
+pub use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
+use crate::limits_proxy_mitm::parse_proxy_mitm;
 pub use crate::limits_types::*;
 pub use crate::limits_validate::validate_limits;
 
@@ -100,6 +102,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             default_memory_limit_bytes: req_u64(sections, sb, "default_memory_limit_bytes")?,
             default_cgroup_pids_max: req_u32(sections, sb, "default_cgroup_pids_max")?,
         },
+        proxy_mitm: parse_proxy_mitm(sections)?,
     })
 }
 
@@ -263,6 +266,38 @@ mod tests {
         assert_eq!(cfg.endpoint.linux_sensor.trampoline_cap, 36);
         assert_eq!(cfg.endpoint.sandbox.floor_pubkey_max_bytes, 512);
         assert_eq!(cfg.endpoint.sandbox.default_cgroup_pids_max, 256);
+    }
+
+    #[test]
+    fn proxy_mitm_section_loads_and_is_validated() {
+        let cfg = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        let mitm = &cfg.endpoint.proxy_mitm;
+        assert_eq!(mitm.body_read_deadline_s, 60);
+        assert_eq!(mitm.body_read_idle_s, 15);
+        assert_eq!(mitm.blocking_slots, 8);
+        assert_eq!(mitm.session_budget_pct, 55);
+        assert_eq!(mitm.body_budget_mib, 64);
+        assert_eq!(mitm.h2_max_concurrent_streams, 32);
+        assert_eq!(mitm.h2_stream_window_kib, 256);
+        assert_eq!(mitm.h2_connection_window_kib, 1024);
+        assert_eq!(mitm.stream_channel_frames, 8);
+        assert_eq!(mitm.max_tunnels, 256);
+        assert_eq!(mitm.max_tunnels_per_session, 32);
+        assert_eq!(mitm.response_delivery_deadline_s, 60);
+        assert_eq!(mitm.upstream_request_deadline_s, 60);
+        assert_eq!(mitm.delivery_slice_kib, 64);
+
+        let idle_past_deadline =
+            EMBEDDED_LIMITS_TOML.replace("body_read_idle_s = 15", "body_read_idle_s = 61");
+        assert!(matches!(
+            parse_limits_toml(&idle_past_deadline),
+            Err(LimitsError::InvalidBound { .. })
+        ));
+        let missing = EMBEDDED_LIMITS_TOML.replace("blocking_slots = 8\n", "");
+        assert!(matches!(
+            parse_limits_toml(&missing),
+            Err(LimitsError::MissingKey { .. })
+        ));
     }
 
     #[test]

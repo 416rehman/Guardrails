@@ -361,7 +361,7 @@ async fn policy_deny_returns_403_otlp_marks_claimed_and_connect_blocks_metadata(
         .unwrap();
     assert_eq!(denied_http_resp.status(), StatusCode::FORBIDDEN);
 
-    let dynamic_sk = format!("sk-{}", random_hex_suffix(8));
+    let dynamic_sk = format!("sk-{}", random_hex_suffix(16));
     let otlp_payload = serde_json::json!({
         "resourceLogs": [{
             "resource": {
@@ -773,7 +773,7 @@ async fn blocking_round_1_ssrf_traversal_chained_407_and_otlp_redactions() {
 
     // Test Authorization: Bearer <tok>, compact JSON fallback without summary, and PEM standalone.
     let bearer_tok = random_hex_suffix(10);
-    let pat_tok = format!("github_pat_{}", random_hex_suffix(10));
+    let pat_tok = format!("github_pat_{}", random_hex_suffix(12));
     let ghs_tok = format!("ghs_{}", random_hex_suffix(10));
     let jwt_tok = format!(
         "eyJ{}.{}.{}",

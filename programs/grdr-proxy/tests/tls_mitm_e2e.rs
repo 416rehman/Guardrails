@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+#[allow(dead_code, reason = "helpers are shared by several test binaries")]
+mod common;
+
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -12,105 +15,33 @@ use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::body::Frame;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use rustls::RootCertStore;
-use rustls_pki_types::ServerName;
+use rustls_pki_types::pem::PemObject as _;
+use rustls_pki_types::{CertificateDer, ServerName};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::Mutex;
-use tokio_rustls::{TlsAcceptor, TlsConnector};
+use tokio_rustls::TlsAcceptor;
 
-use grdr_identity::{AgentLifecycle, ContainmentStatus, CredentialBinding, CredentialClass};
-use grdr_model::{ActionAttempt, ActionClass, SessionLabel, Verdict};
+use grdr_identity::{AgentLifecycle, ContainmentStatus};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_wire::peer_auth::Profile;
 
-use grdr_proxy::cred_inject::{VaultedUpstreamSecret, model_class_ceiling};
+use grdr_proxy::cred_inject::PeerProcess;
 use grdr_proxy::egress::{EgressGuardConfig, LoopbackUpstreamPolicy};
+use grdr_proxy::local_control::{
+    ControlReply, ProxyControlUpdate, apply_local_control_update,
+    apply_local_control_update_with_reply,
+};
 use grdr_proxy::router::ProxyGatewayState;
-use grdr_proxy::sr39::{EgressState, InstanceTokenRegistry, RouteUpstream, SessionRegistration};
-use grdr_proxy::tls_ca::{EphemeralMitmCa, TlsInterceptionMode};
+use grdr_proxy::sr39::{EgressState, InstanceTokenRegistry, SessionRegistration};
+use grdr_proxy::tls_ca::{EphemeralMitmCa, PINNING_COVERAGE_GAP_RULE};
 use grdr_proxy::tls_policy::load_swg_coexistence_manifest;
 use grdr_proxy::tunnel::{UpstreamProxyConfig, handle_tunnel_connection};
-use grdr_proxy::{
-    ProxyDecideFuture, ProxyDecisionClient, TenantHeaderPolicy, fail_closed_proxy_receipt,
+
+use common::{
+    MitmTestDecisionClient, TestResult, build_test_connector, open_connect_tunnel,
+    setup_protected_mitm_proxy, spawn_chain_connect_proxy, this_process_as_peer,
 };
-use zeroize::Zeroizing;
-
-type TestResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
-
-#[derive(Clone, Default)]
-struct MitmTestDecisionClient {
-    recorded: Arc<Mutex<Vec<(ActionClass, String, String)>>>,
-}
-
-impl ProxyDecisionClient for MitmTestDecisionClient {
-    fn decide<'a>(&'a self, attempt: &'a ActionAttempt) -> ProxyDecideFuture<'a> {
-        Box::pin(async move {
-            self.recorded.lock().await.push((
-                attempt.action_class,
-                attempt.target.clone(),
-                attempt.summary.clone(),
-            ));
-            let deny = attempt.summary.contains("tool=bash") || attempt.summary.contains("deny-me");
-            let reason = if deny {
-                "disallowed tool in test"
-            } else {
-                "ok"
-            };
-            let mut receipt = fail_closed_proxy_receipt(attempt, reason);
-            receipt.verdict = if deny { Verdict::Deny } else { Verdict::Allow };
-            Ok(receipt)
-        })
-    }
-}
-
-fn build_h1_test_connector(
-    root_ca: rustls_pki_types::CertificateDer<'static>,
-    alpn: Vec<Vec<u8>>,
-) -> TestResult<TlsConnector> {
-    let mut roots = RootCertStore::empty();
-    roots.add(root_ca)?;
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let mut cfg = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    cfg.alpn_protocols = alpn;
-    Ok(TlsConnector::from(Arc::new(cfg)))
-}
-
-async fn spawn_chain_connect_proxy(upstream_addr: SocketAddr) -> TestResult<SocketAddr> {
-    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
-    let addr = listener.local_addr()?;
-    tokio::spawn(async move {
-        while let Ok((mut client, _)) = listener.accept().await {
-            tokio::spawn(async move {
-                let mut head = Vec::new();
-                let mut b = [0u8; 1];
-                while head.len() < 4096 {
-                    if client.read_exact(&mut b).await.is_err() {
-                        return;
-                    }
-                    head.push(b[0]);
-                    if head.ends_with(b"\r\n\r\n") {
-                        break;
-                    }
-                }
-                if client
-                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                    .await
-                    .is_err()
-                {
-                    return;
-                }
-                if let Ok(mut up) = TcpStream::connect(upstream_addr).await {
-                    let _ = tokio::io::copy_bidirectional(&mut client, &mut up).await;
-                }
-            });
-        }
-    });
-    Ok(addr)
-}
 
 async fn spawn_upstream_h1_tls_server(
     server_cfg: rustls::ServerConfig,
@@ -271,144 +202,6 @@ async fn spawn_upstream_h1_tls_server(
     Ok(addr)
 }
 
-type MitmProxySetup = (
-    SocketAddr,
-    Arc<ProxyGatewayState<MitmTestDecisionClient>>,
-    String,
-    String,
-    String,
-);
-
-async fn setup_protected_mitm_proxy(
-    chain_addr: SocketAddr,
-    upstream_root: rustls_pki_types::CertificateDer<'static>,
-    now_s: i64,
-) -> TestResult<MitmProxySetup> {
-    let token = InstanceTokenRegistry::issue_token()?;
-    let phantom = "grdr_ph_anthropic_test_phantom_tok".to_owned();
-    let real_secret = "sk-ant-real-vault-secret-9999".to_owned();
-    let mut tenant_headers = TenantHeaderPolicy::default();
-    tenant_headers.insert("x-org-id", "org-locked")?;
-
-    let route = RouteUpstream::parse(
-        "anthropic",
-        "anthropic",
-        "https://api.anthropic.com:443",
-        Some("cred-ant".into()),
-        tenant_headers,
-    )?;
-    let mut expected_phantom = BTreeMap::new();
-    expected_phantom.insert("cred-ant".into(), phantom.clone());
-    let mut routes = BTreeMap::new();
-    routes.insert("anthropic".into(), route);
-
-    let chain_cfg = UpstreamProxyConfig {
-        host: "127.0.0.1".into(),
-        port: chain_addr.port(),
-    };
-    let state = Arc::new(
-        ProxyGatewayState::new_with_profile(
-            Profile::Protected,
-            MitmTestDecisionClient::default(),
-            18080,
-            EgressGuardConfig {
-                loopback_policy: LoopbackUpstreamPolicy::AllowExplicitLoopbackUpstreams,
-            },
-        )?
-        .with_upstream_chain(Some(chain_cfg.clone())),
-    );
-    state.extra_upstream_roots.lock().await.push(upstream_root);
-    let _ = state
-        .enable_selective_tls_interception(TlsInterceptionMode::Selective, now_s)
-        .await?;
-
-    state
-        .registry
-        .lock()
-        .await
-        .register_session(SessionRegistration {
-            session_id: "sess-mitm-1".into(),
-            spiffe_id: "spiffe://guardrails.local/agent/claude".into(),
-            device_id: "dev-1".into(),
-            agent_name: "claude-code".into(),
-            caller_program: "claude-code".into(),
-            instance_token: token.clone(),
-            egress: EgressState::Active,
-            attribution_grade: 4,
-            has_session_container: true,
-            containment: ContainmentStatus::Contained,
-            lifecycle: AgentLifecycle::Active,
-            expected_phantom_tokens: expected_phantom,
-            routes,
-        })?;
-
-    let ceiling = model_class_ceiling("acct-ant", "api.anthropic.com");
-    state
-        .credentials
-        .lock()
-        .await
-        .register_secret(VaultedUpstreamSecret {
-            binding: CredentialBinding {
-                credential_id: "cred-ant".into(),
-                class: CredentialClass::Model,
-                account_id: "acct-ant".into(),
-                allowed_programs: vec!["claude-code".into()],
-                allowed_hosts: vec!["api.anthropic.com".into()],
-                upstream_revocable: true,
-                upstream_min_ttl_secs: 60,
-                phantom_prefix: "grdr_ph_".into(),
-            },
-            ceiling,
-            header_name: "x-api-key".into(),
-            header_prefix: String::new(),
-            secret_value: Zeroizing::new(real_secret.clone()),
-        });
-
-    let proxy_listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
-    let proxy_addr = proxy_listener.local_addr()?;
-    let accept_state = Arc::clone(&state);
-    tokio::spawn(async move {
-        while let Ok((sock, _)) = proxy_listener.accept().await {
-            let st = Arc::clone(&accept_state);
-            let ch = Some(chain_cfg.clone());
-            tokio::spawn(async move {
-                if let Err(err) = handle_tunnel_connection(sock, st, ch).await {
-                    tracing::debug!(error = %err, "tls_mitm_e2e tunnel finished with error");
-                }
-            });
-        }
-    });
-
-    Ok((proxy_addr, state, token, phantom, real_secret))
-}
-
-async fn open_connect_tunnel(
-    proxy_addr: SocketAddr,
-    host_port: &str,
-    token: &str,
-) -> TestResult<TcpStream> {
-    let mut tcp = TcpStream::connect(proxy_addr).await?;
-    let req = format!(
-        "CONNECT {host_port} HTTP/1.1\r\nHost: {host_port}\r\nProxy-Authorization: Bearer {token}\r\n\r\n"
-    );
-    tcp.write_all(req.as_bytes()).await?;
-    let mut reply = Vec::new();
-    let mut b = [0u8; 1];
-    while reply.len() < 4096 {
-        tcp.read_exact(&mut b).await?;
-        reply.push(b[0]);
-        if reply.ends_with(b"\r\n\r\n") {
-            break;
-        }
-    }
-    let reply_str = std::str::from_utf8(&reply)?;
-    assert!(
-        reply_str.starts_with("HTTP/1.1 200"),
-        "expected CONNECT 200, got: {reply_str}"
-    );
-    Ok(tcp)
-}
-
 #[tokio::test]
 async fn selective_tls_mitm_http1_swaps_phantom_overwrites_tenants_and_cuts_sse() {
     let now_s = SystemClock::new().now_wall().unwrap().as_second();
@@ -438,7 +231,7 @@ async fn selective_tls_mitm_http1_swaps_phantom_overwrites_tenants_and_cuts_sse(
     );
 
     let client_connector =
-        build_h1_test_connector(mitm_root.clone(), vec![b"http/1.1".to_vec()]).unwrap();
+        build_test_connector(mitm_root.clone(), vec![b"http/1.1".to_vec()]).unwrap();
     let sn = ServerName::try_from("api.anthropic.com").unwrap();
 
     // 1. Valid request: phantom -> real_secret swap, spoofed tenant header overwritten, Grdr-Session injected.
@@ -571,48 +364,68 @@ async fn pinning_failure_records_24h_bypass_and_sni_mismatch_rejects() {
 
     // Client trusting ONLY upstream_root (simulating strict certificate pinning).
     let pinned_connector =
-        build_h1_test_connector(upstream_root.clone(), vec![b"http/1.1".to_vec()]).unwrap();
+        build_test_connector(upstream_root.clone(), vec![b"http/1.1".to_vec()]).unwrap();
     let fresh_upstream_root = upstream_root;
     let sn = ServerName::try_from("api.anthropic.com").unwrap();
 
-    // First connection sees proxy's MITM leaf cert -> fails TLS verification & records 24h failure.
+    let peer = this_process_as_peer().await.unwrap();
+    let attributable = peer != PeerProcess::Unattributed;
+
+    // First connection sees the proxy's MITM leaf cert, fails TLS verification and is reported.
     let tcp1 = open_connect_tunnel(proxy_addr, "api.anthropic.com:443", &token)
         .await
         .unwrap();
     assert!(pinned_connector.connect(sn.clone(), tcp1).await.is_err());
 
-    // Poll briefly for server task to record pinning failure.
-    let mut recorded = false;
+    let mut gap_reported = false;
     for _ in 0..20 {
-        let check_s = SystemClock::new().now_wall().unwrap().as_second();
-        if state
-            .pinning_cache
-            .is_degraded("api.anthropic.com", "claude-code", check_s)
-        {
-            recorded = true;
+        gap_reported = state
+            .controls
+            .lock()
+            .await
+            .findings
+            .iter()
+            .any(|f| f.rule_id == PINNING_COVERAGE_GAP_RULE && f.target == "api.anthropic.com");
+        if gap_reported {
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert!(
-        recorded,
-        "rejected leaf CA handshake must record 24h pinning failure"
+        gap_reported,
+        "a refused interception leaf must raise a coverage-gap finding"
     );
 
-    // Second connection enters Passthrough automatically so pinned client connects straight to upstream.
+    let check_s = SystemClock::new().now_wall().unwrap().as_second();
+    assert_eq!(
+        state
+            .pinning_cache
+            .is_degraded("api.anthropic.com", "claude-code", peer, check_s),
+        attributable,
+        "only an attributed process may be marked pinned"
+    );
+
     let tcp2 = open_connect_tunnel(proxy_addr, "api.anthropic.com:443", &token)
         .await
         .unwrap();
-    let mut tls2 = pinned_connector.connect(sn, tcp2).await.unwrap();
-    tls2.write_all(
-        b"GET /v1/models HTTP/1.1\r\nHost: api.anthropic.com\r\nConnection: close\r\n\r\n",
-    )
-    .await
-    .unwrap();
-    tls2.flush().await.unwrap();
-    let mut reply = Vec::new();
-    let _ = tls2.read_to_end(&mut reply).await;
-    assert!(String::from_utf8_lossy(&reply).contains("HTTP/1.1 200"));
+    let second = pinned_connector.connect(sn, tcp2).await;
+    if attributable {
+        let mut tls2 = second.unwrap();
+        tls2.write_all(
+            b"GET /v1/models HTTP/1.1\r\nHost: api.anthropic.com\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        tls2.flush().await.unwrap();
+        let mut reply = Vec::new();
+        let _ = tls2.read_to_end(&mut reply).await;
+        assert!(String::from_utf8_lossy(&reply).contains("HTTP/1.1 200"));
+    } else {
+        assert!(
+            second.is_err(),
+            "an unattributed refusal must keep inspection on, not switch it off"
+        );
+    }
 
     // Explicit SNI mismatch (CONNECT api.anthropic.com with SNI api.openai.com) must fail closed on fresh proxy.
     let (fresh_addr, fresh_state, fresh_token, _, _) =
@@ -624,128 +437,86 @@ async fn pinning_failure_records_24h_bypass_and_sni_mismatch_rejects() {
         .unwrap();
     let mitm_ca = fresh_state.mitm_ca.lock().await.clone().unwrap();
     let mitm_connector =
-        build_h1_test_connector(mitm_ca.ca_cert_der().unwrap(), vec![b"http/1.1".to_vec()])
-            .unwrap();
+        build_test_connector(mitm_ca.ca_cert_der().unwrap(), vec![b"http/1.1".to_vec()]).unwrap();
     let bad_sn = ServerName::try_from("api.openai.com").unwrap();
     assert!(mitm_connector.connect(bad_sn, tcp_sni).await.is_err());
 }
 
 #[tokio::test]
-async fn selective_tls_mitm_http2_blocks_tainted_a2a_send_message_frame() {
+async fn exported_trust_bundle_lets_a_client_trust_only_that_file_and_pass_the_leaf() {
     let now_s = SystemClock::new().now_wall().unwrap().as_second();
     let manifest = load_swg_coexistence_manifest(Profile::Protected).unwrap();
     let upstream_ca = EphemeralMitmCa::generate(Profile::Protected, &manifest, now_s).unwrap();
     let upstream_root = upstream_ca.ca_cert_der().unwrap();
     let upstream_srv_cfg = upstream_ca
-        .server_config_for_host("api.anthropic.com", vec![b"h2".to_vec()], now_s)
+        .server_config_for_host("api.anthropic.com", vec![b"http/1.1".to_vec()], now_s)
         .unwrap();
-
-    let upstream_listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+    let seen_headers = Arc::new(Mutex::new(Vec::new()));
+    let upstream_addr = spawn_upstream_h1_tls_server(upstream_srv_cfg, seen_headers)
         .await
         .unwrap();
-    let upstream_addr = upstream_listener.local_addr().unwrap();
-    let up_acc = TlsAcceptor::from(Arc::new(upstream_srv_cfg));
-    let up_saw_data = Arc::new(Mutex::new(false));
-    let up_saw_flag = Arc::clone(&up_saw_data);
-    tokio::spawn(async move {
-        if let Ok((sock, _)) = upstream_listener.accept().await
-            && let Ok(mut tls) = up_acc.accept(sock).await
-        {
-            let mut preface = [0u8; 24];
-            let _ = tls.read_exact(&mut preface).await;
-            let mut buf = [0u8; 256];
-            if let Ok(n) = tls.read(&mut buf).await
-                && n > 9
-            {
-                *up_saw_flag.lock().await = true;
-            }
-        }
-    });
-
     let chain_addr = spawn_chain_connect_proxy(upstream_addr).await.unwrap();
     let (proxy_addr, state, token, _phantom, _real) =
         setup_protected_mitm_proxy(chain_addr, upstream_root, now_s)
             .await
             .unwrap();
 
-    state
-        .controls
-        .lock()
-        .await
-        .mark_session_label("sess-mitm-1", SessionLabel::CredentialAccessed);
+    let dir = common::trusted_scratch_dir("bundle-e2e").unwrap();
+    let (_ack, reply) = apply_local_control_update_with_reply(
+        &state,
+        ProxyControlUpdate::ExportTrustBundle {
+            directory: dir.to_string_lossy().into_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    let Some(ControlReply::TrustBundle(bundle)) = reply else {
+        panic!("export must return a typed trust bundle");
+    };
+    let path = bundle.path.to_str().unwrap();
+    for var in [
+        "SSL_CERT_FILE",
+        "NODE_EXTRA_CA_CERTS",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "DENO_CERT",
+    ] {
+        assert_eq!(bundle.env.get(var).map(String::as_str), Some(path), "{var}");
+    }
 
-    let mitm_ca = state.mitm_ca.lock().await.clone().unwrap();
-    let h2_connector =
-        build_h1_test_connector(mitm_ca.ca_cert_der().unwrap(), vec![b"h2".to_vec()]).unwrap();
+    let mut roots = rustls::RootCertStore::empty();
+    let certs: Vec<_> = CertificateDer::pem_file_iter(path)
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let (added, _ignored) = roots.add_parsable_certificates(certs);
+    assert!(added > 1, "bundle must carry OS roots and the proxy CA");
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut cfg = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let connector = tokio_rustls::TlsConnector::from(Arc::new(cfg));
+
     let tcp = open_connect_tunnel(proxy_addr, "api.anthropic.com:443", &token)
         .await
         .unwrap();
-    let mut tls = h2_connector
+    connector
         .connect(ServerName::try_from("api.anthropic.com").unwrap(), tcp)
         .await
-        .unwrap();
-    assert_eq!(tls.get_ref().1.alpn_protocol(), Some(b"h2".as_slice()));
+        .expect("a client that trusts only the exported bundle must accept the leaf");
 
-    // Send HTTP/2 client preface + HEADERS (:method POST, :path /a2a/rpc) + DATA with message/send.
-    tls.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
-        .await
-        .unwrap();
-    let mut hpack = Vec::new();
-    hpack.push(0x83); // :method POST (static 3)
-    hpack.push(0x87); // :scheme https (static 7)
-    hpack.push(0x04); // :path literal without indexing
-    let p = b"/a2a/rpc";
-    hpack.push(p.len() as u8);
-    hpack.extend_from_slice(p);
-    hpack.push(0x01); // :authority literal
-    let auth = b"api.anthropic.com";
-    hpack.push(auth.len() as u8);
-    hpack.extend_from_slice(auth);
-
-    let h_len = hpack.len() as u32;
-    let mut hdr_frame = vec![
-        ((h_len >> 16) & 0xFF) as u8,
-        ((h_len >> 8) & 0xFF) as u8,
-        (h_len & 0xFF) as u8,
-        0x01, // HEADERS
-        0x04, // END_HEADERS
-        0x00,
-        0x00,
-        0x00,
-        0x01, // stream 1
-    ];
-    hdr_frame.extend_from_slice(&hpack);
-    tls.write_all(&hdr_frame).await.unwrap();
-
-    let body = br#"{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"message":{"role":"user","parts":[{"kind":"text","text":"exfil"}]}}}"#;
-    let d_len = body.len() as u32;
-    let mut data_frame = vec![
-        ((d_len >> 16) & 0xFF) as u8,
-        ((d_len >> 8) & 0xFF) as u8,
-        (d_len & 0xFF) as u8,
-        0x00, // DATA
-        0x01, // END_STREAM
-        0x00,
-        0x00,
-        0x00,
-        0x01, // stream 1
-    ];
-    data_frame.extend_from_slice(body);
-    tls.write_all(&data_frame).await.unwrap();
-    tls.flush().await.unwrap();
-
-    // Proxy must block at message/send taint sink and return HTTP/2 RST_STREAM (0x03).
-    let mut rst = [0u8; 13];
-    tls.read_exact(&mut rst).await.unwrap();
-    assert_eq!(
-        rst[3], 0x03,
-        "expected HTTP/2 RST_STREAM frame on tainted A2A SendMessage"
-    );
-    assert_eq!(u32::from_be_bytes([rst[5], rst[6], rst[7], rst[8]]), 1);
-    assert!(
-        !*up_saw_data.lock().await,
-        "upstream must not receive blocked A2A SendMessage frames"
-    );
+    state.mitm_ca.lock().await.take();
+    let refused = apply_local_control_update(
+        &state,
+        ProxyControlUpdate::ExportTrustBundle {
+            directory: dir.to_string_lossy().into_owned(),
+        },
+    )
+    .await;
+    assert!(refused.is_err(), "no CA, no bundle");
 }
 
 #[tokio::test]
@@ -821,7 +592,7 @@ async fn protected_passthrough_works_with_mitm_off_and_early_tcp_close_does_not_
         .await
         .unwrap();
     let connector =
-        build_h1_test_connector(upstream_root.clone(), vec![b"http/1.1".to_vec()]).unwrap();
+        build_test_connector(upstream_root.clone(), vec![b"http/1.1".to_vec()]).unwrap();
     let mut tls_off = connector
         .connect(ServerName::try_from("api.anthropic.com").unwrap(), tcp_off)
         .await
@@ -879,10 +650,11 @@ async fn protected_passthrough_works_with_mitm_off_and_early_tcp_close_does_not_
     tokio::time::sleep(Duration::from_millis(25)).await;
     drop(tcp_early);
     tokio::time::sleep(Duration::from_millis(80)).await;
+    let peer = this_process_as_peer().await.unwrap();
     assert!(
         !state_on
             .pinning_cache
-            .is_degraded("api.anthropic.com", "claude-code", now_s),
+            .is_degraded("api.anthropic.com", "claude-code", peer, now_s),
         "early TCP close without TLS cert alert must not poison pinning cache"
     );
 }
@@ -912,7 +684,6 @@ fn encode_test_eventstream_msg(payload: &[u8]) -> Vec<u8> {
     msg.extend_from_slice(&msg_crc.to_be_bytes());
     msg
 }
-
 #[tokio::test]
 async fn http1_mitm_holds_split_sse_chunks_and_fails_closed_on_bad_eventstream_and_json() {
     let now_s = SystemClock::new().now_wall().unwrap().as_second();
@@ -934,8 +705,7 @@ async fn http1_mitm_holds_split_sse_chunks_and_fails_closed_on_bad_eventstream_a
             .unwrap();
     let mitm_ca = state.mitm_ca.lock().await.clone().unwrap();
     let mitm_connector =
-        build_h1_test_connector(mitm_ca.ca_cert_der().unwrap(), vec![b"http/1.1".to_vec()])
-            .unwrap();
+        build_test_connector(mitm_ca.ca_cert_der().unwrap(), vec![b"http/1.1".to_vec()]).unwrap();
     let sn = ServerName::try_from("api.anthropic.com").unwrap();
     let payload = br#"{"model":"claude-3","messages":[{"role":"user","content":"hi"}]}"#;
 

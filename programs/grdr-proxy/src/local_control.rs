@@ -5,6 +5,7 @@
 //! `ProxyCredentialManager`, D-30 session egress cuts, and global kill switch.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use axum::http::header::{HeaderName, HeaderValue};
 use grdr_os_clock::{Clock, SystemClock};
@@ -18,6 +19,7 @@ use crate::cred_inject::{VaultedUpstreamSecret, model_class_ceiling};
 use crate::ipc_client::IpcProxyDecisionClient;
 use crate::router::ProxyGatewayState;
 use crate::sr39::{EgressState, RouteUpstream, SessionRegistration};
+use crate::tls_bundle::{TrustBundle, export_trust_bundle};
 use crate::tls_ca::TlsInterceptionMode;
 use crate::{ProxyDecisionClient, ProxyError, TenantHeaderPolicy};
 
@@ -103,11 +105,29 @@ pub enum ProxyControlUpdate {
         mode: TlsInterceptionMode,
         now_s: Option<i64>,
     },
+    /// Writes the read-only CA bundle into `directory`; the typed reply is the bundle path
+    /// and the trust variables for the launcher to merge into the session environment.
+    ExportTrustBundle {
+        directory: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ControlUpdateBatch {
     pub updates: Vec<ProxyControlUpdate>,
+}
+
+/// Data a control update hands back to the caller, beyond its one-line acknowledgement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ControlReply {
+    TrustBundle(TrustBundle),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControlApplyReport {
+    pub applied: usize,
+    pub replies: Vec<ControlReply>,
 }
 
 impl std::fmt::Debug for ProxyControlUpdate {
@@ -157,6 +177,10 @@ impl std::fmt::Debug for ProxyControlUpdate {
                 .debug_struct("ConfigureTlsInterception")
                 .field("mode", mode)
                 .field("now_s", now_s)
+                .finish(),
+            Self::ExportTrustBundle { directory } => f
+                .debug_struct("ExportTrustBundle")
+                .field("directory", directory)
                 .finish(),
         }
     }
@@ -342,7 +366,7 @@ pub async fn apply_local_control_update<C: ProxyDecisionClient>(
                 .controls
                 .lock()
                 .await
-                .register_honeytoken_plaintext(&token_id, &token_value);
+                .register_honeytoken_plaintext(&token_id, &token_value)?;
             Ok(format!("registered decoy honeytoken `{token_id}`"))
         }
         ProxyControlUpdate::RegisterProductionTarget { target } => {
@@ -362,6 +386,43 @@ pub async fn apply_local_control_update<C: ProxyDecisionClient>(
                 .await?;
             Ok(format!("configured selective TLS interception {mode:?}"))
         }
+        ProxyControlUpdate::ExportTrustBundle { directory } => {
+            let bundle = export_state_trust_bundle(state, &directory).await?;
+            Ok(format!("exported trust bundle {}", bundle.path.display()))
+        }
+    }
+}
+
+async fn export_state_trust_bundle<C: ProxyDecisionClient>(
+    state: &ProxyGatewayState<C>,
+    directory: &str,
+) -> Result<TrustBundle, ProxyError> {
+    let ca = state.mitm_ca.lock().await.clone().ok_or_else(|| {
+        ProxyError::PolicyDenied(
+            "GRDR-PROXY-0003: selective TLS interception is off; there is no CA to export".into(),
+        )
+    })?;
+    export_trust_bundle(
+        &ca,
+        &state.swg_manifest.trust_bundle_env_vars,
+        Path::new(directory),
+    )
+}
+
+/// Applies one update and returns its acknowledgement with any data it produced.
+pub async fn apply_local_control_update_with_reply<C: ProxyDecisionClient>(
+    state: &ProxyGatewayState<C>,
+    update: ProxyControlUpdate,
+) -> Result<(String, Option<ControlReply>), ProxyError> {
+    match update {
+        ProxyControlUpdate::ExportTrustBundle { directory } => {
+            let bundle = export_state_trust_bundle(state, &directory).await?;
+            Ok((
+                format!("exported trust bundle {}", bundle.path.display()),
+                Some(ControlReply::TrustBundle(bundle)),
+            ))
+        }
+        other => Ok((apply_local_control_update(state, other).await?, None)),
     }
 }
 
@@ -369,8 +430,20 @@ pub async fn apply_local_control_payload<C: ProxyDecisionClient>(
     state: &ProxyGatewayState<C>,
     raw: &[u8],
 ) -> Result<usize, ProxyError> {
+    Ok(apply_local_control_payload_with_replies(state, raw)
+        .await?
+        .applied)
+}
+
+pub async fn apply_local_control_payload_with_replies<C: ProxyDecisionClient>(
+    state: &ProxyGatewayState<C>,
+    raw: &[u8],
+) -> Result<ControlApplyReport, ProxyError> {
     if raw.iter().all(|b| b.is_ascii_whitespace()) {
-        return Ok(0);
+        return Ok(ControlApplyReport {
+            applied: 0,
+            replies: Vec::new(),
+        });
     }
     let updates: Vec<ProxyControlUpdate> =
         if let Ok(batch) = serde_json::from_slice::<ControlUpdateBatch>(raw) {
@@ -384,13 +457,17 @@ pub async fn apply_local_control_payload<C: ProxyDecisionClient>(
             vec![single]
         };
 
-    let mut applied = 0usize;
+    let mut report = ControlApplyReport {
+        applied: 0,
+        replies: Vec::new(),
+    };
     for update in updates {
-        let summary = apply_local_control_update(state, update).await?;
+        let (summary, reply) = apply_local_control_update_with_reply(state, update).await?;
         tracing::debug!(summary = %summary, "applied proxy control update");
-        applied = applied.saturating_add(1);
+        report.applied = report.applied.saturating_add(1);
+        report.replies.extend(reply);
     }
-    Ok(applied)
+    Ok(report)
 }
 
 pub async fn poll_daemon_local_once<C: ProxyDecisionClient>(

@@ -30,6 +30,7 @@ use crate::gateway_manifest::{
 };
 use crate::mcp_relay::{handle_mcp_relay_root, handle_mcp_relay_tail};
 use crate::mcp_relay_state::McpRelayState;
+use crate::mitm_budget::{MitmBodyBudget, MitmBudgetConfig};
 use crate::otlp::{OtlpUpstreamShipper, SanitizedOtlpEvent};
 use crate::router_forward::{handle_base_url_root, handle_base_url_tail};
 use crate::router_otlp::{handle_otlp_logs, handle_otlp_metrics, handle_otlp_traces};
@@ -40,6 +41,7 @@ use crate::tls_policy::{
     load_swg_coexistence_manifest,
 };
 use crate::tunnel::UpstreamProxyConfig;
+use crate::tunnel_admission::TunnelAdmission;
 use crate::web_bot_auth::WebBotAuthSigner;
 use crate::{ProxyDecisionClient, ProxyError};
 
@@ -77,6 +79,8 @@ pub struct ProxyGatewayState<C> {
     pub controls: Mutex<ProxyRuntimeControls>,
     pub mitm_ca: Mutex<Option<Arc<EphemeralMitmCa>>>,
     pub pinning_cache: PinningFailureCache,
+    pub mitm_body_budget: MitmBodyBudget,
+    pub tunnels: TunnelAdmission,
     pub extra_upstream_roots: Mutex<Vec<CertificateDer<'static>>>,
     pub gateway_manifest: GatewayAdapterManifest,
     pub gateway_assurance: Mutex<GatewayAssuranceTracker>,
@@ -102,13 +106,12 @@ impl<C: ProxyDecisionClient> ProxyGatewayState<C> {
     ) -> Result<Self, ProxyError> {
         let limits = load_embedded_limits()
             .map_err(|e| ProxyError::Transport(format!("embedded limits.toml invalid: {e}")))?;
-        let proxy_budget_bytes = usize::try_from(limits.endpoint.memory_mb.proxy)
-            .unwrap_or(30)
-            .saturating_mul(1024)
-            .saturating_mul(1024);
-        if MAX_PROXY_BODY_BYTES.saturating_add(MAX_UPSTREAM_RESPONSE_BYTES) > proxy_budget_bytes {
+        let budget_config = MitmBudgetConfig::from_limits(&limits)?;
+        if MAX_PROXY_BODY_BYTES.saturating_add(MAX_UPSTREAM_RESPONSE_BYTES)
+            > budget_config.total_bytes
+        {
             return Err(ProxyError::Transport(
-                "proxy buffer caps exceed contracts/limits.toml memory_mb.proxy budget".into(),
+                "proxy buffer caps exceed the contracts/limits.toml endpoint.proxy_mitm.body_budget_mib budget".into(),
             ));
         }
         let (cut_watch, _) = watch::channel(0_u64);
@@ -141,6 +144,11 @@ impl<C: ProxyDecisionClient> ProxyGatewayState<C> {
             controls: Mutex::new(controls),
             mitm_ca: Mutex::new(None),
             pinning_cache: PinningFailureCache::default(),
+            tunnels: TunnelAdmission::new(
+                budget_config.max_tunnels,
+                budget_config.max_tunnels_per_session,
+            ),
+            mitm_body_budget: MitmBodyBudget::new(budget_config),
             extra_upstream_roots: Mutex::new(Vec::new()),
             gateway_manifest,
             gateway_assurance: Mutex::new(gateway_assurance),
@@ -181,6 +189,14 @@ impl<C: ProxyDecisionClient> ProxyGatewayState<C> {
         )?);
         *self.mitm_ca.lock().await = Some(Arc::clone(&ca));
         Ok(Some(ca))
+    }
+
+    /// Replaces the shared MITM body budget (tests and operators sizing it below the default).
+    #[must_use]
+    pub fn with_mitm_budget(mut self, config: MitmBudgetConfig) -> Self {
+        self.tunnels = TunnelAdmission::new(config.max_tunnels, config.max_tunnels_per_session);
+        self.mitm_body_budget = MitmBodyBudget::new(config);
+        self
     }
 
     #[must_use]

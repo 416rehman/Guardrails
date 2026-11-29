@@ -842,7 +842,8 @@ async fn mcp_broker_enforces_honeytokens_clipboard_ui_act_production_and_cow_sna
     let mut svc = McpBrokerService::try_new(source, "srv-ctrl", "codex", "sess-mcp-ctrl").unwrap();
     let decoy = "grdr_decoy_mcp_secret_8888";
     svc.controls
-        .register_honeytoken_plaintext("decoy-mcp-1", decoy);
+        .register_honeytoken_plaintext("decoy-mcp-1", decoy)
+        .unwrap();
     svc.controls
         .set_snapshot_support(grdr_model::ObligationSupport::Unsupported);
 
@@ -1037,5 +1038,81 @@ async fn mcp_broker_enforces_honeytokens_clipboard_ui_act_production_and_cow_sna
     assert_ne!(
         sig_a.target, sig_b.target,
         "clipboard target digest must be keyed HMAC"
+    );
+}
+
+#[test]
+fn mcp_honeytoken_is_detected_whatever_surrounds_or_encodes_it() {
+    const DECOY: &str = "grdr-decoy/Zm9v+YmFy==.tail";
+    let mut controls = grdr_mcp::egress_controls::McpRuntimeControls::try_new(
+        grdr_core::policy::default_control_point_caps(grdr_model::ControlPoint::McpBroker, None),
+    )
+    .unwrap();
+    controls
+        .register_honeytoken_plaintext("decoy-mcp-2", DECOY)
+        .unwrap();
+    assert!(
+        controls
+            .register_honeytoken_plaintext("too-short", "abc")
+            .is_err()
+    );
+
+    let hits = [
+        serde_json::json!({ "env": format!("KEY={DECOY}\nNEXT=1") }),
+        serde_json::json!({ "cmd": format!("echo \"{DECOY}\"") }),
+        serde_json::json!({ "note": format!("leaked {DECOY}.") }),
+        serde_json::json!({ DECOY: 1 }),
+        serde_json::json!({ "deep": [{ "x": [format!("xx{DECOY}yy")] }] }),
+    ];
+    for args in &hits {
+        assert_eq!(
+            controls.check_honeytokens_in_value(args),
+            Some("decoy-mcp-2"),
+            "missed decoy in {args}"
+        );
+    }
+    for args in [
+        serde_json::json!({ "note": "grdr-decoy/Zm9v+YmFy==.tai" }),
+        serde_json::json!({ "n": 7 }),
+    ] {
+        assert_eq!(controls.check_honeytokens_in_value(&args), None);
+    }
+}
+
+#[test]
+fn mcp_honeytoken_is_detected_inside_urls_and_percent_encoding() {
+    const DECOY: &str = "AIzaSy-decoy/Zm9v+YmFy==";
+    let mut controls = grdr_mcp::egress_controls::McpRuntimeControls::try_new(
+        grdr_core::policy::default_control_point_caps(grdr_model::ControlPoint::McpBroker, None),
+    )
+    .unwrap();
+    controls
+        .register_honeytoken_plaintext("decoy-url", DECOY)
+        .unwrap();
+    let encoded = DECOY
+        .replace('/', "%2F")
+        .replace('+', "%2B")
+        .replace('=', "%3D");
+
+    for target in [
+        format!("https://api.example.test/v1?key={DECOY}"),
+        format!("https://api.example.test/v1?key={encoded}"),
+        format!("https://bucket.example.test/o?X-Amz-Credential={encoded}&X-Amz-Signature=0"),
+    ] {
+        assert_eq!(
+            controls.check_honeytokens_in_target(&target),
+            Some("decoy-url"),
+            "{target}"
+        );
+        let args = serde_json::json!({ "url": target });
+        assert_eq!(
+            controls.check_honeytokens_in_value(&args),
+            Some("decoy-url"),
+            "{args}"
+        );
+    }
+    assert_eq!(
+        controls.check_honeytokens_in_target("https://api.example.test/v1?key=other"),
+        None
     );
 }

@@ -2,7 +2,11 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use crate::error::ProtoError;
+use std::borrow::Cow;
+
 use crate::inflate::{adler32, crc32_ieee, inflate_raw_bounded};
+use crate::out_buf::OutBuf;
+pub use crate::out_buf::{OutputGate, Ungated};
 use crate::strict_json::MAX_DECOMPRESSION_RATIO;
 
 const MAX_CHAINED_ENCODINGS: usize = 2;
@@ -57,6 +61,18 @@ pub fn decompress_bounded(
     max_output_bytes: usize,
     max_ratio: usize,
 ) -> Result<Vec<u8>, ProtoError> {
+    decompress_gated(raw, encodings, max_output_bytes, max_ratio, &mut Ungated)
+}
+
+/// Like [`decompress_bounded`], but `gate` is asked for every byte of output capacity before
+/// it is allocated, so the caller can charge a memory budget as the output grows.
+pub fn decompress_gated(
+    raw: &[u8],
+    encodings: &[ContentEncodingKind],
+    max_output_bytes: usize,
+    max_ratio: usize,
+    gate: &mut dyn OutputGate,
+) -> Result<Vec<u8>, ProtoError> {
     let ratio = if max_ratio == 0 {
         MAX_DECOMPRESSION_RATIO
     } else {
@@ -66,6 +82,7 @@ pub fn decompress_bounded(
         if raw.len() > max_output_bytes {
             return Err(ProtoError::PayloadTooLarge);
         }
+        gate.grow(raw.len())?;
         return Ok(raw.to_vec());
     }
     if raw.is_empty() {
@@ -74,25 +91,30 @@ pub fn decompress_bounded(
         ));
     }
     let total_budget = max_output_bytes.min(raw.len().saturating_mul(ratio));
-    let mut current = raw.to_vec();
+    let mut current: Cow<'_, [u8]> = Cow::Borrowed(raw);
     for &kind in encodings.iter().rev() {
-        current = match kind {
-            ContentEncodingKind::Identity => current,
-            ContentEncodingKind::Gzip => decompress_gzip_bounded(&current, total_budget)?,
-            ContentEncodingKind::Deflate => decompress_deflate_auto(&current, total_budget)?,
-            ContentEncodingKind::Zlib => decompress_zlib_bounded(&current, total_budget)?,
-            ContentEncodingKind::Zstd => decompress_zstd_bounded(&current, total_budget)?,
+        let next = match kind {
+            ContentEncodingKind::Identity => continue,
+            ContentEncodingKind::Gzip => decompress_gzip_bounded(&current, total_budget, gate)?,
+            ContentEncodingKind::Deflate => decompress_deflate_auto(&current, total_budget, gate)?,
+            ContentEncodingKind::Zlib => decompress_zlib_bounded(&current, total_budget, gate)?,
+            ContentEncodingKind::Zstd => decompress_zstd_bounded(&current, total_budget, gate)?,
             ContentEncodingKind::Brotli | ContentEncodingKind::Unknown => {
                 return Err(ProtoError::DecompressionRejected(
                     "unsupported compressed encoding",
                 ));
             }
         };
+        current = Cow::Owned(next);
     }
-    Ok(current)
+    Ok(current.into_owned())
 }
 
-fn decompress_gzip_bounded(input: &[u8], budget: usize) -> Result<Vec<u8>, ProtoError> {
+fn decompress_gzip_bounded(
+    input: &[u8],
+    budget: usize,
+    gate: &mut dyn OutputGate,
+) -> Result<Vec<u8>, ProtoError> {
     if input.len() < 18 {
         return Err(ProtoError::DecompressionRejected("truncated gzip stream"));
     }
@@ -150,9 +172,16 @@ fn decompress_gzip_bounded(input: &[u8], budget: usize) -> Result<Vec<u8>, Proto
     let deflate_slice = input
         .get(pos..trailer_start)
         .ok_or(ProtoError::DecompressionRejected("missing deflate payload"))?;
-    let out = inflate_raw_bounded(deflate_slice, budget)?;
+    let out = inflate_raw_bounded(deflate_slice, budget, gzip_declared_size(input), gate)?;
     verify_gzip_trailer(input, trailer_start, &out)?;
     Ok(out)
+}
+
+/// The output size in the gzip trailer (modulo 2^32), used only as an allocation hint.
+fn gzip_declared_size(input: &[u8]) -> usize {
+    read_le_u32(input, input.len().saturating_sub(4))
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0)
 }
 
 fn verify_gzip_trailer(input: &[u8], trailer_start: usize, out: &[u8]) -> Result<(), ProtoError> {
@@ -192,11 +221,15 @@ fn advance_cstr(input: &[u8], mut pos: usize) -> Result<usize, ProtoError> {
     ))
 }
 
-fn decompress_deflate_auto(input: &[u8], budget: usize) -> Result<Vec<u8>, ProtoError> {
+fn decompress_deflate_auto(
+    input: &[u8],
+    budget: usize,
+    gate: &mut dyn OutputGate,
+) -> Result<Vec<u8>, ProtoError> {
     if is_zlib_header(input) {
-        decompress_zlib_bounded(input, budget)
+        decompress_zlib_bounded(input, budget, gate)
     } else {
-        inflate_raw_bounded(input, budget)
+        inflate_raw_bounded(input, budget, 0, gate)
     }
 }
 
@@ -211,7 +244,11 @@ fn is_zlib_header(input: &[u8]) -> bool {
     (cmf & 0x0F) == 8 && (flg & 0x20) == 0 && check % 31 == 0 && input.len() >= 6
 }
 
-fn decompress_zlib_bounded(input: &[u8], budget: usize) -> Result<Vec<u8>, ProtoError> {
+fn decompress_zlib_bounded(
+    input: &[u8],
+    budget: usize,
+    gate: &mut dyn OutputGate,
+) -> Result<Vec<u8>, ProtoError> {
     if !is_zlib_header(input) {
         return Err(ProtoError::DecompressionRejected("invalid zlib header"));
     }
@@ -219,7 +256,7 @@ fn decompress_zlib_bounded(input: &[u8], budget: usize) -> Result<Vec<u8>, Proto
     let slice = input
         .get(2..trailer_start)
         .ok_or(ProtoError::DecompressionRejected("truncated zlib payload"))?;
-    let out = inflate_raw_bounded(slice, budget)?;
+    let out = inflate_raw_bounded(slice, budget, 0, gate)?;
     let trailer = input
         .get(trailer_start..trailer_start.saturating_add(4))
         .ok_or(ProtoError::DecompressionRejected("missing zlib adler32"))?;
@@ -235,7 +272,11 @@ fn decompress_zlib_bounded(input: &[u8], budget: usize) -> Result<Vec<u8>, Proto
     Ok(out)
 }
 
-fn decompress_zstd_bounded(input: &[u8], budget: usize) -> Result<Vec<u8>, ProtoError> {
+fn decompress_zstd_bounded(
+    input: &[u8],
+    budget: usize,
+    gate: &mut dyn OutputGate,
+) -> Result<Vec<u8>, ProtoError> {
     if input.len() < 5 || read_le_u32(input, 0) != Some(ZSTD_MAGIC) {
         return Err(ProtoError::DecompressionRejected("invalid zstd magic"));
     }
@@ -278,7 +319,11 @@ fn decompress_zstd_bounded(input: &[u8], budget: usize) -> Result<Vec<u8>, Proto
         declared_size = Some(declared);
         pos = pos.saturating_add(fcs_bytes);
     }
-    decode_zstd_blocks(input, pos, has_checksum, declared_size, budget)
+    let hint = declared_size
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0);
+    let out = OutBuf::new(budget, gate).with_size_hint(hint);
+    decode_zstd_blocks(input, pos, has_checksum, declared_size, out)
 }
 
 fn decode_zstd_blocks(
@@ -286,9 +331,8 @@ fn decode_zstd_blocks(
     mut pos: usize,
     has_checksum: bool,
     declared_size: Option<u64>,
-    budget: usize,
+    mut out: OutBuf<'_>,
 ) -> Result<Vec<u8>, ProtoError> {
-    let mut out = Vec::new();
     let end_limit = if has_checksum {
         if input.len() < pos.saturating_add(4) {
             return Err(ProtoError::DecompressionRejected("truncated zstd checksum"));
@@ -314,29 +358,19 @@ fn decode_zstd_blocks(
         let block_size = usize::try_from(raw_hdr >> 3).unwrap_or(usize::MAX);
         match block_type {
             0 => {
-                if out.len().saturating_add(block_size) > budget {
-                    return Err(ProtoError::DecompressionRejected(
-                        "zstd raw block exceeds budget",
-                    ));
-                }
                 let slice = input.get(pos..pos.saturating_add(block_size)).ok_or(
                     ProtoError::DecompressionRejected("truncated zstd raw block"),
                 )?;
-                out.extend_from_slice(slice);
+                out.extend_from_slice(slice)?;
                 pos = pos.saturating_add(block_size);
             }
             1 => {
-                if out.len().saturating_add(block_size) > budget {
-                    return Err(ProtoError::DecompressionRejected(
-                        "zstd rle block exceeds budget",
-                    ));
-                }
                 let byte = input
                     .get(pos)
                     .copied()
                     .ok_or(ProtoError::DecompressionRejected("truncated zstd rle byte"))?;
                 pos = pos.saturating_add(1);
-                out.resize(out.len().saturating_add(block_size), byte);
+                out.fill(block_size, byte)?;
             }
             _ => {
                 return Err(ProtoError::DecompressionRejected(
@@ -364,14 +398,14 @@ fn decode_zstd_blocks(
     if has_checksum {
         let expected = read_le_u32(input, end_limit)
             .ok_or(ProtoError::DecompressionRejected("missing zstd checksum"))?;
-        let actual = u32::try_from(xxh64(&out, 0) & 0xFFFF_FFFF).unwrap_or(0);
+        let actual = u32::try_from(xxh64(out.as_slice(), 0) & 0xFFFF_FFFF).unwrap_or(0);
         if actual != expected {
             return Err(ProtoError::DecompressionRejected(
                 "zstd xxhash64 checksum mismatch",
             ));
         }
     }
-    Ok(out)
+    Ok(out.into_vec())
 }
 
 fn xxh64(data: &[u8], seed: u64) -> u64 {

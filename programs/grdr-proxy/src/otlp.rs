@@ -16,7 +16,7 @@ use grdr_os_clock::{Clock, SystemClock};
 
 use crate::ProxyError;
 use crate::egress::{EgressGuardConfig, LoopbackUpstreamPolicy};
-use crate::otlp_proto::{otlp_secret_patterns, parse_otlp_payload, redact_otlp_text};
+use crate::otlp_proto::{parse_otlp_payload, redact_otlp_text, try_otlp_secret_patterns};
 use crate::router_otlp::send_sanitized_otlp_event;
 
 pub const MAX_OTLP_BODY_BYTES: usize = 512 * 1024;
@@ -214,9 +214,8 @@ pub fn ingest_otlp_payload(
     })
 }
 
-#[must_use]
-pub fn redact_secret_tokens(input: &str) -> String {
-    redact_otlp_text(input, otlp_secret_patterns())
+pub fn redact_secret_tokens(input: &str) -> Result<String, ProxyError> {
+    Ok(redact_otlp_text(input, try_otlp_secret_patterns()?))
 }
 
 #[cfg(test)]
@@ -274,7 +273,7 @@ mod tests {
                     spans: vec![Span {
                         trace_id: vec![1; 16],
                         span_id: vec![2; 8],
-                        name: "llm.request sk-ant-secret-9999".into(),
+                        name: "llm.request sk-ant-api03-secretsecretsecret99999999".into(),
                         attributes: vec![kv_str("api_key", "raw-key-abc")],
                         events: vec![],
                         links: vec![],
@@ -288,7 +287,12 @@ mod tests {
         assert_eq!(trace_ev.attempt.session_id, "sess-pb-1");
         assert_eq!(trace_ev.attempt.agent_name, "claude");
         assert_eq!(trace_ev.attempt.provenance, ProvenanceSource::Claimed);
-        assert!(!trace_ev.attempt.summary.contains("sk-ant-secret-9999"));
+        assert!(
+            !trace_ev
+                .attempt
+                .summary
+                .contains("sk-ant-api03-secretsecretsecret99999999")
+        );
         assert!(!trace_ev.attempt.summary.contains("raw-key-abc"));
         assert!(trace_ev.sanitized_otlp_json.get("resourceSpans").is_some());
 
@@ -302,7 +306,7 @@ mod tests {
                     log_records: vec![LogRecord {
                         body: Some(AnyValue {
                             value: Some(any_value::Value::StringValue(
-                                "token ghp_supersecretvalue123".into(),
+                                "token ghp_supersecretvalue123456789".into(),
                             )),
                         }),
                         ..Default::default()
@@ -314,7 +318,12 @@ mod tests {
         let log_ev =
             ingest_otlp_payload(&hdrs, OtlpSignalKind::Logs, &logs.encode_to_vec()).unwrap();
         assert_eq!(log_ev.attempt.session_id, "sess-pb-2");
-        assert!(!log_ev.attempt.summary.contains("ghp_supersecretvalue123"));
+        assert!(
+            !log_ev
+                .attempt
+                .summary
+                .contains("ghp_supersecretvalue123456789")
+        );
 
         let metrics = ExportMetricsServiceRequest {
             resource_metrics: vec![ResourceMetrics {
@@ -369,19 +378,58 @@ mod tests {
     }
 
     #[test]
+    fn value_shapes_come_from_the_shared_recogniser_pack_not_the_local_manifest() {
+        let local: serde_json::Value =
+            serde_json::from_str(include_str!("../manifests/otlp_secret_patterns.json")).unwrap();
+        assert_eq!(
+            local["secret_prefixes"],
+            serde_json::json!(["grdr_wk_", "grdr_ph_", "ya29.", "pypi-"]),
+            "the proxy manifest keeps only the shapes the shared pack lacks"
+        );
+        let aws_key = format!("AKIA{}", "ABCDEFGHIJKLMNOP");
+        let scrubbed =
+            redact_secret_tokens(&format!("id={aws_key} tok=ghs_abcdefghijklmnopqrstuvwxyz"))
+                .unwrap();
+        assert!(!scrubbed.contains(&aws_key));
+        assert!(!scrubbed.contains("ghs_abcdefghijklmnopqrstuvwxyz"));
+    }
+
+    #[test]
+    fn token_shapes_missing_from_the_shared_pack_are_still_redacted() {
+        for secret in [
+            "grdr_wk_Zm9vYmFyYmF6cXV4",
+            "grdr_ph_Zm9vYmFyYmF6cXV4",
+            "ya29.a0AfH6SMBxExampleOAuthAccessToken",
+            "pypi-AgEIcHlwaS5vcmcCExampleUploadToken",
+        ] {
+            for text in [
+                format!("tok={secret}"),
+                format!("see {secret} here"),
+                format!("?sig={secret}&safe=ok"),
+            ] {
+                let scrubbed = redact_secret_tokens(&text).unwrap();
+                assert!(!scrubbed.contains(secret), "{text} -> {scrubbed}");
+            }
+        }
+    }
+
+    #[test]
     fn redacts_marker_spoof_query_secrets_keys_bytes_kvlist_links_and_exemplars() {
-        let scrubbed_spoof = redact_secret_tokens("[REDACTED]_sk-ant-secret123]");
+        let scrubbed_spoof =
+            redact_secret_tokens("[REDACTED]_sk-ant-api03-secret1234567890123456789]")
+                .expect("embedded OTLP patterns parse");
         assert!(
-            !scrubbed_spoof.contains("sk-ant-secret123"),
+            !scrubbed_spoof.contains("sk-ant-api03-secret1234567890123456789"),
             "spoofed [REDACTED prefix must not bypass redaction: {scrubbed_spoof}"
         );
 
         let scrubbed_url = redact_secret_tokens(
-            "https://u:p@api.example.com/v1/chat?api_key=rawval99&sig=ghp_secretabc&safe=ok",
-        );
+            "https://u:p@api.example.com/v1/chat?api_key=rawval99&sig=ghp_secretabc123456789012345&safe=ok",
+        )
+        .expect("embedded OTLP patterns parse");
         assert!(!scrubbed_url.contains("u:p"));
         assert!(!scrubbed_url.contains("rawval99"));
-        assert!(!scrubbed_url.contains("ghp_secretabc"));
+        assert!(!scrubbed_url.contains("ghp_secretabc123456789012345"));
         assert!(scrubbed_url.contains("safe=ok"));
 
         let hdrs = pb_headers();
@@ -392,7 +440,7 @@ mod tests {
         };
         let secret_bytes = AnyValue {
             value: Some(any_value::Value::BytesValue(
-                b"Bearer ghp_bytesecret888".to_vec(),
+                b"Bearer ghp_bytesecret888123456789012".to_vec(),
             )),
         };
         let traces = ExportTraceServiceRequest {
@@ -400,12 +448,12 @@ mod tests {
                 resource: Some(Resource {
                     attributes: vec![
                         kv_str("session.id", "sess-pb-adv"),
-                        kv_str("bearer sk-ant-in-key", "ok"),
+                        kv_str("bearer sk-ant-api03-inkey1234567890123456789", "ok"),
                     ],
                 }),
                 scope_spans: vec![ScopeSpans {
                     scope: Some(InstrumentationScope {
-                        name: "scope sk-proj-scope1".into(),
+                        name: "scope sk-proj-scope1234567890123456789".into(),
                         version: "1.0".into(),
                         attributes: vec![KeyValue {
                             key: "meta".into(),
@@ -421,13 +469,13 @@ mod tests {
                             value: Some(secret_bytes),
                         }],
                         events: vec![SpanEvent {
-                            name: "evt ghp_evsecret1".into(),
+                            name: "evt ghp_evsecret1234567890123456789".into(),
                             attributes: vec![kv_str("authorization", "Bearer ev-auth-1")],
                         }],
                         links: vec![SpanLink {
                             trace_id: vec![5; 16],
                             span_id: vec![6; 8],
-                            attributes: vec![kv_str("note", "sk-live-linksecret77")],
+                            attributes: vec![kv_str("note", "sk-live-linksecret7712345678901234")],
                         }],
                     }],
                 }],
@@ -438,13 +486,13 @@ mod tests {
             ingest_otlp_payload(&hdrs, OtlpSignalKind::Traces, &traces.encode_to_vec()).unwrap();
         let trace_str = trace_ev.sanitized_otlp_json.to_string();
         for forbidden in [
-            "sk-ant-in-key",
-            "sk-proj-scope1",
+            "sk-ant-api03-inkey1234567890123456789",
+            "sk-proj-scope1234567890123456789",
             "nested-secret-xyz",
-            "ghp_bytesecret888",
-            "ghp_evsecret1",
+            "ghp_bytesecret888123456789012",
+            "ghp_evsecret1234567890123456789",
             "ev-auth-1",
-            "sk-live-linksecret77",
+            "sk-live-linksecret7712345678901234",
             "qsecret",
             "user:pass",
         ] {
@@ -468,15 +516,21 @@ mod tests {
                         name: "m".into(),
                         exponential_histogram: Some(ExponentialHistogramDataPoints {
                             data_points: vec![ExponentialHistogramDataPoint {
-                                attributes: vec![kv_str("note", "ghp_eh_attr1")],
+                                attributes: vec![kv_str("note", "ghp_ehattr1234567890123456789")],
                                 exemplars: vec![Exemplar {
-                                    filtered_attributes: vec![kv_str("x", "sk-ant-exemplar9")],
+                                    filtered_attributes: vec![kv_str(
+                                        "x",
+                                        "sk-ant-api03-exemplar9123456789012345",
+                                    )],
                                 }],
                             }],
                         }),
                         summary: Some(SummaryDataPoints {
                             data_points: vec![SummaryDataPoint {
-                                attributes: vec![kv_str("note", "github_pat_sum1")],
+                                attributes: vec![kv_str(
+                                    "note",
+                                    "github_pat_sum1234567890123456789",
+                                )],
                             }],
                         }),
                         ..Default::default()
@@ -488,7 +542,11 @@ mod tests {
         let met_ev =
             ingest_otlp_payload(&hdrs, OtlpSignalKind::Metrics, &metrics.encode_to_vec()).unwrap();
         let met_str = met_ev.sanitized_otlp_json.to_string();
-        for forbidden in ["ghp_eh_attr1", "sk-ant-exemplar9", "github_pat_sum1"] {
+        for forbidden in [
+            "ghp_ehattr1234567890123456789",
+            "sk-ant-api03-exemplar9123456789012345",
+            "github_pat_sum1234567890123456789",
+        ] {
             assert!(
                 !met_str.contains(forbidden),
                 "metric JSON leaked `{forbidden}`"
@@ -500,13 +558,13 @@ mod tests {
             HeaderName::from_static("content-type"),
             HeaderValue::from_static("application/json"),
         );
-        let b64_secret = BASE64_STANDARD.encode(b"token=sk-ant-b64secret");
+        let b64_secret = BASE64_STANDARD.encode(b"token=sk-ant-api03-b64secret1234567890123456");
         let json_payload = serde_json::json!({
             "resourceLogs": [{
                 "scopeLogs": [{
                     "scope": { "name": "s", "attributes": [{ "key": "secret_k", "value": { "bytesValue": b64_secret } }] },
                     "logRecords": [{
-                        "body": { "kvlistValue": { "values": [{ "key": "bearer ghp_keysecret", "value": { "stringValue": "ok" } }] } },
+                        "body": { "kvlistValue": { "values": [{ "key": "bearer ghp_keysecret1234567890123456789", "value": { "stringValue": "ok" } }] } },
                         "attributes": [{ "key": "payload", "value": { "bytesValue": BASE64_STANDARD.encode(b"Authorization: Bearer tok999") } }]
                     }]
                 }]
@@ -516,7 +574,7 @@ mod tests {
         let log_ev = ingest_otlp_payload(&json_hdrs, OtlpSignalKind::Logs, &json_bytes).unwrap();
         let log_str = log_ev.sanitized_otlp_json.to_string();
         assert!(!log_str.contains(&b64_secret));
-        assert!(!log_str.contains("ghp_keysecret"));
+        assert!(!log_str.contains("ghp_keysecret1234567890123456789"));
         assert!(!log_str.contains("tok999"));
         assert!(!log_str.contains(&BASE64_STANDARD.encode(b"Authorization: Bearer tok999")));
     }

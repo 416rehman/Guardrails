@@ -12,12 +12,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
+use crate::cred_inject::resolve_tcp_loopback_provenance;
 use crate::egress::{resolve_and_vet_chained_proxy_guarded, resolve_and_vet_target};
 use crate::router::ProxyGatewayState;
+use crate::tls_ca::PINNING_COVERAGE_GAP_RULE;
 use crate::tls_hello::{expected_tls_record_total_len, peek_tls_client_hello};
 use crate::tls_policy::{
     LocalCaTrust, MitmDenyReason, MitmRoutingDecision, PinningHealth, SelectiveMitmInput,
-    SwgOverrideMode, evaluate_selective_mitm_policy,
+    SessionContainer, SwgOverrideMode, evaluate_selective_mitm_policy,
 };
 use crate::tunnel::UpstreamProxyConfig;
 use crate::{ProxyDecisionClient, ProxyError};
@@ -312,6 +314,7 @@ pub async fn peek_and_verify_initial_tls<C: ProxyDecisionClient + 'static>(
                     pinning_health: PinningHealth::Healthy,
                     ech_policy,
                     swg_override: SwgOverrideMode::RespectStandDown,
+                    session_container: SessionContainer::Present,
                     swg,
                     client_hello: None,
                 },
@@ -344,13 +347,32 @@ pub async fn peek_and_verify_initial_tls<C: ProxyDecisionClient + 'static>(
             LocalCaTrust::Untrusted
         };
         let now_s = SystemClock::new().now_wall().map_or(0, |t| t.as_second());
-        let pinning_health = if state
-            .pinning_cache
-            .is_degraded(connect_host, caller_program, now_s)
+        let peer = resolve_tcp_loopback_provenance(client).process();
+        let pinning_health =
+            if state
+                .pinning_cache
+                .is_degraded(connect_host, caller_program, peer, now_s)
+            {
+                state.controls.lock().await.record_finding(
+                PINNING_COVERAGE_GAP_RULE,
+                session_id,
+                "TLS inspection skipped: client previously refused the interception certificate",
+                connect_host,
+            );
+                PinningHealth::FailureRecorded
+            } else {
+                PinningHealth::Healthy
+            };
+        let session_container = if state
+            .registry
+            .lock()
+            .await
+            .session(session_id)
+            .is_some_and(|reg| reg.has_session_container)
         {
-            PinningHealth::FailureRecorded
+            SessionContainer::Present
         } else {
-            PinningHealth::Healthy
+            SessionContainer::Absent
         };
         let decision = evaluate_selective_mitm_policy(
             &SelectiveMitmInput {
@@ -360,6 +382,7 @@ pub async fn peek_and_verify_initial_tls<C: ProxyDecisionClient + 'static>(
                 pinning_health,
                 ech_policy,
                 swg_override: SwgOverrideMode::RespectStandDown,
+                session_container,
                 swg,
                 client_hello: Some(hello),
             },

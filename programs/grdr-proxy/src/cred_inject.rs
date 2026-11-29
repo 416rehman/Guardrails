@@ -18,7 +18,9 @@ use jiff::Timestamp;
 use zeroize::Zeroizing;
 
 use crate::ProxyError;
-pub use crate::peer_provenance::{PeerSocketProvenance, resolve_tcp_loopback_provenance};
+pub use crate::peer_provenance::{
+    PeerProcess, PeerSocketProvenance, resolve_tcp_loopback_provenance,
+};
 use crate::sr39::SessionRegistration;
 
 #[derive(Clone)]

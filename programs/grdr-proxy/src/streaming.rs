@@ -80,8 +80,8 @@ struct StreamPumpState<C> {
 
 pub fn inspect_and_decompress_request_body(
     headers: &HeaderMap,
-    raw_body: &[u8],
-) -> Result<Vec<u8>, ProxyError> {
+    raw_body: &Bytes,
+) -> Result<Bytes, ProxyError> {
     inspect_and_decompress_request(headers, raw_body)
 }
 
