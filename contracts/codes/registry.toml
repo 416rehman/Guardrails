@@ -75,6 +75,7 @@ GRDR-CLI-0002 = { owner = "grdr", file = "programs/grdr/src/mcp_proxy.rs" }
 GRDR-CLI-0003 = { owner = "grdr", file = "programs/grdr/src/runner.rs" }
 GRDR-CLI-0004 = { owner = "grdr", file = "programs/grdr/src/hook.rs" }
 GRDR-CLI-0005 = { owner = "grdr", file = "programs/grdr/src/server_preflight.rs" }
+GRDR-CLI-0006 = { owner = "grdr", file = "programs/grdr/src/check.rs" }
 GRDR-CLOCK-0001 = { owner = "grdr-os-clock", file = "crates/grdr-os-clock/src/lib.rs" }
 GRDR-CLOCK-0002 = { owner = "grdr-os-clock", file = "crates/grdr-os-clock/src/lib.rs" }
 GRDR-CLOCK-0003 = { owner = "grdr-os-clock", file = "crates/grdr-os-clock/src/lib.rs" }
@@ -115,7 +116,7 @@ GRDR-DAEMON-0001 = { owner = "grdr-model", file = "crates/grdr-model/src/error.r
 GRDR-DAEM-0001 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/main.rs" }
 GRDR-DAEM-0002 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/main.rs" }
 GRDR-DAEM-0003 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/ipc_server.rs" }
-GRDR-DAEM-0004 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/ipc_server.rs" }
+GRDR-DAEM-0004 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/ipc_server.rs", shared_with = ["grdr"] }
 GRDR-DAEM-0005 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/supervisor.rs" }
 GRDR-DAEM-0006 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/floor_compiler.rs" }
 GRDR-DEC-0001 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
