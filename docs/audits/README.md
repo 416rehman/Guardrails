@@ -11,5 +11,6 @@ Notes from end-to-end reviews of single flows, for example how a policy goes fro
 | `policy-lifecycle.md` | Writing, testing, promoting and retiring a policy |
 | `propagation.md` | How a change reaches every device |
 | `rules-detections.md` | Rules and detections |
+| `upgrades-rollback.md` | Upgrading and rolling back endpoints, the server and content |
 
 These are point-in-time reviews. Check the code or the open issues before you rely on one.
