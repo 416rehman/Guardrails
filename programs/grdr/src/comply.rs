@@ -355,7 +355,11 @@ mod tests {
 
     #[test]
     fn cli_pack_dir_tamper_oscal_incident_notice_and_crypto_audit_work() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("crate sits two directories below workspace root")
+            .to_path_buf();
         let pack_dir = root.join("packs").join("compliance");
         let tmp = test_scratch_dir("grdr-comply-cli-ext");
 

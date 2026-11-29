@@ -7,16 +7,16 @@ use grdr_model::{ActionClass, AssuranceLevel, ControlPoint, ProvenanceSource};
 use jiff::Timestamp;
 use serde_json::json;
 
+use crate::outbox::Admission;
 use crate::{
     AuthScheme, CaptureCeiling, CircuitBreakerConfig, CircuitState, CodecKind, ConfigFieldSpec,
     ConfigFieldType, ConnectorDirection, ConnectorHealth, ConnectorKind, ConnectorManifest,
     DeliveryOutcome, ExportEnvelope, ExportStream, GrcControlStatus, GrcEvidenceInput,
     GrcPushPayload, GrcTarget, IntegrationError, IntegrationHost, IntegrationInstance,
-    OutboxItemState, OutboxLimits, OutboxQueue, RateBudgetTracker, RetryPolicy, SaasParseLimits,
-    SecretRef, StabilityClass, SupportTier, VendorApiCompat, build_grc_evidence_push,
-    connector_assurance, parse_anthropic_compliance_page,
-    parse_anthropic_compliance_page_with_limits, parse_openai_compliance_page, sanitize_inert_text,
-    validate_egress_url,
+    OutboxItemState, OutboxLimits, OutboxQueue, RateBudgetTracker, SaasParseLimits, SecretRef,
+    StabilityClass, SupportTier, VendorApiCompat, build_grc_evidence_push, connector_assurance,
+    parse_anthropic_compliance_page, parse_anthropic_compliance_page_with_limits,
+    parse_openai_compliance_page, sanitize_inert_text, validate_egress_url,
 };
 
 fn ts(sec: i64) -> Timestamp {
@@ -225,60 +225,44 @@ fn builds_ciso_assistant_and_probo_grc_evidence_pushes() {
 fn outbox_circuit_breaker_transitions_closed_open_half_open_closed() {
     let mut queue = OutboxQueue::new(
         "dest-webhook-1",
-        RetryPolicy::export_delivery_default(),
         CircuitBreakerConfig {
             failure_threshold: 2,
             open_cooldown_secs: 60,
             half_open_success_threshold: 2,
         },
+        OutboxLimits {
+            max_items: 16,
+            max_cursors: 16,
+        },
     );
-    assert_eq!(queue.retry_policy().name, "export-delivery");
 
     let t0 = ts(1_760_000_000);
+    let envelope = |record: &str, revision: u64, key: &str| ExportEnvelope {
+        grdr_export: "1".into(),
+        stream: ExportStream::Finding,
+        record_id: record.into(),
+        revision,
+        dedup_key: key.into(),
+        emitted_at: t0,
+        organisation: "org_01".into(),
+        replay: false,
+        record: json!({"severity": "high"}),
+    };
     let id1 = queue
-        .enqueue(
-            ExportEnvelope {
-                grdr_export: "1".into(),
-                stream: ExportStream::Finding,
-                record_id: "fnd_1".into(),
-                revision: 1,
-                dedup_key: "finding:fnd_1:1".into(),
-                emitted_at: t0,
-                organisation: "org_01".into(),
-                replay: false,
-                record: json!({"severity": "high"}),
-            },
-            t0,
-        )
+        .enqueue(envelope("fnd_1", 1, "finding:fnd_1:1"))
         .expect("enqueue 1");
     let id2 = queue
-        .enqueue(
-            ExportEnvelope {
-                grdr_export: "1".into(),
-                stream: ExportStream::Finding,
-                record_id: "fnd_2".into(),
-                revision: 2,
-                dedup_key: "finding:fnd_2:2".into(),
-                emitted_at: t0,
-                organisation: "org_01".into(),
-                replay: false,
-                record: json!({"severity": "critical"}),
-            },
-            t0,
-        )
+        .enqueue(envelope("fnd_2", 2, "finding:fnd_2:2"))
         .expect("enqueue 2");
 
-    assert_eq!(queue.poll_dispatchable(t0).expect("poll").len(), 2);
+    assert_eq!(queue.admit(&id1, t0).expect("closed"), Admission::Dispatch);
+    assert_eq!(queue.admit(&id2, t0).expect("closed"), Admission::Dispatch);
 
+    let retryable = |reason: &str| DeliveryOutcome::RetryableFailure {
+        reason: reason.into(),
+    };
     queue
-        .record_delivery(
-            &id1,
-            DeliveryOutcome::RetryableFailure {
-                retry_after_secs: Some(5),
-                reason: "503".into(),
-            },
-            t0,
-        )
+        .record_delivery(&id1, retryable("503"), t0)
         .expect("record 1");
     assert!(matches!(
         queue.circuit_state(),
@@ -288,25 +272,20 @@ fn outbox_circuit_breaker_transitions_closed_open_half_open_closed() {
     ));
 
     queue
-        .record_delivery(
-            &id2,
-            DeliveryOutcome::RetryableFailure {
-                retry_after_secs: Some(5),
-                reason: "503".into(),
-            },
-            t0,
-        )
+        .record_delivery(&id2, retryable("503"), t0)
         .expect("record 2");
     assert!(matches!(queue.circuit_state(), CircuitState::Open { .. }));
 
     assert!(matches!(
-        queue.poll_dispatchable(ts(t0.as_second().saturating_add(10))),
+        queue.admit(&id1, ts(t0.as_second().saturating_add(10))),
         Err(IntegrationError::CircuitOpen { .. })
     ));
 
     let t_probe = ts(t0.as_second().saturating_add(65));
-    let probes = queue.poll_dispatchable(t_probe).expect("half-open probe");
-    assert_eq!(probes.len(), 1);
+    assert_eq!(
+        queue.admit(&id1, t_probe).expect("half-open probe"),
+        Admission::Dispatch
+    );
     assert!(matches!(
         queue.circuit_state(),
         CircuitState::HalfOpen { .. }
@@ -314,28 +293,19 @@ fn outbox_circuit_breaker_transitions_closed_open_half_open_closed() {
 
     // A failed probe in HalfOpen trips immediately back to Open.
     queue
-        .record_delivery(
-            &id1,
-            DeliveryOutcome::RetryableFailure {
-                retry_after_secs: Some(5),
-                reason: "502".into(),
-            },
-            t_probe,
-        )
+        .record_delivery(&id1, retryable("502"), t_probe)
         .expect("half-open failure");
     assert!(matches!(queue.circuit_state(), CircuitState::Open { .. }));
 
     let t_probe2 = ts(t_probe.as_second().saturating_add(65));
     assert_eq!(
-        queue.poll_dispatchable(t_probe2).expect("re-probe"),
-        vec![id1.clone()]
+        queue.admit(&id1, t_probe2).expect("re-probe"),
+        Admission::Dispatch
     );
-    // Second poll while probe 1 is in flight must return zero items.
-    assert!(
-        queue
-            .poll_dispatchable(t_probe2)
-            .expect("probe in flight")
-            .is_empty()
+    // A second admission while the probe is in flight is deferred.
+    assert_eq!(
+        queue.admit(&id2, t_probe2).expect("probe in flight"),
+        Admission::Defer
     );
     assert!(matches!(
         queue.circuit_state(),
@@ -346,8 +316,8 @@ fn outbox_circuit_breaker_transitions_closed_open_half_open_closed() {
         .record_delivery(&id1, DeliveryOutcome::Success, t_probe2)
         .expect("probe 1 ok");
     assert_eq!(
-        queue.poll_dispatchable(t_probe2).expect("re-probe 2"),
-        vec![id2.clone()]
+        queue.admit(&id2, t_probe2).expect("re-probe 2"),
+        Admission::Dispatch
     );
     queue
         .record_delivery(
@@ -361,44 +331,6 @@ fn outbox_circuit_breaker_transitions_closed_open_half_open_closed() {
         CircuitState::Closed {
             consecutive_failures: 0
         }
-    ));
-    assert_eq!(
-        queue
-            .cursor(ExportStream::Finding)
-            .expect("cursor")
-            .last_acked_revision,
-        2
-    );
-
-    let id3 = queue
-        .enqueue(
-            ExportEnvelope {
-                grdr_export: "1".into(),
-                stream: ExportStream::Decision,
-                record_id: "dec_1".into(),
-                revision: 1,
-                dedup_key: "decision:dec_1:1".into(),
-                emitted_at: t_probe2,
-                organisation: "org_01".into(),
-                replay: false,
-                record: json!({}),
-            },
-            t_probe2,
-        )
-        .expect("enqueue 3");
-    queue
-        .record_delivery(
-            &id3,
-            DeliveryOutcome::NonRetryableFailure {
-                status_code: 400,
-                reason: "bad schema".into(),
-            },
-            t_probe2,
-        )
-        .expect("dead-letter");
-    assert!(matches!(
-        queue.item(&id3).expect("item3").state,
-        OutboxItemState::DeadLettered { .. }
     ));
 }
 
@@ -495,13 +427,16 @@ fn rejects_ssrf_bypasses_manifest_injection_grc_delimiters_and_outbox_overwrites
     let t0 = ts(1_760_000_000);
     let mut queue = OutboxQueue::new(
         "dest",
-        RetryPolicy::export_delivery_default(),
-        CircuitBreakerConfig::default(),
-    )
-    .with_limits(OutboxLimits {
-        max_items: 1,
-        max_cursors: 8,
-    });
+        CircuitBreakerConfig {
+            failure_threshold: 3,
+            open_cooldown_secs: 60,
+            half_open_success_threshold: 1,
+        },
+        OutboxLimits {
+            max_items: 1,
+            max_cursors: 8,
+        },
+    );
     let env = ExportEnvelope {
         grdr_export: "1".into(),
         stream: ExportStream::Finding,
@@ -513,24 +448,21 @@ fn rejects_ssrf_bypasses_manifest_injection_grc_delimiters_and_outbox_overwrites
         replay: false,
         record: json!({}),
     };
-    let id = queue.enqueue(env.clone(), t0).expect("first enqueue");
+    let id = queue.enqueue(env.clone()).expect("first enqueue");
     queue
         .record_delivery(&id, DeliveryOutcome::Success, t0)
         .expect("deliver");
-    queue.enqueue(env, t0).expect("idempotent re-enqueue");
+    queue.enqueue(env).expect("idempotent re-enqueue");
     assert!(matches!(
         queue.item(&id).expect("item").state,
         OutboxItemState::Delivered { .. }
     ));
     assert!(matches!(
-        queue.enqueue(
-            ExportEnvelope {
-                dedup_key: "finding:f2:1".into(),
-                record_id: "f2".into(),
-                ..queue.item(&id).expect("item").envelope.clone()
-            },
-            t0
-        ),
+        queue.enqueue(ExportEnvelope {
+            dedup_key: "finding:f2:1".into(),
+            record_id: "f2".into(),
+            ..queue.item(&id).expect("item").envelope.clone()
+        }),
         Err(IntegrationError::OutboxState(_))
     ));
 }

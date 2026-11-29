@@ -3,29 +3,87 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::arithmetic_side_effects)]
 
+pub mod compile_targets;
 pub mod egress;
+pub mod enrichment;
+#[cfg(test)]
+pub mod extender_sdk;
 pub mod grc;
+pub mod importers;
+pub mod mailer;
+pub(crate) mod mailer_wire;
 pub mod manifest;
+pub mod notifications;
+pub(crate) mod notifications_ops;
 pub mod outbox;
+#[cfg(test)]
+pub(crate) mod plugin_creds;
+pub mod pollers;
 pub mod saas;
+pub mod transport;
+pub mod vpa;
+pub(crate) mod vpa_auth;
+#[cfg(test)]
+pub mod wasm_runtime;
+#[cfg(test)]
+pub(crate) mod wasm_verify;
+pub mod yaml_manifest;
 
+#[cfg(test)]
+mod adversarial_tests;
+#[cfg(test)]
+mod outbox_probe_tests;
+#[cfg(test)]
+mod sdk_tests;
 #[cfg(test)]
 mod tests;
 
+pub use compile_targets::{CompileTargetKind, CompileTargetOutput, compile_down_to_target};
 pub use egress::{is_valid_dns_suffix, validate_egress_url};
+pub use enrichment::{AssetThreatContext, EnrichedFinding, enrich_finding_context};
+#[cfg(test)]
+pub use extender_sdk::{
+    CassetteInteraction, FaultInjectionKind, FaultVariantReport, HttpCassette,
+    ScaffoldedIntegration, SunsetWorkItemAlert, check_cassette_freshness,
+    check_vendor_sunset_alerts, load_dynamic_scrub_markers, record_and_scrub_cassette,
+    run_fault_injection_suite, scaffold_integration_template,
+};
 pub use grc::{
     CisoAssistantEvidencePayload, GrcControlStatus, GrcEvidenceInput, GrcLimits, GrcPushEnvelope,
     GrcPushPayload, GrcTarget, ProboEvidencePayload, build_grc_evidence_push,
     build_grc_evidence_push_with_limits,
+};
+pub use importers::{
+    DeclaredSourceEntity, ForeignHookEntry, ImportExactness, ImportOutcome, ImportedItemReport,
+    import_claude_code_settings, import_codex_requirements, import_copilot_settings,
+    parse_numbat_ndjson, parse_openshell_yaml,
+};
+pub use mailer::{
+    AddressSuppressionLedger, EmailDeliveryStatus, EmailTemplateArg, EmailTemplateRequest,
+    MailDeliveryReceipt, MailMessage, MailerPort, RenderedEmail, SmtpAuthMode, SmtpSmartHostConfig,
+    SmtpSmartHostMailer, SmtpTlsMode, TextDirection, compile_email_template,
 };
 pub use manifest::{
     AuthScheme, CaptureCeiling, CodecKind, ConfigFieldSpec, ConfigFieldType, ConnectorDirection,
     ConnectorHealth, ConnectorKind, ConnectorManifest, IntegrationHost, IntegrationInstance,
     SecretRef, StabilityClass, SupportTier, VendorApiCompat, validate_manifest,
 };
+pub use notifications::{
+    ChatButtonPolicy, NotificationAlert, NotificationChannelKind, PagingDecision, QuietHoursPolicy,
+    SoarGeneratedArtifacts, SyncOrigin, TicketLinkRecord, TicketVendor, apply_ticket_sync,
+    build_alertmanager_payload, build_pagerduty_event_payload, build_slack_or_mattermost_payload,
+    build_teams_card_payload, dispatch_notification, escape_inert_slack_text,
+    escape_inert_teams_text, evaluate_paging_route, generate_soar_artifacts,
+    verify_chat_callback_action,
+};
 pub use outbox::{
     CircuitBreakerConfig, CircuitState, DeliveryOutcome, ExportCursor, ExportEnvelope,
-    ExportStream, OutboxItem, OutboxItemState, OutboxLimits, OutboxQueue, RetryPolicy,
+    ExportStream, OutboxItem, OutboxItemState, OutboxLimits, OutboxQueue,
+};
+pub use pollers::{
+    McpRegistryEntry, McpRegistryPage, TimeWindowSlice, parse_defender_agents_info,
+    parse_falcon_guardian_entities, parse_mcp_registry_page, plan_falcon_time_windows,
+    poll_anthropic_compliance_live, poll_mcp_registry_all, poll_openai_compliance_live,
 };
 pub use saas::{
     AnthropicActivityEvent, AnthropicActivityPage, AnthropicActor, OpenAiComplianceEvent,
@@ -33,6 +91,26 @@ pub use saas::{
     parse_anthropic_compliance_page, parse_anthropic_compliance_page_with_limits,
     parse_openai_compliance_page, parse_openai_compliance_page_with_limits, sanitize_inert_text,
 };
+pub use transport::{
+    DEFAULT_HTTP_TIMEOUT_MS, HttpRequestSpec, HttpResponseData, HttpTransportPolicy,
+    MAX_HTTP_RESPONSE_BYTES, PinnedHttpTarget, build_pinned_client, execute_pinned_http,
+    resolve_pinned_url, validate_ip_addrs,
+};
+pub use vpa::{
+    AnthropicHookRequest, CalloutDecision, CopilotEnvPolicy, CopilotStudioRequest,
+    VerdictProviderAdapter, VpaEvalResult, VpaReplayAndEnvTracker, apply_restrict_only_callout,
+    evaluate_stateless_only, handle_anthropic_inference_hook, handle_copilot_studio_webhook,
+};
+#[cfg(test)]
+pub use wasm_runtime::{
+    ComponentLifecycle, EmittedConnectorRecord, HighWaterCursor, MintedShortLivedCredential,
+    PluginCredentialKind, PluginRegistration, PortableIntegrationMember, ReconcilePlan,
+    ReconcilerObject, TenantIntegrationBundle, WasmComponentLimits, WasmComponentManifest,
+    WasmComponentRuntime, WasmExportKind, WasmGrant, WasmInvocationReport, detect_grant_widening,
+    detect_manifest_widening, filter_post_import_replay, mint_short_lived_plugin_credential,
+    plan_siem_reconcile, validate_wasm_component_bytes, verify_bundle_secret_free,
+};
+pub use yaml_manifest::parse_integration_yaml_manifest;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IntegrationError {
@@ -54,4 +132,6 @@ pub enum IntegrationError {
     CircuitOpen { retry_after_at: String },
     #[error("GRDR-INT-0009: outbox item `{0}` not found or invalid state")]
     OutboxState(String),
+    #[error("GRDR-INT-0010: transient transport failure: {0}")]
+    Transient(String),
 }

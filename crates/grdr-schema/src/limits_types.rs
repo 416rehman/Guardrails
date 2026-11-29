@@ -179,6 +179,7 @@ pub struct ServerLimits {
     pub preflight: ServerPreflightLimits,
     pub enrolment: ServerEnrolmentLimits,
     pub operator: ServerOperatorLimits,
+    pub outbox: ServerOutboxLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,6 +240,18 @@ pub struct ServerPreflightLimits {
     pub clock_skew_http_fail_s: u64,
     pub disk_headroom_min_pct: u32,
     pub synthetic_alarm_max_age_days: u32,
+    pub tcp_probe_timeout_ms: u64,
+    pub tls_connect_timeout_ms: u64,
+    pub tls_read_timeout_ms: u64,
+    pub nats_banner_read_timeout_ms: u64,
+    pub pg_wire_timeout_ms: u64,
+    pub probe_http_timeout_s: u64,
+    pub max_pg_wire_frame_bytes: usize,
+    pub max_pg_frames: usize,
+    pub max_ca_chain_depth: usize,
+    pub max_s3_response_bytes: usize,
+    pub max_cert_pem_bytes: usize,
+    pub max_drill_marker_bytes: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,6 +260,22 @@ pub struct ServerEnrolmentLimits {
     pub vdi_pool_rate_per_hour: u32,
     pub max_devices_default: u32,
     pub token_ttl_hours: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerOutboxLimits {
+    pub max_destinations_file_bytes: u64,
+    pub secret_recheck_secs: u64,
+    pub quiet_hours_recheck_secs: u64,
+    pub breaker_failure_threshold: u32,
+    pub breaker_open_cooldown_secs: u64,
+    pub breaker_half_open_success_threshold: u32,
+    pub dead_letter_retention_days: u32,
+    pub worker_interval_ms: u64,
+    pub claim_lease_ms: u64,
+    pub store_busy_timeout_ms: u64,
+    pub queue_max_items: u32,
+    pub queue_max_cursors: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
