@@ -1,0 +1,121 @@
+# Duration and list tokens shared by every surface (D-69).
+
+["format.duration.seconds_one"]
+rust_variant = "DurationSecondsOne"
+desc = "Duration in seconds when the count is one"
+max = 32
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{{$count} second}}
+'''
+
+["format.duration.seconds_other"]
+rust_variant = "DurationSecondsOther"
+desc = "Duration in seconds when the count is not one"
+max = 32
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{{$count} seconds}}
+'''
+
+["format.duration.minutes_one"]
+rust_variant = "DurationMinutesOne"
+desc = "Duration in minutes when the count is one"
+max = 32
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{{$count} minute}}
+'''
+
+["format.duration.minutes_other"]
+rust_variant = "DurationMinutesOther"
+desc = "Duration in minutes when the count is not one"
+max = 32
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{{$count} minutes}}
+'''
+
+["format.duration.hours_one"]
+rust_variant = "DurationHoursOne"
+desc = "Duration in hours when the count is one"
+max = 32
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{{$count} hour}}
+'''
+
+["format.duration.hours_other"]
+rust_variant = "DurationHoursOther"
+desc = "Duration in hours when the count is not one"
+max = 32
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{{$count} hours}}
+'''
+
+["format.list.pair"]
+rust_variant = "ListPair"
+desc = "Two items joined in a list"
+max = 64
+risk = "normal"
+msg = '''
+.input {$first :string}
+.input {$second :string}
+{{{$first} and {$second}}}
+'''
+
+["format.list.tail"]
+rust_variant = "ListTail"
+desc = "The last item added to a longer list"
+max = 96
+risk = "normal"
+msg = '''
+.input {$rest :string}
+.input {$last :string}
+{{{$rest}, and {$last}}}
+'''
+
+["format.clock.12h"]
+rust_variant = "FormatClock12h"
+desc = "Clock time on a 12-hour clock; {period} is AM or PM"
+max = 32
+risk = "normal"
+msg = '''
+.input {$hour :string}
+.input {$minute :string}
+.input {$period :string}
+{{{$hour}:{$minute} {$period}}}
+'''
+
+["format.clock.24h"]
+rust_variant = "FormatClock24h"
+desc = "Clock time on a 24-hour clock"
+max = 32
+risk = "normal"
+msg = '''
+.input {$hour :string}
+.input {$minute :string}
+{{{$hour}:{$minute}}}
+'''
+
+["format.clock.am"]
+rust_variant = "FormatClockAm"
+desc = "Before noon on a 12-hour clock"
+max = 8
+risk = "normal"
+msg = "AM"
+
+["format.clock.pm"]
+rust_variant = "FormatClockPm"
+desc = "After noon on a 12-hour clock"
+max = 8
+risk = "normal"
+msg = "PM"
+

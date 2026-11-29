@@ -8,12 +8,19 @@ use std::time::Duration;
 
 use grdr_agents::{AgentCatalogue, discover_local_agents as discover_agents_fs};
 use grdr_model::{AssuranceLevel, DecisionReceipt, Verdict};
+use grdr_schema::special_actions::{SpecialActionClass, special_action_class};
+use grdr_strings::MessageKey;
 use grdr_ui_model::{
-    AgentStatusVm, ControlMode, InstallProfile, LiveAgentInput, LiveConditionInput,
-    LiveReceiptInput, LiveSyncInput, OsKind, resolve_agent_icon_key,
+    AgentScanState, AgentStatusVm, ControlMode, InstallProfile, LiveAgentInput, LiveConditionInput,
+    LiveReceiptInput, LiveSyncInput, OsKind, decision_code, degraded_text, detect_locale,
+    failure_text, kill_switch_approval_args, local_day, resolve_agent_icon_key, rule_title_in, say,
+    with_code,
 };
 use grdr_wire::messages::{DaemonHealthSummary, LocalCommandKind, WireEnforcementMode};
 use grdr_wire::peer_auth::Profile;
+
+/// The variable programs started from here read to show their dialogs in the same language.
+const LOCALE_ENV: &str = "GRDR_LOCALE";
 
 use crate::ipc_decode::{parse_status_payload, validate_cli_identifier};
 
@@ -21,14 +28,13 @@ use crate::ipc_transport::{
     current_os_kind, detect_hostname, detect_profile, send_local_command, to_wire_profile,
 };
 
-const MAX_POLL_WAIT_FALLBACK: u64 = 2_500;
-
 #[derive(Clone, Debug)]
 pub enum DaemonUpdate {
     Live(Box<LiveSyncInput>),
     Unreachable {
         reason: String,
         discovered_agents: Vec<AgentStatusVm>,
+        agent_scan: AgentScanState,
     },
 }
 
@@ -91,9 +97,9 @@ pub fn discover_local_agents() -> (Vec<LiveAgentInput>, Vec<AgentStatusVm>) {
             icon_key,
             assurance_level: level_code.to_owned(),
             hook_health: if hook_configured {
-                "Hook files found (daemon offline)".to_owned()
+                say(detect_locale(), MessageKey::UiAgentHooksFoundOffline, &[])
             } else {
-                "Read-only scan".to_owned()
+                say(detect_locale(), MessageKey::UiAgentScanOnly, &[])
             },
             control_mode: if sandbox_active {
                 ControlMode::Boundary
@@ -108,23 +114,53 @@ pub fn discover_local_agents() -> (Vec<LiveAgentInput>, Vec<AgentStatusVm>) {
     (live, offline)
 }
 
+/// Local agent scan result, cached between polls so a slow filesystem walk never delays status.
+struct AgentScan {
+    live: Vec<LiveAgentInput>,
+    offline: Vec<AgentStatusVm>,
+}
+
+fn publish(shared: &Mutex<Option<DaemonUpdate>>, waker: &rune::Waker, update: DaemonUpdate) {
+    if let Ok(mut guard) = shared.lock() {
+        *guard = Some(update);
+    }
+    waker();
+}
+
 pub fn spawn_polling_thread(shared: Arc<Mutex<Option<DaemonUpdate>>>, waker: rune::Waker) {
-    let (connected_ms, max_backoff_ms) = grdr_wire::limits::embedded_limits()
-        .map_or((MAX_POLL_WAIT_FALLBACK, 30_000), |l| {
-            (l.desktop_poll_connected_ms, l.desktop_poll_max_backoff_ms)
-        });
+    let limits = match grdr_wire::limits::embedded_limits() {
+        Ok(limits) => limits,
+        Err(err) => {
+            publish(
+                &shared,
+                &waker,
+                DaemonUpdate::Unreachable {
+                    reason: format!("GRDR-DESK-0002: embedded limits unavailable: {err}"),
+                    discovered_agents: Vec::new(),
+                    agent_scan: AgentScanState::Complete,
+                },
+            );
+            return;
+        }
+    };
+    let connected_ms = limits.desktop_poll_connected_ms;
+    let max_backoff_ms = limits.desktop_poll_max_backoff_ms;
     if let Err(err) = std::thread::Builder::new()
         .name("grdr-desktop-ipc".to_owned())
         .spawn(move || {
             let profile = to_wire_profile(detect_profile());
             let mut delay_ms = connected_ms;
+            let mut scan: Option<AgentScan> = None;
             loop {
-                let update = poll_once(profile);
+                let update = poll_once(profile, scan.as_ref());
                 let connected = matches!(update, DaemonUpdate::Live(_));
-                if let Ok(mut guard) = shared.lock() {
-                    *guard = Some(update);
+                publish(&shared, &waker, update);
+                let first_pass = scan.is_none();
+                let (live, offline) = discover_local_agents();
+                scan = Some(AgentScan { live, offline });
+                if first_pass {
+                    continue;
                 }
-                waker();
                 delay_ms = if connected {
                     connected_ms
                 } else {
@@ -139,67 +175,110 @@ pub fn spawn_polling_thread(shared: Arc<Mutex<Option<DaemonUpdate>>>, waker: run
 }
 
 #[must_use]
-pub fn poll_once(profile: Profile) -> DaemonUpdate {
-    let (live_agents, offline_agents) = discover_local_agents();
+fn poll_once(profile: Profile, scan: Option<&AgentScan>) -> DaemonUpdate {
     let device_os = current_os_kind();
     let device_name = detect_hostname();
-    match query_live_snapshot(profile, device_os, &device_name, live_agents) {
+    let live_agents = scan.map_or_else(Vec::new, |s| s.live.clone());
+    let agent_scan = scan.map_or(AgentScanState::Scanning, |_| AgentScanState::Complete);
+    match query_live_snapshot(profile, device_os, &device_name, live_agents, agent_scan) {
         Ok(sync) => DaemonUpdate::Live(Box::new(sync)),
         Err(reason) => DaemonUpdate::Unreachable {
             reason,
-            discovered_agents: offline_agents,
+            discovered_agents: scan.map_or_else(Vec::new, |s| s.offline.clone()),
+            agent_scan,
         },
     }
 }
 
-pub fn launch_approval_prompt(profile: InstallProfile, receipt_id: &str) -> Result<String, String> {
+/// Why an effect did not happen. `Said` is a sentence the app wrote, shown as it is; `Raw` is text
+/// from a transport or a child process, shown only as one sentence and its quoted code.
+#[derive(Debug)]
+pub enum EffectFailure {
+    Said(String),
+    Raw(String),
+}
+
+impl From<String> for EffectFailure {
+    fn from(raw: String) -> Self {
+        Self::Raw(raw)
+    }
+}
+
+impl EffectFailure {
+    pub(crate) fn said(key: MessageKey) -> Self {
+        Self::Said(say(detect_locale(), key, &[]))
+    }
+
+    /// The words the banner shows for this failure.
+    #[must_use]
+    pub fn notice(&self, locale: grdr_strings::Locale) -> String {
+        match self {
+            Self::Said(sentence) => sentence.clone(),
+            Self::Raw(raw) => failure_text(locale, raw),
+        }
+    }
+}
+
+pub fn launch_approval_prompt(
+    profile: InstallProfile,
+    receipt_id: &str,
+) -> Result<String, EffectFailure> {
     validate_cli_identifier("receipt", receipt_id)?;
     let bin = crate::ipc_transport::resolve_sibling_binary("grdr", profile)?;
     let mut child = Command::new(bin)
+        .env(LOCALE_ENV, detect_locale().code())
         .args(["approvals", "approve", "--", receipt_id])
         .spawn()
-        .map_err(|e| format!("Unable to open approval prompt ({e})"))?;
+        .map_err(|_| EffectFailure::said(MessageKey::UiFailLaunch))?;
     if let Some(status) = child
         .try_wait()
-        .map_err(|e| format!("Failed checking approval process ({e})"))?
+        .map_err(|_| EffectFailure::said(MessageKey::UiFailLaunch))?
         && !status.success()
     {
-        return Err(format!("Approval prompt exited early ({status})"));
+        return Err(EffectFailure::said(MessageKey::UiFailDialogExited));
     }
     Ok(format!("Opened approval prompt for {receipt_id}"))
+}
+
+/// The `grdr mode set` word for an approved target mode; a mode that is not one of the four is
+/// refused, never turned into another.
+pub(crate) fn rule_mode_arg(target_value: &str) -> Result<&'static str, EffectFailure> {
+    match target_value.to_ascii_lowercase().as_str() {
+        "off" => Ok("off"),
+        "watch" => Ok("watch"),
+        "ask" => Ok("ask"),
+        "block" => Ok("block"),
+        _ => Err(EffectFailure::said(MessageKey::UiFailUnknownMode)),
+    }
 }
 
 pub fn launch_widening_confirmation(
     profile: InstallProfile,
     target_id: &str,
     target_value: &str,
-) -> Result<String, String> {
+) -> Result<String, EffectFailure> {
     let bin = crate::ipc_transport::resolve_sibling_binary("grdr", profile)?;
     let mut cmd = Command::new(bin);
-    if target_id == "protection.pause" {
-        cmd.args(["protection", "pause"]);
+    cmd.env(LOCALE_ENV, detect_locale().code());
+    if special_action_class(target_id) == Some(SpecialActionClass::KillSwitch) {
+        return toggle_kill_switch_remote(profile, true);
     } else if target_id == "install_profile" {
         cmd.args(["protection", "lower-profile"]);
     } else {
         let rule_key = target_id.strip_prefix("rule:").unwrap_or(target_id);
         validate_cli_identifier("rule", rule_key)?;
-        let mode_arg = match target_value.to_ascii_lowercase().as_str() {
-            "off" | "user" => "off",
-            "watch" | "watchonly" => "watch",
-            "ask" => "ask",
-            _ => "watch",
-        };
+        let mode_arg = rule_mode_arg(target_value)?;
         cmd.args(["mode", "set", "--rule", rule_key, "--mode", mode_arg]);
     }
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("Unable to launch confirmation dialog ({e})"))?;
+        .map_err(|_| EffectFailure::said(MessageKey::UiFailLaunch))?;
     if let Some(status) = child
         .try_wait()
-        .map_err(|e| format!("Failed checking confirmation process ({e})"))?
+        .map_err(|_| EffectFailure::said(MessageKey::UiFailLaunch))?
         && !status.success()
     {
-        return Err(format!("Confirmation dialog exited early ({status})"));
+        return Err(EffectFailure::said(MessageKey::UiFailDialogExited));
     }
     Ok(format!(
         "Requested OS confirmation to change {target_id} -> {target_value}"
@@ -210,7 +289,7 @@ pub fn apply_rule_mode_remote(
     profile: InstallProfile,
     rule_id: &str,
     mode: grdr_ui_model::ModeLevel,
-) -> Result<String, String> {
+) -> Result<String, EffectFailure> {
     validate_cli_identifier("rule", rule_id)?;
     let mode_arg = match mode {
         grdr_ui_model::ModeLevel::Off => "off",
@@ -222,7 +301,7 @@ pub fn apply_rule_mode_remote(
     let output = Command::new(bin)
         .args(["mode", "set", "--rule", rule_id, "--mode", mode_arg])
         .output()
-        .map_err(|e| format!("Unable to persist rule mode ({e})"))?;
+        .map_err(|_| EffectFailure::said(MessageKey::UiFailLaunch))?;
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         let reason = if detail.is_empty() {
@@ -230,7 +309,7 @@ pub fn apply_rule_mode_remote(
         } else {
             detail
         };
-        return Err(reason);
+        return Err(EffectFailure::Raw(reason));
     }
     Ok(format!(
         "Applied {} mode cleanly to {rule_id}",
@@ -238,27 +317,30 @@ pub fn apply_rule_mode_remote(
     ))
 }
 
-pub fn launch_web_console(profile: InstallProfile, route: &str) -> Result<String, String> {
+pub fn launch_web_console(profile: InstallProfile, route: &str) -> Result<String, EffectFailure> {
     let safe_route = match route {
         "home" | "first-run" | "activity" | "rules" | "privacy" | "settings" | "sessions" => route,
-        _ => return Err(format!("Refused unrecognized console route `{route}`")),
+        _ => return Err(format!("Refused unrecognized console route `{route}`").into()),
     };
     let bin = crate::ipc_transport::resolve_sibling_binary("grdr", profile)?;
     let mut child = Command::new(bin)
         .args(["console", "open", "--route", safe_route])
         .spawn()
-        .map_err(|e| format!("Unable to launch console helper ({e})"))?;
+        .map_err(|_| EffectFailure::said(MessageKey::UiFailLaunch))?;
     if let Some(status) = child
         .try_wait()
-        .map_err(|e| format!("Failed checking console helper ({e})"))?
+        .map_err(|_| EffectFailure::said(MessageKey::UiFailLaunch))?
         && !status.success()
     {
-        return Err(format!("Console helper exited early ({status})"));
+        return Err(EffectFailure::said(MessageKey::UiFailLaunch));
     }
     Ok(format!("Opening local web console at /{safe_route}"))
 }
 
-pub fn revoke_grant_remote(profile: InstallProfile, grant_id: &str) -> Result<String, String> {
+pub fn revoke_grant_remote(
+    profile: InstallProfile,
+    grant_id: &str,
+) -> Result<String, EffectFailure> {
     validate_cli_identifier("grant", grant_id)?;
     let wire_profile = to_wire_profile(profile);
     match send_local_command(
@@ -269,31 +351,46 @@ pub fn revoke_grant_remote(profile: InstallProfile, grant_id: &str) -> Result<St
         0,
     ) {
         Ok(resp) if resp.ok => Ok(format!("Revoked grant {grant_id}")),
-        Ok(resp) => Err(format!("Grant revocation rejected: {}", resp.message)),
-        Err(err) => Err(format!("Daemon offline during grant revocation ({err})")),
+        Ok(resp) => Err(EffectFailure::Said(with_code(
+            detect_locale(),
+            &say(detect_locale(), MessageKey::UiFailRevokeRejected, &[]),
+            &resp.error_code,
+        ))),
+        Err(err) => Err(EffectFailure::Said(with_code(
+            detect_locale(),
+            &say(detect_locale(), MessageKey::UiFailServiceOfflineGrant, &[]),
+            &err,
+        ))),
     }
 }
 
-pub fn toggle_kill_switch_remote(profile: InstallProfile, pause: bool) -> Result<String, String> {
-    if pause {
-        return launch_widening_confirmation(
-            profile,
-            "protection.pause",
-            "Pause local endpoint protection",
-        );
+/// Opens the OS approval for freezing, or for resuming, every agent action on this device.
+pub fn toggle_kill_switch_remote(
+    profile: InstallProfile,
+    pause: bool,
+) -> Result<String, EffectFailure> {
+    let bin = crate::ipc_transport::resolve_sibling_binary("grdr-approve", profile)?;
+    let args = kill_switch_approval_args(detect_locale(), !pause);
+    let mut child = Command::new(bin)
+        .args(args)
+        .spawn()
+        .map_err(|_| EffectFailure::said(MessageKey::UiFailLaunch))?;
+    if let Some(status) = child
+        .try_wait()
+        .map_err(|_| EffectFailure::said(MessageKey::UiFailLaunch))?
+        && !status.success()
+    {
+        return Err(EffectFailure::said(MessageKey::UiFailDialogExited));
     }
-    let wire_profile = to_wire_profile(profile);
-    match send_local_command(
-        wire_profile,
-        LocalCommandKind::SetKillSwitch,
-        "off".to_owned(),
-        Vec::new(),
-        0,
-    ) {
-        Ok(resp) if resp.ok => Ok("Protection resumed".to_owned()),
-        Ok(resp) => Err(format!("Protection resume rejected: {}", resp.message)),
-        Err(err) => Err(format!("Daemon offline during protection resume ({err})")),
-    }
+    Ok(say(
+        detect_locale(),
+        if pause {
+            MessageKey::TrayFreezeCall
+        } else {
+            MessageKey::TrayResumeCall
+        },
+        &[],
+    ))
 }
 
 pub fn run_diagnostics_probe(profile: InstallProfile) -> String {
@@ -305,9 +402,17 @@ pub fn run_diagnostics_probe(profile: InstallProfile) -> String {
         Vec::new(),
         0,
     ) {
-        Ok(resp) if resp.ok => "Local daemon IPC peer authentication healthy".to_owned(),
-        Ok(resp) => format!("Daemon diagnostic warning: {}", resp.message),
-        Err(err) => format!("Diagnostics check: {err}"),
+        Ok(resp) if resp.ok => say(detect_locale(), MessageKey::UiDiagRunning, &[]),
+        Ok(resp) => with_code(
+            detect_locale(),
+            &say(detect_locale(), MessageKey::UiDiagRefused, &[]),
+            &resp.error_code,
+        ),
+        Err(err) => with_code(
+            detect_locale(),
+            &say(detect_locale(), MessageKey::UiDiagUnreachable, &[]),
+            &err,
+        ),
     }
 }
 
@@ -316,6 +421,7 @@ fn query_live_snapshot(
     device_os: OsKind,
     device_name: &str,
     agents: Vec<LiveAgentInput>,
+    agent_scan: AgentScanState,
 ) -> Result<LiveSyncInput, String> {
     let status = send_local_command(
         profile,
@@ -334,13 +440,16 @@ fn query_live_snapshot(
         Profile::Protected => InstallProfile::Protected,
         Profile::User | Profile::Inherited => InstallProfile::User,
     };
+    let limits = grdr_wire::limits::embedded_limits()
+        .map_err(|e| format!("GRDR-DESK-0002: embedded limits unavailable: {e}"))?;
+    let receipt_fetch_limit = u32::try_from(limits.desktop_receipt_fetch_limit).unwrap_or(u32::MAX);
 
     let receipts_resp = send_local_command(
         profile,
         LocalCommandKind::ListReceipts,
         String::new(),
         Vec::new(),
-        64,
+        receipt_fetch_limit,
     )?;
     let raw_receipts: Vec<DecisionReceipt> =
         if receipts_resp.ok && !receipts_resp.payload.is_empty() {
@@ -350,9 +459,11 @@ fn query_live_snapshot(
             Vec::new()
         };
 
-    let receipt_kill_active = raw_receipts
-        .last()
-        .is_some_and(|r| r.rule_id.as_deref() == Some("system.kill-switch"));
+    let receipt_kill_active = raw_receipts.last().is_some_and(|r| {
+        r.rule_id.as_deref().and_then(special_action_class) == Some(SpecialActionClass::KillSwitch)
+    });
+    let (rules, grants) = parse_status_payload(&status.payload, install_profile);
+    let locale = detect_locale();
     let receipts: Vec<LiveReceiptInput> = raw_receipts
         .into_iter()
         .map(|r| {
@@ -363,22 +474,20 @@ fn query_live_snapshot(
                 Verdict::Defer => "ask",
                 Verdict::Deny => "block",
             };
-            let rule_id = r
-                .rule_id
-                .clone()
-                .unwrap_or_else(|| "essentials.policy".to_owned());
+            let rule_id = r.rule_id.clone().unwrap_or_default();
+            let rule_title = rule_title_in(locale, &rules, &rule_id);
             LiveReceiptInput {
                 receipt_id: r.receipt_id,
                 reference: r.attempt_id,
                 session_id: r.session_id,
                 agent_name: r.agent_name,
-                action_class: format!("{:?}", r.action_class),
+                action_class: r.action_class,
                 verdict_kind: verdict_kind.to_owned(),
-                decision_code: format!("{:?}", r.verdict),
+                decision_code: decision_code(r.verdict).to_owned(),
                 rule_id,
-                rule_title: r.reason,
+                rule_title,
                 target_preview: r.target,
-                day_label: "Today".to_owned(),
+                day_label: local_day(r.decided_at),
             }
         })
         .collect();
@@ -388,41 +497,71 @@ fn query_live_snapshot(
         conditions.push(LiveConditionInput {
             code: "daemon-degraded".to_owned(),
             severity: "warning".to_owned(),
-            summary: health.degraded_reason.clone(),
-            remediation: "Run diagnostics to inspect local service logs.".to_owned(),
+            summary: degraded_text(locale, &health.degraded_reason).detail,
+            remediation: say(locale, MessageKey::UiConditionFixDiagnostics, &[]),
         });
     }
     if health.spool_bytes > 0 {
         conditions.push(LiveConditionInput {
             code: "spool-backlog".to_owned(),
             severity: "info".to_owned(),
-            summary: format!("{} byte(s) queued in local audit spool", health.spool_bytes),
-            remediation: "Events flush once local audit catches up.".to_owned(),
+            summary: say(
+                locale,
+                MessageKey::UiConditionSpool,
+                &[("bytes", &health.spool_bytes.to_string())],
+            ),
+            remediation: say(locale, MessageKey::UiConditionFixSpool, &[]),
         });
     }
-    let kill_switch_active =
-        receipt_kill_active || health.enforcement_mode == WireEnforcementMode::Off as i32;
+    let enforcement_off = health.enforcement_mode == WireEnforcementMode::Off as i32;
+    if enforcement_off {
+        conditions.push(LiveConditionInput {
+            code: "enforcement-off".to_owned(),
+            severity: "warning".to_owned(),
+            summary: say(detect_locale(), MessageKey::ConditionEnforcementOff, &[]),
+            remediation: say(locale, MessageKey::UiConditionFixEnforcement, &[]),
+        });
+    }
+    let degraded_reason = if health.degraded_reason.trim().is_empty() {
+        enforcement_off.then(|| say(detect_locale(), MessageKey::ConditionEnforcementOff, &[]))
+    } else {
+        Some(health.degraded_reason.clone())
+    };
 
-    let (rules, grants) = parse_status_payload(&status.payload, install_profile);
     Ok(LiveSyncInput {
         install_profile,
         device_os,
         device_name: device_name.to_owned(),
-        daemon_version: format!("pid-{}", health.pid),
+        daemon_version: None,
         organization_name: health
             .uplink_alive
-            .then(|| "Managed organization".to_owned()),
-        kill_switch_active,
-        daemon_degraded_reason: (!health.degraded_reason.trim().is_empty())
-            .then_some(health.degraded_reason),
-        stale_bundle: false,
+            .then(|| say(detect_locale(), MessageKey::ManagedOrgUnnamed, &[])),
+        kill_switch_active: receipt_kill_active,
+        daemon_degraded_reason: degraded_reason,
+        stale_bundle: None,
         spool_backlog: health.spool_bytes,
-        uptime_seconds: 0,
+        receipts_total: health.receipts_total,
+        cluster_cap: usize::try_from(limits.desktop_cluster_cap).unwrap_or(usize::MAX),
         agents,
+        agent_scan,
         receipts,
         grants,
         rules,
         conditions,
-        last_sync_label: "live local IPC".to_owned(),
+        last_sync_label: "live".to_owned(),
     })
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_four_modes_are_accepted() {
+        assert_eq!(rule_mode_arg("Ask").ok(), Some("ask"));
+        assert_eq!(rule_mode_arg("BLOCK").ok(), Some("block"));
+        assert!(rule_mode_arg("watchonly").is_err());
+        assert!(rule_mode_arg("").is_err());
+        assert!(rule_mode_arg("User").is_err());
+    }
 }

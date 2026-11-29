@@ -17,10 +17,13 @@ use grdr_strings::sanitize_untrusted_text;
 
 use crate::egress::{EgressGuardConfig, resolve_and_vet_target};
 use crate::otlp::{MAX_OTLP_BODY_BYTES, OtlpSignalKind, SanitizedOtlpEvent, ingest_otlp_payload};
+use crate::otlp_json::{OtlpExportOutcome, parse_otlp_partial_success};
 use crate::router::{MAX_RETAINED_OTLP_EVENTS, ProxyGatewayState};
 use crate::router_http::denial_403;
 use crate::sr39::validate_sr39_headers;
 use crate::{ProxyDecisionClient, ProxyError};
+
+const MAX_COLLECTOR_RESP_BYTES: usize = 64 * 1024;
 
 pub(crate) async fn handle_otlp_traces<C: ProxyDecisionClient + 'static>(
     State(state): State<Arc<ProxyGatewayState<C>>>,
@@ -139,18 +142,10 @@ pub(crate) async fn send_sanitized_otlp_event(
         .map_err(|e| ProxyError::Transport(e.to_string()))?;
 
     let target = format!("{base_url}/v1/{}", event.signal.as_str());
-    let body = serde_json::json!({
-        "provenance": "claimed",
-        "signal": event.signal.as_str(),
-        "format": event.format.as_str(),
-        "session_id": event.attempt.session_id,
-        "agent_name": event.attempt.agent_name,
-        "summary": event.attempt.summary,
-        "sanitized_bytes": event.sanitized_bytes,
-    });
     let resp = client
         .post(target)
-        .json(&body)
+        .header("content-type", "application/json")
+        .json(&event.sanitized_otlp_json)
         .send()
         .await
         .map_err(|e| ProxyError::Transport(e.to_string()))?;
@@ -165,5 +160,35 @@ pub(crate) async fn send_sanitized_otlp_event(
             resp.status()
         )));
     }
+    let resp_bytes = read_bounded_collector_response(resp, MAX_COLLECTOR_RESP_BYTES).await?;
+    if let OtlpExportOutcome::PartialSuccessNonRetryable(report) =
+        parse_otlp_partial_success(&resp_bytes)
+    {
+        tracing::warn!(
+            rejected = report.rejected_items,
+            detail = %report.error_message,
+            "OTLP collector returned non-retryable partialSuccess"
+        );
+    }
     Ok(())
+}
+
+async fn read_bounded_collector_response(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, ProxyError> {
+    let mut out = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| ProxyError::Transport(e.to_string()))?
+    {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(ProxyError::Sr39Rejected(
+                "OTLP collector response exceeds bounded limit".into(),
+            ));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
 }

@@ -8,7 +8,7 @@ use crate::icons;
 use crate::kit::{
     ChipSurface, entity_link, quoted_box, quoted_chip, secondary_button, status_pill_with_icon,
 };
-use crate::theme::StudioTheme;
+use crate::theme::{StudioTheme, space};
 use crate::viz::elevated_card;
 
 #[must_use]
@@ -66,8 +66,11 @@ pub fn render_why_panel(
                 cluster.rule_title, count, event_word, cluster.rule_id
             ),
             format!(
-                "Guardrails held {} [rule {}; ref {}].\nReason: Local policy enforcement.\nNext: Review policy or approve in Guardrails.",
-                cluster.target_preview, cluster.rule_id, ref_code
+                "{brand} held {} [rule {}; ref {}].\nReason: Local policy enforcement.\nNext: Review policy or approve in {brand}.",
+                cluster.target_preview,
+                cluster.rule_id,
+                ref_code,
+                brand = grdr_strings::BRAND_SHORT_NAME
             ),
         )
     } else if let Some(card) = selected_session.and_then(|s| s.block_card.as_ref()) {
@@ -90,13 +93,13 @@ pub fn render_why_panel(
 
     let body = col()
         .w_full()
-        .padding(16.0)
-        .gap(10.0)
+        .padding(space::md())
+        .gap(space::sm())
         .child(
             row()
                 .w_full()
                 .center_y()
-                .gap(8.0)
+                .gap(space::sm())
                 .child(icon(&icons::KEY, 16.0).color(t.c.allow))
                 .child(
                     text("Why this happened")
@@ -114,7 +117,7 @@ pub fn render_why_panel(
         )
         .child(
             row()
-                .gap(6.0)
+                .gap(space::sm())
                 .center_y()
                 .child(
                     text(format!("Receipt {ref_code}"))
@@ -131,9 +134,12 @@ pub fn render_why_panel(
                 ))
                 .child(text("·").font(t.caption).color(t.c.ink_muted))
                 .child(
-                    text(format!("Pack {pack_id}"))
-                        .font(t.caption)
-                        .color(t.c.ink_muted),
+                    text(format!(
+                        "Pack {}",
+                        grdr_ui_model::pack_display_name(&pack_id)
+                    ))
+                    .font(t.caption)
+                    .color(t.c.ink_muted),
                 ),
         )
         .child(row().child(quoted_chip(&target_q, ChipSurface::OnCanvas, t)))
@@ -147,7 +153,7 @@ pub fn render_why_panel(
         .child(
             col()
                 .w_full()
-                .gap(4.0)
+                .gap(space::xs())
                 .child(
                     text("What the agent was told")
                         .font(t.caption)
@@ -159,7 +165,7 @@ pub fn render_why_panel(
             row()
                 .w_full()
                 .center_y()
-                .gap(8.0)
+                .gap(space::sm())
                 .child(
                     text("Signed local record")
                         .font(t.caption)

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use grdr_model::ActionClass;
 use grdr_ui_model::{
-    AppVm, ContrastMode, DaemonConnectionState, Effect, InstallProfile, Intent, LiveAgentInput,
-    LiveConditionInput, LiveGrantInput, LiveReceiptInput, LiveSyncInput, ModeLevel, MotionMode,
-    NotificationCandidate, NotificationKind, OsKind, RulePreset, RuleRowVm, ViewState,
-    coalesce_notifications, reduce, resolve_agent_icon_key, rollback_failed_effect,
+    AgentScanState, AppVm, ContrastMode, DaemonConnectionState, Effect, InstallProfile, Intent,
+    LiveAgentInput, LiveConditionInput, LiveGrantInput, LiveReceiptInput, LiveSyncInput, ModeLevel,
+    MotionMode, NotificationCandidate, NotificationKind, OsKind, RulePreset, RuleRowVm,
+    SetupStepState, ViewState, coalesce_notifications, reduce, resolve_agent_icon_key,
+    rollback_failed_effect,
 };
 
 #[test]
@@ -38,13 +40,14 @@ fn live_hydration_projects_agents_receipts_grants_and_view_states() {
         install_profile: InstallProfile::Protected,
         device_os: OsKind::MacOs,
         device_name: "mbp-dev".to_owned(),
-        daemon_version: "0.2.0".to_owned(),
+        daemon_version: Some("0.2.0".to_owned()),
         organization_name: Some("Acme Security".to_owned()),
         kill_switch_active: false,
         daemon_degraded_reason: None,
-        stale_bundle: false,
+        stale_bundle: Some(false),
         spool_backlog: 0,
-        uptime_seconds: 120,
+        receipts_total: 2,
+        cluster_cap: 25,
         agents: vec![LiveAgentInput {
             id: "agent-1".to_owned(),
             harness_id: "h-cli".to_owned(),
@@ -56,13 +59,14 @@ fn live_hydration_projects_agents_receipts_grants_and_view_states() {
             sandbox_active: true,
             active_sessions: 1,
         }],
+        agent_scan: AgentScanState::Complete,
         receipts: vec![
             LiveReceiptInput {
                 receipt_id: "rcpt-1".to_owned(),
                 reference: "AAA-111".to_owned(),
                 session_id: "sess-live".to_owned(),
                 agent_name: "Terminal Runner".to_owned(),
-                action_class: "file.read".to_owned(),
+                action_class: ActionClass::FileRead,
                 verdict_kind: "step_up".to_owned(),
                 decision_code: "STEP_UP".to_owned(),
                 rule_id: "essentials.cred-store.read".to_owned(),
@@ -75,7 +79,7 @@ fn live_hydration_projects_agents_receipts_grants_and_view_states() {
                 reference: "BBB-222".to_owned(),
                 session_id: "sess-live".to_owned(),
                 agent_name: "Terminal Runner".to_owned(),
-                action_class: "file.write".to_owned(),
+                action_class: ActionClass::FileWrite,
                 verdict_kind: "block".to_owned(),
                 decision_code: "BLOCK".to_owned(),
                 rule_id: "essentials.agent-control-files".to_owned(),
@@ -87,9 +91,9 @@ fn live_hydration_projects_agents_receipts_grants_and_view_states() {
         grants: vec![LiveGrantInput {
             grant_id: "gr-live-1".to_owned(),
             rule_id: "essentials.cred-store.read".to_owned(),
-            scope_label: "One hour".to_owned(),
+            scope_label: "Once".to_owned(),
             target_preview: "sha256:abcdef".to_owned(),
-            expires_label: "42m left".to_owned(),
+            expires_label: "Single use".to_owned(),
         }],
         rules: vec![RuleRowVm {
             id: "essentials.cred-store.read".to_owned(),
@@ -196,7 +200,9 @@ fn accessibility_and_catalogue_icon_resolution_work_without_hardcoded_vendors() 
         [Effect::ConfirmWideningStepUp {
             target_id,
             target_value,
-        }] if target_id == "protection.pause" && target_value == "pause"
+        }] if grdr_schema::special_actions::special_action_class(target_id)
+            == Some(grdr_schema::special_actions::SpecialActionClass::KillSwitch)
+            && target_value == "pause"
     ));
 
     let unreachable = reduce(
@@ -204,6 +210,7 @@ fn accessibility_and_catalogue_icon_resolution_work_without_hardcoded_vendors() 
         Intent::MarkUnreachable {
             reason: "GRDR-IPC-0001: pipe unavailable".to_owned(),
             discovered_agents: Vec::new(),
+            agent_scan: AgentScanState::Complete,
         },
     );
     assert!(unreachable.is_empty());
@@ -213,7 +220,7 @@ fn accessibility_and_catalogue_icon_resolution_work_without_hardcoded_vendors() 
     assert_eq!(vm.privacy.view_state, ViewState::Unreachable);
     assert_eq!(vm.first_run.view_state, ViewState::Unreachable);
     assert_eq!(vm.home.tiles[0].metric, "Unavailable");
-    assert_eq!(vm.home.tiles[1].metric, "Could not check");
+    assert_eq!(vm.home.tiles[1].metric, "Unavailable");
 }
 
 #[test]
@@ -257,10 +264,10 @@ fn rollback_failed_effect_restores_optimistic_rule_mode_and_grant() {
 
     let prev3 = vm.clone();
     let preset_effects = reduce(&mut vm, Intent::SelectRulePreset(RulePreset::Stricter));
-    assert_eq!(preset_effects.len(), 2);
-    assert_eq!(vm.rules.preset, RulePreset::Stricter);
+    assert_eq!(preset_effects.len(), 3);
+    assert_eq!(vm.rules.preset, Some(RulePreset::Stricter));
     rollback_failed_effect(&mut vm, &preset_effects[1], &prev3);
-    assert_eq!(vm.rules.preset, RulePreset::Recommended);
+    assert_eq!(vm.rules.preset, None);
     let failed_rule = match &preset_effects[1] {
         Effect::ApplyLocalRuleMode { rule_id, .. } => rule_id.clone(),
         other => panic!("unexpected effect: {other:?}"),
@@ -286,14 +293,15 @@ fn rollback_failed_effect_restores_optimistic_rule_mode_and_grant() {
     first_run_vm.first_run.selected_profile = InstallProfile::Protected;
     let prev_fr = first_run_vm.clone();
     let fr_effects = reduce(&mut first_run_vm, Intent::ConfirmProtection);
-    assert!(
+    assert_eq!(
         first_run_vm
             .first_run
             .steps
             .iter()
             .find(|s| s.id == "turn-on-protection")
             .expect("step")
-            .done
+            .state,
+        SetupStepState::Done
     );
     rollback_failed_effect(&mut first_run_vm, &fr_effects[0], &prev_fr);
     assert_eq!(
@@ -303,13 +311,13 @@ fn rollback_failed_effect_restores_optimistic_rule_mode_and_grant() {
             .iter()
             .find(|s| s.id == "turn-on-protection")
             .expect("step")
-            .done,
+            .state,
         prev_fr
             .first_run
             .steps
             .iter()
             .find(|s| s.id == "turn-on-protection")
             .expect("prev step")
-            .done
+            .state
     );
 }

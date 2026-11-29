@@ -6,12 +6,14 @@ use rune::{Color, Cursor, El, TextStyle, col, el, icon, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Divider, IconButton, IconButtonVariant};
 
 pub use crate::app_state::DesktopApp;
+use grdr_strings::BRAND_NAME;
+
 use crate::icons;
-use crate::theme::StudioTheme;
+use crate::theme::{StudioTheme, space};
 
 pub use crate::kit_widgets::{
-    ledger_header, metric_strip, mode_segmented, quoted_box, quoted_chip, secondary_button,
-    setup_progress,
+    ledger_header, locked_button, metric_strip, mode_segmented, quoted_box, quoted_chip,
+    secondary_button, setup_progress,
 };
 
 #[derive(Clone, Copy)]
@@ -64,10 +66,10 @@ pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme) -> El {
         .key("toggle-sidebar");
 
     let logo_tile = el()
-        .size(34.0, 34.0)
-        .radius(8.0)
-        .fill(t.c.brand_tile)
-        .padding(3.0)
+        .size(space::lg() + space::sm(), space::lg() + space::sm())
+        .radius(space::sm())
+        .fill(t.c.canvas)
+        .border(1.0, t.c.border_subtle)
         .child(
             el().w_full()
                 .h_full()
@@ -77,7 +79,7 @@ pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme) -> El {
     let brand = if collapsed {
         col()
             .key("brand")
-            .gap(10.0)
+            .gap(space::sm())
             .items_center()
             .child(logo_tile)
             .child(collapse_btn)
@@ -85,25 +87,21 @@ pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme) -> El {
         row()
             .key("brand")
             .w_full()
-            .gap(8.0)
+            .gap(space::sm())
             .center_y()
-            .padding(2.0)
+            .padding(space::xs())
             .child(logo_tile)
             .child(
                 col()
-                    .gap(2.0)
-                    .child(
-                        text("Guardrails ADR")
-                            .font(t.body_strong)
-                            .color(t.c.ink_primary),
-                    )
+                    .gap(space::xs())
+                    .child(text(BRAND_NAME).font(t.body_strong).color(t.c.ink_primary))
                     .child(text("Desktop console").font(t.caption).color(t.c.ink_muted)),
             )
             .child(spacer())
             .child(collapse_btn)
     };
 
-    let mut nav = col().key("nav-list").gap(4.0).w_full();
+    let mut nav = col().key("nav-list").gap(space::xs()).w_full();
     for &(screen, key, label, glyph) in nav_items {
         let active = app.vm.screen == screen;
         let ink = if active {
@@ -147,9 +145,9 @@ pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme) -> El {
         } else {
             item = item
                 .w_full()
-                .px(12.0)
+                .px(space::md())
                 .center_y()
-                .gap(10.0)
+                .gap(space::sm())
                 .child(
                     icon(glyph, 15.0)
                         .color(icon_color)
@@ -183,18 +181,23 @@ pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme) -> El {
         .w(rail_w)
         .h_full()
         .gradient(t.c.rail_top, t.c.rail)
-        .pt(20.0)
-        .pb(20.0)
+        .pt(space::md())
+        .pb(space::md())
         .pl(pad_x)
         .pr(pad_x)
-        .gap(20.0)
+        .gap(space::md())
         .border(1.0, t.c.border_subtle)
         .child(brand)
         .child(nav)
         .child(spacer())
         .child(Divider::horizontal().build(&t.kit));
 
-    let setup_confirmed = app.vm.first_run.steps.iter().all(|s| s.done)
+    let setup_confirmed = app
+        .vm
+        .first_run
+        .steps
+        .iter()
+        .all(|s| s.state == grdr_ui_model::SetupStepState::Done)
         || (app.vm.home.install_profile == grdr_ui_model::InstallProfile::Protected
             && app.vm.home.calls_total > 0);
     let is_offline = matches!(
@@ -206,15 +209,27 @@ pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme) -> El {
     let (status_glyph, status_color, status_text) = if app.vm.agent_caller {
         (&icons::EYE, t.c.ask, "Read-only agent view".to_owned())
     } else if is_offline {
-        (&icons::SHIELD_ALERT, t.c.block, "Daemon offline".to_owned())
+        (
+            &icons::SHIELD_ALERT,
+            t.c.block,
+            "Service offline".to_owned(),
+        )
+    } else if matches!(
+        app.vm.home.view_state,
+        grdr_ui_model::ViewState::Degraded
+            | grdr_ui_model::ViewState::Stale
+            | grdr_ui_model::ViewState::Partial
+    ) {
+        (
+            &icons::SHIELD_ALERT,
+            t.c.ask,
+            app.vm.surface_state().label(app.vm.preferences.locale),
+        )
     } else if setup_confirmed {
         (
             &icons::SHIELD_CHECK,
             t.c.allow,
-            app.vm
-                .tray_vm()
-                .surface_state
-                .label(app.vm.preferences.locale),
+            app.vm.surface_state().label(app.vm.preferences.locale),
         )
     } else {
         (&icons::LAYERS, t.c.ask, "Setup in progress".to_owned())
@@ -234,10 +249,10 @@ pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme) -> El {
     } else {
         rail = rail.child(
             col()
-                .gap(8.0)
+                .gap(space::sm())
                 .child(
                     row()
-                        .gap(8.0)
+                        .gap(space::sm())
                         .center_y()
                         .child(icon(status_glyph, 14.0).color(status_color))
                         .child(text(status_text).font(t.caption).color(t.c.ink_secondary)),
@@ -271,14 +286,14 @@ pub fn primary_button(
         .cursor(Cursor::Pointer)
         .continuous_corners()
         .h(34.0)
-        .px(14.0)
+        .px(space::md())
         .radius(8.0)
         .fill(t.c.action_bg)
         .press_scale(0.97)
         .focus_ring(2.0, 2.0, t.c.accent)
         .shadow(2.0, 8.0, t.c.drop_shadow)
         .center()
-        .gap(8.0)
+        .gap(space::sm())
         .child(text(label).font(t.body_strong).color(t.c.action_ink))
         .child(icon(&icons::ARROW_RIGHT, 13.0).color(t.c.action_ink))
         .on_press(on_press)
@@ -287,7 +302,7 @@ pub fn primary_button(
 #[must_use]
 pub fn attention_count_pill(count: usize, t: &StudioTheme) -> El {
     let font = TextStyle {
-        size: 11.5,
+        size: 12.0,
         weight: 700.0,
         line_height: 14.0,
         ..t.kit.ty.small_medium
@@ -303,7 +318,7 @@ pub fn attention_count_pill(count: usize, t: &StudioTheme) -> El {
     if count < 10 {
         pill.w(20.0)
     } else {
-        pill.px(6.0)
+        pill.px(space::sm())
     }
 }
 
@@ -321,7 +336,7 @@ pub fn status_pill_with_icon(
     t: &StudioTheme,
 ) -> El {
     let font = TextStyle {
-        size: 11.5,
+        size: 12.0,
         weight: 500.0,
         line_height: 14.0,
         ..t.kit.ty.small_medium
@@ -330,14 +345,14 @@ pub fn status_pill_with_icon(
         .role("status")
         .label(label)
         .h(22.0)
-        .px(8.0)
+        .px(space::sm())
         .radius(6.0)
         .fill(bg)
         .border(1.0, fg.alpha(0.22))
         .center()
-        .gap(5.0);
+        .gap(space::xs());
     if let Some(g) = glyph {
-        r = r.child(icon(g, 11.5).color(fg));
+        r = r.child(icon(g, 12.0).color(fg));
     }
     r.child(text(label).font(font).color(fg))
 }
@@ -355,7 +370,11 @@ pub fn status_inline(
         line_height: 16.0,
         ..t.caption
     };
-    let mut r = row().role("status").label(label).center_y().gap(5.0);
+    let mut r = row()
+        .role("status")
+        .label(label)
+        .center_y()
+        .gap(space::xs());
     if let Some(g) = glyph {
         r = r.child(icon(g, 13.0).color(fg));
     }
@@ -372,7 +391,7 @@ pub fn legend_dot(label: &str, dot_color: Color, t: &StudioTheme) -> El {
     };
     row()
         .center_y()
-        .gap(6.0)
+        .gap(space::sm())
         .child(el().size(6.0, 6.0).radius(3.0).fill(dot_color))
         .child(text(label).font(font).color(t.c.ink_secondary))
 }
@@ -387,12 +406,12 @@ pub fn assurance_pill(level: &str, boundary: bool, t: &StudioTheme) -> El {
         "AL4" => "Enforced",
         other => other,
     };
-    let (bg, fg) = if boundary {
-        (t.c.allow_bg, t.c.allow)
+    let fg = if boundary {
+        t.c.allow
     } else {
-        (t.c.ask_bg, t.c.ask)
+        t.c.ink_secondary
     };
-    status_pill_with_icon(label, Some(icons::for_assurance(level)), bg, fg, t)
+    status_inline(label, Some(icons::for_assurance(level)), fg, t)
 }
 
 #[must_use]
@@ -413,19 +432,48 @@ pub fn agent_glyph(icon_key: &str) -> &'static rune::Icon {
         "layers" => &icons::LAYERS,
         "globe" => &icons::GLOBE,
         "route" => &icons::ROUTE,
-        "hard-drive" => &icons::HARD_DRIVE,
-        "nav.inventory" | "cpu" => &icons::CPU,
-        _ => &icons::CPU,
+        other => meaning_glyph_or(other, &icons::BOX),
+    }
+}
+
+/// The icon for a meaning key of `contracts/interface/icons.toml` (design/27 section 10). A key
+/// whose Lucide icon has no drawn glyph yet shows the generic action icon.
+#[must_use]
+pub fn meaning_glyph(key: &str) -> &'static rune::Icon {
+    meaning_glyph_or(key, &icons::TERMINAL)
+}
+
+/// The icon for a meaning key, or `fallback` when the key or its drawn glyph is missing.
+fn meaning_glyph_or(key: &str, fallback: &'static rune::Icon) -> &'static rune::Icon {
+    let Some(entry) = grdr_strings::ICONS.iter().find(|entry| entry.key == key) else {
+        return fallback;
+    };
+    match entry.lucide {
+        "circle-off" => &icons::CIRCLE_OFF,
+        "eye" => &icons::EYE,
+        "hand" => &icons::HAND,
+        "ban" => &icons::BAN,
+        "list" => &icons::LIST,
+        "binoculars" => &icons::BINOCULARS,
+        "route" => &icons::ROUTE,
+        "box" => &icons::BOX,
+        "shield-check" => &icons::SHIELD_CHECK,
+        "lock" => &icons::LOCK,
+        "shield-alert" => &icons::SHIELD_ALERT,
+        "shield" => &icons::SHIELD,
+        "key-round" => &icons::KEY,
+        "check-circle" => &icons::CHECK_CIRCLE,
+        _ => fallback,
     }
 }
 
 #[must_use]
 pub fn os_glyph(os: OsKind) -> &'static rune::Icon {
     match os {
-        OsKind::Windows => &icons::BOX,
+        OsKind::Windows => &icons::HARD_DRIVE,
         OsKind::MacOs => &icons::CPU,
         OsKind::Linux => &icons::TERMINAL,
-        OsKind::Unknown => &icons::HARD_DRIVE,
+        OsKind::Unknown => &icons::BOX,
     }
 }
 
@@ -434,7 +482,7 @@ pub fn agent_glyph_from_list(name: &str, agents: &[AgentStatusVm]) -> &'static r
     agents
         .iter()
         .find(|a| a.name.eq_ignore_ascii_case(name) || a.id.eq_ignore_ascii_case(name))
-        .map_or(&icons::CPU, |a| agent_glyph(&a.icon_key))
+        .map_or(&icons::BOX, |a| agent_glyph(&a.icon_key))
 }
 
 #[must_use]
@@ -446,7 +494,7 @@ pub fn entity_link(
     on_press: impl Fn(&mut DesktopApp) + 'static,
 ) -> El {
     let link_style = TextStyle {
-        size: 12.5,
+        size: 12.0,
         weight: 500.0,
         line_height: 17.0,
         ..t.body
@@ -458,8 +506,8 @@ pub fn entity_link(
         .focusable(true)
         .cursor(Cursor::Pointer)
         .pl(0.0)
-        .pr(4.0)
-        .py(1.0)
+        .pr(space::xs())
+        .py(space::xs())
         .radius(4.0)
         .fill(Color::TRANSPARENT)
         .hover_group()
@@ -468,9 +516,9 @@ pub fn entity_link(
         .press_scale(0.98)
         .focus_ring(2.0, 2.0, t.c.accent)
         .center_y()
-        .gap(5.0)
+        .gap(space::xs())
         .child(
-            icon(glyph, 11.5)
+            icon(glyph, 12.0)
                 .color(t.c.ink_muted)
                 .group_color(t.c.accent),
         )

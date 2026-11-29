@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_model::Mode;
-use grdr_model::eval::essentials_pack;
-use grdr_strings::sanitize_untrusted_text;
-use grdr_ui_model::{InstallProfile, LiveGrantInput, ModeLevel, RuleRowVm};
+use grdr_model::GrantScope;
+use grdr_strings::{MessageKey, sanitize_untrusted_text};
+use grdr_ui_model::{
+    InstallProfile, LiveGrantInput, ModeLevel, RuleRowVm, detect_locale, grant_expiry_label,
+    grant_scope_label, rule_effective_note, rule_target_label, say,
+};
 use serde::{Deserialize, Deserializer};
 
 #[derive(Debug, Default, Deserialize)]
@@ -52,18 +54,11 @@ struct DaemonRuleDoc {
 struct DaemonGrantDoc {
     grant_id: String,
     rule_id: String,
-    #[serde(default)]
-    scope_label: Option<String>,
-    #[serde(default)]
-    scope: Option<serde_json::Value>,
-    #[serde(default)]
-    target_preview: Option<String>,
+    scope: GrantScope,
     #[serde(default)]
     target_pattern: Option<String>,
     #[serde(default)]
-    expires_label: Option<String>,
-    #[serde(default)]
-    expires_at: Option<String>,
+    expires_at_unix_s: Option<i64>,
 }
 
 fn default_block_mode() -> ModeLevel {
@@ -106,25 +101,18 @@ pub(crate) fn validate_cli_identifier(label: &str, value: &str) -> Result<(), St
     Ok(())
 }
 
-fn format_scope_value(val: &serde_json::Value) -> String {
-    match val {
-        serde_json::Value::String(s) => sanitize_untrusted_text(s),
-        other => sanitize_untrusted_text(&other.to_string()),
-    }
-}
-
 pub(crate) fn parse_status_payload(
     payload: &[u8],
     install_profile: InstallProfile,
 ) -> (Vec<RuleRowVm>, Vec<LiveGrantInput>) {
     if payload.is_empty() {
-        return (baseline_rules(install_profile), Vec::new());
+        return (Vec::new(), Vec::new());
     }
     let Ok(doc) = serde_json::from_slice::<StatusPayloadDoc>(payload) else {
-        return (baseline_rules(install_profile), Vec::new());
+        return (Vec::new(), Vec::new());
     };
     let rules = if doc.rules.is_empty() {
-        baseline_rules(install_profile)
+        Vec::new()
     } else {
         doc.rules
             .into_iter()
@@ -132,38 +120,44 @@ pub(crate) fn parse_status_payload(
                 let floor_mode =
                     r.floor_mode
                         .unwrap_or(if r.locked { r.mode } else { ModeLevel::Off });
-                let target_pattern = r
-                    .target_pattern
-                    .or(r.target)
-                    .or_else(|| {
-                        r.matcher.map(|m| {
-                            let mut parts = m.target_prefixes;
-                            parts.extend(m.target_contains);
-                            if parts.is_empty() {
-                                "all matching actions".to_owned()
-                            } else {
-                                parts.join(", ")
-                            }
-                        })
-                    })
-                    .unwrap_or_else(|| "all matching actions".to_owned());
-                let effective_note = r.effective_note.unwrap_or_else(|| {
-                    if r.locked {
-                        if install_profile == InstallProfile::Protected {
-                            "Boundary on protected endpoints".to_owned()
-                        } else {
-                            "Baseline floor active".to_owned()
-                        }
-                    } else {
-                        format!("Active {} policy rule", r.mode.as_str())
+                let locale = detect_locale();
+                let target_pattern = r.target_pattern.or(r.target).unwrap_or_else(|| {
+                    let mut parts = Vec::new();
+                    if let Some(matcher) = r.matcher {
+                        parts = matcher.target_prefixes;
+                        parts.extend(matcher.target_contains);
                     }
+                    rule_target_label(locale, &parts)
+                });
+                let effective_note = r.effective_note.unwrap_or_else(|| {
+                    rule_effective_note(
+                        locale,
+                        r.locked,
+                        install_profile == InstallProfile::Protected,
+                        r.mode,
+                    )
                 });
                 RuleRowVm {
                     id: sanitize_untrusted_text(&r.id),
-                    pack_id: sanitize_untrusted_text(
-                        r.pack_id.as_deref().unwrap_or("grdr.essentials"),
+                    pack_id: r.pack_id.as_deref().map_or_else(
+                        || say(locale, MessageKey::CommonStateNotReported, &[]),
+                        sanitize_untrusted_text,
                     ),
-                    title: sanitize_untrusted_text(r.title.as_deref().unwrap_or(&r.id)),
+                    title: r
+                        .title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|title| !title.is_empty())
+                        .map_or_else(
+                            || {
+                                say(
+                                    locale,
+                                    MessageKey::UiRuleUnnamedWithId,
+                                    &[("id", &sanitize_untrusted_text(&r.id))],
+                                )
+                            },
+                            sanitize_untrusted_text,
+                        ),
                     description: sanitize_untrusted_text(r.description.as_deref().unwrap_or("")),
                     target_pattern: sanitize_untrusted_text(&target_pattern),
                     mode: r.mode,
@@ -178,71 +172,20 @@ pub(crate) fn parse_status_payload(
         .grants
         .into_iter()
         .map(|g| {
-            let scope_label = g
-                .scope_label
-                .or_else(|| g.scope.as_ref().map(format_scope_value))
-                .unwrap_or_else(|| "Scoped".to_owned());
+            let locale = detect_locale();
             let target_preview = g
-                .target_preview
-                .or(g.target_pattern)
-                .unwrap_or_else(|| "matched target".to_owned());
-            let expires_label = g
-                .expires_label
-                .or(g.expires_at)
-                .unwrap_or_else(|| "Session".to_owned());
+                .target_pattern
+                .unwrap_or_else(|| say(locale, MessageKey::UiGrantMatchedTarget, &[]));
             LiveGrantInput {
                 grant_id: sanitize_untrusted_text(&g.grant_id),
                 rule_id: sanitize_untrusted_text(&g.rule_id),
-                scope_label: sanitize_untrusted_text(&scope_label),
+                scope_label: grant_scope_label(locale, g.scope),
                 target_preview: sanitize_untrusted_text(&target_preview),
-                expires_label: sanitize_untrusted_text(&expires_label),
+                expires_label: grant_expiry_label(locale, g.scope, g.expires_at_unix_s),
             }
         })
         .collect();
     (rules, grants)
-}
-
-fn baseline_rules(install_profile: InstallProfile) -> Vec<RuleRowVm> {
-    let pack = essentials_pack();
-    pack.rules
-        .into_iter()
-        .map(|r| {
-            let mut target_parts = r.matcher.target_prefixes.clone();
-            target_parts.extend(r.matcher.target_contains.clone());
-            let target_pattern = if target_parts.is_empty() {
-                "all matching actions".to_owned()
-            } else {
-                target_parts.join(", ")
-            };
-            let mode = match r.mode {
-                Mode::Off => ModeLevel::Off,
-                Mode::Watch => ModeLevel::Watch,
-                Mode::Ask => ModeLevel::Ask,
-                Mode::Block => ModeLevel::Block,
-            };
-            let floor_mode = if r.locked { mode } else { ModeLevel::Off };
-            let effective_note = if r.locked {
-                if install_profile == InstallProfile::Protected {
-                    "Boundary on protected endpoints".to_owned()
-                } else {
-                    "Baseline floor active".to_owned()
-                }
-            } else {
-                format!("Active {} policy rule", mode.as_str())
-            };
-            RuleRowVm {
-                id: r.id,
-                pack_id: pack.id.clone(),
-                title: r.title,
-                description: r.description,
-                target_pattern,
-                mode,
-                floor_mode,
-                locked: r.locked,
-                effective_note,
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -257,7 +200,7 @@ mod tests {
                     "id": "essentials.custom.test",
                     "pack_id": "grdr.essentials",
                     "title": "Custom rule",
-                    "description": "Live rule from daemon",
+                    "description": "Live rule",
                     "target_pattern": "~/.ssh/*",
                     "mode": "Ask",
                     "floor_mode": "Watch",
@@ -268,9 +211,14 @@ mod tests {
                 {
                     "grant_id": "gr-live-1",
                     "rule_id": "essentials.cred-store.read",
-                    "scope_label": "OneHour",
-                    "target_preview": "~/.ssh/known_hosts",
-                    "expires_label": "55m remaining"
+                    "session_id": "sess-1",
+                    "action_class": "file_read",
+                    "scope": "one_hour",
+                    "grade": "g1",
+                    "target_pattern": "~/.ssh/known_hosts",
+                    "remaining_uses": null,
+                    "expires_at_unix_s": 4102444800,
+                    "granted_at_unix_s": 4102441200
                 }
             ]
         }"#;
@@ -281,10 +229,21 @@ mod tests {
         assert_eq!(rules[0].floor_mode, ModeLevel::Watch);
         assert_eq!(grants.len(), 1);
         assert_eq!(grants[0].grant_id, "gr-live-1");
+        assert_eq!(grants[0].scope_label, "One hour");
+        assert_eq!(grants[0].target_preview, "~/.ssh/known_hosts");
+        assert!(grants[0].expires_label.starts_with("Until "));
 
-        let (fallback_rules, no_grants) = parse_status_payload(&[], InstallProfile::User);
-        assert!(!fallback_rules.is_empty());
+        let (no_rules, no_grants) = parse_status_payload(&[], InstallProfile::User);
+        assert!(no_rules.is_empty());
         assert!(no_grants.is_empty());
+    }
+
+    #[test]
+    fn a_once_grant_says_its_scope_once_and_names_no_expiry() {
+        let json = br#"{"grants":[{"grant_id":"g","rule_id":"r","scope":"once","target_pattern":"x","remaining_uses":1,"expires_at_unix_s":null,"granted_at_unix_s":1}]}"#;
+        let (_, grants) = parse_status_payload(json, InstallProfile::User);
+        assert_eq!(grants[0].scope_label, "Once");
+        assert!(grants[0].expires_label.is_empty());
     }
 
     #[test]

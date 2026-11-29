@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use grdr_model::InstallProfile;
 use serde::Serialize;
 
-use crate::cli_term::{CallerOrigin, ExitStatusCode, detect_caller_origin, detect_install_profile};
+use crate::cli_term::{ExitStatusCode, detect_install_profile};
 
 pub const CLI_API_VERSION: &str = "grdr.cli.v1alpha1";
 
@@ -52,7 +52,7 @@ pub fn current_meta(context: Option<&str>) -> CliMeta {
     CliMeta {
         context: context.unwrap_or("local").to_owned(),
         profile,
-        agent_caller: detect_caller_origin() == CallerOrigin::AgentLineage,
+        agent_caller: crate::lineage::caller_in_agent_lineage(),
         daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
     }
 }

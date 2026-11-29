@@ -5,15 +5,20 @@
 use std::collections::BTreeMap;
 
 use grdr_agents::{AgentCatalogue, discover_local_agents};
-use grdr_model::eval::essentials_pack;
 use grdr_model::{AssuranceLevel, KillSwitchState, Mode, Verdict};
+use grdr_schema::special_actions::{SpecialActionClass, special_action_class};
 use grdr_store_local::LocalStore;
 use grdr_store_local::daemon_codecs::decode_receipt_list_json;
+use grdr_strings::MessageKey;
 use grdr_ui_model::{
-    AgentStatusVm, AppVm, ControlMode, InstallProfile, LiveAgentInput, LiveConditionInput,
-    LiveGrantInput, LiveReceiptInput, LiveSyncInput, ModeLevel, NotificationCandidate,
-    NotificationKind, OsKind, RuleRowVm, resolve_agent_icon_key,
+    AgentScanState, AgentStatusVm, AppVm, ControlMode, InstallProfile, LiveAgentInput,
+    LiveConditionInput, LiveGrantInput, LiveReceiptInput, LiveSyncInput, ModeLevel,
+    NotificationCandidate, NotificationKind, OsKind, RuleRowVm, decision_code, degraded_text,
+    grant_expiry_label, grant_scope_label, local_day, resolve_agent_icon_key, rule_effective_note,
+    rule_target_label, rule_title_in,
 };
+use grdr_ui_model::{detect_locale, say};
+use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{DaemonHealthSummary, LocalCommandKind, WireEnforcementMode};
 use grdr_wire::peer_auth::Profile;
 use thiserror::Error;
@@ -79,7 +84,7 @@ pub fn poll_daemon_or_offline(
                     kind: NotificationKind::DaemonHealth,
                     reference: "daemon-offline".to_owned(),
                     is_shown_in_prompt: false,
-                    rule_title: "Guardrails daemon is unreachable".to_owned(),
+                    rule_title: say(detect_locale(), MessageKey::UiNoticeServiceUnreachable, &[]),
                 }],
                 daemon_connected: false,
             }
@@ -145,9 +150,9 @@ fn scan_local_agents(profile: Profile) -> (Vec<LiveAgentInput>, Vec<AgentStatusV
             icon_key,
             assurance_level: level_code.to_owned(),
             hook_health: if hook_configured {
-                "Hook files found (daemon offline)".to_owned()
+                say(detect_locale(), MessageKey::UiAgentHooksFoundOffline, &[])
             } else {
-                "Read-only scan".to_owned()
+                say(detect_locale(), MessageKey::UiAgentScanOnly, &[])
             },
             control_mode: if sandbox_active {
                 ControlMode::Boundary
@@ -190,6 +195,9 @@ fn query_daemon_snapshot(
         Profile::Protected => InstallProfile::Protected,
         Profile::User | Profile::Inherited => InstallProfile::User,
     };
+    let limits = embedded_limits()
+        .map_err(|e| TrayError::DaemonIpc(format!("embedded limits unavailable: {e}")))?;
+    let receipt_fetch_limit = u32::try_from(limits.desktop_receipt_fetch_limit).unwrap_or(u32::MAX);
 
     let receipts_resp = send_local_command(
         profile,
@@ -197,7 +205,7 @@ fn query_daemon_snapshot(
         LocalCommandKind::ListReceipts,
         String::new(),
         Vec::new(),
-        64,
+        receipt_fetch_limit,
     )?;
     let raw_receipts = if receipts_resp.ok && !receipts_resp.payload.is_empty() {
         decode_receipt_list_json(&receipts_resp.payload)
@@ -206,11 +214,21 @@ fn query_daemon_snapshot(
         Vec::new()
     };
 
+    let locale = detect_locale();
+    let data_dir = default_data_dir(profile);
+    let snap_opt = if profile != Profile::Protected {
+        LocalStore::open(data_dir.join("snapshot-store"))
+            .ok()
+            .and_then(|store| store.load_snapshot().ok().flatten())
+    } else {
+        None
+    };
+    let (rules, grants) = project_rules_and_grants(snap_opt.as_ref(), install_profile);
     let mut receipts = Vec::with_capacity(raw_receipts.len());
     let mut candidates = Vec::new();
-    let receipt_kill_active = raw_receipts
-        .last()
-        .is_some_and(|r| r.rule_id.as_deref() == Some("system.kill-switch"));
+    let receipt_kill_active = raw_receipts.last().is_some_and(|r| {
+        r.rule_id.as_deref().and_then(special_action_class) == Some(SpecialActionClass::KillSwitch)
+    });
     for r in raw_receipts {
         let verdict_kind = match r.verdict {
             Verdict::Allow => "allow",
@@ -219,11 +237,8 @@ fn query_daemon_snapshot(
             Verdict::Defer => "ask",
             Verdict::Deny => "block",
         };
-        let rule_id = r
-            .rule_id
-            .clone()
-            .unwrap_or_else(|| "essentials.policy".to_owned());
-        let decision_code = format!("{:?}", r.verdict);
+        let rule_id = r.rule_id.clone().unwrap_or_default();
+        let decision_code = decision_code(r.verdict).to_owned();
         if matches!(r.verdict, Verdict::StepUp | Verdict::Deny) {
             candidates.push(NotificationCandidate {
                 rule_id: rule_id.clone(),
@@ -236,7 +251,7 @@ fn query_daemon_snapshot(
                 },
                 reference: r.receipt_id.clone(),
                 is_shown_in_prompt: false,
-                rule_title: rule_id.clone(),
+                rule_title: rule_title_in(locale, &rules, &rule_id),
             });
         }
         receipts.push(LiveReceiptInput {
@@ -244,13 +259,13 @@ fn query_daemon_snapshot(
             reference: r.attempt_id,
             session_id: r.session_id,
             agent_name: r.agent_name,
-            action_class: format!("{:?}", r.action_class),
+            action_class: r.action_class,
             verdict_kind: verdict_kind.to_owned(),
             decision_code,
             rule_id: rule_id.clone(),
-            rule_title: r.reason,
+            rule_title: rule_title_in(locale, &rules, &rule_id),
             target_preview: r.target,
-            day_label: "Today".to_owned(),
+            day_label: local_day(r.decided_at),
         });
     }
 
@@ -259,8 +274,8 @@ fn query_daemon_snapshot(
         conditions.push(LiveConditionInput {
             code: "daemon-degraded".to_owned(),
             severity: "warning".to_owned(),
-            summary: health.degraded_reason.clone(),
-            remediation: "Run grdr doctor to inspect local engine state.".to_owned(),
+            summary: degraded_text(locale, &health.degraded_reason).detail,
+            remediation: say(locale, MessageKey::UiConditionFixDiagnostics, &[]),
         });
     }
     if health.spool_bytes > 0 {
@@ -271,39 +286,36 @@ fn query_daemon_snapshot(
             remediation: "Audit records flush automatically once connected.".to_owned(),
         });
     }
-    let data_dir = default_data_dir(profile);
-    let snap_opt = if profile != Profile::Protected {
-        LocalStore::open(data_dir.join("snapshot-store"))
-            .ok()
-            .and_then(|store| store.load_snapshot().ok().flatten())
+    let degraded_reason = if health.degraded_reason.trim().is_empty() {
+        (health.enforcement_mode == WireEnforcementMode::Off as i32)
+            .then(|| say(detect_locale(), MessageKey::ConditionEnforcementOff, &[]))
     } else {
-        None
+        Some(health.degraded_reason.clone())
     };
-    let kill_switch_active = snap_opt.as_ref().map_or(
-        receipt_kill_active || health.enforcement_mode == WireEnforcementMode::Off as i32,
-        |s| !matches!(s.kill_switch, KillSwitchState::Inactive),
-    );
-    let (rules, grants) = project_rules_and_grants(snap_opt.as_ref(), install_profile);
+    let kill_switch_active = snap_opt.as_ref().map_or(receipt_kill_active, |s| {
+        !matches!(s.kill_switch, KillSwitchState::Inactive)
+    });
     let sync = LiveSyncInput {
         install_profile,
         device_os,
         device_name: device_name.to_owned(),
-        daemon_version: format!("pid-{}", health.pid),
+        daemon_version: None,
         organization_name: health
             .uplink_alive
-            .then(|| "Managed organization".to_owned()),
+            .then(|| say(detect_locale(), MessageKey::ManagedOrgUnnamed, &[])),
         kill_switch_active,
-        daemon_degraded_reason: (!health.degraded_reason.trim().is_empty())
-            .then_some(health.degraded_reason),
-        stale_bundle: false,
+        daemon_degraded_reason: degraded_reason,
+        stale_bundle: None,
         spool_backlog: health.spool_bytes,
-        uptime_seconds: 0,
+        receipts_total: health.receipts_total,
+        cluster_cap: usize::try_from(limits.desktop_cluster_cap).unwrap_or(usize::MAX),
         agents,
+        agent_scan: AgentScanState::Complete,
         receipts,
         grants,
         rules,
         conditions,
-        last_sync_label: "live IPC".to_owned(),
+        last_sync_label: "live".to_owned(),
     };
     Ok((sync, candidates))
 }
@@ -324,28 +336,21 @@ fn project_rules_and_grants(
     let packs = snap
         .filter(|s| !s.packs.is_empty())
         .map(|s| s.packs.clone())
-        .unwrap_or_else(|| vec![essentials_pack()]);
+        .unwrap_or_default();
     let mut rules = Vec::new();
     for pack in packs {
         for r in pack.rules {
             let mut target_parts = r.matcher.target_prefixes.clone();
             target_parts.extend(r.matcher.target_contains.clone());
-            let target_pattern = if target_parts.is_empty() {
-                "all matching actions".to_owned()
-            } else {
-                target_parts.join(", ")
-            };
+            let target_pattern = rule_target_label(detect_locale(), &target_parts);
             let mode = map_model_mode(r.mode);
             let floor_mode = if r.locked { mode } else { ModeLevel::Off };
-            let effective_note = if r.locked {
-                if profile == InstallProfile::Protected {
-                    "Boundary on protected endpoints".to_owned()
-                } else {
-                    "Baseline floor active".to_owned()
-                }
-            } else {
-                format!("Active {} policy rule", mode.as_str())
-            };
+            let effective_note = rule_effective_note(
+                detect_locale(),
+                r.locked,
+                profile == InstallProfile::Protected,
+                mode,
+            );
             rules.push(RuleRowVm {
                 id: r.id,
                 pack_id: pack.id.clone(),
@@ -366,11 +371,13 @@ fn project_rules_and_grants(
                 .map(|g| LiveGrantInput {
                     grant_id: g.grant_id.clone(),
                     rule_id: g.rule_id.clone(),
-                    scope_label: format!("{:?}", g.scope),
+                    scope_label: grant_scope_label(detect_locale(), g.scope),
                     target_preview: g.target_pattern.clone(),
-                    expires_label: g
-                        .expires_at
-                        .map_or_else(|| "Session".to_owned(), |ts| ts.to_string()),
+                    expires_label: grant_expiry_label(
+                        detect_locale(),
+                        g.scope,
+                        g.expires_at.map(|ts| ts.as_second()),
+                    ),
                 })
                 .collect()
         })

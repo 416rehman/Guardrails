@@ -7,24 +7,30 @@ use std::process::ExitCode;
 
 use clap::{Parser, ValueEnum};
 use grdr_model::{ActionClass, InstallProfile};
-use grdr_os_clock::{Clock, SystemClock};
-use grdr_strings::Locale;
+use grdr_schema::special_actions::{SpecialActionClass, rule_id_for_class};
+use grdr_strings::BRAND_SHORT_NAME;
+#[cfg(feature = "dev")]
 use grdr_ui_model::ApprovalChoice;
+use grdr_ui_model::{detect_locale, locale_from_tag};
+use grdr_wire::limits::embedded_limits;
 use grdr_wire::peer_auth::Profile;
-use serde::Serialize;
 
+use grdr_approve::decision::{ApproveReport, DecisionEnv, execute_approval_decision};
 use grdr_approve::error::ApproveError;
 use grdr_approve::ipc::{
-    build_grant_with_evidence, default_data_dir, detect_active_profile, fetch_daemon_context,
-    find_receipt_in_user_snapshot, submit_signed_grant, submit_widening_or_join_ipc,
+    default_data_dir, detect_active_profile, fetch_daemon_context, find_receipt_in_user_snapshot,
 };
-use grdr_approve::os_surface::{
-    ApprovalSurface, OsApprovalSurface, SurfaceMode, render_native_preview_png,
-};
+use grdr_approve::mode_change::{DaemonMode, bound_target, resolve_mode_change};
+use grdr_approve::os_presence::enrol_platform_approver;
+#[cfg(feature = "dev")]
+use grdr_approve::os_surface::render_native_preview_png;
+use grdr_approve::os_surface::{OsApprovalSurface, SurfaceMode};
 use grdr_approve::prompt::{
-    ApprovalKind, CanonicalApprovalPrompt, DecisionStatus, PromptInput, RequiredGrade,
-    action_class_label, build_prompt, parse_action_class, to_grant_scope, to_model_grade,
+    ApprovalKind, DecisionStatus, ModeArg, PromptInput, RequiredGrade, action_class_label,
+    build_prompt, parse_action_class,
 };
+
+const MILLIS_PER_SECOND: u64 = 1_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum CliProfile {
@@ -37,6 +43,7 @@ enum UiModeArg {
     Auto,
     Native,
     Tty,
+    #[cfg(feature = "dev")]
     JsonPreview,
 }
 
@@ -64,8 +71,13 @@ struct Cli {
     target_pattern: Option<String>,
     #[arg(long)]
     why: Option<String>,
+    #[arg(long, value_enum)]
+    from_mode: Option<ModeArg>,
+    #[arg(long, value_enum)]
+    to_mode: Option<ModeArg>,
+    /// The language tag the caller shows its own screens in, such as `de-DE`.
     #[arg(long)]
-    what_is_new: Option<String>,
+    locale: Option<String>,
     #[arg(long, value_enum, default_value = "g1-user-presence")]
     grade: RequiredGrade,
     #[arg(long, value_enum)]
@@ -80,51 +92,75 @@ struct Cli {
     data_dir: Option<PathBuf>,
     #[arg(long, value_enum, default_value = "auto")]
     ui: UiModeArg,
+    #[cfg(feature = "dev")]
     #[arg(long)]
     snap_native_png: Option<PathBuf>,
     #[arg(long)]
     json: bool,
-}
-
-#[derive(Clone, Debug, Serialize)]
-struct ApproveReport {
-    status: DecisionStatus,
-    choice: ApprovalChoice,
-    grant_id: Option<String>,
-    daemon_message: Option<String>,
-    prompt: CanonicalApprovalPrompt,
+    /// Create or read this user's approver key and print its public half for enrolment.
+    #[arg(long)]
+    enrol_authenticator: bool,
 }
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    grdr_ui_model::set_os_locale_tag(grdr_peer_os::windows_user_locale_tag());
     let cli = Cli::parse();
-    match run(&cli) {
-        Ok(report) => {
-            if cli.json {
-                if let Ok(json) = serde_json::to_string_pretty(&report) {
-                    println!("{json}");
-                }
-            } else if cli.ui != UiModeArg::JsonPreview {
-                println!(
-                    "Decision: {} (status: {:?})",
-                    report.choice.label(),
-                    report.status
-                );
-            }
-            match report.status {
-                DecisionStatus::Denied => ExitCode::from(1),
-                DecisionStatus::Approved
-                | DecisionStatus::ProposalSubmitted
-                | DecisionStatus::TimeLocked => ExitCode::SUCCESS,
-            }
+    let outcome = if cli.enrol_authenticator {
+        enrol_authenticator()
+    } else {
+        run(&cli).map(|report| finish(&cli, &report))
+    };
+    outcome.unwrap_or_else(|err| {
+        eprintln!("{err}");
+        match err {
+            ApproveError::DeniedOrInvalid(_) => ExitCode::from(2),
+            ApproveError::StepUpFailed(_) => ExitCode::from(4),
+            ApproveError::DaemonIpc(_) => ExitCode::from(5),
+            ApproveError::Unavailable(_) => ExitCode::from(6),
         }
-        Err(err) => {
-            eprintln!("{err}");
-            match err {
-                ApproveError::DeniedOrInvalid(_) => ExitCode::from(2),
-                ApproveError::StepUpFailed(_) => ExitCode::from(4),
-                ApproveError::DaemonIpc(_) => ExitCode::from(5),
-            }
+    })
+}
+
+fn is_json_preview(cli: &Cli) -> bool {
+    #[cfg(feature = "dev")]
+    {
+        cli.ui == UiModeArg::JsonPreview
+    }
+    #[cfg(not(feature = "dev"))]
+    {
+        let _ = cli;
+        false
+    }
+}
+
+fn is_native_snapshot(cli: &Cli) -> bool {
+    #[cfg(feature = "dev")]
+    {
+        cli.snap_native_png.is_some()
+    }
+    #[cfg(not(feature = "dev"))]
+    {
+        let _ = cli;
+        false
+    }
+}
+
+fn finish(cli: &Cli, report: &ApproveReport) -> ExitCode {
+    if cli.json {
+        if let Ok(json) = serde_json::to_string_pretty(report) {
+            println!("{json}");
         }
+    } else if !is_json_preview(cli) {
+        println!(
+            "Decision: {} (status: {:?})",
+            report.choice.label(),
+            report.status
+        );
+    }
+    match report.status {
+        DecisionStatus::Denied => ExitCode::from(1),
+        DecisionStatus::Approved | DecisionStatus::ProposalSubmitted => ExitCode::SUCCESS,
     }
 }
 
@@ -134,7 +170,7 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
         CliProfile::Protected => Profile::Protected,
     });
     let profile = detect_active_profile(profile_override);
-    let is_preview = cli.ui == UiModeArg::JsonPreview || cli.snap_native_png.is_some();
+    let is_preview = is_json_preview(cli) || is_native_snapshot(cli);
     let context = if is_preview {
         fetch_daemon_context(profile, cli.local_endpoint.as_deref()).ok()
     } else {
@@ -170,10 +206,6 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
         None
     };
 
-    if matched_receipt.is_none() && !is_preview {
-        validate_explicit_inputs(cli)?;
-    }
-
     let install_profile = context.as_ref().map_or(
         match profile {
             Profile::Protected => InstallProfile::Protected,
@@ -187,9 +219,12 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
         if let Some(ref rcpt) = matched_receipt {
             validate_receipt_immutable(cli, rcpt)?;
             (
-                rcpt.rule_id
-                    .clone()
-                    .unwrap_or_else(|| "essentials.policy".to_owned()),
+                rcpt.rule_id.clone().ok_or_else(|| {
+                    ApproveError::DeniedOrInvalid(format!(
+                        "receipt `{}` names no rule, so there is nothing to approve",
+                        rcpt.receipt_id
+                    ))
+                })?,
                 rcpt.agent_name.clone(),
                 rcpt.session_id.clone(),
                 rcpt.target.clone(),
@@ -198,58 +233,32 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
                 action_class_label(rcpt.action_class).to_owned(),
             )
         } else {
-            let call = cli.canonical_call.clone().unwrap_or_else(|| {
-                cli.target_pattern
-                    .clone()
-                    .unwrap_or_else(|| "~/.ssh/id_ed25519".to_owned())
-            });
-            let pattern = cli.target_pattern.clone().unwrap_or_else(|| call.clone());
-            let ac = match cli.action_class.as_deref() {
-                Some(raw) => action_class_label(parse_action_class(raw)?).to_owned(),
-                None => match cli.kind {
-                    ApprovalKind::ConfirmWidening | ApprovalKind::ConfirmJoinTeam => {
-                        "config.change".to_owned()
-                    }
-                    ApprovalKind::ApproveAction | ApprovalKind::RequestException => {
-                        "file.read".to_owned()
-                    }
-                },
-            };
-            let r_id = cli.rule_id.clone().unwrap_or_else(|| match cli.kind {
-                ApprovalKind::ConfirmJoinTeam => "enrol.join".to_owned(),
-                _ => "essentials.cred-store.read".to_owned(),
-            });
-            let agent = cli.agent.clone().unwrap_or_else(|| match cli.kind {
-                ApprovalKind::ConfirmWidening | ApprovalKind::ConfirmJoinTeam => "CLI".to_owned(),
-                _ => "Claude Code".to_owned(),
-            });
-            let sess = cli.session_id.clone().unwrap_or_else(|| match cli.kind {
-                ApprovalKind::ConfirmWidening | ApprovalKind::ConfirmJoinTeam => "local".to_owned(),
-                _ => "sess-preview".to_owned(),
-            });
-            let reason = cli.why.clone().unwrap_or_else(|| {
-                "Approval requested before accessing protected resource.".to_owned()
-            });
-            (r_id, agent, sess, call, pattern, reason, ac)
+            explicit_request_fields(cli)?
         };
-    let what_is_new = cli.what_is_new.clone().unwrap_or_else(|| match cli.kind {
-        ApprovalKind::ApproveAction => {
-            "Allows the matching scoped action for the chosen grant duration.".to_owned()
-        }
-        ApprovalKind::RequestException => {
-            "Submits a scoped policy exception proposal for review.".to_owned()
-        }
-        ApprovalKind::ConfirmWidening => {
-            "Reduces enforcement strength after confirmation.".to_owned()
-        }
-        ApprovalKind::ConfirmJoinTeam => {
-            "Connects this endpoint to the named team server.".to_owned()
-        }
-    });
     let action_class = parse_action_class(&action_class_str)?;
+    let daemon_mode = match &context {
+        Some(ctx) => ctx
+            .rule_mode(&rule_id)
+            .map_or(DaemonMode::Unlisted, DaemonMode::Listed),
+        None => DaemonMode::NotAsked,
+    };
+    let mode_change = if cli.kind == ApprovalKind::ConfirmWidening {
+        resolve_mode_change(cli.from_mode, cli.to_mode, daemon_mode)?
+    } else {
+        None
+    };
+    let target_pattern = bound_target(&rule_id, mode_change, &target_pattern)?;
 
+    let rule_title = context
+        .as_ref()
+        .and_then(|ctx| ctx.rule_title(&rule_id))
+        .map(str::to_owned);
     let prompt = build_prompt(&PromptInput {
-        locale: Locale::EnUs,
+        locale: cli
+            .locale
+            .as_deref()
+            .and_then(locale_from_tag)
+            .unwrap_or_else(detect_locale),
         kind: cli.kind,
         install_profile,
         managed_org,
@@ -257,52 +266,83 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
             .as_ref()
             .map(|r| r.receipt_id.clone())
             .or_else(|| cli.receipt.clone())
-            .unwrap_or_else(|| "req-local".to_owned()),
+            .unwrap_or_default(),
         agent_name,
         session_id,
         action_class: action_class_str,
         rule_id,
+        rule_title,
         canonical_call,
         target_pattern,
         why,
-        what_is_new,
         grade: cli.grade,
+        mode_change,
         server_url: cli.server_url.clone(),
         deployment_fingerprint: cli.fingerprint.clone(),
     })?;
 
-    if let Some(ref png_path) = cli.snap_native_png {
-        render_native_preview_png(&prompt, png_path)?;
-        return Ok(ApproveReport {
-            status: DecisionStatus::Denied,
-            choice: ApprovalChoice::Deny,
-            grant_id: None,
-            daemon_message: Some("native preview captured".to_owned()),
-            prompt,
-        });
-    }
-
-    if cli.ui == UiModeArg::JsonPreview {
-        if let Ok(json) = serde_json::to_string_pretty(&prompt) {
-            println!("{json}");
-        }
-        return Ok(ApproveReport {
-            status: DecisionStatus::Denied,
-            choice: ApprovalChoice::Deny,
-            grant_id: None,
-            daemon_message: Some("preview only".to_owned()),
-            prompt,
-        });
+    #[cfg(feature = "dev")]
+    if let Some(report) = dev_preview(cli, &prompt)? {
+        return Ok(report);
     }
 
     let surface = OsApprovalSurface {
         mode: match cli.ui {
             UiModeArg::Native => SurfaceMode::Native,
             UiModeArg::Tty => SurfaceMode::Terminal,
-            UiModeArg::Auto | UiModeArg::JsonPreview => SurfaceMode::Auto,
+            UiModeArg::Auto => SurfaceMode::Auto,
+            #[cfg(feature = "dev")]
+            UiModeArg::JsonPreview => SurfaceMode::Auto,
         },
     };
-    execute_approval_decision(cli, profile, &data_dir, &surface, &prompt, action_class)
+    let daemon_device_id = matched_receipt
+        .as_ref()
+        .or_else(|| context.as_ref().and_then(|ctx| ctx.receipts.last()))
+        .map(|r| r.device_id.as_str());
+    let env = DecisionEnv {
+        profile,
+        data_dir: &data_dir,
+        local_endpoint: cli.local_endpoint.as_deref(),
+        daemon_device_id,
+    };
+    execute_approval_decision(&env, &surface, &prompt, action_class)
+}
+
+/// Screenshot and JSON previews for development builds; a release build has neither.
+#[cfg(feature = "dev")]
+fn dev_preview(
+    cli: &Cli,
+    prompt: &grdr_approve::prompt::CanonicalApprovalPrompt,
+) -> Result<Option<ApproveReport>, ApproveError> {
+    let preview_report = |message: &str| ApproveReport {
+        status: DecisionStatus::Denied,
+        choice: ApprovalChoice::Deny,
+        grant_id: None,
+        daemon_message: Some(message.to_owned()),
+        prompt: prompt.clone(),
+    };
+    if let Some(ref png_path) = cli.snap_native_png {
+        render_native_preview_png(prompt, png_path)?;
+        return Ok(Some(preview_report("native preview captured")));
+    }
+    if cli.ui == UiModeArg::JsonPreview {
+        if let Ok(json) = serde_json::to_string_pretty(prompt) {
+            println!("{json}");
+        }
+        return Ok(Some(preview_report("preview only")));
+    }
+    Ok(None)
+}
+
+fn enrol_authenticator() -> Result<ExitCode, ApproveError> {
+    let limits = embedded_limits()
+        .map_err(|e| ApproveError::StepUpFailed(format!("embedded limits unavailable: {e}")))?;
+    let enrolment =
+        enrol_platform_approver(limits.step_up_timeout_s.saturating_mul(MILLIS_PER_SECOND))?;
+    let json = serde_json::to_string_pretty(&enrolment)
+        .map_err(|e| ApproveError::StepUpFailed(format!("encode enrolment: {e}")))?;
+    println!("{json}");
+    Ok(ExitCode::SUCCESS)
 }
 
 fn validate_receipt_immutable(
@@ -341,21 +381,59 @@ fn validate_receipt_immutable(
     Ok(())
 }
 
+type RequestFields = (String, String, String, String, String, String, String);
+
+fn explicit_request_fields(cli: &Cli) -> Result<RequestFields, ApproveError> {
+    validate_explicit_inputs(cli)?;
+    let incomplete =
+        || ApproveError::DeniedOrInvalid("incomplete explicit approval inputs".to_owned());
+    let call = cli
+        .canonical_call
+        .clone()
+        .or_else(|| cli.target_pattern.clone())
+        .or_else(|| cli.server_url.clone())
+        .ok_or_else(incomplete)?;
+    let pattern = cli.target_pattern.clone().unwrap_or_else(|| call.clone());
+    let local_origin = matches!(
+        cli.kind,
+        ApprovalKind::ConfirmWidening | ApprovalKind::ConfirmJoinTeam
+    );
+    let origin = |given: &Option<String>, local_default: &str| match given {
+        Some(value) => Ok(value.clone()),
+        None if local_origin => Ok(local_default.to_owned()),
+        None => Err(incomplete()),
+    };
+    let action_class = match cli.action_class.as_deref() {
+        Some(raw) => parse_action_class(raw)?,
+        None if local_origin => ActionClass::ConfigChange,
+        None => return Err(incomplete()),
+    };
+    let rule_id = match (&cli.rule_id, cli.kind) {
+        (Some(id), _) => id.clone(),
+        (None, ApprovalKind::ConfirmJoinTeam) => rule_id_for_class(SpecialActionClass::JoinTeam)
+            .ok_or_else(incomplete)?
+            .to_owned(),
+        (None, _) => return Err(incomplete()),
+    };
+    Ok((
+        rule_id,
+        origin(&cli.agent, BRAND_SHORT_NAME)?,
+        origin(&cli.session_id, "")?,
+        call,
+        pattern,
+        cli.why.clone().ok_or_else(incomplete)?,
+        action_class_label(action_class).to_owned(),
+    ))
+}
+
 fn validate_explicit_inputs(cli: &Cli) -> Result<(), ApproveError> {
     let has_target = cli.canonical_call.is_some() || cli.target_pattern.is_some();
     let missing = match cli.kind {
-        ApprovalKind::ApproveAction => {
+        ApprovalKind::ApproveAction | ApprovalKind::RequestException => {
             cli.rule_id.is_none()
                 || cli.agent.is_none()
                 || cli.session_id.is_none()
                 || cli.action_class.is_none()
-                || cli.why.is_none()
-                || !has_target
-        }
-        ApprovalKind::RequestException => {
-            cli.rule_id.is_none()
-                || cli.agent.is_none()
-                || cli.session_id.is_none()
                 || cli.why.is_none()
                 || !has_target
         }
@@ -370,121 +448,4 @@ fn validate_explicit_inputs(cli: &Cli) -> Result<(), ApproveError> {
         ));
     }
     Ok(())
-}
-
-fn execute_approval_decision(
-    cli: &Cli,
-    profile: Profile,
-    data_dir: &std::path::Path,
-    surface: &dyn ApprovalSurface,
-    prompt: &CanonicalApprovalPrompt,
-    action_class: ActionClass,
-) -> Result<ApproveReport, ApproveError> {
-    let choice = surface.present_prompt(prompt)?;
-    if choice == ApprovalChoice::Deny {
-        return Ok(ApproveReport {
-            status: DecisionStatus::Denied,
-            choice,
-            grant_id: None,
-            daemon_message: Some("Denied by user".to_owned()),
-            prompt: prompt.clone(),
-        });
-    }
-
-    let install_profile = prompt.install_profile;
-    let evidence = surface.verify_presence_bound(
-        prompt.required_grade,
-        install_profile,
-        &prompt.why,
-        &prompt.challenge_nonce,
-        &prompt.action_digest,
-    )?;
-    if !evidence.verified
-        || evidence.grade != prompt.required_grade
-        || evidence.challenge_nonce != prompt.challenge_nonce
-        || evidence.action_digest != prompt.action_digest
-    {
-        return Err(ApproveError::StepUpFailed(
-            "OS verification evidence failed binding or grade validation".to_owned(),
-        ));
-    }
-
-    let mono = SystemClock::new()
-        .boot_uptime()
-        .map_or(1, |d| u64::try_from(d.as_millis()).unwrap_or(1));
-    let grant_id = format!("gr-aprv-{}-{mono}", std::process::id());
-
-    if matches!(
-        prompt.kind,
-        ApprovalKind::ConfirmWidening | ApprovalKind::ConfirmJoinTeam
-    ) {
-        let is_join = prompt.kind == ApprovalKind::ConfirmJoinTeam;
-        let target = if is_join {
-            prompt
-                .join_server_url
-                .clone()
-                .unwrap_or_else(|| prompt.target_pattern.clone())
-        } else {
-            prompt.target_pattern.clone()
-        };
-        let resp = submit_widening_or_join_ipc(
-            profile,
-            cli.local_endpoint.as_deref(),
-            data_dir,
-            grant_id.clone(),
-            prompt.rule_id.clone(),
-            prompt.session_id.clone(),
-            target,
-            to_model_grade(prompt.required_grade),
-            &evidence,
-            is_join,
-        )?;
-        let status = if prompt.widening_time_lock_seconds.is_some() {
-            DecisionStatus::TimeLocked
-        } else {
-            DecisionStatus::ProposalSubmitted
-        };
-        return Ok(ApproveReport {
-            status,
-            choice,
-            grant_id: (!is_join).then_some(grant_id),
-            daemon_message: Some(resp.message),
-            prompt: prompt.clone(),
-        });
-    }
-
-    let Some(scope) = to_grant_scope(choice) else {
-        return Ok(ApproveReport {
-            status: DecisionStatus::Denied,
-            choice: ApprovalChoice::Deny,
-            grant_id: None,
-            daemon_message: Some("Denied".to_owned()),
-            prompt: prompt.clone(),
-        });
-    };
-    let grant = build_grant_with_evidence(
-        profile,
-        data_dir,
-        grant_id.clone(),
-        prompt.rule_id.clone(),
-        prompt.session_id.clone(),
-        action_class,
-        prompt.target_pattern.clone(),
-        scope,
-        to_model_grade(prompt.required_grade),
-        &evidence,
-    )?;
-    let resp = submit_signed_grant(profile, cli.local_endpoint.as_deref(), &grant)?;
-    let status = if prompt.kind == ApprovalKind::RequestException {
-        DecisionStatus::ProposalSubmitted
-    } else {
-        DecisionStatus::Approved
-    };
-    Ok(ApproveReport {
-        status,
-        choice,
-        grant_id: Some(grant_id),
-        daemon_message: Some(resp.message),
-        prompt: prompt.clone(),
-    })
 }

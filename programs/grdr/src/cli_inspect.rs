@@ -270,7 +270,7 @@ pub fn handle_why(args: WhyArgs) -> ExitCode {
         Verdict::StepUp | Verdict::Defer | Verdict::Deny => ExitStatusCode::NegativeAnswer,
     };
 
-    if crate::cli_term::detect_caller_origin() == crate::cli_term::CallerOrigin::AgentLineage {
+    if crate::lineage::caller_in_agent_lineage() {
         let notice = build_agent_why_notice(r, &result.rule_id, &result.reason);
         if args.output.json {
             return emit_json_success(
@@ -334,7 +334,7 @@ pub(crate) fn check_sessions_caller(
 }
 
 pub fn handle_sessions(action: SessionsCommand) -> ExitCode {
-    if let Err(code) = check_sessions_caller(crate::cli_term::detect_caller_origin(), &action) {
+    if let Err(code) = check_sessions_caller(crate::cli_term::CallerOrigin::current(), &action) {
         return code;
     }
     let data_dir = default_data_dir();

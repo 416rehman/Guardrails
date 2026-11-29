@@ -37,6 +37,7 @@ schema = "grdr.architecture.v1"
   "grdr-peer-os",
   "grdr-rel-postgres",
   "grdr-rel-sqlite",
+  "grdr-saas",
   "grdr-sandbox-engine",
   "grdr-sensor-linux",
   "grdr-sensor-macos",
@@ -66,6 +67,7 @@ tool = ["grdr-conformance", "grdr-policy-ref", "grdr-schema-lint"]
 
 [same_layer_edges]
 # Explicit allow-list of same-layer normal dependencies (RFC / ADR required to add edges).
+"grdr-agents" = ["grdr-peer-os"]
 "grdr-core" = ["grdr-crypto", "grdr-fastpath", "grdr-model"]
 "grdr-fastpath-ffi" = ["grdr-fastpath"]
 "grdr-ffi" = ["grdr-core", "grdr-fastpath", "grdr-model"]

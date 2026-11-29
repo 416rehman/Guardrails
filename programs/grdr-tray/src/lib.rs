@@ -6,6 +6,8 @@ pub mod ipc;
 pub mod ipc_transport;
 pub mod shell;
 mod shell_os;
+#[cfg(windows)]
+mod tray_host;
 
 use grdr_ui_model::{RenderTier, Screen};
 

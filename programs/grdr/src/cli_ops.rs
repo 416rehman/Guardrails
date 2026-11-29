@@ -7,10 +7,11 @@ use clap::Subcommand;
 use grdr_model::Verdict;
 use serde::Serialize;
 
-use crate::cli_commands::{CliModeArg, ProposalState, ProposalSummary, RuleModeAppliedPayload};
+use crate::cli_commands::{CliModeArg, RuleModeAppliedPayload};
 use crate::cli_contract::{CliErrorDetail, emit_json_error, emit_json_success};
 use crate::cli_inspect::{OutputFlags, default_data_dir, fetch_receipts_ipc_or_user};
-use crate::cli_term::{CallerOrigin, ExitStatusCode, TermKit, detect_caller_origin};
+use crate::cli_term::ModeApplyError;
+use crate::cli_term::{ExitStatusCode, TermKit};
 
 #[derive(Debug, Subcommand)]
 pub enum ApprovalsCommand {
@@ -22,24 +23,6 @@ pub enum ApprovalsCommand {
     /// Hand off approval request to the OS-native confirmation surface.
     Approve {
         id: String,
-        #[arg(long)]
-        json: bool,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum ExceptionsCommand {
-    /// List active local exception grants.
-    List {
-        #[command(flatten)]
-        output: OutputFlags,
-    },
-    /// Request a scoped exception proposal (exits 3 from agent callers).
-    Request {
-        #[arg(long)]
-        rule: String,
-        #[arg(long)]
-        target: String,
         #[arg(long)]
         json: bool,
     },
@@ -70,7 +53,7 @@ pub enum ConsoleCommand {
 struct PromptBudgetPayload {
     arm_default_ms: u64,
     arm_irreversible_ms: u64,
-    max_snooze_minutes: u16,
+    max_snooze_minutes: u64,
     block_toast_cooldown_seconds: i64,
 }
 
@@ -143,7 +126,7 @@ pub fn handle_approvals(cmd: ApprovalsCommand) -> ExitCode {
                     json,
                 );
             }
-            if detect_caller_origin() == CallerOrigin::AgentLineage {
+            if crate::lineage::caller_in_agent_lineage() {
                 let msg = "Agent callers cannot approve waiting actions.";
                 if json {
                     return emit_json_error(
@@ -183,52 +166,23 @@ pub fn handle_approvals(cmd: ApprovalsCommand) -> ExitCode {
     }
 }
 
-pub fn handle_exceptions(cmd: ExceptionsCommand) -> ExitCode {
-    match cmd {
-        ExceptionsCommand::List { output } => {
-            let empty: Vec<String> = Vec::new();
-            if output.json {
-                return emit_json_success("exceptions.list", empty, None, ExitStatusCode::Success);
-            }
-            let term = TermKit::new(output.plain);
-            println!("{}", term.kv("Exceptions", "0 active"));
-            ExitStatusCode::Success.into_exit_code()
-        }
-        ExceptionsCommand::Request { rule, target, json } => {
-            let prop = ProposalSummary {
-                proposal_id: format!("exc-{}", rule.replace('.', "-")),
-                target_id: format!("{rule}:{target}"),
-                desired_mode: "exception",
-                state: ProposalState::AwaitingApproval,
-                agent_caller: detect_caller_origin() == CallerOrigin::AgentLineage,
-            };
-            if json {
-                return emit_json_success(
-                    "exceptions.request",
-                    prop,
-                    None,
-                    ExitStatusCode::ProposalCreated,
-                );
-            }
-            println!(
-                "Exception proposal {} submitted (AWAITING_APPROVAL).",
-                prop.proposal_id
-            );
-            ExitStatusCode::ProposalCreated.into_exit_code()
-        }
-    }
-}
-
 pub fn handle_prompts(cmd: PromptsCommand) -> ExitCode {
     match cmd {
         PromptsCommand::Budget { output } => {
             let (arm_default_ms, arm_irreversible_ms, cooldown_raw) =
                 grdr_core::prompt_budget_limits();
-            let cooldown_s = i64::try_from(cooldown_raw).unwrap_or(600);
+            let cooldown_s = i64::try_from(cooldown_raw).unwrap_or(i64::MAX);
+            let max_snooze_minutes = match grdr_wire::limits::embedded_limits() {
+                Ok(limits) => limits.tray_snooze_long_min,
+                Err(err) => {
+                    eprintln!("GRDR-CLI-0001: failed loading limits.toml: {err}");
+                    return ExitStatusCode::Usage.into_exit_code();
+                }
+            };
             let payload = PromptBudgetPayload {
                 arm_default_ms,
                 arm_irreversible_ms,
-                max_snooze_minutes: 60,
+                max_snooze_minutes,
                 block_toast_cooldown_seconds: cooldown_s,
             };
             if output.json {
@@ -243,7 +197,10 @@ pub fn handle_prompts(cmd: PromptsCommand) -> ExitCode {
                 "{}",
                 term.kv("Arm widening", &format!("{arm_irreversible_ms} ms"))
             );
-            println!("{}", term.kv("Snooze cap", "60 minutes"));
+            println!(
+                "{}",
+                term.kv("Snooze cap", &format!("{max_snooze_minutes} minutes"))
+            );
             ExitStatusCode::Success.into_exit_code()
         }
     }
@@ -338,7 +295,38 @@ pub(crate) fn confirm_widening_or_deny(
     why: &str,
     json: bool,
 ) -> Result<(), ExitCode> {
-    match crate::cli_term::spawn_sibling_widening_prompt(rule_id, canonical_call, why) {
+    confirm_with_args(cmd, rule_id, canonical_call, why, &[], json)
+}
+
+/// A rule's mode change: the dialog names the rule and both modes.
+pub(crate) fn confirm_mode_widening_or_deny(
+    cmd: &str,
+    rule_id: &str,
+    from_mode: &str,
+    to_mode: &str,
+    why: &str,
+    json: bool,
+) -> Result<(), ExitCode> {
+    let extra = [
+        "--target-pattern".to_owned(),
+        grdr_wire::messages::SetRuleModeFrame::approval_target(rule_id, to_mode),
+        "--from-mode".to_owned(),
+        from_mode.to_owned(),
+        "--to-mode".to_owned(),
+        to_mode.to_owned(),
+    ];
+    confirm_with_args(cmd, rule_id, to_mode, why, &extra, json)
+}
+
+fn confirm_with_args(
+    cmd: &str,
+    rule_id: &str,
+    canonical_call: &str,
+    why: &str,
+    extra_args: &[String],
+    json: bool,
+) -> Result<(), ExitCode> {
+    match crate::cli_term::spawn_sibling_widening_prompt(rule_id, canonical_call, why, extra_args) {
         Ok(true) => Ok(()),
         Ok(false) => Err(emit_cli_err(
             cmd,
@@ -376,21 +364,39 @@ pub(crate) fn apply_rule_mode_checked(
     label: &'static str,
     json: bool,
 ) -> ExitCode {
-    if let Err(err) = crate::cli_term::apply_mode_via_daemon_ipc(&rule, label) {
-        return emit_cli_err(
-            cmd,
-            CliErrorDetail {
-                code: "GRDR-CLI-0001",
-                reason: "DAEMON_UNREACHABLE",
-                class: "UNAVAILABLE",
-                message: err,
-                message_id: "DAEMON_UNREACHABLE",
-                fix: "Start grdr-daemon before modifying policy modes.",
-            },
-            ExitStatusCode::Unreachable,
-            json,
-        );
-    }
+    let effective = match crate::cli_term::apply_mode_via_daemon_ipc(&rule, label) {
+        Ok(effective) => effective,
+        Err(ModeApplyError::Unreachable(err)) => {
+            return emit_cli_err(
+                cmd,
+                CliErrorDetail {
+                    code: "GRDR-CLI-0001",
+                    reason: "DAEMON_UNREACHABLE",
+                    class: "UNAVAILABLE",
+                    message: err,
+                    message_id: "DAEMON_UNREACHABLE",
+                    fix: "Start grdr-daemon before modifying policy modes.",
+                },
+                ExitStatusCode::Unreachable,
+                json,
+            );
+        }
+        Err(ModeApplyError::Refused(err)) => {
+            return emit_cli_err(
+                cmd,
+                CliErrorDetail {
+                    code: "GRDR-CLI-0005",
+                    reason: "DAEMON_REFUSED",
+                    class: "REFUSED",
+                    message: err,
+                    message_id: "DAEMON_REFUSED",
+                    fix: "Change a locked or weaker rule through the native approval prompt.",
+                },
+                ExitStatusCode::Refused,
+                json,
+            );
+        }
+    };
     if json {
         return emit_json_success(
             cmd,
@@ -403,7 +409,7 @@ pub(crate) fn apply_rule_mode_checked(
             ExitStatusCode::Success,
         );
     }
-    println!("Updated rule {rule} -> {label}");
+    println!("Updated rule {rule} -> {effective}");
     ExitStatusCode::Success.into_exit_code()
 }
 
@@ -429,6 +435,18 @@ mod tests {
             },
         });
         assert_eq!(code, ExitStatusCode::Success.into_exit_code());
+    }
+
+    #[test]
+    fn a_rule_mode_change_is_never_reported_applied_for_a_rule_the_daemon_does_not_hold() {
+        let code = apply_rule_mode_checked(
+            "mode.set",
+            "no.such.rule".to_owned(),
+            CliModeArg::Block,
+            "block",
+            true,
+        );
+        assert_ne!(code, ExitStatusCode::Success.into_exit_code());
     }
 
     #[test]

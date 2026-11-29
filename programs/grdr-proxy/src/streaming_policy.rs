@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::Value;
@@ -17,7 +17,6 @@ use uuid::Uuid;
 use grdr_llm_proto::compression::{
     ContentEncodingKind, decompress_bounded, parse_content_encoding_header,
 };
-use grdr_llm_proto::schema::ProviderFamily;
 use grdr_llm_proto::stream::LlmStreamDelta;
 use grdr_llm_proto::strict_json::{MAX_JSON_DEPTH, parse_strict_json_bytes};
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint, ProvenanceSource, Verdict};
@@ -29,12 +28,10 @@ use crate::router_http::{bad_gateway_response, denial_403};
 use crate::{ProxyDecisionClient, ProxyError};
 
 pub const MAX_DECOMPRESSION_RATIO: usize = 100;
-const MAX_TOOL_EXTRACT_DEPTH: usize = 16;
 
 pub(crate) struct UnaryDecompressArgs {
     pub(crate) session_id: String,
     pub(crate) route_id: String,
-    pub(crate) family: Option<ProviderFamily>,
     pub(crate) status: StatusCode,
     pub(crate) resp_headers: HeaderMap,
     pub(crate) encodings: Vec<ContentEncodingKind>,
@@ -43,30 +40,31 @@ pub(crate) struct UnaryDecompressArgs {
     pub(crate) expect_json: bool,
 }
 
-pub(crate) fn inspect_and_decompress_request(
+pub(crate) fn request_encodings(
     headers: &HeaderMap,
-    raw_body: &[u8],
-) -> Result<Vec<u8>, ProxyError> {
+) -> Result<Vec<ContentEncodingKind>, ProxyError> {
     let Some(enc_hdr) = headers.get("content-encoding") else {
-        if raw_body.len() > MAX_PROXY_BODY_BYTES {
-            return Err(ProxyError::Sr39Rejected(
-                "request body exceeds bounded proxy limit".to_string(),
-            ));
-        }
-        return Ok(raw_body.to_vec());
+        return Ok(Vec::new());
     };
     let enc_str = enc_hdr
         .to_str()
         .map_err(|_| ProxyError::Sr39Rejected("non-ASCII Content-Encoding header".to_string()))?;
-    let encodings = parse_content_encoding_header(enc_str)
-        .map_err(|e| ProxyError::Sr39Rejected(format!("Content-Encoding rejected: {e}")))?;
+    parse_content_encoding_header(enc_str)
+        .map_err(|e| ProxyError::Sr39Rejected(format!("Content-Encoding rejected: {e}")))
+}
+
+pub(crate) fn inspect_and_decompress_request(
+    headers: &HeaderMap,
+    raw_body: &Bytes,
+) -> Result<Bytes, ProxyError> {
+    let encodings = request_encodings(headers)?;
     if encodings.is_empty() {
         if raw_body.len() > MAX_PROXY_BODY_BYTES {
             return Err(ProxyError::Sr39Rejected(
                 "request body exceeds bounded proxy limit".to_string(),
             ));
         }
-        return Ok(raw_body.to_vec());
+        return Ok(raw_body.clone());
     }
     decompress_bounded(
         raw_body,
@@ -74,6 +72,7 @@ pub(crate) fn inspect_and_decompress_request(
         MAX_PROXY_BODY_BYTES,
         MAX_DECOMPRESSION_RATIO,
     )
+    .map(Bytes::from)
     .map_err(|e| {
         ProxyError::Sr39Rejected(format!(
             "compressed request rejected (>100:1 bomb or malformed): {e}"
@@ -264,45 +263,82 @@ pub(crate) async fn decompress_and_forward_unary<C: ProxyDecisionClient + 'stati
         }
     }
 
-    let decoded = match decompress_bounded(
-        &raw,
-        &args.encodings,
-        args.max_bytes,
-        MAX_DECOMPRESSION_RATIO,
-    ) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            return denial_403(&ProxyError::Sr39Rejected(format!(
-                "GRDR-PROXY-0006: compressed upstream response rejected: {err}"
-            )));
+    let decoded = if args.encodings.is_empty() {
+        raw
+    } else {
+        match decompress_bounded(
+            &raw,
+            &args.encodings,
+            args.max_bytes,
+            MAX_DECOMPRESSION_RATIO,
+        ) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                return denial_403(&ProxyError::Sr39Rejected(format!(
+                    "GRDR-PROXY-0006: compressed upstream response rejected: {err}"
+                )));
+            }
         }
     };
 
-    if args.expect_json && args.family.is_some() && !decoded.is_empty() {
-        let parsed = match parse_strict_json_bytes(&decoded, args.max_bytes, MAX_JSON_DEPTH) {
-            Ok(v) => v,
-            Err(err) => {
-                return denial_403(&ProxyError::Sr39Rejected(format!(
-                    "GRDR-PROXY-0006: decompressed JSON response rejected: {err}"
-                )));
-            }
-        };
-        let mut names = BTreeSet::new();
-        collect_json_tool_names(&parsed, 0, &mut names);
-        if !names.is_empty()
-            && let Err(err) =
-                enforce_streamed_tool_calls(&state, &args.session_id, &args.route_id, &names).await
-        {
-            return denial_403(&ProxyError::PolicyDenied(err.to_string()));
-        }
+    let looks_json = decoded.trim_ascii_start().starts_with(b"{")
+        || decoded.trim_ascii_start().starts_with(b"[");
+    if (args.expect_json || looks_json)
+        && !decoded.is_empty()
+        && let Err(err) = enforce_uncompressed_unary_json(
+            &state,
+            &args.session_id,
+            &args.route_id,
+            args.max_bytes,
+            &decoded,
+        )
+        .await
+    {
+        return denial_403(&err);
     }
 
     build_safe_response(args.status, &args.resp_headers, Body::from(decoded), false)
 }
 
-pub(crate) fn collect_json_tool_names(val: &Value, depth: usize, out: &mut BTreeSet<String>) {
-    if depth >= MAX_TOOL_EXTRACT_DEPTH {
-        return;
+#[must_use]
+pub(crate) fn first_non_ascii_ws_byte(bytes: &[u8]) -> Option<u8> {
+    bytes.iter().copied().find(|b| !b.is_ascii_whitespace())
+}
+
+#[must_use]
+pub(crate) fn is_json_leading_byte(byte: u8) -> bool {
+    matches!(byte, b'{' | b'[')
+}
+
+pub(crate) async fn enforce_uncompressed_unary_json<C: ProxyDecisionClient + 'static>(
+    state: &Arc<ProxyGatewayState<C>>,
+    session_id: &str,
+    route_id: &str,
+    max_bytes: usize,
+    body: &[u8],
+) -> Result<(), ProxyError> {
+    let parsed = parse_strict_json_bytes(body, max_bytes, MAX_JSON_DEPTH).map_err(|err| {
+        ProxyError::Sr39Rejected(format!("GRDR-PROXY-0006: JSON response rejected: {err}"))
+    })?;
+    let mut names = BTreeSet::new();
+    collect_json_tool_names(&parsed, 0, &mut names)?;
+    if !names.is_empty() {
+        enforce_streamed_tool_calls(state, session_id, route_id, &names)
+            .await
+            .map_err(|err| ProxyError::PolicyDenied(err.to_string()))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn collect_json_tool_names(
+    val: &Value,
+    depth: usize,
+    out: &mut BTreeSet<String>,
+) -> Result<(), ProxyError> {
+    if depth > MAX_JSON_DEPTH {
+        return Err(ProxyError::Sr39Rejected(format!(
+            "GRDR-PROXY-0006: JSON tool extraction depth {depth} exceeds MAX_JSON_DEPTH ({MAX_JSON_DEPTH})"
+        )));
     }
     match val {
         Value::Object(map) => {
@@ -324,17 +360,18 @@ pub(crate) fn collect_json_tool_names(val: &Value, depth: usize, out: &mut BTree
             }
             let next_depth = depth.saturating_add(1);
             for child in map.values() {
-                collect_json_tool_names(child, next_depth, out);
+                collect_json_tool_names(child, next_depth, out)?;
             }
         }
         Value::Array(arr) => {
             let next_depth = depth.saturating_add(1);
             for item in arr {
-                collect_json_tool_names(item, next_depth, out);
+                collect_json_tool_names(item, next_depth, out)?;
             }
         }
         _ => {}
     }
+    Ok(())
 }
 
 fn extract_tool_name_from_obj(val: &Value, out: &mut BTreeSet<String>) {

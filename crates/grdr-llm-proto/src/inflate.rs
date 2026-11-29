@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use crate::error::ProtoError;
+use crate::out_buf::{OutBuf, OutputGate};
 
 const MAX_CODE_LEN: usize = 15;
 const LEN_BASE: [u16; 29] = [
@@ -192,21 +193,26 @@ impl HuffTree {
     }
 }
 
-pub(crate) fn inflate_raw_bounded(input: &[u8], budget: usize) -> Result<Vec<u8>, ProtoError> {
+pub(crate) fn inflate_raw_bounded(
+    input: &[u8],
+    budget: usize,
+    size_hint: usize,
+    gate: &mut dyn OutputGate,
+) -> Result<Vec<u8>, ProtoError> {
     let mut reader = BitReader::new(input);
-    let mut out = Vec::new();
+    let mut out = OutBuf::new(budget, gate).with_size_hint(size_hint);
     loop {
         let bfinal = reader.read_bits(1)?;
         let btype = reader.read_bits(2)?;
         match btype {
-            0 => inflate_stored_block(&mut reader, &mut out, budget)?,
+            0 => inflate_stored_block(&mut reader, &mut out)?,
             1 => {
                 let (lit_tree, dist_tree) = fixed_huffman_trees()?;
-                inflate_huffman_block(&mut reader, &lit_tree, &dist_tree, &mut out, budget)?;
+                inflate_huffman_block(&mut reader, &lit_tree, &dist_tree, &mut out)?;
             }
             2 => {
                 let (lit_tree, dist_tree) = decode_dynamic_trees(&mut reader)?;
-                inflate_huffman_block(&mut reader, &lit_tree, &dist_tree, &mut out, budget)?;
+                inflate_huffman_block(&mut reader, &lit_tree, &dist_tree, &mut out)?;
             }
             _ => {
                 return Err(ProtoError::DecompressionRejected(
@@ -223,13 +229,12 @@ pub(crate) fn inflate_raw_bounded(input: &[u8], budget: usize) -> Result<Vec<u8>
             "trailing unconsumed deflate bytes",
         ));
     }
-    Ok(out)
+    Ok(out.into_vec())
 }
 
 fn inflate_stored_block(
     reader: &mut BitReader<'_>,
-    out: &mut Vec<u8>,
-    budget: usize,
+    out: &mut OutBuf<'_>,
 ) -> Result<(), ProtoError> {
     let hdr = reader.read_aligned_bytes(4)?;
     let len = u16::from_le_bytes([
@@ -245,15 +250,8 @@ fn inflate_stored_block(
             "stored deflate length mismatch",
         ));
     }
-    let count = usize::from(len);
-    if out.len().saturating_add(count) > budget {
-        return Err(ProtoError::DecompressionRejected(
-            "decompression ratio or byte budget exceeded",
-        ));
-    }
-    let bytes = reader.read_aligned_bytes(count)?;
-    out.extend_from_slice(&bytes);
-    Ok(())
+    let bytes = reader.read_aligned_bytes(usize::from(len))?;
+    out.extend_from_slice(&bytes)
 }
 
 fn fixed_huffman_trees() -> Result<(HuffTree, HuffTree), ProtoError> {
@@ -366,18 +364,12 @@ fn inflate_huffman_block(
     reader: &mut BitReader<'_>,
     lit_tree: &HuffTree,
     dist_tree: &HuffTree,
-    out: &mut Vec<u8>,
-    budget: usize,
+    out: &mut OutBuf<'_>,
 ) -> Result<(), ProtoError> {
     loop {
         let sym = lit_tree.decode(reader)?;
         if sym < 256 {
-            if out.len() >= budget {
-                return Err(ProtoError::DecompressionRejected(
-                    "decompression ratio or byte budget exceeded",
-                ));
-            }
-            out.push(u8::try_from(sym).unwrap_or(0));
+            out.push(u8::try_from(sym).unwrap_or(0))?;
             continue;
         }
         if sym == 256 {
@@ -404,20 +396,12 @@ fn inflate_huffman_block(
                 "invalid deflate backreference distance",
             ));
         }
-        if out.len().saturating_add(match_len) > budget {
-            return Err(ProtoError::DecompressionRejected(
-                "decompression ratio or byte budget exceeded",
-            ));
-        }
         for _ in 0..match_len {
             let src_idx = out.len().saturating_sub(dist);
-            let byte = out
-                .get(src_idx)
-                .copied()
-                .ok_or(ProtoError::DecompressionRejected(
-                    "backreference out of bounds",
-                ))?;
-            out.push(byte);
+            let byte = out.get(src_idx).ok_or(ProtoError::DecompressionRejected(
+                "backreference out of bounds",
+            ))?;
+            out.push(byte)?;
         }
     }
 }

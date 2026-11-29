@@ -10,6 +10,8 @@ mod connect_tests;
 mod demo;
 mod demo_devices;
 mod exports;
+#[deny(clippy::arithmetic_side_effects)]
+mod federation;
 mod routes;
 mod rpc;
 mod store;
@@ -26,6 +28,7 @@ use grdr_ports::ProfileKind;
 use tokio::net::TcpListener;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
+use zeroize::Zeroizing;
 
 use crate::auth::{
     DEFAULT_MAX_BODY_BYTES, ServerSecurityConfig, constant_time_eq, generate_random_bearer_token,
@@ -59,6 +62,10 @@ struct Args {
     #[arg(long, env = "GRDR_OBJECT_STORE_DIR")]
     object_store_dir: Option<PathBuf>,
 
+    /// Store one outbox SecretRef value (read from stdin) in the OS keystore, then exit.
+    #[arg(long, value_name = "ORG:KEY")]
+    provision_outbox_secret: Option<String>,
+
     #[arg(long, default_value_t = false)]
     memory: bool,
 
@@ -91,6 +98,26 @@ struct Args {
 
     #[arg(long, env = "GRDR_MAX_BODY_BYTES", default_value_t = DEFAULT_MAX_BODY_BYTES)]
     max_body_bytes: usize,
+}
+
+async fn provision_outbox_secret_from_stdin(state: &AppState, target: &str) -> ExitCode {
+    let value = match std::io::read_to_string(std::io::stdin()).map(Zeroizing::new) {
+        Ok(text) => Zeroizing::new(text.trim_end_matches(['\r', '\n']).to_owned()),
+        Err(err) => {
+            error!(error = %err, "Failed reading the secret from stdin");
+            return ExitCode::FAILURE;
+        }
+    };
+    match state.provision_outbox_secret(target, &value).await {
+        Ok(()) => {
+            info!("Outbox secret stored in the OS keystore");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            error!(code = %err.code, message = %err.message, "Failed storing the outbox secret");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn is_loopback_bind(addr: &str) -> bool {
@@ -175,6 +202,17 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Err(err) = crate::federation::FederationState::try_new(state.clone()) {
+        error!(code = %err.code, message = %err.message, "Failed initializing federation state");
+        return ExitCode::FAILURE;
+    }
+    if let Some(target) = args.provision_outbox_secret.as_deref() {
+        return provision_outbox_secret_from_stdin(&state, target).await;
+    }
+    if let Err(err) = state.start_outbox_delivery() {
+        error!(code = %err.code, message = %err.message, "Failed starting outbox delivery worker");
+        return ExitCode::FAILURE;
+    }
 
     let Ok((api_token, api_ephemeral)) =
         resolve_plane_token(args.api_token, &args.bind, "--api-token")

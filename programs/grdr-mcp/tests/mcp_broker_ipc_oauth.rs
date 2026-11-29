@@ -87,12 +87,9 @@ async fn ssrf_vetting_rejects_private_loopback_under_strict_policy() {
 #[tokio::test]
 async fn http_upstream_fails_closed_without_config_and_proxies_post_sse_get_delete_and_401() {
     // 1. No upstream configured -> fails closed with 502 (not fake {"mediated":"allow"})
-    let no_up = Arc::new(Mutex::new(McpBrokerService::new(
-        StaticAllowSource,
-        "srv-no-up",
-        "agent-1",
-        "sess-1",
-    )));
+    let no_up = Arc::new(Mutex::new(
+        McpBrokerService::try_new(StaticAllowSource, "srv-no-up", "agent-1", "sess-1").unwrap(),
+    ));
     let app_no_up = build_http_router(no_up);
     let init = app_no_up
         .clone()
@@ -212,12 +209,12 @@ async fn http_upstream_fails_closed_without_config_and_proxies_post_sse_get_dele
     });
 
     let svc = Arc::new(Mutex::new(
-        McpBrokerService::new(StaticAllowSource, "srv-real", "agent-1", "sess-1").with_upstream(
-            HttpUpstreamConfig::new(
+        McpBrokerService::try_new(StaticAllowSource, "srv-real", "agent-1", "sess-1")
+            .unwrap()
+            .with_upstream(HttpUpstreamConfig::new(
                 format!("http://{up_addr}/mcp"),
                 SsrfPolicy::AllowLoopbackTestOnly,
-            ),
-        ),
+            )),
     ));
     let app = build_http_router(svc);
     let init2 = app
@@ -430,12 +427,13 @@ async fn stdio_duplex_handles_concurrent_server_initiated_requests_without_deadl
     });
 
     let broker_task = tokio::spawn(async move {
-        let mut svc = McpBrokerService::new(
+        let mut svc = McpBrokerService::try_new(
             StaticAllowSource,
             "srv-duplex",
             "agent-duplex",
             "sess-duplex",
         )
+        .unwrap()
         .with_progressive_tools(true);
         mediate_stdio_lines(
             &mut svc,
@@ -616,7 +614,7 @@ async fn ssrf_and_oauth_pinning_enforce_strict_bounds_and_non_tool_jsonrpc_error
     assert_eq!(chall.scope, "repo:read,write");
 
     // Offline floor denies unmatched FileRead (no essentials_pack() bypass) & non-tools/call emits JSON-RPC error.
-    let mut svc = McpBrokerService::new(
+    let mut svc = McpBrokerService::try_new(
         IpcDaemonDecisionSource::new(
             Profile::User,
             Some(if cfg!(windows) {
@@ -633,6 +631,7 @@ async fn ssrf_and_oauth_pinning_enforce_strict_bounds_and_non_tool_jsonrpc_error
         "agent-1",
         "sess-1",
     )
+    .unwrap()
     .with_progressive_tools(true);
     let key = SigningKeypair::generate().unwrap();
     let mut table = grdr_core::compile::compile_floor_table(&[], Timestamp::now());
@@ -729,11 +728,13 @@ async fn http_sse_mediates_server_requests_and_enforces_identity_encoding() {
     });
 
     // 1. Form-mode elicitation/create over GET /mcp SSE fails closed before queueing downstream.
-    let mut elicit_raw = McpBrokerService::new(StaticAllowSource, "srv-sse", "agent-1", "sess-1")
-        .with_upstream(HttpUpstreamConfig::new(
-            format!("http://127.0.0.1:{up_port}/form-elicit"),
-            SsrfPolicy::AllowLoopbackTestOnly,
-        ));
+    let mut elicit_raw =
+        McpBrokerService::try_new(StaticAllowSource, "srv-sse", "agent-1", "sess-1")
+            .unwrap()
+            .with_upstream(HttpUpstreamConfig::new(
+                format!("http://127.0.0.1:{up_port}/form-elicit"),
+                SsrfPolicy::AllowLoopbackTestOnly,
+            ));
     let elicit_sid = elicit_raw
         .sessions
         .issue_session(grdr_mcp::revisions::McpProtocolRevision::Rev2025_11_25)
@@ -769,7 +770,8 @@ async fn http_sse_mediates_server_requests_and_enforces_identity_encoding() {
     assert!(elicit_err && elicit_leaked.is_empty());
 
     // 2. Denied server-initiated sampling/createMessage in SSE aborts before queueing.
-    let mut samp_raw = McpBrokerService::new(StaticDenySource, "srv-samp", "agent-1", "sess-1")
+    let mut samp_raw = McpBrokerService::try_new(StaticDenySource, "srv-samp", "agent-1", "sess-1")
+        .unwrap()
         .with_upstream(HttpUpstreamConfig::new(
             format!("http://127.0.0.1:{up_port}/sampling"),
             SsrfPolicy::AllowLoopbackTestOnly,
@@ -809,7 +811,8 @@ async fn http_sse_mediates_server_requests_and_enforces_identity_encoding() {
     assert!(samp_err && samp_leaked.is_empty());
 
     // 3. Outbound sets accept-encoding: identity and rejects non-identity upstream response with 403.
-    let mut gz_raw = McpBrokerService::new(StaticAllowSource, "srv-gz", "agent-1", "sess-1")
+    let mut gz_raw = McpBrokerService::try_new(StaticAllowSource, "srv-gz", "agent-1", "sess-1")
+        .unwrap()
         .with_upstream(HttpUpstreamConfig::new(
             format!("http://127.0.0.1:{up_port}/gzip-post"),
             SsrfPolicy::AllowLoopbackTestOnly,

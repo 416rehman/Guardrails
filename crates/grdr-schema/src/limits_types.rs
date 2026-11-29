@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
+
 pub const LIMITS_SCHEMA_V1ALPHA1: &str = "grdr.limits.v1alpha1";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43,6 +45,7 @@ pub struct EndpointLimits {
     pub ui: EndpointUiLimits,
     pub linux_sensor: EndpointLinuxSensorLimits,
     pub sandbox: EndpointSandboxLimits,
+    pub proxy_mitm: EndpointProxyMitmLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,6 +125,14 @@ pub struct EndpointPromptLimits {
     pub arm_irreversible_ms: u64,
     pub user_widening_timelock_s: u64,
     pub block_toast_cooldown_s: u64,
+    pub step_up_timeout_s: u64,
+    pub dialog_call_preview_max_chars: u64,
+    pub dialog_short_max_chars: u64,
+    pub dialog_medium_max_chars: u64,
+    pub dialog_long_max_chars: u64,
+    pub dialog_reference_chars: u64,
+    /// Seconds a one-use grant stays redeemable after it is issued.
+    pub once_grant_ttl_s: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +141,15 @@ pub struct EndpointUiLimits {
     pub tray_poll_max_s: u64,
     pub desktop_poll_connected_ms: u64,
     pub desktop_poll_max_backoff_ms: u64,
+    pub tray_snooze_short_min: u64,
+    pub tray_snooze_medium_min: u64,
+    pub tray_snooze_long_min: u64,
+    pub tray_max_pending_menu_items: u64,
+    pub tray_host_timer_ms: u64,
+    pub tray_menu_wrap_px: u64,
+    pub desktop_receipt_fetch_limit: u64,
+    pub desktop_cluster_cap: u64,
+    pub desktop_chip_max_chars: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +212,7 @@ pub struct ServerLimits {
     pub preflight: ServerPreflightLimits,
     pub enrolment: ServerEnrolmentLimits,
     pub operator: ServerOperatorLimits,
+    pub outbox: ServerOutboxLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,6 +240,8 @@ pub struct ServerLakeLimits {
     pub hunt_bg_threshold_gb: u32,
     pub wal_bytes_per_event_max: u32,
     pub archive_lag_p99_s: u32,
+    pub row_group_max_rows: u32,
+    pub segment_max_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,6 +275,18 @@ pub struct ServerPreflightLimits {
     pub clock_skew_http_fail_s: u64,
     pub disk_headroom_min_pct: u32,
     pub synthetic_alarm_max_age_days: u32,
+    pub tcp_probe_timeout_ms: u64,
+    pub tls_connect_timeout_ms: u64,
+    pub tls_read_timeout_ms: u64,
+    pub nats_banner_read_timeout_ms: u64,
+    pub pg_wire_timeout_ms: u64,
+    pub probe_http_timeout_s: u64,
+    pub max_pg_wire_frame_bytes: usize,
+    pub max_pg_frames: usize,
+    pub max_ca_chain_depth: usize,
+    pub max_s3_response_bytes: usize,
+    pub max_cert_pem_bytes: usize,
+    pub max_drill_marker_bytes: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -260,6 +295,22 @@ pub struct ServerEnrolmentLimits {
     pub vdi_pool_rate_per_hour: u32,
     pub max_devices_default: u32,
     pub token_ttl_hours: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerOutboxLimits {
+    pub max_destinations_file_bytes: u64,
+    pub secret_recheck_secs: u64,
+    pub quiet_hours_recheck_secs: u64,
+    pub breaker_failure_threshold: u32,
+    pub breaker_open_cooldown_secs: u64,
+    pub breaker_half_open_success_threshold: u32,
+    pub dead_letter_retention_days: u32,
+    pub worker_interval_ms: u64,
+    pub claim_lease_ms: u64,
+    pub store_busy_timeout_ms: u64,
+    pub queue_max_items: u32,
+    pub queue_max_cursors: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

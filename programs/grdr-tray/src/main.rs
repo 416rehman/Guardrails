@@ -2,20 +2,21 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
+#[cfg(feature = "dev")]
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::{Parser, ValueEnum};
 use grdr_os_clock::{Clock, SystemClock};
-use grdr_strings::Locale;
 use grdr_tray::ipc::{TrayError, detect_profile, poll_daemon_or_offline};
 use grdr_tray::ipc_transport::detect_agent_caller;
 use grdr_tray::shell::{
     NativeOsTrayShell, NotificationBudgetTracker, TrayAction, TrayMenuEntry, TrayShell,
-    autostart_spec, build_tray_menu, render_tray_preview_png,
+    autostart_spec, build_tray_menu,
 };
 use grdr_tray::{DeepLinkTarget, parse_deep_link, select_render_tier};
+use grdr_ui_model::detect_locale;
 use grdr_ui_model::{NotificationVm, RenderTier, TrayVm, coalesce_notifications};
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::peer_auth::Profile;
@@ -53,6 +54,7 @@ struct Cli {
     #[arg(long)]
     handle_link: Option<String>,
     #[arg(long)]
+    #[cfg(feature = "dev")]
     snap_menu_png: Option<PathBuf>,
     #[arg(long, value_enum)]
     profile: Option<CliProfile>,
@@ -109,7 +111,21 @@ fn probe_has_gpu(tier_hint: TierHint) -> bool {
     }
 }
 
+fn is_menu_snapshot(cli: &Cli) -> bool {
+    #[cfg(feature = "dev")]
+    {
+        cli.snap_menu_png.is_some()
+    }
+    #[cfg(not(feature = "dev"))]
+    {
+        let _ = cli;
+        false
+    }
+}
+
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    grdr_ui_model::set_os_locale_tag(grdr_peer_os::windows_user_locale_tag());
     let cli = Cli::parse();
     if let Some(ref url) = cli.handle_link {
         return handle_deep_link(url, &cli);
@@ -144,19 +160,29 @@ fn main() -> ExitCode {
         probe_has_gpu(cli.tier_hint),
         cli.tier_hint == TierHint::Headless,
     );
-    let (min_poll_s, max_poll_s) =
-        embedded_limits().map_or((5, 30), |l| (l.tray_poll_min_s, l.tray_poll_max_s));
-    let mut tracker = NotificationBudgetTracker::new();
+    let limits = match embedded_limits() {
+        Ok(limits) => limits,
+        Err(err) => {
+            eprintln!("GRDR-TRAY-0001: embedded limits unavailable: {err}");
+            return ExitCode::from(2);
+        }
+    };
+    let (min_poll_s, max_poll_s) = (limits.tray_poll_min_s, limits.tray_poll_max_s);
+    let mut tracker = NotificationBudgetTracker::new(limits.block_toast_cooldown_s);
     let mut shell = NativeOsTrayShell::new(profile, cli.local_endpoint.clone());
+    if cli.run_mode == TrayActionMode::Watch && !is_menu_snapshot(&cli) && !cli.json {
+        shell.enable_native_icon();
+    }
 
     let agent_caller = detect_agent_caller();
+    let locale = detect_locale();
     let mut polls: u32 = 0;
     let mut backoff_s = min_poll_s;
     loop {
         let polled = poll_daemon_or_offline(profile, cli.local_endpoint.as_deref(), agent_caller);
         let mut tray = polled.app.tray_vm();
         tray.render_tier = tier;
-        let menu = build_tray_menu(&tray, Locale::EnUs, polled.app.agent_caller);
+        let menu = build_tray_menu(&tray, locale, polled.app.agent_caller, &limits);
         let now_s = SystemClock::new()
             .now_wall()
             .map(|t| t.as_second())
@@ -172,8 +198,9 @@ fn main() -> ExitCode {
             }
         }
 
+        #[cfg(feature = "dev")]
         if let Some(ref png) = cli.snap_menu_png {
-            if let Err(err) = render_tray_preview_png(&tray, &menu, png) {
+            if let Err(err) = grdr_tray::shell::render_tray_preview_png(&menu, png) {
                 eprintln!("{err}");
                 return ExitCode::from(5);
             }
@@ -210,7 +237,19 @@ fn main() -> ExitCode {
         } else {
             backoff_s.saturating_mul(2).min(max_poll_s)
         };
-        std::thread::sleep(Duration::from_secs(backoff_s));
+        let wait = Duration::from_secs(backoff_s);
+        let started = Instant::now();
+        while !shell.should_quit() {
+            let remaining = wait.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                break;
+            }
+            if let Some(action) = shell.wait_for_action(remaining)
+                && let Err(err) = shell.launch_action(&action, tier)
+            {
+                eprintln!("GRDR-TRAY-0002: menu action failed: {err}");
+            }
+        }
     }
     ExitCode::SUCCESS
 }

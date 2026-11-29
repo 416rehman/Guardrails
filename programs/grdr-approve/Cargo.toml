@@ -11,10 +11,12 @@ surface = "public"
 renders = "none"
 
 [dependencies]
+base64 = { workspace = true }
 clap = { workspace = true }
 grdr-crypto = { workspace = true }
 grdr-ipc-os = { workspace = true }
 grdr-model = { workspace = true }
+grdr-schema = { workspace = true }
 grdr-os-clock = { workspace = true }
 grdr-peer-os = { workspace = true }
 grdr-store-local = { workspace = true }
@@ -26,6 +28,13 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 zeroize = { workspace = true }
+
+[features]
+# Screenshot and JSON previews of the approval dialog; never part of a release build.
+dev = []
+
+[dev-dependencies]
+grdr-crypto = { workspace = true, features = ["test-keys"] }
 
 [lints]
 workspace = true

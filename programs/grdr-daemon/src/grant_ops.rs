@@ -45,6 +45,21 @@ pub(crate) fn validate_and_insert_grant(
                     "GRDR-DAEM-0004: Once grant requires remaining_uses == Some(1)".to_string(),
                 );
             }
+            let ttl = grdr_wire::limits::embedded_limits()
+                .map_err(|e| format!("GRDR-DAEM-0002: limits unavailable: {e}"))?
+                .once_grant_ttl_s;
+            let latest = now
+                .as_second()
+                .saturating_add(i64::try_from(ttl).unwrap_or(i64::MAX));
+            match grant.expires_at {
+                Some(exp) if exp > now && exp.as_second() <= latest => {}
+                _ => {
+                    return Err(
+                        "GRDR-DAEM-0004: Once grant requires an expiry within the configured limit"
+                            .to_string(),
+                    );
+                }
+            }
         }
         GrantScope::OneHour => {
             let Some(exp) = grant.expires_at else {

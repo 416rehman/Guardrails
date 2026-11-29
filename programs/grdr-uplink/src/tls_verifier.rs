@@ -1,0 +1,365 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+#![deny(clippy::arithmetic_side_effects)]
+
+//! rustls server certificate verifier that enforces SPKI pins inside the TLS handshake, so a
+//! mismatching server is rejected before any request byte (tokens, signature, body) is sent.
+
+use std::sync::Arc;
+
+use rustls::client::WebPkiServerVerifier;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::CryptoProvider;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{
+    ClientConfig, DigitallySignedStruct, Error as TlsError, RootCertStore, SignatureScheme,
+};
+
+use crate::error::UplinkError;
+use crate::tls_pin::{TlsPinPolicy, same_host, verify_peer_spki_pin};
+
+#[derive(Debug)]
+struct SpkiPinVerifier {
+    chain: Arc<WebPkiServerVerifier>,
+    policy: TlsPinPolicy,
+    proxy_host: Option<String>,
+}
+
+impl SpkiPinVerifier {
+    /// reqwest reuses one TLS configuration for an HTTPS proxy hop and the tunnelled target. The
+    /// pin applies to every server name except the explicitly configured proxy, so a name that
+    /// is spelled differently from what was configured is pinned, never skipped.
+    fn pin_applies_to(&self, server_name: &ServerName<'_>) -> bool {
+        let Some(proxy) = &self.proxy_host else {
+            return true;
+        };
+        !same_host(&server_name.to_str(), proxy)
+    }
+}
+
+impl ServerCertVerifier for SpkiPinVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, TlsError> {
+        self.chain.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        )?;
+        if self.pin_applies_to(server_name) {
+            verify_peer_spki_pin(&self.policy, Some(end_entity.as_ref()))
+                .map_err(|err| TlsError::General(err.to_string()))?;
+        }
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        self.chain.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        self.chain.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.chain.supported_verify_schemes()
+    }
+}
+
+/// Build a TLS 1.2+ client configuration that applies WebPKI chain validation and then the SPKI
+/// pins of `policy` during the handshake. Pinned certificates, when present, are the only roots;
+/// otherwise the operating system trust store is used. The pins apply to every server name except
+/// `proxy_host`, the explicitly configured HTTPS proxy.
+pub(crate) fn pinned_client_config(
+    policy: &TlsPinPolicy,
+    proxy_host: Option<&str>,
+) -> Result<ClientConfig, UplinkError> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let roots = Arc::new(trust_roots(policy)?);
+    let chain = WebPkiServerVerifier::builder_with_provider(roots, Arc::clone(&provider))
+        .build()
+        .map_err(|e| UplinkError::CertificateInvalid {
+            reason: format!("cannot build TLS certificate verifier: {e}"),
+        })?;
+    let verifier = Arc::new(SpkiPinVerifier {
+        chain,
+        policy: policy.clone(),
+        proxy_host: proxy_host.map(str::to_owned),
+    });
+    client_config_with(provider, verifier)
+}
+
+fn client_config_with(
+    provider: Arc<CryptoProvider>,
+    verifier: Arc<SpkiPinVerifier>,
+) -> Result<ClientConfig, UplinkError> {
+    let builder = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+        .map_err(|e| UplinkError::Transport {
+            detail: format!("TLS protocol versions unavailable: {e}"),
+        })?;
+    Ok(builder
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth())
+}
+
+fn trust_roots(policy: &TlsPinPolicy) -> Result<RootCertStore, UplinkError> {
+    let mut roots = RootCertStore::empty();
+    if policy.pinned_certs_der.is_empty() {
+        let native = rustls_native_certs::load_native_certs();
+        for cert in native.certs {
+            if let Err(err) = roots.add(cert) {
+                tracing::debug!(error = %err, "skipping unparsable system root certificate");
+            }
+        }
+    } else {
+        for der in &policy.pinned_certs_der {
+            roots.add(CertificateDer::from(der.clone())).map_err(|e| {
+                UplinkError::CertificateInvalid {
+                    reason: format!("invalid pinned X.509 DER certificate: {e}"),
+                }
+            })?;
+        }
+    }
+    if roots.is_empty() {
+        return Err(UplinkError::CertificateInvalid {
+            reason: "no trusted root certificates available for TLS pin verification".to_string(),
+        });
+    }
+    Ok(roots)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread::JoinHandle;
+
+    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+    use rustls::{ServerConfig, ServerConnection, StreamOwned};
+
+    use super::*;
+    use crate::tls_pin::{apply_tls_pins_to_builder, extract_x509_spki_sha256_hex};
+
+    const ROOT_DER: &[u8] = include_bytes!("../tests/fixtures/test-root.der");
+    const LEAF_DER: &[u8] = include_bytes!("../tests/fixtures/test-leaf.der");
+    const LEAF_KEY_DER: &[u8] = include_bytes!("../tests/fixtures/test-leaf.key.der");
+    const PROXY_DER: &[u8] = include_bytes!("../tests/fixtures/test-proxy.der");
+    const PROXY_KEY_DER: &[u8] = include_bytes!("../tests/fixtures/test-proxy.key.der");
+    const SECRET_REQUEST: &str = "Bearer test-secret-token body-payload";
+    const TARGET_HOST: &str = "localhost";
+    const PROXY_HOST: &str = "127.0.0.1";
+    const OK_RESPONSE: &[u8] =
+        b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
+
+    fn server_config(cert_der: &[u8], key_der: &[u8]) -> Arc<ServerConfig> {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der.to_vec()));
+        Arc::new(
+            ServerConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("server protocol versions")
+                .with_no_client_auth()
+                .with_single_cert(vec![CertificateDer::from(cert_der.to_vec())], key)
+                .expect("server certificate"),
+        )
+    }
+
+    /// Reads until the request head is complete, answers 200 and returns the bytes received.
+    fn serve_one_request<S: Read + Write>(stream: &mut S) -> usize {
+        let mut received = 0usize;
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = stream.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            received = received.saturating_add(n);
+            if buf
+                .get(..n)
+                .is_some_and(|b| b.windows(4).any(|w| w == b"\r\n\r\n"))
+            {
+                let _ = stream.write_all(OK_RESPONSE);
+                let _ = stream.flush();
+                break;
+            }
+        }
+        received
+    }
+
+    fn spawn_tls_server() -> (u16, JoinHandle<usize>) {
+        let config = server_config(LEAF_DER, LEAF_KEY_DER);
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().expect("addr").port();
+        let handle = std::thread::spawn(move || {
+            let Ok((sock, _)) = listener.accept() else {
+                return 0;
+            };
+            let Ok(conn) = ServerConnection::new(config) else {
+                return 0;
+            };
+            serve_one_request(&mut StreamOwned::new(conn, sock))
+        });
+        (port, handle)
+    }
+
+    /// HTTPS proxy with its own certificate. After `CONNECT` it terminates the tunnelled TLS with the
+    /// target certificate and returns the number of request bytes the target received.
+    fn spawn_tls_proxy() -> (u16, JoinHandle<usize>) {
+        let proxy_config = server_config(PROXY_DER, PROXY_KEY_DER);
+        let target_config = server_config(LEAF_DER, LEAF_KEY_DER);
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().expect("addr").port();
+        let handle = std::thread::spawn(move || {
+            let Ok((sock, _)) = listener.accept() else {
+                return 0;
+            };
+            let Ok(conn) = ServerConnection::new(proxy_config) else {
+                return 0;
+            };
+            let mut outer = StreamOwned::new(conn, sock);
+            let mut head = [0u8; 1024];
+            if outer.read(&mut head).is_err()
+                || outer
+                    .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                    .is_err()
+                || outer.flush().is_err()
+            {
+                return 0;
+            }
+            let Ok(inner_conn) = ServerConnection::new(target_config) else {
+                return 0;
+            };
+            serve_one_request(&mut StreamOwned::new(inner_conn, &mut outer))
+        });
+        (port, handle)
+    }
+
+    fn post(
+        url: &str,
+        proxy_port: Option<u16>,
+        pins: Vec<String>,
+        proxy_host: Option<&str>,
+    ) -> Result<reqwest::StatusCode, reqwest::Error> {
+        let policy = TlsPinPolicy {
+            pinned_spki_sha256: pins,
+            pinned_certs_der: vec![ROOT_DER.to_vec()],
+        };
+        let mut builder = reqwest::Client::builder().no_proxy();
+        if let Some(port) = proxy_port {
+            let proxy = reqwest::Proxy::all(format!("https://127.0.0.1:{port}")).expect("proxy");
+            builder = reqwest::Client::builder().proxy(proxy);
+        }
+        let client = apply_tls_pins_to_builder(builder, &policy, proxy_host)
+            .expect("pinned builder")
+            .build()
+            .expect("client");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            client
+                .post(url)
+                .header("authorization", SECRET_REQUEST)
+                .body(SECRET_REQUEST)
+                .send()
+                .await
+                .map(|r| r.status())
+        })
+    }
+
+    fn leaf_pin() -> String {
+        extract_x509_spki_sha256_hex(LEAF_DER).expect("leaf spki")
+    }
+
+    #[test]
+    fn spki_mismatch_fails_the_handshake_before_any_request_byte_is_sent() {
+        let (port, server) = spawn_tls_server();
+        let url = format!("https://127.0.0.1:{port}/rpc");
+        let err = post(&url, None, vec!["0".repeat(64)], None).expect_err("pin mismatch");
+        assert!(err.is_connect() || err.is_request(), "{err:?}");
+        assert_eq!(server.join().expect("server thread"), 0);
+    }
+
+    #[test]
+    fn matching_spki_pin_completes_the_request() {
+        let (port, server) = spawn_tls_server();
+        let url = format!("https://127.0.0.1:{port}/rpc");
+        let status = post(&url, None, vec![leaf_pin()], None).expect("pinned request succeeds");
+        assert!(status.is_success());
+        assert!(server.join().expect("server thread") > 0);
+    }
+
+    #[test]
+    fn host_comparison_is_by_ip_value_so_spelling_never_skips_a_pin() {
+        assert!(same_host("::1", "[0:0:0:0:0:0:0:1]"));
+        assert!(same_host("2001:db8::1", "2001:0db8:0:0:0:0:0:1"));
+        assert!(same_host("Proxy.Example", "proxy.example"));
+        assert!(!same_host("::1", "127.0.0.1"));
+        assert!(!same_host("localhost", "127.0.0.1"));
+    }
+
+    #[test]
+    fn a_non_short_ipv6_target_is_still_pinned() {
+        let Ok(listener) = TcpListener::bind("[::1]:0") else {
+            return;
+        };
+        let port = listener.local_addr().expect("addr").port();
+        let config = server_config(LEAF_DER, LEAF_KEY_DER);
+        let server = std::thread::spawn(move || {
+            let Ok((sock, _)) = listener.accept() else {
+                return 0;
+            };
+            let Ok(conn) = ServerConnection::new(config) else {
+                return 0;
+            };
+            serve_one_request(&mut StreamOwned::new(conn, sock))
+        });
+        let url = format!("https://[0:0:0:0:0:0:0:1]:{port}/rpc");
+        let result = post(&url, None, vec!["0".repeat(64)], Some(PROXY_HOST));
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(server.join().expect("server thread"), 0);
+    }
+
+    #[test]
+    fn pin_applies_to_the_target_and_not_to_the_https_proxy_hop() {
+        let (proxy_port, proxy) = spawn_tls_proxy();
+        let url = format!("https://{TARGET_HOST}:4433/rpc");
+        let status = post(&url, Some(proxy_port), vec![leaf_pin()], Some(PROXY_HOST))
+            .expect("proxy hop is validated by chain alone, target pin matches");
+        assert!(status.is_success());
+        assert!(proxy.join().expect("proxy thread") > 0);
+    }
+
+    #[test]
+    fn target_pin_mismatch_through_a_proxy_sends_no_request_bytes() {
+        let (proxy_port, proxy) = spawn_tls_proxy();
+        let url = format!("https://{TARGET_HOST}:4433/rpc");
+        let result = post(
+            &url,
+            Some(proxy_port),
+            vec!["0".repeat(64)],
+            Some(PROXY_HOST),
+        );
+        assert!(result.is_err());
+        assert_eq!(proxy.join().expect("proxy thread"), 0);
+    }
+}

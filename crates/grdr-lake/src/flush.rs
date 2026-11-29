@@ -4,32 +4,39 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64_URL;
+use base64::engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as B64_URL};
 use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
-use grdr_crypto::AeadKey;
+use grdr_crypto::{AeadKey, SigningKeypair};
 use grdr_model::CodedError;
 use grdr_ports::{
     BlobPort, CODE_LAKE_IO, FencingToken, LakeBatch, LakeFlushResult, LakeManifest,
     LakeManifestEntry, LakeRecord, OrgId, RetentionClass, SingleCtx, TenantPath,
 };
 
+use crate::compaction::{record_daily_data_objects, reserve_daily_puts};
 use crate::crypto::{
-    ArchivePayload, archive_seal_domain, day_from_ms, derive_segment_dek, seal_envelope,
-    segment_seal_domain, sha256_hex,
+    ArchivePayload, archive_seal_domain, day_from_ms, derive_segment_dek, seal_envelope, sha256_hex,
 };
-use crate::query::SealedSegmentBlob;
+use crate::manifest_verify::manifest_sig_message;
 use crate::schema::lake_sql_err;
+use crate::segment_bounds::SegmentBounds;
+use crate::segment_catalogue::insert_segment_rows;
+use crate::segment_split::{
+    SealedSegment, SegmentOrigin, SegmentSealer, seal_bounded_segments, sort_segment_records,
+};
 
 const MS_PER_DAY: i64 = 86_400_000;
 const MAX_BACKDATE_MS: i64 = 30 * MS_PER_DAY;
 
-pub(crate) struct FlushContext {
+pub(crate) struct FlushContext<'a> {
     pub(crate) fence: FencingToken,
     pub(crate) snapshot_seq: u64,
     pub(crate) manifest_seq: u64,
     pub(crate) now_ms: i64,
+    pub(crate) signing_key: Option<&'a SigningKeypair>,
+    pub(crate) bounds: &'a SegmentBounds,
 }
 
 struct ManifestMeta<'a> {
@@ -37,18 +44,8 @@ struct ManifestMeta<'a> {
     manifest_digest: &'a str,
     manifest_key: &'a str,
     entries_json: &'a str,
-}
-
-struct SegmentInsert {
-    seg_id: String,
-    class: RetentionClass,
-    day: String,
-    rel_key: String,
-    row_count: u64,
-    size_bytes: u64,
-    digest: String,
-    data_key_id: String,
-    records: Vec<LakeRecord>,
+    signature_b64: Option<&'a str>,
+    signer_pubkey_b64: Option<&'a str>,
 }
 
 struct ArchiveInsert {
@@ -70,13 +67,14 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
     blobs: &B,
     org_kek: &AeadKey,
     ctx: &SingleCtx,
-    mut flush_ctx: FlushContext,
+    mut flush_ctx: FlushContext<'_>,
     due_batches: Vec<LakeBatch>,
 ) -> Result<LakeFlushResult, CodedError> {
     let org_id = ctx.organisation_id();
     let mut committed_through: Option<u64> = None;
     let mut grouped: BTreeMap<(RetentionClass, String), Vec<LakeRecord>> = BTreeMap::new();
-    let mut archive_rows = Vec::new();
+    let mut archive_uploads = Vec::new();
+    let mut planned_puts: BTreeMap<String, u64> = BTreeMap::new();
     let mut rows_flushed = 0usize;
 
     for batch in due_batches {
@@ -120,83 +118,46 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
                 &[org_id.as_str(), "archive", &archive_day, &arch_key],
                 &plain_bytes,
             )?;
-            let tenant_path = TenantPath::parse(ctx, &arch_key)?;
-            blobs.put(ctx, &tenant_path, &sealed_bytes)?;
-            archive_rows.push(ArchiveInsert {
+            let count = planned_puts.entry(archive_day.clone()).or_insert(0);
+            *count = count.saturating_add(1);
+            let row = ArchiveInsert {
                 arch_key,
                 lane: batch.lane,
                 day: archive_day,
                 sessions: session_ids.into_iter().collect(),
                 digest: sha256_hex(&sealed_bytes),
-            });
+            };
+            archive_uploads.push((row, sealed_bytes));
         }
     }
 
     let mut manifest_entries = Vec::new();
-    let mut segment_inserts = Vec::new();
+    let mut segment_uploads: Vec<SealedSegment> = Vec::new();
     for ((class, day), mut records) in grouped {
-        records.sort_by(|a, b| {
-            (
-                &a.device_id,
-                &a.root_session_id,
-                a.epoch,
-                a.monotonic_ns,
-                &a.lane,
-                a.seq,
-            )
-                .cmp(&(
-                    &b.device_id,
-                    &b.root_session_id,
-                    b.epoch,
-                    b.monotonic_ns,
-                    &b.lane,
-                    b.seq,
-                ))
-        });
-        flush_ctx.snapshot_seq = flush_ctx.snapshot_seq.saturating_add(1);
-        let seg_id = format!("seg-{}-{}", class.as_str(), Uuid::now_v7().simple());
-        let rel_key = format!("class={}/day={day}/{seg_id}.json", class.as_str());
-        let blob_payload = SealedSegmentBlob {
-            segment_id: seg_id.clone(),
-            retention_class: class,
-            day: day.clone(),
-            records: records.clone(),
-        };
-        let plain_bytes = serde_json::to_vec(&blob_payload).map_err(json_io_err)?;
-        let (data_key_id, seg_dek) = derive_segment_dek(org_kek, org_id, class.as_str(), &day);
-        let bytes = seal_envelope(
-            &seg_dek,
-            &data_key_id,
-            segment_seal_domain(),
-            &[org_id.as_str(), class.as_str(), &day, &rel_key],
-            &plain_bytes,
-        )?;
-        let tenant_path = TenantPath::parse(ctx, &rel_key)?;
-        blobs.put(ctx, &tenant_path, &bytes)?;
-        let digest = sha256_hex(&bytes);
-        let size_bytes = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        let row_count = u64::try_from(records.len()).unwrap_or(u64::MAX);
-        manifest_entries.push(LakeManifestEntry {
-            object_key: rel_key.clone(),
-            retention_class: class,
-            day: day.clone(),
-            row_count,
-            size_bytes,
-            digest_sha256: digest.clone(),
-            schema_rev: 1,
-            data_key_id: data_key_id.clone(),
-        });
-        segment_inserts.push(SegmentInsert {
-            seg_id,
+        sort_segment_records(&mut records);
+        let sealer = SegmentSealer {
+            org_id,
+            org_kek,
             class,
-            day,
-            rel_key,
-            row_count,
-            size_bytes,
-            digest,
-            data_key_id,
-            records,
-        });
+            day: &day,
+            origin: SegmentOrigin::Flush,
+        };
+        for seg in seal_bounded_segments(&sealer, flush_ctx.bounds, records)? {
+            flush_ctx.snapshot_seq = flush_ctx.snapshot_seq.saturating_add(1);
+            let count = planned_puts.entry(day.clone()).or_insert(0);
+            *count = count.saturating_add(1);
+            manifest_entries.push(LakeManifestEntry {
+                object_key: seg.object_key.clone(),
+                retention_class: class,
+                day: day.clone(),
+                row_count: seg.row_count(),
+                size_bytes: seg.size_bytes,
+                digest_sha256: seg.digest.clone(),
+                schema_rev: 1,
+                data_key_id: seg.data_key_id.clone(),
+            });
+            segment_uploads.push(seg);
+        }
     }
 
     flush_ctx.manifest_seq = flush_ctx.manifest_seq.saturating_add(1);
@@ -230,19 +191,51 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
         entries: manifest_entries,
     };
     let manifest_bytes = serde_json::to_vec(&manifest_obj).map_err(json_io_err)?;
+    let manifest_day = day_from_ms(flush_ctx.now_ms)?;
+    let manifest_puts = planned_puts.entry(manifest_day).or_insert(0);
+    *manifest_puts = manifest_puts.saturating_add(1);
+
+    reserve_daily_puts(conn, org_id, &planned_puts)?;
+
+    let mut archive_rows = Vec::with_capacity(archive_uploads.len());
+    for (row, sealed_bytes) in archive_uploads {
+        let tenant_path = TenantPath::parse(ctx, &row.arch_key)?;
+        blobs.put(ctx, &tenant_path, &sealed_bytes)?;
+        archive_rows.push(row);
+    }
+
+    for seg in &segment_uploads {
+        let tenant_path = TenantPath::parse(ctx, &seg.object_key)?;
+        blobs.put(ctx, &tenant_path, &seg.bytes)?;
+    }
+
     blobs.put(
         ctx,
         &TenantPath::parse(ctx, &manifest_key)?,
         &manifest_bytes,
     )?;
 
-    let segments_written = segment_inserts.len();
+    let (signature_b64, signer_pubkey_b64) = match flush_ctx.signing_key {
+        Some(kp) => {
+            let sig_msg = manifest_sig_message(&manifest_digest);
+            let sig = kp.sign_ed25519_raw(&sig_msg);
+            (
+                Some(B64.encode(sig)),
+                Some(B64.encode(kp.public_key_bytes())),
+            )
+        }
+        None => (None, None),
+    };
+
+    let segments_written = segment_uploads.len();
     let archive_segments_written = archive_rows.len();
     let meta = ManifestMeta {
         prev_digest: prev_digest.as_deref(),
         manifest_digest: &manifest_digest,
         manifest_key: &manifest_key,
         entries_json: &entries_json,
+        signature_b64: signature_b64.as_deref(),
+        signer_pubkey_b64: signer_pubkey_b64.as_deref(),
     };
     commit_flush_tx(
         conn,
@@ -250,7 +243,7 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
         &flush_ctx,
         &meta,
         archive_rows,
-        segment_inserts,
+        segment_uploads,
     )?;
 
     Ok(LakeFlushResult {
@@ -267,10 +260,10 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
 fn commit_flush_tx(
     conn: &mut Connection,
     org_id: &OrgId,
-    flush_ctx: &FlushContext,
+    flush_ctx: &FlushContext<'_>,
     meta: &ManifestMeta<'_>,
     archive_rows: Vec<ArchiveInsert>,
-    segment_inserts: Vec<SegmentInsert>,
+    segment_uploads: Vec<SealedSegment>,
 ) -> Result<(), CodedError> {
     let tx = conn.transaction().map_err(lake_sql_err)?;
     for arch in archive_rows {
@@ -292,81 +285,44 @@ fn commit_flush_tx(
         .map_err(lake_sql_err)?;
     }
 
-    for seg in segment_inserts {
-        let device_ids: Vec<String> = seg
-            .records
-            .iter()
-            .map(|r| r.device_id.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let session_ids: Vec<String> = seg
-            .records
-            .iter()
-            .map(|r| r.root_session_id.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let min_obs = seg
-            .records
-            .iter()
-            .map(|r| r.observed_time_ms)
-            .min()
-            .unwrap_or(flush_ctx.now_ms);
-        let max_obs = seg
-            .records
-            .iter()
-            .map(|r| r.observed_time_ms)
-            .max()
-            .unwrap_or(flush_ctx.now_ms);
-        tx.execute(
-            "INSERT INTO lake_segments (
-                organisation_id, segment_id, retention_class, day, object_key, row_count, size_bytes,
-                digest_sha256, schema_rev, data_key_id, device_ids_json, root_session_ids_json,
-                min_observed_ms, max_observed_ms, fence, logical_deleted_at_ms, physical_deleted_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?10, ?11, ?12, ?13, ?14, NULL, NULL)",
-            rusqlite::params![
-                org_id.as_str(),
-                seg.seg_id,
-                seg.class.as_str(),
-                seg.day,
-                seg.rel_key,
-                i64::try_from(seg.row_count).unwrap_or(i64::MAX),
-                i64::try_from(seg.size_bytes).unwrap_or(i64::MAX),
-                seg.digest,
-                seg.data_key_id,
-                serde_json::to_string(&device_ids).map_err(json_io_err)?,
-                serde_json::to_string(&session_ids).map_err(json_io_err)?,
-                min_obs,
-                max_obs,
-                i64::try_from(flush_ctx.fence.value()).unwrap_or(i64::MAX)
-            ],
-        )
-        .map_err(lake_sql_err)?;
-
-        for rec in seg.records {
-            for obs in rec.observables {
-                tx.execute(
-                    "INSERT OR IGNORE INTO lake_observables (organisation_id, observable_type, value, segment_id, event_id)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    rusqlite::params![
-                        org_id.as_str(),
-                        obs.observable_type,
-                        obs.value,
-                        seg.seg_id,
-                        rec.event_id
-                    ],
-                )
-                .map_err(lake_sql_err)?;
-            }
+    for seg in segment_uploads {
+        record_daily_data_objects(&tx, org_id, &seg.day, 1)?;
+        insert_segment_rows(
+            &tx,
+            org_id,
+            &seg,
+            i64::try_from(flush_ctx.fence.value()).unwrap_or(i64::MAX),
+        )?;
+        let mut events_per_category: BTreeMap<&str, u64> = BTreeMap::new();
+        for rec in &seg.records {
+            let events = events_per_category
+                .entry(rec.category.as_str())
+                .or_insert(0);
+            *events = events.saturating_add(1);
+        }
+        for (category, events) in events_per_category {
+            tx.execute(
+                "INSERT INTO lake_agg_daily (organisation_id, day, retention_class, category, event_count)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(organisation_id, day, retention_class, category)
+                 DO UPDATE SET event_count = lake_agg_daily.event_count + excluded.event_count",
+                rusqlite::params![
+                    org_id.as_str(),
+                    seg.day,
+                    seg.class.as_str(),
+                    category,
+                    i64::try_from(events).unwrap_or(i64::MAX)
+                ],
+            )
+            .map_err(lake_sql_err)?;
         }
     }
 
     tx.execute(
         "INSERT INTO lake_manifests (
             organisation_id, manifest_seq, prev_manifest_digest, manifest_digest,
-            object_key, created_at_ms, entries_json
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            object_key, created_at_ms, entries_json, signature_b64, signer_pubkey_b64
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         rusqlite::params![
             org_id.as_str(),
             i64::try_from(flush_ctx.manifest_seq).unwrap_or(i64::MAX),
@@ -374,7 +330,9 @@ fn commit_flush_tx(
             meta.manifest_digest,
             meta.manifest_key,
             flush_ctx.now_ms,
-            meta.entries_json
+            meta.entries_json,
+            meta.signature_b64,
+            meta.signer_pubkey_b64
         ],
     )
     .map_err(lake_sql_err)?;

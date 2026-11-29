@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_ui_model::{ContrastMode, InstallProfile, Intent, MotionMode, PauseState, ThemeChoice};
+use grdr_strings::MessageKey;
+use grdr_ui_model::{
+    ContrastMode, InstallProfile, Intent, MotionMode, PauseState, ThemeChoice, say,
+};
 use rune::{El, Tx, col, icon, row, spacer, text};
-use rune_kit::SegmentedControl;
+use rune_kit::{SegmentedControl, State};
 
 use crate::icons;
-use crate::kit::{DesktopApp, ledger_header, primary_button, secondary_button, status_pill};
-use crate::theme::StudioTheme;
+use crate::kit::{DesktopApp, ledger_header, locked_button, primary_button, secondary_button};
+use crate::theme::{StudioTheme, space};
 use crate::viz::attention_card;
 
 #[must_use]
@@ -32,18 +35,31 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         MotionMode::Reduced => Some(1),
     };
 
-    let profile_ctrl = SegmentedControl::new(&["Protected", "User mode"], profile_idx)
-        .label("Protection profile")
-        .fit()
-        .on_pick(|s: &mut DesktopApp, idx: usize, _: &mut Tx| {
-            let p = if idx == 0 {
-                InstallProfile::Protected
-            } else {
-                InstallProfile::User
-            };
-            s.dispatch(Intent::SelectInstallProfile(p));
-        })
-        .build(&t.kit);
+    let read_only = app.vm.agent_caller;
+    let locked_state = if read_only {
+        State::Disabled
+    } else {
+        State::Rest
+    };
+    let locale = prefs.locale;
+    let profile_label = say(locale, MessageKey::CommonProfileLabel, &[]);
+    let protected_name = say(locale, MessageKey::CommonModeProtected, &[]);
+    let user_name = say(locale, MessageKey::CommonModeUser, &[]);
+    let profile_ctrl =
+        SegmentedControl::new(&[protected_name.as_str(), user_name.as_str()], profile_idx)
+            .label(profile_label.as_str())
+            .segment_state(0, locked_state)
+            .segment_state(1, locked_state)
+            .fit()
+            .on_pick(|s: &mut DesktopApp, idx: usize, _: &mut Tx| {
+                let p = if idx == 0 {
+                    InstallProfile::Protected
+                } else {
+                    InstallProfile::User
+                };
+                s.dispatch(Intent::SelectInstallProfile(p));
+            })
+            .build(&t.kit);
 
     let theme_ctrl = SegmentedControl::new(&["Light", "Dark"], theme_idx)
         .label("Appearance theme")
@@ -83,7 +99,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
 
     let rows = col()
         .w_full()
-        .gap(4.0)
+        .gap(space::xs())
         .child(ledger_header(
             "Preferences",
             &format!("Sync: {}", settings.last_sync_label),
@@ -92,13 +108,13 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         .child(
             row()
                 .w_full()
-                .pt(10.0)
-                .pb(10.0)
+                .pt(space::sm())
+                .pb(space::sm())
                 .center_y()
-                .gap(10.0)
+                .gap(space::sm())
                 .child(icon(&icons::SHIELD_CHECK, 15.0).color(t.c.ink_muted))
                 .child(
-                    text("Protection profile")
+                    text(profile_label.as_str())
                         .font(t.body_strong)
                         .color(t.c.ink_primary),
                 )
@@ -108,10 +124,10 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         .child(
             row()
                 .w_full()
-                .pt(10.0)
-                .pb(10.0)
+                .pt(space::sm())
+                .pb(space::sm())
                 .center_y()
-                .gap(10.0)
+                .gap(space::sm())
                 .child(icon(&icons::SUN, 15.0).color(t.c.ink_muted))
                 .child(
                     text("Appearance")
@@ -124,10 +140,10 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         .child(
             row()
                 .w_full()
-                .pt(10.0)
-                .pb(10.0)
+                .pt(space::sm())
+                .pb(space::sm())
                 .center_y()
-                .gap(10.0)
+                .gap(space::sm())
                 .child(icon(&icons::EYE, 15.0).color(t.c.ink_muted))
                 .child(text("Contrast").font(t.body_strong).color(t.c.ink_primary))
                 .child(spacer())
@@ -136,34 +152,17 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         .child(
             row()
                 .w_full()
-                .pt(10.0)
-                .pb(10.0)
+                .pt(space::sm())
+                .pb(space::sm())
                 .center_y()
-                .gap(10.0)
+                .gap(space::sm())
                 .child(icon(&icons::ACTIVITY, 15.0).color(t.c.ink_muted))
                 .child(text("Motion").font(t.body_strong).color(t.c.ink_primary))
                 .child(spacer())
                 .child(motion_ctrl),
-        )
-        .child(
-            row()
-                .w_full()
-                .pt(10.0)
-                .pb(10.0)
-                .center_y()
-                .gap(10.0)
-                .child(icon(&icons::GLOBE, 15.0).color(t.c.ink_muted))
-                .child(text("Language").font(t.body_strong).color(t.c.ink_primary))
-                .child(spacer())
-                .child(status_pill(
-                    prefs.locale.code(),
-                    t.c.recessed,
-                    t.c.ink_secondary,
-                    t,
-                )),
         );
 
-    let mut grants_col = col().w_full().gap(6.0).child(ledger_header(
+    let mut grants_col = col().w_full().gap(space::sm()).child(ledger_header(
         "Active temporary grants",
         &format!("{} active", settings.active_grants.len()),
         t,
@@ -181,56 +180,59 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
             grants_col = grants_col.child(
                 row()
                     .w_full()
-                    .pt(6.0)
-                    .pb(6.0)
+                    .pt(space::sm())
+                    .pb(space::sm())
                     .center_y()
-                    .gap(10.0)
+                    .gap(space::sm())
                     .child(
                         col()
                             .grow(1.0)
-                            .gap(2.0)
+                            .gap(space::xs())
                             .child(
-                                text(&grant.rule_id)
-                                    .font(t.body_strong)
-                                    .color(t.c.ink_primary),
+                                text(grdr_ui_model::rule_title_in(
+                                    locale,
+                                    &app.vm.rules.rules,
+                                    &grant.rule_id,
+                                ))
+                                .font(t.body_strong)
+                                .color(t.c.ink_primary),
                             )
                             .child(
-                                text(format!(
-                                    "{} · {} ({})",
-                                    grant.scope_label,
-                                    grdr_strings::sanitize_untrusted_text(&grant.target_preview),
-                                    grant.expires_label
-                                ))
-                                .font(t.caption)
-                                .color(t.c.ink_secondary),
+                                text(grant_line(grant))
+                                    .font(t.caption)
+                                    .color(t.c.ink_secondary),
                             ),
                     )
-                    .child(secondary_button(&btn_key, "Revoke", t, move |s| {
-                        s.dispatch(Intent::RevokeGrant {
-                            grant_id: gid.clone(),
-                        });
-                    })),
+                    .child(if read_only {
+                        locked_button(&btn_key, "Revoke", t)
+                    } else {
+                        secondary_button(&btn_key, "Revoke", t, move |s| {
+                            s.dispatch(Intent::RevokeGrant {
+                                grant_id: gid.clone(),
+                            });
+                        })
+                    }),
             );
         }
     }
 
     let pause_btn_label = match settings.pause_state {
-        PauseState::Active => "Pause protection",
-        PauseState::PendingConfirm => "Confirm pause protection",
-        PauseState::Paused => "Resume protection",
+        PauseState::Active => "Freeze agent actions",
+        PauseState::PendingConfirm => "Confirm in the approval dialog",
+        PauseState::Paused => "Resume agent actions",
     };
 
     let mut root = col()
         .key("screen-settings")
         .w_full()
-        .gap(20.0)
+        .gap(space::md())
         .child(
             text("Settings")
                 .font(t.display_headline)
                 .color(t.c.ink_primary),
         )
         .child(
-            text("Choose protection mode, accessibility contrast, manage grants, and run diagnostics.")
+            text("Choose the protection profile and accessibility contrast, manage grants, and run diagnostics.")
                 .font(t.body)
                 .color(t.c.ink_secondary),
         );
@@ -243,13 +245,13 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                 t,
                 row()
                     .w_full()
-                    .padding(14.0)
+                    .padding(space::md())
                     .center_y()
-                    .gap(12.0)
+                    .gap(space::md())
                     .child(
                         col()
                             .grow(1.0)
-                            .gap(4.0)
+                            .gap(space::xs())
                             .child(text(&prop.title).font(t.body_strong).color(t.c.ink_primary))
                             .child(
                                 text(&prop.detail)
@@ -269,9 +271,28 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         );
     }
 
+    let pause_btn = if read_only {
+        col()
+            .gap(space::xs())
+            .child(locked_button("pause-prot-btn", pause_btn_label, t))
+            .child(
+                text(say(locale, MessageKey::DesktopFreezeOffAgent, &[]))
+                    .font(t.caption)
+                    .color(t.c.ink_secondary),
+            )
+    } else {
+        secondary_button("pause-prot-btn", pause_btn_label, t, |s| {
+            if s.vm.settings.pause_state == PauseState::PendingConfirm {
+                s.dispatch(Intent::ConfirmPauseProtection);
+            } else {
+                s.dispatch(Intent::TriggerPauseProtection);
+            }
+        })
+    };
+
     root.child(rows).child(grants_col).child(
         row()
-            .gap(12.0)
+            .gap(space::md())
             .child(primary_button(
                 "open-web-settings",
                 "Open web console",
@@ -290,17 +311,16 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                     s.dispatch(Intent::TriggerDiagnostics);
                 },
             ))
-            .child(secondary_button(
-                "pause-prot-btn",
-                pause_btn_label,
-                t,
-                |s| {
-                    if s.vm.settings.pause_state == PauseState::PendingConfirm {
-                        s.dispatch(Intent::ConfirmPauseProtection);
-                    } else {
-                        s.dispatch(Intent::TriggerPauseProtection);
-                    }
-                },
-            )),
+            .child(pause_btn),
     )
+}
+
+/// "Scope · target", then the expiry in brackets when the grant has one beyond its scope.
+fn grant_line(grant: &grdr_ui_model::ActiveGrantVm) -> String {
+    let target = grdr_strings::sanitize_untrusted_text(&grant.target_preview);
+    if grant.expires_label.is_empty() {
+        format!("{} · {target}", grant.scope_label)
+    } else {
+        format!("{} · {target} ({})", grant.scope_label, grant.expires_label)
+    }
 }

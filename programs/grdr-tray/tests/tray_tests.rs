@@ -5,12 +5,14 @@ use grdr_strings::Locale;
 use grdr_tray::ipc::{TrayError, poll_daemon_or_offline};
 use grdr_tray::shell::{
     NotificationBudgetTracker, RecordingTrayShell, TrayAction, TrayShell, autostart_spec,
-    autostart_spec_for_platform, build_pause_step_up_args, build_tray_menu,
+    autostart_spec_for_platform, build_tray_menu,
 };
 use grdr_tray::{DeepLinkTarget, parse_deep_link, select_render_tier};
 use grdr_ui_model::{
-    AppVm, NotificationCandidate, NotificationKind, RenderTier, Screen, coalesce_notifications,
+    AppVm, NotificationCandidate, NotificationKind, PauseState, RenderTier, Screen,
+    coalesce_notifications, kill_switch_approval_args,
 };
+use grdr_wire::limits::embedded_limits;
 use grdr_wire::peer_auth::Profile;
 
 #[test]
@@ -53,7 +55,12 @@ fn deep_links_route_or_reject_fail_closed() {
 fn tray_menu_places_status_pending_privacy_and_snooze_in_order() {
     let vm = AppVm::demo();
     let tray = vm.tray_vm();
-    let menu = build_tray_menu(&tray, Locale::EnUs, false);
+    let menu = build_tray_menu(
+        &tray,
+        Locale::EnUs,
+        false,
+        &embedded_limits().expect("limits"),
+    );
     assert_eq!(menu[0].id, "status");
     assert!(!menu[0].enabled);
     assert_eq!(menu[1].id, "pending-apr-demo-01");
@@ -68,7 +75,12 @@ fn tray_menu_places_status_pending_privacy_and_snooze_in_order() {
         .expect("privacy entry present");
     assert!(privacy_idx <= 4);
 
-    let agent_menu = build_tray_menu(&tray, Locale::EnUs, true);
+    let agent_menu = build_tray_menu(
+        &tray,
+        Locale::EnUs,
+        true,
+        &embedded_limits().expect("limits"),
+    );
     let pending_agent = agent_menu
         .iter()
         .find(|e| e.id == "pending-apr-demo-01")
@@ -98,7 +110,8 @@ fn notification_budget_coalesces_and_throttles_duplicate_block_toasts() {
             rule_title: "Guard credential stores".to_owned(),
         },
     ];
-    let mut tracker = NotificationBudgetTracker::new();
+    let limits = embedded_limits().expect("limits");
+    let mut tracker = NotificationBudgetTracker::new(limits.block_toast_cooldown_s);
     let first = tracker.filter_due(coalesce_notifications(&candidates), 1_000);
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].count, 2);
@@ -140,7 +153,7 @@ fn offline_tray_poll_and_autostart_work_cleanly() {
     assert!(autostart_spec_for_platform(r#"C:\Program Files\a"b.exe"#, "windows").is_err());
     assert!(autostart_spec_for_platform("C:\\Program Files\\grdr-tray.exe", "windows").is_ok());
 
-    let pause_args = build_pause_step_up_args();
+    let pause_args = kill_switch_approval_args(Locale::EnUs, false);
     assert!(
         pause_args
             .windows(2)
@@ -154,7 +167,7 @@ fn offline_tray_poll_and_autostart_work_cleanly() {
     assert!(
         pause_args
             .windows(2)
-            .any(|w| w == ["--rule-id", "device.kill_switch"])
+            .any(|w| w[0] == "--rule-id" && !w[1].is_empty())
     );
     assert!(
         pause_args
@@ -222,10 +235,101 @@ fn native_shell_validates_snooze_routes_quit_and_menu_labels() {
     assert!(shell.should_quit());
 
     let vm = AppVm::demo();
-    let menu = build_tray_menu(&vm.tray_vm(), Locale::EnUs, false);
+    let menu = build_tray_menu(
+        &vm.tray_vm(),
+        Locale::EnUs,
+        false,
+        &embedded_limits().expect("limits"),
+    );
     assert!(
         menu.iter()
             .any(|e| e.label == "Quit tray (protection keeps running)")
     );
     assert!(menu.iter().any(|e| e.id == "privacy-data"));
+}
+
+fn menu_for(
+    pause_state: PauseState,
+    agent_caller: bool,
+    limits: &grdr_wire::limits::EmbeddedLimits,
+) -> Vec<grdr_tray::shell::TrayMenuEntry> {
+    let mut tray = AppVm::demo().tray_vm();
+    tray.pause_state = pause_state;
+    build_tray_menu(&tray, Locale::EnUs, agent_caller, limits)
+}
+
+#[test]
+fn the_kill_switch_has_its_own_item_and_pause_is_gone() {
+    let active = menu_for(
+        PauseState::Active,
+        false,
+        &embedded_limits().expect("limits"),
+    );
+    let freeze = active
+        .iter()
+        .find(|e| e.id == "kill-switch")
+        .expect("kill switch item");
+    assert_eq!(
+        freeze.action,
+        TrayAction::KillSwitchStepUp { resume: false }
+    );
+    assert!(freeze.enabled);
+    assert!(!active.iter().any(|e| e.id == "pause-protection"));
+    assert!(freeze.label.contains("Freeze"));
+
+    let frozen = menu_for(
+        PauseState::Paused,
+        false,
+        &embedded_limits().expect("limits"),
+    );
+    let resume = frozen
+        .iter()
+        .find(|e| e.id == "kill-switch")
+        .expect("kill switch item");
+    assert_eq!(resume.action, TrayAction::KillSwitchStepUp { resume: true });
+    assert!(resume.label.contains("Resume"));
+}
+
+#[test]
+fn a_disabled_snooze_item_says_why() {
+    let frozen = menu_for(
+        PauseState::Paused,
+        false,
+        &embedded_limits().expect("limits"),
+    );
+    let snooze: Vec<_> = frozen
+        .iter()
+        .filter(|e| e.id.starts_with("snooze-"))
+        .collect();
+    assert_eq!(snooze.len(), 1);
+    assert!(
+        snooze
+            .iter()
+            .all(|e| !e.enabled && e.label.contains("frozen"))
+    );
+
+    let agent = menu_for(
+        PauseState::Active,
+        true,
+        &embedded_limits().expect("limits"),
+    );
+    assert!(
+        agent
+            .iter()
+            .filter(|e| e.id.starts_with("snooze-"))
+            .all(|e| !e.enabled && e.label.contains("agent session"))
+    );
+}
+
+#[test]
+fn the_status_line_names_the_state_once() {
+    let vm = AppVm::demo();
+    let state = vm.tray_vm().surface_state.label(Locale::EnUs);
+    let menu = menu_for(
+        PauseState::Active,
+        false,
+        &embedded_limits().expect("limits"),
+    );
+    let status = &menu.first().expect("status").label;
+    assert_eq!(status.matches(&state).count(), 1);
 }

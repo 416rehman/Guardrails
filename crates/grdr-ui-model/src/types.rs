@@ -189,7 +189,17 @@ pub struct SetupStepVm {
     pub id: String,
     pub label: String,
     pub detail: String,
-    pub done: bool,
+    pub state: SetupStepState,
+}
+
+/// A setup step is done, still to do, or something this screen cannot read; an unread step is
+/// never shown as done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupStepState {
+    Done,
+    Pending,
+    NotChecked,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,7 +207,11 @@ pub struct FirstRunVm {
     pub view_state: ViewState,
     pub status_detail: Option<String>,
     pub steps: Vec<SetupStepVm>,
+    /// What the setup screen offers as the starting choice in a writable view.
+    pub recommended_profile: InstallProfile,
     pub selected_profile: InstallProfile,
+    /// True once the person has chosen a profile, so a refresh keeps their choice.
+    pub profile_picked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +241,8 @@ pub struct AgentStatusVm {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InsightTileVm {
     pub id: String,
+    /// A meaning key of `contracts/interface/icons.toml`.
+    pub icon_key: String,
     pub headline: String,
     pub metric: String,
     pub comparison: String,
@@ -257,19 +273,31 @@ pub struct WideningProposalVm {
     pub detail: String,
     pub from_label: String,
     pub to_label: String,
+    /// The value the approval confirms, never shown to the person.
+    pub target_value: String,
     pub requires_step_up: bool,
     pub time_lock_seconds: Option<u64>,
+}
+
+/// Whether the local agent scan has produced its result yet; an unfinished scan is not zero agents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentScanState {
+    Scanning,
+    Complete,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HomeVm {
     pub view_state: ViewState,
+    pub agent_scan: AgentScanState,
     pub status_detail: Option<String>,
     pub install_profile: InstallProfile,
     pub device_os: OsKind,
     pub device_name: String,
     pub daemon_version: String,
     pub summary_line: String,
+    pub agents_summary: String,
     pub boundary_pct: u8,
     pub calls_total: u64,
     pub calls_summary: String,
@@ -291,12 +319,22 @@ pub struct SessionRowVm {
     pub block_card: Option<BlockCard>,
 }
 
+/// Whether a review cluster is an action that waits for a person or one that was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClusterVerdict {
+    Held,
+    Blocked,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewClusterVm {
     pub id: String,
     pub rule_id: String,
     pub rule_title: String,
+    /// The action class, in the viewer's words.
     pub bucket_label: String,
+    pub verdict: ClusterVerdict,
     pub occurrence_count: u32,
     pub target_preview: String,
     pub receipt_ref: String,
@@ -331,9 +369,18 @@ pub struct RuleRowVm {
 pub struct RulesVm {
     pub view_state: ViewState,
     pub status_detail: Option<String>,
-    pub preset: RulePreset,
+    /// `None` until the service reports its rules; a preset is never shown before then.
+    pub preset: Option<RulePreset>,
     pub rules: Vec<RuleRowVm>,
     pub pending_widening_rule_id: Option<String>,
+}
+
+impl RulesVm {
+    /// The service reported its rule list; an empty list means it has not.
+    #[must_use]
+    pub fn reported(&self) -> bool {
+        !self.rules.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -342,11 +389,12 @@ pub struct PrivacyVm {
     pub status_detail: Option<String>,
     pub disclosure_header: String,
     pub capture_scope: String,
-    pub local_retention_days: u16,
+    pub local_retention_days: Option<u16>,
     pub telemetry_destination: String,
     pub managed_org: Option<String>,
     pub privacy_profile_label: String,
-    pub legal_hold_count: usize,
+    pub legal_hold_count: Option<usize>,
+    pub reidentification_reads: Option<u64>,
     pub quarterly_disclosures: Vec<String>,
 }
 
@@ -382,7 +430,6 @@ pub struct TrayVm {
     pub pending_approvals: Vec<PendingApprovalVm>,
     pub recent_summary: String,
     pub privacy_summary: String,
-    pub snooze_minutes: Vec<u16>,
     pub health_conditions: Vec<HealthConditionVm>,
     pub pause_state: PauseState,
 }
@@ -420,6 +467,7 @@ pub enum Intent {
     ToggleTheme,
     ToggleContrast,
     ToggleMotion,
+    SelectLocale(Locale),
     ToggleTechnicalDetail,
     SelectInstallProfile(InstallProfile),
     ConfirmWidening,
@@ -459,6 +507,7 @@ pub enum Intent {
     MarkUnreachable {
         reason: String,
         discovered_agents: Vec<AgentStatusVm>,
+        agent_scan: AgentScanState,
     },
 }
 

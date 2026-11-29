@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_ui_model::{ControlMode, Intent, Screen, ViewState};
+use grdr_strings::MessageKey;
+use grdr_ui_model::{AgentScanState, ControlMode, Intent, Screen, ViewState, say};
 use rune::{El, col, el, icon, row, spacer, text};
 
-use crate::icons;
 use crate::kit::{
     ChipSurface, DesktopApp, agent_glyph, agent_glyph_from_list, assurance_pill, entity_link,
-    ledger_header, metric_strip, os_glyph, primary_button, quoted_chip, secondary_button,
-    status_pill, status_pill_with_icon,
+    ledger_header, meaning_glyph, metric_strip, os_glyph, primary_button, quoted_chip,
+    secondary_button, status_pill, status_pill_with_icon,
 };
-use crate::theme::StudioTheme;
-use crate::viz::{attention_card, coverage_visual, velocity_sparkline};
+use crate::theme::{StudioTheme, space};
+use crate::viz::{CoverageView, attention_card, coverage_visual, velocity_sparkline};
 
 #[must_use]
 pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
     let vm = &app.vm.home;
+    let locale = app.vm.preferences.locale;
+    let scanning = vm.agent_scan == AgentScanState::Scanning;
     let boundary_count = vm
         .agents
         .iter()
@@ -23,27 +25,43 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         .count();
     let total_agents = vm.agents.len();
     let pending_str = vm.pending_approvals.len().to_string();
-    let agents_str = total_agents.to_string();
+    let agents_str = if scanning {
+        "\u{2014}".to_owned()
+    } else {
+        total_agents.to_string()
+    };
+    let rules_reported = app.vm.rules.reported();
     let rules_str = app.vm.rules.rules.len().to_string();
 
     let headline = if !vm.pending_approvals.is_empty() {
-        format!(
-            "{} action waiting for your decision",
-            vm.pending_approvals.len()
+        say(
+            locale,
+            MessageKey::HomeHeadlinePending,
+            &[("count", &vm.pending_approvals.len().to_string())],
         )
     } else if matches!(
         vm.view_state,
         ViewState::Unreachable | ViewState::Unavailable | ViewState::Error
     ) {
-        "Guardrails daemon offline".to_owned()
+        "Protection service offline".to_owned()
     } else if matches!(vm.view_state, ViewState::Loading) {
-        "Connecting to local daemon".to_owned()
+        "Connecting to the protection service".to_owned()
+    } else if let Some(key) = app.vm.limited_protection_headline() {
+        say(locale, key, &[])
+    } else if scanning {
+        say(locale, MessageKey::HomeHeadlineScanning, &[])
     } else if total_agents == 0 {
         "No coding agents detected yet".to_owned()
     } else if boundary_count == total_agents {
         "All coding agents protected".to_owned()
+    } else if vm.calls_total == 0 {
+        say(locale, MessageKey::HomeHeadlineNoCalls, &[])
     } else {
-        "All active agent calls look good".to_owned()
+        say(
+            locale,
+            MessageKey::HomeHeadlineCalls,
+            &[("count", &vm.calls_total.to_string())],
+        )
     };
 
     let cta = if let Some(first_apr) = vm.pending_approvals.first() {
@@ -61,7 +79,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
 
     let hero_copy = col()
         .grow(1.0)
-        .gap(12.0)
+        .gap(space::md())
         .child(
             text(headline)
                 .font(t.display_headline)
@@ -74,7 +92,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                 .wrap()
                 .w_full(),
         )
-        .child(row().pt(6.0).gap(12.0).child(cta));
+        .child(row().pt(space::sm()).gap(space::md()).child(cta));
 
     let offline = matches!(
         vm.view_state,
@@ -83,10 +101,25 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
             | grdr_ui_model::ViewState::Unavailable
             | grdr_ui_model::ViewState::Error
     );
-    let calls_str = if offline {
+    let coverage_view = if offline {
+        CoverageView::Unavailable
+    } else if scanning {
+        CoverageView::Checking
+    } else if vm.boundary_pct == 0 && !vm.agents.is_empty() {
+        CoverageView::Unverified
+    } else {
+        CoverageView::Live
+    };
+    let sensors_reduced = vm.view_state == grdr_ui_model::ViewState::Degraded;
+    let calls_str = if offline || sensors_reduced {
         "\u{2014}".to_owned()
     } else {
         vm.calls_total.to_string()
+    };
+    let calls_note = if sensors_reduced {
+        say(locale, MessageKey::UiCallsSensorsReduced, &[])
+    } else {
+        vm.calls_summary.clone()
     };
     let pending_display = if offline {
         "\u{2014}".to_owned()
@@ -94,40 +127,48 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         pending_str.clone()
     };
     let pending_note = if offline {
-        "Daemon offline"
+        "Service offline"
     } else {
         "Native OS prompt"
     };
-    let rules_display = if offline {
+    let rules_display = if offline || !rules_reported {
         "\u{2014}".to_owned()
     } else {
         rules_str
     };
     let rules_note = if offline {
-        "Daemon offline"
+        "Service offline"
+    } else if !rules_reported {
+        "Not reported"
     } else {
         "Compiled locally"
     };
     let velocity_rows: Vec<(&str, u32, u32, u32)> = vm
         .velocity_days
         .iter()
-        .map(|d| (d.day_label.as_str(), d.allowed, d.asked, d.blocked))
+        .map(|d| {
+            if sensors_reduced {
+                (d.day_label.as_str(), 0, 0, 0)
+            } else {
+                (d.day_label.as_str(), d.allowed, d.asked, d.blocked)
+            }
+        })
         .collect();
 
     let hero = col()
         .w_full()
-        .gap(12.0)
+        .gap(space::md())
         .child(
             row()
                 .w_full()
-                .gap(24.0)
+                .gap(space::lg())
                 .center_y()
                 .child(hero_copy)
                 .child(coverage_visual(
                     vm.boundary_pct,
                     boundary_count,
                     total_agents,
-                    !offline,
+                    coverage_view,
                     t,
                 )),
         )
@@ -136,13 +177,17 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                 (&agents_str, "Agents on device", "Local discovery"),
                 (&pending_display, "Waiting approvals", pending_note),
                 (&rules_display, "Policy rules", rules_note),
-                (&calls_str, "Recorded calls", &vm.calls_summary),
+                (&calls_str, "Recorded actions", &calls_note),
             ],
             t,
         ))
-        .child(velocity_sparkline(&velocity_rows, !offline, t));
+        .child(velocity_sparkline(
+            &velocity_rows,
+            !offline && !sensors_reduced,
+            t,
+        ));
 
-    let mut approvals_col = col().w_full().gap(10.0).child(ledger_header(
+    let mut approvals_col = col().w_full().gap(space::sm()).child(ledger_header(
         "Waiting on you",
         &format!("{} open", vm.pending_approvals.len()),
         t,
@@ -150,9 +195,9 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
 
     if vm.pending_approvals.is_empty() {
         let empty_copy = if offline {
-            "Live call compliance cannot be checked while the daemon is offline."
+            "Waiting approvals cannot be checked while the service is offline.".to_owned()
         } else {
-            "All active agent calls comply with current local rules."
+            say(locale, MessageKey::HomeWaitingNone, &[])
         };
         approvals_col = approvals_col.child(text(empty_copy).font(t.body).color(t.c.ink_secondary));
     } else {
@@ -165,20 +210,20 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
             let review_key = format!("review-apr-{idx}");
             let card_row = row()
                 .w_full()
-                .padding(14.0)
+                .padding(space::md())
                 .center_y()
-                .gap(16.0)
+                .gap(space::md())
                 .child(
                     col()
                         .grow(1.0)
-                        .gap(6.0)
+                        .gap(space::sm())
                         .child(
                             row()
-                                .gap(8.0)
+                                .gap(space::sm())
                                 .center_y()
                                 .child(status_pill_with_icon(
                                     "ASK",
-                                    Some(&icons::HAND),
+                                    Some(meaning_glyph("mode.ask")),
                                     t.c.ask_bg,
                                     t.c.ask,
                                     t,
@@ -191,7 +236,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                         )
                         .child(
                             row()
-                                .gap(5.0)
+                                .gap(space::xs())
                                 .center_y()
                                 .child(entity_link(
                                     &agent_key,
@@ -222,7 +267,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                 )
                 .child(
                     row()
-                        .gap(8.0)
+                        .gap(space::sm())
                         .center_y()
                         .child(secondary_button(&why_key, "Why?", t, move |s| {
                             s.dispatch(Intent::InspectReceipt {
@@ -242,17 +287,22 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         }
     }
 
-    let mut agents_col = col().grow(1.0).gap(6.0).child(ledger_header(
+    let mut agents_col = col().grow(1.0).gap(space::sm()).child(ledger_header(
         "Agents on this device",
-        &format!("{} detected", vm.agents.len()),
+        &if scanning {
+            "\u{2014}".to_owned()
+        } else {
+            format!("{} detected", vm.agents.len())
+        },
         t,
     ));
     if vm.agents.is_empty() {
-        agents_col = agents_col.child(
-            text("No coding agents detected on this endpoint yet.")
-                .font(t.body)
-                .color(t.c.ink_secondary),
-        );
+        let empty_text = if scanning {
+            say(locale, MessageKey::HomeAgentsScanning, &[])
+        } else {
+            "No coding agents detected on this endpoint yet.".to_owned()
+        };
+        agents_col = agents_col.child(text(empty_text).font(t.body).color(t.c.ink_secondary));
     }
     for (idx, agent) in vm.agents.iter().enumerate() {
         let is_boundary = agent.control_mode == ControlMode::Boundary;
@@ -261,13 +311,13 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         agents_col = agents_col.child(
             row()
                 .w_full()
-                .pt(4.0)
-                .pb(4.0)
+                .pt(space::xs())
+                .pb(space::xs())
                 .center_y()
-                .gap(10.0)
+                .gap(space::sm())
                 .child(
                     col()
-                        .gap(3.0)
+                        .gap(space::xs())
                         .child(entity_link(&link_key, glyph, &agent.name, t, |s| {
                             s.dispatch(Intent::Navigate(Screen::MyActivity))
                         }))
@@ -282,27 +332,15 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         );
     }
 
-    let mut signals_col = col().grow(1.0).gap(6.0).child(ledger_header(
-        "Status checks",
-        &format!("{} active", vm.tiles.len()),
-        t,
-    ));
-    for (idx, tile) in vm.tiles.iter().enumerate() {
+    let mut signals_col =
+        col()
+            .grow(1.0)
+            .gap(space::sm())
+            .child(ledger_header("Status checks", "", t));
+    for tile in &vm.tiles {
         let target_screen = tile.target_screen;
-        let tile_glyph = if tile.id == "tile-rules" || idx == 2 {
-            &icons::SHIELD
-        } else if idx == 0 {
-            &icons::SHIELD_ALERT
-        } else {
-            &icons::ACTIVITY
-        };
-        let tile_color = if tile.id == "tile-rules" || idx == 2 {
-            t.c.allow
-        } else if idx == 0 {
-            t.c.ask
-        } else {
-            t.c.accent
-        };
+        let tile_glyph = meaning_glyph(&tile.icon_key);
+        let tile_color = t.c.accent;
         let icon_well = el()
             .size(28.0, 28.0)
             .radius(6.0)
@@ -314,10 +352,10 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
             row()
                 .key(tile.id.as_str())
                 .w_full()
-                .pt(4.0)
-                .pb(4.0)
+                .pt(space::xs())
+                .pb(space::xs())
                 .center_y()
-                .gap(10.0)
+                .gap(space::sm())
                 .on_press(move |s: &mut DesktopApp| {
                     s.dispatch(Intent::Navigate(target_screen));
                 })
@@ -325,7 +363,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                 .child(
                     col()
                         .grow(1.0)
-                        .gap(2.0)
+                        .gap(space::xs())
                         .child(
                             text(&tile.headline)
                                 .font(t.body_strong)
@@ -344,13 +382,13 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
     col()
         .key("screen-home")
         .w_full()
-        .gap(13.0)
+        .gap(space::md())
         .child(hero)
         .child(approvals_col)
         .child(
             row()
                 .w_full()
-                .gap(28.0)
+                .gap(space::lg())
                 .items_stretch()
                 .child(agents_col)
                 .child(signals_col),

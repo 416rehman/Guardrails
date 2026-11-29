@@ -5,30 +5,25 @@
 //! Privileged daemon state, signing keypair, segmented hash-chained spool, zstd SQLite
 //! flight recorder (`recorder.db`), signed `audit.checkpoint`, and floor fallback evaluation.
 
-use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use grdr_crypto::{SigningKeypair, load_or_create_keypair};
-use grdr_model::{
-    DecisionReceipt, DiscoveryReport, Grant, InstallProfile, KillSwitchState, PolicyPack,
-    TrustedKeyInfo,
-};
+use grdr_crypto::load_or_create_keypair;
+use grdr_model::{Grant, InstallProfile, PolicyPack};
 use grdr_os_clock::{Clock, SystemClock};
-use grdr_os_service::ladder::LadderRung;
 use grdr_store_local::LocalStore;
 use grdr_store_local::checkpoint::load_and_verify_checkpoint_checked;
 use grdr_store_local::recorder::FlightRecorderDb;
 use grdr_store_local::spool::{SegmentedSpool, SpoolPolicy};
-use grdr_wire::floor_bin::FloorRuleRecord;
 use grdr_wire::messages::{
     BundleLoadFrame, DaemonHealthSummary, DecideRequestFrame, DecideVerdictFrame,
     EngineForwardFrame, EngineResultFrame, WireEnforcementMode,
 };
-use grdr_wire::peer_auth::VerifiedPeer;
 use jiff::Timestamp;
 
+use crate::brand::platform_hostname;
+use crate::catalogue_guard::discover_installed_agents;
 use crate::dir_guard::{default_principal, derive_device_id, ensure_dir_secure};
 use crate::floor_compiler::CompiledFloorCache;
 use crate::grant_ops::{
@@ -39,64 +34,11 @@ use crate::receipt_audit::{
     build_bundle_frame, kill_switch_block_reason, now_wall_checked, persist_snapshot,
     record_decision_audit, resolve_outcome,
 };
-use crate::supervisor::{RestartSpec, SupervisedChild};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DaemonLifecycle {
-    Healthy,
-    Degraded,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UplinkState {
-    LocalOnly,
-    Connected { server_url: String },
-    Degraded { reason: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CallerPrincipal {
-    pub uid: Option<u32>,
-    pub windows_sid: Option<String>,
-}
-
-pub struct ChildSlot {
-    pub spec: Option<RestartSpec>,
-    pub child: Option<SupervisedChild>,
-    pub retry_not_before_s: i64,
-    pub last_ladder_rung: LadderRung,
-}
-
-pub struct DaemonData {
-    pub device_id: String,
-    pub hostname: String,
-    pub install_profile: InstallProfile,
-    pub uplink: UplinkState,
-    pub lifecycle: DaemonLifecycle,
-    pub degraded_reason: String,
-    pub sandbox_partial_reason: Option<String>,
-    pub discovery: DiscoveryReport,
-    pub packs: Vec<PolicyPack>,
-    pub grants: Vec<Grant>,
-    pub revoked_grant_ids: VecDeque<String>,
-    pub forced_deny_rule_ids: BTreeSet<String>,
-    pub prior_floor_rules: Vec<FloorRuleRecord>,
-    pub signing_key: SigningKeypair,
-    pub trusted_keys: Vec<TrustedKeyInfo>,
-    pub kill_switch: KillSwitchState,
-    pub last_checkin_server_s: Option<i64>,
-    pub state_dir: PathBuf,
-    pub local_store: LocalStore,
-    pub spool: SegmentedSpool,
-    pub recorder: FlightRecorderDb,
-    pub floor: CompiledFloorCache,
-    pub epoch: u64,
-    pub receipts_total: u64,
-    pub recent_receipts: Vec<DecisionReceipt>,
-    pub receipt_owners: Vec<(String, CallerPrincipal)>,
-    pub last_recorder_head_seq: u64,
-    pub persistence_errors: u64,
-}
+use crate::supervisor::SupervisedChild;
+pub use crate::types::{
+    AuthenticatedClientInfo, CallerPrincipal, ChildSlot, DaemonData, DaemonLifecycle,
+    FleetEnrollment, UplinkState,
+};
 
 #[derive(Clone)]
 pub struct DaemonState {
@@ -107,25 +49,6 @@ pub struct DaemonState {
     pub ipc_drops: Arc<AtomicU64>,
 }
 
-impl CallerPrincipal {
-    #[must_use]
-    pub fn from_peer(peer: &VerifiedPeer) -> Self {
-        crate::dir_guard::caller_principal_from_peer(peer)
-    }
-}
-
-impl ChildSlot {
-    #[must_use]
-    pub const fn empty() -> Self {
-        Self {
-            spec: None,
-            child: None,
-            retry_not_before_s: 0,
-            last_ladder_rung: LadderRung::Normal,
-        }
-    }
-}
-
 impl DaemonState {
     pub fn initialize(
         data_dir: PathBuf,
@@ -134,6 +57,8 @@ impl DaemonState {
     ) -> Result<Self, String> {
         ensure_dir_secure(&data_dir, false)?;
         ensure_dir_secure(&state_dir, true)?;
+        let engine_state_dir = crate::engine_snapshot::engine_state_dir(&state_dir);
+        ensure_dir_secure(&engine_state_dir, false)?;
 
         let signing_key = load_or_create_keypair(&data_dir.join("daemon-signing.key"))
             .map_err(|e| format!("load daemon keypair: {e}"))?;
@@ -204,26 +129,25 @@ impl DaemonState {
             .map(|r| (r.receipt_id.clone(), default_principal()))
             .collect();
 
+        // Startup integrity check: refuses a rolled-back or tampered snapshot before serving.
+        crate::engine_snapshot::load_encrypted_engine_snapshot(
+            &data_dir,
+            &state_dir,
+            &signing_key,
+            &device_id,
+        )?;
+        let hostname = platform_hostname();
+        let discovery = discover_installed_agents(&hostname, profile, now_ts);
         let data = DaemonData {
             device_id,
-            hostname: "localhost".to_string(),
+            hostname,
             install_profile: profile,
             uplink: UplinkState::LocalOnly,
+            fleet: FleetEnrollment::Unenrolled,
             lifecycle: DaemonLifecycle::Healthy,
             degraded_reason: String::new(),
             sandbox_partial_reason: None,
-            discovery: DiscoveryReport {
-                device_name: "localhost".to_string(),
-                os: std::env::consts::OS.to_string(),
-                arch: std::env::consts::ARCH.to_string(),
-                install_profile: profile,
-                agents: Vec::new(),
-                mcp_servers: Vec::new(),
-                artifacts: Vec::new(),
-                scanned_paths: Vec::new(),
-                warnings: Vec::new(),
-                scanned_at: now_ts,
-            },
+            discovery,
             packs,
             grants,
             revoked_grant_ids,
@@ -233,6 +157,7 @@ impl DaemonState {
             trusted_keys,
             kill_switch,
             last_checkin_server_s: None,
+            data_dir,
             state_dir,
             local_store,
             spool,
@@ -244,6 +169,8 @@ impl DaemonState {
             receipt_owners,
             last_recorder_head_seq,
             persistence_errors: 0,
+            sensors: Vec::new(),
+            recorded_sensor_gaps: Vec::new(),
         };
         Ok(Self {
             inner: Arc::new(Mutex::new(data)),
@@ -255,7 +182,7 @@ impl DaemonState {
     }
 
     pub fn record_ipc_drop(&self) {
-        let _ = self.ipc_drops.fetch_add(1, Ordering::Relaxed);
+        self.ipc_drops.fetch_add(1, Ordering::Relaxed);
     }
 
     #[must_use]
@@ -265,21 +192,36 @@ impl DaemonState {
             .map_or_else(|_| String::new(), |g| g.device_id.clone())
     }
 
-    pub fn current_bundle(&self) -> Result<BundleLoadFrame, String> {
-        let guard = self
-            .inner
-            .lock()
-            .map_err(|_| "daemon state lock poisoned".to_string())?;
-        build_bundle_frame(&guard)
-    }
-
     pub fn push_bundle_to_engine_slot(&self, bundle: BundleLoadFrame) -> Result<(), String> {
+        let (data_dir, state_dir, signing_key, device_id, epoch) = {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| "daemon state lock poisoned".to_string())?;
+            (
+                guard.data_dir.clone(),
+                guard.state_dir.clone(),
+                guard.signing_key.clone(),
+                guard.device_id.clone(),
+                guard.epoch,
+            )
+        };
         let mut slot = self
             .engine
             .lock()
             .map_err(|_| "engine slot lock poisoned".to_string())?;
         match slot.child.as_mut() {
-            Some(child) => child.send_bundle(bundle).map_err(|e| e.to_string()),
+            Some(child) => {
+                child.send_bundle(bundle).map_err(|e| e.to_string())?;
+                crate::engine_snapshot::export_and_persist_child_snapshot(
+                    child,
+                    &data_dir,
+                    &state_dir,
+                    &signing_key,
+                    &device_id,
+                    epoch,
+                )
+            }
             None => Ok(()),
         }
     }
@@ -323,6 +265,8 @@ impl DaemonState {
             format!("overload:ipc-drops={drops}")
         } else if guard.persistence_errors > 0 {
             format!("audit-persistence-fault:{}", guard.persistence_errors)
+        } else if let Some(reason) = crate::sensor_health::degraded_reason(&guard.sensors) {
+            reason
         } else {
             engine_partial
                 .or_else(|| guard.sandbox_partial_reason.clone())
@@ -341,6 +285,46 @@ impl DaemonState {
             rss_bytes,
             receipts_total: guard.receipts_total,
         }
+    }
+
+    /// Show the latest sensor coverage and record one coverage-gap finding per gap. A gap counts as
+    /// recorded only once its finding is written; a failed write is counted in
+    /// `persistence_errors` and retried on the next tick.
+    pub(crate) fn publish_sensor_reports(&self, reports: Vec<crate::sensor_health::SensorReport>) {
+        let Ok(mut guard) = self.inner.lock() else {
+            tracing::error!("daemon state lock poisoned; sensor coverage not published");
+            return;
+        };
+        let now = now_wall();
+        let pending: Vec<_> =
+            crate::sensor_health::unrecorded_gaps(&guard.recorded_sensor_gaps, &reports)
+                .into_iter()
+                .cloned()
+                .collect();
+        for gap in pending {
+            let written = gap
+                .coverage_finding(&guard.device_id, &guard.hostname, now)
+                .map(|finding| {
+                    crate::engine_snapshot::append_daemon_finding(&guard.state_dir, &finding)
+                });
+            match written {
+                Some(Ok(())) => {
+                    guard
+                        .recorded_sensor_gaps
+                        .retain(|done| done.source != gap.source);
+                    guard.recorded_sensor_gaps.push(gap);
+                }
+                Some(Err(err)) => {
+                    guard.persistence_errors = guard.persistence_errors.saturating_add(1);
+                    tracing::warn!(error = %err, source = %gap.source, "sensor coverage finding not recorded");
+                }
+                None => {}
+            }
+        }
+        guard
+            .recorded_sensor_gaps
+            .retain(|done| reports.iter().any(|current| current.same_condition(done)));
+        guard.sensors = reports;
     }
 
     pub fn decide_request(
@@ -371,9 +355,10 @@ impl DaemonState {
         let engine_outcome = if pre_kill_reason.is_some() {
             Err("kill-switch".to_string())
         } else {
+            let internal_req_id = format!("fwd-{}", uuid::Uuid::now_v7().simple());
             let fwd = EngineForwardFrame {
-                request_id: req.request_id.clone(),
-                attempt_id: attempt_id.clone(),
+                request_id: internal_req_id.clone(),
+                attempt_id: internal_req_id,
                 agent: req.agent.clone(),
                 control_point: req.control_point,
                 action_class: req.action_class,
@@ -491,6 +476,38 @@ impl DaemonState {
                 .lock()
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
             revoke_grant_entry(&mut guard, grant_id)?;
+            self.prepare_engine_bundle_from_data(&mut guard)?
+        };
+        self.push_bundle_to_engine_slot(bundle)
+    }
+
+    /// The mode a rule holds now: the daemon's packs first, the Essentials baseline otherwise.
+    #[must_use]
+    pub fn rule_mode(&self, rule_id: &str) -> Option<grdr_model::Mode> {
+        let guard = self.inner.lock().ok()?;
+        guard
+            .packs
+            .iter()
+            .flat_map(|pack| pack.rules.iter())
+            .find(|rule| rule.id == rule_id)
+            .map(|rule| rule.mode)
+            .or_else(|| {
+                grdr_model::eval::essentials_pack()
+                    .rules
+                    .into_iter()
+                    .find(|rule| rule.id == rule_id)
+                    .map(|rule| rule.mode)
+            })
+    }
+
+    pub fn set_rule_mode(&self, rule_id: &str, next_mode: grdr_model::Mode) -> Result<(), String> {
+        let now = now_wall_checked()?;
+        let bundle = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| "daemon state lock poisoned".to_string())?;
+            crate::rule_ops::apply_rule_mode_mutation(&mut guard, rule_id, next_mode, now)?;
             self.prepare_engine_bundle_from_data(&mut guard)?
         };
         self.push_bundle_to_engine_slot(bundle)

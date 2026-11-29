@@ -1,0 +1,37 @@
+# grdr-core
+
+The decision engine. It takes one thing an agent wants to do and answers with a Verdict.
+
+## Who uses it
+
+The evaluation engine program (`grdr-engine`), the `grdr` command line (offline `check`), the server's policy tester, the proxy and Model Context Protocol (MCP) broker, and anyone embedding Guardrails decisions in their own tool.
+
+## What it does
+
+- **Policy** (`policy`): loads Cedar policy packs, applies Grants and the kill switch, and returns a Verdict and Receipt data. It ships the Essentials pack. `Engine` keeps per-session state between calls.
+- **Analyse** (`analyze`): turns raw input into facts a rule can use. It parses POSIX shell, PowerShell and cmd command lines, classifies paths and network targets, scans content for secrets and decodes nested encodings within fixed budgets.
+- **Detect** (`detect`): runs detection rules written in a Sigma-like YAML form, checks pack signatures and handles the kill switch.
+- **Session** (`session`): tracks what happened earlier in a session (for example a secret was read, then data left) and applies session rules.
+- **Audit** (`audit`): hash commitments and hash trees (Merkle trees, which let you prove one record belongs to a log without showing the rest) for the tamper-evident log.
+- **Compile** (`compile`): builds the small floor table that [`grdr-fastpath`](../grdr-fastpath/) checks when the engine is unreachable.
+
+## Use it
+
+```toml
+grdr-core = { workspace = true }
+```
+
+```sh
+cargo test -p grdr-core --locked
+```
+
+From the command line, `grdr check --action file.write --target .claude/settings.json` runs this engine offline (see [`programs/grdr`](../../programs/grdr/)).
+
+## Status
+
+Used today by the engine program, the CLI, the server, the proxy and the MCP broker. The packs it loads are in [`packs/`](../../packs/). The crate makes no network calls.
+
+## Related
+
+- [`grdr-model`](../grdr-model/): the types it reads and returns.
+- [`grdr-policy-ref`](../grdr-policy-ref/): an independent second implementation used to cross-check it.

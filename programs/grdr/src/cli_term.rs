@@ -4,12 +4,11 @@
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 
-use grdr_agents::AgentCatalogue;
 use grdr_model::InstallProfile;
 use grdr_peer_os::fs_open::{
     OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_file, verify_open_file_trust,
 };
-use grdr_peer_os::{OsPeerReader, PeerReader};
+use grdr_schema::special_actions::{FREEZE_TARGET, SpecialActionClass, special_action_class};
 
 pub const TERM_KEY_WIDTH: usize = 16;
 pub const TERM_MAX_COL: usize = 80;
@@ -29,6 +28,18 @@ pub enum ExitStatusCode {
 pub enum CallerOrigin {
     HumanTerminal,
     AgentLineage,
+}
+
+impl CallerOrigin {
+    /// Who is calling, by the one shared agent-lineage rule.
+    #[must_use]
+    pub fn current() -> Self {
+        if crate::lineage::caller_in_agent_lineage() {
+            Self::AgentLineage
+        } else {
+            Self::HumanTerminal
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -75,50 +86,6 @@ impl TermKit {
         };
         format!("\x1b[{code}m[{upper}]\x1b[0m")
     }
-}
-
-/// Detects active agent lineage dynamically and fails closed on catalogue/process probe failure.
-#[must_use]
-pub fn detect_caller_origin() -> CallerOrigin {
-    let Ok(catalogue) = AgentCatalogue::embedded() else {
-        return CallerOrigin::AgentLineage;
-    };
-    let mut binary_stems = Vec::new();
-    let mut env_markers = Vec::new();
-    for agent in catalogue.agents() {
-        for bin in &agent.routes.binaries {
-            binary_stems.push(bin.to_ascii_lowercase());
-        }
-        for exe in &agent.routes.windows_exes {
-            if let Some(stem) = Path::new(exe).file_stem().and_then(|s| s.to_str()) {
-                binary_stems.push(stem.to_ascii_lowercase());
-            }
-        }
-        for env_key in &agent.routes.env_markers {
-            env_markers.push(env_key.clone());
-        }
-    }
-
-    for env_key in &env_markers {
-        if std::env::var_os(env_key).is_some_and(|v| !v.is_empty()) {
-            return CallerOrigin::AgentLineage;
-        }
-    }
-    let reader = OsPeerReader;
-    let Ok(chain) = reader.read_parent_chain(std::process::id(), 16) else {
-        return CallerOrigin::AgentLineage;
-    };
-    for node in chain {
-        if let Some(exe) = node.exe_path.as_deref()
-            && let Some(stem) = Path::new(exe).file_stem().and_then(|s| s.to_str())
-        {
-            let lower = stem.to_ascii_lowercase();
-            if binary_stems.contains(&lower) {
-                return CallerOrigin::AgentLineage;
-            }
-        }
-    }
-    CallerOrigin::HumanTerminal
 }
 
 fn trusted_protected_dir_exists(path: &Path) -> bool {
@@ -175,8 +142,10 @@ pub fn spawn_sibling_widening_prompt(
     rule_id: &str,
     canonical_call: &str,
     why: &str,
+    extra_args: &[String],
 ) -> Result<bool, String> {
     let bin = resolve_sibling_binary("grdr-approve")?;
+    let kill_switch = special_action_class(rule_id) == Some(SpecialActionClass::KillSwitch);
     let status = std::process::Command::new(bin)
         .args([
             "--kind",
@@ -188,6 +157,13 @@ pub fn spawn_sibling_widening_prompt(
             "--why",
             why,
         ])
+        .args(
+            kill_switch
+                .then_some(["--target-pattern", FREEZE_TARGET])
+                .into_iter()
+                .flatten(),
+        )
+        .args(extra_args)
         .status()
         .map_err(|e| format!("failed launching grdr-approve: {e}"))?;
     if status.success() {
@@ -207,22 +183,25 @@ pub fn detect_wire_profile() -> grdr_wire::peer_auth::Profile {
     }
 }
 
-pub fn apply_mode_via_daemon_ipc(rule: &str, mode_label: &str) -> Result<String, String> {
-    let resp = send_daemon_ipc(
-        grdr_wire::messages::LocalCommandKind::Reload,
-        format!("{rule}={mode_label}"),
-        Vec::new(),
-        0,
-    )?;
-    if !resp.ok {
-        let msg = if resp.message.trim().is_empty() {
-            "daemon rejected rule mode update".to_owned()
-        } else {
-            resp.message
-        };
-        return Err(msg);
-    }
-    Ok(resp.message)
+/// Why a rule mode change did not happen: the daemon could not be reached, or it answered and
+/// did not apply the mode asked for.
+#[derive(Debug)]
+pub enum ModeApplyError {
+    Unreachable(String),
+    Refused(String),
+}
+
+/// Asks the daemon to set a rule's mode and returns the mode it reports holding afterwards. The
+/// change counts as done only when that mode is the one asked for.
+pub fn apply_mode_via_daemon_ipc(rule: &str, mode_label: &str) -> Result<String, ModeApplyError> {
+    use grdr_wire::messages::{LocalCommandKind, RuleModeAppliedFrame, SetRuleModeFrame};
+
+    let payload = SetRuleModeFrame::request_payload(rule, mode_label);
+    let response = send_daemon_ipc(LocalCommandKind::SetRuleMode, String::new(), payload, 0)
+        .map_err(ModeApplyError::Unreachable)?;
+    RuleModeAppliedFrame::confirm(&response, rule, mode_label)
+        .map(|applied| applied.effective_mode)
+        .map_err(ModeApplyError::Refused)
 }
 
 pub fn send_daemon_ipc(

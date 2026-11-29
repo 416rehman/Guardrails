@@ -6,21 +6,17 @@ use std::io::Read;
 use std::path::Path;
 
 use grdr_crypto::{SigningKeypair, sha256_hex};
-use grdr_model::{
-    ActionClass, ApprovalGrade, DecisionReceipt, Grant, GrantScope, InstallProfile,
-    SigningKeypairExt,
-};
-use grdr_os_clock::{Clock, SystemClock};
+use grdr_model::{DecisionReceipt, InstallProfile};
 use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file, verify_open_file_trust};
-use grdr_store_local::daemon_codecs::{decode_receipt_list_json, encode_grant_json};
-use grdr_wire::messages::{DaemonHealthSummary, LocalCommandKind, LocalResponseFrame};
+use grdr_store_local::daemon_codecs::decode_receipt_list_json;
+use grdr_strings::MessageKey;
+use grdr_ui_model::{detect_locale, say};
+use grdr_wire::messages::{DaemonHealthSummary, LocalCommandKind};
 use grdr_wire::peer_auth::Profile;
-use jiff::SignedDuration;
-use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::error::ApproveError;
-use crate::os_presence::{StepUpEvidence, VerificationMethod};
+use crate::prompt::ModeArg;
 
 pub use crate::ipc_transport::{
     current_platform, default_data_dir, detect_active_profile, resolve_local_endpoint,
@@ -37,16 +33,76 @@ pub struct DaemonContext {
     pub managed_org: Option<String>,
     pub health: DaemonHealthSummary,
     pub receipts: Vec<DecisionReceipt>,
+    /// Rule id and title pairs from the status reply's rule list.
+    pub rule_titles: Vec<(String, String)>,
+    /// Rule id and current mode pairs from the same list.
+    pub rule_modes: Vec<(String, ModeArg)>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GrantStepUpNote {
-    pub summary: String,
-    pub challenge_nonce: String,
-    pub action_digest: String,
-    pub grade: ApprovalGrade,
-    pub method: VerificationMethod,
-    pub verified_at_unix_ms: u64,
+#[derive(serde::Deserialize)]
+pub(crate) struct StatusRuleList {
+    #[serde(default)]
+    rules: Vec<StatusRuleTitle>,
+}
+
+#[derive(serde::Deserialize)]
+struct StatusRuleTitle {
+    id: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+}
+
+/// The id and title pairs of a status reply's rule list; a rule with no title is left out.
+pub fn rule_titles_from_status(payload: &[u8]) -> Vec<(String, String)> {
+    serde_json::from_slice::<StatusRuleList>(payload)
+        .map(|list| {
+            list.rules
+                .into_iter()
+                .filter_map(|rule| {
+                    rule.title
+                        .filter(|title| !title.trim().is_empty())
+                        .map(|title| (rule.id, title))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The id and current mode pairs of a status reply's rule list; a rule with no known mode is left out.
+pub fn rule_modes_from_status(payload: &[u8]) -> Vec<(String, ModeArg)> {
+    serde_json::from_slice::<StatusRuleList>(payload)
+        .map(|list| {
+            list.rules
+                .into_iter()
+                .filter_map(|rule| {
+                    let mode = ModeArg::from_wire(rule.mode.as_deref()?)?;
+                    Some((rule.id, mode))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+impl DaemonContext {
+    /// The mode the daemon holds for `rule_id` now, when its rule list gives one.
+    #[must_use]
+    pub fn rule_mode(&self, rule_id: &str) -> Option<ModeArg> {
+        self.rule_modes
+            .iter()
+            .find(|(id, _)| id == rule_id)
+            .map(|(_, mode)| *mode)
+    }
+
+    /// The title the daemon's rule list gives `rule_id`, when it gives one.
+    #[must_use]
+    pub fn rule_title(&self, rule_id: &str) -> Option<&str> {
+        self.rule_titles
+            .iter()
+            .find(|(id, _)| id == rule_id)
+            .map(|(_, title)| title.as_str())
+    }
 }
 
 pub fn fetch_daemon_context(
@@ -76,7 +132,9 @@ pub fn fetch_daemon_context(
     };
     let managed_org = health
         .uplink_alive
-        .then(|| "Managed organization".to_owned());
+        .then(|| say(detect_locale(), MessageKey::ManagedOrgUnnamed, &[]));
+    let rule_titles = rule_titles_from_status(&status.payload);
+    let rule_modes = rule_modes_from_status(&status.payload);
     let list_resp = send_local_command(
         profile,
         endpoint_override,
@@ -98,6 +156,8 @@ pub fn fetch_daemon_context(
         managed_org,
         health,
         receipts,
+        rule_titles,
+        rule_modes,
     })
 }
 
@@ -197,276 +257,4 @@ pub fn derive_device_id(keypair: &SigningKeypair) -> String {
     let hex = sha256_hex(keypair.public_key_b64().as_bytes());
     let short = hex.get(..24).unwrap_or(&hex);
     format!("dev-{short}")
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn build_and_sign_grant(
-    keypair: &SigningKeypair,
-    grant_id: String,
-    rule_id: String,
-    session_id: String,
-    action_class: ActionClass,
-    target_pattern: String,
-    scope: GrantScope,
-    grade: ApprovalGrade,
-) -> Result<Grant, ApproveError> {
-    let mut grant = construct_grant_record(
-        grant_id,
-        rule_id,
-        session_id,
-        derive_device_id(keypair),
-        action_class,
-        target_pattern,
-        scope,
-        grade,
-        "approved on local OS prompt".to_owned(),
-    )?;
-    keypair
-        .sign_grant(&mut grant)
-        .map_err(|e| ApproveError::DaemonIpc(format!("sign grant: {e}")))?;
-    Ok(grant)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn build_grant_with_evidence(
-    profile: Profile,
-    data_dir: &Path,
-    grant_id: String,
-    rule_id: String,
-    session_id: String,
-    action_class: ActionClass,
-    target_pattern: String,
-    scope: GrantScope,
-    grade: ApprovalGrade,
-    evidence: &StepUpEvidence,
-) -> Result<Grant, ApproveError> {
-    if profile == Profile::Protected && grade == ApprovalGrade::G0 {
-        return Err(ApproveError::StepUpFailed(
-            "Protected profile forbids issuing G0 grants".to_owned(),
-        ));
-    }
-    if !evidence.verified
-        || evidence.challenge_nonce.trim().is_empty()
-        || evidence.action_digest.trim().is_empty()
-    {
-        return Err(ApproveError::StepUpFailed(
-            "missing bound challenge_nonce or action_digest in step-up evidence".to_owned(),
-        ));
-    }
-    let note_payload = GrantStepUpNote {
-        summary: "approved on local OS prompt".to_owned(),
-        challenge_nonce: evidence.challenge_nonce.clone(),
-        action_digest: evidence.action_digest.clone(),
-        grade,
-        method: evidence.method,
-        verified_at_unix_ms: evidence.verified_at_unix_ms,
-    };
-    let note = serde_json::to_string(&note_payload)
-        .map_err(|e| ApproveError::DaemonIpc(format!("encode grant step-up note: {e}")))?;
-
-    if profile != Profile::Protected
-        && let Some(keypair) = load_user_daemon_keypair(profile, data_dir)?
-    {
-        let mut grant = construct_grant_record(
-            grant_id,
-            rule_id,
-            session_id,
-            derive_device_id(&keypair),
-            action_class,
-            target_pattern,
-            scope,
-            grade,
-            note,
-        )?;
-        keypair
-            .sign_grant(&mut grant)
-            .map_err(|e| ApproveError::DaemonIpc(format!("sign grant: {e}")))?;
-        return Ok(grant);
-    }
-
-    construct_grant_record(
-        grant_id,
-        rule_id,
-        session_id,
-        String::new(),
-        action_class,
-        target_pattern,
-        scope,
-        grade,
-        note,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn construct_grant_record(
-    grant_id: String,
-    rule_id: String,
-    session_id: String,
-    device_id: String,
-    action_class: ActionClass,
-    target_pattern: String,
-    scope: GrantScope,
-    grade: ApprovalGrade,
-    note: String,
-) -> Result<Grant, ApproveError> {
-    let trimmed_target = target_pattern.trim();
-    if trimmed_target.is_empty() || trimmed_target == "*" || trimmed_target == "**" {
-        return Err(ApproveError::DeniedOrInvalid(
-            "grant scope target cannot be empty or universal wildcard".to_owned(),
-        ));
-    }
-    let now = SystemClock::new()
-        .now_wall()
-        .map_err(|e| ApproveError::DaemonIpc(format!("wall clock failed: {e}")))?;
-    let (expires_at, remaining_uses) = match scope {
-        GrantScope::Once => (None, Some(1)),
-        GrantScope::Session => (None, None),
-        GrantScope::OneHour => {
-            let exp = now
-                .checked_add(SignedDuration::from_secs(3_600))
-                .map_err(|e| ApproveError::DaemonIpc(format!("expiry overflow: {e}")))?;
-            (Some(exp), None)
-        }
-    };
-    Ok(Grant {
-        grant_id,
-        rule_id,
-        session_id,
-        device_id,
-        action_class,
-        target_pattern: trimmed_target.to_owned(),
-        scope,
-        grade,
-        granted_at: now,
-        expires_at,
-        remaining_uses,
-        note,
-        key_id: None,
-        signature: None,
-    })
-}
-
-pub fn submit_signed_grant(
-    profile: Profile,
-    endpoint_override: Option<&str>,
-    grant: &Grant,
-) -> Result<LocalResponseFrame, ApproveError> {
-    let payload = encode_grant_json(grant)
-        .map_err(|e| ApproveError::DaemonIpc(format!("encode grant: {e}")))?;
-    let resp = send_local_command(
-        profile,
-        endpoint_override,
-        LocalCommandKind::IssueGrant,
-        String::new(),
-        payload,
-        0,
-    )?;
-    if !resp.ok {
-        return Err(ApproveError::DaemonIpc(format!(
-            "{}: {}",
-            resp.error_code, resp.message
-        )));
-    }
-    Ok(resp)
-}
-
-pub fn submit_kill_switch_activation(
-    profile: Profile,
-    endpoint_override: Option<&str>,
-    grade: ApprovalGrade,
-    evidence: &StepUpEvidence,
-    reason: &str,
-) -> Result<LocalResponseFrame, ApproveError> {
-    let note_payload = GrantStepUpNote {
-        summary: grdr_strings::sanitize_untrusted_text(reason),
-        challenge_nonce: evidence.challenge_nonce.clone(),
-        action_digest: evidence.action_digest.clone(),
-        grade,
-        method: evidence.method,
-        verified_at_unix_ms: evidence.verified_at_unix_ms,
-    };
-    let arg = serde_json::to_string(&note_payload)
-        .map_err(|e| ApproveError::DaemonIpc(format!("encode kill-switch note: {e}")))?;
-    let resp = send_local_command(
-        profile,
-        endpoint_override,
-        LocalCommandKind::SetKillSwitch,
-        arg,
-        Vec::new(),
-        0,
-    )?;
-    if !resp.ok {
-        return Err(ApproveError::DaemonIpc(format!(
-            "{}: {}",
-            resp.error_code, resp.message
-        )));
-    }
-    Ok(resp)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn submit_widening_or_join_ipc(
-    profile: Profile,
-    endpoint_override: Option<&str>,
-    data_dir: &Path,
-    grant_id: String,
-    rule_id: String,
-    session_id: String,
-    target_pattern: String,
-    grade: ApprovalGrade,
-    evidence: &StepUpEvidence,
-    is_join: bool,
-) -> Result<LocalResponseFrame, ApproveError> {
-    if !is_join && matches!(rule_id.as_str(), "device.kill_switch" | "protection.pause") {
-        return submit_kill_switch_activation(
-            profile,
-            endpoint_override,
-            grade,
-            evidence,
-            "Paused via OS-verified approval prompt",
-        );
-    }
-    if is_join {
-        let note_payload = GrantStepUpNote {
-            summary: format!(
-                "join-team {}",
-                grdr_strings::sanitize_untrusted_text(&target_pattern)
-            ),
-            challenge_nonce: evidence.challenge_nonce.clone(),
-            action_digest: evidence.action_digest.clone(),
-            grade,
-            method: evidence.method,
-            verified_at_unix_ms: evidence.verified_at_unix_ms,
-        };
-        let arg = serde_json::to_string(&note_payload)
-            .map_err(|e| ApproveError::DaemonIpc(format!("encode join note: {e}")))?;
-        let resp = send_local_command(
-            profile,
-            endpoint_override,
-            LocalCommandKind::Reload,
-            arg,
-            Vec::new(),
-            0,
-        )?;
-        if !resp.ok {
-            return Err(ApproveError::DaemonIpc(format!(
-                "{}: {}",
-                resp.error_code, resp.message
-            )));
-        }
-        return Ok(resp);
-    }
-    let grant = build_grant_with_evidence(
-        profile,
-        data_dir,
-        grant_id,
-        rule_id,
-        session_id,
-        ActionClass::ConfigChange,
-        target_pattern,
-        GrantScope::Once,
-        grade,
-        evidence,
-    )?;
-    submit_signed_grant(profile, endpoint_override, &grant)
 }

@@ -91,3 +91,29 @@ test("supports git worktree .git gitdir file without throwing EEXIST", (t) => {
   recordVisualAudit({ cwd: dir, verdict: "pass", summary: "Worktree clean", unresolvedIssues: 0, unresolvedPolish: 0 });
   assert.deepEqual(evaluateVisualAuditFiles(["web/apps/console/src/App.tsx"], dir), []);
 });
+
+test("treats Markdown-only changes under UI paths as documentation", (t) => {
+  const dir = makeTempUiRepo(t);
+  const docs = ["web/apps/console/README.md", "desktop/grdr-desktop/src/README.md", "contracts/interface/brand/README.md"];
+  assert.deepEqual(evaluateVisualAuditFiles(docs, dir), []);
+});
+
+test("still requires screenshots when Markdown ships with rendered UI files", (t) => {
+  const dir = makeTempUiRepo(t);
+  const uiFiles = [
+    "web/apps/console/src/App.tsx",
+    "web/packages/ui/src/theme.css",
+    "web/packages/ui/src/tokens.ts",
+    "web/packages/ui/package.json",
+    "web/apps/console/public/logo.svg",
+    "web/apps/console/public/icon.png",
+    "web/packages/i18n/locales/en.mf2.toml",
+    "contracts/interface/brand/brand.toml",
+    "crates/grdr-ui-model/src/lib.rs",
+    "desktop/grdr-desktop/src/main.rs",
+  ];
+  for (const file of uiFiles) {
+    const findings = evaluateVisualAuditFiles(["web/apps/console/README.md", file], dir);
+    assert.ok(findings.some((m) => m.includes("UI changes detected")), `${file} must require a screenshot audit`);
+  }
+});

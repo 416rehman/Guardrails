@@ -13,8 +13,12 @@ use serde::Serialize;
 
 use crate::cli_contract::{CliErrorDetail, emit_json_error, emit_json_success};
 use crate::cli_inspect::OutputFlags;
-use crate::cli_ops::{apply_rule_mode_checked, confirm_widening_or_deny, emit_cli_err};
-use crate::cli_term::{CallerOrigin, ExitStatusCode, TermKit, detect_caller_origin};
+use grdr_schema::special_actions::{SpecialActionClass, rule_id_for_class};
+
+use crate::cli_ops::{
+    apply_rule_mode_checked, confirm_mode_widening_or_deny, confirm_widening_or_deny, emit_cli_err,
+};
+use crate::cli_term::{ExitStatusCode, TermKit};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,15 +52,6 @@ pub enum PolicyCommand {
     Check {
         #[command(flatten)]
         output: OutputFlags,
-    },
-    /// Propose or apply a rule mode change (creates a proposal when called by an agent).
-    Apply {
-        #[arg(long)]
-        rule: String,
-        #[arg(long, value_enum)]
-        mode: CliModeArg,
-        #[arg(long)]
-        json: bool,
     },
 }
 
@@ -151,6 +146,15 @@ struct PrivacySummary {
     retention_days: u16,
     telemetry_destination: &'static str,
     agent_caller: bool,
+}
+
+fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Off => "off",
+        Mode::Watch => "watch",
+        Mode::Ask => "ask",
+        Mode::Block => "block",
+    }
 }
 
 fn mode_label(mode: CliModeArg) -> (&'static str, Mode) {
@@ -260,49 +264,6 @@ pub fn handle_policy(cmd: PolicyCommand) -> ExitCode {
             );
             exit.into_exit_code()
         }
-        PolicyCommand::Apply { rule, mode, json } => {
-            let (label, parsed) = mode_label(mode);
-            if detect_caller_origin() == CallerOrigin::AgentLineage {
-                let prop = ProposalSummary {
-                    proposal_id: format!("prop-{}", rule.replace('.', "-")),
-                    target_id: rule,
-                    desired_mode: label,
-                    state: ProposalState::AwaitingApproval,
-                    agent_caller: true,
-                };
-                if json {
-                    return emit_json_success(
-                        "policy.apply",
-                        prop,
-                        None,
-                        ExitStatusCode::ProposalCreated,
-                    );
-                }
-                println!(
-                    "Proposal {} created for human review (AWAITING_APPROVAL).",
-                    prop.proposal_id
-                );
-                return ExitStatusCode::ProposalCreated.into_exit_code();
-            }
-            let baseline_mode = compile_essentials_bundle().ok().and_then(|b| {
-                b.active_rules
-                    .into_iter()
-                    .find(|r| r.rule_id == rule)
-                    .map(|r| r.mode)
-            });
-            if is_rule_widening(baseline_mode, parsed)
-                && let Err(code) = confirm_widening_or_deny(
-                    "policy.apply",
-                    &rule,
-                    label,
-                    "Confirm policy rule enforcement widening",
-                    json,
-                )
-            {
-                return code;
-            }
-            apply_rule_mode_checked("policy.apply", rule, mode, label, json)
-        }
     }
 }
 
@@ -315,8 +276,41 @@ fn mode_rank(mode: Mode) -> u8 {
     }
 }
 
-fn is_rule_widening(baseline_mode: Option<Mode>, target: Mode) -> bool {
-    match baseline_mode {
+#[derive(serde::Deserialize)]
+struct StatusRuleModes {
+    #[serde(default)]
+    rules: Vec<StatusRuleMode>,
+}
+
+#[derive(serde::Deserialize)]
+struct StatusRuleMode {
+    id: String,
+    mode: String,
+}
+
+/// The mode the daemon holds for `rule` now, from its status reply; `None` when it lists no such
+/// rule. A daemon that cannot be asked is an error, never a guess from the baseline pack.
+fn current_rule_mode(rule: &str) -> Result<Option<Mode>, String> {
+    use grdr_wire::messages::LocalCommandKind;
+    let reply =
+        crate::cli_term::send_daemon_ipc(LocalCommandKind::Status, String::new(), Vec::new(), 1)?;
+    if !reply.ok {
+        return Err(reply.message);
+    }
+    Ok(serde_json::from_slice::<StatusRuleModes>(&reply.payload)
+        .ok()
+        .and_then(|status| status.rules.into_iter().find(|entry| entry.id == rule))
+        .and_then(|entry| match entry.mode.as_str() {
+            "off" => Some(Mode::Off),
+            "watch" => Some(Mode::Watch),
+            "ask" => Some(Mode::Ask),
+            "block" => Some(Mode::Block),
+            _ => None,
+        }))
+}
+
+fn is_rule_widening(current_mode: Option<Mode>, target: Mode) -> bool {
+    match current_mode {
         Some(base) => mode_rank(target) < mode_rank(base),
         None => !matches!(target, Mode::Block),
     }
@@ -345,7 +339,7 @@ pub fn handle_mode(cmd: ModeCommand) -> ExitCode {
             ExitStatusCode::Success.into_exit_code()
         }
         ModeCommand::Set { rule, mode, json } => {
-            if detect_caller_origin() == CallerOrigin::AgentLineage {
+            if crate::lineage::caller_in_agent_lineage() {
                 return emit_cli_err(
                     "mode.set",
                     CliErrorDetail {
@@ -362,16 +356,29 @@ pub fn handle_mode(cmd: ModeCommand) -> ExitCode {
                 );
             }
             let (label, parsed) = mode_label(mode);
-            let baseline_mode = compile_essentials_bundle().ok().and_then(|b| {
-                b.active_rules
-                    .into_iter()
-                    .find(|r| r.rule_id == rule)
-                    .map(|r| r.mode)
-            });
-            if is_rule_widening(baseline_mode, parsed)
-                && let Err(code) = confirm_widening_or_deny(
+            let current_mode = match current_rule_mode(&rule) {
+                Ok(mode) => mode,
+                Err(message) => {
+                    return emit_cli_err(
+                        "mode.set",
+                        CliErrorDetail {
+                            code: "GRDR-CLI-0001",
+                            reason: "DAEMON_UNREACHABLE",
+                            class: "UNAVAILABLE",
+                            message,
+                            message_id: "DAEMON_UNREACHABLE",
+                            fix: "Start grdr-daemon before modifying policy modes.",
+                        },
+                        ExitStatusCode::Unreachable,
+                        json,
+                    );
+                }
+            };
+            if is_rule_widening(current_mode, parsed)
+                && let Err(code) = confirm_mode_widening_or_deny(
                     "mode.set",
                     &rule,
+                    current_mode.map_or("ask", mode_name),
                     label,
                     "Confirm rule enforcement widening",
                     json,
@@ -407,7 +414,7 @@ pub fn handle_protection(cmd: ProtectionCommand) -> ExitCode {
             ExitStatusCode::Success.into_exit_code()
         }
         ProtectionCommand::Pause { json } => {
-            if detect_caller_origin() == CallerOrigin::AgentLineage {
+            if crate::lineage::caller_in_agent_lineage() {
                 return emit_cli_err(
                     "protection.pause",
                     CliErrorDetail {
@@ -422,9 +429,11 @@ pub fn handle_protection(cmd: ProtectionCommand) -> ExitCode {
                     json,
                 );
             }
+            let kill_switch_rule =
+                rule_id_for_class(SpecialActionClass::KillSwitch).unwrap_or_default();
             if let Err(code) = confirm_widening_or_deny(
                 "protection.pause",
-                "device.kill_switch",
+                kill_switch_rule,
                 "Pause local endpoint protection",
                 "Confirm emergency kill switch activation to pause local endpoint protection",
                 json,
@@ -434,7 +443,7 @@ pub fn handle_protection(cmd: ProtectionCommand) -> ExitCode {
             if json {
                 let prop = ProposalSummary {
                     proposal_id: "prop-protection-pause".to_owned(),
-                    target_id: "device.kill_switch".to_owned(),
+                    target_id: kill_switch_rule.to_owned(),
                     desired_mode: "Paused",
                     state: ProposalState::AwaitingApproval,
                     agent_caller: false,
@@ -445,7 +454,7 @@ pub fn handle_protection(cmd: ProtectionCommand) -> ExitCode {
             ExitStatusCode::Success.into_exit_code()
         }
         ProtectionCommand::LowerProfile { json } => {
-            if detect_caller_origin() == CallerOrigin::AgentLineage {
+            if crate::lineage::caller_in_agent_lineage() {
                 return emit_cli_err(
                     "protection.lower_profile",
                     CliErrorDetail {
@@ -499,7 +508,7 @@ pub fn handle_privacy(cmd: PrivacyCommand) -> ExitCode {
                 capture_scope: "Command names and redacted hashes stay local",
                 retention_days: 30,
                 telemetry_destination: "Local device only",
-                agent_caller: detect_caller_origin() == CallerOrigin::AgentLineage,
+                agent_caller: crate::lineage::caller_in_agent_lineage(),
             };
             if output.json {
                 return emit_json_success("privacy.show", data, None, ExitStatusCode::Success);

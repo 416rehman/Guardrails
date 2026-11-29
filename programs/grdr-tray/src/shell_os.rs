@@ -2,20 +2,45 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-use std::path::{Path, PathBuf};
+#[cfg(feature = "dev")]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
 
 use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file, verify_open_file_trust};
-use grdr_strings::Locale;
-use grdr_ui_model::{NotificationVm, TrayVm};
+#[cfg(feature = "dev")]
+use grdr_strings::MessageKey;
+use grdr_ui_model::NotificationVm;
+#[cfg(feature = "dev")]
+use grdr_ui_model::{detect_locale, say};
 use grdr_wire::peer_auth::Profile;
+#[cfg(feature = "dev")]
 use serde::Serialize;
 
 use crate::ipc::TrayError;
-use crate::shell::{AutostartSpec, TrayMenuEntry};
+use crate::shell::AutostartSpec;
+#[cfg(feature = "dev")]
+use crate::shell::TrayMenuEntry;
 
 #[cfg(windows)]
-const WINDOWS_TRAY_PREVIEW_SCRIPT: &str = r#"
+pub(crate) const MENU_WRAP_FUNCTION: &str = r#"
+function Wrap-MenuText([string]$text, $font, [int]$maxWidth) {
+  $flags = [System.Windows.Forms.TextFormatFlags]::NoPadding
+  $lines = @()
+  $line = ''
+  foreach ($word in ($text -split '\s+')) {
+    $try = if ($line) { "$line $word" } else { $word }
+    $w = [System.Windows.Forms.TextRenderer]::MeasureText($try, $font, [System.Drawing.Size]::Empty, $flags).Width
+    if ($w -gt $maxWidth -and $line) { $lines += $line; $line = $word } else { $line = $try }
+  }
+  if ($line) { $lines += $line }
+  return ($lines -join "`n")
+}
+"#;
+
+#[cfg(feature = "dev")]
+#[cfg(windows)]
+const WINDOWS_TRAY_PREVIEW_BODY: &str = r#"
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -30,7 +55,6 @@ $f.BackColor = [System.Drawing.Color]::FromArgb(250, 249, 246)
 $y = 14
 foreach ($item in $p.items) {
   $lbl = New-Object System.Windows.Forms.Label
-  $lbl.Text = [string]$item.label
   if ($item.style -eq 'header') {
     $lbl.ForeColor = [System.Drawing.Color]::FromArgb(15, 23, 42)
     $lbl.Font = New-Object System.Drawing.Font('Segoe UI', 9.2, [System.Drawing.FontStyle]::Bold)
@@ -44,6 +68,11 @@ foreach ($item in $p.items) {
     $lbl.Font = New-Object System.Drawing.Font('Segoe UI', 9.2)
     $h = 24
   }
+  $wrapped = Wrap-MenuText ([string]$item.label) $lbl.Font ([int]$env:GRDR_TRAY_WRAP_PX)
+  $lbl.Text = $wrapped
+  $textH = [System.Windows.Forms.TextRenderer]::MeasureText($wrapped, $lbl.Font).Height
+  $h = [Math]::Max($h, $textH + 8)
+  $lbl.AccessibleName = [string]$item.label
   $lbl.SetBounds(16, $y, 376, $h)
   $f.Controls.Add($lbl)
   $y += $h + 2
@@ -76,9 +105,10 @@ $nodes = $xml.GetElementsByTagName('text')
 $nodes[0].InnerText = $env:GRDR_TOAST_TITLE
 $nodes[1].InnerText = $env:GRDR_TOAST_BODY
 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Guardrails ADR').Show($toast)
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($env:GRDR_TOAST_APP).Show($toast)
 "#;
 
+#[cfg(feature = "dev")]
 #[derive(Serialize)]
 struct TrayPreviewItemPayload {
     label: String,
@@ -86,15 +116,18 @@ struct TrayPreviewItemPayload {
     divider_after: bool,
 }
 
+#[cfg(feature = "dev")]
 #[derive(Serialize)]
 struct TrayPreviewPayload {
     title: String,
     items: Vec<TrayPreviewItemPayload>,
 }
 
+#[cfg(feature = "dev")]
 #[cfg(windows)]
 struct PrivateJsonCleanup(PathBuf);
 
+#[cfg(feature = "dev")]
 #[cfg(windows)]
 impl Drop for PrivateJsonCleanup {
     fn drop(&mut self) {
@@ -138,44 +171,22 @@ pub(crate) fn resolve_sibling_binary(name: &str, profile: Profile) -> Result<Pat
 }
 
 #[cfg(windows)]
-fn windows_powershell_exe() -> Result<PathBuf, TrayError> {
-    let root = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    let path = root
-        .join("System32")
-        .join("WindowsPowerShell")
-        .join("v1.0")
-        .join("powershell.exe");
-    let _file = open_nofollow_file(&path, OpenNofollowAccess::ReadOnly, 0o600).map_err(|e| {
-        TrayError::DaemonIpc(format!(
-            "pinned Windows PowerShell unavailable at `{}`: {e}",
-            path.display()
-        ))
-    })?;
-    Ok(path)
+pub(crate) fn windows_powershell_exe() -> Result<PathBuf, TrayError> {
+    grdr_peer_os::trusted_windows_powershell()
+        .map_err(|e| TrayError::DaemonIpc(format!("trusted Windows PowerShell unavailable: {e}")))
 }
 
+#[cfg(feature = "dev")]
 #[cfg(windows)]
-pub fn render_tray_preview_png(
-    tray: &TrayVm,
-    menu: &[TrayMenuEntry],
-    png_out: &Path,
-) -> Result<(), TrayError> {
+pub fn render_tray_preview_png(menu: &[TrayMenuEntry], png_out: &Path) -> Result<(), TrayError> {
     use std::io::Write;
     let payload = TrayPreviewPayload {
-        title: format!(
-            "Guardrails Tray ({})",
-            tray.surface_state.label(Locale::EnUs)
-        ),
+        title: say(detect_locale(), MessageKey::TrayTitle, &[]),
         items: menu
             .iter()
             .enumerate()
             .map(|(idx, item)| TrayPreviewItemPayload {
-                label: grdr_strings::sanitize_untrusted_text(&item.label)
-                    .chars()
-                    .take(180)
-                    .collect(),
+                label: grdr_strings::sanitize_untrusted_text(&item.label),
                 style: if idx == 0 {
                     "header"
                 } else if item.enabled {
@@ -183,9 +194,7 @@ pub fn render_tray_preview_png(
                 } else {
                     "disabled"
                 },
-                divider_after: idx == 0
-                    || item.id == "privacy-data"
-                    || item.id == "pause-protection",
+                divider_after: crate::shell::menu_divider_after(idx, item),
             })
             .collect(),
     };
@@ -204,8 +213,11 @@ pub fn render_tray_preview_png(
     drop(file);
     let cleanup = PrivateJsonCleanup(json_path.clone());
 
+    let wrap_px = grdr_wire::limits::embedded_limits()
+        .map_err(|e| TrayError::DaemonIpc(format!("embedded limits unavailable: {e}")))?
+        .tray_menu_wrap_px;
     let ps = windows_powershell_exe()?;
-    let encoded = encode_utf16le_base64(WINDOWS_TRAY_PREVIEW_SCRIPT);
+    let encoded = encode_utf16le_base64(&[MENU_WRAP_FUNCTION, WINDOWS_TRAY_PREVIEW_BODY].concat());
     let out = Command::new(ps)
         .args([
             "-NoProfile",
@@ -216,6 +228,7 @@ pub fn render_tray_preview_png(
         ])
         .env("GRDR_TRAY_PREVIEW_JSON", &json_path)
         .env("GRDR_TRAY_PNG_OUT", png_out)
+        .env("GRDR_TRAY_WRAP_PX", wrap_px.to_string())
         .output()
         .map_err(|e| TrayError::DaemonIpc(format!("render tray preview failed: {e}")))?;
     drop(cleanup);
@@ -228,12 +241,9 @@ pub fn render_tray_preview_png(
     Ok(())
 }
 
+#[cfg(feature = "dev")]
 #[cfg(not(windows))]
-pub fn render_tray_preview_png(
-    _tray: &TrayVm,
-    _menu: &[TrayMenuEntry],
-    _png_out: &Path,
-) -> Result<(), TrayError> {
+pub fn render_tray_preview_png(_menu: &[TrayMenuEntry], _png_out: &Path) -> Result<(), TrayError> {
     Ok(())
 }
 
@@ -297,7 +307,8 @@ pub fn autostart_spec_for_platform(
                 os_target: "xdg-autostart".to_owned(),
                 path_hint: "~/.config/autostart/guardrails-tray.desktop".to_owned(),
                 payload: format!(
-                    "[Desktop Entry]\nType=Application\nName=Guardrails ADR Tray\nExec={escaped} --run-mode watch\nX-GNOME-Autostart-enabled=true\n"
+                    "[Desktop Entry]\nType=Application\nName={} Tray\nExec={escaped} --run-mode watch\nX-GNOME-Autostart-enabled=true\n",
+                    grdr_strings::BRAND_NAME
                 ),
             })
         }
@@ -332,7 +343,7 @@ pub fn autostart_spec(binary_path: &str) -> Result<AutostartSpec, TrayError> {
 }
 
 pub(crate) fn dispatch_os_notification(notice: &NotificationVm) -> Result<(), TrayError> {
-    let title = format!("Guardrails ({})", notice.count);
+    let title = format!("{} ({})", grdr_strings::BRAND_SHORT_NAME, notice.count);
     let body = format!(
         "{} (ref {})",
         grdr_strings::sanitize_untrusted_text(&notice.title),
@@ -344,6 +355,7 @@ pub(crate) fn dispatch_os_notification(notice: &NotificationVm) -> Result<(), Tr
         let encoded = encode_utf16le_base64(WINDOWS_TOAST_SCRIPT);
         let out = Command::new(ps)
             .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
+            .env("GRDR_TOAST_APP", grdr_strings::BRAND_NAME)
             .env("GRDR_TOAST_TITLE", &title)
             .env("GRDR_TOAST_BODY", &body)
             .output()
@@ -357,7 +369,11 @@ pub(crate) fn dispatch_os_notification(notice: &NotificationVm) -> Result<(), Tr
     }
     #[cfg(target_os = "macos")]
     {
-        let out = Command::new("osascript")
+        let osascript = grdr_peer_os::fs_open::resolve_pinned_posix_binary(&["/usr/bin/osascript"])
+            .ok_or_else(|| {
+                TrayError::DaemonIpc("pinned trusted osascript unavailable".to_owned())
+            })?;
+        let out = Command::new(osascript)
             .args([
                 "-e",
                 "on run argv",
@@ -380,7 +396,12 @@ pub(crate) fn dispatch_os_notification(notice: &NotificationVm) -> Result<(), Tr
     }
     #[cfg(target_os = "linux")]
     {
-        let out = Command::new("notify-send")
+        let notify_send = grdr_peer_os::fs_open::resolve_pinned_posix_binary(&[
+            "/usr/bin/notify-send",
+            "/usr/local/bin/notify-send",
+        ])
+        .ok_or_else(|| TrayError::DaemonIpc("pinned trusted notify-send unavailable".to_owned()))?;
+        let out = Command::new(notify_send)
             .args([&title, &body])
             .output()
             .map_err(|e| TrayError::DaemonIpc(format!("notify-send failed: {e}")))?;
@@ -394,6 +415,7 @@ pub(crate) fn dispatch_os_notification(notice: &NotificationVm) -> Result<(), Tr
     Ok(())
 }
 
+#[cfg(feature = "dev")]
 #[cfg(windows)]
 fn private_tray_tmp_dir() -> Result<PathBuf, TrayError> {
     let base = std::env::var_os("LOCALAPPDATA")
@@ -409,7 +431,7 @@ fn private_tray_tmp_dir() -> Result<PathBuf, TrayError> {
 }
 
 #[cfg(windows)]
-fn encode_utf16le_base64(script: &str) -> String {
+pub(crate) fn encode_utf16le_base64(script: &str) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let mut out = String::with_capacity(bytes.len().div_ceil(3).saturating_mul(4));

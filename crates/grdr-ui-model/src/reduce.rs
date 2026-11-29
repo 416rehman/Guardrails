@@ -1,11 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use grdr_schema::special_actions::{SpecialActionClass, rule_id_for_class};
+use grdr_strings::{Locale, MessageKey};
+use grdr_wire::limits::embedded_limits;
+
 use crate::{
     AppVm, ContrastMode, DaemonConnectionState, Effect, InstallProfile, Intent, ModeLevel,
-    MotionMode, PauseState, RulePreset, ThemeChoice, ViewState, WideningProposalVm,
-    build_offline_vm, hydrate_from_live,
+    MotionMode, PauseState, RulePreset, SetupStepState, ThemeChoice, ViewState, WideningProposalVm,
+    build_offline_vm, hydrate_from_live, mode_label, say,
 };
+
+/// The id of the pending confirmation that moves every rule to Watch.
+pub const WATCH_ONLY_PRESET_ID: &str = "preset.watch_only";
+
+fn kill_switch_rule_id() -> String {
+    rule_id_for_class(SpecialActionClass::KillSwitch)
+        .unwrap_or_default()
+        .to_owned()
+}
 
 fn read_only_effect(msg: &str) -> Vec<Effect> {
     vec![Effect::NotifyReadOnly {
@@ -40,6 +53,10 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
                 MotionMode::Standard => MotionMode::Reduced,
                 MotionMode::Reduced => MotionMode::Standard,
             };
+            Vec::new()
+        }
+        Intent::SelectLocale(locale) => {
+            app.preferences.locale = locale;
             Vec::new()
         }
         Intent::ToggleTechnicalDetail => {
@@ -82,18 +99,25 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
                 return read_only_effect("Agent callers cannot modify install profile.");
             }
             app.first_run.selected_profile = profile;
+            app.first_run.profile_picked = true;
             if app.home.install_profile == InstallProfile::Protected
                 && profile == InstallProfile::User
             {
+                let locale = app.preferences.locale;
+                let user_mode = say(locale, MessageKey::CommonModeUser, &[]);
                 let proposal = WideningProposalVm {
                     target_id: "install_profile".to_owned(),
-                    title: "Lower install profile to User mode".to_owned(),
-                    detail: "User mode disables system-level tamper resistance and requires OS confirmation."
-                        .to_owned(),
-                    from_label: "Protected".to_owned(),
-                    to_label: "User".to_owned(),
+                    title: say(
+                        locale,
+                        MessageKey::UiWidenProfileTitle,
+                        &[("profile", &user_mode)],
+                    ),
+                    detail: say(locale, MessageKey::UiWidenProfileDetail, &[]),
+                    from_label: say(locale, MessageKey::CommonModeProtected, &[]),
+                    to_label: user_mode,
+                    target_value: "User".to_owned(),
                     requires_step_up: true,
-                    time_lock_seconds: Some(600),
+                    time_lock_seconds: widening_time_lock_seconds(),
                 };
                 app.pending_widening = Some(proposal.clone());
                 app.settings.pending_widening = Some(proposal);
@@ -117,15 +141,19 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
             };
             app.settings.pending_widening = None;
             app.rules.pending_widening_rule_id = None;
+            if proposal.target_id == WATCH_ONLY_PRESET_ID {
+                return watch_only_effects(app);
+            }
             vec![Effect::ConfirmWideningStepUp {
                 target_id: proposal.target_id,
-                target_value: proposal.to_label,
+                target_value: proposal.target_value,
             }]
         }
         Intent::DismissWidening => {
             app.pending_widening = None;
             app.settings.pending_widening = None;
             app.first_run.selected_profile = app.home.install_profile;
+            app.first_run.profile_picked = true;
             app.rules.pending_widening_rule_id = None;
             if app.settings.pause_state == PauseState::PendingConfirm {
                 app.settings.pause_state = PauseState::Active;
@@ -150,7 +178,7 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
                 .iter_mut()
                 .find(|s| s.id == "turn-on-protection")
             {
-                step.done = true;
+                step.state = SetupStepState::Done;
             }
             vec![Effect::ApplyInstallProfile { profile }]
         }
@@ -175,13 +203,13 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
             }
             match app.settings.pause_state {
                 PauseState::Paused => {
-                    app.settings.pause_state = PauseState::Active;
+                    app.settings.pause_state = PauseState::PendingConfirm;
                     vec![Effect::TogglePauseProtection { pause: false }]
                 }
                 PauseState::Active | PauseState::PendingConfirm => {
                     app.settings.pause_state = PauseState::PendingConfirm;
                     vec![Effect::ProposeWidening {
-                        rule_id: "device.kill_switch".to_owned(),
+                        rule_id: kill_switch_rule_id(),
                         target_mode: ModeLevel::Off,
                     }]
                 }
@@ -192,13 +220,13 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
                 return read_only_effect("Agent callers cannot confirm pause protection.");
             }
             if app.settings.pause_state == PauseState::Paused {
-                app.settings.pause_state = PauseState::Active;
+                app.settings.pause_state = PauseState::PendingConfirm;
                 return vec![Effect::TogglePauseProtection { pause: false }];
             }
             app.pending_widening = None;
             app.settings.pending_widening = None;
             vec![Effect::ConfirmWideningStepUp {
-                target_id: "protection.pause".to_owned(),
+                target_id: kill_switch_rule_id(),
                 target_value: "pause".to_owned(),
             }]
         }
@@ -208,25 +236,34 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
             if app.agent_caller {
                 return read_only_effect("Agent callers cannot alter policy presets.");
             }
+            if !app.rules.reported() {
+                return Vec::new();
+            }
+            let current = app.rules.preset;
             if matches!(preset, RulePreset::WatchOnly) {
+                let locale = app.preferences.locale;
                 let proposal = WideningProposalVm {
-                    target_id: "preset.watch_only".to_owned(),
-                    title: "Switch policy preset to Watch-only".to_owned(),
-                    detail: "Watch-only stops blocking or prompting tool calls and requires OS confirmation.".to_owned(),
-                    from_label: format!("{:?}", app.rules.preset),
-                    to_label: "WatchOnly".to_owned(),
+                    target_id: WATCH_ONLY_PRESET_ID.to_owned(),
+                    title: say(locale, MessageKey::UiWidenPresetWatchTitle, &[]),
+                    detail: say(locale, MessageKey::UiWidenPresetWatchDetail, &[]),
+                    from_label: current.map_or_else(
+                        || "\u{2014}".to_owned(),
+                        |preset| preset_label(locale, preset),
+                    ),
+                    to_label: preset_label(locale, preset),
+                    target_value: "Watch".to_owned(),
                     requires_step_up: true,
-                    time_lock_seconds: Some(5),
+                    time_lock_seconds: widening_time_lock_seconds(),
                 };
                 app.pending_widening = Some(proposal.clone());
                 app.settings.pending_widening = Some(proposal);
-                app.rules.pending_widening_rule_id = Some("preset.watch_only".to_owned());
+                app.rules.pending_widening_rule_id = Some(WATCH_ONLY_PRESET_ID.to_owned());
                 return vec![Effect::ProposeWidening {
-                    rule_id: "preset.watch_only".to_owned(),
+                    rule_id: WATCH_ONLY_PRESET_ID.to_owned(),
                     target_mode: ModeLevel::Watch,
                 }];
             }
-            app.rules.preset = preset;
+            app.rules.preset = Some(preset);
             app.rules.pending_widening_rule_id = None;
             app.pending_widening = None;
             app.settings.pending_widening = None;
@@ -260,24 +297,23 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
             let current = rule.mode;
             let title = rule.title.clone();
             if current.is_widening(next_mode) {
-                let mode_name = |m: ModeLevel| match m {
-                    ModeLevel::Off => "Off",
-                    ModeLevel::Watch => "Watch",
-                    ModeLevel::Ask => "Ask",
-                    ModeLevel::Block => "Block",
-                };
+                let locale = app.preferences.locale;
                 let proposal = WideningProposalVm {
                     target_id: format!("rule:{rule_id}"),
-                    title: format!("Widen rule: {title}"),
-                    detail: format!(
-                        "Lowering enforcement from {} to {} weakens local guardrails and requires OS confirmation.",
-                        mode_name(current),
-                        mode_name(next_mode),
+                    title: say(locale, MessageKey::UiWidenRuleTitle, &[("title", &title)]),
+                    detail: say(
+                        locale,
+                        MessageKey::UiWidenRuleDetail,
+                        &[
+                            ("from", &mode_label(locale, current)),
+                            ("to", &mode_label(locale, next_mode)),
+                        ],
                     ),
-                    from_label: format!("{current:?}"),
-                    to_label: format!("{next_mode:?}"),
+                    from_label: mode_label(locale, current),
+                    to_label: mode_label(locale, next_mode),
+                    target_value: format!("{next_mode:?}"),
                     requires_step_up: true,
-                    time_lock_seconds: Some(5),
+                    time_lock_seconds: widening_time_lock_seconds(),
                 };
                 app.pending_widening = Some(proposal.clone());
                 app.settings.pending_widening = Some(proposal);
@@ -304,6 +340,7 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
         Intent::MarkUnreachable {
             reason,
             discovered_agents,
+            agent_scan,
         } => {
             let offline = build_offline_vm(
                 app.home.install_profile,
@@ -320,8 +357,10 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
             };
             app.connection_state = DaemonConnectionState::Offline;
             app.home.view_state = app.view_state;
+            app.home.agent_scan = agent_scan;
             app.home.status_detail = offline.home.status_detail.clone();
             app.home.summary_line = offline.home.summary_line;
+            app.home.agents_summary = offline.home.agents_summary;
             app.home.calls_summary = offline.home.calls_summary;
             app.home.tiles = offline.home.tiles;
             app.home.health_conditions = offline.home.health_conditions;
@@ -344,6 +383,47 @@ pub fn reduce(app: &mut AppVm, intent: Intent) -> Vec<Effect> {
     }
 }
 
+/// How long a weaker-protection change waits in the User profile (`endpoint.prompts`).
+fn widening_time_lock_seconds() -> Option<u64> {
+    embedded_limits()
+        .ok()
+        .map(|limits| limits.user_widening_timelock_s)
+}
+
+fn preset_label(locale: Locale, preset: RulePreset) -> String {
+    let key = match preset {
+        RulePreset::Recommended => MessageKey::UiPresetRecommended,
+        RulePreset::Stricter => MessageKey::UiPresetStricter,
+        RulePreset::WatchOnly => MessageKey::UiPresetWatchOnly,
+    };
+    say(locale, key, &[])
+}
+
+/// Moves every unlocked rule to Watch: one confirmation for each rule that widens, a plain change
+/// for the rest.
+fn watch_only_effects(app: &mut AppVm) -> Vec<Effect> {
+    app.rules.preset = Some(RulePreset::WatchOnly);
+    let mut effects = Vec::new();
+    for rule in &mut app.rules.rules {
+        if rule.locked || rule.mode == ModeLevel::Watch {
+            continue;
+        }
+        if rule.mode.is_widening(ModeLevel::Watch) {
+            effects.push(Effect::ConfirmWideningStepUp {
+                target_id: format!("rule:{}", rule.id),
+                target_value: "Watch".to_owned(),
+            });
+        } else {
+            rule.mode = ModeLevel::Watch;
+            effects.push(Effect::ApplyLocalRuleMode {
+                rule_id: rule.id.clone(),
+                mode: ModeLevel::Watch,
+            });
+        }
+    }
+    effects
+}
+
 /// Reconciles optimistic `AppVm` state transitions back to `previous` when an IPC or CLI side effect fails.
 pub fn rollback_failed_effect(app: &mut AppVm, effect: &Effect, previous: &AppVm) {
     match effect {
@@ -360,6 +440,7 @@ pub fn rollback_failed_effect(app: &mut AppVm, effect: &Effect, previous: &AppVm
             app.home.install_profile = previous.home.install_profile;
             app.settings.install_profile = previous.settings.install_profile;
             app.first_run.selected_profile = previous.first_run.selected_profile;
+            app.first_run.profile_picked = previous.first_run.profile_picked;
             app.first_run.steps = previous.first_run.steps.clone();
         }
         Effect::ConfirmWideningStepUp { .. } => {
@@ -389,7 +470,13 @@ mod tests {
     fn first_run_opens_with_three_of_six_steps_ticked() {
         let vm = AppVm::demo();
         assert_eq!(vm.first_run.steps.len(), 6);
-        assert_eq!(vm.first_run.steps.iter().filter(|s| s.done).count(), 3);
+        let done = vm
+            .first_run
+            .steps
+            .iter()
+            .filter(|s| s.state == SetupStepState::Done)
+            .count();
+        assert_eq!(done, 3);
     }
 
     #[test]
@@ -451,6 +538,39 @@ mod tests {
             }]
         );
         assert_eq!(vm.home.install_profile, InstallProfile::Protected);
+    }
+
+    #[test]
+    fn watch_only_confirms_each_widening_rule_by_its_real_mode() {
+        let mut vm = AppVm::demo();
+        vm.rules
+            .rules
+            .iter_mut()
+            .for_each(|rule| rule.locked = false);
+        let proposal = reduce(&mut vm, Intent::SelectRulePreset(RulePreset::WatchOnly));
+        assert!(!proposal.is_empty());
+        let confirmed = reduce(&mut vm, Intent::ConfirmWidening);
+        let widening: Vec<_> = vm
+            .rules
+            .rules
+            .iter()
+            .filter(|rule| rule.mode.is_widening(ModeLevel::Watch))
+            .collect();
+        let steps = confirmed
+            .iter()
+            .filter(|effect| matches!(effect, Effect::ConfirmWideningStepUp { .. }))
+            .count();
+        assert_eq!(steps, widening.len());
+        for effect in &confirmed {
+            if let Effect::ConfirmWideningStepUp {
+                target_id,
+                target_value,
+            } = effect
+            {
+                assert!(target_id.starts_with("rule:"));
+                assert_eq!(target_value, "Watch");
+            }
+        }
     }
 
     #[test]

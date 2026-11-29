@@ -1,18 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+mod approval_args;
+#[cfg(feature = "demo")]
 mod demo;
+mod message;
+mod present;
 mod reduce;
 pub mod sync;
 mod sync_project;
 mod types;
 
-pub use reduce::{reduce, rollback_failed_effect};
+pub use approval_args::{FREEZE_TARGET, RESUME_TARGET, kill_switch_approval_args};
+pub use message::{
+    MessageRef, detect_locale, fill, format_clock, format_duration, format_list, locale_from_tag,
+    say, set_active_locale, set_os_locale_tag,
+};
+pub use present::{
+    DegradedText, action_class_id, action_label, action_label_key, decision_code, degraded_text,
+    derive_preset, failure_text, grant_expiry_label, grant_scope_label, mode_label, offline_detail,
+    rule_effective_note, rule_target_label, rule_title_in, with_code,
+};
+pub use reduce::{WATCH_ONLY_PRESET_ID, reduce, rollback_failed_effect};
 pub use sync::{
     LiveAgentInput, LiveConditionInput, LiveGrantInput, LiveSyncInput, build_offline_vm,
     hydrate_from_live, resolve_agent_icon_key,
 };
-pub use sync_project::{LiveReceiptInput, NotificationCandidate, coalesce_notifications};
+pub use sync_project::{
+    LiveReceiptInput, NotificationCandidate, coalesce_notifications, local_day, pack_display_name,
+};
 pub use types::*;
 
 use grdr_strings::{Locale, MessageKey, lookup};
@@ -27,7 +43,7 @@ impl ViewState {
             Self::Partial => "Partial view",
             Self::Stale => "Stale bundle",
             Self::Lagging => "Audit lagging",
-            Self::Unreachable => "Daemon offline",
+            Self::Unreachable => "Service offline",
             Self::Unavailable => "Unavailable",
             Self::Error => "Error",
             Self::Degraded => "Degraded",
@@ -39,16 +55,16 @@ impl ViewState {
     pub fn banner_summary(self) -> Option<&'static str> {
         match self {
             Self::Ready => None,
-            Self::Loading => Some("Connecting to the local Guardrails daemon."),
-            Self::Empty => Some("Daemon connected. No agent calls recorded yet."),
-            Self::Partial => Some("Showing local discovery while daemon telemetry catches up."),
+            Self::Loading => Some("Connecting to the local protection service."),
+            Self::Empty => Some("Connected. No agent actions recorded yet."),
+            Self::Partial => Some("Showing local discovery while live data catches up."),
             Self::Stale => Some("Rules or update signatures are overdue for refresh."),
             Self::Lagging => Some("Local audit spool has pending backlog items."),
             Self::Unreachable => {
-                Some("Guardrails daemon is offline. Showing last known local state.")
+                Some("The protection service is offline. Showing the last known local state.")
             }
             Self::Unavailable => Some("This diagnostic view is not available on this host."),
-            Self::Error => Some("Unable to query daemon status. Run diagnostics."),
+            Self::Error => Some("Could not read the service status. Run diagnostics."),
             Self::Degraded => Some("Protection is degraded. Check health conditions."),
             Self::ReadOnlyAgent => Some("Viewing from an agent session. Changes are locked."),
         }
@@ -175,9 +191,11 @@ impl DeviceSurfaceState {
     pub fn label(self, locale: Locale) -> String {
         let key = match self {
             Self::Protected => MessageKey::ProfileProtectedStatus,
-            Self::RequestsOnly | Self::Degraded | Self::SafeMode | Self::Stale | Self::Snoozed => {
-                MessageKey::ProfileUserRequestsOnly
-            }
+            Self::RequestsOnly => MessageKey::ProfileUserRequestsOnly,
+            Self::Degraded => MessageKey::DegradedStatus,
+            Self::SafeMode => MessageKey::SafeModeStatus,
+            Self::Stale => MessageKey::StaleStatus,
+            Self::Snoozed => MessageKey::PausedStatus,
             Self::ScanOnly => MessageKey::ScanOnlyStatus,
         };
         lookup(locale, key)
@@ -222,8 +240,8 @@ impl AppVm {
     }
 
     #[must_use]
-    pub fn tray_vm(&self) -> TrayVm {
-        let surface_state = match self.settings.pause_state {
+    pub fn surface_state(&self) -> DeviceSurfaceState {
+        match self.settings.pause_state {
             PauseState::Paused => DeviceSurfaceState::Snoozed,
             _ => match self.home.view_state {
                 ViewState::Unreachable | ViewState::Unavailable | ViewState::Error => {
@@ -236,17 +254,36 @@ impl AppVm {
                     InstallProfile::User => DeviceSurfaceState::RequestsOnly,
                 },
             },
-        };
+        }
+    }
+
+    /// Headline key for a state that must not be shown as healthy, if the device is in one.
+    #[must_use]
+    pub fn limited_protection_headline(&self) -> Option<MessageKey> {
+        match self.surface_state() {
+            DeviceSurfaceState::Snoozed => Some(MessageKey::HomeHeadlinePaused),
+            DeviceSurfaceState::Degraded | DeviceSurfaceState::SafeMode => {
+                Some(MessageKey::HomeHeadlineDegraded)
+            }
+            DeviceSurfaceState::Stale => Some(MessageKey::HomeHeadlineStale),
+            DeviceSurfaceState::Protected
+            | DeviceSurfaceState::RequestsOnly
+            | DeviceSurfaceState::ScanOnly => None,
+        }
+    }
+
+    #[must_use]
+    pub fn tray_vm(&self) -> TrayVm {
+        let surface_state = self.surface_state();
         TrayVm {
             surface_state,
             pending_count: self.home.pending_approvals.len(),
             install_profile: self.home.install_profile,
             render_tier: self.preferences.render_tier,
-            status_line: self.home.summary_line.clone(),
+            status_line: self.home.agents_summary.clone(),
             pending_approvals: self.home.pending_approvals.clone(),
             recent_summary: self.home.calls_summary.clone(),
             privacy_summary: self.privacy.disclosure_header.clone(),
-            snooze_minutes: vec![15, 30, 60],
             health_conditions: self.home.health_conditions.clone(),
             pause_state: self.settings.pause_state,
         }

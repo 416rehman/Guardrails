@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_strings::{Locale, sanitize_untrusted_text};
+use grdr_strings::{MessageKey, sanitize_untrusted_text};
 use serde::{Deserialize, Serialize};
 
 use crate::sync_project::{
-    LiveReceiptInput, build_home_summary, build_home_tiles, build_setup_steps,
-    compute_boundary_pct, default_empty_velocity, default_privacy_vm, project_receipts,
+    LiveReceiptInput, SetupFacts, TileFacts, build_home_summary, build_home_tiles,
+    build_setup_steps, compute_boundary_pct, default_privacy_vm, empty_velocity, project_receipts,
 };
 use crate::{
-    ActiveGrantVm, ActivityVm, AgentStatusVm, AppVm, ControlMode, DaemonConnectionState,
-    FirstRunVm, HealthConditionVm, HomeVm, InstallProfile, OsKind, PagingStore, PauseState,
-    Preferences, RulePreset, RuleRowVm, RulesVm, Screen, SettingsVm, ViewState,
+    ActiveGrantVm, ActivityVm, AgentScanState, AgentStatusVm, AppVm, ControlMode,
+    DaemonConnectionState, FirstRunVm, HealthConditionVm, HomeVm, InstallProfile, OsKind,
+    PagingStore, PauseState, Preferences, RuleRowVm, RulesVm, Screen, SettingsVm, ViewState,
 };
+use crate::{degraded_text, derive_preset, detect_locale, offline_detail, say};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveAgentInput {
@@ -49,14 +50,20 @@ pub struct LiveSyncInput {
     pub install_profile: InstallProfile,
     pub device_os: OsKind,
     pub device_name: String,
-    pub daemon_version: String,
+    /// `None` while the daemon does not report a version.
+    pub daemon_version: Option<String>,
     pub organization_name: Option<String>,
     pub kill_switch_active: bool,
     pub daemon_degraded_reason: Option<String>,
-    pub stale_bundle: bool,
+    /// `None` while the daemon does not report whether its rules are stale.
+    pub stale_bundle: Option<bool>,
     pub spool_backlog: u64,
-    pub uptime_seconds: u64,
+    /// Receipts the daemon holds in total; `receipts` is only the newest window of them.
+    pub receipts_total: u64,
+    /// Most review clusters the screens keep (`endpoint.ui.desktop_cluster_cap`).
+    pub cluster_cap: usize,
     pub agents: Vec<LiveAgentInput>,
+    pub agent_scan: AgentScanState,
     pub receipts: Vec<LiveReceiptInput>,
     pub grants: Vec<LiveGrantInput>,
     pub rules: Vec<RuleRowVm>,
@@ -105,20 +112,26 @@ pub fn build_offline_vm(
     reason: Option<String>,
     agents: Vec<AgentStatusVm>,
 ) -> AppVm {
-    let locale = Locale::EnUs;
+    let locale = detect_locale();
+    let reason = reason
+        .map(|text| offline_detail(locale, &text))
+        .filter(|detail| !detail.is_empty());
     let agent_count = agents.len();
     let boundary_pct = compute_boundary_pct(&agents);
-    let summary_line = match view_state {
-        ViewState::Loading => "Connecting to the local Guardrails daemon.".to_owned(),
-        ViewState::Unreachable => {
-            if agent_count == 0 {
-                "Daemon offline. No local agents detected yet.".to_owned()
-            } else if agent_count == 1 {
-                "Daemon offline. 1 local agent detected via read-only scan.".to_owned()
-            } else {
-                format!("Daemon offline. {agent_count} local agents detected via read-only scan.")
-            }
-        }
+    let agent_scan = if view_state == ViewState::Loading {
+        AgentScanState::Scanning
+    } else {
+        AgentScanState::Complete
+    };
+    let summary_line = match (view_state, agent_count) {
+        (ViewState::Loading, _) => say(locale, MessageKey::UiSummaryConnecting, &[]),
+        (ViewState::Unreachable, 0) => say(locale, MessageKey::UiSummaryOfflineNone, &[]),
+        (ViewState::Unreachable, 1) => say(locale, MessageKey::UiSummaryOfflineOne, &[]),
+        (ViewState::Unreachable, count) => say(
+            locale,
+            MessageKey::UiSummaryOfflineMany,
+            &[("count", &count.to_string())],
+        ),
         _ => view_state
             .banner_summary()
             .unwrap_or("Local telemetry unavailable.")
@@ -136,7 +149,7 @@ pub fn build_offline_vm(
                 code: "daemon-unreachable".to_owned(),
                 severity: "warning".to_owned(),
                 summary: sanitize_untrusted_text(detail),
-                remediation: "Start the daemon or run diagnostics.".to_owned(),
+                remediation: "Start the protection service or run diagnostics.".to_owned(),
             }]
         })
         .unwrap_or_default();
@@ -151,29 +164,55 @@ pub fn build_offline_vm(
         first_run: FirstRunVm {
             view_state,
             status_detail: reason.clone(),
-            steps: build_setup_steps(&agents, install_profile, false, 0),
-            selected_profile: install_profile,
+            steps: build_setup_steps(
+                locale,
+                &SetupFacts {
+                    agents_found: agent_count,
+                    profile: install_profile,
+                    has_receipts: false,
+                    grant_count: 0,
+                    rules_reported: false,
+                },
+            ),
+            recommended_profile: InstallProfile::Protected,
+            selected_profile: InstallProfile::Protected,
+            profile_picked: false,
         },
         home: HomeVm {
             view_state,
+            agent_scan,
             status_detail: reason.as_deref().map(sanitize_untrusted_text),
             install_profile,
             device_os,
             device_name: sanitize_untrusted_text(&device_name),
             daemon_version: "offline".to_owned(),
+            agents_summary: summary_line.clone(),
             summary_line,
             boundary_pct,
             calls_total: 0,
-            calls_summary: if view_state == ViewState::Loading {
-                "Connecting to local daemon...".to_owned()
-            } else {
-                "Unavailable while daemon is unreachable".to_owned()
-            },
-            velocity_days: default_empty_velocity(),
+            calls_summary: say(
+                locale,
+                if view_state == ViewState::Loading {
+                    MessageKey::UiCallsConnecting
+                } else {
+                    MessageKey::UiCallsUnavailable
+                },
+                &[],
+            ),
+            velocity_days: empty_velocity(locale),
             health_conditions: conditions,
             pending_approvals: Vec::new(),
             agents,
-            tiles: build_home_tiles(view_state, boundary_pct, 0, 0),
+            tiles: build_home_tiles(
+                locale,
+                &TileFacts {
+                    view_state,
+                    agent_scan,
+                    boundary_pct,
+                    agents_seen: agent_count,
+                    active_packs: &[],
+                },
+            ),
         },
         activity: ActivityVm {
             view_state,
@@ -187,7 +226,7 @@ pub fn build_offline_vm(
         rules: RulesVm {
             view_state,
             status_detail: reason.clone(),
-            preset: RulePreset::Recommended,
+            preset: None,
             rules: Vec::new(),
             pending_widening_rule_id: None,
         },
@@ -213,10 +252,12 @@ pub fn hydrate_from_live(app: &mut AppVm, input: LiveSyncInput) {
         ViewState::ReadOnlyAgent
     } else if input.daemon_degraded_reason.is_some() {
         ViewState::Degraded
-    } else if input.stale_bundle {
+    } else if input.stale_bundle == Some(true) {
         ViewState::Stale
     } else if input.spool_backlog > 0 {
         ViewState::Lagging
+    } else if input.agent_scan == AgentScanState::Scanning {
+        ViewState::Partial
     } else if input.receipts.is_empty() && input.agents.is_empty() {
         ViewState::Empty
     } else if input.receipts.is_empty() {
@@ -255,24 +296,62 @@ pub fn hydrate_from_live(app: &mut AppVm, input: LiveSyncInput) {
         .collect();
 
     let (sessions, review_clusters, pending_approvals, velocity_days, ask_total, blocked_total) =
-        project_receipts(locale, &input.device_name, &input.receipts);
-    let calls_total = input.receipts.len() as u64;
+        project_receipts(
+            locale,
+            &input.device_name,
+            &input.receipts,
+            input.cluster_cap,
+            &input.rules,
+        );
+    let window = u64::try_from(input.receipts.len()).unwrap_or(u64::MAX);
+    let calls_total = input.receipts_total.max(window);
     let boundary_pct = compute_boundary_pct(&agents);
-    let summary_line = build_home_summary(
+    let agents_seen = agents.len();
+    let degraded = input
+        .daemon_degraded_reason
+        .as_deref()
+        .map(|reason| degraded_text(locale, reason));
+    let (summary_line, agents_summary) = build_home_summary(
+        locale,
         input.install_profile,
         input.kill_switch_active,
         &agents,
-        input.daemon_degraded_reason.as_deref(),
+        degraded.as_ref().map(|text| text.sentence.as_str()),
+        input.agent_scan,
     );
-    let sanitized_detail = input
-        .daemon_degraded_reason
-        .as_deref()
-        .map(sanitize_untrusted_text);
+    let sanitized_detail = degraded.as_ref().map(|text| text.detail.clone());
     let sanitized_org = input
         .organization_name
         .as_deref()
         .map(sanitize_untrusted_text);
-    let calls_summary = format!("{calls_total} total · {ask_total} ask · {blocked_total} blocked");
+    let (ask_text, blocked_text) = (ask_total.to_string(), blocked_total.to_string());
+    let calls_summary = if calls_total > window {
+        say(
+            locale,
+            MessageKey::UiCallsHeldWindow,
+            &[
+                ("window", &window.to_string()),
+                ("ask", &ask_text),
+                ("blocked", &blocked_text),
+            ],
+        )
+    } else {
+        say(
+            locale,
+            MessageKey::UiCallsHeld,
+            &[("ask", &ask_text), ("blocked", &blocked_text)],
+        )
+    };
+    let active_packs: Vec<String> = {
+        let mut ids: Vec<String> = input
+            .rules
+            .iter()
+            .map(|r| sanitize_untrusted_text(&r.pack_id))
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    };
 
     let conditions: Vec<HealthConditionVm> = input
         .conditions
@@ -291,25 +370,44 @@ pub fn hydrate_from_live(app: &mut AppVm, input: LiveSyncInput) {
     } else {
         DaemonConnectionState::Connected
     };
+    let picked = app.first_run.profile_picked && !app.agent_caller;
+    let selected_profile = if app.agent_caller {
+        input.install_profile
+    } else if picked {
+        app.first_run.selected_profile
+    } else {
+        InstallProfile::Protected
+    };
     app.first_run = FirstRunVm {
         view_state,
         status_detail: sanitized_detail.clone(),
         steps: build_setup_steps(
-            &agents,
-            input.install_profile,
-            !input.receipts.is_empty(),
-            input.grants.len(),
+            locale,
+            &SetupFacts {
+                agents_found: agents_seen,
+                profile: input.install_profile,
+                has_receipts: !input.receipts.is_empty(),
+                grant_count: input.grants.len(),
+                rules_reported: !input.rules.is_empty(),
+            },
         ),
-        selected_profile: input.install_profile,
+        recommended_profile: InstallProfile::Protected,
+        selected_profile,
+        profile_picked: picked,
     };
     app.home = HomeVm {
         view_state,
+        agent_scan: input.agent_scan,
         status_detail: sanitized_detail.clone(),
         install_profile: input.install_profile,
         device_os: input.device_os,
         device_name: sanitize_untrusted_text(&input.device_name),
-        daemon_version: sanitize_untrusted_text(&input.daemon_version),
+        daemon_version: input
+            .daemon_version
+            .as_deref()
+            .map_or_else(|| "unavailable".to_owned(), sanitize_untrusted_text),
         summary_line,
+        agents_summary,
         boundary_pct,
         calls_total,
         calls_summary,
@@ -317,7 +415,16 @@ pub fn hydrate_from_live(app: &mut AppVm, input: LiveSyncInput) {
         health_conditions: conditions,
         pending_approvals,
         agents,
-        tiles: build_home_tiles(view_state, boundary_pct, ask_total, blocked_total),
+        tiles: build_home_tiles(
+            locale,
+            &TileFacts {
+                view_state,
+                agent_scan: input.agent_scan,
+                boundary_pct,
+                agents_seen,
+                active_packs: &active_packs,
+            },
+        ),
     };
     let selected_id = app
         .activity
@@ -326,7 +433,7 @@ pub fn hydrate_from_live(app: &mut AppVm, input: LiveSyncInput) {
         .filter(|id| sessions.iter().any(|s| s.id == *id))
         .or_else(|| sessions.first().map(|s| s.id.clone()));
     app.activity = ActivityVm {
-        view_state: if sessions.is_empty() {
+        view_state: if sessions.is_empty() && view_state != ViewState::ReadOnlyAgent {
             ViewState::Empty
         } else {
             view_state
@@ -338,29 +445,28 @@ pub fn hydrate_from_live(app: &mut AppVm, input: LiveSyncInput) {
         inspected_receipt_ref: app.activity.inspected_receipt_ref.clone(),
         review_clusters,
     };
-    app.rules.view_state = if input.rules.is_empty() {
-        ViewState::Empty
+    app.rules.view_state = if input.rules.is_empty() && view_state != ViewState::ReadOnlyAgent {
+        ViewState::Unavailable
     } else {
         view_state
     };
     app.rules.status_detail = sanitized_detail.clone();
-    if !input.rules.is_empty() {
-        app.rules.rules = input
-            .rules
-            .into_iter()
-            .map(|r| RuleRowVm {
-                id: sanitize_untrusted_text(&r.id),
-                pack_id: sanitize_untrusted_text(&r.pack_id),
-                title: sanitize_untrusted_text(&r.title),
-                description: sanitize_untrusted_text(&r.description),
-                target_pattern: sanitize_untrusted_text(&r.target_pattern),
-                mode: r.mode,
-                floor_mode: r.floor_mode,
-                locked: r.locked,
-                effective_note: sanitize_untrusted_text(&r.effective_note),
-            })
-            .collect();
-    }
+    app.rules.preset = derive_preset(&input.rules);
+    app.rules.rules = input
+        .rules
+        .into_iter()
+        .map(|r| RuleRowVm {
+            id: sanitize_untrusted_text(&r.id),
+            pack_id: sanitize_untrusted_text(&r.pack_id),
+            title: sanitize_untrusted_text(&r.title),
+            description: sanitize_untrusted_text(&r.description),
+            target_pattern: sanitize_untrusted_text(&r.target_pattern),
+            mode: r.mode,
+            floor_mode: r.floor_mode,
+            locked: r.locked,
+            effective_note: sanitize_untrusted_text(&r.effective_note),
+        })
+        .collect();
     app.privacy = default_privacy_vm(
         locale,
         view_state,

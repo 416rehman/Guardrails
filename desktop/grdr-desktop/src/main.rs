@@ -9,80 +9,18 @@ mod ipc_decode;
 mod ipc_transport;
 mod kit;
 mod kit_widgets;
+#[cfg(feature = "dev-scenes")]
+mod scenes;
 mod screens;
 mod theme;
 mod viz;
 
-use grdr_ui_model::{
-    AppVm, InstallProfile, Intent, OsKind, Screen, ThemeChoice, ViewState, reduce,
-};
+use grdr_ui_model::{AppVm, Intent, Screen, ThemeChoice, ViewState};
 use kit::DesktopApp;
-use rune::{AppSpec, Cx, El, Tx, Waker, col, el, row, spacer, text};
 
-type SceneSpec = (&'static str, fn(&mut DesktopApp));
-
-const SCENES: &[SceneSpec] = &[
-    ("home-light", |s| {
-        s.vm = AppVm::demo();
-        s.vm.screen = Screen::Home;
-        s.vm.preferences.theme = ThemeChoice::Light;
-    }),
-    ("home-dark", |s| {
-        s.vm = AppVm::demo();
-        s.vm.screen = Screen::Home;
-        s.vm.preferences.theme = ThemeChoice::Dark;
-    }),
-    ("first-run", |s| {
-        s.vm = AppVm::demo();
-        s.vm.screen = Screen::FirstRun;
-        s.vm.preferences.theme = ThemeChoice::Light;
-    }),
-    ("activity", |s| {
-        s.vm = AppVm::demo();
-        s.vm.screen = Screen::MyActivity;
-        s.vm.preferences.theme = ThemeChoice::Light;
-    }),
-    ("why-card", |s| {
-        s.vm = AppVm::demo();
-        s.vm.screen = Screen::MyActivity;
-        s.vm.preferences.theme = ThemeChoice::Light;
-        s.vm.activity.inspected_receipt_ref = Some("8F2KQ-M41TZW".to_owned());
-    }),
-    ("rules", |s| {
-        s.vm = AppVm::demo();
-        s.vm.screen = Screen::Rules;
-        s.vm.preferences.theme = ThemeChoice::Light;
-    }),
-    ("privacy", |s| {
-        s.vm = AppVm::demo();
-        s.vm.screen = Screen::Privacy;
-        s.vm.preferences.theme = ThemeChoice::Light;
-    }),
-    ("settings", |s| {
-        s.vm = AppVm::demo();
-        s.vm.screen = Screen::Settings;
-        s.vm.preferences.theme = ThemeChoice::Light;
-    }),
-    ("home-unreachable", |s| {
-        s.vm = AppVm::unreachable(
-            InstallProfile::Protected,
-            OsKind::from_os_str(std::env::consts::OS),
-            "workstation-local".to_owned(),
-            "GRDR-IPC-0001: Local daemon pipe unavailable".to_owned(),
-            Vec::new(),
-        );
-        s.vm.screen = Screen::Home;
-        s.vm.preferences.theme = ThemeChoice::Light;
-    }),
-    ("settings-widening", |s| {
-        s.vm = AppVm::demo();
-        s.vm.screen = Screen::Settings;
-        let _ = reduce(
-            &mut s.vm,
-            Intent::SelectInstallProfile(InstallProfile::User),
-        );
-    }),
-];
+pub type SceneSpec = (&'static str, fn(&mut DesktopApp));
+use crate::theme::space;
+use rune::{AppSpec, Cx, El, Tx, Waker, col, el, row, text};
 
 fn parse_route_arg<I>(args: I) -> Option<Screen>
 where
@@ -118,8 +56,13 @@ fn init() -> DesktopApp {
     app
 }
 
+/// A fixture scene is on screen: the live poller stays off so the fixture is not replaced.
+fn scene_requested() -> bool {
+    cfg!(feature = "dev-scenes") && std::env::args().any(|arg| arg == "--scene")
+}
+
 fn setup(app: &mut DesktopApp, waker: Waker) {
-    if !rune::is_headless() {
+    if !rune::is_headless() && !scene_requested() {
         app.start_ipc(waker);
     }
 }
@@ -168,24 +111,41 @@ fn view_state_banner(vm: &AppVm, t: &theme::StudioTheme) -> Option<El> {
     let mut bar = row()
         .key("view-state-banner")
         .w_full()
-        .px(14.0)
-        .pt(8.0)
-        .pb(8.0)
+        .px(space::md())
+        .pt(space::sm())
+        .pb(space::sm())
         .radius(8.0)
         .center_y()
-        .gap(10.0)
+        .gap(space::sm())
         .fill(t.c.recessed)
         .border(1.0, t.c.border_subtle)
         .child(el().size(7.0, 7.0).radius(4.0).fill(dot_color))
-        .child(text(banner_text).font(t.caption).color(t.c.ink_primary));
+        .child(
+            text(banner_text)
+                .font(t.caption)
+                .color(t.c.ink_primary)
+                .wrap()
+                .grow(1.0),
+        );
 
-    if state.is_attention() {
-        bar = bar.child(spacer()).child(kit::secondary_button(
-            "banner-diag-btn",
-            "Run diagnostics",
-            t,
-            |s| s.dispatch(Intent::TriggerDiagnostics),
-        ));
+    if state.is_attention() && vm.screen != Screen::Settings {
+        let diagnostics = kit::secondary_button("banner-diag-btn", "Run diagnostics", t, |s| {
+            s.dispatch(Intent::TriggerDiagnostics);
+        });
+        let mut actions = row().gap(space::sm()).child(diagnostics);
+        if state == ViewState::ReadOnlyAgent {
+            actions = actions.child(kit::secondary_button(
+                "banner-web-btn",
+                "Open web console",
+                t,
+                |s| {
+                    s.dispatch(Intent::OpenWebConsole {
+                        route: "home".to_owned(),
+                    });
+                },
+            ));
+        }
+        bar = bar.child(actions);
     }
     Some(bar)
 }
@@ -206,11 +166,11 @@ fn view(app: &DesktopApp, _cx: &mut Cx<DesktopApp>) -> El {
         .key("content-area")
         .w_full()
         .h_full()
-        .pt(32.0)
-        .pb(32.0)
-        .pl(44.0)
-        .pr(44.0)
-        .gap(18.0);
+        .pt(space::lg())
+        .pb(space::lg())
+        .pl(space::lg())
+        .pr(space::lg())
+        .gap(space::md());
 
     if let Some(banner) = view_state_banner(&app.vm, &t) {
         content = content.child(banner);
@@ -221,13 +181,19 @@ fn view(app: &DesktopApp, _cx: &mut Cx<DesktopApp>) -> El {
             row()
                 .key("notice-banner")
                 .w_full()
-                .px(14.0)
-                .pt(10.0)
-                .pb(10.0)
+                .px(space::md())
+                .pt(space::sm())
+                .pb(space::sm())
                 .radius(8.0)
                 .fill(t.c.accent_soft)
                 .border(1.0, t.c.accent)
-                .child(text(notice).font(t.caption).color(t.c.ink_primary)),
+                .child(
+                    text(notice)
+                        .font(t.caption)
+                        .color(t.c.ink_primary)
+                        .wrap()
+                        .grow(1.0),
+                ),
         );
     }
 
@@ -285,18 +251,35 @@ fn view(app: &DesktopApp, _cx: &mut Cx<DesktopApp>) -> El {
     )
 }
 
+#[cfg(feature = "dev-scenes")]
+fn dev_scenes() -> &'static [SceneSpec] {
+    scenes::SCENES
+}
+
+#[cfg(not(feature = "dev-scenes"))]
+fn dev_scenes() -> &'static [SceneSpec] {
+    &[]
+}
+
+/// The smallest window the layout holds without clipping.
+const MIN_WINDOW_SIZE: (f32, f32) = (960.0, 640.0);
+
 fn main() {
+    #[cfg(windows)]
+    grdr_ui_model::set_os_locale_tag(grdr_peer_os::windows_user_locale_tag());
     rune::run(AppSpec {
-        scenes: SCENES,
+        scenes: dev_scenes(),
         setup: Some(setup),
         poll: Some(poll),
-        ..AppSpec::new("Guardrails ADR", (1240.0, 820.0), init, view)
+        min_size: Some(MIN_WINDOW_SIZE),
+        ..AppSpec::new(grdr_strings::BRAND_NAME, (1240.0, 820.0), init, view)
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use grdr_ui_model::InstallProfile;
     use rune::{Env, Runtime};
 
     #[test]
@@ -319,9 +302,10 @@ mod tests {
         assert_eq!(app.vm.view_state, expected_state);
     }
 
+    #[cfg(feature = "dev-scenes")]
     #[test]
     fn every_screen_builds_and_renders_cleanly_on_both_themes() {
-        for (name, setup_scene) in SCENES {
+        for (name, setup_scene) in scenes::SCENES {
             let mut app = init();
             setup_scene(&mut app);
             let dark = matches!(app.vm.preferences.theme, ThemeChoice::Dark);

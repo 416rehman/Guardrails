@@ -729,8 +729,8 @@ mod tests {
 
     #[test]
     fn negative_tests_cover_strictest_merge_version_range_suspicious_cap_and_corrupt_fuse() {
-        let shipped = include_str!("../../../packs/intel/sample-intel-pack.json");
-        let pack = validate_intel_pack_json(shipped).expect("valid shipped pack");
+        let fixture = include_str!("../tests/fixtures/sample-intel-pack.json");
+        let pack = validate_intel_pack_json(fixture).expect("valid fixture pack");
         let idx = IntelIndex::from_pack(&pack).expect("index");
         let mut breaker = IntelCircuitBreaker::default();
 
@@ -1005,14 +1005,14 @@ mod tests {
             ReputationVerdict::Suspicious(m) if m.effective_mode == Mode::Ask
         ));
 
-        // Shipped pack unversioned PURL lookup never silently returns Unrated.
-        let shipped =
-            validate_intel_pack_json(include_str!("../../../packs/intel/sample-intel-pack.json"))
-                .expect("shipped pack");
-        let shipped_idx = IntelIndex::from_pack(&shipped).expect("shipped index");
+        // Fixture pack unversioned PURL lookup never silently returns Unrated.
+        let fixture =
+            validate_intel_pack_json(include_str!("../tests/fixtures/sample-intel-pack.json"))
+                .expect("fixture pack");
+        let fixture_idx = IntelIndex::from_pack(&fixture).expect("fixture index");
         let mut sb = IntelCircuitBreaker::default();
         assert!(!matches!(
-            shipped_idx.lookup(
+            fixture_idx.lookup(
                 ObservableKind::PackagePurl,
                 "pkg:npm/guardrails-fake-helper",
                 "dev-s",
@@ -1293,15 +1293,15 @@ mod tests {
             IntelRecord, MethodFamily, ReviewState,
         };
 
-        // 1. Shipped sample-intel-pack.json (includes PackagePurl + Ghsa) roundtrips through IntelIndex.
-        let shipped =
-            validate_intel_pack_json(include_str!("../../../packs/intel/sample-intel-pack.json"))
-                .expect("shipped pack valid");
-        let shipped_idx = IntelIndex::from_pack(&shipped).expect("shipped index");
-        let shipped_rt_json = serde_json::to_string(&shipped_idx).expect("serialize shipped index");
-        let shipped_rt: IntelIndex =
-            serde_json::from_str(&shipped_rt_json).expect("deserialize shipped index");
-        assert_eq!(shipped_rt, shipped_idx);
+        // 1. Fixture sample-intel-pack.json (includes PackagePurl + Ghsa) roundtrips through IntelIndex.
+        let fixture =
+            validate_intel_pack_json(include_str!("../tests/fixtures/sample-intel-pack.json"))
+                .expect("fixture pack valid");
+        let fixture_idx = IntelIndex::from_pack(&fixture).expect("fixture index");
+        let fixture_rt_json = serde_json::to_string(&fixture_idx).expect("serialize fixture index");
+        let fixture_rt: IntelIndex =
+            serde_json::from_str(&fixture_rt_json).expect("deserialize fixture index");
+        assert_eq!(fixture_rt, fixture_idx);
 
         // 2. Pack with Cve + Ghsa + benign non-SemVer pinned PURL roundtrips and matches strictly.
         let r5_pack_json = serde_json::json!({

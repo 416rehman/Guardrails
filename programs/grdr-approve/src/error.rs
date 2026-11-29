@@ -12,4 +12,6 @@ pub enum ApproveError {
     StepUpFailed(String),
     #[error("GRDR-APRV-0003: daemon IPC or grant issuance failed: {0}")]
     DaemonIpc(String),
+    #[error("GRDR-APRV-0004: not available on this device: {0}")]
+    Unavailable(String),
 }

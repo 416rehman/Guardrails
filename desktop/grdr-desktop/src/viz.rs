@@ -7,7 +7,7 @@ use rune::{
 
 use crate::icons;
 use crate::kit::legend_dot;
-use crate::theme::StudioTheme;
+use crate::theme::{StudioTheme, space};
 
 fn arc_points(
     cx: f32,
@@ -65,14 +65,25 @@ pub fn attention_card(key: &str, radius: f32, t: &StudioTheme, body: El) -> El {
         .child(body)
 }
 
+/// What the coverage ring may claim: a figure only once the agent scan has finished.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoverageView {
+    Unavailable,
+    Checking,
+    /// Agents exist but none has proven a hook or sandbox: no percentage is claimed.
+    Unverified,
+    Live,
+}
+
 #[must_use]
 pub fn coverage_visual(
     pct: u8,
     boundary_count: usize,
     total: usize,
-    live_available: bool,
+    view: CoverageView,
     t: &StudioTheme,
 ) -> El {
+    let live_available = view == CoverageView::Live;
     let clamped = if live_available {
         f32::from(pct.min(100)) / 100.0
     } else {
@@ -117,13 +128,20 @@ pub fn coverage_visual(
         line_height: 24.0,
         ..t.display_headline
     };
+    let center_font = if live_available { pct_style } else { t.caption };
     let center_label = if live_available {
         format!("{pct}%")
+    } else if view == CoverageView::Unverified {
+        "Not verified".to_owned()
     } else {
         "\u{2014}".to_owned()
     };
     let sub_label = if live_available {
         format!("{boundary_count} of {total} sandboxed")
+    } else if view == CoverageView::Checking {
+        "Checking".to_owned()
+    } else if view == CoverageView::Unverified {
+        format!("{total} agents found")
     } else {
         "Live status unavailable".to_owned()
     };
@@ -136,17 +154,17 @@ pub fn coverage_visual(
             col()
                 .pin(Some(0.0), Some(32.0), Some(0.0), None)
                 .items_center()
-                .gap(2.0)
-                .child(text(center_label).font(pct_style).color(t.c.ink_primary))
-                .child(text("Boundary").font(t.caption).color(t.c.ink_muted)),
+                .gap(space::xs())
+                .child(text(center_label).font(center_font).color(t.c.ink_primary)),
         );
 
     let inner = col()
         .w_full()
-        .padding(16.0)
-        .gap(6.0)
+        .padding(space::md())
+        .gap(space::sm())
         .items_center()
         .child(dial_stage)
+        .child(text("Assurance level").font(t.caption).color(t.c.ink_muted))
         .child(text(sub_label).font(t.caption).color(t.c.ink_secondary));
 
     el().key("coverage-dial-card")
@@ -202,7 +220,7 @@ pub fn velocity_sparkline(
             )
     };
 
-    let mut cols = row().w_full().h(102.0).gap(10.0).items_end();
+    let mut cols = row().w_full().h(102.0).gap(space::sm()).items_end();
     for &(day, allowed, ask, block) in bars {
         let h_allow = if allowed > 0 {
             ((allowed as f32 / max_total) * scale_h).max(4.0)
@@ -220,46 +238,58 @@ pub fn velocity_sparkline(
             0.0
         };
 
-        let mut stack = col().w(18.0).h(78.0).gap(1.0).justify_end().items_center();
+        let mut stack = col()
+            .w(18.0)
+            .h(78.0)
+            .gap(space::xs())
+            .justify_end()
+            .items_center();
 
         if h_block > 0.0 {
             stack = stack.child(
                 el().w(16.0)
                     .h(h_block)
-                    .radius(2.5)
+                    .radius(2.0)
                     .fill(t.c.viz_block_start),
             );
         }
         if h_ask > 0.0 {
-            stack = stack.child(el().w(16.0).h(h_ask).radius(2.5).fill(t.c.viz_ask_start));
+            stack = stack.child(el().w(16.0).h(h_ask).radius(2.0).fill(t.c.viz_ask_start));
         }
         if h_allow > 0.0 {
-            stack = stack.child(el().w(16.0).h(h_allow).radius(2.5).fill(t.c.viz_allow_end));
+            stack = stack.child(el().w(16.0).h(h_allow).radius(2.0).fill(t.c.viz_allow_end));
         }
 
         cols = cols.child(
             col()
                 .grow(1.0)
-                .gap(6.0)
+                .gap(space::sm())
                 .items_center()
                 .child(stack)
                 .child(text(day).font(t.caption).color(t.c.ink_muted)),
         );
     }
 
-    let plot = el()
-        .w_full()
-        .child(
-            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(20.0))
-                .child(canvas(overlay).w_full().h_full()),
+    let plot = if live_available && total_all == 0 {
+        el().w_full().padding(space::md()).child(
+            text("No actions to chart yet")
+                .font(t.body)
+                .color(t.c.ink_secondary),
         )
-        .child(cols);
+    } else {
+        el().w_full()
+            .child(
+                el().pin(Some(0.0), Some(0.0), Some(0.0), Some(20.0))
+                    .child(canvas(overlay).w_full().h_full()),
+            )
+            .child(cols)
+    };
 
     let header_row = if live_available {
         row()
             .w_full()
             .center_y()
-            .gap(10.0)
+            .gap(space::sm())
             .child(icon(&icons::ACTIVITY, 14.0).color(t.c.ink_muted))
             .child(
                 text(format!("7-day decision velocity ({total_all})"))
@@ -291,7 +321,7 @@ pub fn velocity_sparkline(
         row()
             .w_full()
             .center_y()
-            .gap(10.0)
+            .gap(space::sm())
             .child(icon(&icons::ACTIVITY, 14.0).color(t.c.ink_muted))
             .child(
                 text("7-day decision velocity (\u{2014})")
@@ -299,13 +329,13 @@ pub fn velocity_sparkline(
                     .color(t.c.ink_primary),
             )
             .child(
-                text("Live daemon unavailable")
+                text("Counts unavailable")
                     .font(t.caption)
                     .color(t.c.ink_muted),
             )
             .child(spacer())
             .child(
-                text("No live velocity while daemon is offline")
+                text("Not counted while the service is offline or its sensors are reduced")
                     .font(t.caption)
                     .color(t.c.ink_muted),
             )
@@ -313,8 +343,8 @@ pub fn velocity_sparkline(
 
     let inner = col()
         .w_full()
-        .padding(16.0)
-        .gap(12.0)
+        .padding(space::md())
+        .gap(space::md())
         .child(header_row)
         .child(plot);
 
@@ -332,15 +362,15 @@ pub fn flow_stage_node(
     col()
         .grow(1.0)
         .h_full()
-        .padding(14.0)
+        .padding(space::md())
         .continuous_corners()
         .radius(10.0)
         .fill(t.c.canvas)
         .border(1.0, t.c.border_subtle)
-        .gap(6.0)
+        .gap(space::sm())
         .child(
             row()
-                .gap(8.0)
+                .gap(space::sm())
                 .center_y()
                 .child(icon(glyph, 14.0).color(accent))
                 .child(text(title).font(t.body_strong).color(t.c.ink_primary)),

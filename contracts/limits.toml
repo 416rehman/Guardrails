@@ -49,12 +49,28 @@ arm_default_ms = 1000
 arm_irreversible_ms = 2000
 user_widening_timelock_s = 600
 block_toast_cooldown_s = 600
+step_up_timeout_s = 120
+dialog_call_preview_max_chars = 512
+dialog_short_max_chars = 96
+dialog_medium_max_chars = 200
+dialog_long_max_chars = 400
+dialog_reference_chars = 12
+once_grant_ttl_s = 600
 
 [endpoint.ui]
 tray_poll_min_s = 5
 tray_poll_max_s = 30
 desktop_poll_connected_ms = 2500
 desktop_poll_max_backoff_ms = 30000
+tray_snooze_short_min = 15
+tray_snooze_medium_min = 30
+tray_snooze_long_min = 60
+tray_max_pending_menu_items = 3
+tray_host_timer_ms = 150
+tray_menu_wrap_px = 360
+desktop_receipt_fetch_limit = 64
+desktop_cluster_cap = 25
+desktop_chip_max_chars = 84
 
 [packs]
 essentials_max_kb = 512
@@ -131,6 +147,8 @@ agg_30d_high_s = 60
 hunt_bg_threshold_gb = 50
 wal_bytes_per_event_max = 1536
 archive_lag_p99_s = 120
+row_group_max_rows = 131072
+segment_max_bytes = 67108864
 
 [server.relational]
 transaction_life_ms = 5000
@@ -158,6 +176,18 @@ clock_skew_http_warn_s = 2
 clock_skew_http_fail_s = 60
 disk_headroom_min_pct = 30
 synthetic_alarm_max_age_days = 7
+tcp_probe_timeout_ms = 1500
+tls_connect_timeout_ms = 1500
+tls_read_timeout_ms = 1500
+nats_banner_read_timeout_ms = 250
+pg_wire_timeout_ms = 1500
+probe_http_timeout_s = 3
+max_pg_wire_frame_bytes = 65536
+max_pg_frames = 64
+max_ca_chain_depth = 8
+max_s3_response_bytes = 65536
+max_cert_pem_bytes = 2097152
+max_drill_marker_bytes = 65536
 
 [server.enrolment]
 default_rate_per_hour = 6000
@@ -170,6 +200,20 @@ settings_apply_timeout_s = 30
 rto_relational_minutes = 5
 rto_events_hours = 4
 rollback_circuit_breaker_pct = 15
+
+[server.outbox]
+max_destinations_file_bytes = 262144
+secret_recheck_secs = 30
+quiet_hours_recheck_secs = 300
+breaker_failure_threshold = 3
+breaker_open_cooldown_secs = 60
+breaker_half_open_success_threshold = 1
+dead_letter_retention_days = 30
+worker_interval_ms = 1500
+claim_lease_ms = 30000
+store_busy_timeout_ms = 5000
+queue_max_items = 10000
+queue_max_cursors = 10000
 
 [endpoint.linux_sensor]
 catalogue_file_max_bytes = 1048576
@@ -184,6 +228,22 @@ floor_pubkey_max_bytes = 512
 seccomp_denied_rules_max = 64
 default_memory_limit_bytes = 2147483648
 default_cgroup_pids_max = 256
+
+[endpoint.proxy_mitm]
+body_read_deadline_s = 60
+body_read_idle_s = 15
+blocking_slots = 8
+session_budget_pct = 55
+response_delivery_deadline_s = 60
+upstream_request_deadline_s = 60
+delivery_slice_kib = 64
+body_budget_mib = 64
+h2_max_concurrent_streams = 32
+h2_stream_window_kib = 256
+h2_connection_window_kib = 1024
+stream_channel_frames = 8
+max_tunnels = 256
+max_tunnels_per_session = 32
 
 [broker]
 max_worker_threads = 8

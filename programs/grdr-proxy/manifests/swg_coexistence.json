@@ -50,12 +50,39 @@
     "pinned_updater",
     "certificate_transparency"
   ],
+  "caller_program_rules": [
+    { "pattern": "chrome", "match_mode": "exact", "caller_class": "browser_managed" },
+    { "pattern": "chromium", "match_mode": "exact", "caller_class": "browser_managed" },
+    { "pattern": "firefox", "match_mode": "exact", "caller_class": "browser_managed" },
+    { "pattern": "safari", "match_mode": "exact", "caller_class": "browser_managed" },
+    { "pattern": "msedge", "match_mode": "exact", "caller_class": "browser_managed" },
+    { "pattern": "brave", "match_mode": "exact", "caller_class": "browser_managed" },
+    { "pattern": "arc", "match_mode": "exact", "caller_class": "browser_managed" },
+    { "pattern": "grdr-updater", "match_mode": "exact", "caller_class": "pinned_updater" },
+    { "pattern": "softwareupdate", "match_mode": "exact", "caller_class": "pinned_updater" },
+    { "pattern": "softwareupdated", "match_mode": "exact", "caller_class": "pinned_updater" },
+    { "pattern": "googleupdate", "match_mode": "exact", "caller_class": "pinned_updater" },
+    { "pattern": "omahaupdate", "match_mode": "exact", "caller_class": "pinned_updater" },
+    { "pattern": "sparkle", "match_mode": "exact", "caller_class": "pinned_updater" }
+  ],
+  "ech_policy": {
+    "protected": "reject_when_mitm_required",
+    "default": "passthrough_on_ech"
+  },
   "intercept_eligible_hosts": [
     { "host_suffix": "api.anthropic.com", "provider_family": "anthropic_messages", "route_kind": "llm" },
     { "host_suffix": "api.openai.com", "provider_family": "openai_chat", "route_kind": "llm" },
     { "host_suffix": "generativelanguage.googleapis.com", "provider_family": "google_gemini", "route_kind": "llm" },
-    { "host_suffix": "amazonaws.com", "provider_family": "aws_bedrock", "route_kind": "llm" },
+    { "host_suffix": "bedrock-runtime.{region}.amazonaws.com", "regions": ["us-east-1", "us-east-2", "us-west-1", "us-west-2", "us-gov-east-1", "us-gov-west-1", "ca-central-1", "ca-west-1", "sa-east-1", "eu-central-1", "eu-central-2", "eu-north-1", "eu-south-1", "eu-south-2", "eu-west-1", "eu-west-2", "eu-west-3", "il-central-1", "me-central-1", "me-south-1", "af-south-1", "ap-east-1", "ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-south-2", "ap-southeast-1", "ap-southeast-2", "ap-southeast-3", "ap-southeast-4", "ap-southeast-5"], "provider_family": "aws_bedrock", "route_kind": "llm" },
+    { "host_suffix": "bedrock-agent-runtime.{region}.amazonaws.com", "regions": ["us-east-1", "us-east-2", "us-west-1", "us-west-2", "us-gov-east-1", "us-gov-west-1", "ca-central-1", "ca-west-1", "sa-east-1", "eu-central-1", "eu-central-2", "eu-north-1", "eu-south-1", "eu-south-2", "eu-west-1", "eu-west-2", "eu-west-3", "il-central-1", "me-central-1", "me-south-1", "af-south-1", "ap-east-1", "ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-south-2", "ap-southeast-1", "ap-southeast-2", "ap-southeast-3", "ap-southeast-4", "ap-southeast-5"], "provider_family": "aws_bedrock", "route_kind": "llm" },
     { "host_suffix": "api.github.com", "provider_family": "generic_http", "route_kind": "mcp_or_api" }
+  ],
+  "trust_bundle_env_vars": [
+    "SSL_CERT_FILE",
+    "NODE_EXTRA_CA_CERTS",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "DENO_CERT"
   ],
   "bypass_pinned_hosts": [
     "apple.com",

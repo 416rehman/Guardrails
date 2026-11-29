@@ -6,9 +6,12 @@ use std::collections::BTreeMap;
 use std::process::Command;
 
 use grdr_os_clock::{Clock, SystemClock};
-use grdr_strings::{BRAND_SHORT_NAME, Locale};
-use grdr_ui_model::{NotificationKind, NotificationVm, PauseState, RenderTier, TrayVm};
-use grdr_wire::limits::embedded_limits;
+use grdr_strings::{Locale, MessageKey};
+use grdr_ui_model::{
+    MessageRef, NotificationKind, NotificationVm, PauseState, RenderTier, TrayVm, detect_locale,
+    kill_switch_approval_args, say,
+};
+use grdr_wire::limits::{EmbeddedLimits, embedded_limits};
 use grdr_wire::messages::LocalCommandKind;
 use grdr_wire::peer_auth::Profile;
 use serde::{Deserialize, Serialize};
@@ -17,13 +20,11 @@ use crate::ipc::TrayError;
 use crate::ipc_transport::send_local_command;
 use crate::shell_os::{dispatch_os_notification, resolve_sibling_binary};
 
+#[cfg(feature = "dev")]
+pub use crate::shell_os::render_tray_preview_png;
 pub use crate::shell_os::{
     autostart_spec, autostart_spec_for_platform, escape_desktop_exec, escape_plist_xml,
-    render_tray_preview_png,
 };
-
-pub const MAX_PENDING_MENU_ITEMS: usize = 3;
-pub const MAX_SNOOZE_MINUTES: u16 = 60;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -34,7 +35,7 @@ pub enum TrayAction {
     OpenActivity,
     OpenPrivacy,
     SnoozeApprovals { minutes: u16 },
-    PauseProtectionStepUp,
+    KillSwitchStepUp { resume: bool },
     RunDiagnostics,
     CheckHealth,
     QuitTray,
@@ -44,6 +45,7 @@ pub enum TrayAction {
 pub struct TrayMenuEntry {
     pub id: String,
     pub label: String,
+    pub label_ref: MessageRef,
     pub enabled: bool,
     pub action: TrayAction,
 }
@@ -55,8 +57,9 @@ pub struct AutostartSpec {
     pub payload: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct NotificationBudgetTracker {
+    cooldown_s: i64,
     last_sent_at: BTreeMap<String, i64>,
 }
 
@@ -74,6 +77,10 @@ pub struct NativeOsTrayShell {
     snoozed_until_epoch_s: Option<i64>,
     last_health_status: Option<String>,
     should_quit: bool,
+    #[cfg(windows)]
+    host: Option<crate::tray_host::TrayHost>,
+    #[cfg(windows)]
+    native_icon: bool,
 }
 
 #[derive(Default)]
@@ -100,7 +107,34 @@ impl NativeOsTrayShell {
             snoozed_until_epoch_s: None,
             last_health_status: None,
             should_quit: false,
+            #[cfg(windows)]
+            host: None,
+            #[cfg(windows)]
+            native_icon: false,
         }
+    }
+
+    /// Shows a persistent icon in the notification area (long-running watch mode only).
+    pub fn enable_native_icon(&mut self) {
+        #[cfg(windows)]
+        {
+            self.native_icon = true;
+        }
+    }
+
+    /// Waits up to `wait` for a menu click and returns its action; sleeps where no native icon exists.
+    pub fn wait_for_action(&mut self, wait: std::time::Duration) -> Option<TrayAction> {
+        #[cfg(windows)]
+        if let Some(host) = &self.host {
+            let id = host.next_click(wait)?;
+            return self
+                .last_menu
+                .iter()
+                .find(|entry| entry.id == id && entry.enabled)
+                .map(|entry| entry.action.clone());
+        }
+        std::thread::sleep(wait);
+        None
     }
 
     #[must_use]
@@ -121,24 +155,21 @@ impl NativeOsTrayShell {
 }
 
 impl NotificationBudgetTracker {
+    /// `cooldown_s` is `endpoint.prompts.block_toast_cooldown_s` from `contracts/limits.toml`.
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(cooldown_s: u64) -> Self {
+        Self {
+            cooldown_s: i64::try_from(cooldown_s).unwrap_or(i64::MAX),
+            last_sent_at: BTreeMap::new(),
+        }
     }
 
-    /// Suppresses duplicate block toasts using the cooldown window from `contracts/limits.toml`.
+    /// Suppresses repeats of one coalesce key inside the cooldown window.
     pub fn filter_due(&mut self, notices: Vec<NotificationVm>, now_s: i64) -> Vec<NotificationVm> {
-        let block_cooldown = embedded_limits().map_or(300, |l| {
-            i64::try_from(l.block_toast_cooldown_s).unwrap_or(300)
-        });
         let mut out = Vec::new();
         for item in notices {
-            let cooldown = match item.kind {
-                NotificationKind::ActionBlocked => block_cooldown,
-                NotificationKind::ApprovalWaiting | NotificationKind::DaemonHealth => 60,
-            };
             if let Some(prev) = self.last_sent_at.get(&item.coalesce_key)
-                && now_s.saturating_sub(*prev) < cooldown
+                && now_s.saturating_sub(*prev) < self.cooldown_s
             {
                 continue;
             }
@@ -169,11 +200,14 @@ impl TrayShell for RecordingTrayShell {
 impl TrayShell for NativeOsTrayShell {
     fn sync_tray(&mut self, tray: &TrayVm, menu: &[TrayMenuEntry]) -> Result<(), TrayError> {
         self.last_menu = menu.to_vec();
-        self.last_surface_summary = Some(format!(
-            "{}: {} ({} pending)",
-            tray.surface_state.label(Locale::EnUs),
-            tray.status_line,
-            tray.pending_count
+        let locale = detect_locale();
+        self.last_surface_summary = Some(say(
+            locale,
+            MessageKey::TrayMenuStatus,
+            &[
+                ("state", &tray.surface_state.label(locale)),
+                ("summary", &tray.status_line),
+            ],
         ));
         let now_s = current_wall_epoch_s();
         if self
@@ -181,6 +215,19 @@ impl TrayShell for NativeOsTrayShell {
             .is_some_and(|until| until <= now_s)
         {
             self.snoozed_until_epoch_s = None;
+        }
+        #[cfg(windows)]
+        {
+            if !self.native_icon {
+                return Ok(());
+            }
+            let tooltip = self.last_surface_summary.clone().unwrap_or_default();
+            if self.host.is_none() {
+                self.host = Some(crate::tray_host::TrayHost::start(&tooltip)?);
+            }
+            if let Some(host) = self.host.as_mut() {
+                host.update(tray.surface_state, &tooltip, menu, menu_divider_after)?;
+            }
         }
         Ok(())
     }
@@ -199,7 +246,7 @@ impl TrayShell for NativeOsTrayShell {
                 validate_cli_identifier("receipt", receipt_id)?;
                 let bin = resolve_sibling_binary("grdr-approve", self.profile)?;
                 let mut cmd = Command::new(bin);
-                cmd.args(["--receipt", receipt_id]);
+                cmd.args(["--locale", detect_locale().code(), "--receipt", receipt_id]);
                 spawn_checked(&mut cmd, "grdr-approve")
             }
             TrayAction::OpenMainUi { route } => {
@@ -235,10 +282,10 @@ impl TrayShell for NativeOsTrayShell {
                 },
                 tier,
             ),
-            TrayAction::PauseProtectionStepUp => {
+            TrayAction::KillSwitchStepUp { resume } => {
                 let bin = resolve_sibling_binary("grdr-approve", self.profile)?;
                 let mut cmd = Command::new(bin);
-                cmd.args(build_pause_step_up_args());
+                cmd.args(kill_switch_approval_args(detect_locale(), *resume));
                 spawn_checked(&mut cmd, "grdr-approve")
             }
             TrayAction::RunDiagnostics => {
@@ -248,9 +295,10 @@ impl TrayShell for NativeOsTrayShell {
                 spawn_checked(&mut cmd, "grdr diagnostics")
             }
             TrayAction::SnoozeApprovals { minutes } => {
-                if *minutes == 0 || *minutes > MAX_SNOOZE_MINUTES {
+                let max_snooze = max_snooze_minutes(&tray_limits()?);
+                if *minutes == 0 || *minutes > max_snooze {
                     return Err(TrayError::InvalidDeepLink(format!(
-                        "invalid snooze window {minutes}m (expected 1..={MAX_SNOOZE_MINUTES})"
+                        "invalid snooze window {minutes}m (expected 1..={max_snooze})"
                     )));
                 }
                 let secs = i64::from(*minutes).saturating_mul(60);
@@ -284,20 +332,6 @@ impl TrayShell for NativeOsTrayShell {
     }
 }
 
-#[must_use]
-pub fn build_pause_step_up_args() -> [&'static str; 8] {
-    [
-        "--kind",
-        "confirm-widening",
-        "--rule-id",
-        "device.kill_switch",
-        "--canonical-call",
-        "Pause local endpoint protection",
-        "--why",
-        "Pause local endpoint protection via tray",
-    ]
-}
-
 fn validate_cli_identifier(label: &str, raw: &str) -> Result<(), TrayError> {
     if raw.trim().is_empty()
         || raw.trim() != raw
@@ -327,85 +361,185 @@ fn spawn_checked(cmd: &mut Command, binary_label: &str) -> Result<(), TrayError>
     Ok(())
 }
 
-/// Builds the tray menu in canonical order (`design/28` section 7).
-#[must_use]
-pub fn build_tray_menu(tray: &TrayVm, locale: Locale, agent_caller: bool) -> Vec<TrayMenuEntry> {
-    let brand_short = BRAND_SHORT_NAME;
-    let mut entries = vec![TrayMenuEntry {
-        id: "status".to_owned(),
-        label: format!("{}: {}", tray.surface_state.label(locale), tray.status_line),
-        enabled: false,
-        action: TrayAction::StatusBanner,
-    }];
+fn tray_limits() -> Result<EmbeddedLimits, TrayError> {
+    embedded_limits().map_err(|e| TrayError::DaemonIpc(format!("embedded limits unavailable: {e}")))
+}
 
-    for item in tray.pending_approvals.iter().take(MAX_PENDING_MENU_ITEMS) {
-        entries.push(TrayMenuEntry {
-            id: format!("pending-{}", item.id),
-            label: format!("Review request: {} ({})", item.rule_title, item.agent_name),
-            enabled: !agent_caller,
-            action: TrayAction::OpenApprovalPrompt {
+fn limit_usize(raw: u64) -> usize {
+    usize::try_from(raw).unwrap_or(usize::MAX)
+}
+
+fn max_snooze_minutes(limits: &EmbeddedLimits) -> u16 {
+    u16::try_from(limits.tray_snooze_long_min).unwrap_or(u16::MAX)
+}
+
+fn snooze_options(limits: &EmbeddedLimits) -> [u16; 3] {
+    [
+        limits.tray_snooze_short_min,
+        limits.tray_snooze_medium_min,
+        limits.tray_snooze_long_min,
+    ]
+    .map(|m| u16::try_from(m).unwrap_or(u16::MAX))
+}
+
+fn entry(
+    id: impl Into<String>,
+    locale: Locale,
+    message: MessageRef,
+    enabled: bool,
+    action: TrayAction,
+) -> TrayMenuEntry {
+    TrayMenuEntry {
+        id: id.into(),
+        label: message.render(locale),
+        label_ref: message,
+        enabled,
+        action,
+    }
+}
+
+/// Builds the tray menu in canonical order (`design/28` section 7). Every label is a language
+/// token carried as a `MessageRef`; an item that is off says why.
+#[must_use]
+pub fn build_tray_menu(
+    tray: &TrayVm,
+    locale: Locale,
+    agent_caller: bool,
+    limits: &EmbeddedLimits,
+) -> Vec<TrayMenuEntry> {
+    let frozen = tray.pause_state == PauseState::Paused;
+    let state = tray.surface_state.label(locale);
+    let mut entries = vec![entry(
+        "status",
+        locale,
+        MessageRef::new(
+            MessageKey::TrayMenuStatus,
+            &[("state", &state), ("summary", &tray.status_line)],
+        ),
+        false,
+        TrayAction::StatusBanner,
+    )];
+
+    for item in tray
+        .pending_approvals
+        .iter()
+        .take(limit_usize(limits.tray_max_pending_menu_items))
+    {
+        entries.push(entry(
+            format!("pending-{}", item.id),
+            locale,
+            MessageRef::new(
+                MessageKey::TrayMenuReviewRequest,
+                &[("rule", &item.rule_title), ("agent", &item.agent_name)],
+            ),
+            !agent_caller,
+            TrayAction::OpenApprovalPrompt {
                 receipt_id: item.id.clone(),
             },
-        });
+        ));
     }
 
-    entries.push(TrayMenuEntry {
-        id: "open-brand".to_owned(),
-        label: format!("Open {brand_short}"),
-        enabled: true,
-        action: TrayAction::OpenMainUi {
+    entries.push(entry(
+        "open-brand",
+        locale,
+        MessageRef::new(MessageKey::TrayMenuOpen, &[]),
+        true,
+        TrayAction::OpenMainUi {
             route: "home".to_owned(),
         },
-    });
-    entries.push(TrayMenuEntry {
-        id: "my-activity".to_owned(),
-        label: format!("My activity ({})", tray.recent_summary),
-        enabled: true,
-        action: TrayAction::OpenActivity,
-    });
-    entries.push(TrayMenuEntry {
-        id: "privacy-data".to_owned(),
-        label: "Privacy and data".to_owned(),
-        enabled: true,
-        action: TrayAction::OpenPrivacy,
-    });
+    ));
+    entries.push(entry(
+        "my-activity",
+        locale,
+        MessageRef::new(
+            MessageKey::TrayMenuActivity,
+            &[("summary", &tray.recent_summary)],
+        ),
+        true,
+        TrayAction::OpenActivity,
+    ));
+    entries.push(entry(
+        "privacy-data",
+        locale,
+        MessageRef::new(MessageKey::TrayMenuPrivacy, &[]),
+        true,
+        TrayAction::OpenPrivacy,
+    ));
 
-    for mins in &tray.snooze_minutes {
-        let bounded = (*mins).min(MAX_SNOOZE_MINUTES);
-        entries.push(TrayMenuEntry {
-            id: format!("snooze-{bounded}"),
-            label: format!("Snooze approvals for {bounded} min"),
-            enabled: !agent_caller && tray.pause_state == PauseState::Active,
-            action: TrayAction::SnoozeApprovals { minutes: bounded },
-        });
+    let snooze_off = if agent_caller {
+        Some(MessageKey::TrayMenuSnoozeOffAgent)
+    } else if frozen {
+        Some(MessageKey::TrayMenuSnoozeOffFrozen)
+    } else {
+        None
+    };
+    let options = snooze_options(limits);
+    if let Some(reason) = snooze_off {
+        entries.push(entry(
+            "snooze-off",
+            locale,
+            MessageRef::new(reason, &[]),
+            false,
+            TrayAction::SnoozeApprovals {
+                minutes: options.iter().copied().min().unwrap_or_default(),
+            },
+        ));
+    } else {
+        for minutes in options {
+            entries.push(entry(
+                format!("snooze-{minutes}"),
+                locale,
+                MessageRef::new(
+                    MessageKey::TrayMenuSnooze,
+                    &[("minutes", &minutes.to_string())],
+                ),
+                true,
+                TrayAction::SnoozeApprovals { minutes },
+            ));
+        }
     }
 
-    entries.push(TrayMenuEntry {
-        id: "pause-protection".to_owned(),
-        label: "Pause protection (requires confirmation)".to_owned(),
-        enabled: !agent_caller,
-        action: TrayAction::PauseProtectionStepUp,
-    });
-    entries.push(TrayMenuEntry {
-        id: "run-diagnostics".to_owned(),
-        label: "Run diagnostics".to_owned(),
-        enabled: true,
-        action: TrayAction::RunDiagnostics,
-    });
-    entries.push(TrayMenuEntry {
-        id: "check-health".to_owned(),
-        label: "Check daemon health".to_owned(),
-        enabled: true,
-        action: TrayAction::CheckHealth,
-    });
-    entries.push(TrayMenuEntry {
-        id: "quit-tray".to_owned(),
-        label: "Quit tray (protection keeps running)".to_owned(),
-        enabled: true,
-        action: TrayAction::QuitTray,
-    });
+    let (kill_key, kill_enabled) = match (agent_caller, frozen) {
+        (true, _) => (MessageKey::TrayMenuFreezeOffAgent, false),
+        (false, true) => (MessageKey::TrayMenuResume, true),
+        (false, false) => (MessageKey::TrayMenuFreeze, true),
+    };
+    entries.push(entry(
+        "kill-switch",
+        locale,
+        MessageRef::new(kill_key, &[]),
+        kill_enabled,
+        TrayAction::KillSwitchStepUp { resume: frozen },
+    ));
+    entries.push(entry(
+        "run-diagnostics",
+        locale,
+        MessageRef::new(MessageKey::TrayMenuDiagnostics, &[]),
+        true,
+        TrayAction::RunDiagnostics,
+    ));
+    entries.push(entry(
+        "check-health",
+        locale,
+        MessageRef::new(MessageKey::TrayMenuHealth, &[]),
+        true,
+        TrayAction::CheckHealth,
+    ));
+    entries.push(entry(
+        "quit-tray",
+        locale,
+        MessageRef::new(MessageKey::TrayMenuQuit, &[]),
+        true,
+        TrayAction::QuitTray,
+    ));
 
     entries
+}
+
+/// Where the tray menu draws a separator, shared by the native icon and the preview render.
+#[must_use]
+pub fn menu_divider_after(idx: usize, entry: &TrayMenuEntry) -> bool {
+    idx == 0 || entry.id == "privacy-data" || entry.id == "kill-switch"
 }
 
 fn current_wall_epoch_s() -> i64 {

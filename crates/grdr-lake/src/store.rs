@@ -8,30 +8,58 @@ use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{Connection, OptionalExtension};
 
-use grdr_crypto::AeadKey;
+use grdr_crypto::{AeadKey, SigningKeypair};
 use grdr_model::CodedError;
 use grdr_ports::{
-    BlobPort, CODE_LAKE_IO, CODE_LAKE_STALE_FENCE, ErasureReceipt, EventsPort, FencingToken,
-    LakeBatch, LakeCompactionResult, LakeFlushResult, LakeManifest, LakeQueryIr, LakeQueryResult,
-    LegalHold, LegalHoldRequest, OrgId, SingleCtx, TenantCtx,
+    BlobPort, CODE_LAKE_IO, ErasureReceipt, EventsPort, FencingToken, LakeBatch,
+    LakeCompactionResult, LakeFlushResult, LakeManifest, LakeQueryIr, LakeQueryResult, LegalHold,
+    LegalHoldRequest, OrgId, SingleCtx, TenantCtx,
 };
 
+use crate::compaction::read_daily_put_stats;
 use crate::crypto::{SessionKeyLookup, ensure_session_key, seal_content_fields};
-use crate::erasure::{erase_session_records, place_hold_record, release_hold_record};
+use crate::erasure::{
+    ErasureRequest, erase_session_records, place_hold_record, release_hold_record,
+};
+use crate::fence::check_and_advance_fence;
 use crate::flush::{FlushContext, flush_org_batches, json_io_err};
+use crate::manifest_verify::{
+    daily_agg_rows_conn, export_segment_as_par1_conn, verify_manifest_chain_conn,
+};
 use crate::query::run_lake_query;
+use crate::rebuild::{LakeRebuildResult, rebuild_oversized_segments};
 use crate::retention::run_retention_and_compaction;
 use crate::schema::{configure_and_migrate_catalogue, lake_sql_err};
+use crate::segment_bounds::SegmentBounds;
 
 const DEFAULT_PITR_LAG_MS: i64 = 7 * 86_400_000;
 
-#[derive(Debug)]
 pub struct LakeStore<B: BlobPort> {
     blobs: B,
     catalogue: Mutex<Connection>,
     memtable: Mutex<BTreeMap<String, Vec<LakeBatch>>>,
     org_kek: AeadKey,
+    bounds: SegmentBounds,
     pitr_lag_ms: i64,
+    signing_key: Option<SigningKeypair>,
+    trusted_manifest_keys: Vec<[u8; 32]>,
+}
+
+impl<B: BlobPort + std::fmt::Debug> std::fmt::Debug for LakeStore<B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LakeStore")
+            .field("blobs", &self.blobs)
+            .field("pitr_lag_ms", &self.pitr_lag_ms)
+            .field(
+                "signing_key",
+                &self.signing_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "trusted_manifest_keys_count",
+                &self.trusted_manifest_keys.len(),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl<B: BlobPort> LakeStore<B> {
@@ -57,7 +85,10 @@ impl<B: BlobPort> LakeStore<B> {
             catalogue: Mutex::new(conn),
             memtable: Mutex::new(BTreeMap::new()),
             org_kek,
+            bounds: SegmentBounds::from_embedded_limits()?,
             pitr_lag_ms: DEFAULT_PITR_LAG_MS,
+            signing_key: None,
+            trusted_manifest_keys: Vec::new(),
         })
     }
 
@@ -69,7 +100,10 @@ impl<B: BlobPort> LakeStore<B> {
             catalogue: Mutex::new(conn),
             memtable: Mutex::new(BTreeMap::new()),
             org_kek,
+            bounds: SegmentBounds::from_embedded_limits()?,
             pitr_lag_ms: DEFAULT_PITR_LAG_MS,
+            signing_key: None,
+            trusted_manifest_keys: Vec::new(),
         })
     }
 
@@ -78,8 +112,97 @@ impl<B: BlobPort> LakeStore<B> {
         self
     }
 
+    pub fn with_signing_key(mut self, signing_key: SigningKeypair) -> Self {
+        let pk = signing_key.public_key_bytes();
+        if !self.trusted_manifest_keys.contains(&pk) {
+            self.trusted_manifest_keys.push(pk);
+        }
+        self.signing_key = Some(signing_key);
+        self
+    }
+
+    pub fn with_trusted_manifest_keys(mut self, keys: Vec<[u8; 32]>) -> Self {
+        for pk in keys {
+            if !self.trusted_manifest_keys.contains(&pk) {
+                self.trusted_manifest_keys.push(pk);
+            }
+        }
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_segment_bounds(mut self, bounds: SegmentBounds) -> Self {
+        self.bounds = bounds;
+        self
+    }
+
     pub fn blobs(&self) -> &B {
         &self.blobs
+    }
+
+    /// Rewrites every segment above the row or byte bound into bounded segments.
+    pub fn rebuild_oversized_segments(
+        &self,
+        ctx: &SingleCtx,
+        fence: FencingToken,
+        now_ms: i64,
+    ) -> Result<LakeRebuildResult, CodedError> {
+        let mut conn = self.lock_cat()?;
+        check_and_advance_fence(&conn, ctx.organisation_id(), fence)?;
+        rebuild_oversized_segments(
+            &mut conn,
+            &self.blobs,
+            &self.org_kek,
+            ctx,
+            &self.bounds,
+            now_ms,
+        )
+    }
+
+    pub fn daily_put_stats(&self, ctx: &SingleCtx, day: &str) -> Result<(u64, u64), CodedError> {
+        let conn = self.lock_cat()?;
+        read_daily_put_stats(&conn, ctx.organisation_id(), day)
+    }
+
+    pub fn daily_agg_rows(
+        &self,
+        ctx: &SingleCtx,
+        day: &str,
+    ) -> Result<Vec<(String, String, u64)>, CodedError> {
+        let conn = self.lock_cat()?;
+        daily_agg_rows_conn(&conn, ctx.organisation_id(), day)
+    }
+
+    pub fn export_segment_as_par1(
+        &self,
+        ctx: &TenantCtx,
+        org_id: &OrgId,
+        object_key: &str,
+    ) -> Result<Vec<u8>, CodedError> {
+        let conn = self.lock_cat()?;
+        export_segment_as_par1_conn(
+            &conn,
+            &self.blobs,
+            &self.org_kek,
+            &self.bounds,
+            ctx,
+            org_id,
+            object_key,
+        )
+    }
+
+    pub fn verify_manifest_chain(&self, ctx: &TenantCtx) -> Result<usize, CodedError> {
+        let conn = self.lock_cat()?;
+        verify_manifest_chain_conn(&conn, ctx, &self.trusted_manifest_keys)
+    }
+
+    pub fn verify_manifest_chain_with_keys(
+        &self,
+        ctx: &TenantCtx,
+        trusted_pubkeys: &[[u8; 32]],
+    ) -> Result<usize, CodedError> {
+        let conn = self.lock_cat()?;
+        verify_manifest_chain_conn(&conn, ctx, trusted_pubkeys)
     }
 
     #[cfg(test)]
@@ -87,7 +210,7 @@ impl<B: BlobPort> LakeStore<B> {
         &self.org_kek
     }
 
-    fn lock_cat(&self) -> Result<MutexGuard<'_, Connection>, CodedError> {
+    pub(crate) fn lock_cat(&self) -> Result<MutexGuard<'_, Connection>, CodedError> {
         self.catalogue.lock().map_err(|_| {
             CodedError::new(
                 CODE_LAKE_IO,
@@ -216,6 +339,8 @@ impl<B: BlobPort> EventsPort for LakeStore<B> {
                 snapshot_seq,
                 manifest_seq,
                 now_ms,
+                signing_key: self.signing_key.as_ref(),
+                bounds: &self.bounds,
             },
             due_batches,
         )?;
@@ -235,7 +360,15 @@ impl<B: BlobPort> EventsPort for LakeStore<B> {
     ) -> Result<LakeQueryResult, CodedError> {
         let conn = self.lock_cat()?;
         let mem = self.lock_mem()?;
-        run_lake_query(&conn, &self.blobs, &self.org_kek, ctx, &mem, query)
+        run_lake_query(
+            &conn,
+            &self.blobs,
+            &self.org_kek,
+            &self.bounds,
+            ctx,
+            &mem,
+            query,
+        )
     }
 
     fn place_hold(
@@ -265,14 +398,19 @@ impl<B: BlobPort> EventsPort for LakeStore<B> {
         now_ms: i64,
     ) -> Result<ErasureReceipt, CodedError> {
         let mut conn = self.lock_cat()?;
+        let mut mem = self.lock_mem()?;
+        let org_mem = mem.get_mut(ctx.organisation_id().as_str());
         erase_session_records(
             &mut conn,
             &self.blobs,
             &self.org_kek,
-            ctx,
-            root_session_id,
-            reason,
-            now_ms,
+            org_mem,
+            ErasureRequest {
+                ctx,
+                root_session_id,
+                reason,
+                now_ms,
+            },
         )
     }
 
@@ -284,7 +422,15 @@ impl<B: BlobPort> EventsPort for LakeStore<B> {
     ) -> Result<LakeCompactionResult, CodedError> {
         let mut conn = self.lock_cat()?;
         check_and_advance_fence(&conn, ctx.organisation_id(), fence)?;
-        run_retention_and_compaction(&mut conn, &self.blobs, ctx, now_ms, self.pitr_lag_ms)
+        run_retention_and_compaction(
+            &mut conn,
+            &self.blobs,
+            &self.org_kek,
+            &self.bounds,
+            ctx,
+            now_ms,
+            self.pitr_lag_ms,
+        )
     }
 
     fn manifest(&self, ctx: &TenantCtx) -> Result<Option<LakeManifest>, CodedError> {
@@ -330,42 +476,4 @@ impl<B: BlobPort> EventsPort for LakeStore<B> {
         }
         Ok(latest)
     }
-}
-
-fn check_and_advance_fence(
-    conn: &Connection,
-    org_id: &OrgId,
-    fence: FencingToken,
-) -> Result<(u64, u64), CodedError> {
-    let fence_i64 = i64::try_from(fence.value()).map_err(|_| {
-        CodedError::new(
-            CODE_LAKE_IO,
-            "Fencing token exceeds i64 bounds.",
-            "Use a monotonic fencing token within i64 bounds.",
-        )
-    })?;
-    let row: Option<(i64, i64, i64)> = conn
-        .query_row(
-            "INSERT INTO lake_fencing (organisation_id, current_fence, snapshot_seq, manifest_seq)
-             VALUES (?1, ?2, 0, 0)
-             ON CONFLICT(organisation_id) DO UPDATE SET
-               current_fence = excluded.current_fence
-             WHERE lake_fencing.current_fence <= excluded.current_fence
-             RETURNING current_fence, snapshot_seq, manifest_seq",
-            rusqlite::params![org_id.as_str(), fence_i64],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()
-        .map_err(lake_sql_err)?;
-    let Some((_, snap, man)) = row else {
-        return Err(CodedError::new(
-            CODE_LAKE_STALE_FENCE,
-            format!("Lake operation rejected stale fence {}.", fence.value()),
-            "Re-acquire partition lease before writing to lake.",
-        ));
-    };
-    Ok((
-        u64::try_from(snap).unwrap_or(0),
-        u64::try_from(man).unwrap_or(0),
-    ))
 }

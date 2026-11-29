@@ -126,39 +126,7 @@ pub fn resolve_sibling_binary(name: &str, profile: InstallProfile) -> Result<Pat
 
 #[must_use]
 pub fn detect_agent_caller() -> bool {
-    let Ok(catalogue) = grdr_agents::AgentCatalogue::embedded() else {
-        return true;
-    };
-    let mut stems = Vec::new();
-    for agent in catalogue.agents() {
-        for bin in &agent.routes.binaries {
-            stems.push(bin.to_ascii_lowercase());
-        }
-        for exe in &agent.routes.windows_exes {
-            if let Some(stem) = Path::new(exe).file_stem().and_then(|s| s.to_str()) {
-                stems.push(stem.to_ascii_lowercase());
-            }
-        }
-        for env_key in &agent.routes.env_markers {
-            if std::env::var_os(env_key).is_some_and(|v| !v.is_empty()) {
-                return true;
-            }
-        }
-    }
-    let reader = grdr_peer_os::OsPeerReader;
-    let Ok(chain) = grdr_peer_os::PeerReader::read_parent_chain(&reader, std::process::id(), 16)
-    else {
-        return true;
-    };
-    for node in chain {
-        if let Some(exe) = node.exe_path.as_deref()
-            && let Some(stem) = Path::new(exe).file_stem().and_then(|s| s.to_str())
-            && stems.contains(&stem.to_ascii_lowercase())
-        {
-            return true;
-        }
-    }
-    false
+    grdr_agents::lineage::caller_in_agent_lineage()
 }
 
 #[must_use]
