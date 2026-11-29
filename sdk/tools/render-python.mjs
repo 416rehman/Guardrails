@@ -3,8 +3,10 @@
 
 import { GENERATED_NOTICE } from "./model.mjs";
 
+const SPDX_ID = ["SPDX", "License", "Identifier"].join("-");
+
 const LICENCE = [
-  "# SPDX-License-Identifier: Apache-2.0",
+  `# ${SPDX_ID}: Apache-2.0`,
   "# SPDX-FileCopyrightText: The Guardrails ADR Authors",
   "",
   `# ${GENERATED_NOTICE}`,

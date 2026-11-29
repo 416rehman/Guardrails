@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::PeerError;
+use crate::{HiddenProcess, PeerError};
 
 pub(crate) const TRUSTED_SESSION0_SYSTEM32_EXES: &[&str] =
     &["smss.exe", "wininit.exe", "services.exe"];
@@ -183,6 +183,27 @@ pub(crate) fn resolve_system32_disk_path(
     Some(format!("{sys_norm}\\{leaf}"))
 }
 
+/// The record of a process the caller could not open, when it runs in session 0. A parent that is
+/// gone or started after its child (a reused pid) ends the walk at this process.
+pub(crate) fn hidden_session_zero_process(
+    process: &crate::win_tcb_sys::KernelProcess,
+    parent_created_100ns: Option<u64>,
+    exe_path: Option<String>,
+) -> Option<HiddenProcess> {
+    if process.session_id != 0 {
+        return None;
+    }
+    let parent_pid = match parent_created_100ns {
+        Some(parent_created) if parent_created <= process.created_100ns => process.parent_pid,
+        _ => 0,
+    };
+    Some(HiddenProcess {
+        parent_pid,
+        started_at_ticks: process.created_100ns,
+        exe_path,
+    })
+}
+
 pub(crate) fn check_parent_start_order(
     parent_started_100ns: u64,
     child_started_100ns: u64,
@@ -352,6 +373,36 @@ mod tests {
         assert!(check_parent_start_order(100, 250).is_ok());
         assert_eq!(check_parent_start_order(0, 250), Err(PeerError::PidReuse));
         assert_eq!(check_parent_start_order(300, 250), Err(PeerError::PidReuse));
+    }
+
+    fn kernel_process(session_id: u32) -> crate::win_tcb_sys::KernelProcess {
+        crate::win_tcb_sys::KernelProcess {
+            parent_pid: 700,
+            created_100ns: 5_000,
+            session_id,
+        }
+    }
+
+    #[test]
+    fn an_unopenable_session_zero_process_is_hidden_and_a_user_session_one_is_not() {
+        let exe =
+            Some("\\Device\\HarddiskVolume3\\Windows\\System32\\wbem\\WmiPrvSE.exe".to_owned());
+        let hidden = hidden_session_zero_process(&kernel_process(0), Some(4_000), exe.clone())
+            .expect("session 0 is hidden");
+        assert_eq!(hidden.parent_pid, 700);
+        assert_eq!(hidden.started_at_ticks, 5_000);
+        assert_eq!(hidden.exe_path, exe);
+        assert!(hidden_session_zero_process(&kernel_process(1), Some(4_000), None).is_none());
+        assert!(hidden_session_zero_process(&kernel_process(2), None, None).is_none());
+    }
+
+    #[test]
+    fn a_missing_or_newer_parent_ends_the_walk_at_the_hidden_process() {
+        let gone = hidden_session_zero_process(&kernel_process(0), None, None).expect("hidden");
+        assert_eq!(gone.parent_pid, 0);
+        let reused =
+            hidden_session_zero_process(&kernel_process(0), Some(9_000), None).expect("hidden");
+        assert_eq!(reused.parent_pid, 0);
     }
 
     #[cfg(windows)]

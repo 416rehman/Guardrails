@@ -4,13 +4,14 @@
 
 //! The one agent-lineage rule (D-31, 23-24): a caller whose parent chain holds an agent, an
 //! unidentifiable process, an unreadable command line or a tree that stopped before its root is
-//! treated as agent-controlled. The
-//! daemon, the CLI and tests all call [`chain_indicates_agent_or_untrusted`]; each supplies only
+//! treated as agent-controlled. A process only a more privileged account could own (`root`,
+//! `SYSTEM`, a service) cannot be opened and is not distrusted for that; the walk goes on past it.
+//! The daemon, the CLI and tests all call [`chain_indicates_agent_or_untrusted`]; each supplies only
 //! its own agent catalogue through [`AgentMarkers`].
 
 use std::path::Path;
 
-use crate::ParentChainNode;
+use crate::{NodeAccess, ParentChainNode};
 
 /// Highest pid that is the OS root (init and the kernel thread parent) on Unix hosts.
 pub const UNIX_OS_ROOT_PID_MAX: u32 = 2;
@@ -101,53 +102,94 @@ pub fn read_proc_cmdline_lower(pid: u32) -> CmdlineRead {
     }
 }
 
+/// Why a chain is not trusted, for the message the person who was refused reads.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LineageFinding {
+    #[error("no parent process was found")]
+    EmptyChain,
+    #[error("the parent process chain stopped before its root: {0}")]
+    WalkStopped(String),
+    #[error("process {pid} is an agent")]
+    Agent { pid: u32 },
+    #[error("process {pid} has no readable executable")]
+    UnidentifiedProcess { pid: u32 },
+    #[error("process {pid} runs a replaced executable")]
+    ReplacedExecutable { pid: u32 },
+    #[error("the command line of process {pid} could not be read")]
+    UnreadableCommandLine { pid: u32 },
+}
+
 /// True when the chain is empty, holds an agent, or cannot be fully identified.
 #[must_use]
 pub fn chain_indicates_agent_or_untrusted<M, F>(
     chain: &[ParentChainNode],
     markers: &M,
-    mut read_cmdline: F,
+    read_cmdline: F,
 ) -> bool
 where
     M: AgentMarkers + ?Sized,
     F: FnMut(u32) -> CmdlineRead,
 {
+    chain_finding(chain, markers, read_cmdline).is_some()
+}
+
+/// The first reason the chain is not trusted, if there is one.
+#[must_use]
+pub fn chain_finding<M, F>(
+    chain: &[ParentChainNode],
+    markers: &M,
+    mut read_cmdline: F,
+) -> Option<LineageFinding>
+where
+    M: AgentMarkers + ?Sized,
+    F: FnMut(u32) -> CmdlineRead,
+{
     if chain.is_empty() {
-        return true;
+        return Some(LineageFinding::EmptyChain);
     }
     for (idx, node) in chain.iter().enumerate() {
+        let pid = node.pid;
         let os_root = is_os_root_node(idx, chain.len(), node);
-        let Some(exe) = node.exe_path.as_deref() else {
-            if !os_root {
-                return true;
+        let hidden = node.access == NodeAccess::HiddenByPrivilegedOwner;
+        match node.exe_path.as_deref() {
+            None if !(os_root || hidden) => {
+                return Some(LineageFinding::UnidentifiedProcess { pid });
             }
-            continue;
-        };
-        if !os_root && exe.ends_with(" (deleted)") {
-            return true;
-        }
-        let stem = Path::new(exe)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if markers.is_agent_exe_stem(&stem) {
-            return true;
+            None => {}
+            Some(exe) => {
+                if !(os_root || hidden) && exe.ends_with(" (deleted)") {
+                    return Some(LineageFinding::ReplacedExecutable { pid });
+                }
+                if markers.is_agent_exe_stem(&exe_stem(exe)) {
+                    return Some(LineageFinding::Agent { pid });
+                }
+            }
         }
         if os_root {
             continue;
         }
-        let argv = match read_cmdline(node.pid) {
-            CmdlineRead::Unreadable => return true,
+        let argv = match read_cmdline(pid) {
+            CmdlineRead::Unreadable if hidden => continue,
+            CmdlineRead::Unreadable => {
+                return Some(LineageFinding::UnreadableCommandLine { pid });
+            }
             CmdlineRead::Unsupported => continue,
             CmdlineRead::Text(text) => split_command_line(&text),
             CmdlineRead::Argv(argv) => argv,
         };
         if argv_indicates_agent(&argv, markers) {
-            return true;
+            return Some(LineageFinding::Agent { pid });
         }
     }
-    false
+    None
+}
+
+fn exe_stem(exe: &str) -> String {
+    Path::new(exe)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
 }
 
 /// Whether the arguments name an agent: a marker anywhere, the name the process was started as
@@ -235,18 +277,18 @@ pub fn split_command_line(line: &str) -> Vec<String> {
 /// A walk that stopped before its root (a parent that exited, a process that cannot be opened, a
 /// reused pid) cannot be trusted: it counts as agent-controlled.
 #[must_use]
-pub fn walk_indicates_agent_or_untrusted<M, F>(
+pub fn walk_finding<M, F>(
     walk: Result<Vec<ParentChainNode>, crate::PeerError>,
     markers: &M,
     read_cmdline: F,
-) -> bool
+) -> Option<LineageFinding>
 where
     M: AgentMarkers + ?Sized,
     F: FnMut(u32) -> CmdlineRead,
 {
     match walk {
-        Ok(chain) => chain_indicates_agent_or_untrusted(&chain, markers, read_cmdline),
-        Err(_) => true,
+        Ok(chain) => chain_finding(&chain, markers, read_cmdline),
+        Err(stopped) => Some(LineageFinding::WalkStopped(stopped.to_string())),
     }
 }
 
@@ -274,7 +316,24 @@ mod tests {
             ppid: 1,
             exe_path: exe.map(str::to_owned),
             started_at_ticks: 100,
+            access: NodeAccess::Open,
         }
+    }
+
+    fn hidden(pid: u32) -> ParentChainNode {
+        ParentChainNode {
+            access: NodeAccess::HiddenByPrivilegedOwner,
+            ..node(pid, None)
+        }
+    }
+
+    fn walk_chain(chain: &[ParentChainNode], cmdlines: &[(u32, CmdlineRead)]) -> bool {
+        chain_indicates_agent_or_untrusted(chain, &Markers, |pid| {
+            cmdlines
+                .iter()
+                .find(|(p, _)| *p == pid)
+                .map_or(CmdlineRead::Unreadable, |(_, read)| read.clone())
+        })
     }
 
     fn untrusted(chain: &[ParentChainNode], cmdline: CmdlineRead) -> bool {
@@ -402,15 +461,132 @@ mod tests {
     fn an_early_stopped_walk_is_untrusted() {
         let stopped: Result<Vec<ParentChainNode>, crate::PeerError> =
             Err(crate::PeerError::Unverifiable("parent exited".into()));
-        assert!(walk_indicates_agent_or_untrusted(stopped, &Markers, |_| {
-            CmdlineRead::Unsupported
-        }));
-        let complete = Ok(vec![node(4243, Some("/usr/bin/bash"))]);
-        assert!(!walk_indicates_agent_or_untrusted(
-            complete,
-            &Markers,
-            |_| { CmdlineRead::Unsupported }
+        assert!(matches!(
+            walk_finding(stopped, &Markers, |_| CmdlineRead::Unsupported),
+            Some(LineageFinding::WalkStopped(_))
         ));
+        let complete = Ok(vec![node(4243, Some("/usr/bin/bash"))]);
+        assert_eq!(
+            walk_finding(complete, &Markers, |_| CmdlineRead::Unsupported),
+            None
+        );
+    }
+
+    fn bash_read() -> (u32, CmdlineRead) {
+        (4300, CmdlineRead::Argv(vec!["bash".into()]))
+    }
+
+    #[test]
+    fn a_hidden_privileged_ancestor_is_allowed_and_the_walk_goes_on_past_it() {
+        let chain = [node(4300, Some("/usr/bin/bash")), hidden(900), hidden(901)];
+        assert!(!walk_chain(&chain, &[bash_read()]));
+    }
+
+    #[test]
+    fn an_unreadable_ancestor_that_is_not_marked_hidden_is_still_untrusted() {
+        let same_user = [
+            node(4300, Some("/usr/bin/bash")),
+            node(900, None),
+            hidden(901),
+        ];
+        assert!(walk_chain(&same_user, &[bash_read()]));
+        let unreadable_line = [
+            node(4300, Some("/usr/bin/bash")),
+            node(900, Some("/usr/bin/sh")),
+        ];
+        assert!(walk_chain(&unreadable_line, &[bash_read()]));
+    }
+
+    #[test]
+    fn an_agent_above_a_hidden_privileged_ancestor_is_still_found() {
+        let by_name = [
+            node(4300, Some("/usr/bin/bash")),
+            hidden(900),
+            node(800, Some("/opt/claude/claude")),
+        ];
+        assert!(walk_chain(&by_name, &[bash_read()]));
+        let by_command_line = [
+            node(4300, Some("/usr/bin/bash")),
+            hidden(900),
+            node(800, Some("/usr/bin/node")),
+        ];
+        let claude = (
+            800,
+            CmdlineRead::Argv(vec!["node".into(), "claude-code/cli.js".into()]),
+        );
+        assert!(walk_chain(&by_command_line, &[bash_read(), claude]));
+    }
+
+    #[test]
+    fn an_agent_below_a_hidden_privileged_ancestor_is_found() {
+        let chain = [
+            node(4300, Some("/usr/bin/bash")),
+            node(4200, Some("/home/dev/.local/bin/aider")),
+            hidden(900),
+        ];
+        assert!(walk_chain(&chain, &[bash_read()]));
+    }
+
+    #[test]
+    fn a_hidden_privileged_ancestor_that_names_an_agent_is_found() {
+        let chain = [node(4300, Some("/usr/bin/bash")), hidden(900)];
+        let named = (
+            900,
+            CmdlineRead::Argv(vec!["claude".into(), "--resume".into()]),
+        );
+        assert!(walk_chain(&chain, &[bash_read(), named]));
+        let image = [
+            node(4300, Some("/usr/bin/bash")),
+            ParentChainNode {
+                exe_path: Some("/usr/local/bin/claude".into()),
+                ..hidden(900)
+            },
+        ];
+        assert!(walk_chain(&image, &[bash_read()]));
+    }
+
+    #[test]
+    fn wrappers_between_an_agent_and_the_caller_do_not_hide_it() {
+        let chain = [
+            node(4300, Some("/usr/bin/bash")),
+            node(4301, Some("/usr/bin/timeout")),
+            node(4302, Some("/usr/bin/env")),
+            hidden(900),
+            node(800, Some("/opt/claude/claude")),
+        ];
+        let wrapper = |name: &str| CmdlineRead::Argv(vec![name.into()]);
+        let reads = [
+            (4300, wrapper("bash")),
+            (4301, wrapper("timeout")),
+            (4302, wrapper("env")),
+        ];
+        assert!(walk_chain(&chain, &reads));
+        assert!(!walk_chain(&chain[..4], &reads));
+    }
+
+    #[test]
+    fn a_refusal_names_the_process_and_the_reason() {
+        let read = |_: u32| CmdlineRead::Unreadable;
+        assert_eq!(
+            chain_finding(&[node(7, None)], &Markers, read),
+            Some(LineageFinding::UnidentifiedProcess { pid: 7 })
+        );
+        assert_eq!(
+            chain_finding(&[node(8, Some("/usr/bin/sh"))], &Markers, read),
+            Some(LineageFinding::UnreadableCommandLine { pid: 8 })
+        );
+        assert_eq!(
+            chain_finding(&[node(9, Some("/opt/claude"))], &Markers, read),
+            Some(LineageFinding::Agent { pid: 9 })
+        );
+        assert_eq!(
+            chain_finding(&[node(10, Some("/usr/bin/sh (deleted)"))], &Markers, read),
+            Some(LineageFinding::ReplacedExecutable { pid: 10 })
+        );
+        assert_eq!(
+            chain_finding(&[], &Markers, read),
+            Some(LineageFinding::EmptyChain)
+        );
     }
 
     #[test]

@@ -10,6 +10,8 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+const SPDX_ID: &str = concat!("SPDX-", "License-Identifier");
+
 pub const SCHEMA: &str = "grdr.abi.v1alpha1";
 
 pub struct ConstDesc {
@@ -238,11 +240,8 @@ impl Abi {
 
     pub fn render_header(&self) -> String {
         let mut out = String::new();
-        let _ = writeln!(out, "/* SPDX-License-Identifier: Apache-2.0 */");
-        let _ = writeln!(
-            out,
-            "/* SPDX-FileCopyrightText: The Guardrails ADR Authors */"
-        );
+        let _ = writeln!(out, "// {SPDX_ID}: Apache-2.0");
+        let _ = writeln!(out, "// SPDX-FileCopyrightText: The Guardrails ADR Authors");
         let _ = writeln!(out);
         let _ = writeln!(
             out,

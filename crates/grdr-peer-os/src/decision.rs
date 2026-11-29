@@ -16,12 +16,34 @@ pub struct ExeIdentity {
     pub signing_id: Option<String>,
 }
 
+/// Whether the walk could inspect a process, and if not, why that is not a reason to distrust it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeAccess {
+    #[default]
+    Open,
+    /// An account more privileged than the caller owns the process (root, `SYSTEM`, a service
+    /// account), so the caller cannot read its image or command line.
+    HiddenByPrivilegedOwner,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParentChainNode {
     pub pid: u32,
     pub ppid: u32,
     pub exe_path: Option<String>,
     pub started_at_ticks: u64,
+    #[serde(default)]
+    pub access: NodeAccess,
+}
+
+/// What a reader still knows about a process it was not allowed to open. The parent and start time
+/// let the walk go on past it instead of stopping there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HiddenProcess {
+    pub parent_pid: u32,
+    pub started_at_ticks: u64,
+    pub exe_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

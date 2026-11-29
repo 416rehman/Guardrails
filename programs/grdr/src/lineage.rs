@@ -7,7 +7,7 @@
 use std::process::ExitCode;
 
 use grdr_agents::AgentCatalogue;
-use grdr_peer_os::lineage::{AgentMarkers, CmdlineRead, walk_indicates_agent_or_untrusted};
+use grdr_peer_os::lineage::{AgentMarkers, CmdlineRead, walk_finding};
 use grdr_peer_os::lineage_probe::cmdline_reader;
 use grdr_peer_os::{OsPeerReader, PeerReader};
 
@@ -94,14 +94,15 @@ pub(crate) fn caller_in_agent_lineage() -> bool {
                 .collect()
         })
         .unwrap_or_default();
-    if walk.is_err() {
-        return true;
-    }
-    walk_indicates_agent_or_untrusted(
+    let finding = walk_finding(
         walk,
         &EmbeddedCatalogueMarkers,
         without_own_arguments(own, cmdline_reader(&pids, deadline)),
-    )
+    );
+    if let Some(reason) = &finding {
+        eprintln!("GRDR-CLI-0006: caller treated as an agent: {reason}.");
+    }
+    finding.is_some()
 }
 
 /// The CLI's own arguments are what the person typed, so they say nothing about who started it
@@ -132,8 +133,8 @@ pub(crate) fn refuse_mutating_command_from_agent(command_label: &str) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use grdr_peer_os::ParentChainNode;
     use grdr_peer_os::lineage::{chain_indicates_agent_or_untrusted, read_proc_cmdline_lower};
+    use grdr_peer_os::{NodeAccess, ParentChainNode};
 
     use super::*;
 
@@ -152,6 +153,7 @@ mod tests {
             ppid: 1,
             exe_path: Some(exe.to_owned()),
             started_at_ticks: 100,
+            access: NodeAccess::Open,
         };
         let chain = [node(10, "/usr/bin/grdr"), node(11, "/usr/bin/bash")];
         let typed = |pid: u32| match pid {
@@ -201,6 +203,7 @@ mod tests {
                 ppid: 1,
                 exe_path: None,
                 started_at_ticks: 0,
+                access: NodeAccess::Open,
             }
         ]));
         assert!(ancestor_chain_indicates_agent_or_untrusted(&[
@@ -209,6 +212,7 @@ mod tests {
                 ppid: 1,
                 exe_path: Some("/usr/bin/bash (deleted)".to_owned()),
                 started_at_ticks: 0,
+                access: NodeAccess::Open,
             }
         ]));
 
@@ -217,6 +221,7 @@ mod tests {
             ppid: 1,
             exe_path: Some("/usr/bin/node".to_owned()),
             started_at_ticks: 100,
+            access: NodeAccess::Open,
         }];
         assert!(chain_indicates_agent_or_untrusted(
             &node_chain,
@@ -238,9 +243,41 @@ mod tests {
                 ppid: 1,
                 exe_path: Some("/usr/bin/bash".to_owned()),
                 started_at_ticks: 100,
+                access: NodeAccess::Open,
             }],
             &EmbeddedCatalogueMarkers,
             |_| CmdlineRead::Text("bash -lc ls".to_owned())
+        ));
+    }
+
+    #[test]
+    fn a_system_started_install_passes_but_an_agent_above_the_system_ancestor_does_not() {
+        let node = |pid: u32, exe: Option<&str>, access: NodeAccess| ParentChainNode {
+            pid,
+            ppid: 1,
+            exe_path: exe.map(str::to_owned),
+            started_at_ticks: 100,
+            access,
+        };
+        let system = node(900, None, NodeAccess::HiddenByPrivilegedOwner);
+        let shell = node(4300, Some("/usr/bin/bash"), NodeAccess::Open);
+        let shell_line = |_: u32| CmdlineRead::Argv(vec!["bash".into()]);
+        assert!(!chain_indicates_agent_or_untrusted(
+            &[shell.clone(), system.clone()],
+            &EmbeddedCatalogueMarkers,
+            shell_line
+        ));
+        let agent = node(800, Some("/opt/claude/claude"), NodeAccess::Open);
+        assert!(chain_indicates_agent_or_untrusted(
+            &[shell.clone(), system, agent],
+            &EmbeddedCatalogueMarkers,
+            shell_line
+        ));
+        let same_user = node(900, None, NodeAccess::Open);
+        assert!(chain_indicates_agent_or_untrusted(
+            &[shell, same_user],
+            &EmbeddedCatalogueMarkers,
+            shell_line
         ));
     }
 }

@@ -39,10 +39,10 @@ use std::path::Path;
 use grdr_model::CodedError;
 
 pub use decision::{
-    ExeIdentity, MacOsAuditToken, OwnerClass, ParentChainNode, PeerAuthDecision, PeerAuthPolicy,
-    PeerCredentials, PeerEvidence, PeerObservation, PeerRefusal, PrincipalPolicy, ProcessHold,
-    ProcessKey, ServiceProcessCheck, UnixPeerCreds, VerifiedPeer, WindowsPipePeer,
-    evaluate_peer_auth,
+    ExeIdentity, HiddenProcess, MacOsAuditToken, NodeAccess, OwnerClass, ParentChainNode,
+    PeerAuthDecision, PeerAuthPolicy, PeerCredentials, PeerEvidence, PeerObservation, PeerRefusal,
+    PrincipalPolicy, ProcessHold, ProcessKey, ServiceProcessCheck, UnixPeerCreds, VerifiedPeer,
+    WindowsPipePeer, evaluate_peer_auth,
 };
 pub use local_fs::OsLocalFs;
 pub use path_check::{
@@ -78,6 +78,8 @@ pub enum PeerError {
     Unverifiable(String),
     #[error("GRDR-PEER-0006: process start time indicates PID reuse")]
     PidReuse,
+    #[error("GRDR-PEER-0005: process belongs to a more privileged account and cannot be opened")]
+    HiddenByPrivilegedOwner(HiddenProcess),
 }
 
 pub trait PeerReader: Send + Sync {
@@ -116,7 +118,9 @@ impl From<PeerError> for CodedError {
             PeerError::PathUnsafe(_) => CODE_PEER_PATH_UNSAFE,
             PeerError::ServerForeign => CODE_PEER_SERVER_FOREIGN,
             PeerError::ServiceRestarting => CODE_PEER_SERVICE_RESTARTING,
-            PeerError::Unverifiable(_) => CODE_PEER_UNVERIFIABLE,
+            PeerError::Unverifiable(_) | PeerError::HiddenByPrivilegedOwner(_) => {
+                CODE_PEER_UNVERIFIABLE
+            }
             PeerError::PidReuse => CODE_PEER_PID_REUSE,
         };
         CodedError::new(
@@ -180,6 +184,48 @@ pub fn enumerate_windows_processes() -> Result<Vec<OsProcessSnapshotEntry>, Peer
     ))
 }
 
+/// One step of the parent walk, however the reader came by it.
+struct SeenProcess {
+    parent_pid: u32,
+    started_at_ticks: u64,
+    exe_path: Option<String>,
+    access: NodeAccess,
+}
+
+impl SeenProcess {
+    /// A Unix process whose image cannot be read and whose owner is root: the caller is not root
+    /// (else it could read it), so a more privileged account owns it. A process with an unreadable
+    /// image and any other owner stays `Open` and unidentified, which the lineage rule distrusts.
+    fn from_observation(obs: PeerObservation) -> Self {
+        let exe_path = obs.exe.and_then(|e| e.exe_path);
+        let root_owned = matches!(
+            obs.credentials,
+            PeerCredentials::Linux(UnixPeerCreds { uid: 0, .. })
+                | PeerCredentials::MacOs(MacOsAuditToken { uid: 0, .. })
+        );
+        let access = if exe_path.is_none() && root_owned {
+            NodeAccess::HiddenByPrivilegedOwner
+        } else {
+            NodeAccess::Open
+        };
+        Self {
+            parent_pid: obs.parent_pid,
+            started_at_ticks: obs.started_at_ticks,
+            exe_path,
+            access,
+        }
+    }
+
+    fn from_hidden(hidden: HiddenProcess) -> Self {
+        Self {
+            parent_pid: hidden.parent_pid,
+            started_at_ticks: hidden.started_at_ticks,
+            exe_path: hidden.exe_path,
+            access: NodeAccess::HiddenByPrivilegedOwner,
+        }
+    }
+}
+
 pub fn collect_parent_chain(
     reader: &dyn PeerReader,
     pid: u32,
@@ -202,20 +248,25 @@ pub fn collect_parent_chain(
         if !seen_pids.insert(current) {
             return Err(PeerError::PidReuse);
         }
-        let obs = reader.read_peer(current)?;
+        let seen = match reader.read_peer(current) {
+            Ok(obs) => SeenProcess::from_observation(obs),
+            Err(PeerError::HiddenByPrivilegedOwner(hidden)) => SeenProcess::from_hidden(hidden),
+            Err(other) => return Err(other),
+        };
         if let Some(child_start) = child_started_at
-            && obs.started_at_ticks > child_start
+            && seen.started_at_ticks > child_start
         {
             return Err(PeerError::PidReuse);
         }
-        let parent_pid = obs.parent_pid;
+        let parent_pid = seen.parent_pid;
         chain.push(ParentChainNode {
             pid: current,
             ppid: parent_pid,
-            exe_path: obs.exe.as_ref().and_then(|e| e.exe_path.clone()),
-            started_at_ticks: obs.started_at_ticks,
+            exe_path: seen.exe_path,
+            started_at_ticks: seen.started_at_ticks,
+            access: seen.access,
         });
-        child_started_at = Some(obs.started_at_ticks);
+        child_started_at = Some(seen.started_at_ticks);
         if parent_pid == 0 {
             break;
         }
@@ -414,10 +465,14 @@ mod tests {
 
     struct MockProcChainReader {
         entries: BTreeMap<u32, PeerObservation>,
+        hidden: BTreeMap<u32, HiddenProcess>,
     }
 
     impl PeerReader for MockProcChainReader {
         fn read_peer(&self, pid: u32) -> Result<PeerObservation, PeerError> {
+            if let Some(hidden) = self.hidden.get(&pid) {
+                return Err(PeerError::HiddenByPrivilegedOwner(hidden.clone()));
+            }
             self.entries
                 .get(&pid)
                 .cloned()
@@ -512,7 +567,10 @@ mod tests {
                 exe: None,
             },
         );
-        let reader = MockProcChainReader { entries };
+        let reader = MockProcChainReader {
+            entries,
+            hidden: BTreeMap::new(),
+        };
         assert_eq!(
             collect_parent_chain(&reader, 200, 8),
             Err(PeerError::PidReuse)
@@ -536,6 +594,7 @@ mod tests {
         );
         let reader2 = MockProcChainReader {
             entries: equal_start_cycle,
+            hidden: BTreeMap::new(),
         };
         assert_eq!(
             collect_parent_chain(&reader2, 300, 8),
@@ -543,6 +602,129 @@ mod tests {
         );
         assert!(matches!(
             collect_parent_chain(&reader2, 300, MAX_PARENT_CHAIN_DEPTH.saturating_add(1)),
+            Err(PeerError::Unverifiable(_))
+        ));
+    }
+
+    fn unix_observation(
+        pid: u32,
+        uid: u32,
+        parent_pid: u32,
+        started_at_ticks: u64,
+        exe: Option<&str>,
+    ) -> PeerObservation {
+        PeerObservation {
+            credentials: PeerCredentials::Linux(UnixPeerCreds {
+                uid,
+                gid: uid,
+                pid,
+                pidfd_verified: false,
+            }),
+            hold: ProcessHold::Unheld,
+            parent_pid,
+            started_at_ticks,
+            exe: Some(ExeIdentity {
+                exe_path: exe.map(str::to_owned),
+                signer_team_id: None,
+                signing_id: None,
+            }),
+        }
+    }
+
+    fn reader_with(
+        entries: Vec<(u32, PeerObservation)>,
+        hidden: Vec<(u32, HiddenProcess)>,
+    ) -> MockProcChainReader {
+        MockProcChainReader {
+            entries: entries.into_iter().collect(),
+            hidden: hidden.into_iter().collect(),
+        }
+    }
+
+    #[test]
+    fn an_unreadable_image_owned_by_root_is_hidden_by_a_privileged_owner() {
+        let reader = reader_with(
+            vec![
+                (
+                    30,
+                    unix_observation(30, 1000, 20, 300, Some("/usr/bin/bash")),
+                ),
+                (20, unix_observation(20, 0, 1, 200, None)),
+                (1, unix_observation(1, 0, 0, 100, None)),
+            ],
+            Vec::new(),
+        );
+        let chain = collect_parent_chain(&reader, 30, 8).expect("complete walk");
+        let access: Vec<NodeAccess> = chain.iter().map(|n| n.access).collect();
+        assert_eq!(
+            access,
+            vec![
+                NodeAccess::Open,
+                NodeAccess::HiddenByPrivilegedOwner,
+                NodeAccess::HiddenByPrivilegedOwner
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unreadable_image_owned_by_another_user_is_not_hidden_by_a_privileged_owner() {
+        let reader = reader_with(
+            vec![
+                (
+                    30,
+                    unix_observation(30, 1000, 20, 300, Some("/usr/bin/bash")),
+                ),
+                (20, unix_observation(20, 1001, 1, 200, None)),
+                (1, unix_observation(1, 0, 0, 100, None)),
+            ],
+            Vec::new(),
+        );
+        let chain = collect_parent_chain(&reader, 30, 8).expect("complete walk");
+        assert_eq!(chain[1].access, NodeAccess::Open);
+        assert_eq!(chain[1].exe_path, None);
+    }
+
+    #[test]
+    fn the_walk_goes_on_past_a_hidden_process_and_still_checks_its_start_time() {
+        let hidden = |parent_pid, started_at_ticks| HiddenProcess {
+            parent_pid,
+            started_at_ticks,
+            exe_path: None,
+        };
+        let tree = |hidden_started: u64| {
+            reader_with(
+                vec![
+                    (
+                        30,
+                        unix_observation(30, 1000, 20, 300, Some("/usr/bin/bash")),
+                    ),
+                    (10, unix_observation(10, 1000, 0, 100, Some("/usr/bin/zsh"))),
+                ],
+                vec![(20, hidden(10, hidden_started))],
+            )
+        };
+        let chain = collect_parent_chain(&tree(200), 30, 8).expect("walk past the hidden node");
+        let pids: Vec<u32> = chain.iter().map(|n| n.pid).collect();
+        assert_eq!(pids, vec![30, 20, 10]);
+        assert_eq!(chain[1].access, NodeAccess::HiddenByPrivilegedOwner);
+        assert_eq!(
+            collect_parent_chain(&tree(900), 30, 8),
+            Err(PeerError::PidReuse),
+            "a hidden process that started after its child is a reused pid"
+        );
+    }
+
+    #[test]
+    fn a_process_that_cannot_be_read_for_any_other_reason_stops_the_walk() {
+        let reader = reader_with(
+            vec![(
+                30,
+                unix_observation(30, 1000, 20, 300, Some("/usr/bin/bash")),
+            )],
+            Vec::new(),
+        );
+        assert!(matches!(
+            collect_parent_chain(&reader, 30, 8),
             Err(PeerError::Unverifiable(_))
         ));
     }

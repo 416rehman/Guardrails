@@ -40,9 +40,9 @@ function pathParameterNames(path) {
       return;
     }
     const owner = segments.slice(0, index).reverse().find((s) => s && !s.includes("{")) ?? "item";
-    let name = `${singular(owner).replaceAll("-", "_")}_id`;
+    let name = `${singular(owner).replace(/-/g, "_")}_id`;
     for (let n = 2; used.has(name); n += 1) {
-      name = `${singular(owner).replaceAll("-", "_")}_id_${n}`;
+      name = `${singular(owner).replace(/-/g, "_")}_id_${n}`;
     }
     used.add(name);
     names.push(name);

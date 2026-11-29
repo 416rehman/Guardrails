@@ -120,14 +120,29 @@ pub(crate) fn read_windows_peer_observation(pid: u32) -> Result<PeerObservation,
             })
         }
         Err((Some(err_code), _)) if err_code == ERROR_ACCESS_DENIED => {
-            crate::win_tcb::verify_tcb_process_on_access_denied(&snap, pid).map(
-                |(verified_exe, started_100ns)| {
-                    tcb_root_observation(pid, started_100ns, Some(verified_exe))
-                },
-            )
+            match crate::win_tcb::verify_tcb_process_on_access_denied(&snap, pid) {
+                Ok((verified_exe, started_100ns)) => {
+                    Ok(tcb_root_observation(pid, started_100ns, Some(verified_exe)))
+                }
+                Err(unverified) => Err(hidden_service_process(pid).unwrap_or(unverified)),
+            }
         }
         Err((_, err)) => Err(err),
     }
+}
+
+/// A process the caller cannot open that the kernel list places in session 0, where only services
+/// and the system run. The caller's own user cannot start a process there, so an owner it cannot
+/// open is a more privileged account: the lineage walk goes on past it.
+#[cfg(windows)]
+fn hidden_service_process(pid: u32) -> Option<PeerError> {
+    let process = crate::win_tcb_sys::kernel_process(pid).ok()?;
+    let parent_created_100ns = crate::win_tcb_sys::kernel_process(process.parent_pid)
+        .ok()
+        .map(|parent| parent.created_100ns);
+    let exe_path = crate::win_tcb_sys::query_kernel_process_image_path(pid).ok();
+    crate::win_tcb::hidden_session_zero_process(&process, parent_created_100ns, exe_path)
+        .map(PeerError::HiddenByPrivilegedOwner)
 }
 
 #[cfg(windows)]

@@ -51,6 +51,15 @@ struct SystemProcessInfoPrefix {
     base_priority: i32,
     unique_process_id: usize,
     inherited_from_unique_process_id: usize,
+    handle_count: u32,
+    session_id: u32,
+}
+
+/// What the kernel process list says about one process, readable without opening it.
+pub(crate) struct KernelProcess {
+    pub(crate) parent_pid: u32,
+    pub(crate) created_100ns: u64,
+    pub(crate) session_id: u32,
 }
 
 struct ScopedScHandle(SC_HANDLE);
@@ -198,11 +207,15 @@ pub(crate) fn query_kernel_process_image_path(pid: u32) -> Result<String, PeerEr
     )))
 }
 
+pub(crate) fn kernel_process_create_time_100ns(pid: u32) -> Result<u64, PeerError> {
+    kernel_process(pid).map(|process| process.created_100ns)
+}
+
 #[allow(
     unsafe_code,
-    reason = "Win32 NtQuerySystemInformation(SystemProcessInformation) CreateTime lookup"
+    reason = "Win32 NtQuerySystemInformation(SystemProcessInformation) process record lookup"
 )]
-pub(crate) fn kernel_process_create_time_100ns(pid: u32) -> Result<u64, PeerError> {
+pub(crate) fn kernel_process(pid: u32) -> Result<KernelProcess, PeerError> {
     let mut size = 512usize.saturating_mul(1024);
     for _ in 0..6 {
         let mut buf = vec![0u8; size];
@@ -249,12 +262,17 @@ pub(crate) fn kernel_process_create_time_100ns(pid: u32) -> Result<u64, PeerErro
             // SAFETY: bounds checked above against `valid_len`; `read_unaligned` handles arbitrary `NextEntryOffset`.
             let rec = unsafe { ptr.read_unaligned() };
             if rec.unique_process_id == usize::try_from(pid).unwrap_or(usize::MAX) {
-                return u64::try_from(rec.create_time)
+                let created_100ns = u64::try_from(rec.create_time)
                     .ok()
                     .filter(|&t| t > 0)
                     .ok_or_else(|| {
                         PeerError::Unverifiable(format!("invalid kernel CreateTime for {pid}"))
-                    });
+                    })?;
+                return Ok(KernelProcess {
+                    parent_pid: u32::try_from(rec.inherited_from_unique_process_id).unwrap_or(0),
+                    created_100ns,
+                    session_id: rec.session_id,
+                });
             }
             if rec.next_entry_offset == 0 {
                 break;

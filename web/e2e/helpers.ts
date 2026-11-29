@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test as baseTest, expect, type APIRequestContext, type Page } from "@playwright/test";
