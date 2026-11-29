@@ -449,6 +449,8 @@ GRDR-WINSENS-0003 = { owner = "grdr-sensor-windows", file = "crates/grdr-sensor-
 GRDR-WINSENS-0004 = { owner = "grdr-sensor-windows", file = "crates/grdr-sensor-windows/src/lib.rs" }
 GRDR-WINSENS-0005 = { owner = "grdr-sensor-windows", file = "crates/grdr-sensor-windows/src/lib.rs" }
 GRDR-WINSENS-0006 = { owner = "grdr-sensor-windows", file = "crates/grdr-sensor-windows/src/lib.rs" }
+GRDR-WINSENS-0007 = { owner = "grdr-sensor-windows", file = "crates/grdr-sensor-windows/src/lib.rs" }
+GRDR-WINSENS-0008 = { owner = "grdr-sensor-windows", file = "crates/grdr-sensor-windows/src/lib.rs", shared_with = ["grdr-wsl-guest"] }
 GRDR-WIRE-0001 = { owner = "grdr-wire", file = "crates/grdr-wire/src/lib.rs" }
 GRDR-WIRE-0002 = { owner = "grdr-wire", file = "crates/grdr-wire/src/lib.rs" }
 GRDR-WIRE-0003 = { owner = "grdr-wire", file = "crates/grdr-wire/src/lib.rs" }
