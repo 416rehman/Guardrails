@@ -1,15 +1,36 @@
 # Guardrails ADR
 
-Guardrails ADR is an open-source agent detection and response (ADR) platform (`grdr`). It discovers AI coding agents and MCP servers on endpoints via declarative manifests, evaluates tool and action requests locally against Cedar policies and Essentials packs, records cryptographic decision receipts, and serves separate Console and Operator control planes over Connect/Protobuf RPCs.
+Guardrails ADR is an open-source agent detection and response (ADR) platform (`grdr`). It discovers AI coding agents and Model Context Protocol (MCP) servers on endpoints via declarative manifests, evaluates tool and action requests locally against Cedar policies and Essentials packs, records cryptographic decision receipts, and serves separate Console and Operator control planes over Connect/Protobuf RPCs.
 
 ## Components
 
-- **API Server & Split Web Hosts (`programs/grdr-server`):** Serves typed Connect/Protobuf services (`grdr.api.overview.v1alpha1.OverviewService`, `grdr.api.inventory.v1alpha1.InventoryService`, `grdr.api.verdict.v1alpha1.VerdictService`, `grdr.api.policy.v1alpha1.PolicyService`, `grdr.api.activity.v1alpha1.SessionService`, `grdr.api.tenancy.v1alpha1.UserService`, `grdr.api.response.v1alpha1.ResponseService`, and `grdr.api.surfaces.v1alpha1.SurfaceService`) on `--bind`, alongside an isolated Operator plane (`grdr.api.operator.v1alpha1.OperatorService` plus scoped audit/overview reads) on a distinct `--operator-bind` socket. Supports `embedded` (SQLite + local blob + `grdr-bus-log` / `sqlite-log`), `ha` (PostgreSQL 18 + object store + `grdr-bus-log` / `postgresql-log`), and `distributed` (PostgreSQL 18 + NATS JetStream + object store) storage profiles.
+- **API Server & Split Web Hosts (`programs/grdr-server`):** Serves typed Connect/Protobuf services (`grdr.api.overview.v1alpha1.OverviewService`, `grdr.api.inventory.v1alpha1.InventoryService`, `grdr.api.verdict.v1alpha1.VerdictService`, `grdr.api.policy.v1alpha1.PolicyService`, `grdr.api.activity.v1alpha1.SessionService`, `grdr.api.tenancy.v1alpha1.UserService`, `grdr.api.response.v1alpha1.ResponseService`, and `grdr.api.surfaces.v1alpha1.SurfaceService`) on `--bind`, alongside an isolated Operator plane (`grdr.api.operator.v1alpha1.OperatorService` plus scoped audit/overview reads) on a distinct `--operator-bind` socket. Supports `embedded` (SQLite + local blob + `grdr-bus-log` / `sqlite-log`), `ha` (PostgreSQL 18 + object store + `grdr-bus-log` / `postgresql-log`), and `distributed` (PostgreSQL 18 + NATS JetStream (a message-queue system) + object store) storage profiles.
 - **Endpoint Agent Daemon (`programs/grdr-daemon`):** Cross-platform privileged supervisor exposing OS peer-authenticated IPC (`Unix domain sockets` on Linux/macOS, named pipes on Windows) via `--decide-endpoint` and `--local-endpoint` with zero HTTP/TCP listeners, supervising `grdr-engine`, `grdr-uplink`, and `grdr-updater`, backed by an Ed25519-verified local floor cache.
 - **Endpoint CLI, Hook Shim & MCP Proxy (`programs/grdr`, `programs/grdr-hook`):** Fail-closed `PreToolUse` hook enforcement, stdio JSON-RPC MCP wrapper (`grdr mcp-proxy`), diagnostics (`grdr doctor`), compliance evidence export (`grdr comply`), air-gap packaging/verification (`grdr airgap`), enrollment (`grdr join` / `grdr leave`), and server preflight/migration (`grdr server preflight`, `grdr server migrate`).
 - **Multi-Cell SaaS Router & Billing Core (`crates/grdr-saas`):** Region-pinned 4096-bucket shard router, signed route/redirect tickets, lossless organisation migration bundles (`lake/` + `audit/` + revocation watermarks), idempotent usage ledger (35-day acceptance window), invoice adapters (`StatementFile`, `StripeMeter`, `KillBill`), and launch/economics gates.
 - **Web Console & Operator UI (`web/`):** React 19 + TypeScript + Vite workspace (`pnpm`) building the customer Console (`web/dist/`) and isolated Operator UI (`web/dist-operator/`) from shared tokens and UI primitives (`web/packages/`).
 - **Documentation Portal (`website/`, `docs/`):** Standalone offline-searchable Docusaurus 3 + Pagefind documentation site backed by Diataxis product guides (`docs/product/`), operational runbooks (`docs/runbooks/`), extending guides (`docs/extending/`), and machine-readable lifecycle contracts (`lifecycle.toml`, `contracts/upgrade-path.json`).
+
+## Repository Map
+
+Every folder below has its own README that says what it is for, how to use it and what works today.
+
+| Folder | What it holds |
+| --- | --- |
+| [`programs/`](programs/README.md) | The programs you run: the CLI, hook, daemon, proxy, MCP broker, server and helpers |
+| [`crates/`](crates/README.md) | The Rust libraries behind them |
+| [`packs/`](packs/README.md) | Policy rules, detections, the agent catalogue and compliance data |
+| [`contracts/`](contracts/README.md) | Message definitions, Cedar schemas, limits, error codes and interface text |
+| [`web/`](web/README.md) | The Console and Operator web apps and their shared packages |
+| [`desktop/`](desktop/README.md) | The native desktop app |
+| [`platform/`](platform/browser-ext/README.md) | The browser extension, plus the macOS and Windows native components ([`macos`](platform/macos/README.md), [`windows`](platform/windows/README.md)) |
+| [`bpf/`](bpf/README.md) | The Linux kernel sensor definitions |
+| [`deploy/`](deploy/README.md) | Containers, Helm charts, Terraform, installers and lab scripts |
+| [`security/`](security/README.md) | Supply-chain policy and security records |
+| [`fuzz/`](fuzz/README.md) | Fuzz tests for the parsers |
+| [`scripts/`](scripts/README.md) | Repository checks |
+| [`docs/`](docs/README.md) and [`website/`](website/README.md) | The documentation and the site it is published on |
+| [`.github/`](.github/README.md), [`.claude/`](.claude/README.md), [`.agents/`](.agents/README.md) | CI workflows and contributor tooling |
 
 ## Prerequisites
 

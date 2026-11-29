@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (475 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (476 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -138,6 +138,7 @@ Generated automatically from `contracts/codes/registry.toml` (475 registered cod
 | `GRDR-DAEM-0004` | `grdr-daemon` | `programs/grdr-daemon/src/ipc_server.rs` |
 | `GRDR-DAEM-0005` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
 | `GRDR-DAEM-0006` | `grdr-daemon` | `programs/grdr-daemon/src/floor_compiler.rs` |
+| `GRDR-DAEM-0007` | `grdr-daemon` | `programs/grdr-daemon/src/intel_packs.rs` |
 | `GRDR-DAEMON-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-DEC-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
 | `GRDR-DEC-0002` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |

@@ -1,0 +1,9 @@
+# runbooks
+
+What an on-call operator does in a specific situation. Each runbook has the same sections: diagnosis, actions, verification, rollback and escalation.
+
+| Contents | What it is |
+| --- | --- |
+| `RB-INDEX.md` | The list of runbooks |
+| `RB-01` to `RB-12` | Restore a cell, roll back a release, move an organisation, split a cell, recover NATS JetStream, fail over PostgreSQL, rotate keys, use the kill switch, halt billing reconciliation, respond to an SLO alert, handle tenant abuse and respond to a supply-chain alert |
+| `FLEET-VERIFY.md` | Checks that a fleet is healthy |
