@@ -1230,14 +1230,27 @@ dependencies = [
 name = "grdr-export"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "base64",
  "grdr-crypto",
  "grdr-model",
  "grdr-ports",
  "grdr-schema",
+ "idna",
+ "ipnet",
  "jiff 1.0.2",
+ "reqwest",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "url",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -1327,13 +1340,28 @@ dependencies = [
 name = "grdr-integrations"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "base64",
+ "grdr-core",
  "grdr-crypto",
  "grdr-model",
+ "grdr-ports",
+ "grdr-schema",
+ "idna",
+ "ipnet",
  "jiff 1.0.2",
+ "reqwest",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -1809,12 +1837,14 @@ dependencies = [
  "grdr-comply",
  "grdr-core",
  "grdr-crypto",
+ "grdr-export",
  "grdr-identity",
  "grdr-integrations",
  "grdr-jobs",
  "grdr-lake",
  "grdr-messages",
  "grdr-model",
+ "grdr-peer-os",
  "grdr-ports",
  "grdr-proto",
  "grdr-rel-postgres",
@@ -1824,6 +1854,8 @@ dependencies = [
  "grdr-strings",
  "jiff 1.0.2",
  "prost",
+ "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "tokio",
@@ -1832,6 +1864,7 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
  "zeroize",
 ]

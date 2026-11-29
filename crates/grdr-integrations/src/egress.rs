@@ -225,6 +225,9 @@ fn is_disallowed_ipv6(v6: Ipv6Addr) -> bool {
     }
     let seg = v6.segments();
     let is_unicast_link_local = (seg[0] & 0xffc0) == 0xfe80;
+    let is_site_local = (seg[0] & 0xffc0) == 0xfec0;
+    let is_discard = seg[0] == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0;
+    let is_benchmark = seg[0] == 0x2001 && seg[1] == 0x0002 && seg[2] == 0;
     let is_doc = seg[0] == 0x2001 && seg[1] == 0x0db8;
     let is_teredo = seg[0] == 0x2001 && seg[1] == 0x0000;
     let is_6to4 = seg[0] == 0x2002;
@@ -249,13 +252,16 @@ fn is_disallowed_ipv6(v6: Ipv6Addr) -> bool {
         || v6.is_unique_local()
         || v6.is_multicast()
         || is_unicast_link_local
+        || is_site_local
+        || is_discard
+        || is_benchmark
         || is_doc
         || is_teredo
         || is_6to4
         || is_nat64_local
 }
 
-fn matches_dns_suffix(host: &str, suffix: &str) -> bool {
+pub(crate) fn matches_dns_suffix(host: &str, suffix: &str) -> bool {
     if !is_valid_dns_suffix(suffix) {
         return false;
     }

@@ -173,6 +173,20 @@ rto_relational_minutes = 5
 rto_events_hours = 4
 rollback_circuit_breaker_pct = 15
 
+[server.outbox]
+max_destinations_file_bytes = 262144
+secret_recheck_secs = 30
+quiet_hours_recheck_secs = 300
+breaker_failure_threshold = 3
+breaker_open_cooldown_secs = 60
+breaker_half_open_success_threshold = 1
+dead_letter_retention_days = 30
+worker_interval_ms = 1500
+claim_lease_ms = 30000
+store_busy_timeout_ms = 5000
+queue_max_items = 10000
+queue_max_cursors = 10000
+
 [endpoint.linux_sensor]
 catalogue_file_max_bytes = 1048576
 seccheck_line_max_bytes = 32768

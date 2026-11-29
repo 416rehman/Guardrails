@@ -1,0 +1,35 @@
+schema: grdr.export-mapping.v1
+dialect: ocsf
+version: 1.9.0
+mapping_rev: ocsf-1.9.0@r7
+class_uid: 2004
+category_uid: 2
+default_sourcetype: "guardrails:ocsf:1.9"
+activity_ids:
+  allow: 1
+  modify: 1
+  step_up: 3
+  defer: 3
+  deny: 2
+severity_ids:
+  allow: 1
+  modify: 2
+  step_up: 3
+  defer: 3
+  deny: 4
+cef_severities:
+  allow: 2
+  modify: 4
+  step_up: 6
+  defer: 6
+  deny: 8
+field_bindings:
+  time: decided_at_ms
+  metadata.correlation_uid: receipt_id
+  metadata.original_time: decided_at_iso
+  device.uid: device_id
+  device.name: agent_name
+  resources.name: target
+  resources.type: action_class
+  resources.rule_id: rule_id
+  resources.reason: reason
