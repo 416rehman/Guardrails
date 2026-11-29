@@ -17,6 +17,7 @@ crates/grdr-peer-os/**
 crates/grdr-os-service/**
 crates/grdr-os-clock/**
 crates/grdr-identity/**
+crates/grdr-integrations/**
 crates/grdr-update/**
 crates/grdr-policy-ref/**
 crates/grdr-intel/**
@@ -88,9 +89,11 @@ programs/grdr-wsl-plugin/**
 programs/grdr-wsl-guest/**
 programs/grdr-amsi/**
 programs/grdr-server/src/auth.rs
+programs/grdr-server/src/outbox*.rs
 programs/grdr-server/src/federation/**
 programs/grdr-server/src/routes.rs
 programs/grdr-server/src/rpc/**
+programs/grdr-server/src/store/surfaces_exports.rs
 programs/grdr-server/src/store/surfaces_operator.rs
 programs/grdr-server/src/store/surfaces_operator_helpers.rs
 programs/grdr-server/src/store/surfaces_operator_ops.rs

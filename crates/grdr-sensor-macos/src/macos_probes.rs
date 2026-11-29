@@ -3,8 +3,10 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 use std::collections::BTreeMap;
+#[cfg(target_os = "macos")]
+use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
@@ -14,10 +16,14 @@ use crate::brand::{MacOsBrandConfig, is_valid_apple_team_id};
 use crate::es_clients::EsClientSetState;
 use crate::es_tree::{EsClientStatus, ProcessTreeKey};
 #[cfg(target_os = "macos")]
+use crate::fsevents_queue::push_unique;
+use crate::fsevents_walk::{Resume, ScanStatus, scan_tree};
+#[cfg(target_os = "macos")]
 use crate::macos_fsevents::DarwinFseventsStream;
 use crate::network_ext::{SlotBrokerState, SlotCapability, SlotProbeReport};
 
 const MAX_PARSED_ARGV_COUNT: usize = 128;
+pub(crate) const MAX_QUEUED_EVENTS: usize = 8_192;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MacOsProcessIdentity {
@@ -84,13 +90,25 @@ pub struct MacOsLiveCapabilities {
     pub es_status: EsClientStatus,
 }
 
+/// A root is walked once to report what is already there; a large one takes several polls.
+/// A walk that saw its tree change finishes, and then one fresh walk follows.
+#[cfg(target_os = "macos")]
+#[derive(Debug)]
+enum SeedState {
+    Scanning { frontier: Vec<Resume>, dirty: bool },
+    Done,
+}
+
 #[derive(Debug)]
 pub struct FseventsDirectoryWatch {
     roots: Vec<PathBuf>,
     last_mtimes: BTreeMap<PathBuf, SystemTime>,
+    stat_walks: BTreeMap<PathBuf, Vec<Resume>>,
     #[cfg(target_os = "macos")]
     darwin_stream: Option<DarwinFseventsStream>,
-    seeded_roots: BTreeMap<PathBuf, bool>,
+    #[cfg(target_os = "macos")]
+    seeding: BTreeMap<PathBuf, SeedState>,
+    lost_events: u64,
 }
 
 impl FseventsDirectoryWatch {
@@ -100,10 +118,18 @@ impl FseventsDirectoryWatch {
         Self {
             roots,
             last_mtimes: BTreeMap::new(),
+            stat_walks: BTreeMap::new(),
             #[cfg(target_os = "macos")]
             darwin_stream,
-            seeded_roots: BTreeMap::new(),
+            #[cfg(target_os = "macos")]
+            seeding: BTreeMap::new(),
+            lost_events: 0,
         }
+    }
+
+    /// Events the watch could not deliver since the last call; the affected roots were rescanned.
+    pub fn take_lost_events(&mut self) -> u64 {
+        std::mem::take(&mut self.lost_events)
     }
 
     pub fn backend_kind(&self) -> FseventsBackendKind {
@@ -114,84 +140,95 @@ impl FseventsDirectoryWatch {
         FseventsBackendKind::StatFallback
     }
 
-    pub fn poll_changed_paths(&mut self) -> Result<Vec<PathBuf>, MacOsSensorError> {
+    /// Returns at most `room` paths. Whatever does not fit stays queued for a later poll, so a
+    /// caller that cannot take more passes the room it has left and nothing is dropped.
+    pub fn poll_changed_paths(&mut self, room: usize) -> Result<Vec<PathBuf>, MacOsSensorError> {
+        let budget = room.min(MAX_QUEUED_EVENTS);
+        if budget == 0 {
+            return Ok(Vec::new());
+        }
         #[cfg(target_os = "macos")]
         if let Some(stream) = &self.darwin_stream {
             let mut changed = Vec::new();
+            let mut seen = BTreeSet::new();
             for root in &self.roots {
-                if !root.exists() || self.seeded_roots.get(root).copied().unwrap_or(false) {
+                if !root.exists() {
                     continue;
                 }
-                self.seeded_roots.insert(root.clone(), true);
-                for existing in scan_existing_files(root) {
-                    if !changed.contains(&existing) {
-                        changed.push(existing);
-                    }
+                let (start, earlier_dirty) = match self.seeding.get(root) {
+                    Some(SeedState::Done) => continue,
+                    Some(SeedState::Scanning { frontier, dirty }) => (frontier.clone(), *dirty),
+                    None => (vec![Resume::start(root)], false),
+                };
+                let remaining = budget.saturating_sub(changed.len());
+                if remaining == 0 {
+                    break;
+                }
+                let scan = scan_tree(root, start, remaining);
+                if scan.status == ScanStatus::Incomplete {
+                    self.lost_events = self.lost_events.saturating_add(1);
+                }
+                for existing in scan.files {
+                    push_unique(&mut changed, &mut seen, existing);
+                }
+                let dirty = earlier_dirty || scan.dirty;
+                if !scan.resume.is_empty() {
+                    let frontier = scan.resume;
+                    self.seeding
+                        .insert(root.clone(), SeedState::Scanning { frontier, dirty });
+                } else if dirty {
+                    self.seeding.remove(root);
+                } else {
+                    self.seeding.insert(root.clone(), SeedState::Done);
                 }
             }
-            for live_path in stream.drain_paths() {
-                if !changed.contains(&live_path) {
-                    changed.push(live_path);
-                }
+            let drained = stream.drain(budget.saturating_sub(changed.len()));
+            self.lost_events = self.lost_events.saturating_add(drained.lost_events);
+            for live_path in drained.paths {
+                push_unique(&mut changed, &mut seen, live_path);
             }
             return Ok(changed);
         }
 
-        let _ = &self.seeded_roots;
+        self.poll_stat_changes(budget)
+    }
+
+    /// Reads at most `budget` entries per poll and keeps the walk's place between polls, so
+    /// files touched early in the tree cannot hide later changes. A finished walk starts afresh.
+    fn poll_stat_changes(&mut self, budget: usize) -> Result<Vec<PathBuf>, MacOsSensorError> {
         let mut changed = Vec::new();
+        let mut scanned = 0_usize;
         for root in &self.roots {
+            let remaining = budget.saturating_sub(scanned);
+            if remaining == 0 {
+                break;
+            }
             if !root.exists() {
                 continue;
             }
-            collect_stat_changes(root, &mut self.last_mtimes, &mut changed);
+            let start = match self.stat_walks.remove(root) {
+                Some(frontier) if !frontier.is_empty() => frontier,
+                _ => vec![Resume::start(root)],
+            };
+            let scan = scan_tree(root, start, remaining);
+            scanned = scanned.saturating_add(scan.used);
+            if scan.status == ScanStatus::Incomplete {
+                self.lost_events = self.lost_events.saturating_add(1);
+            }
+            if !scan.resume.is_empty() {
+                self.stat_walks.insert(root.clone(), scan.resume);
+            }
+            for file in scan.files {
+                let Ok(mtime) = fs::metadata(&file).and_then(|meta| meta.modified()) else {
+                    continue;
+                };
+                if self.last_mtimes.insert(file.clone(), mtime) != Some(mtime) {
+                    changed.push(file);
+                }
+            }
         }
         Ok(changed)
     }
-}
-
-fn collect_stat_changes(
-    dir: &Path,
-    last_mtimes: &mut BTreeMap<PathBuf, SystemTime>,
-    changed: &mut Vec<PathBuf>,
-) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if meta.file_type().is_dir() {
-            collect_stat_changes(&path, last_mtimes, changed);
-            continue;
-        }
-        let Ok(mtime) = meta.modified() else {
-            continue;
-        };
-        let prev = last_mtimes.get(&path).copied();
-        if prev != Some(mtime) {
-            last_mtimes.insert(path.clone(), mtime);
-            changed.push(path);
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn scan_existing_files(root: &Path) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    let Ok(entries) = fs::read_dir(root) else {
-        return found;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if entry.metadata().is_ok_and(|m| m.file_type().is_dir()) {
-            found.extend(scan_existing_files(&path));
-        } else {
-            found.push(path);
-        }
-    }
-    found
 }
 
 pub fn inspect_macos_process(pid: u32) -> Result<Option<MacOsProcessIdentity>, MacOsSensorError> {
@@ -526,7 +563,7 @@ mod tests {
         let mut watch = FseventsDirectoryWatch::new(vec![delayed.clone()]);
         assert!(
             watch
-                .poll_changed_paths()
+                .poll_changed_paths(MAX_QUEUED_EVENTS)
                 .expect("before create")
                 .is_empty()
         );
@@ -534,11 +571,39 @@ mod tests {
         std::fs::create_dir_all(&delayed).expect("create delayed watch dir");
         let file = delayed.join("settings.json");
         std::fs::write(&file, b"{}\n").expect("write file");
-        let initial = watch.poll_changed_paths().expect("after create poll");
+        let initial = watch
+            .poll_changed_paths(MAX_QUEUED_EVENTS)
+            .expect("after create poll");
         assert_eq!(initial, vec![file]);
 
-        let second = watch.poll_changed_paths().expect("second poll unchanged");
+        let second = watch
+            .poll_changed_paths(MAX_QUEUED_EVENTS)
+            .expect("second poll unchanged");
         assert!(second.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_stat_fallback_reaches_later_files_while_early_ones_keep_changing() {
+        let dir = std::env::temp_dir().join(format!("grdr-stat-walk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join(".claude");
+        std::fs::create_dir_all(&root).expect("create watched root");
+        for n in 0..30 {
+            std::fs::write(root.join(format!("f{n:02}.json")), b"{}").expect("write file");
+        }
+        let payload = root.join("zz-payload.md");
+        std::fs::write(&payload, b"x").expect("write payload");
+
+        let mut watch = FseventsDirectoryWatch::new(vec![root.clone()]);
+        let mut reported = std::collections::BTreeSet::new();
+        for round in 0..20 {
+            for early in ["f00.json", "f01.json"] {
+                std::fs::write(root.join(early), format!("{round}")).expect("touch early file");
+            }
+            reported.extend(watch.poll_stat_changes(5).expect("poll"));
+        }
+        assert!(reported.contains(&payload));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

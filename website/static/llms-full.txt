@@ -1048,6 +1048,53 @@ cargo test -p grdr-agents --locked
 node scripts/check-architecture.mjs
 ```
 
+<!-- source: docs/extending/adding-an-integration-destination.md sha256:b29753b92372589f418e0db8773feb8351cc6bd7d0d74c1b6734753dbffb2c27 -->
+# Adding a delivery destination
+
+A destination is where the server delivers evidence, alerts and exports. Declare it; do not edit code.
+
+## What is fed today
+
+Only the GRC evidence push (targets `ciso-assistant` and `probo`) enqueues deliveries today. SIEM streaming, notification and email producers are tracked in #292. You can declare destinations of those kinds now, but nothing is delivered to them until that issue lands.
+
+## Declare it
+
+Create a JSON file and point `GRDR_OUTBOX_DESTINATIONS_FILE` at it. The server refuses the file unless it is a regular file (not a symlink) owned by the server user or root, writable by no one else, and no larger than `server.outbox.max_destinations_file_bytes` in `contracts/limits.toml`. On Windows the owner must be Administrators, SYSTEM or the service account, and ordinary users must have no write entry. Each entry names the organisation, the destination id, the endpoint, the sink kind and its options:
+
+```json
+[
+  {
+    "organisation_id": "org_acme",
+    "destination_id": "ciso-assistant",
+    "endpoint_url": "https://grc.acme.example/api/evidence",
+    "allow_private_ranges": false,
+    "host_constraints": ["acme.example"],
+    "sink_kind": {"kind": "webhook_ed25519"},
+    "paused": false
+  }
+]
+```
+
+The webhook is signed with the server's Ed25519 key (Standard Webhooks `v1a`); the receiver verifies it with the published public key.
+
+## Provide a secret (only for kinds that need one)
+
+Kinds such as `splunk_hec` name a `secret_ref`. Store its value in the OS keystore:
+
+```sh
+printf '%s' "$HEC_TOKEN" | grdr-server --provision-outbox-secret org_acme:hec-token
+```
+
+`store: "env"` reads an environment variable of that name and is for bootstrap only. Until the secret exists, the item waits (no attempt is burned) and the destination shows the missing secret as its last error. On Linux the keystore is the kernel keyring: it is lost at reboot, and a container's default seccomp profile (or the Helm `RuntimeDefault` profile) can block it, which the server reports at error level at startup. Use `env` refs in that case.
+
+## Test it
+
+Run the container tests against real services with Docker, or point them at running ones (see `crates/grdr-integrations/tests/support/containers.rs`). They prove wire format only, not compatibility with any vendor product. Set `GRDR_IT_REQUIRE_CONTAINERS=1` to make a missing engine a failure.
+
+## Behaviour to rely on
+
+Failed deliveries retry with backoff, then land in the dead-letter list. Changing only a non-route setting requeues the destination's dead letters; changing the endpoint, sink kind or host constraints keeps them for an explicit replay (#291), even if you later change a setting on the new endpoint. Items still queued when the route changes are held the same way and are never sent to the new endpoint. See `docs/design/25-integrations-imports-exports.md`.
+
 <!-- source: docs/extending/README.md sha256:603265a648e1c77cf9d1ec027a769dedc00e3e10cb1fcb669ac80515b548ec33 -->
 # Extending Guardrails ADR
 
@@ -1089,7 +1136,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:d3208ca775c8e0575d91384910028b0ba5f792206878e98e88140f3a135dba3c -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:335f3a1462c9fed123c6ec761f51f8010e537acda4068c72ed5b4aace7847710 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1111,7 +1158,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (474 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (476 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1259,6 +1306,7 @@ Generated automatically from `contracts/codes/registry.toml` (474 registered cod
 | `GRDR-EXP-0002` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0003` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0004` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
+| `GRDR-EXP-0005` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-FS-0001` | `grdr` | `programs/grdr/src/fs_safe.rs` |
 | `GRDR-FS-0002` | `grdr` | `programs/grdr/src/fs_safe.rs` |
 | `GRDR-FS-0003` | `grdr` | `programs/grdr/src/fs_safe.rs` |
@@ -1309,6 +1357,7 @@ Generated automatically from `contracts/codes/registry.toml` (474 registered cod
 | `GRDR-INT-0007` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INT-0008` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INT-0009` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INT-0010` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INTEL-0001` | `grdr-intel` | `crates/grdr-intel/src/lib.rs` |
 | `GRDR-INTEL-0002` | `grdr-intel` | `crates/grdr-intel/src/lib.rs` |
 | `GRDR-INTEL-0003` | `grdr-intel` | `crates/grdr-intel/src/lib.rs` |

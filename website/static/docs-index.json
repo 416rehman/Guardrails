@@ -1,6 +1,6 @@
 {
   "schema": "grdr.docs-index.v1alpha1",
-  "total_documents": 34,
+  "total_documents": 35,
   "documents": [
     {
       "path": "docs/product/concepts/architecture-and-trust.md",
@@ -165,6 +165,12 @@
       "bytes": 840
     },
     {
+      "path": "docs/extending/adding-an-integration-destination.md",
+      "title": "Adding a delivery destination",
+      "sha256": "b29753b92372589f418e0db8773feb8351cc6bd7d0d74c1b6734753dbffb2c27",
+      "bytes": 2873
+    },
+    {
       "path": "docs/extending/README.md",
       "title": "Extending Guardrails ADR",
       "sha256": "603265a648e1c77cf9d1ec027a769dedc00e3e10cb1fcb669ac80515b548ec33",
@@ -191,8 +197,8 @@
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "d3208ca775c8e0575d91384910028b0ba5f792206878e98e88140f3a135dba3c",
-      "bytes": 36022
+      "sha256": "335f3a1462c9fed123c6ec761f51f8010e537acda4068c72ed5b4aace7847710",
+      "bytes": 36174
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",

@@ -2,7 +2,6 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-use std::net::Ipv4Addr;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
@@ -13,6 +12,8 @@ use crate::MacOsSensorError;
 use crate::catalogue::HarnessCatalogue;
 
 const MAX_SESSION_ID_LEN: usize = 128;
+/// SBPL network filters accept only `*` or `localhost` as the host, never an IP literal.
+const SBPL_LOOPBACK_HOST: &str = "localhost";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -190,8 +191,7 @@ pub fn generate_sbpl_profile_with_options(
     ));
     if spec.proxy_port > 0 {
         lines.push(format!(
-            "(allow network-outbound (remote ip \"{}:{}\"))",
-            Ipv4Addr::LOCALHOST,
+            "(allow network-outbound (remote ip \"{SBPL_LOOPBACK_HOST}:{}\"))",
             spec.proxy_port
         ));
     }
@@ -411,7 +411,8 @@ mod tests {
         assert!(sbpl.contains("(allow signal (target self))"));
         assert!(!sbpl.contains("(allow file-write* (subpath \"/private/tmp\"))"));
         assert!(sbpl.contains("(deny network*)"));
-        assert!(sbpl.contains("127.0.0.1:41234"));
+        assert!(sbpl.contains("(allow network-outbound (remote ip \"localhost:41234\"))"));
+        assert!(!sbpl.contains("127.0.0.1"));
         assert!(sbpl.contains("/usr/bin/sudo"));
 
         let abs_spec = SeatbeltProfileSpec {
