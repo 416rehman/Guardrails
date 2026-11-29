@@ -7,7 +7,7 @@ use grdr_rel_postgres::{POSTGRES_MIGRATIONS, PostgresConfig, PostgresSslMode, Po
 use crate::server_preflight::pg_tls_probes;
 use crate::server_preflight::probe_types::{
     CODE_NATS_URL, CODE_OBJECT_STORE, CODE_PG_DSN, CODE_STORAGE, CheckOutcome, ErrCodeSlot,
-    PgClockProbe, PreflightCheck, PreflightOptions, PreflightThresholds, mk_check,
+    PgClockProbe, PreflightCheck, PreflightOptions, PreflightThresholds, TlsTrust, mk_check,
     normalize_path_for_overlap, probe_tcp_reachability, push_raw, raw_to_check,
 };
 use crate::server_preflight::s3_auth;
@@ -64,7 +64,7 @@ pub(super) fn check_embedded(opts: &PreflightOptions<'_>, checks: &mut Vec<Prefl
 
 pub(super) fn check_postgres(
     postgres_dsn: Option<&str>,
-    cert_files: &[std::path::PathBuf],
+    trust: TlsTrust<'_>,
     probe_network: bool,
     pg_clock_probe: PgClockProbe,
     thresholds: &PreflightThresholds,
@@ -121,7 +121,7 @@ pub(super) fn check_postgres(
                 push_raw(
                     pg_tls_probes::probe_postgres_wire_and_clock(
                         &cfg,
-                        cert_files,
+                        trust,
                         pg_clock_probe,
                         thresholds,
                         now_s,
@@ -143,7 +143,7 @@ pub(super) fn check_postgres(
 
 pub(super) fn check_nats(
     nats_url: Option<&str>,
-    cert_files: &[std::path::PathBuf],
+    trust: TlsTrust<'_>,
     probe_network: bool,
     thresholds: &PreflightThresholds,
     checks: &mut Vec<PreflightCheck>,
@@ -175,7 +175,7 @@ pub(super) fn check_nats(
                 }
                 if probe_network {
                     checks.push(raw_to_check(tls_probes::probe_nats_tls(
-                        server_url, cert_files, thresholds,
+                        server_url, trust, thresholds,
                     )));
                 }
             }
@@ -253,7 +253,7 @@ pub(super) fn check_object_store(
                     opts.object_store_bucket,
                     opts.backup_bucket,
                     opts.object_store_addressing,
-                    opts.cert_files,
+                    opts.tls_trust(),
                     thresholds,
                     now_s,
                 ),

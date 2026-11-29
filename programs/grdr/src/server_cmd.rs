@@ -9,7 +9,8 @@ use clap::Subcommand;
 use crate::egress::{EgressComponent, EgressEvalOptions, NetworkMode, run_egress_command};
 use crate::server_migrate::{MigrateHaOptions, run_migrate_command};
 use crate::server_preflight::{
-    DiskHeadroomProbe, PgClockProbe, PreflightOptions, S3AddressingStyle, run_preflight,
+    DiskHeadroomProbe, PgClockProbe, PreflightOptions, S3AddressingStyle, env_ssl_cert_file,
+    run_preflight,
 };
 
 #[derive(Debug, Subcommand)]
@@ -164,6 +165,8 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                 S3AddressingStyle::VirtualHosted
             };
             opts.cert_files = &cert_files;
+            let ssl_cert_file = env_ssl_cert_file();
+            opts.ssl_cert_file = ssl_cert_file.as_deref();
             opts.pg_clock_probe = if check_pg_clock {
                 PgClockProbe::Enforce
             } else {
@@ -200,6 +203,7 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::time::{Duration, Instant};
 
     use grdr_blob::FilesystemBlobStore;
     use grdr_bus_log::SqliteLogBus;
@@ -219,6 +223,32 @@ mod tests {
         build_preflight_report_with_probes, check_loopback_test, evaluate_disk_headroom_sample,
         parse_limits_thresholds_test, sign_s3_test_headers,
     };
+
+    const MOCK_IO_WINDOW: Duration = Duration::from_secs(15);
+    const MOCK_ACCEPT_POLL: Duration = Duration::from_millis(5);
+
+    /// Accepts one connection or gives up after `MOCK_IO_WINDOW`, so a mock thread always ends
+    /// even when the code under test never dials it.
+    fn accept_within_window(listener: &std::net::TcpListener) -> Option<std::net::TcpStream> {
+        listener.set_nonblocking(true).ok()?;
+        let deadline = Instant::now() + MOCK_IO_WINDOW;
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    stream.set_nonblocking(false).ok()?;
+                    stream.set_read_timeout(Some(MOCK_IO_WINDOW)).ok()?;
+                    stream.set_write_timeout(Some(MOCK_IO_WINDOW)).ok()?;
+                    return Some(stream);
+                }
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(MOCK_ACCEPT_POLL);
+                }
+                Err(_) => return None,
+            }
+        }
+    }
 
     fn ed25519_pkcs8(seed: [u8; 32]) -> Vec<u8> {
         let mut out = vec![
@@ -720,9 +750,7 @@ mod tests {
     ) -> Option<(std::net::TcpStream, rustls::ServerConnection)> {
         use std::io::{Read, Write};
         for _ in 0..4 {
-            let Ok((mut tcp, _)) = listener.accept() else {
-                return None;
-            };
+            let mut tcp = accept_within_window(listener)?;
             let mut hdr = [0u8; 8];
             if tcp.read_exact(&mut hdr).is_err() {
                 continue;
@@ -809,7 +837,7 @@ mod tests {
         let nats_addr = nats_listener.local_addr().unwrap();
         let nats_thread = std::thread::spawn(move || {
             use std::io::Write;
-            let (mut tcp, _) = nats_listener.accept().unwrap();
+            let mut tcp = accept_within_window(&nats_listener).unwrap();
             let mut tls_srv = rustls::ServerConnection::new(srv_cfg).unwrap();
             while tls_srv.is_handshaking() {
                 tls_srv.complete_io(&mut tcp).unwrap();
@@ -849,7 +877,7 @@ mod tests {
         let handle = std::thread::spawn(move || {
             let mut seen_headers = Vec::new();
             for _ in 0..requests {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Some(mut stream) = accept_within_window(&listener) else {
                     break;
                 };
                 let mut buf = [0u8; 4096];
@@ -1166,7 +1194,7 @@ mod tests {
         let ssl_addr = ssl_listener.local_addr().unwrap();
         let ssl_thread = std::thread::spawn(move || {
             for _ in 0..2 {
-                if let Ok((mut s, _)) = ssl_listener.accept() {
+                if let Some(mut s) = accept_within_window(&ssl_listener) {
                     let mut b = [0u8; 64];
                     if s.read(&mut b).unwrap_or(0) == 8 && b[4..8] == [0x04, 0xD2, 0x16, 0x2F] {
                         let _ = s.write_all(b"N");

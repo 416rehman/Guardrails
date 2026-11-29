@@ -20,12 +20,10 @@ use crate::server_preflight::cert_probes::{
 };
 use crate::server_preflight::der_parse::parse_x509_der_strict;
 use crate::server_preflight::probe_types::{
-    ErrCodeSlot, PreflightThresholds, ProbeOutcomeKind, RawProbeResult, current_unix_s,
+    ErrCodeSlot, PreflightThresholds, ProbeOutcomeKind, RawProbeResult, TlsTrust, current_unix_s,
     parse_host_and_optional_port,
 };
-use crate::server_preflight::ssl_env::{
-    env_ssl_cert_file, load_pem_certs_strict, resolve_ssl_cert_file,
-};
+use crate::server_preflight::ssl_env::{load_pem_certs_strict, resolve_ssl_cert_file};
 
 fn verify_ca_bundles_to_roots(
     bundles: &[(String, Vec<CertificateDer<'static>>, bool)],
@@ -152,21 +150,6 @@ fn collect_root_certs_with_ssl(
     Ok(store)
 }
 
-pub(crate) fn build_rustls_client_config_raw(
-    cert_files: &[PathBuf],
-    thresholds: &PreflightThresholds,
-) -> Result<ClientConfig, String> {
-    let env_ssl = env_ssl_cert_file();
-    build_rustls_client_config_with_ssl(cert_files, env_ssl.as_deref(), thresholds)
-}
-
-pub fn build_rustls_client_config(
-    cert_files: &[PathBuf],
-    thresholds: &PreflightThresholds,
-) -> Result<Arc<ClientConfig>, String> {
-    build_rustls_client_config_raw(cert_files, thresholds).map(Arc::new)
-}
-
 pub(crate) fn build_rustls_client_config_with_ssl(
     cert_files: &[PathBuf],
     ssl_cert_file: Option<&Path>,
@@ -196,7 +179,7 @@ pub(crate) fn build_rustls_client_config_with_ssl(
 pub fn connect_tls_on_tcp(
     host: &str,
     mut tcp: TcpStream,
-    cert_files: &[PathBuf],
+    trust: TlsTrust<'_>,
     thresholds: &PreflightThresholds,
 ) -> Result<StreamOwned<ClientConnection, TcpStream>, String> {
     let read_timeout = Duration::from_millis(thresholds.tls_read_timeout_ms);
@@ -204,7 +187,11 @@ pub fn connect_tls_on_tcp(
         .map_err(|e| format!("Failed setting TLS read timeout: {e}"))?;
     tcp.set_write_timeout(Some(read_timeout))
         .map_err(|e| format!("Failed setting TLS write timeout: {e}"))?;
-    let cfg = build_rustls_client_config(cert_files, thresholds)?;
+    let cfg = Arc::new(build_rustls_client_config_with_ssl(
+        trust.cert_files,
+        trust.ssl_cert_file,
+        thresholds,
+    )?);
     let sni = ServerName::try_from(host.to_string())
         .map_err(|_| format!("Invalid TLS server name `{host}`."))?;
     let mut conn =
@@ -218,7 +205,7 @@ pub fn connect_tls_on_tcp(
 
 pub fn probe_nats_tls(
     server_url: &str,
-    cert_files: &[PathBuf],
+    trust: TlsTrust<'_>,
     thresholds: &PreflightThresholds,
 ) -> RawProbeResult {
     let Some(authority) = server_url.strip_prefix("tls://") else {
@@ -266,7 +253,7 @@ pub fn probe_nats_tls(
     let timeout = Duration::from_millis(thresholds.tls_connect_timeout_ms);
     let mut last_err = String::from("no addresses");
     for addr in addrs {
-        match verify_nats_addr(addr, &host, cert_files, thresholds, timeout) {
+        match verify_nats_addr(addr, &host, trust, thresholds, timeout) {
             Ok(()) => {
                 return RawProbeResult {
                     id: "PF-03",
@@ -295,12 +282,12 @@ pub fn probe_nats_tls(
 fn verify_nats_addr(
     addr: SocketAddr,
     host: &str,
-    cert_files: &[PathBuf],
+    trust: TlsTrust<'_>,
     thresholds: &PreflightThresholds,
     timeout: Duration,
 ) -> Result<(), String> {
     let tcp = TcpStream::connect_timeout(&addr, timeout).map_err(|e| e.to_string())?;
-    let mut tls_stream = connect_tls_on_tcp(host, tcp, cert_files, thresholds)?;
+    let mut tls_stream = connect_tls_on_tcp(host, tcp, trust, thresholds)?;
     tls_stream
         .get_mut()
         .set_read_timeout(Some(Duration::from_millis(

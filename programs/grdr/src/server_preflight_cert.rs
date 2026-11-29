@@ -9,7 +9,7 @@ use webpki::{EndEntityCert, KeyUsage, anchor_from_trusted_cert};
 
 use crate::server_preflight::der_parse::{ParsedCertSummary, parse_x509_der_strict};
 use crate::server_preflight::probe_types::{
-    ErrCodeSlot, PreflightThresholds, ProbeOutcomeKind, RawProbeResult,
+    ErrCodeSlot, PreflightThresholds, ProbeOutcomeKind, RawProbeResult, TlsTrust,
 };
 use crate::server_preflight::ssl_env::{load_pem_certs_strict, resolve_ssl_cert_file};
 
@@ -24,8 +24,6 @@ pub(super) struct CertVerifyCtx<'a> {
     pub(super) thresholds: &'a PreflightThresholds,
     pub(super) now_unix_s: i64,
 }
-
-pub(crate) use crate::server_preflight::ssl_env::env_ssl_cert_file;
 
 pub(super) fn is_verified_self_signed_ca(
     der: &CertificateDer<'_>,
@@ -120,15 +118,14 @@ fn register_ssl_ca_blocks(
 }
 
 pub fn probe_pem_certificates(
-    cert_files: &[std::path::PathBuf],
+    trust: TlsTrust<'_>,
     thresholds: &PreflightThresholds,
     now_unix_s: i64,
 ) -> Vec<RawProbeResult> {
-    let env_ssl = env_ssl_cert_file();
     probe_pem_certificates_with_roots_and_ssl(
-        cert_files,
+        trust.cert_files,
         webpki_root_certs::TLS_SERVER_ROOT_CERTS,
-        env_ssl.as_deref(),
+        trust.ssl_cert_file,
         thresholds,
         now_unix_s,
     )

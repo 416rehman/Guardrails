@@ -32,6 +32,8 @@ use std::process::ExitCode;
 
 use grdr_ports::ProfileKind;
 
+pub(crate) use ssl_env::env_ssl_cert_file;
+
 use probe_types::{
     CODE_STORAGE, current_unix_s, load_preflight_thresholds, mk_check, normalize_path_for_overlap,
     push_raw, raw_to_check,
@@ -154,7 +156,7 @@ pub fn build_preflight_report_with_probes(
             ProfileKind::Ha => {
                 ha_probes::check_postgres(
                     opts.postgres_dsn,
-                    opts.cert_files,
+                    opts.tls_trust(),
                     probe_network,
                     opts.pg_clock_probe,
                     &thresholds,
@@ -166,7 +168,7 @@ pub fn build_preflight_report_with_probes(
             ProfileKind::Distributed => {
                 ha_probes::check_postgres(
                     opts.postgres_dsn,
-                    opts.cert_files,
+                    opts.tls_trust(),
                     probe_network,
                     opts.pg_clock_probe,
                     &thresholds,
@@ -175,7 +177,7 @@ pub fn build_preflight_report_with_probes(
                 );
                 ha_probes::check_nats(
                     opts.nats_url,
-                    opts.cert_files,
+                    opts.tls_trust(),
                     probe_network,
                     &thresholds,
                     &mut checks,
@@ -196,9 +198,10 @@ pub fn build_preflight_report_with_probes(
                 &mut checks,
             );
         }
-        if !opts.cert_files.is_empty() || cert_probes::env_ssl_cert_file().is_some() {
+        let trust = opts.tls_trust();
+        if !trust.cert_files.is_empty() || trust.ssl_cert_file.is_some() {
             push_raw(
-                cert_probes::probe_pem_certificates(opts.cert_files, &thresholds, now_s),
+                cert_probes::probe_pem_certificates(trust, &thresholds, now_s),
                 &mut checks,
             );
         }

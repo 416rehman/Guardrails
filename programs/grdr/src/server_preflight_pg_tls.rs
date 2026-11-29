@@ -3,7 +3,6 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::path::PathBuf;
 use std::time::Duration;
 
 use grdr_rel_postgres::{
@@ -12,7 +11,7 @@ use grdr_rel_postgres::{
 
 use crate::server_preflight::pg_scram::query_pg_epoch_over_io_with_binding;
 use crate::server_preflight::probe_types::{
-    ErrCodeSlot, PgClockProbe, PreflightThresholds, ProbeOutcomeKind, RawProbeResult,
+    ErrCodeSlot, PgClockProbe, PreflightThresholds, ProbeOutcomeKind, RawProbeResult, TlsTrust,
     parse_host_and_optional_port,
 };
 use crate::server_preflight::tls_probes::connect_tls_on_tcp;
@@ -21,7 +20,7 @@ const PG_SSL_REQUEST: [u8; 8] = [0x00, 0x00, 0x00, 0x08, 0x04, 0xD2, 0x16, 0x2F]
 
 pub fn probe_postgres_wire_and_clock(
     cfg: &PostgresConfig,
-    cert_files: &[PathBuf],
+    trust: TlsTrust<'_>,
     clock_probe: PgClockProbe,
     thresholds: &PreflightThresholds,
     now_unix_s: i64,
@@ -66,7 +65,7 @@ pub fn probe_postgres_wire_and_clock(
             return out;
         }
     };
-    match upgrade_pg_ssl_and_tls(&host, endpoint, cert_files, thresholds) {
+    match upgrade_pg_ssl_and_tls(&host, endpoint, trust, thresholds) {
         Ok(mut tls_stream) => {
             out.push(pg_res(
                 "PF-07",
@@ -195,7 +194,7 @@ fn evaluate_pg_epoch_result(
 fn upgrade_pg_ssl_and_tls(
     host: &str,
     endpoint: &str,
-    cert_files: &[PathBuf],
+    trust: TlsTrust<'_>,
     thresholds: &PreflightThresholds,
 ) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, String> {
     let timeout = Duration::from_millis(thresholds.pg_wire_timeout_ms);
@@ -230,7 +229,7 @@ fn upgrade_pg_ssl_and_tls(
             continue;
         }
         match byte[0] {
-            b'S' => return connect_tls_on_tcp(host, tcp, cert_files, thresholds),
+            b'S' => return connect_tls_on_tcp(host, tcp, trust, thresholds),
             b'N' => {
                 return Err(format!(
                     "PostgreSQL `{endpoint}` refused TLS SSLRequest ('N') while sslmode requires TLS."

@@ -9,10 +9,9 @@ use reqwest::blocking::Client;
 use reqwest::redirect::Policy;
 
 use crate::server_preflight::probe_types::{
-    ErrCodeSlot, PreflightThresholds, ProbeOutcomeKind, RawProbeResult,
+    ErrCodeSlot, PreflightThresholds, ProbeOutcomeKind, RawProbeResult, TlsTrust,
 };
 use crate::server_preflight::s3_auth::{S3Credentials, sign_aws_sigv4_headers};
-use crate::server_preflight::ssl_env::env_ssl_cert_file;
 use crate::server_preflight::tls_probes::build_rustls_client_config_with_ssl;
 
 pub(super) fn s3_res(
@@ -38,11 +37,10 @@ pub(super) fn s3_res(
 }
 
 pub(super) fn build_s3_client(
-    cert_files: &[PathBuf],
+    trust: TlsTrust<'_>,
     thresholds: &PreflightThresholds,
 ) -> Result<Client, String> {
-    let env_ssl = env_ssl_cert_file();
-    build_s3_client_with_ssl(cert_files, env_ssl.as_deref(), thresholds)
+    build_s3_client_with_ssl(trust.cert_files, trust.ssl_cert_file, thresholds)
 }
 
 pub(crate) fn build_s3_client_with_ssl(

@@ -113,6 +113,12 @@ pub struct PreflightReport {
     pub checks: Vec<PreflightCheck>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct TlsTrust<'a> {
+    pub cert_files: &'a [PathBuf],
+    pub ssl_cert_file: Option<&'a Path>,
+}
+
 pub struct PreflightOptions<'a> {
     pub profile: &'a str,
     pub data_dir: Option<&'a Path>,
@@ -125,6 +131,7 @@ pub struct PreflightOptions<'a> {
     pub backup_bucket: Option<&'a str>,
     pub object_store_addressing: S3AddressingStyle,
     pub cert_files: &'a [PathBuf],
+    pub ssl_cert_file: Option<&'a Path>,
     pub pg_clock_probe: PgClockProbe,
     pub disk_headroom_probe: DiskHeadroomProbe,
     pub restore_drill_marker: Option<&'a Path>,
@@ -144,9 +151,19 @@ impl<'a> PreflightOptions<'a> {
             backup_bucket: None,
             object_store_addressing: S3AddressingStyle::VirtualHosted,
             cert_files: &[],
+            ssl_cert_file: None,
             pg_clock_probe: PgClockProbe::Skip,
             disk_headroom_probe: DiskHeadroomProbe::Skip,
             restore_drill_marker: None,
+        }
+    }
+
+    pub fn tls_trust(&self) -> TlsTrust<'a> {
+        TlsTrust {
+            cert_files: self.cert_files,
+            ssl_cert_file: self
+                .ssl_cert_file
+                .filter(|p| !p.to_string_lossy().trim().is_empty()),
         }
     }
 }

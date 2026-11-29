@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::path::PathBuf;
-
 use reqwest::blocking::Client;
 
 use crate::server_preflight::probe_types::{
-    PreflightThresholds, ProbeOutcomeKind, RawProbeResult, S3AddressingStyle,
+    PreflightThresholds, ProbeOutcomeKind, RawProbeResult, S3AddressingStyle, TlsTrust,
 };
 use crate::server_preflight::s3_auth::{
     LifecycleAssessment, ObjectLockAssessment, S3Credentials, assess_lifecycle_xml,
@@ -22,7 +20,7 @@ pub fn probe_s3_object_store(
     lake_bucket: Option<&str>,
     backup_bucket: Option<&str>,
     style: S3AddressingStyle,
-    cert_files: &[PathBuf],
+    trust: TlsTrust<'_>,
     thresholds: &PreflightThresholds,
     now_unix_s: i64,
 ) -> Vec<RawProbeResult> {
@@ -50,7 +48,7 @@ pub fn probe_s3_object_store(
             return out;
         }
     };
-    let client = match build_s3_client(cert_files, thresholds) {
+    let client = match build_s3_client(trust, thresholds) {
         Ok(c) => c,
         Err(detail) => {
             out.push(s3_res(
