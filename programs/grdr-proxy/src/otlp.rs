@@ -408,7 +408,11 @@ mod tests {
                 format!("?sig={secret}&safe=ok"),
             ] {
                 let scrubbed = redact_secret_tokens(&text).unwrap();
-                assert!(!scrubbed.contains(secret), "{text} -> {scrubbed}");
+                assert!(
+                    !scrubbed.contains(secret),
+                    "a token shape survived redaction in a {}-byte text",
+                    text.len()
+                );
             }
         }
     }
