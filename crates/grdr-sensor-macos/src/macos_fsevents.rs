@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeSet, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_void};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
@@ -262,7 +262,9 @@ fn run_fsevents_loop(
         return;
     }
 
-    let info_raw = Arc::into_raw(Arc::clone(&queue)).cast::<c_void>();
+    let info_raw = Arc::into_raw(Arc::clone(&queue))
+        .cast::<c_void>()
+        .cast_mut();
     let mut ctx = FSEventStreamContext {
         version: 0,
         info: info_raw,
@@ -313,7 +315,9 @@ fn run_fsevents_loop(
             ready_tx: Mutex::new(Some(ready_tx)),
             run_loop: rl_retained,
         });
-        let obs_raw = Arc::into_raw(Arc::clone(&entry_state)).cast::<c_void>();
+        let obs_raw = Arc::into_raw(Arc::clone(&entry_state))
+            .cast::<c_void>()
+            .cast_mut();
         let mut obs_ctx = CFRunLoopObserverContext {
             version: 0,
             info: obs_raw,
