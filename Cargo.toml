@@ -61,6 +61,7 @@ grdr-strings = { version = "0.1.0", path = "crates/grdr-strings" }
 grdr-ui-model = { version = "0.1.0", path = "crates/grdr-ui-model" }
 grdr-update = { version = "0.1.0", path = "crates/grdr-update" }
 grdr-wasm = { version = "0.1.0", path = "crates/grdr-wasm" }
+grdr-windows-wire = { version = "0.1.0", path = "crates/grdr-windows-wire" }
 grdr-wire = { version = "0.1.0", path = "crates/grdr-wire" }
 hex = "0.4"
 idna = "1.1"

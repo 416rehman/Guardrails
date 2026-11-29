@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (476 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (478 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -461,6 +461,8 @@ Generated automatically from `contracts/codes/registry.toml` (476 registered cod
 | `GRDR-WINSENS-0004` | `grdr-sensor-windows` | `crates/grdr-sensor-windows/src/lib.rs` |
 | `GRDR-WINSENS-0005` | `grdr-sensor-windows` | `crates/grdr-sensor-windows/src/lib.rs` |
 | `GRDR-WINSENS-0006` | `grdr-sensor-windows` | `crates/grdr-sensor-windows/src/lib.rs` |
+| `GRDR-WINSENS-0007` | `grdr-sensor-windows` | `crates/grdr-sensor-windows/src/lib.rs` |
+| `GRDR-WINSENS-0008` | `grdr-sensor-windows` | `crates/grdr-sensor-windows/src/lib.rs` |
 | `GRDR-WIRE-0001` | `grdr-wire` | `crates/grdr-wire/src/lib.rs` |
 | `GRDR-WIRE-0002` | `grdr-wire` | `crates/grdr-wire/src/lib.rs` |
 | `GRDR-WIRE-0003` | `grdr-wire` | `crates/grdr-wire/src/lib.rs` |
