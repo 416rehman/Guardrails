@@ -9,6 +9,7 @@ pub mod codes;
 pub mod limits;
 mod limits_parse;
 mod limits_proxy_mitm;
+mod limits_sections;
 mod limits_types;
 mod limits_validate;
 pub mod registry;

@@ -242,6 +242,18 @@ pub struct ServerPreflightLimits {
     pub clock_skew_http_fail_s: u64,
     pub disk_headroom_min_pct: u32,
     pub synthetic_alarm_max_age_days: u32,
+    pub tcp_probe_timeout_ms: u64,
+    pub tls_connect_timeout_ms: u64,
+    pub tls_read_timeout_ms: u64,
+    pub nats_banner_read_timeout_ms: u64,
+    pub pg_wire_timeout_ms: u64,
+    pub probe_http_timeout_s: u64,
+    pub max_pg_wire_frame_bytes: usize,
+    pub max_pg_frames: usize,
+    pub max_ca_chain_depth: usize,
+    pub max_s3_response_bytes: usize,
+    pub max_cert_pem_bytes: usize,
+    pub max_drill_marker_bytes: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

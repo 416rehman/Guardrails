@@ -22,7 +22,7 @@ data:
 
     [storage.object_store]
     provider = {{ .Values.storage.objectStore.provider | quote }}
-    dir = {{ .Values.storage.objectStore.dir | quote }}
+    dir = {{ trim .Values.storage.objectStore.dir | quote }}
     endpoint = {{ .Values.storage.objectStore.endpoint | quote }}
     bucket = {{ .Values.storage.objectStore.bucket | quote }}
     backup_bucket = {{ .Values.storage.objectStore.backupBucket | quote }}
