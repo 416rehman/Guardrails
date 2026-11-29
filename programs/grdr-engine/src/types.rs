@@ -21,6 +21,9 @@ pub(crate) const RESERVED_INTERNAL_REQUEST_PREFIX: &str = "__grdr_";
 pub(crate) const LOCAL_CMD_SNAPSHOT_SYNC: &str = "snapshot_sync";
 pub(crate) const LOCAL_CMD_SNAPSHOT_EXPORT: &str = "snapshot_export";
 pub(crate) const LOCAL_CMD_TRUST_KEYS_SYNC: &str = "trust_keys_sync";
+pub(crate) const LOCAL_CMD_INTEL_PACKS_SYNC: &str = "intel_packs_sync";
+
+pub(crate) const ERROR_CODE_INVALID_BUNDLE: &str = "GRDR-ENGINE-0003";
 
 pub(crate) const RECORD_LANE_DECISION: &str = "decision";
 pub(crate) const RECORD_LANE_SPINE: &str = "spine";
@@ -94,6 +97,23 @@ pub(crate) struct TrustKeysSyncEnvelope {
     pub(crate) trusted_keys: Vec<TrustedKeyInfo>,
     #[serde(default)]
     pub(crate) enforce_signatures: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct IntelPackSource {
+    pub(crate) name: String,
+    pub(crate) pack_json: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct IntelPacksSyncEnvelope {
+    pub(crate) packs: Vec<IntelPackSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct IntelPacksSyncReport {
+    pub(crate) loaded: usize,
+    pub(crate) refused: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

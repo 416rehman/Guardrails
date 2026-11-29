@@ -72,6 +72,7 @@ pub struct DaemonData {
     pub lifecycle: DaemonLifecycle,
     pub degraded_reason: String,
     pub sandbox_partial_reason: Option<String>,
+    pub org_intel_degraded_reason: String,
     pub discovery: DiscoveryReport,
     pub packs: Vec<PolicyPack>,
     pub grants: Vec<Grant>,

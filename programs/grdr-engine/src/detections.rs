@@ -29,9 +29,10 @@ use jiff::Timestamp;
 
 use crate::infer_client::run_advisory_infer_check;
 use crate::intel_match::{
-    evaluate_intel_observables, load_intel_indexes, pick_stricter, redact_target_for_finding,
+    evaluate_intel_observables, load_intel_index, load_intel_indexes, pick_stricter,
+    redact_target_for_finding,
 };
-use crate::types::EngineError;
+use crate::types::{EngineError, IntelPackSource, IntelPacksSyncReport};
 
 include!(concat!(env!("OUT_DIR"), "/embedded_packs.rs"));
 
@@ -57,6 +58,7 @@ pub(crate) struct DetectorBridge {
     content_detector: ContentGuardDetector,
     sigma: SigmaDetectionEngine,
     intel_indexes: Vec<IntelIndex>,
+    org_intel_indexes: Vec<IntelIndex>,
     breaker: IntelCircuitBreaker,
     agent_ids: BTreeSet<String>,
     infer_bin: Option<PathBuf>,
@@ -160,6 +162,7 @@ impl DetectorBridge {
             content_detector: ContentGuardDetector { hmac_key },
             sigma,
             intel_indexes,
+            org_intel_indexes: Vec::new(),
             breaker: IntelCircuitBreaker::default(),
             agent_ids,
             infer_bin,
@@ -181,6 +184,23 @@ impl DetectorBridge {
         self.sigma = next;
         self.active_mode = next_mode;
         Ok(())
+    }
+
+    pub(crate) fn sync_org_intel(&mut self, packs: &[IntelPackSource]) -> IntelPacksSyncReport {
+        let mut indexes = Vec::with_capacity(packs.len());
+        let mut refused = Vec::new();
+        for pack in packs {
+            match load_intel_index(&pack.name, &pack.pack_json) {
+                Ok(index) => indexes.push(index),
+                Err(_) => refused.push(pack.name.clone()),
+            }
+        }
+        let report = IntelPacksSyncReport {
+            loaded: indexes.len(),
+            refused,
+        };
+        self.org_intel_indexes = indexes;
+        report
     }
 
     pub(crate) fn snapshot_state(&self) -> DetectState {
@@ -208,7 +228,7 @@ impl DetectorBridge {
         let mut outcome = DetectionOutcome::default();
 
         evaluate_intel_observables(
-            &self.intel_indexes,
+            self.intel_indexes.iter().chain(&self.org_intel_indexes),
             &mut self.breaker,
             attempt,
             fwd,

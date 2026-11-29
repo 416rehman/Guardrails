@@ -15,22 +15,26 @@ use jiff::Timestamp;
 use crate::detections::DetectionOutcome;
 use crate::types::EngineError;
 
-pub(crate) fn load_intel_indexes(packs: &[(&str, &str)]) -> Result<Vec<IntelIndex>, EngineError> {
+pub(crate) fn load_intel_indexes<N: AsRef<str>, J: AsRef<str>>(
+    packs: &[(N, J)],
+) -> Result<Vec<IntelIndex>, EngineError> {
     let mut indexes = Vec::with_capacity(packs.len());
     for (name, raw_json) in packs {
-        let pack = validate_intel_pack_json(raw_json).map_err(|err| {
-            EngineError::InvalidBundle(format!("intel pack {name} invalid: {err}"))
-        })?;
-        let index = IntelIndex::from_pack(&pack).map_err(|err| {
-            EngineError::InvalidBundle(format!("intel index {name} build failed: {err}"))
-        })?;
-        indexes.push(index);
+        indexes.push(load_intel_index(name.as_ref(), raw_json.as_ref())?);
     }
     Ok(indexes)
 }
 
-pub(crate) fn evaluate_intel_observables(
-    indexes: &[IntelIndex],
+pub(crate) fn load_intel_index(name: &str, raw_json: &str) -> Result<IntelIndex, EngineError> {
+    let pack = validate_intel_pack_json(raw_json)
+        .map_err(|err| EngineError::InvalidBundle(format!("intel pack {name} invalid: {err}")))?;
+    IntelIndex::from_pack(&pack).map_err(|err| {
+        EngineError::InvalidBundle(format!("intel index {name} build failed: {err}"))
+    })
+}
+
+pub(crate) fn evaluate_intel_observables<'a>(
+    indexes: impl Iterator<Item = &'a IntelIndex> + Clone,
     breaker: &mut IntelCircuitBreaker,
     attempt: &ActionAttempt,
     fwd: &EngineForwardFrame,
@@ -38,7 +42,7 @@ pub(crate) fn evaluate_intel_observables(
     outcome: &mut DetectionOutcome,
 ) {
     for (kind, value) in extract_observables(attempt, fwd) {
-        for index in indexes {
+        for index in indexes.clone() {
             if let Ok(lookup) = index.lookup_with_tier(
                 kind,
                 &value,
