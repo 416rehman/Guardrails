@@ -7,6 +7,8 @@
 //! The worker owns a Tokio runtime of its own, so these tests are synchronous and drive the
 //! router on a runtime that the fleet fixture holds.
 
+#![cfg(test)]
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
