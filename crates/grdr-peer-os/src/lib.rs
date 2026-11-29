@@ -11,6 +11,8 @@ pub mod unix_path;
 pub mod unix_peer;
 #[cfg(windows)]
 mod win_acl;
+#[cfg(windows)]
+pub mod win_job;
 pub mod win_peer;
 #[cfg(windows)]
 mod win_proc;
