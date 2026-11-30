@@ -14,9 +14,11 @@ use grdr_ports::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
 
 use crate::canary::HookHealthState;
 use crate::catalogue::{AgentCatalogue, AgentManifest};
+use crate::hook_dialects::HookFormatState;
 use crate::install_entries::{
-    MAX_CONFIG_BYTES, MergeOutcome, compute_hook_preview, read_existing_regular_config,
-    remove_grdr_entries, resolve_hook_manifest, safe_join_home, validate_hook_command,
+    HookTimeoutRounding, MAX_CONFIG_BYTES, MergeOutcome, compute_hook_preview, hook_format_state,
+    read_existing_regular_config, remove_grdr_entries, require_hook_format, resolve_hook_manifest,
+    safe_join_home, timeout_rounding, validate_hook_command,
 };
 use crate::install_journal::{
     PriorFile, detect_state_dir, read_journal_hook_command, restore_from_journal,
@@ -43,6 +45,7 @@ pub enum InstallOutcome {
 pub enum HookInstallState {
     Effective,
     NotConfigured,
+    NoHookFormat,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +65,7 @@ pub struct HookInstallReport {
     pub outcome: InstallOutcome,
     pub health: HookHealthState,
     pub preview_json: String,
+    pub timeout_rounding: Option<HookTimeoutRounding>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +76,7 @@ pub struct HookDryRunDiff {
     pub after_content: String,
     pub added_events: Vec<String>,
     pub changed: bool,
+    pub timeout_rounding: Option<HookTimeoutRounding>,
 }
 
 impl HookTargetKind {
@@ -208,15 +213,18 @@ pub fn hook_status_with_catalogue(
         }
     }
 
-    let state = if installed {
-        HookInstallState::Effective
-    } else {
-        HookInstallState::NotConfigured
-    };
-    let health = if installed {
-        HookHealthState::Configured
-    } else {
-        HookHealthState::NotConfigured
+    let (state, health) = match (hook_format_state(manifest)?, installed) {
+        (HookFormatState::Declared { .. }, true) => {
+            (HookInstallState::Effective, HookHealthState::Configured)
+        }
+        (HookFormatState::Declared { .. }, false) => (
+            HookInstallState::NotConfigured,
+            HookHealthState::NotConfigured,
+        ),
+        (HookFormatState::NoHookFormat { .. } | HookFormatState::NoNativeHook, _) => (
+            HookInstallState::NoHookFormat,
+            HookHealthState::NoHookFormat,
+        ),
     };
 
     Ok(HookStatusReport {
@@ -237,6 +245,9 @@ pub fn hook_status_with_canary(
     fs: &dyn LocalFsPort,
 ) -> Result<HookStatusReport, String> {
     let mut report = hook_status_with_catalogue(target, home_dir, hook_command, catalogue, fs)?;
+    if report.state == HookInstallState::NoHookFormat {
+        return Ok(report);
+    }
     if report.installed {
         report.health = match canary_verified {
             Some(true) => HookHealthState::Effective,
@@ -258,6 +269,7 @@ pub fn dry_run_hook_diff(
 ) -> Result<HookDryRunDiff, String> {
     validate_hook_command(hook_command)?;
     let manifest = resolve_hook_manifest(target.as_str(), catalogue)?;
+    require_hook_format(manifest)?;
     let config_path = safe_join_home(home_dir, &manifest.hook.config_rel)?;
     let before_content = read_existing_regular_config(&config_path, fs)?;
 
@@ -279,6 +291,7 @@ pub fn dry_run_hook_diff(
         after_content,
         added_events,
         changed: merge == MergeOutcome::Added,
+        timeout_rounding: timeout_rounding(manifest),
     })
 }
 
@@ -316,6 +329,7 @@ pub fn install_hook_with_catalogue(
 ) -> Result<HookInstallReport, String> {
     validate_hook_command(hook_command)?;
     let manifest = resolve_hook_manifest(target.as_str(), catalogue)?;
+    require_hook_format(manifest)?;
     let config_path = safe_join_home(home_dir, &manifest.hook.config_rel)?;
     let journal_path = HookTargetKind::from_manifest(manifest).journal_path(state_dir);
 
@@ -376,6 +390,7 @@ pub fn install_hook_with_catalogue(
         outcome,
         health,
         preview_json,
+        timeout_rounding: timeout_rounding(manifest),
     })
 }
 
@@ -421,6 +436,7 @@ pub fn uninstall_hook_with_catalogue(
             outcome: InstallOutcome::Applied,
             health: HookHealthState::NotConfigured,
             preview_json,
+            timeout_rounding: None,
         });
     }
 
@@ -432,6 +448,7 @@ pub fn uninstall_hook_with_catalogue(
             outcome: InstallOutcome::Unchanged,
             health: HookHealthState::NotConfigured,
             preview_json: String::new(),
+            timeout_rounding: None,
         });
     }
 
@@ -466,6 +483,7 @@ pub fn uninstall_hook_with_catalogue(
         },
         health: HookHealthState::NotConfigured,
         preview_json,
+        timeout_rounding: None,
     })
 }
 

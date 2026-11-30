@@ -18,6 +18,7 @@ pub mod provider_exec;
 pub mod provider_index;
 mod provider_proc;
 pub mod rehost;
+pub mod respond;
 pub mod watchdog;
 
 pub use json_scan::{HookCodecError, MAX_HOOK_STDIN_BYTES, ScannedHookInput, scan_hook_json};

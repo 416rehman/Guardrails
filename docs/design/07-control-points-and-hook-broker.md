@@ -189,6 +189,8 @@ Native telemetry and transcripts are claims (P3). They are a second claim source
 
 `grdr-hook` is a static Rust binary with no interpreter, no shell form and no network code. Registrations invoke it by absolute path in exec form: `grdr-hook --agent <adapter> --event <native event>`. Install locations: Protected under the root- or SYSTEM-owned program directory (`C:\Program Files\...`, never `ProgramData`); User under the per-user data directory. Agents with in-process plugins (opencode, Cline) get a small JavaScript plugin that spawns the same binary, so there is one trust path.
 
+**Hook format table.** Each agent's answer format (its response envelope, rewrite field, default event and detection hints) is a declaration in `packs/catalogue/hook-dialects.yaml`, read through the same strict loader as the agent catalogue: an unknown field or response format is a load error, and the table names no default format. The shim's build compiles the table into static data, so the shim parses no YAML at run time. `--agent` takes the hook format the agent's catalogue entry names; `auto` detects it from the payload's event, tool and session-key hints. A name the table does not declare, or a payload detection cannot place, is never answered in another agent's format: the shim writes nothing to stdout, exits 2 with the reason on stderr, and spools a `hook-no-format` health record naming the requested id.
+
 **Per invocation:**
 
 1. Read stdin up to 1 MiB. The bytes are not interpreted on this path; a longer payload is forwarded with `truncated` set and the engine treats it as `unresolved` (D-10).
@@ -251,7 +253,7 @@ sequenceDiagram
 
 Ringed delivery of templates requires the server's rings (D-37) and 11's update mechanics.
 
-Health states per agent instance: `not-installed`, `awaiting-owner` (a fragment was rendered for another owner and is not yet in the effective source), `configured`, `effective`, `configured-not-effective`, `shadowed` (a higher-ranked source wins), `foreign-locked` (a managed-only lock set by another owner excludes us), `unknown-version`. Each session also carries a canary state (`pending`, `passed`, `missed`; section 11): the instance is `effective` while its latest session with a tool call passed and `configured-not-effective` once one missed.
+Health states per agent instance: `not-installed`, `awaiting-owner` (a fragment was rendered for another owner and is not yet in the effective source), `configured`, `effective`, `configured-not-effective`, `shadowed` (a higher-ranked source wins), `foreign-locked` (a managed-only lock set by another owner excludes us), `unknown-version`, `no-hook-format` (the catalogue entry names a hook format the table does not declare: `grdr hook install` refuses it, and `grdr hook status` and `grdr doctor` report the agent as not protected by hooks). Each session also carries a canary state (`pending`, `passed`, `missed`; section 11): the instance is `effective` while its latest session with a tool call passed and `configured-not-effective` once one missed.
 
 Installer steps, per agent:
 

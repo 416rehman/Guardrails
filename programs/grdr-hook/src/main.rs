@@ -17,16 +17,19 @@ use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::WireVerdict;
 
 use grdr_hook::dialect::{
-    DecisionRenderExtras, HookDialect, classify_action, format_dialect_decision_ext, is_shell_tool,
+    AgentSelection, DecisionRenderExtras, HookDialect, classify_action, is_shell_tool,
 };
 use grdr_hook::floor_fallback::HookVerdictOutcome;
 use grdr_hook::ipc_client::{evaluate_against_daemon_or_floor, is_protected_profile_active};
-use grdr_hook::json_scan::{ScannedHookInput, max_hook_stdin_bytes, scan_hook_json};
+use grdr_hook::json_scan::{
+    HookCodecError, ScannedHookInput, max_hook_stdin_bytes, scan_hook_json,
+};
 use grdr_hook::offline_spool::{
     enqueue_offline_metadata, resolve_offline_spool_dir, resolve_protected_state_dir,
 };
-use grdr_hook::provider_exec::{read_native_messaging_frame_bounded, write_native_messaging_frame};
+use grdr_hook::provider_exec::read_native_messaging_frame_bounded;
 use grdr_hook::rehost::{WATCHDOG_MARGIN_MS, apply_rehosted_providers};
+use grdr_hook::respond::{emit_response, fail_no_hook_format, record_offline};
 use grdr_hook::watchdog::{WatchdogWait, WorkerMessage, wait_for_worker};
 
 const DEFAULT_WATCHDOG_TIMEOUT_MS: u64 = 1950;
@@ -34,7 +37,7 @@ const DEFAULT_WATCHDOG_TIMEOUT_MS: u64 = 1950;
 #[derive(Debug, Parser)]
 #[command(name = "grdr-hook", about = "Thin fail-closed endpoint hook shim")]
 struct Args {
-    #[arg(long, default_value = "auto")]
+    #[arg(long, default_value = grdr_hook::dialect_pack::AUTO_AGENT)]
     agent: String,
     #[arg(long)]
     event: Option<String>,
@@ -62,27 +65,29 @@ enum WorkerResult {
         outcome: HookVerdictOutcome,
     },
     InputRejected {
-        dialect: HookDialect,
+        dialect: Option<HookDialect>,
         message: String,
     },
+    NoHookFormat,
+}
+
+enum InvocationError {
+    NoHookFormat,
+    Rejected(String),
 }
 
 fn main() -> ExitCode {
     let args = Args::parse();
     let started = Instant::now();
     let protected = is_protected_profile_active();
-    let Some(default_dialect) =
-        HookDialect::from_cli_name(&args.agent).or_else(HookDialect::default_dialect)
-    else {
-        eprintln!("hook dialect registry unavailable");
-        return ExitCode::from(2);
-    };
+    let selection = AgentSelection::from_cli(&args.agent);
+    let cli_dialect = selection.known();
 
     if protected && has_protected_override_tamper(&args) {
         if !emit_response(
             args.native_messaging,
-            default_dialect,
-            args.event.as_deref().unwrap_or("PreToolUse"),
+            cli_dialect,
+            args.event.as_deref(),
             WireVerdict::Block,
             "protected profile rejects custom --state-dir, --socket, or environment overrides",
             "HOOK-FAIL-CLOSED",
@@ -102,12 +107,22 @@ fn main() -> ExitCode {
     };
     let sock_override = (!protected).then(|| args.socket.clone()).flatten();
 
+    if selection == AgentSelection::Unknown {
+        return fail_no_hook_format(
+            args.native_messaging,
+            protected,
+            &state_dir,
+            &args.agent,
+            args.session_id.as_deref(),
+        );
+    }
+
     let has_cli_action = args.action.is_some() && args.target.is_some();
     if !has_cli_action && !args.native_messaging && std::io::stdin().is_terminal() {
         if !emit_response(
             false,
-            default_dialect,
-            args.event.as_deref().unwrap_or("PreToolUse"),
+            cli_dialect,
+            args.event.as_deref(),
             WireVerdict::Block,
             "grdr-hook requires JSON on stdin or explicit --action and --target",
             "HOOK-FAIL-CLOSED",
@@ -139,6 +154,7 @@ fn main() -> ExitCode {
     let worker_session = args.session_id;
     let cli_event = args.event.clone();
     let worker_event = args.event;
+    let cli_agent_label = args.agent.clone();
     let cli_agent = args.agent;
     let cli_native_msg = args.native_messaging;
     let cli_strict = args.strict || protected;
@@ -195,10 +211,11 @@ fn main() -> ExitCode {
                     outcome,
                 }
             }
-            Err(message) => {
-                let dialect = HookDialect::from_cli_name(&cli_agent).unwrap_or(default_dialect);
-                WorkerResult::InputRejected { dialect, message }
-            }
+            Err(InvocationError::NoHookFormat) => WorkerResult::NoHookFormat,
+            Err(InvocationError::Rejected(message)) => WorkerResult::InputRejected {
+                dialect: cli_dialect,
+                message,
+            },
         };
         if let Err(err) = tx.send(WorkerMessage::Done(result)) {
             eprintln!("hook worker result delivery stopped: {err}");
@@ -212,11 +229,18 @@ fn main() -> ExitCode {
         WatchdogWait::TimedOutHolding((input, outcome)) => {
             finish_evaluated(cli_native_msg, protected, &state_dir, &input, &outcome)
         }
+        WatchdogWait::Done(WorkerResult::NoHookFormat) => fail_no_hook_format(
+            cli_native_msg,
+            protected,
+            &state_dir,
+            &cli_agent_label,
+            cli_session.as_deref(),
+        ),
         WatchdogWait::Done(WorkerResult::InputRejected { dialect, message }) => {
             if !emit_response(
                 cli_native_msg,
                 dialect,
-                cli_event.as_deref().unwrap_or("PreToolUse"),
+                cli_event.as_deref(),
                 WireVerdict::Block,
                 &message,
                 "HOOK-FAIL-CLOSED",
@@ -239,8 +263,8 @@ fn main() -> ExitCode {
             };
             let emitted = emit_response(
                 cli_native_msg,
-                default_dialect,
-                cli_event.as_deref().unwrap_or("PreToolUse"),
+                cli_dialect,
+                cli_event.as_deref(),
                 timeout_verdict,
                 timeout_reason,
                 if cli_strict {
@@ -254,7 +278,10 @@ fn main() -> ExitCode {
                 let spool_dir = resolve_offline_spool_dir(protected, &state_dir);
                 if let Err(err) = enqueue_offline_metadata(
                     &spool_dir,
-                    default_dialect.as_agent_str(),
+                    cli_dialect.map_or(
+                        grdr_hook::dialect_pack::AUTO_AGENT,
+                        HookDialect::as_agent_str,
+                    ),
                     cli_session.as_deref().unwrap_or_default(),
                     "watchdog-timeout",
                     "hook-timeout-open",
@@ -296,8 +323,8 @@ fn emit_evaluated(
 ) -> ExitCode {
     if !emit_response(
         native_messaging,
-        input.dialect,
-        &input.event_name,
+        Some(input.dialect),
+        Some(&input.event_name),
         outcome.verdict,
         &outcome.reason,
         &outcome.rule_id,
@@ -329,14 +356,16 @@ fn parse_invocation(
     session_id: Option<&str>,
     native_messaging: bool,
     stdin_timeout: Duration,
-) -> Result<(ScannedHookInput, Vec<u8>), String> {
+) -> Result<(ScannedHookInput, Vec<u8>), InvocationError> {
     if let (Some(action), Some(target)) = (action, target) {
         if action.trim().is_empty() || target.trim().is_empty() {
-            return Err("hook --action and --target cannot be empty".to_string());
+            return Err(InvocationError::Rejected(
+                "hook --action and --target cannot be empty".to_string(),
+            ));
         }
-        let dialect = HookDialect::from_cli_name(agent)
-            .or_else(HookDialect::default_dialect)
-            .ok_or_else(|| "hook dialect registry empty".to_string())?;
+        let dialect = AgentSelection::from_cli(agent)
+            .known()
+            .ok_or(InvocationError::NoHookFormat)?;
         let event_name = event_override
             .unwrap_or_else(|| dialect.default_event())
             .to_string();
@@ -367,68 +396,26 @@ fn parse_invocation(
     let max_stdin = max_hook_stdin_bytes();
     let raw = if native_messaging {
         read_native_messaging_frame_bounded(std::io::stdin(), max_stdin, stdin_timeout)
-            .map_err(|e| e.to_string())?
+            .map_err(|e| InvocationError::Rejected(e.to_string()))?
     } else {
         let mut buf = Vec::new();
         std::io::stdin()
             .take(u64::try_from(max_stdin.saturating_add(1)).unwrap_or(u64::MAX))
             .read_to_end(&mut buf)
-            .map_err(|err| format!("hook stdin read error (fail-closed): {err}"))?;
+            .map_err(|err| {
+                InvocationError::Rejected(format!("hook stdin read error (fail-closed): {err}"))
+            })?;
         buf
     };
 
-    let mut scanned = scan_hook_json(&raw, agent).map_err(|err| err.to_string())?;
+    let mut scanned = scan_hook_json(&raw, agent).map_err(|err| match err {
+        HookCodecError::NoHookFormat => InvocationError::NoHookFormat,
+        other => InvocationError::Rejected(other.to_string()),
+    })?;
     if scanned.event_name.is_empty()
         && let Some(ev) = event_override
     {
         scanned.event_name = ev.to_string();
     }
     Ok((scanned, raw))
-}
-
-fn record_offline(state_dir: &Path, input: &ScannedHookInput, outcome: &HookVerdictOutcome) {
-    let verdict_label = match outcome.verdict {
-        WireVerdict::Allow => "allow",
-        WireVerdict::Ask => "ask",
-        WireVerdict::Block | WireVerdict::Unspecified => "block",
-    };
-    let wall = SystemClock::new()
-        .now_wall()
-        .unwrap_or(jiff::Timestamp::UNIX_EPOCH);
-    let ts_ms = wall.as_millisecond();
-    if let Err(err) = enqueue_offline_metadata(
-        state_dir,
-        input.dialect.as_agent_str(),
-        &input.session_id,
-        &input.target,
-        verdict_label,
-        &outcome.reason,
-        ts_ms,
-    ) {
-        eprintln!("hook offline spool write failed: {}", err.kind());
-    }
-}
-
-fn emit_response(
-    native_messaging: bool,
-    dialect: HookDialect,
-    event_name: &str,
-    verdict: WireVerdict,
-    reason: &str,
-    rule_id: &str,
-    extras: DecisionRenderExtras<'_>,
-) -> bool {
-    let body = format_dialect_decision_ext(dialect, event_name, verdict, reason, rule_id, extras);
-    if native_messaging {
-        if let Err(err) = write_native_messaging_frame(&mut std::io::stdout(), body.as_bytes()) {
-            eprintln!("native messaging stdout write failed: {err}");
-            return false;
-        }
-    } else {
-        println!("{body}");
-    }
-    if !matches!(verdict, WireVerdict::Allow) {
-        eprintln!("{reason}");
-    }
-    true
 }
