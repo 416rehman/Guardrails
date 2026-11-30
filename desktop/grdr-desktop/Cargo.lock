@@ -1759,9 +1759,11 @@ dependencies = [
 name = "grdr-wire"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "grdr-crypto",
  "grdr-fastpath",
  "grdr-model",
+ "grdr-proto",
  "grdr-schema",
  "jiff 1.0.3",
  "prost",
