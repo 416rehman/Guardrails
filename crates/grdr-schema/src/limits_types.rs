@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::limits_egress::EgressLimits;
 use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
 
 pub const LIMITS_SCHEMA_V1ALPHA1: &str = "grdr.limits.v1alpha1";
@@ -16,6 +17,7 @@ pub struct LimitsConfig {
     pub retry: RetryLimits,
     pub server: ServerLimits,
     pub broker: BrokerLimits,
+    pub egress: EgressLimits,
     pub cli: CliLimits,
 }
 

@@ -221,7 +221,7 @@ async fn main() -> ExitCode {
     if let Some(target) = args.provision_outbox_secret.as_deref() {
         return provision_outbox_secret_from_stdin(&state, target).await;
     }
-    if let Err(err) = state.start_outbox_delivery() {
+    if let Err(err) = state.start_outbox_delivery().await {
         error!(code = %err.code, message = %err.message, "Failed starting outbox delivery worker");
         return ExitCode::FAILURE;
     }

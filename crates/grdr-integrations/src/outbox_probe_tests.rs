@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use grdr_egress::DeliveryOutcome;
 use jiff::Timestamp;
 use serde_json::json;
 
 use crate::outbox::{
-    Admission, CircuitBreakerConfig, CircuitState, DeliveryOutcome, ExportEnvelope, ExportStream,
-    OutboxLimits, OutboxQueue,
+    Admission, CircuitBreakerConfig, CircuitState, ExportEnvelope, ExportStream, OutboxLimits,
+    OutboxQueue,
 };
 
 const ROOMY: OutboxLimits = OutboxLimits {
@@ -48,6 +49,8 @@ fn open_circuit_with_items(now: Timestamp) -> OutboxQueue {
     q.record_delivery(
         "b",
         DeliveryOutcome::RetryableFailure {
+            http_status: 503,
+            retry_after_secs: None,
             reason: "down".to_owned(),
         },
         now,
@@ -71,8 +74,15 @@ fn the_claimed_item_becomes_the_half_open_probe_not_the_alphabetical_first() {
     assert_eq!(q.admit("c", t1).expect("probe"), Admission::Dispatch);
     assert_eq!(q.admit("a", t1).expect("second"), Admission::Defer);
 
-    q.record_delivery("c", DeliveryOutcome::Success, t1)
-        .expect("probe delivered");
+    q.record_delivery(
+        "c",
+        DeliveryOutcome::Delivered {
+            http_status: 200,
+            bytes_sent: 0,
+        },
+        t1,
+    )
+    .expect("probe delivered");
     assert!(matches!(
         q.circuit_state(),
         CircuitState::HalfOpen {
@@ -81,8 +91,15 @@ fn the_claimed_item_becomes_the_half_open_probe_not_the_alphabetical_first() {
         }
     ));
     assert_eq!(q.admit("a", t1).expect("next probe"), Admission::Dispatch);
-    q.record_delivery("a", DeliveryOutcome::Success, t1)
-        .expect("second probe delivered");
+    q.record_delivery(
+        "a",
+        DeliveryOutcome::Delivered {
+            http_status: 200,
+            bytes_sent: 0,
+        },
+        t1,
+    )
+    .expect("second probe delivered");
     assert!(matches!(q.circuit_state(), CircuitState::Closed { .. }));
 }
 
@@ -111,8 +128,15 @@ fn finished_items_are_pruned_so_the_queue_never_fills_with_history() {
     for n in 0..6 {
         let id = format!("item-{n}");
         q.enqueue(envelope(&id, now)).expect("room for new item");
-        q.record_delivery(&id, DeliveryOutcome::Success, now)
-            .expect("deliver");
+        q.record_delivery(
+            &id,
+            DeliveryOutcome::Delivered {
+                http_status: 200,
+                bytes_sent: 0,
+            },
+            now,
+        )
+        .expect("deliver");
         q.prune_finished();
     }
     assert!(q.item("item-0").is_none());
@@ -130,8 +154,15 @@ fn only_queued_items_can_be_admitted() {
     let now = Timestamp::UNIX_EPOCH;
     let mut q = queue(ROOMY);
     q.enqueue(envelope("a", now)).expect("enqueue");
-    q.record_delivery("a", DeliveryOutcome::Success, now)
-        .expect("deliver");
+    q.record_delivery(
+        "a",
+        DeliveryOutcome::Delivered {
+            http_status: 200,
+            bytes_sent: 0,
+        },
+        now,
+    )
+    .expect("deliver");
     assert!(q.admit("a", now).is_err());
     assert!(q.admit("missing", now).is_err());
 }

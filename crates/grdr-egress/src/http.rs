@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use std::collections::BTreeMap;
+
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER};
+use reqwest::{Client, Method, Response};
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use crate::EgressError;
+use crate::policy::EgressPolicy;
+use crate::target::{PinnedTarget, pin_url};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HttpRequest {
+    pub method: String,
+    pub url: String,
+    pub content_type: String,
+    pub headers: BTreeMap<String, String>,
+    pub body: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HttpResponse {
+    pub http_status: u16,
+    pub retry_after_secs: Option<u64>,
+    /// Header names in lower case.
+    pub headers: BTreeMap<String, String>,
+    pub body: Vec<u8>,
+}
+
+/// Resolves, checks and pins `req.url`, then sends `req` there. Redirects are refused, because
+/// following one would reach an address nobody checked.
+pub async fn send(req: &HttpRequest, policy: &EgressPolicy) -> Result<HttpResponse, EgressError> {
+    let target = pin_url(&req.url, policy).await?;
+    send_pinned(&target, req, policy).await
+}
+
+/// Sends `req` to an already pinned target. `req.url` must be the target's URL; callers pin
+/// first when they must sign over the resolved host.
+pub async fn send_pinned(
+    target: &PinnedTarget,
+    req: &HttpRequest,
+    policy: &EgressPolicy,
+) -> Result<HttpResponse, EgressError> {
+    if Url::parse(&req.url).ok().as_ref() != Some(&target.url) {
+        return Err(EgressError::InvalidRequest(
+            "request URL differs from the pinned target".to_owned(),
+        ));
+    }
+    let method = Method::from_bytes(req.method.as_bytes())
+        .map_err(|e| EgressError::InvalidRequest(format!("invalid HTTP method: {e}")))?;
+    let headers = header_map(&req.content_type, &req.headers)?;
+    let resp = pinned_client(target, policy)?
+        .request(method, target.url.clone())
+        .headers(headers)
+        .body(req.body.clone())
+        .send()
+        .await
+        .map_err(classify_send_error)?;
+
+    let http_status = resp.status().as_u16();
+    if resp.status().is_redirection() {
+        return Err(EgressError::Denied(format!(
+            "HTTP {http_status} redirect refused"
+        )));
+    }
+    let retry_after_secs = resp
+        .headers()
+        .get(RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    let headers = resp
+        .headers()
+        .iter()
+        .filter_map(|(name, val)| {
+            val.to_str()
+                .ok()
+                .map(|text| (name.as_str().to_ascii_lowercase(), text.to_owned()))
+        })
+        .collect();
+    let body = read_bounded_body(resp, policy.max_response_bytes()).await?;
+    Ok(HttpResponse {
+        http_status,
+        retry_after_secs,
+        headers,
+        body,
+    })
+}
+
+fn pinned_client(target: &PinnedTarget, policy: &EgressPolicy) -> Result<Client, EgressError> {
+    let mut builder = Client::builder()
+        .https_only(target.url.scheme() != "http")
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(policy.request_timeout());
+    if target.url.domain().is_some() {
+        builder = builder.resolve_to_addrs(&target.host, &target.addrs);
+    }
+    builder
+        .build()
+        .map_err(|e| EgressError::Settings(format!("pinned HTTP client failed to build: {e}")))
+}
+
+fn header_map(
+    content_type: &str,
+    extra: &BTreeMap<String, String>,
+) -> Result<HeaderMap, EgressError> {
+    let mut headers = HeaderMap::new();
+    if !content_type.is_empty() {
+        headers.insert(
+            CONTENT_TYPE,
+            HeaderValue::from_str(content_type)
+                .map_err(|e| EgressError::InvalidRequest(format!("invalid content type: {e}")))?,
+        );
+    }
+    for (k, v) in extra {
+        let name = HeaderName::from_bytes(k.as_bytes())
+            .map_err(|e| EgressError::InvalidRequest(format!("invalid header name `{k}`: {e}")))?;
+        let val = HeaderValue::from_str(v).map_err(|e| {
+            EgressError::InvalidRequest(format!("invalid header value for `{k}`: {e}"))
+        })?;
+        headers.insert(name, val);
+    }
+    Ok(headers)
+}
+
+fn classify_send_error(err: reqwest::Error) -> EgressError {
+    let transient = err.is_connect() || err.is_timeout() || err.is_request() || err.is_body();
+    let detail = err.without_url().to_string();
+    if transient {
+        EgressError::Transient(format!("HTTP send failed: {detail}"))
+    } else {
+        EgressError::Denied(format!("HTTP send failed: {detail}"))
+    }
+}
+
+async fn read_bounded_body(mut resp: Response, cap: usize) -> Result<Vec<u8>, EgressError> {
+    let cap_u64 = u64::try_from(cap).unwrap_or(u64::MAX);
+    if let Some(len) = resp.content_length()
+        && len > cap_u64
+    {
+        return Err(EgressError::ResponseRejected(format!(
+            "response length {len} exceeds the {cap} byte cap"
+        )));
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| EgressError::ResponseRejected(format!("response read failed: {e}")))?
+    {
+        if buf.len().saturating_add(chunk.len()) > cap {
+            return Err(EgressError::ResponseRejected(format!(
+                "response body exceeds the {cap} byte cap"
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
