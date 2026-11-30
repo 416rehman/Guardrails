@@ -9,7 +9,7 @@
   "dependencies": {
     "@astryxdesign/core": "0.7.17",
     "@astryxdesign/theme-neutral": "0.7.17",
-    "@dagrejs/dagre": "3.1.3",
+    "@dagrejs/dagre": "3.1.4",
     "@grdr/i18n": "workspace:*",
     "@grdr/tokens": "workspace:*",
     "@icons-pack/react-simple-icons": "^13.16.0",
@@ -18,7 +18,7 @@
     "@ui-sdk/react": "0.1.0-beta.16",
     "@xyflow/react": "^13.0.3",
     "echarts": "6.1.0",
-    "lucide-react": "^1.75.0"
+    "lucide-react": "^1.81.0"
   },
   "peerDependencies": {
     "react": "^19.0.0",
