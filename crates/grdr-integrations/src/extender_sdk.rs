@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+use grdr_egress::{DeliveryOutcome, pin_url};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -11,9 +12,9 @@ use serde_json::json;
 use crate::IntegrationError;
 use crate::manifest::{ConnectorKind, ConnectorManifest, SupportTier};
 use crate::outbox::{
-    CircuitBreakerConfig, CircuitState, DeliveryOutcome, OutboxItemState, OutboxLimits, OutboxQueue,
+    CircuitBreakerConfig, CircuitState, OutboxItemState, OutboxLimits, OutboxQueue,
 };
-use crate::transport::{HttpTransportPolicy, resolve_pinned_url};
+use crate::test_support::strict_policy;
 
 const CASSETTE_MAX_AGE_SECS: i64 = 90 * 86_400;
 const SUNSET_WARNING_DAYS: i64 = 180;
@@ -268,6 +269,8 @@ pub async fn run_fault_injection_suite(
         .record_delivery(
             "finding:fnd_fault_1:1",
             DeliveryOutcome::RetryableFailure {
+                http_status: 503,
+                retry_after_secs: None,
                 reason: "429 Retry-After".to_owned(),
             },
             now,
@@ -283,6 +286,8 @@ pub async fn run_fault_injection_suite(
         .record_delivery(
             "finding:fnd_fault_1:1",
             DeliveryOutcome::RetryableFailure {
+                http_status: 503,
+                retry_after_secs: None,
                 reason: "503 storm".to_owned(),
             },
             now,
@@ -303,8 +308,8 @@ pub async fn run_fault_injection_suite(
     let r_perm = queue
         .record_delivery(
             "finding:fnd_fault_2:1",
-            DeliveryOutcome::NonRetryableFailure {
-                status_code: 400,
+            DeliveryOutcome::DeadLetter {
+                http_status: 400,
                 reason: "OTLP partialSuccess or 400 malformed body".to_owned(),
             },
             now,
@@ -322,11 +327,11 @@ pub async fn run_fault_injection_suite(
         detail: "partialSuccess dead-lettered without retry".to_owned(),
     });
 
-    let strict_policy = HttpTransportPolicy::default();
-    let ssrf_dns = resolve_pinned_url("https://169.254.169.254/latest", &strict_policy)
+    let strict_policy = strict_policy();
+    let ssrf_dns = pin_url("https://169.254.169.254/latest", &strict_policy)
         .await
         .is_err();
-    let ssrf_loop = resolve_pinned_url("http://127.0.0.1:8080/hook", &strict_policy)
+    let ssrf_loop = pin_url("http://127.0.0.1:8080/hook", &strict_policy)
         .await
         .is_err();
     reports.push(FaultVariantReport {

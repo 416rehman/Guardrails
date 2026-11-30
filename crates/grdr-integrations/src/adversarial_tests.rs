@@ -10,6 +10,7 @@ use axum::routing::post;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64_URL;
 use grdr_crypto::{SigningKeypair, hmac_sha256, sha256_hex};
+use grdr_egress::HttpRequest;
 use grdr_model::{
     ActionClass, ApprovalGrade, FindingClass, Mode, OnFailure, PolicyPack, PolicyRule, RuleMatch,
     SigningKeypairExt,
@@ -19,6 +20,7 @@ use jiff::Timestamp;
 use serde_json::json;
 use tokio::net::TcpListener;
 
+use crate::test_support::{loopback_policy, strict_policy};
 use crate::*;
 
 fn make_leb_u32(mut v: usize) -> Vec<u8> {
@@ -67,14 +69,14 @@ fn ssrf_ipv6_transition_and_imds_targets_are_rejected() {
     ];
     for url in blocked_urls {
         assert!(
-            validate_egress_url(url, &[], false).is_err(),
+            grdr_egress::validate_url(url, &strict_policy()).is_err(),
             "expected SSRF guard to deny {url}"
         );
     }
     let ip_v4: std::net::SocketAddr = "100.100.100.200:443".parse().expect("ip");
-    assert!(validate_ip_addrs(&[ip_v4], false).is_err());
+    assert!(grdr_egress::check_resolved(&[ip_v4], &strict_policy()).is_err());
     let ip_v6_nat64: std::net::SocketAddr = "[64:ff9b::169.254.169.254]:443".parse().expect("v6");
-    assert!(validate_ip_addrs(&[ip_v6_nat64], false).is_err());
+    assert!(grdr_egress::check_resolved(&[ip_v6_nat64], &strict_policy()).is_err());
 }
 
 #[tokio::test]
@@ -125,7 +127,6 @@ async fn mailer_rejects_plaintext_auth_crlf_and_html_injection() {
             host: "127.0.0.1".to_owned(),
             port: 2525,
             ehlo_domain: "grdr.local".to_owned(),
-            allow_private_ranges: false,
             tls: SmtpTlsMode::None {
                 allow_plaintext: true,
             },
@@ -141,6 +142,7 @@ async fn mailer_rejects_plaintext_auth_crlf_and_html_injection() {
         secrets: BTreeMap::from([("smtp_pass".to_owned(), "p".to_owned())]),
         ledger: Arc::new(AddressSuppressionLedger::default()),
         custom_tls_config: None,
+        egress: strict_policy(),
     };
     let msg = MailMessage {
         message_id: "m1".to_owned(),
@@ -158,7 +160,6 @@ async fn mailer_rejects_plaintext_auth_crlf_and_html_injection() {
             host: "127.0.0.1".to_owned(),
             port: 2525,
             ehlo_domain: "grdr.local".to_owned(),
-            allow_private_ranges: false,
             tls: SmtpTlsMode::None {
                 allow_plaintext: true,
             },
@@ -168,6 +169,7 @@ async fn mailer_rejects_plaintext_auth_crlf_and_html_injection() {
         secrets: BTreeMap::new(),
         ledger: Arc::new(AddressSuppressionLedger::default()),
         custom_tls_config: None,
+        egress: strict_policy(),
     };
     assert!(ssrf_mailer.send_mail(&msg).await.is_err());
     assert!(ssrf_mailer.send_mail(&bad_from).await.is_err());
@@ -325,12 +327,9 @@ async fn wasm_adversarial_import_lifecycle_and_host_intersection_work() {
     });
 
     // Disjoint host constraints between transport_policy and manifest fail closed.
-    let disjoint_policy = HttpTransportPolicy {
-        allow_private_ranges: true,
-        host_constraints: vec!["other.example.com".to_owned()],
-        ..HttpTransportPolicy::default()
-    };
-    let req = HttpRequestSpec {
+    let disjoint_policy =
+        loopback_policy().with_host_constraints(vec!["other.example.com".to_owned()]);
+    let req = HttpRequest {
         method: "POST".to_owned(),
         url: format!("http://{addr}/hook"),
         content_type: "application/json".to_owned(),
@@ -624,17 +623,14 @@ async fn wasm_component_section10_nested_and_empty_allowed_hosts_enforced() {
         BTreeMap::new(),
         SigningKeypair::generate().expect("kp"),
     );
-    let req = HttpRequestSpec {
+    let req = HttpRequest {
         method: "POST".to_owned(),
         url: "https://hooks.slack.com/services/T1".to_owned(),
         content_type: "application/json".to_owned(),
         headers: BTreeMap::new(),
         body: b"{}".to_vec(),
     };
-    let permissive = HttpTransportPolicy {
-        allow_private_ranges: true,
-        ..HttpTransportPolicy::default()
-    };
+    let permissive = loopback_policy();
     assert!(rt_empty.host_send(&req, None, &permissive).await.is_err());
 
     // Clearing non-empty allowed_hosts to empty is treated as manifest widening -> PausedWideningGrant.

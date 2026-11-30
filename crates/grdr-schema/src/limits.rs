@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_egress::parse_egress;
+pub use crate::limits_egress::{EgressDeliveryLimits, EgressLimits};
 use crate::limits_parse::{
     SectionMap, parse_broker, parse_schema_version, parse_sections, req_f64, req_u16, req_u32,
     req_u64, req_usize,
@@ -27,6 +29,7 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
         retry: parse_retry(&sections)?,
         server: parse_server(&sections)?,
         broker: parse_broker(&sections)?,
+        egress: parse_egress(&sections)?,
     };
     validate_limits(&cfg)?;
     Ok(cfg)

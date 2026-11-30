@@ -8,8 +8,10 @@ use axum::Router;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{post, put};
 use grdr_crypto::SigningKeypair;
+use grdr_egress::{DeliveryOutcome, EgressPolicy, OrgEgressSettings, validate_url};
 use grdr_model::{ActionClass, ControlPoint, DecisionReceipt, Mode, Verdict};
 use grdr_ports::{LakeRecord, OrgId, RetentionClass};
+use grdr_schema::limits::load_embedded_limits;
 use grdr_schema::{SchemaKind, schema_for, validate_json};
 use jiff::Timestamp;
 use serde_json::json;
@@ -17,6 +19,21 @@ use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 
 use crate::*;
+
+fn loopback() -> OrgEgressSettings {
+    OrgEgressSettings {
+        allowed_internal_ranges: vec!["127.0.0.0/8".to_owned()],
+        ..OrgEgressSettings::default()
+    }
+}
+
+fn loopback_policy() -> EgressPolicy {
+    EgressPolicy::for_org(&loopback()).expect("policy")
+}
+
+fn strict_policy() -> EgressPolicy {
+    EgressPolicy::embedded().expect("policy")
+}
 
 fn sample_receipt(target: &str) -> DecisionReceipt {
     DecisionReceipt {
@@ -217,19 +234,16 @@ fn parquet_security_lake_and_zstd_framing_enforce_invariants() {
 
 #[test]
 fn egress_guard_blocks_ssrf_metadata_private_and_legacy_chronicle() {
-    let strict = EgressPolicy::default();
-    assert!(validate_export_url("http://hooks.example.com/in", &strict).is_err());
-    assert!(validate_export_url("https://169.254.169.254/latest", &strict).is_err());
-    assert!(validate_export_url("https://[::ffff:127.0.0.1]/hook", &strict).is_err());
-    assert!(validate_export_url("https://10.0.0.5/hook", &strict).is_err());
+    let strict = strict_policy();
+    assert!(validate_url("http://hooks.example.com/in", &strict).is_err());
+    assert!(validate_url("https://169.254.169.254/latest", &strict).is_err());
+    assert!(validate_url("https://[::ffff:127.0.0.1]/hook", &strict).is_err());
+    assert!(validate_url("https://10.0.0.5/hook", &strict).is_err());
     assert!(validate_chronicle_url("https://malachiteingestion-pa.googleapis.com/v2").is_err());
 
-    let constrained = EgressPolicy {
-        host_constraints: vec![".crowdstrike.com".to_owned()],
-        ..EgressPolicy::default()
-    };
-    assert!(validate_export_url("https://hec.us2.crowdstrike.com/services", &constrained).is_ok());
-    assert!(validate_export_url("https://evilcrowdstrike.com/services", &constrained).is_err());
+    let constrained = strict_policy().with_host_constraints(vec![".crowdstrike.com".to_owned()]);
+    assert!(validate_url("https://hec.us2.crowdstrike.com/services", &constrained).is_ok());
+    assert!(validate_url("https://evilcrowdstrike.com/services", &constrained).is_err());
 }
 
 #[tokio::test]
@@ -272,10 +286,7 @@ async fn live_http_sinks_and_syslog_deliver_against_loopback() {
 
     let cfg = HttpExportConfig {
         endpoint_url: format!("http://{addr}/webhook"),
-        egress: EgressPolicy {
-            allow_private_ranges: true,
-            ..EgressPolicy::default()
-        },
+        egress: loopback_policy(),
         extra_headers: BTreeMap::new(),
     };
     let kp = SigningKeypair::generate().expect("kp");
@@ -484,13 +495,13 @@ fn redaction_p8_and_syslog_escaping_prevent_secret_and_log_injection() {
 
 #[tokio::test]
 async fn egress_blocks_ipv6_imds_transitions_redirects_oversize_and_syslog_timeouts() {
-    let permissive = EgressPolicy {
-        allow_private_ranges: true,
-        timeout_ms: 200,
-        max_response_bytes: 128,
-        ..EgressPolicy::default()
-    };
-    let strict = EgressPolicy::default();
+    let mut limits = load_embedded_limits().expect("limits").egress.delivery;
+    limits.request_timeout_ms = 200;
+    limits.max_response_bytes = 128;
+    let permissive = EgressPolicy::from_limits(&limits)
+        .with_org_settings(&loopback(), &limits)
+        .expect("policy");
+    let strict = strict_policy();
     for bad in [
         "https://[fd00:ec2::254]/latest",
         "https://[::169.254.169.254]/latest",
@@ -500,17 +511,17 @@ async fn egress_blocks_ipv6_imds_transitions_redirects_oversize_and_syslog_timeo
         "https://100.100.100.200/latest",
     ] {
         assert!(
-            validate_export_url(bad, &strict).is_err(),
+            validate_url(bad, &strict).is_err(),
             "strict should block {bad}"
         );
         assert!(
-            validate_export_url(bad, &permissive).is_err(),
+            validate_url(bad, &permissive).is_err(),
             "metadata should block {bad}"
         );
     }
-    assert!(validate_export_url("https://[64:ff9b:1::10]/hook", &strict).is_err());
-    assert!(validate_export_url("https://[2001::1]/hook", &strict).is_err());
-    assert!(validate_export_url("https://[fec0::1]/hook", &strict).is_err());
+    assert!(validate_url("https://[64:ff9b:1::10]/hook", &strict).is_err());
+    assert!(validate_url("https://[2001::1]/hook", &strict).is_err());
+    assert!(validate_url("https://[fec0::1]/hook", &strict).is_err());
     assert!(validate_chronicle_url("https://evil.example.com/?next=malachiteingestion").is_ok());
 
     assert!(
@@ -544,16 +555,10 @@ async fn egress_blocks_ipv6_imds_transitions_redirects_oversize_and_syslog_timeo
         egress: permissive.clone(),
         extra_headers: BTreeMap::new(),
     };
-    let redir_res = deliver_http_post(&redir_cfg, "application/json", b"{}".to_vec())
+    let redir_err = deliver_http_post(&redir_cfg, "application/json", b"{}".to_vec())
         .await
-        .expect("302 must not follow");
-    assert!(matches!(
-        redir_res,
-        DeliveryOutcome::DeadLetter {
-            http_status: 302,
-            ..
-        }
-    ));
+        .expect_err("302 must not be followed");
+    assert!(matches!(redir_err, ExportError::SinkUnavailable(_)));
 
     let huge_cfg = HttpExportConfig {
         endpoint_url: format!("http://{addr}/huge"),
@@ -581,11 +586,9 @@ async fn egress_blocks_ipv6_imds_transitions_redirects_oversize_and_syslog_timeo
         deliver_syslog_rfc5425(
             "evil.example.com",
             6514,
-            &EgressPolicy {
-                allow_private_ranges: true,
-                host_constraints: vec![".trusted.example".to_owned()],
-                ..permissive
-            },
+            &permissive
+                .clone()
+                .with_host_constraints(vec![".trusted.example".to_owned()]),
             false,
             &[]
         )
@@ -620,10 +623,7 @@ async fn refused_connection_is_transient_and_error_text_omits_the_url() {
     drop(listener);
     let cfg = HttpExportConfig {
         endpoint_url: format!("http://{addr}/secret-webhook-path"),
-        egress: EgressPolicy {
-            allow_private_ranges: true,
-            ..EgressPolicy::default()
-        },
+        egress: loopback_policy(),
         extra_headers: BTreeMap::new(),
     };
     let err = deliver_http_post(&cfg, "application/json", b"{}".to_vec())
@@ -636,17 +636,50 @@ async fn refused_connection_is_transient_and_error_text_omits_the_url() {
 }
 
 #[tokio::test]
-async fn plain_http_is_refused_for_public_addresses_even_with_private_ranges_allowed() {
+async fn plain_http_is_refused_for_public_addresses_even_with_internal_ranges_allowed() {
     let cfg = HttpExportConfig {
         endpoint_url: "http://8.8.8.8/hook".to_owned(),
-        egress: EgressPolicy {
-            allow_private_ranges: true,
-            ..EgressPolicy::default()
-        },
+        egress: loopback_policy(),
         extra_headers: BTreeMap::new(),
     };
     let err = deliver_http_post(&cfg, "application/json", b"{}".to_vec())
         .await
         .expect_err("public plain http");
     assert!(matches!(err, ExportError::SinkUnavailable(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn siem_sink_reaches_an_internal_range_only_once_the_organisation_allows_it() {
+    let app = Router::new().route("/hec", post(|| async { StatusCode::OK }));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let env = build_stream_envelope(
+        "finding",
+        "fnd-onsite",
+        1,
+        "org_default",
+        false,
+        find_mapping_manifest("ocsf", Some("1.9"))
+            .expect("m")
+            .schema_ref(),
+        json!({"time": 1000}),
+        "2026-11-10T00:00:00Z",
+    );
+    let mut cfg = HttpExportConfig {
+        endpoint_url: format!("http://{addr}/hec"),
+        egress: strict_policy(),
+        extra_headers: BTreeMap::new(),
+    };
+    let refused = deliver_splunk_hec(&cfg, "tok", "main", std::slice::from_ref(&env))
+        .await
+        .expect_err("internal range refused by default");
+    assert!(matches!(refused, ExportError::SinkUnavailable(_)));
+    cfg.egress = loopback_policy();
+    let delivered = deliver_splunk_hec(&cfg, "tok", "main", &[env])
+        .await
+        .expect("allowed range delivers");
+    assert!(matches!(delivered, DeliveryOutcome::Delivered { .. }));
 }

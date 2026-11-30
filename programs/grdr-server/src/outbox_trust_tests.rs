@@ -29,7 +29,6 @@ fn webhook(url: String, paused: bool) -> OutboxDestinationSpec {
     OutboxDestinationSpec {
         destination_id: "hook".to_owned(),
         endpoint_url: url,
-        allow_private_ranges: true,
         host_constraints: Vec::new(),
         sink_kind: OutboxSinkKind::WebhookEd25519,
         paused,
@@ -105,7 +104,7 @@ async fn dead_letters_follow_only_an_unchanged_route() {
     let org = OrgId::new("org_requeue").expect("org");
     let url = format!("http://{addr}/hook");
     worker
-        .register_destination(&org, webhook(url.clone(), false))
+        .register_local_destination(&org, webhook(url.clone(), false))
         .expect("register");
     worker
         .enqueue_dispatch("hook", "evidence-1", org.as_str(), empty_batch())
@@ -115,7 +114,7 @@ async fn dead_letters_follow_only_an_unchanged_route() {
 
     let other = format!("http://{addr}/elsewhere");
     worker
-        .register_destination(&org, webhook(other.clone(), false))
+        .register_local_destination(&org, webhook(other.clone(), false))
         .expect("route A to route B");
     assert_eq!(
         worker.list_dead_letters(&org).len(),
@@ -124,7 +123,7 @@ async fn dead_letters_follow_only_an_unchanged_route() {
     );
 
     worker
-        .register_destination(&org, webhook(other, true))
+        .register_local_destination(&org, webhook(other, true))
         .expect("route B toggled to B-prime");
     assert_eq!(
         worker.list_dead_letters(&org).len(),
@@ -133,7 +132,7 @@ async fn dead_letters_follow_only_an_unchanged_route() {
     );
 
     worker
-        .register_destination(&org, webhook(url, true))
+        .register_local_destination(&org, webhook(url, true))
         .expect("back to route A with another setting");
     assert!(
         worker.list_dead_letters(&org).is_empty(),
@@ -147,12 +146,11 @@ async fn unprovisioned_secret_defers_without_burning_attempts_or_dead_lettering(
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
     let org = OrgId::new("org_secret").expect("org");
     worker
-        .register_destination(
+        .register_local_destination(
             &org,
             OutboxDestinationSpec {
                 destination_id: "siem".to_owned(),
                 endpoint_url: "https://hec.siem.invalid/event".to_owned(),
-                allow_private_ranges: false,
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::SplunkHec {
                     secret_ref: SecretRef {
@@ -188,12 +186,11 @@ async fn grc_push_to_a_splunk_destination_is_rejected_as_a_mismatch() {
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
     let org = OrgId::new("org_mismatch").expect("org");
     worker
-        .register_destination(
+        .register_local_destination(
             &org,
             OutboxDestinationSpec {
                 destination_id: "ciso-assistant".to_owned(),
                 endpoint_url: "https://hec.siem.invalid/event".to_owned(),
-                allow_private_ranges: false,
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::SplunkHec {
                     secret_ref: SecretRef {
@@ -225,12 +222,12 @@ async fn grc_push_to_a_splunk_destination_is_rejected_as_a_mismatch() {
 
 #[test]
 fn destinations_naming_an_unknown_secret_store_are_rejected_when_parsed() {
-    let text = r#"[{"organisation_id": "org_a", "destination_id": "siem",
-        "endpoint_url": "https://hec.siem.invalid/event", "allow_private_ranges": false,
+    let text = r#"{"destinations": [{"organisation_id": "org_a", "destination_id": "siem",
+        "endpoint_url": "https://hec.siem.invalid/event",
         "host_constraints": [],
         "sink_kind": {"kind": "splunk_hec", "secret_ref": {"key": "tok", "store": "vault-typo"}, "index": "main"},
-        "paused": false}]"#;
-    let err = super::bootstrap::parse_declared_destinations(text).expect_err("unknown store");
+        "paused": false}]}"#;
+    let err = super::bootstrap::parse_declared_outbox(text).expect_err("unknown store");
     assert!(err.message.contains("vault-typo"), "{}", err.message);
 }
 
@@ -261,13 +258,13 @@ async fn queued_items_are_held_when_the_route_changes_before_delivery() {
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
     let org = OrgId::new("org_pinned").expect("org");
     worker
-        .register_destination(&org, webhook(format!("http://{addr}/old-route"), false))
+        .register_local_destination(&org, webhook(format!("http://{addr}/old-route"), false))
         .expect("route A");
     worker
         .enqueue_dispatch("hook", "alert-1", org.as_str(), empty_batch())
         .expect("enqueue under route A");
     worker
-        .register_destination(&org, webhook(format!("http://{addr}/new-route"), false))
+        .register_local_destination(&org, webhook(format!("http://{addr}/new-route"), false))
         .expect("route B");
 
     let summary = worker.drain_once(None).await.expect("drain");

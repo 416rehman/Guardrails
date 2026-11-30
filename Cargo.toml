@@ -25,6 +25,7 @@ grdr-comply = { version = "0.1.0", path = "crates/grdr-comply" }
 grdr-conformance = { version = "0.1.0", path = "crates/grdr-conformance" }
 grdr-core = { version = "0.1.0", path = "crates/grdr-core" }
 grdr-crypto = { version = "0.1.0", path = "crates/grdr-crypto" }
+grdr-egress = { version = "0.1.0", path = "crates/grdr-egress" }
 grdr-export = { version = "0.1.0", path = "crates/grdr-export" }
 grdr-fastpath = { version = "0.1.0", path = "crates/grdr-fastpath" }
 grdr-fastpath-ffi = { version = "0.1.0", path = "crates/grdr-fastpath-ffi" }

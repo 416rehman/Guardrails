@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use grdr_egress::DeliveryOutcome;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -101,13 +102,6 @@ pub struct ExportCursor {
     pub updated_at: Timestamp,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DeliveryOutcome {
-    Success,
-    RetryableFailure { reason: String },
-    NonRetryableFailure { status_code: u16, reason: String },
-}
-
 #[derive(Debug, Clone)]
 pub struct OutboxQueue {
     destination_id: String,
@@ -191,12 +185,81 @@ impl OutboxQueue {
         Ok(item_id)
     }
 
+    /// Applies a delivery outcome to a queued item.
     pub fn record_delivery(
         &mut self,
         item_id: &str,
         outcome: DeliveryOutcome,
         now: Timestamp,
     ) -> Result<(), IntegrationError> {
+        match outcome {
+            DeliveryOutcome::Delivered { .. } => self.record_delivered(item_id, now),
+            DeliveryOutcome::RetryableFailure { .. } => self.record_retryable_failure(item_id, now),
+            DeliveryOutcome::Deferred { .. } => {
+                self.queued(item_id)?;
+                self.release_half_open_probe();
+                Ok(())
+            }
+            DeliveryOutcome::PartialSuccessRejected { reason, .. } => {
+                self.record_dead_letter(item_id, reason, now)
+            }
+            DeliveryOutcome::DeadLetter {
+                http_status,
+                reason,
+            } => self.record_dead_letter(item_id, format!("HTTP {http_status}: {reason}"), now),
+        }
+    }
+
+    pub fn record_delivered(
+        &mut self,
+        item_id: &str,
+        now: Timestamp,
+    ) -> Result<(), IntegrationError> {
+        let current = self.queued(item_id)?;
+        self.advance_circuit_on_success();
+        self.advance_cursor(&current.envelope, now);
+        self.items.insert(
+            item_id.to_owned(),
+            OutboxItem {
+                state: OutboxItemState::Delivered { delivered_at: now },
+                ..current
+            },
+        );
+        Ok(())
+    }
+
+    pub fn record_retryable_failure(
+        &mut self,
+        item_id: &str,
+        now: Timestamp,
+    ) -> Result<(), IntegrationError> {
+        self.queued(item_id)?;
+        self.trip_circuit_on_failure(now);
+        Ok(())
+    }
+
+    pub fn record_dead_letter(
+        &mut self,
+        item_id: &str,
+        reason: String,
+        now: Timestamp,
+    ) -> Result<(), IntegrationError> {
+        let current = self.queued(item_id)?;
+        self.release_half_open_probe();
+        self.items.insert(
+            item_id.to_owned(),
+            OutboxItem {
+                state: OutboxItemState::DeadLettered {
+                    reason,
+                    dead_lettered_at: now,
+                },
+                ..current
+            },
+        );
+        Ok(())
+    }
+
+    fn queued(&self, item_id: &str) -> Result<OutboxItem, IntegrationError> {
         let current = self
             .items
             .get(item_id)
@@ -207,37 +270,7 @@ impl OutboxQueue {
                 "item {item_id} is not Queued"
             )));
         }
-        match outcome {
-            DeliveryOutcome::Success => {
-                self.advance_circuit_on_success();
-                self.advance_cursor(&current.envelope, now);
-                self.items.insert(
-                    item_id.to_owned(),
-                    OutboxItem {
-                        state: OutboxItemState::Delivered { delivered_at: now },
-                        ..current
-                    },
-                );
-            }
-            DeliveryOutcome::RetryableFailure { .. } => self.trip_circuit_on_failure(now),
-            DeliveryOutcome::NonRetryableFailure {
-                status_code,
-                reason,
-            } => {
-                self.release_half_open_probe();
-                self.items.insert(
-                    item_id.to_owned(),
-                    OutboxItem {
-                        state: OutboxItemState::DeadLettered {
-                            reason: format!("HTTP {status_code}: {reason}"),
-                            dead_lettered_at: now,
-                        },
-                        ..current
-                    },
-                );
-            }
-        }
-        Ok(())
+        Ok(current)
     }
 
     fn advance_cursor(&mut self, env: &ExportEnvelope, now: Timestamp) {
