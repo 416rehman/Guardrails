@@ -35,7 +35,6 @@ use crate::worker_verify::{
 };
 
 pub use crate::worker_ipc::{run_stdio_daemon_worker, run_stdio_daemon_worker_with_config};
-pub use crate::worker_verify::verify_checkin_response_pinned;
 
 const MAX_TRACKED_WAL_HASHES: usize = 32_768;
 
@@ -206,6 +205,7 @@ impl UplinkWorkerState {
                         checkin_blob: Vec::new(),
                         staged_manifest_path: String::new(),
                         degraded_reason: String::new(),
+                        ..UplinkEventFrame::default()
                     }
                 }
                 Err(err) => degraded_event(
@@ -231,6 +231,7 @@ impl UplinkWorkerState {
                 checkin_blob: Vec::new(),
                 staged_manifest_path: String::new(),
                 degraded_reason: format!("GRDR-UPLINK-0001: unsupported command `{other}`"),
+                ..UplinkEventFrame::default()
             },
         }
     }
@@ -274,6 +275,7 @@ impl UplinkWorkerState {
             checkin_blob: Vec::new(),
             staged_manifest_path: String::new(),
             degraded_reason: String::new(),
+            ..UplinkEventFrame::default()
         }
     }
 
@@ -438,6 +440,7 @@ impl UplinkWorkerState {
                     checkin_blob: Vec::new(),
                     staged_manifest_path: String::new(),
                     degraded_reason: String::new(),
+                    ..UplinkEventFrame::default()
                 }
             }
             Err(err) => {
@@ -518,10 +521,12 @@ impl UplinkWorkerState {
             command_id: cmd.command_id.clone(),
             ack_lane: outcome.server_url,
             durable_through_seq: self.watermarks.durable_through(),
-            durable_through_hash: outcome.response_hash,
             checkin_blob: outcome.response_body,
+            checkin_signature_b64: outcome.proof.signature_b64,
+            checkin_response_cert_b64: outcome.proof.response_cert_b64,
             staged_manifest_path: String::new(),
             degraded_reason: String::new(),
+            ..UplinkEventFrame::default()
         }
     }
 }

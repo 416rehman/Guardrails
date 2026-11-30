@@ -34,13 +34,14 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
 }
 
 fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsError> {
-    let (m, d, l, i, p, ls, sb) = (
+    let (m, d, l, i, p, ls, ws, sb) = (
         "endpoint.memory_mb",
         "endpoint.disk_mb",
         "endpoint.latency_ms",
         "endpoint.ipc",
         "endpoint.prompts",
         "endpoint.linux_sensor",
+        "endpoint.windows_sensor",
         "endpoint.sandbox",
     );
     Ok(EndpointLimits {
@@ -97,6 +98,48 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             trampoline_cap: req_u16(sections, ls, "trampoline_cap")?,
             trampoline_slots_enforce: req_u16(sections, ls, "trampoline_slots_enforce")?,
         },
+        windows_sensor: EndpointWindowsSensorLimits {
+            etw_buffer_size_kb: req_u32(sections, ws, "etw_buffer_size_kb")?,
+            etw_min_buffers: req_u32(sections, ws, "etw_min_buffers")?,
+            etw_max_buffers: req_u32(sections, ws, "etw_max_buffers")?,
+            etw_flush_timer_secs: req_u32(sections, ws, "etw_flush_timer_secs")?,
+            etw_channel_cap: req_usize(sections, ws, "etw_channel_cap")?,
+            etw_agent_keys_max: req_usize(sections, ws, "etw_agent_keys_max")?,
+            etw_member_handles_max: req_usize(sections, ws, "etw_member_handles_max")?,
+            etw_delivery_horizon_s: req_u64(sections, ws, "etw_delivery_horizon_s")?,
+            amsi_client_timeout_ms: req_u32(sections, ws, "amsi_client_timeout_ms")?,
+            amsi_server_io_timeout_ms: req_u32(sections, ws, "amsi_server_io_timeout_ms")?,
+            amsi_server_max_clients: req_u32(sections, ws, "amsi_server_max_clients")?,
+            amsi_fault_trip_count: req_u32(sections, ws, "amsi_fault_trip_count")?,
+            amsi_fault_window_s: req_u64(sections, ws, "amsi_fault_window_s")?,
+            driver_reply_deadline_ms: req_u32(sections, ws, "driver_reply_deadline_ms")?,
+            driver_reply_deadline_max_ms: req_u32(sections, ws, "driver_reply_deadline_max_ms")?,
+            max_buffered_findings: req_usize(sections, ws, "max_buffered_findings")?,
+            wfp_sublayer_weight: req_u16(sections, ws, "wfp_sublayer_weight")?,
+            wfp_weight_block_all: req_u64(sections, ws, "wfp_weight_block_all")?,
+            wfp_weight_allow_proxy: req_u64(sections, ws, "wfp_weight_allow_proxy")?,
+            wfp_weight_block_console_loopback: req_u64(
+                sections,
+                ws,
+                "wfp_weight_block_console_loopback",
+            )?,
+            wsl_enroll_token_ttl_s: req_u64(sections, ws, "wsl_enroll_token_ttl_s")?,
+            wsl_max_pending_tokens: req_usize(sections, ws, "wsl_max_pending_tokens")?,
+            wsl_guest_io_timeout_ms: req_u32(sections, ws, "wsl_guest_io_timeout_ms")?,
+            wsl_guest_max_connections: req_usize(sections, ws, "wsl_guest_max_connections")?,
+            wsl_guest_max_connections_per_vm: req_usize(
+                sections,
+                ws,
+                "wsl_guest_max_connections_per_vm",
+            )?,
+            wsl_pipe_poll_ms: req_u32(sections, ws, "wsl_pipe_poll_ms")?,
+            eventlog_xml_queue_max: req_usize(sections, ws, "eventlog_xml_queue_max")?,
+            ai_payload_max_chars: req_usize(sections, ws, "ai_payload_max_chars")?,
+            odr_output_max_bytes: req_usize(sections, ws, "odr_output_max_bytes")?,
+            odr_timeout_ms: req_u32(sections, ws, "odr_timeout_ms")?,
+            odr_dollar_accounts_max: req_usize(sections, ws, "odr_dollar_accounts_max")?,
+            process_snapshot_max: req_usize(sections, ws, "process_snapshot_max")?,
+        },
         sandbox: EndpointSandboxLimits {
             floor_pubkey_max_bytes: req_usize(sections, sb, "floor_pubkey_max_bytes")?,
             seccomp_denied_rules_max: req_usize(sections, sb, "seccomp_denied_rules_max")?,
@@ -138,6 +181,13 @@ fn parse_uplink(sections: &SectionMap<'_>) -> Result<UplinkLimits, LimitsError> 
             destructive_cmds_per_10m_max: req_u32(sections, s, "destructive_cmds_per_10m_max")?,
             offline_renewal_days: req_u32(sections, s, "offline_renewal_days")?,
             fleet_response_key_hours: req_u32(sections, s, "fleet_response_key_hours")?,
+            fleet_response_signature_ttl_s: req_u64(sections, s, "fleet_response_signature_ttl_s")?,
+            fleet_response_signature_max_ttl_s: req_u64(
+                sections,
+                s,
+                "fleet_response_signature_max_ttl_s",
+            )?,
+            checkin_reply_max_skew_s: req_u64(sections, s, "checkin_reply_max_skew_s")?,
         },
     })
 }
@@ -306,6 +356,8 @@ mod tests {
             1_048_576
         );
         assert_eq!(cfg.endpoint.linux_sensor.trampoline_cap, 36);
+        assert_eq!(cfg.endpoint.windows_sensor.etw_agent_keys_max, 4096);
+        assert_eq!(cfg.endpoint.windows_sensor.driver_reply_deadline_ms, 50);
         assert_eq!(cfg.endpoint.sandbox.floor_pubkey_max_bytes, 512);
         assert_eq!(cfg.endpoint.sandbox.default_cgroup_pids_max, 256);
     }

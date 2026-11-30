@@ -56,6 +56,7 @@ pub fn assert_relational_store_contract(store: &impl RelationalStorePort) -> Res
         user_display: Some("Maya Chen".into()),
         last_seen: now,
         public_key: None,
+        last_refusal: None,
     };
     let mut dev_b = dev_a.clone();
     dev_b.hostname = "laptop-beta".into();

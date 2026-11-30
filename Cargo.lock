@@ -1020,6 +1020,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-amsi"
+version = "0.1.0"
+dependencies = [
+ "grdr-sensor-windows",
+ "grdr-windows-wire",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "grdr-approve"
 version = "0.1.0"
 dependencies = [
@@ -1574,6 +1583,7 @@ dependencies = [
  "grdr-model",
  "grdr-os-clock",
  "grdr-ports",
+ "grdr-schema",
  "grdr-wire",
  "jiff 1.0.2",
  "libc",
@@ -1775,6 +1785,7 @@ name = "grdr-sandbox-engine"
 version = "0.1.0"
 dependencies = [
  "grdr-model",
+ "grdr-sensor-windows",
  "libc",
  "serde",
  "serde_json",
@@ -1843,11 +1854,15 @@ dependencies = [
  "grdr-os-service",
  "grdr-ports",
  "grdr-ports-testkit",
+ "grdr-schema",
+ "grdr-windows-wire",
  "jiff 1.0.2",
  "serde",
  "serde_json",
+ "subtle",
  "thiserror",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -1872,6 +1887,7 @@ dependencies = [
  "grdr-lake",
  "grdr-messages",
  "grdr-model",
+ "grdr-os-clock",
  "grdr-peer-os",
  "grdr-ports",
  "grdr-proto",
@@ -1880,6 +1896,8 @@ dependencies = [
  "grdr-review",
  "grdr-schema",
  "grdr-strings",
+ "grdr-uplink",
+ "grdr-wire",
  "jiff 1.0.2",
  "prost",
  "reqwest",
@@ -2024,18 +2042,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-windows-wire"
+version = "0.1.0"
+
+[[package]]
 name = "grdr-wire"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "grdr-crypto",
  "grdr-fastpath",
  "grdr-model",
+ "grdr-proto",
  "grdr-schema",
  "jiff 1.0.2",
  "prost",
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "grdr-wsl-guest"
+version = "0.1.0"
+dependencies = [
+ "grdr-windows-wire",
+ "libc",
+ "zeroize",
+]
+
+[[package]]
+name = "grdr-wsl-plugin"
+version = "0.1.0"
+dependencies = [
+ "grdr-sensor-windows",
+ "grdr-windows-wire",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

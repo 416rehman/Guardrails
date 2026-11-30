@@ -38,9 +38,10 @@ use crate::{
 };
 
 #[cfg(windows)]
-const MAX_SNAPSHOT_PROCESSES: usize = 65_536;
-#[cfg(windows)]
 const KERNEL_SYSTEM_PID: u32 = 4;
+#[cfg(windows)]
+static SNAPSHOT_PROCESS_CAP: std::sync::OnceLock<Result<usize, String>> =
+    std::sync::OnceLock::new();
 
 #[cfg(windows)]
 pub(crate) struct SnapshotProcEntry {
@@ -279,11 +280,24 @@ fn windows_system_directory() -> Option<String> {
 }
 
 #[cfg(windows)]
+fn snapshot_process_cap() -> Result<usize, PeerError> {
+    SNAPSHOT_PROCESS_CAP
+        .get_or_init(|| {
+            grdr_schema::limits::load_embedded_limits()
+                .map(|limits| limits.endpoint.windows_sensor.process_snapshot_max)
+                .map_err(|err| err.to_string())
+        })
+        .clone()
+        .map_err(PeerError::Unverifiable)
+}
+
+#[cfg(windows)]
 #[allow(
     unsafe_code,
     reason = "Win32 CreateToolhelp32Snapshot / Process32FirstW / Process32NextW table walk"
 )]
 fn snapshot_process_map() -> Result<BTreeMap<u32, SnapshotProcEntry>, PeerError> {
+    let process_cap = snapshot_process_cap()?;
     // SAFETY: `TH32CS_SNAPPROCESS` with pid 0 captures system process snapshot into RAII handle.
     let snap_raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snap_raw.is_null() || snap_raw == INVALID_HANDLE_VALUE {
@@ -303,7 +317,7 @@ fn snapshot_process_map() -> Result<BTreeMap<u32, SnapshotProcEntry>, PeerError>
     let mut has_next = unsafe { Process32FirstW(snap_raw, &mut entry) };
     let mut map = BTreeMap::new();
     let mut count = 0usize;
-    while has_next != 0 && count < MAX_SNAPSHOT_PROCESSES {
+    while has_next != 0 && count < process_cap {
         let nul = entry
             .szExeFile
             .iter()

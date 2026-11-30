@@ -51,6 +51,7 @@ pub struct EndpointLimits {
     pub ipc: EndpointIpcLimits,
     pub prompts: EndpointPromptLimits,
     pub linux_sensor: EndpointLinuxSensorLimits,
+    pub windows_sensor: EndpointWindowsSensorLimits,
     pub sandbox: EndpointSandboxLimits,
     pub proxy_mitm: EndpointProxyMitmLimits,
 }
@@ -63,6 +64,42 @@ pub struct EndpointLinuxSensorLimits {
     pub cri_annotations_max: usize,
     pub trampoline_cap: u16,
     pub trampoline_slots_enforce: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointWindowsSensorLimits {
+    pub etw_buffer_size_kb: u32,
+    pub etw_min_buffers: u32,
+    pub etw_max_buffers: u32,
+    pub etw_flush_timer_secs: u32,
+    pub etw_channel_cap: usize,
+    pub etw_agent_keys_max: usize,
+    pub etw_member_handles_max: usize,
+    pub etw_delivery_horizon_s: u64,
+    pub amsi_client_timeout_ms: u32,
+    pub amsi_server_io_timeout_ms: u32,
+    pub amsi_server_max_clients: u32,
+    pub amsi_fault_trip_count: u32,
+    pub amsi_fault_window_s: u64,
+    pub driver_reply_deadline_ms: u32,
+    pub driver_reply_deadline_max_ms: u32,
+    pub max_buffered_findings: usize,
+    pub wfp_sublayer_weight: u16,
+    pub wfp_weight_block_all: u64,
+    pub wfp_weight_allow_proxy: u64,
+    pub wfp_weight_block_console_loopback: u64,
+    pub wsl_enroll_token_ttl_s: u64,
+    pub wsl_max_pending_tokens: usize,
+    pub wsl_guest_io_timeout_ms: u32,
+    pub wsl_guest_max_connections: usize,
+    pub wsl_guest_max_connections_per_vm: usize,
+    pub wsl_pipe_poll_ms: u32,
+    pub eventlog_xml_queue_max: usize,
+    pub ai_payload_max_chars: usize,
+    pub odr_output_max_bytes: usize,
+    pub odr_timeout_ms: u32,
+    pub odr_dollar_accounts_max: usize,
+    pub process_snapshot_max: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +199,9 @@ pub struct UplinkScheduleLimits {
     pub destructive_cmds_per_10m_max: u32,
     pub offline_renewal_days: u32,
     pub fleet_response_key_hours: u32,
+    pub fleet_response_signature_ttl_s: u64,
+    pub fleet_response_signature_max_ttl_s: u64,
+    pub checkin_reply_max_skew_s: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

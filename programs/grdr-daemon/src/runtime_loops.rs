@@ -18,7 +18,7 @@ use serde::Serialize;
 use crate::catalogue_guard::discover_installed_agents;
 use crate::child_loop::{minimal_child_env, verify_binary_ancestors_and_file};
 use crate::state::{DaemonState, UplinkState, now_wall};
-use crate::uplink::{apply_checkin_reply, build_checkin_payload};
+use crate::uplink::{apply_checkin_reply, build_checkin_payload, record_worker_refusal};
 
 const DISCOVERY_CADENCE_SECS: u64 = 15;
 const CHECKIN_BASE_CADENCE_SECS: u64 = 30;
@@ -248,16 +248,21 @@ fn run_uplink_checkin_tick(seq: u64, state: &DaemonState) {
             payload,
         })
     };
-    if let Ok(frame) = reply
-        && let Some(WirePayload::UplinkEvent(ev)) = frame.payload
-        && !ev.checkin_blob.is_empty()
-        && let Err(err) = apply_checkin_reply(
-            state,
-            &ev.ack_lane,
-            &ev.checkin_blob,
-            &ev.durable_through_hash,
-        )
-    {
+    let Ok(frame) = reply else {
+        return;
+    };
+    let Some(WirePayload::UplinkEvent(ev)) = frame.payload else {
+        return;
+    };
+    if ev.checkin_blob.is_empty() {
+        record_worker_refusal(state, &ev.degraded_reason);
+    } else if let Err(err) = apply_checkin_reply(
+        state,
+        &ev.ack_lane,
+        &ev.checkin_blob,
+        &ev.checkin_signature_b64,
+        &ev.checkin_response_cert_b64,
+    ) {
         tracing::debug!(error = %err, "scheduled check-in apply skipped");
     }
 }

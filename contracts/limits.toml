@@ -70,6 +70,9 @@ policy_rollout_p99_s = 60
 destructive_cmds_per_10m_max = 3
 offline_renewal_days = 180
 fleet_response_key_hours = 24
+fleet_response_signature_ttl_s = 300
+fleet_response_signature_max_ttl_s = 900
+checkin_reply_max_skew_s = 300
 
 [retry.uplink_reconnect]
 max_attempts = 16
@@ -237,6 +240,40 @@ cri_field_max_bytes = 512
 cri_annotations_max = 128
 trampoline_cap = 36
 trampoline_slots_enforce = 10
+
+[endpoint.windows_sensor]
+etw_buffer_size_kb = 64
+etw_min_buffers = 4
+etw_max_buffers = 64
+etw_flush_timer_secs = 1
+etw_channel_cap = 2048
+etw_agent_keys_max = 4096
+etw_member_handles_max = 8192
+etw_delivery_horizon_s = 30
+amsi_client_timeout_ms = 50
+amsi_server_io_timeout_ms = 500
+amsi_server_max_clients = 16
+amsi_fault_trip_count = 3
+amsi_fault_window_s = 86400
+driver_reply_deadline_ms = 50
+driver_reply_deadline_max_ms = 1000
+max_buffered_findings = 1024
+wfp_sublayer_weight = 28672
+wfp_weight_block_all = 100
+wfp_weight_allow_proxy = 200
+wfp_weight_block_console_loopback = 300
+wsl_enroll_token_ttl_s = 60
+wsl_max_pending_tokens = 64
+wsl_guest_io_timeout_ms = 2000
+wsl_guest_max_connections = 8
+wsl_guest_max_connections_per_vm = 2
+wsl_pipe_poll_ms = 5
+eventlog_xml_queue_max = 2048
+ai_payload_max_chars = 2048
+odr_output_max_bytes = 1048576
+odr_timeout_ms = 5000
+odr_dollar_accounts_max = 4096
+process_snapshot_max = 65536
 
 [endpoint.sandbox]
 floor_pubkey_max_bytes = 512

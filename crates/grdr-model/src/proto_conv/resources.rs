@@ -17,9 +17,9 @@ use super::enums::{
     verdict_to_proto, visibility_to_proto,
 };
 use crate::{
-    ActionAttempt, ActionClass, ArtifactEntry, ArtifactKind, AssuranceRecord, ControlPoint,
-    DecisionReceipt, Device, DiscoveredAgent, McpServerEntry, PolicyPack, PolicyRule, RuleMatch,
-    SecondaryAction, SessionSummary, TrustedKeyInfo, TurnSummary, Verdict,
+    ActionAttempt, ActionClass, ArtifactEntry, ArtifactKind, AssuranceRecord, CheckinRefusal,
+    ControlPoint, DecisionReceipt, Device, DiscoveredAgent, McpServerEntry, PolicyPack, PolicyRule,
+    RuleMatch, SecondaryAction, SessionSummary, TrustedKeyInfo, TurnSummary, Verdict,
 };
 
 pub fn parse_ts(raw: &str) -> Result<Timestamp, String> {
@@ -181,7 +181,22 @@ pub fn device_to_proto(d: &Device) -> pb::Device {
         user_display: d.user_display.clone(),
         last_seen: d.last_seen.to_string(),
         public_key: d.public_key.as_ref().map(key_to_proto),
+        last_refusal: d.last_refusal.as_ref().map(refusal_to_proto),
     }
+}
+
+pub fn refusal_to_proto(r: &CheckinRefusal) -> pb::CheckinRefusal {
+    pb::CheckinRefusal {
+        code: r.code.clone(),
+        refused_at: r.refused_at.to_string(),
+    }
+}
+
+pub fn proto_to_refusal(r: pb::CheckinRefusal) -> Result<CheckinRefusal, String> {
+    Ok(CheckinRefusal {
+        code: r.code,
+        refused_at: parse_ts(&r.refused_at)?,
+    })
 }
 
 pub fn proto_to_device(d: pb::Device) -> Result<Device, String> {
@@ -209,6 +224,7 @@ pub fn proto_to_device(d: pb::Device) -> Result<Device, String> {
         user_display: d.user_display,
         last_seen: parse_ts(&d.last_seen)?,
         public_key: d.public_key.map(proto_to_key),
+        last_refusal: d.last_refusal.map(proto_to_refusal).transpose()?,
     })
 }
 

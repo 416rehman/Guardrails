@@ -13,6 +13,9 @@ mod demo_devices;
 mod exports;
 #[deny(clippy::arithmetic_side_effects)]
 mod federation;
+mod fleet_reply;
+#[cfg(test)]
+mod fleet_reply_tests;
 mod principals;
 mod routes;
 mod rpc;
@@ -206,6 +209,11 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    info!(
+        deployment_id = %state.fleet_replies.deployment_id(),
+        fleet_key_id = %state.signing_key.key_id(),
+        "Fleet trust anchor that endpoints pin with --deployment-id and --pinned-key"
+    );
     if let Err(err) = crate::federation::FederationState::try_new(state.clone()) {
         error!(code = %err.code, message = %err.message, "Failed initializing federation state");
         return ExitCode::FAILURE;

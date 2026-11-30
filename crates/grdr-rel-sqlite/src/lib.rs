@@ -49,6 +49,7 @@ mod tests {
             user_display: None,
             last_seen: Timestamp::from_second(1_700_000_000).unwrap(),
             public_key: None,
+            last_refusal: None,
         };
 
         {

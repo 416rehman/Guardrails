@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_checkin::validate_checkin;
 use crate::limits_parse::validate_broker;
 use crate::limits_proxy_mitm::validate_proxy_mitm;
 use crate::limits_types::{
@@ -8,6 +9,7 @@ use crate::limits_types::{
     UplinkLimits,
 };
 use crate::limits_validate_outbox::{validate_outbox, validate_retry};
+use crate::limits_validate_windows::validate_windows_sensor;
 
 pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     if cfg.schema != LIMITS_SCHEMA_V1ALPHA1 {
@@ -168,6 +170,7 @@ fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> {
     ] {
         ensure_positive_u64(k, v)?;
     }
+    validate_windows_sensor(&ep.windows_sensor)?;
     ensure_le(
         "endpoint.linux_sensor.trampoline_slots_enforce",
         u64::from(ep.linux_sensor.trampoline_slots_enforce),
@@ -249,7 +252,7 @@ fn validate_uplink(u: &UplinkLimits) -> Result<(), LimitsError> {
             "max_batch_bytes and max_batch_events must be > 0",
         ));
     }
-    Ok(())
+    validate_checkin(s)
 }
 
 fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
