@@ -11956,6 +11956,18 @@
       "sealable": false
     },
     {
+      "path": "grdr.common.v1alpha1.TrustedKeyInfo.purposes",
+      "package": "grdr.common.v1alpha1",
+      "message": "TrustedKeyInfo",
+      "field": "purposes",
+      "number": 3,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
       "path": "grdr.common.v1alpha1.TurnSummary.asked_count",
       "package": "grdr.common.v1alpha1",
       "message": "TurnSummary",

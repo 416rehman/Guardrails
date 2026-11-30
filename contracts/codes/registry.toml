@@ -124,6 +124,10 @@ GRDR-DAEM-0004 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/ipc_s
 GRDR-DAEM-0005 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/supervisor.rs" }
 GRDR-DAEM-0006 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/floor_compiler.rs" }
 GRDR-DAEM-0007 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/intel_packs.rs" }
+GRDR-DAEM-0008 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/pinned_keys.rs" }
+GRDR-DAEM-0009 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/uplink.rs" }
+GRDR-DAEM-0010 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/pinned_keys.rs" }
+GRDR-DAEM-0011 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/pinned_keys.rs" }
 GRDR-DEC-0001 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DEC-0002 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DESK-0001 = { owner = "grdr-desktop", file = "desktop/grdr-desktop/src/ipc_client.rs" }
@@ -442,6 +446,7 @@ GRDR-UPLINK-0011 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/err
 GRDR-UPLINK-0012 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
 GRDR-UPLINK-0013 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
 GRDR-UPLINK-0014 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
+GRDR-UPLINK-0015 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
 GRDR-WIN-0001 = { owner = "grdr-agents", file = "crates/grdr-agents/src/windows_discovery.rs" }
 GRDR-WIN-0002 = { owner = "grdr-agents", file = "crates/grdr-agents/src/windows_process_parse.rs" }
 GRDR-WINSENS-0001 = { owner = "grdr-sensor-windows", file = "crates/grdr-sensor-windows/src/lib.rs" }

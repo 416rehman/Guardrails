@@ -11,6 +11,10 @@ privilege = "none"
 surface = "public"
 renders = "none"
 
+[features]
+# Key helpers that trust every purpose but the kernel object; for test fixtures only.
+testkit = []
+
 [dependencies]
 grdr-crypto = { workspace = true }
 grdr-proto = { workspace = true }

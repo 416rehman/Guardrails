@@ -8,8 +8,8 @@
 use std::collections::VecDeque;
 
 use grdr_model::{
-    ActionAttempt, ActionClass, ControlPoint, Grant, GrantScope, KillScope, KillSwitchState,
-    SignatureStatus, TrustedKeyInfo, verify_grant,
+    ActionAttempt, ActionClass, ControlPoint, Grant, GrantScope, KeyPurpose, KillScope,
+    KillSwitchState, SignatureStatus, SigningKeypairExt as _, keys_for, verify_grant,
 };
 use grdr_wire::messages::{DecideRequestFrame, WireActionClass, WireControlPoint};
 use jiff::Timestamp;
@@ -91,11 +91,8 @@ pub(crate) fn validate_and_insert_grant(
         return Err("GRDR-DAEM-0002: active grant table full".to_string());
     }
 
-    let mut verifier_keys = guard.trusted_keys.clone();
-    verifier_keys.push(TrustedKeyInfo {
-        key_id: guard.signing_key.key_id().to_string(),
-        public_key_b64: guard.signing_key.public_key_b64().to_string(),
-    });
+    let mut verifier_keys = keys_for(&guard.trusted_keys, KeyPurpose::Grant);
+    verifier_keys.push(guard.signing_key.public_info_for(&[KeyPurpose::Grant]));
     if verify_grant(&grant, &verifier_keys) != SignatureStatus::Verified {
         return Err(
             "GRDR-DAEM-0004: grant missing valid cryptographic approval signature".to_string(),

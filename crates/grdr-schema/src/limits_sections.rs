@@ -177,6 +177,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "fleet_response_signature_ttl_s",
             "fleet_response_signature_max_ttl_s",
             "checkin_reply_max_skew_s",
+            "checkin_key_id_max_chars",
         ],
     ),
     (

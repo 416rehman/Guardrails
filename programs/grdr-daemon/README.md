@@ -22,7 +22,7 @@ cargo run -p grdr-daemon -- --profile user --data-dir ./grdr-daemon-data \
   --uplink-bin target/debug/grdr-uplink --server http://127.0.0.1:8787
 ```
 
-Options: `--profile user|protected`, `--data-dir`, `--state-dir`, `--decide-endpoint`, `--local-endpoint`, `--engine-bin`, `--uplink-bin`, `--updater-bin`, `--server`, `--isolated` (no outbound connections beyond an allow-list), `--deployment-id` and `--pinned-key`.
+Options: `--profile user|protected`, `--data-dir`, `--state-dir`, `--decide-endpoint`, `--local-endpoint`, `--engine-bin`, `--uplink-bin`, `--updater-bin`, `--server`, `--isolated` (no outbound connections beyond an allow-list), `--deployment-id` and `--pinned-key <purpose>[,<purpose>]:<key_id>=<base64>` (each key names what it may verify; `checkin-reply` keys need `--deployment-id`; pin the fleet key for `policy-bundle,grant,receipt,org-intel,checkin-reply`, which `grdr-server` prints at start).
 
 ## What it does
 
