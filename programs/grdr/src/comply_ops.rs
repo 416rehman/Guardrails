@@ -143,7 +143,7 @@ fn run_evidence(a: EvidenceArgs) -> Result<ExitCode, ComplyCliError> {
         )));
     }
     let keypair = resolve_keypair(a.key_file.as_deref())?;
-    let fp = deployment_fingerprint(&keypair.public_info());
+    let fp = deployment_fingerprint(&keypair.public_info_for(&[grdr_model::KeyPurpose::Evidence]));
     let items = build_local_evidence_items(
         &a.organisation,
         a.capability.as_deref(),
@@ -208,7 +208,7 @@ fn run_export(a: ExportArgs) -> Result<ExitCode, ComplyCliError> {
     if a.output.json && !rendered.trim_start().starts_with('{') {
         println!(
             "{}",
-            serde_json::json!({ "apiVersion": "grdr.cli.v1alpha1", "type": "comply.export", "format": format!("{:?}", a.format), "deployment_fingerprint": deployment_fingerprint(&keypair.public_info()), "bytes": rendered.len(), "content": rendered })
+            serde_json::json!({ "apiVersion": "grdr.cli.v1alpha1", "type": "comply.export", "format": format!("{:?}", a.format), "deployment_fingerprint": deployment_fingerprint(&keypair.public_info_for(&[grdr_model::KeyPurpose::Evidence])), "bytes": rendered.len(), "content": rendered })
         );
     } else if a.output.out.is_none() || a.output.json {
         println!("{rendered}");
@@ -217,7 +217,7 @@ fn run_export(a: ExportArgs) -> Result<ExitCode, ComplyCliError> {
             "Exported {:?} compliance artefact to {} (fp={})",
             a.format,
             dest.display(),
-            deployment_fingerprint(&keypair.public_info())
+            deployment_fingerprint(&keypair.public_info_for(&[grdr_model::KeyPurpose::Evidence]))
         );
     }
     Ok(ExitCode::SUCCESS)

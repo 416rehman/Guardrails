@@ -11974,6 +11974,18 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         sealable: false,
     },
     RegistryFieldSpec {
+        path: "grdr.common.v1alpha1.TrustedKeyInfo.purposes",
+        package: "grdr.common.v1alpha1",
+        message: "TrustedKeyInfo",
+        field: "purposes",
+        number: 3,
+        data_class: DataClass::Structural,
+        content_kind: None,
+        commitment_class: CommitmentClass::Structural,
+        policy_readable: false,
+        sealable: false,
+    },
+    RegistryFieldSpec {
         path: "grdr.common.v1alpha1.TurnSummary.asked_count",
         package: "grdr.common.v1alpha1",
         message: "TurnSummary",

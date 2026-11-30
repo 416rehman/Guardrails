@@ -830,10 +830,11 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
     if verify_checkin_reply(&[], b"{}", "sig", &r_cert).is_ok() {
         return Err("empty pinned keys must fail".into());
     }
-    let dup_key = grdr_model::TrustedKeyInfo {
-        key_id: "k-dup".to_string(),
-        public_key_b64: fleet_kp.public_key_b64(),
-    };
+    let dup_key = grdr_model::TrustedKeyInfo::new(
+        "k-dup",
+        fleet_kp.public_key_b64(),
+        &[grdr_model::KeyPurpose::CheckinReply],
+    );
     if verify_checkin_reply(&[dup_key.clone(), dup_key], b"{}", "sig", &r_cert).is_ok() {
         return Err("duplicate key_id in pinned keys must fail closed".into());
     }

@@ -13,6 +13,7 @@ use crate::domain::{
     GrantScope, InstallProfile, KillScope, KillSwitchState, Mode, SessionLabel, Verdict,
 };
 use crate::identity::UserProfile;
+use crate::key_purpose::KeyPurpose;
 use crate::policy::{ActionAttempt, CompiledFloorTable, DecisionReceipt, PolicyPack, RuleMatch};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,6 +223,13 @@ pub struct DeviceCheckinRequest {
 pub struct TrustedKeyInfo {
     pub key_id: String,
     pub public_key_b64: String,
+    /// What the key may verify. A key with none is trusted for nothing.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::key_purpose::lenient_purposes"
+    )]
+    pub purposes: Vec<KeyPurpose>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

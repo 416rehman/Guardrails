@@ -450,3 +450,39 @@ pub(crate) fn encode_state_and_config_records(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use grdr_crypto::SigningKeypair;
+    use grdr_model::{KeyPurpose, SigningKeypairExt as _};
+
+    use super::*;
+
+    fn signed_pack_blob(signer: &SigningKeypair) -> Vec<u8> {
+        let mut pack = essentials_pack();
+        pack.id = "pack.signed-by-someone".to_owned();
+        signer.sign_pack(&mut pack).expect("sign pack");
+        serde_json::to_vec(&pack).expect("encode pack")
+    }
+
+    #[test]
+    fn an_engine_bundle_pack_needs_a_key_trusted_for_policy_bundles() {
+        let signer = SigningKeypair::generate().expect("keygen");
+        let blob = signed_pack_blob(&signer);
+        let decode = |purposes: &[KeyPurpose]| {
+            decode_and_verify_packs(
+                std::slice::from_ref(&blob),
+                1 << 20,
+                &[signer.public_info_for(purposes)],
+                true,
+            )
+        };
+        assert!(
+            decode(&[KeyPurpose::KernelObject]).is_err(),
+            "the kernel-object key signed an engine bundle pack"
+        );
+        assert!(decode(&[KeyPurpose::Grant, KeyPurpose::OrgIntel]).is_err());
+        assert!(decode(&[]).is_err());
+        assert!(decode(&[KeyPurpose::PolicyBundle]).is_ok());
+    }
+}

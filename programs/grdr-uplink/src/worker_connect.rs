@@ -268,10 +268,10 @@ mod tests {
             grants: Vec::new(),
             kill_switch: KillSwitchState::Inactive,
             server_time: now_ts,
-            trusted_keys: vec![TrustedKeyInfo {
-                key_id: "srv-connect-key-1".to_owned(),
-                public_key_b64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
-            }],
+            trusted_keys: vec![TrustedKeyInfo::general(
+                "srv-connect-key-1",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            )],
         };
         let checkin_bytes =
             serde_json::to_vec(&checkin_reply_to_proto(&checkin_resp)).expect("checkin json");

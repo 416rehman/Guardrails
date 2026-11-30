@@ -157,6 +157,7 @@ pub struct EndpointLatencyMs {
     pub hook_windows_p50: u32,
     pub hook_windows_p99: u32,
     pub shim_hang_max: u32,
+    pub watchdog_margin: u32,
     pub policy_1000_p99: u32,
     pub fastpath_cached_us: u32,
     pub fastpath_uncached_us: u32,
@@ -243,6 +244,7 @@ pub struct UplinkScheduleLimits {
     pub fleet_response_signature_ttl_s: u64,
     pub fleet_response_signature_max_ttl_s: u64,
     pub checkin_reply_max_skew_s: u64,
+    pub checkin_key_id_max_chars: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

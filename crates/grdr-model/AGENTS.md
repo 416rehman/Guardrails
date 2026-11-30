@@ -16,6 +16,7 @@ Domain types: ids, actions, verdicts, the assurance record and `VerifiedBundle` 
 - No panic path in non-test code: the workspace clippy deny lints (`unwrap_used`, `expect_used`, `panic`, `indexing_slicing` and the rest of the root table).
 - No `unsafe`: the workspace lints forbid it.
 - Formats no text a person or an agent reads (`renders = "none"`).
+- A trusted key names what it may verify (`key_purpose`), and a key with none is trusted for nothing. `public_info` and `TrustedKeyInfo::general`, which trust every purpose but the kernel object, exist only under `cfg(test)` or the `testkit` feature.
 - Ids are minted only by its id constructor from injected clock and entropy (ARCH-020).
 
 ## Allowed dependencies

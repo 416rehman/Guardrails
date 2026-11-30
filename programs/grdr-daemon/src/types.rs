@@ -81,6 +81,8 @@ pub struct DaemonData {
     pub prior_floor_rules: Vec<FloorRuleRecord>,
     pub signing_key: SigningKeypair,
     pub trusted_keys: Vec<TrustedKeyInfo>,
+    /// The keys of `--pinned-key`; a check-in reply never changes them.
+    pub operator_pinned_keys: Vec<TrustedKeyInfo>,
     pub kill_switch: KillSwitchState,
     pub last_checkin_server_s: Option<i64>,
     pub last_refusal: Option<CheckinRefusal>,

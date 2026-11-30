@@ -202,7 +202,11 @@ fn s31_offline_enforcement_and_signed_receipts() -> Result<ScenarioResult, Confo
     device_kp
         .sign_receipt(&mut deny_receipt)
         .map_err(|e| map_err("S31-03", e))?;
-    if verify_receipt(&deny_receipt, &[device_kp.public_info()]) != SignatureStatus::Verified {
+    if verify_receipt(
+        &deny_receipt,
+        &[device_kp.public_info_for(&[grdr_model::KeyPurpose::Receipt])],
+    ) != SignatureStatus::Verified
+    {
         return Err(map_err("S31-03", "offline receipt verification failed"));
     }
 
@@ -284,7 +288,7 @@ fn s31_offline_compliance_oscal_and_tamper_detection() -> Result<ScenarioResult,
     let items = vec![ok_item];
     let mut bundle =
         export_offline_bundle(&kp, "airgap-org", &items, now).map_err(|e| map_err("S31-04", e))?;
-    let fp = deployment_fingerprint(&kp.public_info());
+    let fp = deployment_fingerprint(&kp.public_info_for(&[grdr_model::KeyPurpose::Evidence]));
     let report = verify_evidence_bundle(&bundle, &fp).map_err(|e| map_err("S31-04", e))?;
     if report.oscal_version != OSCAL_VERSION || report.verified_items != 1 {
         return Err(map_err(
@@ -322,9 +326,12 @@ fn build_test_project_root(
     let mut keys = BTreeMap::new();
     keys.insert(
         release_signer.key_id().to_owned(),
-        release_signer.public_info(),
+        release_signer.public_info_for(&[]),
     );
-    keys.insert(rebuilder.key_id().to_owned(), rebuilder.public_info());
+    keys.insert(
+        rebuilder.key_id().to_owned(),
+        rebuilder.public_info_for(&[]),
+    );
     let mut roles = BTreeMap::new();
     for role in [TufRole::Root, TufRole::Binaries, TufRole::Content] {
         roles.insert(

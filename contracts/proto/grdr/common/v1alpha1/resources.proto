@@ -15,6 +15,10 @@ message TrustedKeyInfo {
   string key_id = 1 [(data_class) = DATA_CLASS_STRUCTURAL];
   // Base64-encoded 32-byte Ed25519 verifying key.
   string public_key_b64 = 2 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // What the key may verify: policy-bundle, grant, receipt, org-intel, checkin-reply,
+  // kernel-object, envelope, evidence or model-pack. A name a reader does not know
+  // grants nothing, and a key with no purposes is trusted for nothing.
+  repeated string purposes = 3 [(data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 

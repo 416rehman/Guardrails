@@ -253,7 +253,7 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
 
     let deployment_key = SigningKeypair::generate().expect("generate deployment key");
     let deployment_pin = format!(
-        "{}={}",
+        "checkin-reply,org-intel:{}={}",
         deployment_key.key_id(),
         deployment_key.public_key_b64()
     );
@@ -959,10 +959,11 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             .ok_or("floor.pub missing key_id:pubkey format")?;
         let verified = verify_receipt(
             first_rcp,
-            &[grdr_model::TrustedKeyInfo {
-                key_id: pub_kid.to_string(),
-                public_key_b64: pub_b64.to_string(),
-            }],
+            &[grdr_model::TrustedKeyInfo::new(
+                pub_kid,
+                pub_b64,
+                &[grdr_model::KeyPurpose::Receipt],
+            )],
         );
         if first_rcp.key_id.as_deref() != Some(pub_kid)
             || verified != grdr_model::SignatureStatus::Verified

@@ -29,6 +29,8 @@ hook_macos_p99 = 50
 hook_windows_p50 = 25
 hook_windows_p99 = 100
 shim_hang_max = 2000
+# Time reserved between the provider cutoff, the hook watchdog, and the shim ceiling.
+watchdog_margin = 50
 policy_1000_p99 = 1
 fastpath_cached_us = 100
 fastpath_uncached_us = 1000
@@ -99,6 +101,7 @@ fleet_response_key_hours = 24
 fleet_response_signature_ttl_s = 300
 fleet_response_signature_max_ttl_s = 900
 checkin_reply_max_skew_s = 300
+checkin_key_id_max_chars = 64
 
 [retry.uplink_reconnect]
 max_attempts = 16

@@ -18,10 +18,11 @@ fuzz_target!(|data: &[u8]| {
     if data.len() > 131_072 {
         return;
     }
-    let trusted = [TrustedKeyInfo {
-        key_id: "fuzz-wire-k1".to_string(),
-        public_key_b64: RFC8032_VEC1_PUBKEY_B64.to_string(),
-    }];
+    let trusted = [TrustedKeyInfo::new(
+        "fuzz-wire-k1",
+        RFC8032_VEC1_PUBKEY_B64,
+        &[grdr_model::KeyPurpose::Envelope],
+    )];
     let pub_refs = [("fuzz-wire-k1", RFC8032_VEC1_PUBKEY_B64)];
 
     assert!(verify_and_decode_floor_table(data, &[], 1_750_000_000).is_err());
