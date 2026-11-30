@@ -71,6 +71,7 @@ tool = ["grdr-conformance", "grdr-policy-ref", "grdr-schema-lint"]
 
 [same_layer_edges]
 # Explicit allow-list of same-layer normal dependencies (RFC / ADR required to add edges).
+"grdr-agents" = ["grdr-peer-os"]
 "grdr-core" = ["grdr-crypto", "grdr-fastpath", "grdr-model"]
 "grdr-fastpath-ffi" = ["grdr-fastpath"]
 "grdr-ffi" = ["grdr-core", "grdr-fastpath", "grdr-model"]
@@ -118,4 +119,4 @@ os_adapters = [
   "grdr-sensor-macos",
   "grdr-sensor-windows",
 ]
-ffi_crates = ["grdr-fastpath-ffi", "grdr-ffi"]
+ffi_crates = ["grdr-fastpath-ffi", "grdr-ffi", "grdr-wasm"]

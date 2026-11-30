@@ -2,12 +2,13 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Win32 kernel system process queries (`NtQuerySystemInformation`, `QueryDosDeviceW`, `ProcessIdToSessionId`, SCM).
+//! Win32 kernel system process queries (`NtQuerySystemInformation`, SCM).
 
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
 
+use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
 use windows_sys::Win32::System::Services::{
     CloseServiceHandle, ENUM_SERVICE_STATUS_PROCESSW, EnumServicesStatusExW, OpenSCManagerW,
     SC_ENUM_PROCESS_INFO, SC_HANDLE, SC_MANAGER_ENUMERATE_SERVICE, SERVICE_ACTIVE, SERVICE_WIN32,
@@ -51,6 +52,16 @@ struct SystemProcessInfoPrefix {
     base_priority: i32,
     unique_process_id: usize,
     inherited_from_unique_process_id: usize,
+    handle_count: u32,
+    session_id: u32,
+}
+
+/// What the kernel process list says about one process, readable without opening it.
+pub(crate) struct KernelProcess {
+    pub(crate) pid: u32,
+    pub(crate) parent_pid: u32,
+    pub(crate) created_100ns: u64,
+    pub(crate) session_id: u32,
 }
 
 struct ScopedScHandle(SC_HANDLE);
@@ -67,16 +78,6 @@ unsafe extern "system" {
         system_information_length: u32,
         return_length: *mut u32,
     ) -> i32;
-}
-
-#[allow(
-    unsafe_code,
-    reason = "Win32 kernel32 QueryDosDeviceW and ProcessIdToSessionId ABI bindings"
-)]
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn ProcessIdToSessionId(dw_process_id: u32, p_session_id: *mut u32) -> i32;
-    fn QueryDosDeviceW(lp_device_name: *const u16, lp_target_path: *mut u16, ucch_max: u32) -> u32;
 }
 
 impl Drop for ScopedScHandle {
@@ -107,38 +108,18 @@ pub(crate) fn system32_directory() -> Result<String, PeerError> {
         .unwrap_or_default())
 }
 
-#[allow(unsafe_code, reason = "Win32 QueryDosDeviceW bounded UTF-16 lookup")]
-pub(crate) fn query_dos_device(drive_prefix: &str) -> Result<String, PeerError> {
-    let mut dev_w: Vec<u16> = drive_prefix.encode_utf16().collect();
-    dev_w.push(0);
-    let mut out = [0u16; 1024];
-    let cap = u32::try_from(out.len()).unwrap_or(1024);
-    // SAFETY: `dev_w` is NUL-terminated UTF-16 and `out` has capacity `cap`.
-    let len = unsafe { QueryDosDeviceW(dev_w.as_ptr(), out.as_mut_ptr(), cap) };
-    let used = usize::try_from(len)
-        .ok()
-        .filter(|&n| n > 0 && n <= out.len())
-        .ok_or_else(|| PeerError::Unverifiable("QueryDosDeviceW failed".to_string()))?;
-    let slice = out.get(..used).unwrap_or(&[]);
-    let nul = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
-    Ok(String::from_utf16_lossy(slice.get(..nul).unwrap_or(&[])))
-}
-
 #[allow(
     unsafe_code,
-    reason = "Win32 ProcessIdToSessionId kernel session lookup"
+    reason = "Win32 GetUserDefaultLocaleName stack UTF-16 buffer"
 )]
-pub(crate) fn query_process_session_id(pid: u32) -> Result<u32, PeerError> {
-    let mut session_id = 0u32;
-    // SAFETY: `session_id` is valid stack storage for output u32.
-    let ok = unsafe { ProcessIdToSessionId(pid, &mut session_id) };
-    if ok == 0 {
-        return Err(PeerError::Unverifiable(format!(
-            "ProcessIdToSessionId({pid}) failed: {}",
-            std::io::Error::last_os_error()
-        )));
-    }
-    Ok(session_id)
+pub(crate) fn user_locale_name() -> Option<String> {
+    let mut buf = [0u16; 85];
+    let cap = i32::try_from(buf.len()).unwrap_or(85);
+    // SAFETY: `buf` is stack-local UTF-16 storage of exact capacity `cap`.
+    let len = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), cap) };
+    let used = usize::try_from(len).ok().filter(|&n| n > 1)?;
+    buf.get(..used.saturating_sub(1))
+        .map(String::from_utf16_lossy)
 }
 
 #[allow(
@@ -198,11 +179,15 @@ pub(crate) fn query_kernel_process_image_path(pid: u32) -> Result<String, PeerEr
     )))
 }
 
+pub(crate) fn kernel_process_create_time_100ns(pid: u32) -> Result<u64, PeerError> {
+    kernel_process(pid).map(|process| process.created_100ns)
+}
+
 #[allow(
     unsafe_code,
-    reason = "Win32 NtQuerySystemInformation(SystemProcessInformation) CreateTime lookup"
+    reason = "Win32 NtQuerySystemInformation(SystemProcessInformation) process record lookup"
 )]
-pub(crate) fn kernel_process_create_time_100ns(pid: u32) -> Result<u64, PeerError> {
+pub(crate) fn kernel_process(pid: u32) -> Result<KernelProcess, PeerError> {
     let mut size = 512usize.saturating_mul(1024);
     for _ in 0..6 {
         let mut buf = vec![0u8; size];
@@ -249,12 +234,18 @@ pub(crate) fn kernel_process_create_time_100ns(pid: u32) -> Result<u64, PeerErro
             // SAFETY: bounds checked above against `valid_len`; `read_unaligned` handles arbitrary `NextEntryOffset`.
             let rec = unsafe { ptr.read_unaligned() };
             if rec.unique_process_id == usize::try_from(pid).unwrap_or(usize::MAX) {
-                return u64::try_from(rec.create_time)
+                let created_100ns = u64::try_from(rec.create_time)
                     .ok()
                     .filter(|&t| t > 0)
                     .ok_or_else(|| {
                         PeerError::Unverifiable(format!("invalid kernel CreateTime for {pid}"))
-                    });
+                    })?;
+                return Ok(KernelProcess {
+                    pid,
+                    parent_pid: u32::try_from(rec.inherited_from_unique_process_id).unwrap_or(0),
+                    created_100ns,
+                    session_id: rec.session_id,
+                });
             }
             if rec.next_entry_offset == 0 {
                 break;

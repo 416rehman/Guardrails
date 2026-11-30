@@ -1,0 +1,154 @@
+# Tray menu language tokens (D-69). The menu is a safety-risk surface.
+
+["tray.title"]
+rust_variant = "TrayTitle"
+desc = "Tray menu title; {brand} is the product short name"
+max = 64
+risk = "safety"
+msg = '''
+.input {$brand :string}
+{{{$brand} tray}}
+'''
+
+["tray.menu.status"]
+rust_variant = "TrayMenuStatus"
+desc = "First tray menu line: the device state followed by what the agents on it are doing"
+max = 160
+risk = "safety"
+msg = '''
+.input {$state :string}
+.input {$summary :string}
+{{{$state}. {$summary}}}
+'''
+
+["tray.menu.review_request"]
+rust_variant = "TrayMenuReviewRequest"
+desc = "Tray menu item that opens the approval for one waiting request"
+max = 96
+risk = "safety"
+msg = '''
+.input {$rule :string}
+.input {$agent :string}
+{{Review request: {$rule} ({$agent})}}
+'''
+
+["tray.menu.open"]
+rust_variant = "TrayMenuOpen"
+desc = "Tray menu item that opens the main window"
+max = 48
+risk = "normal"
+msg = '''
+.input {$brand :string}
+{{Open {$brand}}}
+'''
+
+["tray.menu.activity"]
+rust_variant = "TrayMenuActivity"
+desc = "Tray menu item that opens recent activity, with a short count summary"
+max = 96
+risk = "normal"
+msg = '''
+.input {$summary :string}
+{{My activity ({$summary})}}
+'''
+
+["tray.menu.privacy"]
+rust_variant = "TrayMenuPrivacy"
+desc = "Tray menu item that opens what this device observes and keeps"
+max = 48
+risk = "normal"
+msg = "Privacy and data"
+
+["tray.menu.snooze"]
+rust_variant = "TrayMenuSnooze"
+desc = "Tray menu item that mutes approval notifications for a number of minutes"
+max = 64
+risk = "normal"
+msg = '''
+.input {$minutes :number}
+{{Snooze approval notices for {$minutes} min}}
+'''
+
+["tray.menu.snooze_off_agent"]
+rust_variant = "TrayMenuSnoozeOffAgent"
+desc = "Disabled tray snooze item shown when an agent session opened the tray"
+max = 96
+risk = "safety"
+msg = "Snooze unavailable: an agent session started this tray"
+
+["tray.menu.snooze_off_frozen"]
+rust_variant = "TrayMenuSnoozeOffFrozen"
+desc = "Disabled tray snooze item shown while agent actions are frozen"
+max = 96
+risk = "safety"
+msg = "Snooze unavailable while agent actions are frozen"
+
+["tray.menu.freeze"]
+rust_variant = "TrayMenuFreeze"
+desc = "Tray menu item that freezes every agent action on this device (kill switch), after confirmation"
+max = 96
+risk = "safety"
+msg = "Freeze all agent actions (asks you to confirm)"
+
+["tray.menu.freeze_off_agent"]
+rust_variant = "TrayMenuFreezeOffAgent"
+desc = "Disabled tray freeze item shown when an agent session opened the tray"
+max = 96
+risk = "safety"
+msg = "Freeze unavailable: an agent session started this tray"
+
+["tray.menu.resume"]
+rust_variant = "TrayMenuResume"
+desc = "Tray menu item that ends a freeze of agent actions, after confirmation"
+max = 96
+risk = "safety"
+msg = "Resume agent actions (asks you to confirm)"
+
+["tray.menu.diagnostics"]
+rust_variant = "TrayMenuDiagnostics"
+desc = "Tray menu item that runs the diagnostics"
+max = 48
+risk = "normal"
+msg = "Run diagnostics"
+
+["tray.menu.health"]
+rust_variant = "TrayMenuHealth"
+desc = "Tray menu item that checks the background protection service"
+max = 64
+risk = "normal"
+msg = "Check that protection is running"
+
+["tray.menu.quit"]
+rust_variant = "TrayMenuQuit"
+desc = "Tray menu item that closes the tray icon only"
+max = 64
+risk = "normal"
+msg = "Quit tray (protection keeps running)"
+
+["tray.freeze.canonical_call"]
+rust_variant = "TrayFreezeCall"
+desc = "Text shown in the approval dialog when the tray or the desktop asks to freeze agent actions"
+max = 96
+risk = "safety"
+msg = "Freeze every agent action on this device"
+
+["tray.freeze.why"]
+rust_variant = "TrayFreezeWhy"
+desc = "Reason shown in the approval dialog when the tray or the desktop asks to freeze agent actions"
+max = 96
+risk = "safety"
+msg = "You asked to freeze agent actions on this device."
+
+["tray.resume.canonical_call"]
+rust_variant = "TrayResumeCall"
+desc = "Text shown in the approval dialog when the tray or the desktop asks to resume agent actions"
+max = 96
+risk = "safety"
+msg = "Resume agent actions on this device"
+
+["tray.resume.why"]
+rust_variant = "TrayResumeWhy"
+desc = "Reason shown in the approval dialog when the tray or the desktop asks to resume agent actions"
+max = 96
+risk = "safety"
+msg = "You asked to resume agent actions on this device."

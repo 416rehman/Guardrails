@@ -1,0 +1,56 @@
+{
+  "schema": "grdr.abi.v1alpha1",
+  "crate": "grdr-fastpath-ffi",
+  "pointer_width_bits": 64,
+  "constants": [
+    { "name": "GRDR_FAST_MAX_RULES", "value": 1024 },
+    { "name": "GRDR_FAST_MAX_STR_BYTES", "value": 65536 },
+    { "name": "GRDR_FP_REQ_USER_IDENTITY", "value": 1 },
+    { "name": "GRDR_FP_REQ_OS_FILE_SENSOR", "value": 2 },
+    { "name": "GRDR_FP_REQ_NET_EGRESS_SENSOR", "value": 4 },
+    { "name": "GRDR_FP_REQ_COMMAND_PARSER", "value": 8 },
+    { "name": "GRDR_FP_REQ_SESSION_STORE", "value": 16 }
+  ],
+  "enums": [
+    { "name": "GrdrFastStatus", "repr": "i32", "variants": [{ "name": "GRDR_FAST_OK", "value": 0 }, { "name": "GRDR_FAST_ERR_NULL_PTR", "value": -1 }, { "name": "GRDR_FAST_ERR_INVALID_ARG", "value": -2 }, { "name": "GRDR_FAST_ERR_INVALID_UTF8", "value": -3 }, { "name": "GRDR_FAST_ERR_LIMIT_EXCEEDED", "value": -4 }, { "name": "GRDR_FAST_ERR_NOT_EVALUABLE", "value": -5 }, { "name": "GRDR_FAST_ERR_STATE", "value": -6 }] },
+    { "name": "GrdrFastVerdict", "repr": "u8", "variants": [{ "name": "GRDR_FAST_VERDICT_ALLOW", "value": 0 }, { "name": "GRDR_FAST_VERDICT_STEP_UP", "value": 1 }, { "name": "GRDR_FAST_VERDICT_DENY", "value": 2 }] }
+  ],
+  "structs": [
+    {
+      "name": "GrdrFastRuleC", "size": 56, "align": 8,
+      "fields": [
+      { "name": "struct_size", "c_type": "size_t", "offset": 0, "size": 8 },
+      { "name": "rule_id_ptr", "c_type": "const uint8_t*", "offset": 8, "size": 8 },
+      { "name": "rule_id_len", "c_type": "size_t", "offset": 16, "size": 8 },
+      { "name": "action_mask", "c_type": "uint32_t", "offset": 24, "size": 4 },
+      { "name": "needle_ptr", "c_type": "const uint8_t*", "offset": 32, "size": 8 },
+      { "name": "needle_len", "c_type": "size_t", "offset": 40, "size": 8 },
+      { "name": "verdict", "c_type": "uint8_t", "offset": 48, "size": 1 }
+      ]
+    },
+    {
+      "name": "GrdrFpHostProfileC", "size": 16, "align": 8,
+      "fields": [
+      { "name": "struct_size", "c_type": "size_t", "offset": 0, "size": 8 },
+      { "name": "principal_attestation", "c_type": "uint8_t", "offset": 8, "size": 1 },
+      { "name": "user_identity", "c_type": "uint8_t", "offset": 9, "size": 1 },
+      { "name": "os_file_sensor", "c_type": "uint8_t", "offset": 10, "size": 1 },
+      { "name": "net_egress_sensor", "c_type": "uint8_t", "offset": 11, "size": 1 },
+      { "name": "command_parser", "c_type": "uint8_t", "offset": 12, "size": 1 },
+      { "name": "session_store", "c_type": "uint8_t", "offset": 13, "size": 1 }
+      ]
+    },
+    {
+      "name": "GrdrFpInterestC", "size": 40, "align": 4,
+      "fields": [
+      { "name": "action_mask", "c_type": "uint32_t", "offset": 0, "size": 4 },
+      { "name": "label_mask", "c_type": "uint16_t", "offset": 4, "size": 2 },
+      { "name": "expected_bundle_tag", "c_type": "uint8_t [32]", "offset": 6, "size": 32 }
+      ]
+    }
+  ],
+  "functions": [
+    { "name": "grdr_fastpath_eval_rules", "returns": "int32_t", "params": [{ "name": "action_code", "c_type": "uint8_t" }, { "name": "agent_ptr", "c_type": "const uint8_t*" }, { "name": "agent_len", "c_type": "size_t" }, { "name": "target_ptr", "c_type": "const uint8_t*" }, { "name": "target_len", "c_type": "size_t" }, { "name": "rules_ptr", "c_type": "const GrdrFastRuleC*" }, { "name": "rules_len", "c_type": "size_t" }, { "name": "out_verdict", "c_type": "uint8_t*" }, { "name": "out_matched_index", "c_type": "size_t*" }] },
+    { "name": "grdr_fastpath_assess_host_profile", "returns": "int32_t", "params": [{ "name": "profile", "c_type": "const GrdrFpHostProfileC*" }, { "name": "req_mask", "c_type": "uint8_t" }] }
+  ]
+}

@@ -81,7 +81,7 @@ logo_light = "contracts/interface/brand/guardrails-mark.png"
 logo_dark = "contracts/interface/brand/guardrails-mark.png"
 hero_light = "desktop/grdr-desktop/assets/hero-wave-light.png"
 hero_dark = "desktop/grdr-desktop/assets/hero-wave-dark.png"
-icon_desktop_png = "desktop/grdr-desktop/assets/guardrails-mark.png"
+icon_desktop_png = "contracts/interface/brand/guardrails-mark.png"
 favicon_console_png = "web/apps/console/public/favicon.png"
 favicon_operator_png = "web/apps/operator/public/favicon.png"
 

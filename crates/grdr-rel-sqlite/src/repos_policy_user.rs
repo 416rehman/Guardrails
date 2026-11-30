@@ -181,6 +181,34 @@ impl KvSnapshotRepo for SqliteRelationalStore {
         Ok(())
     }
 
+    fn put_kv_if_unchanged(
+        &self,
+        ctx: &SingleCtx,
+        namespace: &str,
+        key: &str,
+        expected: Option<&str>,
+        value_json: &str,
+    ) -> Result<bool, CodedError> {
+        let conn = self.lock_conn()?;
+        let now_str = Timestamp::now().to_string();
+        let org = ctx.organisation_id().as_str();
+        let changed = match expected {
+            None => conn.execute(
+                "INSERT INTO tenant_kv (organisation_id, namespace, entry_key, value_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(organisation_id, namespace, entry_key) DO NOTHING",
+                rusqlite::params![org, namespace, key, value_json, now_str],
+            ),
+            Some(previous) => conn.execute(
+                "UPDATE tenant_kv SET value_json = ?4, updated_at = ?5
+                 WHERE organisation_id = ?1 AND namespace = ?2 AND entry_key = ?3 AND value_json = ?6",
+                rusqlite::params![org, namespace, key, value_json, now_str, previous],
+            ),
+        }
+        .map_err(sql_io_err)?;
+        Ok(changed == 1)
+    }
+
     fn get_kv(
         &self,
         ctx: &TenantCtx,

@@ -8,6 +8,9 @@ pub use crate::emit_rust_extra::render_grdr_messages;
 use crate::emit_rust_extra::write_mf2_lookup_runtime;
 use crate::model::{InterfaceBundle, MessageSpec};
 
+/// Width past which rustfmt moves a match arm body into a block.
+const RUSTFMT_MAX_WIDTH: usize = 100;
+
 const PREFERRED_RUST_MESSAGE_ORDER: &[&str] = &[
     "grdr.brand.name",
     "desktop.nav.first_run",
@@ -255,11 +258,18 @@ fn write_message_key_impl(out: &mut String, rust_messages: &[&MessageSpec]) {
     out.push_str("        match self {\n");
     for msg in rust_messages {
         if let Some(variant) = &msg.rust_variant {
-            let _ = writeln!(
-                out,
-                "            Self::{variant} => {},",
-                rust_str(&msg.msg)
-            );
+            let literal = rust_str(&msg.msg);
+            let line = format!("            Self::{variant} => {literal},");
+            if line.len() > RUSTFMT_MAX_WIDTH {
+                let _ = writeln!(
+                    out,
+                    "            Self::{variant} => {{
+                {literal}
+            }}"
+                );
+            } else {
+                let _ = writeln!(out, "{line}");
+            }
         }
     }
     out.push_str("        }\n    }\n}\n\n");

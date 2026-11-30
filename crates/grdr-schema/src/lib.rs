@@ -8,14 +8,17 @@ pub mod cedar;
 pub mod codes;
 pub mod limits;
 mod limits_checkin;
+mod limits_cli;
 mod limits_parse;
 mod limits_proxy_mitm;
+mod limits_rest;
 mod limits_sections;
 mod limits_types;
 mod limits_validate;
 mod limits_validate_outbox;
 mod limits_validate_windows;
 pub mod registry;
+pub mod special_actions;
 
 use std::collections::BTreeMap;
 use std::fmt;

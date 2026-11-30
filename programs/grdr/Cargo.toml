@@ -10,6 +10,11 @@ privilege = "untrusted"
 surface = "internal"
 renders = "person"
 
+[features]
+# Lets a test fix who the caller is. Only the test build of this package turns it on (the
+# dev-dependency below); no workflow, release or install command does.
+test-caller-override = []
+
 [dependencies]
 base64 = { workspace = true }
 clap = { workspace = true }
@@ -30,6 +35,7 @@ grdr-rel-postgres = { workspace = true }
 grdr-rel-sqlite = { workspace = true }
 grdr-sandbox-engine = { workspace = true }
 grdr-schema = { workspace = true }
+grdr-store-local = { workspace = true }
 grdr-strings = { workspace = true }
 grdr-update = { workspace = true }
 grdr-wire = { workspace = true }
@@ -48,6 +54,9 @@ url = { workspace = true }
 uuid = { workspace = true }
 webpki-root-certs = "1.0"
 zeroize = { workspace = true }
+
+[dev-dependencies]
+grdr = { path = ".", features = ["test-caller-override"] }
 
 [lints]
 workspace = true

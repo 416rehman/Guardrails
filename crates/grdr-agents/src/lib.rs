@@ -26,6 +26,7 @@ pub mod install;
 mod install_entries;
 mod install_journal;
 mod json_edit;
+pub mod lineage;
 pub mod mdm_render;
 mod parse;
 #[cfg(test)]

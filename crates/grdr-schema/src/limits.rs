@@ -27,6 +27,7 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
         retry: parse_retry(&sections)?,
         server: parse_server(&sections)?,
         broker: parse_broker(&sections)?,
+        cli: crate::limits_cli::parse_cli(&sections)?,
     };
     validate_limits(&cfg)?;
     Ok(cfg)
@@ -88,6 +89,48 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             median_per_dev_day: req_u32(sections, p, "median_per_dev_day")?,
             p95_per_dev_day: req_u32(sections, p, "p95_per_dev_day")?,
             max_opaque_pct: req_f64(sections, p, "max_opaque_pct")?,
+            arm_default_ms: req_u64(sections, p, "arm_default_ms")?,
+            arm_irreversible_ms: req_u64(sections, p, "arm_irreversible_ms")?,
+            user_widening_timelock_s: req_u64(sections, p, "user_widening_timelock_s")?,
+            block_toast_cooldown_s: req_u64(sections, p, "block_toast_cooldown_s")?,
+            step_up_timeout_s: req_u64(sections, p, "step_up_timeout_s")?,
+            dialog_call_preview_max_chars: req_u64(sections, p, "dialog_call_preview_max_chars")?,
+            dialog_short_max_chars: req_u64(sections, p, "dialog_short_max_chars")?,
+            dialog_medium_max_chars: req_u64(sections, p, "dialog_medium_max_chars")?,
+            dialog_long_max_chars: req_u64(sections, p, "dialog_long_max_chars")?,
+            dialog_reference_chars: req_u64(sections, p, "dialog_reference_chars")?,
+            once_grant_ttl_s: req_u64(sections, p, "once_grant_ttl_s")?,
+        },
+        ui: EndpointUiLimits {
+            tray_poll_min_s: req_u64(sections, "endpoint.ui", "tray_poll_min_s")?,
+            tray_poll_max_s: req_u64(sections, "endpoint.ui", "tray_poll_max_s")?,
+            desktop_poll_connected_ms: req_u64(
+                sections,
+                "endpoint.ui",
+                "desktop_poll_connected_ms",
+            )?,
+            desktop_poll_max_backoff_ms: req_u64(
+                sections,
+                "endpoint.ui",
+                "desktop_poll_max_backoff_ms",
+            )?,
+            tray_snooze_short_min: req_u64(sections, "endpoint.ui", "tray_snooze_short_min")?,
+            tray_snooze_medium_min: req_u64(sections, "endpoint.ui", "tray_snooze_medium_min")?,
+            tray_snooze_long_min: req_u64(sections, "endpoint.ui", "tray_snooze_long_min")?,
+            tray_max_pending_menu_items: req_u64(
+                sections,
+                "endpoint.ui",
+                "tray_max_pending_menu_items",
+            )?,
+            tray_host_timer_ms: req_u64(sections, "endpoint.ui", "tray_host_timer_ms")?,
+            tray_menu_wrap_px: req_u64(sections, "endpoint.ui", "tray_menu_wrap_px")?,
+            desktop_receipt_fetch_limit: req_u64(
+                sections,
+                "endpoint.ui",
+                "desktop_receipt_fetch_limit",
+            )?,
+            desktop_cluster_cap: req_u64(sections, "endpoint.ui", "desktop_cluster_cap")?,
+            desktop_chip_max_chars: req_u64(sections, "endpoint.ui", "desktop_chip_max_chars")?,
         },
         linux_sensor: EndpointLinuxSensorLimits {
             catalogue_file_max_bytes: req_u64(sections, ls, "catalogue_file_max_bytes")?,
@@ -306,6 +349,8 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             rto_events_hours: req_u32(sections, o, "rto_events_hours")?,
             rollback_circuit_breaker_pct: req_u32(sections, o, "rollback_circuit_breaker_pct")?,
         },
+        rest: crate::limits_rest::parse_rest(sections)?,
+        mcp: crate::limits_rest::parse_mcp(sections)?,
         outbox: ServerOutboxLimits {
             max_destinations_file_bytes: req_u64(sections, ob, "max_destinations_file_bytes")?,
             secret_recheck_secs: req_u64(sections, ob, "secret_recheck_secs")?,
@@ -344,6 +389,10 @@ mod tests {
         assert_eq!(cfg.server.preflight.tcp_probe_timeout_ms, 1_500);
         assert_eq!(cfg.server.preflight.max_pg_wire_frame_bytes, 65_536);
         assert_eq!(cfg.server.operator.rollback_circuit_breaker_pct, 15);
+        assert_eq!(cfg.server.rest.rate_limit_default_per_min, 120);
+        assert_eq!(cfg.server.mcp.read_limit_per_min, 60);
+        assert_eq!(cfg.server.mcp.propose_limit_per_hour, 10);
+        assert_eq!(cfg.server.mcp.propose_window_secs, 3600);
         assert_eq!(
             cfg.endpoint.linux_sensor.catalogue_file_max_bytes,
             1_048_576
@@ -399,6 +448,26 @@ mod tests {
         assert!(matches!(
             parse_limits_toml(&inverted),
             Err(LimitsError::InvalidBound { .. })
+        ));
+    }
+
+    #[test]
+    fn server_rest_limits_load_and_reject_out_of_range_values() {
+        let cfg = load_embedded_limits().expect("embedded limits parse");
+        assert_eq!(cfg.server.rest.rate_limit_window_secs, 60);
+        assert_eq!(cfg.server.rest.idempotency_ttl_secs, 86_400);
+        assert_eq!(cfg.server.rest.policy_changes_per_tenant, 1_000);
+
+        let zero_window = EMBEDDED_LIMITS_TOML
+            .replace("rate_limit_window_secs = 60", "rate_limit_window_secs = 0");
+        assert!(matches!(
+            parse_limits_toml(&zero_window),
+            Err(LimitsError::InvalidBound { .. })
+        ));
+        let missing = EMBEDDED_LIMITS_TOML.replace("webhook_timeout_ms = 5000", "");
+        assert!(matches!(
+            parse_limits_toml(&missing),
+            Err(LimitsError::MissingKey { .. })
         ));
     }
 

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Rule mode updates (`<rule_id>=<mode>`), `join-team` step-up note validation,
+//! Rule mode updates (`SetRuleMode`), `join-team` step-up note validation,
 //! and live `status` rule/grant projections for `grdr-daemon`.
 
 use std::collections::VecDeque;
@@ -12,8 +12,12 @@ use grdr_model::{
     ActionClass, ApprovalGrade, Grant, GrantScope, Mode, PolicyPack, SigningKeypairExt as _,
 };
 use grdr_wire::frame::{WireFrame, WirePayload};
-use grdr_wire::messages::{LocalRequestFrame, LocalResponseFrame, UplinkCommandFrame};
+use grdr_wire::messages::{
+    LocalRequestFrame, LocalResponseFrame, RuleModeAppliedFrame, SetRuleModeFrame,
+    UplinkCommandFrame,
+};
 use jiff::Timestamp;
+use prost::Message as _;
 use serde::{Deserialize, Deserializer};
 
 use crate::dir_guard::scrub_p8_text;
@@ -63,19 +67,26 @@ pub(crate) fn parse_mode_wire_str(raw: &str) -> Option<Mode> {
     }
 }
 
-pub(crate) fn parse_rule_mode_assignment(arg: &str) -> Result<(&str, Mode), String> {
-    let Some((rule_id, mode_raw)) = arg.split_once('=') else {
-        return Err("GRDR-DAEM-0004: invalid rule mode assignment".to_owned());
-    };
+pub(crate) fn mode_wire_str(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Off => "off",
+        Mode::Watch => "watch",
+        Mode::Ask => "ask",
+        Mode::Block => "block",
+    }
+}
+
+fn validate_rule_mode_request(frame: &SetRuleModeFrame) -> Result<(&str, Mode), String> {
+    let rule_id = frame.rule_id.as_str();
     if rule_id.is_empty()
         || rule_id.len() > MAX_RULE_ID_LEN
         || rule_id
             .bytes()
             .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
     {
-        return Err("GRDR-DAEM-0004: invalid rule identifier in reload assignment".to_owned());
+        return Err("GRDR-DAEM-0004: invalid rule identifier".to_owned());
     }
-    let Some(next_mode) = parse_mode_wire_str(mode_raw) else {
+    let Some(next_mode) = parse_mode_wire_str(&frame.mode) else {
         return Err("GRDR-DAEM-0004: mode must be one of off, watch, ask, block".to_owned());
     };
     Ok((rule_id, next_mode))
@@ -145,23 +156,17 @@ pub(crate) fn apply_rule_mode_mutation(
             &guard.grants,
             &guard.revoked_grant_ids,
             &guard.device_id,
+            &SetRuleModeFrame::approval_target(rule_id, mode_wire_str(next_mode)),
             rule_id,
             now,
         );
-        match matching_grant {
-            Some((grant_id, GrantScope::Once)) => {
-                if !consume_grant(&mut guard.grants, &mut guard.revoked_grant_ids, &grant_id) {
-                    return Err(
-                        "GRDR-DAEM-0004: failed consuming ConfigChange Once grant".to_owned()
-                    );
-                }
-            }
-            Some(_) => {}
-            None => {
-                return Err(format!(
-                    "GRDR-DAEM-0004: widening rule `{rule_id}` requires step-up grant"
-                ));
-            }
+        let Some(grant_id) = matching_grant else {
+            return Err(format!(
+                "GRDR-DAEM-0004: widening rule `{rule_id}` requires step-up grant"
+            ));
+        };
+        if !consume_grant(&mut guard.grants, &mut guard.revoked_grant_ids, &grant_id) {
+            return Err("GRDR-DAEM-0004: failed consuming ConfigChange Once grant".to_owned());
         }
     }
 
@@ -183,9 +188,10 @@ fn find_active_config_change_grant(
     grants: &[Grant],
     revoked_ids: &VecDeque<String>,
     device_id: &str,
+    approved_target: &str,
     rule_id: &str,
     now: Timestamp,
-) -> Option<(String, GrantScope)> {
+) -> Option<String> {
     for grant in grants {
         if revoked_ids.iter().any(|r| r == &grant.grant_id) {
             continue;
@@ -199,34 +205,14 @@ fn find_active_config_change_grant(
         if grant.expires_at.is_some_and(|exp| exp <= now) {
             continue;
         }
-        if matches!(grant.scope, GrantScope::Once)
-            && grant.remaining_uses.is_none_or(|rem| rem == 0)
-        {
+        if grant.scope != GrantScope::Once || grant.remaining_uses.is_none_or(|rem| rem == 0) {
             continue;
         }
-        if config_change_grant_matches_rule(grant, rule_id) {
-            return Some((grant.grant_id.clone(), grant.scope));
+        if grant.rule_id == rule_id && grant.target_pattern.trim() == approved_target {
+            return Some(grant.grant_id.clone());
         }
     }
     None
-}
-
-fn config_change_grant_matches_rule(grant: &Grant, rule_id: &str) -> bool {
-    if grant.rule_id == rule_id {
-        return true;
-    }
-    let pat = grant.target_pattern.trim();
-    if pat.is_empty() || pat == "*" || pat == "**" {
-        return false;
-    }
-    if grant.rule_id == "install" {
-        return pat == rule_id
-            || pat == format!("mode:{rule_id}")
-            || (pat.len() > 1
-                && pat.ends_with('*')
-                && rule_id.starts_with(pat.trim_end_matches('*')));
-    }
-    pat == rule_id
 }
 
 pub(crate) fn merge_narrowed_essentials_into_floor(
@@ -241,6 +227,55 @@ pub(crate) fn merge_narrowed_essentials_into_floor(
                 ess_rule.mode = updated.mode;
             }
         }
+    }
+}
+
+/// Applies a rule mode change for a privileged caller and replies with the mode the rule holds
+/// afterwards. Narrowing applies at once; widening needs a live ConfigChange grant, which only a
+/// verified approval (its time lock and grade) can issue, and a locked rule never widens.
+pub(crate) fn handle_set_rule_mode(
+    req: &LocalRequestFrame,
+    state: &DaemonState,
+    privileged_caller: bool,
+) -> LocalResponseFrame {
+    if !privileged_caller {
+        return local_err(
+            req,
+            "GRDR-DAEM-0004",
+            "rule mode update requires a privileged caller",
+        );
+    }
+    let Ok(frame) = SetRuleModeFrame::decode(req.payload.as_slice()) else {
+        return local_err(req, "GRDR-DAEM-0004", "invalid SetRuleModeFrame payload");
+    };
+    let (rule_id, next_mode) = match validate_rule_mode_request(&frame) {
+        Ok(parsed) => parsed,
+        Err(err) => return local_err(req, "GRDR-DAEM-0004", &scrub_p8_text(&err)),
+    };
+    if let Err(err) = state.set_rule_mode(rule_id, next_mode) {
+        let code = if err.contains("GRDR-DAEM-0004") {
+            "GRDR-DAEM-0004"
+        } else {
+            "GRDR-DAEM-0002"
+        };
+        return local_err(req, code, &scrub_p8_text(&err));
+    }
+    match state.rule_mode(rule_id) {
+        Some(effective) if effective == next_mode => local_ok(
+            req,
+            "mode-updated",
+            RuleModeAppliedFrame {
+                rule_id: rule_id.to_owned(),
+                effective_mode: mode_wire_str(effective).to_owned(),
+            }
+            .encode_to_vec(),
+            Some(state.health_summary()),
+        ),
+        _ => local_err(
+            req,
+            "GRDR-DAEM-0002",
+            "the rule mode was not applied by the daemon",
+        ),
     }
 }
 
@@ -266,35 +301,6 @@ pub(crate) fn handle_local_reload(
                 Some(state.health_summary()),
             ),
             Err(err) => local_err(req, "GRDR-DAEM-0004", &scrub_p8_text(&err)),
-        };
-    }
-    if arg.contains('=') {
-        if !privileged_caller {
-            return local_err(
-                req,
-                "GRDR-DAEM-0004",
-                "rule mode update requires a privileged caller",
-            );
-        }
-        let (rule_id, next_mode) = match parse_rule_mode_assignment(arg) {
-            Ok(parsed) => parsed,
-            Err(err) => return local_err(req, "GRDR-DAEM-0004", &scrub_p8_text(&err)),
-        };
-        return match state.set_rule_mode(rule_id, next_mode) {
-            Ok(()) => local_ok(
-                req,
-                "mode-updated",
-                Vec::new(),
-                Some(state.health_summary()),
-            ),
-            Err(err) => {
-                let code = if err.contains("GRDR-DAEM-0004") {
-                    "GRDR-DAEM-0004"
-                } else {
-                    "GRDR-DAEM-0002"
-                };
-                local_err(req, code, &scrub_p8_text(&err))
-            }
         };
     }
     if !arg.is_empty() {
@@ -392,6 +398,20 @@ mod tests {
     use grdr_model::{ActionClass, ApprovalGrade, Grant, GrantScope, InstallProfile};
     use grdr_wire::messages::{LocalCommandKind, LocalRequestFrame};
 
+    fn set_mode_request(id: String, rule_id: &str, mode: &str) -> LocalRequestFrame {
+        LocalRequestFrame {
+            request_id: id,
+            kind: LocalCommandKind::SetRuleMode as i32,
+            argument: String::new(),
+            payload: SetRuleModeFrame {
+                rule_id: rule_id.to_owned(),
+                mode: mode.to_owned(),
+            }
+            .encode_to_vec(),
+            limit: 0,
+        }
+    }
+
     #[test]
     fn reload_mode_updates_step_up_widening_join_team_and_status_grants_isolation() {
         let dir = crate::dir_guard::private_ephemeral_base_dir().join(format!(
@@ -415,13 +435,11 @@ mod tests {
 
         // Narrow unlocked rule -> succeeds and persists across Status + DaemonState restart.
         let narrow = dispatch_local_command(
-            &LocalRequestFrame {
-                request_id: "narrow-1".to_owned(),
-                kind: LocalCommandKind::Reload as i32,
-                argument: "essentials.secret-exfil-egress=block".to_owned(),
-                payload: Vec::new(),
-                limit: 0,
-            },
+            &set_mode_request(
+                "narrow-1".to_owned(),
+                "essentials.secret-exfil-egress",
+                "block",
+            ),
             &state,
             true,
             &principal,
@@ -499,13 +517,11 @@ mod tests {
 
         // Locked rule widening must fail closed with GRDR-DAEM-0004 even for a privileged caller.
         let locked_widen = dispatch_local_command(
-            &LocalRequestFrame {
-                request_id: "widen-locked".to_owned(),
-                kind: LocalCommandKind::Reload as i32,
-                argument: "essentials.agent-control-files=watch".to_owned(),
-                payload: Vec::new(),
-                limit: 0,
-            },
+            &set_mode_request(
+                "widen-locked".to_owned(),
+                "essentials.agent-control-files",
+                "watch",
+            ),
             &state,
             true,
             &principal,
@@ -515,13 +531,11 @@ mod tests {
 
         // Unlocked widening without ConfigChange grant fails closed.
         let widen_no_grant = dispatch_local_command(
-            &LocalRequestFrame {
-                request_id: "widen-no-grant".to_owned(),
-                kind: LocalCommandKind::Reload as i32,
-                argument: "essentials.secret-exfil-egress=watch".to_owned(),
-                payload: Vec::new(),
-                limit: 0,
-            },
+            &set_mode_request(
+                "widen-no-grant".to_owned(),
+                "essentials.secret-exfil-egress",
+                "watch",
+            ),
             &state,
             true,
             &principal,
@@ -541,11 +555,14 @@ mod tests {
             session_id: "cli".to_owned(),
             device_id,
             action_class: ActionClass::ConfigChange,
-            target_pattern: "essentials.secret-exfil-egress".to_owned(),
+            target_pattern: SetRuleModeFrame::approval_target(
+                "essentials.secret-exfil-egress",
+                "watch",
+            ),
             scope: GrantScope::Once,
             grade: ApprovalGrade::G2,
             granted_at: now,
-            expires_at: None,
+            expires_at: now.checked_add(jiff::SignedDuration::from_secs(300)).ok(),
             remaining_uses: Some(1),
             note: "widen once".to_owned(),
             key_id: None,
@@ -611,13 +628,11 @@ mod tests {
 
         // Widening consumes ConfigChange Once grant cleanly; subsequent widening fails closed.
         let widen_ok = dispatch_local_command(
-            &LocalRequestFrame {
-                request_id: "widen-ok".to_owned(),
-                kind: LocalCommandKind::Reload as i32,
-                argument: "essentials.secret-exfil-egress=watch".to_owned(),
-                payload: Vec::new(),
-                limit: 0,
-            },
+            &set_mode_request(
+                "widen-ok".to_owned(),
+                "essentials.secret-exfil-egress",
+                "watch",
+            ),
             &state,
             true,
             &principal,
@@ -651,13 +666,11 @@ mod tests {
                 .is_ok()
         );
         let widen_reused = dispatch_local_command(
-            &LocalRequestFrame {
-                request_id: "widen-reused".to_owned(),
-                kind: LocalCommandKind::Reload as i32,
-                argument: "essentials.secret-exfil-egress=watch".to_owned(),
-                payload: Vec::new(),
-                limit: 0,
-            },
+            &set_mode_request(
+                "widen-reused".to_owned(),
+                "essentials.secret-exfil-egress",
+                "watch",
+            ),
             &state,
             true,
             &principal,
@@ -665,26 +678,20 @@ mod tests {
         assert!(!widen_reused.ok);
         assert_eq!(widen_reused.error_code, "GRDR-DAEM-0004");
 
-        // Malformed Reload arguments fail closed with GRDR-DAEM-0004.
-        for bad_arg in [
-            "malformed-no-equals",
-            "bad id=block",
-            "unknown.rule=block",
-            "essentials.secret-exfil-egress=bogus",
+        // Malformed rule mode requests fail closed with GRDR-DAEM-0004.
+        for (bad_rule, bad_mode) in [
+            ("bad id", "block"),
+            ("unknown.rule", "block"),
+            ("essentials.secret-exfil-egress", "bogus"),
+            ("", "block"),
         ] {
             let bad = dispatch_local_command(
-                &LocalRequestFrame {
-                    request_id: "bad-reload".to_owned(),
-                    kind: LocalCommandKind::Reload as i32,
-                    argument: bad_arg.to_owned(),
-                    payload: Vec::new(),
-                    limit: 0,
-                },
+                &set_mode_request("bad-mode".to_owned(), bad_rule, bad_mode),
                 &state,
                 true,
                 &principal,
             );
-            assert!(!bad.ok, "expected failure for `{bad_arg}`");
+            assert!(!bad.ok, "expected failure for `{bad_rule}={bad_mode}`");
             assert_eq!(bad.error_code, "GRDR-DAEM-0004");
         }
 
@@ -764,6 +771,246 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
         response
+    }
+
+    fn fresh_state(tag: &str) -> Result<DaemonState, String> {
+        let dir = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            ".grdr-set-mode-{tag}-{}-{}",
+            std::process::id(),
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        DaemonState::initialize(dir.join("data"), dir.join("state"), InstallProfile::User)
+    }
+
+    fn user_principal() -> CallerPrincipal {
+        CallerPrincipal {
+            uid: Some(1000),
+            windows_sid: None,
+        }
+    }
+
+    #[test]
+    fn a_tightened_rule_is_applied_and_the_reply_names_the_mode_the_daemon_holds() {
+        let init = fresh_state("tighten");
+        assert!(init.is_ok(), "init failed: {:?}", init.as_ref().err());
+        let Ok(state) = init else {
+            return;
+        };
+        let reply = dispatch_local_command(
+            &set_mode_request("t-1".to_owned(), "essentials.secret-exfil-egress", "block"),
+            &state,
+            true,
+            &user_principal(),
+        );
+        assert!(reply.ok, "{reply:?}");
+        let applied = RuleModeAppliedFrame::decode(reply.payload.as_slice());
+        assert_eq!(
+            applied.map(|a| (a.rule_id, a.effective_mode)).ok(),
+            Some((
+                "essentials.secret-exfil-egress".to_owned(),
+                "block".to_owned()
+            ))
+        );
+        assert_eq!(
+            state.rule_mode("essentials.secret-exfil-egress"),
+            Some(Mode::Block)
+        );
+    }
+
+    #[test]
+    fn a_widening_without_a_step_up_grant_is_refused_and_the_mode_stays() {
+        let init = fresh_state("widen");
+        assert!(init.is_ok(), "init failed: {:?}", init.as_ref().err());
+        let Ok(state) = init else {
+            return;
+        };
+        let rule = "essentials.secret-exfil-egress";
+        let before = state.rule_mode(rule);
+        let reply = dispatch_local_command(
+            &set_mode_request("w-1".to_owned(), rule, "off"),
+            &state,
+            true,
+            &user_principal(),
+        );
+        assert!(!reply.ok);
+        assert_eq!(reply.error_code, "GRDR-DAEM-0004");
+        assert!(reply.payload.is_empty());
+        assert_eq!(state.rule_mode(rule), before);
+    }
+
+    #[test]
+    fn an_approval_for_one_mode_is_not_spent_on_a_wider_one() {
+        let init = fresh_state("bound");
+        assert!(init.is_ok(), "init failed: {:?}", init.as_ref().err());
+        let Ok(state) = init else {
+            return;
+        };
+        let rule = "essentials.secret-exfil-egress";
+        assert!(state.set_rule_mode(rule, Mode::Block).is_ok());
+        let (device_id, signing_key) = match state.inner.lock() {
+            Ok(g) => (g.device_id.clone(), g.signing_key.clone()),
+            Err(_) => return,
+        };
+        let now = Timestamp::now();
+        let mut ask_grant = Grant {
+            grant_id: "gr-ask-only".to_owned(),
+            rule_id: rule.to_owned(),
+            session_id: "cli".to_owned(),
+            device_id,
+            action_class: ActionClass::ConfigChange,
+            target_pattern: SetRuleModeFrame::approval_target(rule, "ask"),
+            scope: GrantScope::Once,
+            grade: ApprovalGrade::G2,
+            granted_at: now,
+            expires_at: now.checked_add(jiff::SignedDuration::from_secs(300)).ok(),
+            remaining_uses: Some(1),
+            note: "approved Block to Ask".to_owned(),
+            key_id: None,
+            signature: None,
+        };
+        assert!(signing_key.sign_grant(&mut ask_grant).is_ok());
+        assert!(state.issue_grant(ask_grant).is_ok());
+
+        let wider = dispatch_local_command(
+            &set_mode_request("wider".to_owned(), rule, "off"),
+            &state,
+            true,
+            &user_principal(),
+        );
+        assert!(!wider.ok);
+        assert_eq!(wider.error_code, "GRDR-DAEM-0004");
+        assert_eq!(state.rule_mode(rule), Some(Mode::Block));
+
+        let approved = dispatch_local_command(
+            &set_mode_request("approved".to_owned(), rule, "ask"),
+            &state,
+            true,
+            &user_principal(),
+        );
+        assert!(approved.ok, "{approved:?}");
+        assert_eq!(state.rule_mode(rule), Some(Mode::Ask));
+    }
+
+    #[test]
+    fn a_session_grant_never_approves_a_mode_change() {
+        let init = fresh_state("session-scope");
+        assert!(init.is_ok(), "init failed: {:?}", init.as_ref().err());
+        let Ok(state) = init else {
+            return;
+        };
+        let rule = "essentials.secret-exfil-egress";
+        assert!(state.set_rule_mode(rule, Mode::Block).is_ok());
+        let (device_id, signing_key) = match state.inner.lock() {
+            Ok(g) => (g.device_id.clone(), g.signing_key.clone()),
+            Err(_) => return,
+        };
+        let now = Timestamp::now();
+        let mut grant = Grant {
+            grant_id: "gr-session".to_owned(),
+            rule_id: rule.to_owned(),
+            session_id: "cli".to_owned(),
+            device_id,
+            action_class: ActionClass::ConfigChange,
+            target_pattern: SetRuleModeFrame::approval_target(rule, "ask"),
+            scope: GrantScope::Session,
+            grade: ApprovalGrade::G2,
+            granted_at: now,
+            expires_at: now.checked_add(jiff::SignedDuration::from_secs(300)).ok(),
+            remaining_uses: None,
+            note: String::new(),
+            key_id: None,
+            signature: None,
+        };
+        assert!(signing_key.sign_grant(&mut grant).is_ok());
+        assert!(state.issue_grant(grant).is_ok());
+        let reply = dispatch_local_command(
+            &set_mode_request("session".to_owned(), rule, "ask"),
+            &state,
+            true,
+            &user_principal(),
+        );
+        assert!(!reply.ok);
+        assert_eq!(reply.error_code, "GRDR-DAEM-0004");
+        assert_eq!(state.rule_mode(rule), Some(Mode::Block));
+    }
+
+    #[test]
+    fn a_one_use_grant_without_an_expiry_inside_the_limit_is_refused() {
+        let init = fresh_state("ttl");
+        assert!(init.is_ok(), "init failed: {:?}", init.as_ref().err());
+        let Ok(state) = init else {
+            return;
+        };
+        let (device_id, signing_key) = match state.inner.lock() {
+            Ok(g) => (g.device_id.clone(), g.signing_key.clone()),
+            Err(_) => return,
+        };
+        let now = Timestamp::now();
+        let build = |id: &str, expires_at: Option<Timestamp>| Grant {
+            grant_id: id.to_owned(),
+            rule_id: "r".to_owned(),
+            session_id: "cli".to_owned(),
+            device_id: device_id.clone(),
+            action_class: ActionClass::ConfigChange,
+            target_pattern: "mode:r:ask".to_owned(),
+            scope: GrantScope::Once,
+            grade: ApprovalGrade::G2,
+            granted_at: now,
+            expires_at,
+            remaining_uses: Some(1),
+            note: String::new(),
+            key_id: None,
+            signature: None,
+        };
+        let day = now
+            .checked_add(jiff::SignedDuration::from_secs(86_400))
+            .ok();
+        for (id, expiry) in [("no-expiry", None), ("too-long", day)] {
+            let mut grant = build(id, expiry);
+            assert!(signing_key.sign_grant(&mut grant).is_ok());
+            assert!(state.issue_grant(grant).is_err(), "{id} must be refused");
+        }
+    }
+
+    #[test]
+    fn a_locked_rule_never_widens_even_for_a_privileged_caller() {
+        let init = fresh_state("locked");
+        assert!(init.is_ok(), "init failed: {:?}", init.as_ref().err());
+        let Ok(state) = init else {
+            return;
+        };
+        let rule = "essentials.agent-control-files";
+        let before = state.rule_mode(rule);
+        let reply = dispatch_local_command(
+            &set_mode_request("l-1".to_owned(), rule, "off"),
+            &state,
+            true,
+            &user_principal(),
+        );
+        assert!(!reply.ok);
+        assert_eq!(state.rule_mode(rule), before);
+    }
+
+    #[test]
+    fn a_change_from_an_unprivileged_caller_is_refused_and_applies_nothing() {
+        let init = fresh_state("agent");
+        assert!(init.is_ok(), "init failed: {:?}", init.as_ref().err());
+        let Ok(state) = init else {
+            return;
+        };
+        let rule = "essentials.secret-exfil-egress";
+        let before = state.rule_mode(rule);
+        let reply = dispatch_local_command(
+            &set_mode_request("a-1".to_owned(), rule, "block"),
+            &state,
+            false,
+            &user_principal(),
+        );
+        assert!(!reply.ok);
+        assert_eq!(reply.error_code, "GRDR-DAEM-0004");
+        assert!(reply.payload.is_empty());
+        assert_eq!(state.rule_mode(rule), before);
     }
 
     #[test]

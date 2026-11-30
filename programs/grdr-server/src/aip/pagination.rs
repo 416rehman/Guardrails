@@ -8,13 +8,39 @@ use serde::{Deserialize, Serialize};
 
 use grdr_crypto::{AeadKey, open_token, seal_token};
 use grdr_proto::common::PageInfo;
+use grdr_schema::limits::ServerRestLimits;
 
 use super::filter::{FilterError, FilterFieldSpec, FilterRecord, eval_filter, parse_filter};
 
-pub const DEFAULT_PAGE_SIZE: u32 = 50;
-pub const MAX_PAGE_SIZE: u32 = 1000;
 pub const PAGE_TOKEN_TTL_SECS: i64 = 72 * 3600;
 const CURSOR_DOMAIN: &str = "cursor-domain";
+
+/// The page size a request gets when it names none, and the most it may ask for. Both come from
+/// `[server.rest]` in `contracts/limits.toml`, for REST, Connect and the OpenAPI document alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageBounds {
+    pub default: u32,
+    pub max: u32,
+}
+
+impl PageBounds {
+    pub fn from_limits(rest: &ServerRestLimits) -> Self {
+        Self {
+            default: rest.page_size_default,
+            max: rest.page_size_max,
+        }
+    }
+
+    /// The page size to use: `requested`, capped at the maximum; 0 asks for the default.
+    pub fn effective(self, requested: u32) -> usize {
+        let bounded = if requested == 0 {
+            self.default
+        } else {
+            requested.min(self.max)
+        };
+        usize::try_from(bounded).unwrap_or(usize::MAX)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OrderSpec {
@@ -51,6 +77,7 @@ pub struct PageContext<'a> {
     pub principal: &'a str,
     pub method: &'a str,
     pub page_size: u32,
+    pub page_bounds: PageBounds,
     pub page_token: &'a str,
     pub filter: &'a str,
     pub order_by: &'a str,
@@ -151,15 +178,6 @@ pub fn parse_order_by(
     Ok(OrderSpec { field, desc })
 }
 
-pub fn effective_page_size(requested: u32) -> usize {
-    let bounded = if requested == 0 {
-        DEFAULT_PAGE_SIZE
-    } else {
-        requested.min(MAX_PAGE_SIZE)
-    };
-    usize::try_from(bounded).unwrap_or(50)
-}
-
 pub fn paginate_keyset<T: KeysetItem + Clone>(
     items: Vec<T>,
     ctx: &PageContext<'_>,
@@ -170,7 +188,7 @@ pub fn paginate_keyset<T: KeysetItem + Clone>(
 ) -> Result<PagedSlice<T>, PaginationError> {
     let filter_expr = parse_filter(ctx.filter, allowed_filters)?;
     let order = parse_order_by(ctx.order_by, allowed_sort, default_order)?;
-    let page_size = effective_page_size(ctx.page_size);
+    let page_size = ctx.page_bounds.effective(ctx.page_size);
 
     let mut filtered: Vec<T> = match &filter_expr {
         Some(expr) => items
@@ -390,6 +408,10 @@ mod tests {
                 principal: "op-1",
                 method: "ListTest",
                 page_size: 2,
+                page_bounds: PageBounds {
+                    default: 50,
+                    max: 1000,
+                },
                 page_token: "",
                 filter: "",
                 order_by: "",
@@ -417,6 +439,10 @@ mod tests {
                 principal: "op-1",
                 method: "ListTest",
                 page_size: 2,
+                page_bounds: PageBounds {
+                    default: 50,
+                    max: 1000,
+                },
                 page_token: &p1.page_info.next_page_token,
                 filter: "",
                 order_by: "",
@@ -443,6 +469,10 @@ mod tests {
                 principal: "op-1",
                 method: "ListTest",
                 page_size: 2,
+                page_bounds: PageBounds {
+                    default: 50,
+                    max: 1000,
+                },
                 page_token: &p2.page_info.prev_page_token,
                 filter: "",
                 order_by: "",
@@ -469,6 +499,10 @@ mod tests {
                     principal: "op-1",
                     method: "ListTest",
                     page_size: 2,
+                    page_bounds: PageBounds {
+                        default: 50,
+                        max: 1000
+                    },
                     page_token: &p1.page_info.next_page_token,
                     filter: "score > 10",
                     order_by: "",
@@ -494,6 +528,10 @@ mod tests {
                     principal: "op-1",
                     method: "ListTest",
                     page_size: 2,
+                    page_bounds: PageBounds {
+                        default: 50,
+                        max: 1000
+                    },
                     page_token: &p1.page_info.next_page_token,
                     filter: "",
                     order_by: "",

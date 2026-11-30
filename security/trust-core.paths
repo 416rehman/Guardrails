@@ -11,6 +11,7 @@ crates/grdr-core/**
 crates/grdr-fastpath/**
 crates/grdr-fastpath-ffi/**
 crates/grdr-ffi/**
+crates/grdr-wasm/**
 crates/grdr-wire/**
 crates/grdr-ipc-os/**
 crates/grdr-peer-os/**
@@ -134,3 +135,7 @@ security/**
 **/.config/deny.exceptions.toml
 **/.cargo/deny.toml
 **/.cargo/deny.exceptions.toml
+
+# Declares which rules act on the device itself and which never get a plain click
+contracts/interface/special_actions.json
+crates/grdr-schema/src/special_actions.rs

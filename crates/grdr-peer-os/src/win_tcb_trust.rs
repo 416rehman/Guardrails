@@ -20,6 +20,12 @@ use crate::win_tcb_signer::verify_wvt_microsoft_os_signer;
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+const VOLUME_NAME_NT: u32 = 0x2;
+/// System32 reached through the global `\SystemRoot` link, so a drive letter the caller's own
+/// session has remapped cannot send a read somewhere else.
+const GLOBAL_SYSTEM_ROOT: &str = r"\\?\GLOBALROOT\SystemRoot";
+const GLOBAL_SYSTEM32: &str = r"\\?\GLOBALROOT\SystemRoot\System32";
 const TRUST_E_NOSIGNATURE_CODE: i32 = -2146762496;
 const WTD_UI_NONE: u32 = 2;
 const WTD_REVOKE_WHOLECHAIN: u32 = 1;
@@ -51,6 +57,14 @@ struct Guid {
     data2: u16,
     data3: u16,
     data4: [u8; 8],
+}
+
+/// How an open file's final path is compared: as the kernel's device path, which no drive mapping
+/// can change, or (in tests, for files outside System32) as a drive-letter path.
+pub(crate) enum ExpectedPath<'a> {
+    #[cfg(test)]
+    Dos(&'a str),
+    Nt(&'a str),
 }
 
 #[repr(C)]
@@ -229,14 +243,77 @@ impl Drop for WvtStateGuard {
     }
 }
 
-pub(crate) fn ensure_no_reparse_points(system_dir: &str, disk_exe: &str) -> Result<(), PeerError> {
-    let exe_path = Path::new(disk_exe);
-    let sys_path = Path::new(system_dir);
-    let win_dir = sys_path
-        .parent()
-        .ok_or_else(|| PeerError::Unverifiable("System32 parent directory missing".to_string()))?;
-    for check in [win_dir, sys_path, exe_path] {
-        check_path_not_reparse(check)?;
+/// The kernel's device path of System32 (`\Device\HarddiskVolume3\Windows\System32`), read from the
+/// directory itself through the global `\SystemRoot` link.
+#[allow(
+    unsafe_code,
+    reason = "Win32 GetFinalPathNameByHandleW(VOLUME_NAME_NT) on an open directory handle"
+)]
+fn system32_nt_path() -> Result<String, PeerError> {
+    let directory = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(GLOBAL_SYSTEM32)
+        .map_err(|e| PeerError::Unverifiable(format!("cannot open {GLOBAL_SYSTEM32}: {e}")))?;
+    let mut buf = [0u16; 1024];
+    let cap = u32::try_from(buf.len()).unwrap_or(1024);
+    // SAFETY: `directory` is open and `buf` has exact capacity `cap`.
+    let len = unsafe {
+        GetFinalPathNameByHandleW(
+            directory.as_raw_handle() as HANDLE,
+            buf.as_mut_ptr(),
+            cap,
+            VOLUME_NAME_NT,
+        )
+    };
+    usize::try_from(len)
+        .ok()
+        .filter(|&n| n > 0 && n < buf.len())
+        .and_then(|n| buf.get(..n))
+        .map(String::from_utf16_lossy)
+        .ok_or_else(|| {
+            PeerError::Unverifiable(format!(
+                "GetFinalPathNameByHandleW(NT) failed: {}",
+                std::io::Error::last_os_error()
+            ))
+        })
+}
+
+/// The device path of the volume that holds System32 (`\Device\HarddiskVolume3`). `system_dir` only
+/// supplies the part of the path after the drive letter.
+pub(crate) fn system_directory_device_prefix(system_dir: &str) -> Result<String, PeerError> {
+    let nt_path = system32_nt_path()?;
+    device_prefix_of(&nt_path, system_dir).ok_or_else(|| {
+        PeerError::Unverifiable(format!(
+            "device path {nt_path} does not end with the System32 path {system_dir}"
+        ))
+    })
+}
+
+/// A file directly inside System32, reached through the global link. A leaf that is empty or names
+/// another directory is refused.
+pub(crate) fn global_system32_file(leaf: &str) -> Option<String> {
+    let plain = !leaf.is_empty()
+        && !leaf.contains(['\\', '/', ':'])
+        && !leaf.contains("..")
+        && !leaf.starts_with('.');
+    plain.then(|| format!("{GLOBAL_SYSTEM32}\\{leaf}"))
+}
+
+/// `nt_path` without the part that `system_dir` adds after its drive letter.
+pub(crate) fn device_prefix_of(nt_path: &str, system_dir: &str) -> Option<String> {
+    let tail = system_dir.get(system_dir.find(':')?.checked_add(1)?..)?;
+    let tail = tail.replace('/', "\\");
+    let split = nt_path.len().checked_sub(tail.len())?;
+    let (device, suffix) = (nt_path.get(..split)?, nt_path.get(split..)?);
+    (suffix.eq_ignore_ascii_case(&tail) && !device.is_empty()).then(|| device.to_owned())
+}
+
+pub(crate) fn ensure_no_reparse_points(leaf: &str) -> Result<(), PeerError> {
+    let file = global_system32_file(leaf)
+        .ok_or_else(|| PeerError::Unverifiable(format!("{leaf} is not a System32 file name")))?;
+    for check in [GLOBAL_SYSTEM_ROOT, GLOBAL_SYSTEM32, file.as_str()] {
+        check_path_not_reparse(Path::new(check))?;
     }
     Ok(())
 }
@@ -258,7 +335,7 @@ fn check_path_not_reparse(path: &Path) -> Result<(), PeerError> {
     unsafe_code,
     reason = "Queries GetFileInformationByHandle and GetFinalPathNameByHandleW on open HANDLE"
 )]
-fn verify_open_handle_not_reparse(handle: HANDLE, expected_disk_path: &str) -> bool {
+fn verify_open_handle_not_reparse(handle: HANDLE, expected: &ExpectedPath<'_>) -> bool {
     let mut info = ByHandleFileInformation {
         dw_file_attributes: 0,
         ft_creation_time: FILETIME {
@@ -291,38 +368,56 @@ fn verify_open_handle_not_reparse(handle: HANDLE, expected_disk_path: &str) -> b
 
     let mut path_buf = [0u16; 1024];
     let cap = u32::try_from(path_buf.len()).unwrap_or(1024);
+    let flags = match expected {
+        #[cfg(test)]
+        ExpectedPath::Dos(_) => 0,
+        ExpectedPath::Nt(_) => VOLUME_NAME_NT,
+    };
     // SAFETY: `handle` is open and `path_buf` has exact capacity `cap`.
-    let len = unsafe { GetFinalPathNameByHandleW(handle, path_buf.as_mut_ptr(), cap, 0) };
+    let len = unsafe { GetFinalPathNameByHandleW(handle, path_buf.as_mut_ptr(), cap, flags) };
     let used = usize::try_from(len).unwrap_or(0);
     if used == 0 || used >= path_buf.len() {
         return false;
     }
     let decoded = String::from_utf16_lossy(path_buf.get(..used).unwrap_or(&[]));
-    let normalized = decoded.strip_prefix("\\\\?\\").unwrap_or(&decoded);
-    let expected = expected_disk_path
-        .strip_prefix("\\\\?\\")
-        .unwrap_or(expected_disk_path);
-    normalized.eq_ignore_ascii_case(expected)
+    match expected {
+        #[cfg(test)]
+        ExpectedPath::Dos(path) => {
+            let normalized = decoded.strip_prefix("\\\\?\\").unwrap_or(&decoded);
+            normalized.eq_ignore_ascii_case(path.strip_prefix("\\\\?\\").unwrap_or(path))
+        }
+        ExpectedPath::Nt(path) => decoded.eq_ignore_ascii_case(path),
+    }
+}
+
+/// Whether `leaf` in System32 is a genuine Microsoft OS binary. The file is opened through the global
+/// link and its final device path must be the System32 device path plus the leaf.
+pub(crate) fn verify_system32_binary_trusted(leaf: &str) -> bool {
+    let (Some(open_path), Ok(nt_dir)) = (global_system32_file(leaf), system32_nt_path()) else {
+        return false;
+    };
+    let expected = format!("{nt_dir}\\{leaf}");
+    verify_disk_binary_trusted(&open_path, ExpectedPath::Nt(&expected))
 }
 
 #[allow(
     unsafe_code,
     reason = "Win32 WinVerifyTrust and CryptCATAdmin digital signature verification"
 )]
-pub(crate) fn verify_disk_binary_trusted(disk_path: &str) -> bool {
+pub(crate) fn verify_disk_binary_trusted(open_path: &str, expected: ExpectedPath<'_>) -> bool {
     let Ok(file) = OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(disk_path)
+        .open(open_path)
     else {
         return false;
     };
     let handle = file.as_raw_handle() as HANDLE;
-    if !verify_open_handle_not_reparse(handle, disk_path) {
+    if !verify_open_handle_not_reparse(handle, &expected) {
         return false;
     }
 
-    let mut path_w: Vec<u16> = disk_path.encode_utf16().collect();
+    let mut path_w: Vec<u16> = open_path.encode_utf16().collect();
     path_w.push(0);
 
     let mut file_info = WinTrustFileInfo {

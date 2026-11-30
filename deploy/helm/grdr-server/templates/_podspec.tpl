@@ -253,12 +253,6 @@ containers:
           secretKeyRef:
             name: {{ trim .Values.operator.existingSecret }}
             key: operator-token
-      - name: GRDR_STEP_UP_TOKEN
-        valueFrom:
-          secretKeyRef:
-            name: {{ trim .Values.operator.existingSecret }}
-            key: step-up-token
-            optional: true
       {{- end }}
       {{- if (trim .Values.storage.database.existingSecret) }}
       - name: GRDR_POSTGRES_DSN

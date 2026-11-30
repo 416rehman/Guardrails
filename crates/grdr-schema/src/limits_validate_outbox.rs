@@ -1,9 +1,31 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use crate::limits_types::{LimitsError, ServerOutboxLimits};
+use crate::limits_types::{LimitsError, RetryLimits, ServerOutboxLimits};
+use crate::limits_validate::{bound_err, ensure_le, ensure_positive_u64};
 
 const MAX_RECHECK_SECS: u64 = 3_600;
+
+/// Backoff policies of the delivery and reconnect retries.
+pub(crate) fn validate_retry(r: &RetryLimits) -> Result<(), LimitsError> {
+    for (name, pol) in [
+        ("retry.uplink_reconnect", &r.uplink_reconnect),
+        ("retry.ingest_flush", &r.ingest_flush),
+        ("retry.kms_unwrap", &r.kms_unwrap),
+        ("retry.webhook_deliver", &r.webhook_deliver),
+    ] {
+        ensure_positive_u64(name, u64::from(pol.max_attempts))?;
+        ensure_positive_u64(name, pol.initial_backoff_ms)?;
+        ensure_le(name, pol.initial_backoff_ms, pol.max_backoff_ms)?;
+        if !(pol.multiplier.is_finite() && pol.multiplier >= 1.0) {
+            return Err(bound_err(name, "multiplier must be >= 1.0"));
+        }
+        if !(pol.jitter.is_finite() && pol.jitter >= 0.0 && pol.jitter <= 1.0) {
+            return Err(bound_err(name, "jitter must be in [0.0, 1.0]"));
+        }
+    }
+    Ok(())
+}
 
 pub(crate) fn validate_outbox(o: &ServerOutboxLimits) -> Result<(), LimitsError> {
     for (key, value, min, max) in [
