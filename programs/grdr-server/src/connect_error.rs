@@ -39,6 +39,7 @@ pub enum ConnectCode {
     PermissionDenied,
     NotFound,
     FailedPrecondition,
+    Aborted,
     Unimplemented,
     Internal,
 }
@@ -100,6 +101,7 @@ impl ConnectCode {
             Self::PermissionDenied => "permission_denied",
             Self::NotFound => "not_found",
             Self::FailedPrecondition => "failed_precondition",
+            Self::Aborted => "aborted",
             Self::Unimplemented => "unimplemented",
             Self::Internal => "internal",
         }
@@ -112,6 +114,7 @@ impl ConnectCode {
             Self::PermissionDenied => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::FailedPrecondition => StatusCode::PRECONDITION_FAILED,
+            Self::Aborted => StatusCode::CONFLICT,
             Self::Unimplemented => StatusCode::NOT_IMPLEMENTED,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -121,6 +124,10 @@ impl ConnectCode {
 impl ApiError {
     pub fn new(inner: ApiErrorInner) -> Self {
         Self(Box::new(inner))
+    }
+
+    pub fn reason(&self) -> &str {
+        &self.0.reason
     }
 
     pub fn invalid_argument(

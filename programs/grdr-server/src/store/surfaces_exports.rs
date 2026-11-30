@@ -20,6 +20,7 @@ use grdr_proto::api::surfaces::{ExportComplianceArtifactResponse, PushGrcEvidenc
 
 use self::outbox::OutboxWorker;
 use self::outbox::dispatch::OutboxDispatchPayload;
+use self::outbox::egress::DESTINATIONS_FILE_ACTOR;
 use crate::auth::AuthContext;
 
 use super::AppState;
@@ -47,8 +48,13 @@ impl AppState {
             .await
     }
 
-    pub fn start_outbox_delivery(&self) -> Result<(), CodedError> {
-        OutboxWorker::for_app_state(self)?.ensure_background_loop(self);
+    /// Starts the delivery worker, first bringing the destinations file's egress settings into
+    /// force, each change audited before it is saved.
+    pub async fn start_outbox_delivery(&self) -> Result<(), CodedError> {
+        let worker = OutboxWorker::for_app_state(self)?;
+        self.apply_egress_settings(&worker, worker.declared_egress(), DESTINATIONS_FILE_ACTOR)
+            .await?;
+        worker.ensure_background_loop(self);
         Ok(())
     }
 

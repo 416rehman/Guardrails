@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
+use grdr_egress::EgressPolicy;
 use grdr_schema::brand::DataClass;
 use jiff::Timestamp;
 use rustls::ClientConfig;
@@ -117,8 +118,6 @@ pub struct SmtpSmartHostConfig {
     pub tls: SmtpTlsMode,
     pub auth: SmtpAuthMode,
     pub dkim_signing_enabled: bool,
-    #[serde(default)]
-    pub allow_private_ranges: bool,
 }
 
 #[derive(Debug, Default)]
@@ -133,6 +132,8 @@ pub struct SmtpSmartHostMailer {
     pub secrets: BTreeMap<String, String>,
     pub ledger: Arc<AddressSuppressionLedger>,
     pub custom_tls_config: Option<Arc<ClientConfig>>,
+    /// The organisation's outbound rules; the smart host must satisfy them.
+    pub egress: EgressPolicy,
 }
 
 pub trait MailerPort {
@@ -317,8 +318,7 @@ impl SmtpSmartHostMailer {
                 )));
             }
         }
-        let smtp_code =
-            deliver_smtp_wire(&self.config, &self.secrets, &self.custom_tls_config, msg).await?;
+        let smtp_code = deliver_smtp_wire(self, msg).await?;
 
         let first_recipient = msg.to_addrs.first().cloned().unwrap_or_default();
         let receipt = MailDeliveryReceipt {

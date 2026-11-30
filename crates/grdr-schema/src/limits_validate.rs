@@ -2,13 +2,13 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use crate::limits_checkin::validate_checkin;
+use crate::limits_egress::validate_egress;
 use crate::limits_parse::validate_broker;
 use crate::limits_types::{
-    LIMITS_SCHEMA_V1ALPHA1, LimitsConfig, LimitsError, PackLimits, RetryLimits, ServerLimits,
-    UplinkLimits,
+    LIMITS_SCHEMA_V1ALPHA1, LimitsConfig, LimitsError, PackLimits, ServerLimits, UplinkLimits,
 };
 use crate::limits_validate_endpoint::validate_endpoint;
-use crate::limits_validate_outbox::validate_outbox;
+use crate::limits_validate_outbox::{validate_outbox, validate_retry};
 
 pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     if cfg.schema != LIMITS_SCHEMA_V1ALPHA1 {
@@ -22,6 +22,8 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     validate_retry(&cfg.retry)?;
     validate_server(&cfg.server)?;
     validate_broker(&cfg.broker)?;
+    validate_egress(&cfg.egress)?;
+    crate::limits_cli::validate_cli(&cfg.cli)?;
     Ok(())
 }
 
@@ -92,32 +94,11 @@ fn validate_uplink(u: &UplinkLimits) -> Result<(), LimitsError> {
     validate_checkin(s)
 }
 
-fn validate_retry(r: &RetryLimits) -> Result<(), LimitsError> {
-    for (name, pol) in [
-        ("retry.uplink_reconnect", &r.uplink_reconnect),
-        ("retry.ingest_flush", &r.ingest_flush),
-        ("retry.kms_unwrap", &r.kms_unwrap),
-        ("retry.webhook_deliver", &r.webhook_deliver),
-    ] {
-        ensure_positive_u64(name, u64::from(pol.max_attempts))?;
-        ensure_positive_u64(name, pol.initial_backoff_ms)?;
-        ensure_le(name, pol.initial_backoff_ms, pol.max_backoff_ms)?;
-        if !(pol.multiplier.is_finite() && pol.multiplier >= 1.0) {
-            return Err(bound_err(name, "multiplier must be >= 1.0"));
-        }
-        if !(pol.jitter.is_finite() && pol.jitter >= 0.0 && pol.jitter <= 1.0) {
-            return Err(bound_err(name, "jitter must be in [0.0, 1.0]"));
-        }
-    }
-    Ok(())
-}
-
 fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
-    if s.ingest.max_body_bytes == 0 {
-        return Err(bound_err("server.ingest.max_body_bytes", "must be > 0"));
-    }
+    crate::limits_rest::validate_rest(&s.rest)?;
+    crate::limits_rest::validate_mcp(&s.mcp)?;
+    crate::limits_rest::validate_ingest(&s.ingest)?;
     for (k, v) in [
-        ("server.ingest.max_skew_seconds", s.ingest.max_skew_seconds),
         (
             "server.relational.transaction_life_ms",
             s.relational.transaction_life_ms,

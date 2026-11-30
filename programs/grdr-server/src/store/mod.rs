@@ -5,6 +5,7 @@ mod adapters;
 mod browser;
 mod connect;
 mod connect_mdm;
+pub(crate) mod kv;
 mod lake_ops;
 mod overview;
 mod persistence;
@@ -178,6 +179,8 @@ pub struct AppState {
     pub page_key: AeadKey,
     pub revisions: Arc<RevisionTable>,
     pub(crate) live_tickets: Arc<Mutex<BTreeMap<String, LiveStreamTicket>>>,
+    pub limits: Arc<grdr_schema::limits::LimitsConfig>,
+    pub kv: kv::DurableKv,
 }
 
 impl StorageBackend {
@@ -434,6 +437,14 @@ impl AppState {
 
         let page_key = signing_key.derive_aead_key("aip158.page_token");
         let (live_tx, _) = broadcast::channel(256);
+        let limits = grdr_schema::limits::load_embedded_limits().map_err(|e| {
+            CodedError::new(
+                CODE_STORE_IO,
+                format!("Embedded operational limits failed to load: {e}"),
+                "Restore contracts/limits.toml.",
+            )
+        })?;
+        let kv = kv::DurableKv::new(storage.clone())?;
         let identity_dir = match &backend {
             StorageBackend::Disk(dir) => Some(dir.as_path()),
             StorageBackend::Ha { state_dir, .. }
@@ -444,6 +455,8 @@ impl AppState {
             identity_dir,
         )?));
         Ok(Self {
+            limits: Arc::new(limits),
+            kv,
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,

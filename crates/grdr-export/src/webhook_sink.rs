@@ -6,11 +6,11 @@ use std::future::Future;
 use std::sync::{OnceLock, mpsc};
 
 use grdr_crypto::SigningKeypair;
+use grdr_egress::EgressPolicy;
 use jiff::Timestamp;
 use tokio::runtime::{Handle, Runtime, RuntimeFlavor};
 
-use crate::egress::EgressPolicy;
-use crate::sinks::{DeliveryOutcome, HttpExportConfig, deliver_webhook_ed25519};
+use crate::sinks::{HttpExportConfig, deliver_webhook_ed25519};
 use crate::{ExportError, ExportSink, SignedExportBundle};
 
 type ExportBridgeTx = mpsc::Sender<Box<dyn FnOnce() + Send>>;
@@ -55,14 +55,9 @@ impl ExportSink for LiveWebhookSink {
         let outcome = run_blocking_export(async move {
             deliver_webhook_ed25519(&cfg, &bundle_id, &body, &keypair, now_secs).await
         })?;
-        match outcome {
-            DeliveryOutcome::Delivered { .. } => Ok(()),
-            DeliveryOutcome::RetryableFailure { reason, .. }
-            | DeliveryOutcome::Deferred { reason, .. }
-            | DeliveryOutcome::DeadLetter { reason, .. }
-            | DeliveryOutcome::PartialSuccessRejected { reason, .. } => {
-                Err(ExportError::SinkUnavailable(reason))
-            }
+        match outcome.failure_reason() {
+            None => Ok(()),
+            Some(reason) => Err(ExportError::SinkUnavailable(reason.to_owned())),
         }
     }
 }

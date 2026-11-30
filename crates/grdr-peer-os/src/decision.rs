@@ -16,12 +16,39 @@ pub struct ExeIdentity {
     pub signing_id: Option<String>,
 }
 
+/// Why the lineage rule may accept a process whose command line it cannot read. Anything that is
+/// not `Readable` was established by something other than reading the process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrustBasis {
+    /// The process was opened and read, so its image and command line are held to the rule.
+    #[default]
+    Readable,
+    /// A service account (root, `SYSTEM`, a service) owns the process and the caller cannot open it;
+    /// the owner was read from the process.
+    HiddenByServiceOwner,
+    /// The caller cannot open the process, and a signed System32 binary, in the session, parent and
+    /// service the platform expects, was verified instead.
+    VerifiedSystemProcess,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParentChainNode {
     pub pid: u32,
     pub ppid: u32,
     pub exe_path: Option<String>,
     pub started_at_ticks: u64,
+    #[serde(default)]
+    pub trust_basis: TrustBasis,
+}
+
+/// What a reader still knows about a process it was not allowed to open. The parent and start time
+/// let the walk go on past it instead of stopping there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HiddenProcess {
+    pub parent_pid: u32,
+    pub started_at_ticks: u64,
+    pub exe_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +86,8 @@ pub struct WindowsPipePeer {
     pub message_identity_sid: Option<String>,
     pub integrity_rid: Option<u32>,
     pub open_as_self_verified: bool,
+    #[serde(default)]
+    pub trust_basis: TrustBasis,
     pub process_created_ns: u64,
     pub connected_at_ns: u64,
 }
@@ -360,6 +389,7 @@ mod tests {
             message_identity_sid: Some("S-1-5-21-9".into()),
             integrity_rid: Some(0x2000),
             open_as_self_verified: true,
+            trust_basis: TrustBasis::Readable,
             process_created_ns: 100,
             connected_at_ns: 200,
         }

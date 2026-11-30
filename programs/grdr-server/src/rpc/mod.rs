@@ -24,7 +24,9 @@ use serde::de::DeserializeOwned;
 use grdr_proto::common::{CollectionKind, ConfirmClass, ErrorClass, RevisionMeta, find_method};
 
 use crate::aip::filter::FilterFieldSpec;
-use crate::aip::pagination::{KeysetItem, OrderSpec, PageContext, PagedSlice, paginate_keyset};
+use crate::aip::pagination::{
+    KeysetItem, OrderSpec, PageBounds, PageContext, PagedSlice, paginate_keyset,
+};
 use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
 use crate::connect_codec::{
     decode_connect_request, encode_connect_response, extract_request_id, negotiate_encoding,
@@ -274,6 +276,7 @@ pub fn page_collection_ctx<T: KeysetItem + Clone>(
         principal: auth.principal_id.as_str(),
         method: spec.method,
         page_size: params.page_size,
+        page_bounds: PageBounds::from_limits(&state.limits.server.rest),
         page_token: params.page_token,
         filter: params.filter,
         order_by: params.order_by,

@@ -18,7 +18,7 @@ schema = "grdr.architecture.v1"
   "grdr-review",
   "grdr-wasm",
 ]
-2 = ["grdr-messages", "grdr-ports", "grdr-ports-testkit", "grdr-strings", "grdr-wire"]
+2 = ["grdr-egress", "grdr-messages", "grdr-ports", "grdr-ports-testkit", "grdr-strings", "grdr-wire"]
 3 = [
   "grdr-agents",
   "grdr-blob",
@@ -74,6 +74,7 @@ tool = ["grdr-conformance", "grdr-policy-ref", "grdr-schema-lint"]
 "grdr-agents" = ["grdr-peer-os"]
 "grdr-core" = ["grdr-crypto", "grdr-fastpath", "grdr-model"]
 "grdr-fastpath-ffi" = ["grdr-fastpath"]
+"grdr-egress" = ["grdr-wire"]
 "grdr-ffi" = ["grdr-core", "grdr-fastpath", "grdr-model"]
 "grdr-intel" = ["grdr-crypto", "grdr-model"]
 "grdr-llm-proto" = ["grdr-model"]
@@ -119,4 +120,4 @@ os_adapters = [
   "grdr-sensor-macos",
   "grdr-sensor-windows",
 ]
-ffi_crates = ["grdr-fastpath-ffi", "grdr-ffi"]
+ffi_crates = ["grdr-fastpath-ffi", "grdr-ffi", "grdr-wasm"]

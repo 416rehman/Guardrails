@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! Who a bearer token belongs to, and what confirmation a request carries: configured principals,
+//! the console and operator tokens, the confirm header and the signed step-up proof.
+
+use axum::extract::Request;
+use axum::http::{HeaderMap, header};
+use axum::response::Response;
+use grdr_crypto::sha256_hex;
+
+use crate::connect_codec::extract_request_id;
+use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
+
+use crate::auth::{
+    AuthContext, AuthLayerState, AuthPlane, ConfirmAssertion, PrincipalIdentity,
+    ServerSecurityConfig, constant_time_eq,
+};
+
+impl ServerSecurityConfig {
+    pub(crate) fn principal_for_token(
+        &self,
+        token: &str,
+        plane: AuthPlane,
+    ) -> Option<&PrincipalIdentity> {
+        let by_plaintext = self
+            .principal_tokens
+            .iter()
+            .find(|(cand, id)| id.plane == plane && constant_time_eq(token, cand))
+            .map(|(_, id)| id);
+        by_plaintext.or_else(|| {
+            self.principal_token_hashes
+                .get(&sha256_hex(token.as_bytes()))
+                .filter(|id| id.plane == plane)
+        })
+    }
+}
+
+pub(crate) fn resolve_console_principal(
+    security: &ServerSecurityConfig,
+    token: &str,
+    headers: &HeaderMap,
+) -> Option<AuthContext> {
+    let hdr_confirm = parse_confirm_assertion(headers, ConfirmAssertion::None);
+    if let Some(expected) = security.api_token.as_deref()
+        && constant_time_eq(token, expected)
+    {
+        return Some(AuthContext {
+            principal_id: "console-admin".into(),
+            tenant_id: "org-default".into(),
+            plane: AuthPlane::Console,
+            scopes: vec!["*".into()],
+            confirmation: hdr_confirm,
+        });
+    }
+    security
+        .principal_for_token(token, AuthPlane::Console)
+        .map(|id| AuthContext {
+            principal_id: id.principal_id.clone(),
+            tenant_id: id.tenant_id.clone(),
+            plane: AuthPlane::Console,
+            scopes: id.scopes.clone(),
+            confirmation: parse_confirm_assertion(headers, id.assurance),
+        })
+}
+
+pub(crate) fn resolve_operator_principal(
+    security: &ServerSecurityConfig,
+    token: &str,
+    headers: &HeaderMap,
+) -> Option<AuthContext> {
+    let hdr_confirm = parse_confirm_assertion(headers, ConfirmAssertion::None);
+    if let Some(expected) = security.operator_token.as_deref()
+        && constant_time_eq(token, expected)
+    {
+        return Some(AuthContext {
+            principal_id: "operator-admin".into(),
+            tenant_id: "operator-realm".into(),
+            plane: AuthPlane::Operator,
+            scopes: vec![
+                "operator:*".into(),
+                "overview:read".into(),
+                "keys:read".into(),
+                "audit:export".into(),
+                "audit:read".into(),
+            ],
+            confirmation: hdr_confirm,
+        });
+    }
+    security
+        .principal_for_token(token, AuthPlane::Operator)
+        .map(|id| AuthContext {
+            principal_id: id.principal_id.clone(),
+            tenant_id: id.tenant_id.clone(),
+            plane: AuthPlane::Operator,
+            scopes: id.scopes.clone(),
+            confirmation: parse_confirm_assertion(headers, id.assurance),
+        })
+}
+
+pub(crate) fn parse_confirm_assertion(
+    headers: &HeaderMap,
+    base: ConfirmAssertion,
+) -> ConfirmAssertion {
+    let has_confirm = headers
+        .get("x-grdr-confirm")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            matches!(
+                v.trim(),
+                "confirmed" | "consequence" | "typed" | "propose" | "quorum"
+            )
+        });
+    if base == ConfirmAssertion::StepUpVerified {
+        ConfirmAssertion::StepUpVerified
+    } else if base == ConfirmAssertion::ConfirmedIntent || has_confirm {
+        ConfirmAssertion::ConfirmedIntent
+    } else {
+        ConfirmAssertion::None
+    }
+}
+
+/// Raises the request to step-up when it carries a valid proof from its own principal. The proof
+/// covers the request body, so the body is read once (within the configured size cap) and put back.
+pub(crate) async fn with_step_up_proof(
+    auth_state: &AuthLayerState,
+    mut ctx: AuthContext,
+    request: Request,
+) -> Result<(AuthContext, Request), Box<Response>> {
+    let Some(public_key) = auth_state
+        .security
+        .step_up_public_keys
+        .get(&ctx.principal_id)
+    else {
+        return Ok((ctx, request));
+    };
+    if !request.headers().contains_key(crate::step_up::PROOF_HEADER) {
+        return Ok((ctx, request));
+    }
+    let (parts, body) = request.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, auth_state.security.max_body_bytes).await else {
+        let req_id = extract_request_id(&parts.headers);
+        let err = ApiError::unauthenticated(
+            "The request body is larger than this server accepts.",
+            "Send a smaller request body.",
+        );
+        return Err(Box::new(encode_connect_error(
+            WireEncoding::Json,
+            &req_id,
+            &err,
+        )));
+    };
+    let body_sha256 = sha256_hex(&bytes);
+    let if_match = parts
+        .headers
+        .get(header::IF_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let path = parts
+        .extensions
+        .get::<axum::extract::OriginalUri>()
+        .map_or_else(|| parts.uri.path(), |original| original.0.path());
+    let scope = crate::step_up::ProofScope {
+        method: parts.method.as_str(),
+        path,
+        if_match,
+        body_sha256: &body_sha256,
+    };
+    if crate::step_up::proves_step_up(&auth_state.app.kv, &ctx, public_key, &parts.headers, scope) {
+        ctx.confirmation = ConfirmAssertion::StepUpVerified;
+    }
+    Ok((
+        ctx,
+        Request::from_parts(parts, axum::body::Body::from(bytes)),
+    ))
+}

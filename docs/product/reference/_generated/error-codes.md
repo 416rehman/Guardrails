@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (487 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (492 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -163,6 +163,11 @@ Generated automatically from `contracts/codes/registry.toml` (487 registered cod
 | `GRDR-DLP-0005` | `grdr-ports` | `crates/grdr-ports/src/dlp.rs` |
 | `GRDR-DOC-0001` | `grdr-agents` | `crates/grdr-agents/src/windows_telemetry.rs` |
 | `GRDR-DOC-0002` | `grdr` | `programs/grdr/src/doctor.rs` |
+| `GRDR-EGRESS-0001` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
+| `GRDR-EGRESS-0002` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
+| `GRDR-EGRESS-0003` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
+| `GRDR-EGRESS-0004` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
+| `GRDR-EGRESS-0005` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
 | `GRDR-ENGINE-0001` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |
 | `GRDR-ENGINE-0002` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |
 | `GRDR-ENGINE-0003` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |

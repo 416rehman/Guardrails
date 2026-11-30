@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use containers::{ServiceSpec, acquire, wait_http_ok};
+use grdr_egress::{EgressError, EgressPolicy, OrgEgressSettings};
 use grdr_integrations::{
     AddressSuppressionLedger, EmailDeliveryStatus, MailMessage, RenderedEmail, SmtpAuthMode,
     SmtpSmartHostConfig, SmtpSmartHostMailer, SmtpTlsMode, TextDirection,
@@ -42,8 +43,8 @@ fn outgoing_message(subject: &str, body: &str) -> MailMessage {
     }
 }
 
-fn mailer_for(port: u16) -> SmtpSmartHostMailer {
-    SmtpSmartHostMailer {
+fn mailer_for(port: u16) -> Result<SmtpSmartHostMailer, EgressError> {
+    Ok(SmtpSmartHostMailer {
         config: SmtpSmartHostConfig {
             host: "127.0.0.1".to_owned(),
             port,
@@ -53,12 +54,15 @@ fn mailer_for(port: u16) -> SmtpSmartHostMailer {
             },
             auth: SmtpAuthMode::None,
             dkim_signing_enabled: false,
-            allow_private_ranges: true,
         },
         secrets: BTreeMap::new(),
         ledger: Arc::new(AddressSuppressionLedger::default()),
         custom_tls_config: None,
-    }
+        egress: EgressPolicy::for_org(&OrgEgressSettings {
+            allowed_internal_ranges: vec!["127.0.0.0/8".to_owned()],
+            ..OrgEgressSettings::default()
+        })?,
+    })
 }
 
 async fn mailbox(api_base: &str) -> Result<String, reqwest::Error> {
@@ -90,7 +94,7 @@ async fn smtp_relay_delivers_to_a_real_mail_server() {
         .await
         .expect("clear mailbox");
 
-    let mailer = mailer_for(smtp.port());
+    let mailer = mailer_for(smtp.port()).expect("mailer");
     let receipt = mailer
         .send_mail(&outgoing_message(
             "Approval needed: essentials.egress",
@@ -138,7 +142,7 @@ async fn smtp_relay_refuses_header_injection_before_the_wire() {
         .await
         .expect("clear mailbox");
 
-    let mailer = mailer_for(smtp.port());
+    let mailer = mailer_for(smtp.port()).expect("mailer");
     let injected = outgoing_message(
         "Hello\r\nBcc: attacker@guardrails.test",
         "Body that must never be relayed.",

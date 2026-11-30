@@ -122,6 +122,43 @@ impl ServerRelational {
             Self::Postgres(p) => p.put_kv(ctx, namespace, key, value_json),
         }
     }
+
+    pub(crate) fn put_kv_if_unchanged(
+        &self,
+        ctx: &SingleCtx,
+        namespace: &str,
+        key: &str,
+        expected: Option<&str>,
+        value_json: &str,
+    ) -> Result<bool, CodedError> {
+        match self {
+            Self::Sqlite(s) => s.put_kv_if_unchanged(ctx, namespace, key, expected, value_json),
+            Self::Postgres(p) => p.put_kv_if_unchanged(ctx, namespace, key, expected, value_json),
+        }
+    }
+
+    pub(crate) fn list_kv(
+        &self,
+        ctx: &TenantCtx,
+        namespace: &str,
+    ) -> Result<Vec<(String, String)>, CodedError> {
+        match self {
+            Self::Sqlite(s) => s.list_kv(ctx, namespace),
+            Self::Postgres(p) => p.list_kv(ctx, namespace),
+        }
+    }
+
+    pub(crate) fn delete_kv(
+        &self,
+        ctx: &SingleCtx,
+        namespace: &str,
+        key: &str,
+    ) -> Result<(), CodedError> {
+        match self {
+            Self::Sqlite(s) => s.delete_kv(ctx, namespace, key),
+            Self::Postgres(p) => p.delete_kv(ctx, namespace, key),
+        }
+    }
 }
 
 impl ServerBus {

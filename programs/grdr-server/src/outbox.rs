@@ -9,6 +9,8 @@ pub mod deliver;
 pub mod dispatch;
 #[path = "outbox_dlq.rs"]
 mod dlq;
+#[path = "outbox_egress.rs"]
+pub mod egress;
 #[path = "outbox_engine.rs"]
 mod engine;
 #[path = "outbox_ops.rs"]
@@ -16,6 +18,9 @@ mod ops;
 #[cfg(test)]
 #[path = "outbox_capacity_tests.rs"]
 mod outbox_capacity_tests;
+#[cfg(test)]
+#[path = "outbox_egress_tests.rs"]
+mod outbox_egress_tests;
 #[cfg(test)]
 #[path = "outbox_retry_tests.rs"]
 mod outbox_retry_tests;
@@ -47,17 +52,18 @@ use jiff::Timestamp;
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 use self::bootstrap::{
-    declared_destinations, open_journal_and_store, resolve_org_id, storage_key_for_state,
+    DeclaredOutbox, declared_outbox, open_journal_and_store, resolve_org_id, storage_key_for_state,
 };
 use self::dispatch::{
     DestinationRuntimeSnapshot, OutboxDestinationSpec, OutboxDispatchPayload, OutboxDrainSummary,
     StoredJobEnvelope, StoredOutboxJob, collect_touched_snapshots, empty_snapshot,
     ensure_dest_queue, sync_connector_records,
 };
-use self::engine::{OutboxEngineState, ensure_queue_item, queue_key_for};
+use self::engine::{OutboxEngineState, egress_policy_for, ensure_queue_item, queue_key_for};
 use self::store::OutboxStore;
 use self::tuning::tuning;
 use crate::store::AppState;
+use grdr_egress::OrgEgressSettings;
 
 const OUTBOX_JOB_KIND: &str = "outbox.deliver";
 
@@ -75,19 +81,26 @@ pub struct OutboxWorker {
     wake_notify: Arc<Notify>,
     loop_started: AtomicBool,
     keystore_usable: AtomicBool,
+    declared_egress: Vec<(OrgId, OrgEgressSettings)>,
 }
 
 impl OutboxWorker {
     pub fn for_app_state(state: &AppState) -> Result<Arc<Self>, CodedError> {
+        Self::with_declaration(state, declared_outbox)
+    }
+
+    /// The worker for `state`, built from `declare` the first time. Declared egress settings
+    /// are checked here but only come into force through `AppState::apply_egress_settings`,
+    /// which audits each change before saving it.
+    pub(crate) fn with_declaration(
+        state: &AppState,
+        declare: impl FnOnce() -> Result<DeclaredOutbox, CodedError>,
+    ) -> Result<Arc<Self>, CodedError> {
         let key = storage_key_for_state(state);
         let registry = OUTBOX_WORKERS.get_or_init(|| Mutex::new(BTreeMap::new()));
-        let mut guard = registry.lock().map_err(|_| {
-            CodedError::new(
-                CODE_STORE_IO,
-                "Outbox worker registry mutex poisoned.",
-                "Restart grdr-server.",
-            )
-        })?;
+        let mut guard = registry
+            .lock()
+            .map_err(|_| poisoned("Outbox worker registry"))?;
         if let Some(existing) = guard.get(&key) {
             return Ok(Arc::clone(existing));
         }
@@ -99,8 +112,13 @@ impl OutboxWorker {
             state.signing_key.clone(),
         )?;
         built.keystore = secrets::open_keystore(&state.backend);
+        let declared = declare()?;
+        for (_, settings) in &declared.organisations {
+            egress_policy_for(settings)?;
+        }
+        built.declared_egress = declared.organisations;
         let worker = Arc::new(built);
-        for (org_id, spec) in declared_destinations()? {
+        for (org_id, spec) in declared.destinations {
             worker.register_destination(&org_id, spec)?;
         }
         guard.insert(key, Arc::clone(&worker));
@@ -130,6 +148,7 @@ impl OutboxWorker {
             wake_notify: Arc::new(Notify::new()),
             loop_started: AtomicBool::new(false),
             keystore_usable: AtomicBool::new(true),
+            declared_egress: Vec::new(),
         })
     }
 
@@ -452,12 +471,14 @@ impl OutboxWorker {
     pub(crate) fn lock_engine(
         &self,
     ) -> Result<std::sync::MutexGuard<'_, OutboxEngineState>, CodedError> {
-        self.engine.lock().map_err(|_| {
-            CodedError::new(
-                CODE_STORE_IO,
-                "Outbox state mutex poisoned.",
-                "Restart grdr-server.",
-            )
-        })
+        self.engine.lock().map_err(|_| poisoned("Outbox state"))
     }
+}
+
+fn poisoned(what: &str) -> CodedError {
+    CodedError::new(
+        CODE_STORE_IO,
+        format!("{what} mutex poisoned."),
+        "Restart grdr-server.",
+    )
 }
