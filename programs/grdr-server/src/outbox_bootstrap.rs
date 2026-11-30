@@ -5,6 +5,7 @@ use std::io::Read as _;
 use std::path::Path;
 use std::sync::Arc;
 
+use grdr_egress::OrgEgressSettings;
 use grdr_jobs::SqliteJobJournal;
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_IO};
@@ -13,6 +14,7 @@ use grdr_ports::OrgId;
 use serde::Deserialize;
 
 use super::dispatch::OutboxDestinationSpec;
+use super::engine::egress_policy_for;
 use super::secrets::validate_secret_refs;
 use super::store::OutboxStore;
 use super::tuning::tuning;
@@ -59,12 +61,37 @@ struct DeclaredDestination {
     destination: OutboxDestinationSpec,
 }
 
-pub fn declared_destinations() -> Result<Vec<(OrgId, OutboxDestinationSpec)>, CodedError> {
+/// An organisation's egress settings declared in the destinations file.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeclaredOrganisation {
+    organisation_id: String,
+    #[serde(default)]
+    egress: OrgEgressSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DestinationsFile {
+    #[serde(default)]
+    organisations: Vec<DeclaredOrganisation>,
+    #[serde(default)]
+    destinations: Vec<DeclaredDestination>,
+}
+
+/// What the destinations file declares, checked and keyed by organisation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeclaredOutbox {
+    pub organisations: Vec<(OrgId, OrgEgressSettings)>,
+    pub destinations: Vec<(OrgId, OutboxDestinationSpec)>,
+}
+
+pub fn declared_outbox() -> Result<DeclaredOutbox, CodedError> {
     let Some(path) = std::env::var_os(DESTINATIONS_FILE_ENV) else {
-        return Ok(Vec::new());
+        return Ok(DeclaredOutbox::default());
     };
     let text = read_trusted_destinations_file(Path::new(&path))?;
-    parse_declared_destinations(&text)
+    parse_declared_outbox(&text)
 }
 
 /// The file decides where alerts and evidence are sent, so it must be a regular file that only
@@ -95,21 +122,32 @@ pub(crate) fn read_trusted_destinations_file(path: &Path) -> Result<String, Code
     Ok(text)
 }
 
-pub(crate) fn parse_declared_destinations(
-    text: &str,
-) -> Result<Vec<(OrgId, OutboxDestinationSpec)>, CodedError> {
-    let declared: Vec<DeclaredDestination> = serde_json::from_str(text).map_err(|e| {
+pub(crate) fn parse_declared_outbox(text: &str) -> Result<DeclaredOutbox, CodedError> {
+    let declared: DestinationsFile = serde_json::from_str(text).map_err(|e| {
         CodedError::new(
             CODE_INVALID_INPUT,
             format!("Outbox destinations file is not valid: {e}"),
             "Fix the destinations file.",
         )
     })?;
-    declared
+    let organisations = declared
+        .organisations
+        .into_iter()
+        .map(|o| {
+            egress_policy_for(&o.egress)?;
+            Ok((resolve_org_id(&o.organisation_id)?, o.egress))
+        })
+        .collect::<Result<_, CodedError>>()?;
+    let destinations = declared
+        .destinations
         .into_iter()
         .map(|d| {
             validate_secret_refs(&d.destination)?;
             Ok((resolve_org_id(&d.organisation_id)?, d.destination))
         })
-        .collect()
+        .collect::<Result<_, CodedError>>()?;
+    Ok(DeclaredOutbox {
+        organisations,
+        destinations,
+    })
 }

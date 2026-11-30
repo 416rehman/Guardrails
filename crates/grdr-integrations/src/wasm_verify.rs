@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_crypto::{constant_time_eq, sha256_hex};
+use grdr_egress::is_valid_dns_suffix;
 
 use crate::IntegrationError;
-use crate::egress::is_valid_dns_suffix;
 use crate::wasm_runtime::{WasmComponentLimits, WasmComponentManifest};
 
 pub(crate) const WASM_MAGIC: [u8; 4] = *b"\0asm";

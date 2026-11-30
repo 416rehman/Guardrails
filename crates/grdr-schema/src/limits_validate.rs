@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use crate::limits_checkin::validate_checkin;
+use crate::limits_egress::validate_egress;
 use crate::limits_parse::validate_broker;
 use crate::limits_proxy_mitm::validate_proxy_mitm;
 use crate::limits_types::{
@@ -23,6 +24,7 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     validate_retry(&cfg.retry)?;
     validate_server(&cfg.server)?;
     validate_broker(&cfg.broker)?;
+    validate_egress(&cfg.egress)?;
     crate::limits_cli::validate_cli(&cfg.cli)?;
     Ok(())
 }

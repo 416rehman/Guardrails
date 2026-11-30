@@ -2,8 +2,11 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use grdr_crypto::SigningKeypair;
+use grdr_egress::{EgressPolicy, HttpRequest, send};
+use grdr_egress::{is_valid_dns_suffix, matches_dns_suffix};
 use grdr_model::{AssuranceLevel, ProvenanceSource};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -11,7 +14,6 @@ use serde_json::{Value, json};
 use zeroize::Zeroize;
 
 use crate::IntegrationError;
-use crate::egress::{is_valid_dns_suffix, matches_dns_suffix};
 use crate::manifest::SecretRef;
 pub use crate::plugin_creds::{
     HighWaterCursor, MintedShortLivedCredential, PluginCredentialKind, PluginRegistration,
@@ -19,7 +21,6 @@ pub use crate::plugin_creds::{
     filter_post_import_replay, mint_short_lived_plugin_credential, plan_siem_reconcile,
     verify_bundle_secret_free,
 };
-use crate::transport::{HttpRequestSpec, HttpTransportPolicy, execute_pinned_http};
 pub use crate::wasm_verify::validate_wasm_component_bytes;
 
 const DEFAULT_MAX_FUEL: u64 = 1_000_000;
@@ -300,9 +301,9 @@ impl WasmComponentRuntime {
 
     pub async fn host_send(
         &mut self,
-        req: &HttpRequestSpec,
+        req: &HttpRequest,
         secret_ref: Option<&SecretRef>,
-        transport_policy: &HttpTransportPolicy,
+        transport_policy: &EgressPolicy,
     ) -> Result<Value, IntegrationError> {
         self.ensure_active_and_charge(1_000)?;
         if !self.manifest.grants.contains(&WasmGrant::Egress) {
@@ -319,14 +320,13 @@ impl WasmComponentRuntime {
         }
         self.send_calls_in_invocation = self.send_calls_in_invocation.saturating_add(1);
 
-        let mut pinned_policy = transport_policy.clone();
-        pinned_policy.host_constraints = intersect_host_constraints(
-            &transport_policy.host_constraints,
-            &self.manifest.allowed_hosts,
-        )?;
-        pinned_policy.timeout_ms = pinned_policy
-            .timeout_ms
-            .min(self.limits.max_wall_time_ms.max(1));
+        let pinned_policy = transport_policy
+            .clone()
+            .with_host_constraints(intersect_host_constraints(
+                transport_policy.host_constraints(),
+                &self.manifest.allowed_hosts,
+            )?)
+            .with_request_timeout_cap(Duration::from_millis(self.limits.max_wall_time_ms.max(1)));
 
         let mut req_with_secret = req.clone();
         if let Some(sref) = secret_ref {
@@ -348,7 +348,7 @@ impl WasmComponentRuntime {
                 .insert("authorization".to_owned(), format!("Bearer {secret}"));
         }
 
-        match execute_pinned_http(&req_with_secret, &pinned_policy).await {
+        match send(&req_with_secret, &pinned_policy).await {
             Ok(resp) => {
                 self.consecutive_aborts = 0;
                 Ok(json!({
@@ -358,7 +358,7 @@ impl WasmComponentRuntime {
             }
             Err(e) => {
                 self.record_abort();
-                Err(e)
+                Err(e.into())
             }
         }
     }

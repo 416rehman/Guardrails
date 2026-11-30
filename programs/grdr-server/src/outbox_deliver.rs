@@ -5,18 +5,17 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use grdr_crypto::SigningKeypair;
+use grdr_egress::{DeliveryOutcome, EgressPolicy};
 use grdr_export::ExportError;
-use grdr_export::egress::EgressPolicy;
 use grdr_export::replay::deliver_syslog_rfc5425;
 use grdr_export::sinks::{
-    DeliveryOutcome as ExportDeliveryOutcome, HttpExportConfig, OtlpWireFormat,
-    deliver_chronicle_udm, deliver_elastic_bulk, deliver_otlp_http, deliver_splunk_hec,
-    deliver_webhook_ed25519,
+    HttpExportConfig, OtlpWireFormat, deliver_chronicle_udm, deliver_elastic_bulk,
+    deliver_otlp_http, deliver_splunk_hec, deliver_webhook_ed25519,
 };
 use grdr_integrations::IntegrationError;
 use grdr_integrations::mailer::{AddressSuppressionLedger, SmtpAuthMode, SmtpSmartHostMailer};
 use grdr_integrations::manifest::SecretRef;
-use grdr_integrations::notifications::{PagingDecision, dispatch_notification};
+use grdr_integrations::notifications::{NotificationRoute, dispatch_notification};
 use jiff::Timestamp;
 
 use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind};
@@ -98,15 +97,12 @@ pub async fn dispatch_to_destination(
     dedup_key: &str,
     dispatch: &OutboxDispatchPayload,
     dest: &OutboxDestinationSpec,
+    egress: &EgressPolicy,
     now: Timestamp,
-) -> Result<ExportDeliveryOutcome, DispatchError> {
+) -> Result<DeliveryOutcome, DispatchError> {
     let cfg = HttpExportConfig {
         endpoint_url: dest.endpoint_url.clone(),
-        egress: EgressPolicy {
-            allow_private_ranges: dest.allow_private_ranges,
-            host_constraints: dest.host_constraints.clone(),
-            ..EgressPolicy::default()
-        },
+        egress: egress.clone(),
         extra_headers: BTreeMap::new(),
     };
 
@@ -174,7 +170,7 @@ pub async fn dispatch_to_destination(
             )
             .await
             .map_err(DispatchError::from)?;
-            Ok(ExportDeliveryOutcome::Delivered {
+            Ok(DeliveryOutcome::Delivered {
                 http_status: 200,
                 bytes_sent: sent,
             })
@@ -189,37 +185,15 @@ pub async fn dispatch_to_destination(
             },
             OutboxSinkKind::Notification(channel),
         ) => {
-            let policy = grdr_integrations::transport::HttpTransportPolicy {
-                allow_private_ranges: dest.allow_private_ranges,
-                host_constraints: dest.host_constraints.clone(),
-                ..Default::default()
+            let route = NotificationRoute {
+                channel: *channel,
+                endpoint_url: &dest.endpoint_url,
+                routing_key: routing_key.as_deref(),
+                quiet_hours_recheck_secs: tuning()?.outbox.quiet_hours_recheck_secs,
             };
-            let decision = dispatch_notification(
-                *channel,
-                &dest.endpoint_url,
-                routing_key.as_deref(),
-                alert,
-                buttons,
-                quiet,
-                brand_name,
-                &policy,
-            )
-            .await
-            .map_err(DispatchError::from)?;
-            match decision {
-                PagingDecision::SendNow => Ok(ExportDeliveryOutcome::Delivered {
-                    http_status: 200,
-                    bytes_sent: 1,
-                }),
-                PagingDecision::DeferredQuietHours => Ok(ExportDeliveryOutcome::Deferred {
-                    retry_after_secs: tuning()?.outbox.quiet_hours_recheck_secs,
-                    reason: "notification deferred by quiet hours policy".to_owned(),
-                }),
-                PagingDecision::SuppressedNonPagingClass => Ok(ExportDeliveryOutcome::DeadLetter {
-                    http_status: 422,
-                    reason: "non-paging finding class suppressed by policy".to_owned(),
-                }),
-            }
+            dispatch_notification(route, alert, buttons, quiet, brand_name, egress)
+                .await
+                .map_err(DispatchError::from)
         }
         (
             OutboxDispatchPayload::EmailMessage { message },
@@ -231,12 +205,13 @@ pub async fn dispatch_to_destination(
                 secrets: scoped_secrets,
                 ledger: Arc::clone(mail_ledger),
                 custom_tls_config: None,
+                egress: egress.clone(),
             };
             mailer
                 .send_mail(message)
                 .await
                 .map_err(DispatchError::from)?;
-            Ok(ExportDeliveryOutcome::Delivered {
+            Ok(DeliveryOutcome::Delivered {
                 http_status: 250,
                 bytes_sent: 1,
             })

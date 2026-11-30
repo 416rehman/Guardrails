@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use grdr_egress::{EgressPolicy, HttpRequest, send};
 use grdr_model::{ActionAttempt, AssuranceLevel, ProvenanceSource};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -14,7 +15,6 @@ use crate::saas::{
     RateBudgetTracker, parse_anthropic_compliance_page, parse_openai_compliance_page,
     sanitize_inert_text,
 };
-use crate::transport::{HttpRequestSpec, HttpTransportPolicy, execute_pinned_http};
 
 const MAX_PAGE_ENTRIES: usize = 2048;
 
@@ -88,7 +88,7 @@ pub fn parse_mcp_registry_page(raw_json: &str) -> Result<McpRegistryPage, Integr
 
 pub async fn poll_mcp_registry_all(
     base_url: &str,
-    policy: &HttpTransportPolicy,
+    policy: &EgressPolicy,
     max_pages: usize,
 ) -> Result<Vec<McpRegistryEntry>, IntegrationError> {
     let mut all = Vec::new();
@@ -104,14 +104,14 @@ pub async fn poll_mcp_registry_all(
             }
             None => format!("{}/v0.1/servers", base_url.trim_end_matches('/')),
         };
-        let req = HttpRequestSpec {
+        let req = HttpRequest {
             method: "GET".to_owned(),
             url,
             content_type: String::new(),
             headers: BTreeMap::new(),
             body: Vec::new(),
         };
-        let resp = execute_pinned_http(&req, policy).await?;
+        let resp = send(&req, policy).await?;
         if !(200..300).contains(&resp.http_status) {
             return Err(IntegrationError::OutboxState(format!(
                 "MCP registry returned HTTP {}",
@@ -241,21 +241,21 @@ pub fn parse_falcon_guardian_entities(
 pub async fn poll_anthropic_compliance_live(
     endpoint_url: &str,
     api_key: &str,
-    policy: &HttpTransportPolicy,
+    policy: &EgressPolicy,
     budget: &mut RateBudgetTracker,
     now: Timestamp,
 ) -> Result<(Vec<ActionAttempt>, AssuranceLevel), IntegrationError> {
     budget.try_acquire(1, now)?;
     let mut headers = BTreeMap::new();
     headers.insert("x-api-key".to_owned(), api_key.to_owned());
-    let req = HttpRequestSpec {
+    let req = HttpRequest {
         method: "GET".to_owned(),
         url: endpoint_url.to_owned(),
         content_type: String::new(),
         headers,
         body: Vec::new(),
     };
-    let resp = execute_pinned_http(&req, policy).await?;
+    let resp = send(&req, policy).await?;
     if !(200..300).contains(&resp.http_status) {
         return Err(IntegrationError::OutboxState(format!(
             "Anthropic Compliance API returned HTTP {}",
@@ -270,21 +270,21 @@ pub async fn poll_anthropic_compliance_live(
 pub async fn poll_openai_compliance_live(
     endpoint_url: &str,
     bearer_token: &str,
-    policy: &HttpTransportPolicy,
+    policy: &EgressPolicy,
     budget: &mut RateBudgetTracker,
     now: Timestamp,
 ) -> Result<(Vec<ActionAttempt>, AssuranceLevel), IntegrationError> {
     budget.try_acquire(1, now)?;
     let mut headers = BTreeMap::new();
     headers.insert("authorization".to_owned(), format!("Bearer {bearer_token}"));
-    let req = HttpRequestSpec {
+    let req = HttpRequest {
         method: "GET".to_owned(),
         url: endpoint_url.to_owned(),
         content_type: String::new(),
         headers,
         body: Vec::new(),
     };
-    let resp = execute_pinned_http(&req, policy).await?;
+    let resp = send(&req, policy).await?;
     if !(200..300).contains(&resp.http_status) {
         return Err(IntegrationError::OutboxState(format!(
             "OpenAI Compliance API returned HTTP {}",

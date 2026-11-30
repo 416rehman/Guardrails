@@ -179,8 +179,8 @@
     {
       "path": "docs/extending/adding-an-integration-destination.md",
       "title": "Adding a delivery destination",
-      "sha256": "b29753b92372589f418e0db8773feb8351cc6bd7d0d74c1b6734753dbffb2c27",
-      "bytes": 2873
+      "sha256": "d1df7bb1edf4510bf88c3c56190c0aa7c9c0cb6fa52f68f24e8a7fcbd5cd95d9",
+      "bytes": 4172
     },
     {
       "path": "docs/extending/README.md",
@@ -209,14 +209,14 @@
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "1081e9bab9ced286505d3c9c9ad702f23120ee4fb1c71a2456f024abc38d8433",
-      "bytes": 37408
+      "sha256": "72b96973e26615c46bd413e74d43020ea63be217c4651ca6c9197605f2cac38d",
+      "bytes": 37783
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",
       "title": "Workspace Crate Layers (`contracts/architecture.toml`)",
-      "sha256": "1ffbcf75a7c6a9fcb85dc398b5787124c4a6ff0f046af8b4f0e067300c64cfb1",
-      "bytes": 2072
+      "sha256": "e3d47c2b2453540501f16284f22a15a77083d04203d143ade4d8b537ba6804e4",
+      "bytes": 2096
     },
     {
       "path": "docs/product/reference/_generated/surfaces-and-support.md",

@@ -337,3 +337,15 @@ min_calls = 20
 error_rate_bp = 500
 cooldown_ms = 60000
 max_outcomes = 4096
+
+# Every outgoing delivery (SIEM exports, chat, paging, webhooks, mail). Organisations may
+# override the timeouts within min_timeout_ms..=max_timeout_ms and allow internal ranges.
+[egress.delivery]
+request_timeout_ms = 10000
+smtp_timeout_ms = 10000
+min_timeout_ms = 1000
+max_timeout_ms = 120000
+max_response_bytes = 16777216
+max_allowed_internal_ranges = 64
+min_allowed_range_prefix_v4 = 8
+min_allowed_range_prefix_v6 = 7

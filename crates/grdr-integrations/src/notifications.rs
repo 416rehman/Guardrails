@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use grdr_egress::{DeliveryOutcome, EgressPolicy, HttpRequest, send};
 use grdr_model::{ApprovalGrade, FindingClass};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -14,7 +15,6 @@ pub use crate::notifications_ops::{
     apply_ticket_sync, generate_soar_artifacts, verify_chat_callback_action,
 };
 use crate::saas::sanitize_inert_text;
-use crate::transport::{HttpRequestSpec, HttpTransportPolicy, execute_pinned_http};
 
 const DEFAULT_INERT_MAX_CHARS: usize = 280;
 
@@ -281,22 +281,47 @@ pub fn build_alertmanager_payload(alert: &NotificationAlert, brand_product_name:
     }])
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Where one notification goes and when a quiet-hours deferral is checked again.
+#[derive(Debug, Clone, Copy)]
+pub struct NotificationRoute<'a> {
+    pub channel: NotificationChannelKind,
+    pub endpoint_url: &'a str,
+    pub routing_key: Option<&'a str>,
+    pub quiet_hours_recheck_secs: u64,
+}
+
+/// Routes and sends one notification. A quiet-hours hold is `Deferred`, a non-paging finding
+/// class is a `DeadLetter`, and an HTTP answer is classified like every other delivery.
 pub async fn dispatch_notification(
-    channel: NotificationChannelKind,
-    endpoint_url: &str,
-    routing_key: Option<&str>,
+    route: NotificationRoute<'_>,
     alert: &NotificationAlert,
     buttons: &ChatButtonPolicy,
     quiet: &QuietHoursPolicy,
     brand_product_name: &str,
-    policy: &HttpTransportPolicy,
-) -> Result<PagingDecision, IntegrationError> {
+    policy: &EgressPolicy,
+) -> Result<DeliveryOutcome, IntegrationError> {
+    let NotificationRoute {
+        channel,
+        endpoint_url,
+        routing_key,
+        quiet_hours_recheck_secs,
+    } = route;
     let secs_in_day = Timestamp::now().as_second().rem_euclid(86_400);
     let hour_utc = u8::try_from(secs_in_day / 3_600).unwrap_or(0);
-    let route = evaluate_paging_route(alert, channel, quiet, hour_utc);
-    if route != PagingDecision::SendNow {
-        return Ok(route);
+    match evaluate_paging_route(alert, channel, quiet, hour_utc) {
+        PagingDecision::SendNow => {}
+        PagingDecision::DeferredQuietHours => {
+            return Ok(DeliveryOutcome::Deferred {
+                retry_after_secs: quiet_hours_recheck_secs,
+                reason: "notification deferred by quiet hours policy".to_owned(),
+            });
+        }
+        PagingDecision::SuppressedNonPagingClass => {
+            return Ok(DeliveryOutcome::DeadLetter {
+                http_status: 422,
+                reason: "non-paging finding class suppressed by policy".to_owned(),
+            });
+        }
     }
     let payload = match channel {
         NotificationChannelKind::Slack | NotificationChannelKind::Mattermost => {
@@ -327,21 +352,16 @@ pub async fn dispatch_notification(
     };
     let body = serde_json::to_vec(&payload)
         .map_err(|e| IntegrationError::MalformedPayload(e.to_string()))?;
-    let req = HttpRequestSpec {
+    let req = HttpRequest {
         method: "POST".to_owned(),
         url: endpoint_url.to_owned(),
         content_type: "application/json".to_owned(),
         headers: BTreeMap::new(),
         body,
     };
-    let resp = execute_pinned_http(&req, policy).await?;
-    if !(200..300).contains(&resp.http_status) {
-        return Err(IntegrationError::OutboxState(format!(
-            "notification endpoint returned HTTP {}",
-            resp.http_status
-        )));
-    }
-    Ok(PagingDecision::SendNow)
+    let bytes_sent = req.body.len();
+    let resp = send(&req, policy).await?;
+    Ok(DeliveryOutcome::from_http(&resp, bytes_sent))
 }
 
 fn is_in_quiet_window(hour: u8, start: u8, end: u8) -> bool {
