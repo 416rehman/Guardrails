@@ -14,7 +14,7 @@ export type ActionClass =
 export type NativeHostStatus =
   | {
       kind: "connected";
-      hostVersion: string;
+      hostVersion: string | null;
       protocolVersion: number;
       uiLocale: string;
       connectedAtMs: number;

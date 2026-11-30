@@ -7,16 +7,19 @@ use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
+use crate::brand::MacOsLimitsSnapshot;
 use crate::fsevents_queue::{DrainedChanges, FseventsQueue};
-use crate::macos_fsevents_events::{fsevents_callback, resolve_watch_ancestors};
+use crate::macos_fsevents_events::{
+    FseventsCallbackContext, fsevents_callback, resolve_watch_ancestors,
+};
 
 const CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 const K_CF_RUN_LOOP_ENTRY: usize = 1 << 0;
 const K_FS_EVENT_STREAM_EVENT_ID_SINCE_NOW: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 const K_FS_EVENT_STREAM_CREATE_FLAG_NO_DEFER: u32 = 0x0000_0002;
 const K_FS_EVENT_STREAM_CREATE_FLAG_FILE_EVENTS: u32 = 0x0000_0010;
-const FSEVENTS_LATENCY_SECS: f64 = 0.05;
 
 type FSEventStreamCallback = unsafe extern "C" fn(
     stream_ref: *const c_void,
@@ -56,7 +59,7 @@ struct EntrySignalState {
 
 #[derive(Debug)]
 pub(crate) struct DarwinFseventsStream {
-    queue: Arc<Mutex<FseventsQueue>>,
+    context: Arc<FseventsCallbackContext>,
     run_loop: Option<SendRunLoop>,
     worker: Option<JoinHandle<()>>,
 }
@@ -150,23 +153,27 @@ impl std::fmt::Debug for SendRunLoop {
 }
 
 impl DarwinFseventsStream {
-    pub(crate) fn start(roots: &[PathBuf]) -> Option<Self> {
+    pub(crate) fn start(roots: &[PathBuf], limits: MacOsLimitsSnapshot) -> Option<Self> {
         let (watch_ancestors, targets) = resolve_watch_ancestors(roots);
         if watch_ancestors.is_empty() {
             return None;
         }
-        let queue = Arc::new(Mutex::new(FseventsQueue::new(targets)));
-        let worker_queue = Arc::clone(&queue);
+        let context = Arc::new(FseventsCallbackContext {
+            queue: Mutex::new(FseventsQueue::new(targets, limits.max_queued_events)),
+            max_callback_batch: limits.max_callback_batch,
+        });
+        let worker_context = Arc::clone(&context);
+        let latency = Duration::from_millis(limits.fsevents_latency_ms);
         let (tx, rx) = mpsc::channel::<Option<SendRunLoop>>();
 
         let handle = std::thread::Builder::new()
             .name("grdr-fsevents".to_string())
-            .spawn(move || run_fsevents_loop(watch_ancestors, worker_queue, tx))
+            .spawn(move || run_fsevents_loop(watch_ancestors, worker_context, latency, tx))
             .ok()?;
 
         match rx.recv() {
             Ok(Some(rl)) => Some(Self {
-                queue,
+                context,
                 run_loop: Some(rl),
                 worker: Some(handle),
             }),
@@ -179,8 +186,8 @@ impl DarwinFseventsStream {
 
     /// Returns at most `room` paths; work that did not fit, and scans that ran out of room,
     /// go back in the queue for the next poll.
-    pub(crate) fn drain(&self, room: usize) -> DrainedChanges {
-        let pending = match self.queue.lock() {
+    pub(crate) fn drain(&self, room: usize, max_queued_events: usize) -> DrainedChanges {
+        let pending = match self.context.queue.lock() {
             Ok(mut guard) => guard.take_pending(),
             Err(_) => {
                 return DrainedChanges {
@@ -189,10 +196,10 @@ impl DarwinFseventsStream {
                 };
             }
         };
-        let mut drained = pending.expand(room);
+        let mut drained = pending.expand(room, max_queued_events);
         let deferred = std::mem::take(&mut drained.deferred);
         let continued = std::mem::take(&mut drained.continued);
-        match self.queue.lock() {
+        match self.context.queue.lock() {
             Ok(mut guard) => guard.requeue(deferred, continued),
             Err(_) => drained.lost_events = drained.lost_events.saturating_add(1),
         }
@@ -223,7 +230,8 @@ impl Drop for DarwinFseventsStream {
 
 fn run_fsevents_loop(
     roots: Vec<PathBuf>,
-    queue: Arc<Mutex<FseventsQueue>>,
+    context: Arc<FseventsCallbackContext>,
+    latency: Duration,
     ready_tx: mpsc::Sender<Option<SendRunLoop>>,
 ) {
     let c_strings: Vec<CString> = roots
@@ -235,14 +243,14 @@ fn run_fsevents_loop(
         return;
     }
 
-    let info_raw = Arc::into_raw(Arc::clone(&queue))
+    let info_raw = Arc::into_raw(Arc::clone(&context))
         .cast::<c_void>()
         .cast_mut();
     let mut ctx = FSEventStreamContext {
         version: 0,
         info: info_raw,
-        retain: Some(arc_retain::<Mutex<FseventsQueue>>),
-        release: Some(arc_release::<Mutex<FseventsQueue>>),
+        retain: Some(arc_retain::<FseventsCallbackContext>),
+        release: Some(arc_release::<FseventsCallbackContext>),
         copy_description: None,
     };
 
@@ -254,7 +262,7 @@ fn run_fsevents_loop(
     unsafe {
         let cf_paths = build_cf_path_array(&c_strings);
         if cf_paths.is_null() {
-            drop(Arc::from_raw(info_raw.cast::<Mutex<FseventsQueue>>()));
+            drop(Arc::from_raw(info_raw.cast::<FseventsCallbackContext>()));
             let _ = ready_tx.send(None);
             return;
         }
@@ -264,11 +272,11 @@ fn run_fsevents_loop(
             &mut ctx,
             cf_paths.cast::<c_void>(),
             K_FS_EVENT_STREAM_EVENT_ID_SINCE_NOW,
-            FSEVENTS_LATENCY_SECS,
+            latency.as_secs_f64(),
             K_FS_EVENT_STREAM_CREATE_FLAG_NO_DEFER | K_FS_EVENT_STREAM_CREATE_FLAG_FILE_EVENTS,
         );
         CFRelease(cf_paths.cast::<c_void>());
-        drop(Arc::from_raw(info_raw.cast::<Mutex<FseventsQueue>>()));
+        drop(Arc::from_raw(info_raw.cast::<FseventsCallbackContext>()));
         if stream.is_null() {
             let _ = ready_tx.send(None);
             return;

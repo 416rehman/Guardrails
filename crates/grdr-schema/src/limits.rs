@@ -37,13 +37,14 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
 }
 
 fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsError> {
-    let (m, d, l, i, p, ls, ws, sb) = (
+    let (m, d, l, i, p, ls, ms, ws, sb) = (
         "endpoint.memory_mb",
         "endpoint.disk_mb",
         "endpoint.latency_ms",
         "endpoint.ipc",
         "endpoint.prompts",
         "endpoint.linux_sensor",
+        "endpoint.macos_sensor",
         "endpoint.windows_sensor",
         "endpoint.sandbox",
     );
@@ -143,6 +144,12 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             cri_annotations_max: req_usize(sections, ls, "cri_annotations_max")?,
             trampoline_cap: req_u16(sections, ls, "trampoline_cap")?,
             trampoline_slots_enforce: req_u16(sections, ls, "trampoline_slots_enforce")?,
+        },
+        macos_sensor: EndpointMacOsSensorLimits {
+            max_queued_events: req_usize(sections, ms, "max_queued_events")?,
+            max_callback_batch: req_usize(sections, ms, "max_callback_batch")?,
+            fsevents_latency_ms: req_u64(sections, ms, "fsevents_latency_ms")?,
+            max_pending_handoff_paths: req_usize(sections, ms, "max_pending_handoff_paths")?,
         },
         windows_sensor: EndpointWindowsSensorLimits {
             etw_buffer_size_kb: req_u32(sections, ws, "etw_buffer_size_kb")?,
@@ -419,6 +426,36 @@ mod tests {
                 validate_limits(&cfg),
                 Err(LimitsError::InvalidBound { key, .. })
                     if key == "endpoint.latency_ms.watchdog_margin"
+            ));
+        }
+    }
+
+    #[test]
+    fn macos_sensor_limits_are_required_and_positive() {
+        let cfg = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        let macos = cfg.endpoint.macos_sensor;
+        assert_eq!(macos.max_queued_events, 8_192);
+        assert_eq!(macos.max_callback_batch, 4_096);
+        assert_eq!(macos.fsevents_latency_ms, 50);
+        assert_eq!(macos.max_pending_handoff_paths, 256);
+
+        for (key, default) in [
+            ("max_queued_events", 8192),
+            ("max_callback_batch", 4096),
+            ("fsevents_latency_ms", 50),
+            ("max_pending_handoff_paths", 256),
+        ] {
+            let line = format!("{key} = {default}");
+            let expected_key = format!("endpoint.macos_sensor.{key}");
+            let missing = EMBEDDED_LIMITS_TOML.replace(&line, "");
+            assert!(matches!(
+                parse_limits_toml(&missing),
+                Err(LimitsError::MissingKey { key }) if key == expected_key
+            ));
+            let zero = EMBEDDED_LIMITS_TOML.replace(&line, &format!("{key} = 0"));
+            assert!(matches!(
+                parse_limits_toml(&zero),
+                Err(LimitsError::InvalidBound { key, .. }) if key == expected_key
             ));
         }
     }

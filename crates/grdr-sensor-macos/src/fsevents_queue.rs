@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use crate::fsevents_walk::{Resume, ScanStatus, scan_tree};
-use crate::macos_probes::MAX_QUEUED_EVENTS;
 
 const FLAG_MUST_SCAN_SUB_DIRS: u32 = 0x0000_0001;
 const FLAG_USER_DROPPED: u32 = 0x0000_0002;
@@ -84,6 +83,7 @@ pub(crate) struct PendingChanges {
 #[derive(Debug)]
 pub(crate) struct FseventsQueue {
     targets: Vec<WatchTarget>,
+    max_queued_events: usize,
     pending: PendingChanges,
 }
 
@@ -199,7 +199,7 @@ impl PendingChanges {
     /// A scan that runs out of room reports what it read and goes to the back with a cursor,
     /// so a large directory is walked to its end over several polls and no later one starves.
     /// A walk that finished dirty is followed by exactly one fresh walk.
-    pub(crate) fn expand(mut self, room: usize) -> DrainedChanges {
+    pub(crate) fn expand(mut self, room: usize, max_queued_events: usize) -> DrainedChanges {
         let mut lost_events = self.lost_events;
         let mut seen = BTreeSet::new();
         let mut paths = Vec::new();
@@ -227,7 +227,7 @@ impl PendingChanges {
                 continue;
             }
             let reason = state.reason;
-            let scan = scan_tree(&dir, state.start(&dir), remaining);
+            let scan = scan_tree(&dir, state.start(&dir), remaining, max_queued_events);
             match (scan.status, reason) {
                 (ScanStatus::Incomplete, _) => lost_events = lost_events.saturating_add(1),
                 (ScanStatus::Missing, RescanReason::DirectoryChanged) => {
@@ -311,9 +311,10 @@ impl EventKind {
 }
 
 impl FseventsQueue {
-    pub(crate) fn new(targets: Vec<WatchTarget>) -> Self {
+    pub(crate) fn new(targets: Vec<WatchTarget>, max_queued_events: usize) -> Self {
         Self {
             targets,
+            max_queued_events,
             pending: PendingChanges::default(),
         }
     }
@@ -361,7 +362,7 @@ impl FseventsQueue {
     /// A new event is refused when the queue is full, so older work keeps its turn; the loss is counted.
     fn queue_path(&mut self, path: PathBuf) {
         let is_new = !self.pending.queued_paths.contains(&path);
-        if is_new && self.pending.work.len() >= MAX_QUEUED_EVENTS {
+        if is_new && self.pending.work.len() >= self.max_queued_events {
             self.lose_events(1);
             return;
         }
@@ -370,7 +371,7 @@ impl FseventsQueue {
 
     fn queue_rescan(&mut self, dir: PathBuf, reason: RescanReason) {
         let is_new = !self.pending.rescans.contains_key(&dir);
-        if is_new && self.pending.work.len() >= MAX_QUEUED_EVENTS {
+        if is_new && self.pending.work.len() >= self.max_queued_events {
             self.lose_events(1);
             return;
         }
@@ -403,6 +404,8 @@ mod tests {
     use super::*;
     use std::fs;
 
+    use crate::brand::MacOsLimitsSnapshot;
+
     const DIR_RENAMED: u32 = FLAG_ITEM_IS_DIR | FLAG_ITEM_RENAMED;
     const DIR_MODIFIED: u32 = FLAG_ITEM_IS_DIR | 0x0000_1000;
     const FILE_CREATED: u32 = FLAG_ITEM_CREATED | 0x0001_0000;
@@ -424,10 +427,13 @@ mod tests {
         }
 
         fn queue(&self) -> FseventsQueue {
-            FseventsQueue::new(vec![WatchTarget {
-                configured: self.root.clone(),
-                canonical: self.root.clone(),
-            }])
+            FseventsQueue::new(
+                vec![WatchTarget {
+                    configured: self.root.clone(),
+                    canonical: self.root.clone(),
+                }],
+                max_queued_events(),
+            )
         }
     }
 
@@ -435,6 +441,16 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.base);
         }
+    }
+
+    fn max_queued_events() -> usize {
+        MacOsLimitsSnapshot::try_embedded()
+            .expect("schema limits")
+            .max_queued_events
+    }
+
+    fn take_and_expand(queue: &mut FseventsQueue, room: usize) -> DrainedChanges {
+        queue.take_pending().expand(room, queue.max_queued_events)
     }
 
     fn moved_in_payload(tree: &Tree) -> PathBuf {
@@ -466,7 +482,7 @@ mod tests {
     fn drain_all(queue: &mut FseventsQueue, room: usize, polls: usize) -> BTreeSet<PathBuf> {
         let mut reported = BTreeSet::new();
         for _ in 0..polls {
-            let drained = queue.take_pending().expand(room);
+            let drained = take_and_expand(queue, room);
             reported.extend(drained.paths);
             queue.requeue(drained.deferred, drained.continued);
         }
@@ -500,7 +516,7 @@ mod tests {
         let payload = moved_in_payload(&tree);
         let mut queue = tree.queue();
         queue.record(&tree.root.join("commands"), DIR_RENAMED);
-        let drained = queue.take_pending().expand(MAX_QUEUED_EVENTS);
+        let drained = take_and_expand(&mut queue, max_queued_events());
         assert_eq!(drained.paths, vec![payload]);
         assert_eq!(drained.lost_events, 0);
     }
@@ -512,7 +528,7 @@ mod tests {
         let mut queue = tree.queue();
         queue.record(&tree.root, DIR_RENAMED);
         assert_eq!(
-            queue.take_pending().expand(MAX_QUEUED_EVENTS).paths,
+            take_and_expand(&mut queue, max_queued_events()).paths,
             vec![payload]
         );
     }
@@ -525,7 +541,7 @@ mod tests {
         queue.record(&tree.root, DIR_MODIFIED);
         queue.record(&tree.root.join("commands"), DIR_MODIFIED);
         assert_eq!(
-            queue.take_pending().expand(MAX_QUEUED_EVENTS),
+            take_and_expand(&mut queue, max_queued_events()),
             DrainedChanges::default()
         );
     }
@@ -538,7 +554,7 @@ mod tests {
         queue.record(&payload, FILE_CREATED);
         queue.record(&tree.root.join("commands"), DIR_RENAMED);
         assert_eq!(
-            queue.take_pending().expand(MAX_QUEUED_EVENTS).paths,
+            take_and_expand(&mut queue, max_queued_events()).paths,
             vec![payload]
         );
     }
@@ -550,7 +566,7 @@ mod tests {
         queue.record(&tree.base, DIR_RENAMED);
         queue.record(&tree.base.join("other.txt"), FILE_CREATED);
         assert_eq!(
-            queue.take_pending().expand(MAX_QUEUED_EVENTS),
+            take_and_expand(&mut queue, max_queued_events()),
             DrainedChanges::default()
         );
     }
@@ -566,7 +582,7 @@ mod tests {
         ] {
             let mut queue = tree.queue();
             queue.record(&tree.base, flag | FLAG_ITEM_IS_DIR);
-            let drained = queue.take_pending().expand(MAX_QUEUED_EVENTS);
+            let drained = take_and_expand(&mut queue, max_queued_events());
             assert_eq!(drained.lost_events, 1, "flag {flag:#x}");
             assert_eq!(drained.paths, vec![payload.clone()], "flag {flag:#x}");
         }
@@ -578,7 +594,7 @@ mod tests {
         let mut queue = tree.queue();
         queue.lose_events(7);
         assert_eq!(
-            queue.take_pending().expand(MAX_QUEUED_EVENTS).lost_events,
+            take_and_expand(&mut queue, max_queued_events()).lost_events,
             7
         );
     }
@@ -587,12 +603,12 @@ mod tests {
     fn a_full_queue_refuses_the_newest_event_and_counts_it_as_lost() {
         let tree = Tree::new("overflow");
         let mut queue = tree.queue();
-        for n in 0..=MAX_QUEUED_EVENTS {
+        for n in 0..=max_queued_events() {
             queue.record(&tree.root.join(format!("f{n}")), FILE_CREATED);
         }
         let pending = queue.take_pending();
-        let newest = tree.root.join(format!("f{MAX_QUEUED_EVENTS}"));
-        assert_eq!(pending.queued_paths.len(), MAX_QUEUED_EVENTS);
+        let newest = tree.root.join(format!("f{}", max_queued_events()));
+        assert_eq!(pending.queued_paths.len(), max_queued_events());
         assert!(!pending.queued_paths.contains(&newest));
         assert_eq!(pending.lost_events, 1);
     }
@@ -604,7 +620,7 @@ mod tests {
         for flag in [FLAG_ITEM_INODE_META_MOD, FLAG_ITEM_CHANGE_OWNER] {
             let mut queue = tree.queue();
             queue.record(&tree.root.join("commands"), FLAG_ITEM_IS_DIR | flag);
-            let drained = queue.take_pending().expand(MAX_QUEUED_EVENTS);
+            let drained = take_and_expand(&mut queue, max_queued_events());
             assert_eq!(drained.paths, vec![payload.clone()], "flag {flag:#x}");
         }
     }
@@ -617,7 +633,7 @@ mod tests {
             assert_eq!(flag & FLAG_ITEM_IS_DIR, 0);
             let mut queue = tree.queue();
             queue.record(&tree.root.join("commands"), flag);
-            let drained = queue.take_pending().expand(MAX_QUEUED_EVENTS);
+            let drained = take_and_expand(&mut queue, max_queued_events());
             assert_eq!(drained.paths, vec![payload.clone()], "flag {flag:#x}");
         }
     }
@@ -625,19 +641,19 @@ mod tests {
     #[test]
     fn a_wide_tree_of_empty_folders_is_walked_over_two_polls_without_loss() {
         let tree = Tree::new("wide");
-        for n in 0..=MAX_QUEUED_EVENTS {
+        for n in 0..=max_queued_events() {
             fs::create_dir(tree.root.join(format!("d{n}"))).expect("create folder");
         }
         let mut queue = tree.queue();
         queue.record(&tree.root, DIR_RENAMED);
 
-        let first = queue.take_pending().expand(MAX_QUEUED_EVENTS);
+        let first = take_and_expand(&mut queue, max_queued_events());
         assert!(first.paths.is_empty());
         assert!(!first.continued.is_empty());
         assert_eq!(first.lost_events, 0);
 
         queue.requeue(first.deferred, first.continued);
-        let second = queue.take_pending().expand(MAX_QUEUED_EVENTS);
+        let second = take_and_expand(&mut queue, max_queued_events());
         assert!(second.continued.is_empty());
         assert_eq!(second.lost_events, 0);
     }
@@ -649,7 +665,7 @@ mod tests {
         let big = tree.root.join("commands");
         fs::create_dir(&big).expect("create large folder");
         let mut every_file = BTreeSet::new();
-        for n in 0..(MAX_QUEUED_EVENTS + 200) {
+        for n in 0..max_queued_events().saturating_add(200) {
             let path = big.join(format!("f{n}.md"));
             fs::write(&path, b"x").expect("write file");
             every_file.insert(path);
@@ -662,8 +678,8 @@ mod tests {
         queue.record(&big, DIR_RENAMED);
         let mut reported = BTreeSet::new();
         for _ in 0..POLLS {
-            let drained = queue.take_pending().expand(MAX_QUEUED_EVENTS);
-            assert!(drained.paths.len() <= MAX_QUEUED_EVENTS);
+            let drained = take_and_expand(&mut queue, max_queued_events());
+            assert!(drained.paths.len() <= max_queued_events());
             assert_eq!(drained.lost_events, 0);
             reported.extend(drained.paths);
             queue.requeue(drained.deferred, drained.continued);
@@ -686,7 +702,7 @@ mod tests {
             queue.record(&dir, DIR_RENAMED);
         }
 
-        let first = queue.take_pending().expand(POLL_ROOM);
+        let first = take_and_expand(&mut queue, POLL_ROOM);
         assert!(first.paths.len() <= POLL_ROOM);
         assert!(first.lost_events > 0);
         assert!(!first.deferred.is_empty());
@@ -694,7 +710,7 @@ mod tests {
 
         queue.requeue(first.deferred, first.continued);
         for _ in 0..FOLDERS {
-            let next = queue.take_pending().expand(POLL_ROOM);
+            let next = take_and_expand(&mut queue, POLL_ROOM);
             assert!(next.paths.len() <= POLL_ROOM);
             reported.extend(next.paths);
             queue.requeue(next.deferred, next.continued);
@@ -711,11 +727,11 @@ mod tests {
         }
         let named =
             |names: &[&str]| -> Vec<PathBuf> { names.iter().map(|n| tree.root.join(n)).collect() };
-        let first = queue.take_pending().expand(2);
+        let first = take_and_expand(&mut queue, 2);
         assert_eq!(first.paths, named(&["f0", "f1"]));
         queue.requeue(first.deferred, first.continued);
         queue.record(&tree.root.join("f9"), FILE_CREATED);
-        let second = queue.take_pending().expand(10);
+        let second = take_and_expand(&mut queue, 10);
         assert_eq!(second.paths, named(&["f2", "f3", "f4", "f9"]));
         assert!(second.deferred.is_empty());
     }
@@ -728,7 +744,7 @@ mod tests {
         queue.record(&first, FILE_CREATED);
         queue.record(&second, FILE_CREATED);
         queue.record(&first, FILE_CREATED);
-        let drained = queue.take_pending().expand(MAX_QUEUED_EVENTS);
+        let drained = take_and_expand(&mut queue, max_queued_events());
         assert_eq!(drained.paths, vec![first, second]);
     }
 
@@ -743,7 +759,7 @@ mod tests {
 
         let mut reported = BTreeSet::new();
         for _ in 0..3 {
-            let drained = queue.take_pending().expand(ROOM);
+            let drained = take_and_expand(&mut queue, ROOM);
             reported.extend(drained.paths);
             queue.requeue(drained.deferred, drained.continued);
             queue.record(&big, DIR_RENAMED);
@@ -761,7 +777,7 @@ mod tests {
 
         let mut reported = BTreeSet::new();
         for poll in 1..=3 {
-            let drained = queue.take_pending().expand(ROOM);
+            let drained = take_and_expand(&mut queue, ROOM);
             assert_eq!(drained.lost_events, 0);
             reported.extend(drained.paths);
             queue.requeue(drained.deferred, drained.continued);
@@ -776,7 +792,7 @@ mod tests {
         let (big, _) = large_folder(&tree, "commands", 3 * ROOM);
         let mut queue = tree.queue();
         queue.record(&big, DIR_RENAMED);
-        let first = queue.take_pending().expand(ROOM);
+        let first = take_and_expand(&mut queue, ROOM);
         assert_eq!(first.paths.len(), ROOM);
 
         settle();
@@ -795,7 +811,7 @@ mod tests {
         let (big, _) = large_folder(&tree, "commands", 3 * ROOM);
         let mut queue = tree.queue();
         queue.record(&big, DIR_RENAMED);
-        let first = queue.take_pending().expand(ROOM);
+        let first = take_and_expand(&mut queue, ROOM);
 
         fs::rename(&big, tree.root.join("commands.off")).expect("rename away");
         fs::create_dir(&big).expect("create replacement");
@@ -808,10 +824,10 @@ mod tests {
         assert!(queued.dirty);
         assert!(!queued.resume.is_empty());
 
-        let second = queue.take_pending().expand(ROOM);
+        let second = take_and_expand(&mut queue, ROOM);
         assert!(second.paths.is_empty());
         queue.requeue(second.deferred, second.continued);
-        assert_eq!(queue.take_pending().expand(ROOM).paths, vec![payload]);
+        assert_eq!(take_and_expand(&mut queue, ROOM).paths, vec![payload]);
     }
 
     #[test]
@@ -825,7 +841,7 @@ mod tests {
 
         let mut reported = BTreeSet::new();
         for _ in 0..30 {
-            let drained = queue.take_pending().expand(ROOM);
+            let drained = take_and_expand(&mut queue, ROOM);
             reported.extend(drained.paths);
             queue.record(&big, DIR_RENAMED);
             queue.requeue(drained.deferred, drained.continued);
@@ -839,7 +855,7 @@ mod tests {
         let (big, _) = large_folder(&tree, "commands", 3 * ROOM);
         let mut queue = tree.queue();
         queue.record(&big, DIR_RENAMED);
-        let first = queue.take_pending().expand(ROOM);
+        let first = take_and_expand(&mut queue, ROOM);
         queue.requeue(first.deferred, first.continued);
         let cursor_len = queue.pending.rescans[&big].resume.len();
         assert!(cursor_len > 0);
@@ -860,14 +876,14 @@ mod tests {
         let (big, _) = large_folder(&tree, "commands", 3 * ROOM);
         let mut queue = tree.queue();
         queue.record(&big, DIR_RENAMED);
-        let first = queue.take_pending().expand(ROOM);
+        let first = take_and_expand(&mut queue, ROOM);
         let mut reported = first.paths.len();
         queue.requeue(first.deferred, first.continued);
 
         settle();
         fs::write(big.join("zz-new.md"), b"x").expect("add an entry mid-walk");
         for _ in 0..20 {
-            let drained = queue.take_pending().expand(ROOM);
+            let drained = take_and_expand(&mut queue, ROOM);
             reported += drained.paths.len();
             let finished = drained.continued.is_empty() && drained.deferred.is_empty();
             queue.requeue(drained.deferred, drained.continued);
@@ -890,7 +906,7 @@ mod tests {
 
         let mut reported = BTreeSet::new();
         for round in 0..30 {
-            let drained = queue.take_pending().expand(ROOM);
+            let drained = take_and_expand(&mut queue, ROOM);
             reported.extend(drained.paths);
             queue.requeue(drained.deferred, drained.continued);
 
@@ -912,7 +928,7 @@ mod tests {
         fs::remove_dir_all(&tree.root).expect("remove root");
         let mut queue = tree.queue();
         queue.record(&tree.root, FLAG_ITEM_IS_DIR | FLAG_ITEM_REMOVED);
-        let drained = queue.take_pending().expand(MAX_QUEUED_EVENTS);
+        let drained = take_and_expand(&mut queue, max_queued_events());
         assert_eq!(drained.paths, vec![tree.root.clone()]);
         assert_eq!(drained.lost_events, 0);
     }
@@ -925,7 +941,7 @@ mod tests {
         let mut queue = tree.queue();
         queue.record(&tree.root, DIR_RENAMED);
         assert_eq!(
-            queue.take_pending().expand(MAX_QUEUED_EVENTS).paths,
+            take_and_expand(&mut queue, max_queued_events()).paths,
             vec![tree.root.clone()]
         );
     }
@@ -936,7 +952,7 @@ mod tests {
         fs::remove_dir_all(&tree.root).expect("remove root");
         let mut queue = tree.queue();
         queue.lose_events(1);
-        let drained = queue.take_pending().expand(MAX_QUEUED_EVENTS);
+        let drained = take_and_expand(&mut queue, max_queued_events());
         assert!(drained.paths.is_empty());
         assert_eq!(drained.lost_events, 1);
     }
@@ -948,7 +964,7 @@ mod tests {
         fs::write(&blocked, b"not a directory").expect("write stand-in");
         let mut queue = tree.queue();
         queue.record(&blocked, DIR_RENAMED);
-        let drained = queue.take_pending().expand(MAX_QUEUED_EVENTS);
+        let drained = take_and_expand(&mut queue, max_queued_events());
         assert_eq!(drained.paths, vec![blocked]);
         assert_eq!(drained.lost_events, 1);
     }
@@ -966,11 +982,11 @@ mod tests {
 
         let mut queue = tree.queue();
         queue.record(&hidden, DIR_RENAMED);
-        let hidden_scan = queue.take_pending().expand(MAX_QUEUED_EVENTS);
+        let hidden_scan = take_and_expand(&mut queue, max_queued_events());
 
         fs::set_permissions(&hidden, fs::Permissions::from_mode(0o755)).expect("restore folder");
         queue.record(&hidden, FLAG_ITEM_IS_DIR | FLAG_ITEM_INODE_META_MOD);
-        let readable_scan = queue.take_pending().expand(MAX_QUEUED_EVENTS);
+        let readable_scan = take_and_expand(&mut queue, max_queued_events());
 
         if hidden_from_this_user {
             assert_eq!(hidden_scan.paths, vec![hidden]);
@@ -985,11 +1001,11 @@ mod tests {
         let mut queue = tree.queue();
         queue.record(&tree.root.join("a"), FILE_CREATED);
         assert_eq!(
-            queue.take_pending().expand(MAX_QUEUED_EVENTS).paths.len(),
+            take_and_expand(&mut queue, max_queued_events()).paths.len(),
             1
         );
         assert_eq!(
-            queue.take_pending().expand(MAX_QUEUED_EVENTS),
+            take_and_expand(&mut queue, max_queued_events()),
             DrainedChanges::default()
         );
     }

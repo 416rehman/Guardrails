@@ -236,6 +236,22 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
             u64::from(ep.linux_sensor.trampoline_slots_enforce),
         ),
         (
+            "endpoint.macos_sensor.max_queued_events",
+            ep.macos_sensor.max_queued_events as u64,
+        ),
+        (
+            "endpoint.macos_sensor.max_callback_batch",
+            ep.macos_sensor.max_callback_batch as u64,
+        ),
+        (
+            "endpoint.macos_sensor.fsevents_latency_ms",
+            ep.macos_sensor.fsevents_latency_ms,
+        ),
+        (
+            "endpoint.macos_sensor.max_pending_handoff_paths",
+            ep.macos_sensor.max_pending_handoff_paths as u64,
+        ),
+        (
             "endpoint.sandbox.floor_pubkey_max_bytes",
             ep.sandbox.floor_pubkey_max_bytes as u64,
         ),

@@ -425,7 +425,7 @@ export class NativeHostBridge {
       this.clearHelloTimer();
       this.status = {
         kind: "connected",
-        hostVersion: helloAck.host_version ?? "0.1.0",
+        hostVersion: helloAck.host_version ?? null,
         protocolVersion: helloAck.protocol_version ?? NATIVE_PROTOCOL_VERSION,
         uiLocale: helloAck.ui_locale ?? "en",
         connectedAtMs: Date.now(),
@@ -441,7 +441,7 @@ export class NativeHostBridge {
     if (this.status.kind === "connecting") {
       this.status = {
         kind: "connected",
-        hostVersion: verdict.host_version ?? "0.1.0",
+        hostVersion: verdict.host_version ?? null,
         protocolVersion: NATIVE_PROTOCOL_VERSION,
         uiLocale: verdict.ui_locale ?? "en",
         connectedAtMs: Date.now(),
