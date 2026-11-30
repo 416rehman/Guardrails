@@ -4,17 +4,16 @@
 
 //! The one rule for "is an agent calling me": the parent chain is walked by
 //! `grdr_peer_os::lineage::chain_indicates_agent_or_untrusted`, the embedded catalogue names the
-//! agent executables and command-line markers, and an unreadable parent counts as untrusted. The
-//! CLI, the tray and the desktop all call [`caller_in_agent_lineage`].
+//! agent executables and command-line markers, and an unreadable parent or a chain that stops
+//! short of an OS root counts as untrusted. The CLI, the tray and the desktop all call
+//! [`caller_in_agent_lineage`].
 
 use grdr_peer_os::lineage::{
     AgentMarkers, chain_indicates_agent_or_untrusted, read_proc_cmdline_lower,
 };
-use grdr_peer_os::{OsPeerReader, ParentChainNode, PeerReader};
+use grdr_peer_os::{MAX_PARENT_CHAIN_DEPTH, OsPeerReader, ParentChain, PeerReader};
 
 use crate::catalogue::AgentCatalogue;
-
-const MAX_PARENT_CHAIN_DEPTH: usize = 256;
 
 /// True when `stem_lower` names an agent in the catalogue; true as well when the catalogue cannot
 /// be read, so a broken catalogue never lets a caller through.
@@ -82,9 +81,10 @@ impl AgentMarkers for EmbeddedCatalogueMarkers {
     }
 }
 
-/// True when the chain is empty, holds an agent, or has a parent that cannot be identified.
+/// True when the chain is empty, holds an agent, has a parent that cannot be identified, or
+/// stops short of an OS root.
 #[must_use]
-pub fn ancestor_chain_indicates_agent_or_untrusted(chain: &[ParentChainNode]) -> bool {
+pub fn ancestor_chain_indicates_agent_or_untrusted(chain: &ParentChain) -> bool {
     chain_indicates_agent_or_untrusted(chain, &EmbeddedCatalogueMarkers, read_proc_cmdline_lower)
 }
 
@@ -117,6 +117,7 @@ fn agent_env_marker_set() -> bool {
 #[cfg(test)]
 mod tests {
     use grdr_peer_os::lineage::CmdlineRead;
+    use grdr_peer_os::{ChainEnd, ParentChainNode};
 
     use super::*;
 
@@ -129,6 +130,17 @@ mod tests {
         }
     }
 
+    fn ending(nodes: &[ParentChainNode], end: ChainEnd) -> ParentChain {
+        ParentChain {
+            nodes: nodes.to_vec(),
+            end,
+        }
+    }
+
+    fn rooted(nodes: &[ParentChainNode]) -> ParentChain {
+        ending(nodes, ChainEnd::Root)
+    }
+
     #[test]
     fn the_catalogue_names_agent_executables() {
         assert!(is_agent_exe_stem_from_catalogue("claude"));
@@ -138,19 +150,18 @@ mod tests {
 
     #[test]
     fn an_empty_chain_or_an_unnamed_parent_is_untrusted() {
-        assert!(ancestor_chain_indicates_agent_or_untrusted(&[]));
-        assert!(ancestor_chain_indicates_agent_or_untrusted(&[node(
-            9999, None
-        )]));
-        assert!(ancestor_chain_indicates_agent_or_untrusted(&[node(
-            9999,
-            Some("/usr/bin/bash (deleted)")
-        )]));
+        assert!(ancestor_chain_indicates_agent_or_untrusted(&rooted(&[])));
+        assert!(ancestor_chain_indicates_agent_or_untrusted(&rooted(&[
+            node(9999, None)
+        ])));
+        assert!(ancestor_chain_indicates_agent_or_untrusted(&rooted(&[
+            node(9999, Some("/usr/bin/bash (deleted)"))
+        ])));
     }
 
     #[test]
     fn a_hosted_agent_is_found_by_its_command_line_and_an_unreadable_parent_is_untrusted() {
-        let chain = [node(4242, Some("/usr/bin/node"))];
+        let chain = rooted(&[node(4242, Some("/usr/bin/node"))]);
         assert!(chain_indicates_agent_or_untrusted(
             &chain,
             &EmbeddedCatalogueMarkers,
@@ -164,9 +175,21 @@ mod tests {
             |_| CmdlineRead::Unreadable
         ));
         assert!(!chain_indicates_agent_or_untrusted(
-            &[node(4243, Some("/usr/bin/bash"))],
+            &rooted(&[node(4243, Some("/usr/bin/bash"))]),
             &EmbeddedCatalogueMarkers,
             |_| CmdlineRead::Text("bash -lc ls".to_owned())
         ));
+    }
+
+    #[test]
+    fn a_chain_that_stops_short_of_an_os_root_is_untrusted() {
+        let bash = [node(4243, Some("/usr/bin/bash"))];
+        for end in [ChainEnd::ParentExited { ppid: 1200 }, ChainEnd::DepthLimit] {
+            assert!(chain_indicates_agent_or_untrusted(
+                &ending(&bash, end),
+                &EmbeddedCatalogueMarkers,
+                |_| CmdlineRead::Text("bash -lc ls".to_owned())
+            ));
+        }
     }
 }

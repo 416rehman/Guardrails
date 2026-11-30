@@ -13,7 +13,10 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::null_mut;
 
 #[cfg(windows)]
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, INVALID_HANDLE_VALUE,
+    STILL_ACTIVE,
+};
 #[cfg(windows)]
 use windows_sys::Win32::Security::TOKEN_QUERY;
 #[cfg(windows)]
@@ -24,7 +27,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 use windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW;
 #[cfg(windows)]
 use windows_sys::Win32::System::Threading::{
-    GetProcessId, GetProcessTimes, OpenProcess, OpenProcessToken,
+    GetExitCodeProcess, GetProcessId, GetProcessTimes, OpenProcess, OpenProcessToken,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 
@@ -73,10 +76,13 @@ pub(crate) fn read_windows_peer_observation(pid: u32) -> Result<PeerObservation,
 
     match open_limited_query(pid) {
         Ok(proc_owned) => {
-            let entry = snap_entry.ok_or_else(|| {
-                PeerError::Unverifiable(format!("pid {pid} absent from process snapshot"))
-            })?;
             let proc_raw = proc_owned.as_raw_handle() as HANDLE;
+            let Some(entry) = snap_entry else {
+                return Err(PeerError::ProcessExited(pid));
+            };
+            if held_process_exited(read_process_exit_code(proc_raw)?) {
+                return Err(PeerError::ProcessExited(pid));
+            }
             let actual_pid = read_process_id(proc_raw)?;
             if actual_pid != pid {
                 return Err(PeerError::PidReuse);
@@ -127,8 +133,26 @@ pub(crate) fn read_windows_peer_observation(pid: u32) -> Result<PeerObservation,
                 },
             )
         }
-        Err((_, err)) => Err(err),
+        Err((code, err)) => Err(open_failure_error(pid, code, snap_entry.is_some(), err)),
     }
+}
+
+/// `OpenProcess` reports a pid that names no process as `ERROR_INVALID_PARAMETER`; only a pid
+/// also missing from the snapshot is read as exited.
+#[cfg(windows)]
+fn open_failure_error(pid: u32, code: Option<u32>, in_snapshot: bool, err: PeerError) -> PeerError {
+    if code == Some(ERROR_INVALID_PARAMETER) && !in_snapshot {
+        PeerError::ProcessExited(pid)
+    } else {
+        err
+    }
+}
+
+/// Another process can hold an exited process's handle open, so `OpenProcess` still succeeds;
+/// a set exit code (or a pid missing from the snapshot) shows the process is gone.
+#[cfg(windows)]
+fn held_process_exited(exit_code: u32) -> bool {
+    u32::try_from(STILL_ACTIVE).ok() != Some(exit_code)
 }
 
 #[cfg(windows)]
@@ -344,6 +368,24 @@ pub(crate) fn read_process_id(proc_raw: HANDLE) -> Result<u32, PeerError> {
 }
 
 #[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "Win32 GetExitCodeProcess on held process handle"
+)]
+fn read_process_exit_code(proc_raw: HANDLE) -> Result<u32, PeerError> {
+    let mut exit_code = 0u32;
+    // SAFETY: `proc_raw` is a valid open process handle and `exit_code` is stack-local.
+    let ok = unsafe { GetExitCodeProcess(proc_raw, &raw mut exit_code) };
+    if ok == 0 {
+        return Err(PeerError::Unverifiable(format!(
+            "GetExitCodeProcess failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    Ok(exit_code)
+}
+
+#[cfg(windows)]
 #[allow(unsafe_code, reason = "Win32 GetProcessTimes on held process handle")]
 pub(crate) fn read_process_start_time_100ns(proc_raw: HANDLE) -> Result<u64, PeerError> {
     let zero = FILETIME {
@@ -410,4 +452,34 @@ fn read_optional_process_token(proc_raw: HANDLE) -> (String, Option<u32>) {
     let sid = read_token_user_sid(tok_raw).unwrap_or_default();
     let rid = read_token_integrity_rid(tok_raw).ok();
     (sid, rid)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_pid_missing_from_the_snapshot_reads_as_exited() {
+        let other = || PeerError::Unverifiable("open failed".to_owned());
+        assert_eq!(
+            open_failure_error(42, Some(ERROR_INVALID_PARAMETER), false, other()),
+            PeerError::ProcessExited(42)
+        );
+        assert_eq!(
+            open_failure_error(42, Some(ERROR_INVALID_PARAMETER), true, other()),
+            other()
+        );
+        assert_eq!(open_failure_error(42, None, false, other()), other());
+        assert_eq!(
+            open_failure_error(42, Some(ERROR_ACCESS_DENIED), false, other()),
+            other()
+        );
+    }
+
+    #[test]
+    fn a_held_handle_with_an_exit_code_reads_as_exited() {
+        assert!(!held_process_exited(259));
+        assert!(held_process_exited(0));
+        assert!(held_process_exited(1));
+    }
 }

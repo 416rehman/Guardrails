@@ -14,9 +14,9 @@ use grdr_peer_os::fs_open::{
     check_no_ancestor_symlinks, create_private_dir_all, open_nofollow_dir, verify_open_dir_trust,
 };
 use grdr_peer_os::lineage::{
-    AgentMarkers, chain_indicates_agent_or_untrusted, read_proc_cmdline_lower,
+    AgentMarkers, CmdlineRead, chain_indicates_agent_or_untrusted, read_proc_cmdline_lower,
 };
-use grdr_peer_os::{MAX_PARENT_CHAIN_DEPTH, OsPeerReader, PeerReader};
+use grdr_peer_os::{MAX_PARENT_CHAIN_DEPTH, OsPeerReader, ParentChain, PeerError, PeerReader};
 use grdr_store_local::fs_hardening::{is_symlink_or_reparse, redact_path_label};
 use grdr_wire::peer_auth::{Profile, VerifiedPeer};
 
@@ -423,11 +423,18 @@ pub(crate) fn caller_has_agent_ancestry(pid: Option<u32>) -> bool {
     let Some(pid) = pid else {
         return true;
     };
-    let reader = OsPeerReader;
-    match reader.read_parent_chain(pid, MAX_PARENT_CHAIN_DEPTH) {
-        Ok(chain) => {
-            chain_indicates_agent_or_untrusted(&chain, &CatalogueMarkers, read_proc_cmdline_lower)
-        }
+    chain_read_indicates_agent(
+        &OsPeerReader.read_parent_chain(pid, MAX_PARENT_CHAIN_DEPTH),
+        read_proc_cmdline_lower,
+    )
+}
+
+fn chain_read_indicates_agent<F>(read: &Result<ParentChain, PeerError>, read_cmdline: F) -> bool
+where
+    F: FnMut(u32) -> CmdlineRead,
+{
+    match read {
+        Ok(chain) => chain_indicates_agent_or_untrusted(chain, &CatalogueMarkers, read_cmdline),
         Err(_) => true,
     }
 }
@@ -440,6 +447,38 @@ mod tests {
     fn caller_has_agent_ancestry_fails_closed_on_missing_or_unverifiable_pid() {
         assert!(caller_has_agent_ancestry(None));
         assert!(caller_has_agent_ancestry(Some(u32::MAX - 1)));
+    }
+
+    #[test]
+    fn chains_that_stop_short_of_a_root_count_as_agent_ancestry() {
+        use grdr_peer_os::{ChainEnd, ParentChainNode};
+
+        let nodes = vec![ParentChainNode {
+            pid: 4242,
+            ppid: 0,
+            exe_path: Some("/usr/bin/bash".to_owned()),
+            started_at_ticks: 100,
+        }];
+        let ending = |end| {
+            Ok(ParentChain {
+                nodes: nodes.clone(),
+                end,
+            })
+        };
+        let bash = |_| CmdlineRead::Text("bash".to_owned());
+        assert!(!chain_read_indicates_agent(&ending(ChainEnd::Root), bash));
+        assert!(chain_read_indicates_agent(
+            &ending(ChainEnd::ParentExited { ppid: 1200 }),
+            bash
+        ));
+        assert!(chain_read_indicates_agent(
+            &ending(ChainEnd::DepthLimit),
+            bash
+        ));
+        assert!(chain_read_indicates_agent(
+            &Err(PeerError::ProcessExited(4242)),
+            bash
+        ));
     }
 
     #[test]
