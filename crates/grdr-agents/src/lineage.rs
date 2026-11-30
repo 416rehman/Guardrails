@@ -4,8 +4,9 @@
 
 //! The one rule for "is an agent calling me": the parent chain is walked by
 //! `grdr_peer_os::lineage`, the embedded catalogue names the agent executables and command-line
-//! markers, and an unreadable parent counts as untrusted. The CLI, the tray and the desktop all
-//! ask [`caller_lineage_finding`]; the CLI also hands it the programs that run scripts.
+//! markers, and an unreadable parent or a chain that stops short of an OS root counts as untrusted.
+//! The CLI, the tray and the desktop all ask [`caller_lineage_finding`]; the CLI also hands it the
+//! programs that run scripts.
 
 use std::time::Duration;
 
@@ -13,11 +14,9 @@ use grdr_peer_os::lineage::{
     AgentMarkers, CmdlineRead, LineageFinding, chain_indicates_agent_or_untrusted, walk_finding,
 };
 use grdr_peer_os::lineage_probe::cmdline_reader;
-use grdr_peer_os::{OsPeerReader, ParentChainNode, PeerReader, ProcessKey};
+use grdr_peer_os::{MAX_PARENT_CHAIN_DEPTH, OsPeerReader, ParentChain, PeerReader, ProcessKey};
 
 use crate::catalogue::AgentCatalogue;
-
-const MAX_PARENT_CHAIN_DEPTH: usize = 256;
 
 /// True when `stem_lower` names an agent in the catalogue; true as well when the catalogue cannot
 /// be read, so a broken catalogue never lets a caller through.
@@ -105,9 +104,10 @@ impl AgentMarkers for EmbeddedCatalogueMarkers {
     }
 }
 
-/// True when the chain is empty, holds an agent, or has a parent that cannot be identified.
+/// True when the chain is empty, holds an agent, has a parent that cannot be identified, or
+/// stops short of an OS root.
 #[must_use]
-pub fn ancestor_chain_indicates_agent_or_untrusted(chain: &[ParentChainNode]) -> bool {
+pub fn ancestor_chain_indicates_agent_or_untrusted(chain: &ParentChain) -> bool {
     chain_indicates_agent_or_untrusted(
         chain,
         &EmbeddedCatalogueMarkers::default(),
@@ -141,6 +141,7 @@ pub fn caller_lineage_finding(is_interpreter: fn(&str) -> bool) -> Option<Lineag
         .as_ref()
         .map(|chain| {
             chain
+                .nodes
                 .iter()
                 .filter(|node| node.pid != own)
                 .map(|node| ProcessKey {
@@ -188,7 +189,7 @@ fn without_own_arguments(
 
 #[cfg(test)]
 mod tests {
-    use grdr_peer_os::TrustBasis;
+    use grdr_peer_os::{ChainEnd, ParentChainNode, TrustBasis};
 
     use super::*;
 
@@ -209,6 +210,17 @@ mod tests {
         }
     }
 
+    fn ending(nodes: &[ParentChainNode], end: ChainEnd) -> ParentChain {
+        ParentChain {
+            nodes: nodes.to_vec(),
+            end,
+        }
+    }
+
+    fn rooted(nodes: &[ParentChainNode]) -> ParentChain {
+        ending(nodes, ChainEnd::Root)
+    }
+
     fn markers() -> EmbeddedCatalogueMarkers {
         EmbeddedCatalogueMarkers::default()
     }
@@ -222,19 +234,18 @@ mod tests {
 
     #[test]
     fn an_empty_chain_or_an_unnamed_parent_is_untrusted() {
-        assert!(ancestor_chain_indicates_agent_or_untrusted(&[]));
-        assert!(ancestor_chain_indicates_agent_or_untrusted(&[node(
-            9999, None
-        )]));
-        assert!(ancestor_chain_indicates_agent_or_untrusted(&[node(
-            9999,
-            Some("/usr/bin/bash (deleted)")
-        )]));
+        assert!(ancestor_chain_indicates_agent_or_untrusted(&rooted(&[])));
+        assert!(ancestor_chain_indicates_agent_or_untrusted(&rooted(&[
+            node(9999, None)
+        ])));
+        assert!(ancestor_chain_indicates_agent_or_untrusted(&rooted(&[
+            node(9999, Some("/usr/bin/bash (deleted)"))
+        ])));
     }
 
     #[test]
     fn a_hosted_agent_is_found_by_its_command_line_and_an_unreadable_parent_is_untrusted() {
-        let chain = [node(4242, Some("/usr/bin/node"))];
+        let chain = rooted(&[node(4242, Some("/usr/bin/node"))]);
         assert!(chain_indicates_agent_or_untrusted(
             &chain,
             &markers(),
@@ -248,7 +259,7 @@ mod tests {
             |_| CmdlineRead::Unreadable
         ));
         assert!(!chain_indicates_agent_or_untrusted(
-            &[node(4243, Some("/usr/bin/bash"))],
+            &rooted(&[node(4243, Some("/usr/bin/bash"))]),
             &markers(),
             |_| CmdlineRead::Text("bash -lc ls".to_owned())
         ));
@@ -256,10 +267,10 @@ mod tests {
 
     #[test]
     fn the_callers_own_arguments_are_not_matched_but_its_ancestors_are() {
-        let chain = [
+        let chain = rooted(&[
             node(10, Some("/usr/bin/grdr")),
             node(11, Some("/usr/bin/bash")),
-        ];
+        ]);
         let typed = |pid: u32| match pid {
             10 => CmdlineRead::Argv(vec![
                 "grdr".into(),
@@ -297,19 +308,19 @@ mod tests {
         let shell = node(4300, Some("/usr/bin/bash"));
         let shell_line = |_: u32| CmdlineRead::Argv(vec!["bash".into()]);
         assert!(!chain_indicates_agent_or_untrusted(
-            &[shell.clone(), system.clone()],
+            &rooted(&[shell.clone(), system.clone()]),
             &markers(),
             shell_line
         ));
         let agent = node(800, Some("/opt/claude/claude"));
         assert!(chain_indicates_agent_or_untrusted(
-            &[shell.clone(), system, agent],
+            &rooted(&[shell.clone(), system, agent]),
             &markers(),
             shell_line
         ));
         let same_user = node(900, None);
         assert!(chain_indicates_agent_or_untrusted(
-            &[shell, same_user],
+            &rooted(&[shell, same_user]),
             &markers(),
             shell_line
         ));
@@ -317,7 +328,7 @@ mod tests {
 
     #[test]
     fn the_interpreter_list_the_caller_supplies_is_used() {
-        let host = [node(4242, Some("/usr/bin/node"))];
+        let host = rooted(&[node(4242, Some("/usr/bin/node"))]);
         let script = |_: u32| CmdlineRead::Argv(vec!["node".into(), "/home/dev/bin/aider".into()]);
         assert!(!chain_indicates_agent_or_untrusted(
             &host,
@@ -328,5 +339,17 @@ mod tests {
         assert!(chain_indicates_agent_or_untrusted(
             &host, &with_node, script
         ));
+    }
+
+    #[test]
+    fn a_chain_that_stops_short_of_an_os_root_is_untrusted() {
+        let bash = [node(4243, Some("/usr/bin/bash"))];
+        for end in [ChainEnd::ParentExited { ppid: 1200 }, ChainEnd::DepthLimit] {
+            assert!(chain_indicates_agent_or_untrusted(
+                &ending(&bash, end),
+                &markers(),
+                |_| CmdlineRead::Text("bash -lc ls".to_owned())
+            ));
+        }
     }
 }

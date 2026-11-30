@@ -3,7 +3,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 //! The one agent-lineage rule (D-31, 23-24): a caller whose parent chain holds an agent, an
-//! unidentifiable process, an unreadable command line or a tree that stopped before its root is
+//! unidentifiable process, an unreadable command line, or a tree that stops short of an OS root is
 //! treated as agent-controlled. A process only a more privileged account could own (`root`,
 //! `SYSTEM`, a service) cannot be opened and is not distrusted for that; the walk goes on past it.
 //! The daemon, the CLI and tests all call [`chain_indicates_agent_or_untrusted`]; each supplies only
@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use crate::{ParentChainNode, TrustBasis};
+use crate::{ChainEnd, ParentChain, ParentChainNode, TrustBasis};
 
 /// Highest pid that is the OS root (init and the kernel thread parent) on Unix hosts.
 pub const UNIX_OS_ROOT_PID_MAX: u32 = 2;
@@ -121,10 +121,12 @@ pub enum LineageFinding {
     UnreadableCommandLine { pid: u32, image: String },
 }
 
-/// True when the chain is empty, holds an agent, or cannot be fully identified.
+/// True when the chain is empty, holds an agent, or cannot be fully identified. A chain whose
+/// walk ended at an exited ancestor or the depth limit is unattributed: the missing ancestors
+/// may have been an agent that launched the caller through a short-lived intermediary.
 #[must_use]
 pub fn chain_indicates_agent_or_untrusted<M, F>(
-    chain: &[ParentChainNode],
+    chain: &ParentChain,
     markers: &M,
     read_cmdline: F,
 ) -> bool
@@ -138,6 +140,28 @@ where
 /// The first reason the chain is not trusted, if there is one.
 #[must_use]
 pub fn chain_finding<M, F>(
+    chain: &ParentChain,
+    markers: &M,
+    read_cmdline: F,
+) -> Option<LineageFinding>
+where
+    M: AgentMarkers + ?Sized,
+    F: FnMut(u32) -> CmdlineRead,
+{
+    nodes_finding(&chain.nodes, markers, read_cmdline).or_else(|| {
+        (!chain.reaches_root()).then(|| LineageFinding::WalkStopped(stopped_reason(chain.end)))
+    })
+}
+
+fn stopped_reason(end: ChainEnd) -> String {
+    match end {
+        ChainEnd::Root => "the walk reached its root".to_owned(),
+        ChainEnd::ParentExited { ppid } => format!("parent process {ppid} has exited"),
+        ChainEnd::DepthLimit => "the walk reached its depth limit".to_owned(),
+    }
+}
+
+fn nodes_finding<M, F>(
     chain: &[ParentChainNode],
     markers: &M,
     mut read_cmdline: F,
@@ -284,7 +308,7 @@ pub fn split_command_line(line: &str) -> Vec<String> {
 /// reused pid) cannot be trusted: it counts as agent-controlled.
 #[must_use]
 pub fn walk_finding<M, F>(
-    walk: Result<Vec<ParentChainNode>, crate::PeerError>,
+    walk: Result<ParentChain, crate::PeerError>,
     markers: &M,
     read_cmdline: F,
 ) -> Option<LineageFinding>
@@ -301,6 +325,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ChainEnd;
 
     struct Markers;
 
@@ -340,8 +365,15 @@ mod tests {
         }
     }
 
+    fn rooted(nodes: &[ParentChainNode]) -> ParentChain {
+        ParentChain {
+            nodes: nodes.to_vec(),
+            end: ChainEnd::Root,
+        }
+    }
+
     fn walk_chain(chain: &[ParentChainNode], cmdlines: &[(u32, CmdlineRead)]) -> bool {
-        chain_indicates_agent_or_untrusted(chain, &Markers, |pid| {
+        chain_indicates_agent_or_untrusted(&rooted(chain), &Markers, |pid| {
             cmdlines
                 .iter()
                 .find(|(p, _)| *p == pid)
@@ -349,8 +381,29 @@ mod tests {
         })
     }
 
-    fn untrusted(chain: &[ParentChainNode], cmdline: CmdlineRead) -> bool {
-        chain_indicates_agent_or_untrusted(chain, &Markers, |_| cmdline.clone())
+    fn untrusted_ending(nodes: &[ParentChainNode], end: ChainEnd, cmdline: CmdlineRead) -> bool {
+        let chain = ParentChain {
+            nodes: nodes.to_vec(),
+            end,
+        };
+        chain_indicates_agent_or_untrusted(&chain, &Markers, |_| cmdline.clone())
+    }
+
+    fn untrusted(nodes: &[ParentChainNode], cmdline: CmdlineRead) -> bool {
+        untrusted_ending(nodes, ChainEnd::Root, cmdline)
+    }
+
+    #[test]
+    fn chains_that_stop_short_of_a_root_are_untrusted() {
+        let clean = [node(4242, Some("/usr/bin/bash"))];
+        let bash = || CmdlineRead::Text("bash".into());
+        assert!(!untrusted_ending(&clean, ChainEnd::Root, bash()));
+        assert!(untrusted_ending(
+            &clean,
+            ChainEnd::ParentExited { ppid: 1200 },
+            bash()
+        ));
+        assert!(untrusted_ending(&clean, ChainEnd::DepthLimit, bash()));
     }
 
     #[test]
@@ -472,13 +525,13 @@ mod tests {
 
     #[test]
     fn an_early_stopped_walk_is_untrusted() {
-        let stopped: Result<Vec<ParentChainNode>, crate::PeerError> =
+        let stopped: Result<ParentChain, crate::PeerError> =
             Err(crate::PeerError::Unverifiable("parent exited".into()));
         assert!(matches!(
             walk_finding(stopped, &Markers, |_| CmdlineRead::Unsupported),
             Some(LineageFinding::WalkStopped(_))
         ));
-        let complete = Ok(vec![node(4243, Some("/usr/bin/bash"))]);
+        let complete = Ok(rooted(&[node(4243, Some("/usr/bin/bash"))]));
         assert_eq!(
             walk_finding(complete, &Markers, |_| CmdlineRead::Unsupported),
             None
@@ -625,7 +678,7 @@ mod tests {
     #[test]
     fn a_refusal_for_an_unreadable_command_line_names_the_image() {
         let read = |_: u32| CmdlineRead::Unreadable;
-        let finding = chain_finding(&[node(8, Some("/usr/bin/sh"))], &Markers, read)
+        let finding = chain_finding(&rooted(&[node(8, Some("/usr/bin/sh"))]), &Markers, read)
             .expect("refused")
             .to_string();
         assert!(finding.contains("process 8 (/usr/bin/sh)"), "{finding}");
@@ -635,26 +688,30 @@ mod tests {
     fn a_refusal_names_the_process_and_the_reason() {
         let read = |_: u32| CmdlineRead::Unreadable;
         assert_eq!(
-            chain_finding(&[node(7, None)], &Markers, read),
+            chain_finding(&rooted(&[node(7, None)]), &Markers, read),
             Some(LineageFinding::UnidentifiedProcess { pid: 7 })
         );
         assert_eq!(
-            chain_finding(&[node(8, Some("/usr/bin/sh"))], &Markers, read),
+            chain_finding(&rooted(&[node(8, Some("/usr/bin/sh"))]), &Markers, read),
             Some(LineageFinding::UnreadableCommandLine {
                 pid: 8,
                 image: "/usr/bin/sh".into()
             })
         );
         assert_eq!(
-            chain_finding(&[node(9, Some("/opt/claude"))], &Markers, read),
+            chain_finding(&rooted(&[node(9, Some("/opt/claude"))]), &Markers, read),
             Some(LineageFinding::Agent { pid: 9 })
         );
         assert_eq!(
-            chain_finding(&[node(10, Some("/usr/bin/sh (deleted)"))], &Markers, read),
+            chain_finding(
+                &rooted(&[node(10, Some("/usr/bin/sh (deleted)"))]),
+                &Markers,
+                read
+            ),
             Some(LineageFinding::ReplacedExecutable { pid: 10 })
         );
         assert_eq!(
-            chain_finding(&[], &Markers, read),
+            chain_finding(&rooted(&[]), &Markers, read),
             Some(LineageFinding::EmptyChain)
         );
     }
