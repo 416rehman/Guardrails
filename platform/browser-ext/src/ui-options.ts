@@ -96,7 +96,9 @@ function renderOptions(
 
   const hostMeta =
     snapshot.nativeStatus.kind === "connected"
-      ? `Protocol v${snapshot.nativeStatus.protocolVersion} / Host ${snapshot.nativeStatus.hostVersion}`
+      ? snapshot.nativeStatus.hostVersion === null
+        ? `Protocol v${snapshot.nativeStatus.protocolVersion}`
+        : `Protocol v${snapshot.nativeStatus.protocolVersion} / Host ${snapshot.nativeStatus.hostVersion}`
       : snapshot.nativeStatus.kind === "degraded"
         ? `${snapshot.nativeStatus.errorCode}: ${snapshot.nativeStatus.message}`
         : "Connecting";

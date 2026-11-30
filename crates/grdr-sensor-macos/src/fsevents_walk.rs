@@ -11,8 +11,6 @@ use std::path::{Path, PathBuf};
 #[cfg(not(unix))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::macos_probes::MAX_QUEUED_EVENTS;
-
 /// `Incomplete` means something could not be read, so its contents are unknown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScanStatus {
@@ -137,7 +135,12 @@ impl DirStamp {
 /// Walks `start` (a fresh root, or the `resume` of an earlier scan of `root`), reading at most
 /// `room` entries, folders included. Iterative, with one directory handle open at a time.
 /// A directory that cannot be read is reported as a path itself.
-pub(crate) fn scan_tree(root: &Path, start: Vec<Resume>, room: usize) -> DirectoryScan {
+pub(crate) fn scan_tree(
+    root: &Path,
+    start: Vec<Resume>,
+    room: usize,
+    max_queued_events: usize,
+) -> DirectoryScan {
     let mut files = Vec::new();
     let mut frontier = start;
     let mut used = 0_usize;
@@ -150,7 +153,7 @@ pub(crate) fn scan_tree(root: &Path, start: Vec<Resume>, room: usize) -> Directo
             frontier.push(resume);
             break;
         }
-        let child_room = MAX_QUEUED_EVENTS.saturating_sub(frontier.len()).max(1);
+        let child_room = max_queued_events.saturating_sub(frontier.len()).max(1);
         match list_directory(&resume, remaining, child_room) {
             Ok(listing) => {
                 used = used.saturating_add(listing.consumed);
@@ -254,6 +257,7 @@ fn is_vanished(err: &io::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::brand::MacOsLimitsSnapshot;
     use std::collections::BTreeSet;
 
     struct Scratch(PathBuf);
@@ -274,8 +278,14 @@ mod tests {
         }
     }
 
+    fn max_queued_events() -> usize {
+        MacOsLimitsSnapshot::try_embedded()
+            .expect("schema limits")
+            .max_queued_events
+    }
+
     fn scan(root: &Path, room: usize) -> DirectoryScan {
-        scan_tree(root, vec![Resume::start(root)], room)
+        scan_tree(root, vec![Resume::start(root)], room, max_queued_events())
     }
 
     fn write_files(dir: &Path, count: usize) -> BTreeSet<PathBuf> {
@@ -299,7 +309,7 @@ mod tests {
         let leaf = deepest.join("leaf.md");
         fs::write(&leaf, b"x").expect("write leaf");
 
-        let walked = scan(&scratch.0, MAX_QUEUED_EVENTS);
+        let walked = scan(&scratch.0, max_queued_events());
         assert_eq!(walked.status, ScanStatus::Complete);
         assert_eq!(walked.files, vec![leaf]);
         assert!(walked.resume.is_empty());
@@ -319,13 +329,13 @@ mod tests {
             remaining.remove(read);
         }
         let mut reported: BTreeSet<PathBuf> = BTreeSet::new();
-        let mut next = scan_tree(&scratch.0, first.resume, 10);
+        let mut next = scan_tree(&scratch.0, first.resume, 10, max_queued_events());
         loop {
             reported.extend(next.files);
             if next.resume.is_empty() {
                 break;
             }
-            next = scan_tree(&scratch.0, next.resume, 10);
+            next = scan_tree(&scratch.0, next.resume, 10, max_queued_events());
         }
         assert_eq!(reported, remaining);
     }
@@ -342,7 +352,7 @@ mod tests {
         for cursor in &mut resume {
             cursor.stamp = DirStamp::current(&cursor.dir).expect("stat directory");
         }
-        let next = scan_tree(&scratch.0, resume, 100);
+        let next = scan_tree(&scratch.0, resume, 100, max_queued_events());
         assert!(!next.dirty);
         let unread: BTreeSet<PathBuf> = every
             .difference(&first.files.iter().cloned().collect())
@@ -359,7 +369,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(50));
         fs::write(scratch.0.join("zz-new.md"), b"x").expect("add an entry");
 
-        let next = scan_tree(&scratch.0, first.resume, 10);
+        let next = scan_tree(&scratch.0, first.resume, 10, max_queued_events());
         assert!(next.dirty);
         assert!(!next.files.is_empty());
     }
@@ -368,7 +378,7 @@ mod tests {
     fn a_tree_within_the_bound_is_complete() {
         let scratch = Scratch::new("within");
         let every = write_files(&scratch.0, 5);
-        let walked = scan(&scratch.0, MAX_QUEUED_EVENTS);
+        let walked = scan(&scratch.0, max_queued_events());
         assert_eq!(walked.status, ScanStatus::Complete);
         assert_eq!(walked.files.into_iter().collect::<BTreeSet<_>>(), every);
     }

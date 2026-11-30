@@ -25,22 +25,30 @@ IT teams who deploy it to managed browsers (Chrome, Edge and Firefox), and contr
 | `wasm-core/` | The Rust source of the WebAssembly module |
 | `data/` | The destination, detector and provider catalogues |
 | `manifests/` | The managed settings schema |
-| `mdm/` | Templates for rolling it out with device management; see [`mdm/README.md`](mdm/README.md) |
-| `scripts/build.mjs` | Builds the three browser packages into `dist/` |
+| `mdm/` | The renderer of the device management templates; see [`mdm/README.md`](mdm/README.md) |
+| `package.json` | The `@grdr/browser-ext` package of the web workspace: its scripts, build tools and the extension version |
+| `scripts/build.mjs` | Builds the three browser packages and the device management templates into `dist/` |
+| `scripts/load-check.mjs` | Loads the built Chrome package in Chromium and checks that it starts |
 | `tests/` | Tests |
 
 ## Use it
 
-The build needs the web workspace's packages (esbuild) and a Rust target for WebAssembly:
+The extension is the `@grdr/browser-ext` package of the web workspace. Run the steps in this order: the build bundles the WebAssembly module, and the tests read `dist/`.
 
 ```sh
 pnpm --dir web install --frozen-lockfile
-cargo build --manifest-path platform/browser-ext/wasm-core/Cargo.toml --release --target wasm32-unknown-unknown
-node platform/browser-ext/scripts/build.mjs
-node --test platform/browser-ext/tests/browser-ext.test.mjs
+pnpm --dir web --filter @grdr/browser-ext run build:wasm
+pnpm --dir web --filter @grdr/browser-ext run build
+pnpm --dir web --filter @grdr/browser-ext run test
+pnpm --dir web --filter @grdr/browser-ext run test:load
+pnpm --dir web --filter @grdr/browser-ext run lint:firefox
 ```
 
-The build writes one folder per browser (`chrome`, `edge`, `firefox`) under `platform/browser-ext/dist/`.
+The build writes one folder per browser (`chrome`, `edge`, `firefox`) and the device management templates (`mdm`) under `platform/browser-ext/dist/`. It reads the WebAssembly module from `CARGO_TARGET_DIR` when that is set. `test:load` needs Playwright's Chromium (`pnpm --dir web --filter @grdr/browser-ext exec playwright install chromium`).
+
+The extension version is the `version` of `package.json`; the build writes it into each manifest and the update and install links of the templates.
+
+The `browser-ext` workflow runs all of these on every pull request that changes the extension.
 
 ## Limits
 

@@ -267,6 +267,12 @@ cri_annotations_max = 128
 trampoline_cap = 36
 trampoline_slots_enforce = 10
 
+[endpoint.macos_sensor]
+max_queued_events = 8192
+max_callback_batch = 4096
+fsevents_latency_ms = 50
+max_pending_handoff_paths = 256
+
 [endpoint.windows_sensor]
 etw_buffer_size_kb = 64
 etw_min_buffers = 4
