@@ -385,7 +385,7 @@ impl AppState {
                 return Err(CodedError::new(
                     CODE_INVALID_INPUT,
                     "Downgrading privacy mode from works-council pseudonymous to named requires step-up authorization.",
-                    "Confirm step-up verification with a valid X-Grdr-Step-Up credential before switching to named mode.",
+                    "Send a step-up proof signed with your registered approval key before switching to named mode.",
                 ));
             }
             guard.privacy.identity_mode = mode;

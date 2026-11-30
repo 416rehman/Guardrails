@@ -7,7 +7,7 @@ schema = "grdr.unsafe-register.v1"
 crate = "grdr-fastpath-ffi"
 file = "crates/grdr-fastpath-ffi/src/lib.rs"
 symbol = "read_utf8_arg"
-lines = "64-78"
+lines = "83-97"
 invariant = "Null pointer, zero length, and MAX_FASTPATH_STR_BYTES upper bound are checked before calling slice::from_raw_parts."
 owner = "core"
 verification = ["cargo test -p grdr-fastpath-ffi", "miri", "asan"]
@@ -16,7 +16,7 @@ verification = ["cargo test -p grdr-fastpath-ffi", "miri", "asan"]
 crate = "grdr-fastpath-ffi"
 file = "crates/grdr-fastpath-ffi/src/lib.rs"
 symbol = "grdr_fastpath_eval_rules"
-lines = "86-172"
+lines = "129-265"
 invariant = "Caller passes valid writable output pointers and bounded rule slices; rules_len <= MAX_FASTPATH_RULES is enforced before slice construction."
 owner = "core"
 verification = ["cargo test -p grdr-fastpath-ffi", "kani", "asan"]
@@ -25,7 +25,7 @@ verification = ["cargo test -p grdr-fastpath-ffi", "kani", "asan"]
 crate = "grdr-ffi"
 file = "crates/grdr-ffi/src/lib.rs"
 symbol = "grdr_ffi_eval_json"
-lines = "80-99"
+lines = "218-240"
 invariant = "Null pointer, zero length, and MAX_FFI_JSON_BYTES are checked before slice::from_raw_parts; UTF-8 validity is checked without panic."
 owner = "core"
 verification = ["cargo test -p grdr-ffi", "miri", "asan"]
@@ -34,7 +34,7 @@ verification = ["cargo test -p grdr-ffi", "miri", "asan"]
 crate = "grdr-ffi"
 file = "crates/grdr-ffi/src/lib.rs"
 symbol = "grdr_ffi_essentials_pack_json"
-lines = "104-109"
+lines = "245-253"
 invariant = "Unique exported C ABI symbol name across workspace; zero raw pointer dereferences."
 owner = "core"
 verification = ["cargo test -p grdr-ffi"]
@@ -43,7 +43,7 @@ verification = ["cargo test -p grdr-ffi"]
 crate = "grdr-ffi"
 file = "crates/grdr-ffi/src/lib.rs"
 symbol = "grdr_ffi_free_string"
-lines = "115-123"
+lines = "259-269"
 invariant = "Null pointer returns immediately; non-null pointers originate from CString::into_raw within grdr-ffi."
 owner = "core"
 verification = ["cargo test -p grdr-ffi", "miri", "asan"]
@@ -340,7 +340,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/unix_peer.rs"
 symbol = "read_platform_unix_peer"
-lines = "60-198, 200-300, 422-448"
+lines = "60-198, 200-300, 425-451"
 invariant = "Verifies getsockopt ucred size and rejects u32::MAX; binds pidfd after reading /proc/<pid>/stat and /proc/<pid>/status Uid/Gid; converts USER_HZ via sysconf(_SC_CLK_TCK); on macOS requires LOCAL_PEERTOKEN + egid/pidversion check without pid=0 fallback; generic Unix fallback passes stack uid_t/gid_t pointers to POSIX getpeereid without pointer arithmetic."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -619,7 +619,7 @@ verification = ["cargo test -p grdr-os-service"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/unix_peer.rs"
 symbol = "read_macos_peer_observation"
-lines = "302-380"
+lines = "302-383"
 invariant = "Zero-initializes stack libc::proc_bsdinfo POD struct, checks proc_pidinfo(PROC_PIDTBSDINFO) byte count matches size_of::<proc_bsdinfo>() before field access, and treats EPERM on launchd pid 1 as root boundary."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -628,7 +628,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/unix_peer.rs"
 symbol = "query_macos_proc_path"
-lines = "396-420"
+lines = "399-423"
 invariant = "Passes zeroed buffer of PROC_PIDPATHINFO_MAXSIZE to proc_pidpath, validates positive bounded return length, and stops at first NUL byte."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -637,7 +637,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_proc.rs"
 symbol = "windows_system_directory"
-lines = "235-247"
+lines = "295-307"
 invariant = "Calls GetWindowsDirectoryW with exact stack UTF-16 buffer capacity and validates returned length < buf.len()."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -646,7 +646,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_proc.rs"
 symbol = "snapshot_process_map"
-lines = "261-310"
+lines = "321-370"
 invariant = "Wraps CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS) handle in ScopedWinHandle, initializes PROCESSENTRY32W::dwSize to struct byte size, and bounds iteration to 65536 entries."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -655,7 +655,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_proc.rs"
 symbol = "open_limited_query"
-lines = "312-330"
+lines = "372-390"
 invariant = "Calls OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) and validates non-null and non-INVALID_HANDLE_VALUE before wrapping in OwnedHandle."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -664,7 +664,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_proc.rs"
 symbol = "read_process_id"
-lines = "332-344"
+lines = "392-404"
 invariant = "Calls GetProcessId on an owned open Win32 process handle and rejects zero PID."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -672,8 +672,17 @@ verification = ["cargo test -p grdr-peer-os"]
 [[entry]]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_proc.rs"
+symbol = "read_process_exit_code"
+lines = "406-422"
+invariant = "Calls GetExitCodeProcess on a held process handle with a stack-local u32 out pointer and checks the return status."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_proc.rs"
 symbol = "read_process_start_time_100ns"
-lines = "346-368"
+lines = "424-446"
 invariant = "Calls GetProcessTimes with stack-local FILETIME structs on a held process handle."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -682,7 +691,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_proc.rs"
 symbol = "query_process_image_path"
-lines = "370-394"
+lines = "448-472"
 invariant = "Calls QueryFullProcessImageNameW with bounded 1024-unit stack UTF-16 buffer and checks return status and 1..=len bounds."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -691,7 +700,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_proc.rs"
 symbol = "read_optional_process_token"
-lines = "396-413"
+lines = "474-491"
 invariant = "Opens process token with TOKEN_QUERY on open process handle, wraps non-null token in ScopedWinHandle, and handles ACCESS_DENIED gracefully."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2320,8 +2329,8 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_sys.rs"
 symbol = "<top-level>"
-lines = "59-71, 73-81"
-invariant = "Extern system ABI declarations match Win32 ntdll NtQuerySystemInformation and kernel32 ProcessIdToSessionId/QueryDosDeviceW signatures."
+lines = "69-81"
+invariant = "Extern system ABI declarations match the Win32 ntdll NtQuerySystemInformation signature."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
 
@@ -2346,26 +2355,8 @@ verification = ["cargo test -p grdr-peer-os"]
 [[entry]]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_sys.rs"
-symbol = "query_dos_device"
-lines = "125-140"
-invariant = "Passes NUL-terminated UTF-16 drive prefix and bounded stack output slice to QueryDosDeviceW."
-owner = "endpoint"
-verification = ["cargo test -p grdr-peer-os"]
-
-[[entry]]
-crate = "grdr-peer-os"
-file = "crates/grdr-peer-os/src/win_tcb_sys.rs"
-symbol = "query_process_session_id"
-lines = "142-157"
-invariant = "Writes output session ID to initialized stack u32 and checks non-zero return."
-owner = "endpoint"
-verification = ["cargo test -p grdr-peer-os"]
-
-[[entry]]
-crate = "grdr-peer-os"
-file = "crates/grdr-peer-os/src/win_tcb_sys.rs"
 symbol = "query_kernel_process_image_path"
-lines = "159-214"
+lines = "125-180"
 invariant = "Bounds UNICODE_STRING buffer allocation to MAX_NT_PATH_BYTES and clamps returned code units before UTF-16 decode."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2373,8 +2364,8 @@ verification = ["cargo test -p grdr-peer-os"]
 [[entry]]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_sys.rs"
-symbol = "kernel_process_create_time_100ns"
-lines = "216-293"
+symbol = "kernel_process"
+lines = "186-269"
 invariant = "Validates buffer size and entry bounds against ret_len before unaligned read of SystemProcessInfoPrefix."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2383,7 +2374,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_sys.rs"
 symbol = "scm_pid_hosts_active_service"
-lines = "295-376"
+lines = "271-352"
 invariant = "Probes required EnumServicesStatusExW byte count, allocates bounded buffer, and bounds pointer offset arithmetic before unaligned read."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2392,7 +2383,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_trust.rs"
 symbol = "<top-level>"
-lines = "128-144, 146-185"
+lines = "142-158, 160-199"
 invariant = "Extern system ABI declarations match Win32 kernel32 open-handle file attribute/final-path queries and wintrust.dll WinVerifyTrust/CryptCATAdmin signatures."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2401,7 +2392,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_trust.rs"
 symbol = "CatAdminGuard::drop"
-lines = "188-196"
+lines = "202-210"
 invariant = "Releases non-zero HCATADMIN handle obtained from CryptCATAdminAcquireContext2 exactly once."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2410,7 +2401,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_trust.rs"
 symbol = "CatContextGuard::drop"
-lines = "200-208"
+lines = "214-222"
 invariant = "Releases non-zero HCATINFO handle paired with open HCATADMIN when not already transferred to CryptCATAdminEnumCatalogFromHash."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2419,7 +2410,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_trust.rs"
 symbol = "WvtStateGuard::drop"
-lines = "212-229"
+lines = "226-243"
 invariant = "Closes active WinVerifyTrust state handle via WTD_STATEACTION_CLOSE when present."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2428,7 +2419,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_trust.rs"
 symbol = "verify_open_handle_not_reparse"
-lines = "257-306"
+lines = "334-391"
 invariant = "Calls GetFileInformationByHandle and GetFinalPathNameByHandleW on open File HANDLE with stack-allocated POD and 1024-WCHAR buffer."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2437,7 +2428,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_trust.rs"
 symbol = "verify_disk_binary_trusted"
-lines = "308-371"
+lines = "403-466"
 invariant = "Opens file with FILE_FLAG_OPEN_REPARSE_POINT, checks open handle attributes, invokes WinVerifyTrust with whole-chain revocation and signer check before closing state guard."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2446,7 +2437,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_trust.rs"
 symbol = "verify_catalog_signature"
-lines = "373-489"
+lines = "468-584"
 invariant = "Guards HCATADMIN, single transferring HCATINFO across enum loop, and WinVerifyTrust state via RAII guards; bounds hash buffer length <= 64 bytes and checks Microsoft OS signer."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -3142,4 +3133,103 @@ symbol = "user_locale_name"
 lines = "111-123"
 invariant = "Writes only into a stack UTF-16 buffer of exact capacity passed as the length; the returned length is range-checked before slicing."
 owner = "core"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-fastpath-ffi"
+file = "crates/grdr-fastpath-ffi/src/lib.rs"
+symbol = "grdr_fastpath_assess_host_profile"
+lines = "271-292"
+invariant = "Null pointer and alignment are checked, then only the leading struct_size field is read and must equal size_of::<GrdrFpHostProfileC>() before the whole struct is copied."
+owner = "core"
+verification = ["cargo test -p grdr-fastpath-ffi", "asan"]
+
+[[entry]]
+crate = "grdr-wasm"
+file = "crates/grdr-wasm/src/abi.rs"
+symbol = "grdr_alloc"
+lines = "71-89"
+invariant = "Allocates bounded 1..=MAX_WASM_ABI_BYTES zeroed buffer inside catch_unwind and records pointer/size in ALLOCATED_BUFFERS."
+owner = "core"
+verification = ["cargo test -p grdr-wasm"]
+
+[[entry]]
+crate = "grdr-wasm"
+file = "crates/grdr-wasm/src/abi.rs"
+symbol = "grdr_free"
+lines = "95-117"
+invariant = "Validates null, bounds, and exact pointer/length match removed atomically from ALLOCATED_BUFFERS before dealloc."
+owner = "core"
+verification = ["cargo test -p grdr-wasm"]
+
+[[entry]]
+crate = "grdr-wasm"
+file = "crates/grdr-wasm/src/abi.rs"
+symbol = "grdr_wasm_abi_version"
+lines = "121-125"
+invariant = "Unique exported C-ABI version accessor; zero pointer operations."
+owner = "core"
+verification = ["cargo test -p grdr-wasm"]
+
+[[entry]]
+crate = "grdr-wasm"
+file = "crates/grdr-wasm/src/abi.rs"
+symbol = "grdr_wasm_eval_attempt"
+lines = "132-181"
+invariant = "Null pointer, non-zero length, and MAX_WASM_ABI_BYTES bounds checked inside catch_unwind before slice::from_raw_parts."
+owner = "core"
+verification = ["cargo test -p grdr-wasm"]
+
+[[entry]]
+crate = "grdr-wasm"
+file = "crates/grdr-wasm/src/abi.rs"
+symbol = "grdr_result_ptr"
+lines = "185-189"
+invariant = "Unique exported C-ABI symbol returning RESULT_BUFFER pointer; valid under single-threaded Wasm linear memory or sequential C-ABI host access until next grdr_wasm_eval_attempt call."
+owner = "core"
+verification = ["cargo test -p grdr-wasm"]
+
+[[entry]]
+crate = "grdr-wasm"
+file = "crates/grdr-wasm/src/abi.rs"
+symbol = "grdr_result_len"
+lines = "193-197"
+invariant = "Unique exported C-ABI symbol returning synchronized RESULT_BUFFER byte length matching grdr_result_ptr."
+owner = "core"
+verification = ["cargo test -p grdr-wasm"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_tcb_trust.rs"
+symbol = "system32_nt_path"
+lines = "248-280"
+invariant = "Passes an open directory handle and a stack buffer of exact capacity to GetFinalPathNameByHandleW(VOLUME_NAME_NT) and decodes only the returned length when it is non-zero and below the capacity."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_cmdline.rs"
+symbol = "<top-level>"
+lines = "29-39"
+invariant = "Extern system ABI declaration matches the ntdll NtQueryInformationProcess signature."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_cmdline.rs"
+symbol = "query_command_line"
+lines = "55-87"
+invariant = "Queries into a heap buffer sized for the longest command line plus the header, rejects a failed status, and bounds the string slice against the buffer before decoding."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_owner.rs"
+symbol = "read_process_owner_sid"
+lines = "23-56"
+invariant = "Opens the pid for READ_CONTROL only and checks the handle before it is owned, passes stack out-pointers to GetSecurityInfo(OWNER), frees the returned descriptor with LocalAllocGuard, and reads the SID only when the status is zero and the pointer is non-null."
+owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]

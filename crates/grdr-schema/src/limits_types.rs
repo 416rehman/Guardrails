@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::limits_egress::EgressLimits;
 use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
 
 pub const LIMITS_SCHEMA_V1ALPHA1: &str = "grdr.limits.v1alpha1";
@@ -16,6 +17,15 @@ pub struct LimitsConfig {
     pub retry: RetryLimits,
     pub server: ServerLimits,
     pub broker: BrokerLimits,
+    pub egress: EgressLimits,
+    pub cli: CliLimits,
+}
+
+/// Bounds of the `grdr` command line program.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CliLimits {
+    /// How long the helper that reads ancestor command lines may run, in milliseconds.
+    pub lineage_query_timeout_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,7 +262,54 @@ pub struct ServerLimits {
     pub preflight: ServerPreflightLimits,
     pub enrolment: ServerEnrolmentLimits,
     pub operator: ServerOperatorLimits,
+    pub rest: ServerRestLimits,
+    pub mcp: ServerMcpLimits,
     pub outbox: ServerOutboxLimits,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerRestLimits {
+    pub rate_limit_default_per_min: u32,
+    pub rate_limit_window_secs: u64,
+    pub rate_limit_burst: u32,
+    pub rate_limit_buckets: usize,
+    pub page_size_default: u32,
+    pub page_size_max: u32,
+    pub shed_bulk_percent: u32,
+    pub shed_standard_percent: u32,
+    pub max_body_bytes: usize,
+    pub max_batch_events: usize,
+    pub webhook_timeout_ms: u64,
+    pub webhook_endpoints_per_tenant: usize,
+    pub change_feed_entries: usize,
+    pub change_feed_page_default: usize,
+    pub change_feed_page_max: usize,
+    pub mcp_error_body_max_bytes: usize,
+    pub json_max_depth: usize,
+    pub json_max_collection_items: usize,
+    pub replay_default_days: u32,
+    pub mcp_policy_ops_max: usize,
+    pub mcp_replace_packs_max: usize,
+    pub mcp_pack_rules_max: usize,
+    pub mcp_matcher_items_max: usize,
+    pub mcp_read_page_max: usize,
+    pub mcp_hunt_match_max: usize,
+    pub idempotency_ttl_secs: u64,
+    pub idempotency_in_flight_secs: u64,
+    pub edit_anyway_ttl_secs: u64,
+    pub step_up_challenge_secs: u64,
+    pub idempotency_entries_per_tenant: usize,
+    pub policy_changes_per_tenant: usize,
+    pub cancelled_operations_per_tenant: usize,
+    pub managed_resources_per_collection: usize,
+    pub mcp_proposals_per_tenant: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerMcpLimits {
+    pub read_limit_per_min: u32,
+    pub propose_limit_per_hour: u32,
+    pub propose_window_secs: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

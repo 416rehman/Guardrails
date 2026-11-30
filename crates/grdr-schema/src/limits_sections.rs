@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
 use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
 
 const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
@@ -145,6 +146,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (PROXY_MITM_SECTION, PROXY_MITM_KEYS),
+    (EGRESS_DELIVERY_SECTION, EGRESS_DELIVERY_KEYS),
     (
         "packs",
         &[
@@ -314,6 +316,53 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "server.rest",
+        &[
+            "rate_limit_default_per_min",
+            "rate_limit_window_secs",
+            "rate_limit_burst",
+            "rate_limit_buckets",
+            "page_size_default",
+            "page_size_max",
+            "shed_bulk_percent",
+            "shed_standard_percent",
+            "max_body_bytes",
+            "max_batch_events",
+            "webhook_timeout_ms",
+            "webhook_endpoints_per_tenant",
+            "change_feed_entries",
+            "change_feed_page_default",
+            "change_feed_page_max",
+            "mcp_error_body_max_bytes",
+            "json_max_depth",
+            "json_max_collection_items",
+            "replay_default_days",
+            "mcp_policy_ops_max",
+            "mcp_replace_packs_max",
+            "mcp_pack_rules_max",
+            "mcp_matcher_items_max",
+            "mcp_read_page_max",
+            "mcp_hunt_match_max",
+            "idempotency_ttl_secs",
+            "idempotency_in_flight_secs",
+            "edit_anyway_ttl_secs",
+            "step_up_challenge_secs",
+            "idempotency_entries_per_tenant",
+            "policy_changes_per_tenant",
+            "cancelled_operations_per_tenant",
+            "managed_resources_per_collection",
+            "mcp_proposals_per_tenant",
+        ],
+    ),
+    (
+        "server.mcp",
+        &[
+            "read_limit_per_min",
+            "propose_limit_per_hour",
+            "propose_window_secs",
+        ],
+    ),
+    (
         "server.outbox",
         &[
             "max_destinations_file_bytes",
@@ -330,6 +379,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "queue_max_cursors",
         ],
     ),
+    ("cli", &["lineage_query_timeout_ms"]),
     ("broker", &["max_worker_threads"]),
     (
         "broker.circuit_breaker",

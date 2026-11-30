@@ -641,6 +641,7 @@ fn run_daemon_restart_grant_replay_check() -> Result<(), Box<dyn Error>> {
     ))?;
     let issued = ch1.recv_frame()?;
     if !caller_privileged_per_daemon {
+        note_unprivileged_test_caller("restart grant replay");
         if !matches!(
             issued.payload,
             Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004"
@@ -913,6 +914,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         return Err("expected LocalResponse for Evaluate".into());
     };
     if under_agent {
+        note_unprivileged_test_caller("privileged local commands");
         if eval_resp.ok || eval_resp.error_code != "GRDR-DAEM-0004" {
             return Err(format!(
                 "expected fail-closed GRDR-DAEM-0004 on Local::Evaluate from agent ancestry, got {eval_resp:?}"
@@ -1580,6 +1582,15 @@ fn stage_trusted_test_bin(
         std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o700))?;
     }
     Ok(dst)
+}
+
+fn note_unprivileged_test_caller(skipped: &str) {
+    eprintln!(
+        "precondition not met, {skipped} not exercised: the daemon classes this test process as \
+         agent lineage (an agent ancestor, or an ancestor that exited so the chain never reaches \
+         an OS root), so only the GRDR-DAEM-0004 refusal path is asserted. Run the tests from a \
+         shell that is not started by an agent to cover the privileged path."
+    );
 }
 
 /// Whether the daemon treats this test process as a privileged caller (its own lineage rule).

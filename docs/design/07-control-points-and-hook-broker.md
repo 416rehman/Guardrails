@@ -535,7 +535,7 @@ Essentials blocks the agent from writing any agent's or our own control files. A
 - Endpoint squatting is covered by owner verification in both profiles; in User the residual risk is stated as `tamper: user`.
 - Hook payloads are untrusted content. The core forwards bytes; only the sandboxed engine parses them. The shim's field extraction is bounded and fuzzed.
 - The fail-safe table and adapter contracts are signed data and cannot introduce a command, URL or environment variable to execute, contact or set; literal patterns appear only as typed match fields (P7). The retry token is opaque, single-purpose and useless without a grant.
-- Agent sessions cannot widen: `grdr hook` mutating verbs and provider registration refuse callers whose lineage is an agent session (D-31).
+- Agent sessions cannot widen: `grdr hook` mutating verbs and provider registration refuse callers whose lineage is an agent session (D-31). The parent-chain walk ends at an ancestor that has exited (on Windows the recorded parent pid outlives its process and may name a newer one) instead of failing, and records how it ended; a chain that stops short of an OS root counts as agent lineage, because the missing ancestor may be an agent that launched the caller through a short-lived intermediary.
 - Providers receive metadata by default; the offline spool holds metadata only and redacts on write. Nothing here raises the capture level (D-51). Reason messages returned to the agent never include policy source or exception state (D-38).
 - A MODIFY provider could widen an action; mandatory re-evaluation by the built-in engine and the receipt of both digests are the controls, and no model-backed provider may hold `may_modify` (P2).
 

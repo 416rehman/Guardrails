@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::model::{GenError, InterfaceBundle, MessageSpec};
+use crate::model::{CliEffect, GenError, InterfaceBundle, MessageSpec};
 
 const WCAG_AA_TEXT_RATIO: f64 = 4.5;
 
@@ -336,6 +336,24 @@ pub fn validate_registry_uniqueness(bundle: &InterfaceBundle) -> Result<(), GenE
                 return Err(GenError::Validation {
                     file: "contracts/interface/cli.toml".to_owned(),
                     detail: format!("duplicate cli command '{}'", cmd.name),
+                });
+            }
+            if cmd.agent_callable && cmd.effect == CliEffect::Mutate {
+                return Err(GenError::Validation {
+                    file: "contracts/interface/cli.toml".to_owned(),
+                    detail: format!(
+                        "cli command '{}': a command that changes state cannot be agent_callable",
+                        cmd.name
+                    ),
+                });
+            }
+            if let Some(verb) = cmd.read_verbs.iter().find(|v| !cmd.verbs.contains(v)) {
+                return Err(GenError::Validation {
+                    file: "contracts/interface/cli.toml".to_owned(),
+                    detail: format!(
+                        "cli command '{}': read verb '{verb}' is not one of its verbs",
+                        cmd.name
+                    ),
                 });
             }
         }
