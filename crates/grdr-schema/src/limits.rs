@@ -30,6 +30,7 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
         server: parse_server(&sections)?,
         broker: parse_broker(&sections)?,
         egress: parse_egress(&sections)?,
+        cli: crate::limits_cli::parse_cli(&sections)?,
     };
     validate_limits(&cfg)?;
     Ok(cfg)
@@ -351,6 +352,8 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             rto_events_hours: req_u32(sections, o, "rto_events_hours")?,
             rollback_circuit_breaker_pct: req_u32(sections, o, "rollback_circuit_breaker_pct")?,
         },
+        rest: crate::limits_rest::parse_rest(sections)?,
+        mcp: crate::limits_rest::parse_mcp(sections)?,
         outbox: ServerOutboxLimits {
             max_destinations_file_bytes: req_u64(sections, ob, "max_destinations_file_bytes")?,
             secret_recheck_secs: req_u64(sections, ob, "secret_recheck_secs")?,
@@ -389,6 +392,10 @@ mod tests {
         assert_eq!(cfg.server.preflight.tcp_probe_timeout_ms, 1_500);
         assert_eq!(cfg.server.preflight.max_pg_wire_frame_bytes, 65_536);
         assert_eq!(cfg.server.operator.rollback_circuit_breaker_pct, 15);
+        assert_eq!(cfg.server.rest.rate_limit_default_per_min, 120);
+        assert_eq!(cfg.server.mcp.read_limit_per_min, 60);
+        assert_eq!(cfg.server.mcp.propose_limit_per_hour, 10);
+        assert_eq!(cfg.server.mcp.propose_window_secs, 3600);
         assert_eq!(
             cfg.endpoint.linux_sensor.catalogue_file_max_bytes,
             1_048_576
@@ -444,6 +451,26 @@ mod tests {
         assert!(matches!(
             parse_limits_toml(&inverted),
             Err(LimitsError::InvalidBound { .. })
+        ));
+    }
+
+    #[test]
+    fn server_rest_limits_load_and_reject_out_of_range_values() {
+        let cfg = load_embedded_limits().expect("embedded limits parse");
+        assert_eq!(cfg.server.rest.rate_limit_window_secs, 60);
+        assert_eq!(cfg.server.rest.idempotency_ttl_secs, 86_400);
+        assert_eq!(cfg.server.rest.policy_changes_per_tenant, 1_000);
+
+        let zero_window = EMBEDDED_LIMITS_TOML
+            .replace("rate_limit_window_secs = 60", "rate_limit_window_secs = 0");
+        assert!(matches!(
+            parse_limits_toml(&zero_window),
+            Err(LimitsError::InvalidBound { .. })
+        ));
+        let missing = EMBEDDED_LIMITS_TOML.replace("webhook_timeout_ms = 5000", "");
+        assert!(matches!(
+            parse_limits_toml(&missing),
+            Err(LimitsError::MissingKey { .. })
         ));
     }
 

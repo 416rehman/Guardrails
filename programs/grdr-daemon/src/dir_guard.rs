@@ -451,13 +451,14 @@ mod tests {
 
     #[test]
     fn chains_that_stop_short_of_a_root_count_as_agent_ancestry() {
-        use grdr_peer_os::{ChainEnd, ParentChainNode};
+        use grdr_peer_os::{ChainEnd, ParentChainNode, TrustBasis};
 
         let nodes = vec![ParentChainNode {
             pid: 4242,
             ppid: 0,
             exe_path: Some("/usr/bin/bash".to_owned()),
             started_at_ticks: 100,
+            trust_basis: TrustBasis::Readable,
         }];
         let ending = |end| {
             Ok(ParentChain {

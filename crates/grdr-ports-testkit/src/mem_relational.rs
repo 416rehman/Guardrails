@@ -218,6 +218,27 @@ impl KvSnapshotRepo for MemoryRelationalStore {
         Ok(())
     }
 
+    fn put_kv_if_unchanged(
+        &self,
+        ctx: &SingleCtx,
+        namespace: &str,
+        key: &str,
+        expected: Option<&str>,
+        value_json: &str,
+    ) -> Result<bool, CodedError> {
+        let mut g = lock_rel(&self.inner)?;
+        let slot = (
+            ctx.organisation_id().as_str().to_owned(),
+            namespace.to_owned(),
+            key.to_owned(),
+        );
+        if g.kv.get(&slot).map(String::as_str) != expected {
+            return Ok(false);
+        }
+        g.kv.insert(slot, value_json.into());
+        Ok(true)
+    }
+
     fn get_kv(
         &self,
         ctx: &TenantCtx,

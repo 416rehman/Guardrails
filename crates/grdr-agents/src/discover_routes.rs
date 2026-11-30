@@ -201,7 +201,7 @@ fn inspect_config_file(
     }
 }
 
-pub(crate) fn find_matching_process<'a>(
+pub fn find_matching_process<'a>(
     manifest: &AgentManifest,
     processes: &'a [WindowsProcessEntry],
 ) -> Option<&'a WindowsProcessEntry> {

@@ -6,8 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::model::{
-    CliCommandSpec, CliExitCodeSpec, CliSpec, GenError, NotificationSpec, RouteSpec, ShortcutSpec,
-    TranslationCatalog,
+    CliCommandSpec, CliEffect, CliExitCodeSpec, CliSpec, GenError, NotificationSpec, RouteSpec,
+    ShortcutSpec, TranslationCatalog,
 };
 use crate::toml_doc::{TomlValue, parse_toml_table};
 
@@ -140,6 +140,14 @@ pub fn load_optional_cli(path: &Path) -> Result<Option<CliSpec>, GenError> {
     let doc = parse_toml_file(path)?;
     let file = "contracts/interface/cli.toml".to_owned();
     let schema = req_str(&doc, "schema", &file)?;
+    let control = req_str(&doc, "control", &file)?;
+    if control != "request" {
+        return Err(GenError::Validation {
+            file,
+            detail: format!("cli control '{control}' is not 'request'"),
+        });
+    }
+    let interpreters = opt_str_array(&doc, "agent_interpreters");
     let mut exit_codes = Vec::new();
     for row in opt_table_array(&doc, "exit_code") {
         let code =
@@ -167,10 +175,20 @@ pub fn load_optional_cli(path: &Path) -> Result<Option<CliSpec>, GenError> {
                 .get("agent_callable")
                 .and_then(TomlValue::as_bool)
                 .unwrap_or(false),
+            effect: {
+                let raw = req_str(row, "effect", &file)?;
+                CliEffect::parse(&raw).ok_or_else(|| GenError::Validation {
+                    file: file.clone(),
+                    detail: format!("command effect '{raw}' is not read, propose or mutate"),
+                })?
+            },
+            read_verbs: opt_str_array(row, "read_verbs"),
         });
     }
     Ok(Some(CliSpec {
         schema,
+        control,
+        interpreters,
         exit_codes,
         commands,
     }))
