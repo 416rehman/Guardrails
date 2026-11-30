@@ -143,7 +143,7 @@ impl AppState {
                 detail: if has_daemon {
                     format!("{online_devices} device(s) reporting telemetry")
                 } else {
-                    "Run `cargo run -p grdr-daemon -- --server http://127.0.0.1:8787`".into()
+                    "Run `cargo run -p grdr-daemon -- --server <server-url>`".into()
                 },
             },
             SetupStep {

@@ -1,0 +1,559 @@
+{
+  "schema_version": 1,
+  "endpoints": [
+    {
+      "operation_id": "get_openapi",
+      "method": "get",
+      "path": "/openapi.json",
+      "summary": "OpenAPI 3.1 specification document",
+      "plane": "public"
+    },
+    {
+      "operation_id": "get_health",
+      "method": "get",
+      "path": "/health",
+      "summary": "Service health status",
+      "plane": "public"
+    },
+    {
+      "operation_id": "get_overview",
+      "method": "get",
+      "path": "/overview",
+      "summary": "Control plane overview metrics"
+    },
+    {
+      "operation_id": "issue_step_up_challenge",
+      "method": "post",
+      "path": "/step-up:challenge",
+      "summary": "Issue the calling principal a single-use step-up challenge to sign with its approval key"
+    },
+    {
+      "operation_id": "guard",
+      "method": "post",
+      "path": "/guard",
+      "summary": "Gateway Guardrail decision evaluation",
+      "agent_runtime": true
+    },
+    {
+      "operation_id": "ingest",
+      "method": "post",
+      "path": "/ingest",
+      "summary": "Ingest SDK or device attempt telemetry",
+      "agent_runtime": true,
+      "traffic_class": "ingest"
+    },
+    {
+      "operation_id": "list_devices",
+      "method": "get",
+      "path": "/devices",
+      "summary": "List devices with cursor pagination and AIP-160 filters",
+      "items_field": "devices",
+      "paginated": true,
+      "terraform": {
+        "data_source": "grdr_devices"
+      }
+    },
+    {
+      "operation_id": "list_agents",
+      "method": "get",
+      "path": "/agents",
+      "summary": "List discovered agents",
+      "items_field": "items",
+      "paginated": true,
+      "terraform": {
+        "data_source": "grdr_agents"
+      }
+    },
+    {
+      "operation_id": "list_mcp_servers",
+      "method": "get",
+      "path": "/mcp-servers",
+      "summary": "List discovered MCP servers",
+      "items_field": "items",
+      "paginated": true,
+      "terraform": {
+        "data_source": "grdr_mcp_servers"
+      }
+    },
+    {
+      "operation_id": "list_artifacts",
+      "method": "get",
+      "path": "/artifacts",
+      "summary": "List discovered skills and plugin artifacts",
+      "items_field": "artifacts",
+      "paginated": true
+    },
+    {
+      "operation_id": "list_sessions",
+      "method": "get",
+      "path": "/sessions",
+      "summary": "List sessions",
+      "items_field": "sessions",
+      "paginated": true
+    },
+    {
+      "operation_id": "get_session",
+      "method": "get",
+      "path": "/sessions/{id}",
+      "summary": "Get single session timeline and receipts"
+    },
+    {
+      "operation_id": "list_findings",
+      "method": "get",
+      "path": "/findings",
+      "summary": "List findings",
+      "items_field": "findings",
+      "paginated": true,
+      "traffic_class": "bulk",
+      "etag": "findings"
+    },
+    {
+      "operation_id": "update_finding",
+      "method": "patch",
+      "path": "/findings/{id}",
+      "summary": "Update finding lifecycle",
+      "idempotent": true,
+      "etag": "findings"
+    },
+    {
+      "operation_id": "list_incidents",
+      "method": "get",
+      "path": "/incidents",
+      "summary": "List correlated incidents",
+      "items_field": "incidents",
+      "paginated": true
+    },
+    {
+      "operation_id": "list_approvals",
+      "method": "get",
+      "path": "/approvals",
+      "summary": "List pending and decided approval requests",
+      "items_field": "approvals",
+      "paginated": true,
+      "etag": "approvals"
+    },
+    {
+      "operation_id": "decide_approval",
+      "method": "post",
+      "path": "/approvals/{id}:decide",
+      "summary": "Approve or deny an approval request",
+      "idempotent": true,
+      "route": "/approvals/{action_path}",
+      "handler": "approval_action",
+      "etag": "approvals"
+    },
+    {
+      "operation_id": "get_kill_switch",
+      "method": "get",
+      "path": "/kill-switch",
+      "summary": "Get kill switch state",
+      "etag": "kill_switch"
+    },
+    {
+      "operation_id": "put_kill_switch",
+      "method": "put",
+      "path": "/kill-switch",
+      "summary": "Update kill switch state",
+      "idempotent": true,
+      "etag": "kill_switch"
+    },
+    {
+      "operation_id": "list_audit_events",
+      "method": "get",
+      "path": "/audit-events",
+      "summary": "List tamper-evident audit events",
+      "items_field": "entries",
+      "paginated": true,
+      "traffic_class": "bulk"
+    },
+    {
+      "operation_id": "list_users",
+      "method": "get",
+      "path": "/users",
+      "summary": "List tenant users",
+      "items_field": "users",
+      "paginated": true
+    },
+    {
+      "operation_id": "list_packs",
+      "method": "get",
+      "path": "/packs",
+      "summary": "List policy packs",
+      "items_field": "packs",
+      "terraform": {
+        "data_source": "grdr_policy_packs"
+      }
+    },
+    {
+      "operation_id": "list_browser_policies",
+      "method": "get",
+      "path": "/browser-policies",
+      "summary": "List Browser AI policies",
+      "etag": "browser_policies"
+    },
+    {
+      "operation_id": "update_browser_policy",
+      "method": "put",
+      "path": "/browser-policies/{id}",
+      "summary": "Update Browser AI policy",
+      "idempotent": true,
+      "etag": "browser_policies"
+    },
+    {
+      "operation_id": "create_rule",
+      "method": "post",
+      "path": "/rules",
+      "summary": "Create a policy rule (GitOps-lock aware)",
+      "idempotent": true
+    },
+    {
+      "operation_id": "update_rule",
+      "method": "patch",
+      "path": "/rules/{id}",
+      "summary": "Update a policy rule",
+      "idempotent": true,
+      "etag": "packs"
+    },
+    {
+      "operation_id": "delete_rule",
+      "method": "delete",
+      "path": "/rules/{id}",
+      "summary": "Delete a policy rule",
+      "idempotent": true,
+      "etag": "packs"
+    },
+    {
+      "operation_id": "set_rule_mode",
+      "method": "post",
+      "path": "/rules/{id}:mode",
+      "summary": "Update policy rule mode",
+      "idempotent": true,
+      "route": "/rules/{id}",
+      "handler": "rule_action",
+      "etag": "packs"
+    },
+    {
+      "operation_id": "replay_rule",
+      "method": "post",
+      "path": "/rules/{id}:replay",
+      "summary": "Replay rule against historical telemetry",
+      "route": "/rules/{id}",
+      "handler": "rule_action"
+    },
+    {
+      "operation_id": "list_policy_changes",
+      "method": "get",
+      "path": "/policy-changes",
+      "summary": "List GitOps policy changes",
+      "items_field": "changes"
+    },
+    {
+      "operation_id": "create_policy_change",
+      "method": "post",
+      "path": "/policy-changes",
+      "summary": "Create candidate PolicyChange",
+      "idempotent": true,
+      "terraform": {
+        "resource": "grdr_policy_change",
+        "role": "create",
+        "id_field": "change.id"
+      }
+    },
+    {
+      "operation_id": "get_policy_change",
+      "method": "get",
+      "path": "/policy-changes/{id}",
+      "summary": "Get PolicyChange details and diff",
+      "terraform": {
+        "resource": "grdr_policy_change",
+        "role": "read"
+      }
+    },
+    {
+      "operation_id": "check_policy_change",
+      "method": "post",
+      "path": "/policy-changes/{id}:check",
+      "summary": "Check Cedar policy compilation and semantic diff",
+      "route": "/policy-changes/{id}",
+      "handler": "policy_change_action"
+    },
+    {
+      "operation_id": "simulate_policy_change",
+      "method": "post",
+      "path": "/policy-changes/{id}:simulate",
+      "summary": "Run 4-bucket historical replay simulation",
+      "route": "/policy-changes/{id}",
+      "handler": "policy_change_action"
+    },
+    {
+      "operation_id": "apply_policy_change",
+      "method": "post",
+      "path": "/policy-changes/{id}:apply",
+      "summary": "Apply PolicyChange or transition to awaiting approval",
+      "idempotent": true,
+      "route": "/policy-changes/{id}",
+      "handler": "policy_change_action"
+    },
+    {
+      "operation_id": "approve_policy_change",
+      "method": "post",
+      "path": "/policy-changes/{id}:approve",
+      "summary": "Human approval of PolicyChange",
+      "idempotent": true,
+      "route": "/policy-changes/{id}",
+      "handler": "policy_change_action"
+    },
+    {
+      "operation_id": "deny_policy_change",
+      "method": "post",
+      "path": "/policy-changes/{id}:deny",
+      "summary": "Deny a PolicyChange",
+      "idempotent": true,
+      "route": "/policy-changes/{id}",
+      "handler": "policy_change_action"
+    },
+    {
+      "operation_id": "cancel_policy_change",
+      "method": "post",
+      "path": "/policy-changes/{id}:cancel",
+      "summary": "Cancel or halt a PolicyChange",
+      "idempotent": true,
+      "route": "/policy-changes/{id}",
+      "handler": "policy_change_action"
+    },
+    {
+      "operation_id": "resume_policy_change",
+      "method": "post",
+      "path": "/policy-changes/{id}:resume",
+      "summary": "Resume a halted PolicyChange",
+      "idempotent": true,
+      "route": "/policy-changes/{id}",
+      "handler": "policy_change_action"
+    },
+    {
+      "operation_id": "get_gitops_binding",
+      "method": "get",
+      "path": "/gitops-binding",
+      "summary": "Get active GitOps repository binding and drift state",
+      "terraform": [
+        {
+          "data_source": "grdr_gitops_binding"
+        },
+        {
+          "resource": "grdr_gitops_binding",
+          "role": "read"
+        }
+      ]
+    },
+    {
+      "operation_id": "upsert_gitops_binding",
+      "method": "put",
+      "path": "/gitops-binding",
+      "summary": "Bind tenant policy writes to Git or Terraform",
+      "idempotent": true,
+      "plane": "operator",
+      "terraform": {
+        "resource": "grdr_gitops_binding",
+        "role": "create",
+        "id_field": "binding.repoUrl"
+      }
+    },
+    {
+      "operation_id": "request_edit_anyway",
+      "method": "post",
+      "path": "/gitops-binding:edit-anyway",
+      "summary": "Request a policy edit that bypasses the GitOps lock; two operators must prove it",
+      "idempotent": true,
+      "plane": "operator"
+    },
+    {
+      "operation_id": "reconcile_gitops_binding",
+      "method": "post",
+      "path": "/gitops-binding:reconcile",
+      "summary": "Reconcile GitOps bundle commit hash",
+      "idempotent": true,
+      "plane": "operator"
+    },
+    {
+      "operation_id": "get_gitops_bundle",
+      "method": "get",
+      "path": "/gitops-bundle",
+      "summary": "Export the signed policy bundle for Git or Terraform"
+    },
+    {
+      "operation_id": "list_webhook_endpoints",
+      "method": "get",
+      "path": "/webhook-endpoints",
+      "summary": "List webhook endpoints",
+      "items_field": "endpoints",
+      "terraform": {
+        "data_source": "grdr_webhook_endpoints"
+      }
+    },
+    {
+      "operation_id": "create_webhook_endpoint",
+      "method": "post",
+      "path": "/webhook-endpoints",
+      "summary": "Create webhook endpoint",
+      "idempotent": true,
+      "terraform": {
+        "resource": "grdr_webhook_endpoint",
+        "role": "create",
+        "id_field": "endpoint.id"
+      }
+    },
+    {
+      "operation_id": "get_webhook_endpoint",
+      "method": "get",
+      "path": "/webhook-endpoints/{id}",
+      "summary": "Get webhook endpoint details",
+      "terraform": {
+        "resource": "grdr_webhook_endpoint",
+        "role": "read"
+      }
+    },
+    {
+      "operation_id": "update_webhook_endpoint",
+      "method": "patch",
+      "path": "/webhook-endpoints/{id}",
+      "summary": "Update webhook endpoint URL or topics in place",
+      "idempotent": true,
+      "terraform": {
+        "resource": "grdr_webhook_endpoint",
+        "role": "update"
+      }
+    },
+    {
+      "operation_id": "delete_webhook_endpoint",
+      "method": "delete",
+      "path": "/webhook-endpoints/{id}",
+      "summary": "Delete webhook endpoint",
+      "idempotent": true,
+      "terraform": {
+        "resource": "grdr_webhook_endpoint",
+        "role": "delete"
+      }
+    },
+    {
+      "operation_id": "send_test_webhook",
+      "method": "post",
+      "path": "/webhook-endpoints/{id}:send-test",
+      "summary": "Send signed Standard Webhooks test delivery",
+      "route": "/webhook-endpoints/{id}",
+      "handler": "webhook_action",
+      "idempotent": true
+    },
+    {
+      "operation_id": "rotate_webhook_key",
+      "method": "post",
+      "path": "/webhook-endpoints/{id}:rotate-key",
+      "summary": "Rotate webhook signing key with dual-key grace period",
+      "idempotent": true,
+      "route": "/webhook-endpoints/{id}",
+      "handler": "webhook_action"
+    },
+    {
+      "operation_id": "list_change_feed",
+      "method": "get",
+      "path": "/change-feed",
+      "summary": "Poll signed export change feed",
+      "items_field": "events",
+      "traffic_class": "bulk"
+    },
+    {
+      "operation_id": "get_operation",
+      "method": "get",
+      "path": "/operations/{id}",
+      "summary": "Get async operation job status"
+    },
+    {
+      "operation_id": "cancel_operation",
+      "method": "post",
+      "path": "/operations/{id}:cancel",
+      "summary": "Cancel an async operation",
+      "idempotent": true,
+      "route": "/operations/{id}",
+      "handler": "operation_action"
+    },
+    {
+      "operation_id": "list_integrations",
+      "method": "get",
+      "path": "/integrations",
+      "summary": "List integrations",
+      "items_field": "integrations"
+    },
+    {
+      "operation_id": "list_deployment_keys",
+      "method": "get",
+      "path": "/deployment-keys",
+      "summary": "List deployment keys without their secrets",
+      "etag": "keys",
+      "terraform": {
+        "data_source": "grdr_deployment_keys"
+      }
+    },
+    {
+      "operation_id": "get_deployment_key",
+      "method": "get",
+      "path": "/deployment-keys/{id}",
+      "summary": "Get one deployment key without its secret",
+      "etag": "keys",
+      "terraform": {
+        "resource": "grdr_deployment_key",
+        "role": "read"
+      }
+    },
+    {
+      "operation_id": "create_deployment_key",
+      "method": "post",
+      "path": "/deployment-keys",
+      "summary": "Create deployment key",
+      "idempotent": true,
+      "terraform": {
+        "resource": "grdr_deployment_key",
+        "role": "create",
+        "id_field": "key.id"
+      }
+    },
+    {
+      "operation_id": "delete_deployment_key",
+      "method": "delete",
+      "path": "/deployment-keys/{id}",
+      "summary": "Revoke deployment key",
+      "idempotent": true,
+      "etag": "keys",
+      "terraform": {
+        "resource": "grdr_deployment_key",
+        "role": "delete"
+      }
+    },
+    {
+      "plane": "operator",
+      "idempotent": true,
+      "method": "post",
+      "operation_id": "request_binding_change",
+      "path": "/gitops-binding:change",
+      "summary": "Request replacing or removing the GitOps lock; two operators must prove it"
+    },
+    {
+      "plane": "operator",
+      "idempotent": true,
+      "method": "post",
+      "operation_id": "challenge_gitops_operation",
+      "path": "/gitops-operations/{id}:challenge",
+      "route": "/gitops-operations/{action_path}",
+      "handler": "gitops_operation_action",
+      "summary": "Issue the calling operator a one-time challenge for a GitOps operation"
+    },
+    {
+      "plane": "operator",
+      "idempotent": true,
+      "method": "post",
+      "operation_id": "attest_gitops_operation",
+      "path": "/gitops-operations/{id}:attest",
+      "route": "/gitops-operations/{action_path}",
+      "handler": "gitops_operation_action",
+      "summary": "Submit an operator's signed proof for a GitOps operation"
+    }
+  ]
+}

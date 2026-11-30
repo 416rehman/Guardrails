@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -98,7 +101,6 @@ async function rpcJson(
   body: Record<string, unknown>,
   token: string,
 ): Promise<Record<string, unknown>> {
-  const stepUp = process.env.GRDR_E2E_STEP_UP_TOKEN?.trim();
   const resp = await fetch(`${baseUrl}${methodPath}`, {
     method: "POST",
     headers: {
@@ -106,7 +108,6 @@ async function rpcJson(
       "Connect-Protocol-Version": "1",
       Authorization: `Bearer ${token}`,
       "X-Grdr-Confirm": "confirmed",
-      ...(stepUp ? { "X-Grdr-Step-Up": stepUp } : {}),
     },
     body: JSON.stringify(body),
   });
@@ -368,7 +369,6 @@ async function startEphemeralServer(
   operatorBaseUrl: string;
   consoleToken: string;
   operatorToken: string;
-  stepUpToken: string;
   child: ChildProcess;
   dataDir: string;
 }> {
@@ -380,7 +380,6 @@ async function startEphemeralServer(
   const operatorBaseUrl = `http://${operatorBindAddr}`;
   const consoleToken = `e2e-console-${randomBytes(16).toString("hex")}`;
   const operatorToken = `e2e-operator-${randomBytes(16).toString("hex")}`;
-  const stepUpToken = `e2e-stepup-${randomBytes(16).toString("hex")}`;
   const dataDir = mkdtempSync(join(tmpdir(), "grdr-e2e-"));
   const stderrTail: string[] = [];
 
@@ -399,8 +398,6 @@ async function startEphemeralServer(
     consoleToken,
     "--operator-token",
     operatorToken,
-    "--step-up-token",
-    stepUpToken,
     "--demo-seed",
   ];
   if (operatorWebDistDir) {
@@ -436,7 +433,7 @@ async function startEphemeralServer(
     throw err;
   }
 
-  return { baseUrl, operatorBaseUrl, consoleToken, operatorToken, stepUpToken, child, dataDir };
+  return { baseUrl, operatorBaseUrl, consoleToken, operatorToken, child, dataDir };
 }
 
 export default async function globalSetup(): Promise<() => Promise<void>> {
@@ -468,7 +465,6 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   );
   process.env.GRDR_E2E_BASE_URL = srv.baseUrl;
   process.env.GRDR_E2E_CONSOLE_TOKEN = srv.consoleToken;
-  process.env.GRDR_E2E_STEP_UP_TOKEN = srv.stepUpToken;
   if (hasOperatorDist) {
     process.env.GRDR_E2E_OPERATOR_BASE_URL = srv.operatorBaseUrl;
     process.env.GRDR_E2E_OPERATOR_TOKEN = srv.operatorToken;

@@ -7,6 +7,7 @@ mod enrol_validate;
 mod id_jag;
 mod instances;
 mod instances_ops;
+mod mcp_access;
 mod oauth_token;
 mod oidc;
 mod oidc_authzen;

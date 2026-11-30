@@ -37,7 +37,8 @@ use crate::win_token::{
 };
 #[cfg(windows)]
 use crate::{
-    ExeIdentity, PeerCredentials, PeerError, PeerObservation, ProcessHold, WindowsPipePeer,
+    ExeIdentity, PeerCredentials, PeerError, PeerObservation, ProcessHold, TrustBasis,
+    WindowsPipePeer,
 };
 
 #[cfg(windows)]
@@ -113,6 +114,7 @@ pub(crate) fn read_windows_peer_observation(pid: u32) -> Result<PeerObservation,
                     message_identity_sid: None,
                     integrity_rid,
                     open_as_self_verified: false,
+                    trust_basis: TrustBasis::Readable,
                     process_created_ns: started_100ns.saturating_mul(100),
                     connected_at_ns: 0,
                 }),
@@ -127,13 +129,46 @@ pub(crate) fn read_windows_peer_observation(pid: u32) -> Result<PeerObservation,
             })
         }
         Err((Some(err_code), _)) if err_code == ERROR_ACCESS_DENIED => {
-            crate::win_tcb::verify_tcb_process_on_access_denied(&snap, pid).map(
-                |(verified_exe, started_100ns)| {
-                    tcb_root_observation(pid, started_100ns, Some(verified_exe))
-                },
-            )
+            match crate::win_tcb::verify_tcb_process_on_access_denied(&snap, pid) {
+                Ok((verified_exe, started_100ns)) => {
+                    Ok(tcb_root_observation(pid, started_100ns, Some(verified_exe)))
+                }
+                Err(unverified) => Err(hidden_by_service_owner(pid, unverified)),
+            }
         }
         Err((code, err)) => Err(open_failure_error(pid, code, snap_entry.is_some(), err)),
+    }
+}
+
+/// A process the caller cannot open for a query is passed over only when its owner can be read and
+/// is a service account. The kernel list is read before and after the owner so a reused pid is not
+/// taken for the process that was asked about.
+#[cfg(windows)]
+fn hidden_by_service_owner(pid: u32, unverified: PeerError) -> PeerError {
+    let Ok(process) = crate::win_tcb_sys::kernel_process(pid) else {
+        return unverified;
+    };
+    let owner_sid = crate::win_owner::read_process_owner_sid(pid);
+    let same_process = crate::win_tcb_sys::kernel_process(pid)
+        .is_ok_and(|again| again.created_100ns == process.created_100ns);
+    if !same_process {
+        return PeerError::PidReuse;
+    }
+    let parent_created_100ns = crate::win_tcb_sys::kernel_process(process.parent_pid)
+        .ok()
+        .map(|parent| parent.created_100ns);
+    let exe_path = crate::win_tcb_sys::query_kernel_process_image_path(pid).ok();
+    match crate::win_tcb::hidden_by_privileged_owner(
+        &process,
+        owner_sid.as_deref(),
+        parent_created_100ns,
+        exe_path,
+    ) {
+        Ok(hidden) => PeerError::HiddenByPrivilegedOwner(hidden),
+        Err(PeerError::Unverifiable(reason)) => {
+            PeerError::Unverifiable(format!("{reason}; system process check: {unverified}"))
+        }
+        Err(refused) => refused,
     }
 }
 
@@ -205,6 +240,7 @@ fn tcb_root_observation(
             message_identity_sid: None,
             integrity_rid: None,
             open_as_self_verified: false,
+            trust_basis: TrustBasis::VerifiedSystemProcess,
             process_created_ns: started_100ns.saturating_mul(100),
             connected_at_ns: 0,
         }),
@@ -239,7 +275,7 @@ fn parent_missing_or_newer(
 }
 
 #[cfg(windows)]
-fn is_trusted_win_root_exe(exe_path: &str) -> bool {
+pub(crate) fn is_trusted_win_root_exe(exe_path: &str) -> bool {
     let Some(win_dir) = windows_system_directory() else {
         return false;
     };
@@ -338,7 +374,7 @@ fn snapshot_process_map() -> Result<BTreeMap<u32, SnapshotProcEntry>, PeerError>
     unsafe_code,
     reason = "Win32 OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) wrapped in OwnedHandle"
 )]
-fn open_limited_query(pid: u32) -> Result<OwnedHandle, (Option<u32>, PeerError)> {
+pub(crate) fn open_limited_query(pid: u32) -> Result<OwnedHandle, (Option<u32>, PeerError)> {
     // SAFETY: opens target PID with limited query access and checks validity before wrapping.
     let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if raw.is_null() || raw == INVALID_HANDLE_VALUE {
@@ -457,6 +493,74 @@ fn read_optional_process_token(proc_raw: HANDLE) -> (String, Option<u32>) {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    fn trust_basis_of(observation: &PeerObservation) -> Option<TrustBasis> {
+        match &observation.credentials {
+            PeerCredentials::Windows(win) => Some(win.trust_basis),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_process_the_caller_can_open_is_readable() {
+        let own = read_windows_peer_observation(std::process::id()).expect("own process");
+        assert_eq!(trust_basis_of(&own), Some(TrustBasis::Readable));
+    }
+
+    #[test]
+    fn only_a_verified_system_process_or_a_hidden_service_owner_is_not_readable() {
+        let processes = crate::enumerate_windows_processes().expect("process list");
+        let mut violations = Vec::new();
+        let (mut readable, mut verified, mut hidden, mut refused) = (0, 0, 0, 0);
+        for entry in processes.iter().filter(|e| e.pid != 0) {
+            let name = &entry.image_name;
+            match read_windows_peer_observation(entry.pid) {
+                Ok(observation) => match trust_basis_of(&observation) {
+                    Some(TrustBasis::Readable) => readable += 1,
+                    Some(TrustBasis::VerifiedSystemProcess) => {
+                        verified += 1;
+                        let in_system32 =
+                            |exe: &str| exe.to_ascii_lowercase().contains("\\system32\\");
+                        let image = observation.exe.and_then(|e| e.exe_path);
+                        let allowed = match (entry.pid, image.as_deref()) {
+                            (KERNEL_SYSTEM_PID, None) => true,
+                            (_, Some(exe)) => in_system32(exe),
+                            (_, None) => false,
+                        };
+                        if !allowed || observation.parent_pid != 0 {
+                            violations.push(format!(
+                                "{name} ({}) verified without a System32 image",
+                                entry.pid
+                            ));
+                        }
+                    }
+                    other => {
+                        violations.push(format!("{name} ({}) observed as {other:?}", entry.pid))
+                    }
+                },
+                Err(PeerError::HiddenByPrivilegedOwner(_)) => hidden += 1,
+                Err(_) => refused += 1,
+            }
+        }
+        assert!(violations.is_empty(), "{violations:?}");
+        assert!(
+            readable > 0,
+            "no readable process among {} listed",
+            processes.len()
+        );
+        eprintln!("readable={readable} verified={verified} hidden={hidden} refused={refused}");
+    }
+
+    #[test]
+    fn the_system_process_observation_is_the_only_one_built_as_verified() {
+        let image = r"C:\Windows\System32\svchost.exe".to_owned();
+        let observation = tcb_root_observation(4242, 7, Some(image));
+        assert_eq!(
+            trust_basis_of(&observation),
+            Some(TrustBasis::VerifiedSystemProcess)
+        );
+        assert_eq!(observation.parent_pid, 0);
+    }
 
     #[test]
     fn only_a_pid_missing_from_the_snapshot_reads_as_exited() {
