@@ -47,7 +47,7 @@ use std::fmt;
 use grdr_crypto::{SigningKeypair, verify_bytes};
 use grdr_crypto::{fill_random, sha256_hex};
 #[cfg(feature = "json-envelope")]
-use grdr_model::TrustedKeyInfo;
+use grdr_model::{KeyPurpose, TrustedKeyInfo};
 #[cfg(feature = "json-envelope")]
 use jiff::Timestamp;
 #[cfg(feature = "json-envelope")]
@@ -273,7 +273,7 @@ pub fn verify_envelope<T: Serialize>(
     }
     let Some(trusted) = trusted_keys
         .iter()
-        .find(|k| k.key_id == envelope.sender_key_id)
+        .find(|k| k.key_id == envelope.sender_key_id && k.allows(KeyPurpose::Envelope))
     else {
         return Err(WireError::Crypto("untrusted sender key_id".into()));
     };
@@ -458,5 +458,38 @@ mod tests {
                 .expect("embedded limits")
                 .max_frame_bytes
         );
+    }
+
+    #[cfg(feature = "json-envelope")]
+    #[test]
+    fn an_envelope_verifies_only_under_a_key_pinned_for_envelopes() {
+        use grdr_model::{ActionClass, DecideInput, KeyPurpose, SigningKeypairExt as _};
+
+        let kp = SigningKeypair::generate().unwrap();
+        let now = Timestamp::from_second(1_700_000_000).unwrap();
+        let input = DecideInput {
+            session_id: None,
+            device_id: None,
+            device_name: None,
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::Exec,
+            control_point: None,
+            target: "git status".into(),
+            summary: None,
+        };
+        let env = sign_envelope(&kp, generate_nonce().unwrap(), now, input).unwrap();
+        for purpose in KeyPurpose::ALL
+            .into_iter()
+            .filter(|purpose| *purpose != KeyPurpose::Envelope)
+        {
+            let keys = [kp.public_info_for(&[purpose])];
+            assert!(
+                verify_envelope(&env, &keys).is_err(),
+                "a key pinned for {} signed an envelope",
+                purpose.name()
+            );
+        }
+        let keys = [kp.public_info_for(&[KeyPurpose::Envelope])];
+        verify_envelope(&env, &keys).unwrap();
     }
 }

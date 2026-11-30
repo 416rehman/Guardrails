@@ -220,10 +220,11 @@ fn user_profile_grant_is_signed_by_the_daemon_key_at_g0_only() {
     let kp = SigningKeypair::generate().expect("daemon key");
     let signer = GrantSigner::DaemonKey(Box::new(kp.clone()));
     let device_id = derive_device_id(&kp);
-    let keys = vec![TrustedKeyInfo {
-        key_id: kp.key_id().to_owned(),
-        public_key_b64: kp.public_key_b64(),
-    }];
+    let keys = vec![TrustedKeyInfo::new(
+        kp.key_id(),
+        kp.public_key_b64(),
+        &[grdr_model::KeyPurpose::Grant],
+    )];
 
     let g0_spec = spec(ApprovalGrade::G0, "~/.ssh/id_ed25519");
     let grant = build_grant(device_id.clone(), &g0_spec).expect("grant");

@@ -29,6 +29,7 @@ uuid = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+grdr-model = { workspace = true, features = ["testkit"] }
 axum = { workspace = true }
 reqwest = { workspace = true }
 

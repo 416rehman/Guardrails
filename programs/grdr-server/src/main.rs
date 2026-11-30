@@ -30,6 +30,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
+use grdr_model::{KeyPurpose, SigningKeypairExt as _};
 use grdr_ports::ProfileKind;
 use tokio::net::TcpListener;
 use tracing::{error, info};
@@ -212,7 +213,11 @@ async fn main() -> ExitCode {
     info!(
         deployment_id = %state.fleet_replies.deployment_id(),
         fleet_key_id = %state.signing_key.key_id(),
-        "Fleet trust anchor that endpoints pin with --deployment-id and --pinned-key"
+        pinned_key = %state
+            .signing_key
+            .public_info_for(&KeyPurpose::fleet_delegable())
+            .pinned_spec(),
+        "Fleet trust anchor: enrol an endpoint with --deployment-id and this --pinned-key"
     );
     if let Err(err) = crate::federation::FederationState::try_new(state.clone()) {
         error!(code = %err.code, message = %err.message, "Failed initializing federation state");

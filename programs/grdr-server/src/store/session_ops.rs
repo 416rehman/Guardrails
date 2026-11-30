@@ -10,9 +10,9 @@ use grdr_model::eval::add_seconds;
 use grdr_model::{
     ActionAttempt, ApprovalRequest, ApprovalState, AuditEntry, BatchEventsInput,
     BatchEventsResponse, CheckinRefusal, CodedError, DecideInput, DecisionReceipt, Device,
-    DeviceCheckinRequest, DeviceCheckinResponse, Grant, Incident, SessionDetailResponse,
-    SessionSummary, SignatureStatus, SigningKeypairExt as _, TrustedKeyInfo, Verdict, slugify_id,
-    summarize_session_turns, summarize_sessions, verify_receipt,
+    DeviceCheckinRequest, DeviceCheckinResponse, Grant, Incident, KeyPurpose,
+    SessionDetailResponse, SessionSummary, SignatureStatus, SigningKeypairExt as _, TrustedKeyInfo,
+    Verdict, slugify_id, summarize_session_turns, summarize_sessions, verify_receipt,
 };
 
 use super::AppState;
@@ -87,7 +87,9 @@ impl AppState {
             user_id: req.user_id,
             user_display: req.user_display,
             last_seen: now,
-            public_key: req.device_public_key,
+            public_key: req
+                .device_public_key
+                .map(|key| TrustedKeyInfo::device_key(key.key_id, key.public_key_b64)),
             last_refusal,
         };
 
@@ -430,6 +432,9 @@ impl AppState {
     }
 
     pub fn trusted_keys(&self) -> Vec<TrustedKeyInfo> {
-        vec![self.signing_key.public_info()]
+        vec![
+            self.signing_key
+                .public_info_for(&KeyPurpose::fleet_delegable()),
+        ]
     }
 }

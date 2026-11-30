@@ -22,6 +22,8 @@ pub struct TrustedKeyInfo {
     #[prost(string, tag = "2")]
     #[serde(alias = "public_key_b64")]
     pub public_key_b64: String,
+    #[prost(string, repeated, tag = "3")]
+    pub purposes: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
