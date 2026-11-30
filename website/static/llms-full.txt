@@ -1180,7 +1180,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:54888e5f3875ede12a2012cfe78adf1253c5089a1636fa38ae7c772e3e6bf821 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:2b56dcd43bad34eab72e515754cfefb05d5feba98f282f641c12dca8c9239de8 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1202,7 +1202,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (486 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (487 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1495,6 +1495,7 @@ Generated automatically from `contracts/codes/registry.toml` (486 registered cod
 | `GRDR-PEER-0004` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0005` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0006` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
+| `GRDR-PEER-0007` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PG-0001` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
 | `GRDR-PG-0002` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
 | `GRDR-PG-0003` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
