@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+import extMeta from "virtual:grdr-ext-meta";
 import modeIconNodes from "virtual:grdr-lucide-modes";
 import aiDestinationsData from "../data/ai-destinations.json" with { type: "json" };
 import tenantProvidersData from "../data/tenant-providers.json" with { type: "json" };
@@ -220,7 +221,7 @@ export function createPreviewSnapshot(previewMode: string | null): ExtensionStat
   const compiledDnr = compileTenantDnrRules(tenantCatalog, managedConfig);
 
   return {
-    extensionVersion: "0.1.0",
+    extensionVersion: extMeta.version,
     browserTarget: "chrome",
     nativeStatus: degraded
       ? {
@@ -231,7 +232,7 @@ export function createPreviewSnapshot(previewMode: string | null): ExtensionStat
         }
       : {
           kind: "connected",
-          hostVersion: "0.1.0",
+          hostVersion: extMeta.version,
           protocolVersion: 1,
           uiLocale: "en",
           connectedAtMs: now - 45_000,

@@ -1,0 +1,78 @@
+name: browser-ext
+
+# Builds the browser extension (platform/browser-ext, the @grdr/browser-ext workspace package of
+# web/) for Chrome, Edge and Firefox, runs its tests, loads dist/chrome in Playwright Chromium and
+# lints dist/firefox with web-ext, on every change to the extension or to what its build reads.
+
+on:
+  pull_request:
+    paths:
+      - "platform/browser-ext/**"
+      - "crates/grdr-fastpath/**"
+      - "contracts/interface/**"
+      - "web/pnpm-lock.yaml"
+      - "web/pnpm-workspace.yaml"
+      - "web/packages/tokens/**"
+      - ".github/workflows/browser-ext.yml"
+  push:
+    branches: [main]
+    paths:
+      - "platform/browser-ext/**"
+      - "crates/grdr-fastpath/**"
+      - "contracts/interface/**"
+      - "web/pnpm-lock.yaml"
+      - "web/pnpm-workspace.yaml"
+      - "web/packages/tokens/**"
+      - ".github/workflows/browser-ext.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: browser-ext-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  browser-ext:
+    name: Build, test and load the browser extension
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: platform/browser-ext/wasm-core
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install pnpm
+        run: |
+          if ! command -v pnpm >/dev/null 2>&1; then
+            mkdir -p "$HOME/.local/bin"
+            corepack enable --install-directory "$HOME/.local/bin"
+            corepack prepare pnpm@10.6.1 --activate
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          fi
+      - run: pnpm --dir web install --frozen-lockfile
+      - run: pnpm --dir web --filter @grdr/browser-ext run build:wasm
+      - run: pnpm --dir web --filter @grdr/browser-ext run typecheck
+      - run: pnpm --dir web --filter @grdr/browser-ext run build
+      - run: pnpm --dir web --filter @grdr/browser-ext run test
+      - run: pnpm --dir web --filter @grdr/browser-ext exec playwright install chromium --with-deps
+      - run: pnpm --dir web --filter @grdr/browser-ext run test:load
+      - run: pnpm --dir web --filter @grdr/browser-ext run lint:firefox
