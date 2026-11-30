@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+import extMeta from "virtual:grdr-ext-meta";
 import { boundAnnotations } from "./native-protocol.js";
 import type {
   ActionClass,
@@ -15,7 +16,7 @@ import type {
 } from "./types.js";
 
 export const MAX_LEDGER_ENTRIES = 100;
-export const EXT_VERSION = "0.1.0";
+export const EXT_VERSION = extMeta.version;
 export const VALID_MODES = new Set<BrowserMode>(["off", "watch", "ask", "block"]);
 const VALID_TRANSPORTS = new Set(["fetch", "xhr", "websocket", "beacon", "eventsource", "webmcp"]);
 const VALID_ACTIONS = new Set<ActionClass>([

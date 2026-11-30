@@ -6,14 +6,19 @@ import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import * as esbuild from "esbuild";
+
+import { STATIC_MDM_OUTPUTS, renderBrowserMdmArtifact } from "../mdm/render-mdm.mjs";
+
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const EXT_ROOT = resolve(SCRIPT_DIR, "..");
 const REPO_ROOT = resolve(EXT_ROOT, "../..");
 const DIST_ROOT = resolve(EXT_ROOT, "dist");
+const PACKAGE_VERSION = JSON.parse(readFileSync(resolve(EXT_ROOT, "package.json"), "utf8")).version;
 
 async function loadLucideModeIcons() {
   const req = createRequire(import.meta.url);
-  const lucideCjs = req.resolve("lucide-react", { paths: [resolve(REPO_ROOT, "web/packages/ui")] });
+  const lucideCjs = req.resolve("lucide-react");
   const iconsDir = resolve(dirname(lucideCjs), "../esm/icons");
   const mapping = {
     off: "circle-off.mjs",
@@ -29,33 +34,20 @@ async function loadLucideModeIcons() {
   return result;
 }
 
-function createVirtualAssetsPlugin(lucideJson, tokensJson) {
+function createVirtualAssetsPlugin(modules) {
   return {
     name: "grdr-virtual-assets",
     setup(build) {
-      build.onResolve({ filter: /^virtual:grdr-lucide-modes$/ }, () => ({
-        path: "grdr-lucide-modes",
-        namespace: "grdr-virtual",
-      }));
-      build.onResolve({ filter: /^virtual:grdr-tokens$/ }, () => ({
-        path: "grdr-tokens",
-        namespace: "grdr-virtual",
-      }));
+      build.onResolve({ filter: /^virtual:grdr-/ }, (args) => {
+        const name = args.path.slice("virtual:".length);
+        return Object.hasOwn(modules, name) ? { path: name, namespace: "grdr-virtual" } : undefined;
+      });
       build.onLoad({ filter: /.*/, namespace: "grdr-virtual" }, (args) => ({
-        contents: args.path === "grdr-lucide-modes" ? lucideJson : tokensJson,
+        contents: modules[args.path],
         loader: "json",
       }));
     },
   };
-}
-
-function loadEsbuildPath() {
-  const direct = resolve(REPO_ROOT, "web/node_modules/esbuild/lib/main.js");
-  if (existsSync(direct)) return direct;
-  const pnpmStore = resolve(REPO_ROOT, "web/node_modules/.pnpm");
-  const candidate = resolve(pnpmStore, "esbuild@0.25.12/node_modules/esbuild/lib/main.js");
-  if (existsSync(candidate)) return candidate;
-  throw new Error("GRDR-EXT-0901 esbuild not found in web/node_modules");
 }
 
 function uniqueSorted(values) {
@@ -75,7 +67,7 @@ export function buildTargetManifest(target, destinationsCatalog, tenantCatalog) 
     manifest_version: 3,
     name: "__MSG_extTitle__",
     description: "__MSG_extDescription__",
-    version: "0.1.0",
+    version: PACKAGE_VERSION,
     default_locale: "en",
     icons: {
       "16": "ui/assets/guardrails-mark.png",
@@ -150,9 +142,6 @@ export function buildTargetManifest(target, destinationsCatalog, tenantCatalog) 
 }
 
 export async function buildAll() {
-  const esbuildMod = await import(pathToFileURL(loadEsbuildPath()).href);
-  const esbuild = esbuildMod.default ?? esbuildMod;
-
   const destinations = JSON.parse(
     readFileSync(resolve(EXT_ROOT, "data/ai-destinations.json"), "utf8"),
   );
@@ -160,19 +149,23 @@ export async function buildAll() {
     readFileSync(resolve(EXT_ROOT, "data/tenant-providers.json"), "utf8"),
   );
 
-  const wasmBin = resolve(
-    EXT_ROOT,
-    "wasm-core/target/wasm32-unknown-unknown/release/grdr_browser_wasm.wasm",
-  );
+  const cargoTargetDir = process.env.CARGO_TARGET_DIR
+    ? resolve(process.env.CARGO_TARGET_DIR)
+    : resolve(EXT_ROOT, "wasm-core/target");
+  const wasmBin = resolve(cargoTargetDir, "wasm32-unknown-unknown/release/grdr_browser_wasm.wasm");
   if (!existsSync(wasmBin)) {
-    throw new Error(`GRDR-EXT-0902 Built Wasm binary missing at ${wasmBin}`);
+    throw new Error(
+      `GRDR-EXT-0902 Built Wasm binary missing at ${wasmBin}; run the build:wasm script first`,
+    );
   }
   const tokensCss = resolve(REPO_ROOT, "web/packages/tokens/src/tokens.css");
   const markPng = resolve(REPO_ROOT, "contracts/interface/brand/guardrails-mark.png");
 
-  const tokensJson = readFileSync(resolve(REPO_ROOT, "contracts/interface/tokens.json"), "utf8");
-  const lucideJson = JSON.stringify(await loadLucideModeIcons());
-  const virtualPlugin = createVirtualAssetsPlugin(lucideJson, tokensJson);
+  const virtualPlugin = createVirtualAssetsPlugin({
+    "grdr-lucide-modes": JSON.stringify(await loadLucideModeIcons()),
+    "grdr-tokens": readFileSync(resolve(REPO_ROOT, "contracts/interface/tokens.json"), "utf8"),
+    "grdr-ext-meta": JSON.stringify({ version: PACKAGE_VERSION }),
+  });
 
   rmSync(DIST_ROOT, { recursive: true, force: true });
   mkdirSync(DIST_ROOT, { recursive: true });
@@ -274,6 +267,13 @@ export async function buildAll() {
       `${JSON.stringify(manifest, null, 2)}\n`,
       "utf8",
     );
+  }
+
+  const mdmOutDir = resolve(DIST_ROOT, "mdm");
+  for (const [format, rel] of STATIC_MDM_OUTPUTS) {
+    const outFile = resolve(mdmOutDir, rel);
+    mkdirSync(dirname(outFile), { recursive: true });
+    writeFileSync(outFile, `${renderBrowserMdmArtifact(format)}\n`, "utf8");
   }
 
   console.log(`browser-ext build complete: ${targets.join(", ")} -> ${DIST_ROOT}`);
