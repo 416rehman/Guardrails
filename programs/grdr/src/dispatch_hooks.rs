@@ -7,7 +7,7 @@
 
 use std::process::ExitCode;
 
-use crate::{ExceptionsCommand, HookCommand, PolicyCommand, check, hook};
+use crate::{ExceptionsCommand, HookCommand, PolicyCommand, check, cli_commands, hook};
 
 pub(crate) fn hook(action: HookCommand) -> ExitCode {
     match action {
@@ -42,6 +42,12 @@ fn uninstall_hook_as(label: &str, agent: &str) -> ExitCode {
 
 pub(crate) fn policy(action: PolicyCommand) -> ExitCode {
     match action {
+        PolicyCommand::List { output } => {
+            cli_commands::handle_policy(cli_commands::PolicyCommand::List { output })
+        }
+        PolicyCommand::Check { output } => {
+            cli_commands::handle_policy(cli_commands::PolicyCommand::Check { output })
+        }
         PolicyCommand::Apply {
             target,
             reason,

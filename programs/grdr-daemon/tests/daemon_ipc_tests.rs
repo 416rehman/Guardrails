@@ -25,7 +25,7 @@ use grdr_store_local::daemon_codecs::{
 use grdr_wire::frame::{IPC_WIRE_VERSION, WireFrame, WirePayload};
 use grdr_wire::messages::{
     ChannelProfileKind, DecideRequestFrame, EndpointServiceKind, HelloFrame, LocalCommandKind,
-    LocalRequestFrame, WireActionClass, WireControlPoint, WireVerdict,
+    LocalRequestFrame, SetRuleModeFrame, WireActionClass, WireControlPoint, WireVerdict,
 };
 use grdr_wire::peer_auth::{ClientIdentityPolicy, OsPeerClaims, Profile, open};
 use jiff::Timestamp;
@@ -982,7 +982,9 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             scope: GrantScope::Once,
             grade: ApprovalGrade::G1,
             granted_at: now_ts,
-            expires_at: None,
+            expires_at: now_ts
+                .checked_add(jiff::SignedDuration::from_secs(300))
+                .ok(),
             remaining_uses: Some(1),
             note: "unsigned".to_string(),
             key_id: None,
@@ -1128,7 +1130,9 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             scope: GrantScope::Once,
             grade: ApprovalGrade::G2,
             granted_at: now_ts,
-            expires_at: None,
+            expires_at: now_ts
+                .checked_add(jiff::SignedDuration::from_secs(300))
+                .ok(),
             remaining_uses: Some(1),
             note: "attempt unsigned grant".to_string(),
             key_id: None,
@@ -1180,9 +1184,12 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             12,
             WirePayload::LocalRequest(LocalRequestFrame {
                 request_id: "local-narrow-1".to_string(),
-                kind: LocalCommandKind::Reload as i32,
-                argument: "essentials.secret-exfil-egress=block".to_string(),
-                payload: Vec::new(),
+                kind: LocalCommandKind::SetRuleMode as i32,
+                argument: String::new(),
+                payload: SetRuleModeFrame::request_payload(
+                    "essentials.secret-exfil-egress",
+                    "block",
+                ),
                 limit: 0,
             }),
         ))?;
@@ -1231,9 +1238,12 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             14,
             WirePayload::LocalRequest(LocalRequestFrame {
                 request_id: "local-widen-locked".to_string(),
-                kind: LocalCommandKind::Reload as i32,
-                argument: "essentials.agent-control-files=watch".to_string(),
-                payload: Vec::new(),
+                kind: LocalCommandKind::SetRuleMode as i32,
+                argument: String::new(),
+                payload: SetRuleModeFrame::request_payload(
+                    "essentials.agent-control-files",
+                    "watch",
+                ),
                 limit: 0,
             }),
         ))?;
@@ -1250,9 +1260,12 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             15,
             WirePayload::LocalRequest(LocalRequestFrame {
                 request_id: "local-widen-nogrant".to_string(),
-                kind: LocalCommandKind::Reload as i32,
-                argument: "essentials.secret-exfil-egress=watch".to_string(),
-                payload: Vec::new(),
+                kind: LocalCommandKind::SetRuleMode as i32,
+                argument: String::new(),
+                payload: SetRuleModeFrame::request_payload(
+                    "essentials.secret-exfil-egress",
+                    "watch",
+                ),
                 limit: 0,
             }),
         ))?;
@@ -1272,11 +1285,16 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             session_id: "cli".to_string(),
             device_id: grant.device_id.clone(),
             action_class: ActionClass::ConfigChange,
-            target_pattern: "essentials.secret-exfil-egress".to_string(),
+            target_pattern: SetRuleModeFrame::approval_target(
+                "essentials.secret-exfil-egress",
+                "watch",
+            ),
             scope: GrantScope::Once,
             grade: ApprovalGrade::G2,
             granted_at: now_ts,
-            expires_at: None,
+            expires_at: now_ts
+                .checked_add(jiff::SignedDuration::from_secs(300))
+                .ok(),
             remaining_uses: Some(1),
             note: "live config change step-up".to_string(),
             key_id: None,
@@ -1307,9 +1325,12 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             17,
             WirePayload::LocalRequest(LocalRequestFrame {
                 request_id: "local-widen-with-grant".to_string(),
-                kind: LocalCommandKind::Reload as i32,
-                argument: "essentials.secret-exfil-egress=watch".to_string(),
-                payload: Vec::new(),
+                kind: LocalCommandKind::SetRuleMode as i32,
+                argument: String::new(),
+                payload: SetRuleModeFrame::request_payload(
+                    "essentials.secret-exfil-egress",
+                    "watch",
+                ),
                 limit: 0,
             }),
         ))?;

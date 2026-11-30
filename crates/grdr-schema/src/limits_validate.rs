@@ -127,6 +127,103 @@ fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> {
         ep.ipc.command_hold_max_ms,
     )?;
     for (k, v) in [
+        ("endpoint.prompts.arm_default_ms", ep.prompts.arm_default_ms),
+        (
+            "endpoint.prompts.arm_irreversible_ms",
+            ep.prompts.arm_irreversible_ms,
+        ),
+        (
+            "endpoint.prompts.user_widening_timelock_s",
+            ep.prompts.user_widening_timelock_s,
+        ),
+        (
+            "endpoint.prompts.block_toast_cooldown_s",
+            ep.prompts.block_toast_cooldown_s,
+        ),
+        (
+            "endpoint.prompts.step_up_timeout_s",
+            ep.prompts.step_up_timeout_s,
+        ),
+        (
+            "endpoint.prompts.dialog_call_preview_max_chars",
+            ep.prompts.dialog_call_preview_max_chars,
+        ),
+        (
+            "endpoint.prompts.dialog_short_max_chars",
+            ep.prompts.dialog_short_max_chars,
+        ),
+        (
+            "endpoint.prompts.dialog_medium_max_chars",
+            ep.prompts.dialog_medium_max_chars,
+        ),
+        (
+            "endpoint.prompts.dialog_long_max_chars",
+            ep.prompts.dialog_long_max_chars,
+        ),
+        (
+            "endpoint.prompts.dialog_reference_chars",
+            ep.prompts.dialog_reference_chars,
+        ),
+        (
+            "endpoint.prompts.once_grant_ttl_s",
+            ep.prompts.once_grant_ttl_s,
+        ),
+        (
+            "endpoint.ui.tray_snooze_short_min",
+            ep.ui.tray_snooze_short_min,
+        ),
+        (
+            "endpoint.ui.tray_snooze_medium_min",
+            ep.ui.tray_snooze_medium_min,
+        ),
+        (
+            "endpoint.ui.tray_snooze_long_min",
+            ep.ui.tray_snooze_long_min,
+        ),
+        (
+            "endpoint.ui.tray_max_pending_menu_items",
+            ep.ui.tray_max_pending_menu_items,
+        ),
+        ("endpoint.ui.tray_host_timer_ms", ep.ui.tray_host_timer_ms),
+        ("endpoint.ui.tray_menu_wrap_px", ep.ui.tray_menu_wrap_px),
+        (
+            "endpoint.ui.desktop_receipt_fetch_limit",
+            ep.ui.desktop_receipt_fetch_limit,
+        ),
+        ("endpoint.ui.desktop_cluster_cap", ep.ui.desktop_cluster_cap),
+        (
+            "endpoint.ui.desktop_chip_max_chars",
+            ep.ui.desktop_chip_max_chars,
+        ),
+        ("endpoint.ui.tray_poll_min_s", ep.ui.tray_poll_min_s),
+        ("endpoint.ui.tray_poll_max_s", ep.ui.tray_poll_max_s),
+        (
+            "endpoint.ui.desktop_poll_connected_ms",
+            ep.ui.desktop_poll_connected_ms,
+        ),
+        (
+            "endpoint.ui.desktop_poll_max_backoff_ms",
+            ep.ui.desktop_poll_max_backoff_ms,
+        ),
+    ] {
+        ensure_positive_u64(k, v)?;
+    }
+    ensure_le(
+        "endpoint.prompts.arm_default_ms",
+        ep.prompts.arm_default_ms,
+        ep.prompts.arm_irreversible_ms,
+    )?;
+    ensure_le(
+        "endpoint.ui.tray_poll_min_s",
+        ep.ui.tray_poll_min_s,
+        ep.ui.tray_poll_max_s,
+    )?;
+    ensure_le(
+        "endpoint.ui.desktop_poll_connected_ms",
+        ep.ui.desktop_poll_connected_ms,
+        ep.ui.desktop_poll_max_backoff_ms,
+    )?;
+    for (k, v) in [
         (
             "endpoint.linux_sensor.catalogue_file_max_bytes",
             ep.linux_sensor.catalogue_file_max_bytes,

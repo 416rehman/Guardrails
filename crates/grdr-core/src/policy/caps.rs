@@ -53,6 +53,17 @@ fn max_hold_cap_ms() -> u64 {
     cached_limits().map_or(FALLBACK_HOLD_CAP_MS, |l| l.endpoint.ipc.command_hold_max_ms)
 }
 
+#[must_use]
+pub fn prompt_budget_limits() -> (u64, u64, u64) {
+    cached_limits().map_or((1_000, 2_000, 600), |l| {
+        (
+            l.endpoint.prompts.arm_default_ms,
+            l.endpoint.prompts.arm_irreversible_ms,
+            l.endpoint.prompts.block_toast_cooldown_s,
+        )
+    })
+}
+
 impl Entropy for CryptoEntropy {
     fn fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), PolicyError> {
         fill_random(dest).map_err(|e| PolicyError::RequestBuildFailed {

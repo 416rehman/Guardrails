@@ -338,11 +338,11 @@ pub fn validate_registry_uniqueness(bundle: &InterfaceBundle) -> Result<(), GenE
                     detail: format!("duplicate cli command '{}'", cmd.name),
                 });
             }
-            if cmd.agent_callable != (cmd.effect != CliEffect::Mutate) {
+            if cmd.agent_callable && cmd.effect == CliEffect::Mutate {
                 return Err(GenError::Validation {
                     file: "contracts/interface/cli.toml".to_owned(),
                     detail: format!(
-                        "cli command '{}': agent_callable must be true exactly when effect is not mutate",
+                        "cli command '{}': a command that changes state cannot be agent_callable",
                         cmd.name
                     ),
                 });

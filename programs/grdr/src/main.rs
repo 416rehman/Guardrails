@@ -8,6 +8,11 @@ mod audit;
 mod brand;
 mod caller;
 mod check;
+mod cli_commands;
+mod cli_contract;
+mod cli_inspect;
+mod cli_ops;
+mod cli_term;
 mod comply;
 mod comply_evidence;
 mod dispatch_hooks;
@@ -94,6 +99,16 @@ enum AuditCommand {
 
 #[derive(Debug, Subcommand)]
 enum PolicyCommand {
+    /// List bundled baseline policy rules and modes.
+    List {
+        #[command(flatten)]
+        output: cli_inspect::OutputFlags,
+    },
+    /// Compile and validate baseline Essentials policy packs.
+    Check {
+        #[command(flatten)]
+        output: cli_inspect::OutputFlags,
+    },
     /// Apply or propose a policy change (`exit 3` proposal from agent lineage).
     Apply {
         #[arg(long)]
@@ -288,6 +303,45 @@ enum Command {
         #[command(subcommand)]
         action: server_cmd::ServerCommand,
     },
+    /// Guided initial read-only discovery and setup guidance.
+    Init(cli_commands::InitArgs),
+    /// Explain why an action attempt was allowed, held, or blocked.
+    Why(cli_inspect::WhyArgs),
+    /// Inspect or narrow enforcement modes on rules.
+    Mode {
+        #[command(subcommand)]
+        action: cli_commands::ModeCommand,
+    },
+    /// List pending approvals or open the native confirmation surface.
+    Approvals {
+        #[command(subcommand)]
+        action: cli_ops::ApprovalsCommand,
+    },
+    /// Inspect approval prompt budget and toast coalescing limits.
+    Prompts {
+        #[command(subcommand)]
+        action: cli_ops::PromptsCommand,
+    },
+    /// Inspect or pause endpoint protection status.
+    Protection {
+        #[command(subcommand)]
+        action: cli_commands::ProtectionCommand,
+    },
+    /// List or inspect recorded local agent sessions.
+    Sessions {
+        #[command(subcommand)]
+        action: cli_inspect::SessionsCommand,
+    },
+    /// Inspect local privacy capture scope and telemetry disclosures.
+    Privacy {
+        #[command(subcommand)]
+        action: cli_commands::PrivacyCommand,
+    },
+    /// Launch or inspect the local console route.
+    Console {
+        #[command(subcommand)]
+        action: cli_ops::ConsoleCommand,
+    },
 }
 
 /// The name and verb the contract table lists this command under.
@@ -318,7 +372,49 @@ fn contract_key(command: &Command) -> (&'static str, Option<&'static str>) {
         Command::Leave(_) => ("leave", None),
         Command::Protect(_) => ("protect", None),
         Command::Server { .. } => ("server", None),
-        Command::Policy { .. } => ("policy", Some("apply")),
+        Command::Policy { action } => (
+            "policy",
+            Some(match action {
+                PolicyCommand::List { .. } => "list",
+                PolicyCommand::Check { .. } => "check",
+                PolicyCommand::Apply { .. } => "apply",
+            }),
+        ),
+        Command::Init(_) => ("init", None),
+        Command::Why(_) => ("why", None),
+        Command::Mode { action } => (
+            "mode",
+            Some(match action {
+                cli_commands::ModeCommand::Get { .. } => "get",
+                cli_commands::ModeCommand::Set { .. } => "set",
+            }),
+        ),
+        Command::Approvals { action } => (
+            "approvals",
+            Some(match action {
+                cli_ops::ApprovalsCommand::List { .. } => "list",
+                cli_ops::ApprovalsCommand::Approve { .. } => "approve",
+            }),
+        ),
+        Command::Prompts { .. } => ("prompts", Some("budget")),
+        Command::Protection { action } => (
+            "protection",
+            Some(match action {
+                cli_commands::ProtectionCommand::Status { .. } => "status",
+                cli_commands::ProtectionCommand::Pause { .. } => "pause",
+                cli_commands::ProtectionCommand::LowerProfile { .. } => "lower-profile",
+            }),
+        ),
+        Command::Sessions { action } => (
+            "sessions",
+            Some(match action {
+                cli_inspect::SessionsCommand::List { .. } => "list",
+                cli_inspect::SessionsCommand::Show { .. } => "show",
+                cli_inspect::SessionsCommand::Timeline { .. } => "timeline",
+            }),
+        ),
+        Command::Privacy { .. } => ("privacy", Some("get")),
+        Command::Console { .. } => ("console", Some("open")),
         Command::Exceptions { .. } => ("exceptions", Some("request")),
     }
 }
@@ -454,6 +550,15 @@ fn dispatch(command: Command) -> ExitCode {
         Command::Leave(args) => enrol::handle_leave_args(args),
         Command::Protect(args) => enrol::handle_protect_args(args),
         Command::Server { action } => server_cmd::handle_server_command(action),
+        Command::Init(args) => cli_commands::handle_init(args),
+        Command::Why(args) => cli_inspect::handle_why(args),
+        Command::Mode { action } => cli_commands::handle_mode(action),
+        Command::Approvals { action } => cli_ops::handle_approvals(action),
+        Command::Prompts { action } => cli_ops::handle_prompts(action),
+        Command::Protection { action } => cli_commands::handle_protection(action),
+        Command::Sessions { action } => cli_inspect::handle_sessions(action),
+        Command::Privacy { action } => cli_commands::handle_privacy(action),
+        Command::Console { action } => cli_ops::handle_console(action),
     }
 }
 

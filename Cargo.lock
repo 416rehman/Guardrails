@@ -957,6 +957,7 @@ dependencies = [
  "grdr-rel-sqlite",
  "grdr-sandbox-engine",
  "grdr-schema",
+ "grdr-store-local",
  "grdr-strings",
  "grdr-update",
  "grdr-wire",
@@ -1011,6 +1012,7 @@ dependencies = [
  "grdr-core",
  "grdr-crypto",
  "grdr-model",
+ "grdr-peer-os",
  "grdr-ports",
  "grdr-schema",
  "jiff 1.0.2",
@@ -1032,11 +1034,23 @@ dependencies = [
 name = "grdr-approve"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "clap",
+ "grdr-crypto",
+ "grdr-ipc-os",
+ "grdr-model",
+ "grdr-os-clock",
+ "grdr-peer-os",
+ "grdr-schema",
+ "grdr-store-local",
  "grdr-strings",
  "grdr-ui-model",
+ "grdr-wire",
+ "jiff 1.0.2",
  "serde",
  "serde_json",
+ "thiserror",
+ "zeroize",
 ]
 
 [[package]]
@@ -1946,8 +1960,18 @@ name = "grdr-tray"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "grdr-agents",
+ "grdr-crypto",
+ "grdr-ipc-os",
+ "grdr-model",
+ "grdr-os-clock",
+ "grdr-peer-os",
+ "grdr-schema",
+ "grdr-store-local",
  "grdr-strings",
  "grdr-ui-model",
+ "grdr-wire",
+ "jiff 1.0.2",
  "serde",
  "serde_json",
  "thiserror",
@@ -1960,7 +1984,11 @@ dependencies = [
  "grdr-core",
  "grdr-messages",
  "grdr-model",
+ "grdr-schema",
  "grdr-strings",
+ "grdr-ui-model",
+ "grdr-wire",
+ "jiff 1.0.2",
  "serde",
 ]
 
@@ -2083,9 +2111,9 @@ dependencies = [
 
 [[package]]
 name = "h2"
-version = "0.4.20"
+version = "0.4.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d29020232d6aa3fb1daca64c1127cf662cf97f254ae16c18c05b8ab635fc118"
+checksum = "b634322c4924093fe6a6e05ecbe5717cd3c6014934455f4ae8e5cf14ba3264a8"
 dependencies = [
  "atomic-waker",
  "bytes",

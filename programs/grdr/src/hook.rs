@@ -101,12 +101,12 @@ pub fn run_install_hook(agent: &str, command: &str, apply: bool) -> ExitCode {
         Ok(t) => t,
         Err(err) => {
             eprintln!("{err}");
-            return ExitCode::FAILURE;
+            return ExitCode::from(2);
         }
     };
     let Some(home) = detect_home_dir() else {
         eprintln!("GRDR-CLI-0001: HOME or USERPROFILE environment variable is not set.");
-        return ExitCode::FAILURE;
+        return ExitCode::from(2);
     };
 
     match install_hook(target, &home, command, !apply, &grdr_peer_os::OsLocalFs) {
@@ -148,12 +148,12 @@ pub fn run_uninstall_hook(agent: &str) -> ExitCode {
         Ok(t) => t,
         Err(err) => {
             eprintln!("{err}");
-            return ExitCode::FAILURE;
+            return ExitCode::from(2);
         }
     };
     let Some(home) = detect_home_dir() else {
         eprintln!("GRDR-CLI-0001: HOME or USERPROFILE environment variable is not set.");
-        return ExitCode::FAILURE;
+        return ExitCode::from(2);
     };
 
     let fs = grdr_peer_os::OsLocalFs;

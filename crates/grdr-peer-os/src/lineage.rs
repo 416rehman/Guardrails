@@ -107,6 +107,8 @@ pub fn read_proc_cmdline_lower(pid: u32) -> CmdlineRead {
 pub enum LineageFinding {
     #[error("no parent process was found")]
     EmptyChain,
+    #[error("an agent environment variable is set")]
+    AgentEnvironment,
     #[error("the parent process chain stopped before its root: {0}")]
     WalkStopped(String),
     #[error("process {pid} is an agent")]

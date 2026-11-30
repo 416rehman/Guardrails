@@ -155,12 +155,12 @@ effect = "mutate"
 [[command]]
 name = "policy"
 kind = "noun"
-verbs = ["list", "get", "create", "update", "delete", "replay", "apply"]
+verbs = ["list", "get", "create", "update", "delete", "replay", "apply", "check"]
 desc = "Manage policy packs and rules"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = true
 effect = "propose"
-read_verbs = ["list", "get", "replay"]
+read_verbs = ["list", "get", "replay", "check"]
 
 [[command]]
 name = "mode"
@@ -290,10 +290,51 @@ agent_callable = false
 effect = "mutate"
 
 [[command]]
+name = "sessions"
+kind = "noun"
+verbs = ["list", "show", "timeline"]
+desc = "List or inspect recorded local agent sessions"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = false
+effect = "read"
+read_verbs = ["list", "show", "timeline"]
+
+[[command]]
+name = "prompts"
+kind = "noun"
+verbs = ["budget"]
+desc = "Inspect approval prompt budget and snooze limits"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = true
+effect = "read"
+read_verbs = ["budget"]
+
+[[command]]
+name = "approvals"
+kind = "noun"
+verbs = ["list", "approve"]
+desc = "List pending approvals or open the native confirmation surface"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = false
+effect = "mutate"
+read_verbs = ["list"]
+
+[[command]]
 name = "exceptions"
 kind = "noun"
 verbs = ["request"]
-desc = "Request an exception or grant"
+desc = "Request a scoped policy exception, which waits for approval"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = true
 effect = "propose"
+read_verbs = []
+
+[[command]]
+name = "protection"
+kind = "noun"
+verbs = ["status", "pause", "lower-profile"]
+desc = "Inspect or request changes to endpoint protection"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = false
+effect = "mutate"
+read_verbs = ["status"]

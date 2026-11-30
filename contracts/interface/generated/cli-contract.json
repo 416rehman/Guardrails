@@ -267,7 +267,8 @@
         "update",
         "delete",
         "replay",
-        "apply"
+        "apply",
+        "check"
       ],
       "desc": "Manage policy packs and rules",
       "flags": [
@@ -281,7 +282,8 @@
       "read_verbs": [
         "list",
         "get",
-        "replay"
+        "replay",
+        "check"
       ]
     },
     {
@@ -536,12 +538,74 @@
       "read_verbs": []
     },
     {
+      "name": "sessions",
+      "kind": "noun",
+      "verbs": [
+        "list",
+        "show",
+        "timeline"
+      ],
+      "desc": "List or inspect recorded local agent sessions",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": false,
+      "effect": "read",
+      "read_verbs": [
+        "list",
+        "show",
+        "timeline"
+      ]
+    },
+    {
+      "name": "prompts",
+      "kind": "noun",
+      "verbs": [
+        "budget"
+      ],
+      "desc": "Inspect approval prompt budget and snooze limits",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": true,
+      "effect": "read",
+      "read_verbs": [
+        "budget"
+      ]
+    },
+    {
+      "name": "approvals",
+      "kind": "noun",
+      "verbs": [
+        "list",
+        "approve"
+      ],
+      "desc": "List pending approvals or open the native confirmation surface",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": [
+        "list"
+      ]
+    },
+    {
       "name": "exceptions",
       "kind": "noun",
       "verbs": [
         "request"
       ],
-      "desc": "Request an exception or grant",
+      "desc": "Request a scoped policy exception, which waits for approval",
       "flags": [
         "--json",
         "--plain",
@@ -551,6 +615,27 @@
       "agent_callable": true,
       "effect": "propose",
       "read_verbs": []
+    },
+    {
+      "name": "protection",
+      "kind": "noun",
+      "verbs": [
+        "status",
+        "pause",
+        "lower-profile"
+      ],
+      "desc": "Inspect or request changes to endpoint protection",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": [
+        "status"
+      ]
     }
   ]
 }
