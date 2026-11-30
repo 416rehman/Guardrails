@@ -19,6 +19,7 @@ pub struct EmbeddedLimits {
     pub read_timeout_ms: u64,
     pub command_hold_max_ms: u64,
     pub shim_hang_max_ms: u64,
+    pub watchdog_margin_ms: u64,
     pub spool_cap_bytes: u64,
     pub decision_reserve_bytes: u64,
     pub cache_cap_bytes: u64,
@@ -118,6 +119,7 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         read_timeout_ms: cfg.endpoint.ipc.read_timeout_ms,
         command_hold_max_ms: cfg.endpoint.ipc.command_hold_max_ms,
         shim_hang_max_ms: u64::from(cfg.endpoint.latency_ms.shim_hang_max),
+        watchdog_margin_ms: u64::from(cfg.endpoint.latency_ms.watchdog_margin),
         spool_cap_bytes: u64::from(cfg.endpoint.disk_mb.spool_cap).saturating_mul(MIB_U64),
         decision_reserve_bytes: u64::from(cfg.endpoint.disk_mb.decision_reserve)
             .saturating_mul(MIB_U64),
@@ -176,4 +178,20 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         dialog_reference_chars: cfg.endpoint.prompts.dialog_reference_chars,
         once_grant_ttl_s: cfg.endpoint.prompts.once_grant_ttl_s,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::embedded_limits;
+
+    #[test]
+    fn loads_watchdog_margin_from_contract() {
+        let contract = grdr_schema::limits::load_embedded_limits().expect("limits contract");
+        let limits = embedded_limits().expect("embedded wire limits");
+
+        assert_eq!(
+            limits.watchdog_margin_ms,
+            u64::from(contract.endpoint.latency_ms.watchdog_margin)
+        );
+    }
 }

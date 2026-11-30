@@ -41,6 +41,14 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
     ] {
         ensure_positive_u64(k, u64::from(v))?;
     }
+    let latency = &ep.latency_ms;
+    let margin = latency.watchdog_margin;
+    if margin == 0 || margin >= latency.shim_hang_max.saturating_sub(margin) {
+        return Err(bound_err(
+            "endpoint.latency_ms.watchdog_margin",
+            "must be positive and leave time for providers after reserving both margins",
+        ));
+    }
     if !(ep.cpu_pct.idle_max.is_finite()
         && ep.cpu_pct.idle_max > 0.0
         && ep.cpu_pct.idle_max <= 100.0)

@@ -17,9 +17,10 @@ mod tests {
         ProviderFailureMode, ProviderIndexEntry, evaluate_command_hook_outcome,
         execute_command_hook,
     };
-    use grdr_hook::rehost::{WATCHDOG_MARGIN_MS, apply_rehosted_providers};
+    use grdr_hook::rehost::{apply_rehosted_providers, provider_deadline};
     use grdr_hook::watchdog::{WatchdogWait, WorkerMessage, wait_for_worker};
     use grdr_peer_os::fs_open::create_private_dir_all;
+    use grdr_wire::limits::embedded_limits;
     use grdr_wire::messages::WireVerdict;
 
     /// These tests assert wall-clock bounds of tens of milliseconds, so they must not share the
@@ -193,19 +194,21 @@ mod tests {
         let mut outcome = outcome_running(&["p.first", "p.second"], WireVerdict::Allow);
         let budget = Duration::from_millis(1500);
         let mut held = Vec::new();
+        let limits = embedded_limits().unwrap();
         let started = Instant::now();
+        let watchdog = started + budget + Duration::from_millis(limits.watchdog_margin_ms);
         apply_rehosted_providers(
             &dir,
             false,
             b"{}",
-            started + budget,
+            provider_deadline(started, watchdog, limits.watchdog_margin_ms),
             &mut outcome,
             &mut |o| {
                 held.push(o.map(|v| (v.verdict, v.rule_id.clone(), v.degraded_reason.clone())))
             },
         );
         assert!(
-            started.elapsed() < budget + Duration::from_millis(WATCHDOG_MARGIN_MS),
+            Instant::now() < watchdog,
             "providers ran for {:?}",
             started.elapsed()
         );
