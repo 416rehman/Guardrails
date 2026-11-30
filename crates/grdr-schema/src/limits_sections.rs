@@ -174,6 +174,9 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "destructive_cmds_per_10m_max",
             "offline_renewal_days",
             "fleet_response_key_hours",
+            "fleet_response_signature_ttl_s",
+            "fleet_response_signature_max_ttl_s",
+            "checkin_reply_max_skew_s",
         ],
     ),
     (

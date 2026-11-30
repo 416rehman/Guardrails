@@ -9,6 +9,7 @@
 pub mod allowlist;
 pub mod auth;
 pub mod auth_certs;
+mod auth_signer;
 pub mod backoff;
 pub mod control;
 pub mod dialer;

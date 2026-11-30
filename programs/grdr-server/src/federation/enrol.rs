@@ -187,6 +187,7 @@ pub async fn admit_deployment_key(
             key_id: dev_key_id,
             public_key_b64: req.public_key_b64.clone(),
         }),
+        last_refusal: None,
     });
     st.app
         .persist_store(&store_guard)
