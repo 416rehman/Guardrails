@@ -34,7 +34,8 @@ use crate::win_token::{
 };
 #[cfg(windows)]
 use crate::{
-    ExeIdentity, PeerCredentials, PeerError, PeerObservation, ProcessHold, WindowsPipePeer,
+    ExeIdentity, PeerCredentials, PeerError, PeerObservation, ProcessHold, TrustBasis,
+    WindowsPipePeer,
 };
 
 #[cfg(windows)]
@@ -107,6 +108,7 @@ pub(crate) fn read_windows_peer_observation(pid: u32) -> Result<PeerObservation,
                     message_identity_sid: None,
                     integrity_rid,
                     open_as_self_verified: false,
+                    trust_basis: TrustBasis::Readable,
                     process_created_ns: started_100ns.saturating_mul(100),
                     connected_at_ns: 0,
                 }),
@@ -214,6 +216,7 @@ fn tcb_root_observation(
             message_identity_sid: None,
             integrity_rid: None,
             open_as_self_verified: false,
+            trust_basis: TrustBasis::VerifiedSystemProcess,
             process_created_ns: started_100ns.saturating_mul(100),
             connected_at_ns: 0,
         }),
@@ -443,4 +446,77 @@ fn read_optional_process_token(proc_raw: HANDLE) -> (String, Option<u32>) {
     let sid = read_token_user_sid(tok_raw).unwrap_or_default();
     let rid = read_token_integrity_rid(tok_raw).ok();
     (sid, rid)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    fn trust_basis_of(observation: &PeerObservation) -> Option<TrustBasis> {
+        match &observation.credentials {
+            PeerCredentials::Windows(win) => Some(win.trust_basis),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_process_the_caller_can_open_is_readable() {
+        let own = read_windows_peer_observation(std::process::id()).expect("own process");
+        assert_eq!(trust_basis_of(&own), Some(TrustBasis::Readable));
+    }
+
+    #[test]
+    fn only_a_verified_system_process_or_a_hidden_service_owner_is_not_readable() {
+        let processes = crate::enumerate_windows_processes().expect("process list");
+        let mut violations = Vec::new();
+        let (mut readable, mut verified, mut hidden, mut refused) = (0, 0, 0, 0);
+        for entry in processes.iter().filter(|e| e.pid != 0) {
+            let name = &entry.image_name;
+            match read_windows_peer_observation(entry.pid) {
+                Ok(observation) => match trust_basis_of(&observation) {
+                    Some(TrustBasis::Readable) => readable += 1,
+                    Some(TrustBasis::VerifiedSystemProcess) => {
+                        verified += 1;
+                        let in_system32 =
+                            |exe: &str| exe.to_ascii_lowercase().contains("\\system32\\");
+                        let image = observation.exe.and_then(|e| e.exe_path);
+                        let allowed = match (entry.pid, image.as_deref()) {
+                            (KERNEL_SYSTEM_PID, None) => true,
+                            (_, Some(exe)) => in_system32(exe),
+                            (_, None) => false,
+                        };
+                        if !allowed || observation.parent_pid != 0 {
+                            violations.push(format!(
+                                "{name} ({}) verified without a System32 image",
+                                entry.pid
+                            ));
+                        }
+                    }
+                    other => {
+                        violations.push(format!("{name} ({}) observed as {other:?}", entry.pid))
+                    }
+                },
+                Err(PeerError::HiddenByPrivilegedOwner(_)) => hidden += 1,
+                Err(_) => refused += 1,
+            }
+        }
+        assert!(violations.is_empty(), "{violations:?}");
+        assert!(
+            readable > 0,
+            "no readable process among {} listed",
+            processes.len()
+        );
+        eprintln!("readable={readable} verified={verified} hidden={hidden} refused={refused}");
+    }
+
+    #[test]
+    fn the_system_process_observation_is_the_only_one_built_as_verified() {
+        let image = r"C:\Windows\System32\svchost.exe".to_owned();
+        let observation = tcb_root_observation(4242, 7, Some(image));
+        assert_eq!(
+            trust_basis_of(&observation),
+            Some(TrustBasis::VerifiedSystemProcess)
+        );
+        assert_eq!(observation.parent_pid, 0);
+    }
 }

@@ -137,7 +137,7 @@ pub(crate) fn refuse_mutating_command_from_agent(command_label: &str) -> Option<
 #[cfg(test)]
 mod tests {
     use grdr_peer_os::lineage::{chain_indicates_agent_or_untrusted, read_proc_cmdline_lower};
-    use grdr_peer_os::{NodeAccess, ParentChainNode};
+    use grdr_peer_os::{ParentChainNode, TrustBasis};
 
     use super::*;
 
@@ -156,7 +156,7 @@ mod tests {
             ppid: 1,
             exe_path: Some(exe.to_owned()),
             started_at_ticks: 100,
-            access: NodeAccess::Open,
+            trust_basis: TrustBasis::Readable,
         };
         let chain = [node(10, "/usr/bin/grdr"), node(11, "/usr/bin/bash")];
         let typed = |pid: u32| match pid {
@@ -206,7 +206,7 @@ mod tests {
                 ppid: 1,
                 exe_path: None,
                 started_at_ticks: 0,
-                access: NodeAccess::Open,
+                trust_basis: TrustBasis::Readable,
             }
         ]));
         assert!(ancestor_chain_indicates_agent_or_untrusted(&[
@@ -215,7 +215,7 @@ mod tests {
                 ppid: 1,
                 exe_path: Some("/usr/bin/bash (deleted)".to_owned()),
                 started_at_ticks: 0,
-                access: NodeAccess::Open,
+                trust_basis: TrustBasis::Readable,
             }
         ]));
 
@@ -224,7 +224,7 @@ mod tests {
             ppid: 1,
             exe_path: Some("/usr/bin/node".to_owned()),
             started_at_ticks: 100,
-            access: NodeAccess::Open,
+            trust_basis: TrustBasis::Readable,
         }];
         assert!(chain_indicates_agent_or_untrusted(
             &node_chain,
@@ -246,7 +246,7 @@ mod tests {
                 ppid: 1,
                 exe_path: Some("/usr/bin/bash".to_owned()),
                 started_at_ticks: 100,
-                access: NodeAccess::Open,
+                trust_basis: TrustBasis::Readable,
             }],
             &EmbeddedCatalogueMarkers,
             |_| CmdlineRead::Text("bash -lc ls".to_owned())
@@ -255,28 +255,28 @@ mod tests {
 
     #[test]
     fn a_system_started_install_passes_but_an_agent_above_the_system_ancestor_does_not() {
-        let node = |pid: u32, exe: Option<&str>, access: NodeAccess| ParentChainNode {
+        let node = |pid: u32, exe: Option<&str>, trust_basis: TrustBasis| ParentChainNode {
             pid,
             ppid: 1,
             exe_path: exe.map(str::to_owned),
             started_at_ticks: 100,
-            access,
+            trust_basis,
         };
-        let system = node(900, None, NodeAccess::HiddenByPrivilegedOwner);
-        let shell = node(4300, Some("/usr/bin/bash"), NodeAccess::Open);
+        let system = node(900, None, TrustBasis::HiddenByServiceOwner);
+        let shell = node(4300, Some("/usr/bin/bash"), TrustBasis::Readable);
         let shell_line = |_: u32| CmdlineRead::Argv(vec!["bash".into()]);
         assert!(!chain_indicates_agent_or_untrusted(
             &[shell.clone(), system.clone()],
             &EmbeddedCatalogueMarkers,
             shell_line
         ));
-        let agent = node(800, Some("/opt/claude/claude"), NodeAccess::Open);
+        let agent = node(800, Some("/opt/claude/claude"), TrustBasis::Readable);
         assert!(chain_indicates_agent_or_untrusted(
             &[shell.clone(), system, agent],
             &EmbeddedCatalogueMarkers,
             shell_line
         ));
-        let same_user = node(900, None, NodeAccess::Open);
+        let same_user = node(900, None, TrustBasis::Readable);
         assert!(chain_indicates_agent_or_untrusted(
             &[shell, same_user],
             &EmbeddedCatalogueMarkers,

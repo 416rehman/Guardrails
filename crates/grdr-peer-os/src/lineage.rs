@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use crate::{NodeAccess, ParentChainNode};
+use crate::{ParentChainNode, TrustBasis};
 
 /// Highest pid that is the OS root (init and the kernel thread parent) on Unix hosts.
 pub const UNIX_OS_ROOT_PID_MAX: u32 = 2;
@@ -115,8 +115,8 @@ pub enum LineageFinding {
     UnidentifiedProcess { pid: u32 },
     #[error("process {pid} runs a replaced executable")]
     ReplacedExecutable { pid: u32 },
-    #[error("the command line of process {pid} could not be read")]
-    UnreadableCommandLine { pid: u32 },
+    #[error("the command line of process {pid} ({image}) could not be read")]
+    UnreadableCommandLine { pid: u32, image: String },
 }
 
 /// True when the chain is empty, holds an agent, or cannot be fully identified.
@@ -150,7 +150,10 @@ where
     for (idx, node) in chain.iter().enumerate() {
         let pid = node.pid;
         let os_root = is_os_root_node(idx, chain.len(), node);
-        let hidden = node.access == NodeAccess::HiddenByPrivilegedOwner;
+        let hidden = matches!(
+            node.trust_basis,
+            TrustBasis::HiddenByServiceOwner | TrustBasis::VerifiedSystemProcess
+        );
         match node.exe_path.as_deref() {
             None if !(os_root || hidden) => {
                 return Some(LineageFinding::UnidentifiedProcess { pid });
@@ -171,7 +174,8 @@ where
         let argv = match read_cmdline(pid) {
             CmdlineRead::Unreadable if hidden => continue,
             CmdlineRead::Unreadable => {
-                return Some(LineageFinding::UnreadableCommandLine { pid });
+                let image = node.exe_path.clone().unwrap_or_default();
+                return Some(LineageFinding::UnreadableCommandLine { pid, image });
             }
             CmdlineRead::Unsupported => continue,
             CmdlineRead::Text(text) => split_command_line(&text),
@@ -316,14 +320,21 @@ mod tests {
             ppid: 1,
             exe_path: exe.map(str::to_owned),
             started_at_ticks: 100,
-            access: NodeAccess::Open,
+            trust_basis: TrustBasis::Readable,
         }
     }
 
     fn hidden(pid: u32) -> ParentChainNode {
         ParentChainNode {
-            access: NodeAccess::HiddenByPrivilegedOwner,
+            trust_basis: TrustBasis::HiddenByServiceOwner,
             ..node(pid, None)
+        }
+    }
+
+    fn verified_system(pid: u32, exe: &str) -> ParentChainNode {
+        ParentChainNode {
+            trust_basis: TrustBasis::VerifiedSystemProcess,
+            ..node(pid, Some(exe))
         }
     }
 
@@ -564,6 +575,60 @@ mod tests {
         assert!(!walk_chain(&chain[..4], &reads));
     }
 
+    const SERVICE_HOST: &str = r"C:\Windows\System32\svchost.exe";
+
+    #[test]
+    fn a_verified_system_process_with_an_unreadable_command_line_passes() {
+        let chain = [
+            node(4300, Some("/usr/bin/bash")),
+            verified_system(900, SERVICE_HOST),
+        ];
+        assert!(!walk_chain(&chain, &[bash_read()]));
+    }
+
+    #[test]
+    fn an_ordinary_process_with_an_unreadable_command_line_is_still_refused() {
+        let chain = [
+            node(4300, Some("/usr/bin/bash")),
+            node(900, Some(SERVICE_HOST)),
+        ];
+        assert!(walk_chain(&chain, &[bash_read()]));
+    }
+
+    #[test]
+    fn an_agent_above_or_below_a_verified_system_process_is_still_caught() {
+        let above = [
+            node(4300, Some("/usr/bin/bash")),
+            verified_system(900, SERVICE_HOST),
+            node(800, Some("/opt/claude/claude")),
+        ];
+        assert!(walk_chain(&above, &[bash_read()]));
+        let below = [
+            node(4300, Some("/usr/bin/bash")),
+            node(4200, Some("/home/dev/.local/bin/aider")),
+            verified_system(900, SERVICE_HOST),
+        ];
+        assert!(walk_chain(&below, &[bash_read()]));
+    }
+
+    #[test]
+    fn a_verified_system_process_is_still_matched_on_its_image_name() {
+        let chain = [
+            node(4300, Some("/usr/bin/bash")),
+            verified_system(900, "/opt/claude/claude"),
+        ];
+        assert!(walk_chain(&chain, &[bash_read()]));
+    }
+
+    #[test]
+    fn a_refusal_for_an_unreadable_command_line_names_the_image() {
+        let read = |_: u32| CmdlineRead::Unreadable;
+        let finding = chain_finding(&[node(8, Some("/usr/bin/sh"))], &Markers, read)
+            .expect("refused")
+            .to_string();
+        assert!(finding.contains("process 8 (/usr/bin/sh)"), "{finding}");
+    }
+
     #[test]
     fn a_refusal_names_the_process_and_the_reason() {
         let read = |_: u32| CmdlineRead::Unreadable;
@@ -573,7 +638,10 @@ mod tests {
         );
         assert_eq!(
             chain_finding(&[node(8, Some("/usr/bin/sh"))], &Markers, read),
-            Some(LineageFinding::UnreadableCommandLine { pid: 8 })
+            Some(LineageFinding::UnreadableCommandLine {
+                pid: 8,
+                image: "/usr/bin/sh".into()
+            })
         );
         assert_eq!(
             chain_finding(&[node(9, Some("/opt/claude"))], &Markers, read),

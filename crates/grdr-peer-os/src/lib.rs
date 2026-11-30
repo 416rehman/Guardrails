@@ -43,9 +43,9 @@ use std::path::Path;
 use grdr_model::CodedError;
 
 pub use decision::{
-    ExeIdentity, HiddenProcess, MacOsAuditToken, NodeAccess, OwnerClass, ParentChainNode,
-    PeerAuthDecision, PeerAuthPolicy, PeerCredentials, PeerEvidence, PeerObservation, PeerRefusal,
-    PrincipalPolicy, ProcessHold, ProcessKey, ServiceProcessCheck, UnixPeerCreds, VerifiedPeer,
+    ExeIdentity, HiddenProcess, MacOsAuditToken, OwnerClass, ParentChainNode, PeerAuthDecision,
+    PeerAuthPolicy, PeerCredentials, PeerEvidence, PeerObservation, PeerRefusal, PrincipalPolicy,
+    ProcessHold, ProcessKey, ServiceProcessCheck, TrustBasis, UnixPeerCreds, VerifiedPeer,
     WindowsPipePeer, evaluate_peer_auth,
 };
 pub use local_fs::OsLocalFs;
@@ -193,30 +193,31 @@ struct SeenProcess {
     parent_pid: u32,
     started_at_ticks: u64,
     exe_path: Option<String>,
-    access: NodeAccess,
+    trust_basis: TrustBasis,
 }
 
 impl SeenProcess {
-    /// A Unix process whose image cannot be read and whose owner is root: the caller is not root
-    /// (else it could read it), so a more privileged account owns it. A process with an unreadable
-    /// image and any other owner stays `Open` and unidentified, which the lineage rule distrusts.
+    /// A Windows observation says how it was established. On Unix, a process whose image cannot be
+    /// read and whose owner is root is owned by a more privileged account: the caller is not root
+    /// (else it could read it). Any other unreadable image stays `Readable` and unidentified, which
+    /// the lineage rule distrusts.
     fn from_observation(obs: PeerObservation) -> Self {
         let exe_path = obs.exe.and_then(|e| e.exe_path);
-        let root_owned = matches!(
-            obs.credentials,
+        let trust_basis = match obs.credentials {
+            PeerCredentials::Windows(win) => win.trust_basis,
             PeerCredentials::Linux(UnixPeerCreds { uid: 0, .. })
-                | PeerCredentials::MacOs(MacOsAuditToken { uid: 0, .. })
-        );
-        let access = if exe_path.is_none() && root_owned {
-            NodeAccess::HiddenByPrivilegedOwner
-        } else {
-            NodeAccess::Open
+            | PeerCredentials::MacOs(MacOsAuditToken { uid: 0, .. })
+                if exe_path.is_none() =>
+            {
+                TrustBasis::HiddenByServiceOwner
+            }
+            PeerCredentials::Linux(_) | PeerCredentials::MacOs(_) => TrustBasis::Readable,
         };
         Self {
             parent_pid: obs.parent_pid,
             started_at_ticks: obs.started_at_ticks,
             exe_path,
-            access,
+            trust_basis,
         }
     }
 
@@ -225,7 +226,7 @@ impl SeenProcess {
             parent_pid: hidden.parent_pid,
             started_at_ticks: hidden.started_at_ticks,
             exe_path: hidden.exe_path,
-            access: NodeAccess::HiddenByPrivilegedOwner,
+            trust_basis: TrustBasis::HiddenByServiceOwner,
         }
     }
 }
@@ -268,7 +269,7 @@ pub fn collect_parent_chain(
             ppid: parent_pid,
             exe_path: seen.exe_path,
             started_at_ticks: seen.started_at_ticks,
-            access: seen.access,
+            trust_basis: seen.trust_basis,
         });
         child_started_at = Some(seen.started_at_ticks);
         if parent_pid == 0 {
@@ -635,6 +636,80 @@ mod tests {
         }
     }
 
+    fn windows_observation(
+        pid: u32,
+        parent_pid: u32,
+        started_at_ticks: u64,
+        exe: &str,
+        trust_basis: TrustBasis,
+        owner_sid: &str,
+    ) -> PeerObservation {
+        PeerObservation {
+            credentials: PeerCredentials::Windows(WindowsPipePeer {
+                client_pid: pid,
+                pipe_owner_sid: owner_sid.to_owned(),
+                expected_service_sid: None,
+                pipe_server_pid: None,
+                scm_pid_sample_1: None,
+                scm_pid_sample_2: None,
+                message_identity_sid: None,
+                integrity_rid: None,
+                open_as_self_verified: false,
+                trust_basis,
+                process_created_ns: 0,
+                connected_at_ns: 0,
+            }),
+            hold: ProcessHold::Unheld,
+            parent_pid,
+            started_at_ticks,
+            exe: Some(ExeIdentity {
+                exe_path: Some(exe.to_owned()),
+                signer_team_id: None,
+                signing_id: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_windows_observation_carries_how_it_was_established_into_the_walk() {
+        let reader = reader_with(
+            vec![
+                (
+                    30,
+                    windows_observation(30, 20, 300, r"C:\app\tool.exe", TrustBasis::Readable, ""),
+                ),
+                (
+                    20,
+                    windows_observation(
+                        20,
+                        0,
+                        200,
+                        r"C:\Windows\System32\svchost.exe",
+                        TrustBasis::VerifiedSystemProcess,
+                        "",
+                    ),
+                ),
+            ],
+            Vec::new(),
+        );
+        let chain = collect_parent_chain(&reader, 30, 8).expect("complete walk");
+        assert_eq!(chain[0].trust_basis, TrustBasis::Readable);
+        assert_eq!(chain[1].trust_basis, TrustBasis::VerifiedSystemProcess);
+    }
+
+    #[test]
+    fn an_ordinary_windows_process_with_an_unreadable_token_is_not_taken_for_a_system_process() {
+        let reader = reader_with(
+            vec![(
+                30,
+                windows_observation(30, 0, 300, r"C:\app\tool.exe", TrustBasis::Readable, ""),
+            )],
+            Vec::new(),
+        );
+        let chain = collect_parent_chain(&reader, 30, 8).expect("walk");
+        assert_eq!(chain[0].trust_basis, TrustBasis::Readable);
+    }
+
     fn reader_with(
         entries: Vec<(u32, PeerObservation)>,
         hidden: Vec<(u32, HiddenProcess)>,
@@ -659,13 +734,13 @@ mod tests {
             Vec::new(),
         );
         let chain = collect_parent_chain(&reader, 30, 8).expect("complete walk");
-        let access: Vec<NodeAccess> = chain.iter().map(|n| n.access).collect();
+        let trust_basis: Vec<TrustBasis> = chain.iter().map(|n| n.trust_basis).collect();
         assert_eq!(
-            access,
+            trust_basis,
             vec![
-                NodeAccess::Open,
-                NodeAccess::HiddenByPrivilegedOwner,
-                NodeAccess::HiddenByPrivilegedOwner
+                TrustBasis::Readable,
+                TrustBasis::HiddenByServiceOwner,
+                TrustBasis::HiddenByServiceOwner
             ]
         );
     }
@@ -684,7 +759,7 @@ mod tests {
             Vec::new(),
         );
         let chain = collect_parent_chain(&reader, 30, 8).expect("complete walk");
-        assert_eq!(chain[1].access, NodeAccess::Open);
+        assert_eq!(chain[1].trust_basis, TrustBasis::Readable);
         assert_eq!(chain[1].exe_path, None);
     }
 
@@ -710,7 +785,7 @@ mod tests {
         let chain = collect_parent_chain(&tree(200), 30, 8).expect("walk past the hidden node");
         let pids: Vec<u32> = chain.iter().map(|n| n.pid).collect();
         assert_eq!(pids, vec![30, 20, 10]);
-        assert_eq!(chain[1].access, NodeAccess::HiddenByPrivilegedOwner);
+        assert_eq!(chain[1].trust_basis, TrustBasis::HiddenByServiceOwner);
         assert_eq!(
             collect_parent_chain(&tree(900), 30, 8),
             Err(PeerError::PidReuse),
