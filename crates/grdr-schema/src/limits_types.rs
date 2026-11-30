@@ -138,6 +138,7 @@ pub struct EndpointLatencyMs {
     pub hook_windows_p50: u32,
     pub hook_windows_p99: u32,
     pub shim_hang_max: u32,
+    pub watchdog_margin: u32,
     pub policy_1000_p99: u32,
     pub fastpath_cached_us: u32,
     pub fastpath_uncached_us: u32,

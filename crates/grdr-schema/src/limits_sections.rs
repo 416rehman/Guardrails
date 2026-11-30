@@ -34,6 +34,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "hook_windows_p50",
             "hook_windows_p99",
             "shim_hang_max",
+            "watchdog_margin",
             "policy_1000_p99",
             "fastpath_cached_us",
             "fastpath_uncached_us",

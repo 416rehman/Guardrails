@@ -72,6 +72,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             hook_windows_p50: req_u32(sections, l, "hook_windows_p50")?,
             hook_windows_p99: req_u32(sections, l, "hook_windows_p99")?,
             shim_hang_max: req_u32(sections, l, "shim_hang_max")?,
+            watchdog_margin: req_u32(sections, l, "watchdog_margin")?,
             policy_1000_p99: req_u32(sections, l, "policy_1000_p99")?,
             fastpath_cached_us: req_u32(sections, l, "fastpath_cached_us")?,
             fastpath_uncached_us: req_u32(sections, l, "fastpath_uncached_us")?,
@@ -378,6 +379,7 @@ mod tests {
         let cfg = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
         assert_eq!(cfg.schema, LIMITS_SCHEMA_V1ALPHA1);
         assert_eq!(cfg.endpoint.memory_mb.daemon, 40);
+        assert_eq!(cfg.endpoint.latency_ms.watchdog_margin, 50);
         assert_eq!(cfg.endpoint.ipc.max_frame_bytes, 1_048_576);
         assert_eq!(cfg.packs.max_pack_bundle_mb, 32);
         assert_eq!(cfg.uplink.schedule.max_batch_bytes, 262_144);
@@ -395,6 +397,20 @@ mod tests {
         assert_eq!(cfg.endpoint.windows_sensor.driver_reply_deadline_ms, 50);
         assert_eq!(cfg.endpoint.sandbox.floor_pubkey_max_bytes, 512);
         assert_eq!(cfg.endpoint.sandbox.default_cgroup_pids_max, 256);
+    }
+
+    #[test]
+    fn watchdog_margin_reserves_time_for_providers() {
+        let mut cfg = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        let half_shim_budget = cfg.endpoint.latency_ms.shim_hang_max.div_ceil(2);
+        for margin in [0, half_shim_budget, u32::MAX] {
+            cfg.endpoint.latency_ms.watchdog_margin = margin;
+            assert!(matches!(
+                validate_limits(&cfg),
+                Err(LimitsError::InvalidBound { key, .. })
+                    if key == "endpoint.latency_ms.watchdog_margin"
+            ));
+        }
     }
 
     #[test]
