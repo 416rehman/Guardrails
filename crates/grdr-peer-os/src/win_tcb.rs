@@ -259,22 +259,19 @@ fn verify_tcb_live(
         )));
     }
     let sys_dir = crate::win_tcb_sys::system32_directory()?;
-    let drive_prefix = sys_dir
-        .get(..2)
-        .ok_or_else(|| PeerError::Unverifiable("invalid Windows System32 path prefix".into()))?;
-    let dos_dev = crate::win_tcb_sys::query_dos_device(drive_prefix)?;
+    let dos_dev = crate::win_tcb_trust::system_directory_device_prefix(&sys_dir)?;
     let nt_path = crate::win_tcb_sys::query_kernel_process_image_path(pid)?;
     let session_id = crate::win_tcb_sys::kernel_process(pid)?.session_id;
     let candidate_disk = resolve_system32_disk_path(&nt_path, &dos_dev, &sys_dir)
         .ok_or_else(|| PeerError::Unverifiable(format!("pid {pid} not in System32")))?;
-    crate::win_tcb_trust::ensure_no_reparse_points(&sys_dir, &candidate_disk)?;
-    let sig_ok = crate::win_tcb_trust::verify_disk_binary_trusted(&candidate_disk);
-
-    let leaf_lower = Path::new(&candidate_disk)
+    let leaf = Path::new(&candidate_disk)
         .file_name()
         .and_then(|s| s.to_str())
-        .map(str::to_ascii_lowercase)
+        .map(str::to_owned)
         .unwrap_or_default();
+    crate::win_tcb_trust::ensure_no_reparse_points(&leaf)?;
+    let sig_ok = crate::win_tcb_trust::verify_system32_binary_trusted(&leaf);
+    let leaf_lower = leaf.to_ascii_lowercase();
 
     let parent_name = if let Some(entry) = snap.get(&pid)
         && matches!(leaf_lower.as_str(), "svchost.exe" | "winlogon.exe")
@@ -456,6 +453,86 @@ mod tests {
         assert!(hidden_with(Some("S-1-5-18"), Some(9_000)).is_err());
     }
 
+    #[test]
+    fn the_device_prefix_is_the_nt_path_without_the_system_directory() {
+        let prefix = |nt: &str| crate::win_tcb_trust::device_prefix_of(nt, r"C:\Windows\system32");
+        assert_eq!(
+            prefix(r"\Device\HarddiskVolume3\Windows\System32").as_deref(),
+            Some(r"\Device\HarddiskVolume3")
+        );
+        assert_eq!(prefix(r"\Device\HarddiskVolume3\Other"), None);
+        assert_eq!(prefix(r"\Windows\system32"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_live_system_directory_has_a_device_prefix() {
+        let dir = crate::win_tcb_sys::system32_directory().expect("system directory");
+        let prefix = crate::win_tcb_trust::system_directory_device_prefix(&dir).expect("prefix");
+        assert!(prefix.starts_with(r"\Device\"), "{prefix}");
+    }
+
+    #[cfg(windows)]
+    fn trusted_at(path: &str) -> bool {
+        crate::win_tcb_trust::verify_disk_binary_trusted(
+            path,
+            crate::win_tcb_trust::ExpectedPath::Dos(path),
+        )
+    }
+
+    #[test]
+    fn a_system32_file_is_reached_only_through_the_global_link_and_only_by_its_own_name() {
+        let global = crate::win_tcb_trust::global_system32_file;
+        assert_eq!(
+            global("svchost.exe").as_deref(),
+            Some(r"\\?\GLOBALROOT\SystemRoot\System32\svchost.exe")
+        );
+        for refused in [
+            "",
+            ".",
+            "..",
+            r"..\cmd.exe",
+            "sub/cmd.exe",
+            r"sub\cmd.exe",
+            "C:cmd.exe",
+            "a..b",
+        ] {
+            assert_eq!(global(refused), None, "{refused}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_system32_binary_check_uses_the_global_link_and_refuses_other_names() {
+        assert!(crate::win_tcb_trust::ensure_no_reparse_points("svchost.exe").is_ok());
+        assert!(crate::win_tcb_trust::ensure_no_reparse_points(r"..\cmd.exe").is_err());
+        assert!(!crate::win_tcb_trust::verify_system32_binary_trusted(
+            r"..\cmd.exe"
+        ));
+        assert!(!crate::win_tcb_trust::verify_system32_binary_trusted(
+            "no-such-binary.exe"
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_global_link_prefix_matches_the_kernel_path_of_a_running_system_process() {
+        let dir = crate::win_tcb_sys::system32_directory().expect("system directory");
+        let prefix =
+            crate::win_tcb_trust::system_directory_device_prefix(&dir).expect("global prefix");
+        let host = crate::enumerate_windows_processes()
+            .expect("process list")
+            .into_iter()
+            .find(|entry| entry.image_name.eq_ignore_ascii_case("svchost.exe"))
+            .expect("a service host is running");
+        let kernel_path =
+            crate::win_tcb_sys::query_kernel_process_image_path(host.pid).expect("kernel path");
+        assert!(
+            resolve_system32_disk_path(&kernel_path, &prefix, &dir).is_some(),
+            "{kernel_path} is not under {prefix}"
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_live_kernel_tcb_checks_verify_system32_and_reject_unsigned_fake() {
@@ -464,26 +541,24 @@ mod tests {
             .expect("kernel CreateTime for self PID");
         assert!(kt > 0);
 
-        let sys_dir = crate::win_tcb_sys::system32_directory().expect("System32 directory");
         for bin in ["services.exe", "svchost.exe"] {
-            let full = format!("{sys_dir}\\{bin}");
             assert!(
-                crate::win_tcb_trust::verify_disk_binary_trusted(&full),
-                "{full} must pass Authenticode/Catalog + Microsoft OS signer verification"
+                crate::win_tcb_trust::verify_system32_binary_trusted(bin),
+                "{bin} must pass Authenticode/Catalog + Microsoft OS signer verification"
             );
         }
 
         let fake_path = std::env::temp_dir().join(format!("services-fake-{self_pid}.exe"));
         std::fs::write(&fake_path, b"MZ-not-signed").expect("write fake binary");
         assert!(
-            !crate::win_tcb_trust::verify_disk_binary_trusted(&fake_path.to_string_lossy()),
+            !trusted_at(&fake_path.to_string_lossy()),
             "unsigned fake binary must fail WinVerifyTrust"
         );
         let _ = std::fs::remove_file(&fake_path);
 
         let self_exe = std::env::current_exe().expect("current test executable");
         assert!(
-            !crate::win_tcb_trust::verify_disk_binary_trusted(&self_exe.to_string_lossy()),
+            !trusted_at(&self_exe.to_string_lossy()),
             "test executable must fail Microsoft OS TCB signer pinning"
         );
 
@@ -494,7 +569,7 @@ mod tests {
         for candidate in third_party_candidates {
             if std::path::Path::new(candidate).exists() {
                 assert!(
-                    !crate::win_tcb_trust::verify_disk_binary_trusted(candidate),
+                    !trusted_at(candidate),
                     "third-party signed binary {candidate} must fail Microsoft OS TCB signer pinning"
                 );
             }

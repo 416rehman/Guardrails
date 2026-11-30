@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Win32 kernel system process queries (`NtQuerySystemInformation`, `QueryDosDeviceW`, SCM).
+//! Win32 kernel system process queries (`NtQuerySystemInformation`, SCM).
 
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -79,12 +79,6 @@ unsafe extern "system" {
     ) -> i32;
 }
 
-#[allow(unsafe_code, reason = "Win32 kernel32 QueryDosDeviceW ABI binding")]
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn QueryDosDeviceW(lp_device_name: *const u16, lp_target_path: *mut u16, ucch_max: u32) -> u32;
-}
-
 impl Drop for ScopedScHandle {
     #[allow(unsafe_code, reason = "Closes Win32 SC_HANDLE owned by ScopedScHandle")]
     fn drop(&mut self) {
@@ -111,23 +105,6 @@ pub(crate) fn system32_directory() -> Result<String, PeerError> {
         .get(..used)
         .map(String::from_utf16_lossy)
         .unwrap_or_default())
-}
-
-#[allow(unsafe_code, reason = "Win32 QueryDosDeviceW bounded UTF-16 lookup")]
-pub(crate) fn query_dos_device(drive_prefix: &str) -> Result<String, PeerError> {
-    let mut dev_w: Vec<u16> = drive_prefix.encode_utf16().collect();
-    dev_w.push(0);
-    let mut out = [0u16; 1024];
-    let cap = u32::try_from(out.len()).unwrap_or(1024);
-    // SAFETY: `dev_w` is NUL-terminated UTF-16 and `out` has capacity `cap`.
-    let len = unsafe { QueryDosDeviceW(dev_w.as_ptr(), out.as_mut_ptr(), cap) };
-    let used = usize::try_from(len)
-        .ok()
-        .filter(|&n| n > 0 && n <= out.len())
-        .ok_or_else(|| PeerError::Unverifiable("QueryDosDeviceW failed".to_string()))?;
-    let slice = out.get(..used).unwrap_or(&[]);
-    let nul = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
-    Ok(String::from_utf16_lossy(slice.get(..nul).unwrap_or(&[])))
 }
 
 #[allow(
