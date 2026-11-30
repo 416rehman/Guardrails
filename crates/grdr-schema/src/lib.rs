@@ -16,6 +16,7 @@ mod limits_rest;
 mod limits_sections;
 mod limits_types;
 mod limits_validate;
+mod limits_validate_endpoint;
 mod limits_validate_outbox;
 mod limits_validate_windows;
 pub mod registry;

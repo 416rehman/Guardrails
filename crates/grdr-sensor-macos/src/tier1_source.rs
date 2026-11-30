@@ -12,12 +12,10 @@ use crate::brand::MacOsLimitsSnapshot;
 use crate::catalogue::HarnessCatalogue;
 use crate::es_tree::{EsAuditToken, EsEventPayload, ProcessTreeKey};
 use crate::macos_probes::{
-    FseventsDirectoryWatch, MAX_QUEUED_EVENTS, MacOsProcessIdentity, enumerate_macos_processes,
+    FseventsDirectoryWatch, MacOsProcessIdentity, enumerate_macos_processes,
 };
 use crate::transcript_tail::{TranscriptCanaryOutcome, TranscriptDeltaParser, TranscriptTailer};
 use crate::{MacOsEventSource, MacOsRawEvent, MacOsSensorError};
-
-const MAX_PENDING_HANDOFF_PATHS: usize = 256;
 
 pub trait ProcessDiscoveryProbe: Send {
     fn list_processes(&mut self) -> Result<Vec<MacOsProcessIdentity>, MacOsSensorError>;
@@ -158,11 +156,11 @@ impl<P: ProcessDiscoveryProbe> MacOsTier1EventSource<P> {
         seq
     }
 
-    fn push_pending_handoff(&mut self, path: PathBuf) {
+    fn push_pending_handoff(&mut self, path: PathBuf, max_pending_handoff_paths: usize) {
         if self.pending_handoffs.iter().any(|p| p == &path) {
             return;
         }
-        if self.pending_handoffs.len() >= MAX_PENDING_HANDOFF_PATHS {
+        if self.pending_handoffs.len() >= max_pending_handoff_paths {
             self.pending_handoffs.pop_front();
         }
         self.pending_handoffs.push_back(path);
@@ -181,6 +179,7 @@ impl<P: ProcessDiscoveryProbe> MacOsEventSource for MacOsTier1EventSource<P> {
         if max_events == 0 {
             return Ok(Vec::new());
         }
+        let limits = self.watch.limits()?;
         let now = Timestamp::now();
         let mut events = Vec::new();
 
@@ -252,7 +251,9 @@ impl<P: ProcessDiscoveryProbe> MacOsEventSource for MacOsTier1EventSource<P> {
         }
 
         if events.len() < max_events {
-            let backlog_room = MAX_QUEUED_EVENTS.saturating_sub(self.pending_config_changes.len());
+            let backlog_room = limits
+                .max_queued_events
+                .saturating_sub(self.pending_config_changes.len());
             let changed_paths = self.watch.poll_changed_paths(backlog_room)?;
             let lost_events = self.watch.take_lost_events();
             self.pending_config_changes.extend(changed_paths);
@@ -317,7 +318,7 @@ impl<P: ProcessDiscoveryProbe> MacOsEventSource for MacOsTier1EventSource<P> {
                 }
             }
             for p in handoffs_ready {
-                self.push_pending_handoff(p);
+                self.push_pending_handoff(p, limits.max_pending_handoff_paths);
             }
         }
 
@@ -414,7 +415,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let cfg_dir = dir.join(".claude");
         std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
-        let written: BTreeSet<String> = (0..(MAX_QUEUED_EVENTS + 400))
+        let max_queued_events = MacOsLimitsSnapshot::try_embedded()
+            .expect("schema limits")
+            .max_queued_events;
+        let written: BTreeSet<String> = (0..max_queued_events.saturating_add(400))
             .map(|n| {
                 let file = cfg_dir.join(format!("f{n}.json"));
                 std::fs::write(&file, b"{}").expect("write cfg");
@@ -446,6 +450,39 @@ mod tests {
         }
         assert_eq!(reported, written);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transcript_handoffs_keep_the_newest_paths_up_to_the_configured_limit() {
+        let limits = MacOsLimitsSnapshot::try_embedded().expect("schema limits");
+        let dir = std::env::temp_dir().join(format!("grdr-tier1-handoffs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create transcript dir");
+        let paths: Vec<PathBuf> = (0..=limits.max_pending_handoff_paths)
+            .map(|n| {
+                let path = dir.join(format!("transcript-{n}.log"));
+                std::fs::write(&path, b"event").expect("write transcript");
+                path
+            })
+            .collect();
+        let config = MacOsTier1Config {
+            home_dir: None,
+            workspace_root: None,
+            watch_roots: Vec::new(),
+            transcript_paths: paths.clone(),
+            max_transcript_bytes: limits.transcript_chunk_max_bytes,
+        };
+        let probe = ScriptedProcessProbe {
+            batches: VecDeque::new(),
+        };
+        let mut src =
+            MacOsTier1EventSource::new(probe, HarnessCatalogue::embedded().clone(), config);
+
+        src.poll_raw_events(1).expect("poll transcripts");
+        assert_eq!(
+            src.drain_ready_transcript_handoffs(),
+            paths.into_iter().skip(1).collect::<Vec<_>>()
+        );
+        std::fs::remove_dir_all(&dir).expect("remove transcript dir");
     }
 
     #[test]
