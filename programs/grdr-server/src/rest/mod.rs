@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+pub mod authz;
+pub mod collections;
+pub mod collections_ops;
+pub mod endpoints;
+pub mod etag;
+pub mod guard;
+pub mod idempotency;
+pub mod json_scan;
+pub mod openapi;
+pub mod policy_rest;
+pub mod rate_limit;
+pub mod response_rest;
+pub mod route_table;
+pub mod webhook_feed;
+pub mod webhook_handlers;
+pub mod webhook_signing;
+pub mod webhook_ssrf;
+pub mod webhooks;
+
+#[cfg(test)]
+mod concurrency_tests;
+#[cfg(test)]
+mod durability_tests;
+#[cfg(test)]
+mod endpoint_parity_tests;
+#[cfg(test)]
+mod tests;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Extension, Request, State};
+use axum::http::{StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+
+use crate::auth::{
+    AuthContext, AuthLayerState, require_console_auth, require_dedicated_operator_auth,
+};
+use crate::store::AppState;
+
+use endpoints::{EndpointPlane, find_endpoint, requires_idempotency_key, traffic_class};
+use etag::{check_if_match_tag, source_etag};
+use idempotency::{
+    IdempotencyCache, IdempotencyLookup, idempotency_error_response, replay_response,
+};
+use rate_limit::{TenantRateLimiter, attach_rate_limit_headers, rate_limited_response};
+
+pub use openapi::BrandInfo;
+pub use webhooks::WebhookStore;
+
+pub fn public_v1_router() -> Router<AppState> {
+    Router::new().nest("/v1", route_table::mount_plane(EndpointPlane::Public))
+}
+
+pub fn v1_router(auth_state: AuthLayerState) -> Router<AppState> {
+    let protected = route_table::mount_plane(EndpointPlane::Console)
+        .layer(Extension(auth_state.clone()))
+        .layer(middleware::from_fn_with_state(
+            auth_state.app.clone(),
+            if_match_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            auth_state.app.clone(),
+            idempotency_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            auth_state.app.clone(),
+            rate_limit_middleware,
+        ))
+        .route_layer(middleware::from_fn_with_state(
+            auth_state,
+            require_console_auth,
+        ));
+
+    Router::new().nest("/v1", protected)
+}
+
+pub fn operator_v1_router(auth_state: AuthLayerState) -> Router<AppState> {
+    let protected = route_table::mount_plane(EndpointPlane::Operator)
+        .layer(Extension(auth_state.clone()))
+        .layer(middleware::from_fn_with_state(
+            auth_state.app.clone(),
+            idempotency_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            auth_state.app.clone(),
+            rate_limit_middleware,
+        ))
+        .route_layer(middleware::from_fn_with_state(
+            auth_state,
+            require_dedicated_operator_auth,
+        ));
+
+    Router::new().nest("/v1", protected)
+}
+
+/// AIP-154: a mutation naming `If-Match` is refused when the resource's etag has moved on.
+async fn if_match_middleware(
+    State(app): State<AppState>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    if request.method() == axum::http::Method::GET
+        || !request.headers().contains_key(header::IF_MATCH)
+    {
+        return next.run(request).await;
+    }
+    let source = find_endpoint(request.method(), request.uri().path()).and_then(|e| e.etag);
+    let auth = request.extensions().get::<AuthContext>().cloned();
+    if let (Some(source), Some(auth)) = (source, auth)
+        && let Err(err) = check_if_match_tag(request.headers(), &source_etag(&app, &auth, source))
+    {
+        return crate::routes::gitops::api_error_json_response(&err);
+    }
+    next.run(request).await
+}
+
+async fn rate_limit_middleware(
+    State(app): State<AppState>,
+    Extension(limiter): Extension<TenantRateLimiter>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    let Some(auth) = request.extensions().get::<AuthContext>().cloned() else {
+        return idempotency_error_response(
+            "UNAUTHENTICATED",
+            StatusCode::UNAUTHORIZED,
+            "Authentication context required.",
+        );
+    };
+    let path = request.uri().path();
+    let class = traffic_class(request.method(), path);
+    let window_secs =
+        i64::try_from(app.limits.server.rest.rate_limit_window_secs).unwrap_or(i64::MAX);
+    let decision = limiter
+        .check(&auth.tenant_id, &auth.principal_id, class)
+        .await;
+    if !decision.allowed {
+        return rate_limited_response(&decision, window_secs);
+    }
+    let mut response = next.run(request).await;
+    attach_rate_limit_headers(response.headers_mut(), &decision, window_secs);
+    response
+}
+
+fn storage_unavailable() -> Response {
+    idempotency_error_response(
+        "IDEMPOTENCY_STORE_UNAVAILABLE",
+        StatusCode::SERVICE_UNAVAILABLE,
+        "The idempotency store could not be read; the request was not processed.",
+    )
+}
+
+async fn idempotency_middleware(
+    State(app): State<AppState>,
+    Extension(cache): Extension<IdempotencyCache>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    if !requires_idempotency_key(&method, &path) {
+        return next.run(request).await;
+    }
+
+    let Some(idem_key) = request
+        .headers()
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+    else {
+        return idempotency_error_response(
+            "IDEMPOTENCY_KEY_MISSING",
+            StatusCode::BAD_REQUEST,
+            "Mutating REST requests require an Idempotency-Key header.",
+        );
+    };
+
+    let Some(auth) = request.extensions().get::<AuthContext>().cloned() else {
+        return idempotency_error_response(
+            "UNAUTHENTICATED",
+            StatusCode::UNAUTHORIZED,
+            "Authentication context required.",
+        );
+    };
+    let composite = IdempotencyCache::composite_key(
+        &auth.tenant_id,
+        &auth.principal_id,
+        method.as_str(),
+        &path,
+        &idem_key,
+    );
+
+    let max_body = app.limits.server.rest.max_body_bytes;
+    let (parts, body) = request.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, max_body).await else {
+        return idempotency_error_response(
+            "BODY_TOO_LARGE",
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Request body exceeded max size.",
+        );
+    };
+
+    match cache.begin(&auth.tenant_id, &composite, &bytes).await {
+        IdempotencyLookup::InFlight => {
+            return idempotency_error_response(
+                "REQUEST_IN_FLIGHT",
+                StatusCode::CONFLICT,
+                "Another request with the same Idempotency-Key is currently in flight.",
+            );
+        }
+        IdempotencyLookup::PayloadConflict => {
+            return idempotency_error_response(
+                "IDEMPOTENCY_KEY_REUSED",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Idempotency-Key was reused with a different request payload.",
+            );
+        }
+        IdempotencyLookup::QuotaExceeded => {
+            return idempotency_error_response(
+                "IDEMPOTENCY_QUOTA_EXCEEDED",
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many requests are awaiting completion for this tenant.",
+            );
+        }
+        IdempotencyLookup::Unavailable => return storage_unavailable(),
+        IdempotencyLookup::Replay {
+            status,
+            content_type,
+            body,
+        } => {
+            return replay_response(status, content_type, body);
+        }
+        IdempotencyLookup::Miss => {}
+    }
+
+    let rebuilt = Request::from_parts(parts, Body::from(bytes.clone()));
+    let response = next.run(rebuilt).await;
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(ToOwned::to_owned);
+    let (resp_parts, resp_body) = response.into_parts();
+    let Ok(resp_bytes) = axum::body::to_bytes(resp_body, max_body).await else {
+        if cache.abort(&auth.tenant_id, &composite).await.is_err() {
+            return storage_unavailable();
+        }
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let recorded = if status.is_server_error() {
+        cache.abort(&auth.tenant_id, &composite).await
+    } else {
+        cache
+            .finish(
+                &auth.tenant_id,
+                &composite,
+                &bytes,
+                status.as_u16(),
+                content_type,
+                &resp_bytes,
+            )
+            .await
+    };
+    let mut response = Response::from_parts(resp_parts, Body::from(resp_bytes));
+    if recorded.is_err() {
+        response.headers_mut().insert(
+            "idempotency-record-failed",
+            header::HeaderValue::from_static("true"),
+        );
+    }
+    response
+}

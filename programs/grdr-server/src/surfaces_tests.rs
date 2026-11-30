@@ -40,7 +40,6 @@ use crate::store::{AppState, StorageBackend};
 
 const CONSOLE_TOK: &str = "console-admin-tok-e2e";
 const OP_TOK: &str = "operator-admin-tok-e2e";
-const STEP_UP_TOK: &str = "server-step-up-secret-e2e";
 const ALICE_TOK: &str = "alice-reviewer-tok";
 const BOB_TOK: &str = "bob-reviewer-tok";
 const CHARLIE_TOK: &str = "charlie-reviewer-tok";
@@ -88,12 +87,12 @@ fn test_security() -> ServerSecurityConfig {
     ServerSecurityConfig {
         api_token: Some(CONSOLE_TOK.into()),
         operator_token: Some(OP_TOK.into()),
-        step_up_token: Some(STEP_UP_TOK.into()),
         enroll_token: Some("enroll-tok-test".into()),
         cors_origins: Vec::new(),
         operator_cors_origins: Vec::new(),
         max_body_bytes: 1024 * 1024,
         principal_tokens,
+        ..Default::default()
     }
 }
 
@@ -102,7 +101,6 @@ async fn post_json<Req: Serialize, Resp: DeserializeOwned>(
     path: &str,
     token: &str,
     confirm: bool,
-    step_up: bool,
     req: &Req,
 ) -> (StatusCode, Resp) {
     let mut builder = Request::post(path)
@@ -111,9 +109,6 @@ async fn post_json<Req: Serialize, Resp: DeserializeOwned>(
         .header("connect-protocol-version", "1");
     if confirm {
         builder = builder.header("x-grdr-confirm", "confirmed");
-    }
-    if step_up {
-        builder = builder.header("x-grdr-step-up", STEP_UP_TOK);
     }
     let resp = app
         .clone()
@@ -195,7 +190,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ListReviewQueue",
         CONSOLE_TOK,
         false,
-        false,
         &ListReviewQueueRequest::default(),
     )
     .await;
@@ -207,7 +201,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ExplainReceipt",
         CONSOLE_TOK,
-        false,
         false,
         &ExplainReceiptRequest {
             reference: first_cluster.receipt_ref.clone(),
@@ -243,7 +236,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.surfaces.v1alpha1.SurfaceService/DecideReviewCluster",
         ALICE_TOK,
         true,
-        false,
         &DecideReviewClusterRequest {
             id: first_cluster.id.clone(),
             decision: "suppress".into(),
@@ -261,7 +253,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
         CONSOLE_TOK,
-        false,
         false,
         &GetComplianceWorkspaceRequest {},
     )
@@ -284,7 +275,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ExportComplianceArtifact",
         CONSOLE_TOK,
         true,
-        false,
         &ExportComplianceArtifactRequest {
             format: "oscal-component".into(),
             framework_id: None,
@@ -299,7 +289,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.surfaces.v1alpha1.SurfaceService/PushGrcEvidence",
         CONSOLE_TOK,
         true,
-        false,
         &PushGrcEvidenceRequest {
             target: "ciso-assistant".into(),
         },
@@ -314,7 +303,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.surfaces.v1alpha1.SurfaceService/CreateLegalHold",
         ALICE_TOK,
         true,
-        false,
         &CreateLegalHoldRequest {
             matter_ref: "MATTER-TEST-9".into(),
             reason: "Preservation check".into(),
@@ -345,7 +333,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveLegalHold",
         BOB_TOK,
         true,
-        false,
         &ApproveLegalHoldRequest {
             hold_id: hold.hold_id,
             note: None,
@@ -361,7 +348,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.surfaces.v1alpha1.SurfaceService/RequestReidentification",
         ALICE_TOK,
         true,
-        false,
         &RequestReidentificationRequest {
             pseudonym_id: "prn_test_01".into(),
             reason: "Verify owner".into(),
@@ -403,7 +389,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveReidentification",
         CHARLIE_TOK,
         true,
-        false,
         &ApproveReidentificationRequest {
             request_id: reid_id,
             note: None,
@@ -425,7 +410,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.surfaces.v1alpha1.SurfaceService/CompleteFirstRun",
         CONSOLE_TOK,
         true,
-        false,
         &CompleteFirstRunRequest {
             profile: "protected".into(),
             confirm_protection: true,
@@ -441,7 +425,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg",
         ALICE_TOK,
         true,
-        false,
         &SwitchProviderOrgRequest {
             org_id: Some("org-acme-core".into()),
             reason: Some("Review queue drill".into()),
@@ -457,7 +440,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetProviderWorkspace",
         BOB_TOK,
         false,
-        false,
         &GetProviderWorkspaceRequest::default(),
     )
     .await;
@@ -469,7 +451,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
         CONSOLE_TOK,
         true,
-        false,
         &AdvanceProviderRingRequest {
             ring: "canary".into(),
             target_version: "1.3.0".into(),
@@ -485,7 +466,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket",
         CONSOLE_TOK,
         false,
-        false,
         &IssueLiveTicketRequest {},
     )
     .await;
@@ -498,7 +478,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.operator.v1alpha1.OperatorService/GetOperatorState",
         OP_TOK,
         false,
-        false,
         &GetOperatorStateRequest {},
     )
     .await;
@@ -510,7 +489,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.operator.v1alpha1.OperatorService/StageConfigRevision",
         OP_TOK,
         true,
-        false,
         &StageConfigRevisionRequest {
             capture_level: "metadata-and-signals".into(),
             privacy_profile: "standard".into(),
@@ -529,7 +507,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.operator.v1alpha1.OperatorService/ApplyConfigRevision",
         OP_TOK,
         true,
-        false,
         &ApplyConfigRevisionRequest {
             revision_id: rev_id,
         },
@@ -546,7 +523,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.operator.v1alpha1.OperatorService/RollbackConfigRevision",
         OP_TOK,
         true,
-        false,
         &RollbackConfigRevisionRequest {
             target_revision_id: None,
             reason: "Revert baseline".into(),
@@ -564,7 +540,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.operator.v1alpha1.OperatorService/RunUpgradePreflight",
         OP_TOK,
         true,
-        false,
         &RunUpgradePreflightRequest {
             target_version: "0.3.0".into(),
         },
@@ -578,7 +553,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.operator.v1alpha1.OperatorService/ResetTargetBreaker",
         OP_TOK,
         true,
-        false,
         &ResetTargetBreakerRequest {
             target_id: "target-relational".into(),
         },
@@ -592,7 +566,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.operator.v1alpha1.OperatorService/ResetTargetBreaker",
         OP_TOK,
         true,
-        false,
         &ResetTargetBreakerRequest {
             target_id: "target-otlp-fanout".into(),
         },
@@ -606,7 +579,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.operator.v1alpha1.OperatorService/StageConfigRevision",
         OP_TOK,
         true,
-        false,
         &StageConfigRevisionRequest {
             capture_level: "metadata-only".into(),
             privacy_profile: "standard".into(),
@@ -624,7 +596,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.operator.v1alpha1.OperatorService/ApplyConfigRevision",
         OP_TOK,
         true,
-        false,
         &ApplyConfigRevisionRequest {
             revision_id: disable_id,
         },
@@ -637,7 +608,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.operator.v1alpha1.OperatorService/ResetTargetBreaker",
         OP_TOK,
         true,
-        false,
         &ResetTargetBreakerRequest {
             target_id: "target-otlp-fanout".into(),
         },
@@ -654,7 +624,6 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.operator.v1alpha1.OperatorService/RunBackupDrill",
         OP_TOK,
         true,
-        false,
         &RunBackupDrillRequest {
             kind: "restore".into(),
             note: Some("Pre-upgrade verification".into()),
@@ -761,7 +730,6 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ListReviewQueue",
         CONSOLE_TOK,
-        false,
         false,
         &ListReviewQueueRequest::default(),
     )
@@ -873,7 +841,6 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         "/grdr.api.surfaces.v1alpha1.SurfaceService/RequestReidentification",
         ALICE_TOK,
         true,
-        false,
         &RequestReidentificationRequest {
             pseudonym_id: "prn_iso_a".into(),
             reason: "Tenant A incident".into(),
@@ -902,7 +869,6 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
         TENANT_B_TOK,
         false,
-        false,
         &GetComplianceWorkspaceRequest {},
     )
     .await;
@@ -925,7 +891,6 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         "/grdr.api.surfaces.v1alpha1.SurfaceService/DecideReviewCluster",
         ALICE_TOK,
         true,
-        false,
         &DecideReviewClusterRequest {
             id: locked_cluster.id.clone(),
             decision: "suppress".into(),
@@ -941,7 +906,6 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ListReviewQueue",
         TENANT_B_TOK,
-        false,
         false,
         &ListReviewQueueRequest::default(),
     )
@@ -975,7 +939,6 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
         CONSOLE_TOK,
         false,
-        false,
         &GetComplianceWorkspaceRequest {},
     )
     .await;
@@ -993,7 +956,6 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
         "/grdr.api.surfaces.v1alpha1.SurfaceService/PushGrcEvidence",
         CONSOLE_TOK,
         true,
-        false,
         &PushGrcEvidenceRequest {
             target: "ciso-assistant".into(),
         },
@@ -1007,7 +969,6 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
         "/grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket",
         CONSOLE_TOK,
         false,
-        false,
         &IssueLiveTicketRequest {},
     )
     .await;
@@ -1016,7 +977,6 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
         &empty_console,
         "/grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket",
         CONSOLE_TOK,
-        false,
         false,
         &IssueLiveTicketRequest {},
     )
@@ -1048,7 +1008,6 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
             "/grdr.api.surfaces.v1alpha1.SurfaceService/CreateLegalHold",
             ALICE_TOK,
             true,
-            false,
             &CreateLegalHoldRequest {
                 matter_ref: "MATTER-DISK-01".into(),
                 reason: "Disk persistence test".into(),
@@ -1064,7 +1023,6 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
             "/grdr.api.operator.v1alpha1.OperatorService/StageConfigRevision",
             OP_TOK,
             true,
-            false,
             &StageConfigRevisionRequest {
                 capture_level: "metadata-and-signals".into(),
                 privacy_profile: "standard".into(),
@@ -1090,7 +1048,6 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
             "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
             CONSOLE_TOK,
             false,
-            false,
             &GetComplianceWorkspaceRequest {},
         )
         .await;
@@ -1101,7 +1058,6 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
             &operator_app,
             "/grdr.api.operator.v1alpha1.OperatorService/GetOperatorState",
             OP_TOK,
-            false,
             false,
             &GetOperatorStateRequest {},
         )

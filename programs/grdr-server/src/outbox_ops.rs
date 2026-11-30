@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use grdr_export::sinks::DeliveryOutcome as ExportDeliveryOutcome;
+use grdr_egress::DeliveryOutcome;
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_IO};
 use grdr_ports::{JobEnqueueOutcome, JobEnqueueRequest, JobPort, JobRecord, OrgId, SingleCtx};
@@ -168,6 +168,7 @@ impl OutboxWorker {
             summary.deferred = summary.deferred.saturating_add(1);
             return Ok(());
         }
+        let egress = self.lock_engine()?.egress_policy(org_id, dest)?;
         let outcome = dispatch_to_destination(
             &self.signing_key,
             &self.mail_ledger,
@@ -175,11 +176,12 @@ impl OutboxWorker {
             &job.dedup_key,
             &job.dispatch,
             dest,
+            &egress,
             now,
         )
         .await;
         match outcome {
-            Ok(ExportDeliveryOutcome::Delivered {
+            Ok(DeliveryOutcome::Delivered {
                 http_status,
                 bytes_sent,
             }) => {
@@ -202,7 +204,7 @@ impl OutboxWorker {
                 }
                 summary.delivered = summary.delivered.saturating_add(1);
             }
-            Ok(ExportDeliveryOutcome::RetryableFailure {
+            Ok(DeliveryOutcome::RetryableFailure {
                 retry_after_secs,
                 reason,
                 ..
@@ -220,7 +222,7 @@ impl OutboxWorker {
                     summary,
                 )?;
             }
-            Ok(ExportDeliveryOutcome::Deferred {
+            Ok(DeliveryOutcome::Deferred {
                 retry_after_secs, ..
             }) => {
                 let wait_ms = seconds_to_ms(retry_after_secs);
@@ -230,7 +232,7 @@ impl OutboxWorker {
                 self.defer_claimed(ctx, org_id, claimed, &env, &job, next_ms, now)?;
                 summary.deferred = summary.deferred.saturating_add(1);
             }
-            Ok(ExportDeliveryOutcome::DeadLetter {
+            Ok(DeliveryOutcome::DeadLetter {
                 http_status,
                 reason,
             }) => {
@@ -247,7 +249,7 @@ impl OutboxWorker {
                     summary,
                 )?;
             }
-            Ok(ExportDeliveryOutcome::PartialSuccessRejected { reason, .. }) => {
+            Ok(DeliveryOutcome::PartialSuccessRejected { reason, .. }) => {
                 self.fail_to_dlq(
                     ctx,
                     org_id,

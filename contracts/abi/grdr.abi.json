@@ -1,0 +1,19 @@
+{
+  "schema": "grdr.abi.v1alpha1",
+  "crate": "grdr-ffi",
+  "pointer_width_bits": 64,
+  "constants": [
+    { "name": "GRDR_FFI_MAX_JSON_BYTES", "value": 1048576 }
+  ],
+  "enums": [
+
+  ],
+  "structs": [
+
+  ],
+  "functions": [
+    { "name": "grdr_ffi_eval_json", "returns": "char*", "params": [{ "name": "input_ptr", "c_type": "const uint8_t*" }, { "name": "input_len", "c_type": "size_t" }] },
+    { "name": "grdr_ffi_essentials_pack_json", "returns": "char*", "params": [] },
+    { "name": "grdr_ffi_free_string", "returns": "void", "params": [{ "name": "ptr", "c_type": "char*" }] }
+  ]
+}

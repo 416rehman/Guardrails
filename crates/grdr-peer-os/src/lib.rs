@@ -5,6 +5,7 @@
 pub mod decision;
 pub mod fs_open;
 pub mod lineage;
+pub mod lineage_probe;
 pub mod local_fs;
 mod parent_chain;
 pub mod path_check;
@@ -16,7 +17,11 @@ pub mod unix_peer;
 #[cfg(windows)]
 mod win_acl;
 #[cfg(windows)]
+mod win_cmdline;
+#[cfg(windows)]
 pub mod win_job;
+#[cfg(windows)]
+mod win_owner;
 pub mod win_peer;
 #[cfg(windows)]
 mod win_proc;
@@ -65,10 +70,10 @@ pub fn windows_system_directory() -> Result<String, PeerError> {
 use grdr_model::CodedError;
 
 pub use decision::{
-    ExeIdentity, MacOsAuditToken, OwnerClass, ParentChainNode, PeerAuthDecision, PeerAuthPolicy,
-    PeerCredentials, PeerEvidence, PeerObservation, PeerRefusal, PrincipalPolicy, ProcessHold,
-    ProcessKey, ServiceProcessCheck, UnixPeerCreds, VerifiedPeer, WindowsPipePeer,
-    evaluate_peer_auth,
+    ExeIdentity, HiddenProcess, MacOsAuditToken, OwnerClass, ParentChainNode, PeerAuthDecision,
+    PeerAuthPolicy, PeerCredentials, PeerEvidence, PeerObservation, PeerRefusal, PrincipalPolicy,
+    ProcessHold, ProcessKey, ServiceProcessCheck, TrustBasis, UnixPeerCreds, VerifiedPeer,
+    WindowsPipePeer, evaluate_peer_auth,
 };
 pub use local_fs::OsLocalFs;
 pub use parent_chain::{ChainEnd, MAX_PARENT_CHAIN_DEPTH, ParentChain, collect_parent_chain};
@@ -107,6 +112,8 @@ pub enum PeerError {
     PidReuse,
     #[error("GRDR-PEER-0007: process {0} has exited")]
     ProcessExited(u32),
+    #[error("GRDR-PEER-0005: process belongs to a more privileged account and cannot be opened")]
+    HiddenByPrivilegedOwner(HiddenProcess),
 }
 
 pub trait PeerReader: Send + Sync {
@@ -141,7 +148,9 @@ impl From<PeerError> for CodedError {
             PeerError::PathUnsafe(_) => CODE_PEER_PATH_UNSAFE,
             PeerError::ServerForeign => CODE_PEER_SERVER_FOREIGN,
             PeerError::ServiceRestarting => CODE_PEER_SERVICE_RESTARTING,
-            PeerError::Unverifiable(_) => CODE_PEER_UNVERIFIABLE,
+            PeerError::Unverifiable(_) | PeerError::HiddenByPrivilegedOwner(_) => {
+                CODE_PEER_UNVERIFIABLE
+            }
             PeerError::PidReuse => CODE_PEER_PID_REUSE,
             PeerError::ProcessExited(_) => CODE_PEER_PROCESS_EXITED,
         };

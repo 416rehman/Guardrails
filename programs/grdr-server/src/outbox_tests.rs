@@ -81,12 +81,11 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
 
     worker
-        .register_destination(
+        .register_local_destination(
             &org_id,
             OutboxDestinationSpec {
                 destination_id: "ciso-assistant".to_owned(),
                 endpoint_url: format!("http://{addr}/grc-hook"),
-                allow_private_ranges: true,
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::WebhookEd25519,
                 paused: false,
@@ -125,12 +124,11 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
     }
 
     worker
-        .register_destination(
+        .register_local_destination(
             &org_id,
             OutboxDestinationSpec {
                 destination_id: "probo".to_owned(),
                 endpoint_url: format!("http://{addr}/grc-reject"),
-                allow_private_ranges: true,
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::WebhookEd25519,
                 paused: false,
@@ -153,12 +151,11 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
     assert!(matches!(snap.circuit_state, CircuitState::Closed { .. }));
 
     worker
-        .register_destination(
+        .register_local_destination(
             &org_id,
             OutboxDestinationSpec {
                 destination_id: "probo".to_owned(),
                 endpoint_url: format!("http://{addr}/grc-hook"),
-                allow_private_ranges: true,
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::WebhookEd25519,
                 paused: false,
@@ -229,12 +226,11 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
             kp.clone(),
         )
         .expect("w1");
-        w1.register_destination(
+        w1.register_local_destination(
             &org_a,
             OutboxDestinationSpec {
                 destination_id: "siem".to_owned(),
                 endpoint_url: format!("http://{addr}/splunk"),
-                allow_private_ranges: true,
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::SplunkHec {
                     secret_ref: SecretRef {
@@ -264,12 +260,11 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
         assert_eq!(w1.snapshot_destination(&org_a, "siem").queued_count, 1);
 
         // Quiet hours defer the notification without counting an attempt or a breaker failure.
-        w1.register_destination(
+        w1.register_local_destination(
             &org_b,
             OutboxDestinationSpec {
                 destination_id: "slack-quiet".to_owned(),
                 endpoint_url: format!("http://{addr}/splunk"),
-                allow_private_ranges: true,
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::Notification(NotificationChannelKind::Slack),
                 paused: false,
@@ -333,12 +328,11 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
         let w2 = OutboxWorker::new("w2".to_owned(), Arc::new(journal2), Arc::new(store2), kp)
             .expect("w2");
         assert_eq!(w2.snapshot_destination(&org_a, "siem").queued_count, 1);
-        w2.register_destination(
+        w2.register_local_destination(
             &org_a,
             OutboxDestinationSpec {
                 destination_id: "siem".to_owned(),
                 endpoint_url: format!("http://{addr}/splunk"),
-                allow_private_ranges: true,
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::SplunkHec {
                     secret_ref: SecretRef {
@@ -401,12 +395,11 @@ async fn outbox_memory_multi_retry_and_org_scoped_sync_work() {
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
     let org = OrgId::new("org_mem_retry").expect("org");
     worker
-        .register_destination(
+        .register_local_destination(
             &org,
             OutboxDestinationSpec {
                 destination_id: "mem-dest".to_owned(),
                 endpoint_url: format!("http://{addr}/retry-then-ok"),
-                allow_private_ranges: true,
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::WebhookEd25519,
                 paused: false,

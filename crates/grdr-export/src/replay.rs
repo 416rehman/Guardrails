@@ -1,21 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::sync::Arc;
 use std::time::Duration;
 
+use grdr_egress::{EgressPolicy, connect_tcp, connect_tls, pin_host_port, plaintext_permitted};
 use grdr_ports::{LakeRecord, OrgId};
-use rustls::ClientConfig;
-use rustls_pki_types::ServerName;
-use rustls_platform_verifier::BuilderVerifierExt;
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncWriteExt;
-use tokio::net::TcpStream;
-use tokio_rustls::TlsConnector;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::ExportError;
 use crate::codecs::{StreamExportEnvelope, build_stream_envelope};
-use crate::egress::{EgressPolicy, validate_resolved_addrs, validate_syslog_host_and_port};
 use crate::mapping::{MappingSchemaRef, find_mapping_manifest};
 use crate::redaction::embedded_brand_identity;
 use crate::syslog::{format_rfc5424_syslog, frame_rfc6587_octet};
@@ -38,18 +32,6 @@ pub struct LakeReplayBatch {
     pub new_high_water_seq: u64,
 }
 
-pub fn build_rustls_client_config() -> Result<ClientConfig, ExportError> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let builder = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| ExportError::SinkUnavailable(format!("TLS protocol init failed: {e}")))?
-        .with_platform_verifier()
-        .map_err(|e| {
-            ExportError::SinkUnavailable(format!("TLS platform verifier init failed: {e}"))
-        })?;
-    Ok(builder.with_no_client_auth())
-}
-
 #[must_use]
 pub fn format_syslog_message(
     body: &str,
@@ -68,6 +50,8 @@ pub fn format_syslog_message(
     )
 }
 
+/// Sends RFC 5424 messages over TCP, framed per RFC 6587. TLS (RFC 5425) is required unless
+/// every address of the collector is inside the organisation's allowed internal ranges.
 pub async fn deliver_syslog_rfc5425(
     host: &str,
     port: u16,
@@ -75,69 +59,42 @@ pub async fn deliver_syslog_rfc5425(
     use_tls: bool,
     rfc5424_messages: &[String],
 ) -> Result<usize, ExportError> {
-    let clean_host = validate_syslog_host_and_port(host, port, policy)?;
-    let io_timeout = Duration::from_millis(policy.timeout_ms.max(100));
-
-    let resolved_iter = tokio::time::timeout(
-        io_timeout,
-        tokio::net::lookup_host((clean_host.as_str(), port)),
-    )
-    .await
-    .map_err(|_| ExportError::Transient("syslog DNS lookup timed out".to_owned()))?
-    .map_err(|e| ExportError::Transient(format!("syslog DNS lookup failed: {e}")))?;
-    let resolved: Vec<std::net::SocketAddr> = resolved_iter.collect();
-    validate_resolved_addrs(&resolved, policy.allow_private_ranges)?;
-    let addr = *resolved
-        .first()
-        .ok_or_else(|| ExportError::SinkUnavailable("no resolved syslog address".to_owned()))?;
-
+    let timeout = policy.request_timeout();
+    let target = pin_host_port(host, port, policy, timeout).await?;
+    if !use_tls && !plaintext_permitted(&target.addrs, policy) {
+        return Err(ExportError::SinkUnavailable(
+            "syslog without TLS is only allowed inside the organisation's allowed internal ranges"
+                .to_owned(),
+        ));
+    }
     let mut payload = Vec::new();
     for msg in rfc5424_messages {
-        let framed = frame_rfc6587_octet(msg)?;
-        payload.extend_from_slice(&framed);
+        payload.extend_from_slice(&frame_rfc6587_octet(msg)?);
     }
-    let total_bytes = payload.len();
-
-    let stream = tokio::time::timeout(io_timeout, TcpStream::connect(addr))
-        .await
-        .map_err(|_| ExportError::Transient("syslog TCP connect timed out".to_owned()))?
-        .map_err(|e| ExportError::Transient(format!("syslog TCP connect failed: {e}")))?;
+    let tcp = connect_tcp(&target, timeout).await?;
     if use_tls {
-        let tls_cfg = build_rustls_client_config()?;
-        let connector = TlsConnector::from(Arc::new(tls_cfg));
-        let server_name = ServerName::try_from(clean_host)
-            .map_err(|e| ExportError::SinkUnavailable(format!("invalid TLS SNI host: {e}")))?;
-        let mut tls_stream =
-            tokio::time::timeout(io_timeout, connector.connect(server_name, stream))
-                .await
-                .map_err(|_| ExportError::Transient("syslog TLS handshake timed out".to_owned()))?
-                .map_err(|e| ExportError::Transient(format!("syslog TLS handshake failed: {e}")))?;
-        tokio::time::timeout(io_timeout, tls_stream.write_all(&payload))
-            .await
-            .map_err(|_| ExportError::Transient("syslog TLS write timed out".to_owned()))?
-            .map_err(|e| ExportError::Transient(format!("syslog TLS write failed: {e}")))?;
-        tokio::time::timeout(io_timeout, tls_stream.flush())
-            .await
-            .map_err(|_| ExportError::Transient("syslog TLS flush timed out".to_owned()))?
-            .map_err(|e| ExportError::Transient(format!("syslog TLS flush failed: {e}")))?;
+        let mut tls = connect_tls(&target, tcp, None, timeout).await?;
+        write_all_flushed(&mut tls, &payload, timeout).await?;
     } else {
-        if !policy.allow_private_ranges {
-            return Err(ExportError::SinkUnavailable(
-                "syslog transport requires TLS (RFC 5425) unless allow_private_ranges is enabled"
-                    .to_owned(),
-            ));
-        }
-        let mut tcp = stream;
-        tokio::time::timeout(io_timeout, tcp.write_all(&payload))
-            .await
-            .map_err(|_| ExportError::Transient("syslog TCP write timed out".to_owned()))?
-            .map_err(|e| ExportError::Transient(format!("syslog TCP write failed: {e}")))?;
-        tokio::time::timeout(io_timeout, tcp.flush())
-            .await
-            .map_err(|_| ExportError::Transient("syslog TCP flush timed out".to_owned()))?
-            .map_err(|e| ExportError::Transient(format!("syslog TCP flush failed: {e}")))?;
+        let mut plain = tcp;
+        write_all_flushed(&mut plain, &payload, timeout).await?;
     }
-    Ok(total_bytes)
+    Ok(payload.len())
+}
+
+async fn write_all_flushed<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    payload: &[u8],
+    timeout: Duration,
+) -> Result<(), ExportError> {
+    tokio::time::timeout(timeout, stream.write_all(payload))
+        .await
+        .map_err(|_| ExportError::Transient("syslog write timed out".to_owned()))?
+        .map_err(|e| ExportError::Transient(format!("syslog write failed: {e}")))?;
+    tokio::time::timeout(timeout, stream.flush())
+        .await
+        .map_err(|_| ExportError::Transient("syslog flush timed out".to_owned()))?
+        .map_err(|e| ExportError::Transient(format!("syslog flush failed: {e}")))
 }
 
 pub fn replay_lake_records(
