@@ -99,6 +99,15 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "endpoint.macos_sensor",
+        &[
+            "max_queued_events",
+            "max_callback_batch",
+            "fsevents_latency_ms",
+            "max_pending_handoff_paths",
+        ],
+    ),
+    (
         "endpoint.windows_sensor",
         &[
             "etw_buffer_size_kb",

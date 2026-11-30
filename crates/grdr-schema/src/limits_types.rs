@@ -44,6 +44,7 @@ pub struct EndpointLimits {
     pub prompts: EndpointPromptLimits,
     pub ui: EndpointUiLimits,
     pub linux_sensor: EndpointLinuxSensorLimits,
+    pub macos_sensor: EndpointMacOsSensorLimits,
     pub windows_sensor: EndpointWindowsSensorLimits,
     pub sandbox: EndpointSandboxLimits,
     pub proxy_mitm: EndpointProxyMitmLimits,
@@ -57,6 +58,14 @@ pub struct EndpointLinuxSensorLimits {
     pub cri_annotations_max: usize,
     pub trampoline_cap: u16,
     pub trampoline_slots_enforce: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointMacOsSensorLimits {
+    pub max_queued_events: usize,
+    pub max_callback_batch: usize,
+    pub fsevents_latency_ms: u64,
+    pub max_pending_handoff_paths: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
