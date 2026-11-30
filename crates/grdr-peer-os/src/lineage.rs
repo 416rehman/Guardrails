@@ -3,13 +3,14 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 //! The one agent-lineage rule (D-31, 23-24): a caller whose parent chain holds an agent, an
-//! unidentifiable process or an unreadable command line is treated as agent-controlled. The
-//! daemon, the CLI and tests all call [`chain_indicates_agent_or_untrusted`]; each supplies only
-//! its own agent catalogue through [`AgentMarkers`].
+//! unidentifiable process or an unreadable command line, or stops short of an OS root, is
+//! treated as agent-controlled. The daemon, the CLI and tests all call
+//! [`chain_indicates_agent_or_untrusted`]; each supplies only its own agent catalogue through
+//! [`AgentMarkers`].
 
 use std::path::Path;
 
-use crate::ParentChainNode;
+use crate::{ParentChain, ParentChainNode};
 
 /// Highest pid that is the OS root (init and the kernel thread parent) on Unix hosts.
 pub const UNIX_OS_ROOT_PID_MAX: u32 = 2;
@@ -70,9 +71,23 @@ pub fn read_proc_cmdline_lower(pid: u32) -> CmdlineRead {
     }
 }
 
-/// True when the chain is empty, holds an agent, or cannot be fully identified.
+/// True when the chain is empty, holds an agent, or cannot be fully identified. A chain whose
+/// walk ended at an exited ancestor or the depth limit is unattributed: the missing ancestors
+/// may have been an agent that launched the caller through a short-lived intermediary.
 #[must_use]
 pub fn chain_indicates_agent_or_untrusted<M, F>(
+    chain: &ParentChain,
+    markers: &M,
+    read_cmdline: F,
+) -> bool
+where
+    M: AgentMarkers + ?Sized,
+    F: FnMut(u32) -> CmdlineRead,
+{
+    nodes_indicate_agent_or_untrusted(&chain.nodes, markers, read_cmdline) || !chain.reaches_root()
+}
+
+fn nodes_indicate_agent_or_untrusted<M, F>(
     chain: &[ParentChainNode],
     markers: &M,
     mut read_cmdline: F,
@@ -118,6 +133,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ChainEnd;
 
     struct Markers;
 
@@ -139,8 +155,29 @@ mod tests {
         }
     }
 
-    fn untrusted(chain: &[ParentChainNode], cmdline: CmdlineRead) -> bool {
-        chain_indicates_agent_or_untrusted(chain, &Markers, |_| cmdline.clone())
+    fn untrusted_ending(nodes: &[ParentChainNode], end: ChainEnd, cmdline: CmdlineRead) -> bool {
+        let chain = ParentChain {
+            nodes: nodes.to_vec(),
+            end,
+        };
+        chain_indicates_agent_or_untrusted(&chain, &Markers, |_| cmdline.clone())
+    }
+
+    fn untrusted(nodes: &[ParentChainNode], cmdline: CmdlineRead) -> bool {
+        untrusted_ending(nodes, ChainEnd::Root, cmdline)
+    }
+
+    #[test]
+    fn chains_that_stop_short_of_a_root_are_untrusted() {
+        let clean = [node(4242, Some("/usr/bin/bash"))];
+        let bash = || CmdlineRead::Text("bash".into());
+        assert!(!untrusted_ending(&clean, ChainEnd::Root, bash()));
+        assert!(untrusted_ending(
+            &clean,
+            ChainEnd::ParentExited { ppid: 1200 },
+            bash()
+        ));
+        assert!(untrusted_ending(&clean, ChainEnd::DepthLimit, bash()));
     }
 
     #[test]
