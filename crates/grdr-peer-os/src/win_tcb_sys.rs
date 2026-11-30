@@ -8,6 +8,7 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
 
+use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
 use windows_sys::Win32::System::Services::{
     CloseServiceHandle, ENUM_SERVICE_STATUS_PROCESSW, EnumServicesStatusExW, OpenSCManagerW,
     SC_ENUM_PROCESS_INFO, SC_HANDLE, SC_MANAGER_ENUMERATE_SERVICE, SERVICE_ACTIVE, SERVICE_WIN32,
@@ -105,6 +106,20 @@ pub(crate) fn system32_directory() -> Result<String, PeerError> {
         .get(..used)
         .map(String::from_utf16_lossy)
         .unwrap_or_default())
+}
+
+#[allow(
+    unsafe_code,
+    reason = "Win32 GetUserDefaultLocaleName stack UTF-16 buffer"
+)]
+pub(crate) fn user_locale_name() -> Option<String> {
+    let mut buf = [0u16; 85];
+    let cap = i32::try_from(buf.len()).unwrap_or(85);
+    // SAFETY: `buf` is stack-local UTF-16 storage of exact capacity `cap`.
+    let len = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), cap) };
+    let used = usize::try_from(len).ok().filter(|&n| n > 1)?;
+    buf.get(..used.saturating_sub(1))
+        .map(String::from_utf16_lossy)
 }
 
 #[allow(unsafe_code, reason = "Win32 QueryDosDeviceW bounded UTF-16 lookup")]

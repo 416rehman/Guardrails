@@ -337,6 +337,85 @@
         "--context"
       ],
       "agent_callable": false
+    },
+    {
+      "name": "sessions",
+      "kind": "noun",
+      "verbs": [
+        "list",
+        "show"
+      ],
+      "desc": "List or inspect recorded local agent sessions",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": false
+    },
+    {
+      "name": "prompts",
+      "kind": "noun",
+      "verbs": [
+        "budget"
+      ],
+      "desc": "Inspect approval prompt budget and snooze limits",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": true
+    },
+    {
+      "name": "approvals",
+      "kind": "noun",
+      "verbs": [
+        "list",
+        "approve"
+      ],
+      "desc": "List pending approvals or open the native confirmation surface",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": false
+    },
+    {
+      "name": "exceptions",
+      "kind": "noun",
+      "verbs": [
+        "request"
+      ],
+      "desc": "Request a scoped policy exception, which waits for approval",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": true
+    },
+    {
+      "name": "protection",
+      "kind": "noun",
+      "verbs": [
+        "status",
+        "pause",
+        "lower-profile"
+      ],
+      "desc": "Inspect or request changes to endpoint protection",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": false
     }
   ]
 }

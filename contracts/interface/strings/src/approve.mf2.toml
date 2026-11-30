@@ -1,0 +1,536 @@
+# Approval dialog language tokens (D-69). Every string here is a safety-risk surface.
+
+["approve.dialog.title"]
+rust_variant = "ApproveDialogTitle"
+desc = "Window title of the native approval dialog; {brand} is the product short name"
+max = 48
+risk = "safety"
+msg = '''
+.input {$brand :string}
+{{{$brand} approval}}
+'''
+
+["approve.heading.approve_action"]
+rust_variant = "ApproveHeadingAction"
+desc = "Approval dialog heading when an agent action needs a decision"
+max = 48
+risk = "safety"
+msg = "An agent action needs your decision"
+
+["approve.heading.request_exception"]
+rust_variant = "ApproveHeadingException"
+desc = "Approval dialog heading when an exception to a rule is requested"
+max = 48
+risk = "safety"
+msg = "Confirm an exception request"
+
+["approve.heading.confirm_widening"]
+rust_variant = "ApproveHeadingWidening"
+desc = "Approval dialog heading when protection would become weaker"
+max = 48
+risk = "safety"
+msg = "Confirm weaker protection"
+
+["approve.heading.confirm_join"]
+rust_variant = "ApproveHeadingJoin"
+desc = "Approval dialog heading when the device would join a team"
+max = 48
+risk = "safety"
+msg = "Confirm joining a team"
+
+["approve.heading.freeze"]
+rust_variant = "ApproveHeadingFreeze"
+desc = "Approval dialog heading when the kill switch would freeze every agent action"
+max = 48
+risk = "safety"
+msg = "Confirm freezing all agent actions"
+
+["approve.heading.resume"]
+rust_variant = "ApproveHeadingResume"
+desc = "Approval dialog heading when a freeze of agent actions would end"
+max = 48
+risk = "safety"
+msg = "Confirm resuming agent actions"
+
+["approve.row.agent"]
+rust_variant = "ApproveRowAgent"
+desc = "Approval dialog row label for the agent asking"
+max = 24
+risk = "safety"
+msg = "Agent"
+
+["approve.row.session"]
+rust_variant = "ApproveRowSession"
+desc = "Approval dialog row label for the session id"
+max = 24
+risk = "safety"
+msg = "Session"
+
+["approve.row.action"]
+rust_variant = "ApproveRowAction"
+desc = "Approval dialog row label for the kind of action"
+max = 24
+risk = "safety"
+msg = "Action"
+
+["approve.row.rule"]
+rust_variant = "ApproveRowRule"
+desc = "Approval dialog row label for the rule that held the action"
+max = 24
+risk = "safety"
+msg = "Rule"
+
+["approve.row.target"]
+rust_variant = "ApproveRowTarget"
+desc = "Approval dialog row label for what the action touches"
+max = 24
+risk = "safety"
+msg = "Target"
+
+["approve.row.why"]
+rust_variant = "ApproveRowWhy"
+desc = "Approval dialog row label for the reason the action was held"
+max = 24
+risk = "safety"
+msg = "Why"
+
+["approve.row.effect"]
+rust_variant = "ApproveRowEffect"
+desc = "Approval dialog row label for what allowing changes"
+max = 24
+risk = "safety"
+msg = "If you allow"
+
+["approve.row.server"]
+rust_variant = "ApproveRowServer"
+desc = "Approval dialog row label for the team server address"
+max = 24
+risk = "safety"
+msg = "Team server"
+
+["approve.row.fingerprint"]
+rust_variant = "ApproveRowFingerprint"
+desc = "Approval dialog row label for the team server key fingerprint"
+max = 24
+risk = "safety"
+msg = "Fingerprint"
+
+["approve.row.reference"]
+rust_variant = "ApproveRowReference"
+desc = "Approval dialog row label for the short approval reference"
+max = 24
+risk = "safety"
+msg = "Reference"
+
+["approve.warning.stripped"]
+rust_variant = "ApproveWarningStripped"
+desc = "Warning shown when hidden direction or control characters were removed from untrusted text"
+max = 80
+risk = "safety"
+msg = "Hidden direction or control characters were removed."
+
+["approve.notice.high_risk"]
+rust_variant = "ApproveNoticeHighRisk"
+desc = "Notice shown when the rule protects sensitive files or settings; {duration} is the wait before the buttons unlock"
+max = 160
+risk = "safety"
+msg = '''
+.input {$duration :string}
+{{This rule allows once only, and its buttons unlock after {$duration}.}}
+'''
+
+["approve.notice.time_lock"]
+rust_variant = "ApproveNoticeTimeLock"
+desc = "Notice shown when a weaker-protection change waits before it applies"
+max = 120
+risk = "safety"
+msg = '''
+.input {$duration :string}
+{{Applies in {$duration}. You can cancel.}}
+'''
+
+["approve.hint.arming"]
+rust_variant = "ApproveHintArming"
+desc = "Hint under the buttons while the decision buttons are still locked"
+max = 80
+risk = "safety"
+msg = '''
+.input {$duration :string}
+{{The decision buttons unlock in {$duration}.}}
+'''
+
+["approve.hint.ready"]
+rust_variant = "ApproveHintReady"
+desc = "Hint under the buttons once the decision buttons are unlocked"
+max = 80
+risk = "safety"
+msg = "The decision buttons are ready."
+
+["approve.button.deny"]
+rust_variant = "ApproveButtonDeny"
+desc = "Approval button: refuse the action"
+max = 24
+risk = "safety"
+msg = "Deny"
+
+["approve.button.allow_once"]
+rust_variant = "ApproveButtonAllowOnce"
+desc = "Approval button: allow the action one time"
+max = 32
+risk = "safety"
+msg = "Allow once"
+
+["approve.button.allow_session"]
+rust_variant = "ApproveButtonAllowSession"
+desc = "Approval button: allow until the agent session ends"
+max = 40
+risk = "safety"
+msg = "Allow until the session ends"
+
+["approve.button.allow_hour"]
+rust_variant = "ApproveButtonAllowHour"
+desc = "Approval button: allow until a clock time; {until} is the local time"
+max = 40
+risk = "safety"
+msg = '''
+.input {$until :string}
+{{Allow until {$until}}}
+'''
+
+["approve.button.show_full"]
+rust_variant = "ApproveButtonShowFull"
+desc = "Button that opens the full text of a value that was shortened"
+max = 32
+risk = "safety"
+msg = "Show full text"
+
+["approve.button.close"]
+rust_variant = "ApproveButtonClose"
+desc = "Button that closes the full text view"
+max = 24
+risk = "normal"
+msg = "Close"
+
+["approve.effect.grant"]
+rust_variant = "ApproveEffectGrant"
+desc = "What an allowed action means: the agent, the action in lower case and the target it touches"
+max = 120
+risk = "safety"
+msg = '''
+.input {$agent :string}
+.input {$action :string}
+.input {$target :string}
+{{{$agent} may {$action} at {$target}.}}
+'''
+
+["approve.effect.exception"]
+rust_variant = "ApproveEffectException"
+desc = "What an exception request does"
+max = 120
+risk = "safety"
+msg = '''
+.input {$agent :string}
+.input {$action :string}
+{{Asks a reviewer to allow {$agent}: {$action}.}}
+'''
+
+["approve.effect.widening"]
+rust_variant = "ApproveEffectWidening"
+desc = "What confirming weaker protection does"
+max = 120
+risk = "safety"
+msg = "Protection on this device becomes weaker."
+
+["approve.effect.freeze"]
+rust_variant = "ApproveEffectFreeze"
+desc = "What confirming the kill switch does"
+max = 120
+risk = "safety"
+msg = "Every agent action is denied until you resume."
+
+["approve.effect.resume"]
+rust_variant = "ApproveEffectResume"
+desc = "What confirming a resume after the kill switch does"
+max = 120
+risk = "safety"
+msg = "Agent actions are checked by the rules again."
+
+["approve.effect.join"]
+rust_variant = "ApproveEffectJoin"
+desc = "What confirming joining a team does"
+max = 120
+risk = "safety"
+msg = "This device connects to the team server shown above."
+
+["approve.timelock.title"]
+rust_variant = "ApproveTimeLockTitle"
+desc = "Title of the countdown dialog before a weaker-protection change applies"
+max = 48
+risk = "safety"
+msg = "Waiting before the change applies"
+
+["approve.timelock.counting"]
+rust_variant = "ApproveTimeLockCounting"
+desc = "Countdown text before a weaker-protection change applies; {clock} is minutes and seconds left"
+max = 64
+risk = "safety"
+msg = '''
+.input {$clock :string}
+{{Applies in {$clock}}}
+'''
+
+["approve.timelock.cancel"]
+rust_variant = "ApproveTimeLockCancel"
+desc = "Button that cancels the pending weaker-protection change"
+max = 24
+risk = "safety"
+msg = "Cancel the change"
+
+["approve.action.exec"]
+rust_variant = "ApproveActionExec"
+desc = "Action label: run a program"
+max = 32
+risk = "safety"
+msg = "Run a program"
+
+["approve.action.file_read"]
+rust_variant = "ApproveActionFileRead"
+desc = "Action label: read a file"
+max = 32
+risk = "safety"
+msg = "Read a file"
+
+["approve.action.file_write"]
+rust_variant = "ApproveActionFileWrite"
+desc = "Action label: write a file"
+max = 32
+risk = "safety"
+msg = "Write a file"
+
+["approve.action.file_delete"]
+rust_variant = "ApproveActionFileDelete"
+desc = "Action label: delete a file"
+max = 32
+risk = "safety"
+msg = "Delete a file"
+
+["approve.action.net_connect"]
+rust_variant = "ApproveActionNetConnect"
+desc = "Action label: open a network connection"
+max = 32
+risk = "safety"
+msg = "Open a network connection"
+
+["approve.action.net_request"]
+rust_variant = "ApproveActionNetRequest"
+desc = "Action label: send a network request"
+max = 32
+risk = "safety"
+msg = "Send a network request"
+
+["approve.action.llm_request"]
+rust_variant = "ApproveActionLlmRequest"
+desc = "Action label: send a request to a model"
+max = 32
+risk = "safety"
+msg = "Send a request to a model"
+
+["approve.action.mcp_connect"]
+rust_variant = "ApproveActionMcpConnect"
+desc = "Action label: connect to a tool server"
+max = 32
+risk = "safety"
+msg = "Connect to a tool server"
+
+["approve.action.mcp_call"]
+rust_variant = "ApproveActionMcpCall"
+desc = "Action label: call a tool"
+max = 32
+risk = "safety"
+msg = "Call a tool"
+
+["approve.action.cred_use"]
+rust_variant = "ApproveActionCredUse"
+desc = "Action label: use a credential"
+max = 32
+risk = "safety"
+msg = "Use a credential"
+
+["approve.action.agent_spawn"]
+rust_variant = "ApproveActionAgentSpawn"
+desc = "Action label: start another agent"
+max = 32
+risk = "safety"
+msg = "Start another agent"
+
+["approve.action.config_change"]
+rust_variant = "ApproveActionConfigChange"
+desc = "Action label: change a setting"
+max = 32
+risk = "safety"
+msg = "Change a setting"
+
+["approve.action.elevate"]
+rust_variant = "ApproveActionElevate"
+desc = "Action label: gain elevated rights"
+max = 32
+risk = "safety"
+msg = "Gain elevated rights"
+
+["approve.action.ui_act"]
+rust_variant = "ApproveActionUiAct"
+desc = "Action label: operate the screen"
+max = 32
+risk = "safety"
+msg = "Operate the screen"
+
+["approve.action.data_flow"]
+rust_variant = "ApproveActionDataFlow"
+desc = "Action label: move data out"
+max = 32
+risk = "safety"
+msg = "Move data out"
+
+["approve.button.cancel"]
+rust_variant = "ApproveButtonCancel"
+desc = "Approval button: leave everything as it is"
+max = 24
+risk = "safety"
+msg = "Cancel"
+
+["approve.button.freeze"]
+rust_variant = "ApproveButtonFreeze"
+desc = "Approval button: freeze every agent action"
+max = 32
+risk = "safety"
+msg = "Freeze"
+
+["approve.button.resume"]
+rust_variant = "ApproveButtonResume"
+desc = "Approval button: end a freeze of agent actions"
+max = 32
+risk = "safety"
+msg = "Resume"
+
+["approve.button.join"]
+rust_variant = "ApproveButtonJoin"
+desc = "Approval button: join the team"
+max = 32
+risk = "safety"
+msg = "Join the team"
+
+["approve.button.send"]
+rust_variant = "ApproveButtonSend"
+desc = "Approval button: send an exception request"
+max = 32
+risk = "safety"
+msg = "Send the request"
+
+["approve.button.switch"]
+rust_variant = "ApproveButtonSwitch"
+desc = "Approval button: switch a rule to a mode; {mode} is the mode name"
+max = 40
+risk = "safety"
+msg = '''
+.input {$mode :string}
+{{Switch to {$mode}}}
+'''
+
+["approve.mode.off"]
+rust_variant = "ApproveModeOff"
+desc = "Mode name: Off"
+max = 16
+risk = "safety"
+msg = "Off"
+
+["approve.mode.watch"]
+rust_variant = "ApproveModeWatch"
+desc = "Mode name: Watch"
+max = 16
+risk = "safety"
+msg = "Watch"
+
+["approve.mode.ask"]
+rust_variant = "ApproveModeAsk"
+desc = "Mode name: Ask"
+max = 16
+risk = "safety"
+msg = "Ask"
+
+["approve.mode.block"]
+rust_variant = "ApproveModeBlock"
+desc = "Mode name: Block"
+max = 16
+risk = "safety"
+msg = "Block"
+
+["approve.effect.mode_change"]
+rust_variant = "ApproveEffectModeChange"
+desc = "What a mode change does; {rule} is the rule title"
+max = 96
+risk = "safety"
+msg = '''
+.input {$rule :string}
+.input {$from :string}
+.input {$to :string}
+{{{$rule} changes from {$from} to {$to}.}}
+'''
+
+["approve.effect.mode_change_later"]
+rust_variant = "ApproveEffectModeLater"
+desc = "What a delayed mode change does"
+max = 96
+risk = "safety"
+msg = '''
+.input {$rule :string}
+.input {$from :string}
+.input {$to :string}
+.input {$duration :string}
+{{{$rule} changes from {$from} to {$to} in {$duration}.}}
+'''
+
+["approve.button.confirm"]
+rust_variant = "ApproveButtonConfirm"
+desc = "Approval button: confirm a change"
+max = 24
+risk = "safety"
+msg = "Confirm"
+
+["approve.row.rule_id"]
+rust_variant = "ApproveRowRuleId"
+desc = "Approval dialog row label for the rule's identifier, shown beside its title"
+max = 24
+risk = "safety"
+msg = "Rule ID"
+
+["approve.row.effect_freeze"]
+rust_variant = "ApproveRowEffectFreeze"
+desc = "Approval dialog row label for what freezing does"
+max = 24
+risk = "safety"
+msg = "If you freeze"
+
+["approve.row.effect_resume"]
+rust_variant = "ApproveRowEffectResume"
+desc = "Approval dialog row label for what resuming does"
+max = 24
+risk = "safety"
+msg = "If you resume"
+
+["approve.why.mode_change"]
+rust_variant = "ApproveWhyModeChange"
+desc = "Why line of a weaker-protection dialog; {rule} is the rule title"
+max = 140
+risk = "safety"
+msg = '''
+.input {$rule :string}
+{{Lowering this rule weakens what Guardrails checks for {$rule}.}}
+'''
+
+["approve.row.effect_mode"]
+rust_variant = "ApproveRowEffectMode"
+desc = "Approval dialog row label for what switching a rule's mode does"
+max = 24
+risk = "safety"
+msg = "If you switch"
+

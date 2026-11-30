@@ -39,6 +39,10 @@ GRDR-API-0099 = { owner = "grdr-server", file = "programs/grdr-server/src/connec
 GRDR-API-0401 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs" }
 GRDR-API-0404 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs" }
 GRDR-API-0409 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs" }
+GRDR-APRV-0001 = { owner = "grdr-approve", file = "programs/grdr-approve/src/error.rs" }
+GRDR-APRV-0002 = { owner = "grdr-approve", file = "programs/grdr-approve/src/error.rs" }
+GRDR-APRV-0003 = { owner = "grdr-approve", file = "programs/grdr-approve/src/error.rs" }
+GRDR-APRV-0004 = { owner = "grdr-approve", file = "programs/grdr-approve/src/error.rs" }
 GRDR-AUDIT-0001 = { owner = "grdr-core", file = "crates/grdr-core/src/audit/mod.rs", shared_with = ["grdr"] }
 GRDR-AUDIT-0002 = { owner = "grdr-core", file = "crates/grdr-core/src/audit/mod.rs", shared_with = ["grdr"] }
 GRDR-AUDIT-0003 = { owner = "grdr-core", file = "crates/grdr-core/src/audit/mod.rs", shared_with = ["grdr"] }
@@ -122,6 +126,8 @@ GRDR-DAEM-0006 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/floor
 GRDR-DAEM-0007 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/intel_packs.rs" }
 GRDR-DEC-0001 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DEC-0002 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
+GRDR-DESK-0001 = { owner = "grdr-desktop", file = "desktop/grdr-desktop/src/ipc_client.rs" }
+GRDR-DESK-0002 = { owner = "grdr-desktop", file = "desktop/grdr-desktop/src/ipc_client.rs" }
 GRDR-DETECT-0001 = { owner = "grdr-core", file = "crates/grdr-core/src/detect/types.rs" }
 GRDR-DETECT-0002 = { owner = "grdr-core", file = "crates/grdr-core/src/detect/types.rs" }
 GRDR-DETECT-0003 = { owner = "grdr-core", file = "crates/grdr-core/src/detect/types.rs" }
@@ -208,7 +214,7 @@ GRDR-INTEL-0004 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" 
 GRDR-INTEL-0005 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
 GRDR-INTEL-0006 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
 GRDR-INTEL-0007 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
-GRDR-IPC-0001 = { owner = "grdr-ipc-os", file = "crates/grdr-ipc-os/src/lib.rs" }
+GRDR-IPC-0001 = { owner = "grdr-ipc-os", file = "crates/grdr-ipc-os/src/lib.rs", shared_with = ["grdr-desktop", "grdr-ui-model"] }
 GRDR-IPC-0002 = { owner = "grdr-ipc-os", file = "crates/grdr-ipc-os/src/lib.rs" }
 GRDR-IPC-0003 = { owner = "grdr-ipc-os", file = "crates/grdr-ipc-os/src/lib.rs" }
 GRDR-IPC-0004 = { owner = "grdr-ipc-os", file = "crates/grdr-ipc-os/src/lib.rs" }
@@ -366,6 +372,7 @@ GRDR-SCHEMA-0004 = { owner = "grdr-schema", file = "crates/grdr-schema/src/codes
 GRDR-SCHEMA-0005 = { owner = "grdr-schema", file = "crates/grdr-schema/src/codes.rs" }
 GRDR-SCHEMA-0006 = { owner = "grdr-schema", file = "crates/grdr-schema/src/codes.rs" }
 GRDR-SCHEMA-0007 = { owner = "grdr-schema", file = "crates/grdr-schema/src/codes.rs" }
+GRDR-SCHEMA-0100 = { owner = "grdr-schema", file = "crates/grdr-schema/src/special_actions.rs" }
 GRDR-SENSOR-0001 = { owner = "grdr-sensor-linux", file = "crates/grdr-sensor-linux/src/lib.rs" }
 GRDR-SENSOR-0002 = { owner = "grdr-sensor-linux", file = "crates/grdr-sensor-linux/src/lib.rs" }
 GRDR-SENSOR-0003 = { owner = "grdr-sensor-linux", file = "crates/grdr-sensor-linux/src/lib.rs" }
@@ -394,6 +401,7 @@ GRDR-TENANT-0001 = { owner = "grdr-ports", file = "crates/grdr-ports/src/tenant.
 GRDR-TENANT-0002 = { owner = "grdr-ports", file = "crates/grdr-ports/src/tenant.rs" }
 GRDR-TENANT-0003 = { owner = "grdr-ports", file = "crates/grdr-ports/src/tenant.rs" }
 GRDR-TRAY-0001 = { owner = "grdr-tray", file = "programs/grdr-tray/src/main.rs" }
+GRDR-TRAY-0002 = { owner = "grdr-tray", file = "programs/grdr-tray/src/ipc.rs" }
 GRDR-UPD-0001 = { owner = "grdr-update", file = "crates/grdr-update/src/lib.rs" }
 GRDR-UPD-0002 = { owner = "grdr-update", file = "crates/grdr-update/src/lib.rs", shared_with = ["grdr"] }
 GRDR-UPD-0003 = { owner = "grdr-update", file = "crates/grdr-update/src/lib.rs" }

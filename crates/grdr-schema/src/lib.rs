@@ -16,6 +16,7 @@ mod limits_validate;
 mod limits_validate_outbox;
 mod limits_validate_windows;
 pub mod registry;
+pub mod special_actions;
 
 use std::collections::BTreeMap;
 use std::fmt;

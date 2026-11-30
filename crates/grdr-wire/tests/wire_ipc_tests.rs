@@ -997,3 +997,55 @@ fn run_r2_wire_checks() -> Result<(), Box<dyn Error>> {
     }
     Ok(())
 }
+
+mod rule_mode_reply {
+    use grdr_wire::messages::{LocalResponseFrame, RuleModeAppliedFrame};
+    use prost::Message as _;
+
+    fn reply(ok: bool, rule: &str, mode: &str) -> LocalResponseFrame {
+        LocalResponseFrame {
+            request_id: "r".to_owned(),
+            ok,
+            error_code: String::new(),
+            message: if ok { "mode-updated" } else { "refused" }.to_owned(),
+            payload: RuleModeAppliedFrame {
+                rule_id: rule.to_owned(),
+                effective_mode: mode.to_owned(),
+            }
+            .encode_to_vec(),
+            health: None,
+        }
+    }
+
+    #[test]
+    fn success_needs_the_daemon_to_name_the_requested_mode() {
+        assert!(
+            RuleModeAppliedFrame::confirm(&reply(true, "r.one", "block"), "r.one", "block").is_ok()
+        );
+    }
+
+    #[test]
+    fn a_refusal_is_never_confirmed() {
+        let err = RuleModeAppliedFrame::confirm(&reply(false, "r.one", "block"), "r.one", "block");
+        assert_eq!(err.err().as_deref(), Some("refused"));
+    }
+
+    #[test]
+    fn a_different_mode_or_rule_is_never_confirmed() {
+        assert!(
+            RuleModeAppliedFrame::confirm(&reply(true, "r.one", "ask"), "r.one", "block").is_err()
+        );
+        assert!(
+            RuleModeAppliedFrame::confirm(&reply(true, "r.two", "block"), "r.one", "block")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn an_ok_reply_with_no_payload_is_never_confirmed() {
+        let mut empty = reply(true, "r.one", "block");
+        empty.payload.clear();
+        let err = RuleModeAppliedFrame::confirm(&empty, "r.one", "block");
+        assert!(err.is_err());
+    }
+}

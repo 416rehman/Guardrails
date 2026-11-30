@@ -45,6 +45,242 @@ pub enum MessageKey {
     WideningWarningTitle,
     PrivacyNoticeHeader,
     RenderWebNotice,
+    ApproveActionAgentSpawn,
+    ApproveActionConfigChange,
+    ApproveActionCredUse,
+    ApproveActionDataFlow,
+    ApproveActionElevate,
+    ApproveActionExec,
+    ApproveActionFileDelete,
+    ApproveActionFileRead,
+    ApproveActionFileWrite,
+    ApproveActionLlmRequest,
+    ApproveActionMcpCall,
+    ApproveActionMcpConnect,
+    ApproveActionNetConnect,
+    ApproveActionNetRequest,
+    ApproveActionUiAct,
+    ApproveButtonAllowHour,
+    ApproveButtonAllowOnce,
+    ApproveButtonAllowSession,
+    ApproveButtonCancel,
+    ApproveButtonClose,
+    ApproveButtonConfirm,
+    ApproveButtonDeny,
+    ApproveButtonFreeze,
+    ApproveButtonJoin,
+    ApproveButtonResume,
+    ApproveButtonSend,
+    ApproveButtonShowFull,
+    ApproveButtonSwitch,
+    ApproveDialogTitle,
+    ApproveEffectException,
+    ApproveEffectFreeze,
+    ApproveEffectGrant,
+    ApproveEffectJoin,
+    ApproveEffectModeChange,
+    ApproveEffectModeLater,
+    ApproveEffectResume,
+    ApproveEffectWidening,
+    ApproveHeadingAction,
+    ApproveHeadingJoin,
+    ApproveHeadingWidening,
+    ApproveHeadingFreeze,
+    ApproveHeadingException,
+    ApproveHeadingResume,
+    ApproveHintArming,
+    ApproveHintReady,
+    ApproveModeAsk,
+    ApproveModeBlock,
+    ApproveModeOff,
+    ApproveModeWatch,
+    ApproveNoticeHighRisk,
+    ApproveNoticeTimeLock,
+    ApproveRowAction,
+    ApproveRowAgent,
+    ApproveRowEffect,
+    ApproveRowEffectFreeze,
+    ApproveRowEffectMode,
+    ApproveRowEffectResume,
+    ApproveRowFingerprint,
+    ApproveRowReference,
+    ApproveRowRule,
+    ApproveRowRuleId,
+    ApproveRowServer,
+    ApproveRowSession,
+    ApproveRowTarget,
+    ApproveRowWhy,
+    ApproveTimeLockCancel,
+    ApproveTimeLockCounting,
+    ApproveTimeLockTitle,
+    ApproveWarningStripped,
+    ApproveWhyModeChange,
+    CommonModeProtected,
+    CommonModeUser,
+    CommonProfileLabel,
+    CommonStateNotApplicable,
+    CommonStateNotChecked,
+    CommonStateNotReported,
+    CommonStateNotVerified,
+    CommonStateUnavailable,
+    ConditionEnforcementOff,
+    DesktopFreezeOffAgent,
+    HomeAgentsScanning,
+    HomeHeadlineCalls,
+    HomeHeadlineDegraded,
+    HomeHeadlineNoCalls,
+    HomeHeadlinePaused,
+    HomeHeadlinePending,
+    HomeHeadlineScanning,
+    HomeHeadlineStale,
+    HomeWaitingNone,
+    ManagedOrgUnnamed,
+    DegradedStatus,
+    PausedStatus,
+    SafeModeStatus,
+    StaleStatus,
+    FormatClock12h,
+    FormatClock24h,
+    FormatClockAm,
+    FormatClockPm,
+    DurationHoursOne,
+    DurationHoursOther,
+    DurationMinutesOne,
+    DurationMinutesOther,
+    DurationSecondsOne,
+    DurationSecondsOther,
+    ListPair,
+    ListTail,
+    TrayFreezeCall,
+    TrayFreezeWhy,
+    TrayMenuActivity,
+    TrayMenuDiagnostics,
+    TrayMenuFreeze,
+    TrayMenuFreezeOffAgent,
+    TrayMenuHealth,
+    TrayMenuOpen,
+    TrayMenuPrivacy,
+    TrayMenuQuit,
+    TrayMenuResume,
+    TrayMenuReviewRequest,
+    TrayMenuSnooze,
+    TrayMenuSnoozeOffAgent,
+    TrayMenuSnoozeOffFrozen,
+    TrayMenuStatus,
+    TrayResumeCall,
+    TrayResumeWhy,
+    TrayTitle,
+    UiAgentHooksFoundOffline,
+    UiAgentScanOnly,
+    UiApprovalPresence,
+    UiCallsConnecting,
+    UiCallsHeld,
+    UiCallsHeldWindow,
+    UiCallsSensorsReduced,
+    UiCallsUnavailable,
+    UiConditionFixDiagnostics,
+    UiConditionFixEnforcement,
+    UiConditionFixSpool,
+    UiConditionSpool,
+    UiDayFri,
+    UiDayMon,
+    UiDaySat,
+    UiDaySun,
+    UiDayThu,
+    UiDayTue,
+    UiDayWed,
+    UiDegradedAuditFault,
+    UiDegradedOther,
+    UiDegradedSensorReduced,
+    UiDegradedWithCode,
+    UiDiagRefused,
+    UiDiagRunning,
+    UiDiagUnreachable,
+    UiFailDialogExited,
+    UiFailLaunch,
+    UiFailReviewUnavailable,
+    UiFailRevokeRejected,
+    UiFailServiceOfflineGrant,
+    UiFailUnknownMode,
+    UiGrantExpiresAt,
+    UiGrantMatchedTarget,
+    UiGrantOnce,
+    UiGrantOneHour,
+    UiGrantScoped,
+    UiGrantSession,
+    UiGrantUntilSessionEnd,
+    UiNoticeActionBlocked,
+    UiNoticeApprovalWaiting,
+    UiNoticeChangeFailed,
+    UiNoticeServiceCondition,
+    UiNoticeServiceUnreachable,
+    UiOfflineCode,
+    UiPresetRecommended,
+    UiPresetStricter,
+    UiPresetWatchOnly,
+    UiPrivacyCaptureScope,
+    UiPrivacyDestLocal,
+    UiPrivacyDestOrg,
+    UiPrivacyProfileManaged,
+    UiPrivacyProfileStandalone,
+    UiPrivacyReasonHolds,
+    UiPrivacyReasonReads,
+    UiPrivacyReasonRetention,
+    UiProfileConfirmed,
+    UiProfileNeedsInstaller,
+    UiRuleAllMatching,
+    UiRuleNoteActive,
+    UiRuleNoteFloor,
+    UiRuleNoteProtected,
+    UiRuleUnnamed,
+    UiRuleUnnamedWithId,
+    UiSessionAllowed,
+    UiSessionCounts,
+    UiSetupCanaryDetail,
+    UiSetupCanaryLabel,
+    UiSetupConfirmProfile,
+    UiSetupKeysLabel,
+    UiSetupKeysUnknown,
+    UiSetupPackKnown,
+    UiSetupPackLabel,
+    UiSetupPackUnknown,
+    UiSetupProfileDetail,
+    UiSetupProfileLabel,
+    UiSetupRecommendation,
+    UiSetupScanLabel,
+    UiSetupScanMany,
+    UiSetupScanOne,
+    UiSetupStepupLabel,
+    UiSetupStepupMacos,
+    UiSetupStepupOther,
+    UiSetupStepupWindows,
+    UiSummaryAllInside,
+    UiSummaryAwaiting,
+    UiSummaryConnecting,
+    UiSummaryDegraded,
+    UiSummaryFrozen,
+    UiSummaryLine,
+    UiSummaryNoAgents,
+    UiSummaryOfflineMany,
+    UiSummaryOfflineNone,
+    UiSummaryOfflineOne,
+    UiSummaryScanning,
+    UiTileAssuranceHeadline,
+    UiTileAssuranceNotVerifiedNote,
+    UiTileAssuranceNote,
+    UiTileAssuranceOffline,
+    UiTileChecking,
+    UiTileOpenSetup,
+    UiTilePackHeadline,
+    UiTilePackNotReportedNote,
+    UiTilePackNote,
+    UiTileReviewRules,
+    UiWidenPresetWatchDetail,
+    UiWidenPresetWatchTitle,
+    UiWidenProfileDetail,
+    UiWidenProfileTitle,
+    UiWidenRuleDetail,
+    UiWidenRuleTitle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1075,6 +1311,242 @@ impl MessageKey {
             Self::WideningWarningTitle => "desktop.rules.widening_confirm",
             Self::PrivacyNoticeHeader => "desktop.privacy.disclosure",
             Self::RenderWebNotice => "desktop.render.web_fallback",
+            Self::ApproveActionAgentSpawn => "approve.action.agent_spawn",
+            Self::ApproveActionConfigChange => "approve.action.config_change",
+            Self::ApproveActionCredUse => "approve.action.cred_use",
+            Self::ApproveActionDataFlow => "approve.action.data_flow",
+            Self::ApproveActionElevate => "approve.action.elevate",
+            Self::ApproveActionExec => "approve.action.exec",
+            Self::ApproveActionFileDelete => "approve.action.file_delete",
+            Self::ApproveActionFileRead => "approve.action.file_read",
+            Self::ApproveActionFileWrite => "approve.action.file_write",
+            Self::ApproveActionLlmRequest => "approve.action.llm_request",
+            Self::ApproveActionMcpCall => "approve.action.mcp_call",
+            Self::ApproveActionMcpConnect => "approve.action.mcp_connect",
+            Self::ApproveActionNetConnect => "approve.action.net_connect",
+            Self::ApproveActionNetRequest => "approve.action.net_request",
+            Self::ApproveActionUiAct => "approve.action.ui_act",
+            Self::ApproveButtonAllowHour => "approve.button.allow_hour",
+            Self::ApproveButtonAllowOnce => "approve.button.allow_once",
+            Self::ApproveButtonAllowSession => "approve.button.allow_session",
+            Self::ApproveButtonCancel => "approve.button.cancel",
+            Self::ApproveButtonClose => "approve.button.close",
+            Self::ApproveButtonConfirm => "approve.button.confirm",
+            Self::ApproveButtonDeny => "approve.button.deny",
+            Self::ApproveButtonFreeze => "approve.button.freeze",
+            Self::ApproveButtonJoin => "approve.button.join",
+            Self::ApproveButtonResume => "approve.button.resume",
+            Self::ApproveButtonSend => "approve.button.send",
+            Self::ApproveButtonShowFull => "approve.button.show_full",
+            Self::ApproveButtonSwitch => "approve.button.switch",
+            Self::ApproveDialogTitle => "approve.dialog.title",
+            Self::ApproveEffectException => "approve.effect.exception",
+            Self::ApproveEffectFreeze => "approve.effect.freeze",
+            Self::ApproveEffectGrant => "approve.effect.grant",
+            Self::ApproveEffectJoin => "approve.effect.join",
+            Self::ApproveEffectModeChange => "approve.effect.mode_change",
+            Self::ApproveEffectModeLater => "approve.effect.mode_change_later",
+            Self::ApproveEffectResume => "approve.effect.resume",
+            Self::ApproveEffectWidening => "approve.effect.widening",
+            Self::ApproveHeadingAction => "approve.heading.approve_action",
+            Self::ApproveHeadingJoin => "approve.heading.confirm_join",
+            Self::ApproveHeadingWidening => "approve.heading.confirm_widening",
+            Self::ApproveHeadingFreeze => "approve.heading.freeze",
+            Self::ApproveHeadingException => "approve.heading.request_exception",
+            Self::ApproveHeadingResume => "approve.heading.resume",
+            Self::ApproveHintArming => "approve.hint.arming",
+            Self::ApproveHintReady => "approve.hint.ready",
+            Self::ApproveModeAsk => "approve.mode.ask",
+            Self::ApproveModeBlock => "approve.mode.block",
+            Self::ApproveModeOff => "approve.mode.off",
+            Self::ApproveModeWatch => "approve.mode.watch",
+            Self::ApproveNoticeHighRisk => "approve.notice.high_risk",
+            Self::ApproveNoticeTimeLock => "approve.notice.time_lock",
+            Self::ApproveRowAction => "approve.row.action",
+            Self::ApproveRowAgent => "approve.row.agent",
+            Self::ApproveRowEffect => "approve.row.effect",
+            Self::ApproveRowEffectFreeze => "approve.row.effect_freeze",
+            Self::ApproveRowEffectMode => "approve.row.effect_mode",
+            Self::ApproveRowEffectResume => "approve.row.effect_resume",
+            Self::ApproveRowFingerprint => "approve.row.fingerprint",
+            Self::ApproveRowReference => "approve.row.reference",
+            Self::ApproveRowRule => "approve.row.rule",
+            Self::ApproveRowRuleId => "approve.row.rule_id",
+            Self::ApproveRowServer => "approve.row.server",
+            Self::ApproveRowSession => "approve.row.session",
+            Self::ApproveRowTarget => "approve.row.target",
+            Self::ApproveRowWhy => "approve.row.why",
+            Self::ApproveTimeLockCancel => "approve.timelock.cancel",
+            Self::ApproveTimeLockCounting => "approve.timelock.counting",
+            Self::ApproveTimeLockTitle => "approve.timelock.title",
+            Self::ApproveWarningStripped => "approve.warning.stripped",
+            Self::ApproveWhyModeChange => "approve.why.mode_change",
+            Self::CommonModeProtected => "common.mode.protected",
+            Self::CommonModeUser => "common.mode.user",
+            Self::CommonProfileLabel => "common.profile.label",
+            Self::CommonStateNotApplicable => "common.state.not_applicable",
+            Self::CommonStateNotChecked => "common.state.not_checked",
+            Self::CommonStateNotReported => "common.state.not_reported",
+            Self::CommonStateNotVerified => "common.state.not_verified",
+            Self::CommonStateUnavailable => "common.state.unavailable",
+            Self::ConditionEnforcementOff => "desktop.condition.enforcement_off",
+            Self::DesktopFreezeOffAgent => "desktop.freeze.off_agent",
+            Self::HomeAgentsScanning => "desktop.home.agents_scanning",
+            Self::HomeHeadlineCalls => "desktop.home.headline_calls",
+            Self::HomeHeadlineDegraded => "desktop.home.headline_degraded",
+            Self::HomeHeadlineNoCalls => "desktop.home.headline_no_calls",
+            Self::HomeHeadlinePaused => "desktop.home.headline_paused",
+            Self::HomeHeadlinePending => "desktop.home.headline_pending",
+            Self::HomeHeadlineScanning => "desktop.home.headline_scanning",
+            Self::HomeHeadlineStale => "desktop.home.headline_stale",
+            Self::HomeWaitingNone => "desktop.home.waiting_none",
+            Self::ManagedOrgUnnamed => "desktop.privacy.managed_org_unnamed",
+            Self::DegradedStatus => "desktop.status.degraded",
+            Self::PausedStatus => "desktop.status.paused",
+            Self::SafeModeStatus => "desktop.status.safe_mode",
+            Self::StaleStatus => "desktop.status.stale",
+            Self::FormatClock12h => "format.clock.12h",
+            Self::FormatClock24h => "format.clock.24h",
+            Self::FormatClockAm => "format.clock.am",
+            Self::FormatClockPm => "format.clock.pm",
+            Self::DurationHoursOne => "format.duration.hours_one",
+            Self::DurationHoursOther => "format.duration.hours_other",
+            Self::DurationMinutesOne => "format.duration.minutes_one",
+            Self::DurationMinutesOther => "format.duration.minutes_other",
+            Self::DurationSecondsOne => "format.duration.seconds_one",
+            Self::DurationSecondsOther => "format.duration.seconds_other",
+            Self::ListPair => "format.list.pair",
+            Self::ListTail => "format.list.tail",
+            Self::TrayFreezeCall => "tray.freeze.canonical_call",
+            Self::TrayFreezeWhy => "tray.freeze.why",
+            Self::TrayMenuActivity => "tray.menu.activity",
+            Self::TrayMenuDiagnostics => "tray.menu.diagnostics",
+            Self::TrayMenuFreeze => "tray.menu.freeze",
+            Self::TrayMenuFreezeOffAgent => "tray.menu.freeze_off_agent",
+            Self::TrayMenuHealth => "tray.menu.health",
+            Self::TrayMenuOpen => "tray.menu.open",
+            Self::TrayMenuPrivacy => "tray.menu.privacy",
+            Self::TrayMenuQuit => "tray.menu.quit",
+            Self::TrayMenuResume => "tray.menu.resume",
+            Self::TrayMenuReviewRequest => "tray.menu.review_request",
+            Self::TrayMenuSnooze => "tray.menu.snooze",
+            Self::TrayMenuSnoozeOffAgent => "tray.menu.snooze_off_agent",
+            Self::TrayMenuSnoozeOffFrozen => "tray.menu.snooze_off_frozen",
+            Self::TrayMenuStatus => "tray.menu.status",
+            Self::TrayResumeCall => "tray.resume.canonical_call",
+            Self::TrayResumeWhy => "tray.resume.why",
+            Self::TrayTitle => "tray.title",
+            Self::UiAgentHooksFoundOffline => "ui.agent.hooks_found_offline",
+            Self::UiAgentScanOnly => "ui.agent.scan_only",
+            Self::UiApprovalPresence => "ui.approval.presence",
+            Self::UiCallsConnecting => "ui.calls.connecting",
+            Self::UiCallsHeld => "ui.calls.held",
+            Self::UiCallsHeldWindow => "ui.calls.held_window",
+            Self::UiCallsSensorsReduced => "ui.calls.sensors_reduced",
+            Self::UiCallsUnavailable => "ui.calls.unavailable",
+            Self::UiConditionFixDiagnostics => "ui.condition.fix_diagnostics",
+            Self::UiConditionFixEnforcement => "ui.condition.fix_enforcement",
+            Self::UiConditionFixSpool => "ui.condition.fix_spool",
+            Self::UiConditionSpool => "ui.condition.spool",
+            Self::UiDayFri => "ui.day.fri",
+            Self::UiDayMon => "ui.day.mon",
+            Self::UiDaySat => "ui.day.sat",
+            Self::UiDaySun => "ui.day.sun",
+            Self::UiDayThu => "ui.day.thu",
+            Self::UiDayTue => "ui.day.tue",
+            Self::UiDayWed => "ui.day.wed",
+            Self::UiDegradedAuditFault => "ui.degraded.audit_fault",
+            Self::UiDegradedOther => "ui.degraded.other",
+            Self::UiDegradedSensorReduced => "ui.degraded.sensor_reduced",
+            Self::UiDegradedWithCode => "ui.degraded.with_code",
+            Self::UiDiagRefused => "ui.diag.refused",
+            Self::UiDiagRunning => "ui.diag.running",
+            Self::UiDiagUnreachable => "ui.diag.unreachable",
+            Self::UiFailDialogExited => "ui.fail.dialog_exited",
+            Self::UiFailLaunch => "ui.fail.launch",
+            Self::UiFailReviewUnavailable => "ui.fail.review_unavailable",
+            Self::UiFailRevokeRejected => "ui.fail.revoke_rejected",
+            Self::UiFailServiceOfflineGrant => "ui.fail.service_offline_grant",
+            Self::UiFailUnknownMode => "ui.fail.unknown_mode",
+            Self::UiGrantExpiresAt => "ui.grant.expires_at",
+            Self::UiGrantMatchedTarget => "ui.grant.matched_target",
+            Self::UiGrantOnce => "ui.grant.once",
+            Self::UiGrantOneHour => "ui.grant.one_hour",
+            Self::UiGrantScoped => "ui.grant.scoped",
+            Self::UiGrantSession => "ui.grant.session",
+            Self::UiGrantUntilSessionEnd => "ui.grant.until_session_end",
+            Self::UiNoticeActionBlocked => "ui.notice.action_blocked",
+            Self::UiNoticeApprovalWaiting => "ui.notice.approval_waiting",
+            Self::UiNoticeChangeFailed => "ui.notice.change_failed",
+            Self::UiNoticeServiceCondition => "ui.notice.service_condition",
+            Self::UiNoticeServiceUnreachable => "ui.notice.service_unreachable",
+            Self::UiOfflineCode => "ui.offline.code",
+            Self::UiPresetRecommended => "ui.preset.recommended",
+            Self::UiPresetStricter => "ui.preset.stricter",
+            Self::UiPresetWatchOnly => "ui.preset.watch_only",
+            Self::UiPrivacyCaptureScope => "ui.privacy.capture_scope",
+            Self::UiPrivacyDestLocal => "ui.privacy.dest_local",
+            Self::UiPrivacyDestOrg => "ui.privacy.dest_org",
+            Self::UiPrivacyProfileManaged => "ui.privacy.profile_managed",
+            Self::UiPrivacyProfileStandalone => "ui.privacy.profile_standalone",
+            Self::UiPrivacyReasonHolds => "ui.privacy.reason_holds",
+            Self::UiPrivacyReasonReads => "ui.privacy.reason_reads",
+            Self::UiPrivacyReasonRetention => "ui.privacy.reason_retention",
+            Self::UiProfileConfirmed => "ui.profile.confirmed",
+            Self::UiProfileNeedsInstaller => "ui.profile.needs_installer",
+            Self::UiRuleAllMatching => "ui.rule.all_matching",
+            Self::UiRuleNoteActive => "ui.rule.note_active",
+            Self::UiRuleNoteFloor => "ui.rule.note_floor",
+            Self::UiRuleNoteProtected => "ui.rule.note_protected",
+            Self::UiRuleUnnamed => "ui.rule.unnamed",
+            Self::UiRuleUnnamedWithId => "ui.rule.unnamed_with_id",
+            Self::UiSessionAllowed => "ui.session.allowed",
+            Self::UiSessionCounts => "ui.session.counts",
+            Self::UiSetupCanaryDetail => "ui.setup.canary_detail",
+            Self::UiSetupCanaryLabel => "ui.setup.canary_label",
+            Self::UiSetupConfirmProfile => "ui.setup.confirm_profile",
+            Self::UiSetupKeysLabel => "ui.setup.keys_label",
+            Self::UiSetupKeysUnknown => "ui.setup.keys_unknown",
+            Self::UiSetupPackKnown => "ui.setup.pack_known",
+            Self::UiSetupPackLabel => "ui.setup.pack_label",
+            Self::UiSetupPackUnknown => "ui.setup.pack_unknown",
+            Self::UiSetupProfileDetail => "ui.setup.profile_detail",
+            Self::UiSetupProfileLabel => "ui.setup.profile_label",
+            Self::UiSetupRecommendation => "ui.setup.recommendation",
+            Self::UiSetupScanLabel => "ui.setup.scan_label",
+            Self::UiSetupScanMany => "ui.setup.scan_many",
+            Self::UiSetupScanOne => "ui.setup.scan_one",
+            Self::UiSetupStepupLabel => "ui.setup.stepup_label",
+            Self::UiSetupStepupMacos => "ui.setup.stepup_macos",
+            Self::UiSetupStepupOther => "ui.setup.stepup_other",
+            Self::UiSetupStepupWindows => "ui.setup.stepup_windows",
+            Self::UiSummaryAllInside => "ui.summary.all_inside",
+            Self::UiSummaryAwaiting => "ui.summary.awaiting",
+            Self::UiSummaryConnecting => "ui.summary.connecting",
+            Self::UiSummaryDegraded => "ui.summary.degraded",
+            Self::UiSummaryFrozen => "ui.summary.frozen",
+            Self::UiSummaryLine => "ui.summary.line",
+            Self::UiSummaryNoAgents => "ui.summary.no_agents",
+            Self::UiSummaryOfflineMany => "ui.summary.offline_many",
+            Self::UiSummaryOfflineNone => "ui.summary.offline_none",
+            Self::UiSummaryOfflineOne => "ui.summary.offline_one",
+            Self::UiSummaryScanning => "ui.summary.scanning",
+            Self::UiTileAssuranceHeadline => "ui.tile.assurance_headline",
+            Self::UiTileAssuranceNotVerifiedNote => "ui.tile.assurance_not_verified_note",
+            Self::UiTileAssuranceNote => "ui.tile.assurance_note",
+            Self::UiTileAssuranceOffline => "ui.tile.assurance_offline",
+            Self::UiTileChecking => "ui.tile.checking",
+            Self::UiTileOpenSetup => "ui.tile.open_setup",
+            Self::UiTilePackHeadline => "ui.tile.pack_headline",
+            Self::UiTilePackNotReportedNote => "ui.tile.pack_not_reported_note",
+            Self::UiTilePackNote => "ui.tile.pack_note",
+            Self::UiTileReviewRules => "ui.tile.review_rules",
+            Self::UiWidenPresetWatchDetail => "ui.widen.preset_watch_detail",
+            Self::UiWidenPresetWatchTitle => "ui.widen.preset_watch_title",
+            Self::UiWidenProfileDetail => "ui.widen.profile_detail",
+            Self::UiWidenProfileTitle => "ui.widen.profile_title",
+            Self::UiWidenRuleDetail => "ui.widen.rule_detail",
+            Self::UiWidenRuleTitle => "ui.widen.rule_title",
         }
     }
 
@@ -1089,7 +1561,7 @@ impl MessageKey {
             Self::NavPrivacy => "Privacy",
             Self::NavSettings => "Settings",
             Self::ProfileProtectedStatus => "Protected",
-            Self::ProfileUserRequestsOnly => "On (requests only)",
+            Self::ProfileUserRequestsOnly => "User mode",
             Self::ScanOnlyStatus => "Scan only, not protecting",
             Self::ApproverSelf => "You",
             Self::ApproverSponsor => "Your team's sponsor",
@@ -1102,6 +1574,332 @@ impl MessageKey {
             Self::WideningWarningTitle => "Guardrails will stop enforcing below this floor",
             Self::PrivacyNoticeHeader => "What Guardrails observes and retains on this device",
             Self::RenderWebNotice => "Running in Web tier. Opening local console.",
+            Self::ApproveActionAgentSpawn => "Start another agent",
+            Self::ApproveActionConfigChange => "Change a setting",
+            Self::ApproveActionCredUse => "Use a credential",
+            Self::ApproveActionDataFlow => "Move data out",
+            Self::ApproveActionElevate => "Gain elevated rights",
+            Self::ApproveActionExec => "Run a program",
+            Self::ApproveActionFileDelete => "Delete a file",
+            Self::ApproveActionFileRead => "Read a file",
+            Self::ApproveActionFileWrite => "Write a file",
+            Self::ApproveActionLlmRequest => "Send a request to a model",
+            Self::ApproveActionMcpCall => "Call a tool",
+            Self::ApproveActionMcpConnect => "Connect to a tool server",
+            Self::ApproveActionNetConnect => "Open a network connection",
+            Self::ApproveActionNetRequest => "Send a network request",
+            Self::ApproveActionUiAct => "Operate the screen",
+            Self::ApproveButtonAllowHour => ".input {$until :string}\n{{Allow until {$until}}}",
+            Self::ApproveButtonAllowOnce => "Allow once",
+            Self::ApproveButtonAllowSession => "Allow until the session ends",
+            Self::ApproveButtonCancel => "Cancel",
+            Self::ApproveButtonClose => "Close",
+            Self::ApproveButtonConfirm => "Confirm",
+            Self::ApproveButtonDeny => "Deny",
+            Self::ApproveButtonFreeze => "Freeze",
+            Self::ApproveButtonJoin => "Join the team",
+            Self::ApproveButtonResume => "Resume",
+            Self::ApproveButtonSend => "Send the request",
+            Self::ApproveButtonShowFull => "Show full text",
+            Self::ApproveButtonSwitch => ".input {$mode :string}\n{{Switch to {$mode}}}",
+            Self::ApproveDialogTitle => ".input {$brand :string}\n{{{$brand} approval}}",
+            Self::ApproveEffectException => {
+                ".input {$agent :string}\n.input {$action :string}\n{{Asks a reviewer to allow {$agent}: {$action}.}}"
+            }
+            Self::ApproveEffectFreeze => "Every agent action is denied until you resume.",
+            Self::ApproveEffectGrant => {
+                ".input {$agent :string}\n.input {$action :string}\n.input {$target :string}\n{{{$agent} may {$action} at {$target}.}}"
+            }
+            Self::ApproveEffectJoin => "This device connects to the team server shown above.",
+            Self::ApproveEffectModeChange => {
+                ".input {$rule :string}\n.input {$from :string}\n.input {$to :string}\n{{{$rule} changes from {$from} to {$to}.}}"
+            }
+            Self::ApproveEffectModeLater => {
+                ".input {$rule :string}\n.input {$from :string}\n.input {$to :string}\n.input {$duration :string}\n{{{$rule} changes from {$from} to {$to} in {$duration}.}}"
+            }
+            Self::ApproveEffectResume => "Agent actions are checked by the rules again.",
+            Self::ApproveEffectWidening => "Protection on this device becomes weaker.",
+            Self::ApproveHeadingAction => "An agent action needs your decision",
+            Self::ApproveHeadingJoin => "Confirm joining a team",
+            Self::ApproveHeadingWidening => "Confirm weaker protection",
+            Self::ApproveHeadingFreeze => "Confirm freezing all agent actions",
+            Self::ApproveHeadingException => "Confirm an exception request",
+            Self::ApproveHeadingResume => "Confirm resuming agent actions",
+            Self::ApproveHintArming => {
+                ".input {$duration :string}\n{{The decision buttons unlock in {$duration}.}}"
+            }
+            Self::ApproveHintReady => "The decision buttons are ready.",
+            Self::ApproveModeAsk => "Ask",
+            Self::ApproveModeBlock => "Block",
+            Self::ApproveModeOff => "Off",
+            Self::ApproveModeWatch => "Watch",
+            Self::ApproveNoticeHighRisk => {
+                ".input {$duration :string}\n{{This rule allows once only, and its buttons unlock after {$duration}.}}"
+            }
+            Self::ApproveNoticeTimeLock => {
+                ".input {$duration :string}\n{{Applies in {$duration}. You can cancel.}}"
+            }
+            Self::ApproveRowAction => "Action",
+            Self::ApproveRowAgent => "Agent",
+            Self::ApproveRowEffect => "If you allow",
+            Self::ApproveRowEffectFreeze => "If you freeze",
+            Self::ApproveRowEffectMode => "If you switch",
+            Self::ApproveRowEffectResume => "If you resume",
+            Self::ApproveRowFingerprint => "Fingerprint",
+            Self::ApproveRowReference => "Reference",
+            Self::ApproveRowRule => "Rule",
+            Self::ApproveRowRuleId => "Rule ID",
+            Self::ApproveRowServer => "Team server",
+            Self::ApproveRowSession => "Session",
+            Self::ApproveRowTarget => "Target",
+            Self::ApproveRowWhy => "Why",
+            Self::ApproveTimeLockCancel => "Cancel the change",
+            Self::ApproveTimeLockCounting => ".input {$clock :string}\n{{Applies in {$clock}}}",
+            Self::ApproveTimeLockTitle => "Waiting before the change applies",
+            Self::ApproveWarningStripped => "Hidden direction or control characters were removed.",
+            Self::ApproveWhyModeChange => {
+                ".input {$rule :string}\n{{Lowering this rule weakens what Guardrails checks for {$rule}.}}"
+            }
+            Self::CommonModeProtected => "Protected",
+            Self::CommonModeUser => "User mode",
+            Self::CommonProfileLabel => "Protection profile",
+            Self::CommonStateNotApplicable => "Not applicable",
+            Self::CommonStateNotChecked => "Not checked",
+            Self::CommonStateNotReported => "Not reported",
+            Self::CommonStateNotVerified => "Not verified",
+            Self::CommonStateUnavailable => "Unavailable",
+            Self::ConditionEnforcementOff => "Enforcement is turned off on this device.",
+            Self::DesktopFreezeOffAgent => {
+                "Freeze unavailable: an agent session opened this console"
+            }
+            Self::HomeAgentsScanning => "Scanning this device for coding agents",
+            Self::HomeHeadlineCalls => {
+                ".input {$count :number}\n{{Agent actions recorded: {$count}}}"
+            }
+            Self::HomeHeadlineDegraded => "Protection is degraded",
+            Self::HomeHeadlineNoCalls => "No agent actions recorded yet",
+            Self::HomeHeadlinePaused => "Protection is paused",
+            Self::HomeHeadlinePending => {
+                ".input {$count :number}\n{{Waiting for your decision: {$count}}}"
+            }
+            Self::HomeHeadlineScanning => "Checking this device for coding agents",
+            Self::HomeHeadlineStale => "Showing the last known state",
+            Self::HomeWaitingNone => "Nothing is waiting for your decision",
+            Self::ManagedOrgUnnamed => "Your organisation",
+            Self::DegradedStatus => "Degraded, protection limited",
+            Self::PausedStatus => "Paused, not protecting",
+            Self::SafeModeStatus => "Safe mode, protection limited",
+            Self::StaleStatus => "Stale, showing last known state",
+            Self::FormatClock12h => {
+                ".input {$hour :string}\n.input {$minute :string}\n.input {$period :string}\n{{{$hour}:{$minute} {$period}}}"
+            }
+            Self::FormatClock24h => {
+                ".input {$hour :string}\n.input {$minute :string}\n{{{$hour}:{$minute}}}"
+            }
+            Self::FormatClockAm => "AM",
+            Self::FormatClockPm => "PM",
+            Self::DurationHoursOne => ".input {$count :number}\n{{{$count} hour}}",
+            Self::DurationHoursOther => ".input {$count :number}\n{{{$count} hours}}",
+            Self::DurationMinutesOne => ".input {$count :number}\n{{{$count} minute}}",
+            Self::DurationMinutesOther => ".input {$count :number}\n{{{$count} minutes}}",
+            Self::DurationSecondsOne => ".input {$count :number}\n{{{$count} second}}",
+            Self::DurationSecondsOther => ".input {$count :number}\n{{{$count} seconds}}",
+            Self::ListPair => {
+                ".input {$first :string}\n.input {$second :string}\n{{{$first} and {$second}}}"
+            }
+            Self::ListTail => {
+                ".input {$rest :string}\n.input {$last :string}\n{{{$rest}, and {$last}}}"
+            }
+            Self::TrayFreezeCall => "Freeze every agent action on this device",
+            Self::TrayFreezeWhy => "You asked to freeze agent actions on this device.",
+            Self::TrayMenuActivity => ".input {$summary :string}\n{{My activity ({$summary})}}",
+            Self::TrayMenuDiagnostics => "Run diagnostics",
+            Self::TrayMenuFreeze => "Freeze all agent actions (asks you to confirm)",
+            Self::TrayMenuFreezeOffAgent => {
+                "Freeze unavailable: an agent session started this tray"
+            }
+            Self::TrayMenuHealth => "Check that protection is running",
+            Self::TrayMenuOpen => ".input {$brand :string}\n{{Open {$brand}}}",
+            Self::TrayMenuPrivacy => "Privacy and data",
+            Self::TrayMenuQuit => "Quit tray (protection keeps running)",
+            Self::TrayMenuResume => "Resume agent actions (asks you to confirm)",
+            Self::TrayMenuReviewRequest => {
+                ".input {$rule :string}\n.input {$agent :string}\n{{Review request: {$rule} ({$agent})}}"
+            }
+            Self::TrayMenuSnooze => {
+                ".input {$minutes :number}\n{{Snooze approval notices for {$minutes} min}}"
+            }
+            Self::TrayMenuSnoozeOffAgent => {
+                "Snooze unavailable: an agent session started this tray"
+            }
+            Self::TrayMenuSnoozeOffFrozen => "Snooze unavailable while agent actions are frozen",
+            Self::TrayMenuStatus => {
+                ".input {$state :string}\n.input {$summary :string}\n{{{$state}. {$summary}}}"
+            }
+            Self::TrayResumeCall => "Resume agent actions on this device",
+            Self::TrayResumeWhy => "You asked to resume agent actions on this device.",
+            Self::TrayTitle => ".input {$brand :string}\n{{{$brand} tray}}",
+            Self::UiAgentHooksFoundOffline => "Hook files found (service offline)",
+            Self::UiAgentScanOnly => "Read-only scan",
+            Self::UiApprovalPresence => "User presence",
+            Self::UiCallsConnecting => "Connecting to the protection service...",
+            Self::UiCallsHeld => {
+                ".input {$ask :number}\n.input {$blocked :number}\n{{{$ask} ask · {$blocked} blocked}}"
+            }
+            Self::UiCallsHeldWindow => {
+                ".input {$window :number}\n.input {$ask :number}\n.input {$blocked :number}\n{{Newest {$window}: {$ask} ask · {$blocked} blocked}}"
+            }
+            Self::UiCallsSensorsReduced => "Sensors reduced: not counted",
+            Self::UiCallsUnavailable => "Unavailable while the service is unreachable",
+            Self::UiConditionFixDiagnostics => "Run diagnostics to inspect local service logs.",
+            Self::UiConditionFixEnforcement => "Turn a rule back on in Rules.",
+            Self::UiConditionFixSpool => "Events flush once local audit catches up.",
+            Self::UiConditionSpool => {
+                ".input {$bytes :string}\n{{{$bytes} bytes queued in the local audit spool}}"
+            }
+            Self::UiDayFri => "Fri",
+            Self::UiDayMon => "Mon",
+            Self::UiDaySat => "Sat",
+            Self::UiDaySun => "Sun",
+            Self::UiDayThu => "Thu",
+            Self::UiDayTue => "Tue",
+            Self::UiDayWed => "Wed",
+            Self::UiDegradedAuditFault => {
+                "Writing the audit log is failing, so recent actions may be missing."
+            }
+            Self::UiDegradedOther => "The protection service reported a problem.",
+            Self::UiDegradedSensorReduced => {
+                "Some activity sensors are not running, so recorded actions may be incomplete."
+            }
+            Self::UiDegradedWithCode => {
+                ".input {$sentence :string}\n.input {$code :string}\n{{{$sentence} Code: \"{$code}\"}}"
+            }
+            Self::UiDiagRefused => "The protection service answered but did not accept the check.",
+            Self::UiDiagRunning => "The protection service is running and trusted.",
+            Self::UiDiagUnreachable => {
+                "The protection service is not reachable. Start it, then run diagnostics again."
+            }
+            Self::UiFailDialogExited => {
+                "The approval dialog closed before an answer. Open it again to continue."
+            }
+            Self::UiFailLaunch => {
+                "The helper program could not be started. Run diagnostics to check the install."
+            }
+            Self::UiFailReviewUnavailable => {
+                "Review decisions are not available yet: the service has no review call."
+            }
+            Self::UiFailRevokeRejected => {
+                "The service rejected revoking this grant. Run diagnostics, then try again."
+            }
+            Self::UiFailServiceOfflineGrant => {
+                "The service is offline, so the grant was not revoked. Start it, then try again."
+            }
+            Self::UiFailUnknownMode => "That mode is not recognised, so nothing was changed.",
+            Self::UiGrantExpiresAt => ".input {$time :string}\n{{Until {$time}}}",
+            Self::UiGrantMatchedTarget => "matched target",
+            Self::UiGrantOnce => "Once",
+            Self::UiGrantOneHour => "One hour",
+            Self::UiGrantScoped => "Scoped",
+            Self::UiGrantSession => "Session",
+            Self::UiGrantUntilSessionEnd => "Until the session ends",
+            Self::UiNoticeActionBlocked => ".input {$rule :string}\n{{Action blocked by {$rule}}}",
+            Self::UiNoticeApprovalWaiting => {
+                ".input {$rule :string}\n{{Approval waiting for {$rule}}}"
+            }
+            Self::UiNoticeChangeFailed => {
+                "The change was not made. Run diagnostics if it keeps happening."
+            }
+            Self::UiNoticeServiceCondition => {
+                ".input {$rule :string}\n{{Service condition: {$rule}}}"
+            }
+            Self::UiNoticeServiceUnreachable => "The protection service is unreachable",
+            Self::UiOfflineCode => ".input {$code :string}\n{{Code: \"{$code}\"}}",
+            Self::UiPresetRecommended => "Recommended",
+            Self::UiPresetStricter => "Stricter",
+            Self::UiPresetWatchOnly => "Watch only",
+            Self::UiPrivacyCaptureScope => "Command names, rules and redacted hashes stay local",
+            Self::UiPrivacyDestLocal => "Local device only",
+            Self::UiPrivacyDestOrg => "Organisation server uplink",
+            Self::UiPrivacyProfileManaged => "Managed",
+            Self::UiPrivacyProfileStandalone => "Standalone",
+            Self::UiPrivacyReasonHolds => "Legal holds are set on the organisation server",
+            Self::UiPrivacyReasonReads => "Only the organisation server counts these reads",
+            Self::UiPrivacyReasonRetention => "The service has not reported its retention setting",
+            Self::UiProfileConfirmed => ".input {$profile :string}\n{{Confirmed {$profile}}}",
+            Self::UiProfileNeedsInstaller => {
+                ".input {$profile :string}\n{{Changing to {$profile} needs the operating system installer}}"
+            }
+            Self::UiRuleAllMatching => "all matching actions",
+            Self::UiRuleNoteActive => ".input {$mode :string}\n{{Active {$mode} policy rule}}",
+            Self::UiRuleNoteFloor => "Baseline floor active",
+            Self::UiRuleNoteProtected => "Held by the Protected install",
+            Self::UiRuleUnnamed => "Unnamed rule",
+            Self::UiRuleUnnamedWithId => ".input {$id :string}\n{{Unnamed rule \"{$id}\"}}",
+            Self::UiSessionAllowed => "Allowed",
+            Self::UiSessionCounts => {
+                ".input {$blocked :number}\n.input {$ask :number}\n{{{$blocked} blocked · {$ask} ask}}"
+            }
+            Self::UiSetupCanaryDetail => "Verified on the first recorded action",
+            Self::UiSetupCanaryLabel => "Prove hook enforcement in the next session",
+            Self::UiSetupConfirmProfile => "Confirm profile",
+            Self::UiSetupKeysLabel => "Local receipt signing keys ready",
+            Self::UiSetupKeysUnknown => "This screen cannot read the key state",
+            Self::UiSetupPackKnown => "Rules reported by the service",
+            Self::UiSetupPackLabel => "Essentials policy pack staged",
+            Self::UiSetupPackUnknown => "The service has not reported its rules",
+            Self::UiSetupProfileDetail => ".input {$profile :string}\n{{Current: {$profile}}}",
+            Self::UiSetupProfileLabel => "Protection profile",
+            Self::UiSetupRecommendation => ".input {$profile :string}\n{{Recommended: {$profile}}}",
+            Self::UiSetupScanLabel => "Read-only agent scan completed",
+            Self::UiSetupScanMany => ".input {$count :number}\n{{Detected {$count} local agents}}",
+            Self::UiSetupScanOne => "Detected 1 local agent",
+            Self::UiSetupStepupLabel => "Enable biometric approval",
+            Self::UiSetupStepupMacos => "Touch ID can confirm approvals once enabled",
+            Self::UiSetupStepupOther => "The system prompt can confirm approvals once enabled",
+            Self::UiSetupStepupWindows => "Windows Hello can confirm approvals once enabled",
+            Self::UiSummaryAllInside => "Every detected agent has a verified hook or sandbox.",
+            Self::UiSummaryAwaiting => {
+                ".input {$agents :string}\n{{Assurance level not yet verified for {$agents}.}}"
+            }
+            Self::UiSummaryConnecting => "Connecting to the local protection service.",
+            Self::UiSummaryDegraded => ".input {$reason :string}\n{{{$reason}}}",
+            Self::UiSummaryFrozen => "Frozen by the kill switch: every agent action is denied.",
+            Self::UiSummaryLine => {
+                ".input {$profile :string}\n.input {$agents :string}\n{{{$profile}. {$agents}}}"
+            }
+            Self::UiSummaryNoAgents => "No coding agents detected yet.",
+            Self::UiSummaryOfflineMany => {
+                ".input {$count :number}\n{{Service offline. {$count} local agents found by a read-only scan.}}"
+            }
+            Self::UiSummaryOfflineNone => "Service offline. No local agents detected yet.",
+            Self::UiSummaryOfflineOne => {
+                "Service offline. 1 local agent found by a read-only scan."
+            }
+            Self::UiSummaryScanning => "Scanning this device for coding agents.",
+            Self::UiTileAssuranceHeadline => "Assurance level",
+            Self::UiTileAssuranceNotVerifiedNote => "No agent has proven its hook or sandbox yet",
+            Self::UiTileAssuranceNote => "Agents checked at a hook or sandbox",
+            Self::UiTileAssuranceOffline => "Could not verify hooks while the service is offline",
+            Self::UiTileChecking => "Checking",
+            Self::UiTileOpenSetup => "Open setup",
+            Self::UiTilePackHeadline => "Active pack",
+            Self::UiTilePackNotReportedNote => "The service has not reported its rules",
+            Self::UiTilePackNote => "Narrowing applies at once. Widening asks first.",
+            Self::UiTileReviewRules => "Review rules",
+            Self::UiWidenPresetWatchDetail => {
+                "Watch only stops blocking and asking. It needs an operating system confirmation."
+            }
+            Self::UiWidenPresetWatchTitle => "Switch the policy preset to Watch only",
+            Self::UiWidenProfileDetail => {
+                "This removes system-level tamper resistance and needs an operating system confirmation."
+            }
+            Self::UiWidenProfileTitle => {
+                ".input {$profile :string}\n{{Lower the install profile to {$profile}}}"
+            }
+            Self::UiWidenRuleDetail => {
+                ".input {$from :string}\n.input {$to :string}\n{{Lowering enforcement from {$from} to {$to} weakens local protection and needs an operating system confirmation.}}"
+            }
+            Self::UiWidenRuleTitle => ".input {$title :string}\n{{Weaken rule: {$title}}}",
         }
     }
 }
@@ -1110,6 +1908,92 @@ impl MessageKey {
 #[must_use]
 pub fn english_by_id(token_id: &str) -> Option<&'static str> {
     match token_id {
+        "approve.action.agent_spawn" => Some("Start another agent"),
+        "approve.action.config_change" => Some("Change a setting"),
+        "approve.action.cred_use" => Some("Use a credential"),
+        "approve.action.data_flow" => Some("Move data out"),
+        "approve.action.elevate" => Some("Gain elevated rights"),
+        "approve.action.exec" => Some("Run a program"),
+        "approve.action.file_delete" => Some("Delete a file"),
+        "approve.action.file_read" => Some("Read a file"),
+        "approve.action.file_write" => Some("Write a file"),
+        "approve.action.llm_request" => Some("Send a request to a model"),
+        "approve.action.mcp_call" => Some("Call a tool"),
+        "approve.action.mcp_connect" => Some("Connect to a tool server"),
+        "approve.action.net_connect" => Some("Open a network connection"),
+        "approve.action.net_request" => Some("Send a network request"),
+        "approve.action.ui_act" => Some("Operate the screen"),
+        "approve.button.allow_hour" => Some(".input {$until :string}\n{{Allow until {$until}}}"),
+        "approve.button.allow_once" => Some("Allow once"),
+        "approve.button.allow_session" => Some("Allow until the session ends"),
+        "approve.button.cancel" => Some("Cancel"),
+        "approve.button.close" => Some("Close"),
+        "approve.button.confirm" => Some("Confirm"),
+        "approve.button.deny" => Some("Deny"),
+        "approve.button.freeze" => Some("Freeze"),
+        "approve.button.join" => Some("Join the team"),
+        "approve.button.resume" => Some("Resume"),
+        "approve.button.send" => Some("Send the request"),
+        "approve.button.show_full" => Some("Show full text"),
+        "approve.button.switch" => Some(".input {$mode :string}\n{{Switch to {$mode}}}"),
+        "approve.dialog.title" => Some(".input {$brand :string}\n{{{$brand} approval}}"),
+        "approve.effect.exception" => Some(
+            ".input {$agent :string}\n.input {$action :string}\n{{Asks a reviewer to allow {$agent}: {$action}.}}",
+        ),
+        "approve.effect.freeze" => Some("Every agent action is denied until you resume."),
+        "approve.effect.grant" => Some(
+            ".input {$agent :string}\n.input {$action :string}\n.input {$target :string}\n{{{$agent} may {$action} at {$target}.}}",
+        ),
+        "approve.effect.join" => Some("This device connects to the team server shown above."),
+        "approve.effect.mode_change" => Some(
+            ".input {$rule :string}\n.input {$from :string}\n.input {$to :string}\n{{{$rule} changes from {$from} to {$to}.}}",
+        ),
+        "approve.effect.mode_change_later" => Some(
+            ".input {$rule :string}\n.input {$from :string}\n.input {$to :string}\n.input {$duration :string}\n{{{$rule} changes from {$from} to {$to} in {$duration}.}}",
+        ),
+        "approve.effect.resume" => Some("Agent actions are checked by the rules again."),
+        "approve.effect.widening" => Some("Protection on this device becomes weaker."),
+        "approve.heading.approve_action" => Some("An agent action needs your decision"),
+        "approve.heading.confirm_join" => Some("Confirm joining a team"),
+        "approve.heading.confirm_widening" => Some("Confirm weaker protection"),
+        "approve.heading.freeze" => Some("Confirm freezing all agent actions"),
+        "approve.heading.request_exception" => Some("Confirm an exception request"),
+        "approve.heading.resume" => Some("Confirm resuming agent actions"),
+        "approve.hint.arming" => {
+            Some(".input {$duration :string}\n{{The decision buttons unlock in {$duration}.}}")
+        }
+        "approve.hint.ready" => Some("The decision buttons are ready."),
+        "approve.mode.ask" => Some("Ask"),
+        "approve.mode.block" => Some("Block"),
+        "approve.mode.off" => Some("Off"),
+        "approve.mode.watch" => Some("Watch"),
+        "approve.notice.high_risk" => Some(
+            ".input {$duration :string}\n{{This rule allows once only, and its buttons unlock after {$duration}.}}",
+        ),
+        "approve.notice.time_lock" => {
+            Some(".input {$duration :string}\n{{Applies in {$duration}. You can cancel.}}")
+        }
+        "approve.row.action" => Some("Action"),
+        "approve.row.agent" => Some("Agent"),
+        "approve.row.effect" => Some("If you allow"),
+        "approve.row.effect_freeze" => Some("If you freeze"),
+        "approve.row.effect_mode" => Some("If you switch"),
+        "approve.row.effect_resume" => Some("If you resume"),
+        "approve.row.fingerprint" => Some("Fingerprint"),
+        "approve.row.reference" => Some("Reference"),
+        "approve.row.rule" => Some("Rule"),
+        "approve.row.rule_id" => Some("Rule ID"),
+        "approve.row.server" => Some("Team server"),
+        "approve.row.session" => Some("Session"),
+        "approve.row.target" => Some("Target"),
+        "approve.row.why" => Some("Why"),
+        "approve.timelock.cancel" => Some("Cancel the change"),
+        "approve.timelock.counting" => Some(".input {$clock :string}\n{{Applies in {$clock}}}"),
+        "approve.timelock.title" => Some("Waiting before the change applies"),
+        "approve.warning.stripped" => Some("Hidden direction or control characters were removed."),
+        "approve.why.mode_change" => Some(
+            ".input {$rule :string}\n{{Lowering this rule weakens what Guardrails checks for {$rule}.}}",
+        ),
         "action.agent_spawn" => Some("Agent spawn"),
         "action.config_change" => Some("Config change"),
         "action.cred_use" => Some("Credential access"),
@@ -1167,6 +2051,14 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "common.count.sandboxed_devices" => Some(
             ".input {$count :number}\n.match $count\none {{{$count} sandboxed device}}\n* {{{$count} sandboxed devices}}",
         ),
+        "common.mode.protected" => Some("Protected"),
+        "common.mode.user" => Some("User mode"),
+        "common.profile.label" => Some("Protection profile"),
+        "common.state.not_applicable" => Some("Not applicable"),
+        "common.state.not_checked" => Some("Not checked"),
+        "common.state.not_reported" => Some("Not reported"),
+        "common.state.not_verified" => Some("Not verified"),
+        "common.state.unavailable" => Some("Unavailable"),
         "deployment_key_status.active" => Some("Active"),
         "deployment_key_status.exhausted" => Some("Quota reached"),
         "deployment_key_status.expired" => Some("Expired"),
@@ -1331,6 +2223,23 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "desktop.approver.quorum" => Some("Two approvers"),
         "desktop.approver.self" => Some("You"),
         "desktop.approver.sponsor" => Some("Your team's sponsor"),
+        "desktop.condition.enforcement_off" => Some("Enforcement is turned off on this device."),
+        "desktop.freeze.off_agent" => {
+            Some("Freeze unavailable: an agent session opened this console")
+        }
+        "desktop.home.agents_scanning" => Some("Scanning this device for coding agents"),
+        "desktop.home.headline_calls" => {
+            Some(".input {$count :number}\n{{Agent actions recorded: {$count}}}")
+        }
+        "desktop.home.headline_degraded" => Some("Protection is degraded"),
+        "desktop.home.headline_no_calls" => Some("No agent actions recorded yet"),
+        "desktop.home.headline_paused" => Some("Protection is paused"),
+        "desktop.home.headline_pending" => {
+            Some(".input {$count :number}\n{{Waiting for your decision: {$count}}}")
+        }
+        "desktop.home.headline_scanning" => Some("Checking this device for coding agents"),
+        "desktop.home.headline_stale" => Some("Showing the last known state"),
+        "desktop.home.waiting_none" => Some("Nothing is waiting for your decision"),
         "desktop.nav.activity" => Some("My activity"),
         "desktop.nav.first_run" => Some("First run"),
         "desktop.nav.home" => Some("Home"),
@@ -1338,15 +2247,40 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "desktop.nav.rules" => Some("Rules"),
         "desktop.nav.settings" => Some("Settings"),
         "desktop.privacy.disclosure" => Some("What Guardrails observes and retains on this device"),
+        "desktop.privacy.managed_org_unnamed" => Some("Your organisation"),
         "desktop.render.web_fallback" => Some("Running in Web tier. Opening local console."),
         "desktop.rules.widening_confirm" => Some("Guardrails will stop enforcing below this floor"),
+        "desktop.status.degraded" => Some("Degraded, protection limited"),
+        "desktop.status.paused" => Some("Paused, not protecting"),
         "desktop.status.protected" => Some("Protected"),
-        "desktop.status.requests_only" => Some("On (requests only)"),
+        "desktop.status.requests_only" => Some("User mode"),
+        "desktop.status.safe_mode" => Some("Safe mode, protection limited"),
         "desktop.status.scan_only" => Some("Scan only, not protecting"),
+        "desktop.status.stale" => Some("Stale, showing last known state"),
         "desktop.why.blocked" => Some("Why this was blocked"),
         "desktop.why.delayed" => Some("Why this was delayed"),
         "desktop.why.modified" => Some("Why this was changed"),
         "desktop.why.step_up" => Some("Why this needs approval"),
+        "format.clock.12h" => Some(
+            ".input {$hour :string}\n.input {$minute :string}\n.input {$period :string}\n{{{$hour}:{$minute} {$period}}}",
+        ),
+        "format.clock.24h" => {
+            Some(".input {$hour :string}\n.input {$minute :string}\n{{{$hour}:{$minute}}}")
+        }
+        "format.clock.am" => Some("AM"),
+        "format.clock.pm" => Some("PM"),
+        "format.duration.hours_one" => Some(".input {$count :number}\n{{{$count} hour}}"),
+        "format.duration.hours_other" => Some(".input {$count :number}\n{{{$count} hours}}"),
+        "format.duration.minutes_one" => Some(".input {$count :number}\n{{{$count} minute}}"),
+        "format.duration.minutes_other" => Some(".input {$count :number}\n{{{$count} minutes}}"),
+        "format.duration.seconds_one" => Some(".input {$count :number}\n{{{$count} second}}"),
+        "format.duration.seconds_other" => Some(".input {$count :number}\n{{{$count} seconds}}"),
+        "format.list.pair" => {
+            Some(".input {$first :string}\n.input {$second :string}\n{{{$first} and {$second}}}")
+        }
+        "format.list.tail" => {
+            Some(".input {$rest :string}\n.input {$last :string}\n{{{$rest}, and {$last}}}")
+        }
         "operator.context.banner" => Some(
             "Operator context: Deployment administration realm only. No route to tenant prompts or agent content.",
         ),
@@ -1358,6 +2292,198 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "operator.nav.overview" => Some("Overview"),
         "operator.nav.settings" => Some("Settings"),
         "operator.nav.upgrades" => Some("Upgrades"),
+        "tray.freeze.canonical_call" => Some("Freeze every agent action on this device"),
+        "tray.freeze.why" => Some("You asked to freeze agent actions on this device."),
+        "tray.menu.activity" => Some(".input {$summary :string}\n{{My activity ({$summary})}}"),
+        "tray.menu.diagnostics" => Some("Run diagnostics"),
+        "tray.menu.freeze" => Some("Freeze all agent actions (asks you to confirm)"),
+        "tray.menu.freeze_off_agent" => {
+            Some("Freeze unavailable: an agent session started this tray")
+        }
+        "tray.menu.health" => Some("Check that protection is running"),
+        "tray.menu.open" => Some(".input {$brand :string}\n{{Open {$brand}}}"),
+        "tray.menu.privacy" => Some("Privacy and data"),
+        "tray.menu.quit" => Some("Quit tray (protection keeps running)"),
+        "tray.menu.resume" => Some("Resume agent actions (asks you to confirm)"),
+        "tray.menu.review_request" => Some(
+            ".input {$rule :string}\n.input {$agent :string}\n{{Review request: {$rule} ({$agent})}}",
+        ),
+        "tray.menu.snooze" => {
+            Some(".input {$minutes :number}\n{{Snooze approval notices for {$minutes} min}}")
+        }
+        "tray.menu.snooze_off_agent" => {
+            Some("Snooze unavailable: an agent session started this tray")
+        }
+        "tray.menu.snooze_off_frozen" => Some("Snooze unavailable while agent actions are frozen"),
+        "tray.menu.status" => {
+            Some(".input {$state :string}\n.input {$summary :string}\n{{{$state}. {$summary}}}")
+        }
+        "tray.resume.canonical_call" => Some("Resume agent actions on this device"),
+        "tray.resume.why" => Some("You asked to resume agent actions on this device."),
+        "tray.title" => Some(".input {$brand :string}\n{{{$brand} tray}}"),
+        "ui.agent.hooks_found_offline" => Some("Hook files found (service offline)"),
+        "ui.agent.scan_only" => Some("Read-only scan"),
+        "ui.approval.presence" => Some("User presence"),
+        "ui.calls.connecting" => Some("Connecting to the protection service..."),
+        "ui.calls.held" => Some(
+            ".input {$ask :number}\n.input {$blocked :number}\n{{{$ask} ask · {$blocked} blocked}}",
+        ),
+        "ui.calls.held_window" => Some(
+            ".input {$window :number}\n.input {$ask :number}\n.input {$blocked :number}\n{{Newest {$window}: {$ask} ask · {$blocked} blocked}}",
+        ),
+        "ui.calls.sensors_reduced" => Some("Sensors reduced: not counted"),
+        "ui.calls.unavailable" => Some("Unavailable while the service is unreachable"),
+        "ui.condition.fix_diagnostics" => Some("Run diagnostics to inspect local service logs."),
+        "ui.condition.fix_enforcement" => Some("Turn a rule back on in Rules."),
+        "ui.condition.fix_spool" => Some("Events flush once local audit catches up."),
+        "ui.condition.spool" => {
+            Some(".input {$bytes :string}\n{{{$bytes} bytes queued in the local audit spool}}")
+        }
+        "ui.day.fri" => Some("Fri"),
+        "ui.day.mon" => Some("Mon"),
+        "ui.day.sat" => Some("Sat"),
+        "ui.day.sun" => Some("Sun"),
+        "ui.day.thu" => Some("Thu"),
+        "ui.day.tue" => Some("Tue"),
+        "ui.day.wed" => Some("Wed"),
+        "ui.degraded.audit_fault" => {
+            Some("Writing the audit log is failing, so recent actions may be missing.")
+        }
+        "ui.degraded.other" => Some("The protection service reported a problem."),
+        "ui.degraded.sensor_reduced" => {
+            Some("Some activity sensors are not running, so recorded actions may be incomplete.")
+        }
+        "ui.degraded.with_code" => Some(
+            ".input {$sentence :string}\n.input {$code :string}\n{{{$sentence} Code: \"{$code}\"}}",
+        ),
+        "ui.diag.refused" => Some("The protection service answered but did not accept the check."),
+        "ui.diag.running" => Some("The protection service is running and trusted."),
+        "ui.diag.unreachable" => {
+            Some("The protection service is not reachable. Start it, then run diagnostics again.")
+        }
+        "ui.fail.dialog_exited" => {
+            Some("The approval dialog closed before an answer. Open it again to continue.")
+        }
+        "ui.fail.launch" => {
+            Some("The helper program could not be started. Run diagnostics to check the install.")
+        }
+        "ui.fail.review_unavailable" => {
+            Some("Review decisions are not available yet: the service has no review call.")
+        }
+        "ui.fail.revoke_rejected" => {
+            Some("The service rejected revoking this grant. Run diagnostics, then try again.")
+        }
+        "ui.fail.service_offline_grant" => {
+            Some("The service is offline, so the grant was not revoked. Start it, then try again.")
+        }
+        "ui.fail.unknown_mode" => Some("That mode is not recognised, so nothing was changed."),
+        "ui.grant.expires_at" => Some(".input {$time :string}\n{{Until {$time}}}"),
+        "ui.grant.matched_target" => Some("matched target"),
+        "ui.grant.once" => Some("Once"),
+        "ui.grant.one_hour" => Some("One hour"),
+        "ui.grant.scoped" => Some("Scoped"),
+        "ui.grant.session" => Some("Session"),
+        "ui.grant.until_session_end" => Some("Until the session ends"),
+        "ui.notice.action_blocked" => Some(".input {$rule :string}\n{{Action blocked by {$rule}}}"),
+        "ui.notice.approval_waiting" => {
+            Some(".input {$rule :string}\n{{Approval waiting for {$rule}}}")
+        }
+        "ui.notice.change_failed" => {
+            Some("The change was not made. Run diagnostics if it keeps happening.")
+        }
+        "ui.notice.service_condition" => {
+            Some(".input {$rule :string}\n{{Service condition: {$rule}}}")
+        }
+        "ui.notice.service_unreachable" => Some("The protection service is unreachable"),
+        "ui.offline.code" => Some(".input {$code :string}\n{{Code: \"{$code}\"}}"),
+        "ui.preset.recommended" => Some("Recommended"),
+        "ui.preset.stricter" => Some("Stricter"),
+        "ui.preset.watch_only" => Some("Watch only"),
+        "ui.privacy.capture_scope" => Some("Command names, rules and redacted hashes stay local"),
+        "ui.privacy.dest_local" => Some("Local device only"),
+        "ui.privacy.dest_org" => Some("Organisation server uplink"),
+        "ui.privacy.profile_managed" => Some("Managed"),
+        "ui.privacy.profile_standalone" => Some("Standalone"),
+        "ui.privacy.reason_holds" => Some("Legal holds are set on the organisation server"),
+        "ui.privacy.reason_reads" => Some("Only the organisation server counts these reads"),
+        "ui.privacy.reason_retention" => Some("The service has not reported its retention setting"),
+        "ui.profile.confirmed" => Some(".input {$profile :string}\n{{Confirmed {$profile}}}"),
+        "ui.profile.needs_installer" => Some(
+            ".input {$profile :string}\n{{Changing to {$profile} needs the operating system installer}}",
+        ),
+        "ui.rule.all_matching" => Some("all matching actions"),
+        "ui.rule.note_active" => Some(".input {$mode :string}\n{{Active {$mode} policy rule}}"),
+        "ui.rule.note_floor" => Some("Baseline floor active"),
+        "ui.rule.note_protected" => Some("Held by the Protected install"),
+        "ui.rule.unnamed" => Some("Unnamed rule"),
+        "ui.rule.unnamed_with_id" => Some(".input {$id :string}\n{{Unnamed rule \"{$id}\"}}"),
+        "ui.session.allowed" => Some("Allowed"),
+        "ui.session.counts" => Some(
+            ".input {$blocked :number}\n.input {$ask :number}\n{{{$blocked} blocked · {$ask} ask}}",
+        ),
+        "ui.setup.canary_detail" => Some("Verified on the first recorded action"),
+        "ui.setup.canary_label" => Some("Prove hook enforcement in the next session"),
+        "ui.setup.confirm_profile" => Some("Confirm profile"),
+        "ui.setup.keys_label" => Some("Local receipt signing keys ready"),
+        "ui.setup.keys_unknown" => Some("This screen cannot read the key state"),
+        "ui.setup.pack_known" => Some("Rules reported by the service"),
+        "ui.setup.pack_label" => Some("Essentials policy pack staged"),
+        "ui.setup.pack_unknown" => Some("The service has not reported its rules"),
+        "ui.setup.profile_detail" => Some(".input {$profile :string}\n{{Current: {$profile}}}"),
+        "ui.setup.profile_label" => Some("Protection profile"),
+        "ui.setup.recommendation" => Some(".input {$profile :string}\n{{Recommended: {$profile}}}"),
+        "ui.setup.scan_label" => Some("Read-only agent scan completed"),
+        "ui.setup.scan_many" => Some(".input {$count :number}\n{{Detected {$count} local agents}}"),
+        "ui.setup.scan_one" => Some("Detected 1 local agent"),
+        "ui.setup.stepup_label" => Some("Enable biometric approval"),
+        "ui.setup.stepup_macos" => Some("Touch ID can confirm approvals once enabled"),
+        "ui.setup.stepup_other" => Some("The system prompt can confirm approvals once enabled"),
+        "ui.setup.stepup_windows" => Some("Windows Hello can confirm approvals once enabled"),
+        "ui.summary.all_inside" => Some("Every detected agent has a verified hook or sandbox."),
+        "ui.summary.awaiting" => {
+            Some(".input {$agents :string}\n{{Assurance level not yet verified for {$agents}.}}")
+        }
+        "ui.summary.connecting" => Some("Connecting to the local protection service."),
+        "ui.summary.degraded" => Some(".input {$reason :string}\n{{{$reason}}}"),
+        "ui.summary.frozen" => Some("Frozen by the kill switch: every agent action is denied."),
+        "ui.summary.line" => {
+            Some(".input {$profile :string}\n.input {$agents :string}\n{{{$profile}. {$agents}}}")
+        }
+        "ui.summary.no_agents" => Some("No coding agents detected yet."),
+        "ui.summary.offline_many" => Some(
+            ".input {$count :number}\n{{Service offline. {$count} local agents found by a read-only scan.}}",
+        ),
+        "ui.summary.offline_none" => Some("Service offline. No local agents detected yet."),
+        "ui.summary.offline_one" => {
+            Some("Service offline. 1 local agent found by a read-only scan.")
+        }
+        "ui.summary.scanning" => Some("Scanning this device for coding agents."),
+        "ui.tile.assurance_headline" => Some("Assurance level"),
+        "ui.tile.assurance_not_verified_note" => {
+            Some("No agent has proven its hook or sandbox yet")
+        }
+        "ui.tile.assurance_note" => Some("Agents checked at a hook or sandbox"),
+        "ui.tile.assurance_offline" => Some("Could not verify hooks while the service is offline"),
+        "ui.tile.checking" => Some("Checking"),
+        "ui.tile.open_setup" => Some("Open setup"),
+        "ui.tile.pack_headline" => Some("Active pack"),
+        "ui.tile.pack_not_reported_note" => Some("The service has not reported its rules"),
+        "ui.tile.pack_note" => Some("Narrowing applies at once. Widening asks first."),
+        "ui.tile.review_rules" => Some("Review rules"),
+        "ui.widen.preset_watch_detail" => {
+            Some("Watch only stops blocking and asking. It needs an operating system confirmation.")
+        }
+        "ui.widen.preset_watch_title" => Some("Switch the policy preset to Watch only"),
+        "ui.widen.profile_detail" => Some(
+            "This removes system-level tamper resistance and needs an operating system confirmation.",
+        ),
+        "ui.widen.profile_title" => {
+            Some(".input {$profile :string}\n{{Lower the install profile to {$profile}}}")
+        }
+        "ui.widen.rule_detail" => Some(
+            ".input {$from :string}\n.input {$to :string}\n{{Lowering enforcement from {$from} to {$to} weakens local protection and needs an operating system confirmation.}}",
+        ),
+        "ui.widen.rule_title" => Some(".input {$title :string}\n{{Weaken rule: {$title}}}"),
         _ => None,
     }
 }

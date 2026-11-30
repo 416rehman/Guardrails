@@ -7,6 +7,11 @@ mod airgap_verify;
 mod audit;
 mod brand;
 mod check;
+mod cli_commands;
+mod cli_contract;
+mod cli_inspect;
+mod cli_ops;
+mod cli_term;
 mod comply;
 mod comply_evidence;
 mod doctor;
@@ -90,6 +95,16 @@ enum AuditCommand {
 
 #[derive(Debug, Subcommand)]
 enum PolicyCommand {
+    /// List bundled baseline policy rules and modes.
+    List {
+        #[command(flatten)]
+        output: cli_inspect::OutputFlags,
+    },
+    /// Compile and validate baseline Essentials policy packs.
+    Check {
+        #[command(flatten)]
+        output: cli_inspect::OutputFlags,
+    },
     /// Apply or propose a policy change (`exit 3` proposal from agent lineage).
     Apply {
         #[arg(long)]
@@ -284,6 +299,45 @@ enum Command {
         #[command(subcommand)]
         action: server_cmd::ServerCommand,
     },
+    /// Guided initial read-only discovery and setup guidance.
+    Init(cli_commands::InitArgs),
+    /// Explain why an action attempt was allowed, held, or blocked.
+    Why(cli_inspect::WhyArgs),
+    /// Inspect or narrow enforcement modes on rules.
+    Mode {
+        #[command(subcommand)]
+        action: cli_commands::ModeCommand,
+    },
+    /// List pending approvals or open the native confirmation surface.
+    Approvals {
+        #[command(subcommand)]
+        action: cli_ops::ApprovalsCommand,
+    },
+    /// Inspect approval prompt budget and toast coalescing limits.
+    Prompts {
+        #[command(subcommand)]
+        action: cli_ops::PromptsCommand,
+    },
+    /// Inspect or pause endpoint protection status.
+    Protection {
+        #[command(subcommand)]
+        action: cli_commands::ProtectionCommand,
+    },
+    /// List or inspect recorded local agent sessions.
+    Sessions {
+        #[command(subcommand)]
+        action: cli_inspect::SessionsCommand,
+    },
+    /// Inspect local privacy capture scope and telemetry disclosures.
+    Privacy {
+        #[command(subcommand)]
+        action: cli_commands::PrivacyCommand,
+    },
+    /// Launch or inspect the local console route.
+    Console {
+        #[command(subcommand)]
+        action: cli_ops::ConsoleCommand,
+    },
 }
 
 fn main() -> ExitCode {
@@ -408,6 +462,12 @@ fn main() -> ExitCode {
             &command,
         ),
         Command::Policy { action } => match action {
+            PolicyCommand::List { output } => {
+                cli_commands::handle_policy(cli_commands::PolicyCommand::List { output })
+            }
+            PolicyCommand::Check { output } => {
+                cli_commands::handle_policy(cli_commands::PolicyCommand::Check { output })
+            }
             PolicyCommand::Apply {
                 target,
                 reason,
@@ -440,6 +500,15 @@ fn main() -> ExitCode {
         Command::Leave(args) => enrol::handle_leave_args(args),
         Command::Protect(args) => enrol::handle_protect_args(args),
         Command::Server { action } => server_cmd::handle_server_command(action),
+        Command::Init(args) => cli_commands::handle_init(args),
+        Command::Why(args) => cli_inspect::handle_why(args),
+        Command::Mode { action } => cli_commands::handle_mode(action),
+        Command::Approvals { action } => cli_ops::handle_approvals(action),
+        Command::Prompts { action } => cli_ops::handle_prompts(action),
+        Command::Protection { action } => cli_commands::handle_protection(action),
+        Command::Sessions { action } => cli_inspect::handle_sessions(action),
+        Command::Privacy { action } => cli_commands::handle_privacy(action),
+        Command::Console { action } => cli_ops::handle_console(action),
     }
 }
 

@@ -42,6 +42,7 @@ pub struct EndpointLimits {
     pub latency_ms: EndpointLatencyMs,
     pub ipc: EndpointIpcLimits,
     pub prompts: EndpointPromptLimits,
+    pub ui: EndpointUiLimits,
     pub linux_sensor: EndpointLinuxSensorLimits,
     pub windows_sensor: EndpointWindowsSensorLimits,
     pub sandbox: EndpointSandboxLimits,
@@ -157,6 +158,35 @@ pub struct EndpointPromptLimits {
     pub median_per_dev_day: u32,
     pub p95_per_dev_day: u32,
     pub max_opaque_pct: f64,
+    pub arm_default_ms: u64,
+    pub arm_irreversible_ms: u64,
+    pub user_widening_timelock_s: u64,
+    pub block_toast_cooldown_s: u64,
+    pub step_up_timeout_s: u64,
+    pub dialog_call_preview_max_chars: u64,
+    pub dialog_short_max_chars: u64,
+    pub dialog_medium_max_chars: u64,
+    pub dialog_long_max_chars: u64,
+    pub dialog_reference_chars: u64,
+    /// Seconds a one-use grant stays redeemable after it is issued.
+    pub once_grant_ttl_s: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointUiLimits {
+    pub tray_poll_min_s: u64,
+    pub tray_poll_max_s: u64,
+    pub desktop_poll_connected_ms: u64,
+    pub desktop_poll_max_backoff_ms: u64,
+    pub tray_snooze_short_min: u64,
+    pub tray_snooze_medium_min: u64,
+    pub tray_snooze_long_min: u64,
+    pub tray_max_pending_menu_items: u64,
+    pub tray_host_timer_ms: u64,
+    pub tray_menu_wrap_px: u64,
+    pub desktop_receipt_fetch_limit: u64,
+    pub desktop_cluster_cap: u64,
+    pub desktop_chip_max_chars: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

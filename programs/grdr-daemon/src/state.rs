@@ -486,6 +486,25 @@ impl DaemonState {
         self.push_bundle_to_engine_slot(bundle)
     }
 
+    /// The mode a rule holds now: the daemon's packs first, the Essentials baseline otherwise.
+    #[must_use]
+    pub fn rule_mode(&self, rule_id: &str) -> Option<grdr_model::Mode> {
+        let guard = self.inner.lock().ok()?;
+        guard
+            .packs
+            .iter()
+            .flat_map(|pack| pack.rules.iter())
+            .find(|rule| rule.id == rule_id)
+            .map(|rule| rule.mode)
+            .or_else(|| {
+                grdr_model::eval::essentials_pack()
+                    .rules
+                    .into_iter()
+                    .find(|rule| rule.id == rule_id)
+                    .map(|rule| rule.mode)
+            })
+    }
+
     pub fn set_rule_mode(&self, rule_id: &str, next_mode: grdr_model::Mode) -> Result<(), String> {
         let now = now_wall_checked()?;
         let bundle = {

@@ -22,5 +22,9 @@ subtle = { workspace = true }
 thiserror = { workspace = true }
 zeroize = { workspace = true }
 
+[features]
+# Throwaway approver keys for other crates' tests; never part of a release build.
+test-keys = []
+
 [lints]
 workspace = true
