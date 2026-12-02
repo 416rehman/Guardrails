@@ -1336,6 +1336,7 @@ name = "grdr-hook"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "grdr-agents",
  "grdr-crypto",
  "grdr-fastpath",
  "grdr-ipc-os",

@@ -21,6 +21,7 @@ pub mod endpoints_creds;
 mod endpoints_pack;
 mod fs_safe;
 pub mod hook_codec;
+pub mod hook_dialects;
 pub mod importers;
 pub mod install;
 mod install_entries;
@@ -74,6 +75,10 @@ pub use endpoints_creds::{
     build_credential_inventory_record, load_embedded_credential_locators,
 };
 pub use hook_codec::{parse_hook_stdin_with_catalogue, parse_hook_stdin_with_dialect};
+pub use hook_dialects::{
+    AUTO_DETECT_NAME, CLASSIFICATION_KEYS, HOOK_DIALECTS_SCHEMA, HookDialectSpec, HookDialectTable,
+    HookFormatState, HookResponseFormat,
+};
 pub use importers::{
     ImportSummary, QuarantineList, import_acp_registry, import_ai_detection_spec,
     import_uber_adr_signatures, lint_catalogue_pack_yaml, lint_cedar_block_on_advisory,
@@ -85,6 +90,7 @@ pub use install::{
     install_hook_with_catalogue, recorded_hook_command, uninstall_hook,
     uninstall_hook_in_state_dir, uninstall_hook_with_catalogue,
 };
+pub use install_entries::HookTimeoutRounding;
 pub use install_journal::detect_state_dir;
 pub use mdm_render::{MdmTemplateFormat, render_mdm_snippet};
 pub use triage::{

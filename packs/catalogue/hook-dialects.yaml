@@ -1,5 +1,4 @@
 schema: grdr.hook-dialects/v1alpha1
-default_dialect: claude-code
 classification:
   mcp_prefixes:
     - "mcp__"
