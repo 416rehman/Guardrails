@@ -12,7 +12,7 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 use crate::MacOsSensorError;
-use crate::brand::{MacOsBrandConfig, is_valid_apple_team_id};
+use crate::brand::{MacOsBrandConfig, MacOsLimitsSnapshot, is_valid_apple_team_id};
 use crate::es_clients::EsClientSetState;
 use crate::es_tree::{EsClientStatus, ProcessTreeKey};
 #[cfg(target_os = "macos")]
@@ -23,7 +23,6 @@ use crate::macos_fsevents::DarwinFseventsStream;
 use crate::network_ext::{SlotBrokerState, SlotCapability, SlotProbeReport};
 
 const MAX_PARSED_ARGV_COUNT: usize = 128;
-pub(crate) const MAX_QUEUED_EVENTS: usize = 8_192;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MacOsProcessIdentity {
@@ -102,6 +101,7 @@ enum SeedState {
 #[derive(Debug)]
 pub struct FseventsDirectoryWatch {
     roots: Vec<PathBuf>,
+    limits: Result<MacOsLimitsSnapshot, MacOsSensorError>,
     last_mtimes: BTreeMap<PathBuf, SystemTime>,
     stat_walks: BTreeMap<PathBuf, Vec<Resume>>,
     #[cfg(target_os = "macos")]
@@ -113,10 +113,15 @@ pub struct FseventsDirectoryWatch {
 
 impl FseventsDirectoryWatch {
     pub fn new(roots: Vec<PathBuf>) -> Self {
+        let limits = MacOsLimitsSnapshot::try_embedded();
         #[cfg(target_os = "macos")]
-        let darwin_stream = DarwinFseventsStream::start(&roots);
+        let darwin_stream = limits
+            .as_ref()
+            .ok()
+            .and_then(|limits| DarwinFseventsStream::start(&roots, *limits));
         Self {
             roots,
+            limits,
             last_mtimes: BTreeMap::new(),
             stat_walks: BTreeMap::new(),
             #[cfg(target_os = "macos")]
@@ -125,6 +130,10 @@ impl FseventsDirectoryWatch {
             seeding: BTreeMap::new(),
             lost_events: 0,
         }
+    }
+
+    pub(crate) fn limits(&self) -> Result<MacOsLimitsSnapshot, MacOsSensorError> {
+        self.limits.clone()
     }
 
     /// Events the watch could not deliver since the last call; the affected roots were rescanned.
@@ -143,7 +152,8 @@ impl FseventsDirectoryWatch {
     /// Returns at most `room` paths. Whatever does not fit stays queued for a later poll, so a
     /// caller that cannot take more passes the room it has left and nothing is dropped.
     pub fn poll_changed_paths(&mut self, room: usize) -> Result<Vec<PathBuf>, MacOsSensorError> {
-        let budget = room.min(MAX_QUEUED_EVENTS);
+        let max_queued_events = self.limits()?.max_queued_events;
+        let budget = room.min(max_queued_events);
         if budget == 0 {
             return Ok(Vec::new());
         }
@@ -164,7 +174,7 @@ impl FseventsDirectoryWatch {
                 if remaining == 0 {
                     break;
                 }
-                let scan = scan_tree(root, start, remaining);
+                let scan = scan_tree(root, start, remaining, max_queued_events);
                 if scan.status == ScanStatus::Incomplete {
                     self.lost_events = self.lost_events.saturating_add(1);
                 }
@@ -182,7 +192,7 @@ impl FseventsDirectoryWatch {
                     self.seeding.insert(root.clone(), SeedState::Done);
                 }
             }
-            let drained = stream.drain(budget.saturating_sub(changed.len()));
+            let drained = stream.drain(budget.saturating_sub(changed.len()), max_queued_events);
             self.lost_events = self.lost_events.saturating_add(drained.lost_events);
             for live_path in drained.paths {
                 push_unique(&mut changed, &mut seen, live_path);
@@ -190,12 +200,16 @@ impl FseventsDirectoryWatch {
             return Ok(changed);
         }
 
-        self.poll_stat_changes(budget)
+        self.poll_stat_changes(budget, max_queued_events)
     }
 
     /// Reads at most `budget` entries per poll and keeps the walk's place between polls, so
     /// files touched early in the tree cannot hide later changes. A finished walk starts afresh.
-    fn poll_stat_changes(&mut self, budget: usize) -> Result<Vec<PathBuf>, MacOsSensorError> {
+    fn poll_stat_changes(
+        &mut self,
+        budget: usize,
+        max_queued_events: usize,
+    ) -> Result<Vec<PathBuf>, MacOsSensorError> {
         let mut changed = Vec::new();
         let mut scanned = 0_usize;
         for root in &self.roots {
@@ -210,7 +224,7 @@ impl FseventsDirectoryWatch {
                 Some(frontier) if !frontier.is_empty() => frontier,
                 _ => vec![Resume::start(root)],
             };
-            let scan = scan_tree(root, start, remaining);
+            let scan = scan_tree(root, start, remaining, max_queued_events);
             scanned = scanned.saturating_add(scan.used);
             if scan.status == ScanStatus::Incomplete {
                 self.lost_events = self.lost_events.saturating_add(1);
@@ -561,9 +575,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let delayed = dir.join(".claude");
         let mut watch = FseventsDirectoryWatch::new(vec![delayed.clone()]);
+        let max_queued_events = watch.limits().expect("schema limits").max_queued_events;
         assert!(
             watch
-                .poll_changed_paths(MAX_QUEUED_EVENTS)
+                .poll_changed_paths(max_queued_events)
                 .expect("before create")
                 .is_empty()
         );
@@ -572,12 +587,12 @@ mod tests {
         let file = delayed.join("settings.json");
         std::fs::write(&file, b"{}\n").expect("write file");
         let initial = watch
-            .poll_changed_paths(MAX_QUEUED_EVENTS)
+            .poll_changed_paths(max_queued_events)
             .expect("after create poll");
         assert_eq!(initial, vec![file]);
 
         let second = watch
-            .poll_changed_paths(MAX_QUEUED_EVENTS)
+            .poll_changed_paths(max_queued_events)
             .expect("second poll unchanged");
         assert!(second.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
@@ -596,12 +611,13 @@ mod tests {
         std::fs::write(&payload, b"x").expect("write payload");
 
         let mut watch = FseventsDirectoryWatch::new(vec![root.clone()]);
+        let max_queued_events = watch.limits().expect("schema limits").max_queued_events;
         let mut reported = std::collections::BTreeSet::new();
         for round in 0..20 {
             for early in ["f00.json", "f01.json"] {
                 std::fs::write(root.join(early), format!("{round}")).expect("touch early file");
             }
-            reported.extend(watch.poll_stat_changes(5).expect("poll"));
+            reported.extend(watch.poll_stat_changes(5, max_queued_events).expect("poll"));
         }
         assert!(reported.contains(&payload));
         let _ = std::fs::remove_dir_all(&dir);

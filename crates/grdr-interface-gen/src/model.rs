@@ -167,6 +167,33 @@ pub struct CliExitCodeSpec {
     pub desc: String,
 }
 
+/// What a command does to state, which decides what an agent caller may run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CliEffect {
+    Read,
+    Propose,
+    Mutate,
+}
+
+impl CliEffect {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "read" => Some(Self::Read),
+            "propose" => Some(Self::Propose),
+            "mutate" => Some(Self::Mutate),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Propose => "propose",
+            Self::Mutate => "mutate",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CliCommandSpec {
     pub name: String,
@@ -175,11 +202,15 @@ pub struct CliCommandSpec {
     pub desc: String,
     pub flags: Vec<String>,
     pub agent_callable: bool,
+    pub effect: CliEffect,
+    pub read_verbs: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CliSpec {
     pub schema: String,
+    pub control: String,
+    pub interpreters: Vec<String>,
     pub exit_codes: Vec<CliExitCodeSpec>,
     pub commands: Vec<CliCommandSpec>,
 }

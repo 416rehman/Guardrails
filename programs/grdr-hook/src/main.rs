@@ -28,11 +28,9 @@ use grdr_hook::offline_spool::{
     enqueue_offline_metadata, resolve_offline_spool_dir, resolve_protected_state_dir,
 };
 use grdr_hook::provider_exec::read_native_messaging_frame_bounded;
-use grdr_hook::rehost::{WATCHDOG_MARGIN_MS, apply_rehosted_providers};
+use grdr_hook::rehost::{apply_rehosted_providers, provider_deadline};
 use grdr_hook::respond::{emit_response, fail_no_hook_format, record_offline};
 use grdr_hook::watchdog::{WatchdogWait, WorkerMessage, wait_for_worker};
-
-const DEFAULT_WATCHDOG_TIMEOUT_MS: u64 = 1950;
 
 #[derive(Debug, Parser)]
 #[command(name = "grdr-hook", about = "Thin fail-closed endpoint hook shim")]
@@ -133,17 +131,32 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
-    let watchdog_ms = embedded_limits().map_or(DEFAULT_WATCHDOG_TIMEOUT_MS, |l| {
-        l.shim_hang_max_ms.saturating_sub(50).max(250)
-    });
+    let limits = match embedded_limits() {
+        Ok(limits) => limits,
+        Err(err) => {
+            eprintln!("{err}");
+            if !emit_response(
+                args.native_messaging,
+                cli_dialect,
+                args.event.as_deref(),
+                WireVerdict::Block,
+                "hook operational limits unavailable",
+                "HOOK-FAIL-CLOSED",
+                DecisionRenderExtras::default(),
+            ) {
+                eprintln!("failed writing limits rejection response");
+            }
+            return ExitCode::from(2);
+        }
+    };
+    let watchdog_ms = limits
+        .shim_hang_max_ms
+        .saturating_sub(limits.watchdog_margin_ms);
     let watchdog_deadline = started
         .checked_add(Duration::from_millis(watchdog_ms))
         .unwrap_or(started);
-    let provider_deadline = started
-        .checked_add(Duration::from_millis(
-            watchdog_ms.saturating_sub(WATCHDOG_MARGIN_MS),
-        ))
-        .unwrap_or(started);
+    let provider_deadline =
+        provider_deadline(started, watchdog_deadline, limits.watchdog_margin_ms);
     let remaining_watchdog = watchdog_deadline.saturating_duration_since(Instant::now());
 
     let (tx, rx) = mpsc::channel::<WorkerMessage<HeldVerdict, WorkerResult>>();

@@ -9,7 +9,7 @@ use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use grdr_crypto::{SigningKeypair, open_token, seal_token, sha256_hex, verify_bytes};
-use grdr_model::{SigningKeypairExt as _, TrustedKeyInfo};
+use grdr_model::{KeyPurpose, SigningKeypairExt as _, TrustedKeyInfo, keys_without_kernel_object};
 use grdr_peer_os::fs_open::{
     OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_dir, open_nofollow_file,
     verify_open_dir_trust, verify_open_file_trust,
@@ -216,12 +216,12 @@ pub(crate) fn initialize_engine_child(
             guard.device_id.clone(),
             guard.epoch,
             pack_blobs,
-            guard.trusted_keys.clone(),
+            keys_without_kernel_object(&guard.trusted_keys),
             bundle,
         )
     };
     let mut engine_keys = trusted_keys.clone();
-    engine_keys.push(signing_key.public_info());
+    engine_keys.push(signing_key.public_info_for(&KeyPurpose::DEVICE_SIGNED));
 
     let trust_payload = serde_json::to_vec(&TrustKeysSyncWire {
         trusted_keys: engine_keys.clone(),
@@ -279,8 +279,12 @@ pub(crate) fn sync_engine_trust_keys(state: &DaemonState) -> Result<(), String> 
             .inner
             .lock()
             .map_err(|_| "daemon state lock poisoned".to_string())?;
-        let mut keys = guard.trusted_keys.clone();
-        keys.push(guard.signing_key.public_info());
+        let mut keys = keys_without_kernel_object(&guard.trusted_keys);
+        keys.push(
+            guard
+                .signing_key
+                .public_info_for(&KeyPurpose::DEVICE_SIGNED),
+        );
         keys
     };
     let payload = serde_json::to_vec(&TrustKeysSyncWire {

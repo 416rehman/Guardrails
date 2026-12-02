@@ -26,6 +26,12 @@ pub(crate) fn validate_checkin(s: &UplinkScheduleLimits) -> Result<(), LimitsErr
             "must be > 0",
         ));
     }
+    if s.checkin_key_id_max_chars == 0 {
+        return Err(bound(
+            "uplink.schedule.checkin_key_id_max_chars",
+            "must be > 0",
+        ));
+    }
     Ok(())
 }
 
@@ -67,7 +73,12 @@ mod tests {
             checkin_reply_max_skew_s: 0,
             ..shipped()
         };
+        let zero_key_id = UplinkScheduleLimits {
+            checkin_key_id_max_chars: 0,
+            ..shipped()
+        };
         for (broken, key) in [
+            (zero_key_id, "checkin_key_id_max_chars"),
             (zero_ttl, "fleet_response_signature_ttl_s"),
             (long_ttl, "fleet_response_signature_ttl_s"),
             (zero_skew, "checkin_reply_max_skew_s"),

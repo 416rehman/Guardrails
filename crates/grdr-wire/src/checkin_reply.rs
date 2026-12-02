@@ -14,7 +14,7 @@ use grdr_model::proto_conv::{
     device_to_proto, grant_to_proto, key_to_proto, kill_switch_to_proto, pack_to_proto,
     proto_to_device, proto_to_grant, proto_to_key, proto_to_kill_switch, proto_to_pack,
 };
-use grdr_model::{DeviceCheckinResponse, TrustedKeyInfo};
+use grdr_model::{DeviceCheckinResponse, KeyPurpose, TrustedKeyInfo};
 use grdr_proto::api::inventory as pb;
 
 use crate::WireError;
@@ -93,8 +93,10 @@ fn verify_certificate(
     }
     let fleet_key = pinned_keys
         .iter()
-        .find(|key| key.key_id == cert.fleet_key_id)
-        .ok_or_else(|| refuse("response key certificate names an unpinned fleet key"))?;
+        .find(|key| key.key_id == cert.fleet_key_id && key.allows(KeyPurpose::CheckinReply))
+        .ok_or_else(|| {
+            refuse("response key certificate names a fleet key not pinned for check-in replies")
+        })?;
     let canonical = cert.canonical_payload()?;
     verify_bytes(
         &fleet_key.public_key_b64,
@@ -265,6 +267,28 @@ mod tests {
         assert!(verify_checkin_reply(&[], body, &sig, &c.cert).is_err());
         let duplicated = [c.fleet.public_info(), c.fleet.public_info()];
         assert!(verify_checkin_reply(&duplicated, body, &sig, &c.cert).is_err());
+    }
+
+    #[test]
+    fn only_a_key_pinned_for_check_in_replies_vouches_for_the_response_key() {
+        let c = chain();
+        let body = b"reply bytes";
+        let sig = sign_checkin_reply(&c.response, body);
+        for purpose in [
+            KeyPurpose::KernelObject,
+            KeyPurpose::Grant,
+            KeyPurpose::PolicyBundle,
+            KeyPurpose::Envelope,
+        ] {
+            let pinned = [c.fleet.public_info_for(&[purpose])];
+            assert!(
+                verify_checkin_reply(&pinned, body, &sig, &c.cert).is_err(),
+                "a key pinned for `{}` vouched for a response key",
+                purpose.name()
+            );
+        }
+        let pinned = [c.fleet.public_info_for(&[KeyPurpose::CheckinReply])];
+        verify_checkin_reply(&pinned, body, &sig, &c.cert).expect("the check-in purpose holds");
     }
 
     #[test]

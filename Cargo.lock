@@ -939,6 +939,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "clap",
+ "grdr",
  "grdr-agents",
  "grdr-blob",
  "grdr-bus-log",
@@ -1244,6 +1245,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-egress"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "grdr-schema",
+ "grdr-wire",
+ "idna",
+ "ipnet",
+ "reqwest",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-platform-verifier",
+ "serde",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "url",
+]
+
+[[package]]
 name = "grdr-engine"
 version = "0.1.0"
 dependencies = [
@@ -1272,21 +1293,16 @@ dependencies = [
  "axum",
  "base64",
  "grdr-crypto",
+ "grdr-egress",
  "grdr-model",
  "grdr-ports",
  "grdr-schema",
- "idna",
- "ipnet",
  "jiff 1.0.2",
  "reqwest",
- "rustls",
- "rustls-pki-types",
- "rustls-platform-verifier",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
- "tokio-rustls",
  "url",
  "uuid",
  "zeroize",
@@ -1384,21 +1400,17 @@ dependencies = [
  "base64",
  "grdr-core",
  "grdr-crypto",
+ "grdr-egress",
  "grdr-model",
  "grdr-ports",
  "grdr-schema",
- "idna",
- "ipnet",
  "jiff 1.0.2",
  "reqwest",
  "rustls",
- "rustls-pki-types",
- "rustls-platform-verifier",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
- "tokio-rustls",
  "url",
  "uuid",
  "zeroize",
@@ -1894,6 +1906,7 @@ dependencies = [
  "grdr-comply",
  "grdr-core",
  "grdr-crypto",
+ "grdr-egress",
  "grdr-export",
  "grdr-identity",
  "grdr-integrations",

@@ -103,10 +103,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let key_id = cli.caller_key_id.unwrap_or_else(|| "daemon-caller".into());
         let host_keypair = SigningKeypair::generate().map_err(|e| e.to_string())?;
-        let caller = TrustedKeyInfo {
-            key_id,
-            public_key_b64: pub_b64,
-        };
+        let caller = TrustedKeyInfo::new(key_id, pub_b64, &[grdr_model::KeyPurpose::Envelope]);
         let mut host = InferIpcHost::new(detector, host_keypair, vec![caller], cli.max_skew_secs)?;
         let handshake = serde_json::json!({
             "protocol_version": grdr_wire::WIRE_PROTOCOL_VERSION,
@@ -148,10 +145,11 @@ fn build_runtime_detector(cli: &Cli) -> Result<RuntimeDetector, Box<dyn std::err
         .unwrap_or_else(|| "project-content".into());
     let pack = VerifiedModelPack::load_and_verify(
         dir,
-        &[TrustedKeyInfo {
+        &[TrustedKeyInfo::new(
             key_id,
-            public_key_b64: pub_b64.clone(),
-        }],
+            pub_b64.clone(),
+            &[grdr_model::KeyPurpose::ModelPack],
+        )],
     )?;
     let onnx = OnnxJudgeDetector::from_verified_pack(pack)?;
     Ok(RuntimeDetector::Onnx(onnx))

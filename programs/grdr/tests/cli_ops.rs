@@ -29,6 +29,7 @@ fn run_cli(args: &[&str], workdir: &Path) -> Result<Output, Box<dyn Error>> {
         .current_dir(workdir)
         .env("HOME", workdir)
         .env("USERPROFILE", workdir)
+        .env("GRDR_TEST_CALLER", "person")
         .output()?)
 }
 

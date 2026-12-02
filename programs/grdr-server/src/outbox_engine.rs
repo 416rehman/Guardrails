@@ -3,13 +3,13 @@
 
 use std::collections::BTreeMap;
 
+use grdr_egress::{EgressPolicy, OrgEgressSettings};
 use grdr_integrations::IntegrationError;
 use grdr_integrations::outbox::{
-    Admission, CircuitState, DeliveryOutcome as IntDeliveryOutcome, ExportEnvelope, ExportStream,
-    OutboxLimits, OutboxQueue,
+    Admission, CircuitState, ExportEnvelope, ExportStream, OutboxLimits, OutboxQueue,
 };
 use grdr_model::CodedError;
-use grdr_model::error::CODE_STORE_IO;
+use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_IO};
 use grdr_ports::OrgId;
 use jiff::Timestamp;
 use serde_json::json;
@@ -39,6 +39,8 @@ pub(crate) struct OrgOutboxState {
     pub(crate) last_errors: BTreeMap<String, String>,
     pub(crate) queues: BTreeMap<String, OutboxQueue>,
     pub(crate) queue_epochs: BTreeMap<String, u32>,
+    /// What the organisation's administrator set for its outgoing deliveries.
+    pub(crate) egress: OrgEgressSettings,
 }
 
 #[derive(Default)]
@@ -56,6 +58,16 @@ impl Drop for OrgOutboxState {
 
 pub(crate) fn map_int_err(err: IntegrationError) -> CodedError {
     CodedError::new(CODE_STORE_IO, err.to_string(), "Inspect outbox state.")
+}
+
+pub(crate) fn egress_policy_for(settings: &OrgEgressSettings) -> Result<EgressPolicy, CodedError> {
+    EgressPolicy::for_org(settings).map_err(|err| {
+        CodedError::new(
+            CODE_INVALID_INPUT,
+            err.to_string(),
+            "Fix the organisation's egress settings in the destinations file.",
+        )
+    })
 }
 
 pub(crate) fn queue_key_for(dest_id: &str, dedup_key: &str, epoch: u32) -> String {
@@ -112,6 +124,9 @@ impl OutboxEngineState {
                 .or_default()
                 .destinations
                 .insert(spec.destination_id.clone(), spec);
+        }
+        for (org_id, settings) in store.load_org_egress()? {
+            orgs.entry(org_id).or_default().egress = settings;
         }
         for (org_id, dest_id, delivered_count, last_error) in store.load_delivery_stats()? {
             let org_state = orgs.entry(org_id).or_default();
@@ -267,9 +282,7 @@ impl OutboxEngineState {
             .unwrap_or(0);
         let qkey = queue_key_for(dest_id, &job.dedup_key, epoch);
         let queue = ensure_dest_queue(&mut org_state.queues, dest_id)?;
-        queue
-            .record_delivery(&qkey, IntDeliveryOutcome::Success, now)
-            .map_err(map_int_err)?;
+        queue.record_delivered(&qkey, now).map_err(map_int_err)?;
         queue.prune_finished();
         Ok(())
     }
@@ -293,13 +306,7 @@ impl OutboxEngineState {
             .unwrap_or(0);
         let qkey = queue_key_for(dest_id, &job.dedup_key, epoch);
         ensure_dest_queue(&mut org_state.queues, dest_id)?
-            .record_delivery(
-                &qkey,
-                IntDeliveryOutcome::RetryableFailure {
-                    reason: reason.clone(),
-                },
-                now,
-            )
+            .record_retryable_failure(&qkey, now)
             .map_err(map_int_err)?;
         org_state.last_errors.insert(dest_id.to_owned(), reason);
         org_state.pending_jobs.remove(&job.item_id);
@@ -308,6 +315,21 @@ impl OutboxEngineState {
         org_state.pending_jobs.insert(next_job_id, next_stored);
         summary.retried = summary.retried.saturating_add(1);
         Ok(())
+    }
+
+    /// The rules a delivery to `dest` follows: the organisation's settings within the limits,
+    /// narrowed to the destination's host constraints.
+    pub(crate) fn egress_policy(
+        &self,
+        org_id: &OrgId,
+        dest: &OutboxDestinationSpec,
+    ) -> Result<EgressPolicy, CodedError> {
+        let settings = self
+            .orgs
+            .get(org_id)
+            .map(|org| org.egress.clone())
+            .unwrap_or_default();
+        Ok(egress_policy_for(&settings)?.with_host_constraints(dest.host_constraints.clone()))
     }
 
     pub(crate) fn route_fingerprint(&self, org_id: &OrgId, dest_id: &str) -> String {
@@ -374,14 +396,7 @@ impl OutboxEngineState {
         let queue = ensure_dest_queue(&mut org_state.queues, dest_id)?;
         if queue.item(&qkey).is_some() {
             queue
-                .record_delivery(
-                    &qkey,
-                    IntDeliveryOutcome::NonRetryableFailure {
-                        status_code,
-                        reason: entry.reason.clone(),
-                    },
-                    now,
-                )
+                .record_dead_letter(&qkey, format!("HTTP {status_code}: {}", entry.reason), now)
                 .map_err(map_int_err)?;
             queue.prune_finished();
         }

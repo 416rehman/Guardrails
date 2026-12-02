@@ -280,10 +280,11 @@ test("trust-core matching uses ASCII icase, prevents ReDoS, reads HEAD union, an
     `${readFileSync(join(REPO_ROOT, "security/trust-core.paths"), "utf8")}\n${"**/".repeat(12)}deep.rs\nfoo/**/**\n*a*a*a*a*a*a*a*a*b.rs\n`,
     "utf8",
   );
+  const pathological = [`${"a/".repeat(25)}other.rs`, `${"a".repeat(35)}c.rs`, "foo/bar/baz.rs"];
+  assert.deepEqual(findTrustCoreFiles(pathological, dir), ["foo/bar/baz.rs"]);
+  const hostileMatchers = [`${"**/".repeat(12)}deep.rs`, "foo/**/**", "*a*a*a*a*a*a*a*a*b.rs"].map(globSpecToMatcher);
   const startMs = Date.now();
-  assert.deepEqual(findTrustCoreFiles([`${"a/".repeat(25)}other.rs`, `${"a".repeat(35)}c.rs`, "foo/bar/baz.rs"], dir), [
-    "foo/bar/baz.rs",
-  ]);
+  for (const candidate of pathological) hostileMatchers.forEach((m) => m.test(candidate));
   assert.ok(Date.now() - startMs < 1000, "multi-** and multi-* glob matching must stay linear-time");
 
   mkdirSync(join(dir, "contracts"), { recursive: true });
@@ -1882,4 +1883,155 @@ test("evaluates 250-file staged commit and gh pr create cleanly well under 5 sec
     dir,
   );
   assert.ok(deniedPrTamper.some((m) => m.includes("updated or unaudited") && m.includes(nonUiFiles[137])));
+});
+
+function makeMergeRepo(t, mainFile) {
+  const dir = makeTempRepo(t);
+  const git = (...args) => spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+  writeFileSync(join(dir, "notes.txt"), "branch work\n", "utf8");
+  git("add", "notes.txt");
+  git("commit", "-m", "feat: branch work");
+  git("switch", "main");
+  writeFileSync(join(dir, mainFile), "pub fn main_change() {}\n", "utf8");
+  git("add", mainFile);
+  git("commit", "-m", "feat(core): main change");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  git("switch", "feat/test-audit");
+  return { dir, git };
+}
+
+const MERGE_COMMIT_PAYLOAD = { tool_input: { command: 'git commit -m "chore: merge main"' } };
+
+test("merge commit that only brings in main's non-UI changes needs no security record", (t) => {
+  const rel = "crates/grdr-core/src/lib.rs";
+  const { dir, git } = makeMergeRepo(t, rel);
+  git("merge", "--no-ff", "--no-commit", "origin/main");
+  assert.deepEqual(evaluateSecurityAuditToolPayload(MERGE_COMMIT_PAYLOAD, dir), []);
+  assert.deepEqual(discoverChangedNonUiFiles(dir), []);
+});
+
+test("merge commit still requires a security record for files the branch changes or resolves differently", (t) => {
+  const rel = "crates/grdr-core/src/lib.rs";
+  const own = makeMergeRepo(t, rel);
+  own.git("merge", "--no-ff", "--no-commit", "origin/main");
+  mkdirSync(join(own.dir, "scripts"), { recursive: true });
+  writeFileSync(join(own.dir, "scripts/extra.sh"), "#!/bin/sh\n", "utf8");
+  own.git("add", "scripts/extra.sh");
+  const ownFindings = evaluateSecurityAuditToolPayload(MERGE_COMMIT_PAYLOAD, own.dir);
+  assert.ok(ownFindings.some((m) => m.includes("scripts/extra.sh") && !m.includes(rel)));
+  assert.deepEqual(discoverChangedNonUiFiles(own.dir), ["scripts/extra.sh"]);
+
+  const conflict = makeMergeRepo(t, rel);
+  conflict.git("switch", "-c", "feat/conflict", "feat/test-audit~1");
+  mkdirSync(dirname(join(conflict.dir, rel)), { recursive: true });
+  writeFileSync(join(conflict.dir, rel), "pub fn branch_change() {}\n", "utf8");
+  conflict.git("add", rel);
+  conflict.git("commit", "-m", "feat(core): branch change");
+  conflict.git("merge", "--no-ff", "--no-commit", "origin/main");
+  writeFileSync(join(conflict.dir, rel), "pub fn resolved() {}\n", "utf8");
+  conflict.git("add", rel);
+  const resolved = evaluateSecurityAuditToolPayload(MERGE_COMMIT_PAYLOAD, conflict.dir);
+  assert.ok(resolved.some((m) => m.includes("security-audit") && m.includes(rel)));
+});
+
+test("merge of a branch that is not on main keeps every staged non-UI file in scope", (t) => {
+  const rel = "crates/grdr-core/src/lib.rs";
+  const { dir, git } = makeMergeRepo(t, rel);
+  git("switch", "-c", "side", "main");
+  writeFileSync(join(dir, "crates/grdr-core/src/side.rs"), "pub fn side() {}\n", "utf8");
+  git("add", "crates/grdr-core/src/side.rs");
+  git("commit", "-m", "feat(core): side change");
+  git("switch", "feat/test-audit");
+  git("merge", "--no-ff", "--no-commit", "side");
+  const findings = evaluateSecurityAuditToolPayload(MERGE_COMMIT_PAYLOAD, dir);
+  assert.ok(findings.some((m) => m.includes("crates/grdr-core/src/side.rs") && m.includes(rel)));
+});
+
+test("non-merge commit with a staged non-UI file still requires a security record", (t) => {
+  const rel = "crates/grdr-core/src/lib.rs";
+  const { dir, git } = makeMergeRepo(t, rel);
+  mkdirSync(dirname(join(dir, rel)), { recursive: true });
+  writeFileSync(join(dir, rel), "pub fn branch_only() {}\n", "utf8");
+  git("add", rel);
+  const findings = evaluateSecurityAuditToolPayload(MERGE_COMMIT_PAYLOAD, dir);
+  assert.ok(findings.some((m) => m.includes("security-audit") && m.includes(rel)));
+});
+
+test("a MERGE_HEAD that is not the current base tip keeps every staged file in scope", (t) => {
+  const rel = "crates/grdr-core/src/lib.rs";
+  const { dir, git } = makeMergeRepo(t, rel);
+  const staleTip = git("rev-parse", "origin/main").stdout.trim();
+  const staleContent = git("show", `${staleTip}:${rel}`).stdout;
+  git("switch", "main");
+  writeFileSync(join(dir, rel), "pub fn security_fix() {}\n", "utf8");
+  git("commit", "-am", "fix(core): security fix");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  git("switch", "feat/test-audit");
+  mkdirSync(dirname(join(dir, rel)), { recursive: true });
+  writeFileSync(join(dir, rel), staleContent, "utf8");
+  git("add", rel);
+  const gitDir = git("rev-parse", "--absolute-git-dir").stdout.trim();
+  writeFileSync(join(gitDir, "MERGE_HEAD"), `${staleTip}\n`, "utf8");
+  const findings = evaluateSecurityAuditToolPayload(MERGE_COMMIT_PAYLOAD, dir);
+  assert.ok(findings.some((m) => m.includes("security-audit") && m.includes(rel)));
+});
+
+test("merge commit blocks when the staged tree cannot be compared with MERGE_HEAD", (t) => {
+  const rel = "crates/grdr-core/src/lib.rs";
+  const { dir, git } = makeMergeRepo(t, rel);
+  git("merge", "--no-ff", "--no-commit", "origin/main");
+  const tree = git("rev-parse", "origin/main^{tree}").stdout.trim();
+  const gitDir = git("rev-parse", "--absolute-git-dir").stdout.trim();
+  rmSync(join(gitDir, "objects", tree.slice(0, 2), tree.slice(2)), { force: true });
+  const findings = evaluateSecurityAuditToolPayload(MERGE_COMMIT_PAYLOAD, dir);
+  assert.ok(findings.some((m) => m.includes("failed reading staged git diff")));
+});
+
+test("octopus merge narrows only against a first MERGE_HEAD that is the base tip", (t) => {
+  const rel = "crates/grdr-core/src/lib.rs";
+  const side = "crates/grdr-core/src/side.rs";
+  const { dir, git } = makeMergeRepo(t, rel);
+  git("switch", "-c", "side", "feat/test-audit~1");
+  mkdirSync(dirname(join(dir, side)), { recursive: true });
+  writeFileSync(join(dir, side), "pub fn side() {}\n", "utf8");
+  git("add", side);
+  git("commit", "-m", "feat(core): side change");
+  git("switch", "feat/test-audit");
+
+  git("merge", "--no-ff", "--no-commit", "origin/main", "side");
+  const baseFirst = evaluateSecurityAuditToolPayload(MERGE_COMMIT_PAYLOAD, dir);
+  assert.ok(baseFirst.some((m) => m.includes(side) && !m.includes(rel)));
+
+  git("merge", "--abort");
+  git("merge", "--no-ff", "--no-commit", "side", "origin/main");
+  const sideFirst = evaluateSecurityAuditToolPayload(MERGE_COMMIT_PAYLOAD, dir);
+  assert.ok(sideFirst.some((m) => m.includes(side) && m.includes(rel)));
+});
+
+test("a MERGE_HEAD at the base tip that is already part of HEAD keeps every staged file in scope", (t) => {
+  const rel = "crates/grdr-core/src/lib.rs";
+  const { dir, git } = makeMergeRepo(t, rel);
+  git("merge", "--no-ff", "-m", "chore: merge main", "origin/main");
+  const baseTip = git("rev-parse", "origin/main").stdout.trim();
+  const baseContent = git("show", `${baseTip}:${rel}`).stdout;
+  writeFileSync(join(dir, rel), "pub fn branch_change() {}\n", "utf8");
+  git("commit", "-am", "feat(core): branch change");
+  writeFileSync(join(dir, rel), baseContent, "utf8");
+  git("add", rel);
+  const gitDir = git("rev-parse", "--absolute-git-dir").stdout.trim();
+  writeFileSync(join(gitDir, "MERGE_HEAD"), `${baseTip}\n`, "utf8");
+  const findings = evaluateSecurityAuditToolPayload(MERGE_COMMIT_PAYLOAD, dir);
+  assert.ok(findings.some((m) => m.includes("security-audit") && m.includes(rel)));
+});
+
+test("merging local main while origin/main exists keeps every staged file in scope", (t) => {
+  const rel = "crates/grdr-core/src/lib.rs";
+  const { dir, git } = makeMergeRepo(t, rel);
+  git("switch", "main");
+  writeFileSync(join(dir, rel), "pub fn local_only() {}\n", "utf8");
+  git("commit", "-am", "feat(core): local main change");
+  git("switch", "feat/test-audit");
+  git("merge", "--no-ff", "--no-commit", "main");
+  const findings = evaluateSecurityAuditToolPayload(MERGE_COMMIT_PAYLOAD, dir);
+  assert.ok(findings.some((m) => m.includes("security-audit") && m.includes(rel)));
 });

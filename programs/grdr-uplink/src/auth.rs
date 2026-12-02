@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use grdr_crypto::{SigningKeypair, verify_bytes};
+use grdr_model::{KeyPurpose, TrustedKeyInfo};
 use grdr_wire::fleet_response::{
     REQUIRED_RESPONSE_COVERED, RESPONSE_CERT_DOMAIN, RESPONSE_SIGNATURE_TAG,
     compute_rfc9530_sha256_digest, max_response_cert_lifetime_s, max_response_signature_ttl_s,
@@ -60,6 +61,29 @@ pub struct ResponseVerifier {
 }
 
 impl FleetTrustAnchor {
+    /// Builds the anchor from `--pinned-key` values, `<purpose>[,<purpose>]:<key_id>=<base64>`.
+    /// Each key must be pinned for check-in replies: a key for another purpose is no anchor.
+    pub fn from_pinned_specs(deployment_id: String, specs: &[String]) -> Result<Self, UplinkError> {
+        let mut fleet_public_keys = BTreeMap::new();
+        for spec in specs {
+            let key = TrustedKeyInfo::parse_pinned(spec).map_err(|err| {
+                UplinkError::PinnedKeyRefused {
+                    detail: err.to_string(),
+                }
+            })?;
+            if !key.allows(KeyPurpose::CheckinReply) {
+                return Err(UplinkError::PinnedKeyRefused {
+                    detail: format!("`{}` is not pinned for checkin-reply", key.key_id),
+                });
+            }
+            fleet_public_keys.insert(key.key_id, key.public_key_b64);
+        }
+        Ok(Self {
+            deployment_id,
+            fleet_public_keys,
+        })
+    }
+
     /// Validate non-empty deployment id and pinned 32-byte Ed25519 fleet keys.
     pub fn validate(&self) -> Result<(), UplinkError> {
         if self.deployment_id.trim().is_empty() || self.fleet_public_keys.is_empty() {
@@ -400,4 +424,40 @@ pub fn sign_fleet_response(
         detail: e.to_string(),
     })?;
     Ok((proof.content_digest, proof.signature_input, proof.signature))
+}
+
+#[cfg(test)]
+mod pinned_spec_tests {
+    use super::*;
+
+    const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+    fn anchor(specs: &[&str]) -> Result<FleetTrustAnchor, UplinkError> {
+        let specs: Vec<String> = specs.iter().map(|spec| (*spec).to_owned()).collect();
+        FleetTrustAnchor::from_pinned_specs("dep-1".into(), &specs)
+    }
+
+    #[test]
+    fn a_key_pinned_for_check_in_replies_is_an_anchor() {
+        let built = anchor(&[&format!("checkin-reply:fleet-1={KEY}")]).expect("anchor");
+        assert_eq!(
+            built.fleet_public_keys.get("fleet-1").map(String::as_str),
+            Some(KEY)
+        );
+        built.validate().expect("a 32 byte key validates");
+        assert!(anchor(&[&format!("grant,checkin-reply:fleet-1={KEY}")]).is_ok());
+    }
+
+    #[test]
+    fn a_key_pinned_for_another_purpose_or_in_the_old_form_is_no_anchor() {
+        for spec in [
+            format!("kernel-object:fleet-1={KEY}"),
+            format!("grant:fleet-1={KEY}"),
+            format!("fleet-1={KEY}"),
+            format!("teleport:fleet-1={KEY}"),
+        ] {
+            let refused = anchor(&[&spec]).expect_err(&spec);
+            assert_eq!(refused.code(), "GRDR-UPLINK-0015", "{spec}");
+        }
+    }
 }

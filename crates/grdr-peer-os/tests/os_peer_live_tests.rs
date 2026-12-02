@@ -277,19 +277,27 @@ fn run_windows_pipe_live_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[test]
 fn os_peer_reader_walks_live_parent_chain_with_monotonic_start_times() {
-    use grdr_peer_os::{OsPeerReader, PeerReader};
+    use grdr_peer_os::{ChainEnd, OsPeerReader, PeerReader};
 
     let reader = OsPeerReader;
     let self_pid = std::process::id();
     let chain = reader
         .read_parent_chain(self_pid, 16)
         .expect("live parent chain on Tier-1 OS");
-    assert!(!chain.is_empty());
-    assert_eq!(chain[0].pid, self_pid);
-    assert!(chain[0].exe_path.is_some());
-    assert!(chain[0].started_at_ticks > 0);
-    for pair in chain.windows(2) {
+    let nodes = &chain.nodes;
+    assert!(!nodes.is_empty());
+    assert_eq!(nodes[0].pid, self_pid);
+    assert!(nodes[0].exe_path.is_some());
+    assert!(nodes[0].started_at_ticks > 0);
+    for pair in nodes.windows(2) {
+        assert_eq!(pair[0].ppid, pair[1].pid);
         assert!(pair[1].started_at_ticks <= pair[0].started_at_ticks);
+    }
+    let last = nodes.last().expect("non-empty chain");
+    match chain.end {
+        ChainEnd::Root => assert!(last.ppid == 0 || last.ppid == last.pid, "{chain:?}"),
+        ChainEnd::ParentExited { ppid } => assert_eq!(last.ppid, ppid, "{chain:?}"),
+        ChainEnd::DepthLimit => assert_eq!(nodes.len(), 16, "{chain:?}"),
     }
 
     let exe = reader
@@ -298,7 +306,35 @@ fn os_peer_reader_walks_live_parent_chain_with_monotonic_start_times() {
     assert!(exe.exe_path.is_some());
 
     let missing = reader.read_parent_chain(u32::MAX - 1, 16);
-    assert!(missing.is_err());
+    assert!(
+        matches!(
+            missing,
+            Err(grdr_peer_os::PeerError::ProcessExited(_)
+                | grdr_peer_os::PeerError::Unverifiable(_))
+        ),
+        "{missing:?}"
+    );
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[test]
+fn os_peer_reader_reports_a_reaped_child_as_exited() {
+    use grdr_peer_os::{OsPeerReader, PeerError, PeerReader};
+
+    let exe = std::env::current_exe().expect("test binary path");
+    let mut child = std::process::Command::new(exe)
+        .arg("--list")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn short-lived child");
+    let child_pid = child.id();
+    child.wait().expect("reap child");
+    drop(child);
+
+    assert_eq!(
+        OsPeerReader.read_peer(child_pid).map(|_| ()),
+        Err(PeerError::ProcessExited(child_pid))
+    );
 }
 
 #[cfg(windows)]

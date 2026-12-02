@@ -6,6 +6,8 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { filterToMergeScope, resolveMergeScope } from "./merge-scope.mjs";
+import { DEFAULT_BASE_REFS, resolveGitRef, resolveRepoRoot } from "./security-audit-git.mjs";
 
 const WEB_UI_CHANGE_RE = /^(?:web\/(?:packages|apps)\/|contracts\/interface\/brand\/)/;
 const DESKTOP_UI_CHANGE_RE = /^(?:desktop\/grdr-desktop\/src\/|crates\/grdr-ui-model\/)/;
@@ -142,10 +144,12 @@ export function evaluateVisualAuditToolPayload(payload, cwd = process.cwd()) {
 
   if (/\bgit(?:\s+-C\s+\S+)?\s+commit\b/.test(command)) {
     const staged = gitLines(["diff", "--cached", "--name-only", "--diff-filter=d"], cwd);
-    return evaluateVisualAuditFiles(staged, cwd);
+    const scope = resolveMergeScope(resolveRepoRoot(cwd));
+    if (!scope.ok) return [`visual-audit: GRDR-HOOK-0001 cannot compare the merge with MERGE_HEAD (${scope.error}).`];
+    return evaluateVisualAuditFiles(filterToMergeScope(staged, scope), cwd);
   }
   if (/\bgh\s+pr\s+create\b/.test(command)) {
-    const base = gitLines(["rev-parse", "--verify", "origin/main"], cwd).length > 0 ? "origin/main" : "main";
+    const base = resolveGitRef(DEFAULT_BASE_REFS, cwd) ?? "main";
     const diff = gitLines(["diff", "--name-only", "--diff-filter=d", `${base}...HEAD`], cwd);
     return evaluateVisualAuditFiles(diff, cwd);
   }

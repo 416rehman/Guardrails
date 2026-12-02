@@ -139,6 +139,20 @@ pub(crate) fn req_str<'a>(
         })
 }
 
+pub(crate) fn req_u8(
+    sections: &SectionMap<'_>,
+    section: &str,
+    key: &str,
+) -> Result<u8, LimitsError> {
+    let (raw, line_no) = lookup(sections, section, key)?;
+    raw.replace('_', "")
+        .parse::<u8>()
+        .map_err(|_| LimitsError::Parse {
+            line: line_no,
+            message: format!("expected u8 for `{}`", full_key(section, key)),
+        })
+}
+
 pub(crate) fn req_u16(
     sections: &SectionMap<'_>,
     section: &str,

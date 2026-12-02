@@ -20,6 +20,7 @@ use crate::{
     ActionAttempt, ActionClass, ArtifactEntry, ArtifactKind, AssuranceRecord, CheckinRefusal,
     ControlPoint, DecisionReceipt, Device, DiscoveredAgent, McpServerEntry, PolicyPack, PolicyRule,
     RuleMatch, SecondaryAction, SessionSummary, TrustedKeyInfo, TurnSummary, Verdict,
+    purposes_from_names,
 };
 
 pub fn parse_ts(raw: &str) -> Result<Timestamp, String> {
@@ -34,6 +35,11 @@ pub fn key_to_proto(k: &TrustedKeyInfo) -> pb::TrustedKeyInfo {
     pb::TrustedKeyInfo {
         key_id: k.key_id.clone(),
         public_key_b64: k.public_key_b64.clone(),
+        purposes: k
+            .purposes
+            .iter()
+            .map(|purpose| purpose.name().to_owned())
+            .collect(),
     }
 }
 
@@ -41,6 +47,7 @@ pub fn proto_to_key(k: pb::TrustedKeyInfo) -> TrustedKeyInfo {
     TrustedKeyInfo {
         key_id: k.key_id,
         public_key_b64: k.public_key_b64,
+        purposes: purposes_from_names(k.purposes.iter().map(String::as_str)),
     }
 }
 

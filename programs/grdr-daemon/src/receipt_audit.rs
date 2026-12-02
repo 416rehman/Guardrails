@@ -18,7 +18,7 @@ use grdr_store_local::checkpoint::{
 };
 use grdr_store_local::daemon_codecs::{encode_grant_json, encode_pack_json, encode_receipt_json};
 use grdr_store_local::spool_io::SpoolLane;
-use grdr_store_local::{PersistedDaemonSnapshot, SNAPSHOT_SCHEMA_VERSION};
+use grdr_store_local::{OperatorPin, PersistedDaemonSnapshot, SNAPSHOT_SCHEMA_VERSION};
 use grdr_wire::messages::{
     BundleLoadFrame, DecideRequestFrame, DecideVerdictFrame, EngineAuthoredRecord,
     EngineResultFrame, WireActionClass, WireControlPoint, WireVerdict,
@@ -53,6 +53,13 @@ pub(crate) fn persist_snapshot(guard: &mut DaemonData) -> Result<(), String> {
         grants: guard.grants.clone(),
         revoked_grant_ids: guard.revoked_grant_ids.iter().cloned().collect(),
         trusted_keys: guard.trusted_keys.clone(),
+        operator_pins: guard
+            .operator_pinned_keys
+            .iter()
+            .map(|key| OperatorPin {
+                key_id: key.key_id.clone(),
+            })
+            .collect(),
         kill_switch: guard.kill_switch.clone(),
         attempts: Vec::new(),
         receipts: guard.recent_receipts.clone(),

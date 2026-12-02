@@ -8,8 +8,8 @@
 //! USERNAME leaves the device (P8). A device with no pinned key refuses every reply.
 
 use grdr_model::{
-    CheckinRefusal, DeviceCheckinRequest, DeviceCheckinResponse, SignatureStatus, TrustedKeyInfo,
-    verify_grant, verify_pack,
+    CheckinRefusal, DeviceCheckinRequest, DeviceCheckinResponse, KeyPurpose, SignatureStatus,
+    SigningKeypairExt as _, TrustedKeyInfo, verify_grant, verify_pack,
 };
 use grdr_store_local::daemon_codecs::encode_checkin_request_json;
 use grdr_wire::WireError;
@@ -23,6 +23,7 @@ use crate::state::{DaemonData, DaemonState, UplinkState};
 
 const MAX_CHECKIN_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const CODE_DAEMON_CHECKIN: &str = "GRDR-DAEM-0002";
+const CODE_DAEMON_CHECKIN_KEY_PURPOSE: &str = "GRDR-DAEM-0009";
 /// Uplink codes for a reply that failed verification or carried an invalid certificate.
 const WORKER_REFUSAL_CODES: [&str; 2] = ["GRDR-UPLINK-0006", "GRDR-UPLINK-0007"];
 
@@ -38,6 +39,17 @@ impl CheckinRejected {
         Self {
             code: CODE_DAEMON_CHECKIN,
             reason: format!("{CODE_DAEMON_CHECKIN}: {detail}"),
+        }
+    }
+
+    fn key_purpose(signer: &str, purpose: KeyPurpose, what: &str, key_id_max_chars: usize) -> Self {
+        let signer: String = signer.chars().take(key_id_max_chars).collect();
+        Self {
+            code: CODE_DAEMON_CHECKIN_KEY_PURPOSE,
+            reason: format!(
+                "{CODE_DAEMON_CHECKIN_KEY_PURPOSE}: check-in {what} is signed by `{signer}`, which is not trusted for {name}; add {name} to the purposes of its --pinned-key",
+                name = purpose.name()
+            ),
         }
     }
 
@@ -148,10 +160,10 @@ pub fn build_checkin_request(data: &DaemonData) -> DeviceCheckinRequest {
         // P8 privacy invariant: never read or transmit USERNAME/USER OS account names.
         user_id: None,
         user_display: None,
-        device_public_key: Some(TrustedKeyInfo {
-            key_id: data.signing_key.key_id().to_string(),
-            public_key_b64: data.signing_key.public_key_b64().to_string(),
-        }),
+        device_public_key: Some(
+            data.signing_key
+                .public_info_for(&KeyPurpose::DEVICE_REPORTED),
+        ),
         last_refusal: data.last_refusal.clone(),
     }
 }
@@ -186,13 +198,71 @@ pub fn apply_verified_checkin(
         &response_cert,
     )
     .map_err(|e| CheckinRejected::wire(&e))?;
-    apply_validated_checkin_response(data, resp, pinned_keys, now)
+    let fleet_key_purposes = pinned_keys
+        .iter()
+        .find(|key| {
+            key.key_id == response_cert.fleet_key_id && key.allows(KeyPurpose::CheckinReply)
+        })
+        .map(|key| key.purposes.clone())
+        .unwrap_or_default();
+    apply_validated_checkin_response(data, resp, pinned_keys, &fleet_key_purposes, now)
+}
+
+/// The keys after a verified reply. The keys the operator pinned stay as they are: a reply neither
+/// changes nor removes them, and it grants no new key `CheckinReply` (rotating that key needs the
+/// fleet key's own signature). A reply key gets the purposes it names, no more than a fleet key can
+/// delegate and no more than the pinned fleet key that vouched for the reply holds itself.
+fn adopted_keys(
+    operator_pinned: &[TrustedKeyInfo],
+    reply: Vec<TrustedKeyInfo>,
+    fleet_key_purposes: &[KeyPurpose],
+) -> Vec<TrustedKeyInfo> {
+    let mut keys: Vec<TrustedKeyInfo> = reply
+        .into_iter()
+        .filter(|key| !operator_pinned.iter().any(|held| held.key_id == key.key_id))
+        .map(|mut key| {
+            key.purposes.retain(|purpose| {
+                *purpose != KeyPurpose::CheckinReply
+                    && purpose.is_fleet_delegable()
+                    && fleet_key_purposes.contains(purpose)
+            });
+            key
+        })
+        .filter(|key| !key.purposes.is_empty())
+        .collect();
+    keys.extend_from_slice(operator_pinned);
+    keys
+}
+
+/// The refusal of a signed artefact of a reply. When its signer is known but not trusted for
+/// `purpose`, the code and the text name the purpose.
+fn signature_refusal(
+    keys: &[TrustedKeyInfo],
+    reply_keys: &[TrustedKeyInfo],
+    signer: Option<&str>,
+    purpose: KeyPurpose,
+    what: &str,
+    key_id_max_chars: usize,
+) -> CheckinRejected {
+    let untrusted_signer = signer.filter(|id| {
+        keys.iter().chain(reply_keys).any(|key| key.key_id == *id)
+            && !keys
+                .iter()
+                .any(|key| key.key_id == *id && key.allows(purpose))
+    });
+    match untrusted_signer {
+        Some(id) => CheckinRejected::key_purpose(id, purpose, what, key_id_max_chars),
+        None => CheckinRejected::local(format!(
+            "check-in {what} failed Ed25519 signature verification"
+        )),
+    }
 }
 
 fn apply_validated_checkin_response(
     data: &mut DaemonData,
     resp: DeviceCheckinResponse,
     pinned_keys: &[TrustedKeyInfo],
+    fleet_key_purposes: &[KeyPurpose],
     now: Timestamp,
 ) -> Result<(), CheckinRejected> {
     if resp.device.id != data.device_id {
@@ -208,34 +278,46 @@ fn apply_validated_checkin_response(
             "check-in server_time regressed below prior verified response",
         ));
     }
-    let max_skew_s = embedded_limits()
-        .map_err(|e| CheckinRejected::local(format!("check-in freshness limit unavailable: {e}")))?
-        .checkin_reply_max_skew_s;
+    let limits = embedded_limits()
+        .map_err(|e| CheckinRejected::local(format!("check-in limits unavailable: {e}")))?;
+    let max_skew_s = limits.checkin_reply_max_skew_s;
+    let key_id_max_chars = usize::try_from(limits.checkin_key_id_max_chars).unwrap_or(0);
     if server_s.abs_diff(now.as_second()) > max_skew_s {
         return Err(CheckinRejected::local(format!(
             "check-in server_time outside {max_skew_s}s freshness window"
         )));
     }
 
-    let verification_keys: &[TrustedKeyInfo] = if resp.trusted_keys.is_empty() {
-        pinned_keys
-    } else {
-        &resp.trusted_keys
-    };
+    let adopted = (!resp.trusted_keys.is_empty()).then(|| {
+        adopted_keys(
+            &data.operator_pinned_keys,
+            resp.trusted_keys.clone(),
+            fleet_key_purposes,
+        )
+    });
+    let verification_keys: &[TrustedKeyInfo] = adopted.as_deref().unwrap_or(pinned_keys);
     for pack in &resp.packs {
         if verify_pack(pack, verification_keys) != SignatureStatus::Verified {
-            return Err(CheckinRejected::local(format!(
-                "check-in policy pack `{}` failed Ed25519 signature verification",
-                pack.id
-            )));
+            return Err(signature_refusal(
+                verification_keys,
+                &resp.trusted_keys,
+                pack.key_id.as_deref(),
+                KeyPurpose::PolicyBundle,
+                &format!("policy pack `{}`", pack.id),
+                key_id_max_chars,
+            ));
         }
     }
     for grant in &resp.grants {
         if verify_grant(grant, verification_keys) != SignatureStatus::Verified {
-            return Err(CheckinRejected::local(format!(
-                "check-in grant `{}` failed Ed25519 signature verification",
-                grant.grant_id
-            )));
+            return Err(signature_refusal(
+                verification_keys,
+                &resp.trusted_keys,
+                grant.key_id.as_deref(),
+                KeyPurpose::Grant,
+                &format!("grant `{}`", grant.grant_id),
+                key_id_max_chars,
+            ));
         }
         if grant.device_id != "*" && grant.device_id != data.device_id {
             return Err(CheckinRejected::local(format!(
@@ -252,8 +334,8 @@ fn apply_validated_checkin_response(
     }
 
     data.last_checkin_server_s = Some(server_s);
-    if !resp.trusted_keys.is_empty() {
-        data.trusted_keys = resp.trusted_keys;
+    if let Some(adopted) = adopted {
+        data.trusted_keys = adopted;
     }
     if !resp.packs.is_empty() {
         data.packs = resp.packs;
@@ -268,13 +350,115 @@ mod tests {
     use super::*;
     use crate::state::DaemonState;
     use grdr_crypto::SigningKeypair;
-    use grdr_model::{
-        Device, Grant, InstallProfile, KillScope, KillSwitchState, PolicyPack,
-        SigningKeypairExt as _,
-    };
+    use grdr_model::{Device, Grant, InstallProfile, KillScope, KillSwitchState, PolicyPack};
     use grdr_wire::checkin_reply::{checkin_reply_to_proto, sign_checkin_reply};
 
     const NOW_S: i64 = 1_760_000_000;
+
+    fn key(id: &str, purposes: &[KeyPurpose]) -> TrustedKeyInfo {
+        TrustedKeyInfo::new(id, format!("{id}-material"), purposes)
+    }
+
+    fn purposes_of(keys: &[TrustedKeyInfo], id: &str) -> Vec<KeyPurpose> {
+        keys.iter()
+            .filter(|key| key.key_id == id)
+            .flat_map(|key| key.purposes.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_reply_delegates_only_what_a_fleet_key_can_and_the_pinned_fleet_key_holds() {
+        let everything = [
+            KeyPurpose::PolicyBundle,
+            KeyPurpose::Grant,
+            KeyPurpose::Receipt,
+            KeyPurpose::OrgIntel,
+            KeyPurpose::Envelope,
+            KeyPurpose::Evidence,
+            KeyPurpose::ModelPack,
+            KeyPurpose::KernelObject,
+        ];
+        let fleet = [
+            KeyPurpose::CheckinReply,
+            KeyPurpose::Grant,
+            KeyPurpose::PolicyBundle,
+            KeyPurpose::Envelope,
+        ];
+        let adopted = adopted_keys(&[], vec![key("signer", &everything)], &fleet);
+        assert_eq!(
+            purposes_of(&adopted, "signer"),
+            [KeyPurpose::PolicyBundle, KeyPurpose::Grant],
+            "the ceiling is the delegable purposes the pinned fleet key holds"
+        );
+
+        let kernel_only = adopted_keys(
+            &[],
+            vec![key("release", &[KeyPurpose::KernelObject])],
+            &KeyPurpose::ALL,
+        );
+        assert!(kernel_only.is_empty(), "no purpose left, no key");
+
+        let local_only = adopted_keys(
+            &[],
+            vec![key(
+                "local",
+                &[
+                    KeyPurpose::Envelope,
+                    KeyPurpose::Evidence,
+                    KeyPurpose::ModelPack,
+                ],
+            )],
+            &KeyPurpose::ALL,
+        );
+        assert!(local_only.is_empty(), "a reply never grants local purposes");
+    }
+
+    #[test]
+    fn the_keys_the_operator_pins_now_survive_a_reply_and_no_other_key_does() {
+        let pinned = key("org-intel-key", &[KeyPurpose::OrgIntel]);
+        let release = key("release", &[KeyPurpose::KernelObject]);
+        let adopted = adopted_keys(
+            &[pinned.clone(), release.clone()],
+            vec![
+                key("org-intel-key", &[KeyPurpose::Evidence]),
+                key("release", &[KeyPurpose::Grant]),
+                key("new-signer", &[KeyPurpose::Grant, KeyPurpose::CheckinReply]),
+            ],
+            &KeyPurpose::fleet_delegable(),
+        );
+        for held in [&pinned, &release] {
+            assert!(
+                adopted.contains(held),
+                "{} was changed or dropped",
+                held.key_id
+            );
+        }
+        assert_eq!(
+            purposes_of(&adopted, "new-signer"),
+            [KeyPurpose::Grant],
+            "a reply grants no new key the check-in purpose"
+        );
+        assert_eq!(adopted.len(), 3);
+
+        let revoked = key("fleet-old", &[KeyPurpose::CheckinReply]);
+        let after_unpinning = adopted_keys(&[release], Vec::new(), &KeyPurpose::fleet_delegable());
+        assert!(!after_unpinning.contains(&revoked));
+        assert_eq!(after_unpinning.len(), 1, "only the current pins remain");
+    }
+
+    #[test]
+    fn a_long_signer_id_is_cut_in_the_refusal_text() {
+        let cap = usize::try_from(embedded_limits().expect("limits").checkin_key_id_max_chars)
+            .expect("cap fits");
+        let refused = CheckinRejected::key_purpose(
+            &"k".repeat(cap.saturating_mul(8)),
+            KeyPurpose::Grant,
+            "grant `g`",
+            cap,
+        );
+        assert!(refused.reason.contains(&format!("`{}`", "k".repeat(cap))));
+        assert!(!refused.reason.contains(&"k".repeat(cap.saturating_add(1))));
+    }
 
     struct Chain {
         fleet: SigningKeypair,
@@ -443,6 +627,102 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    fn signed_reply_with_fleet_artefacts(
+        guard: &DaemonData,
+        chain: &Chain,
+        now: Timestamp,
+        with_grant: bool,
+        carries_keys: bool,
+    ) -> (Vec<u8>, String) {
+        let mut resp = reply_for(guard, now);
+        if carries_keys {
+            resp.trusted_keys = vec![chain.fleet.public_info_for(&KeyPurpose::fleet_delegable())];
+        }
+        if with_grant {
+            resp.grants = vec![signed_grant(&chain.fleet, &guard.device_id, now)];
+        } else {
+            resp.packs = vec![signed_pack(&chain.fleet)];
+        }
+        let bytes = reply_json(&resp);
+        let sig = chain.sign(&bytes);
+        (bytes, sig)
+    }
+
+    #[test]
+    fn a_fleet_key_pinned_for_check_in_replies_alone_is_refused_with_the_purpose_it_lacks() {
+        let (state, base) = private_state("narrow");
+        let mut guard = state.inner.lock().expect("lock");
+        let now = Timestamp::from_second(NOW_S).expect("ts");
+        let chain = Chain::new(now);
+        let narrow = [chain.fleet.public_info_for(&[KeyPurpose::CheckinReply])];
+        guard.operator_pinned_keys = narrow.to_vec();
+        let cases = [
+            (false, false, "policy-bundle"),
+            (true, false, "grant"),
+            (false, true, "policy-bundle"),
+            (true, true, "grant"),
+        ];
+        for (with_grant, carries_keys, missing) in cases {
+            let (bytes, sig) =
+                signed_reply_with_fleet_artefacts(&guard, &chain, now, with_grant, carries_keys);
+            let refused =
+                apply_verified_checkin(&mut guard, &bytes, &narrow, &sig, &chain.cert_b64, now)
+                    .expect_err("a narrow pin refuses signed artefacts");
+            assert_eq!(refused.code, "GRDR-DAEM-0009");
+            assert!(
+                refused.reason.starts_with("GRDR-DAEM-0009:"),
+                "{}",
+                refused.reason
+            );
+            assert!(
+                refused
+                    .reason
+                    .contains(&format!("not trusted for {missing}")),
+                "{}",
+                refused.reason
+            );
+            assert!(
+                refused
+                    .reason
+                    .contains(&format!("add {missing} to the purposes")),
+                "the hint names the missing purpose: {}",
+                refused.reason
+            );
+            assert!(
+                !refused.reason.contains("receipt"),
+                "and only that purpose: {}",
+                refused.reason
+            );
+        }
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_fleet_key_pinned_for_everything_it_signs_is_accepted() {
+        let (state, base) = private_state("full");
+        let mut guard = state.inner.lock().expect("lock");
+        let now = Timestamp::from_second(NOW_S).expect("ts");
+        let chain = Chain::new(now);
+        let full = [chain.fleet.public_info_for(&KeyPurpose::fleet_delegable())];
+        guard.trusted_keys = full.to_vec();
+        guard.operator_pinned_keys = full.to_vec();
+        for (with_grant, carries_keys) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let (bytes, sig) =
+                signed_reply_with_fleet_artefacts(&guard, &chain, now, with_grant, carries_keys);
+            apply_verified_checkin(&mut guard, &bytes, &full, &sig, &chain.cert_b64, now)
+                .expect("a full pin accepts signed artefacts");
+            assert_eq!(
+                guard.trusted_keys, full,
+                "the reply left the pinned key as it was"
+            );
+        }
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn checkin_verifies_raw_bytes_device_id_and_freshness_and_omits_username() {
         let (state, base) = private_state("unit");
@@ -519,7 +799,11 @@ mod tests {
 
     fn pinned_state(label: &str, chain: &Chain) -> (DaemonState, std::path::PathBuf) {
         let (state, base) = private_state(label);
-        state.inner.lock().expect("lock").trusted_keys = chain.pinned();
+        {
+            let mut guard = state.inner.lock().expect("lock");
+            guard.trusted_keys = chain.pinned();
+            crate::pinned_keys::apply_pins(&mut guard, Vec::new());
+        }
         (state, base)
     }
 
@@ -586,6 +870,7 @@ mod tests {
         let reopened =
             DaemonState::initialize(base.join("data"), base.join("state"), InstallProfile::User)
                 .expect("reopen daemon state");
+        crate::pinned_keys::apply_pins(&mut reopened.inner.lock().expect("lock"), Vec::new());
         assert_eq!(
             reopened.inner.lock().expect("lock").last_checkin_server_s,
             Some(now.as_second())

@@ -29,6 +29,8 @@ hook_macos_p99 = 50
 hook_windows_p50 = 25
 hook_windows_p99 = 100
 shim_hang_max = 2000
+# Time reserved between the provider cutoff, the hook watchdog, and the shim ceiling.
+watchdog_margin = 50
 policy_1000_p99 = 1
 fastpath_cached_us = 100
 fastpath_uncached_us = 1000
@@ -99,6 +101,7 @@ fleet_response_key_hours = 24
 fleet_response_signature_ttl_s = 300
 fleet_response_signature_max_ttl_s = 900
 checkin_reply_max_skew_s = 300
+checkin_key_id_max_chars = 64
 
 [retry.uplink_reconnect]
 max_attempts = 16
@@ -204,6 +207,47 @@ rto_relational_minutes = 5
 rto_events_hours = 4
 rollback_circuit_breaker_pct = 15
 
+[server.rest]
+rate_limit_default_per_min = 120
+rate_limit_window_secs = 60
+rate_limit_burst = 30
+rate_limit_buckets = 4096
+page_size_default = 50
+page_size_max = 1000
+shed_bulk_percent = 70
+shed_standard_percent = 90
+max_body_bytes = 1048576
+max_batch_events = 1000
+webhook_timeout_ms = 5000
+webhook_endpoints_per_tenant = 100
+change_feed_entries = 10000
+change_feed_page_default = 50
+change_feed_page_max = 200
+mcp_error_body_max_bytes = 16384
+json_max_depth = 16
+json_max_collection_items = 4096
+replay_default_days = 7
+mcp_policy_ops_max = 32
+mcp_replace_packs_max = 8
+mcp_pack_rules_max = 256
+mcp_matcher_items_max = 256
+mcp_read_page_max = 50
+mcp_hunt_match_max = 20
+idempotency_ttl_secs = 86400
+idempotency_in_flight_secs = 120
+edit_anyway_ttl_secs = 900
+step_up_challenge_secs = 120
+idempotency_entries_per_tenant = 10000
+policy_changes_per_tenant = 1000
+cancelled_operations_per_tenant = 1000
+managed_resources_per_collection = 10000
+mcp_proposals_per_tenant = 1000
+
+[server.mcp]
+read_limit_per_min = 60
+propose_limit_per_hour = 10
+propose_window_secs = 3600
+
 [server.outbox]
 max_destinations_file_bytes = 262144
 secret_recheck_secs = 30
@@ -225,6 +269,12 @@ cri_field_max_bytes = 512
 cri_annotations_max = 128
 trampoline_cap = 36
 trampoline_slots_enforce = 10
+
+[endpoint.macos_sensor]
+max_queued_events = 8192
+max_callback_batch = 4096
+fsevents_latency_ms = 50
+max_pending_handoff_paths = 256
 
 [endpoint.windows_sensor]
 etw_buffer_size_kb = 64
@@ -282,6 +332,9 @@ stream_channel_frames = 8
 max_tunnels = 256
 max_tunnels_per_session = 32
 
+[cli]
+lineage_query_timeout_ms = 5000
+
 [broker]
 max_worker_threads = 8
 
@@ -292,3 +345,15 @@ min_calls = 20
 error_rate_bp = 500
 cooldown_ms = 60000
 max_outcomes = 4096
+
+# Every outgoing delivery (SIEM exports, chat, paging, webhooks, mail). Organisations may
+# override the timeouts within min_timeout_ms..=max_timeout_ms and allow internal ranges.
+[egress.delivery]
+request_timeout_ms = 10000
+smtp_timeout_ms = 10000
+min_timeout_ms = 1000
+max_timeout_ms = 120000
+max_response_bytes = 16777216
+max_allowed_internal_ranges = 64
+min_allowed_range_prefix_v4 = 8
+min_allowed_range_prefix_v6 = 7

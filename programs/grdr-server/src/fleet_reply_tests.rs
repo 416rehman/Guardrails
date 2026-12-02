@@ -567,6 +567,15 @@ fn grant_for(device_id: &str, id: &str, fleet: &Fleet) -> Grant {
 }
 
 fn unbound_checkin(fleet: &Fleet, device_id: &str, refusal: Option<CheckinRefusal>) -> Reply {
+    unbound_checkin_with_key(fleet, device_id, refusal, None)
+}
+
+fn unbound_checkin_with_key(
+    fleet: &Fleet,
+    device_id: &str,
+    refusal: Option<CheckinRefusal>,
+    device_public_key: Option<grdr_model::TrustedKeyInfo>,
+) -> Reply {
     let body = serde_json::to_vec(&DeviceCheckinRequest {
         device_id: Some(device_id.to_owned()),
         hostname: format!("host-{device_id}"),
@@ -580,7 +589,7 @@ fn unbound_checkin(fleet: &Fleet, device_id: &str, refusal: Option<CheckinRefusa
         artifacts: Vec::new(),
         user_id: None,
         user_display: None,
-        device_public_key: None,
+        device_public_key,
         last_refusal: refusal,
     })
     .expect("request json");
@@ -761,4 +770,29 @@ fn a_check_in_trims_the_audit_log_to_its_retention_bound() {
         after <= 500,
         "audit log holds {after} entries after a check-in"
     );
+}
+
+#[test]
+fn a_device_key_is_stored_with_the_purposes_the_server_gives_it() {
+    let fleet = Fleet::start();
+    let claimed = grdr_model::TrustedKeyInfo::new(
+        "dev-k-key",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        &grdr_model::KeyPurpose::ALL,
+    );
+    assert_eq!(
+        unbound_checkin_with_key(&fleet, "dev-k", None, Some(claimed)).status,
+        StatusCode::OK
+    );
+    let stored = fleet.runtime.block_on(async {
+        let guard = fleet.state.inner.read().await;
+        guard
+            .devices
+            .iter()
+            .find(|device| device.id == "dev-k")
+            .and_then(|device| device.public_key.clone())
+    });
+    let stored = stored.expect("the device key is stored");
+    assert_eq!(stored.key_id, "dev-k-key");
+    assert_eq!(stored.purposes, grdr_model::KeyPurpose::DEVICE_REPORTED);
 }

@@ -166,9 +166,12 @@ pub(crate) fn anchor_to_trusted_keys(anchor: &FleetTrustAnchor) -> Vec<TrustedKe
     anchor
         .fleet_public_keys
         .iter()
-        .map(|(k, v)| TrustedKeyInfo {
-            key_id: k.clone(),
-            public_key_b64: v.clone(),
+        .map(|(k, v)| {
+            TrustedKeyInfo::new(
+                k.clone(),
+                v.clone(),
+                &[grdr_model::KeyPurpose::CheckinReply],
+            )
         })
         .collect()
 }

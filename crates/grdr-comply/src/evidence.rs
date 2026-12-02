@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use grdr_crypto::{SigningKeypair, verify_bytes};
-use grdr_model::{SignatureStatus, TrustedKeyInfo};
+use grdr_model::{KeyPurpose, SignatureStatus, TrustedKeyInfo};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -277,7 +277,10 @@ pub fn verify_evidence_item(item: &EvidenceItem, keys: &[TrustedKeyInfo]) -> Sig
     let (Some(kid), Some(sig)) = (item.key_id.as_deref(), item.signature.as_deref()) else {
         return SignatureStatus::Unsigned;
     };
-    let Some(trusted) = keys.iter().find(|k| k.key_id == kid) else {
+    let Some(trusted) = keys
+        .iter()
+        .find(|k| k.key_id == kid && k.allows(KeyPurpose::Evidence))
+    else {
         return SignatureStatus::Invalid;
     };
     let Ok(payload) = canonical_evidence_bytes(item) else {
