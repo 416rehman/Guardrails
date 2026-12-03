@@ -456,21 +456,23 @@ mod tests {
     }
 
     #[test]
-    fn reads_flags_from_compressed_proc_config() -> std::io::Result<()> {
+    fn reads_flags_from_compressed_proc_config() {
         use std::io::Write;
 
         let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        gzip.write_all(b"CONFIG_BPF_KPROBE_OVERRIDE=y\n# CONFIG_FPROBE is not set\n")?;
+        gzip.write_all(b"CONFIG_BPF_KPROBE_OVERRIDE=y\n# CONFIG_FPROBE is not set\n")
+            .expect("write kernel config fixture");
         let mut sys = SyntheticSysProbe::default();
-        sys.raw_files
-            .insert("/proc/config.gz".into(), gzip.finish()?);
+        sys.raw_files.insert(
+            "/proc/config.gz".into(),
+            gzip.finish().expect("finish kernel config fixture"),
+        );
 
         assert_eq!(
             find_kernel_config_flag(&sys, "CONFIG_BPF_KPROBE_OVERRIDE"),
             Some(true)
         );
         assert_eq!(find_kernel_config_flag(&sys, "CONFIG_FPROBE"), Some(false));
-        Ok(())
     }
 
     #[test]
