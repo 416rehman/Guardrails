@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use grdr_crypto::load_or_create_keypair;
-use grdr_model::{Grant, InstallProfile, PolicyPack};
+use grdr_model::{InstallProfile, PolicyPack};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_store_local::LocalStore;
 use grdr_store_local::checkpoint::load_and_verify_checkpoint_checked;
@@ -24,15 +24,14 @@ use jiff::Timestamp;
 
 use crate::brand::platform_hostname;
 use crate::catalogue_guard::discover_installed_agents;
+use crate::decision_outcome::resolve_outcome;
 use crate::dir_guard::{default_principal, derive_device_id, ensure_dir_secure};
 use crate::floor_compiler::CompiledFloorCache;
-use crate::grant_ops::{
-    apply_local_kill_switch, consume_grant, revoke_grant_entry, validate_and_insert_grant,
-};
+use crate::grant_ops::{consume_grant, eligible_grant_ids};
 use crate::ladder_codec::{load_ladder_state, load_prior_floor_rules};
 use crate::receipt_audit::{
     build_bundle_frame, kill_switch_block_reason, now_wall_checked, persist_snapshot,
-    record_decision_audit, resolve_outcome,
+    record_decision_audit,
 };
 use crate::sensor_ingest::SensorIngestLimiter;
 pub use crate::types::{
@@ -130,10 +129,6 @@ impl DaemonState {
             &signing_key,
         )
         .map_err(|e| e.to_string())?;
-        let receipt_owners = recent_receipts
-            .iter()
-            .map(|r| (r.receipt_id.clone(), default_principal()))
-            .collect();
 
         // Startup integrity check: refuses a rolled-back or tampered snapshot before serving.
         crate::engine_snapshot::load_encrypted_engine_snapshot(
@@ -146,7 +141,13 @@ impl DaemonState {
         let discovery = discover_installed_agents(&hostname, profile, now_ts);
         let operator_pinned_keys =
             crate::pinned_keys::restored_pins(&trusted_keys, &persisted_pins);
-        let data = DaemonData {
+        let approvers = crate::approver_roster::load(profile, &device_id)?;
+        let grant_signer = if approvers.is_empty() {
+            crate::grant_signer::LocalGrantSigner::default()
+        } else {
+            crate::grant_signer::LocalGrantSigner::open()?
+        };
+        let mut data = DaemonData {
             device_id,
             hostname,
             install_profile: profile,
@@ -159,6 +160,10 @@ impl DaemonState {
             discovery,
             packs,
             grants,
+            approvers,
+            grant_signer,
+            local_grant_owners: Default::default(),
+            pending_approvals: Vec::new(),
             revoked_grant_ids,
             forced_deny_rule_ids,
             prior_floor_rules: floor.doc.rules.clone(),
@@ -178,12 +183,17 @@ impl DaemonState {
             epoch,
             receipts_total: u64::try_from(recent_receipts.len()).unwrap_or(0),
             recent_receipts,
-            receipt_owners,
+            receipt_owners: Vec::new(),
             last_recorder_head_seq,
             persistence_errors: 0,
             sensors: Vec::new(),
             recorded_sensor_gaps: Vec::new(),
         };
+        let grants = std::mem::take(&mut data.grants);
+        data.grants = grants
+            .into_iter()
+            .filter(|grant| crate::grant_ops::valid_server_grant(&data, grant))
+            .collect();
         Ok(Self {
             inner: Arc::new(Mutex::new(data)),
             engine: Arc::new(Mutex::new(ChildSlot::empty())),
@@ -214,11 +224,18 @@ impl DaemonState {
     }
 
     pub fn push_bundle_to_engine_slot(&self, bundle: BundleLoadFrame) -> Result<(), String> {
+        let mut slot = self
+            .engine
+            .lock()
+            .map_err(|_| "engine slot lock poisoned".to_string())?;
         let (data_dir, state_dir, signing_key, device_id, epoch) = {
             let guard = self
                 .inner
                 .lock()
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
+            if guard.epoch != bundle.epoch {
+                return Ok(());
+            }
             (
                 guard.data_dir.clone(),
                 guard.state_dir.clone(),
@@ -227,10 +244,6 @@ impl DaemonState {
                 guard.epoch,
             )
         };
-        let mut slot = self
-            .engine
-            .lock()
-            .map_err(|_| "engine slot lock poisoned".to_string())?;
         match slot.child.as_mut() {
             Some(child) => {
                 child.send_bundle(bundle).map_err(|e| e.to_string())?;
@@ -281,7 +294,7 @@ impl DaemonState {
         } else {
             req.request_id.clone()
         };
-        let (epoch, device_id, pre_kill_reason) = {
+        let (epoch, device_id, pre_kill_reason, eligible_grants) = {
             let guard = self
                 .inner
                 .lock()
@@ -292,7 +305,12 @@ impl DaemonState {
                 &guard.device_id,
                 now,
             );
-            (guard.epoch, guard.device_id.clone(), ks)
+            (
+                guard.epoch,
+                guard.device_id.clone(),
+                ks,
+                eligible_grant_ids(&guard, req, origin, caller),
+            )
         };
 
         let engine_outcome = if pre_kill_reason.is_some() {
@@ -313,6 +331,7 @@ impl DaemonState {
                 epoch,
                 tool_name: req.tool_name.clone(),
                 device_id,
+                eligible_grant_ids: eligible_grants,
             };
             forward_to_engine_slot(&self.engine, fwd)
         };
@@ -323,25 +342,46 @@ impl DaemonState {
                 .inner
                 .lock()
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
+            if guard.epoch != epoch
+                || engine_outcome
+                    .as_ref()
+                    .is_ok_and(|result| result.epoch != epoch)
+            {
+                return Err("GRDR-DAEM-0002: policy changed during evaluation".to_owned());
+            }
+            let decision_time = now_wall_checked()?;
             let live_ks = kill_switch_block_reason(
                 &guard.kill_switch,
                 &req.session_id,
                 &guard.device_id,
-                now,
+                decision_time,
             )
             .or(pre_kill_reason);
-            let out = resolve_outcome(&mut guard, req, live_ks, engine_outcome, now, origin);
-            if origin != DecisionOrigin::ExternalSensor
-                && let Some(gid) = out.consumed_grant_id.clone()
-            {
+            let out = resolve_outcome(
+                &mut guard,
+                req,
+                live_ks,
+                engine_outcome,
+                decision_time,
+                origin,
+                caller,
+            );
+            let mut consumed = false;
+            for gid in &out.consumed_grant_ids {
                 let g = &mut *guard;
-                if consume_grant(&mut g.grants, &mut g.revoked_grant_ids, &gid) {
-                    persist_snapshot(&mut guard)?;
-                    updated_bundle = Some(build_bundle_frame(&guard)?);
+                if consume_grant(&mut g.grants, &mut g.revoked_grant_ids, gid) {
+                    if g.revoked_grant_ids.contains(gid) {
+                        g.local_grant_owners.remove(gid);
+                    }
+                    consumed = true;
                 }
             }
+            if consumed {
+                persist_snapshot(&mut guard)?;
+                updated_bundle = Some(build_bundle_frame(&guard)?);
+            }
             let principal = caller.cloned().unwrap_or_else(default_principal);
-            record_decision_audit(&mut guard, &attempt_id, req, out, now, principal)?
+            record_decision_audit(&mut guard, &attempt_id, req, out, decision_time, principal)?
         };
         if let Some(bundle) = updated_bundle {
             self.push_bundle_to_engine_slot(bundle)?;
@@ -370,8 +410,9 @@ impl DaemonState {
         .map_err(|e| e.to_string())?;
         guard.prior_floor_rules = next_floor.doc.rules.clone();
         guard.floor = next_floor;
+        let bundle = build_bundle_frame(guard)?;
         persist_snapshot(guard)?;
-        build_bundle_frame(guard)
+        Ok(bundle)
     }
 
     pub fn recompile_floor(&self, packs: Option<Vec<PolicyPack>>) -> Result<(), String> {
@@ -383,44 +424,6 @@ impl DaemonState {
             if let Some(next_packs) = packs {
                 guard.packs = next_packs;
             }
-            self.prepare_engine_bundle_from_data(&mut guard)?
-        };
-        self.push_bundle_to_engine_slot(bundle)
-    }
-
-    pub fn set_kill_switch(&self, active: bool, reason: &str) -> Result<(), String> {
-        let now = now_wall_checked()?;
-        let bundle = {
-            let mut guard = self
-                .inner
-                .lock()
-                .map_err(|_| "daemon state lock poisoned".to_string())?;
-            apply_local_kill_switch(&mut guard, active, reason, now)?;
-            self.prepare_engine_bundle_from_data(&mut guard)?
-        };
-        self.push_bundle_to_engine_slot(bundle)
-    }
-
-    pub fn issue_grant(&self, grant: Grant) -> Result<(), String> {
-        let now = now_wall_checked()?;
-        let bundle = {
-            let mut guard = self
-                .inner
-                .lock()
-                .map_err(|_| "daemon state lock poisoned".to_string())?;
-            validate_and_insert_grant(&mut guard, grant, now)?;
-            self.prepare_engine_bundle_from_data(&mut guard)?
-        };
-        self.push_bundle_to_engine_slot(bundle)
-    }
-
-    pub fn revoke_grant(&self, grant_id: &str) -> Result<(), String> {
-        let bundle = {
-            let mut guard = self
-                .inner
-                .lock()
-                .map_err(|_| "daemon state lock poisoned".to_string())?;
-            revoke_grant_entry(&mut guard, grant_id)?;
             self.prepare_engine_bundle_from_data(&mut guard)?
         };
         self.push_bundle_to_engine_slot(bundle)
@@ -445,14 +448,19 @@ impl DaemonState {
             })
     }
 
-    pub fn set_rule_mode(&self, rule_id: &str, next_mode: grdr_model::Mode) -> Result<(), String> {
+    pub fn set_rule_mode(
+        &self,
+        rule_id: &str,
+        next_mode: grdr_model::Mode,
+        caller: Option<&CallerPrincipal>,
+    ) -> Result<(), String> {
         let now = now_wall_checked()?;
         let bundle = {
             let mut guard = self
                 .inner
                 .lock()
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
-            crate::rule_ops::apply_rule_mode_mutation(&mut guard, rule_id, next_mode, now)?;
+            crate::rule_ops::apply_rule_mode_mutation(&mut guard, rule_id, next_mode, now, caller)?;
             self.prepare_engine_bundle_from_data(&mut guard)?
         };
         self.push_bundle_to_engine_slot(bundle)

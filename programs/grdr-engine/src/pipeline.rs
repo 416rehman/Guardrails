@@ -81,6 +81,7 @@ impl StatelessEngine {
             "epoch-1".to_owned(),
             initial_packs,
             install_profile,
+            ApprovalGrade::G0,
         )?;
         let policy = Engine::load(bundle.clone(), snapshot_key, now_wall)
             .map_err(|err| EngineError::InvalidBundle(format!("initial policy load: {err}")))?;
@@ -139,10 +140,16 @@ impl StatelessEngine {
 
         let limits = embedded_limits().map_err(|err| EngineError::IpcFrame(err.to_string()))?;
         let max_blob_bytes = limits.max_pack_bundle_bytes.min(limits.max_frame_bytes);
-        let restore_bundle = if env.pack_blobs.is_empty() {
+        let recorded_grade = env.snapshot.as_ref().map(|snap| snap.device_max_grade);
+        let use_initial_bundle = env.pack_blobs.is_empty()
+            && env
+                .snapshot
+                .as_ref()
+                .is_none_or(|snap| snap.policy.bundle_hash == self.bundle.bundle_hash());
+        let restore_bundle = if use_initial_bundle {
             self.bundle.clone()
         } else {
-            let next_packs = decode_and_verify_packs(
+            let packs = decode_and_verify_packs(
                 &env.pack_blobs,
                 max_blob_bytes,
                 &self.trusted_keys,
@@ -151,11 +158,11 @@ impl StatelessEngine {
             build_verified_bundle(
                 "daemon-bundle".to_owned(),
                 format!("epoch-{}", self.epoch),
-                next_packs,
+                packs,
                 self.install_profile,
+                recorded_grade.unwrap_or(ApprovalGrade::G0),
             )?
         };
-
         if let Some(persisted) = env.snapshot {
             let restored =
                 Engine::restore(restore_bundle.clone(), persisted.policy, &key, now_wall).map_err(
@@ -221,6 +228,8 @@ impl StatelessEngine {
             format!("epoch-{}", bundle.epoch),
             next_packs,
             self.install_profile,
+            grdr_model::proto_conv::proto_to_approval_grade(bundle.device_max_grade)
+                .unwrap_or(ApprovalGrade::G0),
         )?;
         let mut entropy = CryptoEntropy;
 
@@ -305,6 +314,7 @@ impl StatelessEngine {
         let bytes = crate::codec::encode_persisted_snapshot_bytes(
             &snap,
             self.detector.snapshot_state(),
+            self.bundle.device_max_grade(),
             MAX_SNAPSHOT_AUTHORED_BYTES,
         )?;
         self.last_snapshot_seq = snap.session_state_seq;
@@ -350,6 +360,7 @@ impl StatelessEngine {
             os_name: std::env::consts::OS.to_owned(),
             attribution_grade: ApprovalGrade::G2,
             min_attribution_grade: ApprovalGrade::G1,
+            eligible_grant_ids: Some(fwd.eligible_grant_ids.iter().cloned().collect()),
             ..RequestBuildOptions::default()
         };
 
@@ -366,12 +377,13 @@ impl StatelessEngine {
             )
             .map_err(|err| EngineError::ProtocolError(format!("policy step failed: {err}")))?;
 
-        let (mut unsigned_receipt, obligations) = match output {
+        let (mut unsigned_receipt, obligations, consumed_grant_ids) = match output {
             EngineOutput::Evaluated {
                 receipt,
                 obligations,
+                consumed_grant_ids,
                 ..
-            } => (*receipt, obligations),
+            } => (*receipt, obligations, consumed_grant_ids),
             other => {
                 return Err(EngineError::ProtocolError(format!(
                     "unexpected engine output variant: {other:?}"
@@ -434,6 +446,7 @@ impl StatelessEngine {
             &mut self.pending_compiled_down,
             &snap,
             self.detector.snapshot_state(),
+            self.bundle.device_max_grade(),
             &mut self.last_snapshot_seq,
             MAX_SNAPSHOT_AUTHORED_BYTES,
             &mut authored_records,
@@ -460,7 +473,12 @@ impl StatelessEngine {
             obligations: obligation_texts,
             authored_records,
             session_step,
-            consumed_grant_id: unsigned_receipt.grant_id.unwrap_or_default(),
+            consumed_grant_ids: if unsigned_receipt.verdict == Verdict::Allow {
+                consumed_grant_ids
+            } else {
+                Vec::new()
+            },
+            epoch: self.epoch,
         })
     }
 
@@ -575,6 +593,7 @@ mod tests {
             grant_blobs: Vec::new(),
             kill_switch_active: false,
             kill_switch_reason: String::new(),
+            device_max_grade: 0,
         };
         engine.apply_bundle(&b1, now).expect("apply v1");
         let snap1_bytes = engine.export_persisted_snapshot_json().expect("export v1");
@@ -620,6 +639,7 @@ mod tests {
             grant_blobs: Vec::new(),
             kill_switch_active: false,
             kill_switch_reason: String::new(),
+            device_max_grade: 0,
         };
         engine.apply_bundle(&b2, now).expect("apply v2");
         let snap2_bytes = engine.export_persisted_snapshot_json().expect("export v2");

@@ -74,12 +74,7 @@ key_purposes! {
 
 impl KeyPurpose {
     /// What the device's own key signs, and so what the daemon and the engine trust it for.
-    pub const DEVICE_SIGNED: [Self; 4] = [
-        Self::PolicyBundle,
-        Self::Grant,
-        Self::Receipt,
-        Self::Envelope,
-    ];
+    pub const DEVICE_SIGNED: [Self; 3] = [Self::PolicyBundle, Self::Receipt, Self::Envelope];
 
     /// What a server or a peer trusts a device key for: what the device sends to others.
     pub const DEVICE_REPORTED: [Self; 2] = [Self::Receipt, Self::Envelope];

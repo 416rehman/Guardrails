@@ -74,6 +74,7 @@ pub enum EngineInput {
 pub enum EngineOutput {
     Evaluated {
         receipt: Box<DecisionReceipt>,
+        consumed_grant_ids: Vec<String>,
         executed_verb: ExecutedVerb,
         obligations: Vec<Obligation>,
         retry_token: Option<String>,

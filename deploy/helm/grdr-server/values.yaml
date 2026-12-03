@@ -147,6 +147,7 @@ secrets:
   bootstrapExistingSecret: ""
   tlsExistingSecret: ""
   privateCAConfigMap: ""
+  outboxExistingSecret: ""
 
 podDisruptionBudget:
   enabled: true

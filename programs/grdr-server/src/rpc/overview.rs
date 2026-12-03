@@ -33,7 +33,8 @@ use crate::rpc::{revision_for, run_rpc, run_rpc_ctx};
 use crate::store::AppState;
 
 pub async fn get_health(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    let outbox_mode = state.outbox_mode().status();
+    let mut response = run_rpc(
         "/grdr.api.overview.v1alpha1.OverviewService/GetHealth",
         state,
         request,
@@ -47,7 +48,12 @@ pub async fn get_health(State(state): State<AppState>, request: Request<Body>) -
             Ok((health_to_proto(&health), None))
         },
     )
-    .await
+    .await;
+    response.headers_mut().insert(
+        "grdr-outbox-mode",
+        axum::http::HeaderValue::from_static(outbox_mode),
+    );
+    response
 }
 
 pub async fn get_overview(State(state): State<AppState>, request: Request<Body>) -> Response {

@@ -19,6 +19,7 @@ pub use probe::Admission;
 pub struct OutboxLimits {
     pub max_items: usize,
     pub max_cursors: usize,
+    pub dedup_ttl_ms: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -76,6 +77,7 @@ pub struct ExportEnvelope {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum OutboxItemState {
     Queued,
+    Superseded,
     Delivered {
         delivered_at: Timestamp,
     },
@@ -90,6 +92,7 @@ pub struct OutboxItem {
     pub item_id: String,
     pub destination_id: String,
     pub envelope: ExportEnvelope,
+    pub sequence: u64,
     pub state: OutboxItemState,
 }
 
@@ -98,6 +101,7 @@ pub struct ExportCursor {
     pub destination_id: String,
     pub stream: ExportStream,
     pub last_acked_revision: u64,
+    pub last_acked_sequence: u64,
     pub last_dedup_key: String,
     pub updated_at: Timestamp,
 }
@@ -109,8 +113,17 @@ pub struct OutboxQueue {
     limits: OutboxLimits,
     circuit: CircuitState,
     items: BTreeMap<String, OutboxItem>,
+    receipts: BTreeMap<String, DedupReceipt>,
+    stream_sequences: BTreeMap<ExportStream, u64>,
+    blocked_cursors: BTreeMap<(ExportStream, u64), ExportCursor>,
     cursors: BTreeMap<ExportStream, ExportCursor>,
     record_cursors: BTreeMap<(ExportStream, String), ExportCursor>,
+}
+
+#[derive(Debug, Clone)]
+struct DedupReceipt {
+    expires_at: Timestamp,
+    state: OutboxItemState,
 }
 
 impl OutboxQueue {
@@ -128,6 +141,9 @@ impl OutboxQueue {
                 consecutive_failures: 0,
             },
             items: BTreeMap::new(),
+            receipts: BTreeMap::new(),
+            stream_sequences: BTreeMap::new(),
+            blocked_cursors: BTreeMap::new(),
             cursors: BTreeMap::new(),
             record_cursors: BTreeMap::new(),
         }
@@ -155,8 +171,18 @@ impl OutboxQueue {
 
     /// True when `item_id` is already queued or there is room for one more item.
     #[must_use]
-    pub fn can_accept(&self, item_id: &str) -> bool {
-        self.items.contains_key(item_id) || self.items.len() < self.limits.max_items
+    pub fn can_accept(&self, item_id: &str, now: Timestamp) -> bool {
+        self.items.contains_key(item_id)
+            || self
+                .receipts
+                .get(item_id)
+                .is_some_and(|receipt| receipt.expires_at > now)
+            || self.items.len() < self.limits.max_items
+    }
+
+    #[must_use]
+    pub fn terminal_state(&self, item_id: &str) -> Option<&OutboxItemState> {
+        self.receipts.get(item_id).map(|receipt| &receipt.state)
     }
 
     pub fn enqueue(&mut self, envelope: ExportEnvelope) -> Result<String, IntegrationError> {
@@ -166,7 +192,9 @@ impl OutboxQueue {
             ));
         }
         let item_id = envelope.dedup_key.clone();
-        if self.items.contains_key(&item_id) {
+        self.receipts
+            .retain(|_, receipt| receipt.expires_at > envelope.emitted_at);
+        if self.items.contains_key(&item_id) || self.receipts.contains_key(&item_id) {
             return Ok(item_id);
         }
         if self.items.len() >= self.limits.max_items {
@@ -175,7 +203,18 @@ impl OutboxQueue {
                 self.limits.max_items
             )));
         }
+        if self
+            .record_cursor(envelope.stream, &envelope.record_id)
+            .is_some_and(|cursor| cursor.last_acked_revision >= envelope.revision)
+        {
+            return Ok(item_id);
+        }
+        let next = self.stream_sequences.entry(envelope.stream).or_default();
+        *next = next
+            .checked_add(1)
+            .ok_or_else(|| IntegrationError::OutboxState("outbox sequence exhausted".into()))?;
         let item = OutboxItem {
+            sequence: *next,
             item_id: item_id.clone(),
             destination_id: self.destination_id.clone(),
             envelope,
@@ -197,7 +236,7 @@ impl OutboxQueue {
             DeliveryOutcome::RetryableFailure { .. } => self.record_retryable_failure(item_id, now),
             DeliveryOutcome::Deferred { .. } => {
                 self.queued(item_id)?;
-                self.release_half_open_probe();
+                self.circuit.release_probe();
                 Ok(())
             }
             DeliveryOutcome::PartialSuccessRejected { reason, .. } => {
@@ -216,15 +255,24 @@ impl OutboxQueue {
         now: Timestamp,
     ) -> Result<(), IntegrationError> {
         let current = self.queued(item_id)?;
-        self.advance_circuit_on_success();
-        self.advance_cursor(&current.envelope, now);
-        self.items.insert(
-            item_id.to_owned(),
-            OutboxItem {
-                state: OutboxItemState::Delivered { delivered_at: now },
-                ..current
-            },
+        self.circuit.record_success(self.circuit_config);
+        self.advance_cursor(&current, now);
+        self.finish(
+            item_id,
+            OutboxItemState::Delivered { delivered_at: now },
+            now,
         );
+        Ok(())
+    }
+
+    pub fn record_superseded(
+        &mut self,
+        item_id: &str,
+        now: Timestamp,
+    ) -> Result<(), IntegrationError> {
+        let current = self.queued(item_id)?;
+        self.advance_stream_cursor(&current, None);
+        self.finish(item_id, OutboxItemState::Superseded, now);
         Ok(())
     }
 
@@ -234,7 +282,7 @@ impl OutboxQueue {
         now: Timestamp,
     ) -> Result<(), IntegrationError> {
         self.queued(item_id)?;
-        self.trip_circuit_on_failure(now);
+        self.circuit.record_failure(now, self.circuit_config);
         Ok(())
     }
 
@@ -245,16 +293,15 @@ impl OutboxQueue {
         now: Timestamp,
     ) -> Result<(), IntegrationError> {
         let current = self.queued(item_id)?;
-        self.release_half_open_probe();
-        self.items.insert(
-            item_id.to_owned(),
-            OutboxItem {
-                state: OutboxItemState::DeadLettered {
-                    reason,
-                    dead_lettered_at: now,
-                },
-                ..current
+        self.circuit.release_probe();
+        self.advance_stream_cursor(&current, None);
+        self.finish(
+            item_id,
+            OutboxItemState::DeadLettered {
+                reason,
+                dead_lettered_at: now,
             },
+            now,
         );
         Ok(())
     }
@@ -273,31 +320,72 @@ impl OutboxQueue {
         Ok(current)
     }
 
-    fn advance_cursor(&mut self, env: &ExportEnvelope, now: Timestamp) {
+    fn finish(&mut self, item_id: &str, state: OutboxItemState, now: Timestamp) {
+        self.items.remove(item_id);
+        self.receipts.retain(|_, receipt| receipt.expires_at > now);
+        let deadline = now
+            .as_millisecond()
+            .saturating_add(self.limits.dedup_ttl_ms);
+        self.receipts.insert(
+            item_id.to_owned(),
+            DedupReceipt {
+                expires_at: Timestamp::from_millisecond(deadline).unwrap_or(Timestamp::MAX),
+                state,
+            },
+        );
+    }
+
+    fn advance_cursor(&mut self, item: &OutboxItem, now: Timestamp) {
+        let env = &item.envelope;
         let cursor = ExportCursor {
             destination_id: self.destination_id.clone(),
             stream: env.stream,
             last_acked_revision: env.revision,
+            last_acked_sequence: item.sequence,
             last_dedup_key: env.dedup_key.clone(),
             updated_at: now,
         };
-        if self
-            .cursors
-            .get(&env.stream)
-            .is_none_or(|c| env.revision >= c.last_acked_revision)
-        {
-            self.cursors.insert(env.stream, cursor.clone());
-        }
         let rec_key = (env.stream, env.record_id.clone());
-        let should_update_record = self
-            .record_cursors
-            .get(&rec_key)
-            .is_none_or(|c| env.revision >= c.last_acked_revision);
-        if should_update_record
-            && (self.record_cursors.contains_key(&rec_key)
-                || self.record_cursors.len() < self.limits.max_cursors)
+        if (self.record_cursors.contains_key(&rec_key)
+            || self.record_cursors.len() < self.limits.max_cursors)
+            && self
+                .record_cursors
+                .get(&rec_key)
+                .is_none_or(|c| c.last_acked_revision < env.revision)
         {
-            self.record_cursors.insert(rec_key, cursor);
+            self.record_cursors.insert(rec_key, cursor.clone());
+        }
+        self.advance_stream_cursor(item, Some(cursor));
+    }
+
+    fn advance_stream_cursor(&mut self, item: &OutboxItem, delivered: Option<ExportCursor>) {
+        let stream = item.envelope.stream;
+        let highest = self
+            .blocked_cursors
+            .remove(&(stream, item.sequence))
+            .into_iter()
+            .chain(delivered)
+            .max_by_key(|cursor| cursor.last_acked_sequence);
+        let Some(highest) = highest else {
+            return;
+        };
+        // A stretch of acknowledgements behind a pending item needs only its highest cursor.
+        let prior = self
+            .items
+            .values()
+            .filter(|pending| pending.envelope.stream == stream && pending.sequence < item.sequence)
+            .map(|pending| pending.sequence)
+            .max();
+        if let Some(prior) = prior {
+            let cursor = self
+                .blocked_cursors
+                .entry((stream, prior))
+                .or_insert_with(|| highest.clone());
+            if highest.last_acked_sequence > cursor.last_acked_sequence {
+                *cursor = highest;
+            }
+        } else {
+            self.cursors.insert(stream, highest);
         }
     }
 }

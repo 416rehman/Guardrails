@@ -119,6 +119,8 @@ pub enum LocalCommandKind {
     QueryHistory = 9,
     QuerySpool = 10,
     SetRuleMode = 11,
+    PrepareApproval = 12,
+    ReadApprovalTarget = 13,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -486,5 +488,27 @@ impl WireActionClass {
     #[must_use]
     pub fn from_wire_i32(raw: i32) -> Option<Self> {
         Self::try_from(raw).ok().filter(|v| *v != Self::Unspecified)
+    }
+}
+
+#[must_use]
+pub fn decision_target<'a>(
+    class: grdr_model::ActionClass,
+    target: &'a str,
+    command_line: &'a str,
+    summary: &'a str,
+) -> &'a str {
+    if matches!(
+        class,
+        grdr_model::ActionClass::Exec | grdr_model::ActionClass::Elevate
+    ) && !command_line.trim().is_empty()
+    {
+        command_line
+    } else if !target.trim().is_empty() {
+        target
+    } else if !command_line.trim().is_empty() {
+        command_line
+    } else {
+        summary
     }
 }

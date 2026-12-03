@@ -23,7 +23,7 @@ use grdr_ports::{
 };
 #[cfg(test)]
 use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
-use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
+use grdr_rel_postgres::{CODE_PG_CONFIG, PostgresConfig, PostgresRelationalStore, PostgresSslMode};
 use grdr_rel_sqlite::SqliteRelationalStore;
 
 use super::StoreData;
@@ -52,7 +52,28 @@ pub(crate) struct EmbeddedStorage {
     bus_fence: Mutex<FencingToken>,
 }
 
+fn open_postgres(dsn: &str) -> Result<ServerRelational, CodedError> {
+    let config = PostgresConfig::parse_dsn(dsn)?;
+    if config.ssl_mode != PostgresSslMode::VerifyFull {
+        return Err(CodedError::new(
+            CODE_PG_CONFIG,
+            "Shared storage requires verified PostgreSQL TLS.",
+            "Use sslmode=verify-full in the serving DSN.",
+        ));
+    }
+    let store = PostgresRelationalStore::connect(config)?;
+    store.check_runtime_role()?;
+    Ok(ServerRelational::Postgres(std::sync::Arc::new(store)))
+}
+
 impl EmbeddedStorage {
+    pub(crate) fn postgres(&self) -> Option<&std::sync::Arc<PostgresRelationalStore>> {
+        match &self.relational {
+            ServerRelational::Postgres(store) => Some(store),
+            ServerRelational::Sqlite(_) => None,
+        }
+    }
+
     pub(crate) fn open(dir: &Path) -> Result<Self, CodedError> {
         let relational = ServerRelational::Sqlite(SqliteRelationalStore::open(
             &dir.join("relational.sqlite3"),
@@ -73,8 +94,7 @@ impl EmbeddedStorage {
                 "Verify write permissions in state directory.",
             )
         })?;
-        let pg_cfg = PostgresConfig::parse_dsn(postgres_dsn)?;
-        let relational = ServerRelational::Postgres(PostgresRelationalStore::connect(pg_cfg)?);
+        let relational = open_postgres(postgres_dsn)?;
         let bus = ServerBus::Log(SqliteLogBus::open(&state_dir.join("bus.sqlite3"))?);
         Self::open_with_adapters(state_dir, object_store_dir, relational, bus)
     }
@@ -95,8 +115,7 @@ impl EmbeddedStorage {
                 "Verify write permissions in state directory.",
             )
         })?;
-        let pg_cfg = PostgresConfig::parse_dsn(postgres_dsn)?;
-        let relational = ServerRelational::Postgres(PostgresRelationalStore::connect(pg_cfg)?);
+        let relational = open_postgres(postgres_dsn)?;
         let nats_cfg = NatsConfig::parse_url(nats_url)?;
         let bus = ServerBus::Nats(NatsJetStreamBus::connect(nats_cfg)?);
         Self::open_with_adapters(state_dir, object_store_dir, relational, bus)

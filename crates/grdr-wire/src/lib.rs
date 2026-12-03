@@ -3,6 +3,8 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 #[cfg(feature = "json-envelope")]
+pub mod approval;
+#[cfg(feature = "json-envelope")]
 pub mod checkin_reply;
 pub mod codes;
 mod credit_flow;

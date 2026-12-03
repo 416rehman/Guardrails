@@ -70,3 +70,40 @@ Review device enrollment, credential changes, and refused reports in the organis
 
 - [`web/`](../../web/): the Console and Operator apps it serves.
 - [`grdr-uplink`](../grdr-uplink/): how endpoints reach it.
+
+## Delivery queue
+
+HA and Distributed servers share a PostgreSQL delivery queue. A healthy replica takes over pending
+deliveries after a failed replica's lease expires. Provide each replica with the credentials
+referenced by the shared destination settings. Webhook receivers can use the `webhook-id` header to
+deduplicate retries if a server stops before it records the acknowledgement.
+
+Set `GRDR_OUTBOX_KEY_FILE` to a private file containing a randomly generated 32-byte key. Provision
+the same key on every replica and retain it across restarts and restores. The server encrypts
+delivery endpoint URLs, queued payloads, and dead letters before saving them to PostgreSQL.
+Replicas share the same webhook signing identity. Use the `Outbox webhook verification key` from
+the startup log to configure receivers.
+
+Before starting an HA or Distributed server, run `grdr-server --migrate-postgres --bind 127.0.0.1:8787 --operator-bind 127.0.0.1:8788`
+in a separate process with `GRDR_POSTGRES_DSN` set for the PostgreSQL schema owner and
+`sslmode=verify-full`. This command
+exits after applying migrations. Give the serving role schema and sequence usage,
+`SELECT`, `INSERT`, `UPDATE` and `DELETE` on application tables, and read access to
+`schema_migrations`. Give it only `SELECT` and `INSERT` on `grdr_delivery_key`.
+Start the server with that role's DSN. The role must have no ownership,
+`TRUNCATE` privilege or access to roles that can bypass row-level security.
+
+Apply HA and Distributed destination declarations in a separate server invocation with
+`--apply-outbox-config` and `GRDR_OUTBOX_DESTINATIONS_FILE` set. Use the shared server profile,
+serving DSN, and outbox key for that invocation. It exits after applying the settings.
+Serving replicas read the stored configuration. To stop sending to a destination, declare
+it with `paused: true` and apply the file.
+
+An embedded server with disk storage keeps its organisation's queue in SQLite. With memory storage, outbound
+delivery starts only with `--ephemeral-outbox`. This flag acknowledges that a restart drops pending
+deliveries. The health response includes the `grdr-outbox-mode` header.
+
+For a Splunk Enterprise HEC token with indexer acknowledgement enabled, set `use_ack` to
+`true` in the destination's `splunk_hec` settings. Delivery stays pending until the indexer
+acknowledges the batch. An expired acknowledgement can cause the batch to be sent again with the
+same deduplication keys.

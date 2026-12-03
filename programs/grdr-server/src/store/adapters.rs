@@ -14,7 +14,7 @@ use grdr_rel_sqlite::SqliteRelationalStore;
 
 pub(crate) enum ServerRelational {
     Sqlite(SqliteRelationalStore),
-    Postgres(PostgresRelationalStore),
+    Postgres(std::sync::Arc<PostgresRelationalStore>),
 }
 
 pub(crate) enum ServerBus {

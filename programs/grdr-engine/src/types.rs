@@ -77,6 +77,7 @@ pub(crate) struct Args {
 pub(crate) struct PersistedEngineSnapshot {
     pub(crate) policy: EngineSnapshot,
     pub(crate) detect: DetectState,
+    pub(crate) device_max_grade: grdr_model::ApprovalGrade,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

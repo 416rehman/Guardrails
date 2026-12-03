@@ -11,23 +11,26 @@ use grdr_comply::{
     RecordOfProcessing, RetentionPreset, RetentionProposal, format_utc_quarter,
     resolve_retention_policy, validate_purpose_bound_drill_down,
 };
+use grdr_export::redaction::{RedactionPolicy, redact_untrusted_text};
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{AuditEntry, CodedError, IdentityMode, InstallProfile};
+use grdr_ports::{OrgId, SingleCtx};
 use grdr_proto::api::surfaces::{
     CompleteFirstRunRequest, FirstRunState, GetComplianceWorkspaceResponse, RetentionStateSummary,
     UpdateCompliancePolicyRequest,
 };
 use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
-use crate::auth::AuthContext;
+use crate::auth::{AuthContext, DEFAULT_TENANT};
 
-use super::AppState;
 use super::surfaces_comply_helpers::{
     build_first_run_state, clean_customer_basis, comply_to_coded, parse_privacy_profile,
     parse_retention_preset, retention_summary_from_policy,
 };
 use super::surfaces_comply_seed::ensure_compliance_seeded;
+use super::surfaces_exports::{OutboxMode, outbox::OutboxWorker, tenant_evidence};
 use super::surfaces_types::DisclosureRecord;
+use super::{AppState, StoreData};
 
 #[path = "surfaces_comply_dsar.rs"]
 mod dsar;
@@ -77,7 +80,10 @@ impl AppState {
                 persist_error = Some(err.message);
             }
         }
+        let org_id = OrgId::new(tenant_id).ok();
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let lake_result = match &self.storage {
+            _ if !local || tenant_id != DEFAULT_TENANT => Ok(None),
             Some(s) => match s.lake_manifest() {
                 Ok(manifest) => Ok(manifest),
                 Err(_) => Err(()),
@@ -85,14 +91,40 @@ impl AppState {
             None => Ok(None),
         };
         let guard = self.inner.read().await;
-        workspace::assemble_workspace_response(
+        let evidence = org_id.as_ref().map_or_else(StoreData::default, |org| {
+            tenant_evidence(&guard, &SingleCtx::new(org.clone()), local)
+        });
+        let mut workspace = workspace::assemble_workspace_response(
             &guard,
+            &evidence,
             &self.signing_key,
             tenant_id,
             lake_result.as_ref().map(Option::as_ref).map_err(|_| ()),
             persist_error.as_deref(),
             now,
-        )
+        );
+        drop(guard);
+        if self.outbox_mode() != OutboxMode::Disabled
+            && let Some(org) = org_id
+            && let Ok(worker) = OutboxWorker::for_app_state(self)
+        {
+            for connector in &mut workspace.connectors {
+                let status = worker.snapshot_destination(&org, &connector.id);
+                connector.queued_items = u32::try_from(status.queued_count).unwrap_or(u32::MAX);
+                connector.delivered_items =
+                    u32::try_from(status.delivered_count).unwrap_or(u32::MAX);
+                connector.last_delivery_at = status.last_delivery_at.map(|time| time.to_string());
+                connector.circuit_state = match status.circuit_state {
+                    grdr_integrations::outbox::CircuitState::Closed { .. } => "closed".into(),
+                    grdr_integrations::outbox::CircuitState::Open { .. } => "open".into(),
+                    grdr_integrations::outbox::CircuitState::HalfOpen { .. } => "half_open".into(),
+                };
+                if let Some(reason) = status.last_error {
+                    connector.summary = redact_untrusted_text(&reason, RedactionPolicy::StrictP8);
+                }
+            }
+        }
+        workspace
     }
 
     pub async fn update_compliance_policy(

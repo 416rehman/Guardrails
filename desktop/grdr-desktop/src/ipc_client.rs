@@ -337,33 +337,6 @@ pub fn launch_web_console(profile: InstallProfile, route: &str) -> Result<String
     Ok(format!("Opening local web console at /{safe_route}"))
 }
 
-pub fn revoke_grant_remote(
-    profile: InstallProfile,
-    grant_id: &str,
-) -> Result<String, EffectFailure> {
-    validate_cli_identifier("grant", grant_id)?;
-    let wire_profile = to_wire_profile(profile);
-    match send_local_command(
-        wire_profile,
-        LocalCommandKind::RevokeGrant,
-        grant_id.to_owned(),
-        Vec::new(),
-        0,
-    ) {
-        Ok(resp) if resp.ok => Ok(format!("Revoked grant {grant_id}")),
-        Ok(resp) => Err(EffectFailure::Said(with_code(
-            detect_locale(),
-            &say(detect_locale(), MessageKey::UiFailRevokeRejected, &[]),
-            &resp.error_code,
-        ))),
-        Err(err) => Err(EffectFailure::Said(with_code(
-            detect_locale(),
-            &say(detect_locale(), MessageKey::UiFailServiceOfflineGrant, &[]),
-            &err,
-        ))),
-    }
-}
-
 /// Opens the OS approval for freezing, or for resuming, every agent action on this device.
 pub fn toggle_kill_switch_remote(
     profile: InstallProfile,

@@ -30,6 +30,11 @@ helm template grdr deploy/helm/grdr-server \
 
 Get the image digest from the release manifest for the version you install. Create the secrets in the cluster first.
 
+For HA and Distributed, create the outbox Secret with a data entry named `key` containing a
+random 32-byte key. The chart uses `<release>-outbox` by default. Set
+`secrets.outboxExistingSecret` to use a different Secret. Apply database migrations with the
+schema owner before installing the chart with the serving database credentials.
+
 To check every chart and the cases that must fail, run `node scripts/verify-deploy-artifacts.mjs`.
 
 ## Status
