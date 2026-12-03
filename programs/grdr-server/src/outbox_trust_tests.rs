@@ -21,7 +21,11 @@ fn scratch_dir(tag: &str) -> PathBuf {
         "grdr-outbox-trust-{tag}-{}",
         uuid::Uuid::now_v7().simple()
     ));
-    std::fs::create_dir_all(&dir).expect("mkdir");
+    if cfg!(windows) {
+        grdr_peer_os::fs_open::create_private_dir_all(&dir).expect("private test directory");
+    } else {
+        std::fs::create_dir_all(&dir).expect("test directory");
+    }
     dir
 }
 
