@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_airgap::{AIRGAP_KEYS, AIRGAP_SECTION};
 use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
 use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
+use crate::limits_updater::{UPDATER_KEYS, UPDATER_SECTION};
 
 const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ("", &["schema"]),
+    (AIRGAP_SECTION, AIRGAP_KEYS),
+    (UPDATER_SECTION, UPDATER_KEYS),
     (
         "endpoint.memory_mb",
         &[

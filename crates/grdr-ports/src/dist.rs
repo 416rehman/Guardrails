@@ -26,6 +26,16 @@ pub struct DistManifest {
     pub compatibility_matrix: String,
     pub tier1_adapters: Vec<String>,
     pub contrib_adapters: Vec<String>,
+    pub signing: DistSigning,
+}
+
+/// Release signing identity that artefact verification pins (`[signing]` in `dist.toml`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DistSigning {
+    pub oidc_issuer: String,
+    pub repository: String,
+    pub workflow_path: String,
+    pub source_ref: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

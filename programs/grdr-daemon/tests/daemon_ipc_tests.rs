@@ -11,9 +11,7 @@ use grdr_crypto::{SigningKeypair, load_or_create_keypair};
 use grdr_ipc_os::LocalEndpointAddress;
 use grdr_ipc_os::proto_io::ProtoIpcStream;
 use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, SystemConnector};
-use grdr_model::enrolment::{
-    CaptureLevel, DeviceLifecycleState, ENROLMENT_RECORD_FILE, FleetTrust,
-};
+use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, ENROLMENT_RECORD_FILE};
 use grdr_model::{
     ActionClass, ApprovalGrade, Grant, GrantScope, InstallProfile, SigningKeypairExt,
     verify_receipt,
@@ -893,7 +891,9 @@ fn enrolled_record_json() -> Result<String, serde_json::Error> {
         backfill_audit: false,
         history_preserved_entries: 0,
         joined_at: Timestamp::UNIX_EPOCH,
-        fleet_trust: FleetTrust::default(),
+        project_root_fingerprint: None,
+        deployment_root_fingerprint: None,
+        fleet_trust: Box::default(),
     })
 }
 

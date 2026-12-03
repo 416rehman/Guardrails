@@ -369,6 +369,43 @@ error_rate_bp = 500
 cooldown_ms = 60000
 max_outcomes = 4096
 
+[airgap]
+max_pack_files = 384
+max_asset_file_bytes = 16777216
+max_part_bytes = 67108864
+max_parts_count = 256
+max_reassembled_archive_bytes = 67108864
+max_archive_entries = 512
+max_parts_manifest_bytes = 2097152
+max_archive_entry_bytes = 33554432
+max_mirror_json_bytes = 16777216
+max_mirror_target_bytes = 134217728
+max_mirror_redirect_hops = 5
+mirror_http_timeout_s = 30
+max_ceremony_json_bytes = 16777216
+max_key_file_bytes = 4096
+max_state_json_bytes = 1048576
+max_installed_manifest_bytes = 256
+max_resume_json_bytes = 4194304
+max_root_metadata_bytes = 1048576
+max_artefact_bytes = 268435456
+max_meta_json_bytes = 8388608
+default_bundle_expires_days = 365
+default_root_expires_days = 365
+default_freshness_vouch_hours = 720
+max_freshness_vouch_hours = 720
+
+[updater]
+dsse_max_payload_bytes = 67108864
+self_hosted_min_delay_hours = 48
+self_hosted_jitter_hours = 24
+ddsketch_max_buckets = 512
+max_slot_journal_bytes = 4194304
+max_tuf_journal_bytes = 2097152
+max_cohort_journal_bytes = 1048576
+max_failed_config_history = 32
+max_compat_matrix_bytes = 1048576
+
 # Every outgoing delivery (SIEM exports, chat, paging, webhooks, mail). Organisations may
 # override the timeouts within min_timeout_ms..=max_timeout_ms and allow internal ranges.
 [egress.delivery]
