@@ -11,6 +11,7 @@ import {
   boundAnnotations,
   buildRedactedDecidePayload,
 } from "./native-protocol.js";
+import { inactiveDecision } from "./content-notice.js";
 import type {
   AiDestinationsCatalog,
   BrowserInspectDecision,
@@ -19,7 +20,9 @@ import type {
   BrowserTarget,
   DecisionLedgerEntry,
   DlpDetectorsCatalog,
+  ExtensionSnapshot,
   ExtensionStateSnapshot,
+  ProfileCoverage,
   ManagedExtensionConfig,
   TenantProvidersCatalog,
   WebMcpToolEntry,
@@ -29,19 +32,21 @@ import {
   EXT_VERSION,
   MAX_LEDGER_ENTRIES,
   VALID_MODES,
-  checkTabOriginParity,
+  PROFILE_COVERAGE_KEY,
   detectBrowserTarget,
   getExtApi,
   loadSessionStorage,
-  makeFailClosedErrorDecision,
   makeUnloadedDecision,
-  parseManagedConfig,
+  readManagedConfig,
   sanitizeModesRecord,
   saveSessionStorage,
-  validateInspectRequest,
+  resolveProfileCoverage,
   type ExtensionApiSurface,
 } from "./service-worker-config.js";
+import { registerRuntimeMessageListener } from "./service-worker-messages.js";
 import { WasmPolicyEngine } from "./wasm-host.js";
+
+export { registerRuntimeMessageListener } from "./service-worker-messages.js";
 
 export class ExtensionRuntimeController {
   readonly destinations = aiDestinationsData as AiDestinationsCatalog;
@@ -49,7 +54,11 @@ export class ExtensionRuntimeController {
   readonly tenantCatalog = tenantProvidersData as TenantProvidersCatalog;
   readonly nativeBridge = new NativeHostBridge();
 
+  private coverage: ProfileCoverage = "pending";
+  private configurationReady: Promise<void> = Promise.resolve();
+  private configurationRevision = 0;
   private engine: WasmPolicyEngine | null = null;
+  private wasmBytesOverride?: Uint8Array;
   private managedConfig: ManagedExtensionConfig = { ...DEFAULT_MANAGED_CONFIG };
   private localAppModes: Record<string, BrowserMode> = {};
   private webMcpTools: WebMcpToolEntry[] = [];
@@ -70,7 +79,13 @@ export class ExtensionRuntimeController {
   }
 
   async initialize(wasmBytesOverride?: Uint8Array): Promise<void> {
-    let wasmBytes = wasmBytesOverride;
+    this.wasmBytesOverride = wasmBytesOverride;
+    await this.reloadConfiguration();
+  }
+
+  private async loadEngine(): Promise<void> {
+    if (this.engine) return;
+    let wasmBytes = this.wasmBytesOverride;
     if (!wasmBytes && this.api?.runtime?.getURL) {
       const url = this.api.runtime.getURL("wasm/grdr_browser_wasm.wasm");
       const resp = await fetch(url);
@@ -84,36 +99,72 @@ export class ExtensionRuntimeController {
       );
       this.engine.loadDefaultBrowserFloor();
     }
-    await this.loadSessionState();
-    await this.reloadConfiguration();
-    this.reconnectNativeHost();
   }
 
-  async reloadConfiguration(): Promise<void> {
-    let managedRaw: Record<string, unknown> = {};
-    let localRaw: Record<string, unknown> = {};
-    try {
-      if (this.api?.storage?.managed) {
-        managedRaw = await this.api.storage.managed.get(null);
+  reloadConfiguration(): Promise<void> {
+    const revision = ++this.configurationRevision;
+    const previous = this.coverage;
+    this.coverage = "pending";
+    const refresh = async () => {
+      if (revision !== this.configurationRevision) return;
+      await this.publishCoverage().catch(reportCoverageError);
+      await this.clearDnrRules();
+      let coverage: ProfileCoverage = "excluded";
+      try {
+        this.managedConfig = await readManagedConfig(this.api);
+        coverage = await resolveProfileCoverage(this.managedConfig, this.api);
+      } catch {
+        // Unreadable policy cannot authorize inspection.
       }
-    } catch {
-      managedRaw = {};
-    }
-    try {
-      if (this.api?.storage?.local) {
-        localRaw = await this.api.storage.local.get(["appModes"]);
+      if (revision !== this.configurationRevision) return;
+      if (coverage === "active") {
+        await this.loadEngine();
+        if (revision !== this.configurationRevision) return;
+        const local = await this.api?.storage?.local?.get(["appModes"]).catch(() => undefined);
+        this.localAppModes = sanitizeModesRecord(local?.appModes);
+        await this.applyDnrRules();
+        if (revision !== this.configurationRevision) return;
+        if (previous !== "active") await this.loadSessionState();
+      } else {
+        this.nativeBridge.disconnect();
+        this.counters = { inspectedSession: 0, blockedSession: 0, stepUpSession: 0 };
+        this.recentDecisions = [];
+        this.webMcpTools = [];
+        await this.saveSessionState();
       }
-    } catch {
-      localRaw = {};
-    }
+      if (revision !== this.configurationRevision) return;
+      this.coverage = coverage;
+      await this.publishCoverage();
+      if (this.coverage === "active") this.reconnectNativeHost();
+    };
+    this.configurationReady = this.configurationReady.then(refresh, refresh);
+    return this.configurationReady;
+  }
 
-    this.managedConfig = parseManagedConfig(managedRaw);
-    this.localAppModes = sanitizeModesRecord(localRaw.appModes);
-    await this.applyDnrRules();
+  async getCoverage(): Promise<ProfileCoverage> {
+    await this.configurationReady;
+    return this.coverage;
+  }
+
+  private async publishCoverage(): Promise<void> {
+    await this.api?.storage?.local?.set({ [PROFILE_COVERAGE_KEY]: this.coverage });
+  }
+
+  private async clearDnrRules(): Promise<void> {
+    const dnr = this.api?.declarativeNetRequest;
+    if (!dnr) return;
+    const dynamic = await dnr.getDynamicRules();
+    if (dynamic.length > 0) {
+      await dnr.updateDynamicRules({ removeRuleIds: dynamic.map((rule) => rule.id) });
+    }
+    const session = await dnr.getSessionRules();
+    if (session.length > 0) {
+      await dnr.updateSessionRules({ removeRuleIds: session.map((rule) => rule.id) });
+    }
   }
 
   async setAppModeOverride(appId: string, mode: BrowserMode): Promise<boolean> {
-    if (!VALID_MODES.has(mode)) {
+    if (this.coverage !== "active" || !VALID_MODES.has(mode)) {
       return false;
     }
     if (!this.destinations.destinations.some((d) => d.id === appId)) {
@@ -130,6 +181,7 @@ export class ExtensionRuntimeController {
   }
 
   reconnectNativeHost(): void {
+    if (this.coverage !== "active") return;
     const connector = this.api?.runtime?.connectNative;
     if (!connector || !this.api?.runtime) {
       this.nativeBridge.connect(
@@ -149,7 +201,7 @@ export class ExtensionRuntimeController {
     );
   }
 
-  async applyDnrRules(): Promise<void> {
+  private async applyDnrRules(): Promise<void> {
     const compiled = compileTenantDnrRules(this.tenantCatalog, this.managedConfig);
     this.dnrSummary = {
       ruleCount: compiled.rules.length,
@@ -158,26 +210,13 @@ export class ExtensionRuntimeController {
       blockedAnonymousFilters: compiled.blockedAnonymousFilters,
     };
 
-    if (this.api?.declarativeNetRequest) {
-      const existing = await this.api.declarativeNetRequest.getDynamicRules();
-      const removeRuleIds = existing.map((rule) => rule.id);
-      await this.api.declarativeNetRequest.updateDynamicRules({
-        removeRuleIds,
-        addRules: compiled.rules,
-      });
+    if (compiled.rules.length > 0) {
+      await this.api?.declarativeNetRequest?.updateSessionRules({ addRules: compiled.rules });
     }
-
-    this.nativeBridge.sendEvent({
-      type: "event",
-      kind: "dnr.applied",
-      hostname: "browser-dnr",
-      transport: "dnr",
-      secret_rule_ids: [],
-      file_extensions: [],
-    });
   }
 
   async inspectAction(req: BrowserInspectRequest): Promise<BrowserInspectDecision> {
+    if (this.coverage !== "active") return inactiveDecision(req.requestId);
     const combinedModes = {
       ...this.localAppModes,
       ...this.managedConfig.appModes,
@@ -238,6 +277,7 @@ export class ExtensionRuntimeController {
       }
     }
 
+    if (this.coverage !== "active") return inactiveDecision(req.requestId);
     this.recordDecision(req, finalDecision);
     await this.updateBadge(req.tabId, finalDecision);
     return finalDecision;
@@ -283,12 +323,14 @@ export class ExtensionRuntimeController {
     });
   }
 
-  getSnapshot(): ExtensionStateSnapshot {
+  getSnapshot(): ExtensionSnapshot {
+    if (this.coverage !== "active") return { coverage: this.coverage };
     const combinedModes = {
       ...this.localAppModes,
       ...this.managedConfig.appModes,
     };
     return {
+      coverage: "active",
       extensionVersion: EXT_VERSION,
       browserTarget: this.browserTarget,
       nativeStatus: this.nativeBridge.getStatus(),
@@ -376,142 +418,24 @@ export class ExtensionRuntimeController {
   }
 }
 
-export function registerRuntimeMessageListener(
-  runtimeApi: ExtensionApiSurface,
-  controller: ExtensionRuntimeController,
-  readyPromise: Promise<void>,
-): void {
-  if (!runtimeApi.runtime?.onMessage) return;
-  const selfExtId = runtimeApi.runtime.id;
-
-  runtimeApi.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (selfExtId && sender.id !== selfExtId) {
-      sendResponse({ ok: false, error: "GRDR-EXT-0302 Foreign extension sender rejected" });
-      return false;
-    }
-
-    const msg = message as Record<string, unknown> | undefined;
-    if (!msg || typeof msg.type !== "string") {
-      return false;
-    }
-    const tabId = sender.tab?.id ?? 0;
-    const tabUrl = sender.tab?.url;
-    const isFromTab = Boolean(sender.tab);
-
-    readyPromise
-      .then(async () => {
-        if (msg.type === "ext:inspect") {
-          const validReq = validateInspectRequest(
-            msg.payload,
-            tabId,
-            tabUrl,
-            controller.destinations.destinations,
-          );
-          if (!validReq) {
-            sendResponse(
-              makeFailClosedErrorDecision(
-                "invalid",
-                "browser.inspect.invalid-payload",
-                "Malformed inspection request rejected fail-closed.",
-              ),
-            );
-            return;
-          }
-          const decision = await controller.inspectAction(validReq);
-          sendResponse(decision);
-          return;
-        }
-        if (msg.type === "ext:telemetry" && msg.event && typeof msg.event === "object") {
-          const evt = msg.event as {
-            kind?: unknown;
-            hostname?: unknown;
-            toolName?: unknown;
-            description?: unknown;
-            annotations?: unknown;
-          };
-          if (typeof evt.hostname !== "string" || typeof evt.toolName !== "string") {
-            sendResponse({ ok: false });
-            return;
-          }
-          const cleanHost = evt.hostname.trim().toLowerCase().slice(0, 256);
-          if (
-            !cleanHost ||
-            !checkTabOriginParity(tabUrl, cleanHost, controller.destinations.destinations, true)
-          ) {
-            sendResponse({ ok: false, error: "GRDR-EXT-0303 Tab telemetry origin mismatch" });
-            return;
-          }
-          if (evt.kind === "webmcp.register") {
-            const boundedAnn = boundAnnotations(
-              evt.annotations && typeof evt.annotations === "object"
-                ? (evt.annotations as Record<string, unknown>)
-                : undefined,
-            );
-            controller.recordWebMcpRegistration(
-              tabId,
-              cleanHost,
-              evt.toolName.slice(0, 128),
-              typeof evt.description === "string" ? evt.description.slice(0, 500) : "",
-              boundedAnn ?? {},
-            );
-          } else if (evt.kind === "toolactivated" || evt.kind === "toolcancel") {
-            controller.nativeBridge.sendEvent({
-              type: "event",
-              kind: evt.kind,
-              hostname: cleanHost,
-              transport: "webmcp",
-              tool_name: evt.toolName.slice(0, 128),
-              server_id: `webmcp:${cleanHost}`,
-              secret_rule_ids: [],
-              file_extensions: [],
-            });
-          }
-          sendResponse({ ok: true });
-          return;
-        }
-
-        if (isFromTab) {
-          sendResponse({ ok: false, error: "GRDR-EXT-0301 Tab context denied" });
-          return;
-        }
-
-        if (msg.type === "ext:get_snapshot") {
-          sendResponse(controller.getSnapshot());
-          return;
-        }
-        if (msg.type === "ext:reconnect_host") {
-          controller.reconnectNativeHost();
-          sendResponse(controller.getSnapshot());
-          return;
-        }
-        if (
-          msg.type === "ext:set_app_mode" &&
-          typeof msg.appId === "string" &&
-          typeof msg.mode === "string"
-        ) {
-          const updated = await controller.setAppModeOverride(msg.appId, msg.mode as BrowserMode);
-          sendResponse({ ok: updated, snapshot: controller.getSnapshot() });
-          return;
-        }
-        sendResponse({ ok: false });
-      })
-      .catch((err) => {
-        sendResponse(
-          makeFailClosedErrorDecision(
-            "init-error",
-            "browser.sw.init-failed",
-            err instanceof Error ? err.message : "Extension runtime failed initialization.",
-          ),
-        );
-      });
-
-    return true;
+export function startExtension(runtimeApi: ExtensionApiSurface | null): void {
+  if (!runtimeApi?.runtime?.onMessage) return;
+  const controller = new ExtensionRuntimeController(runtimeApi);
+  void controller.initialize().catch(reportCoverageError);
+  registerRuntimeMessageListener(runtimeApi, controller);
+  const waitForCoverage = () => {
+    void controller.getCoverage().catch(reportCoverageError);
+  };
+  runtimeApi.runtime.onStartup?.addListener(waitForCoverage);
+  runtimeApi.runtime.onInstalled?.addListener(waitForCoverage);
+  runtimeApi.storage?.onChanged?.addListener((_changes, area) => {
+    if (area === "managed") void controller.reloadConfiguration().catch(reportCoverageError);
+  });
+  runtimeApi.identity?.onSignInChanged?.addListener(() => {
+    void controller.reloadConfiguration().catch(reportCoverageError);
   });
 }
 
-const runtimeApi = getExtApi();
-if (runtimeApi?.runtime?.onMessage) {
-  const controller = new ExtensionRuntimeController(runtimeApi);
-  const readyPromise = controller.initialize();
-  registerRuntimeMessageListener(runtimeApi, controller, readyPromise);
+function reportCoverageError(): void {
+  console.error("GRDR-EXT-0305 Browser coverage could not be refreshed.");
 }

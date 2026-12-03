@@ -28,7 +28,6 @@
   "aiDestinationsHeading": { "message": "AI destination controls" },
   "tenantHeadersHeading": { "message": "Tenant restriction headers" },
   "webMcpHeading": { "message": "WebMCP registered tools" },
-  "scopeHeading": { "message": "Inspection boundaries and sensor scope" },
   "modeOff": { "message": "Off" },
   "modeWatch": { "message": "Watch" },
   "modeAsk": { "message": "Ask" },
@@ -40,5 +39,44 @@
   "noticeConfirmPrefix": { "message": "Confirm action on" },
   "noticeDismiss": { "message": "Dismiss" },
   "noticeCancelTransfer": { "message": "Cancel transfer" },
-  "noticeConfirmContinue": { "message": "Confirm and continue" }
+  "noticeConfirmContinue": { "message": "Confirm and continue" },
+  "privacyHeading": {
+    "message": "What Guardrails watches"
+  },
+  "privacyInspected": {
+    "message": "What it checks on this device"
+  },
+  "privacyInspectedContent": {
+    "message": "On the AI pages listed below, Guardrails checks outgoing prompts, upload details, and calls to tools on the page."
+  },
+  "privacyInspectedIdentity": {
+    "message": "In work-only mode, Guardrails compares the domain of your browser account email with your organisation's domain on this device."
+  },
+  "privacySent": {
+    "message": "What it shares with local Guardrails software"
+  },
+  "privacySentActivity": {
+    "message": "AI site and request path, action type, file extensions, and tool details used to make a policy decision."
+  },
+  "privacySentMatches": {
+    "message": "The IDs of rules that matched sensitive data."
+  },
+  "privacyNeverCollected": {
+    "message": "What it leaves private"
+  },
+  "privacyNeverBrowserData": {
+    "message": "Guardrails does not read your browsing history, keystrokes, clipboard, or saved passwords. Full prompts and file contents stay on this device."
+  },
+  "privacyNeverIdentity": {
+    "message": "Guardrails never stores or shares your browser account email or profile account ID."
+  },
+  "privacyWatchedPages": {
+    "message": "AI pages Guardrails can watch"
+  },
+  "privacyProfileExcluded": {
+    "message": "Guardrails is installed in this profile. Page inspection and organisation sign-in restrictions are off."
+  },
+  "privacyProfilePending": {
+    "message": "Guardrails is checking whether this browser profile is covered."
+  }
 }

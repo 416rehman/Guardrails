@@ -12,6 +12,7 @@ import type {
   BrowserTarget,
   DecisionLedgerEntry,
   ManagedExtensionConfig,
+  ProfileCoverage,
   WebMcpToolEntry,
 } from "./types.js";
 
@@ -30,12 +31,26 @@ const ALLOWED_URL_PROTOCOLS = new Set(["http:", "https:", "ws:", "wss:"]);
 
 export const DEFAULT_MANAGED_CONFIG: ManagedExtensionConfig = {
   organizationId: "org-corp-prod",
+  organizationDomain: "",
+  profileScope: "all",
   serverOrigin: "https://guardrails.internal:8443",
   failClosedOnDegraded: false,
   blockAnonymousSessions: true,
   tenantRestrictions: {},
   appModes: {},
 };
+
+export const PROFILE_COVERAGE_KEY = "profileCoverage";
+
+export interface RuntimeSender {
+  id?: string;
+  url?: string;
+  documentId?: string;
+  frameId?: number;
+  tab?: { id?: number; url?: string };
+}
+
+export type StorageChanges = Record<string, { newValue?: unknown }>;
 
 export interface ExtensionApiSurface {
   runtime?: {
@@ -44,17 +59,32 @@ export interface ExtensionApiSurface {
     getManifest: () => { version?: string; browser_specific_settings?: unknown };
     connectNative?: (name: string) => unknown;
     lastError?: { message?: string };
+    onStartup?: { addListener: (listener: () => void) => void };
+    onInstalled?: { addListener: (listener: () => void) => void };
     onMessage: {
       addListener: (
         fn: (
           message: unknown,
-          sender: { id?: string; origin?: string; url?: string; tab?: { id?: number; url?: string } },
+          sender: RuntimeSender,
           sendResponse: (resp: unknown) => void,
         ) => boolean | void,
       ) => void;
     };
   };
+  identity?: {
+    getProfileUserInfo?: (details: { accountStatus: "ANY" }) => Promise<{ email?: string }>;
+    onSignInChanged?: { addListener: (listener: () => void) => void };
+  };
+  scripting?: {
+    executeScript: (injection: {
+      target: { tabId: number; documentIds?: string[]; frameIds?: number[] };
+      files: string[];
+      world: "MAIN";
+      injectImmediately: boolean;
+    }) => Promise<unknown[]>;
+  };
   storage?: {
+    onChanged?: { addListener: (listener: (changes: StorageChanges, area: string) => void) => void };
     managed?: { get: (keys?: unknown) => Promise<Record<string, unknown>> };
     session?: {
       get: (keys?: unknown) => Promise<Record<string, unknown>>;
@@ -67,7 +97,9 @@ export interface ExtensionApiSurface {
   };
   declarativeNetRequest?: {
     getDynamicRules: () => Promise<Array<{ id: number }>>;
-    updateDynamicRules: (opts: {
+    updateDynamicRules: (opts: { removeRuleIds: number[] }) => Promise<void>;
+    getSessionRules: () => Promise<Array<{ id: number }>>;
+    updateSessionRules: (opts: {
       removeRuleIds?: number[];
       addRules?: unknown[];
     }) => Promise<void>;
@@ -123,6 +155,10 @@ export function sanitizeTenantRestrictions(raw: unknown): Record<string, string[
 
 export function parseManagedConfig(raw: Record<string, unknown>): ManagedExtensionConfig {
   return {
+    profileScope: raw.profileScope === undefined || raw.profileScope === "all" ? "all" : "work-only",
+    organizationDomain: typeof raw.organizationDomain === "string"
+      ? raw.organizationDomain.trim().toLowerCase()
+      : "",
     organizationId:
       typeof raw.organizationId === "string" && raw.organizationId.trim()
         ? raw.organizationId.trim()
@@ -136,6 +172,38 @@ export function parseManagedConfig(raw: Record<string, unknown>): ManagedExtensi
     tenantRestrictions: sanitizeTenantRestrictions(raw.tenantRestrictions),
     appModes: sanitizeModesRecord(raw.appModes),
   };
+}
+
+export async function readManagedConfig(api: ExtensionApiSurface | null): Promise<ManagedExtensionConfig> {
+  try {
+    return parseManagedConfig(await api?.storage?.managed?.get(null) ?? {});
+  } catch (error) {
+    // Firefox signals the absence of provisioning with a rejected read.
+    if (error instanceof Error && error.message === "Managed storage manifest not found") {
+      return parseManagedConfig({});
+    }
+    throw error;
+  }
+}
+
+export async function resolveProfileCoverage(
+  config: ManagedExtensionConfig,
+  api: ExtensionApiSurface | null,
+): Promise<Exclude<ProfileCoverage, "pending">> {
+  if (config.profileScope === "all") return "active";
+  const domain = config.organizationDomain;
+  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(domain)) {
+    return "excluded";
+  }
+  try {
+    const profile = await api?.identity?.getProfileUserInfo?.({ accountStatus: "ANY" });
+    const email = profile?.email?.toLowerCase() ?? "";
+    return /^[^@\s]+@[^@\s]+$/.test(email) && email.slice(email.indexOf("@") + 1) === domain
+      ? "active"
+      : "excluded";
+  } catch {
+    return "excluded";
+  }
 }
 
 export function matchDestinationHost(
