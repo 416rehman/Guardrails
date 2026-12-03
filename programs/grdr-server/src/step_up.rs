@@ -13,21 +13,25 @@ use axum::extract::Extension;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use grdr_crypto::{constant_time_eq, encode_lower_hex, fill_random, verify_bytes};
+use grdr_model::error::CODE_POLICY_DENIED;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::auth::{AuthContext, AuthLayerState};
-use crate::connect_error::ApiError;
+use crate::auth::{AuthContext, AuthLayerState, ConfirmAssertion};
+use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 use crate::routes::gitops::api_error_json_response;
-use crate::routes::gitops::binding::{failed_precondition, invalid_arg};
-use crate::routes::rest::authz::{ActorRule, AssuranceRule, PlaneRule, RestPolicy, authorize_rest};
+use crate::routes::gitops::binding::invalid_arg;
+use crate::routes::rest::authz::{
+    ActorRule, AssuranceRule, PlaneRule, RestPolicy, authorize_rest, permission_err,
+};
 use crate::store::AppState;
 use crate::store::kv::{DurableKv, Expect, KvError};
 
 pub const CHALLENGE_HEADER: &str = "x-grdr-step-up-challenge";
 pub const PROOF_HEADER: &str = "x-grdr-step-up-proof";
 pub(crate) const STEP_UP_DOMAIN: &str = "grdr.step-up.v1";
+pub const CODE_STEP_UP_KEY: &str = "GRDR-AUTH-0003";
 const NS_STEP_UP: &str = "step_up_challenges";
 const NONCE_BYTES: usize = 32;
 const CHALLENGE_POLICY: RestPolicy = RestPolicy {
@@ -58,6 +62,33 @@ pub struct ProofScope<'a> {
     pub path: &'a str,
     pub if_match: &'a str,
     pub body_sha256: &'a str,
+}
+
+pub fn require_step_up(auth: &AuthContext) -> Result<(), ApiError> {
+    match auth.confirmation {
+        ConfirmAssertion::StepUpVerified => Ok(()),
+        ConfirmAssertion::ApprovalKeyRegistered { .. } => Err(permission_err(
+            CODE_POLICY_DENIED,
+            "STEP_UP_REQUIRED",
+            "Request a challenge at POST /v1/step-up:challenge and sign it with your approval key.",
+            "Send the challenge in X-Grdr-Step-Up-Challenge and the signature in X-Grdr-Step-Up-Proof.",
+        )),
+        ConfirmAssertion::None | ConfirmAssertion::ConfirmedIntent => {
+            Err(approval_key_required(ConnectCode::PermissionDenied))
+        }
+    }
+}
+
+fn approval_key_required(code: ConnectCode) -> ApiError {
+    ApiError::new(ApiErrorInner {
+        code,
+        grdr_code: CODE_STEP_UP_KEY.into(),
+        reason: "STEP_UP_KEY_NOT_REGISTERED".into(),
+        class: grdr_proto::common::ErrorClass::Permission,
+        message: "Register step_up_public_key for your Console principal in --principals-file to enable step-up.".into(),
+        fix: "Load the principals file with --principals-file or GRDR_PRINCIPALS_FILE and sign in with the configured principal.".into(),
+        metadata: Default::default(),
+    })
 }
 
 /// A fresh random challenge value.
@@ -151,11 +182,9 @@ pub fn proves_step_up(
 }
 
 fn header_text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    headers
-        .get(name)
-        .and_then(|v| v.to_str().ok())
+    crate::auth::single_header(headers, name)
         .map(str::trim)
-        .filter(|v| !v.is_empty())
+        .filter(|value| !value.is_empty())
 }
 
 /// `POST /v1/step-up:challenge`
@@ -172,10 +201,7 @@ pub async fn post_step_up_challenge(
         .step_up_public_keys
         .contains_key(&auth.principal_id)
     {
-        return api_error_json_response(&failed_precondition(
-            "STEP_UP_KEY_NOT_REGISTERED",
-            "This principal has no registered approval key.",
-        ));
+        return api_error_json_response(&approval_key_required(ConnectCode::FailedPrecondition));
     }
     let lifetime = state.limits.server.rest.step_up_challenge_secs;
     match issue_challenge(&state.kv, lifetime, &auth) {
