@@ -318,7 +318,7 @@ fn os_peer_reader_walks_live_parent_chain_with_monotonic_start_times() {
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[test]
-fn os_peer_reader_reports_a_finished_child_as_exited() {
+fn os_peer_reader_reports_a_reaped_child_as_exited() {
     use grdr_peer_os::{OsPeerReader, PeerError, PeerReader};
 
     let exe = std::env::current_exe().expect("test binary path");
@@ -329,13 +329,12 @@ fn os_peer_reader_reports_a_finished_child_as_exited() {
         .expect("spawn short-lived child");
     let child_pid = child.id();
     child.wait().expect("reap child");
+    drop(child);
 
     assert_eq!(
         OsPeerReader.read_peer(child_pid).map(|_| ()),
         Err(PeerError::ProcessExited(child_pid))
     );
-    // The Windows child handle prevents PID reuse until the observation completes.
-    drop(child);
 }
 
 #[cfg(windows)]
