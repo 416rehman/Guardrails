@@ -136,7 +136,15 @@ pub(crate) fn read_windows_peer_observation(pid: u32) -> Result<PeerObservation,
                 Err(unverified) => Err(hidden_by_service_owner(pid, unverified)),
             }
         }
-        Err((code, err)) => Err(open_failure_error(pid, code, snap_entry.is_some(), err)),
+        Err((code, err)) => {
+            // A process can exit after the snapshot but before OpenProcess.
+            let in_snapshot = if code == Some(ERROR_INVALID_PARAMETER) && snap_entry.is_some() {
+                snapshot_process_map()?.contains_key(&pid)
+            } else {
+                snap_entry.is_some()
+            };
+            Err(open_failure_error(pid, code, in_snapshot, err))
+        }
     }
 }
 
