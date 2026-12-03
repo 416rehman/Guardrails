@@ -56,10 +56,28 @@ async function main() {
         `loaded manifest v${loaded.manifestVersion} version ${loaded.version}, expected v3 version ${expectedVersion}`,
       );
     }
-    const options = await context.newPage();
-    await options.goto(`chrome-extension://${workerUrl.host}/ui/options.html`);
-    const snapshot = await readSnapshot(options);
-    assert.equal(snapshot.coverage, "active");
+    for (const [path, statusSelector] of [
+      ["ui/options.html", ".ext-options-header .ext-badge"],
+      ["ui/popup.html", ".ext-header .ext-badge"],
+    ]) {
+      const page = await context.newPage();
+      const failedRequests = [];
+      const pageErrors = [];
+      page.on("requestfailed", (request) => failedRequests.push(request.url()));
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+      await page.goto(`chrome-extension://${workerUrl.host}/${path}`);
+      await page.locator(statusSelector).waitFor({ state: "visible" });
+      const snapshot = await readSnapshot(page);
+      assert.equal(snapshot.coverage, "active");
+      if (path === "ui/options.html") {
+        await page.getByText(`v${expectedVersion}`, { exact: true }).waitFor({ state: "visible" });
+        assert.equal(await page.locator(".ext-table tbody tr").count(), snapshot.destinations.length);
+      }
+      await page.evaluate(() => document.fonts.ready);
+      assert.deepEqual(failedRequests, [], path);
+      assert.deepEqual(pageErrors, [], path);
+      await page.close();
+    }
     console.log(`browser-ext load check passed: ${workerUrl.host} version ${loaded.version}`);
   } finally {
     await context.close();
