@@ -74,7 +74,19 @@ impl TestEndpoint {
         token: Option<&str>,
     ) -> Request<Body> {
         let body = serde_json::to_vec(body).unwrap();
-        let proof = self.headers(path, &body);
+        let proof = if let (ENROL_DEVICE_PATH, Some(token)) = (path, token) {
+            self.signer
+                .sign_enrolment(
+                    &format!("https://{HOST}{path}"),
+                    &body,
+                    Timestamp::now().as_second(),
+                    &grdr_wire::generate_nonce().unwrap(),
+                    token,
+                )
+                .unwrap()
+        } else {
+            self.headers(path, &body)
+        };
         request_with_proof(path, body, &proof, token)
     }
 
@@ -244,6 +256,76 @@ async fn checkin_and_enrollment_require_distinct_credentials_and_bind_identity()
 }
 
 #[tokio::test]
+async fn enrollment_proof_binds_the_token_and_content_type() {
+    let state = AppState::init(crate::store::StorageBackend::Memory, false).unwrap();
+    let app = crate::routes::build_router(state.clone(), None);
+    let endpoint = TestEndpoint::named(&state, "endpoint");
+    let key = deployment_key(&state, 1).await;
+    let other_key = deployment_key(&state, 1).await;
+    let request = || {
+        endpoint.request(
+            ENROL_DEVICE_PATH,
+            &endpoint.report("endpoint"),
+            Some(&key.plaintext_token),
+        )
+    };
+    let mut changed_token = request();
+    changed_token.headers_mut().insert(
+        ENROL_TOKEN_HEADER,
+        other_key.plaintext_token.parse().unwrap(),
+    );
+    let mut changed_content_type = request();
+    changed_content_type.headers_mut().insert(
+        "content-type",
+        "application/json; charset=utf-8".parse().unwrap(),
+    );
+    for altered in [changed_token, changed_content_type] {
+        let (status, error) = post(&app, altered).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{error}");
+        assert_eq!(error["code"], "unauthenticated");
+    }
+    assert!(state.inner.read().await.devices.is_empty());
+    assert!(
+        state
+            .deployment_keys()
+            .unwrap()
+            .iter()
+            .all(|key| key.used_count == 0)
+    );
+    assert_eq!(post(&app, request()).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn expired_deployment_key_refuses_enrollment_without_spending_a_use() {
+    let state = AppState::init(crate::store::StorageBackend::Memory, false).unwrap();
+    let app = crate::routes::build_router(state.clone(), None);
+    let endpoint = TestEndpoint::named(&state, "expired-deployment");
+    let mut expired = deployment_key(&state, 1).await.key;
+    expired.id = "key-expired".into();
+    expired.expires_at = Timestamp::UNIX_EPOCH.to_string();
+    let token = "test-expired-deployment-token";
+    state.issue_deployment_credential(&expired, token).unwrap();
+
+    let req = endpoint.request(ENROL_DEVICE_PATH, &endpoint.report("expired"), Some(token));
+    assert_eq!(post(&app, req).await.0, StatusCode::FORBIDDEN);
+    let data = state.inner.read().await;
+    assert!(data.devices.is_empty());
+    assert!(data.audit.iter().any(|entry| {
+        entry.kind == "device.enrol_denied"
+            && entry.target == endpoint.id
+            && entry.summary == crate::store::device_credentials::CODE_DEVICE_FORBIDDEN
+    }));
+    let expired = state
+        .deployment_keys()
+        .unwrap()
+        .into_iter()
+        .find(|key| key.id == expired.id)
+        .unwrap();
+    assert_eq!(expired.used_count, 0);
+    assert_eq!(expired.status, grdr_model::DeploymentKeyStatus::Expired);
+}
+
+#[tokio::test]
 async fn quotas_and_revocation_survive_server_restart() {
     let dir = std::env::temp_dir().join(format!("grdr-device-auth-{}", uuid::Uuid::now_v7()));
     let open = || AppState::init(crate::store::StorageBackend::Disk(dir.clone()), false).unwrap();
@@ -266,6 +348,10 @@ async fn quotas_and_revocation_survive_server_restart() {
     ));
     let accepted = if r1.0 == StatusCode::OK { &a } else { &b };
     let accepted_id = accepted.id.clone();
+    let body = serde_json::to_vec(&accepted.report("accepted")).unwrap();
+    let signed = accepted.headers(CHECKIN_PATH, &body);
+    let checkin = || request_with_proof(CHECKIN_PATH, body.clone(), &signed, None);
+    assert_eq!(post(&app, checkin()).await.0, StatusCode::OK);
     let c = TestEndpoint::named(&state, "c");
     assert_eq!(
         console(
@@ -283,14 +369,15 @@ async fn quotas_and_revocation_survive_server_restart() {
     let state = open();
     let app = crate::routes::build_router(state.clone(), None);
     assert_eq!(post(&app, request(&c)).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(post(&app, checkin()).await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(
         post(
             &app,
-            accepted.request(CHECKIN_PATH, &accepted.report("revoked"), None)
+            accepted.request(CHECKIN_PATH, &accepted.report("active"), None)
         )
         .await
         .0,
-        StatusCode::FORBIDDEN
+        StatusCode::OK
     );
     let guard = state.inner.read().await;
     assert_eq!(guard.devices.len(), 1);
@@ -339,6 +426,16 @@ async fn rotation_reenrollment_and_revocation_require_the_right_keys_and_realm()
                     assurance: ConfirmAssertion::StepUpVerified,
                 },
             ),
+            (
+                "agent-session".into(),
+                PrincipalIdentity {
+                    principal_id: "session:device-management".into(),
+                    tenant_id: crate::auth::DEVICE_TENANT.into(),
+                    plane: AuthPlane::Console,
+                    scopes: vec!["*".into()],
+                    assurance: ConfirmAssertion::StepUpVerified,
+                },
+            ),
         ]),
         ..ServerSecurityConfig::default()
     };
@@ -349,6 +446,43 @@ async fn rotation_reenrollment_and_revocation_require_the_right_keys_and_realm()
     let b = TestEndpoint::named(&state, "b");
     a.enrol(&app, &state, "a").await;
     b.enrol(&app, &state, "b").await;
+    for route in [
+        "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
+        "/grdr.api.overview.v1alpha1.OverviewService/ExportOcsf",
+        "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",
+    ] {
+        assert_eq!(
+            console(&operator, route, "operator", &json!({})).await,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            console(&app, route, "other-org", &json!({})).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            console(&app, route, "console", &json!({})).await,
+            StatusCode::OK
+        );
+    }
+    for route in [
+        "/v1/audit-events",
+        "/v1/devices",
+        "/v1/agents",
+        "/v1/mcp-servers",
+        "/v1/artifacts",
+    ] {
+        let request = |token: &str| {
+            Request::get(route)
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap()
+        };
+        assert_eq!(
+            post(&app, request("other-org")).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(post(&app, request("console")).await.0, StatusCode::OK);
+    }
     let next = TestEndpoint::with_key(&state, test_key("next"), a.id.clone());
     let next_key = next
         .key
@@ -407,6 +541,23 @@ async fn rotation_reenrollment_and_revocation_require_the_right_keys_and_realm()
         .unwrap();
     assert_eq!(post(&app, rest_revoke).await.0, StatusCode::FORBIDDEN);
     let revoke = json!({"deviceId": a.id});
+    for (route, body) in [
+        (
+            "/grdr.api.inventory.v1alpha1.InventoryService/CreateDeploymentKey",
+            json!({"label": "Test", "installProfile": "user", "maxUses": 1, "ttlDays": 1}),
+        ),
+        (REVOKE_KEY, json!({"id": foreign_key.key.id})),
+        (REVOKE_DEVICE, revoke.clone()),
+        (
+            REENROL_DEVICE,
+            json!({"deviceId": a.id, "replacementKey": next_key}),
+        ),
+    ] {
+        assert_eq!(
+            console(&app, route, "agent-session", &body).await,
+            StatusCode::FORBIDDEN
+        );
+    }
     assert_eq!(
         console(&app, REVOKE_DEVICE, "other-org", &revoke).await,
         StatusCode::FORBIDDEN
@@ -583,6 +734,39 @@ async fn ingest_rejects_entire_batch_for_invalid_receipt_or_foreign_grant() {
     assert_eq!(guard.grants[0].remaining_uses, Some(0));
     assert_eq!(guard.grants[1].remaining_uses, Some(1));
     assert_eq!(guard.grants[2].remaining_uses, Some(1));
+    drop(guard);
+
+    let mut other_device = receipt(&b.id, Some("b"));
+    other_device.attempt_id.clone_from(&good.attempt_id);
+    let mut foreign_receipt_id = other_device.clone();
+    foreign_receipt_id.receipt_id.clone_from(&good.receipt_id);
+    b.key.sign_receipt(&mut foreign_receipt_id).unwrap();
+    let reply = post(
+        &app,
+        b.request(
+            INGEST_PATH,
+            &json!({"deviceId": b.id, "receipts": [foreign_receipt_id]}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(reply.0, StatusCode::FORBIDDEN, "{}", reply.1);
+    assert_eq!(state.inner.read().await.grants[1].remaining_uses, Some(1));
+
+    b.key.sign_receipt(&mut other_device).unwrap();
+    let reply = post(
+        &app,
+        b.request(
+            INGEST_PATH,
+            &json!({"deviceId": b.id, "receipts": [other_device]}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(reply.0, StatusCode::OK, "{}", reply.1);
+    let guard = state.inner.read().await;
+    assert_eq!(guard.receipts.len(), 2);
+    assert_eq!(guard.grants[1].remaining_uses, Some(0));
 }
 
 #[tokio::test]

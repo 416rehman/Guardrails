@@ -16,7 +16,7 @@ use grdr_crypto::load_or_create_keypair;
 use grdr_jobs::SqliteJobJournal;
 use grdr_lake::LakeStore;
 use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
-use grdr_model::{CodedError, summarize_sessions};
+use grdr_model::{CodedError, Device, summarize_sessions};
 use grdr_ports::{
     ErasureReceipt, EventsPort, FencingToken, JobPort, LakeManifest, LeaseAcquireOutcome,
     LeaseState, OrgId, SingleCtx, TenantCtx, TenantUserRecord,
@@ -28,6 +28,7 @@ use grdr_rel_sqlite::SqliteRelationalStore;
 
 use super::StoreData;
 use super::adapters::{ServerBus, ServerRelational};
+use super::device_audit::AUDIT_KEY;
 use super::users::DirectoryUserRecord;
 
 #[path = "lake_ops.rs"]
@@ -227,7 +228,7 @@ impl EmbeddedStorage {
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "grants")? {
             data.grants = v;
         }
-        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "audit")? {
+        if let Some(v) = load_kv_json(&self.relational, &read_ctx, AUDIT_KEY)? {
             data.audit = v;
         }
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "attempts")? {
@@ -299,7 +300,7 @@ impl EmbeddedStorage {
             &data.approvals,
         )?;
         put_kv_json(&self.relational, &self.org_ctx, "grants", &data.grants)?;
-        put_kv_json(&self.relational, &self.org_ctx, "audit", &data.audit)?;
+        put_kv_json(&self.relational, &self.org_ctx, AUDIT_KEY, &data.audit)?;
         put_kv_json(&self.relational, &self.org_ctx, "attempts", &data.attempts)?;
         let receipts: Vec<_> = data
             .receipts
@@ -309,6 +310,15 @@ impl EmbeddedStorage {
         put_kv_json(&self.relational, &self.org_ctx, KV_KEY_RECEIPTS, &receipts)?;
         put_kv_json(&self.relational, &self.org_ctx, "surfaces", &data.surfaces)?;
         Ok(())
+    }
+
+    pub(super) fn inventory_device(&self, id: &str) -> Result<Option<Device>, CodedError> {
+        self.relational
+            .get_device(&TenantCtx::Single(self.org_ctx.clone()), id)
+    }
+
+    pub(super) fn persist_inventory_device(&self, device: &Device) -> Result<(), CodedError> {
+        self.relational.upsert_device(&self.org_ctx, device)
     }
 
     #[cfg(test)]

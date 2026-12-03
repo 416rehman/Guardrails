@@ -100,6 +100,8 @@ pub async fn admit_deployment_key(
 ) -> Result<Json<EnrolmentDecisionResponse>, FedError> {
     st.ensure_healthy()?;
     let ctx = require_console_scope(auth.as_deref(), "identity:write")?;
+    crate::device_auth::require_device_administrator(ctx)
+        .map_err(|err| api_denied(&err.message))?;
     if req.device_id.trim().is_empty()
         || req.hostname.trim().is_empty()
         || req.public_key_b64.trim().is_empty()
@@ -129,11 +131,6 @@ pub async fn admit_deployment_key(
         }
     }
 
-    if ctx.tenant_id != crate::auth::DEVICE_TENANT {
-        return Err(api_denied(
-            "Deployment key belongs to another organisation.",
-        ));
-    }
     let deployment_key = st
         .app
         .admit_federated_device(&req.deployment_key_id)

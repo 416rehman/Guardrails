@@ -124,6 +124,10 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             "server.enrolment.token_ttl_hours",
             u64::from(s.enrolment.token_ttl_hours),
         ),
+        (
+            "server.enrolment.device_request_nonces",
+            u64::from(s.enrolment.device_request_nonces),
+        ),
     ] {
         ensure_positive_u64(k, v)?;
     }

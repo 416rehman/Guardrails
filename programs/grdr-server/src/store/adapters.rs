@@ -51,6 +51,17 @@ impl ServerRelational {
         }
     }
 
+    pub(crate) fn get_device(
+        &self,
+        ctx: &TenantCtx,
+        id: &str,
+    ) -> Result<Option<Device>, CodedError> {
+        match self {
+            Self::Sqlite(s) => s.get_device(ctx, id),
+            Self::Postgres(p) => p.get_device(ctx, id),
+        }
+    }
+
     pub(crate) fn list_devices(&self, ctx: &TenantCtx) -> Result<Vec<Device>, CodedError> {
         match self {
             Self::Sqlite(s) => s.list_devices(ctx),

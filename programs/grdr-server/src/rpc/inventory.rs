@@ -37,7 +37,9 @@ use crate::aip::collections::{
     MCP_DEFAULT_ORDER, MCP_FILTERS, MCP_SORT, McpInventoryRow,
 };
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
-use crate::device_auth::{EndpointRequest, audit_denial, require_tenant_console};
+use crate::device_auth::{
+    EndpointRequest, audit_denial, require_device_administrator, require_tenant_console,
+};
 use crate::fleet_reply::{RequestBinding, sign_checkin_response};
 use crate::rpc::{
     CollectionPageSpec, PageParams, page_collection, revision_for, run_rpc, run_rpc_ctx,
@@ -367,7 +369,7 @@ pub async fn create_deployment_key(
         state,
         request,
         |state, auth, req: CreateDeploymentKeyRequest| async move {
-            require_tenant_console(&auth)?;
+            require_device_administrator(&auth)?;
             let out = state
                 .create_deployment_key(ModelCreateKeyReq {
                     label: req.label,
@@ -400,7 +402,7 @@ pub async fn revoke_deployment_key(
         state,
         request,
         |state, auth, req: RevokeDeploymentKeyRequest| async move {
-            require_tenant_console(&auth)?;
+            require_device_administrator(&auth)?;
             let key = state.revoke_deployment_key(&req.id).await?;
             state.bump_revision(CollectionKind::ConnectConfig);
             state.bump_revision(CollectionKind::AuditEvents);

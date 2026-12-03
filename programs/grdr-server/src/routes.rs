@@ -413,18 +413,6 @@ pub fn build_operator_router_with_security(
             get(rpc::overview::list_keys).post(rpc::overview::list_keys),
         )
         .route(
-            "/grdr.api.overview.v1alpha1.OverviewService/ExportOcsf",
-            get(rpc::overview::export_ocsf).post(rpc::overview::export_ocsf),
-        )
-        .route(
-            "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
-            get(rpc::overview::export_audit_jsonl).post(rpc::overview::export_audit_jsonl),
-        )
-        .route(
-            "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",
-            get(rpc::response::list_audit_events).post(rpc::response::list_audit_events),
-        )
-        .route(
             "/grdr.api.operator.v1alpha1.OperatorService/GetOperatorState",
             get(rpc::operator::get_operator_state).post(rpc::operator::get_operator_state),
         )

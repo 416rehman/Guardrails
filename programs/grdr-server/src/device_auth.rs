@@ -5,24 +5,23 @@ use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
 use axum::extract::{OriginalUri, Request, State};
-use axum::http::{HeaderMap, Uri, header};
+use axum::http::{HeaderMap, Uri, header, uri::Authority};
 use axum::middleware::Next;
 use axum::response::Response;
 use grdr_model::CodedError;
 use grdr_proto::common::find_method;
 use grdr_wire::device_request::{
-    CHECKIN_PATH, DeviceRequestProof, ENROL_DEVICE_PATH, ENROL_TOKEN_HEADER, INGEST_PATH,
-    ROTATE_DEVICE_KEY_PATH, SignedDeviceRequest,
+    CHECKIN_PATH, DeviceRequestProof, DeviceRequestTarget, ENROL_DEVICE_PATH, ENROL_TOKEN_HEADER,
+    INGEST_PATH, ROTATE_DEVICE_KEY_PATH, SignedDeviceRequest,
 };
 use grdr_wire::fleet_response::{HEADER_CONTENT_DIGEST, HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT};
 use jiff::Timestamp;
 use zeroize::Zeroizing;
 
-use crate::auth::{
-    AuthContext, AuthLayerState, AuthPlane, ConfirmAssertion, DEVICE_TENANT, constant_time_eq,
-};
+use crate::auth::{AuthContext, AuthLayerState, AuthPlane, ConfirmAssertion, DEVICE_TENANT};
 use crate::connect_codec::{extract_request_id, negotiate_encoding};
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
+use crate::routes::gitops::GitopsStore;
 use crate::store::AppState;
 use crate::store::device_credentials::{forbidden, invalid_proof};
 
@@ -52,7 +51,19 @@ pub(crate) fn device_scope(path: &str) -> Option<&'static str> {
 pub(crate) fn require_tenant_console(auth: &AuthContext) -> Result<(), CodedError> {
     if auth.plane != AuthPlane::Console || auth.tenant_id != DEVICE_TENANT {
         return Err(forbidden(
-            "Device credentials are administered by their organisation.",
+            "This operation requires the organisation's Console.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn require_device_administrator(auth: &AuthContext) -> Result<(), CodedError> {
+    require_tenant_console(auth)?;
+    if GitopsStore::is_agent_lineage(auth) {
+        return Err(CodedError::new(
+            grdr_model::error::CODE_POLICY_DENIED,
+            "Agent sessions cannot administer device credentials.",
+            "Use an authorised Console account.",
         ));
     }
     Ok(())
@@ -92,6 +103,7 @@ pub(crate) async fn require_device_proof(
             return encode_connect_error(encoding, &request_id, &ApiError::from(error));
         }
     };
+    parts.headers.remove(ENROL_TOKEN_HEADER);
     parts.extensions.insert(AuthContext {
         principal_id: endpoint.proof.device_id.clone(),
         tenant_id: DEVICE_TENANT.into(),
@@ -112,36 +124,14 @@ async fn verify_request(
     let headers = &parts.headers;
     let scope = device_scope(uri.path()).ok_or_else(invalid_proof)?;
     let token = if uri.path() == ENROL_DEVICE_PATH {
-        let token = match (
-            headers.contains_key(ENROL_TOKEN_HEADER),
-            headers.contains_key(header::AUTHORIZATION),
-        ) {
-            (true, false) => header_once(headers, ENROL_TOKEN_HEADER),
-            (false, true) => header_once(headers, header::AUTHORIZATION.as_str()).and_then(|s| {
-                s.strip_prefix("Bearer ")
-                    .or_else(|| s.strip_prefix("bearer "))
-            }),
-            _ => None,
+        if headers.contains_key(header::AUTHORIZATION) {
+            return Err(invalid_proof());
         }
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(invalid_proof)?;
-        if [
-            state.security.api_token.as_deref(),
-            state.security.operator_token.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .any(|secret| constant_time_eq(secret, token))
-            || state
-                .security
-                .principal_for_token(token, AuthPlane::Console)
-                .is_some()
-            || state
-                .security
-                .principal_for_token(token, AuthPlane::Operator)
-                .is_some()
-        {
+        let token = header_once(headers, ENROL_TOKEN_HEADER)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(invalid_proof)?;
+        if state.security.is_admin_token(token) {
             return Err(invalid_proof());
         }
         Some(Zeroizing::new(token.to_owned()))
@@ -151,12 +141,28 @@ async fn verify_request(
         }
         None
     };
+    let host = if headers.contains_key(header::HOST) {
+        Some(
+            header_once(headers, header::HOST.as_str())
+                .and_then(|value| value.parse::<Authority>().ok())
+                .ok_or_else(invalid_proof)?,
+        )
+    } else {
+        None
+    };
     let authority = uri
         .authority()
-        .map(axum::http::uri::Authority::as_str)
-        .or_else(|| header_once(headers, header::HOST.as_str()))
+        .or(host.as_ref())
         .ok_or_else(invalid_proof)?;
+    if authority.as_str().contains('@')
+        || host.as_ref().is_some_and(|host| host != authority)
+        || uri.scheme_str().is_some_and(|scheme| scheme != "https")
+    {
+        return Err(invalid_proof());
+    }
     let target = uri.path_and_query().ok_or_else(invalid_proof)?;
+    let content_type =
+        header_once(headers, header::CONTENT_TYPE.as_str()).ok_or_else(invalid_proof)?;
     let device_id = header_once(headers, "grdr-device").ok_or_else(invalid_proof)?;
     let certificate = header_once(headers, "grdr-cert").ok_or_else(invalid_proof)?;
     let content_digest = header_once(headers, HEADER_CONTENT_DIGEST).ok_or_else(invalid_proof)?;
@@ -166,27 +172,24 @@ async fn verify_request(
         .await
         .map_err(|_| invalid_proof())?;
     let now = Timestamp::now().as_second();
-    let mut verified = None;
-    // TLS can terminate before the backend. The signed authority and deployment still have to match.
-    for scheme in ["https", "http"] {
-        let target_uri = format!("{scheme}://{authority}{target}");
-        if let Ok(proof) = (SignedDeviceRequest {
+    // TLS may terminate at the ingress, so use the HTTPS origin and preserve its authority.
+    let target_uri = format!("https://{authority}{target}");
+    let proof = SignedDeviceRequest {
+        target: DeviceRequestTarget {
             method: parts.method.as_str(),
-            target_uri: &target_uri,
-            body: &body,
-            device_id,
-            certificate,
-            content_digest,
-            signature_input,
-            signature,
-        })
-        .verify(state.app.fleet_replies.deployment_id(), now)
-        {
-            verified = Some(proof);
-            break;
-        }
+            uri: &target_uri,
+            content_type: content_type.trim(),
+            enrol_token: token.as_ref().map(|value| value.as_str()),
+        },
+        body: &body,
+        device_id,
+        certificate,
+        content_digest,
+        signature_input,
+        signature,
     }
-    let proof = verified.ok_or_else(invalid_proof)?;
+    .verify(state.app.fleet_replies.deployment_id(), now)
+    .map_err(|_| invalid_proof())?;
     Ok((
         scope,
         EndpointRequest {

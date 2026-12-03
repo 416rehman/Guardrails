@@ -182,11 +182,24 @@ pub(crate) fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-pub(crate) fn append_rpc_path(base: &str, suffix: &str) -> String {
-    let trimmed = base.trim_end_matches('/');
-    if trimmed.ends_with(suffix) {
-        trimmed.to_string()
-    } else {
-        format!("{trimmed}{suffix}")
+pub(crate) fn append_rpc_path(base: &str, suffix: &str) -> Result<String, UplinkError> {
+    let invalid = || UplinkError::InvalidEndpoint {
+        detail: "fleet RPC URL must have a valid origin without credentials, query, or fragment"
+            .into(),
+    };
+    let mut url = reqwest::Url::parse(base).map_err(|_| invalid())?;
+    if url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid());
     }
+    let path = url.path().trim_end_matches('/');
+    if !path.ends_with(suffix) {
+        let path = format!("{path}{suffix}");
+        url.set_path(&path);
+    }
+    Ok(url.into())
 }

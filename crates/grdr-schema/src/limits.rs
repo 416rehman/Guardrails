@@ -354,6 +354,7 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             vdi_pool_rate_per_hour: req_u32(sections, e, "vdi_pool_rate_per_hour")?,
             max_devices_default: req_u32(sections, e, "max_devices_default")?,
             token_ttl_hours: req_u32(sections, e, "token_ttl_hours")?,
+            device_request_nonces: req_u32(sections, e, "device_request_nonces")?,
         },
         operator: ServerOperatorLimits {
             settings_apply_timeout_s: req_u64(sections, o, "settings_apply_timeout_s")?,

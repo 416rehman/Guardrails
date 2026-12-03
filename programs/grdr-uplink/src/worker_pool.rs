@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
+use grdr_wire::device_request::{DEVICE_JSON_CONTENT_TYPE, ENROL_TOKEN_HEADER};
 use grdr_wire::fleet_response::{
     HEADER_CONTENT_DIGEST, HEADER_REQUEST_BINDING, HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT,
 };
@@ -208,7 +209,7 @@ pub(crate) async fn execute_bounded_post(
 ) -> Result<(reqwest::StatusCode, HeaderMap, Vec<u8>), UplinkError> {
     let mut req = client
         .post(url)
-        .header("content-type", "application/json")
+        .header("content-type", DEVICE_JSON_CONTENT_TYPE)
         .header(HEADER_CONTENT_DIGEST, &req_headers.content_digest)
         .header("grdr-device", &req_headers.grdr_device)
         .header(HEADER_REQUEST_BINDING, &req_headers.request_sig_digest_b64);
@@ -234,7 +235,7 @@ pub(crate) async fn execute_bounded_post(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        req = req.header("x-guardrails-enroll-token", enroll);
+        req = req.header(ENROL_TOKEN_HEADER, enroll);
     }
     let mut resp = req
         .body(body)

@@ -18,6 +18,7 @@ use crate::aip::collections_ops::{
     INCIDENT_FILTERS, INCIDENT_SORT,
 };
 use crate::auth::AuthContext;
+use crate::device_auth::require_tenant_console;
 use crate::rpc::{PageParams, page_collection_ctx};
 use crate::store::AppState;
 
@@ -150,6 +151,9 @@ pub async fn list_audit_events(
 ) -> Response {
     if let Err(err) = authorize_rest(&auth, RestPolicy::read("audit:read")) {
         return api_error_json_response(&err);
+    }
+    if let Err(err) = require_tenant_console(&auth) {
+        return api_error_json_response(&err.into());
     }
     let rows = state.inner.read().await.audit.clone();
     match page_collection_ctx(

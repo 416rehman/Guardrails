@@ -4,7 +4,9 @@
 //! RFC 9421 request signing with an ephemeral transport key (`D-22`).
 
 use grdr_crypto::SigningKeypair;
-use grdr_wire::device_request::sign_device_request;
+use grdr_wire::device_request::{
+    DEVICE_JSON_CONTENT_TYPE, DeviceRequestTarget, sign_device_request,
+};
 
 use crate::auth_certs::{RequestKind, TransportKeyCertificate};
 use crate::error::UplinkError;
@@ -78,11 +80,41 @@ impl EphemeralTransportSigner {
         sign_device_request(
             &self.transport_keypair,
             &self.cert,
-            method,
-            target_uri,
+            DeviceRequestTarget {
+                method,
+                uri: target_uri,
+                content_type: DEVICE_JSON_CONTENT_TYPE,
+                enrol_token: None,
+            },
             body,
             created_unix_s,
             nonce,
+        )
+        .map_err(|e| UplinkError::SignatureCreationFailed {
+            detail: e.to_string(),
+        })
+    }
+
+    pub fn sign_enrolment(
+        &self,
+        target_uri: &str,
+        body: &[u8],
+        created_unix_s: i64,
+        nonce: &str,
+        token: &str,
+    ) -> Result<Rfc9421RequestHeaders, UplinkError> {
+        sign_device_request(
+            &self.transport_keypair,
+            &self.cert,
+            DeviceRequestTarget {
+                method: "POST",
+                uri: target_uri,
+                content_type: DEVICE_JSON_CONTENT_TYPE,
+                enrol_token: Some(token.trim()),
+            },
+            body,
+            created_unix_s,
+            Some(nonce),
         )
         .map_err(|e| UplinkError::SignatureCreationFailed {
             detail: e.to_string(),

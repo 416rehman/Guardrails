@@ -21,6 +21,8 @@ use crate::aip::collections::{
     SESSION_FILTERS, SESSION_SORT,
 };
 use crate::auth::AuthContext;
+use crate::connect_error::ApiError;
+use crate::device_auth::require_tenant_console;
 use crate::rpc::{PageParams, page_collection_ctx, revision_for_ctx};
 use crate::store::AppState;
 
@@ -37,6 +39,12 @@ pub struct CollectionQuery {
     pub filter: Option<String>,
     #[serde(default)]
     pub order_by: Option<String>,
+}
+
+fn authorize_inventory_read(auth: &AuthContext) -> Result<(), ApiError> {
+    authorize_rest(auth, RestPolicy::read("inventory:read"))?;
+    require_tenant_console(auth)?;
+    Ok(())
 }
 
 pub(crate) fn etag_not_modified(
@@ -114,7 +122,7 @@ pub async fn list_devices(
     headers: HeaderMap,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_inventory_read(&auth) {
         return api_error_json_response(&err);
     }
     let items = state.inner.read().await.devices.clone();
@@ -161,7 +169,7 @@ pub async fn list_agents(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_inventory_read(&auth) {
         return api_error_json_response(&err);
     }
     let guard = state.inner.read().await;
@@ -219,7 +227,7 @@ pub async fn list_mcp_servers(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_inventory_read(&auth) {
         return api_error_json_response(&err);
     }
     let guard = state.inner.read().await;
@@ -277,7 +285,7 @@ pub async fn list_artifacts(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_inventory_read(&auth) {
         return api_error_json_response(&err);
     }
     let rows = state.artifacts().await;

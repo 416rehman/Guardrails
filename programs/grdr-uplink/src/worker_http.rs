@@ -286,7 +286,7 @@ fn post_checkin(
     directive: &CheckInDirective,
     verifier: &mut ResponseVerifier,
 ) -> Result<(reqwest::header::HeaderMap, Vec<u8>, Rfc9421RequestHeaders), UplinkError> {
-    let target = append_rpc_path(&directive.server_url, CHECKIN_PATH);
+    let target = append_rpc_path(&directive.server_url, CHECKIN_PATH)?;
     let request = build_bound_request_headers(
         directive.request_headers.as_ref(),
         env.signer,
@@ -327,14 +327,14 @@ fn post_checkin(
                 reason: "fleet response did not authorize device enrollment".to_owned(),
             });
         }
-        let target = append_rpc_path(&directive.server_url, ENROL_DEVICE_PATH);
-        let request = build_bound_request_headers(
-            None,
-            Some(signer),
-            RequestKind::CheckIn,
+        let target = append_rpc_path(&directive.server_url, ENROL_DEVICE_PATH)?;
+        let nonce = grdr_wire::generate_nonce().map_err(checkin_unverified)?;
+        let request = signer.sign_enrolment(
             &target,
             &directive.request_json,
             env.now_wall_s,
+            &nonce,
+            token,
         )?;
         let auth = OutboundAuth {
             enroll_token: Some(token.clone()),
@@ -409,7 +409,7 @@ pub(crate) fn execute_live_flush_batch(
         tls_pins,
         now_mono_ms,
     )?;
-    let target_url = append_rpc_path(server_url, INGEST_PATH);
+    let target_url = append_rpc_path(server_url, INGEST_PATH)?;
     let req_headers = build_bound_request_headers(
         None,
         signer,
@@ -454,6 +454,15 @@ mod tests {
     use reqwest::header::HeaderMap;
 
     use crate::auth::{RequestKind, TransportKeyCertificate};
+
+    #[test]
+    fn fleet_target_matches_the_uri_sent_by_the_http_client() {
+        assert_eq!(
+            append_rpc_path("https://Fleet.Example:443/", CHECKIN_PATH).unwrap(),
+            format!("https://fleet.example{CHECKIN_PATH}")
+        );
+        assert!(append_rpc_path("https://fleet.example/?other=1", CHECKIN_PATH).is_err());
+    }
 
     #[test]
     fn enrolment_requires_the_fleet_error_code() {

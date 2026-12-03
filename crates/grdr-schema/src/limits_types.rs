@@ -403,6 +403,7 @@ pub struct ServerEnrolmentLimits {
     pub vdi_pool_rate_per_hour: u32,
     pub max_devices_default: u32,
     pub token_ttl_hours: u32,
+    pub device_request_nonces: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use grdr_crypto::{sha256_hex, validate_public_key_b64, verify_bytes};
 use grdr_model::{
-    AuditEntry, CodedError, DeploymentKey, DeploymentKeyStatus, TrustedKeyInfo,
+    CodedError, DeploymentKey, DeploymentKeyStatus, TrustedKeyInfo,
     error::{CODE_NOT_FOUND, CODE_STORE_IO},
 };
 use grdr_wire::device_request::{
@@ -13,7 +13,7 @@ use grdr_wire::device_request::{
     next_device_key_payload,
 };
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
 use super::AppState;
@@ -21,7 +21,8 @@ use super::kv::{Expect, KvError};
 
 pub(crate) const CODE_DEVICE_PROOF: &str = "GRDR-ENROL-0004";
 pub(crate) const CODE_DEVICE_FORBIDDEN: &str = "GRDR-ENROL-0005";
-const NAMESPACE: &str = "device_credentials";
+const CREDENTIALS: &str = "device_credentials";
+const DEVICE_NONCES: &str = "device_nonces";
 
 #[derive(Default, Serialize, Deserialize)]
 struct DeviceCredentials {
@@ -41,7 +42,6 @@ struct DeviceCredential {
     previous_keys: Vec<TrustedKeyInfo>,
     deployment_key_id: String,
     status: CredentialStatus,
-    nonces: BTreeMap<String, i64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -100,11 +100,7 @@ fn valid_key(key: &TrustedKeyInfo) -> Result<(), CodedError> {
 }
 
 impl DeviceCredential {
-    fn authenticate(
-        &mut self,
-        proof: &DeviceRequestProof,
-        now: Timestamp,
-    ) -> Result<(), CodedError> {
+    fn authenticate(&self, proof: &DeviceRequestProof) -> Result<(), CodedError> {
         match self.status {
             CredentialStatus::Active => {}
             CredentialStatus::Revoked => {
@@ -114,13 +110,7 @@ impl DeviceCredential {
         }
         proof
             .verify_device_key(&self.key.key_id, &self.key.public_key_b64)
-            .map_err(|_| invalid_proof())?;
-        self.nonces.retain(|_, expires| *expires > now.as_second());
-        if proof.expires_at <= now.as_second() || self.nonces.contains_key(&proof.nonce) {
-            return Err(invalid_proof());
-        }
-        self.nonces.insert(proof.nonce.clone(), proof.expires_at);
-        Ok(())
+            .map_err(|_| invalid_proof())
     }
 }
 
@@ -128,34 +118,59 @@ impl AppState {
     fn credentials(&self) -> Result<DeviceCredentials, CodedError> {
         Ok(self
             .kv
-            .get(NAMESPACE, crate::auth::DEVICE_TENANT)
+            .get(CREDENTIALS, crate::auth::DEVICE_TENANT)
             .map_err(storage_error)?
             .map_or_else(DeviceCredentials::default, |r| r.value))
     }
 
     fn update_credentials<T>(
         &self,
-        mut update: impl FnMut(&mut DeviceCredentials) -> Result<T, CodedError>,
+        update: impl FnMut(&mut DeviceCredentials) -> Result<T, CodedError>,
     ) -> Result<T, CodedError> {
+        self.update_device_record(CREDENTIALS, crate::auth::DEVICE_TENANT, update)
+    }
+
+    fn update_device_record<S, T>(
+        &self,
+        namespace: &str,
+        id: &str,
+        mut update: impl FnMut(&mut S) -> Result<T, CodedError>,
+    ) -> Result<T, CodedError>
+    where
+        S: Default + DeserializeOwned + Serialize,
+    {
         loop {
-            let record = self
-                .kv
-                .get::<DeviceCredentials>(NAMESPACE, crate::auth::DEVICE_TENANT)
-                .map_err(storage_error)?;
-            let (expect, mut credentials) = record.map_or_else(
-                || (Expect::Absent, DeviceCredentials::default()),
+            let record = self.kv.get::<S>(namespace, id).map_err(storage_error)?;
+            let (expect, mut value) = record.map_or_else(
+                || (Expect::Absent, S::default()),
                 |r| (Expect::Version(r.version), r.value),
             );
-            let result = update(&mut credentials)?;
-            match self
-                .kv
-                .put(NAMESPACE, crate::auth::DEVICE_TENANT, expect, &credentials)
-            {
+            let result = update(&mut value)?;
+            match self.kv.put(namespace, id, expect, &value) {
                 Ok(_) => return Ok(result),
                 Err(KvError::Mismatch { .. }) => continue,
                 Err(error) => return Err(storage_error(error)),
             }
         }
+    }
+
+    fn claim_endpoint_nonce(&self, proof: &DeviceRequestProof) -> Result<(), CodedError> {
+        self.update_device_record(
+            DEVICE_NONCES,
+            &proof.device_id,
+            |nonces: &mut BTreeMap<String, i64>| {
+                let now = Timestamp::now().as_second();
+                nonces.retain(|_, expires| *expires > now);
+                if proof.expires_at <= now
+                    || nonces.contains_key(&proof.nonce)
+                    || nonces.len() >= self.limits.server.enrolment.device_request_nonces as usize
+                {
+                    return Err(invalid_proof());
+                }
+                nonces.insert(proof.nonce.clone(), proof.expires_at);
+                Ok(())
+            },
+        )
     }
 
     pub(crate) fn issue_deployment_credential(
@@ -271,16 +286,21 @@ impl AppState {
         let token_hash = sha256_hex(token.as_bytes());
         self.update_credentials(|credentials| {
             let device_id = &proof.device_id;
-            match credentials.devices.get(device_id) {
-                Some(device) if matches!(&device.status, CredentialStatus::ReenrolmentAllowed(candidate) if keys_match(candidate, key)) => {}
-                None if !existing_inventory && device_id == &device_id_for_key(&key.public_key_b64) => {
-                    if credentials.devices.len() >= self.limits.server.enrolment.max_devices_default as usize {
+            let previous = credentials.devices.get(device_id);
+            match previous.map(|device| &device.status) {
+                Some(CredentialStatus::ReenrolmentAllowed(candidate))
+                    if keys_match(candidate, key) => {}
+                None if !existing_inventory
+                    && device_id == &device_id_for_key(&key.public_key_b64) =>
+                {
+                    if credentials.devices.len()
+                        >= self.limits.server.enrolment.max_devices_default as usize
+                    {
                         return Err(forbidden("Organisation device limit reached."));
                     }
                 }
                 _ => return Err(forbidden("Device ID is unavailable for enrollment.")),
             }
-            let previous = credentials.devices.get(device_id);
             if used_key(credentials, device_id, key) {
                 return Err(forbidden("The proposed device key is already registered."));
             }
@@ -289,22 +309,26 @@ impl AppState {
                 keys.push(device.key.clone());
                 keys
             });
-            let entry = credentials.deployment_keys.values_mut().find(|entry| {
-                crate::auth::constant_time_eq(&entry.token_hash, &token_hash)
-            }).ok_or_else(|| forbidden("Deployment key is unavailable for enrollment."))?;
+            let entry = credentials
+                .deployment_keys
+                .values_mut()
+                .find(|entry| crate::auth::constant_time_eq(&entry.token_hash, &token_hash))
+                .ok_or_else(|| forbidden("Deployment key is unavailable for enrollment."))?;
             let now = Timestamp::now();
             if proof.expires_at <= now.as_second() {
                 return Err(invalid_proof());
             }
             let deployment_key = use_deployment_key(entry, now)?;
             let key = TrustedKeyInfo::device_key(key.key_id.clone(), key.public_key_b64.clone());
-            credentials.devices.insert(device_id.clone(), DeviceCredential {
-                key: key.clone(),
-                previous_keys,
-                deployment_key_id: deployment_key.id,
-                status: CredentialStatus::Active,
-                nonces: BTreeMap::from([(proof.nonce.clone(), proof.expires_at)]),
-            });
+            credentials.devices.insert(
+                device_id.clone(),
+                DeviceCredential {
+                    key: key.clone(),
+                    previous_keys,
+                    deployment_key_id: deployment_key.id,
+                    status: CredentialStatus::Active,
+                },
+            );
             Ok(key)
         })
     }
@@ -313,18 +337,18 @@ impl AppState {
         &self,
         proof: &DeviceRequestProof,
     ) -> Result<TrustedKeyInfo, CodedError> {
-        self.update_credentials(|credentials| {
-            let device = credentials
-                .devices
-                .get_mut(&proof.device_id)
-                .ok_or_else(not_enrolled)?;
-            check_issuing_key(&credentials.deployment_keys, device)?;
-            device.authenticate(proof, Timestamp::now())?;
-            Ok(device.key.clone())
-        })
+        let credentials = self.credentials()?;
+        let device = credentials
+            .devices
+            .get(&proof.device_id)
+            .ok_or_else(not_enrolled)?;
+        require_issuing_key(&credentials.deployment_keys, device)?;
+        device.authenticate(proof)?;
+        self.claim_endpoint_nonce(proof)?;
+        Ok(device.key.clone())
     }
 
-    pub(crate) fn rotate_endpoint_key(
+    pub(crate) async fn rotate_endpoint_key(
         &self,
         proof: &DeviceRequestProof,
         new_key: &TrustedKeyInfo,
@@ -332,6 +356,9 @@ impl AppState {
         new_sig: &str,
     ) -> Result<(), CodedError> {
         valid_key(new_key)?;
+        // Check-in and ingest hold the same lock while using the current key.
+        let _inventory = self.inner.write().await;
+        self.authenticate_endpoint(proof)?;
         self.update_credentials(|credentials| {
             if used_key(credentials, &proof.device_id, new_key) {
                 return Err(forbidden("The proposed device key is already registered."));
@@ -340,8 +367,11 @@ impl AppState {
                 .devices
                 .get_mut(&proof.device_id)
                 .ok_or_else(not_enrolled)?;
-            check_issuing_key(&credentials.deployment_keys, device)?;
-            device.authenticate(proof, Timestamp::now())?;
+            require_issuing_key(&credentials.deployment_keys, device)?;
+            device.authenticate(proof)?;
+            if proof.expires_at <= Timestamp::now().as_second() {
+                return Err(invalid_proof());
+            }
             let payload = next_device_key_payload(
                 self.fleet_replies.deployment_id(),
                 &proof.device_id,
@@ -365,7 +395,8 @@ impl AppState {
         })
     }
 
-    pub(crate) fn revoke_endpoint(&self, id: &str) -> Result<(), CodedError> {
+    pub(crate) async fn revoke_endpoint(&self, id: &str) -> Result<(), CodedError> {
+        let _inventory = self.inner.write().await;
         self.update_credentials(|credentials| {
             let device = credentials.devices.get_mut(id).ok_or_else(not_enrolled)?;
             device.status = CredentialStatus::Revoked;
@@ -373,12 +404,13 @@ impl AppState {
         })
     }
 
-    pub(crate) fn allow_endpoint_reenrolment(
+    pub(crate) async fn allow_endpoint_reenrolment(
         &self,
         id: &str,
         key: &TrustedKeyInfo,
     ) -> Result<(), CodedError> {
         valid_key(key)?;
+        let _inventory = self.inner.write().await;
         self.update_credentials(|credentials| {
             let device = credentials.devices.get_mut(id).ok_or_else(not_enrolled)?;
             if !matches!(
@@ -410,57 +442,16 @@ impl AppState {
             })
             .collect())
     }
-
-    pub(crate) async fn audit_endpoint(
-        &self,
-        kind: &str,
-        actor: &str,
-        target: &str,
-        summary: &str,
-    ) -> Result<(), CodedError> {
-        let mut data = self.inner.write().await;
-        self.record_endpoint_audit(&mut data, kind, actor, target, summary)?;
-        self.bump_revision(grdr_proto::common::CollectionKind::AuditEvents);
-        Ok(())
-    }
-
-    fn record_endpoint_audit(
-        &self,
-        data: &mut super::StoreData,
-        kind: &str,
-        actor: &str,
-        target: &str,
-        summary: &str,
-    ) -> Result<(), CodedError> {
-        data.audit.insert(
-            0,
-            AuditEntry {
-                id: format!("aud_{}", Uuid::now_v7().simple()),
-                timestamp: Timestamp::now(),
-                kind: kind.to_owned(),
-                actor: actor.to_owned(),
-                summary: summary.to_owned(),
-                target: target.to_owned(),
-            },
-        );
-        data.audit.truncate(super::MAX_RETAINED_EVENTS);
-        self.persist_store(data)
-    }
 }
 
-fn check_issuing_key(
+fn require_issuing_key(
     keys: &BTreeMap<String, DeploymentCredential>,
     device: &DeviceCredential,
 ) -> Result<(), CodedError> {
-    if keys
-        .get(&device.deployment_key_id)
-        .is_some_and(|entry| entry.key.status != DeploymentKeyStatus::Revoked)
-    {
+    if keys.contains_key(&device.deployment_key_id) {
         return Ok(());
     }
-    Err(forbidden(
-        "Issuing deployment key is revoked or unavailable.",
-    ))
+    Err(forbidden("Issuing deployment key is unavailable."))
 }
 
 fn use_deployment_key(

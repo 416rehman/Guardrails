@@ -273,11 +273,18 @@ async fn main() -> ExitCode {
         step_up_public_keys: principals.step_up_public_keys,
     };
 
-    if let Some(token) = security.enroll_token.as_deref()
-        && let Err(err) = state.register_bootstrap_deployment_key(token)
-    {
-        error!(code = %err.code, "Failed to register the server enrollment key");
-        return ExitCode::FAILURE;
+    if let Some(token) = security.enroll_token.as_deref().map(str::trim) {
+        if security.is_admin_token(token) {
+            error!(
+                code = store::device_credentials::CODE_DEVICE_FORBIDDEN,
+                "The enrollment key must be distinct from administrative credentials."
+            );
+            return ExitCode::FAILURE;
+        }
+        if let Err(err) = state.register_bootstrap_deployment_key(token) {
+            error!(code = %err.code, "Failed to register the server enrollment key");
+            return ExitCode::FAILURE;
+        }
     }
     let console_router = routes::build_console_router_with_security(
         state.clone(),

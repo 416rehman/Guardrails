@@ -16,7 +16,7 @@ use grdr_proto::common::CollectionKind;
 use grdr_wire::device_request::ROTATE_DEVICE_KEY_PATH;
 use jiff::Timestamp;
 
-use crate::device_auth::{EndpointRequest, audit_denial, require_tenant_console};
+use crate::device_auth::{EndpointRequest, audit_denial, require_device_administrator};
 use crate::fleet_reply::{RequestBinding, sign_checkin_response};
 use crate::rpc::{run_rpc, run_rpc_ctx};
 use crate::store::AppState;
@@ -39,12 +39,14 @@ pub async fn rotate_device_key(
                     "Rotation device ID does not match the credential.",
                 ))
             } else if let Some(new_key) = req.new_key {
-                state.rotate_endpoint_key(
-                    &endpoint.proof,
-                    &proto_to_key(new_key),
-                    &req.old_key_signature_b64,
-                    &req.new_key_signature_b64,
-                )
+                state
+                    .rotate_endpoint_key(
+                        &endpoint.proof,
+                        &proto_to_key(new_key),
+                        &req.old_key_signature_b64,
+                        &req.new_key_signature_b64,
+                    )
+                    .await
             } else {
                 Err(invalid_proof())
             };
@@ -71,8 +73,8 @@ pub async fn revoke_device(State(state): State<AppState>, request: Request<Body>
         state,
         request,
         |state, auth, req: RevokeDeviceRequest| async move {
-            require_tenant_console(&auth)?;
-            state.revoke_endpoint(&req.device_id)?;
+            require_device_administrator(&auth)?;
+            state.revoke_endpoint(&req.device_id).await?;
             state
                 .audit_endpoint(
                     "device.revoked",
@@ -96,12 +98,14 @@ pub async fn allow_device_reenrolment(
         state,
         request,
         |state, auth, req: AllowDeviceReenrolmentRequest| async move {
-            require_tenant_console(&auth)?;
+            require_device_administrator(&auth)?;
             let replacement = req
                 .replacement_key
                 .map(proto_to_key)
                 .ok_or_else(invalid_proof)?;
-            state.allow_endpoint_reenrolment(&req.device_id, &replacement)?;
+            state
+                .allow_endpoint_reenrolment(&req.device_id, &replacement)
+                .await?;
             state
                 .audit_endpoint(
                     "device.reenrolment_allowed",

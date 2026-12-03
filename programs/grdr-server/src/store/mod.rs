@@ -6,7 +6,9 @@ mod browser;
 mod connect;
 mod connect_mdm;
 mod decision_state;
+mod device_audit;
 pub(crate) mod device_credentials;
+mod device_inventory;
 mod integrity;
 #[cfg(test)]
 mod integrity_tests;
@@ -277,11 +279,7 @@ impl AppState {
         };
 
         let mut data = match &storage {
-            Some(store) => {
-                let mut stored = store.restore_store_data(&signing_key, now)?;
-                session_evidence::resolve_stored_provenance(&mut stored);
-                stored
-            }
+            Some(store) => store.restore_store_data(&signing_key, now)?,
             None => StoreData::default(),
         };
         let essentials = policy::essentials_pack();

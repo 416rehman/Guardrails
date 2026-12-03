@@ -46,9 +46,6 @@ const OPERATOR_ALLOWED_OVERVIEW_PATHS: &[&str] = &[
     PUBLIC_HEALTH_PATH,
     "/grdr.api.overview.v1alpha1.OverviewService/GetOverview",
     "/grdr.api.overview.v1alpha1.OverviewService/ListKeys",
-    "/grdr.api.overview.v1alpha1.OverviewService/ExportOcsf",
-    "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
-    "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",
 ];
 
 pub struct PageParams<'a> {
