@@ -81,7 +81,7 @@ export function fetchLatestMain(repoRoot, { force = false, env = process.env } =
         return "origin/latest-main";
       }
     }
-    execFileSync("git", ["-C", resolve(repoRoot), "fetch", "origin", "--no-tags", "+refs/heads/main:refs/remotes/origin/latest-main"], {
+    execFileSync("git", ["-C", resolve(repoRoot), "fetch", "origin", "--no-tags", "--refmap=", "+refs/heads/main:refs/remotes/origin/latest-main"], {
       stdio: ["ignore", "pipe", "pipe"],
     });
     writeFileSync(stampFile, `${new Date().toISOString()}\n`, "utf8");
