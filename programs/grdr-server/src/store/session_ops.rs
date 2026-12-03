@@ -239,14 +239,11 @@ impl AppState {
 
     pub async fn ingest_batch(
         &self,
-        batch: BatchEventsInput,
+        mut batch: BatchEventsInput,
     ) -> Result<BatchEventsResponse, CodedError> {
         let now = Timestamp::now();
-        let accepted = batch.receipts.len();
+        let accepted = batch.attempts.len().saturating_add(batch.receipts.len());
         let mut findings_created: usize = 0;
-
-        let bus_payload = serde_json::to_vec(&batch).unwrap_or_default();
-        let device_id_for_bus = batch.device_id.clone();
 
         {
             let mut guard = self.inner.write().await;
@@ -257,16 +254,8 @@ impl AppState {
                 .map(|d| d.hostname.clone())
                 .unwrap_or_else(|| batch.device_id.clone());
 
-            for attempt in batch.attempts {
-                if !guard
-                    .attempts
-                    .iter()
-                    .any(|existing| existing.id == attempt.id)
-                {
-                    guard.attempts.push(attempt);
-                }
-            }
-            for receipt in batch.receipts {
+            super::session_evidence::resolve_batch_provenance(&mut guard, &mut batch);
+            for receipt in &batch.receipts {
                 if guard
                     .receipts
                     .iter()
@@ -274,7 +263,7 @@ impl AppState {
                 {
                     continue;
                 }
-                bump_rule_counters(&mut guard.packs, &receipt);
+                bump_rule_counters(&mut guard.packs, receipt);
                 if let Some(grant_id) = receipt.grant_id.as_deref()
                     && let Some(grant) = guard.grants.iter_mut().find(|g| g.grant_id == grant_id)
                 {
@@ -308,25 +297,23 @@ impl AppState {
                         },
                     );
                 }
-                if let Some(finding) = detect::finding_from_receipt(&receipt, &device_name) {
+                if let Some(finding) = detect::finding_from_receipt(receipt, &device_name) {
                     guard.findings.insert(0, finding);
                     findings_created = findings_created.saturating_add(1);
                 }
-                guard.receipts.push(receipt);
+                guard.receipts.push(receipt.clone());
             }
             trim_retained(&mut guard);
             self.persist_store(&guard)?;
-            if let Some(storage) = &self.storage
-                && !bus_payload.is_empty()
-            {
-                storage.append_and_commit_event(&device_id_for_bus, &bus_payload)?;
+            if let Some(storage) = &self.storage {
+                storage.append_and_commit_batch(&batch)?;
             }
         }
 
         if accepted > 0 {
             self.emit_live(
                 "uplink.batch",
-                format!("Ingested {accepted} endpoint decision receipt(s)"),
+                format!("Ingested {accepted} endpoint trace record(s)"),
                 None,
             );
         }

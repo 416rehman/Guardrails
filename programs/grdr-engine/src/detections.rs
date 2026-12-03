@@ -441,7 +441,7 @@ fn run_sigma_rules(
         category,
         service,
         target: &attempt.target,
-        provenance_grade: 2,
+        provenance_grade: attempt.provenance.evidence_grade(),
         fields,
         list_fields,
     };
