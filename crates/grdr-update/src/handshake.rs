@@ -63,10 +63,13 @@ pub fn evaluate_offer_handshake(
     let jitter = deterministic_jitter_ms(&offer.node_id, policy.retry_jitter_ms);
     let retry_after_ms = policy.retry_base_ms.saturating_add(jitter);
     let delay_secs = i64::try_from(retry_after_ms.checked_div(1_000).unwrap_or(1))
-        .unwrap_or(1)
+        .unwrap_or(i64::MAX)
         .max(1);
-    let not_before =
-        Timestamp::from_second(now.as_second().saturating_add(delay_secs)).unwrap_or(now);
+    let not_before = now
+        .as_second()
+        .checked_add(delay_secs)
+        .and_then(|sec| Timestamp::from_second(sec).ok())
+        .unwrap_or(Timestamp::MAX);
 
     if offer.wire_major != policy.expected_wire_major || offer.schema_rev < policy.min_schema_rev {
         return HandshakeResolution::UpgradeRequired {

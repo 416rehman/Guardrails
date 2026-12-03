@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use clap::Args;
 use grdr_update::{
     ReleasePublishStatus, RootMetadata, SignedMetadata, SignedRolloutPlan, SnapshotMetadata,
-    UpdateError, UpdateTrust,
+    TufRole, UpdateError, UpdateTrust,
 };
 use jiff::Timestamp;
 
@@ -20,7 +20,8 @@ use crate::airgap::airgap_import::{
 use crate::airgap::airgap_mirror::{MirrorSyncArgs, parse_json_signed, run_mirror_sync};
 use crate::airgap::{AirgapCliError, exit_code_of};
 use crate::airgap_limits::airgap_limits;
-use crate::fs_safe::read_bounded_regular;
+use crate::egress::NetworkMode;
+use crate::fs_safe::{is_regular_file_nofollow, path_exists_nofollow, read_bounded_regular};
 use crate::tar_archive::read_tar_file;
 
 #[derive(Debug, Clone, Args)]
@@ -63,14 +64,17 @@ pub fn classify_source(source: &Path) -> Result<ImportSource, AirgapCliError> {
 }
 
 fn classify_directory(dir: &Path) -> Result<ImportSource, AirgapCliError> {
-    if dir.join("tuf/timestamp.json").is_file() {
+    let ts_path = dir.join("tuf/timestamp.json");
+    if is_regular_file_nofollow(&ts_path).map_err(|e| io_err(&ts_path, &e.to_string()))? {
         return Ok(ImportSource::Mirror(dir.to_path_buf()));
     }
     let mut candidates = Vec::new();
     for entry in std::fs::read_dir(dir).map_err(|e| io_err(dir, &e.to_string()))? {
         let path = entry.map_err(|e| io_err(dir, &e.to_string()))?.path();
         let name = path.to_string_lossy();
-        if path.is_file() && (name.ends_with(".parts.json") || name.ends_with(".tar")) {
+        if (name.ends_with(".parts.json") || name.ends_with(".tar"))
+            && is_regular_file_nofollow(&path).map_err(|e| io_err(&path, &e.to_string()))?
+        {
             candidates.push(path);
         }
     }
@@ -112,6 +116,8 @@ fn run_update_import(args: UpdateImportArgs) -> Result<ExitCode, AirgapCliError>
                 freshness: None,
                 platforms: Vec::new(),
                 all: true,
+                network_mode: NetworkMode::Standard,
+                allow: Vec::new(),
                 json: options.json,
             })?;
             if options.json {
@@ -131,9 +137,9 @@ fn run_update_import(args: UpdateImportArgs) -> Result<ExitCode, AirgapCliError>
 
 /// A bundle's release id in a signed `rollout.json` is `<bundle_id>@<bundle_version>`.
 /// Refuses a bundle whose release the mirror's `rollout.json` has halted or withdrawn. The plan is
-/// verified with the import's resolved trust root and the mirror's snapshot, never with a root the
-/// mirror supplies; a mirror without a committed `tuf/root.json` is refused, and only a missing
-/// `rollout.json` means "no plan".
+/// verified with the import's resolved trust root and the mirror's signed snapshot, never with a
+/// root the mirror supplies; a missing `rollout.json` is accepted only when the verified snapshot
+/// does not commit to `TufRole::Rollout`.
 pub fn refuse_halted_release(
     mirror_dir: &Path,
     bundle_id: &str,
@@ -142,28 +148,36 @@ pub fn refuse_halted_release(
     now: Timestamp,
 ) -> Result<(), AirgapCliError> {
     let committed_root = mirror_dir.join("tuf/root.json");
-    if !committed_root.is_file() {
+    if !is_regular_file_nofollow(&committed_root)
+        .map_err(|e| io_err(&committed_root, &e.to_string()))?
+    {
         return Err(io_err(
             &committed_root,
             "the mirror has no committed tuf/root.json; run `grdr server mirror sync` first",
         ));
     }
-    let rollout_path = mirror_dir.join("tuf/rollout.json");
-    match std::fs::symlink_metadata(&rollout_path) {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(io_err(&rollout_path, &e.to_string())),
-    }
     let max = airgap_limits()?.max_mirror_json_bytes;
     let read =
         |path: &Path| read_bounded_regular(path, max).map_err(|e| io_err(path, &e.to_string()));
-    let plan: SignedMetadata<SignedRolloutPlan> =
-        parse_json_signed(&read(&rollout_path)?, "mirror rollout")?;
     let snapshot: SignedMetadata<SnapshotMetadata> = parse_json_signed(
         &read(&mirror_dir.join("tuf/snapshot.json"))?,
         "mirror snapshot",
     )?;
-    UpdateTrust::new(trusted_root.clone(), now)?.verify_rollout_plan(&plan, &snapshot)?;
+    let trust = UpdateTrust::new(trusted_root.clone(), now)?;
+    trust.verify_snapshot_signed(&snapshot, now)?;
+    let rollout_path = mirror_dir.join("tuf/rollout.json");
+    if !path_exists_nofollow(&rollout_path).map_err(|e| io_err(&rollout_path, &e.to_string()))? {
+        if snapshot.signed.meta.contains_key(&TufRole::Rollout) {
+            return Err(UpdateError::MixAndMatchDetected(
+                "mirror snapshot lists rollout.json but tuf/rollout.json is missing".into(),
+            )
+            .into());
+        }
+        return Ok(());
+    }
+    let plan: SignedMetadata<SignedRolloutPlan> =
+        parse_json_signed(&read(&rollout_path)?, "mirror rollout")?;
+    trust.verify_rollout_plan(&plan, &snapshot, now)?;
     let release = format!("{bundle_id}@{bundle_version}");
     let stopped = matches!(
         plan.signed.publish_status,

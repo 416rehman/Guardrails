@@ -14,7 +14,8 @@ use grdr_update::{
     ML_DSA_65_PUBKEY_BYTES, ML_DSA_65_SIG_BYTES, PqPolicyActivation, PqPublicKeyRecord,
     PqSignatureEntry, PqVerifierBackend, RollbackTargetKind, RolloutCoordinator, RolloutGatePolicy,
     RootKeyRole, RootMetadata, SignatureAlgorithm, TargetsMetadata, TufRole, TufRootKind,
-    UpdateError, canonical_sha256, default_canary_rings, sign_dsse_envelope, sign_metadata,
+    UpdateError, canonical_sha256, default_canary_rings, ml_dsa_65_signing_message,
+    sign_dsse_envelope, sign_metadata,
 };
 use grdr_updater::cohort_fips::{
     commit_agent_config_generation, enforce_fips_startup, evaluate_cohort_and_maybe_revert,
@@ -206,6 +207,7 @@ fn run_fips_pq_handshake_test() -> Result<(), Box<dyn Error>> {
             TrustedKeyInfo {
                 key_id: k1.key_id().to_owned(),
                 public_key_b64: k1.public_key_b64(),
+                purposes: Vec::new(),
             },
         )]),
         roles: BTreeMap::from([
@@ -233,7 +235,8 @@ fn run_fips_pq_handshake_test() -> Result<(), Box<dyn Error>> {
     };
     let signed_classical = sign_metadata(targets, &[&k1])?;
     let raw_payload = serde_json::to_vec(&signed_classical.signed)?;
-    let pq_sig = mk_test_pq_sig(&pq_id, &pq_pub, &raw_payload);
+    let pq_msg = ml_dsa_65_signing_message(TufRole::Targets, &raw_payload);
+    let pq_sig = mk_test_pq_sig(&pq_id, &pq_pub, &pq_msg);
     let dual = DualSignedPayload {
         classical: signed_classical,
         pq_signatures: vec![pq_sig],
@@ -431,6 +434,7 @@ fn run_fips_pq_handshake_test() -> Result<(), Box<dyn Error>> {
             TrustedKeyInfo {
                 key_id: k1.key_id().to_owned(),
                 public_key_b64: k1.public_key_b64(),
+                purposes: Vec::new(),
             },
         )]),
         roles: [
@@ -762,4 +766,210 @@ fn encode_b64(bytes: &[u8]) -> String {
 fn b64_char(table: &[u8; 64], idx: u32) -> char {
     let i = usize::try_from(idx).unwrap_or(0);
     char::from(table.get(i).copied().unwrap_or(b'A'))
+}
+
+#[test]
+fn dual_root_verifier_rotate_root_resets_persisted_journal_versions() {
+    use grdr_update::{
+        DsseTargetStatement, PackKind, SignerClass, SnapshotMetadata, SnapshotTargetRef,
+        TargetDescriptor, TimestampMetadata,
+    };
+    use grdr_updater::verify::{DualRootVerifier, StagedUpdateBundle};
+
+    let base = std::env::temp_dir().join(format!("grdr-rot-persist-{}", uuid::Uuid::now_v7()));
+    let _ = std::fs::remove_dir_all(&base);
+    let now = ts(1_750_000_000);
+    let exp = ts(1_780_000_000);
+    let clock = ManualClock::new(now, std::time::Duration::from_secs(10));
+    let journal_signer = SigningKeypair::generate().unwrap();
+    let root_k = SigningKeypair::generate().unwrap();
+    let online_v1 = SigningKeypair::generate().unwrap();
+    let online_v2 = SigningKeypair::generate().unwrap();
+
+    let mk_root = |ver: u64, online: &SigningKeypair| RootMetadata {
+        root_kind: TufRootKind::Project,
+        version: ver,
+        expires: exp,
+        keys: BTreeMap::from([
+            (
+                root_k.key_id().to_owned(),
+                TrustedKeyInfo {
+                    key_id: root_k.key_id().to_owned(),
+                    public_key_b64: root_k.public_key_b64(),
+                    purposes: Vec::new(),
+                },
+            ),
+            (
+                online.key_id().to_owned(),
+                TrustedKeyInfo {
+                    key_id: online.key_id().to_owned(),
+                    public_key_b64: online.public_key_b64(),
+                    purposes: Vec::new(),
+                },
+            ),
+        ]),
+        roles: BTreeMap::from([
+            (
+                TufRole::Root,
+                RootKeyRole {
+                    key_ids: vec![root_k.key_id().to_owned()],
+                    threshold: 1,
+                },
+            ),
+            (
+                TufRole::Timestamp,
+                RootKeyRole {
+                    key_ids: vec![online.key_id().to_owned()],
+                    threshold: 1,
+                },
+            ),
+            (
+                TufRole::Snapshot,
+                RootKeyRole {
+                    key_ids: vec![online.key_id().to_owned()],
+                    threshold: 1,
+                },
+            ),
+            (
+                TufRole::Targets,
+                RootKeyRole {
+                    key_ids: vec![online.key_id().to_owned()],
+                    threshold: 1,
+                },
+            ),
+        ]),
+    };
+
+    let payload = br#"{"schemaVersion":1,"components":[]}"#;
+    let target_path = "packs/a.json";
+    let matrix = CompatMatrix::default_v1();
+
+    let mk_chain = |ver: u64, online: &SigningKeypair| {
+        let targets = sign_metadata(
+            TargetsMetadata {
+                role: TufRole::Targets,
+                version: ver,
+                expires: exp,
+                targets: BTreeMap::from([(
+                    target_path.to_owned(),
+                    TargetDescriptor {
+                        role: TufRole::Targets,
+                        pack_kind: PackKind::SchemaPolicy,
+                        signer_class: SignerClass::ProjectContent,
+                        version: "1.0.0".into(),
+                        generation: ver,
+                        sha256: canonical_sha256(payload),
+                        length: u64::try_from(payload.len()).unwrap(),
+                    },
+                )]),
+            },
+            &[online],
+        )
+        .unwrap();
+        let t_canon = grdr_update::tuf_types::canonical_json(&targets.signed).unwrap();
+        let snapshot = sign_metadata(
+            SnapshotMetadata {
+                version: ver,
+                expires: exp,
+                meta: BTreeMap::from([(
+                    TufRole::Targets,
+                    SnapshotTargetRef {
+                        version: ver,
+                        sha256: canonical_sha256(&t_canon),
+                        length: u64::try_from(t_canon.len()).unwrap(),
+                    },
+                )]),
+            },
+            &[online],
+        )
+        .unwrap();
+        let s_canon = grdr_update::tuf_types::canonical_json(&snapshot.signed).unwrap();
+        let timestamp = sign_metadata(
+            TimestampMetadata {
+                version: ver,
+                expires: exp,
+                snapshot: SnapshotTargetRef {
+                    version: ver,
+                    sha256: canonical_sha256(&s_canon),
+                    length: u64::try_from(s_canon.len()).unwrap(),
+                },
+            },
+            &[online],
+        )
+        .unwrap();
+        let stmt = DsseTargetStatement {
+            target_path: target_path.to_owned(),
+            sha256: canonical_sha256(payload),
+            length: u64::try_from(payload.len()).unwrap(),
+        };
+        let dsse = sign_dsse_envelope(
+            "application/vnd.guardrails.tuf-target+json",
+            &serde_json::to_vec(&stmt).unwrap(),
+            &[online],
+        )
+        .unwrap();
+        (timestamp, snapshot, targets, dsse)
+    };
+
+    let root_v1 = sign_metadata(mk_root(1, &online_v1), &[&root_k]).unwrap();
+    let mut verifier =
+        DualRootVerifier::open_or_init(&base, &journal_signer, root_v1.clone(), None, &clock)
+            .unwrap();
+    let (ts9, snap9, tgt9, dsse9) = mk_chain(9, &online_v1);
+    verifier
+        .verify_bundle(
+            &StagedUpdateBundle {
+                root_kind: TufRootKind::Project,
+                pack_kind: PackKind::SchemaPolicy,
+                channel: "schema-policy",
+                target_path,
+                component_name: "grdr-daemon",
+                snapshot_published_unix_s: now.as_second(),
+                artifact_bytes: payload,
+                timestamp: &ts9,
+                snapshot: &snap9,
+                targets: &tgt9,
+                binaries_targets: None,
+                freshness: None,
+                dsse_envelope: &dsse9,
+                compat_matrix: &matrix,
+            },
+            now,
+        )
+        .unwrap();
+
+    // Rotate root v1 -> v2 with new online key; persisted role counters must reset so v1 succeeds.
+    let root_v2 = sign_metadata(mk_root(2, &online_v2), &[&root_k]).unwrap();
+    verifier
+        .rotate_root(TufRootKind::Project, root_v2, now)
+        .unwrap();
+
+    let mut reloaded =
+        DualRootVerifier::open_or_init(&base, &journal_signer, root_v1, None, &clock).unwrap();
+    let (ts1, snap1, tgt1, dsse1) = mk_chain(1, &online_v2);
+    reloaded
+        .verify_bundle(
+            &StagedUpdateBundle {
+                root_kind: TufRootKind::Project,
+                pack_kind: PackKind::SchemaPolicy,
+                channel: "schema-policy",
+                target_path,
+                component_name: "grdr-daemon",
+                snapshot_published_unix_s: now.as_second(),
+                artifact_bytes: payload,
+                timestamp: &ts1,
+                snapshot: &snap1,
+                targets: &tgt1,
+                binaries_targets: None,
+                freshness: None,
+                dsse_envelope: &dsse1,
+                compat_matrix: &matrix,
+            },
+            now,
+        )
+        .expect(
+            "TUF 5.3.11 recovery bundle at version 1 must succeed after persisted root rotation",
+        );
+
+    let _ = std::fs::remove_dir_all(&base);
 }

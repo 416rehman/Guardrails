@@ -2,14 +2,14 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Air-gap site TUF mirror delta, content, and metadata tar bundle export helpers.
 
-use std::fs;
 use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
+use grdr_crypto::constant_time_eq;
 use grdr_update::mirror::plan_mirror_export;
 use grdr_update::{
     MirrorExportKind, RootMetadata, SignedMetadata, SignedRolloutPlan, SnapshotMetadata,
-    TargetsMetadata, UpdateTrust,
+    TargetsMetadata, TufRole, UpdateError, UpdateTrust, canonical_sha256,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -19,7 +19,7 @@ use crate::airgap::airgap_mirror::{io_err, load_sync_state, parse_json_signed};
 use crate::airgap::airgap_mirror_sync::{consistent_file_name, merged_targets};
 use crate::airgap::airgap_policy::split_archive_to_parts;
 use crate::airgap_limits::airgap_limits;
-use crate::fs_safe::{atomic_write_bytes, read_bounded_regular};
+use crate::fs_safe::{atomic_write_bytes, path_exists_nofollow, read_bounded_regular};
 use crate::tar_archive::{TarEntry, encode_tar, validate_archive_rel_path};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -68,7 +68,7 @@ pub fn run_mirror_export(args: &MirrorExportArgs) -> Result<MirrorExportSummary,
         ("tuf/rollout.json", false),
     ] {
         let p = args.mirror_dir.join(rel);
-        if fs::symlink_metadata(&p).is_err() {
+        if !path_exists_nofollow(&p).map_err(|e| io_err(&p, &e.to_string()))? {
             if required {
                 return Err(io_err(&p, "missing committed TUF mirror metadata"));
             }
@@ -151,6 +151,20 @@ pub fn run_mirror_export(args: &MirrorExportArgs) -> Result<MirrorExportSummary,
             .fold(args.mirror_dir.join("targets"), |a, s| a.join(s));
         let bytes = read_bounded_regular(&src, airgap_limits()?.max_mirror_target_bytes)
             .map_err(|e| io_err(&src, &e.to_string()))?;
+        let actual_len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        let actual_sha = canonical_sha256(&bytes);
+        if actual_len != descriptor.length
+            || !constant_time_eq(actual_sha.as_bytes(), descriptor.sha256.as_bytes())
+        {
+            return Err(UpdateError::ArtifactIntegrity {
+                target: rel.clone(),
+                detail: format!(
+                    "mirror export target digest/size mismatch (sha={actual_sha} len={actual_len}, expected sha={} len={})",
+                    descriptor.sha256, descriptor.length
+                ),
+            }
+            .into());
+        }
         tar_entries.push(TarEntry {
             path: format!("targets/{file_name}"),
             bytes,
@@ -195,14 +209,25 @@ fn verify_exported_rollout(
             .find(|(rel, _)| *rel == name)
             .map(|(_, bytes)| bytes)
     };
-    let Some(rollout_bytes) = find("tuf/rollout.json") else {
-        return Ok(());
-    };
     let root_bytes = find("tuf/root.json")
         .ok_or_else(|| AirgapCliError::InvalidInput("mirror has no committed root".into()))?;
     let root: SignedMetadata<RootMetadata> = parse_json_signed(root_bytes, "mirror root")?;
-    let plan: SignedMetadata<SignedRolloutPlan> =
-        parse_json_signed(rollout_bytes, "mirror rollout")?;
-    UpdateTrust::new(root, Timestamp::now())?.verify_rollout_plan(&plan, snapshot)?;
+    let now = Timestamp::now();
+    let trust = UpdateTrust::new(root, now)?;
+    trust.verify_snapshot_signed(snapshot, now)?;
+    match find("tuf/rollout.json") {
+        Some(rollout_bytes) => {
+            let plan: SignedMetadata<SignedRolloutPlan> =
+                parse_json_signed(rollout_bytes, "mirror rollout")?;
+            trust.verify_rollout_plan(&plan, snapshot, now)?;
+        }
+        None if snapshot.signed.meta.contains_key(&TufRole::Rollout) => {
+            return Err(UpdateError::MixAndMatchDetected(
+                "mirror snapshot lists rollout.json but tuf/rollout.json is missing".into(),
+            )
+            .into());
+        }
+        None => {}
+    }
     Ok(())
 }

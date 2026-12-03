@@ -3,7 +3,6 @@
 //! Public site TUF mirror sync and delta/content/metadata export helpers.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -11,6 +10,7 @@ use grdr_update::tuf_types::canonical_json;
 use grdr_update::{
     MirrorConvergenceReport, RootMetadata, SignedMetadata, UpdateError, canonical_sha256,
 };
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::airgap::AirgapCliError;
@@ -21,7 +21,8 @@ pub use crate::airgap::airgap_mirror_export::{MirrorExportArgs, MirrorKindCli, r
 use crate::airgap::airgap_mirror_origin::MirrorOrigin;
 pub use crate::airgap::airgap_mirror_sync::run_mirror_sync;
 use crate::airgap_limits::airgap_limits;
-use crate::fs_safe::{atomic_write_bytes, read_bounded_regular};
+use crate::egress::NetworkMode;
+use crate::fs_safe::{atomic_write_bytes, path_exists_nofollow, read_bounded_regular};
 
 #[derive(Debug, Clone, Args)]
 pub struct MirrorSyncArgs {
@@ -46,6 +47,12 @@ pub struct MirrorSyncArgs {
     pub platforms: Vec<String>,
     #[arg(long, default_value_t = false)]
     pub all: bool,
+    /// Network egress mode enforced for HTTP(S) mirror upstreams (`standard` or `isolated`).
+    #[arg(long, value_enum, default_value_t = NetworkMode::Standard)]
+    pub network_mode: NetworkMode,
+    /// Allow-listed hostnames or suffixes required when `--network-mode isolated` is used.
+    #[arg(long = "allow")]
+    pub allow: Vec<String>,
     #[arg(long, default_value_t = false)]
     pub json: bool,
 }
@@ -68,6 +75,8 @@ pub struct MirrorSyncState {
     pub last_targets_version: u64,
     #[serde(default)]
     pub accepted_rollouts: BTreeMap<String, AcceptedRollout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sync_at: Option<Timestamp>,
 }
 
 /// The newest rollout plan committed for a release: a plan with a lower generation, or with the
@@ -118,7 +127,7 @@ pub(crate) fn check_role_watermark(
 }
 
 pub(crate) fn load_sync_state(path: &Path) -> Result<MirrorSyncState, AirgapCliError> {
-    if fs::symlink_metadata(path).is_err() {
+    if !path_exists_nofollow(path).map_err(|e| io_err(path, &e.to_string()))? {
         return Ok(MirrorSyncState::default());
     }
     let raw = read_bounded_regular(path, airgap_limits()?.max_mirror_json_bytes)
@@ -137,7 +146,7 @@ pub(crate) fn read_optional_json<T: serde::de::DeserializeOwned>(
     path: &Path,
     label: &str,
 ) -> Result<Option<T>, AirgapCliError> {
-    if fs::symlink_metadata(path).is_err() {
+    if !path_exists_nofollow(path).map_err(|e| io_err(path, &e.to_string()))? {
         return Ok(None);
     }
     read_json_signed(path, label).map(Some)

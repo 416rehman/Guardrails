@@ -53,6 +53,42 @@ if bash "$REPO_ROOT/deploy/airgap/k3s-import-images.sh" "$IMG_SRC" "$IMG_DST" "$
 fi
 rm -f "$IMG_SRC/evil-smuggled.tar"
 
+# --- 1b. k3s-import-images.sh (Sigstore branch pin enforcement) ---
+SIG_SRC="$WORK_ROOT/k3s-sig-src"
+SIG_DST="$WORK_ROOT/k3s-sig-dst"
+mkdir -p "$SIG_SRC"
+printf 'tar-payload-sig\n' > "$SIG_SRC/grdr-server.tar"
+(cd "$SIG_SRC" && sha256sum grdr-server.tar > images.sha256)
+printf '{"mediaType":"application/vnd.dev.sigstore.bundle+json;version=0.1"}\n' > "$SIG_SRC/images.sha256.sigstore.json"
+printf '{"trustedRoot":true}\n' > "$WORK_ROOT/sigstore-trusted-root.json"
+TR_SHA="$(sha256sum "$WORK_ROOT/sigstore-trusted-root.json" | awk '{print $1}')"
+
+STUB_GRDR="$WORK_ROOT/stub-grdr.sh"
+cat > "$STUB_GRDR" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$@" > "${GRDR_STUB_ARGS_FILE}"
+EOF
+chmod +x "$STUB_GRDR"
+
+if GRDR_BIN="$STUB_GRDR" GRDR_STUB_ARGS_FILE="$WORK_ROOT/sig-args.txt" \
+  bash "$REPO_ROOT/deploy/airgap/k3s-import-images.sh" "$SIG_SRC" "$SIG_DST" "$WORK_ROOT/sigstore-trusted-root.json" 2>/dev/null; then
+  echo "FAIL: k3s-import accepted Sigstore bundle without GRDR_TRUSTED_ROOT_SHA256 or TUF pin" >&2
+  exit 1
+fi
+
+if GRDR_BIN="$STUB_GRDR" GRDR_STUB_ARGS_FILE="$WORK_ROOT/sig-args.txt" GRDR_TRUSTED_ROOT_SHA256="not-valid-hex" \
+  bash "$REPO_ROOT/deploy/airgap/k3s-import-images.sh" "$SIG_SRC" "$SIG_DST" "$WORK_ROOT/sigstore-trusted-root.json" 2>/dev/null; then
+  echo "FAIL: k3s-import accepted malformed GRDR_TRUSTED_ROOT_SHA256" >&2
+  exit 1
+fi
+
+GRDR_BIN="$STUB_GRDR" GRDR_STUB_ARGS_FILE="$WORK_ROOT/sig-args.txt" GRDR_TRUSTED_ROOT_SHA256="$TR_SHA" \
+  bash "$REPO_ROOT/deploy/airgap/k3s-import-images.sh" "$SIG_SRC" "$SIG_DST" "$WORK_ROOT/sigstore-trusted-root.json" >/dev/null
+[ -f "$SIG_DST/grdr-server.tar" ]
+grep -Fxq -- "--trusted-root-sha256" "$WORK_ROOT/sig-args.txt"
+grep -Fxq -- "$TR_SHA" "$WORK_ROOT/sig-args.txt"
+
 # --- 2. sync-apt-dnf-mirror.sh (compressed by-hash Packages.gz + .deb verification) ---
 MIRROR_SRC="$WORK_ROOT/bundle"
 MISSING_PARENT_DOCROOT="$WORK_ROOT/fresh/parent/mirror"
@@ -114,6 +150,14 @@ if bash "$REPO_ROOT/deploy/airgap/sync-apt-dnf-mirror.sh" "$MIRROR_SRC" "$MISSIN
   exit 1
 fi
 rmdir "$MIRROR_SRC/apt/dists/rogue-suite"
+
+# Unsigned SHA256SUMS must never be executed or copied into the verified mirror
+printf '%s  pool/main/g/grdr/grdr_0.1.0_amd64.deb\n' "$DEB_SHA" > "$MIRROR_SRC/apt/SHA256SUMS"
+if bash "$REPO_ROOT/deploy/airgap/sync-apt-dnf-mirror.sh" "$MIRROR_SRC" "$MISSING_PARENT_DOCROOT" "$WORK_ROOT/trusted.asc" 2>/dev/null; then
+  echo "FAIL: sync-apt-dnf-mirror allowed unsigned SHA256SUMS" >&2
+  exit 1
+fi
+rm -f "$MIRROR_SRC/apt/SHA256SUMS"
 
 # Single-line minified repomd.xml XML parse verification
 MIN_XML="$WORK_ROOT/repomd.xml"

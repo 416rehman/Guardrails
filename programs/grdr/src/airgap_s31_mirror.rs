@@ -78,6 +78,8 @@ pub fn s31_mirror_convergence_and_yank(root: &Path) -> Result<S31ScenarioReport,
         freshness: None,
         platforms: Vec::new(),
         all: true,
+        network_mode: crate::egress::NetworkMode::Standard,
+        allow: Vec::new(),
         json: false,
     })
     .is_ok()
@@ -108,6 +110,8 @@ pub fn s31_mirror_convergence_and_yank(root: &Path) -> Result<S31ScenarioReport,
         freshness: None,
         platforms: Vec::new(),
         all: true,
+        network_mode: crate::egress::NetworkMode::Standard,
+        allow: Vec::new(),
         json: false,
     });
     if sync_v1.is_ok() {
@@ -127,6 +131,8 @@ pub fn s31_mirror_convergence_and_yank(root: &Path) -> Result<S31ScenarioReport,
         freshness: None,
         platforms: Vec::new(),
         all: true,
+        network_mode: crate::egress::NetworkMode::Standard,
+        allow: Vec::new(),
         json: false,
     })?;
     if !second_sync.active_snapshot_committed || !second_sync.convergence.fully_converged {
@@ -182,6 +188,8 @@ pub fn s31_mirror_convergence_and_yank(root: &Path) -> Result<S31ScenarioReport,
         freshness: None,
         platforms: Vec::new(),
         all: true,
+        network_mode: crate::egress::NetworkMode::Standard,
+        allow: Vec::new(),
         json: false,
     })?;
     let delta_exp = run_mirror_export(&MirrorExportArgs {
@@ -263,7 +271,7 @@ pub(crate) fn write_mirror_tuf_meta_with_rollout(
         snapshot_meta.insert(
             TufRole::Rollout,
             SnapshotTargetRef {
-                version,
+                version: plan.generation,
                 sha256,
                 length,
             },

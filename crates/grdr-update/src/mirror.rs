@@ -177,7 +177,8 @@ pub fn consistent_target_path(rel_path: &str, sha256: &str) -> Result<String, Up
 }
 
 /// The one rule for a path that is read from signed metadata or an archive and joined under a
-/// directory: relative, forward slashes, no empty, `.` or `..` segment, no drive, no control byte.
+/// directory: relative, forward slashes, no empty, `.` or `..` segment, no drive, no control byte,
+/// no trailing dot/space, and no Windows reserved device name.
 #[must_use]
 pub fn is_safe_relative_path(path: &str) -> bool {
     !path.is_empty()
@@ -185,9 +186,49 @@ pub fn is_safe_relative_path(path: &str) -> bool {
         && !path.starts_with('/')
         && !path.contains(['\\', ':'])
         && !path.chars().any(char::is_control)
-        && path
-            .split('/')
-            .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+        && path.split('/').all(is_safe_path_segment)
+}
+
+fn is_safe_path_segment(segment: &str) -> bool {
+    if segment.is_empty()
+        || segment == "."
+        || segment == ".."
+        || segment.ends_with('.')
+        || segment.ends_with(' ')
+    {
+        return false;
+    }
+    let stem = segment
+        .split('.')
+        .next()
+        .unwrap_or(segment)
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    !matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
 }
 
 #[must_use]

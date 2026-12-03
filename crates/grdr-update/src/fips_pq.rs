@@ -17,6 +17,7 @@ use crate::tuf_types::{
 
 pub const ML_DSA_65_SIG_BYTES: usize = 3_309;
 pub const ML_DSA_65_PUBKEY_BYTES: usize = 1_952;
+pub const ML_DSA_65_SIG_DOMAIN: &str = "grdr.tuf.mldsa65.v1";
 
 const NIST_SHA256_ABC_EXPECTED: &str =
     "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
@@ -216,6 +217,24 @@ pub fn run_fips_startup_self_test(
     })
 }
 
+#[must_use]
+pub fn ml_dsa_65_signing_message(role: TufRole, canonical_payload: &[u8]) -> Vec<u8> {
+    let role_tag = format!("{role:?}");
+    let mut msg = Vec::with_capacity(
+        ML_DSA_65_SIG_DOMAIN
+            .len()
+            .saturating_add(role_tag.len())
+            .saturating_add(2)
+            .saturating_add(canonical_payload.len()),
+    );
+    msg.extend_from_slice(ML_DSA_65_SIG_DOMAIN.as_bytes());
+    msg.push(0);
+    msg.extend_from_slice(role_tag.as_bytes());
+    msg.push(0);
+    msg.extend_from_slice(canonical_payload);
+    msg
+}
+
 pub fn verify_dual_signed_payload<T: Serialize>(
     root: &RootMetadata,
     role: TufRole,
@@ -247,6 +266,7 @@ pub fn verify_dual_signed_payload<T: Serialize>(
     }
 
     let raw_payload = canonical_json(&bundle.classical.signed)?;
+    let signing_message = ml_dsa_65_signing_message(role, &raw_payload);
     let mut verified_kids: BTreeSet<&str> = BTreeSet::new();
     let mut verified_pubkeys: BTreeSet<Vec<u8>> = BTreeSet::new();
     let mut verified_pq: u32 = 0;
@@ -298,7 +318,7 @@ pub fn verify_dual_signed_payload<T: Serialize>(
             )));
         }
         if backend
-            .verify_ml_dsa_65(&pk_bytes, &raw_payload, &sig_bytes)
+            .verify_ml_dsa_65(&pk_bytes, &signing_message, &sig_bytes)
             .is_ok()
         {
             verified_kids.insert(sig_entry.keyid.as_str());
@@ -416,6 +436,7 @@ mod tests {
                 TrustedKeyInfo {
                     key_id: k1.key_id().to_owned(),
                     public_key_b64: k1.public_key_b64(),
+                    purposes: Vec::new(),
                 },
             )]),
             roles: BTreeMap::from([
@@ -443,11 +464,12 @@ mod tests {
         };
         let classical = sign_metadata(targets, &[&k1]).expect("sign");
         let raw = serde_json::to_vec(&classical.signed).expect("json");
+        let domain_msg = ml_dsa_65_signing_message(TufRole::Targets, &raw);
         let dup_bundle = DualSignedPayload {
             classical,
             pq_signatures: vec![
-                mk_test_pq_sig("pq-a", &pq_pub, &raw),
-                mk_test_pq_sig("pq-b", &pq_pub, &raw),
+                mk_test_pq_sig("pq-a", &pq_pub, &domain_msg),
+                mk_test_pq_sig("pq-b", &pq_pub, &domain_msg),
             ],
         };
         assert!(matches!(

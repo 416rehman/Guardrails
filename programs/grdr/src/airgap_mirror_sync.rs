@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use grdr_crypto::constant_time_eq;
 use grdr_update::SignedRolloutPlan;
 use grdr_update::mirror::{consistent_target_path, evaluate_mirror_convergence_scoped};
 use grdr_update::tuf_types::canonical_json;
@@ -23,10 +24,19 @@ use crate::airgap::airgap_mirror::{
     ensure_same_signed_root, io_err, parse_json_signed, read_json_signed,
     read_origin_optional_json, save_sync_state,
 };
-use crate::airgap::airgap_mirror_origin::MirrorOrigin;
+use crate::airgap::airgap_mirror_origin::{MirrorHttpPolicy, MirrorOrigin};
 use crate::airgap_limits::airgap_limits;
-use crate::fs_safe::{atomic_write_bytes, ensure_safe_dir_all};
+use crate::fs_safe::{
+    acquire_state_dir_lock, atomic_write_bytes, ensure_safe_dir_all, path_exists_nofollow,
+    read_bounded_regular,
+};
 use crate::tar_archive::validate_archive_rel_path;
+
+struct LoadedMirrorRoot {
+    trust: UpdateTrust,
+    active_root: SignedMetadata<RootMetadata>,
+    rotated_from: Option<RootMetadata>,
+}
 
 pub fn merged_targets(
     targets: &TargetsMetadata,
@@ -54,25 +64,52 @@ pub fn consistent_file_name(
 }
 
 pub fn run_mirror_sync(args: &MirrorSyncArgs) -> Result<MirrorSyncSummary, AirgapCliError> {
+    let policy = MirrorHttpPolicy {
+        network_mode: args.network_mode,
+        allow_patterns: args.allow.clone(),
+        #[cfg(test)]
+        allow_loopback_for_tests: false,
+    };
+    run_mirror_sync_with_policy(args, policy)
+}
+
+pub(crate) fn run_mirror_sync_with_policy(
+    args: &MirrorSyncArgs,
+    policy: MirrorHttpPolicy,
+) -> Result<MirrorSyncSummary, AirgapCliError> {
     let limits = airgap_limits()?;
     for dir in ["", "tuf", "targets"] {
         let path = args.mirror_dir.join(dir);
         ensure_safe_dir_all(&path, false).map_err(|e| io_err(&path, &e.to_string()))?;
     }
+    let _lock = acquire_state_dir_lock(&args.mirror_dir)
+        .map_err(|e| io_err(&args.mirror_dir, &e.to_string()))?;
     let state_path = args.mirror_dir.join("mirror-sync-state.json");
     let mut state = crate::airgap::airgap_mirror::load_sync_state(&state_path)?;
     let now = Timestamp::now();
+    if let Some(prev) = state.last_sync_at
+        && now < prev
+    {
+        return Err(UpdateError::RollbackDetected {
+            role: "mirror::clock".into(),
+            found: u64::try_from(now.as_second().max(0)).unwrap_or(0),
+            trusted: u64::try_from(prev.as_second().max(0)).unwrap_or(0),
+        }
+        .into());
+    }
     let timeout = Duration::from_secs(
         args.http_timeout_secs
             .unwrap_or(limits.mirror_http_timeout_s),
     );
-    let origin = MirrorOrigin::open(&args.from, timeout)?;
+    let origin = MirrorOrigin::open_with_policy(&args.from, timeout, policy)?;
 
     let loaded = load_and_verify_mirror_root(args, &origin, &state, now)?;
     let (mut trust, active_root) = (loaded.trust, loaded.active_root);
-    if let Some(previous) = &loaded.rotated_from {
-        reset_rotated_watermarks(&mut state, previous, &active_root.signed);
-    }
+    let reset_roles = loaded
+        .rotated_from
+        .as_ref()
+        .map(|prev| roles_to_reset(&prev.roles, &active_root.signed.roles))
+        .unwrap_or_default();
     if let Some(ref dep_path) = args.deployment_root {
         let dep_root: SignedMetadata<RootMetadata> = read_json_signed(dep_path, "deployment root")?;
         trust = trust.with_deployment_root(dep_root, now)?;
@@ -98,21 +135,44 @@ pub fn run_mirror_sync(args: &MirrorSyncArgs) -> Result<MirrorSyncSummary, Airga
         .map(|p| read_json_signed(p, "freshness statement"))
         .transpose()?;
 
+    let min_for = |role: TufRole, persisted: u64| {
+        if reset_roles.contains(&role) {
+            0
+        } else {
+            persisted
+        }
+    };
     check_role_watermark(
         "project::timestamp",
         ts.signed.version,
-        state.last_timestamp_version,
+        min_for(TufRole::Timestamp, state.last_timestamp_version),
     )?;
     check_role_watermark(
         "project::snapshot",
         snap.signed.version,
-        state.last_snapshot_version,
+        min_for(TufRole::Snapshot, state.last_snapshot_version),
     )?;
     check_role_watermark(
         "project::targets",
         targets.signed.version,
-        state.last_targets_version,
+        min_for(TufRole::Targets, state.last_targets_version),
     )?;
+    let snap_sha = canonical_sha256(&canonical_json(&snap.signed)?);
+    if !reset_roles.contains(&TufRole::Snapshot)
+        && state.last_snapshot_version > 0
+        && snap.signed.version == state.last_snapshot_version
+        && state
+            .active_snapshot_sha256
+            .as_deref()
+            .is_some_and(|prev| !constant_time_eq(prev.as_bytes(), snap_sha.as_bytes()))
+    {
+        return Err(UpdateError::MixAndMatchDetected(format!(
+            "snapshot version {} changed digest from previously committed mirror snapshot",
+            snap.signed.version
+        ))
+        .into());
+    }
+
     trust.verify_project_chain(
         &ts,
         &snap,
@@ -130,7 +190,7 @@ pub fn run_mirror_sync(args: &MirrorSyncArgs) -> Result<MirrorSyncSummary, Airga
     let accepted_plan = match &rollout_raw {
         Some(raw) => {
             let plan: SignedMetadata<SignedRolloutPlan> = parse_json_signed(raw, "rollout")?;
-            trust.verify_rollout_plan(&plan, &snap)?;
+            trust.verify_rollout_plan(&plan, &snap, now)?;
             check_rollout_not_replayed(&state, &plan.signed)?;
             Some(plan.signed)
         }
@@ -163,7 +223,25 @@ pub fn run_mirror_sync(args: &MirrorSyncArgs) -> Result<MirrorSyncSummary, Airga
         let dest_path = file_name
             .split('/')
             .fold(args.mirror_dir.join("targets"), |acc, seg| acc.join(seg));
-        if state.immutable_targets.get(rel_path) == Some(&desc.sha256) && dest_path.is_file() {
+        if state.immutable_targets.get(rel_path) == Some(&desc.sha256)
+            && path_exists_nofollow(&dest_path).map_err(|e| io_err(&dest_path, &e.to_string()))?
+        {
+            let cached = read_bounded_regular(&dest_path, limits.max_mirror_target_bytes)
+                .map_err(|e| io_err(&dest_path, &e.to_string()))?;
+            let cached_len = u64::try_from(cached.len()).unwrap_or(u64::MAX);
+            let cached_sha = canonical_sha256(&cached);
+            if cached_len != desc.length
+                || !constant_time_eq(cached_sha.as_bytes(), desc.sha256.as_bytes())
+            {
+                return Err(UpdateError::ArtifactIntegrity {
+                    target: rel_path.clone(),
+                    detail: format!(
+                        "cached mirror target digest/size mismatch (sha={cached_sha} len={cached_len}, expected sha={} len={})",
+                        desc.sha256, desc.length
+                    ),
+                }
+                .into());
+            }
             cache_hits_immutable = cache_hits_immutable.saturating_add(1);
             continue;
         }
@@ -206,7 +284,6 @@ pub fn run_mirror_sync(args: &MirrorSyncArgs) -> Result<MirrorSyncSummary, Airga
     }
 
     let convergence = evaluate_mirror_convergence_scoped(&merged, &state.immutable_targets, scope);
-    let snap_sha = canonical_sha256(&canonical_json(&snap.signed)?);
     let active_snapshot_committed = convergence.fully_converged;
     if active_snapshot_committed {
         let root_raw = serde_json::to_vec_pretty(&active_root)
@@ -254,6 +331,7 @@ pub fn run_mirror_sync(args: &MirrorSyncArgs) -> Result<MirrorSyncSummary, Airga
         state.last_timestamp_version = ts.signed.version;
         state.last_snapshot_version = snap.signed.version;
         state.last_targets_version = targets.signed.version;
+        state.last_sync_at = Some(now);
     }
     save_sync_state(&state_path, &state)?;
 
@@ -300,31 +378,6 @@ fn check_rollout_not_replayed(
     Ok(())
 }
 
-struct LoadedMirrorRoot {
-    trust: UpdateTrust,
-    active_root: SignedMetadata<RootMetadata>,
-    rotated_from: Option<RootMetadata>,
-}
-
-/// TUF 5.3.11: a rotated timestamp, snapshot or targets key drops the persisted version counters
-/// of the roles it signs, so the recovered signer is not held to a compromised key's versions.
-fn reset_rotated_watermarks(
-    state: &mut MirrorSyncState,
-    previous: &RootMetadata,
-    next: &RootMetadata,
-) {
-    let reset = roles_to_reset(&previous.roles, &next.roles);
-    if reset.contains(&TufRole::Timestamp) {
-        state.last_timestamp_version = 0;
-    }
-    if reset.contains(&TufRole::Snapshot) {
-        state.last_snapshot_version = 0;
-    }
-    if reset.contains(&TufRole::Targets) {
-        state.last_targets_version = 0;
-    }
-}
-
 fn load_and_verify_mirror_root(
     args: &MirrorSyncArgs,
     origin: &MirrorOrigin,
@@ -368,7 +421,7 @@ fn load_and_verify_mirror_root(
                 )
             })?;
             let actual = root_fingerprint(&sup.signed)?;
-            if actual != expected {
+            if !constant_time_eq(actual.as_bytes(), expected.as_bytes()) {
                 return Err(UpdateError::UnauthorizedRoot(format!(
                     "--root fingerprint {actual} does not match --expected-root-fingerprint"
                 ))
@@ -408,6 +461,15 @@ fn load_and_verify_mirror_root(
             .into());
         } else {
             ensure_same_signed_root(&active_root, &origin_root)?;
+        }
+    }
+    if let Some(expected) = args.expected_root_fingerprint.as_deref() {
+        let actual = root_fingerprint(&active_root.signed)?;
+        if !constant_time_eq(actual.as_bytes(), expected.as_bytes()) {
+            return Err(UpdateError::UnauthorizedRoot(format!(
+                "active mirror root fingerprint {actual} does not match --expected-root-fingerprint"
+            ))
+            .into());
         }
     }
     let rotated_from = pinned_before.filter(|before| before.version < active_root.signed.version);

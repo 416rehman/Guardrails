@@ -35,6 +35,7 @@ fn options(work: &Path, name: &str, mirror: Option<PathBuf>) -> ImportOptions {
         yanks_file: None,
         deployment_root: None,
         deployment_key_dir: None,
+        deployment_keys: Vec::new(),
         valid_hours: None,
         resume_session: None,
         pause_after_blobs: None,
@@ -124,6 +125,8 @@ fn sources_are_classified_and_a_halting_metadata_export_refuses_the_halted_relea
             freshness: None,
             platforms: Vec::new(),
             all: true,
+            network_mode: crate::egress::NetworkMode::Standard,
+            allow: Vec::new(),
             json: false,
         })
         .unwrap()
@@ -149,6 +152,7 @@ fn sources_are_classified_and_a_halting_metadata_export_refuses_the_halted_relea
 
     let bundle_options = |name: &str| {
         let mut o = options(&work, name, Some(site_mirror.clone()));
+        o.root = Some(authority.root_path.clone());
         o.expected_fingerprint = Some(authority.fingerprint.clone());
         o.accept_terms = Some(summary.manifest_sha256.clone());
         o

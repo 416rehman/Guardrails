@@ -8,8 +8,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::UpdateError;
 use crate::dsse::{DsseEnvelope, verify_dsse_envelope};
+use crate::mirror::is_safe_relative_path;
 use crate::tuf::UpdateTrust;
 use crate::tuf_types::canonical_sha256;
+
+pub const AIRGAP_MANIFEST_PAYLOAD_TYPE: &str = "application/vnd.grdr.airgap-manifest+json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RolloutHaltEntry {
@@ -93,6 +96,13 @@ pub fn verify_airgap_bundle(
         }
     }
 
+    if bundle_envelope.payload_type != AIRGAP_MANIFEST_PAYLOAD_TYPE {
+        return Err(UpdateError::MalformedMetadata(format!(
+            "unexpected airgap bundle DSSE payloadType `{}`",
+            bundle_envelope.payload_type
+        )));
+    }
+
     let payload_bytes = verify_airgap_envelope_role(trust, bundle_envelope, artifacts)?;
 
     let manifest: AirgapBundleManifest = serde_json::from_slice(&payload_bytes).map_err(|e| {
@@ -103,6 +113,21 @@ pub fn verify_airgap_bundle(
         return Err(UpdateError::MalformedMetadata(
             "airgap bundle manifest has no entries".into(),
         ));
+    }
+
+    if let Some(halt) = manifest
+        .halted_releases
+        .iter()
+        .chain(external_halts.iter())
+        .find(|h| {
+            (h.pack_id == manifest.bundle_id || h.pack_id == "*")
+                && h.version == manifest.bundle_version
+        })
+    {
+        return Err(UpdateError::HaltedRelease(format!(
+            "{}@{} ({})",
+            halt.pack_id, halt.version, halt.reason
+        )));
     }
 
     let mut seen_manifest_paths = BTreeSet::new();
@@ -262,22 +287,10 @@ fn extended_meta_contains_non_content(artifacts: &[AirgapArtifact]) -> bool {
 }
 
 fn validate_relative_bundle_path(path: &str) -> Result<(), UpdateError> {
-    if path.is_empty()
-        || path.starts_with('/')
-        || path.contains('\\')
-        || path.contains(':')
-        || path.chars().any(char::is_control)
-    {
+    if !is_safe_relative_path(path) {
         return Err(UpdateError::MalformedMetadata(format!(
             "invalid air-gap bundle path `{path}`"
         )));
-    }
-    for segment in path.split('/') {
-        if segment.is_empty() || segment == "." || segment == ".." {
-            return Err(UpdateError::MalformedMetadata(format!(
-                "path traversal or empty segment in air-gap bundle path `{path}`"
-            )));
-        }
     }
     Ok(())
 }

@@ -15,14 +15,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_bundle_sign::BuildSigning;
-use crate::airgap::airgap_policy::{
-    CopyleftCategory, DependenciesLockFile, LockedDependency, OpenVexDocument, OpenVexStatement,
-    VexStatus, evaluate_openvex_exposure,
-};
+use crate::airgap::airgap_policy::{CopyleftCategory, DependenciesLockFile, LockedDependency};
 use crate::airgap::airgap_s31_artefact::s31_verify_artefact_offline_and_forgeries;
 use crate::airgap::airgap_s31_authority::{build_with_authority, create_authority};
 use crate::airgap::airgap_s31_extended::{
-    empty_s31_req, mk_s31_root, s31_ext_err, s31_server_import_resumable_and_audit, write_s31_file,
+    empty_s31_req, mk_s31_root, s31_ext_err, s31_server_import_resumable_and_audit,
+    verify_s31_openvex, write_s31_file,
 };
 use crate::airgap::airgap_s31_mirror::s31_mirror_convergence_and_yank;
 use crate::airgap::airgap_verify_flow::{AirgapVerifyRequest, verify_airgap_tar};
@@ -30,6 +28,9 @@ use crate::airgap_bundle::{
     AirgapBuildOutcome, AirgapBuildRequest, AirgapFullBuildRequest, build_full_airgap_tar,
 };
 use crate::airgap_verify::{load_parsed_tar_bundle, verify_extended_bundle_rules};
+use crate::fs_safe::{
+    ensure_safe_dir_all, reject_symlinks_on_existing_prefixes, remove_dir_tree_nofollow,
+};
 use jiff::Timestamp;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,23 +47,38 @@ pub struct S31SuiteSummary {
 }
 
 pub fn run_s31_offline_suite(work_root: &Path) -> Result<S31SuiteSummary, AirgapCliError> {
-    let _ = fs::remove_dir_all(work_root);
-    fs::create_dir_all(work_root).map_err(|e| s31_ext_err("INIT", &e.to_string()))?;
+    ensure_safe_dir_all(work_root, true).map_err(|e| s31_ext_err("INIT", &e.to_string()))?;
+    let run_dir = work_root.join(format!("s31-run-{}", uuid::Uuid::now_v7().simple()));
+    reject_symlinks_on_existing_prefixes(&run_dir)
+        .map_err(|e| s31_ext_err("INIT", &e.to_string()))?;
+    fs::create_dir(&run_dir).map_err(|e| s31_ext_err("INIT", &e.to_string()))?;
 
-    let scenarios = vec![
-        s31_build_multi_asset_split_tamper(&work_root.join("case1"))?,
-        s31_delta_upgrade_and_base_refusal(&work_root.join("case2"))?,
-        s31_server_import_resumable_and_audit(&work_root.join("case3"))?,
-        s31_mirror_convergence_and_yank(&work_root.join("case4"))?,
-        s31_verify_artefact_offline_and_forgeries(&work_root.join("case5"))?,
-        s31_clock_bounds_and_openvex(&work_root.join("case6"))?,
-    ];
-    let all_passed = scenarios.iter().all(|s| s.passed);
-    let _ = fs::remove_dir_all(work_root);
-    Ok(S31SuiteSummary {
-        scenarios,
-        all_passed,
-    })
+    let suite_res = (|| -> Result<S31SuiteSummary, AirgapCliError> {
+        let scenarios = vec![
+            s31_build_multi_asset_split_tamper(&run_dir.join("case1"))?,
+            s31_delta_upgrade_and_base_refusal(&run_dir.join("case2"))?,
+            s31_server_import_resumable_and_audit(&run_dir.join("case3"))?,
+            s31_mirror_convergence_and_yank(&run_dir.join("case4"))?,
+            s31_verify_artefact_offline_and_forgeries(&run_dir.join("case5"))?,
+            s31_clock_bounds_and_openvex(&run_dir.join("case6"))?,
+        ];
+        let all_passed = scenarios.iter().all(|s| s.passed);
+        Ok(S31SuiteSummary {
+            scenarios,
+            all_passed,
+        })
+    })();
+    let cleanup_res =
+        remove_dir_tree_nofollow(&run_dir).map_err(|e| s31_ext_err("CLEANUP", &e.to_string()));
+    match (suite_res, cleanup_res) {
+        (Ok(summary), Ok(())) => Ok(summary),
+        (Ok(_), Err(cleanup_err)) => Err(cleanup_err),
+        (Err(suite_err), Ok(())) => Err(suite_err),
+        (Err(suite_err), Err(cleanup_err)) => Err(s31_ext_err(
+            "SUITE",
+            &format!("{suite_err}; cleanup failed: {cleanup_err}"),
+        )),
+    }
 }
 
 fn s31_build_multi_asset_split_tamper(root: &Path) -> Result<S31ScenarioReport, AirgapCliError> {
@@ -126,6 +142,7 @@ fn s31_build_multi_asset_split_tamper(root: &Path) -> Result<S31ScenarioReport, 
             out: &tar_out,
             bundle_id: "s31-multi",
             version: "2.0.0",
+            tuf_version: 1,
             expires_days: 90,
             halted_releases: &[],
             created_at: Timestamp::now(),
@@ -151,6 +168,7 @@ fn s31_build_multi_asset_split_tamper(root: &Path) -> Result<S31ScenarioReport, 
         delta_from_version: None,
         delta_from_manifest_sha256: None,
         minimum_base_version: None,
+        security_floor: None,
         yanked_releases: &[],
         split_bytes: Some(12_000),
     };
@@ -219,6 +237,7 @@ fn s31_build_multi_asset_split_tamper(root: &Path) -> Result<S31ScenarioReport, 
     let parts_manifest = root.join("bundle.tar.parts.json");
     let extract_dir = root.join("extracted");
     verify_airgap_tar(&AirgapVerifyRequest {
+        override_root: Some(&authority.root_path),
         expected_fingerprint: Some(&summary.root_fingerprint),
         accept_terms_digest: Some(&summary.manifest_sha256),
         extract_dir: Some(&extract_dir),
@@ -278,6 +297,7 @@ fn s31_delta_upgrade_and_base_refusal(root: &Path) -> Result<S31ScenarioReport, 
     let parsed = load_parsed_tar_bundle(&delta_tar)?;
     // Missing base without state_dir fails naming required base digest.
     let no_base_err = verify_airgap_tar(&AirgapVerifyRequest {
+        override_root: Some(&authority.root_path),
         expected_fingerprint: Some(&delta_sum.root_fingerprint),
         accept_terms_digest: Some(&delta_sum.manifest_sha256),
         ..AirgapVerifyRequest::new(&delta_tar, "op")
@@ -299,15 +319,22 @@ fn s31_delta_upgrade_and_base_refusal(root: &Path) -> Result<S31ScenarioReport, 
         base_sum.manifest_sha256.as_bytes(),
     )?;
     let (ok_outcome, _) = verify_airgap_tar(&AirgapVerifyRequest {
+        override_root: Some(&authority.root_path),
         expected_fingerprint: Some(&delta_sum.root_fingerprint),
         state_dir: Some(&state_dir),
         accept_terms_digest: Some(&delta_sum.manifest_sha256),
         ..AirgapVerifyRequest::new(&delta_tar, "op")
     })?;
-    verify_extended_bundle_rules(&parsed, &ok_outcome, Some(&base_sum.manifest_sha256), &[])?;
+    verify_extended_bundle_rules(
+        &parsed,
+        &ok_outcome,
+        Some(&base_sum.manifest_sha256),
+        None,
+        &[],
+    )?;
 
     let err_missing =
-        verify_extended_bundle_rules(&parsed, &ok_outcome, Some("n-minus-1-sha"), &[])
+        verify_extended_bundle_rules(&parsed, &ok_outcome, Some("n-minus-1-sha"), None, &[])
             .err()
             .map(|e| e.to_string())
             .unwrap_or_default();
@@ -326,47 +353,7 @@ fn s31_delta_upgrade_and_base_refusal(root: &Path) -> Result<S31ScenarioReport, 
 }
 
 fn s31_clock_bounds_and_openvex(_root: &Path) -> Result<S31ScenarioReport, AirgapCliError> {
-    let vex = OpenVexDocument {
-        document_id: "vex-s31".into(),
-        statements: vec![OpenVexStatement {
-            vulnerability_id: "CVE-2026-0001".into(),
-            product_id: "grdr".into(),
-            status: VexStatus::NotAffected,
-            justification: Some("component_not_present".into()),
-        }],
-    };
-    let vex_report = evaluate_openvex_exposure(&vex, &["CVE-2026-0001", "CVE-2026-9999"]);
-    if vex_report.suppressed_cves != vec!["CVE-2026-0001".to_owned()]
-        || vex_report.active_affected_cves != vec!["CVE-2026-9999".to_owned()]
-    {
-        return Err(s31_ext_err("S31-06", "OpenVEX suppression logic failed"));
-    }
-    let conflict_vex = OpenVexDocument {
-        document_id: "vex-conflict".into(),
-        statements: vec![
-            OpenVexStatement {
-                vulnerability_id: "CVE-2026-1234".into(),
-                product_id: "grdr".into(),
-                status: VexStatus::Affected,
-                justification: None,
-            },
-            OpenVexStatement {
-                vulnerability_id: "CVE-2026-1234".into(),
-                product_id: "grdr".into(),
-                status: VexStatus::NotAffected,
-                justification: Some("trailing-claim".into()),
-            },
-        ],
-    };
-    let conflict_report = evaluate_openvex_exposure(&conflict_vex, &["CVE-2026-1234"]);
-    if !conflict_report.suppressed_cves.is_empty()
-        || conflict_report.active_affected_cves != vec!["CVE-2026-1234".to_owned()]
-    {
-        return Err(s31_ext_err(
-            "S31-06",
-            "OpenVEX trailing NotAffected wrongly overrode Affected",
-        ));
-    }
+    verify_s31_openvex()?;
 
     let proj_k = SigningKeypair::generate().map_err(|e| s31_ext_err("S31-06", &e.to_string()))?;
     let dep_k = SigningKeypair::generate().map_err(|e| s31_ext_err("S31-06", &e.to_string()))?;
@@ -485,7 +472,9 @@ mod tests {
     #[test]
     fn offline_s31_conformance_suite_passes_all_scenarios() -> Result<(), AirgapCliError> {
         let dir = std::env::temp_dir().join(format!("grdr-s31-{}", uuid::Uuid::now_v7().simple()));
-        let report = run_s31_offline_suite(&dir)?;
+        let report = run_s31_offline_suite(&dir);
+        let _ = fs::remove_dir_all(&dir);
+        let report = report?;
         if !report.all_passed || report.scenarios.len() != 6 {
             return Err(s31_ext_err(
                 "SUITE",

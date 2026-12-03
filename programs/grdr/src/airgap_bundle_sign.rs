@@ -4,6 +4,7 @@
 //! environment (`sign-manifest`), the online metadata by the `release-ops` key, and `build` only
 //! assembles signatures it can verify. No build step holds more than one custodian key.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use grdr_crypto::{SigningKeypair, constant_time_eq};
@@ -44,6 +45,13 @@ pub struct PinnedProject {
     pub root_json: Vec<u8>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManifestSummary {
+    pub bundle_id: String,
+    pub bundle_version: String,
+    pub sha256: String,
+}
+
 pub fn load_pinned_project_root(
     path: &Path,
     expected_fingerprint: &str,
@@ -75,6 +83,7 @@ pub fn load_pinned_project_root(
 
 /// The `release-ops` key that signs timestamp, snapshot and targets, checked against the root.
 pub fn load_ops_signer(path: &Path, root: &RootMetadata) -> Result<SigningKeypair, AirgapCliError> {
+    refuse_shared_key_file_directory(path)?;
     let key = load_existing_private_keypair(path)?;
     for role in [TufRole::Timestamp, TufRole::Snapshot, TufRole::Targets] {
         let authorised = root
@@ -91,11 +100,50 @@ pub fn load_ops_signer(path: &Path, root: &RootMetadata) -> Result<SigningKeypai
     Ok(key)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ManifestSummary {
-    pub bundle_id: String,
-    pub bundle_version: String,
-    pub sha256: String,
+pub fn refuse_shared_key_file_directory(key_path: &Path) -> Result<(), AirgapCliError> {
+    let file_name = key_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| {
+            AirgapCliError::InvalidInput(format!(
+                "GRDR-AIRGAP-0003: key path `{}` has a non-UTF-8 or missing filename",
+                key_path.display()
+            ))
+        })?;
+    let parent = match key_path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    refuse_shared_key_directory(parent, file_name)
+}
+
+/// Refuses when `dir` already contains another `.key` file beside `expected_file`, so two
+/// threshold custodians never share a single key directory.
+pub fn refuse_shared_key_directory(dir: &Path, expected_file: &str) -> Result<(), AirgapCliError> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(io_err(dir, &err.to_string())),
+    };
+    let expected_lower = expected_file.to_ascii_lowercase();
+    for entry in entries {
+        let entry = entry.map_err(|e| io_err(dir, &e.to_string()))?;
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            return Err(AirgapCliError::InvalidInput(format!(
+                "GRDR-AIRGAP-0003: key directory `{}` contains a non-UTF-8 entry",
+                dir.display()
+            )));
+        };
+        let name_lower = name_str.to_ascii_lowercase();
+        if name_lower.ends_with(".key") && name_lower != expected_lower {
+            return Err(AirgapCliError::InvalidInput(format!(
+                "GRDR-AIRGAP-0003: key directory `{}` holds another signing key `{name_str}`; store each custodian key in its own --key-dir",
+                dir.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Signs the staged manifest with one custodian key and writes a single-signature envelope. The
@@ -108,6 +156,7 @@ pub fn sign_manifest_file(
     out: &Path,
     announce: &dyn Fn(&ManifestSummary),
 ) -> Result<String, AirgapCliError> {
+    refuse_shared_key_file_directory(key_path)?;
     let limits = airgap_limits()?;
     let bytes = read_bounded_regular(manifest, limits.max_meta_json_bytes)
         .map_err(|e| io_err(manifest, &e.to_string()))?;

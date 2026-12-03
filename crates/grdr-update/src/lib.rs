@@ -12,6 +12,7 @@ pub mod handshake;
 pub mod mirror;
 pub mod rollout;
 pub mod rollout_admission;
+mod rollout_resume;
 pub mod rollout_sketch;
 pub mod slots;
 pub mod tuf;
@@ -24,6 +25,7 @@ mod updater_limits;
 #[cfg(test)]
 mod tests;
 
+pub use airgap_bundle_verify::AIRGAP_MANIFEST_PAYLOAD_TYPE;
 pub use ceremony::{
     CeremonyParticipant, CeremonyTranscript, FreshnessVouchRequest, MirrorConvergenceReport,
     MirrorExportKind, MirrorExportPlan, RootCeremonyBundle, evaluate_mirror_convergence,
@@ -40,8 +42,9 @@ pub use dsse::{
 pub use fips_pq::{
     DualSignedPayload, FailClosedPqBackend, FipsKatCheck, FipsMode, FipsSbomProperty,
     FipsSelfTestReport, FipsSelfTestState, HostOsProfile, KatOutcome, ML_DSA_65_PUBKEY_BYTES,
-    ML_DSA_65_SIG_BYTES, PqPolicyActivation, PqPublicKeyRecord, PqSignatureEntry,
-    PqVerifierBackend, run_fips_startup_self_test, verify_dual_signed_payload,
+    ML_DSA_65_SIG_BYTES, ML_DSA_65_SIG_DOMAIN, PqPolicyActivation, PqPublicKeyRecord,
+    PqSignatureEntry, PqVerifierBackend, ml_dsa_65_signing_message, run_fips_startup_self_test,
+    verify_dual_signed_payload,
 };
 pub use handshake::{
     HandshakeContractOffer, HandshakePolicy, HandshakeResolution, evaluate_offer_handshake,

@@ -3,7 +3,6 @@
 //! Two-phase resumable blob staging/promotion and `O_NOFOLLOW`-safe audit logging for `grdr server airgap import`.
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::Path;
 
 use grdr_blob::FilesystemBlobStore;
@@ -15,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use crate::airgap::AirgapCliError;
 use crate::airgap_limits::airgap_limits;
 use crate::fs_safe::{
-    append_regular_nofollow, atomic_write_bytes, ensure_safe_dir_all, read_bounded_regular,
+    append_regular_nofollow, atomic_write_bytes, ensure_safe_dir_all, path_exists_nofollow,
+    read_bounded_regular,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,10 +63,16 @@ pub struct BlobStagingPlan<'a> {
     pub pause_after_blobs: Option<usize>,
 }
 
-pub fn stage_and_promote_bundle_blobs(
+pub struct StagedUploadSession {
+    pub imported_blobs: usize,
+    pub resumed_skipped_blobs: usize,
+    state: ResumableUploadState,
+}
+
+pub fn stage_bundle_blobs(
     plan: &BlobStagingPlan<'_>,
     now: Timestamp,
-) -> Result<(usize, usize), AirgapCliError> {
+) -> Result<StagedUploadSession, AirgapCliError> {
     let BlobStagingPlan {
         blob_store_dir,
         state_dir,
@@ -138,6 +144,31 @@ pub fn stage_and_promote_bundle_blobs(
         }
     }
 
+    Ok(StagedUploadSession {
+        imported_blobs,
+        resumed_skipped_blobs,
+        state: upload_state,
+    })
+}
+
+pub fn promote_staged_bundle_blobs(
+    plan: &BlobStagingPlan<'_>,
+    mut staged: StagedUploadSession,
+) -> Result<(usize, usize), AirgapCliError> {
+    let BlobStagingPlan {
+        blob_store_dir,
+        state_dir,
+        ctx,
+        session_id,
+        bundle_version,
+        artifacts,
+        ..
+    } = *plan;
+    let blob_store = FilesystemBlobStore::open(blob_store_dir)
+        .map_err(|e| io_err(blob_store_dir, &e.to_string()))?;
+    let read_ctx = TenantCtx::Single(ctx.clone());
+    let session_path = state_dir.join(format!("upload-{session_id}.json"));
+
     for item in artifacts {
         let staging_rel = format!("staging/{session_id}/{bundle_version}/{}", item.path);
         let final_rel = format!("bundles/{bundle_version}/{}", item.path);
@@ -167,11 +198,11 @@ pub fn stage_and_promote_bundle_blobs(
             .map_err(|e| io_err(blob_store_dir, &e.to_string()))?;
     }
 
-    upload_state.status = UploadSessionStatus::Completed;
-    upload_state.updated_at = Timestamp::now();
-    persist_upload_state(&session_path, &upload_state)?;
+    staged.state.status = UploadSessionStatus::Completed;
+    staged.state.updated_at = Timestamp::now();
+    persist_upload_state(&session_path, &staged.state)?;
 
-    Ok((imported_blobs, resumed_skipped_blobs))
+    Ok((staged.imported_blobs, staged.resumed_skipped_blobs))
 }
 
 fn load_or_init_upload_state(
@@ -181,7 +212,7 @@ fn load_or_init_upload_state(
     total_entries: usize,
     now: Timestamp,
 ) -> Result<ResumableUploadState, AirgapCliError> {
-    if fs::symlink_metadata(path).is_ok() {
+    if path_exists_nofollow(path).map_err(|e| io_err(path, &e.to_string()))? {
         let raw = read_bounded_regular(path, airgap_limits()?.max_resume_json_bytes)
             .map_err(|e| io_err(path, &e.to_string()))?;
         let state: ResumableUploadState = serde_json::from_slice(&raw)
@@ -210,7 +241,7 @@ fn load_or_init_upload_state(
 fn persist_upload_state(path: &Path, state: &ResumableUploadState) -> Result<(), AirgapCliError> {
     let bytes = serde_json::to_vec_pretty(state)
         .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
-    atomic_write_bytes(path, &bytes, false).map_err(|e| io_err(path, &e.to_string()))
+    atomic_write_bytes(path, &bytes, true).map_err(|e| io_err(path, &e.to_string()))
 }
 
 pub fn append_audit_entry(
@@ -218,7 +249,7 @@ pub fn append_audit_entry(
     entry: &ServerImportAuditEntry,
 ) -> Result<(), AirgapCliError> {
     if let Some(parent) = path.parent() {
-        ensure_safe_dir_all(parent, false).map_err(|e| io_err(parent, &e.to_string()))?;
+        ensure_safe_dir_all(parent, true).map_err(|e| io_err(parent, &e.to_string()))?;
     }
     let mut line =
         serde_json::to_string(entry).map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;

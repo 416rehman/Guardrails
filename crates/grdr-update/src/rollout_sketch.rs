@@ -156,6 +156,32 @@ impl LatencyDdSketch {
                 self.total_count
             )));
         }
+        if self.total_count > 0 {
+            if self.min_us > self.max_us {
+                return Err(UpdateError::MalformedMetadata(format!(
+                    "DDSketch min_us {} exceeds max_us {}",
+                    self.min_us, self.max_us
+                )));
+            }
+            if let Some((&max_bucket, _)) = self.buckets.iter().rev().find(|&(_, &c)| c > 0) {
+                let lower = ddsketch_bucket_lower_us(max_bucket);
+                if self.max_us < lower {
+                    return Err(UpdateError::MalformedMetadata(format!(
+                        "DDSketch max_us {} is below lower bound {lower} of bucket {max_bucket}",
+                        self.max_us
+                    )));
+                }
+            }
+            if let Some((&min_bucket, _)) = self.buckets.iter().find(|&(_, &c)| c > 0) {
+                let lower = ddsketch_bucket_lower_us(min_bucket);
+                if self.min_us < lower {
+                    return Err(UpdateError::MalformedMetadata(format!(
+                        "DDSketch min_us {} is below lower bound {lower} of bucket {min_bucket}",
+                        self.min_us
+                    )));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -200,16 +226,21 @@ impl LatencyDdSketch {
             .checked_div(denom)
             .unwrap_or(effective_total);
         let mut seen: u64 = 0;
+        let mut last_lower: u64 = 0;
         for (&bucket, &count) in &self.buckets {
             if !(0..=DDSKETCH_MAX_BUCKET_INDEX).contains(&bucket) {
                 continue;
             }
+            if count > 0 {
+                last_lower = ddsketch_bucket_lower_us(bucket);
+            }
             seen = seen.saturating_add(count);
             if seen >= rank {
-                return ddsketch_bucket_upper_us(bucket).min(self.max_us);
+                let lower = ddsketch_bucket_lower_us(bucket);
+                return ddsketch_bucket_upper_us(bucket).min(self.max_us).max(lower);
             }
         }
-        self.max_us
+        self.max_us.max(last_lower)
     }
 }
 
@@ -338,6 +369,13 @@ fn ddsketch_bucket_index(value_us: u64) -> i32 {
         idx = idx.saturating_add(1);
     }
     idx
+}
+
+fn ddsketch_bucket_lower_us(bucket: i32) -> u64 {
+    if bucket <= 0 {
+        return 0;
+    }
+    ddsketch_bucket_upper_us(bucket.saturating_sub(1)).saturating_add(1)
 }
 
 fn ddsketch_bucket_upper_us(bucket: i32) -> u64 {

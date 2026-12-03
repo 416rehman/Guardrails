@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
-use grdr_crypto::SigningKeypair;
+use grdr_crypto::{SigningKeypair, constant_time_eq};
 use grdr_ports::{OrgId, SingleCtx};
 use grdr_update::{
     BundleApprovalState, FreshnessVouchRequest, RootMetadata, SignedMetadata, SnapshotMetadata,
@@ -19,11 +19,12 @@ use jiff::Timestamp;
 use crate::airgap::airgap_bundle_tuf::load_deployment_signers;
 use crate::airgap::airgap_cli_args::print_json_pretty;
 use crate::airgap::airgap_import_ops::{
-    BlobStagingPlan, ServerImportAuditEntry, append_audit_entry, stage_and_promote_bundle_blobs,
+    BlobStagingPlan, ServerImportAuditEntry, append_audit_entry, promote_staged_bundle_blobs,
+    stage_bundle_blobs,
 };
 use crate::airgap::airgap_state::{
-    check_and_update_watermarks, checked_now, load_yanks_for_verify, read_installed_manifest_sha,
-    resolve_and_persist_trust_anchor, validate_safe_path_segment, yanks_to_halts,
+    WatermarkCheck, check_and_update_watermarks, checked_now, read_installed_channel_manifest_sha,
+    read_installed_channel_version, resolve_and_persist_trust_anchor, validate_safe_path_segment,
 };
 use crate::airgap::airgap_update_import::refuse_halted_release;
 use crate::airgap::airgap_verify_flow::inspect_bundle_root;
@@ -31,10 +32,12 @@ use crate::airgap::{AirgapCliError, exit_code_of};
 use crate::airgap_bundle::{PATH_MANIFEST_JSON, root_fingerprint};
 use crate::airgap_limits::resolve_vouch_hours;
 use crate::airgap_verify::{
-    ParsedTarBundle, extract_verified_artifacts, load_parsed_tar_bundle, read_root_metadata_file,
-    verify_extended_bundle_rules, verify_required_bundle_envelope,
+    extract_verified_artifacts, load_parsed_tar_bundle, load_yanks_for_verify,
+    read_root_metadata_file, verify_embedded_tuf_chain, verify_extended_bundle_rules,
+    verify_required_bundle_envelope, yanks_to_halts,
 };
-use crate::fs_safe::{atomic_write_bytes, ensure_safe_dir_all};
+use crate::enrol_state::load_enrolment_root_pins;
+use crate::fs_safe::{acquire_state_dir_lock, atomic_write_bytes, ensure_safe_dir_all};
 
 const SECONDS_PER_HOUR: i64 = 3_600;
 
@@ -84,6 +87,9 @@ pub struct ImportOptions {
     pub deployment_root: Option<PathBuf>,
     #[arg(long)]
     pub deployment_key_dir: Option<PathBuf>,
+    /// Separate per-custodian deployment key file(s) (required when deployment threshold >= 2).
+    #[arg(long = "deployment-key")]
+    pub deployment_keys: Vec<PathBuf>,
     /// Freshness vouch validity in hours; defaults to and is capped by `airgap.*_freshness_vouch_hours`.
     #[arg(long)]
     pub valid_hours: Option<i64>,
@@ -181,6 +187,9 @@ pub fn run_server_airgap_import(
         validate_safe_path_segment(sid, "resume_session")?;
     }
 
+    let _state_lock = acquire_state_dir_lock(&args.state_dir)
+        .map_err(|e| io_err(&args.state_dir, &e.to_string()))?;
+
     let parsed = load_parsed_tar_bundle(&args.bundle)?;
     let now = checked_now(Some(&args.state_dir))?;
     let trusted_root = resolve_and_persist_trust_anchor(
@@ -202,7 +211,7 @@ pub fn run_server_airgap_import(
     }
     let actual_root_fp = root_fingerprint(&trusted_root.signed)?;
     let root_version = trusted_root.signed.version;
-    let mut trust = UpdateTrust::new(trusted_root, now)?;
+    let mut trust = UpdateTrust::new(trusted_root.clone(), now)?;
 
     let accepted_terms_digest = match args.accept_terms.as_deref() {
         None => return Err(UpdateError::TermsNotAccepted.into()),
@@ -240,23 +249,39 @@ pub fn run_server_airgap_import(
     )?;
     verify_required_bundle_envelope(&parsed, &outcome, &actual_root_fp)?;
 
-    let installed_base =
-        resolve_installed_base(args.installed_base_sha256.as_deref(), &args.state_dir);
-    verify_extended_bundle_rules(&parsed, &outcome, installed_base.as_deref(), &yanks)?;
-    let verified_tuf_snap = verify_embedded_tuf_snapshot(&mut trust, &parsed, now)?;
-    let prepared_vouch =
-        prepare_freshness_vouch(args, verified_tuf_snap.as_ref(), root_version, now)?;
+    let installed_base = resolve_installed_base(
+        args.installed_base_sha256.as_deref(),
+        &args.state_dir,
+        &outcome.bundle_id,
+    )?;
+    let installed_channel_ver =
+        read_installed_channel_version(&args.state_dir, &outcome.bundle_id)?;
+    let extended = verify_extended_bundle_rules(
+        &parsed,
+        &outcome,
+        installed_base.as_deref(),
+        installed_channel_ver.as_deref(),
+        &yanks,
+    )?;
+    let security_floor = extended.as_ref().and_then(|e| e.security_floor.as_deref());
+    let (verified_tuf_snap, tuf_versions) = verify_embedded_tuf_chain(&mut trust, &parsed, now)?;
+    let prepared_vouch = prepare_freshness_vouch(args, &verified_tuf_snap, root_version, now)?;
 
     check_and_update_watermarks(
-        &args.state_dir,
-        &outcome,
-        root_version,
-        parsed.manifest.created_at,
-        &parsed.manifest_sha256,
+        &WatermarkCheck {
+            state_dir: &args.state_dir,
+            outcome: &outcome,
+            root: &trusted_root.signed,
+            root_fingerprint: &actual_root_fp,
+            bundle_created_at: parsed.manifest.created_at,
+            manifest_sha256: &parsed.manifest_sha256,
+            tuf_versions,
+            security_floor,
+        },
         false,
     )?;
 
-    ensure_safe_dir_all(&args.state_dir, false)
+    ensure_safe_dir_all(&args.state_dir, true)
         .map_err(|e| io_err(&args.state_dir, &e.to_string()))?;
 
     let session_id = match &args.resume_session {
@@ -269,37 +294,23 @@ pub fn run_server_airgap_import(
             format!("import-{short}")
         }
     };
-    let (imported_blobs, resumed_skipped_blobs) = stage_and_promote_bundle_blobs(
-        &BlobStagingPlan {
-            blob_store_dir: &args.blob_store_dir,
-            state_dir: &args.state_dir,
-            ctx: &ctx,
-            session_id: &session_id,
-            bundle_version: &outcome.bundle_version,
-            manifest_sha256: &parsed.manifest_sha256,
-            artifacts: &parsed.artifacts,
-            pause_after_blobs: args.pause_after_blobs,
-        },
-        now,
-    )?;
-
-    let mut registry_images_staged = 0usize;
-    if let Some(reg_dir) = &args.registry_out {
-        let image_items: Vec<_> = parsed
-            .artifacts
-            .iter()
-            .filter(|a| a.path.starts_with("images/") || a.path.starts_with("charts/"))
-            .cloned()
-            .collect();
-        registry_images_staged = image_items.len();
-        extract_verified_artifacts(reg_dir, &image_items)?;
-    }
+    let staging_plan = BlobStagingPlan {
+        blob_store_dir: &args.blob_store_dir,
+        state_dir: &args.state_dir,
+        ctx: &ctx,
+        session_id: &session_id,
+        bundle_version: &outcome.bundle_version,
+        manifest_sha256: &parsed.manifest_sha256,
+        artifacts: &parsed.artifacts,
+        pause_after_blobs: args.pause_after_blobs,
+    };
+    let staged_session = stage_bundle_blobs(&staging_plan, now)?;
 
     let freshness_vouch_issued = if let Some(vouch_bytes) = prepared_vouch {
         atomic_write_bytes(
             &args.state_dir.join("freshness-vouch.json"),
             &vouch_bytes,
-            false,
+            true,
         )
         .map_err(|e| io_err(&args.state_dir, &e.to_string()))?;
         true
@@ -316,13 +327,33 @@ pub fn run_server_airgap_import(
         true,
     )?;
     check_and_update_watermarks(
-        &args.state_dir,
-        &outcome,
-        root_version,
-        parsed.manifest.created_at,
-        &parsed.manifest_sha256,
+        &WatermarkCheck {
+            state_dir: &args.state_dir,
+            outcome: &outcome,
+            root: &trusted_root.signed,
+            root_fingerprint: &actual_root_fp,
+            bundle_created_at: parsed.manifest.created_at,
+            manifest_sha256: &parsed.manifest_sha256,
+            tuf_versions,
+            security_floor,
+        },
         true,
     )?;
+
+    let (imported_blobs, resumed_skipped_blobs) =
+        promote_staged_bundle_blobs(&staging_plan, staged_session)?;
+
+    let mut registry_images_staged = 0usize;
+    if let Some(reg_dir) = &args.registry_out {
+        let image_items: Vec<_> = parsed
+            .artifacts
+            .iter()
+            .filter(|a| a.path.starts_with("images/") || a.path.starts_with("charts/"))
+            .cloned()
+            .collect();
+        registry_images_staged = image_items.len();
+        extract_verified_artifacts(reg_dir, &image_items)?;
+    }
 
     let audit = ServerImportAuditEntry {
         operator_id: args.operator_id.clone(),
@@ -343,59 +374,46 @@ pub fn run_server_airgap_import(
     Ok(audit)
 }
 
-fn verify_embedded_tuf_snapshot(
-    trust: &mut UpdateTrust,
-    parsed: &ParsedTarBundle,
-    now: Timestamp,
-) -> Result<Option<SignedMetadata<SnapshotMetadata>>, AirgapCliError> {
-    let (Some(ts), Some(snap), Some(targets)) = (
-        parsed.tuf_timestamp.as_ref(),
-        parsed.tuf_snapshot.as_ref(),
-        parsed.tuf_targets.as_ref(),
-    ) else {
-        return Ok(None);
-    };
-    trust.verify_project_chain(ts, snap, targets, None, None, now)?;
-    let desc = targets
-        .signed
-        .targets
-        .get(PATH_MANIFEST_JSON)
-        .ok_or_else(|| {
-            UpdateError::MalformedMetadata(format!(
-                "embedded TUF targets missing `{PATH_MANIFEST_JSON}` descriptor"
-            ))
-        })?;
-    let expected_len = u64::try_from(parsed.manifest_bytes.len()).unwrap_or(u64::MAX);
-    if desc.sha256 != parsed.manifest_sha256 || desc.length != expected_len {
-        return Err(UpdateError::ArtifactIntegrity {
-            target: PATH_MANIFEST_JSON.into(),
-            detail: "embedded TUF targets descriptor diverges from airgap manifest".into(),
-        }
-        .into());
-    }
-    Ok(Some(snap.clone()))
-}
-
 fn prepare_freshness_vouch(
     args: &ServerAirgapImportArgs,
-    verified_tuf_snap: Option<&SignedMetadata<SnapshotMetadata>>,
+    snap: &SignedMetadata<SnapshotMetadata>,
     root_version: u64,
     now: Timestamp,
 ) -> Result<Option<Vec<u8>>, AirgapCliError> {
-    let (Some(dep_root_path), Some(dep_key_dir)) =
-        (&args.deployment_root, &args.deployment_key_dir)
-    else {
-        return Ok(None);
+    let has_keys = args.deployment_key_dir.is_some() || !args.deployment_keys.is_empty();
+    let dep_root_path = match (&args.deployment_root, has_keys) {
+        (None, false) => return Ok(None),
+        (Some(path), true) => path,
+        (Some(_), false) => {
+            return Err(AirgapCliError::InvalidInput(
+                "--deployment-root requires --deployment-key or --deployment-key-dir for freshness vouching"
+                    .into(),
+            ));
+        }
+        (None, true) => {
+            return Err(AirgapCliError::InvalidInput(
+                "--deployment-key / --deployment-key-dir requires --deployment-root".into(),
+            ));
+        }
     };
-    let snap = verified_tuf_snap.ok_or_else(|| {
-        UpdateError::MalformedMetadata(
-            "bundle missing verified TUF timestamp/snapshot/targets chain required for freshness vouch"
-                .into(),
-        )
-    })?;
     let dep_root: SignedMetadata<RootMetadata> = read_root_metadata_file(dep_root_path)?;
     verify_root_self(&dep_root, now)?;
-    let fleet_keys = load_deployment_signers(dep_key_dir, &dep_root.signed)?;
+    let enrolled_pins = load_enrolment_root_pins(&args.state_dir)
+        .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
+    if let Some(enrolled_dep_fp) = enrolled_pins.deployment_root_fingerprint {
+        let actual_dep_fp = root_fingerprint(&dep_root.signed)?;
+        if !constant_time_eq(actual_dep_fp.as_bytes(), enrolled_dep_fp.as_bytes()) {
+            return Err(UpdateError::UnauthorizedRoot(format!(
+                "deployment root fingerprint `{actual_dep_fp}` does not match enrolment pin `{enrolled_dep_fp}`"
+            ))
+            .into());
+        }
+    }
+    let fleet_keys = load_deployment_signers(
+        args.deployment_key_dir.as_deref(),
+        &args.deployment_keys,
+        &dep_root.signed,
+    )?;
     let key_refs: Vec<&SigningKeypair> = fleet_keys.iter().collect();
     let valid_hours = resolve_vouch_hours(args.valid_hours)?;
     let vouch_exp = Timestamp::from_second(
@@ -418,10 +436,15 @@ fn prepare_freshness_vouch(
     Ok(Some(vouch_bytes))
 }
 
-fn resolve_installed_base(override_base: Option<&str>, state_dir: &Path) -> Option<String> {
-    override_base
-        .map(ToOwned::to_owned)
-        .or_else(|| read_installed_manifest_sha(state_dir))
+fn resolve_installed_base(
+    override_base: Option<&str>,
+    state_dir: &Path,
+    channel: &str,
+) -> Result<Option<String>, AirgapCliError> {
+    if let Some(base) = override_base {
+        return Ok(Some(base.to_owned()));
+    }
+    read_installed_channel_manifest_sha(state_dir, channel)
 }
 
 fn io_err(path: &Path, detail: &str) -> AirgapCliError {

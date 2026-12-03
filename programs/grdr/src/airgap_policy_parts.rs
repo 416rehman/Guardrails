@@ -160,9 +160,9 @@ pub fn reassemble_verified_parts(parts_manifest_path: &Path) -> Result<Vec<u8>, 
     let base_dir = parts_manifest_path
         .parent()
         .unwrap_or_else(|| Path::new("."));
-    let capacity = usize::try_from(manifest.whole_bytes)
+    let _ = usize::try_from(manifest.whole_bytes)
         .map_err(|_| UpdateError::MalformedMetadata("whole_bytes exceeds usize".into()))?;
-    let mut reassembled = Vec::with_capacity(capacity);
+    let mut reassembled = Vec::new();
     for part in &ordered {
         let part_path = base_dir.join(&part.filename);
         let chunk =

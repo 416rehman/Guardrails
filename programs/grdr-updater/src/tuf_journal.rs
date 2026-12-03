@@ -220,6 +220,26 @@ pub(crate) fn record_persisted_versions(
     }
 }
 
+pub(crate) fn reset_persisted_versions(
+    state: &mut TufJournalState,
+    kind: TufRootKind,
+    reset: &BTreeSet<TufRole>,
+) {
+    let kind_key = root_kind_key(kind);
+    if reset.contains(&TufRole::Timestamp) {
+        state.timestamps.remove(kind_key);
+    }
+    if reset.contains(&TufRole::Snapshot) {
+        state.snapshots.remove(kind_key);
+    }
+    if reset.contains(&TufRole::Targets) {
+        state.targets.remove(&format!("{kind_key}::targets"));
+    }
+    if reset.contains(&TufRole::Binaries) {
+        state.targets.remove(&format!("{kind_key}::binaries"));
+    }
+}
+
 pub(crate) fn root_kind_key(kind: TufRootKind) -> &'static str {
     match kind {
         TufRootKind::Project => "project",

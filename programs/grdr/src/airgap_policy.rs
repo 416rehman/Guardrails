@@ -133,6 +133,8 @@ pub struct ExtendedBundleDescriptor {
     pub included_classes: Vec<ArtefactClass>,
     pub yanked_releases: Vec<YankRecord>,
     pub upgrade_path: UpgradePathMetadata,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security_floor: Option<String>,
     pub notices_sha256: String,
     pub terms_sha256: String,
 }

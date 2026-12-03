@@ -73,10 +73,50 @@ if [ -f "$SIGSTORE_BUNDLE" ]; then
     echo "GRDR-K3S-0010: missing or symlink Sigstore trusted_root.json (pass arg 3 or GRDR_TRUSTED_ROOT)" >&2
     exit 1
   fi
-  "${GRDR_BIN:-grdr}" verify-artefact \
-    --artefact "$MANIFEST" \
-    --bundle "$SIGSTORE_BUNDLE" \
-    --trusted-root "$TRUST_ROOT" >/dev/null
+  verify_args=(
+    verify-artefact
+    --artefact "$MANIFEST"
+    --bundle "$SIGSTORE_BUNDLE"
+    --trusted-root "$TRUST_ROOT"
+  )
+  has_pin=0
+  if [ -n "${GRDR_TRUSTED_ROOT_SHA256:-}" ]; then
+    if [[ ! "$GRDR_TRUSTED_ROOT_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+      echo "GRDR-K3S-0015: invalid GRDR_TRUSTED_ROOT_SHA256 (must be 64 hex chars)" >&2
+      exit 1
+    fi
+    verify_args+=(--trusted-root-sha256 "${GRDR_TRUSTED_ROOT_SHA256,,}")
+    has_pin=1
+  fi
+  if [ -n "${GRDR_TUF_ROOT:-}" ] || [ -n "${GRDR_EXPECTED_ROOT_FINGERPRINT:-}" ] \
+     || [ -n "${GRDR_TUF_TIMESTAMP:-}" ] || [ -n "${GRDR_TUF_SNAPSHOT:-}" ] \
+     || [ -n "${GRDR_TUF_TARGETS:-}" ]; then
+    if [ -z "${GRDR_TUF_ROOT:-}" ] || [ -z "${GRDR_EXPECTED_ROOT_FINGERPRINT:-}" ] \
+       || [ -z "${GRDR_TUF_TIMESTAMP:-}" ] || [ -z "${GRDR_TUF_SNAPSHOT:-}" ] \
+       || [ -z "${GRDR_TUF_TARGETS:-}" ]; then
+      echo "GRDR-K3S-0015: incomplete TUF pin env vars (need GRDR_TUF_ROOT, GRDR_EXPECTED_ROOT_FINGERPRINT, GRDR_TUF_TIMESTAMP, GRDR_TUF_SNAPSHOT, GRDR_TUF_TARGETS)" >&2
+      exit 1
+    fi
+    for tuf_path in "$GRDR_TUF_ROOT" "$GRDR_TUF_TIMESTAMP" "$GRDR_TUF_SNAPSHOT" "$GRDR_TUF_TARGETS"; do
+      if [ ! -f "$tuf_path" ] || [ -L "$tuf_path" ]; then
+        echo "GRDR-K3S-0015: missing or symlink TUF metadata file: $tuf_path" >&2
+        exit 1
+      fi
+    done
+    verify_args+=(
+      --tuf-root "$GRDR_TUF_ROOT"
+      --expected-root-fingerprint "$GRDR_EXPECTED_ROOT_FINGERPRINT"
+      --tuf-timestamp "$GRDR_TUF_TIMESTAMP"
+      --tuf-snapshot "$GRDR_TUF_SNAPSHOT"
+      --tuf-targets "$GRDR_TUF_TARGETS"
+    )
+    has_pin=1
+  fi
+  if [ "$has_pin" -eq 0 ]; then
+    echo "GRDR-K3S-0015: Sigstore verification requires GRDR_TRUSTED_ROOT_SHA256 or TUF pin inputs (GRDR_TUF_ROOT, GRDR_EXPECTED_ROOT_FINGERPRINT, GRDR_TUF_TIMESTAMP, GRDR_TUF_SNAPSHOT, GRDR_TUF_TARGETS)" >&2
+    exit 1
+  fi
+  "${GRDR_BIN:-grdr}" "${verify_args[@]}" >/dev/null
 elif [ -n "$GPG_SIG" ]; then
   if [ -L "$GPG_SIG" ]; then
     echo "GRDR-K3S-0011: symlink forbidden on GPG signature: $GPG_SIG" >&2

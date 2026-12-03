@@ -242,6 +242,7 @@ mod tests {
             TrustedKeyInfo {
                 key_id: "alias-kid".into(),
                 public_key_b64: k1.public_key_b64(),
+                purposes: Vec::new(),
             },
         ];
         let alias_env = DsseEnvelope {

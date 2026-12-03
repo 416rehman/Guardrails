@@ -51,6 +51,10 @@ pub enum DeviceLifecycleState {
         backfill_audit: bool,
         history_preserved_entries: usize,
         joined_at: Timestamp,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_root_fingerprint: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deployment_root_fingerprint: Option<String>,
     },
 }
 
@@ -260,6 +264,8 @@ pub fn execute_join(opts: &JoinOptions) -> Result<DeviceLifecycleState, EnrolCli
         backfill_audit: opts.backfill,
         history_preserved_entries: history_count,
         joined_at: now,
+        project_root_fingerprint: consumed.project_root_fingerprint,
+        deployment_root_fingerprint: consumed.deployment_root_fingerprint,
     };
     save_state(&dir, &next)?;
     Ok(next)
@@ -335,6 +341,8 @@ pub fn execute_protect(
             locked_rules,
             backfill_audit,
             joined_at,
+            project_root_fingerprint,
+            deployment_root_fingerprint,
             ..
         } => DeviceLifecycleState::Enrolled {
             server_url,
@@ -347,6 +355,8 @@ pub fn execute_protect(
             backfill_audit,
             history_preserved_entries: history_count,
             joined_at,
+            project_root_fingerprint,
+            deployment_root_fingerprint,
         },
     };
 

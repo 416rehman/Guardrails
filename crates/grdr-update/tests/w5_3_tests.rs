@@ -21,8 +21,8 @@ use grdr_update::{
     YankReason, admit_device_at, canonical_sha256, combine_draft, contribute, default_canary_rings,
     draft_deployment_root, draft_project_root, evaluate_mirror_convergence,
     evaluate_mirror_convergence_scoped, evaluate_offer_handshake, issue_freshness_vouch,
-    plan_mirror_export, run_fips_startup_self_test, sign_draft, sign_metadata,
-    verify_dual_signed_payload,
+    ml_dsa_65_signing_message, plan_mirror_export, run_fips_startup_self_test, sign_draft,
+    sign_metadata, verify_dual_signed_payload,
 };
 use jiff::Timestamp;
 
@@ -109,7 +109,9 @@ fn run_rollout_test() -> Result<(), Box<dyn Error>> {
     let _ = bogus_sketch.quantile_us(9_900);
 
     let mut coord = RolloutCoordinator::new_for_scope(
-        RolloutScope::Deployment,
+        RolloutScope::Deployment {
+            deployment_id: "dep-42".into(),
+        },
         "rel-2.1.0",
         5,
         4,
@@ -184,9 +186,20 @@ fn run_rollout_test() -> Result<(), Box<dyn Error>> {
 
     let fleet = SigningKeypair::generate()?;
     let dep = deployment_root("c-op", &[&fleet], 1, expires, now)?;
+    let (halted_at, halt_nonce) = match &coord.phase {
+        RolloutPhase::Halted {
+            halted_at,
+            halt_nonce,
+            ..
+        } => (*halted_at, halt_nonce.clone()),
+        _ => return Err("expected halted phase".into()),
+    };
     let resume_stmt = OperatorResumeStatement {
+        deployment_id: "dep-42".into(),
         release_id: "rel-2.1.0".into(),
         ring_index: 1,
+        halted_at,
+        halt_nonce,
         operator_id: "sre-1".into(),
         note: "root cause reverted".into(),
         issued_at: now,
@@ -371,6 +384,29 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
 
     let dep_k1 = SigningKeypair::generate()?;
     let dep_k2 = SigningKeypair::generate()?;
+    let same_dep_env = [
+        contribute(
+            "dep-same",
+            TufRootKind::Deployment,
+            "custodian-1",
+            "shared-host",
+            &dep_k1,
+        )?,
+        contribute(
+            "dep-same",
+            TufRootKind::Deployment,
+            "custodian-2",
+            "shared-host",
+            &dep_k2,
+        )?,
+    ];
+    check(
+        matches!(
+            draft_deployment_root("dep-same", &same_dep_env, 2, expires, now),
+            Err(UpdateError::UnauthorizedRoot(_))
+        ),
+        "deployment custodians sharing one environment must be rejected for threshold >= 2",
+    )?;
     let dep = deployment_root("dep-cer", &[&dep_k1, &dep_k2], 2, expires, now)?;
 
     let mut targets_map = BTreeMap::new();
@@ -565,6 +601,7 @@ fn run_fips_pq_test() -> Result<(), Box<dyn Error>> {
             TrustedKeyInfo {
                 key_id: k1.key_id().to_owned(),
                 public_key_b64: k1.public_key_b64(),
+                purposes: Vec::new(),
             },
         )]),
         roles: BTreeMap::from([
@@ -592,7 +629,8 @@ fn run_fips_pq_test() -> Result<(), Box<dyn Error>> {
     };
     let signed_classical = sign_metadata(targets, &[&k1])?;
     let raw_payload = serde_json::to_vec(&signed_classical.signed)?;
-    let pq_sig = mock_pq_sig(&pq_id, &pq_pub, &raw_payload);
+    let pq_msg = ml_dsa_65_signing_message(TufRole::Targets, &raw_payload);
+    let pq_sig = mock_pq_sig(&pq_id, &pq_pub, &pq_msg);
     let both = DualSignedPayload {
         classical: signed_classical,
         pq_signatures: vec![pq_sig],
@@ -667,5 +705,372 @@ fn run_fips_pq_test() -> Result<(), Box<dyn Error>> {
         ),
         "valid offer admits",
     )?;
+    Ok(())
+}
+
+#[test]
+fn judge_regression_hardening_guards_hold() {
+    let res = run_judge_regression_guards();
+    assert!(res.is_ok(), "{res:?}");
+}
+
+fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
+    use grdr_update::mirror::is_safe_relative_path;
+    use grdr_update::{
+        AIRGAP_MANIFEST_PAYLOAD_TYPE, AirgapArtifact, AirgapBundleEntry, AirgapBundleManifest,
+        BundleApprovalState, RolloutHaltEntry, SignedRolloutPlan, TimestampMetadata, UpdateTrust,
+        sign_dsse_envelope, verify_airgap_bundle,
+    };
+
+    let now = ts(1_750_000_000);
+    let expires = ts(1_781_536_000);
+
+    let k1 = SigningKeypair::generate()?;
+    let k2 = SigningKeypair::generate()?;
+    let k3 = SigningKeypair::generate()?;
+    let skewed = [
+        contribute("dep-2of3", TufRootKind::Deployment, "c1", " Env-A ", &k1)?,
+        contribute("dep-2of3", TufRootKind::Deployment, "c2", "env-a", &k2)?,
+        contribute("dep-2of3", TufRootKind::Deployment, "c3", "env-b", &k3)?,
+    ];
+    check(
+        matches!(
+            draft_deployment_root("dep-2of3", &skewed, 2, expires, now),
+            Err(UpdateError::UnauthorizedRoot(_))
+        ),
+        "2-of-3 with single normalized environment holding >= threshold must be rejected",
+    )?;
+
+    let p_extra = [
+        contribute("p-ex", TufRootKind::Project, ROLE_RELEASE_SIGNER, "e1", &k1)?,
+        contribute("p-ex", TufRootKind::Project, ROLE_REBUILDER, "e2", &k2)?,
+        contribute("p-ex", TufRootKind::Project, ROLE_RELEASE_OPS, "e3", &k3)?,
+        contribute(
+            "p-ex",
+            TufRootKind::Project,
+            "extra-role",
+            "e4",
+            &SigningKeypair::generate()?,
+        )?,
+    ];
+    check(
+        matches!(
+            draft_project_root("p-ex", &p_extra, expires, now),
+            Err(UpdateError::UnauthorizedRoot(_))
+        ),
+        "project root draft must reject extraneous contributions",
+    )?;
+
+    let valid_proj_c = [
+        contribute("p-ok", TufRootKind::Project, ROLE_RELEASE_SIGNER, "e1", &k1)?,
+        contribute("p-ok", TufRootKind::Project, ROLE_REBUILDER, "e2", &k2)?,
+        contribute("p-ok", TufRootKind::Project, ROLE_RELEASE_OPS, "e3", &k3)?,
+    ];
+    let proj_draft = draft_project_root("p-ok", &valid_proj_c, expires, now)?;
+    let s1 = sign_draft(&proj_draft, &k1)?;
+    let s2 = sign_draft(&proj_draft, &k2)?;
+    check(
+        matches!(
+            combine_draft(&proj_draft, &[s1.clone(), s2.clone()], expires),
+            Err(UpdateError::MetadataExpired { .. })
+        ),
+        "combine_draft must reject expired draft",
+    )?;
+    check(
+        matches!(
+            combine_draft(&proj_draft, &[s1.clone(), s1.clone()], now),
+            Err(UpdateError::InvalidSignature(_))
+        ),
+        "combine_draft must reject duplicate signature keyids",
+    )?;
+    let mut forged = sign_draft(&proj_draft, &k2)?;
+    forged.signature.sig = B64.encode([0u8; 64]);
+    check(
+        matches!(
+            combine_draft(&proj_draft, &[s1.clone(), forged], now),
+            Err(UpdateError::InvalidSignature(_))
+        ),
+        "combine_draft must reject forged signature",
+    )?;
+
+    let mut bad_sketch = LatencyDdSketch::new();
+    for _ in 0..10 {
+        bad_sketch.record_us(50_000)?;
+    }
+    bad_sketch.max_us = 1;
+    check(
+        bad_sketch.validate().is_err(),
+        "sketch with max_us below populated bucket lower bound must fail validate",
+    )?;
+
+    let proj_bundle = combine_draft(&proj_draft, &[s1, s2], now)?;
+    let dep_k = SigningKeypair::generate()?;
+    let dep_bundle = deployment_root("dep-roll", &[&dep_k], 1, expires, now)?;
+    let mut coord = RolloutCoordinator::new_for_scope(
+        RolloutScope::Deployment {
+            deployment_id: "dep-99".into(),
+        },
+        "rel-sec",
+        1,
+        1,
+        default_canary_rings(),
+        RolloutGatePolicy::default(),
+    )?;
+    coord.start_ring(0, now)?;
+    let breach = CohortTelemetrySnapshot {
+        baseline_crash_free_bps: 9_995,
+        cohort_crash_free_bps: 9_995,
+        checkin_loss_bps: 0,
+        baseline_cpu_milli: 100,
+        cohort_cpu_milli: 100,
+        baseline_mem_mib: 100,
+        cohort_mem_mib: 100,
+        baseline_deny_bps: 0,
+        cohort_deny_bps: 0,
+        baseline_events_per_min: 100,
+        cohort_events_per_min: 100,
+        agent_start_failures: 1,
+        hook_latency: LatencyDdSketch::new(),
+    };
+    coord.evaluate_cohort(&breach, RollbackTargetKind::BinarySlot, now)?;
+    coord.confirm_rollback_applied()?;
+    let (halted_at, halt_nonce) = match &coord.phase {
+        RolloutPhase::Halted {
+            halted_at,
+            halt_nonce,
+            ..
+        } => (*halted_at, halt_nonce.clone()),
+        _ => return Err("expected Halted".into()),
+    };
+    let stmt = OperatorResumeStatement {
+        deployment_id: "dep-99".into(),
+        release_id: "rel-sec".into(),
+        ring_index: 0,
+        halted_at,
+        halt_nonce,
+        operator_id: "op-1".into(),
+        note: "fixed".into(),
+        issued_at: now,
+        expires: ts(now.as_second() + 3600),
+    };
+    let proj_signed = sign_metadata(stmt.clone(), &[&k3])?;
+    check(
+        coord
+            .resume_after_halt(
+                ResumeAuthorization::OperatorApproval {
+                    approval: proj_signed,
+                },
+                Some(&proj_bundle.signed_root.signed),
+                now,
+            )
+            .is_err(),
+        "Deployment halt must reject Project root resume approval",
+    )?;
+    let dep_signed = sign_metadata(stmt, &[&dep_k])?;
+    coord.resume_after_halt(
+        ResumeAuthorization::OperatorApproval {
+            approval: dep_signed.clone(),
+        },
+        Some(&dep_bundle.signed_root.signed),
+        now,
+    )?;
+    coord.evaluate_cohort(&breach, RollbackTargetKind::BinarySlot, now)?;
+    coord.confirm_rollback_applied()?;
+    check(
+        coord
+            .resume_after_halt(
+                ResumeAuthorization::OperatorApproval {
+                    approval: dep_signed,
+                },
+                Some(&dep_bundle.signed_root.signed),
+                now,
+            )
+            .is_err(),
+        "replayed resume approval must fail on second halt",
+    )?;
+
+    let max_plan = SignedRolloutPlan {
+        release_id: "rel-ovf".into(),
+        generation: 1,
+        open_at: Timestamp::MAX,
+        ramp_window_secs: 3600,
+        rate_scale_bps: 10_000,
+        self_hosted_min_delay_hours: 48,
+        self_hosted_jitter_hours: 24,
+        active_ring_index: 0,
+        rings: Vec::new(),
+        publish_status: ReleasePublishStatus::Active,
+        halted_reason: None,
+        yanked: None,
+    };
+    check(
+        matches!(
+            admit_device_at("dev-1", &max_plan, true, "dep-1", now),
+            AdmissionDecision::Held { .. }
+        ),
+        "timestamp overflow in rollout admission must fail closed to Held",
+    )?;
+
+    let mut trust = UpdateTrust::new(proj_bundle.signed_root.clone(), now)?;
+    let mut root_v3 = proj_bundle.signed_root.signed.clone();
+    root_v3.version = 3;
+    let signed_v3 = sign_metadata(root_v3, &[&k1, &k2])?;
+    check(
+        trust
+            .rotate_root(TufRootKind::Project, signed_v3, now)
+            .is_err(),
+        "rotate_root must reject non-sequential version jump v1 -> v3",
+    )?;
+
+    let plan = SignedRolloutPlan {
+        release_id: "rel@1.0.0".into(),
+        generation: 2,
+        open_at: now,
+        ramp_window_secs: 60,
+        rate_scale_bps: 10_000,
+        self_hosted_min_delay_hours: 0,
+        self_hosted_jitter_hours: 0,
+        active_ring_index: 0,
+        rings: Vec::new(),
+        publish_status: ReleasePublishStatus::Active,
+        halted_reason: None,
+        yanked: None,
+    };
+    let (plan_sha, plan_len) = plan.snapshot_reference()?;
+    let signed_plan = sign_metadata(plan, &[&k3])?;
+    let snap_wrong_ver = sign_metadata(
+        SnapshotMetadata {
+            version: 5,
+            expires,
+            meta: BTreeMap::from([(
+                TufRole::Rollout,
+                SnapshotTargetRef {
+                    version: 99,
+                    sha256: plan_sha.clone(),
+                    length: plan_len,
+                },
+            )]),
+        },
+        &[&k3],
+    )?;
+    check(
+        trust
+            .verify_rollout_plan(&signed_plan, &snap_wrong_ver, now)
+            .is_err(),
+        "verify_rollout_plan must enforce listed.version == plan.generation",
+    )?;
+    let snap_v5 = sign_metadata(
+        SnapshotMetadata {
+            version: 5,
+            expires,
+            meta: BTreeMap::from([(
+                TufRole::Rollout,
+                SnapshotTargetRef {
+                    version: 2,
+                    sha256: plan_sha,
+                    length: plan_len,
+                },
+            )]),
+        },
+        &[&k3],
+    )?;
+    let snap_v5_canon = grdr_update::tuf_types::canonical_json(&snap_v5.signed)?;
+    let ts_v5 = sign_metadata(
+        TimestampMetadata {
+            version: 5,
+            expires,
+            snapshot: SnapshotTargetRef {
+                version: 5,
+                sha256: canonical_sha256(&snap_v5_canon),
+                length: u64::try_from(snap_v5_canon.len())?,
+            },
+        },
+        &[&k3],
+    )?;
+    trust.verify_project_timestamp_snapshot(&ts_v5, &snap_v5, None, now)?;
+    let snap_v4 = sign_metadata(
+        SnapshotMetadata {
+            version: 4,
+            expires,
+            meta: BTreeMap::new(),
+        },
+        &[&k3],
+    )?;
+    let snap_v4_canon = grdr_update::tuf_types::canonical_json(&snap_v4.signed)?;
+    let ts_v6 = sign_metadata(
+        TimestampMetadata {
+            version: 6,
+            expires,
+            snapshot: SnapshotTargetRef {
+                version: 4,
+                sha256: canonical_sha256(&snap_v4_canon),
+                length: u64::try_from(snap_v4_canon.len())?,
+            },
+        },
+        &[&k3],
+    )?;
+    check(
+        matches!(
+            trust.verify_project_timestamp_snapshot(&ts_v6, &snap_v4, None, now),
+            Err(UpdateError::RollbackDetected { .. })
+        ),
+        "verify_project_timestamp_snapshot must advance trusted_snapshots watermark",
+    )?;
+
+    let manifest = AirgapBundleManifest {
+        bundle_id: "bundle-alpha".into(),
+        bundle_version: "1.0.0".into(),
+        created_at: now,
+        entries: vec![AirgapBundleEntry {
+            path: "packs/a.toml".into(),
+            pack_id: "grdr.essentials".into(),
+            version: "1.0.0".into(),
+            sha256: canonical_sha256(b"x"),
+            length: 1,
+        }],
+        halted_releases: Vec::new(),
+    };
+    let manifest_bytes = serde_json::to_vec(&manifest)?;
+    let wrong_type_env =
+        sign_dsse_envelope("application/vnd.wrong+json", &manifest_bytes, &[&k1, &k2])?;
+    let approval = BundleApprovalState::TermsAccepted {
+        operator_id: "op".into(),
+        accepted_at: now,
+    };
+    let artifacts = vec![AirgapArtifact {
+        path: "packs/a.toml".into(),
+        bytes: b"x".to_vec(),
+    }];
+    check(
+        verify_airgap_bundle(&trust, &wrong_type_env, &artifacts, &approval, &[], now).is_err(),
+        "wrong DSSE payload_type must be rejected",
+    )?;
+    let ok_env = sign_dsse_envelope(AIRGAP_MANIFEST_PAYLOAD_TYPE, &manifest_bytes, &[&k1, &k2])?;
+    let halt_bundle = [RolloutHaltEntry {
+        pack_id: "bundle-alpha".into(),
+        version: "1.0.0".into(),
+        reason: "halted".into(),
+    }];
+    check(
+        matches!(
+            verify_airgap_bundle(&trust, &ok_env, &artifacts, &approval, &halt_bundle, now),
+            Err(UpdateError::HaltedRelease(_))
+        ),
+        "bundle-level halt entry must refuse bundle verification",
+    )?;
+
+    for bad in [
+        "CON",
+        "packs/nul.txt",
+        "a/COM1/b",
+        "LPT9.json",
+        "foo.",
+        "bar ",
+    ] {
+        check(
+            !is_safe_relative_path(bad),
+            &format!("path `{bad}` must be rejected"),
+        )?;
+    }
     Ok(())
 }

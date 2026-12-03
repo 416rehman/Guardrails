@@ -103,7 +103,7 @@ fn recorded(root: &PinnedTufRoot, chain_version: u64) -> ArtefactTufWatermarks {
         roles: root.metadata.signed.roles.clone(),
         timestamp_version: chain_version,
         snapshot_version: chain_version,
-        targets_version: chain_version,
+        role_versions: BTreeMap::from([(TufRole::Targets, chain_version)]),
     }
 }
 
@@ -200,6 +200,104 @@ fn a_rotated_targets_key_keeps_the_timestamp_watermark() {
     .unwrap_err();
     assert!(
         matches!(&err, UpdateError::RollbackDetected { role, .. } if role == "timestamp"),
+        "{err}"
+    );
+}
+
+#[test]
+fn binaries_and_targets_watermarks_are_tracked_separately_with_0600_mode() {
+    let key = SigningKeypair::generate().unwrap();
+    let bin_key = SigningKeypair::generate().unwrap();
+    let mut root = pinned_root(&key, &key, &key, 1, 86_400);
+    root.metadata
+        .signed
+        .keys
+        .insert(bin_key.key_id().to_owned(), bin_key.public_info());
+    root.metadata.signed.roles.insert(
+        TufRole::Binaries,
+        RootKeyRole {
+            key_ids: vec![bin_key.key_id().to_owned()],
+            threshold: 1,
+        },
+    );
+    let expires = Timestamp::from_second(Timestamp::now().as_second() + 86_400).unwrap();
+    let dir = std::env::temp_dir().join(format!("grdr-va-wm-{}", uuid::Uuid::now_v7().simple()));
+    let c_targets = chain(&key, 5);
+    persist_watermarks(
+        &dir,
+        &root,
+        &c_targets.timestamp,
+        &c_targets.snapshot,
+        &c_targets.targets,
+    )
+    .unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::symlink_metadata(dir.join(watermarks::WATERMARK_FILE))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    let binaries_v2 = sign_metadata(
+        TargetsMetadata {
+            role: TufRole::Binaries,
+            version: 2,
+            expires,
+            targets: BTreeMap::new(),
+        },
+        &[&bin_key],
+    )
+    .unwrap();
+    let wm = load_watermarks(&dir).unwrap();
+    check_watermarks(
+        &wm,
+        &root,
+        &c_targets.timestamp,
+        &c_targets.snapshot,
+        &binaries_v2,
+    )
+    .unwrap();
+    persist_watermarks(
+        &dir,
+        &root,
+        &c_targets.timestamp,
+        &c_targets.snapshot,
+        &binaries_v2,
+    )
+    .unwrap();
+
+    let binaries_v1 = sign_metadata(
+        TargetsMetadata {
+            role: TufRole::Binaries,
+            version: 1,
+            expires,
+            targets: BTreeMap::new(),
+        },
+        &[&bin_key],
+    )
+    .unwrap();
+    let wm2 = load_watermarks(&dir).unwrap();
+    assert_eq!(wm2.role_versions.get(&TufRole::Targets), Some(&5));
+    assert_eq!(wm2.role_versions.get(&TufRole::Binaries), Some(&2));
+    assert!(matches!(
+        check_watermarks(&wm2, &root, &c_targets.timestamp, &c_targets.snapshot, &binaries_v1),
+        Err(UpdateError::RollbackDetected { role, .. }) if role == "binaries"
+    ));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn deployment_root_requires_out_of_band_fingerprint_pin() {
+    let err = load_pinned_deployment_root(Path::new("unused.json"), None).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("--expected-deployment-root-fingerprint"),
         "{err}"
     );
 }

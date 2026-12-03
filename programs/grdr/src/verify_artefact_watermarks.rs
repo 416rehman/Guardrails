@@ -14,12 +14,37 @@ pub(super) struct ArtefactTufWatermarks {
     pub(super) roles: BTreeMap<TufRole, RootKeyRole>,
     pub(super) timestamp_version: u64,
     pub(super) snapshot_version: u64,
-    pub(super) targets_version: u64,
+    #[serde(default)]
+    pub(super) role_versions: BTreeMap<TufRole, u64>,
+}
+
+fn role_label(role: TufRole) -> &'static str {
+    match role {
+        TufRole::Root => "root",
+        TufRole::Timestamp => "timestamp",
+        TufRole::Snapshot => "snapshot",
+        TufRole::Targets => "targets",
+        TufRole::Binaries => "binaries",
+        TufRole::Content => "content",
+        TufRole::ContentDetection => "content_detection",
+        TufRole::ContentPolicy => "content_policy",
+        TufRole::ContentAdapters => "content_adapters",
+        TufRole::ContentDictionary => "content_dictionary",
+        TufRole::IntelBase => "intel_base",
+        TufRole::IntelRapid => "intel_rapid",
+        TufRole::Rollout => "rollout",
+        TufRole::Fleet => "fleet",
+        TufRole::PostQuantum => "post_quantum",
+        TufRole::Mirror => "mirror",
+    }
 }
 
 pub(super) fn load_watermarks(state_dir: &Path) -> Result<ArtefactTufWatermarks, AirgapCliError> {
     let p = state_dir.join(WATERMARK_FILE);
-    if std::fs::symlink_metadata(&p).is_err() {
+    if !path_exists_nofollow(&p).map_err(|e| AirgapCliError::Io {
+        path: p.display().to_string(),
+        detail: e.to_string(),
+    })? {
         return Ok(ArtefactTufWatermarks::default());
     }
     read_json_meta(&p, "TUF artefact watermarks")
@@ -35,7 +60,7 @@ pub(super) fn check_watermarks(
     let root_version = root.metadata.signed.version;
     if root_version == wm.root_version
         && !wm.root_fingerprint.is_empty()
-        && wm.root_fingerprint != root.fingerprint
+        && !constant_time_eq(wm.root_fingerprint.as_bytes(), root.fingerprint.as_bytes())
     {
         return Err(UpdateError::MixAndMatchDetected(format!(
             "TUF root version {root_version} differs from the root recorded in the state directory"
@@ -46,6 +71,8 @@ pub(super) fn check_watermarks(
     } else {
         BTreeSet::new()
     };
+    let target_role = targets.signed.role;
+    let trusted_target_version = wm.role_versions.get(&target_role).copied().unwrap_or(0);
     let checks = [
         (TufRole::Root, "root", root_version, wm.root_version),
         (
@@ -61,10 +88,10 @@ pub(super) fn check_watermarks(
             wm.snapshot_version,
         ),
         (
-            TufRole::Targets,
-            "targets",
+            target_role,
+            role_label(target_role),
             targets.signed.version,
-            wm.targets_version,
+            trusted_target_version,
         ),
     ];
     for (role, label, found, trusted) in checks {
@@ -86,21 +113,32 @@ pub(super) fn persist_watermarks(
     snap: &SignedMetadata<SnapshotMetadata>,
     targets: &SignedMetadata<TargetsMetadata>,
 ) -> Result<(), AirgapCliError> {
-    ensure_safe_dir_all(state_dir, false).map_err(|e| AirgapCliError::Io {
+    ensure_safe_dir_all(state_dir, true).map_err(|e| AirgapCliError::Io {
         path: state_dir.display().to_string(),
         detail: e.to_string(),
     })?;
-    let wm = ArtefactTufWatermarks {
-        root_version: root.metadata.signed.version,
-        root_fingerprint: root.fingerprint.clone(),
-        roles: root.metadata.signed.roles.clone(),
-        timestamp_version: ts.signed.version,
-        snapshot_version: snap.signed.version,
-        targets_version: targets.signed.version,
-    };
+    let _lock = acquire_state_dir_lock(state_dir).map_err(|e| AirgapCliError::Io {
+        path: state_dir.display().to_string(),
+        detail: e.to_string(),
+    })?;
+    let mut wm = load_watermarks(state_dir)?;
+    check_watermarks(&wm, root, ts, snap, targets)?;
+    if root.metadata.signed.version > wm.root_version {
+        let reset = roles_to_reset(&wm.roles, &root.metadata.signed.roles);
+        for role in reset {
+            wm.role_versions.remove(&role);
+        }
+    }
+    wm.root_version = root.metadata.signed.version;
+    wm.root_fingerprint = root.fingerprint.clone();
+    wm.roles = root.metadata.signed.roles.clone();
+    wm.timestamp_version = ts.signed.version;
+    wm.snapshot_version = snap.signed.version;
+    wm.role_versions
+        .insert(targets.signed.role, targets.signed.version);
     let bytes =
         serde_json::to_vec_pretty(&wm).map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
-    atomic_write_bytes(&state_dir.join(WATERMARK_FILE), &bytes, false).map_err(|e| {
+    atomic_write_bytes(&state_dir.join(WATERMARK_FILE), &bytes, true).map_err(|e| {
         AirgapCliError::Io {
             path: state_dir.display().to_string(),
             detail: e.to_string(),

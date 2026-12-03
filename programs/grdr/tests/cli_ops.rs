@@ -393,7 +393,7 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
         .ok_or("missing manifest_sha256")?
         .to_owned();
 
-    // Verify without any pinned root or --expected-fingerprint must fail (no self-signed fallback).
+    // Verify without any pinned root must fail (never trusts the bundle's embedded root).
     let no_anchor = run_cli(
         &[
             "airgap",
@@ -411,12 +411,33 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
         "verify without trust anchor must fail",
     )?;
 
+    let embedded_only = run_cli(
+        &[
+            "airgap",
+            "verify",
+            "--bundle",
+            p_str(&tar_path)?,
+            "--expected-fingerprint",
+            &fp,
+            "--accept-terms",
+            &manifest_sha,
+            "--json",
+        ],
+        &dir,
+    )?;
+    check(
+        !embedded_only.status.success(),
+        "verify without --root or pinned state-dir must refuse embedded bundle root",
+    )?;
+
     let no_terms = run_cli(
         &[
             "airgap",
             "verify",
             "--bundle",
             p_str(&tar_path)?,
+            "--root",
+            p_str(&ceremony.root)?,
             "--expected-fingerprint",
             &fp,
             "--json",
@@ -439,6 +460,8 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
             "verify",
             "--bundle",
             p_str(&trailing_tar)?,
+            "--root",
+            p_str(&ceremony.root)?,
             "--expected-fingerprint",
             &fp,
             "--accept-terms",
@@ -459,6 +482,8 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
             "verify",
             "--bundle",
             p_str(&tar_path)?,
+            "--root",
+            p_str(&ceremony.root)?,
             "--expected-fingerprint",
             &fp,
             "--accept-terms",
@@ -732,6 +757,8 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
             "protect",
             "--from",
             p_str(&tar_path)?,
+            "--root",
+            p_str(&ceremony.root)?,
             "--expected-fingerprint",
             &fp,
             "--accept-terms",
@@ -756,6 +783,8 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
                 "verify",
                 "--bundle",
                 p_str(&tar_path)?,
+                "--root",
+                p_str(&ceremony.root)?,
                 "--expected-fingerprint",
                 &fp,
                 "--accept-terms",

@@ -49,6 +49,7 @@ pub struct AirgapBuildRequest<'a> {
     pub out: &'a Path,
     pub bundle_id: &'a str,
     pub version: &'a str,
+    pub tuf_version: u64,
     pub expires_days: i64,
     pub halted_releases: &'a [RolloutHaltEntry],
     /// Fixed build time: the manifest is a pure function of the inputs, so every custodian and
@@ -80,6 +81,7 @@ pub struct AirgapFullBuildRequest<'a> {
     pub delta_from_version: Option<&'a str>,
     pub delta_from_manifest_sha256: Option<&'a str>,
     pub minimum_base_version: Option<&'a str>,
+    pub security_floor: Option<&'a str>,
     pub yanked_releases: &'a [YankRecord],
     pub split_bytes: Option<u64>,
 }
@@ -167,7 +169,9 @@ pub fn build_full_airgap_tar(
     ];
     let mut has_extended = !req.platforms.is_empty()
         || !req.yanked_releases.is_empty()
-        || req.delta_from_manifest_sha256.is_some();
+        || req.delta_from_manifest_sha256.is_some()
+        || req.minimum_base_version.is_some()
+        || req.security_floor.is_some();
 
     for (prefix, maybe_dir, class) in optional_dirs {
         if let Some(dir) = maybe_dir {
@@ -300,6 +304,7 @@ pub fn build_full_airgap_tar(
     let (ts_json, snap_json, targets_json) = build_signed_tuf_chain(
         &ops_signer,
         base.version,
+        base.tuf_version,
         &manifest_sha,
         &manifest_bytes,
         expires,
@@ -391,10 +396,9 @@ fn resolve_notices_and_terms(
     req: &AirgapFullBuildRequest<'_>,
     files: &[AirgapArtifact],
 ) -> Result<(String, String), AirgapCliError> {
-    if let Some(lock_path) = req.dependencies_lock_path {
-        let raw = read_bounded_regular(lock_path, airgap_limits()?.max_asset_file_bytes)
-            .map_err(|e| io_err(lock_path, &e.to_string()))?;
-        let deps: DependenciesLockFile = serde_json::from_slice(&raw).map_err(bad_input)?;
+    if let Some(lock_item) = files.iter().find(|f| f.path == PATH_DEPS_LOCK) {
+        let deps: DependenciesLockFile =
+            serde_json::from_slice(&lock_item.bytes).map_err(bad_input)?;
         let source_paths: BTreeSet<String> = files
             .iter()
             .filter(|f| f.path.starts_with("sources/"))
@@ -443,6 +447,7 @@ fn append_extended_meta(
         included_classes: classes.into_iter().collect(),
         yanked_releases: req.yanked_releases.to_vec(),
         upgrade_path: upgrade_path.clone(),
+        security_floor: req.security_floor.map(ToOwned::to_owned),
         notices_sha256,
         terms_sha256,
     };

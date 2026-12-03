@@ -30,6 +30,9 @@ pub struct AirgapBuildArgs {
     pub bundle_id: String,
     #[arg(long, default_value = "0.1.0")]
     pub version: String,
+    /// Monotonic TUF metadata version embedded in the bundle chain (>= 1).
+    #[arg(long, default_value_t = 1)]
+    pub tuf_version: u64,
     /// Bundle lifetime in days; defaults to `airgap.default_bundle_expires_days`.
     #[arg(long)]
     pub expires_days: Option<i64>,
@@ -90,6 +93,9 @@ pub struct AirgapBuildArgs {
     pub delta_from_sha256: Option<String>,
     #[arg(long)]
     pub minimum_base_version: Option<String>,
+    /// Lowest bundle version this channel may accept after installing this bundle.
+    #[arg(long)]
+    pub security_floor: Option<String>,
     #[arg(long = "yank")]
     pub yanks: Vec<String>,
     #[arg(long)]
@@ -126,9 +132,25 @@ pub struct AirgapVerifyArgs {
     pub json: bool,
 }
 
+#[derive(Debug, Clone, Args)]
+pub struct SignManifestArgs {
+    /// The staged manifest produced by `grdr airgap build` without `--project-root`.
+    #[arg(long)]
+    pub manifest: PathBuf,
+    /// SHA-256 of the staged manifest, confirmed out of band (printed by the staging run).
+    #[arg(long)]
+    pub expected_manifest_sha256: String,
+    /// This custodian's private key file (`release-signer.key` or `rebuilder.key`).
+    #[arg(long)]
+    pub key: PathBuf,
+    #[arg(long)]
+    pub out: PathBuf,
+}
+
 pub fn handle_build_args(args: &AirgapBuildArgs) -> Result<ExitCode, AirgapCliError> {
     let halted = parse_halts(&args.halts)?;
-    let parsed_yanks = parse_yanks(&args.yanks)?;
+    let created_at = parse_created_at(&args.created_at)?;
+    let parsed_yanks = parse_yanks(&args.yanks, created_at)?;
     let limits = airgap_limits()?;
     let summary = build_full_airgap_tar(&AirgapFullBuildRequest {
         base: AirgapBuildRequest {
@@ -136,11 +158,12 @@ pub fn handle_build_args(args: &AirgapBuildArgs) -> Result<ExitCode, AirgapCliEr
             out: &args.out,
             bundle_id: &args.bundle_id,
             version: &args.version,
+            tuf_version: args.tuf_version,
             expires_days: args
                 .expires_days
                 .unwrap_or_else(|| i64::from(limits.default_bundle_expires_days)),
             halted_releases: &halted,
-            created_at: parse_created_at(&args.created_at)?,
+            created_at,
             signing: build_signing(args)?,
         },
         binaries_dir: args.binaries_dir.as_deref(),
@@ -163,6 +186,7 @@ pub fn handle_build_args(args: &AirgapBuildArgs) -> Result<ExitCode, AirgapCliEr
         delta_from_version: args.delta_from_version.as_deref(),
         delta_from_manifest_sha256: args.delta_from_sha256.as_deref(),
         minimum_base_version: args.minimum_base_version.as_deref(),
+        security_floor: args.security_floor.as_deref(),
         yanked_releases: &parsed_yanks,
         split_bytes: args.split_bytes,
     })?;
@@ -266,21 +290,6 @@ fn emit_build_outcome(outcome: AirgapBuildOutcome, json: bool) -> Result<ExitCod
     Ok(ExitCode::SUCCESS)
 }
 
-#[derive(Debug, Clone, Args)]
-pub struct SignManifestArgs {
-    /// The staged manifest produced by `grdr airgap build` without `--project-root`.
-    #[arg(long)]
-    pub manifest: PathBuf,
-    /// SHA-256 of the staged manifest, confirmed out of band (printed by the staging run).
-    #[arg(long)]
-    pub expected_manifest_sha256: String,
-    /// This custodian's private key file (`release-signer.key` or `rebuilder.key`).
-    #[arg(long)]
-    pub key: PathBuf,
-    #[arg(long)]
-    pub out: PathBuf,
-}
-
 pub fn handle_sign_manifest_args(args: &SignManifestArgs) -> Result<ExitCode, AirgapCliError> {
     let key_id = sign_manifest_file(
         &args.manifest,
@@ -361,8 +370,7 @@ fn parse_halts(raw: &[String]) -> Result<Vec<RolloutHaltEntry>, AirgapCliError> 
     Ok(out)
 }
 
-fn parse_yanks(raw: &[String]) -> Result<Vec<YankRecord>, AirgapCliError> {
-    let now = Timestamp::now();
+fn parse_yanks(raw: &[String], issued_at: Timestamp) -> Result<Vec<YankRecord>, AirgapCliError> {
     let mut out = Vec::with_capacity(raw.len());
     for item in raw {
         let Some((pack_and_ver, sha)) = item.split_once(':') else {
@@ -380,10 +388,110 @@ fn parse_yanks(raw: &[String]) -> Result<Vec<YankRecord>, AirgapCliError> {
             version: version.to_owned(),
             sha256: sha.to_owned(),
             reason: YankReason::Compromised,
-            issued_at: now,
+            issued_at,
             replacement_version: None,
             replacement_sha256: None,
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::airgap::airgap_s31_authority::create_authority;
+
+    #[test]
+    fn two_stage_build_with_yank_stamps_deterministic_created_at_and_assembles() {
+        let work =
+            std::env::temp_dir().join(format!("grdr-cli-yank-{}", uuid::Uuid::now_v7().simple()));
+        let packs = work.join("packs");
+        std::fs::create_dir_all(packs.join("essentials")).unwrap();
+        std::fs::write(packs.join("essentials/pack.toml"), b"id = \"e\"\n").unwrap();
+        let authority = create_authority(&work.join("auth"), "cli-yank").unwrap();
+        let out_tar = work.join("out.tar");
+        let fixed_ts = Timestamp::from_second(Timestamp::now().as_second())
+            .unwrap()
+            .to_string();
+        let yanks = vec![format!("old-pack@0.9.0:{}", "ab".repeat(32))];
+
+        let stage_args = AirgapBuildArgs {
+            packs_dir: packs.clone(),
+            out: out_tar.clone(),
+            bundle_id: "yank-test".into(),
+            version: "1.0.0".into(),
+            tuf_version: 1,
+            expires_days: Some(90),
+            halts: Vec::new(),
+            created_at: fixed_ts.clone(),
+            project_root: None,
+            expected_root_fingerprint: None,
+            ops_key: None,
+            manifest_signatures: Vec::new(),
+            binaries_dir: None,
+            images_dir: None,
+            charts_dir: None,
+            apt_dir: None,
+            rpm_dir: None,
+            docs_dir: None,
+            terraform_dir: None,
+            models_dir: None,
+            csaf_dir: None,
+            sources_dir: None,
+            sbom: None,
+            vex: None,
+            dependencies_lock: None,
+            release_manifest: None,
+            trusted_root: None,
+            rollout_json: None,
+            platforms: Vec::new(),
+            delta_from_version: None,
+            delta_from_sha256: None,
+            minimum_base_version: None,
+            security_floor: None,
+            yanks: yanks.clone(),
+            split_bytes: None,
+            json: false,
+        };
+        let created_at: Timestamp = fixed_ts.parse().unwrap();
+        let parsed_yanks = parse_yanks(&yanks, created_at).unwrap();
+        assert_eq!(parsed_yanks[0].issued_at, created_at);
+
+        let stage_exit = handle_build_args(&stage_args).unwrap();
+        assert_eq!(stage_exit, ExitCode::SUCCESS);
+        let staged_manifest = PathBuf::from(format!("{}.manifest.json", out_tar.display()));
+        let staged_sha = grdr_update::canonical_sha256(&std::fs::read(&staged_manifest).unwrap());
+
+        let sig1 = work.join("s1.json");
+        let sig2 = work.join("s2.json");
+        sign_manifest_file(
+            &staged_manifest,
+            &staged_sha,
+            &authority.release_signer_key,
+            &sig1,
+            &|_| {},
+        )
+        .unwrap();
+        sign_manifest_file(
+            &staged_manifest,
+            &staged_sha,
+            &authority.rebuilder_key,
+            &sig2,
+            &|_| {},
+        )
+        .unwrap();
+
+        let assemble_args = AirgapBuildArgs {
+            project_root: Some(authority.root_path),
+            expected_root_fingerprint: Some(authority.fingerprint),
+            ops_key: Some(authority.ops_key),
+            manifest_signatures: vec![sig1, sig2],
+            ..stage_args
+        };
+        let assemble_exit = handle_build_args(&assemble_args).unwrap();
+        assert_eq!(assemble_exit, ExitCode::SUCCESS);
+        assert!(out_tar.is_file());
+
+        let _ = std::fs::remove_dir_all(&work);
+    }
 }

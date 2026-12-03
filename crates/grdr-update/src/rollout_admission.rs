@@ -59,6 +59,17 @@ pub struct SignedRolloutPlan {
     pub yanked: Option<YankRecord>,
 }
 
+impl SignedRolloutPlan {
+    /// The snapshot reference of a plan: SHA-256 and length of its canonical JSON.
+    pub fn snapshot_reference(&self) -> Result<(String, u64), crate::UpdateError> {
+        let bytes = crate::tuf_types::canonical_json(self)?;
+        Ok((
+            crate::tuf_types::canonical_sha256(&bytes),
+            u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+        ))
+    }
+}
+
 #[must_use]
 pub fn default_canary_rings() -> Vec<RingDefinition> {
     vec![
@@ -144,10 +155,24 @@ pub fn admit_device_at(
         0
     };
 
-    let total_delay =
-        i64::try_from(ramp_offset_secs.saturating_add(self_hosted_delay_secs)).unwrap_or(i64::MAX);
-    let scheduled_sec = plan.open_at.as_second().saturating_add(total_delay);
-    let scheduled_at = Timestamp::from_second(scheduled_sec).unwrap_or(plan.open_at);
+    let Some(total_delay) = ramp_offset_secs
+        .checked_add(self_hosted_delay_secs)
+        .and_then(|secs| i64::try_from(secs).ok())
+    else {
+        return AdmissionDecision::Held {
+            reason: "rollout schedule delay overflow".into(),
+        };
+    };
+    let Some(scheduled_at) = plan
+        .open_at
+        .as_second()
+        .checked_add(total_delay)
+        .and_then(|sec| Timestamp::from_second(sec).ok())
+    else {
+        return AdmissionDecision::Held {
+            reason: "rollout schedule timestamp overflow".into(),
+        };
+    };
     if now >= scheduled_at {
         AdmissionDecision::Admitted {
             ring_index: plan.active_ring_index,
@@ -177,15 +202,4 @@ fn deterministic_u64(subject_id: &str, release_id: &str) -> u64 {
         *dst = *src;
     }
     u64::from_le_bytes(head)
-}
-
-impl SignedRolloutPlan {
-    /// The snapshot reference of a plan: SHA-256 and length of its canonical JSON.
-    pub fn snapshot_reference(&self) -> Result<(String, u64), crate::UpdateError> {
-        let bytes = crate::tuf_types::canonical_json(self)?;
-        Ok((
-            crate::tuf_types::canonical_sha256(&bytes),
-            u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-        ))
-    }
 }

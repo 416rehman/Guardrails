@@ -102,12 +102,21 @@ impl UpdateTrust {
             });
         }
         let current = self.root_for_kind(kind)?;
+        let expected_next = current.version.checked_add(1).ok_or_else(|| {
+            UpdateError::MalformedMetadata(format!("{kind:?}::root version overflow"))
+        })?;
         if next_root.signed.version <= current.version {
             return Err(UpdateError::RollbackDetected {
                 role: format!("{kind:?}::root"),
                 found: next_root.signed.version,
                 trusted: current.version,
             });
+        }
+        if next_root.signed.version != expected_next {
+            return Err(UpdateError::MalformedMetadata(format!(
+                "{kind:?}::root rotation must advance sequentially from {} to {}, got {}",
+                current.version, expected_next, next_root.signed.version
+            )));
         }
         verify_role_signatures(current, TufRole::Root, &next_root)?;
         verify_role_signatures(&next_root.signed, TufRole::Root, &next_root)?;
@@ -141,19 +150,47 @@ impl UpdateTrust {
             .retain(|(root_kind, role), _| *root_kind != kind || !reset.contains(role));
     }
 
+    /// Verifies that `snapshot` is non-expired and signed by the project root's `Snapshot` role.
+    pub fn verify_snapshot_signed(
+        &self,
+        snapshot: &SignedMetadata<SnapshotMetadata>,
+        now: Timestamp,
+    ) -> Result<(), UpdateError> {
+        if self.project_root.expires <= now {
+            return Err(UpdateError::MetadataExpired {
+                role: "Project::root".into(),
+                expired_at: self.project_root.expires.to_string(),
+            });
+        }
+        if snapshot.signed.expires <= now {
+            return Err(UpdateError::MetadataExpired {
+                role: "Project::snapshot".into(),
+                expired_at: snapshot.signed.expires.to_string(),
+            });
+        }
+        verify_role_signatures(&self.project_root, TufRole::Snapshot, snapshot)
+    }
+
     /// Checks `rollout.json`: signed by the project root's `Rollout` role threshold, and listed in
-    /// a snapshot signed by the `Snapshot` role with the plan's digest, so an older plan that
-    /// still carries a valid signature cannot be substituted for the current one.
+    /// a non-expired snapshot signed by the `Snapshot` role with matching version and digest, so an
+    /// older or expired plan cannot be substituted for the current one.
     pub fn verify_rollout_plan(
         &self,
         plan: &SignedMetadata<SignedRolloutPlan>,
         snapshot: &SignedMetadata<SnapshotMetadata>,
+        now: Timestamp,
     ) -> Result<(), UpdateError> {
+        self.verify_snapshot_signed(snapshot, now)?;
         verify_role_signatures(&self.project_root, TufRole::Rollout, plan)?;
-        verify_role_signatures(&self.project_root, TufRole::Snapshot, snapshot)?;
         let listed = snapshot.signed.meta.get(&TufRole::Rollout).ok_or_else(|| {
             UpdateError::MixAndMatchDetected("snapshot does not list rollout.json".into())
         })?;
+        if listed.version != plan.signed.generation {
+            return Err(UpdateError::MixAndMatchDetected(format!(
+                "rollout.json generation {} does not match snapshot version {}",
+                plan.signed.generation, listed.version
+            )));
+        }
         let (sha256, length) = plan.signed.snapshot_reference()?;
         if listed.sha256 != sha256 || listed.length != length {
             return Err(UpdateError::MixAndMatchDetected(
@@ -288,6 +325,8 @@ impl UpdateTrust {
         }
         self.trusted_timestamps
             .insert(TufRootKind::Project, timestamp.signed.version);
+        self.trusted_snapshots
+            .insert(TufRootKind::Project, snapshot.signed.version);
         Ok(())
     }
 

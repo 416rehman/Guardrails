@@ -3,11 +3,10 @@
 //! Pinned TUF root, target chain, anti-rollback watermarks, signed release manifest and platform
 //! attestation checks for `grdr verify-artefact`.
 
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use grdr_crypto::constant_time_eq;
-use std::collections::{BTreeMap, BTreeSet};
-
 use grdr_update::{
     DsseEnvelope, DsseLimits, FreshnessStatement, RootKeyRole, RootMetadata, SignedMetadata,
     SnapshotMetadata, TargetArtifact, TargetsMetadata, TimestampMetadata, TufRole, TufRootKind,
@@ -24,7 +23,17 @@ use crate::airgap::verify_artefact_types::{
 };
 use crate::airgap_bundle::root_fingerprint;
 use crate::airgap_limits::airgap_limits;
-use crate::fs_safe::{atomic_write_bytes, ensure_safe_dir_all, read_bounded_regular};
+use crate::fs_safe::{
+    acquire_state_dir_lock, atomic_write_bytes, ensure_safe_dir_all, path_exists_nofollow,
+    read_bounded_regular,
+};
+
+const DESIGNATED_TRUSTED_ROOT_PATHS: &[&str] = &[
+    "trusted_root.json",
+    "sigstore/trusted_root.json",
+    "meta/trusted_root.json",
+    "meta/sigstore-trusted-root.json",
+];
 
 #[derive(Debug, Clone, Default)]
 pub struct VerifyArtefactTufInputs<'a> {
@@ -34,6 +43,7 @@ pub struct VerifyArtefactTufInputs<'a> {
     pub tuf_snapshot: Option<&'a Path>,
     pub tuf_targets: Option<&'a Path>,
     pub deployment_root: Option<&'a Path>,
+    pub expected_deployment_root_fingerprint: Option<&'a str>,
     pub tuf_freshness: Option<&'a Path>,
     pub tuf_state_dir: Option<&'a Path>,
     pub release_manifest_dsse: Option<&'a Path>,
@@ -44,6 +54,44 @@ pub struct PinnedTufRoot {
     pub metadata: SignedMetadata<RootMetadata>,
     pub file_sha256: String,
     pub fingerprint: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingTufWatermarks {
+    state_dir: PathBuf,
+    root: PinnedTufRoot,
+    timestamp: SignedMetadata<TimestampMetadata>,
+    snapshot: SignedMetadata<SnapshotMetadata>,
+    targets: SignedMetadata<TargetsMetadata>,
+}
+
+#[derive(Debug, Clone)]
+pub struct VerifiedTufChain {
+    pub targets: SignedMetadata<TargetsMetadata>,
+    pub pending_watermarks: Option<PendingTufWatermarks>,
+}
+
+pub struct ManifestBinding<'a> {
+    pub manifest_path: &'a Path,
+    pub manifest_dsse_path: Option<&'a Path>,
+    pub root: Option<&'a PinnedTufRoot>,
+    pub verified_targets: Option<&'a SignedMetadata<TargetsMetadata>>,
+    pub trusted_root_sha256: &'a str,
+    pub identity: &'a ReleaseIdentity,
+    pub artefact_sha256: &'a str,
+    pub now: Timestamp,
+}
+
+impl PendingTufWatermarks {
+    pub fn commit(self) -> Result<(), AirgapCliError> {
+        persist_watermarks(
+            &self.state_dir,
+            &self.root,
+            &self.timestamp,
+            &self.snapshot,
+            &self.targets,
+        )
+    }
 }
 
 pub fn load_pinned_tuf_root(
@@ -76,6 +124,34 @@ pub fn load_pinned_tuf_root(
     })
 }
 
+fn load_pinned_deployment_root(
+    root_path: &Path,
+    expected_fingerprint: Option<&str>,
+) -> Result<SignedMetadata<RootMetadata>, AirgapCliError> {
+    let Some(expected) = expected_fingerprint else {
+        return Err(UpdateError::UnauthorizedRoot(
+            "--deployment-root requires --expected-deployment-root-fingerprint: confirm it out of band"
+                .into(),
+        )
+        .into());
+    };
+    let metadata: SignedMetadata<RootMetadata> = read_json_meta(root_path, "deployment root")?;
+    if metadata.signed.root_kind != TufRootKind::Deployment {
+        return Err(UpdateError::UnauthorizedRoot(
+            "--deployment-root must contain a deployment TUF root".into(),
+        )
+        .into());
+    }
+    let fingerprint = root_fingerprint(&metadata.signed)?;
+    if !constant_time_eq(fingerprint.as_bytes(), expected.as_bytes()) {
+        return Err(UpdateError::UnauthorizedRoot(format!(
+            "deployment root fingerprint {fingerprint} does not match --expected-deployment-root-fingerprint"
+        ))
+        .into());
+    }
+    Ok(metadata)
+}
+
 pub fn verify_tuf_targets_chain(
     targets_path: &Path,
     root: &PinnedTufRoot,
@@ -83,20 +159,26 @@ pub fn verify_tuf_targets_chain(
     artefact_bytes: &[u8],
     artefact_sha256: &str,
     now: Timestamp,
-) -> Result<SignedMetadata<TargetsMetadata>, AirgapCliError> {
+) -> Result<VerifiedTufChain, AirgapCliError> {
     let (Some(ts_path), Some(snap_path)) = (tuf.tuf_timestamp, tuf.tuf_snapshot) else {
         return Err(UpdateError::UnauthorizedRoot(
             "--tuf-targets requires --tuf-root, --tuf-timestamp, and --tuf-snapshot".into(),
         )
         .into());
     };
+    if tuf.deployment_root.is_none() && tuf.expected_deployment_root_fingerprint.is_some() {
+        return Err(UpdateError::UnauthorizedRoot(
+            "--expected-deployment-root-fingerprint requires --deployment-root".into(),
+        )
+        .into());
+    }
     let ts_meta: SignedMetadata<TimestampMetadata> = read_json_meta(ts_path, "TUF timestamp")?;
     let snap_meta: SignedMetadata<SnapshotMetadata> = read_json_meta(snap_path, "TUF snapshot")?;
     let targets_meta: SignedMetadata<TargetsMetadata> =
         read_json_meta(targets_path, "TUF targets")?;
     let dep_root = tuf
         .deployment_root
-        .map(|p| read_json_meta::<SignedMetadata<RootMetadata>>(p, "deployment root"))
+        .map(|p| load_pinned_deployment_root(p, tuf.expected_deployment_root_fingerprint))
         .transpose()?;
     let freshness = tuf
         .tuf_freshness
@@ -147,32 +229,30 @@ pub fn verify_tuf_targets_chain(
         },
         now,
     )?;
-    if let Some(state_dir) = tuf.tuf_state_dir {
-        persist_watermarks(state_dir, root, &ts_meta, &snap_meta, &targets_meta)?;
-    }
-    Ok(targets_meta)
+    let pending_watermarks = tuf.tuf_state_dir.map(|state_dir| PendingTufWatermarks {
+        state_dir: state_dir.to_path_buf(),
+        root: root.clone(),
+        timestamp: ts_meta,
+        snapshot: snap_meta,
+        targets: targets_meta.clone(),
+    });
+    Ok(VerifiedTufChain {
+        targets: targets_meta,
+        pending_watermarks,
+    })
 }
 
 pub fn trusted_root_is_pinned_by_targets(
     targets: &SignedMetadata<TargetsMetadata>,
     trusted_root_sha256: &str,
 ) -> bool {
-    targets
-        .signed
-        .targets
-        .values()
-        .any(|d| constant_time_eq(d.sha256.as_bytes(), trusted_root_sha256.as_bytes()))
-}
-
-pub struct ManifestBinding<'a> {
-    pub manifest_path: &'a Path,
-    pub manifest_dsse_path: Option<&'a Path>,
-    pub root: Option<&'a PinnedTufRoot>,
-    pub verified_targets: Option<&'a SignedMetadata<TargetsMetadata>>,
-    pub trusted_root_sha256: &'a str,
-    pub identity: &'a ReleaseIdentity,
-    pub artefact_sha256: &'a str,
-    pub now: Timestamp,
+    DESIGNATED_TRUSTED_ROOT_PATHS.iter().any(|path| {
+        targets
+            .signed
+            .targets
+            .get(*path)
+            .is_some_and(|d| constant_time_eq(d.sha256.as_bytes(), trusted_root_sha256.as_bytes()))
+    })
 }
 
 pub fn verify_release_manifest_binding(

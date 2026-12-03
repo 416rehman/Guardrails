@@ -53,6 +53,9 @@ pub struct VerifyArtefactCliArgs {
     pub tuf_targets: Option<PathBuf>,
     #[arg(long)]
     pub deployment_root: Option<PathBuf>,
+    /// Fingerprint of the deployment TUF root, confirmed out of band; required with `--deployment-root`.
+    #[arg(long)]
+    pub expected_deployment_root_fingerprint: Option<String>,
     #[arg(long)]
     pub tuf_freshness: Option<PathBuf>,
     #[arg(long)]
@@ -152,6 +155,7 @@ fn run_verify_artefact(
         tuf_snapshot: args.tuf_snapshot.as_deref(),
         tuf_targets: args.tuf_targets.as_deref(),
         deployment_root: args.deployment_root.as_deref(),
+        expected_deployment_root_fingerprint: args.expected_deployment_root_fingerprint.as_deref(),
         tuf_freshness: args.tuf_freshness.as_deref(),
         tuf_state_dir: args.tuf_state_dir.as_deref(),
         release_manifest_dsse: args.release_manifest_dsse.as_deref(),
@@ -185,7 +189,7 @@ pub fn verify_artefact_offline(
         .tuf_root
         .map(|path| load_pinned_tuf_root(path, req.tuf.expected_root_fingerprint, now))
         .transpose()?;
-    let verified_targets = match (req.tuf.tuf_targets, root.as_ref()) {
+    let verified_chain = match (req.tuf.tuf_targets, root.as_ref()) {
         (Some(path), Some(root)) => Some(verify_tuf_targets_chain(
             path,
             root,
@@ -201,18 +205,28 @@ pub fn verify_artefact_offline(
         }
         (None, _) => None,
     };
+    let verified_targets = verified_chain.as_ref().map(|chain| &chain.targets);
 
-    let pinned_by_operator = req
-        .trusted_root_sha256
-        .is_some_and(|pin| constant_time_eq(pin.as_bytes(), trusted_root_sha256.as_bytes()));
-    let pinned_by_tuf = verified_targets
-        .as_ref()
-        .is_some_and(|targets| trusted_root_is_pinned_by_targets(targets, &trusted_root_sha256));
-    if !(pinned_by_operator || pinned_by_tuf) {
-        return Err(UpdateError::UnauthorizedRoot(format!(
-            "Sigstore trusted root sha256:{trusted_root_sha256} is not pinned: pass --trusted-root-sha256 or verify it as a TUF target"
-        ))
-        .into());
+    match req.trusted_root_sha256 {
+        Some(pin) => {
+            if !constant_time_eq(pin.as_bytes(), trusted_root_sha256.as_bytes()) {
+                return Err(UpdateError::UnauthorizedRoot(format!(
+                    "Sigstore trusted root sha256:{trusted_root_sha256} is not pinned: does not match --trusted-root-sha256"
+                ))
+                .into());
+            }
+        }
+        None => {
+            let pinned_by_tuf = verified_targets.is_some_and(|targets| {
+                trusted_root_is_pinned_by_targets(targets, &trusted_root_sha256)
+            });
+            if !pinned_by_tuf {
+                return Err(UpdateError::UnauthorizedRoot(format!(
+                    "Sigstore trusted root sha256:{trusted_root_sha256} is not pinned: pass --trusted-root-sha256 or verify it as a designated TUF target"
+                ))
+                .into());
+            }
+        }
     }
 
     let bundle_raw = read_file_bounded(req.bundle, limits.max_meta_json_bytes)?;
@@ -234,7 +248,7 @@ pub fn verify_artefact_offline(
             manifest_path: manifest,
             manifest_dsse_path: req.tuf.release_manifest_dsse,
             root: root.as_ref(),
-            verified_targets: verified_targets.as_ref(),
+            verified_targets,
             trusted_root_sha256: &trusted_root_sha256,
             identity: req.identity,
             artefact_sha256: &artefact_sha256,
@@ -256,6 +270,10 @@ pub fn verify_artefact_offline(
             platform_status_label(platform_signature_status)
         ))
         .into());
+    }
+
+    if let Some(pending) = verified_chain.and_then(|chain| chain.pending_watermarks) {
+        pending.commit()?;
     }
 
     Ok(ArtefactVerificationReport {

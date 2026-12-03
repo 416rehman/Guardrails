@@ -14,7 +14,7 @@ use grdr_os_clock::Clock;
 use grdr_update::{
     DsseEnvelope, DsseLimits, FreshnessStatement, PackKind, RootMetadata, SignedMetadata,
     SnapshotMetadata, TargetArtifact, TargetsMetadata, TimestampMetadata, TufRole, TufRootKind,
-    UpdateTrust, canonical_sha256,
+    UpdateTrust, canonical_sha256, roles_to_reset,
 };
 
 use crate::dsse_guard::{decode_ed25519_pubkey_b64_strict, verify_dsse_envelope_strict};
@@ -24,7 +24,7 @@ use crate::p7_delta::{
 };
 use crate::tuf_journal::{
     TufJournalState, check_persisted_versions, load_or_init_tuf_state, persist_tuf_journal,
-    record_persisted_versions, verify_freshness_statement_strict,
+    record_persisted_versions, reset_persisted_versions, verify_freshness_statement_strict,
 };
 
 pub use crate::p7_delta::{ComponentVersionCheck, check_bundle_compatibility};
@@ -180,7 +180,14 @@ impl DualRootVerifier {
         next_root: SignedMetadata<RootMetadata>,
         now: jiff::Timestamp,
     ) -> Result<(), UpdaterError> {
+        let previous_root = match kind {
+            TufRootKind::Project => Some(&self.project_root),
+            TufRootKind::Deployment => self.deployment_root.as_ref(),
+        };
+        let empty_roles = Default::default();
+        let previous_roles = previous_root.map_or(&empty_roles, |root| &root.roles);
         let next_meta = next_root.signed.clone();
+        let reset = roles_to_reset(previous_roles, &next_meta.roles);
         self.trust
             .rotate_root(kind, next_root.clone(), now)
             .map_err(|e| UpdaterError::TufVerification {
@@ -195,6 +202,7 @@ impl DualRootVerifier {
                 TufRootKind::Project => pers.state.project_root = next_root,
                 TufRootKind::Deployment => pers.state.deployment_root = Some(next_root),
             }
+            reset_persisted_versions(&mut pers.state, kind, &reset);
             persist_tuf_journal(&pers.state_root, &pers.signer, &pers.state)?;
         }
         Ok(())

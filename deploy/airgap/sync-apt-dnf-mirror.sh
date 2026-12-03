@@ -85,20 +85,57 @@ parse_apt_packages_debs() {
 import bz2, gzip, lzma, re, subprocess, sys
 
 logical_name, pkg_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+MAX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
+CHUNK_SIZE = 65536
+
+
+def read_bounded(stream, label):
+    chunks = []
+    total = 0
+    while True:
+        chunk = stream.read(CHUNK_SIZE)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_UNCOMPRESSED_BYTES:
+            raise SystemExit(
+                f"GRDR-MIRROR-0029: decompressed Packages index exceeds {MAX_UNCOMPRESSED_BYTES} byte limit: {label}"
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 if logical_name.endswith(".gz"):
     with gzip.open(pkg_path, "rb") as f:
-        raw = f.read()
+        raw = read_bounded(f, logical_name)
 elif logical_name.endswith(".xz"):
     with lzma.open(pkg_path, "rb") as f:
-        raw = f.read()
+        raw = read_bounded(f, logical_name)
 elif logical_name.endswith(".bz2"):
     with bz2.open(pkg_path, "rb") as f:
-        raw = f.read()
+        raw = read_bounded(f, logical_name)
 elif logical_name.endswith(".zst"):
-    raw = subprocess.check_output(["zstd", "-dc", pkg_path])
+    proc = subprocess.Popen(
+        ["zstd", "-dc", "--", pkg_path],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        raw = read_bounded(proc.stdout, logical_name)
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+    stderr_out = proc.stderr.read()
+    rc = proc.wait()
+    if rc != 0:
+        raise SystemExit(
+            f"GRDR-MIRROR-0029: zstd decompression failed for {logical_name}: "
+            f"{stderr_out.decode('utf-8', errors='replace').strip()}"
+        )
 else:
     with open(pkg_path, "rb") as f:
-        raw = f.read()
+        raw = read_bounded(f, logical_name)
 
 text = raw.decode("utf-8", errors="strict")
 rows = []
@@ -118,7 +155,7 @@ for stanza in re.split(r"\r?\n\r?\n+", text.strip()):
             raise SystemExit(f"GRDR-MIRROR-0015: unsafe Filename in Packages: {fname}")
         rows.append((fname, sha))
 
-with open(out_path, "a", encoding="utf-8") as out:
+with open(out_path, "a", encoding="utf-8", newline="\n") as out:
     for fname, sha in rows:
         out.write(f"{fname}\t{sha}\n")
 PYEOF
@@ -299,11 +336,6 @@ if [ -d "$SRC_DIR/apt" ]; then
     verified_apt_files["$deb_rel"]=1
   done < <(find "$APT_SRC" -type f -name '*.deb' -print0)
 
-  if [ -f "$APT_SRC/SHA256SUMS" ]; then
-    (cd "$APT_SRC" && sha256sum --strict -c SHA256SUMS)
-    verified_apt_files["SHA256SUMS"]=1
-  fi
-
   while IFS= read -r -d '' disk_file; do
     rel="${disk_file#"$APT_SRC"/}"
     if [ -z "${verified_apt_files[$rel]+x}" ]; then
@@ -341,7 +373,7 @@ for elem in root.iter():
     if href:
         rows.append((ctype, cval, href))
 
-with open(out_path, "w", encoding="utf-8") as out:
+with open(out_path, "w", encoding="utf-8", newline="\n") as out:
     for ctype, cval, href in rows:
         out.write(f"{ctype}\t{cval}\t{href}\n")
 PYEOF
@@ -422,13 +454,9 @@ if [ -d "$SRC_DIR/rpm" ]; then
   done < <(find "$RPM_SRC" -type d -name 'repodata' -print0)
 
   while IFS= read -r -d '' rpm_pkg; do
-    rpmkeys --dbpath "$TEMP_WORK/rpmdb" --checksig --define "_pkgverify_level all" "$rpm_pkg"
+    rpmkeys --dbpath "$TEMP_WORK/rpmdb" --checksig --define "_pkgverify_level all" -- "$rpm_pkg"
     verified_rpm_files["${rpm_pkg#"$RPM_SRC"/}"]=1
   done < <(find "$RPM_SRC" -name '*.rpm' -type f -print0)
-  if [ -f "$RPM_SRC/SHA256SUMS" ]; then
-    (cd "$RPM_SRC" && sha256sum --strict -c SHA256SUMS)
-    verified_rpm_files["SHA256SUMS"]=1
-  fi
 
   while IFS= read -r -d '' disk_file; do
     rel="${disk_file#"$RPM_SRC"/}"

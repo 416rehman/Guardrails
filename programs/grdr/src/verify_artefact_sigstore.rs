@@ -20,20 +20,6 @@ pub struct ReleaseIdentity {
     pub source_ref: String,
 }
 
-/// The repository path (`owner/name`) of an `https://host/owner/name` source URI.
-fn repository_path(uri: &str) -> Option<String> {
-    let parsed = url::Url::parse(uri).ok()?;
-    if parsed.scheme() != "https" || parsed.query().is_some() || parsed.fragment().is_some() {
-        return None;
-    }
-    Some(parsed.path().trim_matches('/').to_owned())
-}
-
-/// A pinned ref matches exactly; a pin ending in `/` matches every ref below it.
-fn ref_matches(actual: &str, pin: &str) -> bool {
-    actual == pin || (pin.ends_with('/') && actual.starts_with(pin))
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SigstoreEvidence {
     pub issuer: String,
@@ -41,6 +27,80 @@ pub struct SigstoreEvidence {
     pub workflow_path: String,
     pub source_ref: String,
     pub signed_at: Timestamp,
+}
+
+fn parse_https_origin_path(uri: &str) -> Option<(String, String)> {
+    let parsed = url::Url::parse(uri).ok()?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
+    let host = parsed
+        .host_str()?
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let path = parsed.path().trim_matches('/').to_owned();
+    if host.is_empty() || path.is_empty() {
+        return None;
+    }
+    Some((host, path))
+}
+
+fn expected_repository_host(issuer: &str) -> Option<String> {
+    let parsed = url::Url::parse(issuer).ok()?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
+    let host = parsed
+        .host_str()?
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host == "token.actions.githubusercontent.com" {
+        Some("github.com".to_owned())
+    } else if !host.is_empty() {
+        Some(host)
+    } else {
+        None
+    }
+}
+
+fn repository_matches(repository_uri: &str, expected_repository: &str, issuer: &str) -> bool {
+    let Some((actual_host, actual_path)) = parse_https_origin_path(repository_uri) else {
+        return false;
+    };
+    if expected_repository.contains("://") {
+        let Some((expected_host, expected_path)) = parse_https_origin_path(expected_repository)
+        else {
+            return false;
+        };
+        return actual_host == expected_host && actual_path == expected_path;
+    }
+    let Some(expected_host) = expected_repository_host(issuer) else {
+        return false;
+    };
+    actual_host == expected_host && actual_path == expected_repository.trim_matches('/')
+}
+
+/// A pinned ref matches exactly; a pin ending in `/` matches non-empty refs below it.
+fn ref_matches(actual: &str, pin: &str) -> bool {
+    if pin.ends_with('/') {
+        actual
+            .strip_prefix(pin)
+            .is_some_and(|rest| !rest.is_empty())
+    } else {
+        !pin.is_empty() && actual == pin
+    }
 }
 
 pub fn verify_sigstore_bundle(
@@ -75,11 +135,10 @@ pub fn verify_sigstore_bundle(
     let repository_uri = claims.source_repository_uri.clone().unwrap_or_default();
     let build_config = claims.build_config_uri.clone().unwrap_or_default();
 
-    let repository_matches =
-        repository_path(&repository_uri).as_deref() == Some(identity.repository.as_str());
+    let repo_ok = repository_matches(&repository_uri, &identity.repository, &identity.issuer);
     let workflow_matches =
         build_config == format!("{repository_uri}/{}@{source_ref}", identity.workflow_path);
-    if !(repository_matches && workflow_matches && ref_matches(&source_ref, &identity.source_ref)) {
+    if !(repo_ok && workflow_matches && ref_matches(&source_ref, &identity.source_ref)) {
         return Err(UpdateError::UnauthorizedRoot(format!(
             "signing identity `{build_config}` at `{source_ref}` is not the pinned release workflow"
         ))
@@ -102,4 +161,58 @@ pub fn verify_sigstore_bundle(
         source_ref,
         signed_at,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repository_matching_binds_host_and_rejects_userinfo_and_non_default_ports() {
+        let gh = "https://token.actions.githubusercontent.com";
+        assert!(repository_matches(
+            "https://github.com/416rehman/Guardrails",
+            "416rehman/Guardrails",
+            gh,
+        ));
+        assert!(!repository_matches(
+            "https://evil.example/416rehman/Guardrails",
+            "416rehman/Guardrails",
+            gh,
+        ));
+        assert!(!repository_matches(
+            "https://user:pass@github.com/416rehman/Guardrails",
+            "416rehman/Guardrails",
+            gh,
+        ));
+        assert!(!repository_matches(
+            "https://github.com:8443/416rehman/Guardrails",
+            "416rehman/Guardrails",
+            gh,
+        ));
+        assert!(!repository_matches(
+            "http://github.com/416rehman/Guardrails",
+            "416rehman/Guardrails",
+            gh,
+        ));
+        assert!(repository_matches(
+            "https://git.corp.example/org/guardrails",
+            "https://git.corp.example/org/guardrails",
+            "https://oidc.corp.example",
+        ));
+        assert!(!repository_matches(
+            "https://evil.corp.example/org/guardrails",
+            "https://git.corp.example/org/guardrails",
+            "https://oidc.corp.example",
+        ));
+    }
+
+    #[test]
+    fn ref_matching_requires_non_empty_suffix_for_prefix_pins() {
+        assert!(ref_matches("refs/tags/v1.0.0", "refs/tags/"));
+        assert!(!ref_matches("refs/tags/", "refs/tags/"));
+        assert!(!ref_matches("refs/heads/main", "refs/tags/"));
+        assert!(ref_matches("refs/heads/main", "refs/heads/main"));
+        assert!(!ref_matches("", ""));
+    }
 }

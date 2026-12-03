@@ -18,6 +18,9 @@ use crate::airgap::airgap_import::{
     ImportOptions, ServerAirgapImportArgs, run_server_airgap_import,
 };
 use crate::airgap::airgap_mirror::CeremonyKindCli;
+use crate::airgap::airgap_policy::{
+    OpenVexDocument, OpenVexStatement, VexStatus, evaluate_openvex_exposure,
+};
 use crate::airgap::airgap_s31::S31ScenarioReport;
 use crate::airgap::airgap_s31_authority::{
     build_with_authority, create_authority, run_phased_ceremony,
@@ -62,7 +65,7 @@ pub fn s31_server_import_resumable_and_audit(
     let mut import_args = ServerAirgapImportArgs {
         bundle: tar_out,
         options: ImportOptions {
-            root: None,
+            root: Some(authority.root_path),
             expected_fingerprint: Some(summary.root_fingerprint),
             state_dir,
             blob_store_dir: blob_dir.clone(),
@@ -76,6 +79,7 @@ pub fn s31_server_import_resumable_and_audit(
             yanks_file: None,
             deployment_root: Some(ceremony_out.join("out/1.root.json")),
             deployment_key_dir: Some(dep_keys.clone()),
+            deployment_keys: Vec::new(),
             valid_hours: None,
             resume_session: Some("sess-1".into()),
             pause_after_blobs: Some(2),
@@ -166,6 +170,7 @@ pub fn empty_s31_req<'a>(
             out,
             bundle_id,
             version,
+            tuf_version: 1,
             expires_days: 90,
             halted_releases: &[],
             created_at: Timestamp::now(),
@@ -191,6 +196,7 @@ pub fn empty_s31_req<'a>(
         delta_from_version: None,
         delta_from_manifest_sha256: None,
         minimum_base_version: None,
+        security_floor: None,
         yanked_releases: &[],
         split_bytes: None,
     }
@@ -226,6 +232,7 @@ pub fn mk_s31_root(
                 grdr_model::TrustedKeyInfo {
                     key_id: k.key_id().to_owned(),
                     public_key_b64: k.public_key_b64(),
+                    purposes: Vec::new(),
                 },
             )]),
             roles,
@@ -243,4 +250,49 @@ pub fn write_s31_file(path: &Path, bytes: &[u8]) -> Result<(), AirgapCliError> {
 
 pub fn s31_ext_err(id: &str, detail: &str) -> AirgapCliError {
     AirgapCliError::InvalidInput(format!("S31[{id}]: {detail}"))
+}
+
+pub(super) fn verify_s31_openvex() -> Result<(), AirgapCliError> {
+    let vex = OpenVexDocument {
+        document_id: "vex-s31".into(),
+        statements: vec![OpenVexStatement {
+            vulnerability_id: "CVE-2026-0001".into(),
+            product_id: "grdr".into(),
+            status: VexStatus::NotAffected,
+            justification: Some("component_not_present".into()),
+        }],
+    };
+    let vex_report = evaluate_openvex_exposure(&vex, &["CVE-2026-0001", "CVE-2026-9999"]);
+    if vex_report.suppressed_cves != vec!["CVE-2026-0001".to_owned()]
+        || vex_report.active_affected_cves != vec!["CVE-2026-9999".to_owned()]
+    {
+        return Err(s31_ext_err("S31-06", "OpenVEX suppression logic failed"));
+    }
+    let conflict_vex = OpenVexDocument {
+        document_id: "vex-conflict".into(),
+        statements: vec![
+            OpenVexStatement {
+                vulnerability_id: "CVE-2026-1234".into(),
+                product_id: "grdr".into(),
+                status: VexStatus::Affected,
+                justification: None,
+            },
+            OpenVexStatement {
+                vulnerability_id: "CVE-2026-1234".into(),
+                product_id: "grdr".into(),
+                status: VexStatus::NotAffected,
+                justification: Some("trailing-claim".into()),
+            },
+        ],
+    };
+    let conflict_report = evaluate_openvex_exposure(&conflict_vex, &["CVE-2026-1234"]);
+    if !conflict_report.suppressed_cves.is_empty()
+        || conflict_report.active_affected_cves != vec!["CVE-2026-1234".to_owned()]
+    {
+        return Err(s31_ext_err(
+            "S31-06",
+            "OpenVEX trailing NotAffected wrongly overrode Affected",
+        ));
+    }
+    Ok(())
 }

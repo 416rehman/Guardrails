@@ -1,191 +1,77 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-//! Air-gap trust anchor persistence, anti-rollback watermarks, and yank record loading.
+//! Air-gap trust anchor persistence and per-channel anti-rollback watermarks.
 
-use std::fs;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+#[path = "airgap_semver.rs"]
+mod semver;
+#[path = "airgap_trust_anchor.rs"]
+mod trust_anchor;
+
+use grdr_crypto::constant_time_eq;
 use grdr_update::{
-    AirgapBundleEntry, AirgapVerificationOutcome, RolloutHaltEntry, RootMetadata, SignedMetadata,
-    TufRootKind, UpdateError, UpdateTrust, YankRecord, verify_root_self,
+    AirgapVerificationOutcome, RootKeyRole, RootMetadata, TufRole, UpdateError, roles_to_reset,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+pub use semver::{BundleSemVer, parse_bundle_semver};
+pub use trust_anchor::resolve_and_persist_trust_anchor;
+
 use crate::airgap::AirgapCliError;
-use crate::airgap_bundle::root_fingerprint;
 use crate::airgap_limits::airgap_limits;
-use crate::airgap_verify::{ParsedTarBundle, read_root_metadata_file};
 use crate::fs_safe::{
-    atomic_write_bytes, ensure_safe_dir_all, read_bounded_regular,
-    reject_symlinks_on_existing_prefixes,
+    atomic_write_bytes, ensure_safe_dir_all, path_exists_nofollow, read_bounded_regular,
 };
 
-const PINNED_ROOT_FILE: &str = "project-root.json";
 const WATERMARKS_FILE: &str = "airgap-watermarks.json";
 const INSTALLED_MANIFEST_FILE: &str = "installed-manifest.sha256";
-const STATE_YANKS_FILE: &str = "yanks.json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TufChainVersions {
+    pub timestamp: u64,
+    pub snapshot: u64,
+    pub targets: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AirgapChannelWatermark {
+    pub last_bundle_version: String,
+    pub last_bundle_created_at: Timestamp,
+    pub last_timestamp_version: u64,
+    pub last_snapshot_version: u64,
+    pub last_targets_version: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security_floor: Option<String>,
+    pub last_manifest_sha256: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AirgapStateWatermarks {
     pub last_root_version: u64,
-    pub last_bundle_version: String,
-    pub last_bundle_created_at: Timestamp,
-    pub last_manifest_sha256: String,
+    pub last_root_fingerprint: String,
+    #[serde(default)]
+    pub last_root_roles: BTreeMap<TufRole, RootKeyRole>,
+    #[serde(default)]
+    pub last_timestamp_version: u64,
+    #[serde(default)]
+    pub last_snapshot_version: u64,
+    #[serde(default)]
+    pub last_targets_version: u64,
+    pub channels: BTreeMap<String, AirgapChannelWatermark>,
 }
 
-pub fn resolve_and_persist_trust_anchor(
-    override_root: Option<&Path>,
-    state_dir: Option<&Path>,
-    expected_fingerprint: Option<&str>,
-    parsed: &ParsedTarBundle,
-    now: Timestamp,
-    persist_if_initialized: bool,
-) -> Result<SignedMetadata<RootMetadata>, AirgapCliError> {
-    let pinned_path = state_dir.map(|d| d.join(PINNED_ROOT_FILE));
-    let mut should_persist = false;
-
-    let selected = if let Some(ref pp) = pinned_path
-        && fs::symlink_metadata(pp).is_ok()
-    {
-        let existing = read_root_metadata_file(pp)?;
-        let mut trust = UpdateTrust::new(existing.clone(), now)?;
-        let candidate = if let Some(root_path) = override_root {
-            Some(read_root_metadata_file(root_path)?)
-        } else {
-            parsed.embedded_root.clone()
-        };
-        if let Some(cand) = candidate {
-            if cand.signed.version > existing.signed.version {
-                trust.rotate_root(TufRootKind::Project, cand.clone(), now)?;
-                should_persist = true;
-                cand
-            } else if cand.signed.version < existing.signed.version {
-                return Err(UpdateError::RollbackDetected {
-                    role: "project::root".into(),
-                    found: cand.signed.version,
-                    trusted: existing.signed.version,
-                }
-                .into());
-            } else {
-                if cand.signed.keys != existing.signed.keys
-                    || cand.signed.roles != existing.signed.roles
-                    || cand.signed.root_kind != existing.signed.root_kind
-                {
-                    return Err(UpdateError::UnauthorizedRoot(
-                        "candidate project root conflicts with pinned root at same version".into(),
-                    )
-                    .into());
-                }
-                existing
-            }
-        } else {
-            existing
-        }
-    } else {
-        let initial = if let Some(root_path) = override_root {
-            if expected_fingerprint.is_none() {
-                return Err(UpdateError::UnauthorizedRoot(
-                    "bootstrapping from --root requires --expected-fingerprint (print it with --print-root and confirm it out of band)"
-                        .into(),
-                )
-                .into());
-            }
-            read_root_metadata_file(root_path)?
-        } else {
-            let Some(expected_fp) = expected_fingerprint else {
-                return Err(UpdateError::UnauthorizedRoot(
-                    "no trust anchor provided: supply --root, an initialized --state-dir/project-root.json, or --expected-fingerprint verified via --print-root"
-                        .into(),
-                )
-                .into());
-            };
-            let embedded = parsed.embedded_root.clone().ok_or_else(|| {
-                UpdateError::MalformedMetadata("missing meta/project-root.json in bundle".into())
-            })?;
-            let actual_fp = root_fingerprint(&embedded.signed)?;
-            if actual_fp != expected_fp {
-                return Err(UpdateError::UnauthorizedRoot(format!(
-                    "project root fingerprint `{actual_fp}` != expected `{expected_fp}`"
-                ))
-                .into());
-            }
-            embedded
-        };
-        verify_root_self(&initial, now)?;
-        should_persist = state_dir.is_some();
-        initial
-    };
-
-    if let Some(expected_fp) = expected_fingerprint {
-        let actual_fp = root_fingerprint(&selected.signed)?;
-        if actual_fp != expected_fp {
-            return Err(UpdateError::UnauthorizedRoot(format!(
-                "project root fingerprint `{actual_fp}` != expected `{expected_fp}`"
-            ))
-            .into());
-        }
-    }
-
-    if persist_if_initialized
-        && should_persist
-        && let Some(dir) = state_dir
-        && let Some(ref pp) = pinned_path
-    {
-        ensure_safe_dir_all(dir, false).map_err(|e| io_err(dir, &e.to_string()))?;
-        reject_symlinks_on_existing_prefixes(pp).map_err(|e| io_err(pp, &e.to_string()))?;
-        let raw = serde_json::to_vec_pretty(&selected)
-            .map_err(|e| UpdateError::MalformedMetadata(e.to_string()))?;
-        atomic_write_bytes(pp, &raw, false).map_err(|e| io_err(pp, &e.to_string()))?;
-    }
-
-    Ok(selected)
-}
-
-pub fn parse_bundle_semver(raw: &str) -> Result<(u64, u64, u64, bool), AirgapCliError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > 64
-        || !trimmed
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
-    {
-        return Err(AirgapCliError::InvalidInput(format!(
-            "unsafe or malformed bundle version `{raw}`"
-        )));
-    }
-    let no_build = trimmed.split('+').next().unwrap_or(trimmed);
-    let (core, is_release) = match no_build.split_once('-') {
-        Some((c, pre)) if !pre.is_empty() => (c, false),
-        Some(_) => {
-            return Err(AirgapCliError::InvalidInput(format!(
-                "empty prerelease tag in `{raw}`"
-            )));
-        }
-        None => (no_build, true),
-    };
-    let mut parts = core.split('.');
-    let major = parse_ver_part(parts.next(), raw)?;
-    let minor = parse_ver_part(parts.next(), raw)?;
-    let patch = parse_ver_part(parts.next(), raw)?;
-    if parts.next().is_some() {
-        return Err(AirgapCliError::InvalidInput(format!(
-            "invalid semver triple `{raw}`"
-        )));
-    }
-    Ok((major, minor, patch, is_release))
-}
-
-fn parse_ver_part(part: Option<&str>, full: &str) -> Result<u64, AirgapCliError> {
-    let seg =
-        part.ok_or_else(|| AirgapCliError::InvalidInput(format!("invalid semver `{full}`")))?;
-    if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(AirgapCliError::InvalidInput(format!(
-            "non-numeric semver component in `{full}`"
-        )));
-    }
-    seg.parse::<u64>()
-        .map_err(|_| AirgapCliError::InvalidInput(format!("semver overflow in `{full}`")))
+pub struct WatermarkCheck<'a> {
+    pub state_dir: &'a Path,
+    pub outcome: &'a AirgapVerificationOutcome,
+    pub root: &'a RootMetadata,
+    pub root_fingerprint: &'a str,
+    pub bundle_created_at: Timestamp,
+    pub manifest_sha256: &'a str,
+    pub tuf_versions: TufChainVersions,
+    pub security_floor: Option<&'a str>,
 }
 
 pub fn validate_safe_path_segment(raw: &str, label: &str) -> Result<(), AirgapCliError> {
@@ -204,73 +90,318 @@ pub fn validate_safe_path_segment(raw: &str, label: &str) -> Result<(), AirgapCl
 }
 
 pub fn check_and_update_watermarks(
-    state_dir: &Path,
-    outcome: &AirgapVerificationOutcome,
-    root_version: u64,
-    bundle_created_at: Timestamp,
-    manifest_sha256: &str,
+    check: &WatermarkCheck<'_>,
     commit: bool,
 ) -> Result<(), AirgapCliError> {
-    validate_safe_path_segment(&outcome.bundle_version, "bundle_version")?;
-    let candidate_ver = parse_bundle_semver(&outcome.bundle_version)?;
-    let wm_path = state_dir.join(WATERMARKS_FILE);
-    if fs::symlink_metadata(&wm_path).is_ok() {
-        let raw = read_bounded_regular(&wm_path, airgap_limits()?.max_state_json_bytes)
-            .map_err(|e| io_err(&wm_path, &e.to_string()))?;
-        let prev: AirgapStateWatermarks = serde_json::from_slice(&raw)
-            .map_err(|e| UpdateError::MalformedMetadata(format!("invalid watermarks: {e}")))?;
-        if root_version < prev.last_root_version {
+    let channel = check.outcome.bundle_id.as_str();
+    validate_safe_path_segment(channel, "bundle_id")?;
+    validate_safe_path_segment(&check.outcome.bundle_version, "bundle_version")?;
+    let candidate_ver = parse_bundle_semver(&check.outcome.bundle_version)?;
+    let incoming_floor = check.security_floor.map(parse_bundle_semver).transpose()?;
+    if let Some(ref floor_ver) = incoming_floor
+        && candidate_ver < *floor_ver
+    {
+        return Err(UpdateError::SecurityFloorViolation {
+            found: candidate_ver.encode_u64(),
+            floor: floor_ver.encode_u64(),
+        }
+        .into());
+    }
+
+    let wm_path = check.state_dir.join(WATERMARKS_FILE);
+    let mut state = load_watermarks_state(&wm_path)?;
+    let mut effective_floor = check.security_floor.map(ToOwned::to_owned);
+    let mut reset = BTreeSet::new();
+
+    if let Some(ref prev) = state {
+        if check.root.version < prev.last_root_version {
             return Err(UpdateError::RollbackDetected {
                 role: "project::root".into(),
-                found: root_version,
+                found: check.root.version,
                 trusted: prev.last_root_version,
             }
             .into());
         }
-        let prev_ver = parse_bundle_semver(&prev.last_bundle_version)?;
-        if candidate_ver < prev_ver {
-            return Err(UpdateError::RollbackDetected {
-                role: "airgap::bundle_version".into(),
-                found: candidate_ver
-                    .0
-                    .saturating_mul(1_000_000)
-                    .saturating_add(candidate_ver.1.saturating_mul(1_000))
-                    .saturating_add(candidate_ver.2),
-                trusted: prev_ver
-                    .0
-                    .saturating_mul(1_000_000)
-                    .saturating_add(prev_ver.1.saturating_mul(1_000))
-                    .saturating_add(prev_ver.2),
-            }
+        if check.root.version == prev.last_root_version
+            && !prev.last_root_fingerprint.is_empty()
+            && !constant_time_eq(
+                prev.last_root_fingerprint.as_bytes(),
+                check.root_fingerprint.as_bytes(),
+            )
+        {
+            return Err(UpdateError::UnauthorizedRoot(
+                "project root fingerprint conflicts with persisted watermark state".into(),
+            )
             .into());
         }
-        if bundle_created_at < prev.last_bundle_created_at {
-            return Err(UpdateError::RollbackDetected {
-                role: "airgap::created_at".into(),
-                found: u64::try_from(bundle_created_at.as_second().max(0)).unwrap_or(0),
-                trusted: u64::try_from(prev.last_bundle_created_at.as_second().max(0)).unwrap_or(0),
-            }
-            .into());
+        if check.root.version > prev.last_root_version {
+            reset = roles_to_reset(&prev.last_root_roles, &check.root.roles);
+        }
+        check_tuf_versions_monotonic(
+            "project",
+            check.tuf_versions,
+            TufChainVersions {
+                timestamp: prev.last_timestamp_version,
+                snapshot: prev.last_snapshot_version,
+                targets: prev.last_targets_version,
+            },
+            &reset,
+        )?;
+        if let Some(prev_ch) = prev.channels.get(channel) {
+            check_channel_monotonic(
+                channel,
+                prev_ch,
+                &candidate_ver,
+                check.bundle_created_at,
+                check.manifest_sha256,
+                check.tuf_versions,
+                &reset,
+            )?;
+            effective_floor = max_floor(prev_ch.security_floor.as_deref(), check.security_floor)?;
         }
     }
 
     if commit {
-        ensure_safe_dir_all(state_dir, false).map_err(|e| io_err(state_dir, &e.to_string()))?;
+        ensure_safe_dir_all(check.state_dir, true)
+            .map_err(|e| io_err(check.state_dir, &e.to_string()))?;
+        let prev_state = state.take();
+        let (prev_ts, prev_snap, prev_targets, mut channels) = match prev_state {
+            Some(s) => (
+                s.last_timestamp_version,
+                s.last_snapshot_version,
+                s.last_targets_version,
+                s.channels,
+            ),
+            None => (0, 0, 0, BTreeMap::new()),
+        };
+        if !reset.is_empty() {
+            for ch in channels.values_mut() {
+                if reset.contains(&TufRole::Timestamp) {
+                    ch.last_timestamp_version = 0;
+                }
+                if reset.contains(&TufRole::Snapshot) {
+                    ch.last_snapshot_version = 0;
+                }
+                if reset.contains(&TufRole::Targets) {
+                    ch.last_targets_version = 0;
+                }
+            }
+        }
+        let next_ts = if reset.contains(&TufRole::Timestamp) {
+            check.tuf_versions.timestamp
+        } else {
+            prev_ts.max(check.tuf_versions.timestamp)
+        };
+        let next_snap = if reset.contains(&TufRole::Snapshot) {
+            check.tuf_versions.snapshot
+        } else {
+            prev_snap.max(check.tuf_versions.snapshot)
+        };
+        let next_targets = if reset.contains(&TufRole::Targets) {
+            check.tuf_versions.targets
+        } else {
+            prev_targets.max(check.tuf_versions.targets)
+        };
+        channels.insert(
+            channel.to_owned(),
+            AirgapChannelWatermark {
+                last_bundle_version: check.outcome.bundle_version.clone(),
+                last_bundle_created_at: check.bundle_created_at,
+                last_timestamp_version: check.tuf_versions.timestamp,
+                last_snapshot_version: check.tuf_versions.snapshot,
+                last_targets_version: check.tuf_versions.targets,
+                security_floor: effective_floor,
+                last_manifest_sha256: check.manifest_sha256.to_owned(),
+            },
+        );
         let updated = AirgapStateWatermarks {
-            last_root_version: root_version,
-            last_bundle_version: outcome.bundle_version.clone(),
-            last_bundle_created_at: bundle_created_at,
-            last_manifest_sha256: manifest_sha256.to_owned(),
+            last_root_version: check.root.version,
+            last_root_fingerprint: check.root_fingerprint.to_owned(),
+            last_root_roles: check.root.roles.clone(),
+            last_timestamp_version: next_ts,
+            last_snapshot_version: next_snap,
+            last_targets_version: next_targets,
+            channels,
         };
         let encoded = serde_json::to_vec_pretty(&updated)
             .map_err(|e| UpdateError::MalformedMetadata(e.to_string()))?;
-        atomic_write_bytes(&wm_path, &encoded, false)
+        atomic_write_bytes(&wm_path, &encoded, true)
             .map_err(|e| io_err(&wm_path, &e.to_string()))?;
-        let inst_path = state_dir.join(INSTALLED_MANIFEST_FILE);
-        atomic_write_bytes(&inst_path, manifest_sha256.as_bytes(), false)
+        let inst_path = check.state_dir.join(INSTALLED_MANIFEST_FILE);
+        atomic_write_bytes(&inst_path, check.manifest_sha256.as_bytes(), true)
             .map_err(|e| io_err(&inst_path, &e.to_string()))?;
     }
     Ok(())
+}
+
+fn check_tuf_versions_monotonic(
+    scope: &str,
+    found_versions: TufChainVersions,
+    trusted_versions: TufChainVersions,
+    reset: &BTreeSet<TufRole>,
+) -> Result<(), AirgapCliError> {
+    for (role, label, found, trusted) in [
+        (
+            TufRole::Timestamp,
+            "timestamp",
+            found_versions.timestamp,
+            trusted_versions.timestamp,
+        ),
+        (
+            TufRole::Snapshot,
+            "snapshot",
+            found_versions.snapshot,
+            trusted_versions.snapshot,
+        ),
+        (
+            TufRole::Targets,
+            "targets",
+            found_versions.targets,
+            trusted_versions.targets,
+        ),
+    ] {
+        if found < trusted && !reset.contains(&role) {
+            return Err(UpdateError::RollbackDetected {
+                role: format!("airgap::{scope}::{label}"),
+                found,
+                trusted,
+            }
+            .into());
+        }
+    }
+    Ok(())
+}
+
+fn check_channel_monotonic(
+    channel: &str,
+    prev: &AirgapChannelWatermark,
+    candidate_ver: &BundleSemVer,
+    bundle_created_at: Timestamp,
+    manifest_sha256: &str,
+    tuf_versions: TufChainVersions,
+    reset: &BTreeSet<TufRole>,
+) -> Result<(), AirgapCliError> {
+    if let Some(ref floor_str) = prev.security_floor {
+        let floor_ver = parse_bundle_semver(floor_str)?;
+        if *candidate_ver < floor_ver {
+            return Err(UpdateError::SecurityFloorViolation {
+                found: candidate_ver.encode_u64(),
+                floor: floor_ver.encode_u64(),
+            }
+            .into());
+        }
+    }
+    let prev_ver = parse_bundle_semver(&prev.last_bundle_version)?;
+    if *candidate_ver < prev_ver {
+        return Err(UpdateError::RollbackDetected {
+            role: format!("airgap::{channel}::bundle_version"),
+            found: candidate_ver.encode_u64(),
+            trusted: prev_ver.encode_u64(),
+        }
+        .into());
+    }
+    if bundle_created_at < prev.last_bundle_created_at {
+        return Err(UpdateError::RollbackDetected {
+            role: format!("airgap::{channel}::created_at"),
+            found: u64::try_from(bundle_created_at.as_second().max(0)).unwrap_or(0),
+            trusted: u64::try_from(prev.last_bundle_created_at.as_second().max(0)).unwrap_or(0),
+        }
+        .into());
+    }
+    check_tuf_versions_monotonic(
+        channel,
+        tuf_versions,
+        TufChainVersions {
+            timestamp: prev.last_timestamp_version,
+            snapshot: prev.last_snapshot_version,
+            targets: prev.last_targets_version,
+        },
+        reset,
+    )?;
+    if !constant_time_eq(
+        manifest_sha256.as_bytes(),
+        prev.last_manifest_sha256.as_bytes(),
+    ) {
+        let same_tuf = (tuf_versions.timestamp == prev.last_timestamp_version
+            && !reset.contains(&TufRole::Timestamp))
+            || (tuf_versions.snapshot == prev.last_snapshot_version
+                && !reset.contains(&TufRole::Snapshot))
+            || (tuf_versions.targets == prev.last_targets_version
+                && !reset.contains(&TufRole::Targets));
+        if *candidate_ver == prev_ver
+            || bundle_created_at == prev.last_bundle_created_at
+            || same_tuf
+        {
+            return Err(UpdateError::MixAndMatchDetected(format!(
+                "airgap::{channel} reuses bundle version, timestamp, or TUF version with a different manifest digest"
+            ))
+            .into());
+        }
+    }
+    Ok(())
+}
+
+fn max_floor(
+    existing: Option<&str>,
+    incoming: Option<&str>,
+) -> Result<Option<String>, AirgapCliError> {
+    match (existing, incoming) {
+        (None, None) => Ok(None),
+        (Some(a), None) => Ok(Some(a.to_owned())),
+        (None, Some(b)) => Ok(Some(b.to_owned())),
+        (Some(a), Some(b)) => {
+            if parse_bundle_semver(b)? > parse_bundle_semver(a)? {
+                Ok(Some(b.to_owned()))
+            } else {
+                Ok(Some(a.to_owned()))
+            }
+        }
+    }
+}
+
+fn load_watermarks_state(path: &Path) -> Result<Option<AirgapStateWatermarks>, AirgapCliError> {
+    if !path_exists_nofollow(path).map_err(|e| io_err(path, &e.to_string()))? {
+        return Ok(None);
+    }
+    let raw = read_bounded_regular(path, airgap_limits()?.max_state_json_bytes)
+        .map_err(|e| io_err(path, &e.to_string()))?;
+    let state: AirgapStateWatermarks = serde_json::from_slice(&raw)
+        .map_err(|e| UpdateError::MalformedMetadata(format!("invalid watermarks: {e}")))?;
+    Ok(Some(state))
+}
+
+pub fn read_installed_channel_version(
+    state_dir: &Path,
+    channel: &str,
+) -> Result<Option<String>, AirgapCliError> {
+    let Some(state) = load_watermarks_state(&state_dir.join(WATERMARKS_FILE))? else {
+        return Ok(None);
+    };
+    Ok(state
+        .channels
+        .get(channel)
+        .map(|c| c.last_bundle_version.clone()))
+}
+
+pub fn read_installed_channel_manifest_sha(
+    state_dir: &Path,
+    channel: &str,
+) -> Result<Option<String>, AirgapCliError> {
+    if let Some(state) = load_watermarks_state(&state_dir.join(WATERMARKS_FILE))?
+        && let Some(ch) = state.channels.get(channel)
+    {
+        return Ok(Some(ch.last_manifest_sha256.clone()));
+    }
+    let path = state_dir.join(INSTALLED_MANIFEST_FILE);
+    if !path_exists_nofollow(&path).map_err(|e| io_err(&path, &e.to_string()))? {
+        return Ok(None);
+    }
+    let max = airgap_limits()?.max_installed_manifest_bytes;
+    let bytes = read_bounded_regular(&path, max).map_err(|e| io_err(&path, &e.to_string()))?;
+    let text = String::from_utf8(bytes).map_err(|_| {
+        UpdateError::MalformedMetadata("installed-manifest.sha256 is not UTF-8".into())
+    })?;
+    Ok(Some(text.trim().to_owned()))
 }
 
 pub fn checked_now(state_dir: Option<&Path>) -> Result<Timestamp, AirgapCliError> {
@@ -278,92 +409,21 @@ pub fn checked_now(state_dir: Option<&Path>) -> Result<Timestamp, AirgapCliError
     let Some(dir) = state_dir else {
         return Ok(now);
     };
-    let wm_path = dir.join(WATERMARKS_FILE);
-    if fs::symlink_metadata(&wm_path).is_err() {
+    let Some(previous) = load_watermarks_state(&dir.join(WATERMARKS_FILE))? else {
         return Ok(now);
-    }
-    let raw = read_bounded_regular(&wm_path, airgap_limits()?.max_state_json_bytes)
-        .map_err(|e| io_err(&wm_path, &e.to_string()))?;
-    let previous: AirgapStateWatermarks = serde_json::from_slice(&raw)
-        .map_err(|e| UpdateError::MalformedMetadata(format!("invalid watermarks: {e}")))?;
-    if now < previous.last_bundle_created_at {
+    };
+    if let Some(latest) = previous
+        .channels
+        .values()
+        .map(|c| c.last_bundle_created_at)
+        .max()
+        && now < latest
+    {
         return Err(AirgapCliError::InvalidInput(format!(
-            "GRDR-AIRGAP-0005: system clock {now} is earlier than the last imported bundle ({}); fix the clock before importing",
-            previous.last_bundle_created_at
+            "GRDR-AIRGAP-0005: system clock {now} is earlier than the last imported bundle ({latest}); fix the clock before importing"
         )));
     }
     Ok(now)
-}
-
-pub fn read_installed_manifest_sha(state_dir: &Path) -> Option<String> {
-    let path = state_dir.join(INSTALLED_MANIFEST_FILE);
-    if !path.is_file() {
-        return None;
-    }
-    let max = airgap_limits().ok()?.max_installed_manifest_bytes;
-    let bytes = read_bounded_regular(&path, max).ok()?;
-    String::from_utf8(bytes).ok().map(|s| s.trim().to_owned())
-}
-
-pub fn load_yanks_for_verify(
-    state_dir: Option<&Path>,
-    yanks_file: Option<&Path>,
-) -> Result<Vec<YankRecord>, AirgapCliError> {
-    let mut yanks = Vec::new();
-    if let Some(dir) = state_dir {
-        let state_yanks = dir.join(STATE_YANKS_FILE);
-        if fs::symlink_metadata(&state_yanks).is_ok() {
-            yanks.extend(read_yanks_file(&state_yanks)?);
-        }
-    }
-    if let Some(path) = yanks_file {
-        yanks.extend(read_yanks_file(path)?);
-    }
-    Ok(yanks)
-}
-
-fn read_yanks_file(path: &Path) -> Result<Vec<YankRecord>, AirgapCliError> {
-    let raw = read_bounded_regular(path, airgap_limits()?.max_state_json_bytes)
-        .map_err(|e| io_err(path, &e.to_string()))?;
-    serde_json::from_slice(&raw)
-        .map_err(|e| UpdateError::MalformedMetadata(format!("invalid yanks JSON: {e}")).into())
-}
-
-pub fn yanks_to_halts(yanks: &[YankRecord]) -> Vec<RolloutHaltEntry> {
-    yanks
-        .iter()
-        .map(|yk| RolloutHaltEntry {
-            pack_id: yk.pack_id.clone(),
-            version: yk.version.clone(),
-            reason: format!("yanked ({:?})", yk.reason),
-        })
-        .collect()
-}
-
-pub fn check_yank_slice(
-    yanks: &[YankRecord],
-    outcome: &AirgapVerificationOutcome,
-    manifest_sha256: &str,
-    entries: &[AirgapBundleEntry],
-) -> Result<(), AirgapCliError> {
-    for yk in yanks {
-        let digest_hit = !yk.sha256.is_empty()
-            && (yk.sha256 == manifest_sha256 || entries.iter().any(|e| e.sha256 == yk.sha256));
-        let bundle_ver_hit = (yk.pack_id == outcome.bundle_id || yk.pack_id == "*")
-            && yk.version == outcome.bundle_version
-            && (yk.sha256.is_empty() || yk.sha256 == "*" || yk.sha256 == manifest_sha256);
-        let entry_hit = entries
-            .iter()
-            .any(|e| e.pack_id == yk.pack_id && e.version == yk.version);
-        if digest_hit || bundle_ver_hit || entry_hit {
-            return Err(UpdateError::HaltedRelease(format!(
-                "yanked release {}@{} ({:?})",
-                yk.pack_id, yk.version, yk.reason
-            ))
-            .into());
-        }
-    }
-    Ok(())
 }
 
 fn io_err(path: &Path, detail: &str) -> AirgapCliError {

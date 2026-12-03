@@ -77,3 +77,202 @@ fn a_correct_pin_still_requires_the_bundle_to_match_the_artefact() {
     assert!(err.contains("Sigstore verification failed"), "{err}");
     let _ = std::fs::remove_dir_all(&inputs.dir);
 }
+
+#[test]
+fn explicit_pin_mismatch_non_designated_target_and_deferred_watermarks_fail_closed() {
+    use grdr_crypto::SigningKeypair;
+    use grdr_model::SigningKeypairExt as _;
+    use grdr_update::{
+        PackKind, RootKeyRole, RootMetadata, SignerClass, SnapshotMetadata, SnapshotTargetRef,
+        TargetDescriptor, TargetsMetadata, TimestampMetadata, TufRole, TufRootKind, sign_metadata,
+    };
+    use std::collections::BTreeMap;
+
+    let inputs = inputs();
+    let key = SigningKeypair::generate().unwrap();
+    let expires = Timestamp::from_second(Timestamp::now().as_second() + 86_400).unwrap();
+    let role = RootKeyRole {
+        key_ids: vec![key.key_id().to_owned()],
+        threshold: 1,
+    };
+    let root = sign_metadata(
+        RootMetadata {
+            root_kind: TufRootKind::Project,
+            version: 1,
+            expires,
+            keys: BTreeMap::from([(key.key_id().to_owned(), key.public_info())]),
+            roles: BTreeMap::from([
+                (TufRole::Root, role.clone()),
+                (TufRole::Timestamp, role.clone()),
+                (TufRole::Snapshot, role.clone()),
+                (TufRole::Targets, role),
+            ]),
+        },
+        &[&key],
+    )
+    .unwrap();
+    let root_fp = crate::airgap_bundle::root_fingerprint(&root.signed).unwrap();
+    let root_path = inputs.dir.join("root.json");
+    std::fs::write(&root_path, serde_json::to_vec(&root).unwrap()).unwrap();
+
+    let artefact_bytes = std::fs::read(inputs.dir.join("artefact.bin")).unwrap();
+    let artefact_sha = canonical_sha256(&artefact_bytes);
+    let tr_sha = canonical_sha256(TRUSTED_ROOT.as_bytes());
+
+    let write_chain = |tr_target_path: &str, name: &str| {
+        let targets = sign_metadata(
+            TargetsMetadata {
+                role: TufRole::Targets,
+                version: 1,
+                expires,
+                targets: BTreeMap::from([
+                    (
+                        "bin/artefact.bin".to_owned(),
+                        TargetDescriptor {
+                            role: TufRole::Targets,
+                            pack_kind: PackKind::SchemaPolicy,
+                            signer_class: SignerClass::ProjectContent,
+                            version: "1.0.0".into(),
+                            generation: 1,
+                            sha256: artefact_sha.clone(),
+                            length: u64::try_from(artefact_bytes.len()).unwrap(),
+                        },
+                    ),
+                    (
+                        tr_target_path.to_owned(),
+                        TargetDescriptor {
+                            role: TufRole::Targets,
+                            pack_kind: PackKind::SchemaPolicy,
+                            signer_class: SignerClass::ProjectContent,
+                            version: "1.0.0".into(),
+                            generation: 1,
+                            sha256: tr_sha.clone(),
+                            length: u64::try_from(TRUSTED_ROOT.len()).unwrap(),
+                        },
+                    ),
+                ]),
+            },
+            &[&key],
+        )
+        .unwrap();
+        let targets_canonical = grdr_update::tuf_types::canonical_json(&targets.signed).unwrap();
+        let snapshot = sign_metadata(
+            SnapshotMetadata {
+                version: 1,
+                expires,
+                meta: BTreeMap::from([(
+                    TufRole::Targets,
+                    SnapshotTargetRef {
+                        version: 1,
+                        sha256: canonical_sha256(&targets_canonical),
+                        length: u64::try_from(targets_canonical.len()).unwrap(),
+                    },
+                )]),
+            },
+            &[&key],
+        )
+        .unwrap();
+        let snap_canonical = grdr_update::tuf_types::canonical_json(&snapshot.signed).unwrap();
+        let timestamp = sign_metadata(
+            TimestampMetadata {
+                version: 1,
+                expires,
+                snapshot: SnapshotTargetRef {
+                    version: 1,
+                    sha256: canonical_sha256(&snap_canonical),
+                    length: u64::try_from(snap_canonical.len()).unwrap(),
+                },
+            },
+            &[&key],
+        )
+        .unwrap();
+        let ts_p = inputs.dir.join(format!("{name}-ts.json"));
+        let snap_p = inputs.dir.join(format!("{name}-snap.json"));
+        let tgt_p = inputs.dir.join(format!("{name}-tgt.json"));
+        std::fs::write(&ts_p, serde_json::to_vec(&timestamp).unwrap()).unwrap();
+        std::fs::write(&snap_p, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+        std::fs::write(&tgt_p, serde_json::to_vec(&targets).unwrap()).unwrap();
+        (ts_p, snap_p, tgt_p)
+    };
+
+    // 1. Non-designated target path must NOT pin trusted_root.json.
+    let (ts1, snap1, tgt1) = write_chain("untrusted/random.bin", "nondesig");
+    let state_dir = inputs.dir.join("state");
+    let tuf1 = VerifyArtefactTufInputs {
+        tuf_root: Some(&root_path),
+        expected_root_fingerprint: Some(&root_fp),
+        tuf_timestamp: Some(&ts1),
+        tuf_snapshot: Some(&snap1),
+        tuf_targets: Some(&tgt1),
+        tuf_state_dir: Some(&state_dir),
+        ..VerifyArtefactTufInputs::default()
+    };
+    let err = verify_artefact_offline(&VerifyArtefactRequest {
+        artefact: &inputs.dir.join("artefact.bin"),
+        bundle: &inputs.dir.join("artefact.sigstore.json"),
+        trusted_root: &inputs.dir.join("trusted_root.json"),
+        trusted_root_sha256: None,
+        release_manifest: None,
+        tuf: &tuf1,
+        platform_sig: None,
+        identity: &inputs.identity,
+        require_platform_signature: false,
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("is not pinned"), "{err}");
+    assert!(
+        !state_dir.join("verify-artefact-watermarks.json").exists(),
+        "failed verification must not persist watermarks"
+    );
+
+    // 2. Explicit --trusted-root-sha256 mismatch must fail even when designated TUF target matches.
+    let (ts2, snap2, tgt2) = write_chain("meta/sigstore-trusted-root.json", "desig");
+    let tuf2 = VerifyArtefactTufInputs {
+        tuf_root: Some(&root_path),
+        expected_root_fingerprint: Some(&root_fp),
+        tuf_timestamp: Some(&ts2),
+        tuf_snapshot: Some(&snap2),
+        tuf_targets: Some(&tgt2),
+        tuf_state_dir: Some(&state_dir),
+        ..VerifyArtefactTufInputs::default()
+    };
+    let wrong = canonical_sha256(b"wrong-operator-pin");
+    let err = verify_artefact_offline(&VerifyArtefactRequest {
+        artefact: &inputs.dir.join("artefact.bin"),
+        bundle: &inputs.dir.join("artefact.sigstore.json"),
+        trusted_root: &inputs.dir.join("trusted_root.json"),
+        trusted_root_sha256: Some(&wrong),
+        release_manifest: None,
+        tuf: &tuf2,
+        platform_sig: None,
+        identity: &inputs.identity,
+        require_platform_signature: false,
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("is not pinned"), "{err}");
+    assert!(!state_dir.join("verify-artefact-watermarks.json").exists());
+
+    // 3. Designated TUF target passes root pinning, fails Sigstore, and does NOT persist watermarks.
+    let err = verify_artefact_offline(&VerifyArtefactRequest {
+        artefact: &inputs.dir.join("artefact.bin"),
+        bundle: &inputs.dir.join("artefact.sigstore.json"),
+        trusted_root: &inputs.dir.join("trusted_root.json"),
+        trusted_root_sha256: None,
+        release_manifest: None,
+        tuf: &tuf2,
+        platform_sig: None,
+        identity: &inputs.identity,
+        require_platform_signature: false,
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("Sigstore verification failed"), "{err}");
+    assert!(
+        !state_dir.join("verify-artefact-watermarks.json").exists(),
+        "Sigstore rejection must not mutate tuf_state_dir"
+    );
+
+    let _ = std::fs::remove_dir_all(&inputs.dir);
+}

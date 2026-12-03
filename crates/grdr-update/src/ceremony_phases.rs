@@ -5,9 +5,9 @@
 //! contributions, each custodian signs the draft locally, and a combine step verifies the
 //! threshold and writes an honest transcript.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use grdr_crypto::SigningKeypair;
+use grdr_crypto::{SigningKeypair, verify_bytes};
 use grdr_model::TrustedKeyInfo;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -15,8 +15,9 @@ use serde::{Deserialize, Serialize};
 use crate::UpdateError;
 use crate::ceremony::{CeremonyParticipant, RootCeremonyBundle, build_transcript};
 use crate::tuf_types::{
-    RootKeyRole, RootMetadata, SignatureAlgorithm, SignedMetadata, TufRole, TufRootKind,
-    TufSignature, canonical_json, canonical_sha256, sign_metadata, verify_role_signatures,
+    RootKeyRole, RootMetadata, SignatureAlgorithm, SignedMetadata, TUF_SIG_DOMAIN, TufRole,
+    TufRootKind, TufSignature, canonical_json, canonical_sha256, decode_ed25519_pubkey,
+    sign_metadata, verify_role_signatures,
 };
 
 pub const ROLE_RELEASE_SIGNER: &str = "release-signer";
@@ -76,10 +77,10 @@ pub fn contribute(
         }
     }
     Ok(CeremonyContribution {
-        ceremony_id: ceremony_id.to_owned(),
+        ceremony_id: ceremony_id.trim().to_owned(),
         root_kind,
-        role: role.to_owned(),
-        environment: environment.to_owned(),
+        role: role.trim().to_owned(),
+        environment: environment.trim().to_owned(),
         key_id: keypair.key_id().to_owned(),
         public_key_b64: keypair.public_key_b64(),
         algorithm: SignatureAlgorithm::Ed25519,
@@ -99,10 +100,16 @@ pub fn draft_project_root(
         expires,
         now,
     )?;
+    if contributions.len() != 3 {
+        return Err(UpdateError::UnauthorizedRoot(
+            "project ceremony accepts only release-signer, rebuilder, and release-ops contributions"
+                .into(),
+        ));
+    }
     let release_signer = single_contribution(contributions, ROLE_RELEASE_SIGNER)?;
     let rebuilder = single_contribution(contributions, ROLE_REBUILDER)?;
     let release_ops = single_contribution(contributions, ROLE_RELEASE_OPS)?;
-    if release_signer.environment == rebuilder.environment {
+    if normalize_env(&release_signer.environment) == normalize_env(&rebuilder.environment) {
         return Err(UpdateError::UnauthorizedRoot(
             "release-signer and rebuilder must contribute from different environments".into(),
         ));
@@ -165,6 +172,20 @@ pub fn draft_deployment_root(
             "deployment ceremony threshold must satisfy 1 <= threshold <= custodian count".into(),
         ));
     }
+    if threshold >= 2 {
+        let mut env_counts: BTreeMap<String, u32> = BTreeMap::new();
+        for c in contributions {
+            let entry = env_counts.entry(normalize_env(&c.environment)).or_insert(0);
+            *entry = entry.saturating_add(1);
+        }
+        let distinct_envs = u32::try_from(env_counts.len()).unwrap_or(0);
+        if distinct_envs < threshold || env_counts.values().any(|&count| count >= threshold) {
+            return Err(UpdateError::UnauthorizedRoot(
+                "deployment ceremony threshold requires custodians across distinct environments with no single environment holding quorum"
+                    .into(),
+            ));
+        }
+    }
     let key_ids: Vec<String> = contributions.iter().map(|c| c.key_id.clone()).collect();
     let mut roles = BTreeMap::new();
     for role in [
@@ -222,24 +243,65 @@ pub fn combine_draft(
     signatures: &[DraftSignature],
     now: Timestamp,
 ) -> Result<RootCeremonyBundle, UpdateError> {
-    let root_sha256 = draft.root_sha256()?;
+    if draft.root.expires <= now {
+        return Err(UpdateError::MetadataExpired {
+            role: "root".into(),
+            expired_at: draft.root.expires.to_string(),
+        });
+    }
+    let root_role = draft.root.roles.get(&TufRole::Root).ok_or_else(|| {
+        UpdateError::UnauthorizedRoot("draft root lacks TufRole::Root definition".into())
+    })?;
+    let raw_root = canonical_json(&draft.root)?;
+    let root_sha256 = canonical_sha256(&raw_root);
     let mut collected: BTreeMap<String, TufSignature> = BTreeMap::new();
+    let mut verified_keyids: BTreeSet<String> = BTreeSet::new();
     for entry in signatures {
         if entry.ceremony_id != draft.ceremony_id || entry.root_sha256 != root_sha256 {
             return Err(UpdateError::MixAndMatchDetected(
                 "draft signature belongs to a different ceremony or root draft".into(),
             ));
         }
-        if !draft
-            .contributions
-            .iter()
-            .any(|c| c.key_id == entry.signature.keyid)
-        {
-            return Err(UpdateError::UnauthorizedRoot(format!(
-                "signature from non-contributor key `{}`",
-                entry.signature.keyid
+        let keyid = entry.signature.keyid.as_str();
+        if collected.contains_key(keyid) {
+            return Err(UpdateError::InvalidSignature(format!(
+                "duplicate draft signature for key `{keyid}`"
             )));
         }
+        let Some(contrib) = draft.contributions.iter().find(|c| c.key_id == keyid) else {
+            return Err(UpdateError::UnauthorizedRoot(format!(
+                "signature from non-contributor key `{keyid}`"
+            )));
+        };
+        if !root_role.key_ids.iter().any(|k| k == keyid) {
+            return Err(UpdateError::UnauthorizedRoot(format!(
+                "key `{keyid}` is not authorized to sign TufRole::Root"
+            )));
+        }
+        let Some(key_info) = draft.root.keys.get(keyid) else {
+            return Err(UpdateError::UnauthorizedRoot(format!(
+                "contributor key `{keyid}` missing from draft root keys"
+            )));
+        };
+        let contrib_pk = decode_ed25519_pubkey(&contrib.public_key_b64)?;
+        let root_pk = decode_ed25519_pubkey(&key_info.public_key_b64)?;
+        if contrib_pk != root_pk {
+            return Err(UpdateError::MixAndMatchDetected(format!(
+                "draft root public key for `{keyid}` diverges from contribution"
+            )));
+        }
+        verify_bytes(
+            &key_info.public_key_b64,
+            TUF_SIG_DOMAIN,
+            &raw_root,
+            &entry.signature.sig,
+        )
+        .map_err(|e| {
+            UpdateError::InvalidSignature(format!(
+                "invalid root draft signature from key `{keyid}`: {e}"
+            ))
+        })?;
+        verified_keyids.insert(entry.signature.keyid.clone());
         collected.insert(entry.signature.keyid.clone(), entry.signature.clone());
     }
     let signed_root = SignedMetadata {
@@ -258,7 +320,7 @@ pub fn combine_draft(
             key_id: c.key_id.clone(),
             public_key_b64: c.public_key_b64.clone(),
             algorithm: c.algorithm,
-            signed_root: signed_root.signatures.iter().any(|s| s.keyid == c.key_id),
+            signed_root: verified_keyids.contains(&c.key_id),
         })
         .collect();
     let transcript = build_transcript(&draft.ceremony_id, now, participants, &signed_root)?;
@@ -286,16 +348,36 @@ fn check_draft_inputs(
             expired_at: expires.to_string(),
         });
     }
-    let mut seen_keys = std::collections::BTreeSet::new();
+    let mut seen_key_ids: BTreeSet<&str> = BTreeSet::new();
+    let mut seen_pubkeys: BTreeSet<[u8; 32]> = BTreeSet::new();
     for c in contributions {
-        if c.ceremony_id != ceremony_id || c.root_kind != root_kind {
+        if c.ceremony_id.trim() != ceremony_id.trim() || c.root_kind != root_kind {
             return Err(UpdateError::MixAndMatchDetected(
                 "contribution belongs to a different ceremony or root kind".into(),
             ));
         }
-        if !seen_keys.insert(c.public_key_b64.as_str()) {
+        if c.role.trim().is_empty() || c.environment.trim().is_empty() || c.key_id.trim().is_empty()
+        {
+            return Err(UpdateError::MalformedMetadata(
+                "ceremony contribution role, environment, and key_id cannot be empty".into(),
+            ));
+        }
+        if c.algorithm != SignatureAlgorithm::Ed25519 {
+            return Err(UpdateError::InvalidSignature(format!(
+                "unsupported ceremony contribution algorithm {:?}",
+                c.algorithm
+            )));
+        }
+        let decoded_pk = decode_ed25519_pubkey(&c.public_key_b64)?;
+        if !seen_key_ids.insert(c.key_id.as_str()) {
             return Err(UpdateError::UnauthorizedRoot(format!(
-                "duplicate ceremony key `{}`",
+                "duplicate ceremony key_id `{}`",
+                c.key_id
+            )));
+        }
+        if !seen_pubkeys.insert(decoded_pk) {
+            return Err(UpdateError::UnauthorizedRoot(format!(
+                "duplicate ceremony public key `{}`",
                 c.key_id
             )));
         }
@@ -303,11 +385,15 @@ fn check_draft_inputs(
     Ok(())
 }
 
+fn normalize_env(env: &str) -> String {
+    env.trim().to_ascii_lowercase()
+}
+
 fn single_contribution<'a>(
     contributions: &'a [CeremonyContribution],
     role: &str,
 ) -> Result<&'a CeremonyContribution, UpdateError> {
-    let mut matches = contributions.iter().filter(|c| c.role == role);
+    let mut matches = contributions.iter().filter(|c| c.role.trim() == role);
     match (matches.next(), matches.next()) {
         (Some(only), None) => Ok(only),
         _ => Err(UpdateError::UnauthorizedRoot(format!(
@@ -324,7 +410,19 @@ fn finish_draft(
     expires: Timestamp,
     now: Timestamp,
 ) -> Result<RootDraft, UpdateError> {
-    let keys = contributions
+    let normalized: Vec<CeremonyContribution> = contributions
+        .iter()
+        .map(|c| CeremonyContribution {
+            ceremony_id: c.ceremony_id.trim().to_owned(),
+            root_kind: c.root_kind,
+            role: c.role.trim().to_owned(),
+            environment: c.environment.trim().to_owned(),
+            key_id: c.key_id.clone(),
+            public_key_b64: c.public_key_b64.trim().to_owned(),
+            algorithm: c.algorithm,
+        })
+        .collect();
+    let keys = normalized
         .iter()
         .map(|c| {
             (
@@ -332,12 +430,13 @@ fn finish_draft(
                 TrustedKeyInfo {
                     key_id: c.key_id.clone(),
                     public_key_b64: c.public_key_b64.clone(),
+                    purposes: Vec::new(),
                 },
             )
         })
         .collect();
     Ok(RootDraft {
-        ceremony_id: ceremony_id.to_owned(),
+        ceremony_id: ceremony_id.trim().to_owned(),
         root: RootMetadata {
             root_kind,
             version: 1,
@@ -345,7 +444,7 @@ fn finish_draft(
             keys,
             roles,
         },
-        contributions: contributions.to_vec(),
+        contributions: normalized,
         created_at: now,
     })
 }

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::BTreeSet;
+
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -9,22 +11,22 @@ pub use crate::rollout_admission::{
     AdmissionDecision, ReleasePublishStatus, RingDefinition, SignedRolloutPlan, admit_device_at,
     default_canary_rings,
 };
+use crate::rollout_resume::{HaltBinding, verify_signed_resume_approval};
+pub use crate::rollout_resume::{OperatorResumeStatement, ResumeAuthorization};
 use crate::rollout_sketch::{
     CohortGateVerdict, CohortTelemetrySnapshot, HaltReason, RollbackDirective, RollbackTargetKind,
     RolloutGatePolicy, detect_gate_breach,
 };
-use crate::tuf_types::{
-    RootMetadata, SignedMetadata, TufRole, YankReason, YankRecord, verify_role_signatures,
-};
+use crate::tuf_types::{RootMetadata, YankReason, YankRecord, canonical_sha256};
 use crate::updater_limits::updater_limits;
 
 const SECONDS_PER_HOUR: i64 = 3_600;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "scope", rename_all = "snake_case")]
 pub enum RolloutScope {
     Project,
-    Deployment,
+    Deployment { deployment_id: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,16 +35,6 @@ pub enum HaltRollbackStatus {
     NotRequired,
     Pending,
     Applied,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OperatorResumeStatement {
-    pub release_id: String,
-    pub ring_index: u32,
-    pub operator_id: String,
-    pub note: String,
-    pub issued_at: Timestamp,
-    pub expires: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +49,7 @@ pub enum RolloutPhase {
         ring_index: u32,
         reason: HaltReason,
         halted_at: Timestamp,
+        halt_nonce: String,
         rollback_status: HaltRollbackStatus,
     },
     Complete {
@@ -65,17 +58,6 @@ pub enum RolloutPhase {
     Superseded {
         by_release_id: String,
         yanked: Option<YankRecord>,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "authorization", rename_all = "snake_case")]
-pub enum ResumeAuthorization {
-    OperatorApproval {
-        approval: SignedMetadata<OperatorResumeStatement>,
-    },
-    SupersedingRelease {
-        new_release_id: String,
     },
 }
 
@@ -89,6 +71,10 @@ pub struct RolloutCoordinator {
     pub gate_policy: RolloutGatePolicy,
     pub phase: RolloutPhase,
     pub yanks: Vec<YankRecord>,
+    #[serde(default)]
+    pub halt_sequence: u64,
+    #[serde(default)]
+    pub consumed_resume_approvals: BTreeSet<String>,
 }
 
 impl RolloutCoordinator {
@@ -122,6 +108,20 @@ impl RolloutCoordinator {
                 "rollout coordinator requires at least one ring".into(),
             ));
         }
+        let scope = match scope {
+            RolloutScope::Project => RolloutScope::Project,
+            RolloutScope::Deployment { deployment_id } => {
+                let trimmed = deployment_id.trim();
+                if trimmed.is_empty() {
+                    return Err(UpdateError::MalformedMetadata(
+                        "deployment rollout scope requires a non-empty deployment_id".into(),
+                    ));
+                }
+                RolloutScope::Deployment {
+                    deployment_id: trimmed.to_owned(),
+                }
+            }
+        };
         Ok(Self {
             scope,
             release_id: release_id.into(),
@@ -131,6 +131,8 @@ impl RolloutCoordinator {
             gate_policy,
             phase: RolloutPhase::Draft,
             yanks: Vec::new(),
+            halt_sequence: 0,
+            consumed_resume_approvals: BTreeSet::new(),
         })
     }
 
@@ -197,10 +199,23 @@ impl RolloutCoordinator {
             } else {
                 HaltRollbackStatus::NotRequired
             };
+            self.halt_sequence = self.halt_sequence.saturating_add(1);
+            let halt_nonce = canonical_sha256(
+                format!(
+                    "{}|{}|{}|{}|{}",
+                    self.release_id,
+                    self.generation,
+                    current_ring,
+                    now.as_second(),
+                    self.halt_sequence
+                )
+                .as_bytes(),
+            );
             self.phase = RolloutPhase::Halted {
                 ring_index: current_ring,
                 reason,
                 halted_at: now,
+                halt_nonce,
                 rollback_status,
             };
             let rollback = rollback_required.then(|| RollbackDirective {
@@ -287,6 +302,8 @@ impl RolloutCoordinator {
     ) -> Result<(), UpdateError> {
         let RolloutPhase::Halted {
             ring_index,
+            halted_at,
+            halt_nonce,
             rollback_status,
             ..
         } = &self.phase
@@ -296,28 +313,37 @@ impl RolloutCoordinator {
             ));
         };
         let ring = *ring_index;
+        let halted_at = *halted_at;
+        let halt_nonce = halt_nonce.clone();
         let rb_status = *rollback_status;
         match auth {
             ResumeAuthorization::OperatorApproval { approval } => {
-                if self.scope == RolloutScope::Project {
+                let RolloutScope::Deployment { deployment_id } = &self.scope else {
                     return Err(UpdateError::UnauthorizedRoot(
                         "OperatorApproval cannot override project-scoped ring halt; issue a SupersedingRelease"
                             .into(),
                     ));
-                }
+                };
                 if rb_status == HaltRollbackStatus::Pending {
                     return Err(UpdateError::HaltedRelease(
                         "unresolved rollback_required halt must apply rollback before operator resume"
                             .into(),
                     ));
                 }
-                verify_signed_resume_approval(
-                    &self.release_id,
-                    ring,
+                let approval_digest = verify_signed_resume_approval(
+                    &HaltBinding {
+                        deployment_id,
+                        release_id: &self.release_id,
+                        ring_index: ring,
+                        halted_at,
+                        halt_nonce: &halt_nonce,
+                    },
+                    &self.consumed_resume_approvals,
                     &approval,
                     authority_root,
                     now,
                 )?;
+                self.consumed_resume_approvals.insert(approval_digest);
                 self.phase = RolloutPhase::RingBaking {
                     ring_index: ring,
                     started_at: now,
@@ -415,47 +441,4 @@ impl RolloutCoordinator {
             yanked,
         })
     }
-}
-
-fn verify_signed_resume_approval(
-    release_id: &str,
-    ring_index: u32,
-    approval: &SignedMetadata<OperatorResumeStatement>,
-    authority_root: Option<&RootMetadata>,
-    now: Timestamp,
-) -> Result<(), UpdateError> {
-    let Some(root) = authority_root else {
-        return Err(UpdateError::UnauthorizedRoot(
-            "signed operator approval requires verified authority root".into(),
-        ));
-    };
-    if root.expires <= now {
-        return Err(UpdateError::MetadataExpired {
-            role: "operator_resume::root".into(),
-            expired_at: root.expires.to_string(),
-        });
-    }
-    let role = if root.roles.contains_key(&TufRole::Fleet) {
-        TufRole::Fleet
-    } else {
-        TufRole::Rollout
-    };
-    verify_role_signatures(root, role, approval)?;
-    let stmt = &approval.signed;
-    if stmt.expires <= now {
-        return Err(UpdateError::MetadataExpired {
-            role: "operator_resume::approval".into(),
-            expired_at: stmt.expires.to_string(),
-        });
-    }
-    if stmt.operator_id.trim().is_empty()
-        || stmt.note.trim().is_empty()
-        || stmt.release_id != release_id
-        || stmt.ring_index != ring_index
-    {
-        return Err(UpdateError::UnauthorizedRoot(
-            "signed operator resume statement does not match halted release or ring".into(),
-        ));
-    }
-    Ok(())
 }
