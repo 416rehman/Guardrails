@@ -592,7 +592,7 @@ verification = ["cargo test -p grdr-os-service"]
 crate = "grdr-os-service"
 file = "crates/grdr-os-service/src/rss.rs"
 symbol = "win_current_rss_bytes"
-lines = "77-88"
+lines = "87-98"
 invariant = "Calls GetCurrentProcess with zero preconditions and passes pseudo-handle to win_handle_rss_bytes."
 owner = "endpoint"
 verification = ["cargo test -p grdr-os-service"]
@@ -601,7 +601,7 @@ verification = ["cargo test -p grdr-os-service"]
 crate = "grdr-os-service"
 file = "crates/grdr-os-service/src/rss.rs"
 symbol = "win_handle_rss_bytes"
-lines = "90-120"
+lines = "100-130"
 invariant = "Checks non-null process handle and calls K32GetProcessMemoryInfo with exact sizeof::<ProcessMemoryCounters>() cb into stack struct."
 owner = "endpoint"
 verification = ["cargo test -p grdr-os-service"]
@@ -609,8 +609,17 @@ verification = ["cargo test -p grdr-os-service"]
 [[entry]]
 crate = "grdr-os-service"
 file = "crates/grdr-os-service/src/rss.rs"
+symbol = "macos_child_rss_bytes"
+lines = "147-172"
+invariant = "Checks child liveness before the PID lookup and passes a writable proc_taskinfo buffer with its exact size. Reads resident size only after a full PROC_PIDTASKINFO reply."
+owner = "endpoint"
+verification = ["cargo test -p grdr-os-service --test macos_child_rss"]
+
+[[entry]]
+crate = "grdr-os-service"
+file = "crates/grdr-os-service/src/rss.rs"
 symbol = "unix_rusage_rss_bytes"
-lines = "137-159"
+lines = "174-196"
 invariant = "Zero-initializes stack libc::rusage POD struct and checks getrusage rc == 0 before reading ru_maxrss."
 owner = "endpoint"
 verification = ["cargo test -p grdr-os-service"]
