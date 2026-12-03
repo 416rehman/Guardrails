@@ -717,8 +717,9 @@ async fn mcp_masks_policy_oracle_pins_audience_and_filters_nested_device_lineage
         .unwrap()
         .to_str()
         .unwrap();
+    let issuer = FederationState::TEST_PUBLIC_URL;
     assert!(!fwd_www.contains("evil.example"));
-    assert!(fwd_www.contains("https://guardrailshq.com/.well-known/oauth-protected-resource"));
+    assert!(fwd_www.contains(&format!("{issuer}/.well-known/oauth-protected-resource")));
 
     let evil_audience_token = fed
         .mint_test_token(
@@ -749,7 +750,8 @@ async fn mcp_masks_policy_oracle_pins_audience_and_filters_nested_device_lineage
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(meta_doc["resource"], "https://guardrailshq.com/mcp");
+    assert_eq!(meta_doc["resource"], format!("{issuer}/mcp"));
+    assert_eq!(meta_doc["authorization_servers"][0], issuer);
 
     // 3. ListDevices, ListArtifacts, and search_inventory filter nested self-lineage and wrap sourceAgent.
     let (_, _, inv_res) = mcp_rpc(

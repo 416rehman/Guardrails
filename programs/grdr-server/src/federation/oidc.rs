@@ -3,15 +3,15 @@
 
 use axum::Json;
 use axum::extract::{Extension, Query, State};
+use axum::http::header;
+use axum::response::IntoResponse;
 use grdr_crypto::fill_random;
 use grdr_identity::jwt_keys::{
     JwkSetDocument, OidcDiscoveryMetadata, ProtectedResourceMetadata, discovery_metadata,
     protected_resource_metadata,
 };
 use grdr_identity::pseudonym::{derive_device_pseudonym, re_pseudonymize_for_org};
-use grdr_identity::standards_adapters::{
-    CimdClientMetadata, ID_JAG_GRANT_TYPE, TokenStatusListDocument,
-};
+use grdr_identity::standards_adapters::{CimdClientMetadata, ID_JAG_GRANT_TYPE};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -65,6 +65,11 @@ pub struct ProtectedResourceQuery {
     pub resource: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub struct StatusListQuery {
+    org_id: Option<String>,
+}
+
 pub async fn get_oidc_discovery(
     State(st): State<FederationState>,
 ) -> Result<Json<OidcDiscoveryMetadata>, FedError> {
@@ -85,11 +90,13 @@ pub async fn get_protected_resource(
 ) -> Result<Json<ProtectedResourceMetadata>, FedError> {
     st.ensure_healthy()?;
     let rt = st.runtime.read().await;
-    let default_res = format!("{}/mcp", rt.issuer_url.trim_end_matches('/'));
-    let resource = q.resource.unwrap_or(default_res);
-    grdr_identity::http_security::validate_protected_resource_uri(&resource)
-        .map_err(|e| api_bad_request(&e.to_string()))?;
-    Ok(Json(protected_resource_metadata(&rt.issuer_url, &resource)))
+    let default_resource = format!("{}/mcp", rt.issuer_url);
+    let resource = q.resource.as_deref().unwrap_or(&default_resource);
+    if resource != default_resource {
+        grdr_identity::http_security::validate_protected_resource_uri(resource)
+            .map_err(|e| api_bad_request(&e.to_string()))?;
+    }
+    Ok(Json(protected_resource_metadata(&rt.issuer_url, resource)))
 }
 
 pub async fn get_cimd_document(
@@ -108,24 +115,37 @@ pub async fn get_cimd_document(
         token_endpoint_auth_method: "private_key_jwt".to_string(),
         scope: "broker:lease mcp:invoke identity:read".to_string(),
         jwks_uri: Some(format!("{base}/.well-known/jwks.json")),
-        spiffe_trust_domain: Some("org-default".to_string()),
+        spiffe_trust_domain: None,
     }))
 }
 
 pub async fn get_status_list(
     State(st): State<FederationState>,
-) -> Result<Json<TokenStatusListDocument>, FedError> {
+    auth: Option<Extension<AuthContext>>,
+    Query(query): Query<StatusListQuery>,
+) -> Result<impl IntoResponse, FedError> {
     st.ensure_healthy()?;
+    let ctx = require_console_scope(auth.as_deref(), "identity:read")?;
+    if query
+        .org_id
+        .as_ref()
+        .is_some_and(|org_id| org_id != &ctx.tenant_id)
+    {
+        return Err(api_denied("cannot read another organisation's status list"));
+    }
     let rt = st.runtime.read().await;
-    let sub = format!("{}/oauth2/status-list", rt.issuer_url.trim_end_matches('/'));
+    let mut uri = url::Url::parse(&format!("{}/oauth2/status-list", rt.issuer_url))
+        .map_err(|_| api_internal("invalid configured status list URL"))?;
+    uri.query_pairs_mut().append_pair("org_id", &ctx.tenant_id);
     let status = rt
-        .tenant("org-default")
-        .map_or_else(super::types::default_status_list, |t| t.status_list.clone());
-    Ok(Json(status.to_document(
-        &rt.issuer_url,
-        &sub,
-        Timestamp::now(),
-    )))
+        .tenant(&ctx.tenant_id)
+        .map_or_else(super::types::default_status_list, |tenant| {
+            tenant.status_list.clone()
+        });
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(status.to_document(&rt.issuer_url, uri.as_str(), Timestamp::now())),
+    ))
 }
 
 pub async fn post_device_authorization(
@@ -143,12 +163,16 @@ pub async fn post_device_authorization(
     let mut rt = st.runtime.write().await;
     let requested_scope = req
         .scope
-        .unwrap_or_else(|| "broker:lease identity:read".to_string());
+        .unwrap_or_else(|| rt.limits.federation.default_oidc_scopes.join(" "));
     let scopes: Vec<&str> = requested_scope.split_whitespace().collect();
     if scopes.is_empty()
-        || !scopes
-            .iter()
-            .all(|s| rt.defaults.allowed_oidc_scopes.iter().any(|ok| ok == s))
+        || !scopes.iter().all(|s| {
+            rt.limits
+                .federation
+                .allowed_oidc_scopes
+                .iter()
+                .any(|ok| ok == s)
+        })
     {
         return Err(api_bad_request(
             "requested device_authorization scope contains disallowed scope",
@@ -159,14 +183,14 @@ pub async fn post_device_authorization(
     let active_codes: std::collections::BTreeSet<String> =
         rt.device_codes.keys().cloned().collect();
     rt.user_code_index.retain(|_, dc| active_codes.contains(dc));
-    if rt.device_codes.len() >= rt.limits.max_device_codes {
+    if rt.device_codes.len() >= rt.limits.federation.max_device_codes {
         return Err(api_denied(
             "device authorization capacity reached; retry later",
         ));
     }
 
-    let expires_in = rt.limits.device_expires_secs;
-    let interval = rt.limits.device_poll_interval_secs;
+    let expires_in = i64::from(rt.limits.federation.device_expires_secs);
+    let interval = u64::from(rt.limits.federation.device_poll_interval_secs);
     let issuer = rt.issuer_url.trim_end_matches('/').to_owned();
     rt.user_code_index
         .insert(user_code.clone(), device_code.clone());

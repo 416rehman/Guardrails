@@ -266,6 +266,7 @@ pub struct RetryPolicy {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServerLimits {
+    pub federation: ServerFederationLimits,
     pub ingest: ServerIngestLimits,
     pub lake: ServerLakeLimits,
     pub relational: ServerRelationalLimits,
@@ -276,6 +277,22 @@ pub struct ServerLimits {
     pub rest: ServerRestLimits,
     pub mcp: ServerMcpLimits,
     pub outbox: ServerOutboxLimits,
+}
+
+/// Token service bounds and defaults.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerFederationLimits {
+    pub allowed_oidc_scopes: Vec<String>,
+    pub default_oidc_scopes: Vec<String>,
+    pub ssf_events_requested: Vec<String>,
+    pub max_snapshot_bytes: usize,
+    pub device_expires_secs: u32,
+    pub device_poll_interval_secs: u32,
+    pub max_device_codes: usize,
+    pub max_ssf_events: usize,
+    pub max_leases: usize,
+    pub max_workload_issuers: usize,
+    pub jwks_cache_secs: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

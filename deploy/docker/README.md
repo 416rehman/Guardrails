@@ -16,6 +16,8 @@ Build from the repository root:
 docker build -f deploy/docker/Containerfile.server -t grdr-server:local .
 ```
 
+Set `GRDR_PUBLIC_URL` to the Console origin when running the image directly.
+
 The Compose files in [`../compose`](../compose/) build this image for you.
 
 ## Related

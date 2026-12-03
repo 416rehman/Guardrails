@@ -18,7 +18,9 @@ mod scim_resources;
 mod ssf;
 #[cfg(test)]
 mod tests;
+mod trust_anchors;
 mod types;
+mod workload_enrol;
 
 use axum::Router;
 use axum::routing::{get, post};
@@ -41,7 +43,6 @@ pub fn public_routes(state: FederationState) -> Router<()> {
             get(ssf::get_ssf_configuration),
         )
         .route("/clients/mcp-broker", get(oidc::get_cimd_document))
-        .route("/oauth2/status-list", get(oidc::get_status_list))
         .route(
             "/oauth2/device_authorization",
             post(oidc::post_device_authorization),
@@ -52,6 +53,7 @@ pub fn public_routes(state: FederationState) -> Router<()> {
 
 pub fn protected_routes(state: FederationState) -> Router<()> {
     Router::new()
+        .route("/oauth2/status-list", get(oidc::get_status_list))
         .route(
             "/oauth2/device_authorize",
             post(oidc::post_device_authorize),
@@ -95,7 +97,15 @@ pub fn protected_routes(state: FederationState) -> Router<()> {
         )
         .route(
             "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor",
-            post(instances::register_trust_anchor),
+            post(trust_anchors::register_trust_anchor),
+        )
+        .route(
+            "/grdr.api.identity.v1alpha1.IdentityService/ListTrustAnchors",
+            post(trust_anchors::list_trust_anchors),
+        )
+        .route(
+            "/grdr.api.identity.v1alpha1.IdentityService/RemoveTrustAnchor",
+            post(trust_anchors::remove_trust_anchor),
         )
         .route(
             "/grdr.api.identity.v1alpha1.IdentityService/TransferSponsor",
@@ -136,7 +146,7 @@ pub fn protected_routes(state: FederationState) -> Router<()> {
         )
         .route(
             "/grdr.api.connect.v1alpha1.ConnectService/EnrolWorkloadOidc",
-            post(enrol::enrol_workload_oidc),
+            post(workload_enrol::enrol_workload_oidc),
         )
         .route(
             "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware",
