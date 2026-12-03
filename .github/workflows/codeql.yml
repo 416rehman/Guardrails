@@ -1,8 +1,11 @@
 name: codeql
 
 # CodeQL for Rust, TypeScript and the workflows (owner instruction 22), on every pull request,
-# every push to main and weekly, since the repository is public (owner instruction 28). CodeQL's
-# terms allow automated analysis only of open-source code in a public repository, and GitHub code
+# every push to main and weekly, since the repository is public (owner instruction 28). Pull
+# requests run the fast default query suite excluding tests, fixtures and docs
+# (.github/codeql/codeql-pr.yml), while pushes to main and weekly schedules run
+# security-extended across the full repository (.github/codeql/codeql-full.yml). CodeQL's terms
+# allow automated analysis only of open-source code in a public repository, and GitHub code
 # scanning is free only there, so the visibility check skips the analysis on a private copy, such
 # as a self-hosted mirror.
 
@@ -122,7 +125,7 @@ jobs:
         with:
           languages: ${{ matrix.language }}
           build-mode: none
-          queries: security-extended
+          config-file: ${{ github.event_name == 'pull_request' && './.github/codeql/codeql-pr.yml' || './.github/codeql/codeql-full.yml' }}
       - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: /language:${{ matrix.language }}
