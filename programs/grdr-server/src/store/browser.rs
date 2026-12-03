@@ -122,6 +122,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                policy_change: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 kind: "browser.policy.updated".into(),
                 actor: "console-operator".into(),

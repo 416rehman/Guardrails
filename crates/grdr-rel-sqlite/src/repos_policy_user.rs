@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use rusqlite::OptionalExtension;
 use rusqlite::types::Value;
 
-use grdr_model::{CodedError, PolicyPack};
+use grdr_model::{CodedError, Finding, PolicyPack};
 use grdr_ports::{
     EntityKind, EntitySearchHit, KvSnapshotRepo, MigrationRecord, PolicyRepo, ProfileKind,
     RelationalStorePort, SingleCtx, TenantCtx, TenantUserRecord, UserRepo,
@@ -16,6 +16,72 @@ use crate::store::{
     in_placeholders, insert_fts_row, query_json_rows, sql_io_err,
 };
 
+impl SqliteRelationalStore {
+    pub fn write_policy_audit(
+        &self,
+        ctx: &SingleCtx,
+        packs: &[PolicyPack],
+        removed_pack_ids: &[&str],
+        (audit_namespace, audit_key): (&str, &str),
+        audit_json: &str,
+        finding: Option<&Finding>,
+    ) -> Result<(), CodedError> {
+        let org = ctx.organisation_id().as_str();
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction().map_err(sql_io_err)?;
+        for pack in packs {
+            write_pack(&tx, org, pack, &encode_json(pack)?)?;
+        }
+        for id in removed_pack_ids {
+            tx.execute(
+                "DELETE FROM policy_pack WHERE organisation_id = ?1 AND pack_id = ?2",
+                rusqlite::params![org, id],
+            )
+            .map_err(sql_io_err)?;
+            delete_fts_parent(&tx, org, &format!("pack:{id}"))?;
+        }
+        if let Some(finding) = finding {
+            crate::store::write_finding(&tx, org, finding)?;
+        }
+        write_kv(&tx, org, audit_namespace, audit_key, audit_json)?;
+        tx.commit().map_err(sql_io_err)
+    }
+}
+
+fn write_pack(
+    conn: &rusqlite::Transaction<'_>,
+    org: &str,
+    pack: &PolicyPack,
+    payload: &str,
+) -> Result<(), CodedError> {
+    conn.execute(
+        "INSERT INTO policy_pack (organisation_id, pack_id, name, version, channel, payload_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(organisation_id, pack_id) DO UPDATE SET
+           name = excluded.name,
+           version = excluded.version,
+           channel = excluded.channel,
+           payload_json = excluded.payload_json",
+        rusqlite::params![org, pack.id, pack.name, pack.version, pack.channel, payload],
+    )
+    .map_err(sql_io_err)?;
+
+    let parent_key = format!("pack:{}", pack.id);
+    delete_fts_parent(conn, org, &parent_key)?;
+    for rule in &pack.rules {
+        insert_fts_row(
+            conn,
+            org,
+            EntityKind::Rule,
+            &rule.id,
+            &parent_key,
+            &rule.title,
+            &format!("{} {}", rule.id, pack.name),
+        )?;
+    }
+    Ok(())
+}
+
 impl PolicyRepo for SqliteRelationalStore {
     fn upsert_pack(&self, ctx: &SingleCtx, pack: &PolicyPack) -> Result<(), CodedError> {
         let payload = encode_json(pack)?;
@@ -23,31 +89,7 @@ impl PolicyRepo for SqliteRelationalStore {
 
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction().map_err(sql_io_err)?;
-        tx.execute(
-            "INSERT INTO policy_pack (organisation_id, pack_id, name, version, channel, payload_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(organisation_id, pack_id) DO UPDATE SET
-               name = excluded.name,
-               version = excluded.version,
-               channel = excluded.channel,
-               payload_json = excluded.payload_json",
-            rusqlite::params![org, pack.id, pack.name, pack.version, pack.channel, payload],
-        )
-        .map_err(sql_io_err)?;
-
-        let parent_key = format!("pack:{}", pack.id);
-        delete_fts_parent(&tx, org, &parent_key)?;
-        for rule in &pack.rules {
-            insert_fts_row(
-                &tx,
-                org,
-                EntityKind::Rule,
-                &rule.id,
-                &parent_key,
-                &rule.title,
-                &format!("{} {}", rule.id, pack.name),
-            )?;
-        }
+        write_pack(&tx, org, pack, &payload)?;
         tx.commit().map_err(sql_io_err)?;
         Ok(())
     }
@@ -153,6 +195,26 @@ impl UserRepo for SqliteRelationalStore {
     }
 }
 
+fn write_kv(
+    conn: &rusqlite::Connection,
+    org: &str,
+    namespace: &str,
+    key: &str,
+    value_json: &str,
+) -> Result<(), CodedError> {
+    let now_str = Timestamp::now().to_string();
+    conn.execute(
+        "INSERT INTO tenant_kv (organisation_id, namespace, entry_key, value_json, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(organisation_id, namespace, entry_key) DO UPDATE SET
+           value_json = excluded.value_json,
+           updated_at = excluded.updated_at",
+        rusqlite::params![org, namespace, key, value_json, now_str],
+    )
+    .map_err(sql_io_err)?;
+    Ok(())
+}
+
 impl KvSnapshotRepo for SqliteRelationalStore {
     fn put_kv(
         &self,
@@ -162,23 +224,13 @@ impl KvSnapshotRepo for SqliteRelationalStore {
         value_json: &str,
     ) -> Result<(), CodedError> {
         let conn = self.lock_conn()?;
-        let now_str = Timestamp::now().to_string();
-        conn.execute(
-            "INSERT INTO tenant_kv (organisation_id, namespace, entry_key, value_json, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(organisation_id, namespace, entry_key) DO UPDATE SET
-               value_json = excluded.value_json,
-               updated_at = excluded.updated_at",
-            rusqlite::params![
-                ctx.organisation_id().as_str(),
-                namespace,
-                key,
-                value_json,
-                now_str
-            ],
+        write_kv(
+            &conn,
+            ctx.organisation_id().as_str(),
+            namespace,
+            key,
+            value_json,
         )
-        .map_err(sql_io_err)?;
-        Ok(())
     }
 
     fn put_kv_if_unchanged(

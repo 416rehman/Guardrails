@@ -9,7 +9,7 @@ pub(crate) mod kv;
 mod lake_ops;
 mod overview;
 mod persistence;
-mod policy_ops;
+pub(crate) mod policy_ops;
 pub mod profile;
 mod query_ir;
 mod response_ops;

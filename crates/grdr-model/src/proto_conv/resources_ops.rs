@@ -10,7 +10,7 @@ use super::enums::{
     proto_to_finding_class, proto_to_finding_lifecycle, proto_to_finding_severity,
     proto_to_grant_scope, risk_tier_to_proto, session_label_to_proto, validate_other_label,
 };
-use super::resources::parse_ts;
+use super::resources::{parse_ts, rule_to_proto};
 use crate::{
     ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, AuditEntry, Finding, FindingClass,
     FindingLifecycle, Grant, GrantScope, Incident, KillSwitchState, OrgPrivacyConfig, UserProfile,
@@ -195,6 +195,18 @@ pub fn audit_to_proto(a: &AuditEntry) -> pb::AuditEntry {
         actor: a.actor.clone(),
         summary: a.summary.clone(),
         target: a.target.clone(),
+        policy_change: a.policy_change.as_ref().map(|change| {
+            Box::new(pb::PolicyAuditChange {
+                change_id: change.change_id.clone(),
+                source: change.source.as_str().into(),
+                source_ref: change.source_ref.clone(),
+                approver: change.approver.clone(),
+                pack_id: change.pack_id.clone(),
+                revision_digest: change.revision_digest.clone(),
+                before: change.before.as_ref().map(rule_to_proto),
+                after: change.after.as_ref().map(rule_to_proto),
+            })
+        }),
     }
 }
 

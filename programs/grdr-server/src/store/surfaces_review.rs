@@ -188,11 +188,14 @@ impl AppState {
             }
             let _ = self
                 .update_rule_mode(
+                    super::policy_ops::PolicyWriter::new(
+                        auth,
+                        grdr_model::PolicyAuditSource::Console,
+                    )?,
                     &existing.rule_id,
                     UpdateRuleModeInput {
                         mode: next_mode,
                         replay_confirmed: Some(replay_verified),
-                        actor: Some(auth.principal_id.clone()),
                     },
                 )
                 .await?;
@@ -214,6 +217,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                policy_change: None,
                 id: format!("aud_rev_{}", sha256_prefix(&format!("{cluster_id}:{now}"))),
                 timestamp: now,
                 kind: format!("review.{decision_norm}"),

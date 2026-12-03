@@ -117,6 +117,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                policy_change: None,
                 id: format!("aud-{}", Uuid::now_v7().simple()),
                 kind: "connect.key.created".into(),
                 actor: "console-operator".into(),
@@ -163,6 +164,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                policy_change: None,
                 id: format!("aud-{}", Uuid::now_v7().simple()),
                 kind: "connect.key.revoked".into(),
                 actor: "console-operator".into(),
@@ -254,6 +256,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                policy_change: None,
                 id: format!("aud-{}", Uuid::now_v7().simple()),
                 kind: "integration.readiness.checked".into(),
                 actor: "console-operator".into(),

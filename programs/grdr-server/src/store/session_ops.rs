@@ -105,6 +105,7 @@ impl AppState {
                 guard.audit.insert(
                     0,
                     AuditEntry {
+                        policy_change: None,
                         id: format!("aud_{}", Uuid::now_v7().simple()),
                         timestamp: now,
                         kind: "device.checkin_refused".into(),
@@ -128,6 +129,7 @@ impl AppState {
                 guard.audit.insert(
                     0,
                     AuditEntry {
+                        policy_change: None,
                         id: format!("aud_{}", Uuid::now_v7().simple()),
                         timestamp: now,
                         kind: "device.enrolled".into(),

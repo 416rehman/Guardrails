@@ -462,6 +462,7 @@ impl AppState {
 
 fn build_audit(kind: &str, target: &str, summary: &str) -> AuditEntry {
     AuditEntry {
+        policy_change: None,
         id: format!("aud_{}", Uuid::now_v7().simple()),
         timestamp: Timestamp::now(),
         kind: kind.to_owned(),

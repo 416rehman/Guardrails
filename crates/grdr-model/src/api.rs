@@ -290,7 +290,6 @@ pub struct CreateRuleInput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateRuleModeInput {
     pub mode: Mode,
-    pub actor: Option<String>,
     pub replay_confirmed: Option<bool>,
 }
 
@@ -304,7 +303,6 @@ pub struct UpdateRuleInput {
     pub reason_template: Option<String>,
     #[serde(default)]
     pub cedar: Option<String>,
-    pub actor: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

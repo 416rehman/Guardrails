@@ -16,7 +16,9 @@ use uuid::Uuid;
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 use crate::store::AppState;
 use crate::store::kv::etag_mismatch;
+use crate::store::policy_ops::{pack_revision_error, policy_subject_required};
 
+use super::audit::PolicyApplyAudit;
 use super::diff::{compute_effective_hash, is_reserved_base_pack, validate_candidate_rule};
 use super::diff_classify::locked_rule_unchanged;
 use super::types::{GitopsBinding, GitopsBundle};
@@ -155,25 +157,22 @@ pub(crate) fn verify_reconcile_packs(
     Ok(())
 }
 
-/// Replaces the policy packs when they still hash to `expected_before`, signs them, and writes
-/// packs, finding and audit entry to the durable store. In-memory state is restored when the
-/// write fails, so memory and storage never disagree.
-pub async fn apply_packs_to_store(
+/// Publishes signed packs and audit entries together if the live hash still matches.
+pub(crate) async fn apply_packs_to_store(
     app_state: &AppState,
     mut next_packs: Vec<PolicyPack>,
     expected_before: Option<&str>,
-    actor: &str,
-    summary: &str,
+    audit: PolicyApplyAudit<'_>,
     drift_finding: Option<Finding>,
 ) -> Result<(), ApiError> {
+    if audit.actor.trim().is_empty() {
+        return Err(policy_subject_required().into());
+    }
     for pack in &mut next_packs {
-        app_state.signing_key.sign_pack(pack).map_err(|e| {
-            ApiError::from_coded(grdr_model::CodedError::new(
-                grdr_model::error::CODE_STORE_IO,
-                format!("Signing policy pack `{}` failed: {e}", pack.id),
-                "Check the server signing key and retry.",
-            ))
-        })?;
+        app_state
+            .signing_key
+            .sign_pack(pack)
+            .map_err(|_| pack_revision_error())?;
     }
     let mut store = app_state.inner.write().await;
     if let Some(expected) = expected_before
@@ -183,28 +182,28 @@ pub async fn apply_packs_to_store(
             "Policy packs changed since this change was checked; re-check and apply again.",
         ));
     }
-    let previous_packs = std::mem::replace(&mut store.packs, next_packs);
-    let previous_findings = store.findings.clone();
-    let previous_audit = store.audit.clone();
+    let entries = audit.entries(&store.packs, &next_packs)?;
+    let removed_pack_ids: Vec<_> = store
+        .packs
+        .iter()
+        .filter(|old| !next_packs.iter().any(|pack| pack.id == old.id))
+        .map(|pack| pack.id.clone())
+        .collect();
+    let removed_pack_ids: Vec<_> = removed_pack_ids.iter().map(String::as_str).collect();
+    let added = entries.len();
+    store.audit.splice(..0, entries);
+    if let Err(err) = app_state.persist_policy_audit(
+        &next_packs,
+        &removed_pack_ids,
+        &store.audit,
+        drift_finding.as_ref(),
+    ) {
+        store.audit.drain(..added);
+        return Err(err.into());
+    }
+    store.packs = next_packs;
     if let Some(finding) = drift_finding {
         store.findings.insert(0, finding);
-    }
-    store.audit.insert(
-        0,
-        AuditEntry {
-            id: format!("aud_{}", Uuid::now_v7().simple()),
-            timestamp: Timestamp::now(),
-            kind: "policy.gitops.applied".into(),
-            actor: actor.to_owned(),
-            summary: summary.to_owned(),
-            target: "policy".into(),
-        },
-    );
-    if let Err(err) = app_state.persist_store(&store) {
-        store.packs = previous_packs;
-        store.findings = previous_findings;
-        store.audit = previous_audit;
-        return Err(ApiError::from_coded(err));
     }
     drop(store);
     app_state.bump_revision(CollectionKind::Packs);
@@ -225,6 +224,7 @@ pub async fn append_audit_entry(
     store.audit.insert(
         0,
         AuditEntry {
+            policy_change: None,
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: Timestamp::now(),
             kind: kind.to_owned(),

@@ -701,7 +701,6 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
         &UpdateRuleModeRequest {
             id: rule_id.clone(),
             mode: mode_to_proto(Mode::Ask),
-            actor: None,
             replay_confirmed: Some(true),
         },
     )

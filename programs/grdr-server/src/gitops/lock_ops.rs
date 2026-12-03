@@ -18,6 +18,7 @@ use crate::step_up::{ChallengeOut, new_nonce};
 use crate::store::AppState;
 use crate::store::kv::{Expect, etag_mismatch};
 
+use super::audit::PolicyApplyAudit;
 use super::binding::{
     append_audit_entry, apply_packs_to_store, failed_precondition, invalid_arg,
     require_operator_plane, validate_binding_request,
@@ -335,8 +336,14 @@ impl GitopsStore {
                     app_state,
                     candidates,
                     Some(&op.effective_hash_before),
-                    &approvers.join(","),
-                    &format!("GitOps EditAnyway bypass: {}", op.reason),
+                    PolicyApplyAudit {
+                        actor: &op.requested_by,
+                        approver: approvers.get(1).map(String::as_str),
+                        source: grdr_model::PolicyAuditSource::Api,
+                        source_ref: None,
+                        change_id: &op.id,
+                        summary: "Applied approved GitOps policy edit",
+                    },
                     Some(drift_finding(&op.reason, &diff.effective_hash_after)),
                 )
                 .await?;

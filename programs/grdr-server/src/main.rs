@@ -16,6 +16,8 @@ mod federation;
 mod fleet_reply;
 #[cfg(test)]
 mod fleet_reply_tests;
+#[cfg(test)]
+mod policy_audit_tests;
 mod principals;
 mod routes;
 mod rpc;

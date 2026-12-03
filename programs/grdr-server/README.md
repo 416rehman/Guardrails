@@ -1,5 +1,17 @@
 # grdr-server
 
+## Policy rule history
+
+Open **Rule history** on a rule in Protect to see its changes and the signed-in
+principal who made them. Changes show the previous and resulting rule, including
+the matcher and Mode. Entries include the signed pack revision digest and, when
+applicable, the approver and source reference. The digest identifies the
+canonical policy content covered by the pack signature.
+
+Use `ListAuditEvents` with `target = "RULE_ID"` to look up a rule by ID, including
+after deletion. Add a `kind` filter to narrow the result. The audit JSONL and OCSF
+exports include the same change details.
+
 The Guardrails server. It serves the web Console for your organisation and a separate Operator interface for whoever runs the deployment, and stores the events, findings, policies and users behind them.
 
 ## Who uses it

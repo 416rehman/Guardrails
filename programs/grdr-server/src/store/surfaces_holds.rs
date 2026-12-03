@@ -38,6 +38,7 @@ pub(crate) fn push_compliance_audit(
     guard.audit.insert(
         0,
         AuditEntry {
+            policy_change: None,
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,
             kind: kind.to_owned(),

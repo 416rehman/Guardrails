@@ -252,50 +252,59 @@ impl SessionSummaryRepo for SqliteRelationalStore {
     }
 }
 
+pub(crate) fn write_finding(
+    conn: &rusqlite::Transaction<'_>,
+    org: &str,
+    finding: &Finding,
+) -> Result<(), CodedError> {
+    let payload = encode_json(finding)?;
+    let severity = encode_json(&finding.severity)?;
+    let lifecycle = encode_json(&finding.lifecycle)?;
+    let detected_at = finding.detected_at.to_string();
+
+    conn.execute(
+        "INSERT INTO finding (organisation_id, finding_id, session_id, device_id, severity, lifecycle, detected_at, payload_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(organisation_id, finding_id) DO UPDATE SET
+           session_id = excluded.session_id,
+           device_id = excluded.device_id,
+           severity = excluded.severity,
+           lifecycle = excluded.lifecycle,
+           detected_at = excluded.detected_at,
+           payload_json = excluded.payload_json",
+        rusqlite::params![
+            org,
+            finding.id,
+            finding.session_id,
+            finding.device_id,
+            severity,
+            lifecycle,
+            detected_at,
+            payload
+        ],
+    )
+    .map_err(sql_io_err)?;
+
+    let parent_key = format!("finding:{}", finding.id);
+    delete_fts_parent(conn, org, &parent_key)?;
+    insert_fts_row(
+        conn,
+        org,
+        EntityKind::Finding,
+        &finding.id,
+        &parent_key,
+        &finding.title,
+        &finding.target,
+    )?;
+    Ok(())
+}
+
 impl FindingRepo for SqliteRelationalStore {
     fn upsert_finding(&self, ctx: &SingleCtx, finding: &Finding) -> Result<(), CodedError> {
-        let payload = encode_json(finding)?;
         let org = ctx.organisation_id().as_str();
-        let severity = encode_json(&finding.severity)?;
-        let lifecycle = encode_json(&finding.lifecycle)?;
-        let detected_at = finding.detected_at.to_string();
-
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction().map_err(sql_io_err)?;
-        tx.execute(
-            "INSERT INTO finding (organisation_id, finding_id, session_id, device_id, severity, lifecycle, detected_at, payload_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(organisation_id, finding_id) DO UPDATE SET
-               session_id = excluded.session_id,
-               device_id = excluded.device_id,
-               severity = excluded.severity,
-               lifecycle = excluded.lifecycle,
-               detected_at = excluded.detected_at,
-               payload_json = excluded.payload_json",
-            rusqlite::params![
-                org,
-                finding.id,
-                finding.session_id,
-                finding.device_id,
-                severity,
-                lifecycle,
-                detected_at,
-                payload
-            ],
-        )
-        .map_err(sql_io_err)?;
-
-        let parent_key = format!("finding:{}", finding.id);
-        delete_fts_parent(&tx, org, &parent_key)?;
-        insert_fts_row(
-            &tx,
-            org,
-            EntityKind::Finding,
-            &finding.id,
-            &parent_key,
-            &finding.title,
-            &finding.target,
-        )?;
+        write_finding(&tx, org, finding)?;
         tx.commit().map_err(sql_io_err)?;
         Ok(())
     }

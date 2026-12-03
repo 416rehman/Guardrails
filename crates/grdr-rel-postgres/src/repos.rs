@@ -4,7 +4,7 @@
 use rusqlite::OptionalExtension;
 use rusqlite::types::Value;
 
-use grdr_model::{CodedError, PolicyPack};
+use grdr_model::{CodedError, Finding, PolicyPack};
 use grdr_ports::{
     EntityKind, EntitySearchHit, MigrationRecord, PolicyRepo, ProfileKind, RelationalStorePort,
     SingleCtx, TenantCtx, TenantUserRecord, UserRepo,
@@ -21,74 +21,152 @@ use crate::wire_repos::{
     wire_list_json, wire_search_entities,
 };
 
+impl PostgresRelationalStore {
+    pub fn write_policy_audit(
+        &self,
+        ctx: &SingleCtx,
+        packs: &[PolicyPack],
+        removed_pack_ids: &[&str],
+        (audit_namespace, audit_key): (&str, &str),
+        audit_json: &str,
+        finding: Option<&Finding>,
+    ) -> Result<(), CodedError> {
+        let org = ctx.organisation_id().as_str();
+        let rls = self.rls_guard_sql_for_write(ctx)?;
+        if matches!(self.backend, StoreBackend::WireTcp) {
+            let mut stmts = Vec::new();
+            for pack in packs {
+                stmts.extend(wire_pack_statements(org, pack, encode_json(pack)?));
+            }
+            for id in removed_pack_ids {
+                stmts.push(WireStatement {
+                    sql: PostgresSqlRegistry::sql_for(PostgresStatementId::DeletePolicyPack),
+                    params: vec![Some(org.into()), Some((*id).into())],
+                });
+                stmts.extend(search_sync_statements(org, &format!("pack:{id}"), &[]));
+            }
+            if let Some(finding) = finding {
+                stmts.extend(crate::repos_core::wire_finding_statements(org, finding)?);
+            }
+            stmts.push(crate::repos_kv::wire_put_kv(
+                org,
+                audit_namespace,
+                audit_key,
+                audit_json,
+            ));
+            self.execute_wire_statements(&rls, &stmts)?;
+            return Ok(());
+        }
+
+        let mut conn = self.lock_offline()?;
+        let tx = conn.transaction().map_err(pg_sql_err)?;
+        for pack in packs {
+            write_pack(&tx, org, pack, &encode_json(pack)?)?;
+        }
+        for id in removed_pack_ids {
+            tx.execute(
+                "DELETE FROM policy_pack WHERE organisation_id = ?1 AND pack_id = ?2",
+                rusqlite::params![org, id],
+            )
+            .map_err(pg_sql_err)?;
+            delete_search_parent(&tx, org, &format!("pack:{id}"))?;
+        }
+        if let Some(finding) = finding {
+            crate::repos_core::write_finding(&tx, org, finding)?;
+        }
+        crate::repos_kv::write_kv(&tx, org, audit_namespace, audit_key, audit_json)?;
+        tx.commit().map_err(pg_sql_err)
+    }
+}
+
+fn wire_pack_statements(
+    org: &str,
+    pack: &PolicyPack,
+    payload: String,
+) -> Vec<WireStatement<'static>> {
+    let parent_key = format!("pack:{}", pack.id);
+    let subtitles: Vec<String> = pack
+        .rules
+        .iter()
+        .map(|r| format!("{} {}", r.id, pack.name))
+        .collect();
+    let search_rows: Vec<_> = pack
+        .rules
+        .iter()
+        .zip(subtitles.iter())
+        .map(|(r, sub)| {
+            (
+                EntityKind::Rule,
+                r.id.as_str(),
+                r.title.as_str(),
+                sub.as_str(),
+            )
+        })
+        .collect();
+    let mut stmts = vec![WireStatement {
+        sql: PostgresSqlRegistry::sql_for(PostgresStatementId::UpsertPolicyPack),
+        params: vec![
+            Some(org.to_string()),
+            Some(pack.id.clone()),
+            Some(pack.name.clone()),
+            Some(pack.version.clone()),
+            Some(pack.channel.clone()),
+            Some(payload),
+        ],
+    }];
+    stmts.extend(search_sync_statements(org, &parent_key, &search_rows));
+    stmts
+}
+
+fn write_pack(
+    conn: &rusqlite::Transaction<'_>,
+    org: &str,
+    pack: &PolicyPack,
+    payload: &str,
+) -> Result<(), CodedError> {
+    let parent_key = format!("pack:{}", pack.id);
+    conn.execute(
+        "INSERT INTO policy_pack (organisation_id, pack_id, name, version, channel, payload_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(organisation_id, pack_id) DO UPDATE SET
+           name = excluded.name,
+           version = excluded.version,
+           channel = excluded.channel,
+           payload_json = excluded.payload_json",
+        rusqlite::params![org, pack.id, pack.name, pack.version, pack.channel, payload],
+    )
+    .map_err(pg_sql_err)?;
+
+    delete_search_parent(conn, org, &parent_key)?;
+    for rule in &pack.rules {
+        insert_search_row(
+            conn,
+            org,
+            EntityKind::Rule,
+            &rule.id,
+            &parent_key,
+            &rule.title,
+            &format!("{} {}", rule.id, pack.name),
+        )?;
+    }
+    Ok(())
+}
+
 impl PolicyRepo for PostgresRelationalStore {
     fn upsert_pack(&self, ctx: &SingleCtx, pack: &PolicyPack) -> Result<(), CodedError> {
         let rls = self.rls_guard_sql_for_write(ctx)?;
         let payload = encode_json(pack)?;
         let org = ctx.organisation_id().as_str();
-        let parent_key = format!("pack:{}", pack.id);
 
         if matches!(self.backend, StoreBackend::WireTcp) {
-            let subtitles: Vec<String> = pack
-                .rules
-                .iter()
-                .map(|r| format!("{} {}", r.id, pack.name))
-                .collect();
-            let search_rows: Vec<_> = pack
-                .rules
-                .iter()
-                .zip(subtitles.iter())
-                .map(|(r, sub)| {
-                    (
-                        EntityKind::Rule,
-                        r.id.as_str(),
-                        r.title.as_str(),
-                        sub.as_str(),
-                    )
-                })
-                .collect();
-            let mut stmts = vec![WireStatement {
-                sql: PostgresSqlRegistry::sql_for(PostgresStatementId::UpsertPolicyPack),
-                params: vec![
-                    Some(org.to_string()),
-                    Some(pack.id.clone()),
-                    Some(pack.name.clone()),
-                    Some(pack.version.clone()),
-                    Some(pack.channel.clone()),
-                    Some(payload),
-                ],
-            }];
-            stmts.extend(search_sync_statements(org, &parent_key, &search_rows));
+            let stmts = wire_pack_statements(org, pack, payload);
             let _ = self.execute_wire_statements(&rls, &stmts)?;
             return Ok(());
         }
 
         let mut conn = self.lock_offline()?;
         let tx = conn.transaction().map_err(pg_sql_err)?;
-        tx.execute(
-            "INSERT INTO policy_pack (organisation_id, pack_id, name, version, channel, payload_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(organisation_id, pack_id) DO UPDATE SET
-               name = excluded.name,
-               version = excluded.version,
-               channel = excluded.channel,
-               payload_json = excluded.payload_json",
-            rusqlite::params![org, pack.id, pack.name, pack.version, pack.channel, payload],
-        )
-        .map_err(pg_sql_err)?;
-
-        delete_search_parent(&tx, org, &parent_key)?;
-        for rule in &pack.rules {
-            insert_search_row(
-                &tx,
-                org,
-                EntityKind::Rule,
-                &rule.id,
-                &parent_key,
-                &rule.title,
-                &format!("{} {}", rule.id, pack.name),
-            )?;
-        }
+        write_pack(&tx, org, pack, &payload)?;
         tx.commit().map_err(pg_sql_err)?;
         Ok(())
     }

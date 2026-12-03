@@ -67,6 +67,16 @@ test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", () 
 
     await captureVerifiedScreenshot(page, testInfo.project.name, "02-protect-rules");
 
+    await ruleRow.getByRole("button", { name: /Rule history/ }).click();
+    const history = page.getByRole("dialog", { name: "Rule history" });
+    await expect(history).toContainText("console-admin");
+    await history.getByRole("button", { name: "View details" }).first().click();
+    await expect(history.getByRole("heading", { name: "Before", exact: true })).toBeVisible();
+    await expect(history.getByRole("heading", { name: "After", exact: true })).toBeVisible();
+    await assertNoHorizontalOverflow(page, "Rule history with snapshots");
+    await captureVerifiedScreenshot(page, testInfo.project.name, "365-rule-history");
+    await history.getByRole("button", { name: "Close", exact: true }).click();
+
     await page.goto("/tester");
     await expect(page.getByRole("heading", { name: "Live policy tester" })).toBeVisible();
     await assertNoHorizontalOverflow(page, "Tester initial");

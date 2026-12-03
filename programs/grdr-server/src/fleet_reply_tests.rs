@@ -751,6 +751,7 @@ fn a_check_in_trims_the_audit_log_to_its_retention_bound() {
         let mut guard = fleet.state.inner.write().await;
         let template = guard.audit.first().cloned();
         let filler = template.unwrap_or_else(|| grdr_model::AuditEntry {
+            policy_change: None,
             id: "aud_seed".to_owned(),
             timestamp: Timestamp::now(),
             kind: "test.filler".to_owned(),

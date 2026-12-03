@@ -324,7 +324,7 @@ These are hosted defaults (targets, to be tuned against D-56 and D-68), each a `
 | Provider action in an organisation | Both, in the provider's and the organisation's logs (D-35) | As above with the delegation id |
 | Every `grdr.operator` method (section 15) | `audit.admin` with `realm: operator` on the operator chain, plus the organisation's copy when it acts on one (21 section 17) | As the first row, with the operator account |
 
-The method's `(grdr.api.audit)` option decides the class; a test enumerates every method in the descriptor set. Records are on the organisation's checkpoint chain (D-39) and exported as OCSF API Activity (04). Session-scoped reads carry the subject's pseudonym, so the monitored developer's "who looked" view lists them (D-51).
+The method's `(grdr.api.audit)` option decides the class; a test enumerates every method in the descriptor set. Records are on the organisation's checkpoint chain (D-39) and exported as OCSF API Activity (04). Policy rule writes record the authenticated principal, any separate approver, the source and the existing change identifier when submitted as a PolicyChange. Each rule entry keeps its before and after content and the digest of the canonical content covered by the resulting pack signature. The pack and its audit entries are persisted in the same relational transaction. The JSONL and OCSF exports use those same entries. Session-scoped reads carry the subject's pseudonym, so the monitored developer's "who looked" view lists them (D-51).
 
 ### 14. Documentation generation
 
