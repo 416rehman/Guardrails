@@ -76,12 +76,7 @@ impl FederationState {
         if claims.iat > now.saturating_add(rt.limits.max_skew_secs) {
             return Err(ResourceTokenError::Invalid);
         }
-        let audience = claims.aud.trim().trim_end_matches('/');
-        if audience.is_empty()
-            || !resources
-                .iter()
-                .any(|r| r.trim_end_matches('/').eq_ignore_ascii_case(audience))
-        {
+        if !resources.contains(&claims.aud) {
             return Err(ResourceTokenError::WrongAudience);
         }
         if claims.cnf.is_some() {

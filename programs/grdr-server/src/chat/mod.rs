@@ -16,7 +16,7 @@ use grdr_model::CodedError;
 use grdr_model::error::CODE_INVALID_INPUT;
 use serde::{Deserialize, Serialize};
 
-use crate::auth::CONSOLE_TENANT_ID;
+use crate::auth::DEFAULT_TENANT;
 use crate::store::AppState;
 use crate::store::outbox::bootstrap::read_trusted_file;
 use crate::store::outbox::tuning::tuning;
@@ -85,7 +85,7 @@ pub(crate) fn parse_callbacks(text: &str) -> Result<Vec<ChatCallbackSpec>, Coded
     })?;
     let mut seen = BTreeSet::new();
     for spec in &specs {
-        if spec.organisation_id != CONSOLE_TENANT_ID
+        if spec.organisation_id != DEFAULT_TENANT
             || spec.instance_id.is_empty()
             || !seen.insert(spec.instance_id.clone())
         {

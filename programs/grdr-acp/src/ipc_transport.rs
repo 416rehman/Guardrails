@@ -261,57 +261,18 @@ pub(crate) fn boot_mono_ms(clock: &SystemClock) -> Result<u64, String> {
 }
 
 pub(crate) fn default_state_dir(protected: bool) -> PathBuf {
-    let brand = crate::brand::AcpBrandConfig::embedded();
     if protected {
         return system_state_dir();
     }
-    #[cfg(windows)]
-    if let Some(local) = std::env::var_os("LOCALAPPDATA")
-        && let Some(text) = local.to_str()
-        && !text.trim().is_empty()
-    {
-        let candidate = PathBuf::from(text)
-            .join(&brand.windows_data_dir)
-            .join("state");
-        if is_safe_non_temp_candidate(&candidate) {
-            return candidate;
-        }
-    }
-    if let Some(xdg) = std::env::var_os("XDG_STATE_HOME")
-        && let Some(text) = xdg.to_str()
-        && !text.trim().is_empty()
-    {
-        let candidate = PathBuf::from(text).join(&brand.namespace);
-        if is_safe_non_temp_candidate(&candidate) {
-            return candidate;
-        }
-    }
-    if let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR")
-        && let Some(text) = rt.to_str()
-        && !text.trim().is_empty()
-    {
-        let candidate = PathBuf::from(text).join(&brand.namespace);
-        if is_safe_non_temp_candidate(&candidate) {
-            return candidate;
-        }
-    }
-    if let Some(home) = std::env::var_os("HOME")
-        && let Some(text) = home.to_str()
-        && !text.trim().is_empty()
-    {
-        let candidate = PathBuf::from(text)
-            .join(".local")
-            .join("state")
-            .join(&brand.namespace);
-        if is_safe_non_temp_candidate(&candidate) {
-            return candidate;
-        }
-    }
-    system_state_dir()
+    Some(grdr_wire::data_dirs::state_dir(
+        grdr_wire::peer_auth::Profile::User,
+    ))
+    .filter(|dir| is_safe_non_temp_candidate(dir))
+    .unwrap_or_else(system_state_dir)
 }
 
 pub(crate) fn system_state_dir() -> PathBuf {
-    crate::brand::AcpBrandConfig::embedded().protected_state_dir()
+    grdr_wire::data_dirs::state_dir(grdr_wire::peer_auth::Profile::Protected)
 }
 
 pub(crate) fn is_safe_non_temp_candidate(path: &std::path::Path) -> bool {

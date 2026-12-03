@@ -413,7 +413,6 @@ fn authenticate_client(
         .map_err(|r| {
             ProxyError::Transport(format!("unix control handshake ({}): {r}", r.code()))
         })?;
-    drop(hold);
     Ok(chan)
 }
 

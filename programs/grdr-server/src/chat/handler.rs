@@ -16,7 +16,7 @@ use grdr_model::{
 use jiff::Timestamp;
 use serde_json::Value;
 
-use crate::auth::CONSOLE_TENANT_ID;
+use crate::auth::DEFAULT_TENANT;
 use crate::store::AppState;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::resolve_org_id;
@@ -114,7 +114,7 @@ pub(super) async fn callback(
     let Ok(worker) = OutboxWorker::for_app_state(&state) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let Ok(org) = resolve_org_id(CONSOLE_TENANT_ID) else {
+    let Ok(org) = resolve_org_id(DEFAULT_TENANT) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let secret = match worker

@@ -98,9 +98,11 @@ services:
         condition: service_healthy
     secrets:
       - grdr_ca_cert
+      - grdr_outbox_key
     environment:
       GRDR_SERVER_PROFILE: ha
       GRDR_SERVER_BIND: "0.0.0.0:8787"
+      GRDR_PUBLIC_URL: "${GRDR_PUBLIC_URL:?set GRDR_PUBLIC_URL to the HTTPS Console origin}"
       GRDR_OPERATOR_BIND: "${GRDR_OPERATOR_BIND:-0.0.0.0:44444}"
       GRDR_DATA_DIR: /var/lib/grdr
       GRDR_OBJECT_STORE_DIR: /var/lib/grdr-objects
@@ -111,6 +113,7 @@ services:
       GRDR_WEB_DIR: /usr/share/grdr/web
       GRDR_OPERATOR_WEB_DIR: /usr/share/grdr/operator-web
       GRDR_POSTGRES_DSN: ${GRDR_POSTGRES_DSN:?set GRDR_POSTGRES_DSN with sslmode=verify-full}
+      GRDR_OUTBOX_KEY_FILE: /run/secrets/grdr_outbox_key
       GRDR_API_TOKEN: ${GRDR_API_TOKEN:?set GRDR_API_TOKEN before starting ha compose}
       GRDR_OPERATOR_TOKEN: ${GRDR_OPERATOR_TOKEN:?set GRDR_OPERATOR_TOKEN before starting ha compose}
       GRDR_ENROLL_TOKEN: ${GRDR_ENROLL_TOKEN:?set GRDR_ENROLL_TOKEN before starting ha compose}
@@ -152,9 +155,11 @@ services:
         condition: service_healthy
     secrets:
       - grdr_ca_cert
+      - grdr_outbox_key
     environment:
       GRDR_SERVER_PROFILE: ha
       GRDR_SERVER_BIND: "0.0.0.0:8787"
+      GRDR_PUBLIC_URL: "${GRDR_PUBLIC_URL:?set GRDR_PUBLIC_URL to the HTTPS Console origin}"
       GRDR_OPERATOR_BIND: "${GRDR_OPERATOR_BIND:-0.0.0.0:44444}"
       GRDR_DATA_DIR: /var/lib/grdr
       GRDR_OBJECT_STORE_DIR: /var/lib/grdr-objects
@@ -165,6 +170,7 @@ services:
       GRDR_WEB_DIR: /usr/share/grdr/web
       GRDR_OPERATOR_WEB_DIR: /usr/share/grdr/operator-web
       GRDR_POSTGRES_DSN: ${GRDR_POSTGRES_DSN:?set GRDR_POSTGRES_DSN with sslmode=verify-full}
+      GRDR_OUTBOX_KEY_FILE: /run/secrets/grdr_outbox_key
       GRDR_API_TOKEN: ${GRDR_API_TOKEN:?set GRDR_API_TOKEN before starting ha compose}
       GRDR_OPERATOR_TOKEN: ${GRDR_OPERATOR_TOKEN:?set GRDR_OPERATOR_TOKEN before starting ha compose}
       GRDR_ENROLL_TOKEN: ${GRDR_ENROLL_TOKEN:?set GRDR_ENROLL_TOKEN before starting ha compose}
@@ -188,6 +194,8 @@ services:
       - grdr_edge
 
 secrets:
+  grdr_outbox_key:
+    file: ${GRDR_OUTBOX_KEY_FILE:?set GRDR_OUTBOX_KEY_FILE to the private 32-byte key file}
   grdr_postgres_password:
     environment: GRDR_POSTGRES_PASSWORD
   grdr_ca_cert:

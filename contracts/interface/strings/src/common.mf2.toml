@@ -652,3 +652,38 @@ desc = "The one name for the install profile choice"
 max = 48
 risk = "normal"
 msg = "Protection profile"
+
+["common.provenance.unverified"]
+rust_variant = "CommonProvenanceUnverified"
+desc = "Origin of a trace step could not be verified"
+max = 32
+risk = "normal"
+msg = "Unverified"
+
+["common.provenance.claimed"]
+rust_variant = "CommonProvenanceClaimed"
+desc = "Origin of a trace step reported by an agent"
+max = 32
+risk = "normal"
+msg = "Claimed only"
+
+["common.provenance.observed"]
+rust_variant = "CommonProvenanceObserved"
+desc = "Origin of a trace step recorded by an OS sensor"
+max = 32
+risk = "normal"
+msg = "Observed OS"
+
+["common.provenance.mediated"]
+rust_variant = "CommonProvenanceMediated"
+desc = "Origin of a trace step handled by a control point"
+max = 32
+risk = "normal"
+msg = "Mediated boundary"
+
+["common.provenance.reconciled"]
+rust_variant = "CommonProvenanceReconciled"
+desc = "Origin of a trace step corroborated across sources"
+max = 32
+risk = "normal"
+msg = "Reconciled"

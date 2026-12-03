@@ -12,7 +12,8 @@ Platform teams who run the server or the Linux node sensor in a cluster.
   - `image.digest` is empty, all zeros or not a SHA-256 digest (images are pinned by digest, never by tag),
   - `operator.existingSecret` is not set while the Operator plane is on,
   - `storage.database.existingSecret` is not set for the `ha` and `distributed` profiles,
-  - an ingress has no host or no TLS secret.
+  - an ingress has no host or no TLS secret,
+  - both the Console ingress and `publicUrl` are unset. With a Console ingress, the chart uses its HTTPS origin.
 - [`grdr-node-sensor`](grdr-node-sensor/): the Linux node sensor, as a DaemonSet, as a sidecar for agent pods, or both (`mode`: `daemonset`, `sidecar` or `hybrid`). It includes admission policy templates and network policies.
 
 ## Use it
@@ -22,11 +23,17 @@ Render a chart to check your values:
 ```sh
 helm template grdr deploy/helm/grdr-server \
   --set image.digest=sha256:<64 hex digits of your image> \
+  --set publicUrl=https://grdr.example.internal \
   --set operator.existingSecret=<secret> \
   --set storage.database.existingSecret=<secret>
 ```
 
 Get the image digest from the release manifest for the version you install. Create the secrets in the cluster first.
+
+For HA and Distributed, create the outbox Secret with a data entry named `key` containing a
+random 32-byte key. The chart uses `<release>-outbox` by default. Set
+`secrets.outboxExistingSecret` to use a different Secret. Apply database migrations with the
+schema owner before installing the chart with the serving database credentials.
 
 To check every chart and the cases that must fail, run `node scripts/verify-deploy-artifacts.mjs`.
 

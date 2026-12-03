@@ -20,6 +20,11 @@ use grdr_sensor_windows::{
 use grdr_wire::limits::embedded_limits;
 
 use crate::RunError;
+pub use crate::linux_probe::LinuxContainmentPlan;
+use crate::linux_probe::{
+    AgentCataloguePolicy, LinuxPlanSpec, LinuxProbeSnapshot, build_linux_plan_with_snapshot,
+    compute_linux_assurance_level,
+};
 use crate::planner_macos::{
     MacOsSuperviseConfig, MacOsSupervisorPlan, build_macos_plan, resolve_macos_delegate_strategy,
 };
@@ -61,17 +66,6 @@ pub struct LaunchRequestSpec {
     pub extra_allow_env: Vec<String>,
     #[serde(default)]
     pub macos_supervise: Option<MacOsSuperviseConfig>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct LinuxContainmentPlan {
-    pub strategy: ContainmentStrategy,
-    pub landlock_rw_paths: Vec<String>,
-    pub landlock_deny_paths: Vec<String>,
-    pub seccomp_denied_syscalls: Vec<&'static str>,
-    pub cgroup_memory_bytes: u64,
-    pub cgroup_pids_max: u32,
-    pub unshare_network_except_proxy: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -157,6 +151,14 @@ pub fn build_launch_plan(
     req: &LaunchRequestSpec,
     inherited_env: &BTreeMap<String, String>,
 ) -> Result<(Command, PreparedLaunchPlan), RunError> {
+    build_launch_plan_with_linux_snapshot(req, inherited_env, None)
+}
+
+pub fn build_launch_plan_with_linux_snapshot(
+    req: &LaunchRequestSpec,
+    inherited_env: &BTreeMap<String, String>,
+    linux_snapshot: Option<&LinuxProbeSnapshot>,
+) -> Result<(Command, PreparedLaunchPlan), RunError> {
     validate_launch_request(req)?;
 
     let effective_strategy = resolve_effective_strategy(req);
@@ -201,11 +203,11 @@ pub fn build_launch_plan(
         proxy_env.insert("HTTP_PROXY".into(), url);
     }
 
-    let platform = build_platform_plan(req, effective_strategy, &mut proxy_env)?;
+    let platform = build_platform_plan(req, effective_strategy, &mut proxy_env, linux_snapshot)?;
     for (k, v) in &proxy_env {
         cmd.env(k, v);
     }
-    let runtime_enforced_level = compute_runtime_enforced_level(req, effective_strategy);
+    let runtime_enforced_level = compute_runtime_enforced_level(req, effective_strategy, &platform);
     let plan = PreparedLaunchPlan {
         strategy: effective_strategy,
         sandbox_mode: effective_strategy.to_sandbox_mode(),
@@ -286,9 +288,10 @@ fn validate_path_entry(
     check_host_symlinks: bool,
 ) -> Result<(), RunError> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().any(|c| c == '\0' || c.is_control()) {
+    if raw != trimmed || trimmed.is_empty() || trimmed.chars().any(|c| c == '\0' || c.is_control())
+    {
         return Err(RunError::InvalidPlan(format!(
-            "{field} contains empty, NUL, or control characters"
+            "{field} contains empty, padded whitespace, NUL, or control characters"
         )));
     }
     if trimmed.split(['/', '\\']).any(|seg| seg == "..") {
@@ -302,35 +305,7 @@ fn validate_path_entry(
         )));
     }
     if check_host_symlinks {
-        let p = std::path::Path::new(trimmed);
-        let mut deepest_existing: Option<&std::path::Path> = None;
-        for anc in p.ancestors() {
-            if anc.as_os_str().is_empty() {
-                continue;
-            }
-            if let Ok(meta) = std::fs::symlink_metadata(anc) {
-                if meta.file_type().is_symlink() {
-                    return Err(RunError::InvalidPlan(format!(
-                        "{field} `{trimmed}` contains symlink component `{}`",
-                        anc.display()
-                    )));
-                }
-                if deepest_existing.is_none() {
-                    deepest_existing = Some(anc);
-                }
-            }
-        }
-        if let Some(existing) = deepest_existing
-            && let Ok(canon) = std::fs::canonicalize(existing)
-        {
-            let canon_raw = canon.to_string_lossy();
-            let canon_clean = canon_raw.strip_prefix("\\\\?\\").unwrap_or(&canon_raw);
-            if canon_clean != existing.to_string_lossy().as_ref() {
-                return Err(RunError::InvalidPlan(format!(
-                    "{field} `{trimmed}` must be canonical"
-                )));
-            }
-        }
+        crate::linux_probe::validate_host_path_canonical(field, trimmed)?;
     }
     Ok(())
 }
@@ -338,6 +313,7 @@ fn validate_path_entry(
 fn compute_runtime_enforced_level(
     req: &LaunchRequestSpec,
     strategy: ContainmentStrategy,
+    platform: &PlatformContainmentPlan,
 ) -> AssuranceLevel {
     if strategy == ContainmentStrategy::RequestOnly {
         return AssuranceLevel::Al1Observed;
@@ -351,9 +327,12 @@ fn compute_runtime_enforced_level(
     {
         return AssuranceLevel::Al2Guided;
     }
-    // User-space Command + sanitized environment + canonical cwd provides AL2 Guided boundary
-    // until privileged OS driver / Seatbelt / Landlock isolation wraps the child.
-    AssuranceLevel::Al2Guided
+    match platform {
+        PlatformContainmentPlan::Linux { plan } => compute_linux_assurance_level(strategy, plan),
+        PlatformContainmentPlan::Windows { .. } | PlatformContainmentPlan::MacOs { .. } => {
+            AssuranceLevel::Al2Guided
+        }
+    }
 }
 
 fn resolve_effective_strategy(req: &LaunchRequestSpec) -> ContainmentStrategy {
@@ -363,8 +342,9 @@ fn resolve_effective_strategy(req: &LaunchRequestSpec) -> ContainmentStrategy {
     if req.host_os == HostOsKind::MacOs {
         return resolve_macos_delegate_strategy(&req.agent_name, req.agent_has_native_sandbox);
     }
-    let lower = req.agent_name.trim().to_ascii_lowercase();
-    if req.agent_has_native_sandbox && (lower == "codex" || lower == "claude-code") {
+    if AgentCataloguePolicy::embedded()
+        .supports_delegation(&req.agent_name, req.agent_has_native_sandbox)
+    {
         ContainmentStrategy::Delegate
     } else if req.agent_has_native_sandbox {
         ContainmentStrategy::WrapTools
@@ -377,12 +357,38 @@ fn build_platform_plan(
     req: &LaunchRequestSpec,
     strategy: ContainmentStrategy,
     proxy_env: &mut BTreeMap<String, String>,
+    linux_snapshot: Option<&LinuxProbeSnapshot>,
 ) -> Result<PlatformContainmentPlan, RunError> {
-    let (default_mem, default_pids, _) = sandbox_default_limits()?;
+    let (default_mem, default_pids, max_seccomp_rules) = sandbox_default_limits()?;
     match req.host_os {
         HostOsKind::Windows => build_windows_plan(req, strategy, default_mem),
         HostOsKind::MacOs => build_macos_plan(req, strategy, proxy_env),
-        HostOsKind::Linux => Ok(build_linux_plan(req, strategy, default_mem, default_pids)),
+        HostOsKind::Linux => {
+            let owned_snapshot;
+            let snapshot = match linux_snapshot {
+                Some(snap) => snap,
+                None => {
+                    owned_snapshot =
+                        LinuxProbeSnapshot::detect(HostOsKind::current() == HostOsKind::Linux);
+                    &owned_snapshot
+                }
+            };
+            let plan = build_linux_plan_with_snapshot(
+                &LinuxPlanSpec {
+                    strategy,
+                    workspace_root: &req.workspace_root,
+                    protected_paths: &req.protected_paths,
+                    state_dirs: &req.state_dirs,
+                    proxy_port: req.proxy_port,
+                    default_memory_limit_bytes: default_mem,
+                    default_cgroup_pids_max: default_pids,
+                    max_seccomp_rules,
+                    host_is_current_linux: HostOsKind::current() == HostOsKind::Linux,
+                },
+                snapshot,
+            )?;
+            Ok(PlatformContainmentPlan::Linux { plan })
+        }
     }
 }
 
@@ -435,42 +441,4 @@ fn build_windows_plan(
         exec_assurance,
         exec_level,
     })
-}
-
-fn build_linux_plan(
-    req: &LaunchRequestSpec,
-    strategy: ContainmentStrategy,
-    default_memory_limit_bytes: u64,
-    default_cgroup_pids_max: u32,
-) -> PlatformContainmentPlan {
-    let mut rw_paths = vec![req.workspace_root.clone()];
-    rw_paths.extend(req.state_dirs.clone());
-    let plan = LinuxContainmentPlan {
-        strategy,
-        landlock_rw_paths: rw_paths,
-        landlock_deny_paths: req.protected_paths.clone(),
-        seccomp_denied_syscalls: vec![
-            "ptrace",
-            "process_vm_readv",
-            "process_vm_writev",
-            "kexec_load",
-            "init_module",
-            "finit_module",
-            "mount",
-            "umount2",
-            "io_uring_setup",
-            "io_uring_enter",
-            "io_uring_register",
-            "bpf",
-            "unshare",
-            "setns",
-            "pivot_root",
-            "clone3",
-            "keyctl",
-        ],
-        cgroup_memory_bytes: default_memory_limit_bytes,
-        cgroup_pids_max: default_cgroup_pids_max,
-        unshare_network_except_proxy: strategy != ContainmentStrategy::RequestOnly,
-    };
-    PlatformContainmentPlan::Linux { plan }
 }

@@ -25,9 +25,10 @@ use grdr_wire::messages::{
 };
 use jiff::Timestamp;
 
-use crate::dir_guard::{p8_redact_target, scrub_p8_text, session_recorder_key};
+use crate::dir_guard::{scrub_p8_text, session_recorder_key};
 use crate::grant_ops::verify_matching_active_grant;
 use crate::state::{CallerPrincipal, DaemonData, DaemonLifecycle};
+use crate::types::DecisionOrigin;
 
 const MAX_ENGINE_AUTHORED_RECORDS: usize = 16;
 const MAX_ENGINE_RECORD_PAYLOAD_BYTES: usize = 256 * 1024;
@@ -52,7 +53,12 @@ pub(crate) fn persist_snapshot(guard: &mut DaemonData) -> Result<(), String> {
         packs: guard.packs.clone(),
         grants: guard.grants.clone(),
         revoked_grant_ids: guard.revoked_grant_ids.iter().cloned().collect(),
-        trusted_keys: guard.trusted_keys.clone(),
+        trusted_keys: guard
+            .trusted_keys
+            .iter()
+            .filter(|key| !guard.fleet_pinned_keys.contains(key))
+            .cloned()
+            .collect(),
         operator_pins: guard
             .operator_pinned_keys
             .iter()
@@ -218,7 +224,7 @@ pub(crate) fn build_signed_receipt(
         WireVerdict::Ask => Verdict::StepUp,
         WireVerdict::Block | WireVerdict::Unspecified => Verdict::Deny,
     };
-    let redacted_target = p8_redact_target(&req.target);
+    let redacted_target = grdr_model::receipt_target_fingerprint(&req.target);
     let digest = sha256_hex(format!("{receipt_id}:{attempt_id}:{redacted_target}").as_bytes());
     let mut receipt = DecisionReceipt {
         receipt_id: receipt_id.to_string(),
@@ -264,6 +270,7 @@ pub(crate) fn resolve_outcome(
     kill_reason: Option<String>,
     engine_outcome: Result<EngineResultFrame, String>,
     now: Timestamp,
+    origin: DecisionOrigin,
 ) -> EngineOutcome {
     if let Some(reason) = kill_reason {
         return EngineOutcome {
@@ -282,7 +289,7 @@ pub(crate) fn resolve_outcome(
             guard.lifecycle = DaemonLifecycle::Healthy;
             guard.degraded_reason.clear();
             let claimed_gid = res.consumed_grant_id.trim();
-            let verified_gid = verify_matching_active_grant(guard, claimed_gid, req, now);
+            let verified_gid = verify_matching_active_grant(guard, claimed_gid, req, now, origin);
             let forged_grant_claim = !claimed_gid.is_empty() && verified_gid.is_none();
             let mut verdict = match WireVerdict::try_from(res.verdict) {
                 Ok(WireVerdict::Unspecified) | Err(_) => WireVerdict::Block,
@@ -564,6 +571,7 @@ mod tests {
                 consumed_grant_id: "gr-nonexistent".to_string(),
             }),
             now,
+            DecisionOrigin::Interactive,
         );
         assert_eq!(forged_out.verdict, WireVerdict::Block);
         assert!(forged_out.consumed_grant_id.is_none());
@@ -587,6 +595,7 @@ mod tests {
                 consumed_grant_id: "gr-valid-ssh-read".to_string(),
             }),
             now,
+            DecisionOrigin::Interactive,
         );
         assert_eq!(mismatched_out.verdict, WireVerdict::Block);
         assert!(mismatched_out.consumed_grant_id.is_none());
@@ -639,6 +648,7 @@ mod tests {
                 consumed_grant_id: "gr-valid-ssh-read".to_string(),
             }),
             now,
+            DecisionOrigin::Interactive,
         );
         assert_eq!(ok_out.verdict, WireVerdict::Allow);
         assert_eq!(
@@ -759,6 +769,7 @@ mod tests {
                     consumed_grant_id: "gr-once-restart".to_string(),
                 }),
                 now,
+                DecisionOrigin::Interactive,
             );
             assert_eq!(outcome.verdict, WireVerdict::Allow);
             assert_eq!(

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+#[path = "server_preflight_ca.rs"]
+mod ca_bundles;
 #[path = "server_preflight_cert.rs"]
 mod cert_probes;
 #[path = "server_preflight_der.rs"]

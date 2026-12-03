@@ -6,15 +6,15 @@ use grdr_bus_nats::NatsJetStreamBus;
 use grdr_model::{CodedError, Device, Finding, PolicyPack, SessionSummary};
 use grdr_ports::{
     BusAppendMessage, BusOffsetRange, BusPort, BusSubscription, DeviceRepo, FencingToken,
-    FindingRepo, KvSnapshotRepo, PolicyRepo, SessionSummaryRepo, SingleCtx, TenantCtx,
-    TenantUserRecord, UserRepo,
+    FindingRepo, KvSnapshotRepo, PolicyRepo, SessionSummaryRepo, SingleCtx, StoredPolicyPack,
+    TenantCtx, TenantUserRecord, UserRepo,
 };
 use grdr_rel_postgres::PostgresRelationalStore;
 use grdr_rel_sqlite::SqliteRelationalStore;
 
 pub(crate) enum ServerRelational {
     Sqlite(SqliteRelationalStore),
-    Postgres(PostgresRelationalStore),
+    Postgres(std::sync::Arc<PostgresRelationalStore>),
 }
 
 pub(crate) enum ServerBus {
@@ -23,10 +23,24 @@ pub(crate) enum ServerBus {
 }
 
 impl ServerRelational {
-    pub(crate) fn list_packs(&self, ctx: &TenantCtx) -> Result<Vec<PolicyPack>, CodedError> {
+    pub(crate) fn delete_pack_if_unchanged(
+        &self,
+        ctx: &SingleCtx,
+        stored: &StoredPolicyPack,
+    ) -> Result<bool, CodedError> {
         match self {
-            Self::Sqlite(s) => s.list_packs(ctx),
-            Self::Postgres(p) => p.list_packs(ctx),
+            Self::Sqlite(store) => store.delete_pack_if_unchanged(ctx, stored),
+            Self::Postgres(store) => store.delete_pack_if_unchanged(ctx, stored),
+        }
+    }
+
+    pub(crate) fn list_pack_rows(
+        &self,
+        ctx: &TenantCtx,
+    ) -> Result<Vec<StoredPolicyPack>, CodedError> {
+        match self {
+            Self::Sqlite(s) => s.list_pack_rows(ctx),
+            Self::Postgres(p) => p.list_pack_rows(ctx),
         }
     }
 

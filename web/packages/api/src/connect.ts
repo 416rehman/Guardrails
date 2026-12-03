@@ -1,4 +1,9 @@
-const TOKEN_STORAGE_KEY = "grdr_api_token";
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+import browserSession from "../../../../contracts/interface/browser-session.json";
+
+const TOKEN_STORAGE_KEY = browserSession.consoleTokenStorageKey;
 const STEP_UP_STORAGE_KEY = "grdr_step_up_token";
 
 export const CONNECT_PATHS = {

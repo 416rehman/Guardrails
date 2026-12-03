@@ -13,12 +13,12 @@ use grdr_peer_os::fs_open::restrict_dir_mode_value;
 use grdr_peer_os::fs_open::{
     check_no_ancestor_symlinks, create_private_dir_all, open_nofollow_dir, verify_open_dir_trust,
 };
-use grdr_peer_os::lineage::{
-    AgentMarkers, CmdlineRead, chain_indicates_agent_or_untrusted, read_proc_cmdline_lower,
-};
-use grdr_peer_os::{MAX_PARENT_CHAIN_DEPTH, OsPeerReader, ParentChain, PeerError, PeerReader};
 use grdr_store_local::fs_hardening::{is_symlink_or_reparse, redact_path_label};
 use grdr_wire::peer_auth::{Profile, VerifiedPeer};
+
+use crate::peer_lineage::{
+    PeerLineageVerdict, caller_has_agent_ancestry, verify_live_peer_lineage,
+};
 
 const MIN_PROTECTED_LOCAL_ADMIN_INTEGRITY_RID: u32 = 0x3000;
 const MIN_USER_LOCAL_ADMIN_INTEGRITY_RID: u32 = 0x2000;
@@ -172,13 +172,6 @@ pub(crate) fn session_recorder_key(device_id: &str, session_id: &str) -> String 
 }
 
 #[must_use]
-pub(crate) fn p8_redact_target(target: &str) -> String {
-    let hex = sha256_hex(format!("grdr.target.v1\0{target}").as_bytes());
-    let short = hex.get(..16).unwrap_or(&hex);
-    format!("sha256:{short}")
-}
-
-#[must_use]
 pub(crate) fn scrub_p8_text(raw: &str) -> String {
     scrub_p8_text_capped(raw, 256)
 }
@@ -323,6 +316,7 @@ pub(crate) fn default_principal() -> crate::state::CallerPrincipal {
 
 pub(crate) fn is_privileged_local_caller(
     peer: &VerifiedPeer,
+    expected_started_at_ticks: Option<u64>,
     win_elevated_admin: Option<bool>,
 ) -> bool {
     let my_uid = grdr_peer_os::unix_peer::current_effective_ids().map_or(u32::MAX, |ids| ids.0);
@@ -331,7 +325,12 @@ pub(crate) fn is_privileged_local_caller(
     #[cfg(not(windows))]
     let expected_win_sid: Option<String> = None;
 
-    let agent_lineage = caller_has_agent_ancestry(peer.pid());
+    let agent_lineage = match expected_started_at_ticks {
+        Some(started_at) => {
+            verify_live_peer_lineage(peer.pid(), Some(started_at)) != PeerLineageVerdict::Trusted
+        }
+        None => caller_has_agent_ancestry(peer.pid()),
+    };
     let claims = LocalCallerClaims {
         profile: peer.profile(),
         integrity_rid: peer.integrity_rid(),
@@ -396,7 +395,7 @@ pub(crate) fn is_privileged_local_caller_with_context(
     true
 }
 
-fn is_protected_local_admin_sid(
+pub(crate) fn is_protected_local_admin_sid(
     sid: &str,
     daemon_sid: Option<&str>,
     win_elevated_admin: Option<bool>,
@@ -407,80 +406,9 @@ fn is_protected_local_admin_sid(
         || win_elevated_admin == Some(true)
 }
 
-struct CatalogueMarkers;
-
-impl AgentMarkers for CatalogueMarkers {
-    fn is_agent_exe_stem(&self, stem_lower: &str) -> bool {
-        crate::catalogue_guard::is_agent_exe_stem(stem_lower)
-    }
-
-    fn matches_agent_cmdline(&self, cmdline_lower: &str) -> bool {
-        crate::catalogue_guard::matches_agent_cmdline_lower(cmdline_lower)
-    }
-}
-
-pub(crate) fn caller_has_agent_ancestry(pid: Option<u32>) -> bool {
-    let Some(pid) = pid else {
-        return true;
-    };
-    chain_read_indicates_agent(
-        &OsPeerReader.read_parent_chain(pid, MAX_PARENT_CHAIN_DEPTH),
-        read_proc_cmdline_lower,
-    )
-}
-
-fn chain_read_indicates_agent<F>(read: &Result<ParentChain, PeerError>, read_cmdline: F) -> bool
-where
-    F: FnMut(u32) -> CmdlineRead,
-{
-    match read {
-        Ok(chain) => chain_indicates_agent_or_untrusted(chain, &CatalogueMarkers, read_cmdline),
-        Err(_) => true,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn caller_has_agent_ancestry_fails_closed_on_missing_or_unverifiable_pid() {
-        assert!(caller_has_agent_ancestry(None));
-        assert!(caller_has_agent_ancestry(Some(u32::MAX - 1)));
-    }
-
-    #[test]
-    fn chains_that_stop_short_of_a_root_count_as_agent_ancestry() {
-        use grdr_peer_os::{ChainEnd, ParentChainNode, TrustBasis};
-
-        let nodes = vec![ParentChainNode {
-            pid: 4242,
-            ppid: 0,
-            exe_path: Some("/usr/bin/bash".to_owned()),
-            started_at_ticks: 100,
-            trust_basis: TrustBasis::Readable,
-        }];
-        let ending = |end| {
-            Ok(ParentChain {
-                nodes: nodes.clone(),
-                end,
-            })
-        };
-        let bash = |_| CmdlineRead::Text("bash".to_owned());
-        assert!(!chain_read_indicates_agent(&ending(ChainEnd::Root), bash));
-        assert!(chain_read_indicates_agent(
-            &ending(ChainEnd::ParentExited { ppid: 1200 }),
-            bash
-        ));
-        assert!(chain_read_indicates_agent(
-            &ending(ChainEnd::DepthLimit),
-            bash
-        ));
-        assert!(chain_read_indicates_agent(
-            &Err(PeerError::ProcessExited(4242)),
-            bash
-        ));
-    }
 
     #[test]
     fn rejects_empty_inherited_claims_non_root_missing_exe_and_medium_integrity() {

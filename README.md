@@ -6,7 +6,7 @@ Guardrails ADR is an open-source agent detection and response (ADR) platform (`g
 
 - **API Server & Split Web Hosts (`programs/grdr-server`):** Serves typed Connect/Protobuf services (`grdr.api.overview.v1alpha1.OverviewService`, `grdr.api.inventory.v1alpha1.InventoryService`, `grdr.api.verdict.v1alpha1.VerdictService`, `grdr.api.policy.v1alpha1.PolicyService`, `grdr.api.activity.v1alpha1.SessionService`, `grdr.api.tenancy.v1alpha1.UserService`, `grdr.api.response.v1alpha1.ResponseService`, and `grdr.api.surfaces.v1alpha1.SurfaceService`) on `--bind`, alongside an isolated Operator plane (`grdr.api.operator.v1alpha1.OperatorService` plus scoped audit/overview reads) on a distinct `--operator-bind` socket. Supports `embedded` (SQLite + local blob + `grdr-bus-log` / `sqlite-log`), `ha` (PostgreSQL 18 + object store + `grdr-bus-log` / `postgresql-log`), and `distributed` (PostgreSQL 18 + NATS JetStream (a message-queue system) + object store) storage profiles.
 - **Endpoint Agent Daemon (`programs/grdr-daemon`):** Cross-platform privileged supervisor exposing OS peer-authenticated IPC (`Unix domain sockets` on Linux/macOS, named pipes on Windows) via `--decide-endpoint` and `--local-endpoint` with zero HTTP/TCP listeners, supervising `grdr-engine`, `grdr-uplink`, and `grdr-updater`, backed by an Ed25519-verified local floor cache.
-- **Endpoint CLI, Hook Shim & MCP Proxy (`programs/grdr`, `programs/grdr-hook`):** Fail-closed `PreToolUse` hook enforcement, stdio JSON-RPC MCP wrapper (`grdr mcp-proxy`), diagnostics (`grdr doctor`), compliance evidence export (`grdr comply`), air-gap packaging/verification (`grdr airgap`), enrollment (`grdr join` / `grdr leave`), and server preflight/migration (`grdr server preflight`, `grdr server migrate`).
+- **Endpoint CLI, Hook Shim & MCP Proxy (`programs/grdr`, `programs/grdr-hook`):** Fail-closed `PreToolUse` hook enforcement, stdio JSON-RPC MCP wrapper (`grdr mcp-proxy`), diagnostics (`grdr doctor`), compliance evidence export (`grdr comply`), air-gap packaging/verification (`grdr airgap`), offline release checks (`grdr verify-artefact`), site imports (`grdr server airgap import`, `grdr update import`) and mirrors (`grdr server mirror`), enrollment (`grdr join` / `grdr leave`), and server preflight/migration (`grdr server preflight`, `grdr server migrate`).
 - **Multi-Cell SaaS Router & Billing Core (`crates/grdr-saas`):** Region-pinned 4096-bucket shard router, signed route/redirect tickets, lossless organisation migration bundles (`lake/` + `audit/` + revocation watermarks), idempotent usage ledger (35-day acceptance window), invoice adapters (`StatementFile`, `StripeMeter`, `KillBill`), and launch/economics gates.
 - **Web Console & Operator UI (`web/`):** React 19 + TypeScript + Vite workspace (`pnpm`) building the customer Console (`web/dist/`) and isolated Operator UI (`web/dist-operator/`) from shared tokens and UI primitives (`web/packages/`).
 - **Documentation Portal (`website/`, `docs/`):** Standalone offline-searchable Docusaurus 3 + Pagefind documentation site backed by Diataxis product guides (`docs/product/`), operational runbooks (`docs/runbooks/`), extending guides (`docs/extending/`), and machine-readable lifecycle contracts (`lifecycle.toml`, `contracts/upgrade-path.json`).
@@ -56,12 +56,14 @@ cargo run -p grdr-server -- `
   --operator-bind 127.0.0.1:8788 `
   --web-dir web/dist `
   --operator-web-dir web/dist-operator `
+  --cors-origins 'http://localhost:5173,http://127.0.0.1:5173' `
+  --operator-cors-origins 'http://localhost:5174,http://127.0.0.1:5174' `
   --demo-seed `
   --data-dir ./grdr-data
 ```
 
-Open `http://127.0.0.1:8787/` for the customer Console and `http://127.0.0.1:8788/` for the isolated Operator UI.
-During frontend development, run `pnpm --dir web run dev` (port `5173`, proxies `/grdr.*` to `127.0.0.1:8787`) or `pnpm --dir web run dev:operator` (port `5174`, proxies `/grdr.*` to `127.0.0.1:8788`).
+Open the one-time Console link printed by the server. To sign into the Operator UI at `http://127.0.0.1:8788/`, set `GRDR_OPERATOR_TOKEN` before startup.
+During frontend development, run `pnpm --dir web run dev` (port `5173`, proxies `/grdr.*` to `127.0.0.1:8787`) or `pnpm --dir web run dev:operator` (port `5174`, proxies `/grdr.*` to `127.0.0.1:8788`). Use a configured `GRDR_API_TOKEN` for the Console dev origin and a distinct `GRDR_OPERATOR_TOKEN` for the Operator dev origin.
 
 ### 3. Self-Test or Run the Endpoint Daemon (`grdr-daemon`)
 

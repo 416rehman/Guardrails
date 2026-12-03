@@ -34,6 +34,10 @@ More commands (run each with `--help`):
 | `join <server>`, `leave`, `protect` | Enrol with a server, return to standalone, or move to the Protected profile |
 | `server preflight` and `server migrate` | Check a server's storage; move an embedded install to PostgreSQL |
 
+When `SSL_CERT_FILE` points to the system CA bundle, `server preflight` warns about individual certificates it skips. The bundle must supply at least one usable root CA. Certificates supplied through `--cert-file` are checked strictly. With `--strict`, warnings also cause a nonzero exit.
+
+`grdr airgap build` checks each pack's `signature.json` against the project trust roots and verifies every file named in that signature. The bundle carries the verified files and their signature so the offline site can load the pack. A missing, changed, or unlisted file stops the build and the error names the pack and file. Release bundles omit unsigned source directories listed in `airgap-source-only.txt`.
+
 ## What works today
 
 The commands above exist and have tests. `scan`, `doctor`, `check`, `hook` and `audit verify` work on a single machine with no server.

@@ -14,7 +14,7 @@ use jiff::Timestamp;
 use tower::ServiceExt as _;
 
 use super::{ChatCallbackSpec, parse_callbacks};
-use crate::auth::{CONSOLE_TENANT_ID, ServerSecurityConfig};
+use crate::auth::{DEFAULT_TENANT, ServerSecurityConfig};
 use crate::routes;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::resolve_org_id;
@@ -27,7 +27,7 @@ const APPROVER: &str = "alice@acme.example";
 
 fn spec() -> ChatCallbackSpec {
     ChatCallbackSpec {
-        organisation_id: CONSOLE_TENANT_ID.to_owned(),
+        organisation_id: DEFAULT_TENANT.to_owned(),
         instance_id: "slack-1".to_owned(),
         signing_secret: SecretRef {
             key: "chat-key".to_owned(),
@@ -86,7 +86,7 @@ fn approval(id: &str, device_id: &str) -> ApprovalRequest {
 async fn state_with_rule(grade: &str, approver: &str) -> AppState {
     let state = AppState::init(StorageBackend::Memory, false).expect("state");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = resolve_org_id(CONSOLE_TENANT_ID).expect("org");
+    let org = resolve_org_id(DEFAULT_TENANT).expect("org");
     worker
         .set_org_secret(&org, "chat-key", SIGNING_SECRET.to_owned())
         .expect("secret");
@@ -343,7 +343,7 @@ async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_it
     std::fs::create_dir_all(&dir).expect("mkdir");
     let state = AppState::init(StorageBackend::Disk(dir), false).expect("state");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = resolve_org_id(CONSOLE_TENANT_ID).expect("org");
+    let org = resolve_org_id(DEFAULT_TENANT).expect("org");
     worker
         .set_org_secret(&org, "chat-key", SIGNING_SECRET.to_owned())
         .expect("secret");

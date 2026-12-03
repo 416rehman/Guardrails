@@ -5,6 +5,8 @@
 #[cfg(feature = "json-envelope")]
 pub mod checkin_reply;
 pub mod codes;
+mod credit_flow;
+pub mod data_dirs;
 pub mod dialer;
 mod dialer_net;
 pub mod endpoint;
@@ -38,6 +40,7 @@ pub mod peer_auth;
 pub mod peer_policy;
 pub mod peer_types;
 mod uplink_frames;
+mod worker_frames;
 
 #[cfg(feature = "json-envelope")]
 use std::collections::HashMap;

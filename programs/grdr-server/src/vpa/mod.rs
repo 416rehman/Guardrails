@@ -23,7 +23,7 @@ use grdr_ports::OrgId;
 pub(crate) use declared::{VpaInstance, VpaVendor};
 pub use declared::{VpaInstanceSpec, declared_instances};
 
-use crate::auth::CONSOLE_TENANT_ID;
+use crate::auth::DEFAULT_TENANT;
 use crate::store::AppState;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::resolve_org_id;
@@ -87,7 +87,7 @@ impl Context {
             .instance(instance_id)
             .ok_or(Refusal(StatusCode::NOT_FOUND))?;
         let worker = OutboxWorker::for_app_state(state).map_err(internal)?;
-        let org = resolve_org_id(CONSOLE_TENANT_ID).map_err(internal)?;
+        let org = resolve_org_id(DEFAULT_TENANT).map_err(internal)?;
         Ok(Self {
             instance,
             worker,

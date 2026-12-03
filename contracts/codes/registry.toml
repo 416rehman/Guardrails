@@ -21,6 +21,9 @@ GRDR-AIRGAP-0001 = { owner = "grdr", file = "programs/grdr/src/airgap.rs" }
 GRDR-AIRGAP-0002 = { owner = "grdr", file = "programs/grdr/src/airgap.rs" }
 GRDR-AIRGAP-0003 = { owner = "grdr", file = "programs/grdr/src/airgap_bundle.rs" }
 GRDR-AIRGAP-0004 = { owner = "grdr", file = "programs/grdr/src/airgap_bundle.rs" }
+GRDR-AIRGAP-0005 = { owner = "grdr", file = "programs/grdr/src/airgap.rs" }
+GRDR-AIRGAP-0006 = { owner = "grdr", file = "programs/grdr/src/airgap_limits.rs" }
+GRDR-AIRGAP-0007 = { owner = "grdr", file = "programs/grdr/src/airgap_state.rs" }
 GRDR-AI-0001 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
 GRDR-AI-0002 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
 GRDR-AI-0003 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
@@ -55,6 +58,9 @@ GRDR-AUDIT-0007 = { owner = "grdr-core", file = "crates/grdr-core/src/audit/mod.
 GRDR-AUDIT-0008 = { owner = "grdr-core", file = "crates/grdr-core/src/audit/mod.rs", shared_with = ["grdr"] }
 GRDR-AUDIT-0009 = { owner = "grdr-core", file = "crates/grdr-core/src/audit/mod.rs", shared_with = ["grdr"] }
 GRDR-AUDIT-0010 = { owner = "grdr-core", file = "crates/grdr-core/src/audit/mod.rs", shared_with = ["grdr"] }
+GRDR-AUTH-0001 = { owner = "grdr-server", file = "programs/grdr-server/src/console_launch.rs" }
+GRDR-AUTH-0002 = { owner = "grdr-server", file = "programs/grdr-server/src/main.rs" }
+GRDR-AUTH-0003 = { owner = "grdr-server", file = "programs/grdr-server/src/step_up.rs" }
 GRDR-AUTH-0403 = { owner = "grdr-server", file = "programs/grdr-server/src/rpc/mod.rs" }
 GRDR-BLOB-0001 = { owner = "grdr-ports", file = "crates/grdr-ports/src/tenant.rs" }
 GRDR-BLOB-0002 = { owner = "grdr-ports", file = "crates/grdr-ports/src/blob.rs" }
@@ -370,6 +376,7 @@ GRDR-RUN-0002 = { owner = "grdr-run", file = "programs/grdr-run/src/lib.rs" }
 GRDR-RUN-0003 = { owner = "grdr-run", file = "programs/grdr-run/src/lib.rs" }
 GRDR-RUN-0004 = { owner = "grdr-run", file = "programs/grdr-run/src/lib.rs" }
 GRDR-RUN-0005 = { owner = "grdr-run", file = "programs/grdr-run/src/lib.rs" }
+GRDR-RUN-0006 = { owner = "grdr-run", file = "programs/grdr-run/src/lib.rs" }
 GRDR-SAAS-0001 = { owner = "grdr-saas", file = "crates/grdr-saas/src/lib.rs" }
 GRDR-SAAS-0002 = { owner = "grdr-saas", file = "crates/grdr-saas/src/lib.rs" }
 GRDR-SAAS-0003 = { owner = "grdr-saas", file = "crates/grdr-saas/src/lib.rs" }

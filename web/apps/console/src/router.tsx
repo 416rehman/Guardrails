@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import { useEffect } from "react";
 import {
   createBrowserHistory,
@@ -264,8 +267,8 @@ function ComplianceRouteView() {
 }
 
 function SettingsRouteView() {
-  const { invalidateAll } = useConsoleWorkspace();
-  return <SettingsPrivacyPage onChanged={invalidateAll} />;
+  const { invalidateAll, streamVersion } = useConsoleWorkspace();
+  return <SettingsPrivacyPage onChanged={invalidateAll} streamVersion={streamVersion} />;
 }
 
 function ProviderRouteView() {

@@ -114,7 +114,7 @@ async fn internal_destinations_need_an_allowed_range_for_siem_and_chat_alike() {
             .enqueue_dispatch(dest, key, org.as_str(), payload)
             .expect("enqueue");
     }
-    let refused = worker.drain_once(None).await.expect("drain");
+    let refused = worker.drain_once().await.expect("drain");
     assert_eq!(refused.dead_lettered, 2, "{refused:?}");
     assert_eq!(refused.delivered, 0);
 
@@ -145,7 +145,7 @@ async fn internal_destinations_need_an_allowed_range_for_siem_and_chat_alike() {
             .enqueue_dispatch(dest, key, org.as_str(), payload)
             .expect("enqueue");
     }
-    let delivered = worker.drain_once(None).await.expect("drain");
+    let delivered = worker.drain_once().await.expect("drain");
     assert_eq!(delivered.delivered, 2, "{delivered:?}");
 
     let audit = state.inner.read().await.audit.clone();

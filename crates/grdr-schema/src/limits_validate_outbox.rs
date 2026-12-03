@@ -72,6 +72,24 @@ pub(crate) fn validate_outbox(o: &ServerOutboxLimits) -> Result<(), LimitsError>
             3_650,
         ),
         (
+            "server.outbox.dedup_retention_secs",
+            o.dedup_retention_secs,
+            60,
+            2_592_000,
+        ),
+        (
+            "server.outbox.splunk_ack_timeout_secs",
+            o.splunk_ack_timeout_secs,
+            2,
+            3_600,
+        ),
+        (
+            "server.outbox.splunk_ack_poll_interval_ms",
+            o.splunk_ack_poll_interval_ms,
+            100,
+            60_000,
+        ),
+        (
             "server.outbox.worker_interval_ms",
             o.worker_interval_ms,
             100,
@@ -105,6 +123,12 @@ pub(crate) fn validate_outbox(o: &ServerOutboxLimits) -> Result<(), LimitsError>
         if !(min..=max).contains(&value) {
             return Err(bound(key, &format!("must be in {min}..={max}")));
         }
+    }
+    if o.splunk_ack_poll_interval_ms >= o.splunk_ack_timeout_secs.saturating_mul(1_000) {
+        return Err(bound(
+            "server.outbox.splunk_ack_poll_interval_ms",
+            "must be shorter than splunk_ack_timeout_secs",
+        ));
     }
     if o.claim_lease_ms < o.worker_interval_ms {
         return Err(bound(

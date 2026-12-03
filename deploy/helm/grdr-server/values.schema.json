@@ -106,6 +106,7 @@
     "nameOverride": { "type": "string" },
     "fullnameOverride": { "type": "string" },
     "profile": { "type": "string", "enum": ["embedded", "ha", "distributed"] },
+    "publicUrl": { "type": "string", "pattern": "^(|https://[^/?#@\\s]+/?)$" },
     "replicaCount": { "type": "integer", "minimum": 1 },
     "upgrade": {
       "type": "object",
@@ -355,7 +356,8 @@
       "properties": {
         "bootstrapExistingSecret": { "type": "string" },
         "tlsExistingSecret": { "type": "string" },
-        "privateCAConfigMap": { "type": "string" }
+        "privateCAConfigMap": { "type": "string" },
+        "outboxExistingSecret": { "type": "string" }
       }
     },
     "podDisruptionBudget": {

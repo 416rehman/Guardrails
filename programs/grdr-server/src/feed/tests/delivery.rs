@@ -11,7 +11,7 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 use super::support::*;
-use crate::auth::CONSOLE_TENANT_ID;
+use crate::auth::DEFAULT_TENANT;
 use crate::feed::dispatch::Dispatcher;
 use crate::feed::{EventFeed, FeedSubscription};
 use crate::store::outbox::OutboxWorker;
@@ -38,7 +38,7 @@ async fn new_records_reach_a_webhook_destination_exactly_once() {
         state.persist_store(&guard).expect("persist");
         state.persist_store(&guard).expect("persist again");
     }
-    let summary = worker.drain_once(Some(&state)).await.expect("drain");
+    let summary = worker.drain_once().await.expect("drain");
     assert_eq!(summary.delivered, 1, "one batch for both streams");
 
     let bodies = captured.lock().expect("lock").clone();
@@ -48,21 +48,15 @@ async fn new_records_reach_a_webhook_destination_exactly_once() {
         .filter_map(|e| e["dedup_key"].as_str())
         .collect();
     assert_eq!(keys, BTreeSet::from(["finding:fnd_1:1", "audit:aud_1:1"]));
-    assert_eq!(envelopes[0]["organisation"], CONSOLE_TENANT_ID);
-    assert_eq!(
-        worker
-            .drain_once(Some(&state))
-            .await
-            .expect("drain")
-            .processed,
-        0
-    );
+    assert_eq!(envelopes[0]["organisation"], DEFAULT_TENANT);
+    assert_eq!(worker.drain_once().await.expect("drain").processed, 0);
 }
 
 #[tokio::test]
 async fn history_before_startup_is_not_sent_to_a_new_destination() {
     let (addr, captured) = capture_server().await;
-    let state = AppState::init(StorageBackend::Memory, false).expect("state");
+    let mut state = AppState::init(StorageBackend::Memory, false).expect("state");
+    state.ephemeral_outbox = true;
     state
         .inner
         .write()
@@ -71,7 +65,7 @@ async fn history_before_startup_is_not_sent_to_a_new_destination() {
         .insert(0, finding("fnd_old", FindingSeverity::Critical));
     state.start_event_feed().await.expect("feed");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = resolve_org_id(CONSOLE_TENANT_ID).expect("org");
+    let org = resolve_org_id(DEFAULT_TENANT).expect("org");
     worker
         .register_local_destination(&org, webhook(addr, &[ExportStream::Finding]))
         .expect("register");
@@ -80,14 +74,7 @@ async fn history_before_startup_is_not_sent_to_a_new_destination() {
         guard.audit.insert(0, audit("aud_1"));
         state.persist_store(&guard).expect("persist");
     }
-    assert_eq!(
-        worker
-            .drain_once(Some(&state))
-            .await
-            .expect("drain")
-            .processed,
-        0
-    );
+    assert_eq!(worker.drain_once().await.expect("drain").processed, 0);
     assert!(captured.lock().expect("lock").is_empty());
 }
 
@@ -138,14 +125,7 @@ async fn severity_floor_and_stream_choice_filter_what_a_destination_gets() {
         guard.audit.insert(0, audit("aud_1"));
         state.persist_store(&guard).expect("persist");
     }
-    assert_eq!(
-        worker
-            .drain_once(Some(&state))
-            .await
-            .expect("drain")
-            .processed,
-        0
-    );
+    assert_eq!(worker.drain_once().await.expect("drain").processed, 0);
     assert!(captured.lock().expect("lock").is_empty());
 }
 
@@ -164,14 +144,7 @@ async fn findings_and_ask_escalations_become_chat_alerts_with_console_links() {
         guard.approvals.insert(0, pending_approval("apr_1"));
         state.persist_store(&guard).expect("persist");
     }
-    assert_eq!(
-        worker
-            .drain_once(Some(&state))
-            .await
-            .expect("drain")
-            .delivered,
-        2
-    );
+    assert_eq!(worker.drain_once().await.expect("drain").delivered, 2);
     let bodies = captured.lock().expect("lock").join("\n");
     assert!(bodies.contains("Credential read") && bodies.contains("Delete build output"));
     assert!(bodies.contains("https://console.example.test/findings/fnd_1"));
@@ -199,14 +172,7 @@ async fn quiet_hours_hold_chat_alerts_without_dropping_them() {
             .insert(0, finding("fnd_1", FindingSeverity::High));
         state.persist_store(&guard).expect("persist");
     }
-    assert_eq!(
-        worker
-            .drain_once(Some(&state))
-            .await
-            .expect("drain")
-            .deferred,
-        1
-    );
+    assert_eq!(worker.drain_once().await.expect("drain").deferred, 1);
     assert!(captured.lock().expect("lock").is_empty());
     assert_eq!(worker.snapshot_destination(&org, "chat").queued_count, 1);
 }
@@ -236,15 +202,9 @@ async fn a_record_the_outbox_refused_stays_unsent_and_goes_out_when_room_returns
         .expect("rows");
     assert_eq!(waiting.len(), 1, "the refused record is not marked sent");
 
-    worker
-        .drain_once(Some(&state))
-        .await
-        .expect("drain the filler");
+    worker.drain_once().await.expect("drain the filler");
     state.feed.flush(&state).await;
-    worker
-        .drain_once(Some(&state))
-        .await
-        .expect("drain the record");
+    worker.drain_once().await.expect("drain the record");
     let bodies = captured.lock().expect("lock").join("\n");
     assert!(bodies.contains("finding:fnd_1:1"), "{bodies}");
     let cursor = worker.store.feed_cursor(&org, "siem").expect("cursor");
@@ -302,9 +262,10 @@ async fn a_destination_too_far_behind_loses_its_oldest_records_and_a_gap_is_rais
 
 #[test]
 fn a_sink_that_cannot_carry_a_stream_is_rejected_at_registration() {
-    let state = AppState::init(StorageBackend::Memory, false).expect("state");
+    let mut state = AppState::init(StorageBackend::Memory, false).expect("state");
+    state.ephemeral_outbox = true;
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = resolve_org_id(CONSOLE_TENANT_ID).expect("org");
+    let org = resolve_org_id(DEFAULT_TENANT).expect("org");
     let addr: std::net::SocketAddr = "127.0.0.1:9".parse().expect("addr");
     let bulk = destination(
         "bulk",
@@ -339,6 +300,7 @@ fn a_sink_that_cannot_carry_a_stream_is_rejected_at_registration() {
                 store: "env".to_owned(),
             },
             index: "main".to_owned(),
+            use_ack: false,
         },
         FeedSubscription {
             streams: BTreeSet::from([ExportStream::Decision]),

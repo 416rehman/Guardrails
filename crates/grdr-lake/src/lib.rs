@@ -6,6 +6,7 @@
 mod compaction;
 mod crypto;
 mod erasure;
+mod export_scan;
 mod fence;
 mod flush;
 mod fuse_filter;
@@ -24,6 +25,7 @@ mod segment_split;
 mod store;
 mod thrift_compact;
 
+pub use export_scan::{ExportScanCursor, ExportScanPage, ExportScanRange};
 pub use rebuild::LakeRebuildResult;
 pub use store::LakeStore;
 
@@ -77,6 +79,87 @@ mod tests {
                 value: "vault.example.test".into(),
             }],
         }
+    }
+
+    #[test]
+    fn scan_export_range_pages_committed_metadata_in_sequence_order() {
+        let store =
+            LakeStore::open_in_memory(MemoryBlobStore::default(), AeadKey::generate().unwrap())
+                .unwrap();
+        let ctx = SingleCtx::new(OrgId::new("org-lake-export").unwrap());
+        let other = SingleCtx::new(OrgId::new("org-other-export").unwrap());
+        let fence = FencingToken::new(1);
+        let now = 1_700_000_000_000i64;
+        let mut records = Vec::new();
+        for (id, dev, seq, time) in [
+            ("four", "dev-a", 4, now),
+            ("one", "dev-b", 1, now),
+            ("two", "dev-a", 1, now),
+            ("old", "dev-a", 2, now - 500),
+            ("three", "dev-a", 3, now),
+        ] {
+            records.push(LakeRecord {
+                device_id: dev.into(),
+                seq,
+                ..test_record(id, "session", time, now)
+            });
+        }
+        store
+            .append(
+                &ctx,
+                fence,
+                &LakeBatch {
+                    partition: 0,
+                    bus_offset: 1,
+                    lane: "evidence".into(),
+                    records,
+                    archive_bytes: Vec::new(),
+                },
+            )
+            .unwrap();
+        let mut range = ExportScanRange {
+            sequences: 1..=3,
+            observed_time_ms: now..=now,
+            retention_class: None,
+            after: None,
+            page_size: std::num::NonZeroUsize::new(2).unwrap(),
+        };
+        assert!(
+            store
+                .scan_export_range(&ctx, &range)
+                .unwrap()
+                .records
+                .is_empty()
+        );
+        store.flush(&ctx, fence, now, now).unwrap();
+        assert!(
+            store
+                .scan_export_range(&other, &range)
+                .unwrap()
+                .records
+                .is_empty()
+        );
+        let first = store.scan_export_range(&ctx, &range).unwrap();
+        assert_eq!(
+            first
+                .records
+                .iter()
+                .map(|r| r.event_id.as_str())
+                .collect::<Vec<_>>(),
+            ["two", "one"]
+        );
+        assert!(first.records.iter().all(|r| r.content_fields.is_empty()));
+        range.after = first.next;
+        let second = store.scan_export_range(&ctx, &range).unwrap();
+        assert_eq!(
+            second
+                .records
+                .iter()
+                .map(|r| r.event_id.as_str())
+                .collect::<Vec<_>>(),
+            ["three"]
+        );
+        assert!(second.next.is_none());
     }
 
     #[test]

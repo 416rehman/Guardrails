@@ -4,6 +4,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
+use axum::Extension;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::Request;
@@ -25,12 +26,14 @@ use grdr_proto::api::overview::{
 };
 use grdr_proto::common::CollectionKind;
 
+use crate::console_launch::LocalSessionDeadline;
 use crate::exports::{build_audit_jsonl, build_ocsf_events};
 use crate::rpc::{revision_for, run_rpc, run_rpc_ctx};
 use crate::store::AppState;
 
 pub async fn get_health(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    let outbox_mode = state.outbox_mode().status();
+    let mut response = run_rpc(
         "/grdr.api.overview.v1alpha1.OverviewService/GetHealth",
         state,
         request,
@@ -44,7 +47,12 @@ pub async fn get_health(State(state): State<AppState>, request: Request<Body>) -
             Ok((health_to_proto(&health), None))
         },
     )
-    .await
+    .await;
+    response.headers_mut().insert(
+        "grdr-outbox-mode",
+        axum::http::HeaderValue::from_static(outbox_mode),
+    );
+    response
 }
 
 pub async fn get_overview(State(state): State<AppState>, request: Request<Body>) -> Response {
@@ -147,6 +155,7 @@ pub async fn issue_live_ticket(State(state): State<AppState>, request: Request<B
 
 pub async fn live_stream(
     State(state): State<AppState>,
+    deadline: Option<Extension<LocalSessionDeadline>>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let rx = state.live_tx.subscribe();
     let stream = BroadcastStream::new(rx).filter_map(|msg| match msg {
@@ -158,6 +167,12 @@ pub async fn live_stream(
                 .map(|json| Ok(Event::default().event(topic).data(json)))
         }
         Err(_) => None,
+    });
+    let stream = futures_util::StreamExt::take_until(stream, async move {
+        match deadline {
+            Some(Extension(deadline)) => tokio::time::sleep_until(deadline.0.into()).await,
+            None => std::future::pending().await,
+        }
     });
     Sse::new(stream).keep_alive(
         KeepAlive::new()

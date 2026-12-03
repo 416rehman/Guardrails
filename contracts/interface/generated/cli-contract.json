@@ -554,6 +554,38 @@
       "read_verbs": []
     },
     {
+      "name": "verify-artefact",
+      "kind": "top-level",
+      "verbs": [],
+      "desc": "Verify one release artefact offline against a Sigstore bundle and pinned trusted root",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": true,
+      "effect": "read",
+      "read_verbs": []
+    },
+    {
+      "name": "update",
+      "kind": "noun",
+      "verbs": [
+        "import"
+      ],
+      "desc": "Import verified update bundles, exports, or mirrors from removable media",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": []
+    },
+    {
       "name": "sessions",
       "kind": "noun",
       "verbs": [

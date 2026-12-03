@@ -235,7 +235,8 @@ mod tests {
 
     #[test]
     fn a_new_destination_starts_at_the_end_and_pruning_keeps_what_is_still_wanted() {
-        let store = OutboxStore::open_for_backend(&StorageBackend::Memory).expect("store");
+        let (_, store) = super::super::bootstrap::open_journal_and_store(&StorageBackend::Memory)
+            .expect("store");
         let org = OrgId::new("org_a").expect("org");
         store
             .append_feed_rows(&org, &[row("a"), row("b"), row("c")])

@@ -3,7 +3,6 @@
 
 //! Zero-dep reader for `contracts/interface/brand/brand.toml` in `grdr-acp`.
 
-use std::path::PathBuf;
 use std::sync::OnceLock;
 
 const EMBEDDED_BRAND_TOML: &str = include_str!("../../../contracts/interface/brand/brand.toml");
@@ -58,34 +57,6 @@ impl AcpBrandConfig {
             }
         }
         cfg
-    }
-
-    pub(crate) fn protected_state_dir(&self) -> PathBuf {
-        #[cfg(windows)]
-        {
-            if let Some(pd) = std::env::var_os("ProgramData")
-                && let Some(text) = pd.to_str()
-                && !text.trim().is_empty()
-            {
-                return PathBuf::from(text)
-                    .join(&self.windows_data_dir)
-                    .join("state");
-            }
-            PathBuf::from("C:\\ProgramData")
-                .join(&self.windows_data_dir)
-                .join("state")
-        }
-        #[cfg(target_os = "macos")]
-        {
-            PathBuf::from(format!(
-                "/Library/Application Support/{}/state",
-                self.namespace
-            ))
-        }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            PathBuf::from(format!("/var/lib/{}/state", self.namespace))
-        }
     }
 
     #[cfg(windows)]

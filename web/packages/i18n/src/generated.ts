@@ -99,6 +99,11 @@ export const ICON_REGISTRY = {
   "nav.operator_orgs": { lucide: "building", mirror: false },
   "nav.operator_keys": { lucide: "key-round", mirror: false },
   "nav.operator_backups": { lucide: "hard-drive", mirror: false },
+  "provenance.unverified": { lucide: "circle-question-mark", mirror: false },
+  "provenance.claimed": { lucide: "quote", mirror: false },
+  "provenance.observed": { lucide: "radar", mirror: false },
+  "provenance.mediated": { lucide: "shield-check", mirror: false },
+  "provenance.reconciled": { lucide: "git-merge", mirror: false },
 } as const;
 
 export const HARNESS_CATALOG_ICONS = [
@@ -218,6 +223,11 @@ export const PRESENTATION_REGISTRY = [
   { enumName: "ApprovalGrade", value: "G1", labelKey: "approval.grade.g1", descriptionKey: null, iconKey: "verdict.step_up", tone: "warning" },
   { enumName: "ApprovalGrade", value: "G2", labelKey: "approval.grade.g2", descriptionKey: null, iconKey: "status.users", tone: "warning" },
   { enumName: "ApprovalGrade", value: "G3", labelKey: "approval.grade.g3", descriptionKey: null, iconKey: "security.lock", tone: "danger" },
+  { enumName: "ProvenanceSource", value: "unverified", labelKey: "common.provenance.unverified", descriptionKey: null, iconKey: "provenance.unverified", tone: "neutral" },
+  { enumName: "ProvenanceSource", value: "claimed", labelKey: "common.provenance.claimed", descriptionKey: null, iconKey: "provenance.claimed", tone: "warning" },
+  { enumName: "ProvenanceSource", value: "observed", labelKey: "common.provenance.observed", descriptionKey: null, iconKey: "provenance.observed", tone: "success" },
+  { enumName: "ProvenanceSource", value: "mediated", labelKey: "common.provenance.mediated", descriptionKey: null, iconKey: "provenance.mediated", tone: "success" },
+  { enumName: "ProvenanceSource", value: "reconciled", labelKey: "common.provenance.reconciled", descriptionKey: null, iconKey: "provenance.reconciled", tone: "success" },
 ] as const;
 
 export const INTERFACE_ROUTES = [
@@ -375,6 +385,11 @@ export const MESSAGES = {
   "common.mode.protected": "Protected",
   "common.mode.user": "User mode",
   "common.profile.label": "Protection profile",
+  "common.provenance.claimed": "Claimed only",
+  "common.provenance.mediated": "Mediated boundary",
+  "common.provenance.observed": "Observed OS",
+  "common.provenance.reconciled": "Reconciled",
+  "common.provenance.unverified": "Unverified",
   "common.state.not_applicable": "Not applicable",
   "common.state.not_checked": "Not checked",
   "common.state.not_reported": "Not reported",

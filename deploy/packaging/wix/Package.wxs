@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-FileCopyrightText: The Guardrails ADR Authors -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <Package
@@ -30,10 +32,8 @@
     </StandardDirectory>
 
     <StandardDirectory Id="CommonAppDataFolder">
-      <Directory Id="DataDirRoot" Name="Guardrails">
-        <Directory Id="DataDir" Name="data">
-          <Directory Id="StateDir" Name="state" />
-        </Directory>
+      <Directory Id="DataDir" Name="$(var.WindowsDataDir)">
+        <Directory Id="StateDir" Name="state" />
       </Directory>
     </StandardDirectory>
 
@@ -46,22 +46,12 @@
         </CreateFolder>
       </Component>
 
-      <Component Id="DataRootSecurity" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475609" Directory="DataDirRoot">
-        <CreateFolder>
-          <Permission User="SYSTEM" GenericAll="yes" />
-          <Permission User="Administrators" GenericAll="yes" />
-          <util:PermissionEx Domain="NT SERVICE" User="$(var.DaemonServiceName)" GenericAll="yes" />
-        </CreateFolder>
-      </Component>
-
       <Component Id="DataDirSecurity" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475600" Directory="DataDir">
         <CreateFolder>
           <Permission User="SYSTEM" GenericAll="yes" />
           <Permission User="Administrators" GenericAll="yes" />
           <util:PermissionEx Domain="NT SERVICE" User="$(var.DaemonServiceName)" GenericAll="yes" />
           <util:PermissionEx Domain="NT SERVICE" User="grdr-engine"
-            Read="yes" ReadAttributes="yes" ReadExtendedAttributes="yes" ReadPermission="yes" Synchronize="yes" />
-          <util:PermissionEx Domain="NT SERVICE" User="grdr-uplink"
             Read="yes" ReadAttributes="yes" ReadExtendedAttributes="yes" ReadPermission="yes" Synchronize="yes" />
         </CreateFolder>
         <RegistryKey Root="HKLM" Key="SOFTWARE\GuardrailsADR">
@@ -76,8 +66,6 @@
           <Permission User="Administrators" GenericAll="yes" />
           <util:PermissionEx Domain="NT SERVICE" User="$(var.DaemonServiceName)" GenericAll="yes" />
           <util:PermissionEx Domain="NT SERVICE" User="grdr-engine"
-            Read="yes" ReadAttributes="yes" ReadExtendedAttributes="yes" ReadPermission="yes" Synchronize="yes" />
-          <util:PermissionEx Domain="NT SERVICE" User="grdr-uplink"
             Read="yes" ReadAttributes="yes" ReadExtendedAttributes="yes" ReadPermission="yes" Synchronize="yes" />
         </CreateFolder>
       </Component>
@@ -141,26 +129,6 @@
 
       <Component Id="CoreUplink" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475603">
         <File Id="GrdrUplinkExe" Source="$(var.BinDir)\grdr-uplink.exe" KeyPath="yes" />
-        <ServiceInstall
-          Id="GrdrUplinkSvc"
-          Name="grdr-uplink"
-          DisplayName="Guardrails ADR Fleet Uplink"
-          Description="Isolated fleet uplink and bundle sync worker."
-          Type="ownProcess"
-          Start="demand"
-          Account="NT SERVICE\grdr-uplink"
-          Arguments="daemon-worker"
-          ErrorControl="normal">
-          <util:PermissionEx User="SYSTEM" GenericAll="yes" />
-          <util:PermissionEx User="Administrators" GenericAll="yes" />
-          <util:PermissionEx Domain="NT SERVICE" User="$(var.DaemonServiceName)" GenericAll="yes" />
-        </ServiceInstall>
-        <ServiceControl
-          Id="GrdrUplinkCtrl"
-          Name="grdr-uplink"
-          Stop="both"
-          Remove="uninstall"
-          Wait="yes" />
       </Component>
 
       <Component Id="CoreCliAndHook" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475604">

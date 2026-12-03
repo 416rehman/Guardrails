@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use grdr_crypto::sha256_hex;
 use grdr_export::codecs::StreamExportEnvelope;
-use grdr_export::redaction::{RedactionPolicy, redact_untrusted_text};
 use grdr_integrations::grc::GrcPushEnvelope;
 use grdr_integrations::mailer::{MailMessage, SmtpSmartHostConfig};
 use grdr_integrations::manifest::SecretRef;
@@ -14,8 +13,8 @@ use grdr_integrations::notifications::{
     QuietHoursPolicy,
 };
 use grdr_integrations::outbox::{CircuitState, ExportStream, OutboxLimits, OutboxQueue};
-use grdr_jobs::SqliteJobJournal;
 use grdr_model::CodedError;
+use grdr_model::error::CODE_POLICY_DENIED;
 use grdr_ports::{JobPort, JobRecord, JobState, OrgId, SingleCtx};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -23,7 +22,6 @@ use serde_json::json;
 
 use super::tuning::tuning;
 use crate::feed::{FEED_STREAMS, FeedSubscription};
-use crate::store::AppState;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -32,6 +30,8 @@ pub enum OutboxSinkKind {
     SplunkHec {
         secret_ref: SecretRef,
         index: String,
+        #[serde(default, alias = "useACK")]
+        use_ack: bool,
     },
     OtlpHttpJson,
     OtlpHttpProtobuf,
@@ -182,6 +182,8 @@ pub struct StoredJobEnvelope {
     pub route_fingerprint: String,
     pub dispatch: OutboxDispatchPayload,
     pub attempt_count: u32,
+    #[serde(default)]
+    pub ack: Option<super::deliver::PendingAck>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,8 +228,54 @@ pub struct DestinationRuntimeSnapshot {
     pub circuit_state: CircuitState,
     pub queued_count: usize,
     pub delivered_count: u64,
+    pub last_delivery_at: Option<Timestamp>,
     pub dead_letter_count: usize,
     pub last_error: Option<String>,
+}
+
+impl OutboxDispatchPayload {
+    pub fn check_organisation(&self, org: &OrgId) -> Result<(), CodedError> {
+        let matches = match self {
+            Self::GrcEnvelope(env) => env.organization_id == org.as_str(),
+            Self::ExportEnvelopes { envelopes } => {
+                envelopes.iter().all(|env| env.organisation == org.as_str())
+            }
+            _ => true,
+        };
+        if !matches {
+            return Err(CodedError::new(
+                CODE_POLICY_DENIED,
+                "The delivery contains a record from another organisation.",
+                "Queue records within their own organisation.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn revisions(&self) -> Vec<grdr_rel_postgres::OutboxRecordRevision> {
+        match self {
+            Self::ExportEnvelopes { envelopes } => {
+                let mut latest = BTreeMap::new();
+                for env in envelopes {
+                    let revision = latest
+                        .entry((&env.stream, &env.record_id))
+                        .or_insert(env.revision);
+                    *revision = (*revision).max(env.revision);
+                }
+                latest
+                    .into_iter()
+                    .map(|((stream, record_id), revision)| {
+                        grdr_rel_postgres::OutboxRecordRevision {
+                            stream: stream.clone(),
+                            record_id: record_id.clone(),
+                            revision,
+                        }
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
 }
 
 #[must_use]
@@ -241,56 +289,10 @@ pub fn empty_snapshot(dest_id: &str) -> DestinationRuntimeSnapshot {
         },
         queued_count: 0,
         delivered_count: 0,
+        last_delivery_at: None,
         dead_letter_count: 0,
         last_error: None,
     }
-}
-
-pub async fn sync_connector_records(
-    state: &AppState,
-    snapshots: &BTreeMap<(OrgId, String), DestinationRuntimeSnapshot>,
-    scope_org: Option<&OrgId>,
-    now: Timestamp,
-) {
-    let mut store_guard = state.inner.write().await;
-    let Some(ref mut comp) = store_guard.surfaces.compliance else {
-        return;
-    };
-    for ((snap_org, dest_id), snap) in snapshots {
-        if scope_org.is_some_and(|org| org != snap_org) {
-            continue;
-        }
-        let Some(conn) = comp.connectors.iter_mut().find(|c| c.id == *dest_id) else {
-            continue;
-        };
-        conn.queued_items = u32::try_from(snap.queued_count).unwrap_or(u32::MAX);
-        conn.delivered_items = u32::try_from(snap.delivered_count).unwrap_or(u32::MAX);
-        conn.circuit_state = match snap.circuit_state {
-            CircuitState::Closed { .. } => "closed".to_owned(),
-            CircuitState::Open { .. } => "open".to_owned(),
-            CircuitState::HalfOpen { .. } => "half_open".to_owned(),
-        };
-        if snap.delivered_count > 0 {
-            conn.last_delivery_at = Some(now.to_string());
-        }
-        if let Some(ref err) = snap.last_error {
-            conn.summary = redact_untrusted_text(err, RedactionPolicy::StrictP8);
-        }
-    }
-}
-
-pub fn collect_touched_snapshots(
-    worker: &crate::store::surfaces_exports::outbox::OutboxWorker,
-    keys: &BTreeSet<(OrgId, String)>,
-) -> BTreeMap<(OrgId, String), DestinationRuntimeSnapshot> {
-    let mut out = BTreeMap::new();
-    for (org_id, dest_id) in keys {
-        out.insert(
-            (org_id.clone(), dest_id.clone()),
-            worker.snapshot_destination(org_id, dest_id),
-        );
-    }
-    out
 }
 
 pub fn ensure_dest_queue<'a>(
@@ -312,7 +314,7 @@ pub fn ensure_dest_queue_with_limits<'a>(
 }
 
 pub fn journal_complete_delivery(
-    journal: &SqliteJobJournal,
+    journal: &dyn JobPort,
     ctx: &SingleCtx,
     claimed: Option<&JobRecord>,
     attempt: u32,
@@ -339,7 +341,7 @@ pub fn journal_complete_delivery(
 }
 
 pub fn journal_fail_delivery(
-    journal: &SqliteJobJournal,
+    journal: &dyn JobPort,
     ctx: &SingleCtx,
     claimed: Option<&JobRecord>,
     code: &str,

@@ -18,6 +18,9 @@ pub struct EmbeddedLimits {
     pub connect_timeout_ms: u64,
     pub read_timeout_ms: u64,
     pub command_hold_max_ms: u64,
+    pub enrolment_record_max_bytes: u64,
+    pub enrolment_credential_max_bytes: u64,
+    pub enrolment_audit_scan_max_bytes: u64,
     pub shim_hang_max_ms: u64,
     pub watchdog_margin_ms: u64,
     pub spool_cap_bytes: u64,
@@ -76,6 +79,7 @@ pub struct EmbeddedLimits {
     pub dialog_long_max_chars: u64,
     pub dialog_reference_chars: u64,
     pub once_grant_ttl_s: u64,
+    pub lineage_query_timeout_ms: u64,
 }
 
 static CACHED_LIMITS: OnceLock<Result<EmbeddedLimits, String>> = OnceLock::new();
@@ -118,6 +122,9 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         connect_timeout_ms: cfg.endpoint.ipc.connect_timeout_ms,
         read_timeout_ms: cfg.endpoint.ipc.read_timeout_ms,
         command_hold_max_ms: cfg.endpoint.ipc.command_hold_max_ms,
+        enrolment_record_max_bytes: cfg.endpoint.enrolment.record_max_bytes,
+        enrolment_credential_max_bytes: cfg.endpoint.enrolment.credential_file_max_bytes,
+        enrolment_audit_scan_max_bytes: cfg.endpoint.enrolment.audit_scan_max_bytes,
         shim_hang_max_ms: u64::from(cfg.endpoint.latency_ms.shim_hang_max),
         watchdog_margin_ms: u64::from(cfg.endpoint.latency_ms.watchdog_margin),
         spool_cap_bytes: u64::from(cfg.endpoint.disk_mb.spool_cap).saturating_mul(MIB_U64),
@@ -177,6 +184,7 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         dialog_long_max_chars: cfg.endpoint.prompts.dialog_long_max_chars,
         dialog_reference_chars: cfg.endpoint.prompts.dialog_reference_chars,
         once_grant_ttl_s: cfg.endpoint.prompts.once_grant_ttl_s,
+        lineage_query_timeout_ms: cfg.cli.lineage_query_timeout_ms,
     })
 }
 
@@ -192,6 +200,10 @@ mod tests {
         assert_eq!(
             limits.watchdog_margin_ms,
             u64::from(contract.endpoint.latency_ms.watchdog_margin)
+        );
+        assert_eq!(
+            limits.lineage_query_timeout_ms,
+            contract.cli.lineage_query_timeout_ms
         );
     }
 }

@@ -4,7 +4,9 @@
 use std::fs;
 
 use crate::egress::NetworkMode;
-use crate::enrol::{DeviceLifecycleState, JoinOptions, execute_join};
+use grdr_model::enrolment::DeviceLifecycleState;
+
+use crate::enrol::{JoinOptions, execute_join};
 
 #[test]
 fn join_keeps_the_person_a_voucher_was_issued_for() {

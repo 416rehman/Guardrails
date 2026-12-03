@@ -24,13 +24,21 @@ use crate::sensor_health::SensorReport;
 use crate::supervisor::{RestartSpec, SupervisedChild};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecisionOrigin {
+    Interactive,
+    BuiltInSensor,
+    ExternalSensor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DaemonLifecycle {
     Healthy,
     Degraded,
 }
 
-/// Whether this device was given a fleet server to check in with. Unlike [`UplinkState`], it never
-/// changes while the daemon runs, so a failing check-in cannot make an enrolled device look local.
+/// Whether the enrolment record gives this device a fleet server to check in with. Unlike
+/// [`UplinkState`], it changes only when the record does, so a failing check-in cannot make an
+/// enrolled device look local.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FleetEnrollment {
     Unenrolled,
@@ -83,6 +91,8 @@ pub struct DaemonData {
     pub trusted_keys: Vec<TrustedKeyInfo>,
     /// The keys of `--pinned-key`; a check-in reply never changes them.
     pub operator_pinned_keys: Vec<TrustedKeyInfo>,
+    /// Pins read from the enrolment record on each start, kept out of the snapshot.
+    pub fleet_pinned_keys: Vec<TrustedKeyInfo>,
     pub kill_switch: KillSwitchState,
     pub last_checkin_server_s: Option<i64>,
     pub last_refusal: Option<CheckinRefusal>,

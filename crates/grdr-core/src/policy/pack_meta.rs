@@ -6,15 +6,13 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use grdr_crypto::sha256_hex;
-
 use super::PolicyError;
 use super::essentials_cedar::{PackTomlMeta, compile_cedar_pack_from_sources};
 use crate::analyze::pack_io::{
     collect_signed_pack_digests, ensure_real_dir, essentials_max_bytes, pack_list_max_bytes,
     read_bounded_regular_bytes, read_bounded_regular_text, safe_pack_child_path,
 };
-use crate::detect::pack_sig::verify_pack_signature_json;
+use crate::detect::pack_sig::{verify_pack_file, verify_pack_signature_json};
 
 const MAX_PACK_TOML_BYTES: u64 = 65_536;
 const MAX_CEDAR_SIG_BYTES: u64 = 1_048_576;
@@ -223,13 +221,8 @@ fn load_signed_cedar_pack_with_trust_roots(
             .map_err(|d| pack_io_err("pack.manifest", d))?;
         let bytes = read_bounded_regular_bytes(&full, max_bytes)
             .map_err(|d| pack_io_err("pack.manifest", d))?;
-        let actual_len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        if actual_len != *expected_len || sha256_hex(&bytes) != *expected_sha {
-            return Err(pack_io_err(
-                "pack.manifest",
-                format!("signed file digest or length mismatch for `{rel_path}`"),
-            ));
-        }
+        verify_pack_file(rel_path, &bytes, expected_sha, *expected_len)
+            .map_err(|e| pack_io_err("pack.manifest", e.to_string()))?;
         if rel_path == "pack.toml" {
             let text = String::from_utf8(bytes)
                 .map_err(|_| pack_io_err("pack.toml", "pack.toml is not valid UTF-8".into()))?;

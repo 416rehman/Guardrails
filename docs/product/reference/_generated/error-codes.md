@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (505 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (512 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -46,6 +46,9 @@ Generated automatically from `contracts/codes/registry.toml` (505 registered cod
 | `GRDR-AIRGAP-0002` | `grdr` | `programs/grdr/src/airgap.rs` |
 | `GRDR-AIRGAP-0003` | `grdr` | `programs/grdr/src/airgap_bundle.rs` |
 | `GRDR-AIRGAP-0004` | `grdr` | `programs/grdr/src/airgap_bundle.rs` |
+| `GRDR-AIRGAP-0005` | `grdr` | `programs/grdr/src/airgap.rs` |
+| `GRDR-AIRGAP-0006` | `grdr` | `programs/grdr/src/airgap_limits.rs` |
+| `GRDR-AIRGAP-0007` | `grdr` | `programs/grdr/src/airgap_state.rs` |
 | `GRDR-ANALYZE-0001` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
 | `GRDR-ANALYZE-0002` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
 | `GRDR-ANALYZE-0003` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
@@ -75,6 +78,9 @@ Generated automatically from `contracts/codes/registry.toml` (505 registered cod
 | `GRDR-AUDIT-0008` | `grdr-core` | `crates/grdr-core/src/audit/mod.rs` |
 | `GRDR-AUDIT-0009` | `grdr-core` | `crates/grdr-core/src/audit/mod.rs` |
 | `GRDR-AUDIT-0010` | `grdr-core` | `crates/grdr-core/src/audit/mod.rs` |
+| `GRDR-AUTH-0001` | `grdr-server` | `programs/grdr-server/src/console_launch.rs` |
+| `GRDR-AUTH-0002` | `grdr-server` | `programs/grdr-server/src/main.rs` |
+| `GRDR-AUTH-0003` | `grdr-server` | `programs/grdr-server/src/step_up.rs` |
 | `GRDR-AUTH-0403` | `grdr-server` | `programs/grdr-server/src/rpc/mod.rs` |
 | `GRDR-BLOB-0001` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-BLOB-0002` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
@@ -390,6 +396,7 @@ Generated automatically from `contracts/codes/registry.toml` (505 registered cod
 | `GRDR-RUN-0003` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-RUN-0004` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-RUN-0005` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
+| `GRDR-RUN-0006` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-SAAS-0001` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
 | `GRDR-SAAS-0002` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
 | `GRDR-SAAS-0003` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |

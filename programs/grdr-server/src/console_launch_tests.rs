@@ -1,0 +1,386 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use axum::body::Body;
+use axum::response::Response;
+use serde_json::{Value, json};
+use tower::ServiceExt as _;
+
+use super::*;
+use crate::auth::ServerSecurityConfig;
+use crate::routes::{self, CONSOLE_OVERVIEW_PATH};
+use crate::store::{AppState, StorageBackend};
+
+const HOST: &str = "127.0.0.1:18920";
+const ORIGIN: &str = "http://127.0.0.1:18920";
+const PRIVACY: &str = "/grdr.api.tenancy.v1alpha1.UserService/UpdatePrivacyConfig";
+const OPERATOR_STATE: &str = "/grdr.api.operator.v1alpha1.OperatorService/GetOperatorState";
+
+fn local_request(method: Method, path: &str) -> axum::http::request::Builder {
+    let mut request = Request::builder()
+        .method(method.clone())
+        .uri(path)
+        .extension(ConnectInfo(
+            "127.0.0.1:50000".parse::<SocketAddr>().unwrap(),
+        ))
+        .header(header::HOST, HOST)
+        .header(FETCH_SITE, "same-origin");
+    if method == Method::POST {
+        request = request.header(header::ORIGIN, ORIGIN);
+    }
+    request
+}
+
+async fn send(
+    app: &Router,
+    request: axum::http::request::Builder,
+    body: impl Into<Body>,
+) -> Response {
+    app.clone()
+        .oneshot(request.body(body.into()).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn error_detail(response: Response) -> Value {
+    let body = to_bytes(response.into_body(), 32_768).await.unwrap();
+    let json: Value = serde_json::from_slice(&body).unwrap();
+    json["details"][1]["debug"].clone()
+}
+
+#[tokio::test]
+async fn only_the_console_origin_can_exchange_and_use_the_link() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let (launch, code) =
+        ConsoleLaunch::new(HOST.parse().unwrap(), &state.limits.server.rest, None).unwrap();
+    let link = launch.link(&code);
+    assert_eq!(
+        link.split_once('#').map(|(url, _)| url),
+        Some(format!("{ORIGIN}{LAUNCH_PATH}").as_str())
+    );
+    let security = ServerSecurityConfig {
+        api_token: Some("console-token".into()),
+        operator_token: Some("operator-token".into()),
+        console_launch: Some(Arc::new(launch)),
+        ..Default::default()
+    };
+    let app = routes::build_console_router_with_security(state.clone(), None, security.clone());
+    let operator = routes::build_operator_router_with_security(state, None, security);
+    let overview = format!("{CONSOLE_OVERVIEW_PATH}?encoding=json");
+    let html = send(&app, local_request(Method::GET, LAUNCH_PATH), Body::empty()).await;
+    assert_eq!(html.status(), StatusCode::OK);
+    assert_eq!(html.headers()[header::CACHE_CONTROL], "no-store");
+    assert!(
+        !to_bytes(html.into_body(), 32_768)
+            .await
+            .unwrap()
+            .windows(TOKEN_LENGTH)
+            .any(|window| window == code.as_bytes())
+    );
+
+    let unredeemed = send(
+        &app,
+        local_request(Method::GET, &overview)
+            .header(header::AUTHORIZATION, format!("Bearer {}", code.as_str())),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(unredeemed.status(), StatusCode::UNAUTHORIZED);
+
+    for (header, value) in [
+        (header::ORIGIN.as_str(), "http://localhost:5173"),
+        ("host", "alias.invalid"),
+        (FETCH_SITE, "same-site"),
+    ] {
+        let mut request = local_request(Method::POST, LAUNCH_PATH);
+        request.headers_mut().unwrap().insert(
+            axum::http::HeaderName::from_static(header),
+            HeaderValue::from_static(value),
+        );
+        let response = send(&app, request, code.to_string()).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(!response.headers().contains_key(header::SET_COOKIE));
+    }
+    let nonlocal = send(
+        &app,
+        local_request(Method::POST, LAUNCH_PATH).extension(ConnectInfo(
+            "192.0.2.9:50000".parse::<SocketAddr>().unwrap(),
+        )),
+        code.to_string(),
+    )
+    .await;
+    assert_eq!(nonlocal.status(), StatusCode::FORBIDDEN);
+    let no_listener = send(
+        &operator,
+        local_request(Method::POST, LAUNCH_PATH),
+        code.to_string(),
+    )
+    .await;
+    assert_eq!(no_listener.status(), StatusCode::NOT_FOUND);
+
+    let (first, second) = tokio::join!(
+        send(
+            &app,
+            local_request(Method::POST, LAUNCH_PATH),
+            code.to_string()
+        ),
+        send(
+            &app,
+            local_request(Method::POST, LAUNCH_PATH),
+            code.to_string()
+        ),
+    );
+    let (success, replay) = if first.status() == StatusCode::OK {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!(success.status(), StatusCode::OK);
+    assert_eq!(replay.status(), StatusCode::UNAUTHORIZED);
+    assert!(!success.headers().contains_key(header::SET_COOKIE));
+    assert_eq!(success.headers()[header::CACHE_CONTROL], "no-store");
+    let issued: Value =
+        serde_json::from_slice(&to_bytes(success.into_body(), 4096).await.unwrap()).unwrap();
+    let session = issued["session"].as_str().unwrap();
+    assert_ne!(session, code.as_str());
+    let bearer = format!("Bearer {session}");
+
+    let data = send(
+        &app,
+        local_request(Method::GET, &overview).header(header::AUTHORIZATION, &bearer),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(data.status(), StatusCode::OK);
+    assert_eq!(data.headers()[header::CACHE_CONTROL], "no-store");
+    let mut wrong_origin =
+        local_request(Method::GET, &overview).header(header::AUTHORIZATION, &bearer);
+    wrong_origin
+        .headers_mut()
+        .unwrap()
+        .insert(FETCH_SITE, HeaderValue::from_static("same-site"));
+    assert_eq!(
+        send(&app, wrong_origin, Body::empty()).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let duplicate = send(
+        &app,
+        local_request(Method::GET, &overview)
+            .header(header::AUTHORIZATION, &bearer)
+            .header(header::AUTHORIZATION, "Bearer something-else"),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(duplicate.status(), StatusCode::UNAUTHORIZED);
+    let denied = send(
+        &operator,
+        local_request(Method::GET, OPERATOR_STATE).header(header::AUTHORIZATION, &bearer),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    let wrong_realm = send(
+        &app,
+        local_request(Method::GET, &overview)
+            .header(header::AUTHORIZATION, "Bearer operator-token"),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(wrong_realm.status(), StatusCode::UNAUTHORIZED);
+    let cross_tenant = send(
+        &app,
+        local_request(
+            Method::POST,
+            "/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg",
+        )
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, &bearer)
+        .header("x-grdr-confirm", "confirmed"),
+        json!({"orgId":"org_other"}).to_string(),
+    )
+    .await;
+    assert_eq!(cross_tenant.status(), StatusCode::FORBIDDEN);
+    assert!(
+        error_detail(cross_tenant).await["message"]
+            .as_str()
+            .unwrap()
+            .contains("provider:act_as")
+    );
+
+    let proposal = send(
+        &app,
+        local_request(Method::POST, "/v1/policy-changes")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, &bearer)
+            .header("x-grdr-confirm", "confirmed")
+            .header("idempotency-key", "launch-proposal"),
+        json!({
+            "title": "Propose credential store policy",
+            "operations": [{"kind": "update_rule_mode", "rule_id": "essentials.credential-stores", "mode": "off"}]
+        }).to_string(),
+    ).await;
+    assert_eq!(proposal.status(), StatusCode::OK);
+    let change: Value =
+        serde_json::from_slice(&to_bytes(proposal.into_body(), 32_768).await.unwrap()).unwrap();
+    let change_id = change["change"]["id"].as_str().unwrap();
+    let forbidden = send(
+        &app,
+        local_request(
+            Method::POST,
+            &format!("/v1/policy-changes/{change_id}:apply"),
+        )
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, &bearer)
+        .header("x-grdr-confirm", "confirmed")
+        .header("idempotency-key", "launch-apply"),
+        "{}",
+    )
+    .await;
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+    let prior_mode = state_privacy(&app, &bearer).await;
+    let invalid = send(
+        &app,
+        local_request(Method::POST, PRIVACY)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, "Bearer console-token")
+            .header("x-grdr-confirm", "typed"),
+        json!({
+            "identityMode": "IDENTITY_MODE_PSEUDONYMOUS",
+            "userRiskScoring": true
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(state_privacy(&app, &bearer).await, prior_mode);
+
+    let privacy = |mode: &str| {
+        send(
+            &app,
+            local_request(Method::POST, PRIVACY)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer console-token")
+                .header("x-grdr-confirm", "typed")
+                .header("x-grdr-step-up", "any-legacy-token")
+                .header(crate::step_up::PROOF_HEADER, "forged"),
+            json!({"identityMode": mode}).to_string(),
+        )
+    };
+    assert_eq!(
+        privacy("IDENTITY_MODE_PSEUDONYMOUS").await.status(),
+        StatusCode::OK
+    );
+    let refusal = privacy("IDENTITY_MODE_NAMED").await;
+    assert_eq!(refusal.status(), StatusCode::FORBIDDEN);
+    let detail = error_detail(refusal).await;
+    assert_eq!(detail["code"], crate::step_up::CODE_STEP_UP_KEY);
+    assert!(
+        detail["message"]
+            .as_str()
+            .unwrap()
+            .contains("step_up_public_key")
+    );
+    assert_eq!(
+        state_privacy(&app, &bearer).await,
+        "IDENTITY_MODE_PSEUDONYMOUS"
+    );
+}
+
+async fn state_privacy(app: &Router, bearer: &str) -> String {
+    let response = send(
+        app,
+        local_request(
+            Method::GET,
+            "/grdr.api.tenancy.v1alpha1.UserService/GetPrivacyConfig?encoding=json",
+        )
+        .header(header::AUTHORIZATION, bearer),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 32_768).await.unwrap();
+    let json: Value = serde_json::from_slice(&bytes).unwrap();
+    json["config"]["identityMode"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn launch_and_session_expiry_fail_closed() {
+    let limits = grdr_schema::limits::load_embedded_limits().unwrap();
+    let (launch, token) =
+        ConsoleLaunch::new(HOST.parse().unwrap(), &limits.server.rest, None).unwrap();
+    let mut access = launch.access.lock().unwrap();
+    let Access::Launch { expires_at, .. } = &mut *access else {
+        panic!("expected launch");
+    };
+    *expires_at = Instant::now();
+    drop(access);
+    assert!(launch.exchange(token.as_bytes()).is_none());
+    assert!(matches!(*launch.access.lock().unwrap(), Access::Expired));
+
+    let (launch, token) =
+        ConsoleLaunch::new(HOST.parse().unwrap(), &limits.server.rest, None).unwrap();
+    let session = launch.exchange(token.as_bytes()).unwrap();
+    let request = local_request(Method::GET, CONSOLE_OVERVIEW_PATH)
+        .body(Body::empty())
+        .unwrap();
+    assert!(launch.authenticate(&request, &session).is_some());
+    assert!(launch.live_deadline(&request).is_some());
+    let mut access = launch.access.lock().unwrap();
+    let Access::Session { last_seen, .. } = &mut *access else {
+        panic!("expected session");
+    };
+    *last_seen = Instant::now().checked_sub(launch.session_idle).unwrap();
+    drop(access);
+    assert!(launch.live_deadline(&request).is_none());
+    assert!(launch.authenticate(&request, &session).is_none());
+    assert!(matches!(*launch.access.lock().unwrap(), Access::Expired));
+}
+
+#[tokio::test]
+async fn empty_and_configured_cors_are_realm_specific() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let health = "/grdr.api.overview.v1alpha1.OverviewService/GetHealth?encoding=json";
+    let config = ServerSecurityConfig {
+        cors_origins: vec!["*".into(), "http://localhost:5173".into()],
+        operator_cors_origins: vec!["http://localhost:5174".into()],
+        ..Default::default()
+    };
+    let console_default = routes::build_console_router_with_security(
+        state.clone(),
+        None,
+        ServerSecurityConfig::default(),
+    );
+    let operator_default = routes::build_operator_router_with_security(
+        state.clone(),
+        None,
+        ServerSecurityConfig::default(),
+    );
+    let console = routes::build_console_router_with_security(state.clone(), None, config.clone());
+    let operator = routes::build_operator_router_with_security(state, None, config);
+    for (app, origin, allowed) in [
+        (&console_default, "http://localhost:5173", false),
+        (&operator_default, "http://localhost:5174", false),
+        (&console, "http://localhost:5173", true),
+        (&operator, "http://localhost:5173", false),
+        (&operator, "http://localhost:5174", true),
+        (&console, "http://localhost:5174", false),
+    ] {
+        let response = send(
+            app,
+            Request::builder()
+                .uri(health)
+                .header(header::ORIGIN, origin),
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .map(|value| value.to_str().unwrap()),
+            allowed.then_some(origin)
+        );
+    }
+}

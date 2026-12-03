@@ -13,12 +13,33 @@ privilege = "privileged"
 surface = "internal"
 renders = "none"
 
+[features]
+# Builds the kernel object. Needs the pinned nightly, `-Z build-std=core`, the `bpfel-unknown-none`
+# target and bpf-linker; see AGENTS.md.
+kernel-programs = ["dep:aya-ebpf"]
+
+[dependencies]
+aya-ebpf = { version = "0.3.0", optional = true }
+
+[[bin]]
+name = "grdr-sensor-linux-kernel"
+path = "src/kernel/main.rs"
+required-features = ["kernel-programs"]
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+debug = 2
+lto = true
+codegen-units = 1
+
 # A copy of the root [workspace.lints] with unsafe_code = "deny" in place of "forbid", so a
 # reasoned #[allow(unsafe_code)] can admit one item. Keep it in step with the root table.
 [lints.rust]
 unsafe_code = "deny"
 
 [lints.clippy]
+arithmetic_side_effects = "deny"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"

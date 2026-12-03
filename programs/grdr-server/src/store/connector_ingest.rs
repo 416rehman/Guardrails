@@ -10,10 +10,10 @@ use grdr_model::{
 };
 use jiff::Timestamp;
 
-use super::retention::trim_retained;
+use super::decision_state::trim_retained;
 use super::surfaces_holds::push_compliance_audit;
 use super::{AppState, MAX_RETAINED_EVENTS};
-use crate::auth::CONSOLE_TENANT_ID;
+use crate::auth::DEFAULT_TENANT;
 
 const OBSERVED_TITLE_PREFIX: &str = "Observed: ";
 
@@ -80,7 +80,6 @@ impl AppState {
                 taken = taken.saturating_add(1);
             }
             if taken > 0 {
-                self.feed.observe(self, &guard);
                 trim_retained(&mut guard);
                 self.persist_store(&guard)?;
             }
@@ -98,7 +97,7 @@ impl AppState {
         records_added: usize,
         last_error: Option<&str>,
     ) {
-        if organisation_id != CONSOLE_TENANT_ID {
+        if organisation_id != DEFAULT_TENANT {
             return;
         }
         let mut guard = self.inner.write().await;

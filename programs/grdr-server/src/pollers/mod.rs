@@ -171,6 +171,13 @@ impl AppState {
         let sources = declared_sources()?;
         let count = sources.len();
         if count > 0 {
+            if self.outbox_mode() == crate::store::OutboxMode::Shared {
+                return Err(CodedError::new(
+                    grdr_model::error::CODE_INVALID_INPUT,
+                    "Scheduled integration sources require a single server.",
+                    "Remove the shared server's poller sources file or run the sources on an Embedded server.",
+                ));
+            }
             Poller::new(self, sources)?.spawn();
         }
         Ok(count)

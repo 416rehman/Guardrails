@@ -299,6 +299,23 @@ agent_callable = false
 effect = "mutate"
 
 [[command]]
+name = "verify-artefact"
+kind = "top-level"
+desc = "Verify one release artefact offline against a Sigstore bundle and pinned trusted root"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = true
+effect = "read"
+
+[[command]]
+name = "update"
+kind = "noun"
+verbs = ["import"]
+desc = "Import verified update bundles, exports, or mirrors from removable media"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = false
+effect = "mutate"
+
+[[command]]
 name = "sessions"
 kind = "noun"
 verbs = ["list", "show", "timeline"]

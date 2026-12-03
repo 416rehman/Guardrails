@@ -22,7 +22,7 @@ use tokio::net::TcpListener;
 use tower::ServiceExt as _;
 
 use super::declared::{CalloutSpec, VpaInstanceSpec, VpaVendor, parse_instances};
-use crate::auth::CONSOLE_TENANT_ID;
+use crate::auth::DEFAULT_TENANT;
 use crate::routes;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::resolve_org_id;
@@ -59,7 +59,7 @@ fn secret(key: &str) -> SecretRef {
 
 fn spec(vendor: VpaVendor, callouts: Vec<CalloutSpec>) -> VpaInstanceSpec {
     VpaInstanceSpec {
-        organisation_id: CONSOLE_TENANT_ID.to_owned(),
+        organisation_id: DEFAULT_TENANT.to_owned(),
         instance_id: "vendor-1".to_owned(),
         vendor,
         pseudonym_key: secret("pseudonym"),
@@ -74,7 +74,7 @@ async fn state_with(spec: VpaInstanceSpec) -> AppState {
     state
         .apply_egress_declaration(
             vec![(
-                CONSOLE_TENANT_ID,
+                DEFAULT_TENANT,
                 OrgEgressSettings {
                     allowed_internal_ranges: vec!["127.0.0.0/8".to_owned()],
                     ..OrgEgressSettings::default()
@@ -85,7 +85,7 @@ async fn state_with(spec: VpaInstanceSpec) -> AppState {
         .await
         .expect("egress");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = resolve_org_id(CONSOLE_TENANT_ID).expect("org");
+    let org = resolve_org_id(DEFAULT_TENANT).expect("org");
     worker
         .set_org_secret(&org, "hook-key", SIGNING_SECRET.to_owned())
         .expect("secret");

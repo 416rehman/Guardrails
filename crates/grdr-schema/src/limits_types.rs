@@ -3,8 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::limits_airgap::AirgapLimits;
 use crate::limits_egress::EgressLimits;
 use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
+pub use crate::limits_updater::UpdaterLimits;
 
 pub const LIMITS_SCHEMA_V1ALPHA1: &str = "grdr.limits.v1alpha1";
 
@@ -17,6 +19,8 @@ pub struct LimitsConfig {
     pub retry: RetryLimits,
     pub server: ServerLimits,
     pub broker: BrokerLimits,
+    pub airgap: AirgapLimits,
+    pub updater: UpdaterLimits,
     pub egress: EgressLimits,
     pub cli: CliLimits,
 }
@@ -51,6 +55,7 @@ pub struct EndpointLimits {
     pub disk_mb: EndpointDiskMb,
     pub latency_ms: EndpointLatencyMs,
     pub ipc: EndpointIpcLimits,
+    pub enrolment: EndpointEnrolmentLimits,
     pub prompts: EndpointPromptLimits,
     pub ui: EndpointUiLimits,
     pub linux_sensor: EndpointLinuxSensorLimits,
@@ -68,6 +73,39 @@ pub struct EndpointLinuxSensorLimits {
     pub cri_annotations_max: usize,
     pub trampoline_cap: u16,
     pub trampoline_slots_enforce: u16,
+    pub dns_map_max_entries: u32,
+    pub expectation_map_max_entries: u32,
+    pub protected_inodes_max_entries: u32,
+    pub proc_lineage_max_entries: u32,
+    pub net_scope_policy_max_entries: u32,
+    pub broker_sockets_max_entries: u32,
+    pub self_protect_max_entries: u32,
+    pub session_cgroups_max_entries: u32,
+    pub ringbuf_size_per_cpu_bytes: u32,
+    pub dns_ttl_max_secs: u32,
+    pub dns_upstream_timeout_ms: u32,
+    pub dns_message_max_bytes: u32,
+    pub cri_request_timeout_ms: u32,
+    pub cri_message_max_bytes: u32,
+    pub fanotify_hold_max_ms: u32,
+    pub fanotify_worker_threads: u32,
+    pub seccheck_read_timeout_ms: u32,
+    pub store_watch_processes_max: u32,
+    pub store_watch_findings_max: u32,
+    pub cri_containers_max: u32,
+    pub cri_poll_interval_s: u32,
+    pub cgroup_scan_entries_max: u32,
+    pub ring_drain_frames_max: u32,
+    pub kernel_object_max_bytes: u32,
+    pub kernel_btf_max_bytes: u32,
+    pub kernel_config_max_bytes: u32,
+    pub fanotify_poll_ms: u32,
+    pub dns_workers: u32,
+    pub dns_peer_queries_per_s: u32,
+    pub dns_peers_max: u32,
+    pub dns_listen_poll_ms: u32,
+    pub dns_failure_backoff_ms: u32,
+    pub seccomp_send_max_bytes: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +158,9 @@ pub struct EndpointSandboxLimits {
     pub seccomp_denied_rules_max: usize,
     pub default_memory_limit_bytes: u64,
     pub default_cgroup_pids_max: u32,
+    pub bridge_io_timeout_s: u32,
+    pub bridge_accept_poll_ms: u32,
+    pub bridge_connections_max: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +212,13 @@ pub struct EndpointIpcLimits {
     pub connect_timeout_ms: u64,
     pub read_timeout_ms: u64,
     pub command_hold_max_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointEnrolmentLimits {
+    pub record_max_bytes: u64,
+    pub credential_file_max_bytes: u64,
+    pub audit_scan_max_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -266,6 +314,7 @@ pub struct RetryPolicy {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServerLimits {
+    pub federation: ServerFederationLimits,
     pub ingest: ServerIngestLimits,
     pub lake: ServerLakeLimits,
     pub relational: ServerRelationalLimits,
@@ -277,6 +326,22 @@ pub struct ServerLimits {
     pub mcp: ServerMcpLimits,
     pub outbox: ServerOutboxLimits,
     pub integrations: ServerIntegrationsLimits,
+}
+
+/// Token service bounds and defaults.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerFederationLimits {
+    pub allowed_oidc_scopes: Vec<String>,
+    pub default_oidc_scopes: Vec<String>,
+    pub ssf_events_requested: Vec<String>,
+    pub max_snapshot_bytes: usize,
+    pub device_expires_secs: u32,
+    pub device_poll_interval_secs: u32,
+    pub max_device_codes: usize,
+    pub max_ssf_events: usize,
+    pub max_leases: usize,
+    pub max_workload_issuers: usize,
+    pub jwks_cache_secs: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,6 +375,9 @@ pub struct ServerRestLimits {
     pub idempotency_in_flight_secs: u64,
     pub edit_anyway_ttl_secs: u64,
     pub step_up_challenge_secs: u64,
+    pub console_launch_secs: u64,
+    pub console_session_secs: u64,
+    pub console_session_idle_secs: u64,
     pub idempotency_entries_per_tenant: usize,
     pub policy_changes_per_tenant: usize,
     pub cancelled_operations_per_tenant: usize,
@@ -415,6 +483,9 @@ pub struct ServerOutboxLimits {
     pub breaker_open_cooldown_secs: u64,
     pub breaker_half_open_success_threshold: u32,
     pub dead_letter_retention_days: u32,
+    pub dedup_retention_secs: u64,
+    pub splunk_ack_timeout_secs: u64,
+    pub splunk_ack_poll_interval_ms: u64,
     pub worker_interval_ms: u64,
     pub claim_lease_ms: u64,
     pub store_busy_timeout_ms: u64,

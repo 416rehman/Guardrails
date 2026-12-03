@@ -5,7 +5,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use crate::SensorError;
 
@@ -107,4 +107,163 @@ pub(crate) fn verify_non_symlink_dir(
         path: dir.display().to_string(),
         detail: err.to_string(),
     })
+}
+
+pub(crate) fn verify_ancestor_chain_non_symlink(
+    path: &Path,
+    check_leaf: bool,
+    context: &str,
+) -> Result<(), SensorError> {
+    if path.as_os_str().is_empty() {
+        return Err(SensorError::KernelProbe {
+            path: String::new(),
+            detail: format!("{context}: path cannot be empty"),
+        });
+    }
+    let components: Vec<Component<'_>> = path.components().collect();
+    let mut cur = PathBuf::new();
+    for (idx, comp) in components.iter().enumerate() {
+        if matches!(comp, Component::ParentDir) {
+            return Err(SensorError::KernelProbe {
+                path: path.display().to_string(),
+                detail: format!("{context}: `..` traversal disallowed"),
+            });
+        }
+        cur.push(comp);
+        if matches!(
+            comp,
+            Component::RootDir | Component::Prefix(_) | Component::CurDir
+        ) {
+            continue;
+        }
+        let is_last = idx.saturating_add(1) == components.len();
+        if is_last && !check_leaf {
+            continue;
+        }
+        let meta = match fs::symlink_metadata(&cur) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(SensorError::KernelProbe {
+                    path: cur.display().to_string(),
+                    detail: format!("{context}: stat ancestor failed: {err}"),
+                });
+            }
+        };
+        if meta.file_type().is_symlink() || (!is_last && !meta.is_dir()) {
+            return Err(SensorError::KernelProbe {
+                path: cur.display().to_string(),
+                detail: format!("{context}: symlink or non-directory component rejected"),
+            });
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[allow(unsafe_code, reason = "query effective uid via POSIX geteuid()")]
+pub(crate) fn current_euid() -> u32 {
+    // SAFETY: geteuid takes no arguments and always succeeds returning current effective UID.
+    unsafe { libc::geteuid() }
+}
+
+#[cfg(target_os = "linux")]
+#[allow(
+    unsafe_code,
+    reason = "query UNIX socket peer credentials via SO_PEERCRED"
+)]
+pub(crate) fn verify_unix_stream_peer_owner(
+    stream: &std::os::unix::net::UnixStream,
+    context: &str,
+) -> Result<(), SensorError> {
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: libc::ucred is zero-initialized POD overwritten by getsockopt(SO_PEERCRED).
+    let mut cred: libc::ucred = unsafe { core::mem::zeroed() };
+    let mut len = libc::socklen_t::try_from(core::mem::size_of::<libc::ucred>()).unwrap_or(0);
+    // SAFETY: valid owned UnixStream fd and stack ucred buffer of exact socklen_t.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast(),
+            &raw mut len,
+        )
+    };
+    if rc != 0 || usize::try_from(len).unwrap_or(0) != core::mem::size_of::<libc::ucred>() {
+        return Err(SensorError::SeccheckParse {
+            detail: format!(
+                "{context}: SO_PEERCRED failed: {}",
+                std::io::Error::last_os_error()
+            ),
+        });
+    }
+    let euid = current_euid();
+    if cred.uid != euid && cred.uid != 0 {
+        return Err(SensorError::SeccheckParse {
+            detail: format!(
+                "{context}: peer uid={} denied (expected {euid} or 0)",
+                cred.uid
+            ),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn kernel_failure(path: &str, detail: impl std::fmt::Display) -> SensorError {
+    SensorError::KernelProbe {
+        path: path.to_string(),
+        detail: detail.to_string(),
+    }
+}
+
+/// Preserves the full error source chain without requiring the optional `kernel-loader` feature.
+#[cfg(target_os = "linux")]
+pub(crate) fn kernel_error(path: &str, err: impl std::error::Error) -> SensorError {
+    let mut detail = err.to_string();
+    let mut cause = err.source();
+    while let Some(inner) = cause {
+        detail.push_str(": ");
+        detail.push_str(&inner.to_string());
+        cause = inner.source();
+    }
+    kernel_failure(path, detail)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(crate) fn verify_unix_stream_peer_owner(
+    _stream: &std::os::unix::net::UnixStream,
+    context: &str,
+) -> Result<(), SensorError> {
+    Err(SensorError::KernelProbe {
+        path: context.to_string(),
+        detail: "SO_PEERCRED peer owner verification is only supported on Linux".into(),
+    })
+}
+
+#[cfg(unix)]
+pub(crate) fn verify_unix_owner_and_mode(
+    meta: &fs::Metadata,
+    euid: u32,
+    forbidden_mode_bits: u32,
+    path: &Path,
+    context: &str,
+) -> Result<(), SensorError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let uid = meta.uid();
+    if uid != euid && uid != 0 {
+        return Err(SensorError::KernelProbe {
+            path: path.display().to_string(),
+            detail: format!("{context}: untrusted owner uid={uid} (expected {euid} or 0)"),
+        });
+    }
+    let mode = meta.permissions().mode();
+    if (mode & forbidden_mode_bits) != 0 {
+        return Err(SensorError::KernelProbe {
+            path: path.display().to_string(),
+            detail: format!("{context}: permissive mode {:#o}", mode & 0o777),
+        });
+    }
+    Ok(())
 }

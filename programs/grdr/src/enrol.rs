@@ -8,11 +8,10 @@ use std::process::ExitCode;
 
 use clap::Args;
 use grdr_model::InstallProfile;
-use grdr_update::RolloutHaltEntry;
+use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, FleetTrust};
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
 
-use crate::airgap::verify_airgap_tar_file;
+use crate::airgap::airgap_verify_flow::{AirgapVerifyRequest, verify_airgap_tar};
 use crate::egress::{NetworkMode, check_destination_allowed, parse_endpoint_host_port};
 use crate::enrol_output::{print_enrol_error, print_lifecycle_output};
 use crate::enrol_state::{
@@ -24,41 +23,6 @@ use crate::fs_safe::reject_symlinks_on_existing_prefixes;
 
 const CODE_ENROL_INVALID: &str = "GRDR-ENROL-0001";
 const CODE_PROTECT_UNVERIFIED: &str = "GRDR-UPD-0002";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CaptureLevel {
-    Metadata,
-    Structural,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum DeviceLifecycleState {
-    Standalone {
-        profile: InstallProfile,
-        capture_level: CaptureLevel,
-        local_org_id: String,
-        history_preserved_entries: usize,
-        updated_at: Timestamp,
-    },
-    Enrolled {
-        server_url: String,
-        profile: InstallProfile,
-        capture_level: CaptureLevel,
-        local_org_alias: String,
-        server_org_id: String,
-        readers: Vec<String>,
-        locked_rules: Vec<String>,
-        backfill_audit: bool,
-        /// The person the enrolment voucher named. The server binds a device to a person only
-        /// when an administrator admits it; this is what the voucher said at join time.
-        #[serde(default)]
-        enrolled_user: Option<String>,
-        history_preserved_entries: usize,
-        joined_at: Timestamp,
-    },
-}
 
 #[derive(Debug, Clone)]
 pub struct JoinOptions {
@@ -256,7 +220,7 @@ pub fn execute_join(opts: &JoinOptions) -> Result<DeviceLifecycleState, EnrolCli
     };
 
     let next = DeviceLifecycleState::Enrolled {
-        server_url: opts.server.clone(),
+        server_url: opts.server.trim().to_owned(),
         profile,
         capture_level: CaptureLevel::Metadata,
         local_org_alias: local_org_id,
@@ -267,6 +231,9 @@ pub fn execute_join(opts: &JoinOptions) -> Result<DeviceLifecycleState, EnrolCli
         enrolled_user: consumed.enrolled_user,
         history_preserved_entries: history_count,
         joined_at: now,
+        project_root_fingerprint: consumed.project_root_fingerprint,
+        deployment_root_fingerprint: consumed.deployment_root_fingerprint,
+        fleet_trust: Box::new(FleetTrust::default()),
     };
     save_state(&dir, &next)?;
     Ok(next)
@@ -343,6 +310,9 @@ pub fn execute_protect(
             backfill_audit,
             enrolled_user,
             joined_at,
+            project_root_fingerprint,
+            deployment_root_fingerprint,
+            fleet_trust,
             ..
         } => DeviceLifecycleState::Enrolled {
             server_url,
@@ -356,6 +326,9 @@ pub fn execute_protect(
             enrolled_user,
             history_preserved_entries: history_count,
             joined_at,
+            project_root_fingerprint,
+            deployment_root_fingerprint,
+            fleet_trust,
         },
     };
 
@@ -363,6 +336,24 @@ pub fn execute_protect(
         save_state(&dir, &next)?;
     }
     Ok((next, opts.apply, verified_sha))
+}
+
+fn verify_protect_bundle(
+    bundle: &Path,
+    override_root: Option<&Path>,
+    expected_fp: Option<&str>,
+    state_dir: Option<&Path>,
+    accept_terms: Option<&str>,
+) -> Result<String, EnrolCliError> {
+    let (_, manifest_sha) = verify_airgap_tar(&AirgapVerifyRequest {
+        override_root,
+        expected_fingerprint: expected_fp,
+        state_dir,
+        accept_terms_digest: accept_terms,
+        ..AirgapVerifyRequest::new(bundle, "local-operator")
+    })
+    .map_err(|e| EnrolCliError::UnverifiedArtifact(e.to_string()))?;
+    Ok(manifest_sha)
 }
 
 fn verify_protect_source(
@@ -392,19 +383,7 @@ fn verify_protect_source(
                 "bare package files without DSSE envelope and TUF metadata cannot be verified under project root".into(),
             ));
         }
-        let halts: [RolloutHaltEntry; 0] = [];
-        let (_, manifest_sha) = verify_airgap_tar_file(
-            src,
-            override_root,
-            expected_fp,
-            state_dir,
-            accept_terms,
-            "local-operator",
-            &halts,
-            None,
-        )
-        .map_err(|e| EnrolCliError::UnverifiedArtifact(e.to_string()))?;
-        return Ok(manifest_sha);
+        return verify_protect_bundle(src, override_root, expected_fp, state_dir, accept_terms);
     }
     if meta.is_dir() {
         let tar_candidate = src.join("grdr-airgap.tar");
@@ -412,19 +391,13 @@ fn verify_protect_source(
             && !cand_meta.file_type().is_symlink()
             && cand_meta.is_file()
         {
-            let halts: [RolloutHaltEntry; 0] = [];
-            let (_, manifest_sha) = verify_airgap_tar_file(
+            return verify_protect_bundle(
                 &tar_candidate,
                 override_root,
                 expected_fp,
                 state_dir,
                 accept_terms,
-                "local-operator",
-                &halts,
-                None,
-            )
-            .map_err(|e| EnrolCliError::UnverifiedArtifact(e.to_string()))?;
-            return Ok(manifest_sha);
+            );
         }
         return Err(EnrolCliError::UnverifiedArtifact(
             "mirror directory lacks verified TUF/DSSE air-gap bundle".into(),
@@ -515,6 +488,87 @@ mod tests {
             bad_protect,
             Err(EnrolCliError::UnverifiedArtifact(_))
         ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn enrolment_record_keeps_the_keys_grdr_daemon_reads() {
+        let dir =
+            std::env::temp_dir().join(format!("grdr-enrol-{}", uuid::Uuid::now_v7().simple()));
+        fs::create_dir_all(&dir).unwrap();
+        let enrol_tok = dir.join("enrol.txt");
+        fs::write(&enrol_tok, b"airgap-deployment-anchor").unwrap();
+        let joined = execute_join(&JoinOptions {
+            server: "https://server.airgap.test:8443".into(),
+            enrol_file: Some(enrol_tok),
+            readers: vec![],
+            packs_dir: None,
+            backfill: false,
+            network_mode: NetworkMode::Isolated,
+            allow_patterns: vec![".airgap.test".into()],
+            state_dir: Some(dir.clone()),
+        })
+        .unwrap();
+        let written: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("enrolment-state.json")).unwrap())
+                .unwrap();
+        assert_eq!(written["state"], "enrolled");
+        assert_eq!(written["server_url"], "https://server.airgap.test:8443");
+        assert!(written.get("deployment_id").is_none());
+        assert!(written.get("pinned_keys").is_none());
+
+        let DeviceLifecycleState::Enrolled {
+            server_url,
+            profile,
+            capture_level,
+            local_org_alias,
+            server_org_id,
+            readers,
+            locked_rules,
+            backfill_audit,
+            enrolled_user,
+            history_preserved_entries,
+            joined_at,
+            project_root_fingerprint,
+            deployment_root_fingerprint,
+            ..
+        } = joined
+        else {
+            panic!("join must enrol");
+        };
+        let pinned = DeviceLifecycleState::Enrolled {
+            server_url,
+            profile,
+            capture_level,
+            local_org_alias,
+            server_org_id,
+            readers,
+            locked_rules,
+            backfill_audit,
+            enrolled_user,
+            history_preserved_entries,
+            joined_at,
+            project_root_fingerprint,
+            deployment_root_fingerprint,
+            fleet_trust: Box::new(FleetTrust {
+                deployment_id: Some("dep-prod-1".into()),
+                spki_pins: vec!["ab".repeat(32)],
+                pinned_keys: vec![grdr_model::TrustedKeyInfo::new(
+                    "fleet-k1",
+                    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                    &[grdr_model::KeyPurpose::CheckinReply],
+                )],
+            }),
+        };
+        let doc = serde_json::to_value(&pinned).unwrap();
+        assert_eq!(doc["deployment_id"], "dep-prod-1");
+        assert_eq!(doc["spki_pins"][0], "ab".repeat(32));
+        assert_eq!(doc["pinned_keys"][0]["key_id"], "fleet-k1");
+        assert_eq!(
+            serde_json::from_value::<DeviceLifecycleState>(doc).unwrap(),
+            pinned
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

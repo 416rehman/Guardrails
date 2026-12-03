@@ -124,7 +124,7 @@ async fn a_record_that_can_never_be_sent_is_set_aside_and_does_not_stall_the_des
         state.persist_store(&guard).expect("persist");
     }
     state.feed.flush(&state).await;
-    worker.drain_once(Some(&state)).await.expect("drain");
+    worker.drain_once().await.expect("drain");
 
     assert!(
         captured

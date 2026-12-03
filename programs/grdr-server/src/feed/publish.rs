@@ -11,7 +11,7 @@ use jiff::Timestamp;
 
 use super::dispatch::{Dispatcher, DroppedRange, GapReason};
 use super::record::changes_since;
-use crate::auth::CONSOLE_TENANT_ID;
+use crate::auth::DEFAULT_TENANT;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::resolve_org_id;
 use crate::store::outbox::dispatch::OutboxDestinationSpec;
@@ -86,7 +86,7 @@ impl EventFeed {
 
     fn observe_changes(&self, state: &AppState, data: &StoreData) -> Result<(), CodedError> {
         let worker = OutboxWorker::for_app_state(state)?;
-        let org = resolve_org_id(CONSOLE_TENANT_ID)?;
+        let org = resolve_org_id(DEFAULT_TENANT)?;
         let mut known = self.lock()?;
         let (fresh, keys) = changes_since(data, &known);
         let dispatcher = self.dispatcher(&worker, &org)?;
@@ -130,7 +130,7 @@ impl EventFeed {
         backlog_max: Option<usize>,
     ) -> Result<(), CodedError> {
         let worker = OutboxWorker::for_app_state(state)?;
-        let org = resolve_org_id(CONSOLE_TENANT_ID)?;
+        let org = resolve_org_id(DEFAULT_TENANT)?;
         let mut dispatcher = self.dispatcher(&worker, &org)?;
         if let Some(max) = backlog_max {
             dispatcher.backlog_max = max;

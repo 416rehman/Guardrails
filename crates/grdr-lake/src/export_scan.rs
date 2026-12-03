@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+use std::ops::RangeInclusive;
+
+use grdr_crypto::AeadKey;
+use grdr_model::CodedError;
+use grdr_ports::{
+    BlobPort, CODE_LAKE_INVALID_QUERY, CODE_LAKE_IO, LakeRecord, RetentionClass, SingleCtx,
+    TenantCtx, TenantPath,
+};
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+
+use crate::crypto::derive_segment_dek;
+use crate::parquet_modular::{ParquetSliceDecryptCtx, read_modular_parquet_projected};
+use crate::parquet_schema::LAKE_COLUMNS;
+use crate::schema::lake_sql_err;
+use crate::segment_bounds::SegmentBounds;
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ExportScanCursor {
+    pub sequence: u64,
+    pub device_id: String,
+    pub epoch: u64,
+    pub lane: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExportScanRange {
+    pub sequences: RangeInclusive<u64>,
+    pub observed_time_ms: RangeInclusive<i64>,
+    pub retention_class: Option<RetentionClass>,
+    pub after: Option<ExportScanCursor>,
+    pub page_size: NonZeroUsize,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExportScanPage {
+    pub records: Vec<LakeRecord>,
+    pub next: Option<ExportScanCursor>,
+}
+
+pub(crate) struct ExportScanSource<'a, B> {
+    pub conn: &'a Connection,
+    pub blobs: &'a B,
+    pub org_kek: &'a AeadKey,
+    pub bounds: &'a SegmentBounds,
+}
+
+impl<B: BlobPort> ExportScanSource<'_, B> {
+    pub(crate) fn scan(
+        &self,
+        ctx: &SingleCtx,
+        range: &ExportScanRange,
+    ) -> Result<ExportScanPage, CodedError> {
+        if range.sequences.is_empty() || range.observed_time_ms.is_empty() {
+            return Err(CodedError::new(
+                CODE_LAKE_INVALID_QUERY,
+                "The export range is inverted.",
+                "Use an inclusive range from oldest to newest.",
+            ));
+        }
+        let org = ctx.organisation_id();
+        let tenant = TenantCtx::Single(ctx.clone());
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT object_key, retention_class, day, size_bytes FROM lake_segments
+             WHERE organisation_id = ?1 AND logical_deleted_at_ms IS NULL
+               AND (?2 IS NULL OR retention_class = ?2)
+               AND (min_observed_ms IS NULL OR min_observed_ms <= ?4)
+               AND (max_observed_ms IS NULL OR max_observed_ms >= ?3)
+             ORDER BY day, segment_id",
+            )
+            .map_err(lake_sql_err)?;
+        let segments = stmt
+            .query_map(
+                rusqlite::params![
+                    org.as_str(),
+                    range.retention_class.map(RetentionClass::as_str),
+                    range.observed_time_ms.start(),
+                    range.observed_time_ms.end()
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .map_err(lake_sql_err)?;
+        let limit = range.page_size.get();
+        let columns: Vec<_> = LAKE_COLUMNS
+            .iter()
+            .map(|column| column.name)
+            .filter(|name| *name != "content_fields_json")
+            .collect();
+        let mut page = BTreeMap::new();
+        for segment in segments {
+            let (key, class_name, day, size) = segment.map_err(lake_sql_err)?;
+            let size = u64::try_from(size).map_err(|_| {
+                CodedError::new(
+                    CODE_LAKE_IO,
+                    "Invalid export segment size in the catalogue.",
+                    "Check lake catalogue integrity.",
+                )
+            })?;
+            let class = RetentionClass::parse(&class_name).ok_or_else(|| {
+                CodedError::new(
+                    CODE_LAKE_IO,
+                    "Unknown retention class in the lake catalogue.",
+                    "Check lake catalogue integrity.",
+                )
+            })?;
+            let path = TenantPath::parse(ctx, &key)?;
+            let (_, dek) = derive_segment_dek(self.org_kek, org, &class_name, &day);
+            let decrypt = ParquetSliceDecryptCtx {
+                org_id: org,
+                class,
+                day: &day,
+                rel_key: &key,
+                day_dek: &dek,
+                bounds: self.bounds,
+            };
+            let Some((records, _)) = read_modular_parquet_projected(
+                self.blobs,
+                &tenant,
+                &path,
+                size,
+                &decrypt,
+                Some(&columns),
+            )?
+            else {
+                return Err(CodedError::new(
+                    CODE_LAKE_IO,
+                    "A committed export segment is missing.",
+                    "Check lake object storage.",
+                ));
+            };
+            for record in records {
+                if !range.sequences.contains(&record.seq)
+                    || !range.observed_time_ms.contains(&record.observed_time_ms)
+                {
+                    continue;
+                }
+                let cursor = ExportScanCursor {
+                    sequence: record.seq,
+                    device_id: record.device_id.clone(),
+                    epoch: record.epoch,
+                    lane: record.lane.clone(),
+                };
+                if range.after.as_ref().is_some_and(|after| cursor <= *after) {
+                    continue;
+                }
+                page.entry(cursor).or_insert(record);
+                if page.len() > limit.saturating_add(1) {
+                    page.pop_last();
+                }
+            }
+        }
+        let next = if page.len() > limit {
+            page.pop_last();
+            page.last_key_value().map(|(cursor, _)| cursor.clone())
+        } else {
+            None
+        };
+        Ok(ExportScanPage {
+            records: page.into_values().collect(),
+            next,
+        })
+    }
+}

@@ -97,7 +97,7 @@ impl EgressPolicy {
         self
     }
 
-    /// Lowers the response size cap to at most `cap`, for callers with a tighter budget.
+    /// Shrinks the response size cap to at most `cap`, for callers fetching bounded metadata documents.
     #[must_use]
     pub fn with_max_response_bytes_cap(mut self, cap: usize) -> Self {
         self.max_response_bytes = self.max_response_bytes.min(cap);

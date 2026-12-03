@@ -46,6 +46,7 @@ impl OutboxStore {
         key: &str,
         value_json: &str,
     ) -> Result<(), CodedError> {
+        self.bind_organisation(org_id)?;
         let conn = self.lock()?;
         conn.execute(
             "INSERT INTO outbox_cursor (organisation_id, scope, cursor_key, value_json)
@@ -66,7 +67,8 @@ mod tests {
 
     #[test]
     fn cursors_are_scoped_by_organisation_scope_and_key() {
-        let store = OutboxStore::open_for_backend(&StorageBackend::Memory).expect("store");
+        let (_, store) = super::super::bootstrap::open_journal_and_store(&StorageBackend::Memory)
+            .expect("store");
         let org_a = OrgId::new("org_a").expect("org");
         let org_b = OrgId::new("org_b").expect("org");
         assert_eq!(

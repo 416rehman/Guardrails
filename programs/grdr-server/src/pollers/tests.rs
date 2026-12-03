@@ -15,7 +15,7 @@ use jiff::Timestamp;
 use tokio::net::TcpListener;
 
 use super::{Poller, PollerKind, PollerSourceSpec};
-use crate::auth::CONSOLE_TENANT_ID;
+use crate::auth::DEFAULT_TENANT;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::resolve_org_id;
 use crate::store::outbox::tuning::tuning;
@@ -69,7 +69,7 @@ async fn serve(app: Router) -> std::net::SocketAddr {
 
 fn source(kind: PollerKind, endpoint_url: String) -> PollerSourceSpec {
     PollerSourceSpec {
-        organisation_id: CONSOLE_TENANT_ID.to_owned(),
+        organisation_id: DEFAULT_TENANT.to_owned(),
         source_id: "vendor-feed".to_owned(),
         kind,
         endpoint_url,
@@ -88,7 +88,7 @@ async fn allow_loopback(state: &AppState) {
     state
         .apply_egress_declaration(
             vec![(
-                CONSOLE_TENANT_ID,
+                DEFAULT_TENANT,
                 OrgEgressSettings {
                     allowed_internal_ranges: vec!["127.0.0.0/8".to_owned()],
                     ..OrgEgressSettings::default()
@@ -103,7 +103,7 @@ async fn allow_loopback(state: &AppState) {
 async fn provision_key(state: &AppState) {
     allow_loopback(state).await;
     let worker = OutboxWorker::for_app_state(state).expect("worker");
-    let org = resolve_org_id(CONSOLE_TENANT_ID).expect("org");
+    let org = resolve_org_id(DEFAULT_TENANT).expect("org");
     worker
         .set_org_secret(&org, "vendor-key", "sk-vendor".to_owned())
         .expect("secret");
@@ -383,7 +383,7 @@ async fn a_crash_between_recording_and_saving_the_cursor_adds_nothing_twice() {
     );
 
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = resolve_org_id(CONSOLE_TENANT_ID).expect("org");
+    let org = resolve_org_id(DEFAULT_TENANT).expect("org");
     worker
         .store
         .save_cursor(

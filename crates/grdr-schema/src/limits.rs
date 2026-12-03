@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_airgap::parse_airgap;
 use crate::limits_egress::parse_egress;
 pub use crate::limits_egress::{EgressDeliveryLimits, EgressLimits};
 use crate::limits_parse::{
-    SectionMap, parse_broker, parse_schema_version, parse_sections, req_f64, req_u16, req_u32,
-    req_u64, req_usize,
+    SectionMap, parse_broker, parse_schema_version, parse_sections, req_f64, req_str, req_u16,
+    req_u32, req_u64, req_usize,
 };
 pub use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
 use crate::limits_proxy_mitm::parse_proxy_mitm;
 pub use crate::limits_types::*;
+use crate::limits_updater::parse_updater;
 pub use crate::limits_validate::validate_limits;
 
 pub const EMBEDDED_LIMITS_TOML: &str = include_str!("../../../contracts/limits.toml");
@@ -29,6 +31,8 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
         retry: parse_retry(&sections)?,
         server: parse_server(&sections)?,
         broker: parse_broker(&sections)?,
+        airgap: parse_airgap(&sections)?,
+        updater: parse_updater(&sections)?,
         egress: parse_egress(&sections)?,
         cli: crate::limits_cli::parse_cli(&sections)?,
     };
@@ -37,11 +41,12 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
 }
 
 fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsError> {
-    let (m, d, l, i, p, ls, ms, ws, sb) = (
+    let (m, d, l, i, en, p, ls, ms, ws, sb) = (
         "endpoint.memory_mb",
         "endpoint.disk_mb",
         "endpoint.latency_ms",
         "endpoint.ipc",
+        "endpoint.enrolment",
         "endpoint.prompts",
         "endpoint.linux_sensor",
         "endpoint.macos_sensor",
@@ -89,6 +94,11 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             connect_timeout_ms: req_u64(sections, i, "connect_timeout_ms")?,
             read_timeout_ms: req_u64(sections, i, "read_timeout_ms")?,
             command_hold_max_ms: req_u64(sections, i, "command_hold_max_ms")?,
+        },
+        enrolment: EndpointEnrolmentLimits {
+            record_max_bytes: req_u64(sections, en, "record_max_bytes")?,
+            credential_file_max_bytes: req_u64(sections, en, "credential_file_max_bytes")?,
+            audit_scan_max_bytes: req_u64(sections, en, "audit_scan_max_bytes")?,
         },
         prompts: EndpointPromptLimits {
             median_per_dev_day: req_u32(sections, p, "median_per_dev_day")?,
@@ -144,6 +154,39 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             cri_annotations_max: req_usize(sections, ls, "cri_annotations_max")?,
             trampoline_cap: req_u16(sections, ls, "trampoline_cap")?,
             trampoline_slots_enforce: req_u16(sections, ls, "trampoline_slots_enforce")?,
+            dns_map_max_entries: req_u32(sections, ls, "dns_map_max_entries")?,
+            expectation_map_max_entries: req_u32(sections, ls, "expectation_map_max_entries")?,
+            protected_inodes_max_entries: req_u32(sections, ls, "protected_inodes_max_entries")?,
+            proc_lineage_max_entries: req_u32(sections, ls, "proc_lineage_max_entries")?,
+            net_scope_policy_max_entries: req_u32(sections, ls, "net_scope_policy_max_entries")?,
+            broker_sockets_max_entries: req_u32(sections, ls, "broker_sockets_max_entries")?,
+            self_protect_max_entries: req_u32(sections, ls, "self_protect_max_entries")?,
+            session_cgroups_max_entries: req_u32(sections, ls, "session_cgroups_max_entries")?,
+            ringbuf_size_per_cpu_bytes: req_u32(sections, ls, "ringbuf_size_per_cpu_bytes")?,
+            dns_ttl_max_secs: req_u32(sections, ls, "dns_ttl_max_secs")?,
+            dns_upstream_timeout_ms: req_u32(sections, ls, "dns_upstream_timeout_ms")?,
+            dns_message_max_bytes: req_u32(sections, ls, "dns_message_max_bytes")?,
+            cri_request_timeout_ms: req_u32(sections, ls, "cri_request_timeout_ms")?,
+            cri_message_max_bytes: req_u32(sections, ls, "cri_message_max_bytes")?,
+            fanotify_hold_max_ms: req_u32(sections, ls, "fanotify_hold_max_ms")?,
+            fanotify_worker_threads: req_u32(sections, ls, "fanotify_worker_threads")?,
+            seccheck_read_timeout_ms: req_u32(sections, ls, "seccheck_read_timeout_ms")?,
+            store_watch_processes_max: req_u32(sections, ls, "store_watch_processes_max")?,
+            store_watch_findings_max: req_u32(sections, ls, "store_watch_findings_max")?,
+            cri_containers_max: req_u32(sections, ls, "cri_containers_max")?,
+            cri_poll_interval_s: req_u32(sections, ls, "cri_poll_interval_s")?,
+            cgroup_scan_entries_max: req_u32(sections, ls, "cgroup_scan_entries_max")?,
+            ring_drain_frames_max: req_u32(sections, ls, "ring_drain_frames_max")?,
+            kernel_object_max_bytes: req_u32(sections, ls, "kernel_object_max_bytes")?,
+            kernel_btf_max_bytes: req_u32(sections, ls, "kernel_btf_max_bytes")?,
+            kernel_config_max_bytes: req_u32(sections, ls, "kernel_config_max_bytes")?,
+            fanotify_poll_ms: req_u32(sections, ls, "fanotify_poll_ms")?,
+            dns_workers: req_u32(sections, ls, "dns_workers")?,
+            dns_peer_queries_per_s: req_u32(sections, ls, "dns_peer_queries_per_s")?,
+            dns_peers_max: req_u32(sections, ls, "dns_peers_max")?,
+            dns_listen_poll_ms: req_u32(sections, ls, "dns_listen_poll_ms")?,
+            dns_failure_backoff_ms: req_u32(sections, ls, "dns_failure_backoff_ms")?,
+            seccomp_send_max_bytes: req_u32(sections, ls, "seccomp_send_max_bytes")?,
         },
         macos_sensor: EndpointMacOsSensorLimits {
             max_queued_events: req_usize(sections, ms, "max_queued_events")?,
@@ -198,6 +241,9 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             seccomp_denied_rules_max: req_usize(sections, sb, "seccomp_denied_rules_max")?,
             default_memory_limit_bytes: req_u64(sections, sb, "default_memory_limit_bytes")?,
             default_cgroup_pids_max: req_u32(sections, sb, "default_cgroup_pids_max")?,
+            bridge_io_timeout_s: req_u32(sections, sb, "bridge_io_timeout_s")?,
+            bridge_accept_poll_ms: req_u32(sections, sb, "bridge_accept_poll_ms")?,
+            bridge_connections_max: req_u32(sections, sb, "bridge_connections_max")?,
         },
         proxy_mitm: parse_proxy_mitm(sections)?,
     })
@@ -277,7 +323,30 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
         "server.outbox",
         "server.integrations",
     );
+    let f = "server.federation";
     Ok(ServerLimits {
+        federation: ServerFederationLimits {
+            allowed_oidc_scopes: req_str(sections, f, "allowed_oidc_scopes")?
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect(),
+            default_oidc_scopes: req_str(sections, f, "default_oidc_scopes")?
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect(),
+            ssf_events_requested: req_str(sections, f, "ssf_events_requested")?
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect(),
+            max_snapshot_bytes: req_usize(sections, f, "max_snapshot_bytes")?,
+            device_expires_secs: req_u32(sections, f, "device_expires_secs")?,
+            device_poll_interval_secs: req_u32(sections, f, "device_poll_interval_secs")?,
+            max_device_codes: req_usize(sections, f, "max_device_codes")?,
+            max_ssf_events: req_usize(sections, f, "max_ssf_events")?,
+            max_leases: req_usize(sections, f, "max_leases")?,
+            max_workload_issuers: req_usize(sections, f, "max_workload_issuers")?,
+            jwks_cache_secs: req_u32(sections, f, "jwks_cache_secs")?,
+        },
         ingest: ServerIngestLimits {
             max_body_bytes: req_usize(sections, i, "max_body_bytes")?,
             max_skew_seconds: req_u64(sections, i, "max_skew_seconds")?,
@@ -376,6 +445,9 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
                 "breaker_half_open_success_threshold",
             )?,
             dead_letter_retention_days: req_u32(sections, ob, "dead_letter_retention_days")?,
+            dedup_retention_secs: req_u64(sections, ob, "dedup_retention_secs")?,
+            splunk_ack_timeout_secs: req_u64(sections, ob, "splunk_ack_timeout_secs")?,
+            splunk_ack_poll_interval_ms: req_u64(sections, ob, "splunk_ack_poll_interval_ms")?,
             worker_interval_ms: req_u64(sections, ob, "worker_interval_ms")?,
             claim_lease_ms: req_u64(sections, ob, "claim_lease_ms")?,
             store_busy_timeout_ms: req_u64(sections, ob, "store_busy_timeout_ms")?,
@@ -411,6 +483,9 @@ mod tests {
         assert_eq!(cfg.endpoint.memory_mb.daemon, 40);
         assert_eq!(cfg.endpoint.latency_ms.watchdog_margin, 50);
         assert_eq!(cfg.endpoint.ipc.max_frame_bytes, 1_048_576);
+        assert_eq!(cfg.endpoint.enrolment.record_max_bytes, 65_536);
+        assert_eq!(cfg.endpoint.enrolment.credential_file_max_bytes, 65_536);
+        assert_eq!(cfg.endpoint.enrolment.audit_scan_max_bytes, 16_777_216);
         assert_eq!(cfg.packs.max_pack_bundle_mb, 32);
         assert_eq!(cfg.uplink.schedule.max_batch_bytes, 262_144);
         assert_eq!(cfg.retry.uplink_reconnect.max_attempts, 16);

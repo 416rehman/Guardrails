@@ -10,7 +10,7 @@ use grdr_ports::OrgId;
 use grdr_schema::limits::ServerIntegrationsLimits;
 use serde::{Deserialize, Serialize};
 
-use crate::auth::CONSOLE_TENANT_ID;
+use crate::auth::DEFAULT_TENANT;
 use crate::store::outbox::bootstrap::{read_trusted_file, resolve_org_id};
 use crate::store::outbox::tuning::tuning;
 
@@ -57,7 +57,7 @@ impl PollerSourceSpec {
     }
 
     pub fn validate(&self, limits: &ServerIntegrationsLimits) -> Result<(), CodedError> {
-        let problem = if self.organisation_id != CONSOLE_TENANT_ID {
+        let problem = if self.organisation_id != DEFAULT_TENANT {
             Some(
                 "organisation_id must be the console tenant, the only organisation this server stores records for",
             )

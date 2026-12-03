@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_airgap::{AIRGAP_KEYS, AIRGAP_SECTION};
 use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
 use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
+use crate::limits_updater::{UPDATER_KEYS, UPDATER_SECTION};
 
 const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ("", &["schema"]),
+    (AIRGAP_SECTION, AIRGAP_KEYS),
+    (UPDATER_SECTION, UPDATER_KEYS),
     (
         "endpoint.memory_mb",
         &[
@@ -50,6 +54,14 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "connect_timeout_ms",
             "read_timeout_ms",
             "command_hold_max_ms",
+        ],
+    ),
+    (
+        "endpoint.enrolment",
+        &[
+            "record_max_bytes",
+            "credential_file_max_bytes",
+            "audit_scan_max_bytes",
         ],
     ),
     (
@@ -98,6 +110,39 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "cri_annotations_max",
             "trampoline_cap",
             "trampoline_slots_enforce",
+            "dns_map_max_entries",
+            "expectation_map_max_entries",
+            "protected_inodes_max_entries",
+            "proc_lineage_max_entries",
+            "net_scope_policy_max_entries",
+            "broker_sockets_max_entries",
+            "self_protect_max_entries",
+            "session_cgroups_max_entries",
+            "ringbuf_size_per_cpu_bytes",
+            "dns_ttl_max_secs",
+            "dns_upstream_timeout_ms",
+            "dns_message_max_bytes",
+            "cri_request_timeout_ms",
+            "cri_message_max_bytes",
+            "fanotify_hold_max_ms",
+            "fanotify_worker_threads",
+            "seccheck_read_timeout_ms",
+            "store_watch_processes_max",
+            "store_watch_findings_max",
+            "cri_containers_max",
+            "cri_poll_interval_s",
+            "cgroup_scan_entries_max",
+            "ring_drain_frames_max",
+            "kernel_object_max_bytes",
+            "kernel_btf_max_bytes",
+            "kernel_config_max_bytes",
+            "fanotify_poll_ms",
+            "dns_workers",
+            "dns_peer_queries_per_s",
+            "dns_peers_max",
+            "dns_listen_poll_ms",
+            "dns_failure_backoff_ms",
+            "seccomp_send_max_bytes",
         ],
     ),
     (
@@ -153,6 +198,9 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "seccomp_denied_rules_max",
             "default_memory_limit_bytes",
             "default_cgroup_pids_max",
+            "bridge_io_timeout_s",
+            "bridge_accept_poll_ms",
+            "bridge_connections_max",
         ],
     ),
     (PROXY_MITM_SECTION, PROXY_MITM_KEYS),
@@ -309,6 +357,22 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "server.federation",
+        &[
+            "allowed_oidc_scopes",
+            "default_oidc_scopes",
+            "ssf_events_requested",
+            "max_snapshot_bytes",
+            "device_expires_secs",
+            "device_poll_interval_secs",
+            "max_device_codes",
+            "max_ssf_events",
+            "max_leases",
+            "max_workload_issuers",
+            "jwks_cache_secs",
+        ],
+    ),
+    (
         "server.enrolment",
         &[
             "default_rate_per_hour",
@@ -358,6 +422,9 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "idempotency_in_flight_secs",
             "edit_anyway_ttl_secs",
             "step_up_challenge_secs",
+            "console_launch_secs",
+            "console_session_secs",
+            "console_session_idle_secs",
             "idempotency_entries_per_tenant",
             "policy_changes_per_tenant",
             "cancelled_operations_per_tenant",
@@ -383,6 +450,9 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "breaker_open_cooldown_secs",
             "breaker_half_open_success_threshold",
             "dead_letter_retention_days",
+            "dedup_retention_secs",
+            "splunk_ack_timeout_secs",
+            "splunk_ack_poll_interval_ms",
             "worker_interval_ms",
             "claim_lease_ms",
             "store_busy_timeout_ms",

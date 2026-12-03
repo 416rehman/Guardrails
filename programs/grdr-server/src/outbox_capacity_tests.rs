@@ -9,7 +9,7 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::post;
 use grdr_integrations::outbox::{ExportEnvelope, ExportStream, OutboxLimits};
-use grdr_ports::{JobEnqueueOutcome, JobEnqueueRequest, JobPort, OrgId, SingleCtx};
+use grdr_ports::{JobEnqueueOutcome, JobEnqueueRequest, OrgId, SingleCtx};
 use tokio::net::TcpListener;
 
 use super::dispatch::{
@@ -103,6 +103,7 @@ fn journal_only_job(worker: &OutboxWorker, org: &OrgId, dedup_key: &str, route: 
         route_fingerprint: route,
         dispatch: empty_batch(),
         attempt_count: 0,
+        ack: None,
     };
     let request = JobEnqueueRequest {
         kind: format!("{OUTBOX_JOB_KIND}.hook"),
@@ -146,7 +147,7 @@ async fn a_full_destination_queue_refuses_new_work_and_never_stops_other_organis
         .enqueue_dispatch("hook", "alert-1", healthy.as_str(), empty_batch())
         .expect("healthy org enqueue");
 
-    let summary = worker.drain_once(None).await.expect("drain must not abort");
+    let summary = worker.drain_once().await.expect("drain must not abort");
     assert_eq!(summary.delivered, 1, "{summary:?}");
     assert_eq!(
         summary.deferred, 1,
@@ -274,7 +275,6 @@ async fn a_local_failure_releases_the_half_open_probe() {
                     &org,
                     &probe_job,
                     "hook",
-                    job_id.clone(),
                     "down".to_owned(),
                     t0,
                     &mut summary,
@@ -335,6 +335,7 @@ fn loading_a_backlog_larger_than_the_queue_keeps_the_surplus_in_the_journal() {
             route_fingerprint: String::new(),
             dispatch: empty_batch(),
             attempt_count: 0,
+            ack: None,
         };
         journal
             .enqueue(
@@ -351,6 +352,7 @@ fn loading_a_backlog_larger_than_the_queue_keeps_the_surplus_in_the_journal() {
     let limits = OutboxLimits {
         max_items: 2,
         max_cursors: 2,
+        dedup_ttl_ms: 60_000,
     };
     let engine = OutboxEngineState::load_with_limits(&store, 0, jiff::Timestamp::now(), limits)
         .expect("a large backlog must not stop startup");
@@ -399,9 +401,19 @@ async fn a_failed_dead_letter_write_neither_loses_the_item_nor_leaks_its_slot() 
         .store
         .fail_dead_letter_writes
         .store(true, Ordering::SeqCst);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     assert!(
         worker
-            .process_claimed(&ctx, &org, &spec, &secrets, &claimed, now, &mut summary)
+            .process_claimed(
+                &ctx,
+                &org,
+                &spec,
+                &secrets,
+                &claimed,
+                now,
+                deadline,
+                &mut summary
+            )
             .await
             .is_err()
     );
@@ -422,7 +434,16 @@ async fn a_failed_dead_letter_write_neither_loses_the_item_nor_leaks_its_slot() 
         .fail_dead_letter_writes
         .store(false, Ordering::SeqCst);
     worker
-        .process_claimed(&ctx, &org, &spec, &secrets, &claimed, now, &mut summary)
+        .process_claimed(
+            &ctx,
+            &org,
+            &spec,
+            &secrets,
+            &claimed,
+            now,
+            deadline,
+            &mut summary,
+        )
         .await
         .expect("retry once the store works");
     assert_eq!(summary.dead_lettered, 1);

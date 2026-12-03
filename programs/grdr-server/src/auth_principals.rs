@@ -13,8 +13,8 @@ use crate::connect_codec::extract_request_id;
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
 
 use crate::auth::{
-    AuthContext, AuthLayerState, AuthPlane, CONSOLE_TENANT_ID, ConfirmAssertion, PrincipalIdentity,
-    ServerSecurityConfig, constant_time_eq,
+    AuthContext, AuthLayerState, AuthPlane, CONSOLE_ADMIN_ID, ConfirmAssertion, DEFAULT_TENANT,
+    OPERATOR_ADMIN_ID, PrincipalIdentity, ServerSecurityConfig, constant_time_eq,
 };
 
 impl ServerSecurityConfig {
@@ -46,8 +46,8 @@ pub(crate) fn resolve_console_principal(
         && constant_time_eq(token, expected)
     {
         return Some(AuthContext {
-            principal_id: "console-admin".into(),
-            tenant_id: CONSOLE_TENANT_ID.into(),
+            principal_id: CONSOLE_ADMIN_ID.into(),
+            tenant_id: DEFAULT_TENANT.into(),
             plane: AuthPlane::Console,
             scopes: vec!["*".into()],
             confirmation: hdr_confirm,
@@ -74,7 +74,7 @@ pub(crate) fn resolve_operator_principal(
         && constant_time_eq(token, expected)
     {
         return Some(AuthContext {
-            principal_id: "operator-admin".into(),
+            principal_id: OPERATOR_ADMIN_ID.into(),
             tenant_id: "operator-realm".into(),
             plane: AuthPlane::Operator,
             scopes: vec![
@@ -134,6 +134,11 @@ pub(crate) async fn with_step_up_proof(
     else {
         return Ok((ctx, request));
     };
+    if !ctx.confirmation.is_step_up() {
+        ctx.confirmation = ConfirmAssertion::ApprovalKeyRegistered {
+            confirmed: ctx.confirmation.is_confirmed(),
+        };
+    }
     if !request.headers().contains_key(crate::step_up::PROOF_HEADER) {
         return Ok((ctx, request));
     }

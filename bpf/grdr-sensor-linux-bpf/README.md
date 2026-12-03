@@ -1,37 +1,32 @@
 # grdr-sensor-linux-bpf
 
-The shared definitions and decision logic for the Linux kernel sensor: which kernel hooks Guardrails uses, the format of the events they emit, and the in-kernel rules for protected files and process lineage.
+The kernel programs of the Guardrails ADR Linux sensor, written in Rust with `aya-ebpf` and licensed `GPL-2.0-only OR BSD-2-Clause` so the kernel accepts them. The rest of Guardrails is Apache-2.0 and loads these programs as a separate file.
 
-## Who uses it
+This is internal to Guardrails. You do not build or run it yourself; the release ships it as `grdr-sensor-linux-kernel`, signed.
 
-Contributors working on the Linux sensor. It is not a dependency of any other crate and is built on its own, outside the main workspace.
+## What the programs do
 
-## What it holds
+26 programs in nine families, attached to one object. The `bpf` hook has two programs because the kernel added a parameter to it: the loader attaches the one that matches the running kernel and reports the other as skipped.
 
-- **Hook inventory** (`hook_inventory`): the list of kernel hooks and the minimum kernel version each needs. They are hooks into the Linux security layer (BPF-LSM) for program execution, file open, unlink and rename, socket connect and bind, ptrace and setuid (kernel 5.7 or newer with BPF-LSM enabled), plus tracepoints for process exec and exit, a ptrace fallback and cgroup connect hooks for IPv4 and IPv6.
-- **Map inventory** (`map_inventory`): the event ring buffers (exec, file, net, ipc, health), the process-lineage map, the expectation map, the protected-paths map and the hook configuration.
-- **Event wire format** (`wire`, `wire_codec`): a fixed binary frame that starts with the bytes `GRDR`, with a version number and fixed maximum lengths for every field. [`grdr-sensor-linux`](../../crates/grdr-sensor-linux/) decodes it.
-- **Lineage table** (`LineageTable`): tracks which processes descend from an agent, with a fixed capacity and depth.
-- **Hook policy** (`HookPolicyState`): protected files (identified by device and file number, called an inode) and per-process expectations, and the allow, observe or deny result for a file open.
 
-The crate is `no_std` and has no dependencies.
+| Family | What it watches | Mode |
+|---|---|---|
+| exec, fork, exit | process start (with command line and namespaces), fork, exit | observe |
+| cgroup network | connect and send of an agent session, plus an egress backstop | observe, then enforce |
+| file | open, create, unlink, rename, truncate, remove directory | observe, then enforce |
+| exec check, socket, task | exec, socket connect and bind, ptrace, kill, module and BPF loads | observe, then enforce |
+| io_uring guard, IPC edge | io_uring commands, connects to broker sockets such as Docker and systemd | observe, then enforce |
 
-## Use it
+Every program reports to a ring buffer the daemon reads. A program denies only when the daemon has switched its family to enforce, and only for processes in an agent session. Processes outside a session are never denied.
 
-```sh
-cargo test --manifest-path bpf/grdr-sensor-linux-bpf/Cargo.toml
-cargo clippy --locked --manifest-path bpf/grdr-sensor-linux-bpf/Cargo.toml -- -D warnings
-```
+## What the host needs
 
-## Status
+Linux with BTF. The file, exec, socket and task programs attach as BPF LSM hooks, which needs `bpf` in the active LSM list; without it the sensor uses the network programs and fanotify instead. A hook the running kernel does not have is skipped, and the daemon reports which ones.
 
-This crate holds the logic and the specification. It does not yet build a loadable kernel object: there is no BPF program source and no loader in this repository, so nothing here attaches to a running kernel today.
+## Kernel offsets
 
-## Licence
+The programs read kernel structures. The daemon looks up each field offset in the running kernel BTF and writes it to a map before it attaches anything, so one object serves every kernel build.
 
-`GPL-2.0-only OR BSD-2-Clause`. See [`bpf/README.md`](../README.md).
+## For contributors
 
-## Related
-
-- [`grdr-sensor-linux`](../../crates/grdr-sensor-linux/): reads the events.
-- [`deploy/helm/grdr-node-sensor`](../../deploy/helm/grdr-node-sensor/): the Kubernetes chart for the node sensor.
+`AGENTS.md` has the invariants and the commands to build and test the object. The tree `src/abi` is shared with the user-space sensor and holds every layout that crosses the kernel boundary.

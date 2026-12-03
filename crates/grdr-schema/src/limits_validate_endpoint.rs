@@ -4,10 +4,12 @@
 use crate::limits_proxy_mitm::validate_proxy_mitm;
 use crate::limits_types::{EndpointLimits, LimitsError};
 use crate::limits_validate::{bound_err, ensure_le, ensure_positive_u64};
+use crate::limits_validate_enrolment::validate_enrolment;
 use crate::limits_validate_windows::validate_windows_sensor;
 
 pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> {
     validate_proxy_mitm(&ep.proxy_mitm)?;
+    validate_enrolment(&ep.enrolment)?;
     let mem = &ep.memory_mb;
     for (k, v) in [
         ("endpoint.memory_mb.daemon", mem.daemon),
@@ -236,6 +238,138 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
             u64::from(ep.linux_sensor.trampoline_slots_enforce),
         ),
         (
+            "endpoint.linux_sensor.dns_map_max_entries",
+            u64::from(ep.linux_sensor.dns_map_max_entries),
+        ),
+        (
+            "endpoint.linux_sensor.expectation_map_max_entries",
+            u64::from(ep.linux_sensor.expectation_map_max_entries),
+        ),
+        (
+            "endpoint.linux_sensor.protected_inodes_max_entries",
+            u64::from(ep.linux_sensor.protected_inodes_max_entries),
+        ),
+        (
+            "endpoint.linux_sensor.proc_lineage_max_entries",
+            u64::from(ep.linux_sensor.proc_lineage_max_entries),
+        ),
+        (
+            "endpoint.linux_sensor.net_scope_policy_max_entries",
+            u64::from(ep.linux_sensor.net_scope_policy_max_entries),
+        ),
+        (
+            "endpoint.linux_sensor.broker_sockets_max_entries",
+            u64::from(ep.linux_sensor.broker_sockets_max_entries),
+        ),
+        (
+            "endpoint.linux_sensor.self_protect_max_entries",
+            u64::from(ep.linux_sensor.self_protect_max_entries),
+        ),
+        (
+            "endpoint.linux_sensor.session_cgroups_max_entries",
+            u64::from(ep.linux_sensor.session_cgroups_max_entries),
+        ),
+        (
+            "endpoint.linux_sensor.ringbuf_size_per_cpu_bytes",
+            u64::from(ep.linux_sensor.ringbuf_size_per_cpu_bytes),
+        ),
+        (
+            "endpoint.linux_sensor.dns_ttl_max_secs",
+            u64::from(ep.linux_sensor.dns_ttl_max_secs),
+        ),
+        (
+            "endpoint.linux_sensor.dns_upstream_timeout_ms",
+            u64::from(ep.linux_sensor.dns_upstream_timeout_ms),
+        ),
+        (
+            "endpoint.linux_sensor.dns_message_max_bytes",
+            u64::from(ep.linux_sensor.dns_message_max_bytes),
+        ),
+        (
+            "endpoint.linux_sensor.cri_request_timeout_ms",
+            u64::from(ep.linux_sensor.cri_request_timeout_ms),
+        ),
+        (
+            "endpoint.linux_sensor.cri_message_max_bytes",
+            u64::from(ep.linux_sensor.cri_message_max_bytes),
+        ),
+        (
+            "endpoint.linux_sensor.fanotify_hold_max_ms",
+            u64::from(ep.linux_sensor.fanotify_hold_max_ms),
+        ),
+        (
+            "endpoint.linux_sensor.fanotify_worker_threads",
+            u64::from(ep.linux_sensor.fanotify_worker_threads),
+        ),
+        (
+            "endpoint.linux_sensor.seccheck_read_timeout_ms",
+            u64::from(ep.linux_sensor.seccheck_read_timeout_ms),
+        ),
+        (
+            "endpoint.linux_sensor.store_watch_processes_max",
+            u64::from(ep.linux_sensor.store_watch_processes_max),
+        ),
+        (
+            "endpoint.linux_sensor.store_watch_findings_max",
+            u64::from(ep.linux_sensor.store_watch_findings_max),
+        ),
+        (
+            "endpoint.linux_sensor.cri_containers_max",
+            u64::from(ep.linux_sensor.cri_containers_max),
+        ),
+        (
+            "endpoint.linux_sensor.cri_poll_interval_s",
+            u64::from(ep.linux_sensor.cri_poll_interval_s),
+        ),
+        (
+            "endpoint.linux_sensor.cgroup_scan_entries_max",
+            u64::from(ep.linux_sensor.cgroup_scan_entries_max),
+        ),
+        (
+            "endpoint.linux_sensor.ring_drain_frames_max",
+            u64::from(ep.linux_sensor.ring_drain_frames_max),
+        ),
+        (
+            "endpoint.linux_sensor.kernel_object_max_bytes",
+            u64::from(ep.linux_sensor.kernel_object_max_bytes),
+        ),
+        (
+            "endpoint.linux_sensor.kernel_btf_max_bytes",
+            u64::from(ep.linux_sensor.kernel_btf_max_bytes),
+        ),
+        (
+            "endpoint.linux_sensor.kernel_config_max_bytes",
+            u64::from(ep.linux_sensor.kernel_config_max_bytes),
+        ),
+        (
+            "endpoint.linux_sensor.fanotify_poll_ms",
+            u64::from(ep.linux_sensor.fanotify_poll_ms),
+        ),
+        (
+            "endpoint.linux_sensor.dns_workers",
+            u64::from(ep.linux_sensor.dns_workers),
+        ),
+        (
+            "endpoint.linux_sensor.dns_peer_queries_per_s",
+            u64::from(ep.linux_sensor.dns_peer_queries_per_s),
+        ),
+        (
+            "endpoint.linux_sensor.dns_peers_max",
+            u64::from(ep.linux_sensor.dns_peers_max),
+        ),
+        (
+            "endpoint.linux_sensor.dns_listen_poll_ms",
+            u64::from(ep.linux_sensor.dns_listen_poll_ms),
+        ),
+        (
+            "endpoint.linux_sensor.dns_failure_backoff_ms",
+            u64::from(ep.linux_sensor.dns_failure_backoff_ms),
+        ),
+        (
+            "endpoint.linux_sensor.seccomp_send_max_bytes",
+            u64::from(ep.linux_sensor.seccomp_send_max_bytes),
+        ),
+        (
             "endpoint.macos_sensor.max_queued_events",
             ep.macos_sensor.max_queued_events as u64,
         ),
@@ -267,8 +401,27 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
             "endpoint.sandbox.default_cgroup_pids_max",
             u64::from(ep.sandbox.default_cgroup_pids_max),
         ),
+        (
+            "endpoint.sandbox.bridge_io_timeout_s",
+            u64::from(ep.sandbox.bridge_io_timeout_s),
+        ),
+        (
+            "endpoint.sandbox.bridge_accept_poll_ms",
+            u64::from(ep.sandbox.bridge_accept_poll_ms),
+        ),
+        (
+            "endpoint.sandbox.bridge_connections_max",
+            u64::from(ep.sandbox.bridge_connections_max),
+        ),
     ] {
         ensure_positive_u64(k, v)?;
+    }
+    let ring = ep.linux_sensor.ringbuf_size_per_cpu_bytes;
+    if !ring.is_power_of_two() || ring < 4096 {
+        return Err(bound_err(
+            "endpoint.linux_sensor.ringbuf_size_per_cpu_bytes",
+            "must be a power of two of at least 4096",
+        ));
     }
     validate_windows_sensor(&ep.windows_sensor)?;
     ensure_le(

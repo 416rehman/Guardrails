@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_airgap::validate_airgap;
 use crate::limits_checkin::validate_checkin;
 use crate::limits_egress::validate_egress;
 use crate::limits_parse::validate_broker;
 use crate::limits_types::{
     LIMITS_SCHEMA_V1ALPHA1, LimitsConfig, LimitsError, PackLimits, ServerLimits, UplinkLimits,
 };
+use crate::limits_updater::validate_updater;
 use crate::limits_validate_endpoint::validate_endpoint;
 use crate::limits_validate_outbox::{validate_integrations, validate_outbox, validate_retry};
 
@@ -22,6 +24,8 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     validate_retry(&cfg.retry)?;
     validate_server(&cfg.server)?;
     validate_broker(&cfg.broker)?;
+    validate_airgap(&cfg.airgap)?;
+    validate_updater(&cfg.updater)?;
     validate_egress(&cfg.egress)?;
     crate::limits_cli::validate_cli(&cfg.cli)?;
     Ok(())
@@ -95,6 +99,23 @@ fn validate_uplink(u: &UplinkLimits) -> Result<(), LimitsError> {
 }
 
 fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
+    let federation = &s.federation;
+    if federation.default_oidc_scopes.is_empty()
+        || federation
+            .default_oidc_scopes
+            .iter()
+            .any(|scope| !federation.allowed_oidc_scopes.contains(scope))
+        || federation.max_snapshot_bytes == 0
+        || federation.device_poll_interval_secs == 0
+        || federation.device_poll_interval_secs >= federation.device_expires_secs
+        || federation.max_device_codes == 0
+        || federation.max_ssf_events == 0
+        || federation.max_leases == 0
+        || federation.max_workload_issuers == 0
+        || federation.jwks_cache_secs == 0
+    {
+        return Err(bound_err("server.federation", "invalid federation limits"));
+    }
     crate::limits_rest::validate_rest(&s.rest)?;
     crate::limits_rest::validate_mcp(&s.mcp)?;
     crate::limits_rest::validate_ingest(&s.ingest)?;

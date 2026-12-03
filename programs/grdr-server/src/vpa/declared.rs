@@ -11,7 +11,7 @@ use grdr_model::{CodedError, OnFailure};
 use grdr_schema::limits::ServerIntegrationsLimits;
 use serde::{Deserialize, Serialize};
 
-use crate::auth::CONSOLE_TENANT_ID;
+use crate::auth::DEFAULT_TENANT;
 use crate::store::outbox::bootstrap::read_trusted_file;
 use crate::store::outbox::tuning::tuning;
 
@@ -72,7 +72,7 @@ pub(crate) struct VpaInstance {
 
 impl VpaInstanceSpec {
     pub fn validate(&self, limits: &ServerIntegrationsLimits) -> Result<(), CodedError> {
-        let problem = if self.organisation_id != CONSOLE_TENANT_ID {
+        let problem = if self.organisation_id != DEFAULT_TENANT {
             Some("organisation_id must be the console tenant")
         } else if self.instance_id.is_empty()
             || self.instance_id.chars().count() > limits.identifier_max_chars

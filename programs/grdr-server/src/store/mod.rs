@@ -6,15 +6,19 @@ mod browser;
 mod connect;
 mod connect_mdm;
 mod connector_ingest;
+mod decision_state;
+mod integrity;
+#[cfg(test)]
+mod integrity_tests;
 pub(crate) mod kv;
-mod lake_ops;
 mod overview;
 mod persistence;
 mod policy_ops;
 pub mod profile;
 mod query_ir;
+mod receipt_audit;
 mod response_ops;
-mod retention;
+mod session_evidence;
 mod session_ops;
 mod surfaces_comply;
 mod surfaces_comply_helpers;
@@ -111,7 +115,7 @@ use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{
     ActionAttempt, ApprovalRequest, AuditEntry, BrowserAppPolicy, CodedError, DecisionReceipt,
     DeploymentKey, Device, Finding, Grant, IntegrationEntry, KillSwitchState, LiveEvent,
-    OrgPrivacyConfig, OtlpFanoutConfig, PolicyPack, SigningKeypairExt as _, Verdict,
+    OrgPrivacyConfig, OtlpFanoutConfig, PolicyPack, Verdict,
 };
 use grdr_ports::{ErasureReceipt, ProfileKind};
 #[cfg(test)]
@@ -133,7 +137,7 @@ pub use profile::{
     ProfileAdapterSet, RelationalAdapterKind, validate_profile_adapters,
 };
 pub use profile::{StorageBackend, validate_backend_endpoints};
-pub(crate) use surfaces_exports::outbox;
+pub(crate) use surfaces_exports::{OutboxMode, outbox};
 
 pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
 
@@ -188,6 +192,7 @@ pub struct AppState {
     pub live_tx: broadcast::Sender<LiveEvent>,
     pub(crate) storage: Option<Arc<EmbeddedStorage>>,
     pub backend: StorageBackend,
+    pub(crate) ephemeral_outbox: bool,
     pub signing_key: SigningKeypair,
     pub(crate) fleet_replies: Arc<FleetReplySigner>,
     pub page_key: AeadKey,
@@ -220,7 +225,7 @@ impl StoreData {
 impl Default for StoreData {
     fn default() -> Self {
         Self {
-            packs: vec![policy::essentials_pack()],
+            packs: Vec::new(),
             user_directory: Vec::new(),
             privacy: OrgPrivacyConfig::default(),
             deployment_keys: Vec::new(),
@@ -311,9 +316,17 @@ impl AppState {
         };
 
         let mut data = match &storage {
-            Some(store) => store.load_store_data()?,
+            Some(store) => {
+                let mut stored = store.restore_store_data(&signing_key, now)?;
+                session_evidence::resolve_stored_provenance(&mut stored);
+                stored
+            }
             None => StoreData::default(),
         };
+        let essentials = policy::essentials_pack();
+        if !data.packs.iter().any(|pack| pack.id == essentials.id) {
+            data.packs.insert(0, essentials);
+        }
         if let Some(respond) =
             surfaces_respond_store::load_persisted_respond(&backend, &signing_key)?
         {
@@ -323,7 +336,6 @@ impl AppState {
 
         if demo_seed && data.devices.is_empty() && data.attempts.is_empty() {
             let seed = demo::build_demo_seed(now);
-            data.packs = seed.packs;
             data.user_directory = seed.user_directory;
             data.devices = seed.devices;
             data.attempts = seed.attempts;
@@ -341,20 +353,6 @@ impl AppState {
         }
         if demo_seed && data.browser_policies.is_empty() {
             data.browser_policies = browser::demo_browser_policies();
-        }
-
-        for pack in &mut data.packs {
-            if pack.signature.is_none() {
-                let _ = signing_key.sign_pack(pack);
-            }
-        }
-        for receipt in &mut data.receipts {
-            if receipt.signature.is_none() {
-                let _ = signing_key.sign_receipt(receipt);
-            }
-        }
-        if let Some(store) = &storage {
-            store.persist_store_data(&data)?;
         }
 
         let page_key = signing_key.derive_aead_key("aip158.page_token");
@@ -383,6 +381,7 @@ impl AppState {
             live_tx,
             storage,
             backend,
+            ephemeral_outbox: false,
             signing_key,
             fleet_replies,
             page_key,
@@ -444,8 +443,14 @@ impl AppState {
             &self.signing_key,
             &data.respond,
         )?;
-        self.feed.observe(self, data);
+        self.observe_live_feed(data);
         Ok(())
+    }
+
+    fn observe_live_feed(&self, data: &StoreData) {
+        if self.outbox_mode().supports_live_feed() {
+            self.feed.observe(self, data);
+        }
     }
 
     pub(crate) fn emit_live(&self, topic: &str, summary: String, verdict: Option<Verdict>) {

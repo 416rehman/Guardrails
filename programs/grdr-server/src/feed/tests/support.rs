@@ -18,7 +18,7 @@ use grdr_ports::OrgId;
 use jiff::Timestamp;
 use tokio::net::TcpListener;
 
-use crate::auth::CONSOLE_TENANT_ID;
+use crate::auth::DEFAULT_TENANT;
 use crate::feed::FeedSubscription;
 use crate::feed::subscription::NotifyPreferences;
 use crate::store::outbox::OutboxWorker;
@@ -194,11 +194,12 @@ pub(super) fn slack_destination(
 }
 
 pub(super) async fn started_state() -> (AppState, Arc<OutboxWorker>, OrgId) {
-    let state = AppState::init(StorageBackend::Memory, false).expect("state");
+    let mut state = AppState::init(StorageBackend::Memory, false).expect("state");
+    state.ephemeral_outbox = true;
     state
         .apply_egress_declaration(
             vec![(
-                CONSOLE_TENANT_ID,
+                DEFAULT_TENANT,
                 OrgEgressSettings {
                     allowed_internal_ranges: vec!["127.0.0.0/8".to_owned()],
                     ..OrgEgressSettings::default()
@@ -214,7 +215,7 @@ pub(super) async fn started_state() -> (AppState, Arc<OutboxWorker>, OrgId) {
         .expect("console url");
     state.start_event_feed().await.expect("feed");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = resolve_org_id(CONSOLE_TENANT_ID).expect("org");
+    let org = resolve_org_id(DEFAULT_TENANT).expect("org");
     (state, worker, org)
 }
 
@@ -266,6 +267,9 @@ pub(super) fn limit_queue_to_one(worker: &OutboxWorker, org: &grdr_ports::OrgId)
         OutboxLimits {
             max_items: 1,
             max_cursors: 1,
+            ..crate::store::outbox::tuning::tuning()
+                .expect("tuning")
+                .queue_limits()
         },
     )
     .expect("queue");

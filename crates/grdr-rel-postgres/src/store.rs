@@ -72,12 +72,12 @@ impl PostgresRelationalStore {
             return Ok(());
         };
         let _ = pool.execute_simple(
-            "CREATE TABLE IF NOT EXISTS schema_migrations (
+            "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('grdr.schema_migrations', 0)); CREATE TABLE IF NOT EXISTS schema_migrations (
                 version INTEGER PRIMARY KEY,
                 name TEXT NOT NULL,
                 phase TEXT NOT NULL,
                 applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            );",
+            ); COMMIT;",
             self.config.statement_timeout_ms,
         )?;
         let applied_rows = pool.execute_simple(
@@ -97,7 +97,8 @@ impl PostgresRelationalStore {
                 continue;
             }
             let record_sql = format!(
-                "BEGIN;\n{}\nINSERT INTO schema_migrations (version, name, phase) VALUES ({}, '{}', '{}') ON CONFLICT (version) DO NOTHING;\nCOMMIT;",
+                "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('grdr.schema_migrations', 0)); \nDO $migration$ BEGIN IF NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version = {}) THEN \n{}\nINSERT INTO schema_migrations (version, name, phase) VALUES ({}, '{}', '{}'); END IF; END $migration$; \nCOMMIT;",
+                mig.version,
                 mig.sql,
                 mig.version,
                 mig.name,
@@ -110,6 +111,43 @@ impl PostgresRelationalStore {
 
     pub fn config(&self) -> &PostgresConfig {
         &self.config
+    }
+
+    /// Checks the schema and role used by the serving process after an offline migration.
+    pub fn check_runtime_role(&self) -> Result<(), CodedError> {
+        let ready: Option<bool> = self.statement_json(
+            &[],
+            "SELECT to_jsonb(
+                NOT EXISTS (SELECT 1 FROM pg_roles
+                    WHERE (rolsuper OR rolbypassrls OR rolcreaterole) AND pg_has_role(oid, 'MEMBER'))
+                AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1::integer)
+                AND EXISTS (SELECT 1 FROM pg_class WHERE oid = 'outbox_destination'::regclass
+                    AND relrowsecurity AND relforcerowsecurity)
+                AND to_regclass('outbox_circuit') IS NOT NULL
+                AND NOT has_table_privilege('grdr_delivery_key', 'UPDATE, DELETE, TRUNCATE')
+                AND NOT EXISTS (SELECT 1 FROM pg_class WHERE oid = 'grdr_delivery_key'::regclass
+                    AND pg_has_role(relowner, 'MEMBER'))
+                AND NOT EXISTS (
+                    SELECT 1 FROM pg_class
+                    WHERE relnamespace = (SELECT relnamespace FROM pg_class WHERE oid = 'outbox_destination'::regclass)
+                    AND relkind = 'r'
+                    AND (relrowsecurity OR (
+                        relname LIKE 'outbox\\_%' AND relname <> 'outbox_schedule'
+                    ) OR relname IN ('grdr_job', 'grdr_job_step'))
+                    AND (NOT relrowsecurity OR NOT relforcerowsecurity
+                        OR pg_has_role(relowner, 'MEMBER') OR has_table_privilege(oid, 'TRUNCATE'))
+                )
+            )::text FROM pg_roles WHERE rolname = current_user",
+            vec![POSTGRES_MIGRATIONS.last().map(|m| m.version.to_string())],
+        )?;
+        if ready == Some(true) {
+            return Ok(());
+        }
+        Err(CodedError::new(
+            CODE_PG_MIGRATION,
+            "PostgreSQL schema or runtime role is unsuitable for serving tenant data.",
+            "Apply migrations separately and connect using a restricted runtime role.",
+        ))
     }
 
     pub fn rls_guard_sql_for_read(&self, ctx: &TenantCtx) -> Result<Vec<String>, CodedError> {

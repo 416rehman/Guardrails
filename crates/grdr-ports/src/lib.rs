@@ -9,6 +9,7 @@ pub mod bus;
 pub mod clock;
 pub mod dist;
 mod dist_parse;
+mod dist_signing;
 pub mod dlp;
 pub mod events;
 pub mod fs;
@@ -36,7 +37,7 @@ pub use bus::{
 };
 pub use clock::Clock;
 pub use dist::{
-    CODE_CFG_PROFILE_CLOSURE, DistManifest, ProfileAdapterRule, ProfileClosureRequest,
+    CODE_CFG_PROFILE_CLOSURE, DistManifest, DistSigning, ProfileAdapterRule, ProfileClosureRequest,
     ResolvedProfileClosure, load_embedded_dist_manifest, parse_dist_toml, resolve_profile_closure,
 };
 pub use dlp::{
@@ -66,7 +67,8 @@ pub use jobs::{
 };
 pub use relational::{
     DeviceRepo, EntityKind, EntitySearchHit, FindingRepo, KvSnapshotRepo, MigrationRecord,
-    PolicyRepo, RelationalStorePort, SessionSummaryRepo, TenantUserRecord, UserRepo,
+    PolicyRepo, RelationalStorePort, SessionSummaryRepo, StoredPolicyPack, TenantUserRecord,
+    UserRepo,
 };
 pub use tenant::{
     CODE_BLOB_INVALID_PATH, CODE_TENANT_INVALID_ID, CODE_TENANT_SCOPE_MISMATCH,

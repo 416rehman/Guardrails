@@ -4,7 +4,9 @@
 
 use std::process::ExitCode;
 
-use crate::enrol::{DeviceLifecycleState, EnrolCliError};
+use grdr_model::enrolment::DeviceLifecycleState;
+
+use crate::enrol::EnrolCliError;
 
 pub(crate) fn print_lifecycle_output(
     kind: &str,

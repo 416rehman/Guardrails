@@ -12,8 +12,8 @@
     "lint:firefox": "web-ext lint --source-dir dist/firefox --self-hosted"
   },
   "devDependencies": {
-    "esbuild": "0.25.12",
-    "lucide-react": "^1.75.0",
+    "esbuild": "0.28.2",
+    "lucide-react": "^1.84.0",
     "playwright": "1.65.1",
     "react": "^19.1.0",
     "typescript": "^7.0.2",
