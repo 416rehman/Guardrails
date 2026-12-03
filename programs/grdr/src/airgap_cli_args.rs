@@ -406,8 +406,7 @@ mod tests {
         let work =
             std::env::temp_dir().join(format!("grdr-cli-yank-{}", uuid::Uuid::now_v7().simple()));
         let packs = work.join("packs");
-        std::fs::create_dir_all(packs.join("essentials")).unwrap();
-        std::fs::write(packs.join("essentials/pack.toml"), b"id = \"e\"\n").unwrap();
+        crate::airgap::airgap_s31_extended::write_s31_packs(&packs).unwrap();
         let authority = create_authority(&work.join("auth"), "cli-yank").unwrap();
         let out_tar = work.join("out.tar");
         let fixed_ts = Timestamp::from_second(Timestamp::now().as_second())

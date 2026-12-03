@@ -26,6 +26,7 @@ use crate::airgap::airgap_policy::{
     validate_real_dir,
 };
 use crate::airgap_limits::{airgap_limits, product_name};
+use crate::airgap_pack::read_verified_pack_files;
 use crate::fs_safe::{atomic_write_bytes, read_bounded_regular};
 use crate::tar_archive::{TarEntry, encode_tar};
 
@@ -142,18 +143,9 @@ pub fn build_full_airgap_tar(
     req: &AirgapFullBuildRequest<'_>,
 ) -> Result<AirgapBuildOutcome, AirgapCliError> {
     let base = &req.base;
-    validate_real_dir(base.packs_dir, "packs_dir")?;
-
-    let mut files = Vec::new();
+    let pack_files = read_verified_pack_files(base.packs_dir)?;
+    let mut assets = Vec::new();
     let mut classes = BTreeSet::from([ArtefactClass::Packs, ArtefactClass::TufMetadata]);
-    collect_scoped_files(
-        base.packs_dir,
-        base.packs_dir,
-        "packs",
-        req.platforms,
-        &mut files,
-        0,
-    )?;
 
     let optional_dirs: [(&str, Option<&Path>, ArtefactClass); 10] = [
         ("binaries", req.binaries_dir, ArtefactClass::Binaries),
@@ -176,9 +168,9 @@ pub fn build_full_airgap_tar(
     for (prefix, maybe_dir, class) in optional_dirs {
         if let Some(dir) = maybe_dir {
             validate_real_dir(dir, prefix)?;
-            let before = files.len();
-            collect_scoped_files(dir, dir, prefix, req.platforms, &mut files, 0)?;
-            if files.len() > before {
+            let before = assets.len();
+            collect_scoped_files(dir, dir, prefix, req.platforms, &mut assets, 0)?;
+            if assets.len() > before {
                 classes.insert(class);
                 has_extended = true;
             }
@@ -213,7 +205,7 @@ pub fn build_full_airgap_tar(
         if let Some(src) = maybe_file {
             let bytes = read_bounded_regular(src, airgap_limits()?.max_asset_file_bytes)
                 .map_err(|e| io_err(src, &e.to_string()))?;
-            files.push(AirgapArtifact {
+            assets.push(AirgapArtifact {
                 path: target_path.into(),
                 bytes,
             });
@@ -222,17 +214,11 @@ pub fn build_full_airgap_tar(
         }
     }
 
-    if files.is_empty() {
-        return Err(AirgapCliError::InvalidInput(
-            "no pack files found to bundle".into(),
-        ));
-    }
-
-    let (notices_txt, terms_txt) = resolve_notices_and_terms(req, &files)?;
+    let (notices_txt, terms_txt) = resolve_notices_and_terms(req, &assets)?;
     let notices_sha = canonical_sha256(notices_txt.as_bytes());
     let terms_sha = canonical_sha256(terms_txt.as_bytes());
 
-    files.extend([
+    assets.extend([
         AirgapArtifact {
             path: PATH_OCI_LAYOUT.into(),
             bytes: OCI_LAYOUT_BYTES.to_vec(),
@@ -247,9 +233,8 @@ pub fn build_full_airgap_tar(
         },
     ]);
     if has_extended {
-        append_extended_meta(req, classes, notices_sha, terms_sha, &mut files)?;
+        append_extended_meta(req, classes, notices_sha, terms_sha, &mut assets)?;
     }
-    files.sort_by(|a, b| a.path.cmp(&b.path));
 
     let created_at = base.created_at;
     let expires = Timestamp::from_second(
@@ -259,22 +244,29 @@ pub fn build_full_airgap_tar(
     )
     .map_err(|e| AirgapCliError::InvalidInput(format!("bundle expiry: {e}")))?;
 
-    let mut manifest_entries = Vec::with_capacity(files.len());
-    let mut tar_entries = Vec::new();
-    for item in &files {
-        let (pack_id, pack_ver) = infer_pack_id_and_version(&item.path, base.version);
+    let mut manifest_entries = Vec::with_capacity(pack_files.len().saturating_add(assets.len()));
+    let mut tar_entries = Vec::with_capacity(manifest_entries.capacity());
+    for pack_file in pack_files {
+        tar_entries.push(TarEntry {
+            path: pack_file.entry.path.clone(),
+            bytes: pack_file.bytes,
+        });
+        manifest_entries.push(pack_file.entry);
+    }
+    for asset in assets {
         manifest_entries.push(AirgapBundleEntry {
-            path: item.path.clone(),
-            pack_id,
-            version: pack_ver,
-            sha256: canonical_sha256(&item.bytes),
-            length: u64::try_from(item.bytes.len()).unwrap_or(u64::MAX),
+            path: asset.path.clone(),
+            pack_id: "grdr.bundle".into(),
+            version: base.version.to_owned(),
+            sha256: canonical_sha256(&asset.bytes),
+            length: u64::try_from(asset.bytes.len()).unwrap_or(u64::MAX),
         });
         tar_entries.push(TarEntry {
-            path: item.path.clone(),
-            bytes: item.bytes.clone(),
+            path: asset.path,
+            bytes: asset.bytes,
         });
     }
+    manifest_entries.sort_by(|a, b| a.path.cmp(&b.path));
 
     let manifest = AirgapBundleManifest {
         bundle_id: base.bundle_id.to_owned(),
@@ -385,7 +377,7 @@ pub fn build_full_airgap_tar(
         bundle_version: base.version.to_owned(),
         root_fingerprint: root_fp,
         manifest_sha256: manifest_sha,
-        entries_count: files.len(),
+        entries_count: manifest.entries.len(),
         out: base.out.display().to_string(),
         parts_manifest,
         parts_count,
@@ -466,22 +458,6 @@ fn append_extended_meta(
         });
     }
     Ok(())
-}
-
-fn infer_pack_id_and_version(rel_path: &str, bundle_version: &str) -> (String, String) {
-    if !rel_path.starts_with("packs/") {
-        return ("grdr.bundle".into(), bundle_version.to_owned());
-    }
-    let mut parts = rel_path.split('/');
-    let _ = parts.next();
-    let pack_id = match parts.next() {
-        Some("essentials") => "grdr.essentials".into(),
-        Some("detections") => "grdr.det.core".into(),
-        Some("compliance") => "grdr.compliance".into(),
-        Some(other) => format!("grdr.{other}"),
-        None => "grdr.bundle".into(),
-    };
-    (pack_id, bundle_version.to_owned())
 }
 
 fn io_err(path: &Path, detail: &str) -> AirgapCliError {

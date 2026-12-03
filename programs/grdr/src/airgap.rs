@@ -98,6 +98,12 @@ pub enum AirgapCliError {
     Io { path: String, detail: String },
     #[error("GRDR-AIRGAP-0002: {0}")]
     InvalidInput(String),
+    #[error("GRDR-AIRGAP-0005: pack {pack:?}, file {file:?}: {detail}")]
+    PackInput {
+        pack: String,
+        file: String,
+        detail: String,
+    },
     #[error("{0}")]
     Update(#[from] UpdateError),
 }
@@ -136,3 +142,7 @@ fn run_airgap(cmd: AirgapCommand) -> Result<ExitCode, AirgapCliError> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "airgap_pack_tests.rs"]
+mod airgap_pack_tests;

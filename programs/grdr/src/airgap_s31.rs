@@ -20,7 +20,7 @@ use crate::airgap::airgap_s31_artefact::s31_verify_artefact_offline_and_forgerie
 use crate::airgap::airgap_s31_authority::{build_with_authority, create_authority};
 use crate::airgap::airgap_s31_extended::{
     empty_s31_req, mk_s31_root, s31_ext_err, s31_server_import_resumable_and_audit,
-    verify_s31_openvex, write_s31_file,
+    verify_s31_openvex, write_s31_file, write_s31_packs,
 };
 use crate::airgap::airgap_s31_mirror::s31_mirror_convergence_and_yank;
 use crate::airgap::airgap_verify_flow::{AirgapVerifyRequest, verify_airgap_tar};
@@ -82,7 +82,7 @@ pub fn run_s31_offline_suite(work_root: &Path) -> Result<S31SuiteSummary, Airgap
 }
 
 fn s31_build_multi_asset_split_tamper(root: &Path) -> Result<S31ScenarioReport, AirgapCliError> {
-    let packs = root.join("packs/essentials");
+    let packs_root = root.join("packs");
     let bins = root.join("bins");
     let images = root.join("images");
     let charts = root.join("charts");
@@ -94,11 +94,11 @@ fn s31_build_multi_asset_split_tamper(root: &Path) -> Result<S31ScenarioReport, 
     let csaf = root.join("csaf");
     let sources = root.join("sources");
     for d in [
-        &packs, &bins, &images, &charts, &apt, &rpm, &docs, &tf, &models, &csaf, &sources,
+        &bins, &images, &charts, &apt, &rpm, &docs, &tf, &models, &csaf, &sources,
     ] {
         fs::create_dir_all(d).map_err(|e| s31_ext_err("S31-01", &e.to_string()))?;
     }
-    write_s31_file(&packs.join("pack.toml"), b"id = \"grdr.essentials\"\n")?;
+    write_s31_packs(&packs_root)?;
     write_s31_file(&bins.join("linux-amd64/grdr"), &vec![0x55u8; 24_000])?;
     write_s31_file(&bins.join("windows-amd64/grdr.exe"), b"win-bin")?;
     write_s31_file(&images.join("oci.tar"), b"oci-image-layout")?;
@@ -138,7 +138,7 @@ fn s31_build_multi_asset_split_tamper(root: &Path) -> Result<S31ScenarioReport, 
     let linux_only = vec!["linux-amd64".to_owned()];
     let full_req = AirgapFullBuildRequest {
         base: AirgapBuildRequest {
-            packs_dir: &root.join("packs"),
+            packs_dir: &packs_root,
             out: &tar_out,
             bundle_id: "s31-multi",
             version: "2.0.0",
@@ -275,21 +275,20 @@ fn s31_build_multi_asset_split_tamper(root: &Path) -> Result<S31ScenarioReport, 
 }
 
 fn s31_delta_upgrade_and_base_refusal(root: &Path) -> Result<S31ScenarioReport, AirgapCliError> {
-    let packs = root.join("packs/essentials");
-    fs::create_dir_all(&packs).map_err(|e| s31_ext_err("S31-02", &e.to_string()))?;
-    let authority = create_authority(&root.join("authority"), "s31-delta")?;
-    write_s31_file(&packs.join("pack.toml"), b"version = \"1.0.0\"\n")?;
-
     let packs_root = root.join("packs");
+    write_s31_packs(&packs_root)?;
+    let authority = create_authority(&root.join("authority"), "s31-delta")?;
     let base_tar = root.join("n.tar");
     let base_sum = build_with_authority(
         &empty_s31_req(&packs_root, &base_tar, "b-1", "1.0.0"),
         &authority,
     )?;
 
-    write_s31_file(&packs.join("pack.toml"), b"version = \"1.1.0\"\n")?;
+    let docs = root.join("docs");
+    write_s31_file(&docs.join("release-notes.md"), b"# Guardrails 1.1.0\n")?;
     let delta_tar = root.join("n-plus-1.tar");
     let mut delta_req = empty_s31_req(&packs_root, &delta_tar, "b-1", "1.1.0");
+    delta_req.docs_dir = Some(&docs);
     delta_req.delta_from_version = Some("1.0.0");
     delta_req.delta_from_manifest_sha256 = Some(&base_sum.manifest_sha256);
     let delta_sum = build_with_authority(&delta_req, &authority)?;

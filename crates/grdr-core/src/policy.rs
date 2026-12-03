@@ -52,8 +52,8 @@ pub use engine_types::{
     EngineInput, EngineOutput, EngineSnapshot, InterestSet, SessionSnapshotEntry, VerifiedBundle,
 };
 pub use essentials_cedar::{
-    ESSENTIALS_DISK_CEDAR, ESSENTIALS_PARITY_CEDAR, canonical_essentials_pack,
-    compile_cedar_pack_from_sources,
+    ESSENTIALS_DISK_CEDAR, ESSENTIALS_DISK_SIG_JSON, ESSENTIALS_PARITY_CEDAR,
+    ESSENTIALS_SIGNED_FILES, canonical_essentials_pack, compile_cedar_pack_from_sources,
 };
 pub use grdr_model::eval::{essentials_pack, sha256_hex};
 use grdr_model::{

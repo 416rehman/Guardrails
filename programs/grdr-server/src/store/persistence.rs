@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
@@ -25,8 +24,8 @@ use grdr_model::{
     PolicyPack, Verdict, summarize_sessions,
 };
 use grdr_ports::{
-    BusAppendMessage, ErasureReceipt, EventsPort, FencingToken, JobPort, LakeManifest,
-    LeaseAcquireOutcome, LeaseState, OrgId, SingleCtx, TenantCtx, TenantUserRecord,
+    ErasureReceipt, EventsPort, FencingToken, JobPort, LakeManifest, LeaseAcquireOutcome,
+    LeaseState, OrgId, SingleCtx, TenantCtx, TenantUserRecord,
 };
 #[cfg(test)]
 use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
@@ -34,9 +33,11 @@ use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
 use grdr_rel_sqlite::SqliteRelationalStore;
 
 use super::adapters::{ServerBus, ServerRelational};
-use super::lake_ops::append_event_to_lake;
 use super::users::DirectoryUserRecord;
 use super::{MAX_RETAINED_EVENTS, StoreData};
+
+#[path = "lake_ops.rs"]
+mod lake_ops;
 
 const EMBEDDED_ORG_ID: &str = "org-embedded";
 const KV_NAMESPACE_STATE: &str = "server_state";
@@ -328,70 +329,6 @@ impl EmbeddedStorage {
         put_kv_json(&self.relational, &self.org_ctx, "surfaces", &data.surfaces)?;
         self.relational
             .put_kv(&self.org_ctx, KV_NAMESPACE_STATE, "initialized", "true")?;
-        Ok(())
-    }
-
-    pub(crate) fn append_and_commit_event(
-        &self,
-        device_id: &str,
-        payload_bytes: &[u8],
-    ) -> Result<(), CodedError> {
-        let now_ms = Timestamp::now().as_millisecond();
-        let mut headers = BTreeMap::new();
-        headers.insert("device_id".into(), device_id.into());
-        let range = self.bus.append(
-            &self.org_ctx,
-            EVENTS_STREAM,
-            0,
-            &[BusAppendMessage {
-                key: device_id.into(),
-                headers,
-                payload: payload_bytes.to_vec(),
-            }],
-            now_ms,
-        )?;
-        let mut fence = self.bus_fence.lock().map_err(|_| {
-            CodedError::new(
-                CODE_STORE_IO,
-                "Embedded bus fence mutex poisoned.",
-                "Restart server.",
-            )
-        })?;
-        if matches!(
-            self.jobs.inspect_lease(STORE_LEASE_NAME, now_ms)?.state,
-            LeaseState::Vacant | LeaseState::Expired { .. }
-        ) && let LeaseAcquireOutcome::Acquired(rec) =
-            self.jobs
-                .acquire_lease(STORE_LEASE_NAME, STORE_HOLDER_NAME, now_ms, LEASE_TTL_MS)?
-            && let LeaseState::Held { fence: renewed, .. } = rec.state
-        {
-            self.bus.subscribe(
-                STORE_CONSUMER_GROUP,
-                EVENTS_STREAM,
-                0,
-                STORE_HOLDER_NAME,
-                renewed,
-                now_ms.saturating_add(LEASE_TTL_MS),
-            )?;
-            *fence = renewed;
-        }
-        self.bus.commit(
-            STORE_CONSUMER_GROUP,
-            EVENTS_STREAM,
-            0,
-            range.last_offset,
-            None,
-            *fence,
-        )?;
-        let _ = append_event_to_lake(
-            &self.lake,
-            &self.org_ctx,
-            *fence,
-            range.last_offset,
-            device_id,
-            payload_bytes,
-            now_ms,
-        )?;
         Ok(())
     }
 

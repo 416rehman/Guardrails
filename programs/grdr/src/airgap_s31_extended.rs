@@ -7,6 +7,7 @@ use std::fs;
 use std::path::Path;
 
 use grdr_blob::FilesystemBlobStore;
+use grdr_core::policy::{ESSENTIALS_DISK_SIG_JSON, ESSENTIALS_SIGNED_FILES};
 use grdr_crypto::SigningKeypair;
 use grdr_ports::{BlobPort as _, OrgId, SingleCtx, TenantCtx, TenantPath};
 use grdr_update::{RootKeyRole, RootMetadata, TufRole, TufRootKind, sign_metadata};
@@ -30,16 +31,15 @@ use crate::airgap_bundle::{AirgapBuildRequest, AirgapFullBuildRequest};
 pub fn s31_server_import_resumable_and_audit(
     root: &Path,
 ) -> Result<S31ScenarioReport, AirgapCliError> {
-    let packs = root.join("packs/essentials");
+    let packs_root = root.join("packs");
     let images = root.join("images");
     let proj_ceremony = root.join("proj-ceremony");
     let dep_keys = root.join("dep-keys");
     let ceremony_out = root.join("dep-ceremony");
-    for d in [&packs, &images, &dep_keys] {
+    for d in [&images, &dep_keys] {
         fs::create_dir_all(d).map_err(|e| s31_ext_err("S31-03", &e.to_string()))?;
     }
-    write_s31_file(&packs.join("a.toml"), b"a=1")?;
-    write_s31_file(&packs.join("b.toml"), b"b=2")?;
+    write_s31_packs(&packs_root)?;
     write_s31_file(&images.join("server.oci"), b"img-bytes")?;
 
     let authority = create_authority(&proj_ceremony, "proj-c1")?;
@@ -52,7 +52,6 @@ pub fn s31_server_import_resumable_and_audit(
         1,
     )?;
 
-    let packs_root = root.join("packs");
     let tar_out = root.join("srv.tar");
     let mut req = empty_s31_req(&packs_root, &tar_out, "srv-b1", "1.0.0");
     req.images_dir = Some(&images);
@@ -239,6 +238,17 @@ pub fn mk_s31_root(
         },
         &[k],
     )?)
+}
+
+pub fn write_s31_packs(packs_root: &Path) -> Result<(), AirgapCliError> {
+    let essentials = packs_root.join("essentials");
+    for &(path, bytes) in ESSENTIALS_SIGNED_FILES {
+        write_s31_file(&essentials.join(path), bytes)?;
+    }
+    write_s31_file(
+        &essentials.join("signature.json"),
+        ESSENTIALS_DISK_SIG_JSON.as_bytes(),
+    )
 }
 
 pub fn write_s31_file(path: &Path, bytes: &[u8]) -> Result<(), AirgapCliError> {

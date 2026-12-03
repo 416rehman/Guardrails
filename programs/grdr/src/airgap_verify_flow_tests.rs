@@ -66,12 +66,7 @@ fn request<'a>(packs_dir: &'a Path, out: &'a Path, version: &'a str) -> AirgapFu
 
 fn setup_packs(base: &Path) -> std::path::PathBuf {
     let packs_dir = base.join("src-packs");
-    fs::create_dir_all(packs_dir.join("essentials")).unwrap();
-    fs::write(
-        packs_dir.join("essentials/pack.toml"),
-        b"id = \"grdr.essentials\"\n",
-    )
-    .unwrap();
+    crate::airgap::airgap_s31_extended::write_s31_packs(&packs_dir).unwrap();
     packs_dir
 }
 
@@ -559,11 +554,16 @@ fn prerelease_semver_equivocation_and_multichannel_root_rotation_recovery() {
         ))
     ));
 
-    let packs_alt = base.join("src-packs-alt");
-    fs::create_dir_all(packs_alt.join("essentials")).unwrap();
-    fs::write(packs_alt.join("essentials/pack.toml"), b"id = \"equiv\"\n").unwrap();
+    let docs_alt = base.join("docs-alt");
+    fs::create_dir_all(&docs_alt).unwrap();
+    fs::write(
+        docs_alt.join("release-notes.md"),
+        b"# Alternate release notes",
+    )
+    .unwrap();
     let tar_equiv = base.join("equiv.tar");
-    let mut req_equiv = request(&packs_alt, &tar_equiv, "1.0.0-rc.2");
+    let mut req_equiv = request(&packs_dir, &tar_equiv, "1.0.0-rc.2");
+    req_equiv.docs_dir = Some(&docs_alt);
     req_equiv.base.bundle_id = "channel-a";
     req_equiv.base.tuf_version = 6;
     let sum_equiv = build_with_authority(&req_equiv, &authority).unwrap();

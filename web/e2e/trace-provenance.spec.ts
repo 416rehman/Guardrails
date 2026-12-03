@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+import {
+  assertNoHorizontalOverflow,
+  captureVerifiedScreenshot,
+  expect,
+  getBaseUrl,
+  rpcPost,
+  test,
+} from "./helpers";
+
+test("shows steps with missing origin as unverified", async ({ page, request }, testInfo) => {
+  const project = testInfo.project.name;
+  const sessionId = `sess-trace-origin-${project}`;
+  const attempt = {
+    sessionId,
+    deviceId: "dev-qa-01",
+    deviceName: "dev-macbook-pro",
+    agentName: "Claude Code",
+    actionClass: "ACTION_CLASS_EXEC",
+    controlPoint: "CONTROL_POINT_HOOK",
+    timestamp: new Date().toISOString(),
+    turnIndex: 1,
+    spanKind: "SPAN_KIND_EXECUTE_TOOL",
+  };
+  await rpcPost(request, "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch", {
+    deviceId: attempt.deviceId,
+    attempts: [
+      { ...attempt, id: `${sessionId}-missing`, target: "Read release notes" },
+      {
+        ...attempt,
+        id: `${sessionId}-claimed`,
+        target: "Summarize changes",
+        provenance: "PROVENANCE_SOURCE_CLAIMED",
+      },
+    ],
+  });
+
+  const widths = project === "mobile" ? [390] : [1280, 768];
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: project === "mobile" ? 844 : 900 });
+    await page.goto(`${getBaseUrl()}/sessions/trace?sessionId=${sessionId}`);
+    const steps = page.locator(".trace-span-card");
+    await expect(
+      steps.filter({ hasText: "Read release notes" }).getByText("Unverified", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      steps.filter({ hasText: "Summarize changes" }).getByText("Claimed only", { exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText("Observed OS", { exact: true })).toHaveCount(0);
+    await assertNoHorizontalOverflow(page, `Trace at ${width}px`);
+    await captureVerifiedScreenshot(page, project, `285-trace-${width}`);
+  }
+});

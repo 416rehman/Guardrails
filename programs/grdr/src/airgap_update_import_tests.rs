@@ -80,12 +80,7 @@ fn sources_are_classified_and_a_halting_metadata_export_refuses_the_halted_relea
         uuid::Uuid::now_v7().simple()
     ));
     let packs = work.join("packs");
-    fs::create_dir_all(packs.join("essentials")).unwrap();
-    fs::write(
-        packs.join("essentials/pack.toml"),
-        b"id = \"grdr.essentials\"\n",
-    )
-    .unwrap();
+    crate::airgap::airgap_s31_extended::write_s31_packs(&packs).unwrap();
     let authority = create_authority(&work.join("authority"), "upd-1").unwrap();
     let bundle_dir = work.join("bundle");
     fs::create_dir_all(&bundle_dir).unwrap();

@@ -420,7 +420,7 @@ pub fn checked_now(state_dir: Option<&Path>) -> Result<Timestamp, AirgapCliError
         && now < latest
     {
         return Err(AirgapCliError::InvalidInput(format!(
-            "GRDR-AIRGAP-0005: system clock {now} is earlier than the last imported bundle ({latest}); fix the clock before importing"
+            "GRDR-AIRGAP-0007: system clock {now} is earlier than the last imported bundle ({latest}); fix the clock before importing"
         )));
     }
     Ok(now)
