@@ -12,8 +12,9 @@ use grdr_export::ExportError;
 use grdr_export::replay::deliver_syslog_rfc5425;
 use grdr_export::signatures::{WebhookSigningKey, WebhookSigningScheme};
 use grdr_export::sinks::{
-    HttpExportConfig, OtlpWireFormat, deliver_chronicle_udm, deliver_elastic_bulk,
-    deliver_otlp_http, deliver_splunk_hec, deliver_webhook_ed25519,
+    HttpExportConfig, OtlpWireFormat, SplunkSubmission, deliver_chronicle_udm,
+    deliver_elastic_bulk, deliver_otlp_http, deliver_splunk_hec, deliver_webhook_ed25519,
+    poll_splunk_hec_ack, submit_splunk_hec_ack,
 };
 use grdr_integrations::IntegrationError;
 use grdr_integrations::mailer::{AddressSuppressionLedger, SmtpAuthMode, SmtpSmartHostMailer};
@@ -22,10 +23,12 @@ use grdr_integrations::notifications::{
     NotificationRoute, NotificationSigningKeyRef, NotificationSigningKeys, dispatch_notification,
 };
 use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind};
-use super::tuning::tuning;
+use super::tuning::{seconds_to_ms, tuning};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DispatchError {
@@ -37,6 +40,22 @@ pub enum DispatchError {
 enum NotificationSigningKey {
     Ed25519(Box<SigningKeypair>),
     HmacSha256(Zeroizing<Vec<u8>>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PendingAck {
+    AwaitingAck {
+        ack_id: u64,
+        expires_at: Timestamp,
+        channel: String,
+        bytes_sent: usize,
+    },
+}
+
+pub enum OutboxSend {
+    Outcome(DeliveryOutcome),
+    AwaitingAck(PendingAck),
 }
 
 impl NotificationSigningKey {
@@ -67,6 +86,90 @@ impl NotificationSigningKey {
             Self::HmacSha256(secret) => WebhookSigningKey::HmacSha256(secret),
         }
     }
+}
+
+pub async fn splunk_indexer_ack(
+    dispatch: &OutboxDispatchPayload,
+    dest: &OutboxDestinationSpec,
+    org_secrets: &BTreeMap<String, String>,
+    egress: &EgressPolicy,
+    ack: Option<&PendingAck>,
+    now: Timestamp,
+) -> Option<Result<OutboxSend, DispatchError>> {
+    let (
+        OutboxDispatchPayload::ExportEnvelopes { envelopes },
+        OutboxSinkKind::SplunkHec {
+            secret_ref,
+            index,
+            use_ack: true,
+        },
+    ) = (dispatch, &dest.sink_kind)
+    else {
+        return None;
+    };
+    let cfg = HttpExportConfig {
+        endpoint_url: dest.endpoint_url.clone(),
+        egress: egress.clone(),
+        extra_headers: BTreeMap::new(),
+    };
+    let started = Instant::now();
+    Some(
+        async {
+            let token = require_secret(org_secrets, secret_ref)?;
+            if let Some(PendingAck::AwaitingAck {
+                ack_id,
+                expires_at,
+                channel,
+                bytes_sent,
+            }) = ack
+            {
+                if now >= *expires_at {
+                    return Err(DispatchError::Transient(
+                        "Splunk HEC acknowledgement expired".into(),
+                    ));
+                }
+                return match poll_splunk_hec_ack(&cfg, token, channel, *ack_id).await {
+                    Ok(true) => Ok(OutboxSend::Outcome(DeliveryOutcome::Delivered {
+                        http_status: 200,
+                        bytes_sent: *bytes_sent,
+                    })),
+                    Ok(false) | Err(ExportError::Transient(_)) => {
+                        Ok(OutboxSend::AwaitingAck(PendingAck::AwaitingAck {
+                            ack_id: *ack_id,
+                            expires_at: *expires_at,
+                            channel: channel.clone(),
+                            bytes_sent: *bytes_sent,
+                        }))
+                    }
+                    Err(err) => Err(err.into()),
+                };
+            }
+            let channel = uuid::Uuid::now_v7().to_string();
+            match submit_splunk_hec_ack(&cfg, token, index, &channel, envelopes).await? {
+                SplunkSubmission::Outcome(outcome) => Ok(OutboxSend::Outcome(outcome)),
+                SplunkSubmission::AwaitingAck { ack_id, bytes_sent } => {
+                    let timeout = seconds_to_ms(tuning()?.outbox.splunk_ack_timeout_secs);
+                    let expires_at = Timestamp::from_millisecond(
+                        now.as_millisecond()
+                            .saturating_add(elapsed_ms(started))
+                            .saturating_add(timeout),
+                    )
+                    .unwrap_or(Timestamp::MAX);
+                    Ok(OutboxSend::AwaitingAck(PendingAck::AwaitingAck {
+                        ack_id,
+                        expires_at,
+                        channel,
+                        bytes_sent,
+                    }))
+                }
+            }
+        }
+        .await,
+    )
+}
+
+pub(super) fn elapsed_ms(started: Instant) -> i64 {
+    i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX)
 }
 
 impl From<ExportError> for DispatchError {
@@ -155,7 +258,7 @@ pub async fn dispatch_to_destination(
     signing_key: &SigningKeypair,
     mail_ledger: &Arc<AddressSuppressionLedger>,
     org_secrets: &BTreeMap<String, String>,
-    dedup_key: &str,
+    webhook_id: &str,
     dispatch: &OutboxDispatchPayload,
     dest: &OutboxDestinationSpec,
     egress: &EgressPolicy,
@@ -179,13 +282,15 @@ pub async fn dispatch_to_destination(
             OutboxSinkKind::WebhookEd25519,
         ) => {
             let body = serde_json::to_string(envs).map_err(DispatchError::from)?;
-            deliver_webhook_ed25519(&cfg, dedup_key, &body, signing_key, now.as_second())
+            deliver_webhook_ed25519(&cfg, webhook_id, &body, signing_key, now.as_second())
                 .await
                 .map_err(DispatchError::from)
         }
         (
             OutboxDispatchPayload::ExportEnvelopes { envelopes: envs },
-            OutboxSinkKind::SplunkHec { secret_ref, index },
+            OutboxSinkKind::SplunkHec {
+                secret_ref, index, ..
+            },
         ) => {
             let hec_token = require_secret(org_secrets, secret_ref)?;
             deliver_splunk_hec(&cfg, hec_token, index, envs)

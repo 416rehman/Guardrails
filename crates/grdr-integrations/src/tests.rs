@@ -232,6 +232,7 @@ fn outbox_circuit_breaker_transitions_closed_open_half_open_closed() {
         OutboxLimits {
             max_items: 16,
             max_cursors: 16,
+            dedup_ttl_ms: 60_000,
         },
     );
 
@@ -445,6 +446,7 @@ fn rejects_ssrf_bypasses_manifest_injection_grc_delimiters_and_outbox_overwrites
         OutboxLimits {
             max_items: 1,
             max_cursors: 8,
+            dedup_ttl_ms: 60_000,
         },
     );
     let env = ExportEnvelope {
@@ -469,19 +471,64 @@ fn rejects_ssrf_bypasses_manifest_injection_grc_delimiters_and_outbox_overwrites
             t0,
         )
         .expect("deliver");
-    queue.enqueue(env).expect("idempotent re-enqueue");
+    queue.enqueue(env.clone()).expect("idempotent re-enqueue");
     assert!(matches!(
-        queue.item(&id).expect("item").state,
-        OutboxItemState::Delivered { .. }
+        queue.terminal_state(&id),
+        Some(OutboxItemState::Delivered { .. })
     ));
-    assert!(matches!(
-        queue.enqueue(ExportEnvelope {
-            dedup_key: "finding:f2:1".into(),
-            record_id: "f2".into(),
-            ..queue.item(&id).expect("item").envelope.clone()
-        }),
-        Err(IntegrationError::OutboxState(_))
-    ));
+    assert!(queue.item(&id).is_none());
+    assert!(
+        queue
+            .enqueue(ExportEnvelope {
+                dedup_key: "finding:f2:1".into(),
+                record_id: "f2".into(),
+                ..env
+            })
+            .is_ok()
+    );
+}
+
+#[test]
+fn outbox_cursor_waits_for_pending_deliveries() {
+    let mut queue = OutboxQueue::new(
+        "webhook",
+        CircuitBreakerConfig {
+            failure_threshold: 3,
+            open_cooldown_secs: 60,
+            half_open_success_threshold: 1,
+        },
+        OutboxLimits {
+            max_items: 4,
+            max_cursors: 4,
+            dedup_ttl_ms: 60_000,
+        },
+    );
+    let now = ts(1_760_000_000);
+    let stream = ExportStream::Finding;
+    for id in ["first", "second", "third", "fourth"] {
+        queue
+            .enqueue(ExportEnvelope {
+                grdr_export: "1".into(),
+                stream,
+                record_id: id.into(),
+                revision: 1,
+                dedup_key: id.into(),
+                emitted_at: now,
+                organisation: "org-local".into(),
+                replay: false,
+                record: json!({}),
+            })
+            .unwrap();
+    }
+    queue.record_delivered("fourth", now).unwrap();
+    queue.record_delivered("second", now).unwrap();
+    assert!(queue.cursor(stream).is_none());
+    queue.record_delivered("first", now).unwrap();
+    assert_eq!(queue.cursor(stream).unwrap().last_acked_sequence, 2);
+    queue
+        .record_dead_letter("third", "sink rejection".into(), now)
+        .unwrap();
+    assert_eq!(queue.cursor(stream).unwrap().last_acked_sequence, 4);
 }
 
 #[tokio::test]

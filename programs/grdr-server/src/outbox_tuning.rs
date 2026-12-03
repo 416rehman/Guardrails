@@ -43,6 +43,7 @@ impl OutboxTuning {
     pub(crate) fn queue_limits(&self) -> OutboxLimits {
         OutboxLimits {
             max_items: usize::try_from(self.outbox.queue_max_items).unwrap_or(usize::MAX),
+            dedup_ttl_ms: seconds_to_ms(self.outbox.dedup_retention_secs),
             max_cursors: usize::try_from(self.outbox.queue_max_cursors).unwrap_or(usize::MAX),
         }
     }

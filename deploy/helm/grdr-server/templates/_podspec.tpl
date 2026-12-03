@@ -260,6 +260,10 @@ containers:
             name: {{ trim .Values.operator.existingSecret }}
             key: operator-token
       {{- end }}
+      {{- if ne .Values.profile "embedded" }}
+      - name: GRDR_OUTBOX_KEY_FILE
+        value: /etc/grdr/secrets/outbox-key
+      {{- end }}
       {{- if (trim .Values.storage.database.existingSecret) }}
       - name: GRDR_POSTGRES_DSN
         valueFrom:
@@ -316,6 +320,12 @@ containers:
       {{- if (trim .Values.secrets.tlsExistingSecret) }}
       - name: server-tls
         mountPath: /etc/grdr/tls
+        readOnly: true
+      {{- end }}
+      {{- if ne .Values.profile "embedded" }}
+      - name: outbox-key
+        mountPath: /etc/grdr/secrets/outbox-key
+        subPath: key
         readOnly: true
       {{- end }}
       {{- if (trim .Values.operator.existingSecret) }}
@@ -395,6 +405,10 @@ volumes:
   {{- if ne .Values.profile "embedded" }}
   - name: object-store-data
     emptyDir: {}
+  - name: outbox-key
+    secret:
+      secretName: {{ default (printf "%s-outbox" .Release.Name) (trim .Values.secrets.outboxExistingSecret) | quote }}
+      defaultMode: 0440
   {{- end }}
   {{- if (trim .Values.secrets.privateCAConfigMap) }}
   - name: private-ca

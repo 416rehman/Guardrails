@@ -318,7 +318,7 @@ pub async fn run_fault_injection_suite(
     let perm_dlq = enq_perm
         && r_perm
         && matches!(
-            queue.item("finding:fnd_fault_2:1").map(|i| &i.state),
+            queue.terminal_state("finding:fnd_fault_2:1"),
             Some(OutboxItemState::DeadLettered { .. })
         );
     reports.push(FaultVariantReport {

@@ -213,6 +213,12 @@ pub fn verify_open_file_trust(file: &File, protected: bool) -> Result<(), PeerEr
     crate::win_peer::verify_windows_path_security(file.as_handle(), protected)
 }
 
+#[cfg(windows)]
+pub fn verify_open_private_file(file: &File) -> Result<(), PeerError> {
+    use std::os::windows::io::AsHandle as _;
+    crate::win_acl::verify_windows_private_file(file.as_handle())
+}
+
 #[cfg(not(any(unix, windows)))]
 pub fn verify_open_file_trust(_file: &File, _protected: bool) -> Result<(), PeerError> {
     Err(PeerError::Unverifiable(
