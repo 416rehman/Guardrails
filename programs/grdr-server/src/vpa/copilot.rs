@@ -200,7 +200,7 @@ pub(super) async fn analyze(
         tool_definition_name: call.tool_name.clone(),
         input_values: input_values.clone(),
     };
-    let packs = state.inner.read().await.packs.clone();
+    let packs = state.vpa_policy_packs().await;
     let mut answer = match handle_copilot_studio_webhook(&request, &policy, &packs, now) {
         Ok(answer) => answer,
         Err(err) => return rejection(&err).into_response(),

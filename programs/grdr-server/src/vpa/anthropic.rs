@@ -159,7 +159,8 @@ pub(super) async fn inference_hook(
         target_or_prompt: target.clone(),
         is_prompt,
     };
-    let (packs, keys) = (state.inner.read().await.packs.clone(), state.trusted_keys());
+    let packs = state.vpa_policy_packs().await;
+    let keys = state.trusted_keys();
     let verdict = match handle_anthropic_inference_hook(
         &request,
         &body,

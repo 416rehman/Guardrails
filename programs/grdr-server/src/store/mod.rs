@@ -323,9 +323,10 @@ impl AppState {
             }
             None => StoreData::default(),
         };
-        let mut essentials = policy::essentials_pack();
+        let essentials = policy::essentials_pack();
+        let mut signed_essentials = essentials.clone();
+        policy_ops::sign_policy_pack(&signing_key, &mut signed_essentials)?;
         if !data.packs.iter().any(|pack| pack.id == essentials.id) {
-            policy_ops::sign_policy_pack(&signing_key, &mut essentials)?;
             data.packs.insert(0, essentials);
         }
         if let Some(respond) =
@@ -389,7 +390,7 @@ impl AppState {
             revisions: Arc::new(RevisionTable::new()),
             live_tickets: Arc::new(Mutex::new(BTreeMap::new())),
             feed: Arc::new(EventFeed::new()),
-            vpa: Arc::new(VpaHooks::default()),
+            vpa: Arc::new(VpaHooks::new(signed_essentials)),
             chat: Arc::new(ChatCallbacks::default()),
         })
     }

@@ -16,8 +16,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use grdr_integrations::IntegrationError;
-use grdr_model::CodedError;
 use grdr_model::error::CODE_INVALID_INPUT;
+use grdr_model::{CodedError, PolicyPack};
 use grdr_ports::OrgId;
 
 pub(crate) use declared::{VpaInstance, VpaVendor};
@@ -30,9 +30,9 @@ use crate::store::outbox::bootstrap::resolve_org_id;
 use crate::store::outbox::tuning::tuning;
 
 /// The vendor hook instances this server answers for, set once at startup.
-#[derive(Default)]
 pub struct VpaHooks {
     instances: OnceLock<BTreeMap<String, Arc<VpaInstance>>>,
+    signed_essentials: PolicyPack,
 }
 
 /// A call the handler turns away, with the status it answers.
@@ -46,6 +46,27 @@ pub(super) struct Context {
 }
 
 impl VpaHooks {
+    pub(crate) fn new(signed_essentials: PolicyPack) -> Self {
+        Self {
+            instances: OnceLock::new(),
+            signed_essentials,
+        }
+    }
+
+    fn evaluation_packs(&self, packs: &[PolicyPack]) -> Vec<PolicyPack> {
+        let mut packs = packs.to_vec();
+        if let Some(pack) = packs.iter_mut().find(|pack| {
+            pack.id == self.signed_essentials.id
+                && pack.key_id.is_none()
+                && pack.signature.is_none()
+        }) {
+            // Keep this signature local to vendor hooks. The evaluator checks it against the pack's rules.
+            pack.key_id.clone_from(&self.signed_essentials.key_id);
+            pack.signature.clone_from(&self.signed_essentials.signature);
+        }
+        packs
+    }
+
     pub(crate) fn load(&self, specs: Vec<VpaInstanceSpec>) -> Result<usize, CodedError> {
         let limits = &tuning()?.integrations;
         let count = specs.len();
@@ -74,6 +95,10 @@ impl VpaHooks {
 }
 
 impl AppState {
+    async fn vpa_policy_packs(&self) -> Vec<PolicyPack> {
+        self.vpa.evaluation_packs(&self.inner.read().await.packs)
+    }
+
     /// Starts answering the vendor hooks named by the operator's VPA instances file, if any.
     pub fn start_vpa_hooks(&self) -> Result<usize, CodedError> {
         self.vpa.load(declared_instances()?)
