@@ -65,4 +65,20 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if and .Values.networkPolicy.enabled (not .Values.networkPolicy.serverNamespace) (not .Values.networkPolicy.allowEgressCidrs) -}}
 {{- fail "networkPolicy requires non-empty serverNamespace or allowEgressCidrs when enabled" -}}
 {{- end -}}
+{{- if and .Values.daemonset.enabled (or (eq .Values.mode "daemonset") (eq .Values.mode "hybrid")) -}}
+{{- if .Values.daemonset.kernelObject.path -}}
+{{- if not .Values.daemonset.mountKernelFs -}}
+{{- fail "daemonset.kernelObject.path requires daemonset.mountKernelFs=true so /sys/fs/bpf, /sys/fs/cgroup, /sys/kernel/btf, and /sys/kernel/security are mounted" -}}
+{{- end -}}
+{{- if not .Values.daemonset.pinBpfMaps -}}
+{{- fail "daemonset.kernelObject.path requires daemonset.pinBpfMaps=true so /sys/fs/bpf is mounted writable for /sys/fs/bpf/grdr" -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.daemonset.mountCriSocket -}}
+{{- $cri := .Values.daemonset.criSocketPath -}}
+{{- if or (not (regexMatch "^/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$" $cri)) (regexMatch "(?:^|/)\\.\\.(?:/|$)" $cri) -}}
+{{- fail (printf "daemonset.criSocketPath must be a clean absolute path without traversal: %q" $cri) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}

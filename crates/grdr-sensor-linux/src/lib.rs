@@ -3,13 +3,52 @@
 
 #![deny(clippy::arithmetic_side_effects)]
 
+pub mod a3_store_watch;
+mod a3_store_watchlist;
+pub mod bpf_uapi;
+pub mod bpffs;
 pub mod catalogue;
+pub mod cgroup_dns;
+pub mod cgroup_dns_map;
+pub mod cgroup_dns_wire;
+pub mod cgroup_lookup;
 pub mod cri;
+pub mod cri_client;
+pub mod cri_proto;
+pub mod dns_peer_limit;
 pub mod ebpf_decoder;
 pub mod ebpf_wire;
+pub mod fanotify_broker;
+#[cfg(target_os = "linux")]
+pub mod fanotify_pending;
+pub mod fanotify_sys;
 mod fs_safe;
+pub mod kernel_abi;
+#[cfg(all(target_os = "linux", feature = "kernel-loader"))]
+pub mod kernel_attach;
+pub mod kernel_btf;
+#[cfg(target_os = "linux")]
+pub mod kernel_clock;
+#[cfg(all(target_os = "linux", feature = "kernel-loader"))]
+pub mod kernel_maps;
+#[cfg(all(target_os = "linux", feature = "kernel-loader"))]
+pub mod kernel_object;
+#[cfg(target_os = "linux")]
+pub mod kernel_trust;
+pub mod limits;
 pub mod probe;
+pub mod probe_parse;
+pub mod probe_profile;
+mod probe_syscalls;
 pub mod seccheck;
+pub mod seccomp_broker;
+#[cfg(target_os = "linux")]
+pub mod seccomp_connect;
+#[cfg(target_os = "linux")]
+mod seccomp_connect_sys;
+pub mod seccomp_fd;
+#[cfg(target_os = "linux")]
+mod seccomp_tree;
 pub mod slot_broker;
 
 use std::collections::HashSet;
@@ -20,9 +59,10 @@ use jiff::Timestamp;
 
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::log_safe::sanitize_log_fragment;
-use grdr_model::{ActionAttempt, ActionClass, CodedError, ControlPoint};
+use grdr_model::{ActionAttempt, ActionClass, CodedError, ControlPoint, Finding};
 use grdr_ports::SensorPort;
 
+use crate::a3_store_watch::AgentStoreTracker;
 use crate::catalogue::HarnessCatalogue;
 use crate::ebpf_decoder::{LinuxEventSource, RingbufDecoder, RingbufDecoderStats};
 use crate::fs_safe::{open_nofollow_bounded_bytes, verify_non_symlink_dir};
@@ -77,6 +117,7 @@ pub struct LinuxSensor<S: LinuxEventSource> {
     decoder: RingbufDecoder,
     catalogue: HarnessCatalogue,
     proc_fallback: Option<LinuxProcSensor>,
+    a3_tracker: AgentStoreTracker,
     device_id: String,
     device_name: String,
 }
@@ -249,6 +290,7 @@ impl<S: LinuxEventSource> LinuxSensor<S> {
             decoder: RingbufDecoder::new(),
             catalogue,
             proc_fallback,
+            a3_tracker: AgentStoreTracker::new(),
             device_id: device_id.into(),
             device_name: device_name.into(),
         }
@@ -256,6 +298,30 @@ impl<S: LinuxEventSource> LinuxSensor<S> {
 
     pub fn stats(&self) -> &RingbufDecoderStats {
         self.decoder.stats()
+    }
+
+    pub fn register_watched_store_inode(&mut self, dev: u64, ino: u64, path: String) {
+        self.a3_tracker.register_watched_inode(dev, ino, path);
+    }
+
+    pub fn sync_watched_store_inodes(
+        &mut self,
+        entries: impl IntoIterator<Item = (u64, u64, String)>,
+    ) {
+        self.a3_tracker.sync_watched_inodes(entries);
+    }
+
+    pub fn with_proc_root(mut self, proc_root: PathBuf) -> Self {
+        self.a3_tracker = self.a3_tracker.with_proc_root(proc_root);
+        self
+    }
+
+    pub fn prune_dead_agent_pids(&mut self) {
+        self.a3_tracker.prune_dead_agent_pids(&self.catalogue);
+    }
+
+    pub fn drain_findings(&mut self) -> Vec<Finding> {
+        self.a3_tracker.take_findings()
     }
 }
 
@@ -276,6 +342,12 @@ impl<S: LinuxEventSource + Send + Sync> SensorPort for LinuxSensor<S> {
         for frame in frames.into_iter().take(max_events) {
             match self.decoder.decode_frame(&frame) {
                 Ok(decoded) => {
+                    self.a3_tracker.observe_decoded(
+                        &decoded,
+                        &self.catalogue,
+                        &self.device_id,
+                        &self.device_name,
+                    );
                     attempts.push(self.decoder.to_action_attempt(
                         &decoded,
                         &self.device_id,
@@ -327,7 +399,7 @@ pub fn parse_proc_status(raw: &str) -> (String, u32, u32) {
     (comm, ppid, uid)
 }
 
-fn read_pid_snapshot(
+pub(crate) fn read_pid_snapshot(
     proc_root: &Path,
     pid: u32,
     max_proc_bytes: u64,

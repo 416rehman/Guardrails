@@ -15,6 +15,7 @@ The engine sandbox launcher for all three systems; only the daemon calls it (des
 - OS adapter crate: keeps `[lints] workspace = true` (unsafe forbidden) until its first `unsafe` item, which moves it to the copy of the root lints with `unsafe_code = "deny"` inside that item's write set.
 - Formats no text a person or an agent reads (`renders = "none"`).
 - Trust core: `crates/grdr-sandbox-engine/**` in security/trust-core.paths.
+- A launch that owns a seccomp listener installs a notify-only filter itself in the child, just before exec, and sends the listener to its caller over the caller's socketpair (`linux_notify`); bubblewrap's own filter sits beneath it. The notify filter has no `clone` or mount refusals, so it cannot stop the wrapper from building its namespaces.
 - Returns the sandbox report the engine echoes in `Hello`; a missing element sets `engine-sandbox-partial` (design/11 section 2).
 
 ## Allowed dependencies

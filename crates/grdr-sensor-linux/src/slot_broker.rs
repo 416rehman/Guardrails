@@ -7,12 +7,12 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::SensorError;
-use crate::fs_safe::read_nofollow_bounded_utf8;
+use crate::fs_safe::{read_nofollow_bounded_utf8, verify_non_symlink_dir};
 use crate::probe::{
     BpfLsmSupport, BtfSupport, CgroupMode, FanotifySupport, HostProfile, HostTier, LockdownState,
-    RuntimeEnvironment,
+    ProbeAttempt, RealLinuxSysProbe, RuntimeEnvironment, probe_host_capabilities,
 };
+use crate::{LinuxProcSensor, SensorError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -20,7 +20,6 @@ pub enum SlotRung {
     BpfLsmEnforce,
     FmodRetTracepoint,
     CgroupAndFanotify,
-    AuditNetlinkAndProcfs,
     ProcfsObserveOnly,
 }
 
@@ -65,7 +64,7 @@ pub struct SlotBrokerInputs {
     pub trampoline_slots_used: u16,
     pub trampoline_cap: u16,
     pub trampoline_slots_enforce: u16,
-    pub audit_netlink_readable: bool,
+    pub trampoline_slots_mixed: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,8 +102,15 @@ pub fn broker_linux_slots(
 ) -> SlotBrokerPlan {
     let coexisting_sensors = detect_incumbents(inputs, catalogue);
     let mut degradation_reasons = Vec::new();
-    let cap = inputs.trampoline_cap;
-    let trampoline_headroom = cap.saturating_sub(inputs.trampoline_slots_used);
+    let cap = if inputs.trampoline_cap > 0 {
+        inputs.trampoline_cap
+    } else {
+        inputs.host.extended.trampoline_budget.cap
+    };
+    let used = inputs
+        .trampoline_slots_used
+        .max(inputs.host.extended.trampoline_budget.used);
+    let trampoline_headroom = cap.saturating_sub(used);
 
     if matches!(
         inputs.host.runtime,
@@ -139,13 +145,16 @@ pub fn broker_linux_slots(
                 .into(),
         );
     }
+    let bpf_lsm_load_ok = matches!(inputs.host.bpf_lsm_load_probe, ProbeAttempt::Executed);
     if !matches!(inputs.host.bpf_lsm, BpfLsmSupport::Active) {
         degradation_reasons.push("bpf missing from /sys/kernel/security/lsm".into());
+    } else if !bpf_lsm_load_ok {
+        degradation_reasons.push("trial BPF LSM program load did not succeed".into());
     }
     if !has_btf {
         degradation_reasons.push("/sys/kernel/btf/vmlinux unavailable".into());
     }
-    if inputs.trampoline_cap == 0 || inputs.trampoline_slots_enforce == 0 {
+    if cap == 0 || inputs.trampoline_slots_enforce == 0 {
         degradation_reasons.push("trampoline slot budget unconfigured".into());
     } else if trampoline_headroom < inputs.trampoline_slots_enforce {
         degradation_reasons.push(format!(
@@ -157,6 +166,7 @@ pub fn broker_linux_slots(
     let mut active_rungs = Vec::new();
     let can_bpf_lsm = !confidentiality_lockdown
         && matches!(inputs.host.bpf_lsm, BpfLsmSupport::Active)
+        && bpf_lsm_load_ok
         && has_btf
         && !has_exclusive_incumbent
         && inputs.trampoline_slots_enforce > 0
@@ -164,8 +174,6 @@ pub fn broker_linux_slots(
 
     if can_bpf_lsm {
         active_rungs.push(SlotRung::BpfLsmEnforce);
-    } else if !confidentiality_lockdown && has_btf && trampoline_headroom >= 4 {
-        active_rungs.push(SlotRung::FmodRetTracepoint);
     }
 
     if matches!(
@@ -178,11 +186,7 @@ pub fn broker_linux_slots(
         active_rungs.push(SlotRung::CgroupAndFanotify);
     }
 
-    if inputs.audit_netlink_readable {
-        active_rungs.push(SlotRung::AuditNetlinkAndProcfs);
-    } else {
-        active_rungs.push(SlotRung::ProcfsObserveOnly);
-    }
+    active_rungs.push(SlotRung::ProcfsObserveOnly);
 
     let primary_rung = active_rungs
         .first()
@@ -191,16 +195,15 @@ pub fn broker_linux_slots(
 
     let selected_tier = match primary_rung {
         SlotRung::BpfLsmEnforce => HostTier::T1FullEnforce,
-        SlotRung::FmodRetTracepoint => HostTier::T2MixedEnforce,
-        SlotRung::CgroupAndFanotify
-        | SlotRung::AuditNetlinkAndProcfs
-        | SlotRung::ProcfsObserveOnly => HostTier::T3DegradedObserve,
+        SlotRung::FmodRetTracepoint | SlotRung::CgroupAndFanotify | SlotRung::ProcfsObserveOnly => {
+            match inputs.host.tier {
+                HostTier::T4Sidecar | HostTier::T5RestrictedHost => inputs.host.tier,
+                _ => HostTier::T3DegradedObserve,
+            }
+        }
     };
 
-    let enforcement_possible = matches!(
-        selected_tier,
-        HostTier::T1FullEnforce | HostTier::T2MixedEnforce
-    );
+    let enforcement_possible = matches!(selected_tier, HostTier::T1FullEnforce);
 
     SlotBrokerPlan {
         selected_tier,
@@ -211,6 +214,59 @@ pub fn broker_linux_slots(
         trampoline_headroom,
         enforcement_possible,
     }
+}
+
+pub fn broker_live_host_slots(
+    catalogue: &IncumbentCatalogue,
+    trampoline_cap: u16,
+    trampoline_slots_enforce: u16,
+    trampoline_slots_mixed: u16,
+) -> SlotBrokerPlan {
+    let host = probe_host_capabilities(&RealLinuxSysProbe, &[]);
+    let proc_comms = LinuxProcSensor::new(Path::new("/proc").to_path_buf(), "host", "host", 65_536)
+        .scan_proc_processes(512)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|snap| snap.comm)
+        .filter(|comm| !comm.is_empty())
+        .collect();
+    let bpffs_pins = list_dir_entry_names(Path::new("/sys/fs/bpf"));
+    let active_bpf_progs = list_dir_entry_names(Path::new("/sys/fs/bpf/grdr"));
+    let used = host.extended.trampoline_budget.used;
+    let effective_cap = if trampoline_cap > 0 {
+        trampoline_cap
+    } else {
+        host.extended.trampoline_budget.cap
+    };
+    broker_linux_slots(
+        &SlotBrokerInputs {
+            host,
+            active_bpf_progs,
+            active_proc_comms: proc_comms,
+            bpffs_pins,
+            trampoline_slots_used: used,
+            trampoline_cap: effective_cap,
+            trampoline_slots_enforce,
+            trampoline_slots_mixed,
+        },
+        catalogue,
+    )
+}
+
+fn list_dir_entry_names(dir: &Path) -> Vec<String> {
+    if !dir.is_dir() {
+        return Vec::new();
+    }
+    let Ok(entries) = verify_non_symlink_dir(dir, "bpffs slot probe") else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for entry in entries.flatten() {
+        if let Some(name) = entry.file_name().to_str() {
+            names.push(name.to_string());
+        }
+    }
+    names
 }
 
 fn detect_incumbents(
@@ -264,8 +320,8 @@ fn find_first_prefix<'a>(observed: &'a [String], prefixes: &[String]) -> Option<
 mod tests {
     use super::*;
     use crate::probe::{
-        CiEnvironment, KernelSysctls, LandlockSupport, LockdownState, ProbeAttempt,
-        RuntimeEnvironment, SeccompKernelState,
+        CiEnvironment, ExtendedProbeSignals, KernelSysctls, LandlockSupport, LockdownState,
+        ProbeAttempt, RuntimeEnvironment, SeccompKernelState,
     };
 
     fn base_t1_host() -> HostProfile {
@@ -284,10 +340,12 @@ mod tests {
                 perf_event_paranoid: Some(2),
                 max_user_namespaces: Some(1024),
                 config_bpf_lsm: Some(true),
+                ..KernelSysctls::default()
             },
             runtime: RuntimeEnvironment::BareMetalOrVm,
             ci: CiEnvironment::None,
             tier: HostTier::T1FullEnforce,
+            extended: ExtendedProbeSignals::default(),
         }
     }
 
@@ -322,13 +380,56 @@ mod tests {
                 trampoline_slots_used: 8,
                 trampoline_cap: 36,
                 trampoline_slots_enforce: 10,
-                audit_netlink_readable: true,
+                trampoline_slots_mixed: 4,
             },
             &catalogue,
         );
         assert_eq!(coexist_plan.selected_tier, HostTier::T1FullEnforce);
         assert_eq!(coexist_plan.primary_rung, SlotRung::BpfLsmEnforce);
         assert_eq!(coexist_plan.coexisting_sensors.len(), 1);
+        assert!(
+            coexist_plan
+                .active_rungs
+                .contains(&SlotRung::ProcfsObserveOnly)
+        );
+
+        let mut no_lsm_host = base_t1_host();
+        no_lsm_host.bpf_lsm = BpfLsmSupport::AbsentFromLsm;
+        let dropped_plan = broker_linux_slots(
+            &SlotBrokerInputs {
+                host: no_lsm_host,
+                active_bpf_progs: Vec::new(),
+                active_proc_comms: Vec::new(),
+                bpffs_pins: Vec::new(),
+                trampoline_slots_used: 31,
+                trampoline_cap: 36,
+                trampoline_slots_enforce: 10,
+                trampoline_slots_mixed: 4,
+            },
+            &catalogue,
+        );
+        assert_eq!(dropped_plan.selected_tier, HostTier::T3DegradedObserve);
+        assert_eq!(dropped_plan.primary_rung, SlotRung::CgroupAndFanotify);
+        assert!(!dropped_plan.enforcement_possible);
+
+        let mut failed_probe_host = base_t1_host();
+        failed_probe_host.bpf_lsm_load_probe = ProbeAttempt::NotSupported;
+        let failed_probe_plan = broker_linux_slots(
+            &SlotBrokerInputs {
+                host: failed_probe_host,
+                active_bpf_progs: Vec::new(),
+                active_proc_comms: Vec::new(),
+                bpffs_pins: Vec::new(),
+                trampoline_slots_used: 0,
+                trampoline_cap: 36,
+                trampoline_slots_enforce: 10,
+                trampoline_slots_mixed: 4,
+            },
+            &catalogue,
+        );
+        assert_eq!(failed_probe_plan.selected_tier, HostTier::T3DegradedObserve);
+        assert_eq!(failed_probe_plan.primary_rung, SlotRung::CgroupAndFanotify);
+        assert!(!failed_probe_plan.enforcement_possible);
 
         let exclusive_plan = broker_linux_slots(
             &SlotBrokerInputs {
@@ -339,7 +440,7 @@ mod tests {
                 trampoline_slots_used: 34,
                 trampoline_cap: 36,
                 trampoline_slots_enforce: 10,
-                audit_netlink_readable: false,
+                trampoline_slots_mixed: 4,
             },
             &catalogue,
         );
@@ -359,11 +460,32 @@ mod tests {
                 trampoline_slots_used: 0,
                 trampoline_cap: 36,
                 trampoline_slots_enforce: 10,
-                audit_netlink_readable: false,
+                trampoline_slots_mixed: 4,
             },
             &catalogue,
         );
         assert_eq!(gvisor_plan.selected_tier, HostTier::T4Sidecar);
         assert!(!gvisor_plan.enforcement_possible);
+
+        let mut restricted = base_t1_host();
+        restricted.bpf_lsm = BpfLsmSupport::Unavailable;
+        restricted.btf = BtfSupport::Missing;
+        restricted.landlock = LandlockSupport::Unavailable;
+        restricted.tier = HostTier::T5RestrictedHost;
+        let restricted_plan = broker_linux_slots(
+            &SlotBrokerInputs {
+                host: restricted,
+                active_bpf_progs: Vec::new(),
+                active_proc_comms: Vec::new(),
+                bpffs_pins: Vec::new(),
+                trampoline_slots_used: 0,
+                trampoline_cap: 36,
+                trampoline_slots_enforce: 10,
+                trampoline_slots_mixed: 4,
+            },
+            &catalogue,
+        );
+        assert_eq!(restricted_plan.selected_tier, HostTier::T5RestrictedHost);
+        assert!(!restricted_plan.enforcement_possible);
     }
 }
