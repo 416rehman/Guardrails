@@ -155,7 +155,7 @@ async fn approval_requirements_are_rechecked_on_the_record_under_the_lock() {
         )
         .await
         .unwrap_err();
-    assert_eq!(self_approve.reason(), "INVALID_CHANGE_STATE");
+    assert_eq!(self_approve.reason(), "PROPOSER_SELF_APPROVAL_FORBIDDEN");
     let mut widening = store.load_change(&alice, &checked.id).unwrap();
     if let Some(diff) = widening.value.diff.as_mut() {
         diff.is_widening = true;
@@ -174,10 +174,40 @@ async fn approval_requirements_are_rechecked_on_the_record_under_the_lock() {
         )
         .await
         .unwrap_err();
-    assert_eq!(no_step_up.reason(), "STEP_UP_REQUIRED");
+    assert_eq!(no_step_up.reason(), "STEP_UP_KEY_NOT_REGISTERED");
     let reread = store.get_change(&alice, &checked.id).await.unwrap();
     assert_ne!(reread.state, PolicyChangeState::Applied);
     assert_ne!(reread.state, PolicyChangeState::RollingOut);
+}
+
+#[tokio::test]
+async fn resuming_a_halted_widening_requires_a_distinct_approver() {
+    let (state, store) = fixture();
+    let author = human("alice", true);
+    let checked = checked_change(&state, &store, &author).await;
+    let mut loaded = store.load_change(&author, &checked.id).unwrap();
+    loaded.value.diff.as_mut().unwrap().is_widening = true;
+    loaded.value.state = PolicyChangeState::Halted;
+    store
+        .save_change(&mut loaded.value, loaded.version)
+        .unwrap();
+
+    let writer = AuthContext {
+        scopes: vec!["policy:write".into()],
+        ..human("bob", true)
+    };
+    for (actor, reason) in [
+        (&author, "PROPOSER_SELF_APPROVAL_FORBIDDEN"),
+        (&writer, "MISSING_APPROVE_SCOPE"),
+    ] {
+        let error = store
+            .resume_change(&state, actor, &checked.id)
+            .await
+            .unwrap_err();
+        assert_eq!(error.reason(), reason);
+    }
+    let change = store.get_change(&author, &checked.id).await.unwrap();
+    assert_eq!(change.state, PolicyChangeState::Halted);
 }
 
 #[tokio::test]

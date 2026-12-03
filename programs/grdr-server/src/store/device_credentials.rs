@@ -118,7 +118,7 @@ impl AppState {
     fn credentials(&self) -> Result<DeviceCredentials, CodedError> {
         Ok(self
             .kv
-            .get(CREDENTIALS, crate::auth::DEVICE_TENANT)
+            .get(CREDENTIALS, crate::auth::DEFAULT_TENANT)
             .map_err(storage_error)?
             .map_or_else(DeviceCredentials::default, |r| r.value))
     }
@@ -127,7 +127,7 @@ impl AppState {
         &self,
         update: impl FnMut(&mut DeviceCredentials) -> Result<T, CodedError>,
     ) -> Result<T, CodedError> {
-        self.update_device_record(CREDENTIALS, crate::auth::DEVICE_TENANT, update)
+        self.update_device_record(CREDENTIALS, crate::auth::DEFAULT_TENANT, update)
     }
 
     fn update_device_record<S, T>(

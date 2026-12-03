@@ -420,7 +420,7 @@ async fn rotation_reenrollment_and_revocation_require_the_right_keys_and_realm()
                 "read-only".into(),
                 PrincipalIdentity {
                     principal_id: "acc_reader".into(),
-                    tenant_id: crate::auth::DEVICE_TENANT.into(),
+                    tenant_id: crate::auth::DEFAULT_TENANT.into(),
                     plane: AuthPlane::Console,
                     scopes: vec!["keys:read".into()],
                     assurance: ConfirmAssertion::StepUpVerified,
@@ -430,7 +430,7 @@ async fn rotation_reenrollment_and_revocation_require_the_right_keys_and_realm()
                 "agent-session".into(),
                 PrincipalIdentity {
                     principal_id: "session:device-management".into(),
-                    tenant_id: crate::auth::DEVICE_TENANT.into(),
+                    tenant_id: crate::auth::DEFAULT_TENANT.into(),
                     plane: AuthPlane::Console,
                     scopes: vec!["*".into()],
                     assurance: ConfirmAssertion::StepUpVerified,

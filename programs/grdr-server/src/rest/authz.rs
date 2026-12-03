@@ -96,13 +96,8 @@ pub fn authorize_rest(auth: &AuthContext, policy: RestPolicy) -> Result<(), ApiE
             "Authenticate with a principal carrying the required scope.",
         ));
     }
-    if policy.assurance == AssuranceRule::StepUp && !auth.confirmation.is_step_up() {
-        return Err(permission_err(
-            CODE_POLICY_DENIED,
-            "STEP_UP_REQUIRED",
-            "Step-up authentication is required for this operation.",
-            "Request a challenge at POST /v1/step-up:challenge, sign it with your approval key and send both headers.",
-        ));
+    if policy.assurance == AssuranceRule::StepUp {
+        crate::step_up::require_step_up(auth)?;
     }
     if policy.assurance != AssuranceRule::None && !auth.confirmation.is_confirmed() {
         return Err(ApiError::new(ApiErrorInner {

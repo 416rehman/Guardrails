@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, header};
@@ -13,6 +14,7 @@ use tower_http::cors::CorsLayer;
 
 use crate::connect_codec::extract_request_id;
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
+use crate::console_launch::LAUNCH_PRINCIPAL_ID;
 use crate::store::AppState;
 
 use crate::auth_principals::{
@@ -20,7 +22,9 @@ use crate::auth_principals::{
 };
 
 pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
-pub(crate) const DEVICE_TENANT: &str = "org-default";
+pub const CONSOLE_ADMIN_ID: &str = "console-admin";
+pub const OPERATOR_ADMIN_ID: &str = "operator-admin";
+pub const DEFAULT_TENANT: &str = "org-default";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthPlane {
@@ -29,10 +33,11 @@ pub enum AuthPlane {
     Device,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfirmAssertion {
     None,
     ConfirmedIntent,
+    ApprovalKeyRegistered { confirmed: bool },
     StepUpVerified,
 }
 
@@ -54,10 +59,11 @@ pub struct AuthContext {
     pub confirmation: ConfirmAssertion,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ServerSecurityConfig {
     pub api_token: Option<String>,
     pub operator_token: Option<String>,
+    pub console_launch: Option<Arc<crate::console_launch::ConsoleLaunch>>,
     pub enroll_token: Option<String>,
     pub cors_origins: Vec<String>,
     pub operator_cors_origins: Vec<String>,
@@ -77,7 +83,12 @@ pub struct AuthLayerState {
 
 impl ConfirmAssertion {
     pub fn is_confirmed(self) -> bool {
-        matches!(self, Self::ConfirmedIntent | Self::StepUpVerified)
+        matches!(
+            self,
+            Self::ConfirmedIntent
+                | Self::ApprovalKeyRegistered { confirmed: true }
+                | Self::StepUpVerified
+        )
     }
 
     pub fn is_step_up(self) -> bool {
@@ -105,6 +116,7 @@ impl Default for ServerSecurityConfig {
         Self {
             api_token: None,
             operator_token: None,
+            console_launch: None,
             enroll_token: None,
             cors_origins: Vec::new(),
             operator_cors_origins: Vec::new(),
@@ -124,43 +136,25 @@ pub fn random_csprng_hex(domain: &str, context: &[u8]) -> Option<String> {
     Some(sha256_hex(sealed.as_bytes()))
 }
 
-pub fn generate_random_bearer_token() -> Option<String> {
-    random_csprng_hex("grdr.bootstrap.bearer.v1", b"bootstrap")
-}
-
 pub fn build_cors_layer(security: &ServerSecurityConfig) -> CorsLayer {
-    let defaults = [
-        HeaderValue::from_static("http://127.0.0.1:5173"),
-        HeaderValue::from_static("http://localhost:5173"),
-        HeaderValue::from_static("http://127.0.0.1:8787"),
-        HeaderValue::from_static("http://localhost:8787"),
-    ];
-    build_cors_from_origins(&security.cors_origins, &defaults)
+    build_cors_from_origins(&security.cors_origins)
 }
 
 pub fn build_operator_cors_layer(security: &ServerSecurityConfig) -> CorsLayer {
-    let defaults = [
-        HeaderValue::from_static("http://127.0.0.1:5174"),
-        HeaderValue::from_static("http://localhost:5174"),
-        HeaderValue::from_static("http://127.0.0.1:8788"),
-        HeaderValue::from_static("http://localhost:8788"),
-    ];
-    build_cors_from_origins(&security.operator_cors_origins, &defaults)
+    build_cors_from_origins(&security.operator_cors_origins)
 }
 
-fn build_cors_from_origins(configured: &[String], defaults: &[HeaderValue]) -> CorsLayer {
-    let custom: Vec<HeaderValue> = configured
+fn build_cors_from_origins(configured: &[String]) -> CorsLayer {
+    let origins: Vec<HeaderValue> = configured
         .iter()
         .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
+        .filter(|s| {
+            url::Url::parse(s).is_ok_and(|url| {
+                matches!(url.scheme(), "http" | "https") && url.origin().ascii_serialization() == *s
+            })
+        })
         .filter_map(|s| HeaderValue::from_str(s).ok())
         .collect();
-
-    let origins = if custom.is_empty() {
-        defaults.to_vec()
-    } else {
-        custom
-    };
 
     CorsLayer::new()
         .allow_methods([
@@ -199,6 +193,20 @@ pub async fn require_console_auth(
         && let Some(ctx) = auth_state.app.consume_live_ticket(&ticket)
         && ctx.plane == AuthPlane::Console
     {
+        if ctx.principal_id == LAUNCH_PRINCIPAL_ID {
+            let Some(deadline) = security
+                .console_launch
+                .as_deref()
+                .and_then(|launch| launch.live_deadline(&request))
+            else {
+                return unauthorized_response(
+                    &extract_request_id(request.headers()),
+                    "The local Console session is expired or the request is from another origin.",
+                    "Open the Console on the origin shown by the server.",
+                );
+            };
+            request.extensions_mut().insert(deadline);
+        }
         request.extensions_mut().insert(ctx);
         return next.run(request).await;
     }
@@ -207,10 +215,23 @@ pub async fn require_console_auth(
         let req_id = extract_request_id(request.headers());
         return unauthorized_response(
             &req_id,
-            "Console bearer token required.",
-            "Provide Authorization: Bearer <token> matching --api-token or GRDR_API_TOKEN.",
+            "Console sign-in required.",
+            "Open the launch link from server startup or provide your configured console bearer token.",
         );
     };
+
+    if let Some(launch) = security.console_launch.as_deref()
+        && let Some(ctx) = launch.authenticate(&request, token)
+        && let Some(deadline) = launch.live_deadline(&request)
+    {
+        request.extensions_mut().insert(deadline);
+        request.extensions_mut().insert(ctx);
+        let mut response = next.run(request).await;
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return response;
+    }
 
     if security
         .operator_token
@@ -292,12 +313,26 @@ fn unauthorized_response(request_id: &str, message: &str, next_step: &str) -> Re
     encode_connect_error(WireEncoding::Json, request_id, &err)
 }
 
-pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
-    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    value
-        .strip_prefix("Bearer ")
-        .or_else(|| value.strip_prefix("bearer "))
-        .map(str::trim)
+fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let (scheme, token) =
+        single_header(headers, header::AUTHORIZATION.as_str())?.split_once(' ')?;
+    let token = token.trim_start_matches(' ');
+    (scheme.eq_ignore_ascii_case("Bearer") && valid_bearer_token(token)).then_some(token)
+}
+
+pub(crate) fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let all = headers.get_all(name);
+    let mut values = all.iter();
+    let value = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(value)
+}
+
+pub(crate) fn valid_bearer_token(token: &str) -> bool {
+    let unpadded = token.trim_end_matches('=');
+    !unpadded.is_empty()
+        && unpadded.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/')
+        })
 }
 
 fn extract_query_param(query: &str, key: &str) -> Option<String> {

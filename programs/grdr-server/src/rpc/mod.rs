@@ -28,7 +28,7 @@ use crate::aip::filter::FilterFieldSpec;
 use crate::aip::pagination::{
     KeysetItem, OrderSpec, PageBounds, PageContext, PagedSlice, paginate_keyset,
 };
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEVICE_TENANT as DEFAULT_TENANT};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT};
 use crate::connect_codec::{
     decode_connect_request, encode_connect_response, extract_request_id, negotiate_encoding,
 };

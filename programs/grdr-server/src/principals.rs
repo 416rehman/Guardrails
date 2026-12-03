@@ -13,7 +13,10 @@ use grdr_model::CodedError;
 use grdr_model::error::CODE_INVALID_INPUT;
 use serde::Deserialize;
 
-use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity};
+use crate::auth::{
+    AuthPlane, CONSOLE_ADMIN_ID, ConfirmAssertion, OPERATOR_ADMIN_ID, PrincipalIdentity,
+};
+use crate::console_launch::LAUNCH_PRINCIPAL_ID;
 
 const SCHEMA: &str = "grdr.principals.v1alpha1";
 const SHA256_HEX_LEN: usize = 64;
@@ -95,6 +98,15 @@ pub fn parse_principals(raw: &str) -> Result<LoadedPrincipals, CodedError> {
             return Err(invalid(
                 "every principal needs an id and at least one scope".into(),
             ));
+        }
+        if matches!(
+            entry.id.as_str(),
+            CONSOLE_ADMIN_ID | OPERATOR_ADMIN_ID | LAUNCH_PRINCIPAL_ID
+        ) {
+            return Err(invalid(format!(
+                "principal `{}` uses a reserved server identity",
+                entry.id
+            )));
         }
         if !ids.insert(entry.id.clone()) {
             return Err(invalid(format!("duplicate principal id `{}`", entry.id)));

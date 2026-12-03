@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
 use axum::extract::{OriginalUri, Request, State};
-use axum::http::{HeaderMap, Uri, header, uri::Authority};
+use axum::http::{Uri, header, uri::Authority};
 use axum::middleware::Next;
 use axum::response::Response;
 use grdr_model::CodedError;
@@ -18,7 +18,9 @@ use grdr_wire::fleet_response::{HEADER_CONTENT_DIGEST, HEADER_SIGNATURE, HEADER_
 use jiff::Timestamp;
 use zeroize::Zeroizing;
 
-use crate::auth::{AuthContext, AuthLayerState, AuthPlane, ConfirmAssertion, DEVICE_TENANT};
+use crate::auth::{
+    AuthContext, AuthLayerState, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, single_header,
+};
 use crate::connect_codec::{extract_request_id, negotiate_encoding};
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
 use crate::routes::gitops::GitopsStore;
@@ -32,13 +34,6 @@ pub(crate) struct EndpointRequest {
     pub(crate) enrol_token: Option<Zeroizing<String>>,
 }
 
-fn header_once<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    let all = headers.get_all(name);
-    let mut values = all.iter();
-    let value = values.next()?.to_str().ok()?;
-    values.next().is_none().then_some(value)
-}
-
 pub(crate) fn device_scope(path: &str) -> Option<&'static str> {
     let method = match path {
         ENROL_DEVICE_PATH | CHECKIN_PATH | INGEST_PATH | ROTATE_DEVICE_KEY_PATH => path,
@@ -49,7 +44,7 @@ pub(crate) fn device_scope(path: &str) -> Option<&'static str> {
 }
 
 pub(crate) fn require_tenant_console(auth: &AuthContext) -> Result<(), CodedError> {
-    if auth.plane != AuthPlane::Console || auth.tenant_id != DEVICE_TENANT {
+    if auth.plane != AuthPlane::Console || auth.tenant_id != DEFAULT_TENANT {
         return Err(forbidden(
             "This operation requires the organisation's Console.",
         ));
@@ -106,7 +101,7 @@ pub(crate) async fn require_device_proof(
     parts.headers.remove(ENROL_TOKEN_HEADER);
     parts.extensions.insert(AuthContext {
         principal_id: endpoint.proof.device_id.clone(),
-        tenant_id: DEVICE_TENANT.into(),
+        tenant_id: DEFAULT_TENANT.into(),
         plane: AuthPlane::Device,
         scopes: vec![scope.to_owned()],
         confirmation: ConfirmAssertion::None,
@@ -127,7 +122,7 @@ async fn verify_request(
         if headers.contains_key(header::AUTHORIZATION) {
             return Err(invalid_proof());
         }
-        let token = header_once(headers, ENROL_TOKEN_HEADER)
+        let token = single_header(headers, ENROL_TOKEN_HEADER)
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(invalid_proof)?;
@@ -143,7 +138,7 @@ async fn verify_request(
     };
     let host = if headers.contains_key(header::HOST) {
         Some(
-            header_once(headers, header::HOST.as_str())
+            single_header(headers, header::HOST.as_str())
                 .and_then(|value| value.parse::<Authority>().ok())
                 .ok_or_else(invalid_proof)?,
         )
@@ -162,12 +157,13 @@ async fn verify_request(
     }
     let target = uri.path_and_query().ok_or_else(invalid_proof)?;
     let content_type =
-        header_once(headers, header::CONTENT_TYPE.as_str()).ok_or_else(invalid_proof)?;
-    let device_id = header_once(headers, "grdr-device").ok_or_else(invalid_proof)?;
-    let certificate = header_once(headers, "grdr-cert").ok_or_else(invalid_proof)?;
-    let content_digest = header_once(headers, HEADER_CONTENT_DIGEST).ok_or_else(invalid_proof)?;
-    let signature_input = header_once(headers, HEADER_SIGNATURE_INPUT).ok_or_else(invalid_proof)?;
-    let signature = header_once(headers, HEADER_SIGNATURE).ok_or_else(invalid_proof)?;
+        single_header(headers, header::CONTENT_TYPE.as_str()).ok_or_else(invalid_proof)?;
+    let device_id = single_header(headers, "grdr-device").ok_or_else(invalid_proof)?;
+    let certificate = single_header(headers, "grdr-cert").ok_or_else(invalid_proof)?;
+    let content_digest = single_header(headers, HEADER_CONTENT_DIGEST).ok_or_else(invalid_proof)?;
+    let signature_input =
+        single_header(headers, HEADER_SIGNATURE_INPUT).ok_or_else(invalid_proof)?;
+    let signature = single_header(headers, HEADER_SIGNATURE).ok_or_else(invalid_proof)?;
     let body = to_bytes(body, state.security.max_body_bytes)
         .await
         .map_err(|_| invalid_proof())?;
