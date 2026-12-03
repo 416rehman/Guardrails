@@ -12,6 +12,13 @@ import { renderBrowserMdmArtifact, STATIC_MDM_OUTPUTS } from "../mdm/render-mdm.
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const EXT_ROOT = resolve(TEST_DIR, "..");
 const DIST_ROOT = resolve(EXT_ROOT, "dist");
+const PACKAGE_VERSION = JSON.parse(readFileSync(resolve(EXT_ROOT, "package.json"), "utf8")).version;
+
+if (!existsSync(resolve(DIST_ROOT, "lib/wasm-host.mjs"))) {
+  throw new Error(
+    "GRDR-EXT-0906 dist/ is missing; run the build:wasm and build scripts of @grdr/browser-ext before its tests",
+  );
+}
 
 const aiDestinations = JSON.parse(readFileSync(resolve(EXT_ROOT, "data/ai-destinations.json"), "utf8"));
 const dlpDetectors = JSON.parse(readFileSync(resolve(EXT_ROOT, "data/dlp-detectors.json"), "utf8"));
@@ -75,6 +82,7 @@ test("chrome, edge, and firefox MV3 manifests stay explicit without <all_urls> a
     const base = resolve(DIST_ROOT, target);
     const manifest = JSON.parse(readFileSync(resolve(base, "manifest.json"), "utf8"));
     assert.equal(manifest.manifest_version, 3);
+    assert.equal(manifest.version, PACKAGE_VERSION);
     assert.equal(manifest.host_permissions.includes("<all_urls>"), false);
     assert.ok(manifest.host_permissions.includes("https://chatgpt.com/*"));
     assert.ok(manifest.host_permissions.includes("https://claude.ai/*"));
@@ -216,7 +224,7 @@ test("Native Messaging length-prefixed protocol handles chunked framing, redacti
   assert.equal(JSON.stringify(redacted).includes(syntheticAnthropic), false);
 
   const bridge = new NativeHostBridge();
-  const missingStatus = bridge.connect(() => null, "0.1.0", "chrome", {
+  const missingStatus = bridge.connect(() => null, PACKAGE_VERSION, "chrome", {
     organizationId: "org",
     serverOrigin: "http://127.0.0.1:8787",
     failClosedOnDegraded: false,
@@ -255,7 +263,7 @@ test("Native Messaging length-prefixed protocol handles chunked framing, redacti
       onMessage: { addListener: (fn) => (messageListener = fn) },
       onDisconnect: { addListener: () => {} },
     }),
-    "0.1.0",
+    PACKAGE_VERSION,
     "chrome",
     {
       organizationId: "org",
@@ -528,11 +536,12 @@ test("ExtensionRuntimeController coordinates Wasm evaluation, DNR, WebMCP ledger
   assert.equal(snap.recentDecisions.length, 1);
 });
 
-test("MDM templates render valid escaped configs matching checked-in files", () => {
+test("build renders every MDM template into dist/mdm with valid, escaped content", () => {
   for (const [fmt, rel] of STATIC_MDM_OUTPUTS) {
-    const filePath = resolve(EXT_ROOT, "mdm", rel);
-    assert.ok(existsSync(filePath), `Missing static MDM template ${rel}`);
+    const filePath = resolve(DIST_ROOT, "mdm", rel);
+    assert.ok(existsSync(filePath), `Missing rendered MDM template ${rel}`);
     const content = readFileSync(filePath, "utf8");
+    assert.equal(content, `${renderBrowserMdmArtifact(fmt)}\n`);
     if (rel.endsWith(".json")) {
       JSON.parse(content);
     } else if (rel.endsWith(".xml") || rel.endsWith(".admx") || rel.endsWith(".adml") || rel.endsWith(".mobileconfig")) {
@@ -549,6 +558,15 @@ test("MDM templates render valid escaped configs matching checked-in files", () 
       assert.ok(renderedCustom.includes("&lt;b&gt;"));
     }
   }
+});
+
+test("MDM update manifest and install URLs carry the package version", () => {
+  const updateXml = readFileSync(resolve(DIST_ROOT, "mdm/chrome-update-manifest.xml"), "utf8");
+  assert.ok(updateXml.includes(`version="${PACKAGE_VERSION}"`));
+  assert.ok(updateXml.includes(`guardrails-chrome-${PACKAGE_VERSION}.crx`));
+  const firefox = JSON.parse(readFileSync(resolve(DIST_ROOT, "mdm/firefox-policies.json"), "utf8"));
+  const [entry] = Object.values(firefox.policies.ExtensionSettings);
+  assert.ok(entry.install_url.endsWith(`guardrails-firefox-${PACKAGE_VERSION}.xpi`));
 });
 
 test("Wasm ABI enforces Watch/Off failsafe floor locks, mask bounds, UTF-8, NUL rejection, and dotfiles", async () => {
@@ -827,7 +845,7 @@ test("Native protocol framing bounds, timeout degradation, DNR CRLF guard, MDM v
       onMessage: { addListener() {} },
       onDisconnect: { addListener() {} },
     }),
-    "0.1.0",
+    PACKAGE_VERSION,
     "chrome",
     {
       organizationId: "org-corp-prod",

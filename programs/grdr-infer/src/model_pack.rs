@@ -11,7 +11,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use grdr_crypto::{SigningKeypair, constant_time_eq, sha256_hex, verify_bytes};
-use grdr_model::{CodedError, TrustedKeyInfo};
+use grdr_model::{CodedError, KeyPurpose, TrustedKeyInfo};
 use grdr_ports::dlp::{
     CaptureScope, DetectedSpan, DetectorCoverageStatus, DetectorFact, DetectorInput,
     DetectorOutput, DetectorPort, FactOrigin, MAX_MODEL_DETECTOR_RISK, ModelFactKind,
@@ -205,7 +205,7 @@ fn verify_manifest_signature(
     }
     let signer = trusted_keys
         .iter()
-        .find(|k| k.key_id == manifest.signer_key_id)
+        .find(|k| k.key_id == manifest.signer_key_id && k.allows(KeyPurpose::ModelPack))
         .ok_or_else(|| InferError::Crypto("untrusted model pack signer key_id".into()))?;
     let body = canonical_sign_body(manifest)?;
     verify_bytes(

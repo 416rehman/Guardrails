@@ -150,6 +150,7 @@ fn make_device(id: &str) -> Device {
         user_display: None,
         last_seen: Timestamp::now(),
         public_key: None,
+        last_refusal: None,
     }
 }
 

@@ -1,0 +1,102 @@
+name: kernel-object
+
+# Builds the Linux kernel object (bpf/grdr-sensor-linux-bpf) for x86_64 and aarch64, signs a manifest
+# of its digest with an ephemeral key, and loads it into the runner's kernel with the privileged
+# tests of crates/grdr-sensor-linux (tests/kernel_programs.rs). GRDR_REQUIRE_KERNEL_TESTS makes the
+# test binary fail, not skip, when it is given no object, so this job cannot pass without loading
+# one. The release job signs the manifest with the release key; the loader checks that signature
+# (crates/grdr-sensor-linux/src/kernel_trust.rs).
+
+on:
+  pull_request:
+    paths:
+      - "bpf/**"
+      - "crates/grdr-sensor-linux/**"
+      - "contracts/limits.toml"
+      - ".github/workflows/kernel-object.yml"
+  push:
+    branches: [main]
+    paths:
+      - "bpf/**"
+      - "crates/grdr-sensor-linux/**"
+      - "contracts/limits.toml"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: kernel-object-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # bpf-linker 0.13 links the aya-ebpf 0.3 programs; both versions are pinned by the object crate.
+  BPF_LINKER_VERSION: "0.13.0"
+  OBJECT_NAME: grdr-sensor-linux-kernel
+
+jobs:
+  kernel-object:
+    name: Build and load on ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-26.04
+          - arch: aarch64
+            runner: ubuntu-26.04-arm
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: ./.github/actions/tree-paths
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install the nightly toolchain and bpf-linker
+        shell: bash
+        run: |
+          rustup toolchain install nightly --profile minimal --component rust-src
+          cargo install bpf-linker --version "$BPF_LINKER_VERSION" --locked
+      - name: Build the kernel object
+        shell: bash
+        env:
+          RUSTFLAGS: "-C target-cpu=v3 -C link-arg=--btf"
+        run: >-
+          cargo +nightly build --release --locked
+          --manifest-path bpf/grdr-sensor-linux-bpf/Cargo.toml
+          --features kernel-programs --bin "$OBJECT_NAME"
+          --target bpfel-unknown-none -Z build-std=core
+      - name: Mount bpffs and write the object path
+        shell: bash
+        run: |
+          mountpoint -q /sys/fs/bpf || sudo mount -t bpf bpf /sys/fs/bpf
+          object="$PWD/bpf/grdr-sensor-linux-bpf/target/bpfel-unknown-none/release/$OBJECT_NAME"
+          test -s "$object"
+          echo "GRDR_KERNEL_OBJECT=$object" >> "$GITHUB_ENV"
+      - name: Build the privileged test binary
+        shell: bash
+        run: cargo test --locked -p grdr-sensor-linux --test kernel_programs --no-run --message-format=json | python3 -I -c "import json,sys; print('\n'.join(m['executable'] for m in map(json.loads, sys.stdin) if m.get('executable')))" > "$RUNNER_TEMP/kernel-test-binary"
+      - name: Load the object and run the privileged tests
+        shell: bash
+        env:
+          GRDR_REQUIRE_KERNEL_TESTS: "1"
+        run: |
+          test_binary=$(tail -n 1 "$RUNNER_TEMP/kernel-test-binary")
+          sudo --preserve-env=GRDR_KERNEL_OBJECT,GRDR_REQUIRE_KERNEL_TESTS "$test_binary" --test-threads=1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kernel-object-${{ matrix.arch }}
+          path: bpf/grdr-sensor-linux-bpf/target/bpfel-unknown-none/release/grdr-sensor-linux-kernel
+          if-no-files-found: error
+          retention-days: 7

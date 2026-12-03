@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+#![deny(clippy::arithmetic_side_effects)]
+
+//! Core shared data structures for `grdr-daemon`.
+
+use std::collections::{BTreeSet, VecDeque};
+use std::path::PathBuf;
+
+use grdr_crypto::SigningKeypair;
+use grdr_model::{
+    CheckinRefusal, DecisionReceipt, DiscoveryReport, Grant, InstallProfile, KillSwitchState,
+    PolicyPack, TrustedKeyInfo,
+};
+use grdr_os_service::ladder::LadderRung;
+use grdr_store_local::LocalStore;
+use grdr_store_local::recorder::FlightRecorderDb;
+use grdr_store_local::spool::SegmentedSpool;
+use grdr_wire::floor_bin::FloorRuleRecord;
+use grdr_wire::peer_auth::VerifiedPeer;
+
+use crate::floor_compiler::CompiledFloorCache;
+use crate::sensor_health::SensorReport;
+use crate::supervisor::{RestartSpec, SupervisedChild};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DaemonLifecycle {
+    Healthy,
+    Degraded,
+}
+
+/// Whether this device was given a fleet server to check in with. Unlike [`UplinkState`], it never
+/// changes while the daemon runs, so a failing check-in cannot make an enrolled device look local.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FleetEnrollment {
+    Unenrolled,
+    Enrolled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UplinkState {
+    LocalOnly,
+    Connected { server_url: String },
+    Degraded { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallerPrincipal {
+    pub uid: Option<u32>,
+    pub windows_sid: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthenticatedClientInfo {
+    pub principal: CallerPrincipal,
+    pub privileged_local: bool,
+}
+
+pub struct ChildSlot {
+    pub spec: Option<RestartSpec>,
+    pub child: Option<SupervisedChild>,
+    pub retry_not_before_s: i64,
+    pub last_ladder_rung: LadderRung,
+}
+
+pub struct DaemonData {
+    pub device_id: String,
+    pub hostname: String,
+    pub install_profile: InstallProfile,
+    pub uplink: UplinkState,
+    pub fleet: FleetEnrollment,
+    pub lifecycle: DaemonLifecycle,
+    pub degraded_reason: String,
+    pub sandbox_partial_reason: Option<String>,
+    pub org_intel_degraded_reason: String,
+    pub discovery: DiscoveryReport,
+    pub packs: Vec<PolicyPack>,
+    pub grants: Vec<Grant>,
+    pub revoked_grant_ids: VecDeque<String>,
+    pub forced_deny_rule_ids: BTreeSet<String>,
+    pub prior_floor_rules: Vec<FloorRuleRecord>,
+    pub signing_key: SigningKeypair,
+    pub trusted_keys: Vec<TrustedKeyInfo>,
+    /// The keys of `--pinned-key`; a check-in reply never changes them.
+    pub operator_pinned_keys: Vec<TrustedKeyInfo>,
+    pub kill_switch: KillSwitchState,
+    pub last_checkin_server_s: Option<i64>,
+    pub last_refusal: Option<CheckinRefusal>,
+    pub data_dir: PathBuf,
+    pub state_dir: PathBuf,
+    pub local_store: LocalStore,
+    pub spool: SegmentedSpool,
+    pub recorder: FlightRecorderDb,
+    pub floor: CompiledFloorCache,
+    pub epoch: u64,
+    pub receipts_total: u64,
+    pub recent_receipts: Vec<DecisionReceipt>,
+    pub receipt_owners: Vec<(String, CallerPrincipal)>,
+    pub last_recorder_head_seq: u64,
+    pub persistence_errors: u64,
+    pub sensors: Vec<SensorReport>,
+    pub recorded_sensor_gaps: Vec<SensorReport>,
+}
+
+impl CallerPrincipal {
+    #[must_use]
+    pub fn from_peer(peer: &VerifiedPeer) -> Self {
+        crate::dir_guard::caller_principal_from_peer(peer)
+    }
+}
+
+impl ChildSlot {
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            spec: None,
+            child: None,
+            retry_not_before_s: 0,
+            last_ladder_rung: LadderRung::Normal,
+        }
+    }
+}

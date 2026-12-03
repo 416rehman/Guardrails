@@ -141,7 +141,9 @@ fn serve_platform_loop(
             .spawn(move || {
                 let _permit = permit;
                 match authenticate_accepted_stream(stream, &auth_ref, &digest, epoch) {
-                    Ok(chan) => handle_authenticated_client(chan, auth_ref.service, &st, &stop_ref),
+                    Ok((chan, client)) => {
+                        handle_authenticated_client(chan, auth_ref.service, &st, &stop_ref, client)
+                    }
                     Err(reason) => tracing::warn!("{reason}"),
                 }
             })
@@ -203,7 +205,9 @@ fn serve_platform_loop(
             .spawn(move || {
                 let _permit = permit;
                 match authenticate_accepted_stream(link, &auth_ref, &digest, epoch) {
-                    Ok(chan) => handle_authenticated_client(chan, auth_ref.service, &st, &stop_ref),
+                    Ok((chan, client)) => {
+                        handle_authenticated_client(chan, auth_ref.service, &st, &stop_ref, client)
+                    }
                     Err(reason) => tracing::warn!("{reason}"),
                 }
             })
@@ -213,7 +217,7 @@ fn serve_platform_loop(
     }
     bound.acceptor.stop();
     join_all_workers(workers);
-    if !bound.adopted_from_launchd
+    if !bound.adopted_listener
         && let Ok(meta) = std::fs::symlink_metadata(&bound.sock_path)
         && !meta.file_type().is_symlink()
         && meta.file_type().is_socket()

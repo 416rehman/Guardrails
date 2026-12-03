@@ -1,0 +1,9 @@
+{
+  "actions": [
+    { "rule_id": "device.kill_switch", "class": "kill_switch" },
+    { "rule_id": "protection.pause", "class": "kill_switch" },
+    { "rule_id": "system.kill-switch", "class": "kill_switch" },
+    { "rule_id": "enrol.join", "class": "join_team" }
+  ],
+  "high_risk_action_classes": ["cred.use", "elevate", "config.change"]
+}

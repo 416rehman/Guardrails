@@ -18,7 +18,7 @@ use grdr_store_local::checkpoint::{
 };
 use grdr_store_local::daemon_codecs::{encode_grant_json, encode_pack_json, encode_receipt_json};
 use grdr_store_local::spool_io::SpoolLane;
-use grdr_store_local::{PersistedDaemonSnapshot, SNAPSHOT_SCHEMA_VERSION};
+use grdr_store_local::{OperatorPin, PersistedDaemonSnapshot, SNAPSHOT_SCHEMA_VERSION};
 use grdr_wire::messages::{
     BundleLoadFrame, DecideRequestFrame, DecideVerdictFrame, EngineAuthoredRecord,
     EngineResultFrame, WireActionClass, WireControlPoint, WireVerdict,
@@ -53,11 +53,19 @@ pub(crate) fn persist_snapshot(guard: &mut DaemonData) -> Result<(), String> {
         grants: guard.grants.clone(),
         revoked_grant_ids: guard.revoked_grant_ids.iter().cloned().collect(),
         trusted_keys: guard.trusted_keys.clone(),
+        operator_pins: guard
+            .operator_pinned_keys
+            .iter()
+            .map(|key| OperatorPin {
+                key_id: key.key_id.clone(),
+            })
+            .collect(),
         kill_switch: guard.kill_switch.clone(),
         attempts: Vec::new(),
         receipts: guard.recent_receipts.clone(),
         pending_attempts: Vec::new(),
         pending_receipts: Vec::new(),
+        last_checkin_server_s: guard.last_checkin_server_s,
     };
     guard
         .local_store
@@ -369,11 +377,25 @@ pub(crate) fn record_decision_audit(
                 "GRDR-DAEM-0002: engine authored record payload exceeded limit".to_string(),
             );
         }
+        if matches!(
+            rec.record_type.as_str(),
+            "engine_snapshot" | "compiled_down" | "detection_finding"
+        ) {
+            crate::engine_snapshot::persist_auxiliary_authored_record(
+                &guard.data_dir,
+                &guard.state_dir,
+                &guard.signing_key,
+                &guard.device_id,
+                guard.epoch,
+                rec,
+            )?;
+        }
         let lane = match rec.lane.as_str() {
             "decision" => SpoolLane::Decision,
             "spine" => SpoolLane::Spine,
-            "evidence" => SpoolLane::Evidence,
+            "evidence" | "detection" => SpoolLane::Evidence,
             "bulk" => SpoolLane::Bulk,
+            "state" | "config" => continue,
             _ => {
                 return Err(format!(
                     "GRDR-DAEM-0002: unknown engine authored record lane '{}'",
@@ -381,7 +403,12 @@ pub(crate) fn record_decision_audit(
                 ));
             }
         };
-        mapped_records.push((lane, rec.payload.as_slice()));
+        let payload = if lane == SpoolLane::Evidence || rec.record_type == "detection_finding" {
+            crate::dir_guard::scrub_p8_json_bytes(&rec.payload)
+        } else {
+            rec.payload.clone()
+        };
+        mapped_records.push((lane, payload));
     }
 
     let receipt_id = format!("rcp-{}", uuid::Uuid::now_v7().simple());
@@ -428,7 +455,7 @@ pub(crate) fn record_decision_audit(
     for (lane, payload) in mapped_records {
         guard
             .spool
-            .append(lane, payload, false)
+            .append(lane, &payload, false)
             .map_err(|e| format!("append authored record spool: {e}"))?;
     }
 
@@ -492,7 +519,7 @@ mod tests {
             scope: GrantScope::Once,
             grade: ApprovalGrade::G1,
             granted_at: now,
-            expires_at: None,
+            expires_at: now.checked_add(jiff::SignedDuration::from_secs(300)).ok(),
             remaining_uses: Some(1),
             note: "allow single authorized ssh read".to_string(),
             key_id: None,
@@ -673,7 +700,7 @@ mod tests {
             scope: GrantScope::Once,
             grade: ApprovalGrade::G1,
             granted_at: now,
-            expires_at: None,
+            expires_at: now.checked_add(jiff::SignedDuration::from_secs(300)).ok(),
             remaining_uses: Some(1),
             note: "single use grant".to_string(),
             key_id: None,

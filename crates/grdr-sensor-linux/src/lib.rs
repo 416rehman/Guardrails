@@ -4,29 +4,49 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 pub mod a3_store_watch;
-pub mod bpf_loader;
 pub mod bpf_uapi;
 pub mod bpffs;
 pub mod catalogue;
 pub mod cgroup_dns;
 pub mod cgroup_dns_map;
+pub mod cgroup_lookup;
 pub mod cri;
 pub mod cri_client;
-pub mod cri_h2;
-pub mod cri_hpack;
+pub mod cri_proto;
+pub mod dns_peer_limit;
 pub mod ebpf_decoder;
 pub mod ebpf_wire;
 pub mod fanotify_broker;
+#[cfg(target_os = "linux")]
+pub mod fanotify_pending;
 pub mod fanotify_sys;
 mod fs_safe;
+pub mod kernel_abi;
+#[cfg(target_os = "linux")]
+pub mod kernel_attach;
+pub mod kernel_btf;
+#[cfg(target_os = "linux")]
+pub mod kernel_clock;
+#[cfg(target_os = "linux")]
+pub mod kernel_maps;
+#[cfg(target_os = "linux")]
+pub mod kernel_object;
+#[cfg(target_os = "linux")]
+pub mod kernel_trust;
+pub mod limits;
 pub mod probe;
 pub mod probe_parse;
 pub mod probe_profile;
 mod probe_syscalls;
-pub mod ringbuf_epoll;
 pub mod seccheck;
 pub mod seccomp_broker;
+#[cfg(target_os = "linux")]
+pub mod seccomp_connect;
+#[cfg(target_os = "linux")]
+mod seccomp_connect_sys;
 pub mod seccomp_fd;
+#[cfg(target_os = "linux")]
+mod seccomp_tree;
 pub mod slot_broker;
 
 use std::collections::HashSet;

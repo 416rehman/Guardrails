@@ -1,0 +1,22 @@
+{
+  "name": "@grdr/browser-ext",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:wasm": "cargo build --locked --release --target wasm32-unknown-unknown --manifest-path wasm-core/Cargo.toml",
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test tests/browser-ext.test.mjs",
+    "test:load": "node scripts/load-check.mjs",
+    "lint:firefox": "web-ext lint --source-dir dist/firefox --self-hosted"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "lucide-react": "^1.75.0",
+    "playwright": "1.65.1",
+    "react": "^19.1.0",
+    "typescript": "^7.0.2",
+    "web-ext": "10.8.0"
+  }
+}

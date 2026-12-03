@@ -8,10 +8,11 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-use crate::fs_safe::embedded_limit_u64;
+use crate::kernel_btf::KernelBtf;
+use crate::limits::embedded;
 use crate::probe_parse::{
-    btf_find_func_id, detect_cgroup_mode, detect_ci, detect_runtime, find_kernel_config_flag,
-    parse_lockdown, parse_seccomp, parse_sysctl_i32, read_sysctls, recommended_trampoline_cap,
+    detect_cgroup_mode, detect_ci, detect_runtime, find_kernel_config_flag, parse_lockdown,
+    parse_seccomp, parse_sysctl_i32, read_sysctls, recommended_trampoline_cap,
 };
 pub use crate::probe_profile::{
     BpfLsmSupport, BpfTokenSupport, BtfSupport, CgroupMode, CiEnvironment, CiMarkerSpec,
@@ -25,6 +26,8 @@ use crate::probe_syscalls::{
     count_bpf_progs_os, probe_bpf_lsm_os, probe_bpf_token_os, probe_cgroup_sock_load_os,
     probe_fmodret_load_os, probe_kprobe_load_os, probe_userns_support,
 };
+
+const LSM_PROBE_HOOK_SYMBOL: &str = "bpf_lsm_bprm_check_security";
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RealLinuxSysProbe;
@@ -46,11 +49,14 @@ pub struct SyntheticSysProbe {
     pub trampoline_budget_result: Option<TrampolineBudget>,
 }
 
+const BYTES_PER_MIB: usize = 1024 * 1024;
+
 fn max_vmlinux_btf_bytes() -> usize {
-    embedded_limit_u64("packs", "max_pack_bundle_mb")
-        .and_then(|mb| mb.checked_mul(1024 * 1024))
-        .and_then(|b| usize::try_from(b).ok())
-        .unwrap_or(32 * 1024 * 1024)
+    embedded()
+        .ok()
+        .and_then(|limits| usize::try_from(limits.packs.max_pack_bundle_mb).ok())
+        .and_then(|mb| mb.checked_mul(BYTES_PER_MIB))
+        .unwrap_or(0)
 }
 
 impl SysProbeReader for RealLinuxSysProbe {
@@ -92,7 +98,7 @@ impl SysProbeReader for RealLinuxSysProbe {
         let Some(btf) = self.read_bytes("/sys/kernel/btf/vmlinux", max_vmlinux_btf_bytes()) else {
             return ProbeAttempt::NotSupported;
         };
-        let Some(btf_id) = btf_find_func_id(&btf, "bprm_check_security") else {
+        let Some(btf_id) = lsm_probe_hook_id(&btf) else {
             return ProbeAttempt::NotSupported;
         };
         probe_bpf_lsm_os(btf_id)
@@ -265,7 +271,7 @@ pub fn probe_host_capabilities(
     let btf_lsm_func_id = if matches!(btf, BtfSupport::Present { .. }) {
         reader
             .read_bytes("/sys/kernel/btf/vmlinux", max_vmlinux_btf_bytes())
-            .and_then(|raw| btf_find_func_id(&raw, "bprm_check_security"))
+            .and_then(|raw| lsm_probe_hook_id(&raw))
     } else {
         None
     };
@@ -319,6 +325,13 @@ pub fn probe_host_capabilities(
         tier,
         extended,
     }
+}
+
+fn lsm_probe_hook_id(btf_bytes: &[u8]) -> Option<u32> {
+    KernelBtf::parse(btf_bytes)
+        .ok()?
+        .function_id(LSM_PROBE_HOOK_SYMBOL)
+        .ok()?
 }
 
 pub fn probe_fmodret_prog_load(attach_btf_id: u32) -> ProbeAttempt {
@@ -475,7 +488,7 @@ mod tests {
             "/sys/kernel/security/lsm".into(),
             "capability,bpf,landlock".into(),
         );
-        let btf = build_synthetic_btf("bprm_check_security");
+        let btf = build_synthetic_btf("bpf_lsm_bprm_check_security");
         sys.file_sizes.insert(
             "/sys/kernel/btf/vmlinux".into(),
             u64::try_from(btf.len()).unwrap(),

@@ -17,6 +17,7 @@ use crate::fuse_filter::ObservableFuseFilter;
 use crate::parquet_modular::{ParquetSliceDecryptCtx, read_modular_parquet_projected};
 use crate::query_eval::evaluate_rows;
 use crate::schema::lake_sql_err;
+use crate::segment_bounds::SegmentBounds;
 
 const BASE_QUERY_COLUMNS: &[&str] = &[
     "event_id",
@@ -44,6 +45,7 @@ pub(crate) fn run_lake_query<B: BlobPort>(
     conn: &Connection,
     blobs: &B,
     org_kek: &AeadKey,
+    bounds: &SegmentBounds,
     ctx: &TenantCtx,
     tail_batches: &BTreeMap<String, Vec<grdr_ports::LakeBatch>>,
     query: &LakeQueryIr,
@@ -88,6 +90,7 @@ pub(crate) fn run_lake_query<B: BlobPort>(
                 day: &seg.day,
                 rel_key: &seg.object_key,
                 day_dek: &seg_dek,
+                bounds,
             };
             let Some((records, _)) = read_modular_parquet_projected(
                 blobs,

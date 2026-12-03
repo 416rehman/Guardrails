@@ -4,45 +4,101 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 use std::net::{IpAddr, SocketAddr, UdpSocket};
-use std::path::Path;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::SensorError;
-use crate::bpf_loader::{OwnedBpfFd, bpf_map_update_bytes};
-#[cfg(not(target_os = "linux"))]
-use crate::bpf_uapi::{
-    BPF_CGROUP_INET_EGRESS, BPF_CGROUP_INET4_CONNECT, BPF_CGROUP_INET6_CONNECT,
-    BPF_CGROUP_UDP4_SENDMSG, BPF_CGROUP_UDP6_SENDMSG,
-};
-#[cfg(target_os = "linux")]
-use crate::bpf_uapi::{BPF_PROG_ATTACH, BpfProgAttachAttr};
-use crate::bpf_uapi::{DNS_MAP_MAX_ENTRIES, NetScopePolicyKey, NetScopePolicyValue};
 pub use crate::cgroup_dns_map::{
-    CanonicalIpKey, DnsAnswerRecord, DnsCorrelationEntry, DnsCorrelationMap, MAX_DNS_LABEL_HOPS,
-    ParsedDnsPacket, parse_dns_response,
+    CanonicalIpKey, DnsAnswerRecord, DnsCorrelationEntry, DnsCorrelationMap, DnsSink,
+    MAX_DNS_LABEL_HOPS, ParsedDnsPacket, normalise_name, parse_dns_response,
 };
-#[cfg(target_os = "linux")]
-use crate::fs_safe::verify_ancestor_chain_non_symlink;
-use crate::fs_safe::{embedded_limit_u64, verify_non_symlink_dir};
+use crate::dns_peer_limit::PeerLimiter;
+use crate::kernel_abi::{
+    DomainPolicyKey, NET_POLICY_FLAG_ALLOW, NET_POLICY_FLAG_PROXY_ONLY, NetScopePolicyKey,
+    NetScopePolicyValue, PROTO_TCP, PROTO_UDP, fnv1a_64,
+};
+use crate::limits::linux_sensor;
 
-#[cfg(target_os = "linux")]
-const CGROUP2_SUPER_MAGIC: u64 = 0x6367_7270;
+/// Receives the per-cgroup egress rules, for the kernel `net_scope_policy` map.
+pub trait NetPolicySink {
+    fn set_net_rule(
+        &mut self,
+        key: NetScopePolicyKey,
+        value: NetScopePolicyValue,
+    ) -> Result<(), SensorError>;
+}
 
+/// Receives the per-cgroup domain rules, for the kernel `domain_policy` map.
+pub trait DomainPolicySink {
+    fn set_domain_rule(
+        &mut self,
+        key: DomainPolicyKey,
+        value: NetScopePolicyValue,
+    ) -> Result<(), SensorError>;
+}
+
+/// One DNS front. Workers made with [`DnsInterposerListener::worker`] share its socket, its table
+/// and its peer limits, so several threads can relay at once.
 pub struct DnsInterposerListener {
     socket: UdpSocket,
     upstream: SocketAddr,
-    table: DnsCorrelationMap,
+    table: Arc<Mutex<DnsCorrelationMap>>,
+    peers: Arc<Mutex<PeerLimiter>>,
+    ttl_max_secs: u32,
+    timeout: Duration,
+    message_max_bytes: usize,
 }
 
-fn dns_forward_timeout() -> Duration {
-    let ms = embedded_limit_u64("endpoint.ipc", "read_timeout_ms")
-        .unwrap_or(1_500)
-        .clamp(250, 5_000);
-    Duration::from_millis(ms)
+/// What one wait on the listener produced. A query a peer got wrong or sent too fast is dropped,
+/// and an upstream that did not answer or answered wrongly fails that one query; neither is a
+/// failure of this host, so neither makes a worker pause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelayOutcome {
+    Idle,
+    Relayed(usize),
+    Dropped,
+    UpstreamFailed(UpstreamFailure),
+}
+
+/// Why the upstream could not answer a query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpstreamFailure {
+    Unreachable,
+    NoAnswer,
+    UnexpectedResponder,
+    MismatchedAnswer,
+}
+
+fn dns_error(path: &str, detail: impl std::fmt::Display) -> SensorError {
+    SensorError::KernelProbe {
+        path: path.into(),
+        detail: detail.to_string(),
+    }
+}
+
+pub fn update_cgroup_domain_policy(
+    sink: &mut impl DomainPolicySink,
+    cgroup_id: u64,
+    domain: &str,
+    allow: bool,
+    expires_ns: u64,
+) -> Result<(), SensorError> {
+    let key = DomainPolicyKey {
+        cgroup_id,
+        domain_hash: fnv1a_64(normalise_name(domain).as_bytes()),
+    };
+    let value = NetScopePolicyValue {
+        verdict_flags: flag_if(allow, NET_POLICY_FLAG_ALLOW),
+        audit_only: 0,
+        _pad: [0; 2],
+        reserved: 0,
+        expires_ns,
+    };
+    sink.set_domain_rule(key, value)
 }
 
 pub fn update_cgroup_net_policy(
-    bpf_policy_map: &OwnedBpfFd,
+    sink: &mut impl NetPolicySink,
     cgroup_id: u64,
     ip: IpAddr,
     port: u16,
@@ -51,23 +107,25 @@ pub fn update_cgroup_net_policy(
     expires_ns: u64,
 ) -> Result<(), SensorError> {
     let ip_key = CanonicalIpKey::from_ip(ip);
-    let key = NetScopePolicyKey {
-        cgroup_id,
-        family: ip_key.family,
-        proto: 6,
-        port_be: port.to_be(),
-        _pad: 0,
-        ip: ip_key.bytes,
-    };
-    let flags = u8::from(allow) | (u8::from(proxy_only) << 1);
-    let val = NetScopePolicyValue {
-        verdict_flags: flags,
+    let verdict_flags =
+        flag_if(allow, NET_POLICY_FLAG_ALLOW) | flag_if(proxy_only, NET_POLICY_FLAG_PROXY_ONLY);
+    let value = NetScopePolicyValue {
+        verdict_flags,
         audit_only: 0,
         _pad: [0; 2],
         reserved: 0,
         expires_ns,
     };
-    bpf_map_update_bytes(bpf_policy_map, &key.to_abi_bytes(), &val.to_abi_bytes(), 0)
+    for proto in [PROTO_TCP, PROTO_UDP] {
+        let key =
+            NetScopePolicyKey::new(cgroup_id, ip_key.family, proto, port.to_be(), ip_key.bytes);
+        sink.set_net_rule(key, value)?;
+    }
+    Ok(())
+}
+
+const fn flag_if(on: bool, bit: u8) -> u8 {
+    if on { bit } else { 0 }
 }
 
 impl DnsInterposerListener {
@@ -76,10 +134,45 @@ impl DnsInterposerListener {
             path: listen_addr.to_string(),
             detail: format!("bind DNS listener: {err}"),
         })?;
+        let limits = linux_sensor()?;
+        let timeout = Duration::from_millis(u64::from(limits.dns_upstream_timeout_ms));
+        let listen_poll = Duration::from_millis(u64::from(limits.dns_listen_poll_ms));
+        socket
+            .set_read_timeout(Some(listen_poll))
+            .map_err(|err| SensorError::KernelProbe {
+                path: listen_addr.to_string(),
+                detail: format!("set DNS listener timeout: {err}"),
+            })?;
         Ok(Self {
             socket,
             upstream,
-            table: DnsCorrelationMap::new(DNS_MAP_MAX_ENTRIES),
+            table: Arc::new(Mutex::new(DnsCorrelationMap::new(
+                limits.dns_map_max_entries as usize,
+            ))),
+            peers: Arc::new(Mutex::new(PeerLimiter::new(
+                limits.dns_peer_queries_per_s,
+                limits.dns_peers_max as usize,
+                Instant::now(),
+            ))),
+            ttl_max_secs: limits.dns_ttl_max_secs,
+            timeout,
+            message_max_bytes: limits.dns_message_max_bytes as usize,
+        })
+    }
+
+    /// Another handle on the same socket, table and peer limits.
+    pub fn worker(&self) -> Result<Self, SensorError> {
+        Ok(Self {
+            socket: self
+                .socket
+                .try_clone()
+                .map_err(|err| dns_error("dns-listener", format!("clone the socket: {err}")))?,
+            upstream: self.upstream,
+            table: Arc::clone(&self.table),
+            peers: Arc::clone(&self.peers),
+            ttl_max_secs: self.ttl_max_secs,
+            timeout: self.timeout,
+            message_max_bytes: self.message_max_bytes,
         })
     }
 
@@ -92,12 +185,24 @@ impl DnsInterposerListener {
             })
     }
 
-    pub fn table(&self) -> &DnsCorrelationMap {
-        &self.table
+    pub fn with_table<R>(
+        &self,
+        read: impl FnOnce(&DnsCorrelationMap) -> R,
+    ) -> Result<R, SensorError> {
+        let table = self
+            .table
+            .lock()
+            .map_err(|_| dns_error("dns-table", "lock poisoned"))?;
+        Ok(read(&table))
+    }
+
+    /// Copies every answer to the kernel `dns_map`.
+    pub fn sync_to_bpf_map(&self, sink: &mut impl DnsSink) -> Result<usize, SensorError> {
+        self.with_table(|table| table.sync_to_bpf_map(sink))?
     }
 
     pub fn record_response_packet(
-        &mut self,
+        &self,
         pkt: &[u8],
         cgroup_id: u64,
         now_ns: u64,
@@ -107,12 +212,22 @@ impl DnsInterposerListener {
         Ok(parsed.answers)
     }
 
-    fn insert_parsed_answers(&mut self, parsed: &ParsedDnsPacket, cgroup_id: u64, now_ns: u64) {
-        for rec in &parsed.answers {
-            let ttl_ns = u64::from(rec.ttl_secs).saturating_mul(1_000_000_000);
+    fn insert_parsed_answers(&self, parsed: &ParsedDnsPacket, cgroup_id: u64, now_ns: u64) {
+        let Ok(mut table) = self.table.lock() else {
+            return;
+        };
+        for rec in parsed.answers_in_bailiwick() {
+            let ttl_secs = rec.ttl_secs.min(self.ttl_max_secs);
+            let ttl_ns = u64::from(ttl_secs).saturating_mul(1_000_000_000);
             let exp = now_ns.saturating_add(ttl_ns);
-            self.table.insert(rec.ip, &rec.domain, cgroup_id, exp);
+            table.insert(rec.ip, &parsed.query_name, cgroup_id, exp);
         }
+    }
+
+    fn admits(&self, peer: IpAddr) -> bool {
+        self.peers
+            .lock()
+            .is_ok_and(|mut peers| peers.admit(peer, Instant::now()))
     }
 
     pub fn validate_matched_response(
@@ -164,154 +279,64 @@ impl DnsInterposerListener {
         Ok(parsed)
     }
 
-    pub fn forward_once(&mut self, cgroup_id: u64, now_ns: u64) -> Result<usize, SensorError> {
-        let mut req = [0u8; 1500];
-        let (len, peer) =
-            self.socket
-                .recv_from(&mut req)
-                .map_err(|err| SensorError::KernelProbe {
-                    path: "dns-recv".into(),
-                    detail: err.to_string(),
-                })?;
+    /// Relays one query. `Idle` when none arrived within the listener's poll wait, so a caller can
+    /// check its stop flag between waits; `Dropped` for a peer over its share or a query that is
+    /// no DNS message; `UpstreamFailed` when the upstream, which has its own timeout, did not
+    /// answer a query rightly; `Err` only when this host failed.
+    pub fn forward_once(&self, cgroup_id: u64, now_ns: u64) -> Result<RelayOutcome, SensorError> {
+        let mut req = vec![0u8; self.message_max_bytes];
+        let (len, peer) = match self.socket.recv_from(&mut req) {
+            Ok(received) => received,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Ok(RelayOutcome::Idle);
+            }
+            Err(err) => return Err(dns_error("dns-recv", err)),
+        };
+        if !self.admits(peer.ip()) {
+            return Ok(RelayOutcome::Dropped);
+        }
         let query_slice = req.get(..len).unwrap_or(&[]);
-        let query_meta = parse_dns_response(query_slice)?;
+        let Ok(query_meta) = parse_dns_response(query_slice) else {
+            return Ok(RelayOutcome::Dropped);
+        };
         let bind_addr: SocketAddr = match self.upstream {
             SocketAddr::V4(_) => SocketAddr::from(([0u8; 4], 0)),
             SocketAddr::V6(_) => SocketAddr::from(([0u16; 8], 0)),
         };
-        let fwd = UdpSocket::bind(bind_addr).map_err(|err| SensorError::KernelProbe {
-            path: "dns-upstream".into(),
-            detail: err.to_string(),
-        })?;
-        fwd.set_read_timeout(Some(dns_forward_timeout()))
-            .map_err(|err| SensorError::KernelProbe {
-                path: "dns-upstream".into(),
-                detail: format!("set DNS read timeout: {err}"),
-            })?;
-        fwd.send_to(query_slice, self.upstream)
-            .map_err(|err| SensorError::KernelProbe {
-                path: "dns-send".into(),
-                detail: err.to_string(),
-            })?;
-        let mut resp = [0u8; 4096];
-        let (rlen, src_addr) =
-            fwd.recv_from(&mut resp)
-                .map_err(|err| SensorError::KernelProbe {
-                    path: "dns-upstream-recv".into(),
-                    detail: err.to_string(),
-                })?;
+        let fwd = UdpSocket::bind(bind_addr).map_err(|err| dns_error("dns-upstream", err))?;
+        fwd.set_read_timeout(Some(self.timeout))
+            .map_err(|err| dns_error("dns-upstream", format!("set DNS read timeout: {err}")))?;
+        if fwd.send_to(query_slice, self.upstream).is_err() {
+            return Ok(RelayOutcome::UpstreamFailed(UpstreamFailure::Unreachable));
+        }
+        let mut resp = vec![0u8; self.message_max_bytes];
+        let Ok((rlen, src_addr)) = fwd.recv_from(&mut resp) else {
+            return Ok(RelayOutcome::UpstreamFailed(UpstreamFailure::NoAnswer));
+        };
         if src_addr != self.upstream {
-            return Err(SensorError::KernelProbe {
-                path: "dns-upstream-recv".into(),
-                detail: format!("unexpected DNS responder address {src_addr}"),
-            });
+            return Ok(RelayOutcome::UpstreamFailed(
+                UpstreamFailure::UnexpectedResponder,
+            ));
         }
         let resp_slice = resp.get(..rlen).unwrap_or(&[]);
-        let parsed =
-            Self::validate_matched_response(resp_slice, query_meta.tx_id, &query_meta.query_name)?;
+        let Ok(parsed) =
+            Self::validate_matched_response(resp_slice, query_meta.tx_id, &query_meta.query_name)
+        else {
+            return Ok(RelayOutcome::UpstreamFailed(
+                UpstreamFailure::MismatchedAnswer,
+            ));
+        };
         self.insert_parsed_answers(&parsed, cgroup_id, now_ns);
         self.socket
             .send_to(resp_slice, peer)
-            .map_err(|err| SensorError::KernelProbe {
-                path: "dns-reply".into(),
-                detail: err.to_string(),
-            })?;
-        Ok(parsed.answers.len())
+            .map_err(|err| dns_error("dns-reply", err))?;
+        Ok(RelayOutcome::Relayed(parsed.answers_in_bailiwick().len()))
     }
-}
-
-#[cfg(target_os = "linux")]
-#[allow(
-    unsafe_code,
-    reason = "attach BPF cgroup socket hooks onto verified non-symlink cgroup2 directory fd"
-)]
-pub fn attach_cgroup_net_program(
-    cgroup_dir: &Path,
-    prog: &OwnedBpfFd,
-    attach_type: u32,
-) -> Result<(), SensorError> {
-    use std::os::unix::fs::OpenOptionsExt;
-    use std::os::unix::io::AsRawFd;
-    verify_ancestor_chain_non_symlink(cgroup_dir, true, "cgroup net dir")?;
-    let _ = verify_non_symlink_dir(cgroup_dir, "cgroup net dir")?;
-    let dir_file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC)
-        .open(cgroup_dir)
-        .map_err(|err| SensorError::KernelProbe {
-            path: cgroup_dir.display().to_string(),
-            detail: format!("open cgroup dir: {err}"),
-        })?;
-    // SAFETY: zeroed statfs struct populated synchronously by fstatfs on valid open dir_file fd.
-    let mut st: libc::statfs = unsafe { core::mem::zeroed() };
-    // SAFETY: dir_file is open and st points to writable stack statfs struct.
-    if unsafe { libc::fstatfs(dir_file.as_raw_fd(), &raw mut st) } != 0 {
-        return Err(SensorError::KernelProbe {
-            path: cgroup_dir.display().to_string(),
-            detail: format!("fstatfs cgroup dir: {}", std::io::Error::last_os_error()),
-        });
-    }
-    if (st.f_type as u64) != CGROUP2_SUPER_MAGIC {
-        return Err(SensorError::KernelProbe {
-            path: cgroup_dir.display().to_string(),
-            detail: format!(
-                "expected cgroup2 magic {CGROUP2_SUPER_MAGIC:#x}, got {:#x}",
-                st.f_type
-            ),
-        });
-    }
-    let target_fd = u32::try_from(dir_file.as_raw_fd()).map_err(|_| SensorError::KernelProbe {
-        path: cgroup_dir.display().to_string(),
-        detail: "negative cgroup dir descriptor".into(),
-    })?;
-    let prog_fd = u32::try_from(prog.as_raw_fd()).map_err(|_| SensorError::KernelProbe {
-        path: "bpf-cgroup-prog".into(),
-        detail: "negative BPF program descriptor".into(),
-    })?;
-    // SAFETY: zeroed POD attr initialized with open cgroup dir fd and loaded BPF program fd.
-    let mut attr: BpfProgAttachAttr = unsafe { core::mem::zeroed() };
-    attr.target_fd = target_fd;
-    attr.attach_bpf_fd = prog_fd;
-    attr.attach_type = attach_type;
-    // SAFETY: passes initialized BpfProgAttachAttr to sys_bpf(BPF_PROG_ATTACH).
-    let rc = unsafe {
-        libc::syscall(
-            libc::SYS_bpf,
-            BPF_PROG_ATTACH,
-            (&raw mut attr) as usize as libc::c_long,
-            core::mem::size_of::<BpfProgAttachAttr>() as libc::c_long,
-        )
-    };
-    if rc != 0 {
-        return Err(SensorError::KernelProbe {
-            path: cgroup_dir.display().to_string(),
-            detail: format!(
-                "BPF_PROG_ATTACH failed: {}",
-                std::io::Error::last_os_error()
-            ),
-        });
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-pub fn attach_cgroup_net_program(
-    cgroup_dir: &Path,
-    _prog: &OwnedBpfFd,
-    _attach_type: u32,
-) -> Result<(), SensorError> {
-    let _ = (
-        verify_non_symlink_dir,
-        BPF_CGROUP_INET4_CONNECT,
-        BPF_CGROUP_INET6_CONNECT,
-        BPF_CGROUP_UDP4_SENDMSG,
-        BPF_CGROUP_UDP6_SENDMSG,
-        BPF_CGROUP_INET_EGRESS,
-    );
-    Err(SensorError::KernelProbe {
-        path: cgroup_dir.display().to_string(),
-        detail: "BPF_PROG_ATTACH unavailable on non-Linux target".into(),
-    })
 }
 
 #[cfg(test)]
@@ -327,39 +352,61 @@ mod tests {
         pkt.extend_from_slice(b"\x03api\x09anthropic\x03com\x00");
         pkt.extend_from_slice(&[0x00, 0x01, 0x00, 0x01]);
         pkt.extend_from_slice(&[0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01]);
-        pkt.extend_from_slice(&60u32.to_be_bytes());
+        pkt.extend_from_slice(&86_400u32.to_be_bytes());
         pkt.extend_from_slice(&4u16.to_be_bytes());
         pkt.extend_from_slice(&[198, 51, 100, 42]);
         pkt
     }
 
-    #[test]
-    fn parses_dns_response_and_enforces_16384_lru_cap() {
-        let pkt = sample_dns_response();
-        let parsed = parse_dns_response(&pkt).unwrap();
-        assert_eq!(parsed.query_name, "api.anthropic.com");
-        assert_eq!(parsed.answers.len(), 1);
-        assert_eq!(
-            parsed.answers[0].ip,
-            IpAddr::V4(Ipv4Addr::new(198, 51, 100, 42))
-        );
+    fn listener() -> DnsInterposerListener {
+        DnsInterposerListener::bind(
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            SocketAddr::from(([127, 0, 0, 1], 9)),
+        )
+        .expect("listener")
+    }
 
-        let mut map = DnsCorrelationMap::new(DNS_MAP_MAX_ENTRIES);
-        assert_eq!(map.capacity(), 16_384);
-        for i in 0..16_400u32 {
-            let ip = IpAddr::V4(Ipv4Addr::from(0x0a00_0000u32.saturating_add(i)));
-            map.insert(ip, &format!("host-{i}.example.invalid"), 7, 10_000);
+    #[test]
+    fn the_map_holds_at_most_the_limit_and_evicts_the_oldest() {
+        let capacity = linux_sensor().expect("limits").dns_map_max_entries as usize;
+        let mut map = DnsCorrelationMap::new(capacity);
+        assert_eq!(map.capacity(), capacity);
+        for i in 0..capacity.saturating_add(16) {
+            let ip = IpAddr::V4(Ipv4Addr::from(0x0a00_0000u32.saturating_add(i as u32)));
+            map.insert(ip, "host.example.invalid", 7, 10_000);
         }
-        assert_eq!(map.len(), 16_384);
+        assert_eq!(map.len(), capacity);
         assert!(
-            map.get(IpAddr::V4(Ipv4Addr::from(0x0a00_0000u32)))
+            map.get(7, IpAddr::V4(Ipv4Addr::from(0x0a00_0000u32)))
                 .is_none()
         );
-        assert!(
-            map.get(IpAddr::V4(Ipv4Addr::from(0x0a00_0000u32 + 16_399)))
-                .is_some()
-        );
+    }
 
+    #[test]
+    fn a_long_ttl_is_capped_by_the_limit() {
+        let listener = listener();
+        let pkt = sample_dns_response();
+        let now_ns = 5_000_000_000;
+        listener
+            .record_response_packet(&pkt, 7, now_ns)
+            .expect("record");
+        let entry = listener
+            .with_table(|table| {
+                table
+                    .get(7, IpAddr::V4(Ipv4Addr::new(198, 51, 100, 42)))
+                    .cloned()
+            })
+            .expect("table")
+            .expect("entry");
+        let cap_ns = u64::from(linux_sensor().expect("limits").dns_ttl_max_secs) * 1_000_000_000;
+        assert_eq!(entry.expires_ns, now_ns + cap_ns);
+        assert_eq!(entry.domain, "api.anthropic.com");
+    }
+
+    #[test]
+    fn matched_response_checks_the_transaction_id_and_question_name() {
+        let pkt = sample_dns_response();
+        let parsed = parse_dns_response(&pkt).expect("parse");
         assert!(
             DnsInterposerListener::validate_matched_response(
                 &pkt,
@@ -380,5 +427,76 @@ mod tests {
             DnsInterposerListener::validate_matched_response(&pkt, parsed.tx_id, "evil.example")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_query_that_is_no_dns_message_is_dropped_without_an_error() {
+        let listener = listener();
+        let address = listener.local_addr().expect("address");
+        let client = UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0))).expect("client");
+        client.send_to(&[1, 2, 3], address).expect("send");
+        assert_eq!(
+            listener.forward_once(7, 0).expect("relay"),
+            RelayOutcome::Dropped
+        );
+    }
+
+    #[test]
+    fn an_idle_wait_reports_idle_within_the_poll_wait_not_the_upstream_timeout() {
+        let listener = listener();
+        let started = Instant::now();
+        assert_eq!(
+            listener.forward_once(7, 0).expect("relay"),
+            RelayOutcome::Idle
+        );
+        let limits = linux_sensor().expect("limits");
+        assert!(limits.dns_listen_poll_ms < limits.dns_upstream_timeout_ms);
+        assert!(
+            started.elapsed() < Duration::from_millis(u64::from(limits.dns_upstream_timeout_ms))
+        );
+    }
+
+    #[test]
+    fn an_upstream_that_never_answers_fails_that_query_and_is_no_error() {
+        let silent = UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0))).expect("upstream");
+        let listener = DnsInterposerListener::bind(
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            silent.local_addr().expect("upstream address"),
+        )
+        .expect("listener");
+        let client = UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0))).expect("client");
+        client
+            .send_to(
+                &sample_dns_response(),
+                listener.local_addr().expect("address"),
+            )
+            .expect("send");
+        assert_eq!(
+            listener.forward_once(7, 0).expect("relay"),
+            RelayOutcome::UpstreamFailed(UpstreamFailure::NoAnswer)
+        );
+    }
+
+    struct RecordingDomains(Vec<(DomainPolicyKey, NetScopePolicyValue)>);
+
+    impl DomainPolicySink for RecordingDomains {
+        fn set_domain_rule(
+            &mut self,
+            key: DomainPolicyKey,
+            value: NetScopePolicyValue,
+        ) -> Result<(), SensorError> {
+            self.0.push((key, value));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_domain_rule_is_keyed_by_cgroup_and_the_normalised_name() {
+        let mut sink = RecordingDomains(Vec::new());
+        update_cgroup_domain_policy(&mut sink, 7, "API.Anthropic.com.", true, 0).expect("rule");
+        let (key, value) = sink.0.first().copied().expect("one rule");
+        assert_eq!(key.cgroup_id, 7);
+        assert_eq!(key.domain_hash, fnv1a_64(b"api.anthropic.com"));
+        assert_eq!(value.verdict_flags, NET_POLICY_FLAG_ALLOW);
     }
 }

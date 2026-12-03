@@ -3,14 +3,19 @@
 
 #![deny(clippy::arithmetic_side_effects)]
 
+pub mod env_policy;
+pub mod limits;
 pub mod linux;
 pub mod linux_bwrap;
 pub mod linux_landlock;
 pub mod linux_net_bridge;
+pub mod linux_notify;
 pub mod linux_seccomp;
 pub mod linux_sys;
 pub mod macos;
 pub mod policy;
+pub mod seccomp_catalogue;
+pub mod seccomp_sockets;
 pub mod windows;
 #[cfg(windows)]
 mod windows_sys_rt;
@@ -22,10 +27,8 @@ use serde::{Deserialize, Serialize};
 
 use grdr_model::{AssuranceLevel, CodedError};
 
-use crate::policy::{
-    LinuxExecutionOptions, OsContainmentSpec, SandboxExecutionReport, SensitiveEnvPolicy,
-    default_sensitive_env_policy,
-};
+use crate::env_policy::{SensitiveEnvPolicy, default_sensitive_env_policy};
+use crate::policy::{LinuxExecutionOptions, OsContainmentSpec, SandboxExecutionReport};
 
 pub const CODE_SANDBOX_EMPTY_PROGRAM: &str = "GRDR-SANDBOX-0001";
 pub const CODE_SANDBOX_INVALID_WORKDIR: &str = "GRDR-SANDBOX-0002";

@@ -61,6 +61,7 @@ _Two rounds. Round one (2026-11-09): 48 briefs, each followed by an independent 
 | [h07-incidents-sweep](h07-incidents-sweep.md) | Search-backed incident and research sweep, June to November 2026, and verification of the most consequential incident claims | 7 / 5 / 1 / 0 |
 | [h08-practitioner-voice](h08-practitioner-voice.md) | What buyers, operators and monitored developers say: requirements and complaints about agent security and endpoint security tools | 6 / 6 / 1 / 0 |
 | [h09-agentdev-practice-sweep](h09-agentdev-practice-sweep.md) | Search-backed sweep of agent-driven development practice in late 2026: power prompts, skills, plugins, hooks, harness engineering | 9 / 3 / 1 / 0 |
+| [h10-agent-repo-poisoning-campaign](h10-agent-repo-poisoning-campaign.md) | Repository-poisoning campaign against coding agents (issue #187) and the competitor capabilities against it | not yet verified (single pass) |
 
 ## Captured vendor documentation
 
@@ -2070,3 +2071,20 @@ Self-hosted support is whitespace: PostHog calls self-hosting officially unsuppo
 **Verifier's corrections**
 
 Eight of ten claims held; web search was unavailable, so checks used direct doc fetches and gh. Do not treat a separate JetStream domain as mandatory for NATS DR mirrors: docs say "normally" its own domain or an independent cluster, and the "not a recovery mechanism" quote is a paraphrase. Do not cite COGS as $0.40-$0.90 with LLM at 65-80%: the brief's table spans $0.28-$1.00, LLM share is about 48-84%, and with Haiku review the cost driver is Sonnet investigations, not review. The 10-endpoint figure excludes the regional fixed floor. The Haiku 4.5 full-review figure should be about $55, not $25 (4,096-token cache minimum). ClickHouse "no PITR" is inferred from absence.
+
+## h10-agent-repo-poisoning-campaign: Repository-poisoning campaign against coding agents (issue #187)
+
+Full brief: [h10-agent-repo-poisoning-campaign.md](h10-agent-repo-poisoning-campaign.md)
+
+A November 2026 campaign of 22 GitHub repositories reaches the developer through the coding agent: standing-instruction files tell the agent to run a concealed setup script at session start without confirmation, and a repository `SessionStart` hook runs it with no prompt at all. The staged loader ends in a credential stealer that validates forge tokens and commits the same poisoned configuration to other repositories. The reference competitor checks instruction files before the session and blocks the whole session on a match, and scans skills before install; it is macOS-only with no fleet view.
+
+**Design implications**
+
+- Classify standing-instruction directives deterministically (conceal, suppress output, bypass confirmation, run at start) and hold the whole session through a session rule (13 row 47).
+- Scan scripts that agent configuration or instructions reference, not only scripts agent lineage wrote (13 section 9, row 48).
+- Detect the worm stages the competitor does not: credential sweeps, forge token validation, multi-repository fan-out (13 rows 49 to 51).
+- Add intelligence keys for source repositories and standing-instruction files (14 section 3).
+
+**Verifier's corrections**
+
+Not yet verified. The vendor write-up publishes MD5 only; no SHA-256, domain or address indicators exist to mirror.

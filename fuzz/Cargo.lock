@@ -92,7 +92,7 @@ version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "523e5e187fff36fcb8d1d19ccf0ca4ca43ec3d158316057f66dc6f72716bc5ec"
 dependencies = [
- "object",
+ "object 0.39.1",
 ]
 
 [[package]]
@@ -115,6 +115,12 @@ checksum = "ef1e3e699d84ab1b0911a1010c5c106aa34ae89aeac103be5ce0c3859db1e891"
 dependencies = [
  "term",
 ]
+
+[[package]]
+name = "assert_matches"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b34d609dfbaf33d6889b2b7106d3ca345eacad44200913df5ba02bfd31d2ba9"
 
 [[package]]
 name = "atomic-waker"
@@ -213,6 +219,36 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "aya"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c193744eaa31250fd29ceb101a85219ae3cc26ea595a2cdb848df5a866cf19e"
+dependencies = [
+ "assert_matches",
+ "aya-obj",
+ "bitflags",
+ "hashbrown 0.17.2",
+ "libc",
+ "log",
+ "object 0.40.0",
+ "once_cell",
+ "scopeguard",
+ "thiserror",
+]
+
+[[package]]
+name = "aya-obj"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66254e485eda05c8ab20b83fb55ea4bde22a8436981f435e35cffa5e6aa6196d"
+dependencies = [
+ "bytes",
+ "log",
+ "object 0.40.0",
+ "thiserror",
 ]
 
 [[package]]
@@ -544,6 +580,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc32fast"
+version = "1.5.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
 name = "crypto-common"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -573,9 +618,9 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -856,6 +901,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "futures-sink"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1944426bf7d03f1d14f708785e4b33efd750b36d48a157b836b3efc15ede8e1d"
+
+[[package]]
 name = "futures-task"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -918,6 +969,7 @@ dependencies = [
  "grdr-core",
  "grdr-crypto",
  "grdr-model",
+ "grdr-peer-os",
  "grdr-ports",
  "grdr-schema",
  "jiff 1.0.3",
@@ -948,6 +1000,7 @@ dependencies = [
 name = "grdr-comply"
 version = "0.1.0"
 dependencies = [
+ "grdr-core",
  "grdr-crypto",
  "grdr-model",
  "grdr-schema",
@@ -1023,10 +1076,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-egress"
+version = "0.1.0"
+dependencies = [
+ "grdr-schema",
+ "grdr-wire",
+ "idna",
+ "ipnet",
+ "reqwest",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-platform-verifier",
+ "serde",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "url",
+]
+
+[[package]]
 name = "grdr-export"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "grdr-crypto",
+ "grdr-egress",
  "grdr-model",
  "grdr-ports",
  "grdr-schema",
@@ -1034,6 +1108,10 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
+ "url",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -1055,6 +1133,7 @@ dependencies = [
  "grdr-proxy",
  "grdr-schema",
  "grdr-schema-lint",
+ "grdr-sensor-linux",
  "grdr-update",
  "grdr-wire",
  "jiff 1.0.3",
@@ -1069,6 +1148,7 @@ dependencies = [
  "base64",
  "grdr-crypto",
  "grdr-model",
+ "grdr-schema",
  "jiff 1.0.3",
  "libc",
  "regex",
@@ -1173,6 +1253,7 @@ version = "0.1.0"
 dependencies = [
  "grdr-model",
  "grdr-ports",
+ "grdr-schema",
  "grdr-wire",
  "jiff 1.0.3",
  "libc",
@@ -1218,6 +1299,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64",
+ "bytes",
  "clap",
  "futures-util",
  "grdr-core",
@@ -1231,15 +1313,25 @@ dependencies = [
  "grdr-os-clock",
  "grdr-os-service",
  "grdr-peer-os",
+ "grdr-schema",
  "grdr-strings",
  "grdr-wire",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "jiff 1.0.3",
  "prost",
  "reqwest",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "tracing-subscriber",
  "unicode-normalization",
@@ -1253,9 +1345,10 @@ name = "grdr-sandbox-engine"
 version = "0.1.0"
 dependencies = [
  "grdr-model",
+ "grdr-schema",
+ "grdr-sensor-windows",
  "libc",
  "serde",
- "serde_json",
  "thiserror",
  "windows-sys 0.61.2",
 ]
@@ -1284,6 +1377,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-sensor-linux"
+version = "0.1.0"
+dependencies = [
+ "aya",
+ "bytes",
+ "grdr-crypto",
+ "grdr-model",
+ "grdr-ports",
+ "grdr-schema",
+ "h2",
+ "http",
+ "jiff 1.0.3",
+ "libc",
+ "prost",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "grdr-sensor-windows"
+version = "0.1.0"
+dependencies = [
+ "grdr-fastpath",
+ "grdr-model",
+ "grdr-os-service",
+ "grdr-ports",
+ "grdr-schema",
+ "grdr-windows-wire",
+ "jiff 1.0.3",
+ "serde",
+ "subtle",
+ "thiserror",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
 name = "grdr-strings"
 version = "0.1.0"
 dependencies = [
@@ -1306,18 +1438,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-windows-wire"
+version = "0.1.0"
+
+[[package]]
 name = "grdr-wire"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "grdr-crypto",
  "grdr-fastpath",
  "grdr-model",
+ "grdr-proto",
  "grdr-schema",
  "jiff 1.0.3",
  "prost",
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "h2"
+version = "0.4.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d29020232d6aa3fb1daca64c1127cf662cf97f254ae16c18c05b8ab635fc118"
+dependencies = [
+ "atomic-waker",
+ "bytes",
+ "fnv",
+ "futures-core",
+ "futures-sink",
+ "http",
+ "indexmap 2.14.2",
+ "slab",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]
@@ -1331,6 +1488,10 @@ name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
+dependencies = [
+ "equivalent",
+ "foldhash",
+]
 
 [[package]]
 name = "heck"
@@ -1406,7 +1567,9 @@ checksum = "229c6ff5584df4c6becbfe00567128bac768c8cd32ebc8a8366bd81ed072e8f3"
 dependencies = [
  "atomic-waker",
  "bytes",
+ "futures-channel",
  "futures-core",
+ "h2",
  "http",
  "http-body",
  "httparse",
@@ -2085,6 +2248,18 @@ version = "0.39.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b"
 dependencies = [
+ "memchr",
+]
+
+[[package]]
+name = "object"
+version = "0.40.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c"
+dependencies = [
+ "crc32fast",
+ "hashbrown 0.17.2",
+ "indexmap 2.14.2",
  "memchr",
 ]
 
@@ -3077,6 +3252,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
 dependencies = [
  "rustls",
+ "tokio",
+]
+
+[[package]]
+name = "tokio-util"
+version = "0.7.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
+dependencies = [
+ "bytes",
+ "futures-core",
+ "futures-sink",
+ "libc",
+ "pin-project-lite",
  "tokio",
 ]
 

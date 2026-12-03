@@ -16,6 +16,10 @@ use grdr_sandbox_engine::policy::{
 use grdr_sandbox_engine::{ContainmentMode, execute_contained_command_with_options};
 
 use crate::RunError;
+#[cfg(target_os = "linux")]
+pub use crate::connect_supervisor::ConnectOutcome;
+#[cfg(target_os = "linux")]
+use crate::connect_supervisor::{ConnectSupervisor, proxy_only_policy};
 use crate::planner::{
     ContainmentStrategy, LaunchRequestSpec, PlatformContainmentPlan, PreparedLaunchPlan,
     sandbox_default_limits,
@@ -203,6 +207,7 @@ pub fn build_linux_execution_options(
         }
     };
     LinuxExecutionOptions {
+        seccomp_notify: None,
         allowed_tcp_ports,
         network_fence,
         cgroup_scope: CgroupScopePolicy::AllowSystemdTransient,
@@ -215,14 +220,65 @@ pub fn execute_prepared_launch(
     plan: &PreparedLaunchPlan,
     inherited_env: &[(String, String)],
 ) -> Result<SandboxExecutionReport, RunError> {
+    #[cfg(target_os = "linux")]
+    {
+        execute_prepared_launch_supervised(req, plan, inherited_env).map(|(report, _)| report)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        run_contained(
+            req,
+            plan,
+            inherited_env,
+            &build_linux_execution_options(req, plan),
+        )
+    }
+}
+
+fn run_contained(
+    req: &LaunchRequestSpec,
+    plan: &PreparedLaunchPlan,
+    inherited_env: &[(String, String)],
+    options: &LinuxExecutionOptions,
+) -> Result<SandboxExecutionReport, RunError> {
     let os_spec = build_os_containment_spec(req, plan)?;
-    let linux_options = build_linux_execution_options(req, plan);
     execute_contained_command_with_options(
         &req.program,
         &req.args,
         &os_spec,
         inherited_env,
-        &linux_options,
+        options,
     )
     .map_err(|err| RunError::SpawnFailed(err.to_string()))
+}
+
+/// Runs a contained Protected launch that has a proxy under a supervisor that answers every
+/// `connect` of the tree, and reports what the supervisor decided. Other launches run without one.
+#[cfg(target_os = "linux")]
+pub fn execute_prepared_launch_supervised(
+    req: &LaunchRequestSpec,
+    plan: &PreparedLaunchPlan,
+    inherited_env: &[(String, String)],
+) -> Result<(SandboxExecutionReport, Option<ConnectOutcome>), RunError> {
+    let mut options = build_linux_execution_options(req, plan);
+    let wanted = req.profile == InstallProfile::Protected
+        && plan.sandbox_mode != ContainmentMode::ObserveOnly
+        && matches!(plan.platform, PlatformContainmentPlan::Linux { .. })
+        && !options.allowed_tcp_ports.is_empty();
+    let supervisor = if wanted {
+        let supervisor = ConnectSupervisor::start(proxy_only_policy(&options.allowed_tcp_ports))?;
+        options.seccomp_notify = Some(supervisor.request());
+        Some(supervisor)
+    } else {
+        None
+    };
+    let report = run_contained(req, plan, inherited_env, &options);
+    let outcome = supervisor.map(ConnectSupervisor::finish);
+    if let Some(failure) = outcome
+        .as_ref()
+        .and_then(|outcome| outcome.failure.as_ref())
+    {
+        tracing::warn!(error = %failure, "connect supervisor stopped with an error");
+    }
+    report.map(|report| (report, outcome))
 }

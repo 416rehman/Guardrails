@@ -54,7 +54,7 @@ rust_variant = "ProfileUserRequestsOnly"
 desc = "Desktop status badge for user-mode hook requests"
 max = 40
 risk = "safety"
-msg = "On (requests only)"
+msg = "User mode"
 
 ["desktop.status.scan_only"]
 rust_variant = "ScanOnlyStatus"
@@ -62,6 +62,117 @@ desc = "Desktop status badge when daemon only scans"
 max = 40
 risk = "safety"
 msg = "Scan only, not protecting"
+
+["desktop.status.degraded"]
+rust_variant = "DegradedStatus"
+desc = "Desktop status badge when the daemon reports a degraded condition"
+max = 40
+risk = "safety"
+msg = "Degraded, protection limited"
+
+["desktop.status.safe_mode"]
+rust_variant = "SafeModeStatus"
+desc = "Desktop status badge when the device runs in safe mode"
+max = 40
+risk = "safety"
+msg = "Safe mode, protection limited"
+
+["desktop.status.stale"]
+rust_variant = "StaleStatus"
+desc = "Desktop status badge when the live state has not refreshed recently"
+max = 40
+risk = "safety"
+msg = "Stale, showing last known state"
+
+["desktop.status.paused"]
+rust_variant = "PausedStatus"
+desc = "Desktop status badge when protection is paused on this device"
+max = 40
+risk = "safety"
+msg = "Paused, not protecting"
+
+["desktop.home.headline_no_calls"]
+rust_variant = "HomeHeadlineNoCalls"
+desc = "Home headline when the daemon is connected and has recorded no agent calls"
+max = 48
+risk = "normal"
+msg = "No agent actions recorded yet"
+
+["desktop.home.headline_paused"]
+rust_variant = "HomeHeadlinePaused"
+desc = "Home headline when protection is paused on this device"
+max = 48
+risk = "safety"
+msg = "Protection is paused"
+
+["desktop.home.headline_degraded"]
+rust_variant = "HomeHeadlineDegraded"
+desc = "Home headline when the daemon reports a degraded condition"
+max = 48
+risk = "safety"
+msg = "Protection is degraded"
+
+["desktop.home.headline_stale"]
+rust_variant = "HomeHeadlineStale"
+desc = "Home headline when the live state has not refreshed recently"
+max = 48
+risk = "normal"
+msg = "Showing the last known state"
+
+["desktop.home.headline_pending"]
+rust_variant = "HomeHeadlinePending"
+desc = "Home headline when actions wait for the person's decision; {count} is how many, so no plural form is needed"
+max = 64
+risk = "safety"
+msg = '''
+.input {$count :number}
+{{Waiting for your decision: {$count}}}
+'''
+
+["desktop.condition.enforcement_off"]
+rust_variant = "ConditionEnforcementOff"
+desc = "Condition text when the daemon reports that enforcement is turned off"
+max = 64
+risk = "safety"
+msg = "Enforcement is turned off on this device."
+
+["desktop.home.headline_calls"]
+rust_variant = "HomeHeadlineCalls"
+desc = "Home headline when calls are recorded and nothing else needs attention; {count} is the total"
+max = 48
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{Agent actions recorded: {$count}}}
+'''
+
+["desktop.home.headline_scanning"]
+rust_variant = "HomeHeadlineScanning"
+desc = "Home headline while the daemon is connected and the local agent scan is still running"
+max = 48
+risk = "normal"
+msg = "Checking this device for coding agents"
+
+["desktop.home.waiting_none"]
+rust_variant = "HomeWaitingNone"
+desc = "Home waiting-on-you text when nothing needs a decision and no agent call is recorded yet"
+max = 56
+risk = "normal"
+msg = "Nothing is waiting for your decision"
+
+["desktop.home.agents_scanning"]
+rust_variant = "HomeAgentsScanning"
+desc = "Home agents list text while the local agent scan is still running"
+max = 56
+risk = "normal"
+msg = "Scanning this device for coding agents"
+
+["desktop.privacy.managed_org_unnamed"]
+rust_variant = "ManagedOrgUnnamed"
+desc = "Generic organisation label while the daemon reports a managed device without an organisation name"
+max = 32
+risk = "safety"
+msg = "Your organisation"
 
 ["desktop.approver.self"]
 rust_variant = "ApproverSelf"
@@ -139,3 +250,11 @@ desc = "Status notice when desktop falls back to web console"
 max = 80
 risk = "normal"
 msg = "Running in Web tier. Opening local console."
+
+["desktop.freeze.off_agent"]
+rust_variant = "DesktopFreezeOffAgent"
+desc = "Reason the Freeze control is off when an agent session opened the console"
+max = 96
+risk = "safety"
+msg = "Freeze unavailable: an agent session opened this console"
+

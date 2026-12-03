@@ -12,20 +12,28 @@ use grdr_model::{ActionAttempt, ActionClass, ControlPoint};
 
 use crate::SensorError;
 use crate::catalogue::HarnessCatalogue;
-use crate::ebpf_wire::{DecodedPayload, DecodedRingEvent, RingChannel, RingKind, decode_raw_frame};
+use crate::ebpf_wire::{
+    DecodedPayload, DecodedRingEvent, counter_skipped, decode_raw_frame, split_seq,
+};
+use crate::kernel_abi::{RingEventKind, RingbufChannel};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RingbufDecoderStats {
     pub decoded_frames: u64,
     pub rejected_frames: u64,
-    pub lost_events_by_channel: BTreeMap<RingChannel, u64>,
-    pub last_seq_by_channel: [Option<u64>; 5],
+    pub lost_events_by_channel: BTreeMap<RingbufChannel, u64>,
+    pub last_counter_by_source: BTreeMap<(RingbufChannel, u32), u64>,
     pub seq_gaps: u64,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct RingbufDecoder {
     stats: RingbufDecoderStats,
+}
+
+/// The session id the kernel events of one cgroup carry.
+pub fn cgroup_session_id(cgroup_id: u64) -> String {
+    format!("sess-cg-{cgroup_id}")
 }
 
 pub trait LinuxEventSource {
@@ -46,14 +54,13 @@ impl RingbufDecoder {
             self.stats.rejected_frames = self.stats.rejected_frames.saturating_add(1);
         })?;
 
-        let idx = channel_index(decoded.header.channel);
-        if let Some(slot) = self.stats.last_seq_by_channel.get_mut(idx) {
-            if let Some(prev) = *slot
-                && decoded.header.seq > prev.saturating_add(1)
-            {
-                self.stats.seq_gaps = self.stats.seq_gaps.saturating_add(1);
-            }
-            *slot = Some(decoded.header.seq);
+        let (cpu, counter) = split_seq(decoded.header.seq);
+        let previous = self
+            .stats
+            .last_counter_by_source
+            .insert((decoded.header.channel, cpu), counter);
+        if previous.is_some_and(|prev| counter_skipped(prev, counter)) {
+            self.stats.seq_gaps = self.stats.seq_gaps.saturating_add(1);
         }
         self.stats.decoded_frames = self.stats.decoded_frames.saturating_add(1);
 
@@ -89,11 +96,11 @@ impl RingbufDecoder {
 
         match &event.payload {
             DecodedPayload::Execve {
-                ppid: _,
                 cgroup_id,
                 comm,
                 filename,
                 argv_preview,
+                ..
             } => {
                 let safe_comm = sanitize_log_fragment(comm, 64);
                 let safe_file = sanitize_log_fragment(filename, 256);
@@ -118,7 +125,7 @@ impl RingbufDecoder {
                 };
                 ActionAttempt {
                     id: format!("att-ebpf-{}", hdr.seq),
-                    session_id: format!("sess-cg-{cgroup_id}"),
+                    session_id: cgroup_session_id(*cgroup_id),
                     device_id: device_id.to_string(),
                     device_name: device_name.to_string(),
                     agent_name,
@@ -141,8 +148,8 @@ impl RingbufDecoder {
                 target_path,
             } => {
                 let action_class = match (hdr.kind, op) {
-                    (RingKind::FileUnlink, _) | (_, 2) => ActionClass::FileDelete,
-                    (RingKind::FileRename, _) | (_, 1) => ActionClass::FileWrite,
+                    (RingEventKind::FileUnlink, _) | (_, 2) => ActionClass::FileDelete,
+                    (RingEventKind::FileRename, _) | (_, 1) => ActionClass::FileWrite,
                     _ if (flags & 0o3) != 0 => ActionClass::FileWrite,
                     _ => ActionClass::FileRead,
                 };
@@ -155,7 +162,7 @@ impl RingbufDecoder {
                 };
                 ActionAttempt {
                     id: format!("att-ebpf-{}", hdr.seq),
-                    session_id: format!("sess-cg-{cgroup_id}"),
+                    session_id: cgroup_session_id(*cgroup_id),
                     device_id: device_id.to_string(),
                     device_name: device_name.to_string(),
                     agent_name: "linux-ebpf".into(),
@@ -178,7 +185,7 @@ impl RingbufDecoder {
                 ..
             } => ActionAttempt {
                 id: format!("att-ebpf-{}", hdr.seq),
-                session_id: format!("sess-cg-{cgroup_id}"),
+                session_id: cgroup_session_id(*cgroup_id),
                 device_id: device_id.to_string(),
                 device_name: device_name.to_string(),
                 agent_name: "linux-ebpf".into(),
@@ -201,7 +208,7 @@ impl RingbufDecoder {
                 detail,
             } => ActionAttempt {
                 id: format!("att-ebpf-{}", hdr.seq),
-                session_id: format!("sess-cg-{cgroup_id}"),
+                session_id: cgroup_session_id(*cgroup_id),
                 device_id: device_id.to_string(),
                 device_name: device_name.to_string(),
                 agent_name: "linux-ebpf".into(),
@@ -251,21 +258,12 @@ impl RingbufDecoder {
     }
 }
 
-const fn channel_index(channel: RingChannel) -> usize {
-    match channel {
-        RingChannel::Exec => 0,
-        RingChannel::File => 1,
-        RingChannel::Net => 2,
-        RingChannel::Ipc => 3,
-        RingChannel::Health => 4,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::catalogue::{HarnessMatchKind, HarnessMatchRule};
     use crate::ebpf_wire::{RING_EVENT_HEADER_LEN, RING_EVENT_MAGIC, RING_EVENT_VERSION};
+    use crate::kernel_abi::shared::wire::SEQ_CPU_BITS;
 
     fn make_frame(kind: u16, channel: u8, seq: u64, payload: &[u8]) -> Vec<u8> {
         let mut frame = Vec::with_capacity(RING_EVENT_HEADER_LEN.saturating_add(payload.len()));
@@ -298,14 +296,14 @@ mod tests {
         exec_payload.extend_from_slice(b"runner");
         exec_payload.extend_from_slice(b"/usr/bin/git");
         exec_payload.extend_from_slice(b"git status");
-        let exec_frame = make_frame(1, 0, 1, &exec_payload);
+        let exec_frame = make_frame(1, 0, 1 << SEQ_CPU_BITS, &exec_payload);
 
         let mut health_payload = Vec::new();
         health_payload.push(1);
         health_payload.extend_from_slice(&800u16.to_le_bytes());
         health_payload.extend_from_slice(&0x3FFu32.to_le_bytes());
         health_payload.extend_from_slice(&42u64.to_le_bytes());
-        let health_frame = make_frame(11, 4, 3, &health_payload);
+        let health_frame = make_frame(11, 4, 1 << SEQ_CPU_BITS, &health_payload);
 
         let catalogue = HarnessCatalogue::from_rules(vec![HarnessMatchRule {
             id: "test-agent".into(),
@@ -326,14 +324,14 @@ mod tests {
         assert!(att2.target.contains("ringbuf-loss:File"));
         assert_eq!(decoder.stats().seq_gaps, 0);
 
-        let exec_gap = make_frame(1, 0, 3, &exec_payload);
+        let exec_gap = make_frame(1, 0, 3 << SEQ_CPU_BITS, &exec_payload);
         let _ = decoder.decode_frame(&exec_gap).unwrap();
         assert_eq!(decoder.stats().seq_gaps, 1);
         assert_eq!(
             decoder
                 .stats()
                 .lost_events_by_channel
-                .get(&RingChannel::File),
+                .get(&RingbufChannel::File),
             Some(&42)
         );
     }

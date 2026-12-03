@@ -22,6 +22,7 @@ grdr-model = { path = "../crates/grdr-model" }
 grdr-proxy = { path = "../programs/grdr-proxy" }
 grdr-schema = { path = "../crates/grdr-schema" }
 grdr-schema-lint = { path = "../crates/grdr-schema-lint" }
+grdr-sensor-linux = { path = "../crates/grdr-sensor-linux" }
 grdr-update = { path = "../crates/grdr-update" }
 grdr-wire = { path = "../crates/grdr-wire" }
 jiff = { version = "1.0", features = ["serde"] }
@@ -94,6 +95,41 @@ bench = false
 [[bin]]
 name = "fuzz_fastpath_scan"
 path = "fuzz_targets/fuzz_fastpath_scan.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_sensor_linux_ring_frame"
+path = "fuzz_targets/fuzz_sensor_linux_ring_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_sensor_linux_dns"
+path = "fuzz_targets/fuzz_sensor_linux_dns.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_sensor_linux_fanotify"
+path = "fuzz_targets/fuzz_sensor_linux_fanotify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_sensor_linux_seccheck"
+path = "fuzz_targets/fuzz_sensor_linux_seccheck.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_sensor_linux_cri"
+path = "fuzz_targets/fuzz_sensor_linux_cri.rs"
 test = false
 doc = false
 bench = false

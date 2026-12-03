@@ -1,8 +1,9 @@
 # Trust-core paths (D-63, ADR-0043, ADR-0046): runtime security boundaries and CI/security policy gates.
 # Literal :(glob,icase) lines only (no brace expansion); validated by check_tree.py & test_trust_core_touched.py.
 
-# Kernel sensors
+# Kernel sensors & native Windows binaries/drivers
 bpf/**
+platform/windows/**
 
 # Cryptographic, policy, fastpath, FFI, wire, identity, update, reference model, sandbox, and OS adapter crates
 crates/grdr-crypto/**
@@ -10,12 +11,14 @@ crates/grdr-core/**
 crates/grdr-fastpath/**
 crates/grdr-fastpath-ffi/**
 crates/grdr-ffi/**
+crates/grdr-wasm/**
 crates/grdr-wire/**
 crates/grdr-ipc-os/**
 crates/grdr-peer-os/**
 crates/grdr-os-service/**
 crates/grdr-os-clock/**
 crates/grdr-identity/**
+crates/grdr-integrations/**
 crates/grdr-update/**
 crates/grdr-policy-ref/**
 crates/grdr-intel/**
@@ -23,8 +26,35 @@ crates/grdr-sandbox-engine/**
 crates/grdr-sensor-linux/**
 crates/grdr-sensor-macos/**
 crates/grdr-sensor-windows/**
+crates/grdr-windows-wire/**
 crates/grdr-export/**
+crates/grdr-egress/**
+crates/grdr-saas/**
 crates/grdr-store-local/**
+crates/grdr-agents/src/abom.rs
+crates/grdr-agents/src/abom_formats.rs
+crates/grdr-agents/src/artifacts_scan.rs
+crates/grdr-agents/src/blocks_catalogue.rs
+crates/grdr-agents/src/blocks_env_scan.rs
+crates/grdr-agents/src/blocks_scan.rs
+crates/grdr-agents/src/canary.rs
+crates/grdr-agents/src/canary_exec.rs
+crates/grdr-agents/src/cred_inventory.rs
+crates/grdr-agents/src/discover.rs
+crates/grdr-agents/src/discover_routes.rs
+crates/grdr-agents/src/endpoints_creds.rs
+crates/grdr-agents/src/endpoints_pack.rs
+crates/grdr-agents/src/fs_safe.rs
+crates/grdr-agents/src/hook_codec.rs
+crates/grdr-agents/src/importers.rs
+crates/grdr-agents/src/install.rs
+crates/grdr-agents/src/install_entries.rs
+crates/grdr-agents/src/install_journal.rs
+crates/grdr-agents/src/triage.rs
+crates/grdr-agents/src/triage_fleet.rs
+crates/grdr-agents/src/windows_discovery.rs
+crates/grdr-agents/src/windows_telemetry.rs
+crates/grdr-broker/**
 crates/grdr-compat/**
 crates/grdr-model/src/log_safe.rs
 crates/grdr-model/src/query_ir.rs
@@ -57,9 +87,15 @@ programs/grdr-proxy/**
 programs/grdr-mcp/**
 programs/grdr-acp/**
 programs/grdr-run/**
+programs/grdr-wsl-plugin/**
+programs/grdr-wsl-guest/**
+programs/grdr-amsi/**
 programs/grdr-server/src/auth.rs
+programs/grdr-server/src/outbox*.rs
+programs/grdr-server/src/federation/**
 programs/grdr-server/src/routes.rs
 programs/grdr-server/src/rpc/**
+programs/grdr-server/src/store/surfaces_exports.rs
 programs/grdr-server/src/store/surfaces_operator.rs
 programs/grdr-server/src/store/surfaces_operator_helpers.rs
 programs/grdr-server/src/store/surfaces_operator_ops.rs
@@ -100,3 +136,7 @@ security/**
 **/.config/deny.exceptions.toml
 **/.cargo/deny.toml
 **/.cargo/deny.exceptions.toml
+
+# Declares which rules act on the device itself and which never get a plain click
+contracts/interface/special_actions.json
+crates/grdr-schema/src/special_actions.rs

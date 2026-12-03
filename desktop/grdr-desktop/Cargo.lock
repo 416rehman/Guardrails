@@ -416,6 +416,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "aws-lc-rs"
+version = "1.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "048006790404103c488e6c5616b3e7e702a71292aadda08e8f7698a9e0d2eb53"
+dependencies = [
+ "aws-lc-sys",
+ "zeroize",
+]
+
+[[package]]
+name = "aws-lc-sys"
+version = "0.47.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bfbe32ac36b3c428696ce315464181bc4029d689fd58e3f2a4e58c252242f52"
+dependencies = [
+ "cc",
+ "cmake",
+ "dunce",
+ "fs_extra",
+ "pkg-config",
+]
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -758,6 +781,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -942,9 +974,9 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -1093,6 +1125,12 @@ name = "dpi"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
+
+[[package]]
+name = "dunce"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dyn-clone"
@@ -1403,6 +1441,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs_extra"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
+
+[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1515,6 +1559,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-agents"
+version = "0.1.0"
+dependencies = [
+ "grdr-core",
+ "grdr-crypto",
+ "grdr-model",
+ "grdr-peer-os",
+ "grdr-ports",
+ "grdr-schema",
+ "jiff 1.0.3",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "grdr-core"
 version = "0.1.0"
 dependencies = [
@@ -1526,7 +1586,7 @@ dependencies = [
  "grdr-schema",
  "idna",
  "ipnet",
- "jiff 1.0.2",
+ "jiff 1.0.3",
  "regex",
  "serde",
  "serde_json",
@@ -1540,6 +1600,7 @@ dependencies = [
 name = "grdr-crypto"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "base64 0.23.1",
  "chacha20poly1305",
  "ed25519-dalek",
@@ -1554,16 +1615,38 @@ dependencies = [
 name = "grdr-desktop"
 version = "0.1.0"
 dependencies = [
+ "grdr-agents",
+ "grdr-ipc-os",
  "grdr-messages",
+ "grdr-model",
+ "grdr-os-clock",
+ "grdr-peer-os",
+ "grdr-schema",
  "grdr-strings",
  "grdr-ui-model",
+ "grdr-wire",
  "rune",
  "rune-kit",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "grdr-fastpath"
 version = "0.1.0"
+
+[[package]]
+name = "grdr-ipc-os"
+version = "0.1.0"
+dependencies = [
+ "grdr-model",
+ "grdr-wire",
+ "jiff 1.0.3",
+ "libc",
+ "serde",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "grdr-messages"
@@ -1583,11 +1666,51 @@ dependencies = [
  "grdr-crypto",
  "grdr-proto",
  "grdr-schema",
- "jiff 1.0.2",
+ "jiff 1.0.3",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "uuid",
+]
+
+[[package]]
+name = "grdr-os-clock"
+version = "0.1.0"
+dependencies = [
+ "grdr-model",
+ "grdr-ports",
+ "jiff 1.0.3",
+ "libc",
+ "serde",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "grdr-peer-os"
+version = "0.1.0"
+dependencies = [
+ "grdr-model",
+ "grdr-ports",
+ "grdr-schema",
+ "grdr-wire",
+ "jiff 1.0.3",
+ "libc",
+ "serde",
+ "thiserror 2.0.21",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "grdr-ports"
+version = "0.1.0"
+dependencies = [
+ "grdr-model",
+ "grdr-schema",
+ "jiff 1.0.3",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1625,8 +1748,28 @@ dependencies = [
  "grdr-core",
  "grdr-messages",
  "grdr-model",
+ "grdr-schema",
  "grdr-strings",
+ "grdr-wire",
+ "jiff 1.0.3",
  "serde",
+]
+
+[[package]]
+name = "grdr-wire"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "grdr-crypto",
+ "grdr-fastpath",
+ "grdr-model",
+ "grdr-proto",
+ "grdr-schema",
+ "jiff 1.0.3",
+ "prost",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2004,12 +2147,12 @@ dependencies = [
 
 [[package]]
 name = "jiff"
-version = "1.0.2"
+version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c5e77cbfb9fff4798e283c2d69dff39fc2c45e7da017e5ce95b654e46ea41236"
+checksum = "107f2e89536b6818514025f6787b0d94d819e54fe3b40365275fc753de485b3f"
 dependencies = [
- "jiff-core 1.0.1",
- "jiff-static 1.0.2",
+ "jiff-core 1.0.2",
+ "jiff-static 1.0.3",
  "jiff-tzdb-platform 1.0.0",
  "log",
  "portable-atomic",
@@ -2029,9 +2172,9 @@ dependencies = [
 
 [[package]]
 name = "jiff-core"
-version = "1.0.1"
+version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6b46a105a9874634dd96231021526bf24ca04955a5998c59a9c7666e634b7b8"
+checksum = "d44c923edf2bf456a982253f1a9ee1f6e89e421dffd0065d9b9a581da0def58f"
 dependencies = [
  "log",
 ]
@@ -2050,11 +2193,11 @@ dependencies = [
 
 [[package]]
 name = "jiff-static"
-version = "1.0.2"
+version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9067a0b23e5be3147d56b2dcf652b18e6b1364caca93fb157653b6fbcab23a9"
+checksum = "4996f71e569e3a3e32b925c28ef8f0027dc30bb1d594b33eeda409eea185f5c8"
 dependencies = [
- "jiff-core 1.0.1",
+ "jiff-core 1.0.2",
  "proc-macro2",
  "quote",
  "syn 3.0.10",
@@ -4041,7 +4184,7 @@ dependencies = [
  "indexmap 1.9.3",
  "indexmap 2.14.2",
  "jiff 0.2.46",
- "jiff 1.0.2",
+ "jiff 1.0.3",
  "schemars 0.9.0",
  "schemars 1.2.3",
  "serde_core",
@@ -4064,9 +4207,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.1"
+version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
+checksum = "5b0e5c7d67bc53f435386b2130fdc900488c5703770f6d8a4633060e34288a27"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",

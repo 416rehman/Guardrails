@@ -15,6 +15,7 @@ pub use crate::linux_landlock::{
     LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET, LANDLOCK_SCOPE_SIGNAL, LandlockCoverage, LandlockEntry,
     collect_landlock_c_paths, compute_landlock_coverage, probe_landlock_abi,
 };
+use crate::linux_notify::NotifyInstall;
 use crate::linux_seccomp::BpfFilterInsn;
 
 #[cfg(target_os = "linux")]
@@ -122,10 +123,11 @@ pub fn install_linux_pre_exec(
     enforce_abi6_scope: bool,
     seccomp_insns: Option<Vec<BpfFilterInsn>>,
     bwrap_seccomp_fd: Option<i32>,
+    notify: Option<NotifyInstall>,
 ) -> Result<(), SandboxError> {
     #[cfg(target_os = "linux")]
     {
-        let sock_filters: Option<Vec<libc::sock_filter>> = seccomp_insns.map(|insns| {
+        let to_sock_filters = |insns: Vec<BpfFilterInsn>| -> Vec<libc::sock_filter> {
             insns
                 .into_iter()
                 .map(|i| libc::sock_filter {
@@ -135,7 +137,9 @@ pub fn install_linux_pre_exec(
                     k: i.k,
                 })
                 .collect()
-        });
+        };
+        let sock_filters = seccomp_insns.map(to_sock_filters);
+        let notify = notify.map(|install| (to_sock_filters(install.insns), install.socket_fd));
         // SAFETY: closure runs post-fork pre-exec in child; allocations occur pre-fork and only async-signal-safe syscalls execute in run_child_pre_exec.
         unsafe {
             cmd.pre_exec(move || {
@@ -148,6 +152,9 @@ pub fn install_linux_pre_exec(
                     enforce_abi6_scope,
                     sock_filters.as_deref(),
                     bwrap_seccomp_fd,
+                    notify
+                        .as_ref()
+                        .map(|(filters, fd)| (filters.as_slice(), *fd)),
                 )
             });
         }
@@ -165,6 +172,7 @@ pub fn install_linux_pre_exec(
             enforce_abi6_scope,
             seccomp_insns,
             bwrap_seccomp_fd,
+            notify,
         );
         Err(SandboxError::ContainmentSetup(
             "Linux pre_exec unavailable on non-Linux target".into(),
@@ -187,6 +195,7 @@ fn run_child_pre_exec(
     enforce_abi6_scope: bool,
     sock_filters: Option<&[libc::sock_filter]>,
     bwrap_seccomp_fd: Option<libc::c_int>,
+    notify: Option<(&[libc::sock_filter], libc::c_int)>,
 ) -> std::io::Result<()> {
     if let Some(fd) = bwrap_seccomp_fd {
         // SAFETY: fd is child copy of O_CLOEXEC seccomp pipe read end inside forked child.
@@ -211,6 +220,9 @@ fn run_child_pre_exec(
             enforce_abi6_scope,
         )?;
     }
+    if let Some((filters, socket_fd)) = notify {
+        crate::linux_notify::install_in_child(filters, socket_fd)?;
+    }
     if let Some(filters) = sock_filters {
         let len = u16::try_from(filters.len())
             .map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))?;
@@ -231,6 +243,25 @@ fn run_child_pre_exec(
         {
             return Err(std::io::Error::last_os_error());
         }
+    }
+    Ok(())
+}
+
+/// Makes this process undumpable, so another process of the same user cannot read its memory or
+/// descriptors through ptrace or `/proc`. A supervisor that holds sockets of the tree it launched
+/// needs it: the tree is its child and runs as the same user.
+#[cfg(target_os = "linux")]
+#[allow(
+    unsafe_code,
+    reason = "prctl(PR_SET_DUMPABLE) takes constant arguments and no pointers"
+)]
+pub fn set_process_not_dumpable() -> Result<(), SandboxError> {
+    // SAFETY: PR_SET_DUMPABLE takes the value 0 and three unused zero arguments.
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+        return Err(SandboxError::ContainmentSetup(format!(
+            "PR_SET_DUMPABLE failed: {}",
+            std::io::Error::last_os_error()
+        )));
     }
     Ok(())
 }

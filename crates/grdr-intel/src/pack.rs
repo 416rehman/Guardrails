@@ -135,7 +135,7 @@ pub fn validate_intel_pack_json_with_governance(
     }
 
     let doc: Value = serde_json::from_str(raw_json)
-        .map_err(|e| IntelError::NonRestrictivePack(format!("invalid intel pack JSON: {e}")))?;
+        .map_err(|_| IntelError::NonRestrictivePack("intel pack is not valid JSON".into()))?;
     scan_forbidden_keys_recursive(&doc, gov, 0)?;
 
     let has_manifest_wrapper = doc
@@ -544,8 +544,8 @@ mod tests {
             Err(IntelError::NonRestrictivePack(_))
         ));
 
-        let shipped = include_str!("../../../packs/intel/sample-intel-pack.json");
-        let parsed = validate_intel_pack_json(shipped).expect("shipped sample intel pack valid");
+        let fixture = include_str!("../tests/fixtures/sample-intel-pack.json");
+        let parsed = validate_intel_pack_json(fixture).expect("fixture intel pack valid");
         assert_eq!(parsed.active_malicious_count, 1);
         assert_eq!(parsed.active_vulnerable_count, 1);
     }

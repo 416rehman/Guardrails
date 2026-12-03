@@ -10,6 +10,8 @@ use std::path::Path;
 use grdr_model::AssuranceLevel;
 
 use crate::SandboxError;
+#[cfg(target_os = "linux")]
+use crate::env_policy::{build_filtered_env, parse_proxy_port_from_env};
 pub use crate::linux_bwrap::{
     CgroupV2Plan, attach_pid_to_cgroup_v2, build_cgroup_plan, prepare_cgroup_v2_dir,
     validate_cgroup_v2_dir_in,
@@ -22,11 +24,13 @@ use crate::linux_landlock::{
 };
 #[cfg(target_os = "linux")]
 use crate::linux_net_bridge::LinuxUnixProxyBridge;
+#[cfg(target_os = "linux")]
+use crate::linux_notify::NotifyInstall;
 pub use crate::linux_seccomp::{
     AUDIT_ARCH_AARCH64, AUDIT_ARCH_X86_64, BPF_JMP_JEQ_K, BPF_LD_W_ABS, BPF_RET_K, BpfFilterInsn,
     SECCOMP_RET_ALLOW_VAL, SECCOMP_RET_ERRNO_ENOSYS, SECCOMP_RET_ERRNO_EPERM,
     SECCOMP_RET_KILL_PROCESS_VAL, SeccompTargetArch, build_seccomp_denylist_bpf,
-    lookup_seccomp_syscall_nr,
+    build_seccomp_notify_filter, lookup_seccomp_syscall_nr,
 };
 #[cfg(target_os = "linux")]
 use crate::linux_sys::{create_bwrap_seccomp_pipe, install_linux_pre_exec};
@@ -34,11 +38,14 @@ pub use crate::linux_sys::{open_nofollow_nonblock_ro, path_writable_os};
 #[cfg(target_os = "linux")]
 use crate::policy::{
     CgroupScopePolicy, EnforcedMechanism, LandlockScopePolicy, LinuxNamespaceMode,
-    NetworkFencePolicy, PrivilegePolicy, build_filtered_env, parse_proxy_port_from_env,
+    NetworkFencePolicy, PrivilegePolicy,
 };
 use crate::policy::{LinuxExecutionOptions, OsContainmentSpec, SandboxExecutionReport};
 #[cfg(target_os = "linux")]
 use crate::{ContainmentMode, SandboxReport};
+
+#[cfg(target_os = "linux")]
+const NOTIFY_SKIPPED_REASON: &str = "seccomp notify skipped: the systemd scope wrapper would be filtered before it launches the tree, so connect and sendto are not brokered";
 
 #[cfg(target_os = "linux")]
 struct PreparedNetworkSetup {
@@ -67,6 +74,28 @@ pub fn execute_linux(
         inherited_env,
         &LinuxExecutionOptions::default(),
     )
+}
+
+/// The notify filter of a launch that owns a listener, or none when the launch has no listener or
+/// runs without containment.
+#[cfg(target_os = "linux")]
+fn notify_install_for(
+    spec: &OsContainmentSpec,
+    options: &LinuxExecutionOptions,
+) -> Result<Option<NotifyInstall>, SandboxError> {
+    let Some(request) = &options.seccomp_notify else {
+        return Ok(None);
+    };
+    if spec.mode == ContainmentMode::ObserveOnly {
+        return Ok(None);
+    }
+    let arch = SeccompTargetArch::current().ok_or_else(|| {
+        SandboxError::ContainmentSetup("seccomp BPF unsupported on target CPU architecture".into())
+    })?;
+    Ok(Some(NotifyInstall {
+        insns: build_seccomp_notify_filter(&request.syscalls, arch, spec.max_seccomp_rules)?,
+        socket_fd: request.socket_fd,
+    }))
 }
 
 #[cfg(target_os = "linux")]
@@ -105,6 +134,7 @@ pub fn execute_linux_with_options(
 
     let net_fence_needed = spec.unshare_network && spec.mode == ContainmentMode::WorkspaceContained;
     let net_setup = resolve_network_setup(spec, options, net_fence_needed, &mut warnings)?;
+    let mut notify_install = notify_install_for(spec, options)?;
 
     let cgroup_plan = build_cgroup_plan(spec);
     let mut direct_cgroup_ok = false;
@@ -186,6 +216,13 @@ pub fn execute_linux_with_options(
         &mut mechanisms,
     );
 
+    let notify_skipped = used_systemd_scope && notify_install.take().is_some();
+    if notify_skipped {
+        warnings.push(NOTIFY_SKIPPED_REASON.into());
+    }
+    if notify_install.is_some() {
+        mechanisms.push(EnforcedMechanism::SeccompUnotifyBroker);
+    }
     let mut cmd = std::process::Command::new(final_prog);
     cmd.args(final_args);
     if let Some(dir) = &spec.workdir {
@@ -235,8 +272,12 @@ pub fn execute_linux_with_options(
             enforce_scope,
             seccomp_insns,
             None,
+            notify_install,
         )?;
-    } else if (!used_systemd_scope && enforce_no_new_privs) || bwrap_seccomp_fd.is_some() {
+    } else if (!used_systemd_scope && enforce_no_new_privs)
+        || bwrap_seccomp_fd.is_some()
+        || notify_install.is_some()
+    {
         install_linux_pre_exec(
             &mut cmd,
             enforce_no_new_privs && !used_systemd_scope,
@@ -247,6 +288,7 @@ pub fn execute_linux_with_options(
             false,
             None,
             bwrap_seccomp_fd,
+            notify_install,
         )?;
     }
 
@@ -266,7 +308,15 @@ pub fn execute_linux_with_options(
         .wait()
         .map_err(|err| SandboxError::ProcessLaunch(err.to_string()))?;
     drop(proxy_bridge);
-    let (effective_assurance, partial_reason) = summarize_linux_assurance(spec, &mechanisms);
+    let (mut effective_assurance, mut partial_reason) =
+        summarize_linux_assurance(spec, &mechanisms);
+    if notify_skipped {
+        effective_assurance = effective_assurance.min(AssuranceLevel::Al2Guided);
+        partial_reason = Some(match partial_reason {
+            Some(reason) => format!("{reason}; {NOTIFY_SKIPPED_REASON}"),
+            None => NOTIFY_SKIPPED_REASON.to_string(),
+        });
+    }
 
     Ok(SandboxExecutionReport {
         exit_code: status.code().unwrap_or(1),

@@ -6,6 +6,8 @@
 
 use std::sync::LazyLock;
 
+use crate::RunError;
+use grdr_sandbox_engine::seccomp_catalogue::SeccompCatalogue;
 use serde::Serialize;
 
 use grdr_sensor_linux::probe::{
@@ -26,25 +28,6 @@ pub use crate::linux_runtime::{
 use crate::planner::ContainmentStrategy;
 
 const EMBEDDED_CATALOGUE_YAML: &str = include_str!("../../../packs/catalogue/catalogue.yaml");
-const DEFAULT_SECCOMP_DENIED_SYSCALLS: &[&str] = &[
-    "ptrace",
-    "process_vm_readv",
-    "process_vm_writev",
-    "kexec_load",
-    "init_module",
-    "finit_module",
-    "mount",
-    "umount2",
-    "io_uring_setup",
-    "io_uring_enter",
-    "io_uring_register",
-    "bpf",
-    "unshare",
-    "setns",
-    "pivot_root",
-    "clone3",
-    "keyctl",
-];
 
 static EMBEDDED_AGENT_CATALOGUE: LazyLock<AgentCataloguePolicy> =
     LazyLock::new(|| AgentCataloguePolicy::from_yaml_str(EMBEDDED_CATALOGUE_YAML));
@@ -273,22 +256,29 @@ impl LinuxProbeSnapshot {
     }
 }
 
-#[must_use]
+/// A seccomp list that cannot be read is an error, never an empty denylist.
 pub fn build_linux_plan_with_snapshot(
     spec: &LinuxPlanSpec<'_>,
     snapshot: &LinuxProbeSnapshot,
-) -> LinuxContainmentPlan {
+) -> Result<LinuxContainmentPlan, RunError> {
     let mut rw_paths = vec![spec.workspace_root.to_string()];
     rw_paths.extend(spec.state_dirs.iter().cloned());
 
     let seccomp_available = !matches!(snapshot.profile.seccomp, SeccompKernelState::Unavailable);
-    let mut seccomp_denied_syscalls = if seccomp_available {
-        DEFAULT_SECCOMP_DENIED_SYSCALLS.to_vec()
+    let seccomp_denied_syscalls: Vec<&'static str> = if seccomp_available {
+        SeccompCatalogue::embedded()
+            .map_err(|err| RunError::InvalidPlan(format!("seccomp syscall list: {err}")))?
+            .default_denied()
+            .collect()
     } else {
         Vec::new()
     };
     if spec.max_seccomp_rules > 0 && seccomp_denied_syscalls.len() > spec.max_seccomp_rules {
-        seccomp_denied_syscalls.truncate(spec.max_seccomp_rules);
+        return Err(RunError::InvalidPlan(format!(
+            "the seccomp denylist has {} syscalls and the limit is {}; raise the limit rather than drop denials",
+            seccomp_denied_syscalls.len(),
+            spec.max_seccomp_rules
+        )));
     }
 
     let landlock_abi = match snapshot.profile.landlock {
@@ -304,7 +294,7 @@ pub fn build_linux_plan_with_snapshot(
         || landlock_abi.is_some()
         || (seccomp_available && !seccomp_denied_syscalls.is_empty());
 
-    LinuxContainmentPlan {
+    Ok(LinuxContainmentPlan {
         strategy: spec.strategy,
         landlock_rw_paths: rw_paths,
         landlock_deny_paths: spec.protected_paths.to_vec(),
@@ -318,7 +308,7 @@ pub fn build_linux_plan_with_snapshot(
         enforcement_possible,
         allowed_proxy_port: (spec.proxy_port > 0).then_some(spec.proxy_port),
         bwrap_path,
-    }
+    })
 }
 
 fn parse_inline_yaml_list(raw: &str) -> Vec<String> {
@@ -346,4 +336,38 @@ fn unquote_yaml(raw: &str) -> String {
             .to_string();
     }
     s.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan_with_limit(max_seccomp_rules: usize) -> Result<LinuxContainmentPlan, RunError> {
+        build_linux_plan_with_snapshot(
+            &LinuxPlanSpec {
+                strategy: ContainmentStrategy::RequestOnly,
+                workspace_root: "/work",
+                protected_paths: &[],
+                state_dirs: &[],
+                proxy_port: 0,
+                default_memory_limit_bytes: 0,
+                default_cgroup_pids_max: 0,
+                max_seccomp_rules,
+                host_is_current_linux: false,
+            },
+            &LinuxProbeSnapshot::offline_baseline(),
+        )
+    }
+
+    #[test]
+    fn a_denylist_longer_than_the_rule_limit_is_an_error_not_a_shorter_list() {
+        let full = plan_with_limit(0).expect("no limit");
+        let count = full.seccomp_denied_syscalls.len();
+        assert!(count > 1);
+        assert!(plan_with_limit(count).is_ok());
+        assert!(matches!(
+            plan_with_limit(count.saturating_sub(1)),
+            Err(RunError::InvalidPlan(_))
+        ));
+    }
 }

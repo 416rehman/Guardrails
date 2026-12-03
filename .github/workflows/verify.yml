@@ -1,10 +1,11 @@
 name: verify
 
 # The quality gate: rustfmt, clippy, the tests and cargo-deny, the same commands a session runs
-# before it pushes. Pull requests run on Linux. The repository is public, so pushes to main, the
-# nightly run and a manual run cover Linux, macOS and Windows on GitHub's free standard runners
-# (owner instruction 28); a private copy falls back to Linux with no nightly run, because private
-# runner minutes are limited. Until a crate lands under crates/ or programs/ the workspace has no
+# before it pushes. The repository is public, so pull requests, pushes to main, the nightly run
+# and a manual run cover Linux, macOS and Windows on GitHub's free standard runners (owner
+# instruction 28), which compiles the cfg(windows) and cfg(macos) code before it merges; a
+# private copy falls back to Linux with no nightly run, because private runner minutes are
+# limited. Until a crate lands under crates/ or programs/ the workspace has no
 # members, Cargo refuses every command, and the Rust steps are skipped. The plan job runs
 # .github/actions/tree-paths/check_tree.py on the commit, and every job that checks out calls
 # the .github/actions/tree-paths action for the pinned toolchain. The tools job installs the
@@ -64,7 +65,7 @@ jobs:
         run: |
           visibility=$(gh api "repos/$REPOSITORY" --jq .visibility)
           systems="$LINUX"
-          if [ "$visibility" = public ] && [ "$EVENT" != pull_request ]; then systems="$ALL_SYSTEMS"; fi
+          if [ "$visibility" = public ]; then systems="$ALL_SYSTEMS"; fi
           run=true
           if [ "$EVENT" = schedule ] && [ "$visibility" != public ]; then run=false; fi
           rust=false
@@ -136,6 +137,39 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - run: cargo test --workspace --locked
+
+  desktop:
+    needs: plan
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
+    name: desktop console fmt, clippy and tests (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop/grdr-desktop
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fmt --manifest-path desktop/grdr-desktop/Cargo.toml -- --check
+      - run: cargo clippy --manifest-path desktop/grdr-desktop/Cargo.toml --locked --all-targets -- -D warnings
+      - run: cargo test --manifest-path desktop/grdr-desktop/Cargo.toml --locked
 
   deny:
     needs: plan

@@ -11,7 +11,9 @@ surface = "internal"
 renders = "none"
 
 [dependencies]
+base64 = { workspace = true }
 grdr-crypto = { workspace = true }
+grdr-egress = { workspace = true }
 grdr-model = { workspace = true }
 grdr-ports = { workspace = true }
 grdr-schema = { workspace = true }
@@ -19,6 +21,14 @@ jiff = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }
+reqwest = { workspace = true }
 
 [lints]
 workspace = true

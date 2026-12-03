@@ -1,50 +1,34 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use crate::wire::{RINGBUF_SIZE_PER_CPU_BYTES, RingbufChannel};
+use crate::abi::maps::BpfProgramFamily;
+use crate::abi::wire::RingbufChannel;
+pub use crate::limits::{
+    BROKER_SOCKETS_MAX_ENTRIES, DNS_MAP_MAX_ENTRIES, EXPECTATION_MAP_MAX_ENTRIES,
+    NET_SCOPE_POLICY_MAX_ENTRIES, PROC_LINEAGE_MAX_ENTRIES, PROTECTED_INODES_MAX_ENTRIES,
+    RINGBUF_SIZE_PER_CPU_BYTES, SELF_PROTECT_MAX_ENTRIES, SESSION_CGROUPS_MAX_ENTRIES,
+};
 
-pub const DNS_MAP_MAX_ENTRIES: u32 = 16_384;
-pub const EXPECTATION_MAP_MAX_ENTRIES: u32 = 16_384;
-pub const PROTECTED_PATHS_MAX_ENTRIES: u32 = 1_024;
-pub const NET_SCOPE_POLICY_MAX_ENTRIES: u32 = 4_096;
-pub const BROKER_SOCKETS_MAX_ENTRIES: u32 = 1_024;
-pub const SELF_PROTECT_MAX_ENTRIES: u32 = 1_024;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum BpfProgramFamily {
-    ExecTrace = 0,
-    ForkExitTrace = 1,
-    CgroupSock = 2,
-    LsmFile = 3,
-    LsmExec = 4,
-    LsmSocket = 5,
-    LsmTask = 6,
-    UringGuard = 7,
-    IpcEdge = 8,
-}
+pub const HOOK_CONFIG_MAX_ENTRIES: u32 = BpfProgramFamily::ALL.len() as u32;
+pub const RING_CHANNEL_COUNT: u32 = RingbufChannel::Health as u32 + 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum BpfAttachKind {
     Lsm = 0,
-    LsmSleepable = 1,
-    Tracepoint = 2,
-    RawTracepoint = 3,
-    FmodRet = 4,
-    CgroupSock = 5,
-    CgroupSockAddr = 6,
-    CgroupSkb = 7,
+    RawTracepoint = 1,
+    CgroupSockAddr = 2,
+    CgroupSkb = 3,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum BpfMapKind {
     RingBuf = 0,
-    TaskStorage = 1,
-    LruHash = 2,
-    Hash = 3,
-    Array = 4,
+    LruHash = 1,
+    Hash = 2,
+    Array = 3,
+    PerCpuArray = 4,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,17 +87,6 @@ const HOOKS: &[BpfHookSpec] = &[
         requires_bpf_lsm: true,
     },
     BpfHookSpec {
-        name: "lsm_inode_setattr",
-        section: "lsm/inode_setattr",
-        family: BpfProgramFamily::LsmFile,
-        attach: BpfAttachKind::Lsm,
-        channel: RingbufChannel::File,
-        enforcing: true,
-        min_kernel_major: 5,
-        min_kernel_minor: 7,
-        requires_bpf_lsm: true,
-    },
-    BpfHookSpec {
         name: "lsm_inode_unlink",
         section: "lsm/inode_unlink",
         family: BpfProgramFamily::LsmFile,
@@ -127,6 +100,17 @@ const HOOKS: &[BpfHookSpec] = &[
     BpfHookSpec {
         name: "lsm_inode_rename",
         section: "lsm/inode_rename",
+        family: BpfProgramFamily::LsmFile,
+        attach: BpfAttachKind::Lsm,
+        channel: RingbufChannel::File,
+        enforcing: true,
+        min_kernel_major: 5,
+        min_kernel_minor: 7,
+        requires_bpf_lsm: true,
+    },
+    BpfHookSpec {
+        name: "lsm_inode_rmdir",
+        section: "lsm/inode_rmdir",
         family: BpfProgramFamily::LsmFile,
         attach: BpfAttachKind::Lsm,
         channel: RingbufChannel::File,
@@ -213,6 +197,17 @@ const HOOKS: &[BpfHookSpec] = &[
         requires_bpf_lsm: true,
     },
     BpfHookSpec {
+        name: "lsm_bpf_kernel_flag",
+        section: "lsm/bpf",
+        family: BpfProgramFamily::LsmTask,
+        attach: BpfAttachKind::Lsm,
+        channel: RingbufChannel::Ipc,
+        enforcing: true,
+        min_kernel_major: 5,
+        min_kernel_minor: 7,
+        requires_bpf_lsm: true,
+    },
+    BpfHookSpec {
         name: "lsm_kernel_module_request",
         section: "lsm/kernel_module_request",
         family: BpfProgramFamily::LsmTask,
@@ -235,6 +230,17 @@ const HOOKS: &[BpfHookSpec] = &[
         requires_bpf_lsm: true,
     },
     BpfHookSpec {
+        name: "lsm_uring_sqpoll",
+        section: "lsm/uring_sqpoll",
+        family: BpfProgramFamily::UringGuard,
+        attach: BpfAttachKind::Lsm,
+        channel: RingbufChannel::Ipc,
+        enforcing: true,
+        min_kernel_major: 6,
+        min_kernel_minor: 1,
+        requires_bpf_lsm: true,
+    },
+    BpfHookSpec {
         name: "lsm_unix_stream_connect",
         section: "lsm/unix_stream_connect",
         family: BpfProgramFamily::IpcEdge,
@@ -247,9 +253,9 @@ const HOOKS: &[BpfHookSpec] = &[
     },
     BpfHookSpec {
         name: "tp_sched_process_fork",
-        section: "tracepoint/sched/sched_process_fork",
+        section: "raw_tp/sched_process_fork",
         family: BpfProgramFamily::ForkExitTrace,
-        attach: BpfAttachKind::Tracepoint,
+        attach: BpfAttachKind::RawTracepoint,
         channel: RingbufChannel::Exec,
         enforcing: false,
         min_kernel_major: 5,
@@ -258,9 +264,9 @@ const HOOKS: &[BpfHookSpec] = &[
     },
     BpfHookSpec {
         name: "tp_sched_process_exec",
-        section: "tracepoint/sched/sched_process_exec",
+        section: "raw_tp/sched_process_exec",
         family: BpfProgramFamily::ExecTrace,
-        attach: BpfAttachKind::Tracepoint,
+        attach: BpfAttachKind::RawTracepoint,
         channel: RingbufChannel::Exec,
         enforcing: false,
         min_kernel_major: 5,
@@ -269,57 +275,13 @@ const HOOKS: &[BpfHookSpec] = &[
     },
     BpfHookSpec {
         name: "tp_sched_process_exit",
-        section: "tracepoint/sched/sched_process_exit",
+        section: "raw_tp/sched_process_exit",
         family: BpfProgramFamily::ForkExitTrace,
-        attach: BpfAttachKind::Tracepoint,
+        attach: BpfAttachKind::RawTracepoint,
         channel: RingbufChannel::Exec,
         enforcing: false,
         min_kernel_major: 5,
         min_kernel_minor: 8,
-        requires_bpf_lsm: false,
-    },
-    BpfHookSpec {
-        name: "tp_io_uring_submit_req",
-        section: "tracepoint/io_uring/io_uring_submit_req",
-        family: BpfProgramFamily::UringGuard,
-        attach: BpfAttachKind::Tracepoint,
-        channel: RingbufChannel::Ipc,
-        enforcing: false,
-        min_kernel_major: 5,
-        min_kernel_minor: 10,
-        requires_bpf_lsm: false,
-    },
-    BpfHookSpec {
-        name: "fmod_ret_ptrace_fallback",
-        section: "fmod_ret/security_ptrace_access_check",
-        family: BpfProgramFamily::LsmTask,
-        attach: BpfAttachKind::FmodRet,
-        channel: RingbufChannel::Ipc,
-        enforcing: true,
-        min_kernel_major: 5,
-        min_kernel_minor: 7,
-        requires_bpf_lsm: false,
-    },
-    BpfHookSpec {
-        name: "fmod_ret_file_open_fallback",
-        section: "fmod_ret/security_file_open",
-        family: BpfProgramFamily::LsmFile,
-        attach: BpfAttachKind::FmodRet,
-        channel: RingbufChannel::File,
-        enforcing: true,
-        min_kernel_major: 5,
-        min_kernel_minor: 7,
-        requires_bpf_lsm: false,
-    },
-    BpfHookSpec {
-        name: "fmod_ret_inode_unlink_fallback",
-        section: "fmod_ret/security_inode_unlink",
-        family: BpfProgramFamily::LsmFile,
-        attach: BpfAttachKind::FmodRet,
-        channel: RingbufChannel::File,
-        enforcing: true,
-        min_kernel_major: 5,
-        min_kernel_minor: 7,
         requires_bpf_lsm: false,
     },
     BpfHookSpec {
@@ -412,8 +374,8 @@ const MAPS: &[BpfMapSpec] = &[
     },
     BpfMapSpec {
         name: "proc_lineage",
-        kind: BpfMapKind::TaskStorage,
-        max_entries: 0,
+        kind: BpfMapKind::Hash,
+        max_entries: PROC_LINEAGE_MAX_ENTRIES,
         ringbuf_bytes: 0,
     },
     BpfMapSpec {
@@ -423,9 +385,9 @@ const MAPS: &[BpfMapSpec] = &[
         ringbuf_bytes: 0,
     },
     BpfMapSpec {
-        name: "protected_paths",
+        name: "protected_inodes",
         kind: BpfMapKind::Hash,
-        max_entries: PROTECTED_PATHS_MAX_ENTRIES,
+        max_entries: PROTECTED_INODES_MAX_ENTRIES,
         ringbuf_bytes: 0,
     },
     BpfMapSpec {
@@ -438,6 +400,24 @@ const MAPS: &[BpfMapSpec] = &[
         name: "net_scope_policy",
         kind: BpfMapKind::Hash,
         max_entries: NET_SCOPE_POLICY_MAX_ENTRIES,
+        ringbuf_bytes: 0,
+    },
+    BpfMapSpec {
+        name: "domain_policy",
+        kind: BpfMapKind::Hash,
+        max_entries: NET_SCOPE_POLICY_MAX_ENTRIES,
+        ringbuf_bytes: 0,
+    },
+    BpfMapSpec {
+        name: "session_overflow",
+        kind: BpfMapKind::Hash,
+        max_entries: SESSION_CGROUPS_MAX_ENTRIES,
+        ringbuf_bytes: 0,
+    },
+    BpfMapSpec {
+        name: "session_cgroups",
+        kind: BpfMapKind::Hash,
+        max_entries: SESSION_CGROUPS_MAX_ENTRIES,
         ringbuf_bytes: 0,
     },
     BpfMapSpec {
@@ -455,7 +435,25 @@ const MAPS: &[BpfMapSpec] = &[
     BpfMapSpec {
         name: "hook_config",
         kind: BpfMapKind::Array,
+        max_entries: HOOK_CONFIG_MAX_ENTRIES,
+        ringbuf_bytes: 0,
+    },
+    BpfMapSpec {
+        name: "kernel_layout",
+        kind: BpfMapKind::Array,
         max_entries: 1,
+        ringbuf_bytes: 0,
+    },
+    BpfMapSpec {
+        name: "ring_seq",
+        kind: BpfMapKind::PerCpuArray,
+        max_entries: RING_CHANNEL_COUNT,
+        ringbuf_bytes: 0,
+    },
+    BpfMapSpec {
+        name: "ring_drops",
+        kind: BpfMapKind::PerCpuArray,
+        max_entries: RING_CHANNEL_COUNT,
         ringbuf_bytes: 0,
     },
 ];

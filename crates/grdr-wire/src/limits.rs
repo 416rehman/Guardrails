@@ -19,6 +19,7 @@ pub struct EmbeddedLimits {
     pub read_timeout_ms: u64,
     pub command_hold_max_ms: u64,
     pub shim_hang_max_ms: u64,
+    pub watchdog_margin_ms: u64,
     pub spool_cap_bytes: u64,
     pub decision_reserve_bytes: u64,
     pub cache_cap_bytes: u64,
@@ -34,6 +35,10 @@ pub struct EmbeddedLimits {
     pub tuf_timestamp_stale_s: u64,
     pub stale_after_days: u32,
     pub fleet_response_key_hours: u32,
+    pub fleet_response_signature_ttl_s: u64,
+    pub fleet_response_signature_max_ttl_s: u64,
+    pub checkin_reply_max_skew_s: u64,
+    pub checkin_key_id_max_chars: u32,
     pub spine_interval_s: u64,
     pub heartbeat_interval_s: u64,
     pub reconnect_spread_ms: u64,
@@ -47,6 +52,30 @@ pub struct EmbeddedLimits {
     pub seccomp_denied_rules_max: usize,
     pub default_memory_limit_bytes: u64,
     pub default_cgroup_pids_max: u32,
+    pub prompt_arm_default_ms: u64,
+    pub prompt_arm_irreversible_ms: u64,
+    pub user_widening_timelock_s: u64,
+    pub block_toast_cooldown_s: u64,
+    pub step_up_timeout_s: u64,
+    pub tray_poll_min_s: u64,
+    pub tray_poll_max_s: u64,
+    pub desktop_poll_connected_ms: u64,
+    pub desktop_poll_max_backoff_ms: u64,
+    pub tray_snooze_short_min: u64,
+    pub tray_snooze_medium_min: u64,
+    pub tray_snooze_long_min: u64,
+    pub tray_max_pending_menu_items: u64,
+    pub tray_host_timer_ms: u64,
+    pub tray_menu_wrap_px: u64,
+    pub desktop_receipt_fetch_limit: u64,
+    pub desktop_cluster_cap: u64,
+    pub desktop_chip_max_chars: u64,
+    pub dialog_call_preview_max_chars: u64,
+    pub dialog_short_max_chars: u64,
+    pub dialog_medium_max_chars: u64,
+    pub dialog_long_max_chars: u64,
+    pub dialog_reference_chars: u64,
+    pub once_grant_ttl_s: u64,
 }
 
 static CACHED_LIMITS: OnceLock<Result<EmbeddedLimits, String>> = OnceLock::new();
@@ -81,6 +110,8 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         .ok_or_else(|| "packs.max_pack_bundle_mb overflow".to_string())?;
     let max_batch_bytes = cfg.uplink.schedule.max_batch_bytes;
     let max_batch_events = cfg.uplink.schedule.max_batch_events;
+    let signature_ttl_s = cfg.uplink.schedule.fleet_response_signature_ttl_s;
+    let signature_max_ttl_s = cfg.uplink.schedule.fleet_response_signature_max_ttl_s;
 
     Ok(EmbeddedLimits {
         max_frame_bytes,
@@ -88,6 +119,7 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         read_timeout_ms: cfg.endpoint.ipc.read_timeout_ms,
         command_hold_max_ms: cfg.endpoint.ipc.command_hold_max_ms,
         shim_hang_max_ms: u64::from(cfg.endpoint.latency_ms.shim_hang_max),
+        watchdog_margin_ms: u64::from(cfg.endpoint.latency_ms.watchdog_margin),
         spool_cap_bytes: u64::from(cfg.endpoint.disk_mb.spool_cap).saturating_mul(MIB_U64),
         decision_reserve_bytes: u64::from(cfg.endpoint.disk_mb.decision_reserve)
             .saturating_mul(MIB_U64),
@@ -104,6 +136,10 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         tuf_timestamp_stale_s: cfg.uplink.schedule.tuf_timestamp_stale_s,
         stale_after_days: cfg.uplink.schedule.stale_after_days,
         fleet_response_key_hours: cfg.uplink.schedule.fleet_response_key_hours,
+        fleet_response_signature_ttl_s: signature_ttl_s,
+        fleet_response_signature_max_ttl_s: signature_max_ttl_s,
+        checkin_reply_max_skew_s: cfg.uplink.schedule.checkin_reply_max_skew_s,
+        checkin_key_id_max_chars: cfg.uplink.schedule.checkin_key_id_max_chars,
         spine_interval_s: cfg.uplink.schedule.spine_interval_s,
         heartbeat_interval_s: cfg.uplink.schedule.heartbeat_interval_s,
         reconnect_spread_ms: cfg.uplink.schedule.reconnect_spread_ms,
@@ -117,5 +153,45 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         seccomp_denied_rules_max: cfg.endpoint.sandbox.seccomp_denied_rules_max,
         default_memory_limit_bytes: cfg.endpoint.sandbox.default_memory_limit_bytes,
         default_cgroup_pids_max: cfg.endpoint.sandbox.default_cgroup_pids_max,
+        prompt_arm_default_ms: cfg.endpoint.prompts.arm_default_ms,
+        prompt_arm_irreversible_ms: cfg.endpoint.prompts.arm_irreversible_ms,
+        user_widening_timelock_s: cfg.endpoint.prompts.user_widening_timelock_s,
+        block_toast_cooldown_s: cfg.endpoint.prompts.block_toast_cooldown_s,
+        step_up_timeout_s: cfg.endpoint.prompts.step_up_timeout_s,
+        tray_poll_min_s: cfg.endpoint.ui.tray_poll_min_s,
+        tray_poll_max_s: cfg.endpoint.ui.tray_poll_max_s,
+        desktop_poll_connected_ms: cfg.endpoint.ui.desktop_poll_connected_ms,
+        desktop_poll_max_backoff_ms: cfg.endpoint.ui.desktop_poll_max_backoff_ms,
+        tray_snooze_short_min: cfg.endpoint.ui.tray_snooze_short_min,
+        tray_snooze_medium_min: cfg.endpoint.ui.tray_snooze_medium_min,
+        tray_snooze_long_min: cfg.endpoint.ui.tray_snooze_long_min,
+        tray_max_pending_menu_items: cfg.endpoint.ui.tray_max_pending_menu_items,
+        tray_host_timer_ms: cfg.endpoint.ui.tray_host_timer_ms,
+        tray_menu_wrap_px: cfg.endpoint.ui.tray_menu_wrap_px,
+        desktop_receipt_fetch_limit: cfg.endpoint.ui.desktop_receipt_fetch_limit,
+        desktop_cluster_cap: cfg.endpoint.ui.desktop_cluster_cap,
+        desktop_chip_max_chars: cfg.endpoint.ui.desktop_chip_max_chars,
+        dialog_call_preview_max_chars: cfg.endpoint.prompts.dialog_call_preview_max_chars,
+        dialog_short_max_chars: cfg.endpoint.prompts.dialog_short_max_chars,
+        dialog_medium_max_chars: cfg.endpoint.prompts.dialog_medium_max_chars,
+        dialog_long_max_chars: cfg.endpoint.prompts.dialog_long_max_chars,
+        dialog_reference_chars: cfg.endpoint.prompts.dialog_reference_chars,
+        once_grant_ttl_s: cfg.endpoint.prompts.once_grant_ttl_s,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::embedded_limits;
+
+    #[test]
+    fn loads_watchdog_margin_from_contract() {
+        let contract = grdr_schema::limits::load_embedded_limits().expect("limits contract");
+        let limits = embedded_limits().expect("embedded wire limits");
+
+        assert_eq!(
+            limits.watchdog_margin_ms,
+            u64::from(contract.endpoint.latency_ms.watchdog_margin)
+        );
+    }
 }

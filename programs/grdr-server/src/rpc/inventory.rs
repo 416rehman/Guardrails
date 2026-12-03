@@ -8,9 +8,9 @@ use axum::response::Response;
 
 use grdr_model::proto_conv::{
     agent_to_proto, artifact_to_proto, connect_config_to_proto, deployment_key_to_proto,
-    device_to_proto, grant_to_proto, integration_to_proto, key_to_proto, kill_switch_to_proto,
-    mcp_to_proto, mdm_render_to_proto, pack_to_proto, proto_to_agent, proto_to_artifact,
-    proto_to_install_profile, proto_to_key, proto_to_mcp, proto_to_mdm_format,
+    device_to_proto, integration_to_proto, mcp_to_proto, mdm_render_to_proto, proto_to_agent,
+    proto_to_artifact, proto_to_install_profile, proto_to_key, proto_to_mcp, proto_to_mdm_format,
+    proto_to_refusal,
 };
 use grdr_model::{
     CreateDeploymentKeyRequest as ModelCreateKeyReq, DeviceCheckinRequest as ModelCheckinReq,
@@ -19,13 +19,13 @@ use grdr_model::{
 use grdr_proto::api::inventory::{
     AgentInventoryItem, CheckIntegrationReadinessRequest, CheckIntegrationReadinessResponse,
     CreateDeploymentKeyRequest, CreateDeploymentKeyResponse, DeviceCheckinRequest,
-    DeviceCheckinResponse, GetConnectConfigRequest, ListAgentsRequest, ListAgentsResponse,
-    ListArtifactsRequest, ListArtifactsResponse, ListDevicesRequest, ListDevicesResponse,
-    ListIntegrationsRequest, ListIntegrationsResponse, ListMcpServersRequest,
-    ListMcpServersResponse, McpInventoryItem, RenderMdmConfigRequest, RevokeDeploymentKeyRequest,
-    RevokeDeploymentKeyResponse,
+    GetConnectConfigRequest, ListAgentsRequest, ListAgentsResponse, ListArtifactsRequest,
+    ListArtifactsResponse, ListDevicesRequest, ListDevicesResponse, ListIntegrationsRequest,
+    ListIntegrationsResponse, ListMcpServersRequest, ListMcpServersResponse, McpInventoryItem,
+    RenderMdmConfigRequest, RevokeDeploymentKeyRequest, RevokeDeploymentKeyResponse,
 };
 use grdr_proto::common::CollectionKind;
+use grdr_wire::checkin_reply::checkin_reply_to_proto;
 
 use crate::aip::collections::{
     AGENT_DEFAULT_ORDER, AGENT_FILTERS, AGENT_SORT, ARTIFACT_DEFAULT_ORDER, ARTIFACT_FILTERS,
@@ -33,6 +33,7 @@ use crate::aip::collections::{
     MCP_DEFAULT_ORDER, MCP_FILTERS, MCP_SORT, McpInventoryRow,
 };
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
+use crate::fleet_reply::{request_binding, sign_checkin_response};
 use crate::rpc::{CollectionPageSpec, PageParams, page_collection, revision_for, run_rpc};
 use crate::store::AppState;
 
@@ -74,6 +75,13 @@ pub async fn list_devices(State(state): State<AppState>, request: Request<Body>)
 }
 
 pub async fn device_checkin(State(state): State<AppState>, request: Request<Body>) -> Response {
+    let binding = request_binding(request.headers());
+    let signing_state = state.clone();
+    let reply = run_device_checkin(state, request).await;
+    sign_checkin_response(&signing_state, &binding, reply).await
+}
+
+async fn run_device_checkin(state: AppState, request: Request<Body>) -> Response {
     run_rpc(
         "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
         state,
@@ -101,6 +109,18 @@ pub async fn device_checkin(State(state): State<AppState>, request: Request<Body
                     )
                 })?);
             }
+            let last_refusal =
+                req.last_refusal
+                    .map(proto_to_refusal)
+                    .transpose()
+                    .map_err(|msg| {
+                        ApiError::invalid_argument(
+                            CODE_API_BAD_REQUEST,
+                            "INVALID_REFUSAL",
+                            msg,
+                            "Provide an RFC 3339 refused_at timestamp.",
+                        )
+                    })?;
             let model_req = ModelCheckinReq {
                 device_id: req.device_id,
                 hostname: req.hostname,
@@ -115,6 +135,7 @@ pub async fn device_checkin(State(state): State<AppState>, request: Request<Body
                 user_id: req.user_id,
                 user_display: req.user_display,
                 device_public_key: req.device_public_key.map(proto_to_key),
+                last_refusal,
             };
             let res = state.checkin_device(model_req).await?;
             state.bump_revision(CollectionKind::Devices);
@@ -123,17 +144,7 @@ pub async fn device_checkin(State(state): State<AppState>, request: Request<Body
             state.bump_revision(CollectionKind::Artifacts);
             state.bump_revision(CollectionKind::Users);
             state.bump_revision(CollectionKind::Keys);
-            Ok((
-                DeviceCheckinResponse {
-                    device: Some(device_to_proto(&res.device)),
-                    packs: res.packs.iter().map(pack_to_proto).collect(),
-                    grants: res.grants.iter().map(grant_to_proto).collect(),
-                    kill_switch: Some(kill_switch_to_proto(&res.kill_switch)),
-                    server_time: res.server_time.to_string(),
-                    trusted_keys: res.trusted_keys.iter().map(key_to_proto).collect(),
-                },
-                None,
-            ))
+            Ok((checkin_reply_to_proto(&res), None))
         },
     )
     .await

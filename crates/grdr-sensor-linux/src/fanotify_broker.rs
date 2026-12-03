@@ -5,16 +5,13 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::SensorError;
 pub use crate::fanotify_sys::FanotifyBroker;
-use crate::fs_safe::{
-    embedded_limit_u64, verify_ancestor_chain_non_symlink, verify_non_symlink_dir,
-};
+use crate::fs_safe::{verify_ancestor_chain_non_symlink, verify_non_symlink_dir};
+use crate::limits::sensor_limit;
 
-pub const MAX_FANOTIFY_HOLD_TIMEOUT_MS: u64 = 30_000;
 pub const FAN_EVENT_METADATA_LEN: usize = 24;
 pub const FAN_ALLOW_MASK: u32 = 0x01;
 pub const FAN_DENY_MASK: u32 = 0x02;
@@ -65,23 +62,18 @@ pub struct FanotifyBrokerStats {
 }
 
 pub fn max_fanotify_hold_timeout_ms() -> u64 {
-    embedded_limit_u64("endpoint.ipc", "command_hold_max_ms")
-        .unwrap_or(MAX_FANOTIFY_HOLD_TIMEOUT_MS)
-        .clamp(100, MAX_FANOTIFY_HOLD_TIMEOUT_MS)
+    u64::from(sensor_limit(|limits| limits.fanotify_hold_max_ms))
 }
 
 fn max_watchdog_workers() -> usize {
-    embedded_limit_u64("broker", "max_worker_threads")
-        .and_then(|v| usize::try_from(v).ok())
-        .unwrap_or(8)
-        .clamp(1, 32)
+    sensor_limit(|limits| limits.fanotify_worker_threads) as usize
 }
 
 impl Default for FanotifyBrokerConfig {
     fn default() -> Self {
         Self {
             mark_paths: Vec::new(),
-            hold_timeout_ms: MAX_FANOTIFY_HOLD_TIMEOUT_MS,
+            hold_timeout_ms: max_fanotify_hold_timeout_ms(),
             fail_mode: FanotifyFailMode::Closed,
             pre_content: false,
         }
@@ -128,7 +120,9 @@ pub fn validate_mark_path_non_symlink(path: &Path) -> Result<(), SensorError> {
     Ok(())
 }
 
-pub fn parse_fanotify_metadata_batch(buf: &[u8]) -> Result<Vec<FanotifyMetaEvent>, SensorError> {
+/// The events decoded before the buffer stopped parsing, and why it stopped if it did. Nothing is
+/// closed here, so the caller owns every descriptor in `events` whatever the outcome.
+pub fn scan_fanotify_metadata(buf: &[u8]) -> (Vec<FanotifyMetaEvent>, Option<SensorError>) {
     let mut events = Vec::new();
     let mut off = 0usize;
     while off < buf.len() {
@@ -137,13 +131,20 @@ pub fn parse_fanotify_metadata_batch(buf: &[u8]) -> Result<Vec<FanotifyMetaEvent
                 events.push(ev);
                 off = next_off;
             }
-            Err(err) => {
-                crate::fanotify_sys::close_fanotify_events(&events);
-                return Err(err);
-            }
+            Err(err) => return (events, Some(err)),
         }
     }
-    Ok(events)
+    (events, None)
+}
+
+pub fn parse_fanotify_metadata_batch(buf: &[u8]) -> Result<Vec<FanotifyMetaEvent>, SensorError> {
+    match scan_fanotify_metadata(buf) {
+        (events, None) => Ok(events),
+        (events, Some(err)) => {
+            crate::fanotify_sys::close_fanotify_events(&events);
+            Err(err)
+        }
+    }
 }
 
 fn parse_single_fanotify_event(
@@ -192,50 +193,50 @@ fn parse_single_fanotify_event(
     ))
 }
 
-pub fn evaluate_fanotify_bounded<F>(
-    event: FanotifyMetaEvent,
-    config: &FanotifyBrokerConfig,
+/// Maps a decision answer to what the kernel is told: a missing answer fails by the fail mode.
+pub fn decision_from_answer(
+    answer: Option<bool>,
+    fail_mode: FanotifyFailMode,
     stats: &mut FanotifyBrokerStats,
-    decide: F,
-) -> FanotifyDecision
-where
-    F: FnOnce(&FanotifyMetaEvent) -> Option<bool> + Send + 'static,
-{
-    let cap_ms = config.bounded_timeout_ms();
-    let max_workers = max_watchdog_workers();
-    let prev = ACTIVE_WATCHDOG_WORKERS.fetch_add(1, Ordering::AcqRel);
-    if prev >= max_workers {
-        ACTIVE_WATCHDOG_WORKERS.fetch_sub(1, Ordering::AcqRel);
-        stats.timeouts = stats.timeouts.saturating_add(1);
-        return FanotifyDecision::TimeoutFallback(config.fail_mode);
+) -> FanotifyDecision {
+    match answer {
+        Some(true) => {
+            stats.allowed = stats.allowed.saturating_add(1);
+            FanotifyDecision::Allow
+        }
+        Some(false) => {
+            stats.denied = stats.denied.saturating_add(1);
+            FanotifyDecision::Deny
+        }
+        None => {
+            stats.timeouts = stats.timeouts.saturating_add(1);
+            FanotifyDecision::TimeoutFallback(fail_mode)
+        }
     }
-    let (tx, rx) = mpsc::sync_channel(1);
+}
+
+/// Runs one decision on its own thread, within the worker limit. `None` means no worker was free,
+/// and the caller answers by the fail mode.
+pub fn spawn_decision<F>(decide: F) -> Option<std::sync::mpsc::Receiver<Option<bool>>>
+where
+    F: FnOnce() -> Option<bool> + Send + 'static,
+{
+    if ACTIVE_WATCHDOG_WORKERS.fetch_add(1, Ordering::AcqRel) >= max_watchdog_workers() {
+        ACTIVE_WATCHDOG_WORKERS.fetch_sub(1, Ordering::AcqRel);
+        return None;
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let spawned = std::thread::Builder::new()
-        .name("grdr-fan-watchdog".into())
+        .name("grdr-fan-decision".into())
         .spawn(move || {
-            let answer = decide(&event);
-            let _ = tx.send(answer);
+            let _ = tx.send(decide());
             ACTIVE_WATCHDOG_WORKERS.fetch_sub(1, Ordering::AcqRel);
         });
     if spawned.is_err() {
         ACTIVE_WATCHDOG_WORKERS.fetch_sub(1, Ordering::AcqRel);
-        stats.timeouts = stats.timeouts.saturating_add(1);
-        return FanotifyDecision::TimeoutFallback(config.fail_mode);
+        return None;
     }
-    match rx.recv_timeout(Duration::from_millis(cap_ms)) {
-        Ok(Some(true)) => {
-            stats.allowed = stats.allowed.saturating_add(1);
-            FanotifyDecision::Allow
-        }
-        Ok(Some(false)) => {
-            stats.denied = stats.denied.saturating_add(1);
-            FanotifyDecision::Deny
-        }
-        Ok(None) | Err(_) => {
-            stats.timeouts = stats.timeouts.saturating_add(1);
-            FanotifyDecision::TimeoutFallback(config.fail_mode)
-        }
-    }
+    Some(rx)
 }
 
 pub fn evaluate_fanotify_with_watchdog<F>(
@@ -255,20 +256,7 @@ where
         stats.timeouts = stats.timeouts.saturating_add(1);
         return FanotifyDecision::TimeoutFallback(config.fail_mode);
     }
-    match answer {
-        Some(true) => {
-            stats.allowed = stats.allowed.saturating_add(1);
-            FanotifyDecision::Allow
-        }
-        Some(false) => {
-            stats.denied = stats.denied.saturating_add(1);
-            FanotifyDecision::Deny
-        }
-        None => {
-            stats.timeouts = stats.timeouts.saturating_add(1);
-            FanotifyDecision::TimeoutFallback(config.fail_mode)
-        }
-    }
+    decision_from_answer(answer, config.fail_mode, stats)
 }
 
 fn read_le_u32(src: &[u8], off: usize) -> Result<u32, SensorError> {
@@ -324,7 +312,7 @@ mod tests {
 
         let cfg = FanotifyBrokerConfig {
             mark_paths: vec![PathBuf::from("/workspace")],
-            hold_timeout_ms: 90_000,
+            hold_timeout_ms: u64::MAX,
             fail_mode: FanotifyFailMode::Closed,
             pre_content: false,
         };
@@ -351,18 +339,5 @@ mod tests {
         let d_allow = evaluate_fanotify_with_watchdog(&parsed[0], &cfg, &mut stats, |_| Some(true));
         assert_eq!(d_allow.to_response_code(), FAN_ALLOW_MASK);
         assert_eq!(stats.allowed, 1);
-
-        let fast_cfg = FanotifyBrokerConfig {
-            hold_timeout_ms: 25,
-            ..cfg
-        };
-        let hung = evaluate_fanotify_bounded(parsed[0].clone(), &fast_cfg, &mut stats, |_| {
-            std::thread::sleep(Duration::from_millis(120));
-            Some(true)
-        });
-        assert_eq!(
-            hung,
-            FanotifyDecision::TimeoutFallback(FanotifyFailMode::Closed)
-        );
     }
 }

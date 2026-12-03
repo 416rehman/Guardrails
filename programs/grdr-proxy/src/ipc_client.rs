@@ -66,12 +66,14 @@ impl IpcProxyDecisionClient {
             ));
         }
         let state_dir = state_dir_override.unwrap_or_else(|| default_state_dir(protected));
-        let _ = resolve_service_address(
-            EndpointServiceKind::Decide,
-            profile,
-            endpoint_override.as_deref(),
-        )
-        .map_err(ProxyError::Transport)?;
+        drop(
+            resolve_service_address(
+                EndpointServiceKind::Decide,
+                profile,
+                endpoint_override.as_deref(),
+            )
+            .map_err(ProxyError::Transport)?,
+        );
         Ok(Self {
             profile,
             endpoint_override,

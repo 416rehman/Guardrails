@@ -8,12 +8,11 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use grdr_model::TrustedKeyInfo;
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_os_service::ladder::{LadderAction, LadderRung};
 use grdr_peer_os::fs_open::{
-    OpenNofollowAccess, check_no_ancestor_symlinks, create_private_dir_all, open_nofollow_file,
-    verify_open_file_trust,
+    OpenNofollowAccess, check_no_ancestor_symlinks, create_private_dir_all, open_nofollow_dir,
+    open_nofollow_file, verify_open_dir_trust, verify_open_file_trust,
 };
 use grdr_sandbox_engine::{ContainmentMode, SandboxSpec, prepare_contained_command};
 use grdr_store_local::fs_hardening::redact_path_label;
@@ -35,7 +34,7 @@ const SAFE_ENV_ALLOWLIST: &[&str] = &[
     "RUST_LOG",
 ];
 
-fn minimal_child_env() -> Vec<(String, String)> {
+pub(crate) fn minimal_child_env() -> Vec<(String, String)> {
     SAFE_ENV_ALLOWLIST
         .iter()
         .filter_map(|&key| {
@@ -47,31 +46,46 @@ fn minimal_child_env() -> Vec<(String, String)> {
         .collect()
 }
 
+pub(crate) fn verify_binary_ancestors_and_file(
+    bin_path: &Path,
+    protected: bool,
+) -> Result<(), String> {
+    if !bin_path.is_absolute() {
+        return Err(format!(
+            "binary path must be absolute: {}",
+            redact_path_label(bin_path)
+        ));
+    }
+    check_no_ancestor_symlinks(bin_path).map_err(|e| {
+        format!(
+            "unsafe binary ancestor {}: {e}",
+            redact_path_label(bin_path)
+        )
+    })?;
+    for anc in bin_path.ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc.parent().is_none() {
+            continue;
+        }
+        let dir = open_nofollow_dir(anc)
+            .map_err(|e| format!("open ancestor {}: {e}", redact_path_label(anc)))?;
+        verify_open_dir_trust(&dir, anc, protected)
+            .map_err(|e| format!("untrusted ancestor {}: {e}", redact_path_label(anc)))?;
+    }
+    let bin_file = open_nofollow_file(bin_path, OpenNofollowAccess::ReadOnly, 0o600)
+        .map_err(|e| format!("open child binary {}: {e}", redact_path_label(bin_path)))?;
+    verify_open_file_trust(&bin_file, protected).map_err(|e| {
+        format!(
+            "untrusted child binary {}: {e}",
+            redact_path_label(bin_path)
+        )
+    })
+}
+
 pub(crate) fn build_child_command(
     spec: &RestartSpec,
 ) -> Result<(Command, Option<String>), SupervisorError> {
-    check_no_ancestor_symlinks(&spec.bin_path).map_err(|e| {
-        SupervisorError::ChildError(format!(
-            "unsafe child binary ancestor {}: {e}",
-            redact_path_label(&spec.bin_path)
-        ))
-    })?;
-    let bin_file = open_nofollow_file(&spec.bin_path, OpenNofollowAccess::ReadOnly, 0o600)
-        .map_err(|e| {
-            SupervisorError::ChildError(format!(
-                "open child binary {}: {e}",
-                redact_path_label(&spec.bin_path)
-            ))
-        })?;
-    if spec.protected_profile {
-        verify_open_file_trust(&bin_file, true).map_err(|e| {
-            SupervisorError::ChildError(format!(
-                "untrusted protected child binary {}: {e}",
-                redact_path_label(&spec.bin_path)
-            ))
-        })?;
-    }
-    drop(bin_file);
+    verify_binary_ancestors_and_file(&spec.bin_path, spec.protected_profile)
+        .map_err(SupervisorError::ChildError)?;
 
     let safe_env = minimal_child_env();
     if spec.role == crate::supervisor::ChildRole::Engine {
@@ -122,8 +136,16 @@ pub(crate) fn supervise_children(state: &DaemonState, clock: &SystemClock, hb_se
     });
 
     supervise_engine_slot(state, hb_seq, mono, epoch, now, now_s, &active_digests);
-    supervise_auxiliary_slot(&state.uplink_child, hb_seq, mono, epoch, now, now_s);
-    supervise_auxiliary_slot(&state.updater_child, hb_seq, mono, epoch, now, now_s);
+    supervise_auxiliary_slot(
+        &state.uplink_child,
+        hb_seq,
+        mono,
+        epoch,
+        now,
+        now_s,
+        Some(state),
+    );
+    supervise_auxiliary_slot(&state.updater_child, hb_seq, mono, epoch, now, now_s, None);
 }
 
 fn supervise_engine_slot(
@@ -178,11 +200,9 @@ fn supervise_engine_slot(
     };
     drop(slot);
 
-    let bundle_res = state.current_bundle();
     let spawn_res = SupervisedChild::spawn(&spec, now).and_then(|mut child| {
-        if let Ok(ref bundle) = bundle_res {
-            child.send_bundle(bundle.clone())?;
-        }
+        crate::engine_snapshot::initialize_engine_child(&mut child, state)
+            .map_err(SupervisorError::ChildError)?;
         Ok(child)
     });
     if let Ok(mut slot) = state.engine.lock() {
@@ -197,6 +217,12 @@ fn supervise_engine_slot(
             }
             Err(err) => {
                 tracing::warn!(error = %err, "engine respawn attempt failed; retaining spec for backoff");
+                if let Ok(mut data) = state.inner.lock() {
+                    data.degraded_reason = format!(
+                        "engine-respawn-failed:{}",
+                        crate::dir_guard::scrub_p8_text(&err.to_string())
+                    );
+                }
                 slot.retry_not_before_s = now_s.saturating_add(2);
             }
         }
@@ -210,6 +236,7 @@ fn supervise_auxiliary_slot(
     epoch: u64,
     now: Timestamp,
     now_s: i64,
+    daemon_state: Option<&DaemonState>,
 ) {
     let Ok(mut slot) = slot_mutex.lock() else {
         return;
@@ -242,11 +269,31 @@ fn supervise_auxiliary_slot(
         return;
     };
     drop(slot);
-    if let Ok(child) = SupervisedChild::spawn(&spec, now)
-        && let Ok(mut slot) = slot_mutex.lock()
-    {
-        slot.child = Some(child);
-        slot.retry_not_before_s = 0;
+    if let Ok(mut child) = SupervisedChild::spawn(&spec, now) {
+        if spec.role == crate::supervisor::ChildRole::Uplink
+            && let Some(st) = daemon_state
+            && let Ok(guard) = st.inner.lock()
+        {
+            let data_dir = guard.data_dir.clone();
+            drop(guard);
+            if let Ok(Some(cfg)) = crate::uplink_config::load_persisted_uplink_config(&data_dir) {
+                let auth = (cfg.enroll_token.is_some() || cfg.bearer_token.is_some()).then_some(
+                    crate::uplink_config::UplinkAuthProvision {
+                        enroll_token: cfg.enroll_token.clone(),
+                        bearer_token: cfg.bearer_token.clone(),
+                    },
+                );
+                if let Err(err) =
+                    crate::uplink_config::provision_uplink_child_auth(&mut child, auth.as_ref())
+                {
+                    tracing::warn!(error = %err, "uplink auth reprovisioning failed on respawn");
+                }
+            }
+        }
+        if let Ok(mut slot) = slot_mutex.lock() {
+            slot.child = Some(child);
+            slot.retry_not_before_s = 0;
+        }
     } else if let Ok(mut slot) = slot_mutex.lock() {
         slot.retry_not_before_s = now_s.saturating_add(2);
     }
@@ -260,18 +307,26 @@ pub(crate) fn kill_slot(slot_mutex: &Arc<Mutex<ChildSlot>>) {
     }
 }
 
-pub(crate) fn collect_pinned_keys(state: &DaemonState, cli_keys: &[String]) -> Vec<String> {
-    let mut out = cli_keys.to_vec();
-    if let Ok(guard) = state.inner.lock() {
-        for TrustedKeyInfo {
-            key_id,
-            public_key_b64,
-        } in &guard.trusted_keys
-        {
-            out.push(format!("{key_id}:{public_key_b64}"));
-        }
+pub(crate) fn build_engine_args(
+    device_id: &str,
+    infer_bin: Option<&Path>,
+    protected: bool,
+) -> Vec<String> {
+    let mut args = vec![
+        "--device-id".to_string(),
+        device_id.to_string(),
+        "--profile".to_string(),
+        if protected {
+            "protected".to_string()
+        } else {
+            "user".to_string()
+        },
+    ];
+    if let Some(infer) = infer_bin {
+        args.push("--infer-bin".to_string());
+        args.push(infer.display().to_string());
     }
-    out
+    args
 }
 
 pub(crate) fn build_uplink_args(
@@ -281,6 +336,7 @@ pub(crate) fn build_uplink_args(
     isolated: bool,
     deployment_id: Option<&str>,
     pinned_keys: &[String],
+    spki_pins: &[String],
 ) -> Vec<String> {
     let staging = state_dir.join("uplink-staging");
     let mut args = vec![
@@ -293,17 +349,23 @@ pub(crate) fn build_uplink_args(
     if isolated {
         args.push("--isolated".to_string());
     }
-    if let Some(dep) = deployment_id {
-        args.push("--deployment-id".to_string());
-        args.push(dep.to_string());
-    }
     if let Some(srv) = server {
+        args.push("--server".to_string());
+        args.push(srv.to_string());
         args.push("--allow".to_string());
         args.push(srv.to_string());
     }
-    for pk in pinned_keys {
-        args.push("--pinned-key".to_string());
-        args.push(pk.clone());
+    if let Some(dep) = deployment_id {
+        args.push("--deployment-id".to_string());
+        args.push(dep.to_string());
+        for pk in pinned_keys {
+            args.push("--pinned-key".to_string());
+            args.push(pk.clone());
+        }
+    }
+    for pin in spki_pins {
+        args.push("--spki-pin".to_string());
+        args.push(pin.clone());
     }
     args
 }

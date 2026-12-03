@@ -5,11 +5,13 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { stripTestItems } from "./rust-scan.mjs";
 import { parseSimpleToml } from "./toml-parse.mjs";
+import { planUnsafeRegister, rewriteUnsafeRanges } from "./unsafe-register.mjs";
 
 const ROOT = resolve(import.meta.dirname, "..");
 
@@ -182,10 +184,9 @@ export function validateErrorCodes(sourceEntries, registryCfg) {
   }
 
   for (const entry of sourceEntries) {
-    const lines = entry.content.split(/\r?\n/);
+    const lines = stripTestItems(entry.content).prod.split(/\r?\n/);
     for (let idx = 0; idx < lines.length; idx += 1) {
       const line = lines[idx];
-      if (line.includes("#[cfg(test)]")) break;
 
       for (const m of line.matchAll(/\bGRDR-[A-Z0-9]+-\d{4}\b/g)) {
         const code = m[0];
@@ -210,69 +211,6 @@ export function validateErrorCodes(sourceEntries, registryCfg) {
   return errors;
 }
 
-function findEnclosingUnsafeSymbols(content) {
-  const lines = content.split(/\r?\n/);
-  let currentImpl = null;
-  let implStartDepth = -1;
-  let currentFn = null;
-  let fnStartDepth = -1;
-  let braceDepth = 0;
-  let pendingNoMangleLine = null;
-  const occurrences = [];
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (line.includes("#[cfg(test)]")) break;
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("#![forbid(unsafe_code)]") || trimmed.startsWith("#![allow(unsafe_code")) {
-      continue;
-    }
-
-    const stripped = trimmed.replace(/"(?:\\.|[^"\\])*"/g, '""');
-    const implMatch = stripped.match(/^(?:pub(?:\([^)]*\))?\s+)?impl(?:<[^>]*>)?\s+(?:[A-Za-z0-9_:<>]+\s+for\s+)?([A-Za-z0-9_]+)/);
-    if (implMatch && stripped.includes("{")) {
-      currentImpl = implMatch[1];
-      implStartDepth = braceDepth;
-    }
-
-    if (/^#\[\s*unsafe\s*\(/.test(stripped)) {
-      pendingNoMangleLine = i + 1;
-    }
-
-    const fnMatch = stripped.match(/\bfn\s+([A-Za-z0-9_]+)\s*(?:<|\()/);
-    if (fnMatch) {
-      currentFn = fnMatch[1];
-      fnStartDepth = braceDepth;
-      if (pendingNoMangleLine !== null) {
-        const sym = currentImpl ? `${currentImpl}::${currentFn}` : currentFn;
-        occurrences.push({ line: pendingNoMangleLine, symbol: sym, fnName: currentFn });
-        pendingNoMangleLine = null;
-      }
-    }
-
-    if (/\bunsafe\s*(\{|fn\b|extern\b|impl\b)/.test(stripped)) {
-      const sym = currentImpl && currentFn ? `${currentImpl}::${currentFn}` : currentFn || "<top-level>";
-      occurrences.push({ line: i + 1, symbol: sym, fnName: currentFn || "<top-level>" });
-    }
-
-    for (const ch of stripped) {
-      if (ch === "{") braceDepth += 1;
-      else if (ch === "}") {
-        braceDepth = Math.max(0, braceDepth - 1);
-        if (currentFn && braceDepth <= fnStartDepth) {
-          currentFn = null;
-          fnStartDepth = -1;
-        }
-        if (currentImpl && braceDepth <= implStartDepth) {
-          currentImpl = null;
-          implStartDepth = -1;
-        }
-      }
-    }
-  }
-  return occurrences;
-}
-
 export function validateSurfacesAndUnsafe(packages, surfacesCfg, unsafeCfg, sourceEntries) {
   const errors = [];
   const surfaceCrates = surfacesCfg.crates || {};
@@ -282,27 +220,7 @@ export function validateSurfacesAndUnsafe(packages, surfacesCfg, unsafeCfg, sour
     }
   }
 
-  const registered = (unsafeCfg.entry || []).map((e) => ({ ...e, matched: false }));
-  for (const entry of sourceEntries) {
-    for (const hit of findEnclosingUnsafeSymbols(entry.content)) {
-      const match = registered.find(
-        (r) => r.file === entry.file && (r.symbol === hit.symbol || r.symbol === hit.fnName),
-      );
-      if (!match) {
-        errors.push(
-          `SD-01: unregistered unsafe item in ${hit.symbol} at ${entry.file}:${hit.line}; document it in security/unsafe-register.toml`,
-        );
-      } else {
-        match.matched = true;
-      }
-    }
-  }
-
-  for (const entry of registered) {
-    if (!entry.matched) {
-      errors.push(`SD-01: stale unsafe-register.toml entry ${entry.file}::${entry.symbol} not found in non-test source`);
-    }
-  }
+  errors.push(...planUnsafeRegister(unsafeCfg.entry || [], sourceEntries).errors);
   return errors;
 }
 
@@ -399,12 +317,21 @@ function main() {
   const plansCfg = parseSimpleToml(readFileSync(resolve(ROOT, "contracts/plans.toml"), "utf8"));
   const surfacesCfg = parseSimpleToml(readFileSync(resolve(ROOT, "contracts/surfaces.toml"), "utf8"));
   const registryCfg = parseSimpleToml(readFileSync(resolve(ROOT, "contracts/codes/registry.toml"), "utf8"));
-  const unsafeCfg = parseSimpleToml(readFileSync(resolve(ROOT, "security/unsafe-register.toml"), "utf8"));
+  const unsafePath = resolve(ROOT, "security/unsafe-register.toml");
+  const unsafeText = readFileSync(unsafePath, "utf8");
+  const unsafeCfg = parseSimpleToml(unsafeText);
   const trustCoreText = readFileSync(resolve(ROOT, "security/trust-core.paths"), "utf8");
 
   runNegativeSelfTests(archCfg, registryCfg);
   if (process.argv.includes("--self-test")) {
     console.log("check-architecture self-tests: OK (11 assertions)");
+    return;
+  }
+
+  if (process.argv.includes("--write-unsafe-ranges")) {
+    const { expected } = planUnsafeRegister(unsafeCfg.entry || [], loadRepoSources());
+    writeFileSync(unsafePath, rewriteUnsafeRanges(unsafeText, expected));
+    console.log(`check-architecture: refreshed lines for ${expected.filter(Boolean).length} unsafe-register entries`);
     return;
   }
 

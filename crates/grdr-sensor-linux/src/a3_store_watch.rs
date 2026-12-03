@@ -16,7 +16,8 @@ use grdr_model::{ActionClass, Finding, FindingClass, FindingLifecycle, FindingSe
 use crate::SensorError;
 use crate::catalogue::HarnessCatalogue;
 use crate::ebpf_wire::{DecodedPayload, DecodedRingEvent};
-use crate::fs_safe::{embedded_limit_u64, read_nofollow_bounded_utf8};
+use crate::fs_safe::read_nofollow_bounded_utf8;
+use crate::limits::{linux_sensor, sensor_limit};
 
 const EMBEDDED_LOCATORS_YAML: &str =
     include_str!("../../../packs/credential-locator/lists/locators.yaml");
@@ -61,17 +62,11 @@ pub struct AgentStoreTracker {
 }
 
 fn max_tracked_processes() -> usize {
-    embedded_limit_u64("broker.circuit_breaker", "max_outcomes")
-        .and_then(|v| usize::try_from(v).ok())
-        .unwrap_or(4096)
-        .clamp(128, 32_768)
+    sensor_limit(|limits| limits.store_watch_processes_max) as usize
 }
 
 fn max_pending_findings() -> usize {
-    embedded_limit_u64("uplink.schedule", "max_batch_events")
-        .and_then(|v| usize::try_from(v).ok())
-        .unwrap_or(1024)
-        .clamp(64, 8_192)
+    sensor_limit(|limits| limits.store_watch_findings_max) as usize
 }
 
 pub fn default_agent_store_watchlist() -> &'static AgentStoreWatchList {
@@ -79,9 +74,7 @@ pub fn default_agent_store_watchlist() -> &'static AgentStoreWatchList {
 }
 
 fn catalogue_read_limit() -> u64 {
-    embedded_limit_u64("endpoint.linux_sensor", "catalogue_file_max_bytes")
-        .unwrap_or(1_048_576)
-        .max(1024)
+    linux_sensor().map_or(0, |limits| limits.catalogue_file_max_bytes)
 }
 
 impl AgentStoreWatchList {
@@ -551,10 +544,10 @@ mod tests {
 
         let rdwr_ev = DecodedRingEvent {
             header: crate::ebpf_wire::DecodedHeader {
-                kind: crate::ebpf_wire::RingKind::FileOpen,
+                kind: crate::kernel_abi::RingEventKind::FileOpen,
                 payload_len: 0,
-                verdict: crate::ebpf_wire::KernelVerdict::Observed,
-                channel: crate::ebpf_wire::RingChannel::File,
+                verdict: crate::kernel_abi::RingEventVerdict::Observed,
+                channel: crate::kernel_abi::RingbufChannel::File,
                 flags: 0,
                 seq: 99,
                 timestamp_ns: 1_700_000_000_000_000_000,

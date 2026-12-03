@@ -136,10 +136,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let key_id = cli.peer_key_id.unwrap_or_else(|| "acp-peer".into());
         let host_keypair = SigningKeypair::generate().map_err(|e| e.to_string())?;
-        let peer = TrustedKeyInfo {
-            key_id,
-            public_key_b64: pub_b64,
-        };
+        let peer = TrustedKeyInfo::new(key_id, pub_b64, &[grdr_model::KeyPurpose::Envelope]);
         let mut server = AcpWireServer::new(host_keypair, vec![peer], cli.max_skew_secs, client);
         server
             .serve_stream(tokio::io::stdin(), tokio::io::stdout())

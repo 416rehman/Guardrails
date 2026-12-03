@@ -96,6 +96,17 @@ pub trait KvSnapshotRepo {
         key: &str,
         value_json: &str,
     ) -> Result<(), CodedError>;
+    /// Writes `value_json` only when the entry still holds `expected` (`None` means the entry
+    /// must be absent). Returns whether the write happened, so concurrent writers cannot both win.
+    /// `expected` must be the exact text `get_kv` returned.
+    fn put_kv_if_unchanged(
+        &self,
+        ctx: &SingleCtx,
+        namespace: &str,
+        key: &str,
+        expected: Option<&str>,
+        value_json: &str,
+    ) -> Result<bool, CodedError>;
     fn get_kv(
         &self,
         ctx: &TenantCtx,

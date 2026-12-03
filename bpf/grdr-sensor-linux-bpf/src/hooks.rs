@@ -1,19 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use crate::lineage::{LineageState, ProcLineageEntry};
-use crate::wire::{RingEventKind, RingEventVerdict};
+use crate::abi::maps::{EnforcementMode, fnv1a_64};
+use crate::abi::wire::{RingEventKind, RingEventVerdict};
+use crate::evaluate::{self, ExpectationVerdict, FileTarget, PolicyView};
+use crate::lineage::ProcLineageEntry;
 
 pub const MAX_EXPECTATIONS: usize = 64;
 pub const MAX_PROTECTED_PATHS: usize = 32;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum EnforcementMode {
-    Observe = 0,
-    Enforce = 1,
-    DegradedTracepoint = 2,
-}
+pub const MAX_OVERFLOW_SESSIONS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -68,7 +63,7 @@ pub struct HookPolicyState<const E: usize = MAX_EXPECTATIONS, const P: usize = M
 {
     pub mode: EnforcementMode,
     pub protected_grdr_tgid: u32,
-    pub lineage_overflow: bool,
+    overflow_cgroups: [u64; MAX_OVERFLOW_SESSIONS],
     expectations: [Option<ExpectationRule>; E],
     protected_path_hashes: [Option<u64>; P],
     protected_inodes: [Option<(u64, u64)>; P],
@@ -79,15 +74,37 @@ impl<const E: usize, const P: usize> HookPolicyState<E, P> {
         Self {
             mode,
             protected_grdr_tgid,
-            lineage_overflow: false,
+            overflow_cgroups: [0; MAX_OVERFLOW_SESSIONS],
             expectations: [None; E],
             protected_path_hashes: [None; P],
             protected_inodes: [None; P],
         }
     }
 
-    pub fn set_lineage_overflow(&mut self, overflow: bool) {
-        self.lineage_overflow = overflow;
+    /// Marks or clears the session whose cgroup is `cgroup_id` as having an untracked child.
+    /// Returns false when marking and every slot is taken.
+    pub fn set_session_lineage_overflow(&mut self, cgroup_id: u64, overflow: bool) -> bool {
+        if cgroup_id == 0 {
+            return false;
+        }
+        if !overflow {
+            for slot in &mut self.overflow_cgroups {
+                if *slot == cgroup_id {
+                    *slot = 0;
+                }
+            }
+            return true;
+        }
+        if self.overflow_cgroups.contains(&cgroup_id) {
+            return true;
+        }
+        match self.overflow_cgroups.iter_mut().find(|slot| **slot == 0) {
+            Some(slot) => {
+                *slot = cgroup_id;
+                true
+            }
+            None => false,
+        }
     }
 
     pub fn protect_inode(&mut self, dev: u64, ino: u64) -> bool {
@@ -149,300 +166,125 @@ impl<const E: usize, const P: usize> HookPolicyState<E, P> {
     pub fn evaluate_file_open(
         &self,
         lineage: Option<&ProcLineageEntry>,
+        cgroup_id: u64,
         path: &[u8],
         write_intent: bool,
         now_ns: u64,
     ) -> HookEvalOutcome {
-        self.evaluate_file_open_with_inode(lineage, 0, 0, path, write_intent, now_ns)
+        self.evaluate_file_open_with_inode(lineage, cgroup_id, (0, 0), path, write_intent, now_ns)
     }
 
     pub fn evaluate_file_open_with_inode(
         &self,
         lineage: Option<&ProcLineageEntry>,
-        dev: u64,
-        ino: u64,
+        cgroup_id: u64,
+        (dev, ino): (u64, u64),
         path: &[u8],
         write_intent: bool,
         now_ns: u64,
     ) -> HookEvalOutcome {
-        if write_intent
-            && (self.is_protected_inode(dev, ino) || self.is_protected_path(fnv1a_64(path)))
-        {
-            return self.apply_mode(
-                HookDecision::TamperDeny,
-                HookAuditReason::SelfProtectControlPath,
-                true,
-            );
-        }
-        if is_escaped_suspect(lineage) {
-            return self.apply_mode(
-                HookDecision::Deny,
-                HookAuditReason::SandboxEscapeBlocked,
-                true,
-            );
-        }
-        let key_hash = if ino != 0 {
-            inode_expectation_hash(dev, ino)
-        } else {
-            fnv1a_64(path)
+        let target = FileTarget {
+            dev,
+            ino,
+            path_hash: fnv1a_64(path),
         };
-        self.evaluate_expectation(lineage, RingEventKind::FileOpen, key_hash, now_ns)
+        evaluate::evaluate_file_open(self, lineage, cgroup_id, target, write_intent, now_ns)
     }
 
     pub fn evaluate_execve(
         &self,
         lineage: Option<&ProcLineageEntry>,
+        cgroup_id: u64,
         executable_path: &[u8],
         now_ns: u64,
     ) -> HookEvalOutcome {
-        if is_escaped_suspect(lineage) {
-            return self.apply_mode(
-                HookDecision::Deny,
-                HookAuditReason::SandboxEscapeBlocked,
-                true,
-            );
-        }
-        self.evaluate_expectation(
-            lineage,
-            RingEventKind::Execve,
-            fnv1a_64(executable_path),
-            now_ns,
-        )
+        evaluate::evaluate_execve(self, lineage, cgroup_id, fnv1a_64(executable_path), now_ns)
     }
 
     pub fn evaluate_net_connect(
         &self,
         lineage: Option<&ProcLineageEntry>,
+        cgroup_id: u64,
         endpoint_key: &[u8],
         now_ns: u64,
     ) -> HookEvalOutcome {
-        if is_escaped_suspect(lineage) {
-            return self.apply_mode(
-                HookDecision::Deny,
-                HookAuditReason::SandboxEscapeBlocked,
-                true,
-            );
-        }
-        self.evaluate_expectation(
-            lineage,
-            RingEventKind::NetConnect,
-            fnv1a_64(endpoint_key),
-            now_ns,
-        )
+        evaluate::evaluate_net_connect(self, lineage, cgroup_id, fnv1a_64(endpoint_key), now_ns)
     }
 
     pub fn evaluate_ptrace(
         &self,
         lineage: Option<&ProcLineageEntry>,
+        cgroup_id: u64,
         target_tgid: u32,
         now_ns: u64,
     ) -> HookEvalOutcome {
-        if self.protected_grdr_tgid != 0 && target_tgid == self.protected_grdr_tgid {
-            return self.apply_mode(
-                HookDecision::TamperDeny,
-                HookAuditReason::SelfProtectGuardrailsPid,
-                true,
-            );
-        }
-        if is_escaped_suspect(lineage) {
-            return self.apply_mode(
-                HookDecision::Deny,
-                HookAuditReason::SandboxEscapeBlocked,
-                true,
-            );
-        }
-        self.evaluate_expectation(
-            lineage,
-            RingEventKind::TaskPtrace,
-            u64::from(target_tgid),
-            now_ns,
-        )
+        evaluate::evaluate_ptrace(self, lineage, cgroup_id, target_tgid, now_ns)
     }
 
     pub fn evaluate_bpf_or_module_op(
         &self,
         lineage: Option<&ProcLineageEntry>,
+        cgroup_id: u64,
         is_module_load: bool,
     ) -> HookEvalOutcome {
-        if is_escaped_suspect(lineage) {
-            return self.apply_mode(
-                HookDecision::Deny,
-                HookAuditReason::SandboxEscapeBlocked,
-                true,
-            );
-        }
-        let Some(entry) = lineage else {
-            if self.lineage_overflow {
-                return self.apply_mode(HookDecision::Deny, HookAuditReason::LineageOverflow, true);
-            }
-            return HookEvalOutcome {
-                decision: HookDecision::Allow,
-                reason: HookAuditReason::DefaultPolicy,
-                verdict: RingEventVerdict::Observed,
-            };
-        };
-        if !entry.is_managed() {
-            if self.lineage_overflow {
-                return self.apply_mode(HookDecision::Deny, HookAuditReason::LineageOverflow, true);
-            }
-            return HookEvalOutcome {
-                decision: HookDecision::Allow,
-                reason: HookAuditReason::DefaultPolicy,
-                verdict: RingEventVerdict::Observed,
-            };
-        }
-        let reason = if is_module_load {
-            HookAuditReason::KernelModuleBlocked
-        } else {
-            HookAuditReason::BpfTamperBlocked
-        };
-        self.apply_mode(HookDecision::TamperDeny, reason, true)
+        evaluate::evaluate_bpf_or_module_op(self, lineage, cgroup_id, is_module_load)
+    }
+}
+
+impl<const E: usize, const P: usize> PolicyView for HookPolicyState<E, P> {
+    fn mode(&self) -> EnforcementMode {
+        self.mode
     }
 
-    fn is_protected_path(&self, path_hash: u64) -> bool {
-        self.protected_path_hashes
-            .iter()
-            .flatten()
-            .any(|hash| *hash == path_hash)
+    fn is_protected_tgid(&self, tgid: u32) -> bool {
+        self.protected_grdr_tgid != 0 && tgid == self.protected_grdr_tgid
     }
 
-    fn is_protected_inode(&self, dev: u64, ino: u64) -> bool {
-        ino != 0
+    fn session_lineage_overflow(&self, cgroup_id: u64) -> bool {
+        cgroup_id != 0 && self.overflow_cgroups.contains(&cgroup_id)
+    }
+
+    fn is_protected_target(&self, dev: u64, ino: u64, path_hash: u64) -> bool {
+        let inode_hit = ino != 0
             && self
                 .protected_inodes
                 .iter()
                 .flatten()
-                .any(|entry| *entry == (dev, ino))
+                .any(|entry| *entry == (dev, ino));
+        inode_hit
+            || self
+                .protected_path_hashes
+                .iter()
+                .flatten()
+                .any(|hash| *hash == path_hash)
     }
 
-    fn evaluate_expectation(
+    fn expectation(
         &self,
-        lineage: Option<&ProcLineageEntry>,
+        session_hash: u64,
         kind: RingEventKind,
         target_hash: u64,
-        now_ns: u64,
-    ) -> HookEvalOutcome {
-        let Some(entry) = lineage else {
-            if self.lineage_overflow {
-                return self.apply_mode(HookDecision::Deny, HookAuditReason::LineageOverflow, true);
-            }
-            return HookEvalOutcome {
-                decision: HookDecision::Allow,
-                reason: HookAuditReason::DefaultPolicy,
-                verdict: RingEventVerdict::Observed,
-            };
-        };
-        if !entry.is_managed() {
-            if self.lineage_overflow {
-                return self.apply_mode(HookDecision::Deny, HookAuditReason::LineageOverflow, true);
-            }
-            return HookEvalOutcome {
-                decision: HookDecision::Allow,
-                reason: HookAuditReason::DefaultPolicy,
-                verdict: RingEventVerdict::Observed,
-            };
-        }
-        for rule in self.expectations.iter().flatten() {
-            if rule.key.session_hash == entry.session_hash
-                && rule.key.kind == kind
-                && rule.key.target_hash == target_hash
-            {
-                if now_ns > rule.expires_ns {
-                    return self.apply_mode(
-                        HookDecision::Deny,
-                        HookAuditReason::ExpectationExpired,
-                        false,
-                    );
-                }
-                if rule.allow {
-                    return HookEvalOutcome {
-                        decision: HookDecision::Allow,
-                        reason: HookAuditReason::ExplicitExpectationAllow,
-                        verdict: RingEventVerdict::Allowed,
-                    };
-                }
-                return self.apply_mode(
-                    HookDecision::Deny,
-                    HookAuditReason::ExplicitExpectationDeny,
-                    false,
-                );
-            }
-        }
-        self.apply_mode(HookDecision::Observe, HookAuditReason::DefaultPolicy, false)
+    ) -> Option<ExpectationVerdict> {
+        self.expectations
+            .iter()
+            .flatten()
+            .find(|rule| {
+                rule.key.session_hash == session_hash
+                    && rule.key.kind == kind
+                    && rule.key.target_hash == target_hash
+            })
+            .map(|rule| ExpectationVerdict {
+                allow: rule.allow,
+                expires_ns: rule.expires_ns,
+            })
     }
-
-    fn apply_mode(
-        &self,
-        decision: HookDecision,
-        reason: HookAuditReason,
-        self_protect: bool,
-    ) -> HookEvalOutcome {
-        match (self.mode, decision) {
-            (EnforcementMode::Enforce, HookDecision::Deny | HookDecision::TamperDeny) => {
-                HookEvalOutcome {
-                    decision,
-                    reason,
-                    verdict: RingEventVerdict::Denied,
-                }
-            }
-            (EnforcementMode::Enforce, HookDecision::Allow) => HookEvalOutcome {
-                decision,
-                reason,
-                verdict: RingEventVerdict::Allowed,
-            },
-            (EnforcementMode::Enforce, HookDecision::Observe) => HookEvalOutcome {
-                decision: HookDecision::Observe,
-                reason,
-                verdict: RingEventVerdict::Observed,
-            },
-            (_, _) if self_protect && matches!(self.mode, EnforcementMode::Observe) => {
-                HookEvalOutcome {
-                    decision: HookDecision::Observe,
-                    reason,
-                    verdict: RingEventVerdict::AuditOnly,
-                }
-            }
-            (EnforcementMode::Observe | EnforcementMode::DegradedTracepoint, _) => {
-                HookEvalOutcome {
-                    decision: HookDecision::Observe,
-                    reason,
-                    verdict: RingEventVerdict::AuditOnly,
-                }
-            }
-        }
-    }
-}
-
-const fn is_escaped_suspect(lineage: Option<&ProcLineageEntry>) -> bool {
-    matches!(
-        lineage,
-        Some(entry) if matches!(entry.state, LineageState::EscapedSuspect)
-    )
-}
-
-pub fn inode_expectation_hash(dev: u64, ino: u64) -> u64 {
-    let [d0, d1, d2, d3, d4, d5, d6, d7] = dev.to_le_bytes();
-    let [i0, i1, i2, i3, i4, i5, i6, i7] = ino.to_le_bytes();
-    let buf = [
-        d0, d1, d2, d3, d4, d5, d6, d7, i0, i1, i2, i3, i4, i5, i6, i7,
-    ];
-    fnv1a_64(&buf)
-}
-
-pub fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &byte in bytes {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::abi::maps::{IsolationScope, LineageState, TaskNsIds};
     use crate::hooks_inventory::{BpfAttachKind, BpfMapKind, hook_inventory, map_inventory};
-    use crate::lineage::{IsolationScope, TaskNsIds};
 
     fn sample_lineage(state: LineageState) -> ProcLineageEntry {
         ProcLineageEntry {
@@ -460,18 +302,13 @@ mod tests {
     }
 
     #[test]
-    fn inventory_covers_five_channels_lsm_tracepoint_fmodret_and_cgroup_hooks() {
+    fn inventory_covers_five_channels_lsm_raw_tracepoint_and_cgroup_hooks() {
         let hooks = hook_inventory();
         assert!(hooks.iter().any(|h| matches!(h.attach, BpfAttachKind::Lsm)));
         assert!(
             hooks
                 .iter()
-                .any(|h| matches!(h.attach, BpfAttachKind::Tracepoint))
-        );
-        assert!(
-            hooks
-                .iter()
-                .any(|h| matches!(h.attach, BpfAttachKind::FmodRet))
+                .any(|h| matches!(h.attach, BpfAttachKind::RawTracepoint))
         );
         assert!(
             hooks
@@ -504,19 +341,21 @@ mod tests {
         }));
 
         let managed = sample_lineage(LineageState::TrackedChild);
-        let allowed = policy.evaluate_file_open(Some(&managed), b"/workspace/README.md", true, 400);
+        let allowed =
+            policy.evaluate_file_open(Some(&managed), 90, b"/workspace/README.md", true, 400);
         assert_eq!(allowed.verdict, RingEventVerdict::Allowed);
 
-        let expired = policy.evaluate_file_open(Some(&managed), b"/workspace/README.md", true, 501);
+        let expired =
+            policy.evaluate_file_open(Some(&managed), 90, b"/workspace/README.md", true, 501);
         assert_eq!(expired.reason, HookAuditReason::ExpectationExpired);
         assert_eq!(expired.verdict, RingEventVerdict::Denied);
 
         let tamper_file =
-            policy.evaluate_file_open(Some(&managed), b"/etc/grdr/guardrails.toml", true, 400);
+            policy.evaluate_file_open(Some(&managed), 90, b"/etc/grdr/guardrails.toml", true, 400);
         assert_eq!(tamper_file.reason, HookAuditReason::SelfProtectControlPath);
         assert_eq!(tamper_file.decision, HookDecision::TamperDeny);
 
-        let tamper_ptrace = policy.evaluate_ptrace(Some(&managed), 777, 400);
+        let tamper_ptrace = policy.evaluate_ptrace(Some(&managed), 90, 777, 400);
         assert_eq!(
             tamper_ptrace.reason,
             HookAuditReason::SelfProtectGuardrailsPid
@@ -524,12 +363,12 @@ mod tests {
         assert_eq!(tamper_ptrace.verdict, RingEventVerdict::Denied);
 
         let escaped = sample_lineage(LineageState::EscapedSuspect);
-        let exec_escape = policy.evaluate_execve(Some(&escaped), b"/bin/sh", 400);
+        let exec_escape = policy.evaluate_execve(Some(&escaped), 90, b"/bin/sh", 400);
         assert_eq!(exec_escape.reason, HookAuditReason::SandboxEscapeBlocked);
         assert_eq!(exec_escape.verdict, RingEventVerdict::Denied);
 
         let observe = HookPolicyState::<4, 2>::new(EnforcementMode::DegradedTracepoint, 777);
-        let degraded = observe.evaluate_bpf_or_module_op(Some(&managed), false);
+        let degraded = observe.evaluate_bpf_or_module_op(Some(&managed), 90, false);
         assert_eq!(degraded.verdict, RingEventVerdict::AuditOnly);
         assert_eq!(degraded.reason, HookAuditReason::BpfTamperBlocked);
     }
@@ -544,15 +383,15 @@ mod tests {
         for outcome in [
             policy.evaluate_file_open_with_inode(
                 Some(&escaped),
-                8,
-                42,
+                90,
+                (8, 42),
                 b"/workspace/ok.txt",
                 false,
                 10,
             ),
-            policy.evaluate_ptrace(Some(&escaped), 1234, 10),
-            policy.evaluate_net_connect(Some(&escaped), b"1.2.3.4:443", 10),
-            policy.evaluate_bpf_or_module_op(Some(&escaped), false),
+            policy.evaluate_ptrace(Some(&escaped), 90, 1234, 10),
+            policy.evaluate_net_connect(Some(&escaped), 90, b"1.2.3.4:443", 10),
+            policy.evaluate_bpf_or_module_op(Some(&escaped), 90, false),
         ] {
             assert_eq!(outcome.verdict, RingEventVerdict::Denied);
             assert_eq!(outcome.reason, HookAuditReason::SandboxEscapeBlocked);
@@ -561,8 +400,8 @@ mod tests {
         let managed = sample_lineage(LineageState::ContainedSandbox);
         let inode_tamper = policy.evaluate_file_open_with_inode(
             Some(&managed),
-            8,
-            999_001,
+            90,
+            (8, 999_001),
             b"/tmp/hardlink_alias",
             true,
             10,
@@ -572,16 +411,46 @@ mod tests {
 
         assert_eq!(
             policy
-                .evaluate_file_open(None, b"/workspace/unmanaged.txt", false, 10)
+                .evaluate_file_open(None, 90, b"/workspace/unmanaged.txt", false, 10)
                 .verdict,
             RingEventVerdict::Observed
         );
-        policy.set_lineage_overflow(true);
-        let overflow_file = policy.evaluate_file_open(None, b"/workspace/unmanaged.txt", false, 10);
+        assert!(policy.set_session_lineage_overflow(90, true));
+        let overflow_file =
+            policy.evaluate_file_open(None, 90, b"/workspace/unmanaged.txt", false, 10);
         assert_eq!(overflow_file.verdict, RingEventVerdict::Denied);
         assert_eq!(overflow_file.reason, HookAuditReason::LineageOverflow);
-        let overflow_bpf = policy.evaluate_bpf_or_module_op(None, true);
+        let overflow_bpf = policy.evaluate_bpf_or_module_op(None, 90, true);
         assert_eq!(overflow_bpf.verdict, RingEventVerdict::Denied);
         assert_eq!(overflow_bpf.reason, HookAuditReason::LineageOverflow);
+    }
+
+    #[test]
+    fn a_full_lineage_table_degrades_only_the_session_it_happened_in() {
+        let mut policy: HookPolicyState<8, 4> = HookPolicyState::new(EnforcementMode::Enforce, 777);
+        assert!(policy.set_session_lineage_overflow(90, true));
+
+        let in_session = policy.evaluate_file_open(None, 90, b"/workspace/a.txt", false, 10);
+        assert_eq!(in_session.verdict, RingEventVerdict::Denied);
+        let elsewhere = policy.evaluate_file_open(None, 91, b"/home/user/b.txt", false, 10);
+        assert_eq!(elsewhere.verdict, RingEventVerdict::Observed);
+        let host_process = policy.evaluate_execve(None, 0, b"/usr/bin/ls", 10);
+        assert_eq!(host_process.verdict, RingEventVerdict::Observed);
+
+        assert!(policy.set_session_lineage_overflow(90, false));
+        let cleared = policy.evaluate_file_open(None, 90, b"/workspace/a.txt", false, 10);
+        assert_eq!(cleared.verdict, RingEventVerdict::Observed);
+    }
+
+    #[test]
+    fn the_overflow_marks_are_bounded_and_ignore_the_unset_cgroup() {
+        let mut policy: HookPolicyState<8, 4> = HookPolicyState::new(EnforcementMode::Enforce, 777);
+        assert!(!policy.set_session_lineage_overflow(0, true));
+        for cgroup in 1..=u64::try_from(MAX_OVERFLOW_SESSIONS).unwrap_or(0) {
+            assert!(policy.set_session_lineage_overflow(cgroup, true));
+        }
+        assert!(!policy.set_session_lineage_overflow(1_000, true));
+        assert!(policy.set_session_lineage_overflow(1, false));
+        assert!(policy.set_session_lineage_overflow(1_000, true));
     }
 }

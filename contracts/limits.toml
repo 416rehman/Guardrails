@@ -29,6 +29,8 @@ hook_macos_p99 = 50
 hook_windows_p50 = 25
 hook_windows_p99 = 100
 shim_hang_max = 2000
+# Time reserved between the provider cutoff, the hook watchdog, and the shim ceiling.
+watchdog_margin = 50
 policy_1000_p99 = 1
 fastpath_cached_us = 100
 fastpath_uncached_us = 1000
@@ -45,6 +47,32 @@ command_hold_max_ms = 1000
 median_per_dev_day = 3
 p95_per_dev_day = 8
 max_opaque_pct = 2.0
+arm_default_ms = 1000
+arm_irreversible_ms = 2000
+user_widening_timelock_s = 600
+block_toast_cooldown_s = 600
+step_up_timeout_s = 120
+dialog_call_preview_max_chars = 512
+dialog_short_max_chars = 96
+dialog_medium_max_chars = 200
+dialog_long_max_chars = 400
+dialog_reference_chars = 12
+once_grant_ttl_s = 600
+
+[endpoint.ui]
+tray_poll_min_s = 5
+tray_poll_max_s = 30
+desktop_poll_connected_ms = 2500
+desktop_poll_max_backoff_ms = 30000
+tray_snooze_short_min = 15
+tray_snooze_medium_min = 30
+tray_snooze_long_min = 60
+tray_max_pending_menu_items = 3
+tray_host_timer_ms = 150
+tray_menu_wrap_px = 360
+desktop_receipt_fetch_limit = 64
+desktop_cluster_cap = 25
+desktop_chip_max_chars = 84
 
 [packs]
 essentials_max_kb = 512
@@ -70,6 +98,10 @@ policy_rollout_p99_s = 60
 destructive_cmds_per_10m_max = 3
 offline_renewal_days = 180
 fleet_response_key_hours = 24
+fleet_response_signature_ttl_s = 300
+fleet_response_signature_max_ttl_s = 900
+checkin_reply_max_skew_s = 300
+checkin_key_id_max_chars = 64
 
 [retry.uplink_reconnect]
 max_attempts = 16
@@ -121,6 +153,8 @@ agg_30d_high_s = 60
 hunt_bg_threshold_gb = 50
 wal_bytes_per_event_max = 1536
 archive_lag_p99_s = 120
+row_group_max_rows = 131072
+segment_max_bytes = 67108864
 
 [server.relational]
 transaction_life_ms = 5000
@@ -148,6 +182,18 @@ clock_skew_http_warn_s = 2
 clock_skew_http_fail_s = 60
 disk_headroom_min_pct = 30
 synthetic_alarm_max_age_days = 7
+tcp_probe_timeout_ms = 1500
+tls_connect_timeout_ms = 1500
+tls_read_timeout_ms = 1500
+nats_banner_read_timeout_ms = 250
+pg_wire_timeout_ms = 1500
+probe_http_timeout_s = 3
+max_pg_wire_frame_bytes = 65536
+max_pg_frames = 64
+max_ca_chain_depth = 8
+max_s3_response_bytes = 65536
+max_cert_pem_bytes = 2097152
+max_drill_marker_bytes = 65536
 
 [server.enrolment]
 default_rate_per_hour = 6000
@@ -161,6 +207,61 @@ rto_relational_minutes = 5
 rto_events_hours = 4
 rollback_circuit_breaker_pct = 15
 
+[server.rest]
+rate_limit_default_per_min = 120
+rate_limit_window_secs = 60
+rate_limit_burst = 30
+rate_limit_buckets = 4096
+page_size_default = 50
+page_size_max = 1000
+shed_bulk_percent = 70
+shed_standard_percent = 90
+max_body_bytes = 1048576
+max_batch_events = 1000
+webhook_timeout_ms = 5000
+webhook_endpoints_per_tenant = 100
+change_feed_entries = 10000
+change_feed_page_default = 50
+change_feed_page_max = 200
+mcp_error_body_max_bytes = 16384
+json_max_depth = 16
+json_max_collection_items = 4096
+replay_default_days = 7
+mcp_policy_ops_max = 32
+mcp_replace_packs_max = 8
+mcp_pack_rules_max = 256
+mcp_matcher_items_max = 256
+mcp_read_page_max = 50
+mcp_hunt_match_max = 20
+idempotency_ttl_secs = 86400
+idempotency_in_flight_secs = 120
+edit_anyway_ttl_secs = 900
+step_up_challenge_secs = 120
+idempotency_entries_per_tenant = 10000
+policy_changes_per_tenant = 1000
+cancelled_operations_per_tenant = 1000
+managed_resources_per_collection = 10000
+mcp_proposals_per_tenant = 1000
+
+[server.mcp]
+read_limit_per_min = 60
+propose_limit_per_hour = 10
+propose_window_secs = 3600
+
+[server.outbox]
+max_destinations_file_bytes = 262144
+secret_recheck_secs = 30
+quiet_hours_recheck_secs = 300
+breaker_failure_threshold = 3
+breaker_open_cooldown_secs = 60
+breaker_half_open_success_threshold = 1
+dead_letter_retention_days = 30
+worker_interval_ms = 1500
+claim_lease_ms = 30000
+store_busy_timeout_ms = 5000
+queue_max_items = 10000
+queue_max_cursors = 10000
+
 [endpoint.linux_sensor]
 catalogue_file_max_bytes = 1048576
 seccheck_line_max_bytes = 32768
@@ -168,12 +269,106 @@ cri_field_max_bytes = 512
 cri_annotations_max = 128
 trampoline_cap = 36
 trampoline_slots_enforce = 10
+dns_map_max_entries = 16384
+expectation_map_max_entries = 16384
+protected_inodes_max_entries = 1024
+proc_lineage_max_entries = 16384
+net_scope_policy_max_entries = 4096
+broker_sockets_max_entries = 1024
+self_protect_max_entries = 1024
+session_cgroups_max_entries = 4096
+ringbuf_size_per_cpu_bytes = 262144
+dns_ttl_max_secs = 300
+dns_upstream_timeout_ms = 1500
+dns_message_max_bytes = 4096
+cri_request_timeout_ms = 1500
+cri_message_max_bytes = 4194304
+fanotify_hold_max_ms = 1000
+fanotify_worker_threads = 8
+seccheck_read_timeout_ms = 1500
+store_watch_processes_max = 4096
+store_watch_findings_max = 1000
+cri_containers_max = 4096
+cri_poll_interval_s = 30
+cgroup_scan_entries_max = 65536
+ring_drain_frames_max = 4096
+kernel_object_max_bytes = 33554432
+kernel_btf_max_bytes = 268435456
+fanotify_poll_ms = 100
+dns_workers = 4
+dns_peer_queries_per_s = 100
+dns_peers_max = 1024
+dns_listen_poll_ms = 200
+dns_failure_backoff_ms = 250
+seccomp_send_max_bytes = 65536
+
+[endpoint.macos_sensor]
+max_queued_events = 8192
+max_callback_batch = 4096
+fsevents_latency_ms = 50
+max_pending_handoff_paths = 256
+
+[endpoint.windows_sensor]
+etw_buffer_size_kb = 64
+etw_min_buffers = 4
+etw_max_buffers = 64
+etw_flush_timer_secs = 1
+etw_channel_cap = 2048
+etw_agent_keys_max = 4096
+etw_member_handles_max = 8192
+etw_delivery_horizon_s = 30
+amsi_client_timeout_ms = 50
+amsi_server_io_timeout_ms = 500
+amsi_server_max_clients = 16
+amsi_fault_trip_count = 3
+amsi_fault_window_s = 86400
+driver_reply_deadline_ms = 50
+driver_reply_deadline_max_ms = 1000
+max_buffered_findings = 1024
+wfp_sublayer_weight = 28672
+wfp_weight_block_all = 100
+wfp_weight_allow_proxy = 200
+wfp_weight_block_console_loopback = 300
+wsl_enroll_token_ttl_s = 60
+wsl_max_pending_tokens = 64
+wsl_guest_io_timeout_ms = 2000
+wsl_guest_max_connections = 8
+wsl_guest_max_connections_per_vm = 2
+wsl_pipe_poll_ms = 5
+eventlog_xml_queue_max = 2048
+ai_payload_max_chars = 2048
+odr_output_max_bytes = 1048576
+odr_timeout_ms = 5000
+odr_dollar_accounts_max = 4096
+process_snapshot_max = 65536
 
 [endpoint.sandbox]
 floor_pubkey_max_bytes = 512
 seccomp_denied_rules_max = 64
 default_memory_limit_bytes = 2147483648
 default_cgroup_pids_max = 256
+bridge_io_timeout_s = 30
+bridge_accept_poll_ms = 10
+bridge_connections_max = 32
+
+[endpoint.proxy_mitm]
+body_read_deadline_s = 60
+body_read_idle_s = 15
+blocking_slots = 8
+session_budget_pct = 55
+response_delivery_deadline_s = 60
+upstream_request_deadline_s = 60
+delivery_slice_kib = 64
+body_budget_mib = 64
+h2_max_concurrent_streams = 32
+h2_stream_window_kib = 256
+h2_connection_window_kib = 1024
+stream_channel_frames = 8
+max_tunnels = 256
+max_tunnels_per_session = 32
+
+[cli]
+lineage_query_timeout_ms = 5000
 
 [broker]
 max_worker_threads = 8
@@ -185,3 +380,15 @@ min_calls = 20
 error_rate_bp = 500
 cooldown_ms = 60000
 max_outcomes = 4096
+
+# Every outgoing delivery (SIEM exports, chat, paging, webhooks, mail). Organisations may
+# override the timeouts within min_timeout_ms..=max_timeout_ms and allow internal ranges.
+[egress.delivery]
+request_timeout_ms = 10000
+smtp_timeout_ms = 10000
+min_timeout_ms = 1000
+max_timeout_ms = 120000
+max_response_bytes = 16777216
+max_allowed_internal_ranges = 64
+min_allowed_range_prefix_v4 = 8
+min_allowed_range_prefix_v6 = 7

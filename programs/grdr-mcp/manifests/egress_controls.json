@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "clipboard_write_commands": [
+    {
+      "id": "macos_pbcopy",
+      "binary": "pbcopy",
+      "arg_patterns": []
+    },
+    {
+      "id": "x11_xclip",
+      "binary": "xclip",
+      "arg_patterns": [
+        "-selection",
+        "-sel",
+        "-i",
+        "-in"
+      ]
+    },
+    {
+      "id": "wayland_wl_copy",
+      "binary": "wl-copy",
+      "arg_patterns": []
+    },
+    {
+      "id": "windows_clip",
+      "binary": "clip.exe",
+      "arg_patterns": []
+    },
+    {
+      "id": "powershell_set_clipboard",
+      "binary": "set-clipboard",
+      "arg_patterns": []
+    }
+  ],
+  "clipboard_read_only_exclusions": [
+    {
+      "binary": "pbpaste"
+    },
+    {
+      "binary": "wl-paste"
+    },
+    {
+      "binary": "get-clipboard"
+    }
+  ],
+  "default_production_target_prefixes": [
+    "org.production-",
+    "prod."
+  ],
+  "snapshot_obligation_name": "snapshot"
+}

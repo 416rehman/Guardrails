@@ -1,0 +1,403 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! The REST `/v1` endpoint manifest: the single declaration behind the OpenAPI document, the
+//! generated SDKs, idempotency enforcement and traffic classification.
+
+use std::sync::OnceLock;
+
+use axum::http::Method;
+use serde::{Deserialize, Serialize};
+
+use super::rate_limit::TrafficClass;
+
+const ENDPOINTS_JSON: &str = include_str!("endpoints.json");
+const MANIFEST_SCHEMA_VERSION: u32 = 1;
+const API_PREFIX: &str = "/v1";
+
+static MANIFEST: OnceLock<Result<Vec<EndpointSpec>, EndpointManifestError>> = OnceLock::new();
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EndpointMethod {
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerraformRole {
+    Create,
+    Read,
+    Update,
+    Delete,
+}
+
+/// Declares that an operation backs a Terraform resource lifecycle step or a data source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TerraformBinding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<TerraformRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_field: Option<String>,
+}
+
+impl TerraformBinding {
+    fn validate(&self, operation_id: &str) -> Result<(), EndpointManifestError> {
+        let invalid = |why: &str| {
+            Err(EndpointManifestError(format!(
+                "terraform binding of `{operation_id}`: {why}"
+            )))
+        };
+        match (&self.resource, &self.data_source) {
+            (Some(_), Some(_)) | (None, None) => {
+                invalid("name exactly one of resource or data_source")
+            }
+            (Some(_), None) if self.role.is_none() => invalid("a resource binding needs a role"),
+            (None, Some(_)) if self.role.is_some() || self.id_field.is_some() => {
+                invalid("a data source binding has no role or id_field")
+            }
+            (Some(_), None)
+                if (self.role == Some(TerraformRole::Create)) != self.id_field.is_some() =>
+            {
+                invalid("only the create role names an id_field, and it must")
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum OneOrMany<T> {
+    One(T),
+    Many(Vec<T>),
+}
+
+fn one_or_many<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(match OneOrMany::<T>::deserialize(deserializer)? {
+        OneOrMany::One(one) => vec![one],
+        OneOrMany::Many(many) => many,
+    })
+}
+
+/// Where a resource's etag comes from when it is not a versioned durable record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EtagSource {
+    Packs,
+    KillSwitch,
+    BrowserPolicies,
+    Findings,
+    Approvals,
+    Keys,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum EndpointPlane {
+    Public,
+    #[default]
+    Console,
+    Operator,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EndpointSpec {
+    pub operation_id: String,
+    pub method: EndpointMethod,
+    pub path: String,
+    pub summary: String,
+    #[serde(default)]
+    pub plane: EndpointPlane,
+    #[serde(default)]
+    pub route: Option<String>,
+    #[serde(default)]
+    pub handler: Option<String>,
+    #[serde(default)]
+    pub idempotent: bool,
+    #[serde(default)]
+    pub items_field: Option<String>,
+    #[serde(default)]
+    pub paginated: bool,
+    #[serde(default)]
+    pub agent_runtime: bool,
+    #[serde(default)]
+    pub etag: Option<EtagSource>,
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub terraform: Vec<TerraformBinding>,
+    #[serde(default)]
+    pub traffic_class: Option<TrafficClass>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EndpointManifest {
+    schema_version: u32,
+    endpoints: Vec<EndpointSpec>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndpointManifestError(pub String);
+
+impl std::fmt::Display for EndpointManifestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "GRDR-API-0099: endpoint manifest invalid: {}", self.0)
+    }
+}
+
+impl std::error::Error for EndpointManifestError {}
+
+type ManifestResult = Result<Vec<EndpointSpec>, EndpointManifestError>;
+
+impl EndpointMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "get",
+            Self::Post => "post",
+            Self::Put => "put",
+            Self::Patch => "patch",
+            Self::Delete => "delete",
+        }
+    }
+
+    fn matches(self, method: &Method) -> bool {
+        self.as_str().eq_ignore_ascii_case(method.as_str())
+    }
+}
+
+impl EndpointSpec {
+    pub fn path_parameters(&self) -> Vec<&str> {
+        self.path
+            .split('/')
+            .filter_map(|segment| {
+                let (_, rest) = segment.split_once('{')?;
+                rest.split_once('}').map(|(name, _)| name)
+            })
+            .collect()
+    }
+
+    pub fn route_path(&self) -> &str {
+        self.route.as_deref().unwrap_or(&self.path)
+    }
+
+    pub fn handler_id(&self) -> &str {
+        self.handler.as_deref().unwrap_or(&self.operation_id)
+    }
+
+    fn literal_weight(&self) -> usize {
+        self.path
+            .split('/')
+            .map(|segment| segment.replace(['{', '}'], "").len())
+            .sum()
+    }
+}
+
+pub fn parse_manifest(raw: &str) -> ManifestResult {
+    let manifest: EndpointManifest =
+        serde_json::from_str(raw).map_err(|e| EndpointManifestError(e.to_string()))?;
+    if manifest.schema_version != MANIFEST_SCHEMA_VERSION {
+        return Err(EndpointManifestError(format!(
+            "unsupported schema_version {}",
+            manifest.schema_version
+        )));
+    }
+    for endpoint in &manifest.endpoints {
+        for binding in &endpoint.terraform {
+            binding.validate(&endpoint.operation_id)?;
+        }
+    }
+    Ok(manifest.endpoints)
+}
+
+pub fn rest_endpoints() -> Result<&'static [EndpointSpec], &'static EndpointManifestError> {
+    MANIFEST
+        .get_or_init(|| parse_manifest(ENDPOINTS_JSON))
+        .as_ref()
+        .map(Vec::as_slice)
+}
+
+pub fn find_endpoint(method: &Method, request_path: &str) -> Option<&'static EndpointSpec> {
+    let path = request_path
+        .strip_prefix(API_PREFIX)
+        .unwrap_or(request_path);
+    rest_endpoints()
+        .ok()?
+        .iter()
+        .filter(|e| e.method.matches(method) && template_matches(&e.path, path))
+        .max_by_key(|e| e.literal_weight())
+}
+
+/// Every mutating request needs a key unless its endpoint is a pure evaluation (guard, check,
+/// simulate, replay, send-test) or ingest, which the manifest marks as not idempotent-keyed.
+pub fn requires_idempotency_key(method: &Method, request_path: &str) -> bool {
+    *method != Method::GET
+        && *method != Method::HEAD
+        && *method != Method::OPTIONS
+        && find_endpoint(method, request_path).is_none_or(|endpoint| endpoint.idempotent)
+}
+
+pub fn traffic_class(method: &Method, request_path: &str) -> TrafficClass {
+    find_endpoint(method, request_path)
+        .and_then(|endpoint| endpoint.traffic_class)
+        .unwrap_or(if *method == Method::GET {
+            TrafficClass::Standard
+        } else {
+            TrafficClass::Critical
+        })
+}
+
+fn template_matches(template: &str, path: &str) -> bool {
+    let mut template_segments = template.split('/');
+    let mut path_segments = path.split('/');
+    loop {
+        match (template_segments.next(), path_segments.next()) {
+            (None, None) => return true,
+            (Some(t), Some(p)) if segment_matches(t, p) => {}
+            _ => return false,
+        }
+    }
+}
+
+fn segment_matches(template: &str, segment: &str) -> bool {
+    let Some((prefix, rest)) = template.split_once('{') else {
+        return template == segment;
+    };
+    let Some((_, suffix)) = rest.split_once('}') else {
+        return false;
+    };
+    segment
+        .strip_prefix(prefix)
+        .and_then(|s| s.strip_suffix(suffix))
+        .is_some_and(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_parses_with_unique_operation_ids_and_routes() {
+        let endpoints = rest_endpoints().expect("embedded manifest parses");
+        assert!(endpoints.len() > 50);
+        let mut ids: Vec<&str> = endpoints.iter().map(|e| e.operation_id.as_str()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), endpoints.len(), "operation ids are unique");
+        let mut routes: Vec<(EndpointMethod, &str)> = endpoints
+            .iter()
+            .map(|e| (e.method, e.path.as_str()))
+            .collect();
+        routes.sort_by_key(|(m, p)| (m.as_str(), *p));
+        routes.dedup();
+        assert_eq!(
+            routes.len(),
+            endpoints.len(),
+            "method and path pairs are unique"
+        );
+    }
+
+    #[test]
+    fn unknown_manifest_fields_and_versions_are_rejected() {
+        let bad_field = r#"{"schema_version":1,"endpoints":[{"operation_id":"a","method":"get","path":"/a","summary":"s","extra":1}]}"#;
+        assert!(parse_manifest(bad_field).is_err());
+        assert!(parse_manifest(r#"{"schema_version":2,"endpoints":[]}"#).is_err());
+        assert!(parse_manifest("not json").is_err());
+    }
+
+    #[test]
+    fn terraform_bindings_are_validated() {
+        let wrap = |binding: &str| {
+            format!(
+                r#"{{"schema_version":1,"endpoints":[{{"operation_id":"a","method":"post","path":"/a","summary":"s","terraform":{binding}}}]}}"#
+            )
+        };
+        assert!(
+            parse_manifest(&wrap(
+                r#"{"resource":"r","role":"create","id_field":"x.id"}"#
+            ))
+            .is_ok()
+        );
+        assert!(parse_manifest(&wrap(r#"{"resource":"r","role":"delete"}"#)).is_ok());
+        assert!(parse_manifest(&wrap(r#"{"data_source":"d"}"#)).is_ok());
+        assert!(parse_manifest(&wrap(r#"{"resource":"r","role":"create"}"#)).is_err());
+        assert!(parse_manifest(&wrap(r#"{"resource":"r"}"#)).is_err());
+        assert!(
+            parse_manifest(&wrap(r#"{"resource":"r","data_source":"d","role":"read"}"#)).is_err()
+        );
+        assert!(parse_manifest(&wrap(r#"{"data_source":"d","role":"read"}"#)).is_err());
+        assert!(parse_manifest(&wrap(r#"{"role":"read"}"#)).is_err());
+        assert!(
+            parse_manifest(&wrap(
+                r#"[{"resource":"r","role":"read"},{"data_source":"d"}]"#
+            ))
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn find_endpoint_matches_templates_and_prefers_the_most_specific() {
+        let check = find_endpoint(&Method::POST, "/v1/policy-changes/abc:check");
+        assert_eq!(
+            check.map(|e| e.operation_id.as_str()),
+            Some("check_policy_change")
+        );
+        let get = find_endpoint(&Method::GET, "/v1/policy-changes/abc");
+        assert_eq!(
+            get.map(|e| e.operation_id.as_str()),
+            Some("get_policy_change")
+        );
+        assert!(find_endpoint(&Method::GET, "/v1/policy-changes/").is_none());
+        assert!(find_endpoint(&Method::GET, "/v1/nope").is_none());
+    }
+
+    #[test]
+    fn idempotency_and_traffic_rules_follow_the_manifest() {
+        assert!(requires_idempotency_key(&Method::POST, "/v1/rules"));
+        assert!(requires_idempotency_key(&Method::POST, "/v1/unlisted"));
+        assert!(!requires_idempotency_key(&Method::POST, "/v1/guard"));
+        assert!(!requires_idempotency_key(
+            &Method::POST,
+            "/v1/policy-changes/x:check"
+        ));
+        assert!(requires_idempotency_key(&Method::PUT, "/v1/gitops-binding"));
+        assert!(requires_idempotency_key(&Method::DELETE, "/v1/rules/r1"));
+        assert!(requires_idempotency_key(&Method::PATCH, "/v1/findings/f1"));
+        assert!(!requires_idempotency_key(&Method::GET, "/v1/devices"));
+        assert_eq!(
+            traffic_class(&Method::POST, "/v1/ingest"),
+            TrafficClass::Ingest
+        );
+        assert_eq!(
+            traffic_class(&Method::GET, "/v1/audit-events"),
+            TrafficClass::Bulk
+        );
+        assert_eq!(
+            traffic_class(&Method::GET, "/v1/devices"),
+            TrafficClass::Standard
+        );
+        assert_eq!(
+            traffic_class(&Method::POST, "/v1/rules"),
+            TrafficClass::Critical
+        );
+    }
+
+    #[test]
+    fn path_parameters_are_listed_in_order() {
+        let spec = find_endpoint(&Method::POST, "/v1/webhook-endpoints/w1:rotate-key");
+        assert_eq!(spec.map(|e| e.path_parameters()), Some(vec!["id"]));
+    }
+}

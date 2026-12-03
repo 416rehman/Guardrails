@@ -4,13 +4,24 @@
 
 pub mod decision;
 pub mod fs_open;
+pub mod lineage;
+pub mod lineage_probe;
 pub mod local_fs;
+mod parent_chain;
 pub mod path_check;
 mod scm_probe;
+#[cfg(target_os = "linux")]
+mod unix_adopt;
 pub mod unix_path;
 pub mod unix_peer;
 #[cfg(windows)]
 mod win_acl;
+#[cfg(windows)]
+mod win_cmdline;
+#[cfg(windows)]
+pub mod win_job;
+#[cfg(windows)]
+mod win_owner;
 pub mod win_peer;
 #[cfg(windows)]
 mod win_proc;
@@ -27,22 +38,54 @@ mod win_token;
 #[cfg(windows)]
 mod win_toolhelp;
 
-use std::collections::BTreeSet;
 use std::path::Path;
+
+/// The signed-in user's Windows language tag such as `de-DE`.
+#[cfg(windows)]
+#[must_use]
+pub fn windows_user_locale_tag() -> Option<String> {
+    win_tcb_sys::user_locale_name()
+}
+
+/// `powershell.exe` under the Windows system directory, opened without following links and
+/// checked for a trusted owner and ACL. Call it directly before spawning the child.
+#[cfg(windows)]
+pub fn trusted_windows_powershell() -> Result<std::path::PathBuf, PeerError> {
+    let system32 = windows_system_directory()?;
+    let path = std::path::PathBuf::from(system32)
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    let file = fs_open::open_nofollow_file(&path, fs_open::OpenNofollowAccess::ReadOnly, 0o600)?;
+    fs_open::verify_open_file_trust(&file, true)?;
+    Ok(path)
+}
+
+/// The Windows system directory from `GetSystemDirectoryW`, never from the environment.
+#[cfg(windows)]
+pub fn windows_system_directory() -> Result<String, PeerError> {
+    win_tcb_sys::system32_directory()
+}
 
 use grdr_model::CodedError;
 
 pub use decision::{
-    ExeIdentity, MacOsAuditToken, OwnerClass, ParentChainNode, PeerAuthDecision, PeerAuthPolicy,
-    PeerCredentials, PeerEvidence, PeerObservation, PeerRefusal, PrincipalPolicy, ProcessHold,
-    ProcessKey, ServiceProcessCheck, UnixPeerCreds, VerifiedPeer, WindowsPipePeer,
-    evaluate_peer_auth,
+    ExeIdentity, HiddenProcess, MacOsAuditToken, OwnerClass, ParentChainNode, PeerAuthDecision,
+    PeerAuthPolicy, PeerCredentials, PeerEvidence, PeerObservation, PeerRefusal, PrincipalPolicy,
+    ProcessHold, ProcessKey, ServiceProcessCheck, TrustBasis, UnixPeerCreds, VerifiedPeer,
+    WindowsPipePeer, evaluate_peer_auth,
 };
 pub use local_fs::OsLocalFs;
+pub use parent_chain::{ChainEnd, MAX_PARENT_CHAIN_DEPTH, ParentChain, collect_parent_chain};
 pub use path_check::{
     PathCheckOutcome, PathEntryType, PathNodeKind, PathWalkNode, inspect_filesystem_ancestors,
     verify_unix_path_nodes,
 };
+#[cfg(target_os = "linux")]
+pub use unix_adopt::adopt_unix_listener_fd;
+#[cfg(windows)]
+pub use win_peer::windows_handle_is_elevated_admin;
+pub use win_peer::windows_pid_is_elevated_admin;
 
 pub const CODE_PEER_PATH_FOREIGN: &str = "GRDR-PEER-0001";
 pub const CODE_PEER_PATH_UNSAFE: &str = "GRDR-PEER-0002";
@@ -50,7 +93,7 @@ pub const CODE_PEER_SERVER_FOREIGN: &str = "GRDR-PEER-0003";
 pub const CODE_PEER_SERVICE_RESTARTING: &str = "GRDR-PEER-0004";
 pub const CODE_PEER_UNVERIFIABLE: &str = "GRDR-PEER-0005";
 pub const CODE_PEER_PID_REUSE: &str = "GRDR-PEER-0006";
-pub const MAX_PARENT_CHAIN_DEPTH: usize = 256;
+pub const CODE_PEER_PROCESS_EXITED: &str = "GRDR-PEER-0007";
 const PROC_STAT_STARTTIME_OFFSET_AFTER_COMM: usize = 19;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -67,16 +110,16 @@ pub enum PeerError {
     Unverifiable(String),
     #[error("GRDR-PEER-0006: process start time indicates PID reuse")]
     PidReuse,
+    #[error("GRDR-PEER-0007: process {0} has exited")]
+    ProcessExited(u32),
+    #[error("GRDR-PEER-0005: process belongs to a more privileged account and cannot be opened")]
+    HiddenByPrivilegedOwner(HiddenProcess),
 }
 
 pub trait PeerReader: Send + Sync {
     fn read_peer(&self, pid: u32) -> Result<PeerObservation, PeerError>;
     fn read_exe_identity(&self, pid: u32) -> Result<ExeIdentity, PeerError>;
-    fn read_parent_chain(
-        &self,
-        pid: u32,
-        max_depth: usize,
-    ) -> Result<Vec<ParentChainNode>, PeerError>;
+    fn read_parent_chain(&self, pid: u32, max_depth: usize) -> Result<ParentChain, PeerError>;
     fn check_endpoint_path(
         &self,
         socket_path: &Path,
@@ -105,8 +148,11 @@ impl From<PeerError> for CodedError {
             PeerError::PathUnsafe(_) => CODE_PEER_PATH_UNSAFE,
             PeerError::ServerForeign => CODE_PEER_SERVER_FOREIGN,
             PeerError::ServiceRestarting => CODE_PEER_SERVICE_RESTARTING,
-            PeerError::Unverifiable(_) => CODE_PEER_UNVERIFIABLE,
+            PeerError::Unverifiable(_) | PeerError::HiddenByPrivilegedOwner(_) => {
+                CODE_PEER_UNVERIFIABLE
+            }
             PeerError::PidReuse => CODE_PEER_PID_REUSE,
+            PeerError::ProcessExited(_) => CODE_PEER_PROCESS_EXITED,
         };
         CodedError::new(
             code,
@@ -125,11 +171,7 @@ impl PeerReader for OsPeerReader {
         read_os_exe_identity(pid)
     }
 
-    fn read_parent_chain(
-        &self,
-        pid: u32,
-        max_depth: usize,
-    ) -> Result<Vec<ParentChainNode>, PeerError> {
+    fn read_parent_chain(&self, pid: u32, max_depth: usize) -> Result<ParentChain, PeerError> {
         collect_parent_chain(self, pid, max_depth)
     }
 
@@ -169,75 +211,66 @@ pub fn enumerate_windows_processes() -> Result<Vec<OsProcessSnapshotEntry>, Peer
     ))
 }
 
-pub fn collect_parent_chain(
-    reader: &dyn PeerReader,
-    pid: u32,
-    max_depth: usize,
-) -> Result<Vec<ParentChainNode>, PeerError> {
-    if max_depth == 0 || max_depth > MAX_PARENT_CHAIN_DEPTH {
-        return Err(PeerError::Unverifiable(format!(
-            "parent chain max_depth {max_depth} must be in 1..={MAX_PARENT_CHAIN_DEPTH}"
-        )));
-    }
-    let mut chain = Vec::new();
-    let mut seen_pids = BTreeSet::new();
-    let mut current = pid;
-    let mut child_started_at: Option<u64> = None;
-
-    for _ in 0..max_depth {
-        if current == 0 {
-            break;
-        }
-        if !seen_pids.insert(current) {
-            return Err(PeerError::PidReuse);
-        }
-        let obs = reader.read_peer(current)?;
-        if let Some(child_start) = child_started_at
-            && obs.started_at_ticks > child_start
-        {
-            return Err(PeerError::PidReuse);
-        }
-        let parent_pid = obs.parent_pid;
-        chain.push(ParentChainNode {
-            pid: current,
-            ppid: parent_pid,
-            exe_path: obs.exe.as_ref().and_then(|e| e.exe_path.clone()),
-            started_at_ticks: obs.started_at_ticks,
-        });
-        child_started_at = Some(obs.started_at_ticks);
-        if parent_pid == 0 {
-            break;
-        }
-        if parent_pid == current {
-            if current == 1 {
-                break;
-            }
-            return Err(PeerError::PidReuse);
-        }
-        current = parent_pid;
-    }
-    Ok(chain)
-}
-
 #[cfg(target_os = "linux")]
 fn read_os_peer_observation(pid: u32) -> Result<PeerObservation, PeerError> {
     let dir = Path::new("/proc").join(pid.to_string());
-    let stat_before = std::fs::read_to_string(dir.join("stat"))
-        .map_err(|e| PeerError::Unverifiable(format!("cannot read /proc/{pid}/stat: {e}")))?;
+    let stat_before = read_proc_file(pid, &dir, "stat")?;
     let start_before = parse_proc_stat_starttime(&stat_before).ok_or_else(|| {
         PeerError::Unverifiable(format!("missing or invalid starttime in /proc/{pid}/stat"))
     })?;
-    let status = std::fs::read_to_string(dir.join("status"))
-        .map_err(|e| PeerError::Unverifiable(format!("cannot read /proc/{pid}/status: {e}")))?;
-    let exe_path = std::fs::read_link(dir.join("exe"))
-        .ok()
-        .map(|p| p.display().to_string());
-    let stat_after = std::fs::read_to_string(dir.join("stat"))
-        .map_err(|e| PeerError::Unverifiable(format!("cannot re-read /proc/{pid}/stat: {e}")))?;
+    let status = read_proc_file(pid, &dir, "status")?;
+    let exe_path = match std::fs::read_link(dir.join("exe")) {
+        Ok(path) => Some(path.display().to_string()),
+        Err(err) if exe_hidden_across_trust_boundary(&err, pid, &status) => None,
+        Err(err) => {
+            return Err(PeerError::Unverifiable(format!(
+                "cannot read /proc/{pid}/exe: {err}"
+            )));
+        }
+    };
+    let stat_after = read_proc_file(pid, &dir, "stat")?;
     if parse_proc_stat_starttime(&stat_after) != Some(start_before) {
         return Err(PeerError::PidReuse);
     }
     parse_linux_proc_observation(pid, &status, &stat_after, exe_path)
+}
+
+#[cfg(target_os = "linux")]
+fn read_proc_file(pid: u32, dir: &Path, name: &str) -> Result<String, PeerError> {
+    std::fs::read_to_string(dir.join(name)).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            PeerError::ProcessExited(pid)
+        } else {
+            PeerError::Unverifiable(format!("cannot read /proc/{pid}/{name}: {e}"))
+        }
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn exe_hidden_across_trust_boundary(err: &std::io::Error, pid: u32, status: &str) -> bool {
+    match err.kind() {
+        std::io::ErrorKind::NotFound => pid <= lineage::UNIX_OS_ROOT_PID_MAX,
+        std::io::ErrorKind::PermissionDenied => {
+            pid <= lineage::UNIX_OS_ROOT_PID_MAX || peer_runs_as_other_principal(status)
+        }
+        _ => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn peer_runs_as_other_principal(peer_status: &str) -> bool {
+    let own_status = std::fs::read_to_string("/proc/self/status").ok();
+    let own = own_status.as_deref().and_then(status_effective_uid);
+    matches!((status_effective_uid(peer_status), own), (Some(peer), Some(own)) if peer != own)
+}
+
+#[cfg(target_os = "linux")]
+fn status_effective_uid(status: &str) -> Option<u32> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))
+        .and_then(|rest| rest.split_whitespace().nth(1))
+        .and_then(|uid| uid.parse().ok())
 }
 
 #[cfg(target_os = "linux")]
@@ -366,41 +399,6 @@ fn parse_proc_stat_starttime(stat_raw: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
-
-    struct MockProcChainReader {
-        entries: BTreeMap<u32, PeerObservation>,
-    }
-
-    impl PeerReader for MockProcChainReader {
-        fn read_peer(&self, pid: u32) -> Result<PeerObservation, PeerError> {
-            self.entries
-                .get(&pid)
-                .cloned()
-                .ok_or_else(|| PeerError::Unverifiable("missing pid".into()))
-        }
-
-        fn read_exe_identity(&self, _pid: u32) -> Result<ExeIdentity, PeerError> {
-            Err(PeerError::Unverifiable("unused".into()))
-        }
-
-        fn read_parent_chain(
-            &self,
-            pid: u32,
-            max_depth: usize,
-        ) -> Result<Vec<ParentChainNode>, PeerError> {
-            collect_parent_chain(self, pid, max_depth)
-        }
-
-        fn check_endpoint_path(
-            &self,
-            _socket_path: &Path,
-            _expected_uid: u32,
-            _trusted_groups: &[u32],
-        ) -> PathCheckOutcome {
-            PathCheckOutcome::NoPath
-        }
-    }
 
     #[test]
     fn parses_linux_proc_fail_closed_without_root_default_or_unheld_escalation() {
@@ -435,71 +433,59 @@ mod tests {
         ));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
-    fn detects_parent_chain_cycles_and_parent_pid_reuse() {
-        let mut entries = BTreeMap::new();
-        entries.insert(
-            200,
-            PeerObservation {
-                credentials: PeerCredentials::Linux(UnixPeerCreds {
-                    uid: 1000,
-                    gid: 1000,
-                    pid: 200,
-                    pidfd_verified: true,
-                }),
-                hold: ProcessHold::Unheld,
-                parent_pid: 100,
-                started_at_ticks: 500,
-                exe: None,
-            },
+    fn hides_unreadable_exe_only_across_a_trust_boundary() {
+        use std::io::{Error, ErrorKind};
+
+        let denied = Error::from(ErrorKind::PermissionDenied);
+        let own_uid = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .as_deref()
+            .and_then(status_effective_uid)
+            .expect("own effective uid");
+        let other = format!(
+            "Uid:	0	{}	0	0
+",
+            own_uid.saturating_add(1)
         );
-        entries.insert(
-            100,
-            PeerObservation {
-                credentials: PeerCredentials::Linux(UnixPeerCreds {
-                    uid: 1000,
-                    gid: 1000,
-                    pid: 100,
-                    pidfd_verified: true,
-                }),
-                hold: ProcessHold::Unheld,
-                parent_pid: 200,
-                started_at_ticks: 900,
-                exe: None,
-            },
-        );
-        let reader = MockProcChainReader { entries };
-        assert_eq!(
-            collect_parent_chain(&reader, 200, 8),
-            Err(PeerError::PidReuse)
+        let same = format!(
+            "Uid:	0	{own_uid}	0	0
+"
         );
 
-        let mut equal_start_cycle = BTreeMap::new();
-        equal_start_cycle.insert(
-            300,
-            PeerObservation {
-                credentials: PeerCredentials::Linux(UnixPeerCreds {
-                    uid: 1000,
-                    gid: 1000,
-                    pid: 300,
-                    pidfd_verified: true,
-                }),
-                hold: ProcessHold::Unheld,
-                parent_pid: 300,
-                started_at_ticks: 500,
-                exe: None,
-            },
-        );
-        let reader2 = MockProcChainReader {
-            entries: equal_start_cycle,
-        };
-        assert_eq!(
-            collect_parent_chain(&reader2, 300, 8),
-            Err(PeerError::PidReuse)
+        assert!(exe_hidden_across_trust_boundary(&denied, 4242, &other));
+        assert!(!exe_hidden_across_trust_boundary(&denied, 4242, &same));
+        assert!(!exe_hidden_across_trust_boundary(
+            &denied,
+            4242,
+            "no uid line"
+        ));
+        assert!(exe_hidden_across_trust_boundary(&denied, 1, &same));
+        assert!(!exe_hidden_across_trust_boundary(
+            &Error::from(ErrorKind::NotFound),
+            4242,
+            &other
+        ));
+    }
+
+    #[test]
+    fn reads_current_process_observation_and_rejects_missing_non_root_pid() {
+        let reader = OsPeerReader;
+        let current = reader
+            .read_peer(std::process::id())
+            .expect("read own process observation");
+        assert!(
+            current
+                .exe
+                .as_ref()
+                .and_then(|e| e.exe_path.as_ref())
+                .is_some()
         );
         assert!(matches!(
-            collect_parent_chain(&reader2, 300, MAX_PARENT_CHAIN_DEPTH.saturating_add(1)),
-            Err(PeerError::Unverifiable(_))
+            reader.read_peer(u32::MAX),
+            Err(PeerError::ProcessExited(u32::MAX) | PeerError::Unverifiable(_))
         ));
+        assert!(windows_pid_is_elevated_admin(0).is_ok());
     }
 }

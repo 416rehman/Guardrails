@@ -9,31 +9,6 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::SensorError;
 
-const EMBEDDED_LIMITS_TOML: &str = include_str!("../../../contracts/limits.toml");
-
-pub(crate) fn embedded_limit_u64(section: &str, key: &str) -> Option<u64> {
-    let target_hdr = format!("[{section}]");
-    let mut in_section = false;
-    for raw in EMBEDDED_LIMITS_TOML.lines() {
-        let line = raw.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            in_section = line == target_hdr;
-            continue;
-        }
-        if in_section
-            && let Some((k, v)) = line.split_once('=')
-            && k.trim() == key
-            && let Ok(parsed) = v.trim().parse::<u64>()
-        {
-            return Some(parsed);
-        }
-    }
-    None
-}
-
 pub(crate) fn open_nofollow_bounded_bytes(
     path: &Path,
     max_bytes: u64,

@@ -79,30 +79,19 @@ pub struct SeccompBrokerStats {
     pub rejected_toctou: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The syscalls the broker may let the kernel run after the decision (`CONTINUE`). A continued
+/// call re-reads its arguments from the target memory, which the target can rewrite while it is
+/// blocked, so only syscalls without pointer arguments belong here. The default list is empty:
+/// a syscall is never continued unless the launcher names it.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct UnotifyPolicy {
-    pub pointer_bearing_nrs: [i32; 8],
-    pub pointer_count: usize,
+    continue_allowed: Vec<i32>,
 }
 
 const _: () = assert!(core::mem::size_of::<SeccompData>() == 64);
 const _: () = assert!(core::mem::size_of::<SeccompNotif>() == 80);
 const _: () = assert!(core::mem::size_of::<SeccompNotifResp>() == 24);
 const _: () = assert!(core::mem::size_of::<SeccompNotifAddfd>() == 24);
-
-impl Default for UnotifyPolicy {
-    fn default() -> Self {
-        #[cfg(target_arch = "aarch64")]
-        let pointer_nrs = [56, 200, 203, 221, 281, 437, 0, 0];
-        #[cfg(not(target_arch = "aarch64"))]
-        let pointer_nrs = [2, 42, 49, 59, 257, 322, 437, 0];
-        let count = if cfg!(target_arch = "aarch64") { 6 } else { 7 };
-        Self {
-            pointer_bearing_nrs: pointer_nrs,
-            pointer_count: count,
-        }
-    }
-}
 
 pub fn validate_notif_abi(notif: &SeccompNotif) -> Result<(), SensorError> {
     if HOST_AUDIT_ARCH != 0 && notif.data.arch != HOST_AUDIT_ARCH {
@@ -127,11 +116,15 @@ pub fn validate_notif_abi(notif: &SeccompNotif) -> Result<(), SensorError> {
 }
 
 impl UnotifyPolicy {
-    pub fn is_pointer_bearing(&self, nr: i32) -> bool {
-        self.pointer_bearing_nrs
-            .get(..self.pointer_count)
-            .unwrap_or(&[])
-            .contains(&nr)
+    /// `non_pointer_nrs` are syscall numbers of the host architecture whose arguments are all scalars.
+    pub fn allowing_continue(non_pointer_nrs: impl IntoIterator<Item = i32>) -> Self {
+        Self {
+            continue_allowed: non_pointer_nrs.into_iter().collect(),
+        }
+    }
+
+    pub fn may_continue(&self, nr: i32) -> bool {
+        self.continue_allowed.contains(&nr)
     }
 
     pub fn build_response(
@@ -147,11 +140,11 @@ impl UnotifyPolicy {
                         detail: format!("refusing CONTINUE on x32/negative nr={}", notif.data.nr),
                     });
                 }
-                if self.is_pointer_bearing(notif.data.nr) {
+                if !self.may_continue(notif.data.nr) {
                     return Err(SensorError::KernelProbe {
                         path: "seccomp_unotify".into(),
                         detail: format!(
-                            "refusing SECCOMP_USER_NOTIF_FLAG_CONTINUE on pointer-bearing syscall nr={}",
+                            "refusing SECCOMP_USER_NOTIF_FLAG_CONTINUE on syscall nr={}, which is not on the non-pointer list",
                             notif.data.nr
                         ),
                     });
@@ -383,6 +376,36 @@ mod tests {
             };
             assert!(validate_notif_abi(&bad_arch).is_err());
         }
+    }
+
+    #[test]
+    fn continue_is_refused_unless_the_launcher_names_the_syscall() {
+        let notif = |nr| SeccompNotif {
+            id: 7,
+            pid: 1,
+            flags: 0,
+            data: SeccompData {
+                nr,
+                arch: HOST_AUDIT_ARCH,
+                instruction_pointer: 0,
+                args: [0; 6],
+            },
+        };
+        let listed = UnotifyPolicy::allowing_continue([41, 50]);
+        let response = listed
+            .build_response(&notif(41), UnotifyVerdict::ContinueSafeNonPointer)
+            .unwrap();
+        assert_eq!(response.flags, SECCOMP_USER_NOTIF_FLAG_CONTINUE);
+        assert!(
+            listed
+                .build_response(&notif(42), UnotifyVerdict::ContinueSafeNonPointer)
+                .is_err()
+        );
+        assert!(
+            UnotifyPolicy::default()
+                .build_response(&notif(41), UnotifyVerdict::ContinueSafeNonPointer)
+                .is_err()
+        );
     }
 
     #[cfg(target_os = "linux")]

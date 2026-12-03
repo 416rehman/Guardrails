@@ -8,7 +8,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::SandboxError;
+#[cfg(unix)]
+use crate::limits::sandbox;
 
+#[cfg(unix)]
+use std::collections::BTreeSet;
 #[cfg(unix)]
 use std::io;
 #[cfg(unix)]
@@ -18,9 +22,9 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(unix)]
-use std::sync::Arc;
-#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(unix)]
+use std::sync::{Arc, Mutex};
 #[cfg(unix)]
 use std::thread::{self, JoinHandle};
 #[cfg(unix)]
@@ -28,12 +32,21 @@ use std::time::Duration;
 
 #[cfg(unix)]
 static BRIDGE_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
+/// The (device, inode) of every bridge socket this process has bound and not yet removed.
+#[cfg(unix)]
+static BRIDGE_SOCKETS: Mutex<BTreeSet<(u64, u64)>> = Mutex::new(BTreeSet::new());
+
+pub const PROXY_BRIDGE_SOCKET_NAME: &str = "proxy.sock";
+#[cfg(unix)]
+const BRIDGE_DIR_PREFIX: &str = "grdr-bridge-";
 
 #[derive(Debug)]
 pub struct LinuxUnixProxyBridge {
     socket_dir: PathBuf,
     socket_path: PathBuf,
     target_port: u16,
+    #[cfg(unix)]
+    identity: (u64, u64),
     #[cfg(unix)]
     shutdown: Arc<AtomicBool>,
     #[cfg(unix)]
@@ -42,26 +55,17 @@ pub struct LinuxUnixProxyBridge {
 
 #[cfg(unix)]
 fn bridge_io_timeout() -> Duration {
-    let secs = crate::policy::embedded_limit_u64("uplink.schedule", "spine_max_interval_s")
-        .unwrap_or(30)
-        .clamp(5, 120);
-    Duration::from_secs(secs)
+    Duration::from_secs(u64::from(sandbox(|limits| limits.bridge_io_timeout_s)))
 }
 
 #[cfg(unix)]
 fn accept_poll_interval() -> Duration {
-    let ms = crate::policy::embedded_limit_u64("endpoint.latency_ms", "hook_linux_p50")
-        .unwrap_or(10)
-        .clamp(5, 100);
-    Duration::from_millis(ms)
+    Duration::from_millis(u64::from(sandbox(|limits| limits.bridge_accept_poll_ms)))
 }
 
 #[cfg(unix)]
 fn max_active_bridge_conns() -> usize {
-    crate::policy::embedded_limit_u64("broker", "max_worker_threads")
-        .and_then(|v| usize::try_from(v.saturating_mul(4)).ok())
-        .unwrap_or(32)
-        .clamp(8, 128)
+    sandbox(|limits| limits.bridge_connections_max) as usize
 }
 
 impl LinuxUnixProxyBridge {
@@ -86,7 +90,7 @@ impl LinuxUnixProxyBridge {
     #[cfg(unix)]
     fn start_unix(target_port: u16) -> Result<Self, SandboxError> {
         let socket_dir = create_private_bridge_dir()?;
-        let socket_path = socket_dir.join("proxy.sock");
+        let socket_path = socket_dir.join(PROXY_BRIDGE_SOCKET_NAME);
         let bind_res = (|| -> Result<UnixListener, SandboxError> {
             let listener = UnixListener::bind(&socket_path).map_err(|err| {
                 SandboxError::ContainmentSetup(format!(
@@ -111,6 +115,19 @@ impl LinuxUnixProxyBridge {
             }
         };
 
+        let identity = match fs::symlink_metadata(&socket_path) {
+            Ok(meta) => (meta.dev(), meta.ino()),
+            Err(err) => {
+                let _ = fs::remove_file(&socket_path);
+                let _ = fs::remove_dir_all(&socket_dir);
+                return Err(SandboxError::ContainmentSetup(format!(
+                    "stat proxy bridge socket: {err}"
+                )));
+            }
+        };
+        if let Ok(mut known) = BRIDGE_SOCKETS.lock() {
+            known.insert(identity);
+        }
         let shutdown = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&shutdown);
         let target_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, target_port));
@@ -127,6 +144,7 @@ impl LinuxUnixProxyBridge {
             socket_dir,
             socket_path,
             target_port,
+            identity,
             shutdown,
             accept_thread: Some(handle),
         })
@@ -145,10 +163,23 @@ impl LinuxUnixProxyBridge {
     }
 }
 
+/// Whether `(device, inode)` is a socket one of this process's proxy bridges bound. A supervisor
+/// accepts a UNIX socket only when it is one, so a socket of another origin placed under the
+/// bridge directory by a hardlink or a copy does not pass.
+#[cfg(unix)]
+pub fn is_proxy_bridge_socket(device: u64, inode: u64) -> bool {
+    BRIDGE_SOCKETS
+        .lock()
+        .is_ok_and(|known| known.contains(&(device, inode)))
+}
+
 impl Drop for LinuxUnixProxyBridge {
     fn drop(&mut self) {
         #[cfg(unix)]
         {
+            if let Ok(mut known) = BRIDGE_SOCKETS.lock() {
+                known.remove(&self.identity);
+            }
             self.shutdown.store(true, Ordering::Release);
             if let Some(handle) = self.accept_thread.take() {
                 let _ = handle.join();
@@ -236,11 +267,20 @@ fn resolve_private_bridge_base() -> Result<PathBuf, SandboxError> {
     ))
 }
 
+/// Where the proxy bridge sockets of this process live: `<base>/grdr-bridge-<pid>-`, followed by a
+/// sequence number, a slash and [`PROXY_BRIDGE_SOCKET_NAME`]. A supervisor allows a tree to connect
+/// only to a path of that shape.
+#[cfg(unix)]
+pub fn proxy_bridge_socket_prefix() -> Result<PathBuf, SandboxError> {
+    let base = resolve_private_bridge_base()?;
+    Ok(base.join(format!("{BRIDGE_DIR_PREFIX}{}-", std::process::id())))
+}
+
 #[cfg(unix)]
 fn create_private_bridge_dir() -> Result<PathBuf, SandboxError> {
     let base = resolve_private_bridge_base()?;
     let seq = BRIDGE_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-    let unique = format!("grdr-bridge-{}-{seq}", std::process::id());
+    let unique = format!("{BRIDGE_DIR_PREFIX}{}-{seq}", std::process::id());
     let dir = base.join(unique);
     let mut builder = fs::DirBuilder::new();
     builder.recursive(false).mode(0o700);
@@ -326,6 +366,30 @@ mod tests {
             LinuxUnixProxyBridge::start(0),
             Err(SandboxError::ContainmentSetup(_))
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_socket_a_live_bridge_bound_is_known_as_a_bridge_socket() {
+        let bridge = LinuxUnixProxyBridge::start(18080).unwrap();
+        let meta = fs::symlink_metadata(bridge.socket_path()).unwrap();
+        assert!(is_proxy_bridge_socket(meta.dev(), meta.ino()));
+        assert!(!is_proxy_bridge_socket(
+            meta.dev(),
+            meta.ino().wrapping_add(1)
+        ));
+        assert!(!is_proxy_bridge_socket(
+            meta.dev().wrapping_add(1),
+            meta.ino()
+        ));
+
+        let foreign = bridge.socket_path().with_file_name("foreign.sock");
+        let _foreign_listener = UnixListener::bind(&foreign).unwrap();
+        let foreign_meta = fs::symlink_metadata(&foreign).unwrap();
+        assert!(
+            !is_proxy_bridge_socket(foreign_meta.dev(), foreign_meta.ino()),
+            "a socket put beside the bridge's is not the bridge's"
+        );
     }
 
     #[cfg(unix)]

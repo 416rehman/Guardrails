@@ -3,6 +3,7 @@ name = "grdr-wire"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
+readme = "README.md"
 
 [package.metadata.grdr]
 layer = 2
@@ -15,9 +16,11 @@ default = ["json-envelope"]
 json-envelope = ["dep:serde_json"]
 
 [dependencies]
+base64 = { workspace = true }
 grdr-crypto = { workspace = true }
 grdr-fastpath = { workspace = true }
 grdr-model = { workspace = true }
+grdr-proto = { workspace = true }
 grdr-schema = { workspace = true }
 jiff = { workspace = true }
 prost = { workspace = true }
@@ -26,6 +29,7 @@ serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+grdr-model = { workspace = true, features = ["testkit"] }
 serde_json = { workspace = true }
 
 [lints]

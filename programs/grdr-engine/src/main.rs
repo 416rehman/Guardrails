@@ -2,215 +2,73 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Stateless, key-free policy evaluation child (`grdr-engine`).
+//! Stateless, key-free policy & detection evaluation child (`grdr-engine`).
 //! Receives `WireFrame` protobuf messages from `grdr-daemon` over inherited stdin/stdout pipes,
-//! maintains a bounded per-session `SessionRuleState` LRU map, and returns unsigned
-//! `EngineResultFrame` verdicts and authored records for daemon signing and spooling.
+//! runs `grdr_core::policy::Engine`, `SigmaDetectionEngine`, `IntelIndex`, and `compile_down_*`,
+//! and returns unsigned `EngineResultFrame` verdicts and authored records.
 
-mod session_store;
+mod codec;
+mod detections;
+mod infer_client;
+mod intel_match;
+mod pipeline;
+mod types;
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::Parser;
-use grdr_core::policy::{
-    essentials_pack, evaluate_with_session, render_rule_cedar, validate_cedar_rule,
-};
 use grdr_ipc_os::inherited_stdio_pipe;
 use grdr_ipc_os::proto_io::ProtoIpcStream;
-use grdr_model::{
-    ActionAttempt, ActionClass, ControlPoint, DecisionReceipt, Grant, KillScope, KillSwitchState,
-    Mode, PolicyPack, Verdict,
-};
+use grdr_model::{InstallProfile, Mode};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_os_service::current_process_rss_bytes;
 use grdr_wire::frame::{
-    DEFAULT_INITIAL_CREDIT, IPC_FRAME_HEADER_LEN, IpcFrameError, WireFrame, WirePayload,
-    embedded_max_frame_bytes,
+    IPC_FRAME_HEADER_LEN, IpcFrameError, WireFrame, WirePayload, embedded_max_frame_bytes,
 };
-use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{
-    BundleLoadFrame, EndpointServiceKind, EngineAuthoredRecord, EngineForwardFrame,
-    EngineResultFrame, HandoverStage, HeartbeatFrame, WireActionClass, WireControlPoint,
-    WireVerdict,
+    EndpointServiceKind, EngineForwardFrame, HandoverStage, HeartbeatFrame, LocalRequestFrame,
+    LocalResponseFrame, WireActionClass, WireControlPoint,
 };
 use grdr_wire::peer_auth::{
     Evidence, OsPeerClaims, Profile, Refusal, ServerIdentityPolicy, accept,
 };
-use jiff::Timestamp;
-use thiserror::Error;
 
-use crate::session_store::{BoundedSessionMap, DEFAULT_MAX_ENGINE_SESSIONS};
-
-const DAEMON_HEARTBEAT_TIMEOUT_MS: u64 = 5_000;
-const CREDIT_REPLENISH_BATCH: u32 = DEFAULT_INITIAL_CREDIT / 2;
-
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-enum EngineError {
-    #[error("GRDR-ENGINE-0001: IPC framing error: {0}")]
-    IpcFrame(String),
-    #[error("GRDR-ENGINE-0002: inherited peer handshake rejected: {0}")]
-    PeerRejected(String),
-    #[error("GRDR-ENGINE-0003: invalid policy bundle payload: {0}")]
-    InvalidBundle(String),
-    #[error("GRDR-ENGINE-0004: invalid engine command sequence: {0}")]
-    ProtocolError(String),
-    #[error("GRDR-ENGINE-0005: daemon heartbeat watchdog timeout after {elapsed_ms} ms")]
-    DaemonHeartbeatLost { elapsed_ms: u64 },
-    #[error("GRDR-ENGINE-0006: engine self-test failed: {0}")]
-    SelfTestFailed(String),
-}
-
-#[derive(Debug, Parser)]
-#[command(
-    name = "grdr-engine",
-    about = "Stateless Guardrails ADR policy evaluator"
-)]
-struct Args {
-    #[arg(long)]
-    self_test: bool,
-    #[arg(long, default_value_t = DEFAULT_MAX_ENGINE_SESSIONS)]
-    max_sessions: usize,
-    #[arg(long, default_value = "local-endpoint")]
-    device_id: String,
-}
-
-struct StatelessEngine {
-    default_device_id: String,
-    packs: Vec<PolicyPack>,
-    grants: Vec<Grant>,
-    kill_switch: KillSwitchState,
-    sessions: BoundedSessionMap,
-    epoch: u64,
-    last_daemon_hb_mono_ms: u64,
-}
-
-impl StatelessEngine {
-    fn new(default_device_id: String, max_sessions: usize, now_mono_ms: u64) -> Self {
-        Self {
-            default_device_id,
-            packs: vec![essentials_pack()],
-            grants: Vec::new(),
-            kill_switch: KillSwitchState::Inactive,
-            sessions: BoundedSessionMap::new(max_sessions),
-            epoch: 1,
-            last_daemon_hb_mono_ms: now_mono_ms,
-        }
-    }
-
-    fn apply_bundle(
-        &mut self,
-        bundle: &BundleLoadFrame,
-        now_wall: Timestamp,
-    ) -> Result<(), EngineError> {
-        if bundle.epoch < self.epoch {
-            return Err(EngineError::InvalidBundle(format!(
-                "bundle epoch {} regressed below current epoch {}",
-                bundle.epoch, self.epoch
-            )));
-        }
-
-        let limits = embedded_limits().map_err(|err| EngineError::IpcFrame(err.to_string()))?;
-        let max_blob_bytes = limits.max_pack_bundle_bytes.min(limits.max_frame_bytes);
-        let mut loaded_packs = Vec::with_capacity(bundle.pack_blobs.len().saturating_add(1));
-        for raw in &bundle.pack_blobs {
-            if raw.len() > max_blob_bytes {
-                return Err(EngineError::InvalidBundle(format!(
-                    "pack blob {} exceeds {max_blob_bytes} bytes",
-                    raw.len()
-                )));
-            }
-            let pack: PolicyPack = serde_json::from_slice(raw)
-                .map_err(|err| EngineError::InvalidBundle(format!("decode pack: {err}")))?;
-            loaded_packs.push(pack);
-        }
-
-        let mut loaded_grants = Vec::with_capacity(bundle.grant_blobs.len());
-        for raw in &bundle.grant_blobs {
-            if raw.len() > max_blob_bytes {
-                return Err(EngineError::InvalidBundle(format!(
-                    "grant blob {} exceeds {max_blob_bytes} bytes",
-                    raw.len()
-                )));
-            }
-            let grant: Grant = serde_json::from_slice(raw)
-                .map_err(|err| EngineError::InvalidBundle(format!("decode grant: {err}")))?;
-            loaded_grants.push(grant);
-        }
-
-        let essentials = essentials_pack();
-        let mut next_packs = Vec::with_capacity(loaded_packs.len().saturating_add(1));
-        next_packs.push(essentials.clone());
-        for pack in loaded_packs {
-            if pack.id != essentials.id {
-                next_packs.push(pack);
-            }
-        }
-        validate_packs_before_swap(&next_packs)?;
-
-        self.packs = next_packs;
-        self.grants = loaded_grants;
-        self.kill_switch = if bundle.kill_switch_active {
-            KillSwitchState::Frozen {
-                scope: KillScope::Device,
-                target_id: "*".to_string(),
-                reason: bundle.kill_switch_reason.clone(),
-                issued_at: now_wall,
-                expires_at: Timestamp::MAX,
-            }
-        } else {
-            KillSwitchState::Inactive
-        };
-        self.epoch = bundle.epoch;
-        Ok(())
-    }
-
-    fn evaluate_forward(
-        &mut self,
-        fwd: &EngineForwardFrame,
-        now_wall: Timestamp,
-    ) -> Result<EngineResultFrame, EngineError> {
-        let attempt = build_attempt(fwd, &self.default_device_id, now_wall)?;
-        let session_entry = self.sessions.get_or_insert_mut(&fwd.session_id);
-        let unsigned_receipt = evaluate_with_session(
-            &attempt,
-            &self.packs,
-            &mut self.grants,
-            &self.kill_switch,
-            &mut session_entry.state,
-            now_wall,
-        );
-        let labels: Vec<String> = session_entry
-            .state
-            .labels_vec()
-            .into_iter()
-            .map(|lbl| lbl.as_str().to_string())
-            .collect();
-
-        let authored_records = encode_authored_records(&attempt, &unsigned_receipt)?;
-        Ok(EngineResultFrame {
-            request_id: fwd.request_id.clone(),
-            attempt_id: unsigned_receipt.attempt_id,
-            verdict: map_verdict_to_wire(unsigned_receipt.verdict) as i32,
-            rule_id: unsigned_receipt.rule_id.unwrap_or_default(),
-            reason: unsigned_receipt.reason,
-            labels,
-            obligations: if unsigned_receipt.next_step.is_empty() {
-                Vec::new()
-            } else {
-                vec![unsigned_receipt.next_step]
-            },
-            authored_records,
-            session_step: session_entry.eval_count,
-            consumed_grant_id: unsigned_receipt.grant_id.unwrap_or_default(),
-        })
-    }
-}
+use crate::pipeline::StatelessEngine;
+use crate::types::{
+    Args, CREDIT_REPLENISH_BATCH, DAEMON_HEARTBEAT_TIMEOUT_MS, ERROR_CODE_INVALID_BUNDLE,
+    EngineError, IntelPacksSyncEnvelope, LOCAL_CMD_INTEL_PACKS_SYNC, LOCAL_CMD_SNAPSHOT_EXPORT,
+    LOCAL_CMD_SNAPSHOT_SYNC, LOCAL_CMD_TRUST_KEYS_SYNC, RECORD_TYPE_COMPILED_DOWN,
+    SnapshotRestoreEnvelope, TrustKeysSyncEnvelope, parse_install_profile,
+    resolve_default_detect_mode,
+};
 
 fn main() -> ExitCode {
     let args = Args::parse();
+    let profile = match parse_install_profile(&args.profile) {
+        Ok(p) => p,
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let detect_mode = match resolve_default_detect_mode(profile, args.detect_mode.as_deref()) {
+        Ok(m) => m,
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
     if args.self_test {
-        return match run_self_test(&args.device_id, args.max_sessions) {
+        return match run_self_test(
+            &args.device_id,
+            args.max_sessions,
+            profile,
+            detect_mode,
+            args.infer_bin,
+        ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("{err}");
@@ -219,7 +77,13 @@ fn main() -> ExitCode {
         };
     }
 
-    match run_inherited_loop(&args.device_id, args.max_sessions) {
+    match run_inherited_loop(
+        &args.device_id,
+        args.max_sessions,
+        profile,
+        detect_mode,
+        args.infer_bin,
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("{err}");
@@ -228,66 +92,68 @@ fn main() -> ExitCode {
     }
 }
 
-fn validate_packs_before_swap(packs: &[PolicyPack]) -> Result<(), EngineError> {
-    for pack in packs {
-        for rule in &pack.rules {
-            if !rule.enabled || rule.mode == Mode::Off {
-                continue;
-            }
-            let cedar_src = rule
-                .cedar
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| render_rule_cedar(rule));
-            validate_cedar_rule(&cedar_src).map_err(|err| {
-                EngineError::InvalidBundle(format!(
-                    "Cedar validation failed for rule `{}` in pack `{}`: {err}",
-                    rule.id, pack.id
-                ))
-            })?;
-        }
-    }
-    Ok(())
-}
-
-fn run_self_test(device_id: &str, max_sessions: usize) -> Result<(), EngineError> {
+fn run_self_test(
+    device_id: &str,
+    max_sessions: usize,
+    profile: InstallProfile,
+    detect_mode: Mode,
+    infer_bin: Option<PathBuf>,
+) -> Result<(), EngineError> {
     let clock = SystemClock::new();
     let now_wall = clock
         .now_wall()
         .map_err(|e| EngineError::SelfTestFailed(format!("wall clock failed: {e}")))?;
     let now_mono =
         mono_ms_checked(&clock).map_err(|e| EngineError::SelfTestFailed(e.to_string()))?;
-    let mut engine = StatelessEngine::new(device_id.to_string(), max_sessions, now_mono);
+    let mut engine = StatelessEngine::new(
+        device_id.to_owned(),
+        max_sessions,
+        now_mono,
+        now_wall,
+        profile,
+        detect_mode,
+        infer_bin,
+    )?;
     let res = engine
         .evaluate_forward(
             &EngineForwardFrame {
-                request_id: "self-1".to_string(),
-                attempt_id: "att-1".to_string(),
-                agent: "claude-code".to_string(),
+                request_id: "self-1".to_owned(),
+                attempt_id: "att-1".to_owned(),
+                agent: "claude-code".to_owned(),
                 control_point: WireControlPoint::Hook as i32,
                 action_class: WireActionClass::Exec as i32,
-                session_id: "self-session".to_string(),
-                target: "git status".to_string(),
-                summary: "Bash".to_string(),
-                command_line: "git status".to_string(),
+                session_id: "self-session".to_owned(),
+                target: "git status".to_owned(),
+                summary: "Bash".to_owned(),
+                command_line: "git status".to_owned(),
                 received_mono_ms: 1,
                 epoch: 1,
-                tool_name: "Bash".to_string(),
-                device_id: device_id.to_string(),
+                tool_name: "Bash".to_owned(),
+                device_id: device_id.to_owned(),
             },
             now_wall,
         )
         .map_err(|e| EngineError::SelfTestFailed(e.to_string()))?;
-    if res.authored_records.is_empty() {
+    if res.authored_records.is_empty()
+        || !res
+            .authored_records
+            .iter()
+            .any(|r| r.record_type == RECORD_TYPE_COMPILED_DOWN)
+    {
         return Err(EngineError::SelfTestFailed(
-            "expected unsigned authored records from StatelessEngine".to_string(),
+            "expected unsigned authored & compiled_down records from StatelessEngine".to_owned(),
         ));
     }
     Ok(())
 }
 
-fn run_inherited_loop(device_id: &str, max_sessions: usize) -> Result<(), EngineError> {
+fn run_inherited_loop(
+    device_id: &str,
+    max_sessions: usize,
+    profile: InstallProfile,
+    detect_mode: Mode,
+    infer_bin: Option<PathBuf>,
+) -> Result<(), EngineError> {
     let max_frame_bytes =
         embedded_max_frame_bytes().map_err(|err| EngineError::IpcFrame(err.to_string()))?;
     let pipe = inherited_stdio_pipe().map_err(|err| EngineError::IpcFrame(err.to_string()))?;
@@ -318,7 +184,18 @@ fn run_inherited_loop(device_id: &str, max_sessions: usize) -> Result<(), Engine
 
     let clock = SystemClock::new();
     let initial_mono = mono_ms_checked(&clock)?;
-    let mut engine = StatelessEngine::new(device_id.to_string(), max_sessions, initial_mono);
+    let initial_wall = clock
+        .now_wall()
+        .map_err(|e| EngineError::ProtocolError(format!("wall clock failed: {e}")))?;
+    let mut engine = StatelessEngine::new(
+        device_id.to_owned(),
+        max_sessions,
+        initial_mono,
+        initial_wall,
+        profile,
+        detect_mode,
+        infer_bin,
+    )?;
 
     loop {
         let now_mono = mono_ms_checked(&clock)?;
@@ -377,6 +254,33 @@ fn run_inherited_loop(device_id: &str, max_sessions: usize) -> Result<(), Engine
                         .map_err(|err| EngineError::IpcFrame(err.to_string()))?;
                 }
             }
+            Some(WirePayload::LocalRequest(req)) => {
+                engine.last_daemon_hb_mono_ms = mono_ms_checked(&clock)?;
+                let (ok, error_code, message, payload) =
+                    match handle_control_request(&mut engine, &req, now_wall) {
+                        Ok((message, payload)) => (true, String::new(), message, payload),
+                        Err(err) if req.argument == LOCAL_CMD_INTEL_PACKS_SYNC => (
+                            false,
+                            ERROR_CODE_INVALID_BUNDLE.to_owned(),
+                            err.to_string(),
+                            Vec::new(),
+                        ),
+                        Err(err) => return Err(err),
+                    };
+                let reply = WireFrame::with_payload(
+                    frame.stream_id,
+                    0,
+                    WirePayload::LocalResponse(LocalResponseFrame {
+                        request_id: req.request_id,
+                        ok,
+                        error_code,
+                        message,
+                        payload,
+                        health: None,
+                    }),
+                );
+                send_with_credit_grant(&mut chan, reply)?;
+            }
             Some(WirePayload::EngineForward(fwd)) => {
                 engine.last_daemon_hb_mono_ms = mono_ms_checked(&clock)?;
                 let res = engine.evaluate_forward(&fwd, now_wall)?;
@@ -386,15 +290,64 @@ fn run_inherited_loop(device_id: &str, max_sessions: usize) -> Result<(), Engine
             }
             Some(_) => {
                 return Err(EngineError::ProtocolError(
-                    "unsupported payload on engine provider channel".to_string(),
+                    "unsupported payload on engine provider channel".to_owned(),
                 ));
             }
             None => {
                 let _ = (IPC_FRAME_HEADER_LEN, IpcFrameError::EmptyPayload);
-                return Err(EngineError::ProtocolError("empty wire payload".to_string()));
+                return Err(EngineError::ProtocolError("empty wire payload".to_owned()));
             }
         }
     }
+}
+
+fn handle_control_request(
+    engine: &mut StatelessEngine,
+    req: &LocalRequestFrame,
+    now_wall: jiff::Timestamp,
+) -> Result<(String, Vec<u8>), EngineError> {
+    match req.argument.as_str() {
+        LOCAL_CMD_SNAPSHOT_SYNC => {
+            let env: SnapshotRestoreEnvelope =
+                serde_json::from_slice(&req.payload).map_err(|e| {
+                    EngineError::InvalidBundle(format!("decode control snapshot_sync: {e}"))
+                })?;
+            Ok((engine.sync_snapshot(env, now_wall)?.to_owned(), Vec::new()))
+        }
+        LOCAL_CMD_SNAPSHOT_EXPORT => {
+            let bytes = engine.export_persisted_snapshot_json()?;
+            Ok(("exported".to_owned(), bytes))
+        }
+        LOCAL_CMD_TRUST_KEYS_SYNC => {
+            let env: TrustKeysSyncEnvelope = serde_json::from_slice(&req.payload).map_err(|e| {
+                EngineError::InvalidBundle(format!("decode control trust_keys_sync: {e}"))
+            })?;
+            Ok((engine.sync_trust_keys(env), Vec::new()))
+        }
+        LOCAL_CMD_INTEL_PACKS_SYNC => sync_intel_packs(engine, &req.payload),
+        other => Err(EngineError::ProtocolError(format!(
+            "unsupported engine control request `{other}`"
+        ))),
+    }
+}
+
+fn sync_intel_packs(
+    engine: &mut StatelessEngine,
+    payload: &[u8],
+) -> Result<(String, Vec<u8>), EngineError> {
+    let env: IntelPacksSyncEnvelope = serde_json::from_slice(payload).map_err(|_| {
+        EngineError::InvalidBundle("intel_packs_sync payload is malformed".to_owned())
+    })?;
+    let report = engine.detector.sync_org_intel(&env.packs);
+    let encoded = serde_json::to_vec(&report).map_err(|_| {
+        EngineError::InvalidBundle("intel_packs_sync report could not be encoded".to_owned())
+    })?;
+    let message = format!(
+        "Loaded {} organisation intel pack(s), refused {}.",
+        report.loaded,
+        report.refused.len()
+    );
+    Ok((message, encoded))
 }
 
 fn send_with_credit_grant<S: grdr_wire::peer_auth::FrameStream>(
@@ -407,103 +360,6 @@ fn send_with_credit_grant<S: grdr_wire::peer_auth::FrameStream>(
     }
     chan.send_frame(frame)
         .map_err(|err| EngineError::IpcFrame(err.to_string()))
-}
-
-fn encode_authored_records(
-    attempt: &ActionAttempt,
-    unsigned_receipt: &DecisionReceipt,
-) -> Result<Vec<EngineAuthoredRecord>, EngineError> {
-    let receipt_json = serde_json::to_vec(unsigned_receipt)
-        .map_err(|err| EngineError::ProtocolError(format!("serialize unsigned receipt: {err}")))?;
-    let attempt_json = serde_json::to_vec(attempt)
-        .map_err(|err| EngineError::ProtocolError(format!("serialize attempt: {err}")))?;
-    Ok(vec![
-        EngineAuthoredRecord {
-            lane: "decision".to_string(),
-            record_type: "unsigned_receipt".to_string(),
-            session_id: attempt.session_id.clone(),
-            payload: receipt_json,
-        },
-        EngineAuthoredRecord {
-            lane: "spine".to_string(),
-            record_type: "action_attempt".to_string(),
-            session_id: attempt.session_id.clone(),
-            payload: attempt_json,
-        },
-    ])
-}
-
-fn build_attempt(
-    fwd: &EngineForwardFrame,
-    default_device_id: &str,
-    now: Timestamp,
-) -> Result<ActionAttempt, EngineError> {
-    let action_class = decode_action_class(fwd.action_class)?;
-    let control_point = decode_control_point(fwd.control_point)?;
-    let resolved_target = if matches!(action_class, ActionClass::Exec | ActionClass::Elevate)
-        && !fwd.command_line.trim().is_empty()
-    {
-        fwd.command_line.clone()
-    } else if !fwd.target.trim().is_empty() {
-        fwd.target.clone()
-    } else if !fwd.command_line.trim().is_empty() {
-        fwd.command_line.clone()
-    } else {
-        fwd.summary.clone()
-    };
-    let summary = if !fwd.summary.trim().is_empty() {
-        fwd.summary.clone()
-    } else if !fwd.tool_name.trim().is_empty() {
-        fwd.tool_name.clone()
-    } else {
-        resolved_target.clone()
-    };
-    let device_id = if fwd.device_id.trim().is_empty() {
-        default_device_id.to_string()
-    } else {
-        fwd.device_id.clone()
-    };
-    Ok(ActionAttempt {
-        id: if fwd.attempt_id.is_empty() {
-            fwd.request_id.clone()
-        } else {
-            fwd.attempt_id.clone()
-        },
-        session_id: if fwd.session_id.is_empty() {
-            "default".to_string()
-        } else {
-            fwd.session_id.clone()
-        },
-        device_id,
-        device_name: "localhost".to_string(),
-        agent_name: fwd.agent.clone(),
-        action_class,
-        control_point,
-        target: resolved_target,
-        summary,
-        timestamp: now,
-        ..ActionAttempt::default()
-    })
-}
-
-fn decode_action_class(raw: i32) -> Result<ActionClass, EngineError> {
-    WireActionClass::from_wire_i32(raw)
-        .and_then(WireActionClass::to_model)
-        .ok_or_else(|| EngineError::ProtocolError(format!("invalid WireActionClass {raw}")))
-}
-
-fn decode_control_point(raw: i32) -> Result<ControlPoint, EngineError> {
-    WireControlPoint::from_wire_i32(raw)
-        .and_then(WireControlPoint::to_model)
-        .ok_or_else(|| EngineError::ProtocolError(format!("invalid WireControlPoint {raw}")))
-}
-
-const fn map_verdict_to_wire(verdict: Verdict) -> WireVerdict {
-    match verdict {
-        Verdict::Allow => WireVerdict::Allow,
-        Verdict::Modify | Verdict::StepUp | Verdict::Defer => WireVerdict::Ask,
-        Verdict::Deny => WireVerdict::Block,
-    }
 }
 
 fn mono_ms_checked(clock: &SystemClock) -> Result<u64, EngineError> {

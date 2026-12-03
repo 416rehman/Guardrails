@@ -6,6 +6,7 @@
 mod compaction;
 mod crypto;
 mod erasure;
+mod fence;
 mod flush;
 mod fuse_filter;
 mod manifest_verify;
@@ -14,12 +15,20 @@ mod parquet_modular;
 mod parquet_schema;
 mod query;
 mod query_eval;
+mod rebuild;
 mod retention;
 mod schema;
+mod segment_bounds;
+mod segment_catalogue;
+mod segment_split;
 mod store;
 mod thrift_compact;
 
+pub use rebuild::LakeRebuildResult;
 pub use store::LakeStore;
+
+#[cfg(test)]
+mod segment_tests;
 
 #[cfg(test)]
 mod tests {
@@ -448,7 +457,8 @@ mod tests {
         assert_eq!(&par1[..4], b"PAR1");
         assert_eq!(&par1[par1.len() - 4..], b"PAR1");
 
-        let meta = parquet_codec::decode_par1_footer(&par1).unwrap();
+        let bounds = segment_bounds::SegmentBounds::from_embedded_limits().unwrap();
+        let meta = parquet_codec::decode_par1_footer(&par1, &bounds).unwrap();
         assert_eq!(meta.num_rows, 2);
         assert_eq!(meta.columns.len(), parquet_codec::LAKE_COLUMNS.len());
         assert_eq!(
@@ -474,11 +484,14 @@ mod tests {
         )
         .unwrap();
         let opened = parquet_modular::open_modular_parquet(
-            &org,
-            RetentionClass::Content,
-            "2023-11-14",
-            rel_key,
-            &day_dek,
+            &parquet_modular::ParquetSliceDecryptCtx {
+                org_id: &org,
+                class: RetentionClass::Content,
+                day: "2023-11-14",
+                rel_key,
+                day_dek: &day_dek,
+                bounds: &bounds,
+            },
             &sealed,
             None,
         )
@@ -490,6 +503,8 @@ mod tests {
     fn lake_thrift_dos_bool_list_varint_overflow_pare_bounds_and_fuse_filter() {
         use grdr_ports::{CODE_LAKE_IO, RetentionClass};
 
+        let bounds = segment_bounds::SegmentBounds::from_embedded_limits().unwrap();
+
         // 11-byte Thrift bool-list DoS payload claiming massive list len over zero-byte booleans.
         let mut r_bool = thrift_compact::CompactReader::new(&[
             0x19, 0xF1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0x00,
@@ -498,16 +513,22 @@ mod tests {
         assert_eq!(err_skip.code, CODE_LAKE_IO);
 
         // Standalone bool list with 2^64-1 elements must fail in O(1) against remaining_bytes().
-        let err_meta = parquet_schema::decode_file_metadata(&[
-            0x19, 0xF1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0x00,
-        ])
+        let err_meta = parquet_schema::decode_file_metadata(
+            &[
+                0x19, 0xF1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0x00,
+            ],
+            &bounds,
+        )
         .unwrap_err();
         assert_eq!(err_meta.code, CODE_LAKE_IO);
 
         // 10th byte > 1 overflows u64 varint cleanly.
-        let err_varint = parquet_schema::decode_file_metadata(&[
-            0x36, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02, 0x00,
-        ])
+        let err_varint = parquet_schema::decode_file_metadata(
+            &[
+                0x36, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02, 0x00,
+            ],
+            &bounds,
+        )
         .unwrap_err();
         assert_eq!(err_varint.code, CODE_LAKE_IO);
 
@@ -517,7 +538,7 @@ mod tests {
         w_huge_rows.write_i64_field(3, 2_000_000_000);
         w_huge_rows.end_struct();
         assert_eq!(
-            parquet_schema::decode_file_metadata(&w_huge_rows.into_bytes())
+            parquet_schema::decode_file_metadata(&w_huge_rows.into_bytes(), &bounds)
                 .unwrap_err()
                 .code,
             CODE_LAKE_IO
@@ -564,6 +585,7 @@ mod tests {
                 day: "2023-11-14",
                 rel_key: "class=content/day=2023-11-14/bad.parquet",
                 day_dek: &dek,
+                bounds: &bounds,
             },
             None,
         )

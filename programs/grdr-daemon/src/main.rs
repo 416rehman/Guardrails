@@ -3,22 +3,41 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 //! Privileged Guardrails ADR daemon (`grdr-daemon`): OS peer-authenticated IPC listeners,
-//! inherited child supervision (`grdr-engine`/`grdr-uplink`/`grdr-updater`), key/spool/recorder
-//! ownership, and signed binary floor cache (`docs/design/11`). Zero HTTP/TCP listeners.
+//! inherited child supervision (`grdr-engine`/`grdr-uplink`/`grdr-updater`/`grdr-proxy`),
+//! live OS sensor telemetry, snapshot sync, and signed binary floor cache (`docs/design/11`).
 
+mod brand;
+mod catalogue_guard;
 mod child_loop;
 mod dir_guard;
+mod engine_snapshot;
 mod floor_compiler;
 mod grant_ops;
+mod intel_packs;
 mod ipc_server;
 mod ladder_codec;
 mod local_dispatch;
+#[cfg(target_os = "linux")]
+mod node_fronts;
+#[cfg(target_os = "linux")]
+mod node_sensor;
+#[cfg(target_os = "linux")]
+mod node_settings;
 mod peer_transport;
+mod pinned_keys;
 mod receipt_audit;
+mod rule_ops;
+mod runtime_loops;
 mod self_test;
+mod sensor_health;
+mod sensor_loop;
 mod state;
+mod state_health;
+mod status_projection;
 mod supervisor;
+mod types;
 mod uplink;
+mod uplink_config;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -37,13 +56,20 @@ use grdr_wire::messages::EndpointServiceKind;
 use grdr_wire::peer_auth::Profile;
 use thiserror::Error;
 
+use crate::brand::brand_identity;
 use crate::child_loop::{
-    build_updater_args, build_uplink_args, collect_pinned_keys, kill_slot, supervise_children,
+    build_engine_args, build_updater_args, build_uplink_args, kill_slot, supervise_children,
 };
+use crate::engine_snapshot::initialize_engine_child;
 use crate::ipc_server::{ListenerConfig, bind_endpoint, serve_bound_until};
+use crate::runtime_loops::{
+    ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence, discover_trusted_sibling,
+};
 use crate::self_test::{run_ephemeral_self_test, run_readonly_self_test};
-use crate::state::{DaemonState, now_wall};
+use crate::sensor_loop::{PlatformSensor, poll_and_dispatch_sensors};
+use crate::state::{DaemonState, FleetEnrollment, now_wall};
 use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild};
+use crate::uplink_config::{provision_uplink_child_auth, resolve_effective_uplink_settings};
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(crate) enum DaemonError {
@@ -64,6 +90,7 @@ enum CliProfile {
     name = "grdr-daemon",
     about = "Guardrails ADR privileged endpoint daemon"
 )]
+// grdr:allow-s4 independent CLI boolean flags parsed by clap
 struct Args {
     #[arg(long, value_enum, default_value = "user")]
     profile: CliProfile,
@@ -82,13 +109,21 @@ struct Args {
     #[arg(long)]
     updater_bin: Option<PathBuf>,
     #[arg(long)]
+    proxy_bin: Option<PathBuf>,
+    #[arg(long)]
+    infer_bin: Option<PathBuf>,
+    #[arg(long)]
     server: Option<String>,
+    #[arg(long)]
+    service: bool,
     #[arg(long)]
     isolated: bool,
     #[arg(long)]
     deployment_id: Option<String>,
     #[arg(long)]
     pinned_key: Vec<String>,
+    #[arg(long = "spki-pin")]
+    spki_pin: Vec<String>,
     #[arg(long)]
     self_test: bool,
 }
@@ -130,9 +165,26 @@ fn run_self_test(args: &Args) -> Result<(), DaemonError> {
     run_ephemeral_self_test(args.state_dir.as_deref())
 }
 
+fn has_protected_override(args: &Args) -> bool {
+    args.decide_endpoint.is_some()
+        || args.local_endpoint.is_some()
+        || args.engine_bin.is_some()
+        || args.uplink_bin.is_some()
+        || args.updater_bin.is_some()
+        || args.proxy_bin.is_some()
+        || args.infer_bin.is_some()
+        || args.server.is_some()
+}
+
 fn run_daemon(args: &Args) -> Result<(), DaemonError> {
+    let brand = brand_identity().map_err(DaemonError::InitFailed)?;
     install_signal_handlers().map_err(|e| DaemonError::InitFailed(e.to_string()))?;
-    if let Err(err) = register_scm_handler("Guardrails") {
+    let scm_name = if args.service || args.profile == CliProfile::Protected {
+        brand.windows_daemon_service
+    } else {
+        brand.short_name
+    };
+    if let Err(err) = register_scm_handler(scm_name) {
         tracing::debug!(error = %err, "SCM handler registration skipped");
     }
     if let Err(err) = report_scm_state(ScmState::StartPending, 0) {
@@ -143,40 +195,90 @@ fn run_daemon(args: &Args) -> Result<(), DaemonError> {
         CliProfile::Protected => (InstallProfile::Protected, Profile::Protected),
         CliProfile::User => (InstallProfile::User, Profile::User),
     };
-    if profile == Profile::Protected
-        && (args.decide_endpoint.is_some()
-            || args.local_endpoint.is_some()
-            || args.data_dir.is_some()
-            || args.state_dir.is_some()
-            || args.engine_bin.is_some()
-            || args.uplink_bin.is_some()
-            || args.updater_bin.is_some()
-            || args.server.is_some())
-    {
+    if profile == Profile::Protected && has_protected_override(args) {
         return Err(DaemonError::InitFailed(
-            "Protected profile prohibits CLI directory, binary, server, or endpoint overrides"
-                .to_string(),
+            "Protected profile prohibits CLI binary, server, or endpoint overrides".to_string(),
         ));
     }
+    let cli_pinned_keys =
+        pinned_keys::parse_cli_pinned_keys(&args.pinned_key).map_err(DaemonError::InitFailed)?;
 
     let data_dir = args
         .data_dir
         .clone()
-        .unwrap_or_else(|| default_data_dir(profile));
+        .unwrap_or_else(|| default_data_dir(profile, &brand));
     let state_dir = args
         .state_dir
         .clone()
         .unwrap_or_else(|| data_dir.join("state"));
     let state = DaemonState::initialize(data_dir.clone(), state_dir.clone(), install_profile)
         .map_err(DaemonError::InitFailed)?;
+    let uplink_settings = resolve_effective_uplink_settings(
+        &data_dir,
+        profile,
+        args.server.as_deref(),
+        args.deployment_id.as_deref(),
+        &args.spki_pin,
+        &cli_pinned_keys,
+    )
+    .map_err(DaemonError::InitFailed)?;
+    pinned_keys::pin_at_start(
+        &state,
+        &cli_pinned_keys,
+        uplink_settings.server_url.is_some(),
+    )
+    .map_err(DaemonError::InitFailed)?;
+    let uplink_pins =
+        uplink_config::paired_pinned_keys(&state, uplink_settings.deployment_id.is_some());
+    {
+        let mut guard = state
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::InitFailed("daemon state lock poisoned".to_string()))?;
+        guard.fleet = if uplink_settings.server_url.is_some() {
+            FleetEnrollment::Enrolled
+        } else {
+            FleetEnrollment::Unenrolled
+        };
+    }
     let is_protected = profile == Profile::Protected;
     let device_id = state.device_id();
+    let hostname = state
+        .inner
+        .lock()
+        .map_or_else(|_| brand.short_name.to_owned(), |g| g.hostname.clone());
 
-    if let Some(ref engine_path) = args.engine_bin {
+    let infer_bin = args.infer_bin.clone().or_else(|| {
+        is_protected
+            .then(|| discover_trusted_sibling("grdr-infer", is_protected))
+            .flatten()
+    });
+    let engine_bin = args.engine_bin.clone().or_else(|| {
+        is_protected
+            .then(|| discover_trusted_sibling("grdr-engine", is_protected))
+            .flatten()
+    });
+    let uplink_bin = args.uplink_bin.clone().or_else(|| {
+        is_protected
+            .then(|| discover_trusted_sibling("grdr-uplink", is_protected))
+            .flatten()
+    });
+    let updater_bin = args.updater_bin.clone().or_else(|| {
+        is_protected
+            .then(|| discover_trusted_sibling("grdr-updater", is_protected))
+            .flatten()
+    });
+    let proxy_bin = args.proxy_bin.clone().or_else(|| {
+        is_protected
+            .then(|| discover_trusted_sibling("grdr-proxy", is_protected))
+            .flatten()
+    });
+
+    if let Some(ref engine_path) = engine_bin {
         let spec = RestartSpec {
             role: ChildRole::Engine,
             bin_path: engine_path.clone(),
-            extra_args: vec!["--device-id".to_string(), device_id.clone()],
+            extra_args: build_engine_args(&device_id, infer_bin.as_deref(), is_protected),
             work_dir: state_dir.join("engine-work"),
             ladder_path: data_dir.join("engine-ladder.bin"),
             protected_profile: is_protected,
@@ -184,10 +286,7 @@ fn run_daemon(args: &Args) -> Result<(), DaemonError> {
         let mut child = SupervisedChild::spawn(&spec, now_wall())
             .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
         let partial = child.sandbox_partial_reason.clone();
-        let bundle = state.current_bundle().map_err(DaemonError::InitFailed)?;
-        child
-            .send_bundle(bundle)
-            .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
+        initialize_engine_child(&mut child, &state).map_err(DaemonError::InitFailed)?;
         if let Ok(mut guard) = state.inner.lock() {
             guard.sandbox_partial_reason = partial;
         }
@@ -198,15 +297,15 @@ fn run_daemon(args: &Args) -> Result<(), DaemonError> {
         }
     }
 
-    if let Some(ref uplink_path) = args.uplink_bin {
-        let pinned_keys = collect_pinned_keys(&state, &args.pinned_key);
+    if let Some(ref uplink_path) = uplink_bin {
         let uplink_args = build_uplink_args(
             &state_dir,
             &device_id,
-            args.server.as_deref(),
+            uplink_settings.server_url.as_deref(),
             args.isolated,
-            args.deployment_id.as_deref(),
-            &pinned_keys,
+            uplink_settings.deployment_id.as_deref(),
+            &uplink_pins,
+            &uplink_settings.spki_pins,
         );
         let spec = RestartSpec {
             role: ChildRole::Uplink,
@@ -216,7 +315,9 @@ fn run_daemon(args: &Args) -> Result<(), DaemonError> {
             ladder_path: data_dir.join("uplink-ladder.bin"),
             protected_profile: is_protected,
         };
-        let child = SupervisedChild::spawn(&spec, now_wall())
+        let mut child = SupervisedChild::spawn(&spec, now_wall())
+            .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
+        provision_uplink_child_auth(&mut child, uplink_settings.auth_envelope.as_ref())
             .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
         if let Ok(mut slot) = state.uplink_child.lock() {
             slot.spec = Some(spec);
@@ -225,7 +326,7 @@ fn run_daemon(args: &Args) -> Result<(), DaemonError> {
         }
     }
 
-    if let Some(ref updater_path) = args.updater_bin {
+    if let Some(ref updater_path) = updater_bin {
         let spec = RestartSpec {
             role: ChildRole::Updater,
             bin_path: updater_path.clone(),
@@ -243,7 +344,18 @@ fn run_daemon(args: &Args) -> Result<(), DaemonError> {
         }
     }
 
-    // Bind endpoints once child pipelines are live and immediately enter accept threads before READY=1.
+    let mut proxy_slot = ProxyProcessSlot::empty();
+    if let Some(proxy_path) = proxy_bin {
+        proxy_slot.spec = Some(ProxyRestartSpec {
+            bin_path: proxy_path,
+            protected_profile: is_protected,
+            decide_endpoint: args.decide_endpoint.clone(),
+            local_endpoint: args.local_endpoint.clone(),
+            state_dir: state_dir.clone(),
+        });
+        proxy_slot.start_or_supervise(now_wall().as_second());
+    }
+
     let decide_bound = bind_endpoint(&ListenerConfig {
         service: EndpointServiceKind::Decide,
         profile,
@@ -272,6 +384,8 @@ fn run_daemon(args: &Args) -> Result<(), DaemonError> {
     }
 
     let clock = SystemClock::new();
+    let mut sensor = PlatformSensor::initialize(&device_id, &hostname, &state);
+    let mut scheduler = SchedulerCadence::new(&device_id);
     let mut hb_seq = 1u64;
     let mut loop_err: Option<DaemonError> = None;
     while !shutdown_requested() && !stop.load(Ordering::SeqCst) {
@@ -294,6 +408,15 @@ fn run_daemon(args: &Args) -> Result<(), DaemonError> {
             }
         }
         supervise_children(&state, &clock, hb_seq);
+        proxy_slot.start_or_supervise(now_wall().as_second());
+        poll_and_dispatch_sensors(&state, &mut sensor);
+        scheduler.tick(hb_seq, &state, &state_dir);
+        if scheduler.handover_requested {
+            if let Err(err) = notify_systemd_msg("STOPPING=1\n") {
+                tracing::warn!(error = %err, "systemd STOPPING notify failed");
+            }
+            break;
+        }
         hb_seq = hb_seq.saturating_add(1);
         std::thread::sleep(Duration::from_secs(1));
     }
@@ -302,6 +425,7 @@ fn run_daemon(args: &Args) -> Result<(), DaemonError> {
     if let Err(err) = report_scm_state(ScmState::StopPending, 0) {
         tracing::debug!(error = %err, "SCM stop-pending report skipped");
     }
+    proxy_slot.kill_and_wait();
     kill_slot(&state.engine);
     kill_slot(&state.uplink_child);
     kill_slot(&state.updater_child);
@@ -332,7 +456,7 @@ fn notify_systemd_msg(msg: &str) -> Result<(), DaemonError> {
     Ok(())
 }
 
-fn default_data_dir(profile: Profile) -> PathBuf {
+fn default_data_dir(profile: Profile, brand: &crate::brand::BrandIdentity) -> PathBuf {
     if profile != Profile::Protected
         && let Ok(d) = std::env::var("GRDR_STATE_DIR")
         && !d.trim().is_empty()
@@ -345,15 +469,23 @@ fn default_data_dir(profile: Profile) -> PathBuf {
             && let Ok(local) = std::env::var("LOCALAPPDATA")
             && !local.trim().is_empty()
         {
-            return PathBuf::from(local).join("Guardrails").join("data");
+            return PathBuf::from(local)
+                .join(brand.windows_data_dir)
+                .join("data");
         }
         if profile != Profile::Protected
             && let Ok(program_data) = std::env::var("ProgramData")
             && !program_data.trim().is_empty()
         {
-            return PathBuf::from(program_data).join("Guardrails").join("data");
+            return PathBuf::from(program_data)
+                .join(brand.windows_data_dir)
+                .join("data");
         }
-        PathBuf::from(r"C:\ProgramData\Guardrails\data")
+        if profile == Profile::Protected {
+            PathBuf::from(format!(r"C:\ProgramData\{}", brand.windows_data_dir))
+        } else {
+            PathBuf::from(format!(r"C:\ProgramData\{}\data", brand.windows_data_dir))
+        }
     }
     #[cfg(not(windows))]
     {
@@ -361,8 +493,84 @@ fn default_data_dir(profile: Profile) -> PathBuf {
             && let Ok(home) = std::env::var("HOME")
             && !home.trim().is_empty()
         {
-            return PathBuf::from(home).join(".local/state/guardrails/data");
+            return PathBuf::from(home)
+                .join(".local/state")
+                .join(brand.namespace)
+                .join("data");
         }
-        PathBuf::from("/var/lib/guardrails")
+        if cfg!(target_os = "macos") {
+            PathBuf::from(format!("/Library/Application Support/{}", brand.namespace))
+        } else {
+            PathBuf::from(format!("/var/lib/{}", brand.namespace))
+        }
+    }
+}
+
+#[cfg(test)]
+mod chart_tests {
+    use super::*;
+
+    const NODE_SENSOR_DAEMONSET: &str =
+        include_str!("../../../deploy/helm/grdr-node-sensor/templates/daemonset.yaml");
+
+    const RELEASE_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+    /// One arg line of the chart as it renders with a kernel object configured: a `printf`
+    /// template gets the release key for its `%s`, any other line is its literal text.
+    fn rendered(line: &str) -> String {
+        let arg = line.trim_start_matches("- ").trim();
+        match arg
+            .strip_prefix("{{ printf \"")
+            .and_then(|template| template.split_once('"'))
+        {
+            Some((format, _)) => format.replace("%s", RELEASE_KEY),
+            None => arg.trim_matches('"').to_string(),
+        }
+    }
+
+    /// The `args:` entries of the node sensor container as the chart renders them with a kernel
+    /// object set. The `if` and `end` lines of the template are dropped and the conditional args
+    /// stay, so the test reads the `--pinned-key` the real daemon gets.
+    fn chart_args() -> Vec<String> {
+        NODE_SENSOR_DAEMONSET
+            .lines()
+            .skip_while(|line| line.trim() != "args:")
+            .skip(1)
+            .map(str::trim)
+            .take_while(|line| line.starts_with("- ") || line.starts_with("{{-"))
+            .filter(|line| line.starts_with("- "))
+            .map(rendered)
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_chart_pins_the_kernel_object_key_for_that_purpose_alone() {
+        let mut argv = vec!["grdr-daemon".to_string()];
+        argv.extend(chart_args());
+        let parsed = Args::try_parse_from(&argv).expect("the chart args parse");
+        let keys = pinned_keys::parse_cli_pinned_keys(&parsed.pinned_key)
+            .expect("the chart's --pinned-key parses");
+        assert_eq!(keys.len(), 1, "{argv:?}");
+        assert_eq!(keys[0].key_id, node_settings::KERNEL_OBJECT_KEY_ID);
+        assert_eq!(keys[0].public_key_b64, RELEASE_KEY);
+        assert_eq!(keys[0].purposes, [grdr_model::KeyPurpose::KernelObject]);
+    }
+
+    #[test]
+    fn the_node_sensor_chart_args_start_the_daemon_in_the_protected_profile() {
+        let mut argv = vec!["grdr-daemon".to_string()];
+        argv.extend(chart_args());
+        let parsed = Args::try_parse_from(&argv).expect("the chart args parse");
+        assert_eq!(parsed.profile, CliProfile::Protected);
+        assert!(
+            !has_protected_override(&parsed),
+            "the protected profile refuses overrides, so the chart must not pass any: {argv:?}"
+        );
+    }
+
+    #[test]
+    fn the_chart_mounts_the_state_directory_the_protected_profile_uses() {
+        assert!(NODE_SENSOR_DAEMONSET.contains("mountPath: /var/lib/guardrails"));
     }
 }

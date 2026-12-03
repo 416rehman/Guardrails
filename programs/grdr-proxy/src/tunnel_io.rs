@@ -6,16 +6,20 @@
 use std::net::{Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
+use grdr_os_clock::{Clock, SystemClock};
+use grdr_wire::peer_auth::Profile;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
-use crate::egress::{resolve_and_vet_chained_proxy, resolve_and_vet_target};
+use crate::cred_inject::resolve_tcp_loopback_provenance;
+use crate::egress::{resolve_and_vet_chained_proxy_guarded, resolve_and_vet_target};
 use crate::router::ProxyGatewayState;
+use crate::tls_ca::PINNING_COVERAGE_GAP_RULE;
 use crate::tls_hello::{expected_tls_record_total_len, peek_tls_client_hello};
 use crate::tls_policy::{
-    CallerClass, EchPolicy, LocalCaTrust, MitmDenyReason, MitmRoutingDecision, PinningHealth,
-    SelectiveMitmInput, SwgOverrideMode, evaluate_selective_mitm_policy,
+    LocalCaTrust, MitmDenyReason, MitmRoutingDecision, PinningHealth, SelectiveMitmInput,
+    SessionContainer, SwgOverrideMode, evaluate_selective_mitm_policy,
 };
 use crate::tunnel::UpstreamProxyConfig;
 use crate::{ProxyDecisionClient, ProxyError};
@@ -24,7 +28,7 @@ pub const MAX_CONNECT_LINE_BYTES: usize = 4_096;
 pub const MAX_CONNECT_HEADERS: usize = 64;
 pub const MAX_CHAIN_RESPONSE_HEAD_BYTES: usize = 8_192;
 pub const TUNNEL_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-const TLS_PEEK_CAP_BYTES: usize = 16_384;
+const TLS_PEEK_CAP_BYTES: usize = 16_389;
 
 pub async fn read_bounded_crlf_line(
     stream: &mut TcpStream,
@@ -107,7 +111,10 @@ pub async fn connect_via_chain<C: ProxyDecisionClient + 'static>(
         ));
     }
     if let Some(proxy) = chain {
-        let vetted = resolve_and_vet_chained_proxy(&proxy.host, proxy.port).await?;
+        let own_ports = state.own_loopback_ports();
+        proxy.reject_self_ports(&own_ports)?;
+        let vetted =
+            resolve_and_vet_chained_proxy_guarded(&proxy.host, proxy.port, &own_ports).await?;
         let mut upstream = connect_pinned(&vetted.pinned_addrs).await?;
         let authority = format_authority(target_host, target_port);
         let req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n");
@@ -250,6 +257,7 @@ pub async fn peek_and_verify_initial_tls<C: ProxyDecisionClient + 'static>(
     connect_host: &str,
     connect_port: u16,
     session_id: &str,
+    caller_program: &str,
     state: &ProxyGatewayState<C>,
 ) -> Result<Option<MitmRoutingDecision>, ProxyError> {
     let mut watch_rx = state.cut_watch.subscribe();
@@ -260,8 +268,7 @@ pub async fn peek_and_verify_initial_tls<C: ProxyDecisionClient + 'static>(
 
     loop {
         if state.is_globally_killed() || state.registry.lock().await.is_session_cut(session_id) {
-            let _ = client.shutdown().await;
-            let _ = upstream.shutdown().await;
+            shutdown_pair_best_effort(client, upstream).await;
             return Err(ProxyError::SessionEgressCut(session_id.to_owned()));
         }
         let rem = deadline
@@ -275,8 +282,7 @@ pub async fn peek_and_verify_initial_tls<C: ProxyDecisionClient + 'static>(
                     || state.is_globally_killed()
                     || state.registry.lock().await.is_session_cut(session_id)
                 {
-                    let _ = client.shutdown().await;
-                    let _ = upstream.shutdown().await;
+                    shutdown_pair_best_effort(client, upstream).await;
                     return Err(ProxyError::SessionEgressCut(session_id.to_owned()));
                 }
                 continue;
@@ -289,10 +295,12 @@ pub async fn peek_and_verify_initial_tls<C: ProxyDecisionClient + 'static>(
             }
         };
 
+        let ech_policy = state.swg_manifest.ech_policy_for_profile(state.profile);
+        let caller_class = state.swg_manifest.classify_caller_program(caller_program);
+
         if n == 0 || peek_buf.first().copied() != Some(0x16) {
             if connect_port == 443 || connect_port == 8443 {
-                let _ = client.shutdown().await;
-                let _ = upstream.shutdown().await;
+                shutdown_pair_best_effort(client, upstream).await;
                 return Err(ProxyError::Sr39Rejected(format!(
                     "GRDR-PROXY-0008: unencrypted non-TLS traffic forbidden on port {connect_port}"
                 )));
@@ -301,19 +309,19 @@ pub async fn peek_and_verify_initial_tls<C: ProxyDecisionClient + 'static>(
             let non_tls_decision = evaluate_selective_mitm_policy(
                 &SelectiveMitmInput {
                     connect_host: connect_host.to_owned(),
-                    caller_class: CallerClass::ManagedAgent,
+                    caller_class,
                     local_ca_trust: LocalCaTrust::Trusted,
                     pinning_health: PinningHealth::Healthy,
-                    ech_policy: EchPolicy::PassthroughOnEch,
+                    ech_policy,
                     swg_override: SwgOverrideMode::RespectStandDown,
+                    session_container: SessionContainer::Present,
                     swg,
                     client_hello: None,
                 },
                 &state.swg_manifest,
             );
             if let MitmRoutingDecision::Deny(_, msg) = non_tls_decision {
-                let _ = client.shutdown().await;
-                let _ = upstream.shutdown().await;
+                shutdown_pair_best_effort(client, upstream).await;
                 return Err(ProxyError::PolicyDenied(msg));
             }
             return Ok(None);
@@ -332,14 +340,49 @@ pub async fn peek_and_verify_initial_tls<C: ProxyDecisionClient + 'static>(
             return Ok(None);
         };
         let swg = state.swg_detection.lock().await.clone();
+        let has_mitm_ca = state.mitm_ca.lock().await.is_some();
+        let ca_trust = if state.profile == Profile::Protected && has_mitm_ca {
+            LocalCaTrust::Trusted
+        } else {
+            LocalCaTrust::Untrusted
+        };
+        let now_s = SystemClock::new().now_wall().map_or(0, |t| t.as_second());
+        let peer = resolve_tcp_loopback_provenance(client).process();
+        let pinning_health =
+            if state
+                .pinning_cache
+                .is_degraded(connect_host, caller_program, peer, now_s)
+            {
+                state.controls.lock().await.record_finding(
+                PINNING_COVERAGE_GAP_RULE,
+                session_id,
+                "TLS inspection skipped: client previously refused the interception certificate",
+                connect_host,
+            );
+                PinningHealth::FailureRecorded
+            } else {
+                PinningHealth::Healthy
+            };
+        let session_container = if state
+            .registry
+            .lock()
+            .await
+            .session(session_id)
+            .is_some_and(|reg| reg.has_session_container)
+        {
+            SessionContainer::Present
+        } else {
+            SessionContainer::Absent
+        };
         let decision = evaluate_selective_mitm_policy(
             &SelectiveMitmInput {
                 connect_host: connect_host.to_owned(),
-                caller_class: CallerClass::ManagedAgent,
-                local_ca_trust: LocalCaTrust::Trusted,
-                pinning_health: PinningHealth::Healthy,
-                ech_policy: EchPolicy::PassthroughOnEch,
+                caller_class,
+                local_ca_trust: ca_trust,
+                pinning_health,
+                ech_policy,
                 swg_override: SwgOverrideMode::RespectStandDown,
+                session_container,
                 swg,
                 client_hello: Some(hello),
             },
@@ -347,16 +390,14 @@ pub async fn peek_and_verify_initial_tls<C: ProxyDecisionClient + 'static>(
         );
         match &decision {
             MitmRoutingDecision::Deny(MitmDenyReason::SniMismatch, msg) => {
-                let _ = client.shutdown().await;
-                let _ = upstream.shutdown().await;
+                shutdown_pair_best_effort(client, upstream).await;
                 return Err(ProxyError::SniMismatch(msg.clone()));
             }
             MitmRoutingDecision::Deny(
                 MitmDenyReason::EchBlocked | MitmDenyReason::NonTlsTrafficRequired,
                 msg,
             ) => {
-                let _ = client.shutdown().await;
-                let _ = upstream.shutdown().await;
+                shutdown_pair_best_effort(client, upstream).await;
                 return Err(ProxyError::PolicyDenied(msg.clone()));
             }
             MitmRoutingDecision::InterceptTls {
@@ -364,18 +405,25 @@ pub async fn peek_and_verify_initial_tls<C: ProxyDecisionClient + 'static>(
                 alpn_protocols,
                 ..
             } => {
-                tracing::warn!(
+                tracing::debug!(
                     session_id,
                     host = connect_host,
                     provider = %provider_family,
                     alpn_count = alpn_protocols.len(),
-                    "blocking raw CONNECT passthrough on InterceptTls-required LLM host"
+                    "evaluated InterceptTls routing decision"
                 );
-                let _ = client.shutdown().await;
-                let _ = upstream.shutdown().await;
                 return Ok(Some(decision));
             }
             MitmRoutingDecision::Passthrough(_) => return Ok(Some(decision)),
         }
+    }
+}
+
+async fn shutdown_pair_best_effort(client: &mut TcpStream, upstream: &mut TcpStream) {
+    if let Err(err) = client.shutdown().await {
+        tracing::debug!(error = %err, "client shutdown error during TLS peek abort");
+    }
+    if let Err(err) = upstream.shutdown().await {
+        tracing::debug!(error = %err, "upstream shutdown error during TLS peek abort");
     }
 }

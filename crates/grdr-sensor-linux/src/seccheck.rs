@@ -16,12 +16,13 @@ use grdr_model::{ActionAttempt, ActionClass, ControlPoint};
 
 use crate::SensorError;
 use crate::cri::CriWorkloadIdentity;
+use crate::fs_safe::verify_non_symlink_dir;
 #[cfg(unix)]
 use crate::fs_safe::{
     current_euid, verify_ancestor_chain_non_symlink, verify_unix_owner_and_mode,
     verify_unix_stream_peer_owner,
 };
-use crate::fs_safe::{embedded_limit_u64, verify_non_symlink_dir};
+use crate::limits::{sensor_limit, sensor_limit_usize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SeccheckLimits {
@@ -78,26 +79,20 @@ pub struct SeccheckSocketServer {
 
 impl SeccheckLimits {
     pub fn from_embedded_limits() -> Self {
-        let max_line_bytes = embedded_limit_u64("endpoint.linux_sensor", "seccheck_line_max_bytes")
-            .and_then(|v| usize::try_from(v).ok())
-            .unwrap_or(32_768)
-            .max(1024);
-        Self { max_line_bytes }
+        Self {
+            max_line_bytes: sensor_limit_usize(|limits| limits.seccheck_line_max_bytes),
+        }
     }
 }
 
 fn seccheck_read_timeout() -> Duration {
-    let ms = embedded_limit_u64("endpoint.ipc", "read_timeout_ms")
-        .unwrap_or(1_500)
-        .clamp(250, 10_000);
-    Duration::from_millis(ms)
+    Duration::from_millis(u64::from(sensor_limit(|limits| {
+        limits.seccheck_read_timeout_ms
+    })))
 }
 
 fn max_exec_id_bytes() -> usize {
-    embedded_limit_u64("endpoint.linux_sensor", "cri_field_max_bytes")
-        .and_then(|v| usize::try_from(v).ok())
-        .unwrap_or(512)
-        .clamp(32, 4096)
+    sensor_limit_usize(|limits| limits.cri_field_max_bytes)
 }
 
 pub fn parse_seccheck_json_line(

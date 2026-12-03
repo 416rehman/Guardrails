@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint, ProvenanceSource, Verdict};
 use grdr_os_clock::{Clock, SystemClock};
+use grdr_wire::peer_auth::Profile;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Semaphore;
 use tokio::time::timeout;
 use url::Url;
 use uuid::Uuid;
@@ -26,7 +26,10 @@ use crate::tunnel_io::{
 use crate::tunnel_socks::handle_socks5;
 use crate::{ProxyDecisionClient, ProxyError};
 
-const MAX_CONCURRENT_TUNNELS: usize = 256;
+const LISTENER_FULL_REPLY: &[u8] =
+    b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Length: 0\r\n\r\n";
+const SESSION_FULL_REPLY: &[u8] =
+    b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\n\r\n";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpstreamProxyConfig {
@@ -107,6 +110,32 @@ impl UpstreamProxyConfig {
         }
         Ok(Some(Self { host, port }))
     }
+
+    pub fn reject_self_ports(&self, own_ports: &[u16]) -> Result<(), ProxyError> {
+        let trimmed = self.host.trim().trim_end_matches('.');
+        let unbracketed = trimmed
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(trimmed);
+        let host_lower = unbracketed.to_ascii_lowercase();
+        let is_local_target = host_lower == "localhost"
+            || host_lower
+                .parse::<std::net::IpAddr>()
+                .map(|ip| match ip {
+                    std::net::IpAddr::V6(v6) => v6
+                        .to_ipv4_mapped()
+                        .map_or(std::net::IpAddr::V6(v6), std::net::IpAddr::V4),
+                    v4 => v4,
+                })
+                .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified());
+        if is_local_target && own_ports.contains(&self.port) {
+            return Err(ProxyError::SsrfDenied(format!(
+                "GRDR-PROXY-0004: chained proxy `{}:{}` cannot target this proxy's own listener port",
+                self.host, self.port
+            )));
+        }
+        Ok(())
+    }
 }
 
 pub async fn run_tunnel_listener<C: ProxyDecisionClient + 'static>(
@@ -114,14 +143,16 @@ pub async fn run_tunnel_listener<C: ProxyDecisionClient + 'static>(
     state: Arc<ProxyGatewayState<C>>,
     upstream_chain: Option<UpstreamProxyConfig>,
 ) -> Result<(), ProxyError> {
-    let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_TUNNELS));
     loop {
         let (stream, _) = listener
             .accept()
             .await
             .map_err(|e| ProxyError::Transport(e.to_string()))?;
-        let Ok(permit) = Arc::clone(&sem).acquire_owned().await else {
-            return Err(ProxyError::Transport("tunnel semaphore closed".into()));
+        let Some(permit) = state.tunnels.admit_connection() else {
+            if stream.try_write(LISTENER_FULL_REPLY).is_err() {
+                tracing::debug!("tunnel listener full; refusal not delivered");
+            }
+            continue;
         };
         let state_clone = Arc::clone(&state);
         let chain_clone = upstream_chain.clone();
@@ -204,6 +235,14 @@ async fn handle_http_connect<C: ProxyDecisionClient + 'static>(
         }
     };
 
+    let _slot = match state.tunnels.admit_session(&reg.session_id) {
+        Ok(slot) => slot,
+        Err(err) => {
+            send_tunnel_bytes(&mut client, SESSION_FULL_REPLY).await;
+            return Err(err);
+        }
+    };
+
     if let Err(err) = authorize_and_vet(&state, &reg.session_id, &parsed.host, parsed.port).await {
         send_tunnel_bytes(
             &mut client,
@@ -237,30 +276,61 @@ async fn handle_http_connect<C: ProxyDecisionClient + 'static>(
         &parsed.host,
         parsed.port,
         &reg.session_id,
+        &reg.caller_program,
         &state,
     )
     .await?;
-    enforce_tunnel_tls_decision(&parsed.host, tls_decision)?;
 
-    bridge_with_egress_cut(client, upstream_stream, &reg.session_id, &state).await
+    bridge_or_mitm_tunnel(
+        client,
+        upstream_stream,
+        &parsed.host,
+        parsed.port,
+        reg,
+        tls_decision,
+        state,
+    )
+    .await
 }
 
-pub(crate) fn enforce_tunnel_tls_decision(
+pub(crate) async fn bridge_or_mitm_tunnel<C: ProxyDecisionClient + 'static>(
+    client: TcpStream,
+    upstream_stream: TcpStream,
     host: &str,
+    port: u16,
+    reg: crate::sr39::SessionRegistration,
     decision: Option<MitmRoutingDecision>,
+    state: Arc<ProxyGatewayState<C>>,
 ) -> Result<(), ProxyError> {
-    if let Some(MitmRoutingDecision::InterceptTls {
-        provider_family,
-        sni_host,
-        ..
-    }) = decision
-    {
-        return Err(ProxyError::PolicyDenied(format!(
-            "GRDR-PROXY-0003: TLS interception required for {provider_family} ({}); raw CONNECT passthrough forbidden",
-            sni_host.as_deref().unwrap_or(host)
-        )));
+    if let Some(MitmRoutingDecision::InterceptTls { alpn_protocols, .. }) = decision {
+        let mitm_ca_opt = state.mitm_ca.lock().await.clone();
+        if state.profile != Profile::Protected {
+            return Err(ProxyError::PolicyDenied(
+                "GRDR-PROXY-0003: selective TLS interception refused outside Profile::Protected"
+                    .into(),
+            ));
+        }
+        let Some(mitm_ca) = mitm_ca_opt else {
+            return Err(ProxyError::PolicyDenied(
+                "GRDR-PROXY-0003: selective TLS interception requires active ephemeral MITM CA"
+                    .into(),
+            ));
+        };
+        return crate::tls_mitm::run_selective_tls_mitm(
+            client,
+            upstream_stream,
+            crate::tls_mitm::SelectiveMitmTarget {
+                host,
+                port,
+                client_alpn: &alpn_protocols,
+            },
+            reg,
+            mitm_ca,
+            state,
+        )
+        .await;
     }
-    Ok(())
+    bridge_with_egress_cut(client, upstream_stream, &reg.session_id, &state).await
 }
 
 async fn read_connect_head(client: &mut TcpStream) -> Result<ParsedConnectHead, ProxyError> {

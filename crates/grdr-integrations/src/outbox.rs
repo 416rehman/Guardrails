@@ -3,11 +3,17 @@
 
 use std::collections::BTreeMap;
 
+use grdr_egress::DeliveryOutcome;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::IntegrationError;
+
+#[path = "outbox_probe.rs"]
+mod probe;
+
+pub use probe::Admission;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutboxLimits {
@@ -54,14 +60,6 @@ pub struct CircuitBreakerConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RetryPolicy {
-    pub name: String,
-    pub base_delay_ms: u64,
-    pub max_delay_ms: u64,
-    pub max_attempts: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportEnvelope {
     pub grdr_export: String,
     pub stream: ExportStream,
@@ -77,10 +75,7 @@ pub struct ExportEnvelope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum OutboxItemState {
-    Queued {
-        attempt: u32,
-        next_attempt_at: Timestamp,
-    },
+    Queued,
     Delivered {
         delivered_at: Timestamp,
     },
@@ -107,23 +102,9 @@ pub struct ExportCursor {
     pub updated_at: Timestamp,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DeliveryOutcome {
-    Success,
-    RetryableFailure {
-        retry_after_secs: Option<i64>,
-        reason: String,
-    },
-    NonRetryableFailure {
-        status_code: u16,
-        reason: String,
-    },
-}
-
 #[derive(Debug, Clone)]
 pub struct OutboxQueue {
     destination_id: String,
-    retry_policy: RetryPolicy,
     circuit_config: CircuitBreakerConfig,
     limits: OutboxLimits,
     circuit: CircuitState,
@@ -132,61 +113,17 @@ pub struct OutboxQueue {
     record_cursors: BTreeMap<(ExportStream, String), ExportCursor>,
 }
 
-impl Default for OutboxLimits {
-    fn default() -> Self {
-        Self {
-            max_items: 10_000,
-            max_cursors: 10_000,
-        }
-    }
-}
-
-impl Default for CircuitBreakerConfig {
-    fn default() -> Self {
-        Self {
-            failure_threshold: 3,
-            open_cooldown_secs: 60,
-            half_open_success_threshold: 2,
-        }
-    }
-}
-
-impl RetryPolicy {
-    #[must_use]
-    pub fn export_delivery_default() -> Self {
-        Self {
-            name: "export-delivery".into(),
-            base_delay_ms: 1_000,
-            max_delay_ms: 300_000,
-            max_attempts: 5,
-        }
-    }
-
-    #[must_use]
-    pub fn backoff_secs_for_attempt(&self, attempt: u32) -> i64 {
-        let shift = attempt.min(16);
-        let factor = 1u64.checked_shl(shift).unwrap_or(u64::MAX);
-        let delay_ms = self
-            .base_delay_ms
-            .saturating_mul(factor)
-            .min(self.max_delay_ms);
-        let secs = delay_ms.div_ceil(1_000);
-        i64::try_from(secs).unwrap_or(i64::MAX)
-    }
-}
-
 impl OutboxQueue {
     #[must_use]
     pub fn new(
         destination_id: impl Into<String>,
-        retry_policy: RetryPolicy,
         circuit_config: CircuitBreakerConfig,
+        limits: OutboxLimits,
     ) -> Self {
         Self {
             destination_id: destination_id.into(),
-            retry_policy,
             circuit_config,
-            limits: OutboxLimits::default(),
+            limits,
             circuit: CircuitState::Closed {
                 consecutive_failures: 0,
             },
@@ -197,19 +134,8 @@ impl OutboxQueue {
     }
 
     #[must_use]
-    pub fn with_limits(mut self, limits: OutboxLimits) -> Self {
-        self.limits = limits;
-        self
-    }
-
-    #[must_use]
     pub fn circuit_state(&self) -> &CircuitState {
         &self.circuit
-    }
-
-    #[must_use]
-    pub fn retry_policy(&self) -> &RetryPolicy {
-        &self.retry_policy
     }
 
     #[must_use]
@@ -227,11 +153,13 @@ impl OutboxQueue {
         self.items.get(item_id)
     }
 
-    pub fn enqueue(
-        &mut self,
-        envelope: ExportEnvelope,
-        now: Timestamp,
-    ) -> Result<String, IntegrationError> {
+    /// True when `item_id` is already queued or there is room for one more item.
+    #[must_use]
+    pub fn can_accept(&self, item_id: &str) -> bool {
+        self.items.contains_key(item_id) || self.items.len() < self.limits.max_items
+    }
+
+    pub fn enqueue(&mut self, envelope: ExportEnvelope) -> Result<String, IntegrationError> {
         if envelope.dedup_key.trim().is_empty() || envelope.record_id.trim().is_empty() {
             return Err(IntegrationError::OutboxState(
                 "dedup_key and record_id must be non-empty".into(),
@@ -251,144 +179,98 @@ impl OutboxQueue {
             item_id: item_id.clone(),
             destination_id: self.destination_id.clone(),
             envelope,
-            state: OutboxItemState::Queued {
-                attempt: 0,
-                next_attempt_at: now,
-            },
+            state: OutboxItemState::Queued,
         };
         self.items.insert(item_id.clone(), item);
         Ok(item_id)
     }
 
-    pub fn poll_dispatchable(&mut self, now: Timestamp) -> Result<Vec<String>, IntegrationError> {
-        match &self.circuit {
-            CircuitState::Closed { .. } => Ok(self.ready_item_ids(now)),
-            CircuitState::Open { retry_after_at, .. } => {
-                if now < *retry_after_at {
-                    return Err(IntegrationError::CircuitOpen {
-                        retry_after_at: retry_after_at.to_string(),
-                    });
-                }
-                let ready: Vec<String> = self.ready_item_ids(now).into_iter().take(1).collect();
-                if ready.is_empty() {
-                    return Ok(ready);
-                }
-                self.circuit = CircuitState::HalfOpen {
-                    probes_in_flight: 1,
-                    probes_succeeded: 0,
-                };
-                Ok(ready)
-            }
-            CircuitState::HalfOpen {
-                probes_in_flight,
-                probes_succeeded,
-            } => {
-                if *probes_in_flight > 0 {
-                    return Ok(Vec::new());
-                }
-                let ready: Vec<String> = self.ready_item_ids(now).into_iter().take(1).collect();
-                if !ready.is_empty() {
-                    self.circuit = CircuitState::HalfOpen {
-                        probes_in_flight: 1,
-                        probes_succeeded: *probes_succeeded,
-                    };
-                }
-                Ok(ready)
-            }
-        }
-    }
-
+    /// Applies a delivery outcome to a queued item.
     pub fn record_delivery(
         &mut self,
         item_id: &str,
         outcome: DeliveryOutcome,
         now: Timestamp,
     ) -> Result<(), IntegrationError> {
+        match outcome {
+            DeliveryOutcome::Delivered { .. } => self.record_delivered(item_id, now),
+            DeliveryOutcome::RetryableFailure { .. } => self.record_retryable_failure(item_id, now),
+            DeliveryOutcome::Deferred { .. } => {
+                self.queued(item_id)?;
+                self.release_half_open_probe();
+                Ok(())
+            }
+            DeliveryOutcome::PartialSuccessRejected { reason, .. } => {
+                self.record_dead_letter(item_id, reason, now)
+            }
+            DeliveryOutcome::DeadLetter {
+                http_status,
+                reason,
+            } => self.record_dead_letter(item_id, format!("HTTP {http_status}: {reason}"), now),
+        }
+    }
+
+    pub fn record_delivered(
+        &mut self,
+        item_id: &str,
+        now: Timestamp,
+    ) -> Result<(), IntegrationError> {
+        let current = self.queued(item_id)?;
+        self.advance_circuit_on_success();
+        self.advance_cursor(&current.envelope, now);
+        self.items.insert(
+            item_id.to_owned(),
+            OutboxItem {
+                state: OutboxItemState::Delivered { delivered_at: now },
+                ..current
+            },
+        );
+        Ok(())
+    }
+
+    pub fn record_retryable_failure(
+        &mut self,
+        item_id: &str,
+        now: Timestamp,
+    ) -> Result<(), IntegrationError> {
+        self.queued(item_id)?;
+        self.trip_circuit_on_failure(now);
+        Ok(())
+    }
+
+    pub fn record_dead_letter(
+        &mut self,
+        item_id: &str,
+        reason: String,
+        now: Timestamp,
+    ) -> Result<(), IntegrationError> {
+        let current = self.queued(item_id)?;
+        self.release_half_open_probe();
+        self.items.insert(
+            item_id.to_owned(),
+            OutboxItem {
+                state: OutboxItemState::DeadLettered {
+                    reason,
+                    dead_lettered_at: now,
+                },
+                ..current
+            },
+        );
+        Ok(())
+    }
+
+    fn queued(&self, item_id: &str) -> Result<OutboxItem, IntegrationError> {
         let current = self
             .items
             .get(item_id)
             .cloned()
             .ok_or_else(|| IntegrationError::OutboxState(format!("unknown item {item_id}")))?;
-
-        let OutboxItemState::Queued { attempt, .. } = current.state else {
+        if !matches!(current.state, OutboxItemState::Queued) {
             return Err(IntegrationError::OutboxState(format!(
                 "item {item_id} is not Queued"
             )));
-        };
-
-        match outcome {
-            DeliveryOutcome::Success => {
-                self.advance_circuit_on_success();
-                self.advance_cursor(&current.envelope, now);
-                self.items.insert(
-                    item_id.to_owned(),
-                    OutboxItem {
-                        state: OutboxItemState::Delivered { delivered_at: now },
-                        ..current
-                    },
-                );
-            }
-            DeliveryOutcome::RetryableFailure {
-                retry_after_secs,
-                reason,
-            } => {
-                self.trip_circuit_on_failure(now);
-                let next_attempt = attempt.saturating_add(1);
-                let next_state = if next_attempt >= self.retry_policy.max_attempts {
-                    OutboxItemState::DeadLettered {
-                        reason: format!("max retries exceeded: {reason}"),
-                        dead_lettered_at: now,
-                    }
-                } else {
-                    let backoff = self.retry_policy.backoff_secs_for_attempt(attempt);
-                    let delay = retry_after_secs.unwrap_or(0).max(backoff);
-                    let next_at = Timestamp::from_second(now.as_second().saturating_add(delay))
-                        .map_err(|e| {
-                            IntegrationError::OutboxState(format!("invalid retry timestamp: {e}"))
-                        })?;
-                    OutboxItemState::Queued {
-                        attempt: next_attempt,
-                        next_attempt_at: next_at,
-                    }
-                };
-                self.items.insert(
-                    item_id.to_owned(),
-                    OutboxItem {
-                        state: next_state,
-                        ..current
-                    },
-                );
-            }
-            DeliveryOutcome::NonRetryableFailure {
-                status_code,
-                reason,
-            } => {
-                self.release_half_open_probe();
-                self.items.insert(
-                    item_id.to_owned(),
-                    OutboxItem {
-                        state: OutboxItemState::DeadLettered {
-                            reason: format!("HTTP {status_code}: {reason}"),
-                            dead_lettered_at: now,
-                        },
-                        ..current
-                    },
-                );
-            }
         }
-        Ok(())
-    }
-
-    fn ready_item_ids(&self, now: Timestamp) -> Vec<String> {
-        self.items
-            .values()
-            .filter_map(|item| match item.state {
-                OutboxItemState::Queued {
-                    next_attempt_at, ..
-                } if next_attempt_at <= now => Some(item.item_id.clone()),
-                _ => None,
-            })
-            .collect()
+        Ok(current)
     }
 
     fn advance_cursor(&mut self, env: &ExportEnvelope, now: Timestamp) {
@@ -417,82 +299,5 @@ impl OutboxQueue {
         {
             self.record_cursors.insert(rec_key, cursor);
         }
-    }
-
-    fn advance_circuit_on_success(&mut self) {
-        self.circuit = match self.circuit {
-            CircuitState::Closed { .. } => CircuitState::Closed {
-                consecutive_failures: 0,
-            },
-            CircuitState::HalfOpen {
-                probes_succeeded, ..
-            } => {
-                let total = probes_succeeded.saturating_add(1);
-                if total >= self.circuit_config.half_open_success_threshold {
-                    CircuitState::Closed {
-                        consecutive_failures: 0,
-                    }
-                } else {
-                    CircuitState::HalfOpen {
-                        probes_in_flight: 0,
-                        probes_succeeded: total,
-                    }
-                }
-            }
-            CircuitState::Open { .. } => CircuitState::Closed {
-                consecutive_failures: 0,
-            },
-        };
-    }
-
-    fn release_half_open_probe(&mut self) {
-        if let CircuitState::HalfOpen {
-            probes_in_flight,
-            probes_succeeded,
-        } = self.circuit
-        {
-            self.circuit = CircuitState::HalfOpen {
-                probes_in_flight: probes_in_flight.saturating_sub(1),
-                probes_succeeded,
-            };
-        }
-    }
-
-    fn trip_circuit_on_failure(&mut self, now: Timestamp) {
-        let cooldown = self.circuit_config.open_cooldown_secs;
-        let retry_after =
-            Timestamp::from_second(now.as_second().saturating_add(cooldown)).unwrap_or(now);
-
-        self.circuit = match self.circuit {
-            CircuitState::Closed {
-                consecutive_failures,
-            } => {
-                let next_failures = consecutive_failures.saturating_add(1);
-                if next_failures >= self.circuit_config.failure_threshold {
-                    CircuitState::Open {
-                        opened_at: now,
-                        retry_after_at: retry_after,
-                        consecutive_failures: next_failures,
-                    }
-                } else {
-                    CircuitState::Closed {
-                        consecutive_failures: next_failures,
-                    }
-                }
-            }
-            CircuitState::HalfOpen { .. } => CircuitState::Open {
-                opened_at: now,
-                retry_after_at: retry_after,
-                consecutive_failures: self.circuit_config.failure_threshold,
-            },
-            CircuitState::Open {
-                consecutive_failures,
-                ..
-            } => CircuitState::Open {
-                opened_at: now,
-                retry_after_at: retry_after,
-                consecutive_failures: consecutive_failures.saturating_add(1),
-            },
-        };
     }
 }

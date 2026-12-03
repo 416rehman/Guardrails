@@ -27,3 +27,8 @@ declare module "virtual:grdr-tokens" {
   const brandTokens: { light: BrandTokenScheme; dark: BrandTokenScheme };
   export default brandTokens;
 }
+
+declare module "virtual:grdr-ext-meta" {
+  const extMeta: { version: string };
+  export default extMeta;
+}

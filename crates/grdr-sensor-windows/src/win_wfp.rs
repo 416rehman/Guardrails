@@ -117,6 +117,8 @@ mod tests {
 
     #[test]
     fn apply_plan_respects_privileges_or_platform() {
+        let proxy_port = crate::brand_config::resolve_runtime_proxy_port(Some(18_080))
+            .expect("explicit test proxy port must resolve cleanly");
         for principal in [
             WfpPrincipalKey::AppContainerPackageSid {
                 package_sid: "S-1-15-2-1001".into(),
@@ -131,7 +133,9 @@ mod tests {
                 service_sid: "S-1-5-80-1234567890-1-2-3".into(),
             },
         ] {
-            let plan = plan_session_wfp_filters(principal, 18080, Some(18081)).expect("valid plan");
+            let plan =
+                plan_session_wfp_filters(principal, proxy_port, Some(proxy_port.saturating_add(1)))
+                    .expect("valid plan");
             let applied = apply_wfp_sublayer_plan(&plan).expect("graceful non-admin behavior");
             #[cfg(windows)]
             {

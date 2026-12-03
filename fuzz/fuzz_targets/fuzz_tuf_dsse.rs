@@ -48,10 +48,7 @@ fuzz_target!(|data: &[u8]| {
     let limits = DsseLimits {
         max_payload_bytes: 64 * 1024,
     };
-    let pinned_key = TrustedKeyInfo {
-        key_id: "fuzz-key-1".to_string(),
-        public_key_b64: RFC8032_VEC1_PUBKEY_B64.to_string(),
-    };
+    let pinned_key = TrustedKeyInfo::new("fuzz-key-1", RFC8032_VEC1_PUBKEY_B64, &[]);
 
     if let Ok(env) = serde_json::from_slice::<DsseEnvelope>(c_dsse) {
         if let Ok(decoded) = env.decode_payload_with_limits(&limits) {

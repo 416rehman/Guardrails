@@ -1,86 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use crate::hooks::{EnforcementMode, HookAuditReason, HookDecision, HookEvalOutcome};
+use crate::abi::maps::{
+    DnsMapValue, EnforcementMode, LineageState, NET_POLICY_FLAG_ALLOW, NET_POLICY_FLAG_PROXY_ONLY,
+    NetScopePolicyValue,
+};
+use crate::abi::wire::RingEventVerdict;
+use crate::hooks::{HookAuditReason, HookDecision, HookEvalOutcome};
 use crate::lineage::ProcLineageEntry;
-use crate::wire::RingEventVerdict;
-
-pub const DNS_FAMILY_V4: u8 = 4;
-pub const DNS_FAMILY_V6: u8 = 6;
-pub const NET_POLICY_FLAG_ALLOW: u8 = 1 << 0;
-pub const NET_POLICY_FLAG_PROXY_ONLY: u8 = 1 << 1;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
-pub struct DnsMapKey {
-    pub ip: [u8; 16],
-    pub family: u8,
-    pub _pad: [u8; 7],
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
-pub struct DnsMapValue {
-    pub domain_hash: u64,
-    pub cgroup_id: u64,
-    pub expires_ns: u64,
-    pub flags: u32,
-    pub _pad: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
-pub struct NetScopePolicyKey {
-    pub cgroup_id: u64,
-    pub family: u8,
-    pub proto: u8,
-    pub port_be: u16,
-    pub _pad: u32,
-    pub ip: [u8; 16],
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
-pub struct NetScopePolicyValue {
-    pub verdict_flags: u8,
-    pub audit_only: u8,
-    pub _pad: [u8; 2],
-    pub reserved: u32,
-    pub expires_ns: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
-pub struct HookConfigMapValue {
-    pub mode: u32,
-    pub protected_tgid: u32,
-    pub hold_timeout_ms: u32,
-    pub flags: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
-pub struct HookConfigKey {
-    pub index: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
-pub struct ProtectedPathKey {
-    pub hash_or_ino: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
-pub struct SelfProtectKey {
-    pub target_id: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
-pub struct BrokerSocketKey {
-    pub socket_id: u64,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -101,45 +28,37 @@ pub enum IpcEdgeKind {
     TaskKill = 4,
 }
 
-const _: () = assert!(core::mem::size_of::<DnsMapKey>() == 24);
-const _: () = assert!(core::mem::size_of::<DnsMapValue>() == 32);
-const _: () = assert!(core::mem::size_of::<NetScopePolicyKey>() == 32);
-const _: () = assert!(core::mem::size_of::<NetScopePolicyValue>() == 16);
-const _: () = assert!(core::mem::size_of::<HookConfigMapValue>() == 16);
-const _: () = assert!(core::mem::size_of::<HookConfigKey>() == 4);
-const _: () = assert!(core::mem::size_of::<ProtectedPathKey>() == 8);
-const _: () = assert!(core::mem::size_of::<SelfProtectKey>() == 8);
-const _: () = assert!(core::mem::size_of::<BrokerSocketKey>() == 8);
-const _: () = assert!(core::mem::offset_of!(DnsMapValue, flags) == 24);
-const _: () = assert!(core::mem::offset_of!(NetScopePolicyValue, verdict_flags) == 0);
-const _: () = assert!(core::mem::offset_of!(NetScopePolicyValue, audit_only) == 1);
-const _: () = assert!(core::mem::offset_of!(HookConfigMapValue, mode) == 0);
-
-impl DnsMapKey {
-    pub const fn from_v4(addr: [u8; 4]) -> Self {
-        Self {
-            ip: [
-                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, addr[0], addr[1], addr[2], addr[3],
-            ],
-            family: DNS_FAMILY_V4,
-            _pad: [0; 7],
-        }
-    }
-
-    pub const fn from_v6(addr: [u8; 16]) -> Self {
-        Self {
-            ip: addr,
-            family: DNS_FAMILY_V6,
-            _pad: [0; 7],
-        }
-    }
+/// What the maps hold for one connection: the DNS entry for the destination in the task cgroup, the
+/// rule for that entry domain in the same cgroup, and the rule for the destination address.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EgressLookup<'a> {
+    pub dns: Option<&'a DnsMapValue>,
+    pub domain_rule: Option<&'a NetScopePolicyValue>,
+    pub scope_rule: Option<&'a NetScopePolicyValue>,
 }
 
+#[inline(always)]
+pub fn evaluate_cgroup_egress(
+    mode: EnforcementMode,
+    session_marker: Option<&NetScopePolicyValue>,
+    lookup: &EgressLookup<'_>,
+    now_ns: u64,
+) -> HookEvalOutcome {
+    if session_marker.is_none() {
+        return HookEvalOutcome {
+            decision: HookDecision::Observe,
+            reason: HookAuditReason::DefaultPolicy,
+            verdict: RingEventVerdict::Observed,
+        };
+    }
+    egress_rule_outcome(mode, lookup, now_ns)
+}
+
+#[inline(always)]
 pub fn evaluate_cgroup_connect(
     mode: EnforcementMode,
     lineage: Option<&ProcLineageEntry>,
-    dns_entry: Option<&DnsMapValue>,
-    scope_rule: Option<&NetScopePolicyValue>,
+    lookup: &EgressLookup<'_>,
     is_loopback_proxy: bool,
     now_ns: u64,
 ) -> HookEvalOutcome {
@@ -152,7 +71,7 @@ pub fn evaluate_cgroup_connect(
     }
 
     if let Some(entry) = lineage
-        && entry.state == crate::lineage::LineageState::EscapedSuspect
+        && entry.state == LineageState::EscapedSuspect
     {
         return enforce_or_audit(mode, HookAuditReason::SandboxEscapeBlocked);
     }
@@ -165,44 +84,17 @@ pub fn evaluate_cgroup_connect(
         };
     }
 
-    if let Some(rule) = scope_rule {
-        if rule.expires_ns > 0 && now_ns > rule.expires_ns {
-            return enforce_or_audit(mode, HookAuditReason::ExpectationExpired);
-        }
-        if (rule.verdict_flags & NET_POLICY_FLAG_PROXY_ONLY) != 0 {
-            return enforce_or_audit(mode, HookAuditReason::ExplicitExpectationDeny);
-        }
-        if (rule.verdict_flags & NET_POLICY_FLAG_ALLOW) != 0 {
-            return HookEvalOutcome {
-                decision: HookDecision::Allow,
-                reason: HookAuditReason::ExplicitExpectationAllow,
-                verdict: RingEventVerdict::Allowed,
-            };
-        }
-        return enforce_or_audit(mode, HookAuditReason::ExplicitExpectationDeny);
-    }
-
-    if let Some(dns) = dns_entry
-        && (dns.expires_ns == 0 || now_ns <= dns.expires_ns)
-        && dns.domain_hash != 0
-    {
-        return HookEvalOutcome {
-            decision: HookDecision::Allow,
-            reason: HookAuditReason::ExplicitExpectationAllow,
-            verdict: RingEventVerdict::Allowed,
-        };
-    }
-
-    enforce_or_audit(mode, HookAuditReason::DefaultPolicy)
+    egress_rule_outcome(mode, lookup, now_ns)
 }
 
+#[inline(always)]
 pub fn evaluate_uring_guard(
     mode: EnforcementMode,
     lineage: Option<&ProcLineageEntry>,
     op: UringOpClass,
-    lineage_overflow: bool,
+    session_overflow: bool,
 ) -> HookEvalOutcome {
-    if lineage_overflow {
+    if session_overflow {
         return enforce_or_audit(mode, HookAuditReason::LineageOverflow);
     }
     let Some(entry) = lineage else {
@@ -212,12 +104,12 @@ pub fn evaluate_uring_guard(
             verdict: RingEventVerdict::Observed,
         };
     };
-    if entry.state == crate::lineage::LineageState::EscapedSuspect {
+    if entry.state == LineageState::EscapedSuspect {
         return enforce_or_audit(mode, HookAuditReason::SandboxEscapeBlocked);
     }
     match op {
         UringOpClass::Cmd | UringOpClass::OpenAt | UringOpClass::SocketConnect
-            if entry.state == crate::lineage::LineageState::ContainedSandbox =>
+            if entry.state == LineageState::ContainedSandbox =>
         {
             enforce_or_audit(mode, HookAuditReason::SandboxEscapeBlocked)
         }
@@ -229,6 +121,7 @@ pub fn evaluate_uring_guard(
     }
 }
 
+#[inline(always)]
 pub fn evaluate_ipc_edge(
     mode: EnforcementMode,
     lineage: Option<&ProcLineageEntry>,
@@ -277,6 +170,46 @@ pub fn evaluate_ipc_edge(
     }
 }
 
+#[inline(always)]
+fn egress_rule_outcome(
+    mode: EnforcementMode,
+    lookup: &EgressLookup<'_>,
+    now_ns: u64,
+) -> HookEvalOutcome {
+    if let Some(rule) = lookup.scope_rule {
+        return rule_outcome(mode, rule, now_ns);
+    }
+    let Some(dns) = lookup.dns else {
+        return enforce_or_audit(mode, HookAuditReason::DefaultPolicy);
+    };
+    let Some(rule) = lookup.domain_rule else {
+        return enforce_or_audit(mode, HookAuditReason::DefaultPolicy);
+    };
+    if dns.domain_hash == 0 || now_ns > dns.expires_ns {
+        return enforce_or_audit(mode, HookAuditReason::DefaultPolicy);
+    }
+    rule_outcome(mode, rule, now_ns)
+}
+
+#[inline(always)]
+fn rule_outcome(mode: EnforcementMode, rule: &NetScopePolicyValue, now_ns: u64) -> HookEvalOutcome {
+    if rule.expires_ns > 0 && now_ns > rule.expires_ns {
+        return enforce_or_audit(mode, HookAuditReason::ExpectationExpired);
+    }
+    if (rule.verdict_flags & NET_POLICY_FLAG_PROXY_ONLY) != 0 {
+        return enforce_or_audit(mode, HookAuditReason::ExplicitExpectationDeny);
+    }
+    if (rule.verdict_flags & NET_POLICY_FLAG_ALLOW) != 0 {
+        return HookEvalOutcome {
+            decision: HookDecision::Allow,
+            reason: HookAuditReason::ExplicitExpectationAllow,
+            verdict: RingEventVerdict::Allowed,
+        };
+    }
+    enforce_or_audit(mode, HookAuditReason::ExplicitExpectationDeny)
+}
+
+#[inline(always)]
 fn enforce_or_audit(mode: EnforcementMode, reason: HookAuditReason) -> HookEvalOutcome {
     match mode {
         EnforcementMode::Enforce => HookEvalOutcome {
@@ -295,7 +228,7 @@ fn enforce_or_audit(mode: EnforcementMode, reason: HookAuditReason) -> HookEvalO
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lineage::{IsolationScope, LineageState, TaskNsIds};
+    use crate::abi::maps::{IsolationScope, LineageState, TaskNsIds};
 
     fn contained_entry() -> ProcLineageEntry {
         ProcLineageEntry {
@@ -312,66 +245,120 @@ mod tests {
         }
     }
 
+    fn allow_rule() -> NetScopePolicyValue {
+        NetScopePolicyValue {
+            verdict_flags: NET_POLICY_FLAG_ALLOW,
+            audit_only: 0,
+            _pad: [0; 2],
+            reserved: 0,
+            expires_ns: 0,
+        }
+    }
+
+    fn dns_entry(expires_ns: u64) -> DnsMapValue {
+        DnsMapValue {
+            domain_hash: 99,
+            cgroup_id: 42,
+            expires_ns,
+            flags: 0,
+            _pad: 0,
+        }
+    }
+
+    fn connect(
+        entry: &ProcLineageEntry,
+        lookup: &EgressLookup<'_>,
+        loopback: bool,
+        now_ns: u64,
+    ) -> HookEvalOutcome {
+        evaluate_cgroup_connect(
+            EnforcementMode::Enforce,
+            Some(entry),
+            lookup,
+            loopback,
+            now_ns,
+        )
+    }
+
     #[test]
     fn cgroup_connect_permits_proxy_loopback_and_denies_proxy_only_bypass() {
         let entry = contained_entry();
-        let allow_proxy = evaluate_cgroup_connect(
-            EnforcementMode::Enforce,
-            Some(&entry),
-            None,
-            None,
-            true,
-            100,
-        );
+        let allow_proxy = connect(&entry, &EgressLookup::default(), true, 100);
         assert_eq!(allow_proxy.verdict, RingEventVerdict::Allowed);
 
         let deny_rule = NetScopePolicyValue {
             verdict_flags: NET_POLICY_FLAG_PROXY_ONLY,
-            audit_only: 0,
-            _pad: [0; 2],
-            reserved: 0,
             expires_ns: 500,
+            ..allow_rule()
         };
-        let blocked = evaluate_cgroup_connect(
-            EnforcementMode::Enforce,
-            Some(&entry),
-            None,
-            Some(&deny_rule),
+        let blocked = connect(
+            &entry,
+            &EgressLookup {
+                scope_rule: Some(&deny_rule),
+                ..EgressLookup::default()
+            },
             false,
             100,
         );
         assert_eq!(blocked.verdict, RingEventVerdict::Denied);
         assert_eq!(blocked.reason, HookAuditReason::ExplicitExpectationDeny);
+    }
 
-        let valid_dns = DnsMapValue {
-            domain_hash: 99,
-            cgroup_id: 42,
-            expires_ns: 200,
-            flags: 0,
-            _pad: 0,
+    #[test]
+    fn a_dns_hit_alone_never_allows_a_connect() {
+        let entry = contained_entry();
+        let dns = dns_entry(200);
+        let lookup = EgressLookup {
+            dns: Some(&dns),
+            ..EgressLookup::default()
         };
         assert_eq!(
-            evaluate_cgroup_connect(
-                EnforcementMode::Enforce,
-                Some(&entry),
-                Some(&valid_dns),
-                None,
-                false,
-                150
-            )
-            .verdict,
+            connect(&entry, &lookup, false, 150).verdict,
+            RingEventVerdict::Denied
+        );
+    }
+
+    #[test]
+    fn a_dns_hit_allows_only_while_it_is_live_and_the_domain_has_an_allow_rule() {
+        let entry = contained_entry();
+        let dns = dns_entry(200);
+        let rule = allow_rule();
+        let lookup = EgressLookup {
+            dns: Some(&dns),
+            domain_rule: Some(&rule),
+            scope_rule: None,
+        };
+        assert_eq!(
+            connect(&entry, &lookup, false, 150).verdict,
             RingEventVerdict::Allowed
         );
         assert_eq!(
-            evaluate_cgroup_connect(
-                EnforcementMode::Enforce,
-                Some(&entry),
-                Some(&valid_dns),
-                None,
-                false,
-                250
-            )
-            .verdict,
+            connect(&entry, &lookup, false, 250).verdict,
+            RingEventVerdict::Denied
+        );
+
+        let never_expires = dns_entry(0);
+        let stale = EgressLookup {
+            dns: Some(&never_expires),
+            domain_rule: Some(&rule),
+            scope_rule: None,
+        };
+        assert_eq!(
+            connect(&entry, &stale, false, 1).verdict,
+            RingEventVerdict::Denied
+        );
+
+        let unresolved = DnsMapValue {
+            domain_hash: 0,
+            ..dns_entry(200)
+        };
+        let lookup = EgressLookup {
+            dns: Some(&unresolved),
+            domain_rule: Some(&rule),
+            scope_rule: None,
+        };
+        assert_eq!(
+            connect(&entry, &lookup, false, 150).verdict,
             RingEventVerdict::Denied
         );
     }

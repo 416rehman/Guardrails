@@ -8,12 +8,15 @@ use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use crate::SensorError;
-use crate::bpf_loader::{OwnedBpfFd, bpf_map_update_bytes};
-use crate::bpf_uapi::{
-    DNS_FAMILY_V4, DNS_FAMILY_V6, DNS_MAP_MAX_ENTRIES, DnsMapKey, DnsMapValue, fnv1a_64_bytes,
-};
+use crate::kernel_abi::{DNS_FAMILY_V4, DNS_FAMILY_V6, DnsMapKey, DnsMapValue, fnv1a_64};
 
 pub const MAX_DNS_LABEL_HOPS: usize = 16;
+const DNS_TYPE_CNAME: u16 = 5;
+
+/// Receives the name to address entries the interposer learns, for the kernel `dns_map`.
+pub trait DnsSink {
+    fn record_dns(&mut self, key: DnsMapKey, value: DnsMapValue) -> Result<(), SensorError>;
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DnsAnswerRecord {
@@ -23,10 +26,17 @@ pub struct DnsAnswerRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DnsAlias {
+    pub owner: String,
+    pub target: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedDnsPacket {
     pub tx_id: u16,
     pub query_name: String,
     pub answers: Vec<DnsAnswerRecord>,
+    pub aliases: Vec<DnsAlias>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -47,8 +57,16 @@ pub struct DnsCorrelationEntry {
 pub struct DnsCorrelationMap {
     capacity: usize,
     next_seq: u64,
-    entries: HashMap<CanonicalIpKey, (u64, DnsCorrelationEntry)>,
-    lru_order: VecDeque<(u64, CanonicalIpKey)>,
+    entries: HashMap<ScopedIpKey, (u64, DnsCorrelationEntry)>,
+    lru_order: VecDeque<(u64, ScopedIpKey)>,
+}
+
+/// An address as one cgroup resolved it: another cgroup that learns the same address does not
+/// inherit the name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ScopedIpKey {
+    pub cgroup_id: u64,
+    pub ip: CanonicalIpKey,
 }
 
 impl CanonicalIpKey {
@@ -70,8 +88,9 @@ impl CanonicalIpKey {
         }
     }
 
-    pub const fn to_bpf_key(self) -> DnsMapKey {
+    pub const fn to_bpf_key(self, cgroup_id: u64) -> DnsMapKey {
         DnsMapKey {
+            cgroup_id,
             ip: self.bytes,
             family: self.family,
             _pad: [0; 7],
@@ -81,11 +100,7 @@ impl CanonicalIpKey {
 
 impl DnsCorrelationMap {
     pub fn new(max_entries: usize) -> Self {
-        let cap = if max_entries == 0 {
-            DNS_MAP_MAX_ENTRIES
-        } else {
-            max_entries.min(DNS_MAP_MAX_ENTRIES)
-        };
+        let cap = max_entries.max(1);
         Self {
             capacity: cap,
             next_seq: 1,
@@ -112,10 +127,13 @@ impl DnsCorrelationMap {
         domain: &str,
         cgroup_id: u64,
         expires_ns: u64,
-    ) -> CanonicalIpKey {
-        let key = CanonicalIpKey::from_ip(ip);
-        let domain_lower = domain.trim().trim_end_matches('.').to_ascii_lowercase();
-        let domain_hash = fnv1a_64_bytes(domain_lower.as_bytes());
+    ) -> ScopedIpKey {
+        let key = ScopedIpKey {
+            cgroup_id,
+            ip: CanonicalIpKey::from_ip(ip),
+        };
+        let domain_lower = normalise_name(domain);
+        let domain_hash = fnv1a_64(domain_lower.as_bytes());
         if !self.entries.contains_key(&key) && self.entries.len() >= self.capacity {
             while let Some((seq, evicted)) = self.lru_order.pop_front() {
                 if let Some((cur_seq, _)) = self.entries.get(&evicted)
@@ -144,16 +162,18 @@ impl DnsCorrelationMap {
         key
     }
 
-    pub fn get(&self, ip: IpAddr) -> Option<&DnsCorrelationEntry> {
-        self.entries
-            .get(&CanonicalIpKey::from_ip(ip))
-            .map(|(_, entry)| entry)
+    pub fn get(&self, cgroup_id: u64, ip: IpAddr) -> Option<&DnsCorrelationEntry> {
+        let key = ScopedIpKey {
+            cgroup_id,
+            ip: CanonicalIpKey::from_ip(ip),
+        };
+        self.entries.get(&key).map(|(_, entry)| entry)
     }
 
-    pub fn sync_to_bpf_map(&self, bpf_dns_map: &OwnedBpfFd) -> Result<usize, SensorError> {
+    pub fn sync_to_bpf_map(&self, sink: &mut impl DnsSink) -> Result<usize, SensorError> {
         let mut count = 0usize;
         for (key, (_, val)) in &self.entries {
-            let k = key.to_bpf_key();
+            let k = key.ip.to_bpf_key(key.cgroup_id);
             let v = DnsMapValue {
                 domain_hash: val.domain_hash,
                 cgroup_id: val.cgroup_id,
@@ -161,11 +181,39 @@ impl DnsCorrelationMap {
                 flags: 0,
                 _pad: 0,
             };
-            bpf_map_update_bytes(bpf_dns_map, &k.to_abi_bytes(), &v.to_abi_bytes(), 0)?;
+            sink.record_dns(k, v)?;
             count = count.saturating_add(1);
         }
         Ok(count)
     }
+}
+
+impl ParsedDnsPacket {
+    /// Answers owned by the question name or by a name its CNAME chain reaches. A resolver can
+    /// append records for names nobody asked about, and those must not label an address.
+    pub fn answers_in_bailiwick(&self) -> Vec<&DnsAnswerRecord> {
+        let mut chain = vec![normalise_name(&self.query_name)];
+        for _ in 0..MAX_DNS_LABEL_HOPS {
+            let Some(current) = chain.last() else { break };
+            let next = self
+                .aliases
+                .iter()
+                .find(|alias| normalise_name(&alias.owner) == *current)
+                .map(|alias| normalise_name(&alias.target));
+            match next {
+                Some(target) if !chain.contains(&target) => chain.push(target),
+                _ => break,
+            }
+        }
+        self.answers
+            .iter()
+            .filter(|answer| chain.contains(&normalise_name(&answer.domain)))
+            .collect()
+    }
+}
+
+pub fn normalise_name(name: &str) -> String {
+    name.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
 pub fn parse_dns_response(pkt: &[u8]) -> Result<ParsedDnsPacket, SensorError> {
@@ -199,6 +247,7 @@ pub fn parse_dns_response(pkt: &[u8]) -> Result<ParsedDnsPacket, SensorError> {
         }
     }
     let mut answers = Vec::with_capacity(ancount.min(32));
+    let mut aliases = Vec::new();
     for _ in 0..ancount {
         if off >= pkt.len() {
             break;
@@ -220,7 +269,13 @@ pub fn parse_dns_response(pkt: &[u8]) -> Result<ParsedDnsPacket, SensorError> {
                 path: "dns-packet".into(),
                 detail: "DNS RDATA truncated".into(),
             })?;
-        if rtype == 1 && rdata.len() == 4 {
+        if rtype == DNS_TYPE_CNAME {
+            let (target, _) = read_dns_name(pkt, rdata_start)?;
+            aliases.push(DnsAlias {
+                owner: name,
+                target,
+            });
+        } else if rtype == 1 && rdata.len() == 4 {
             let mut v4 = [0u8; 4];
             v4.copy_from_slice(rdata);
             answers.push(DnsAnswerRecord {
@@ -243,6 +298,7 @@ pub fn parse_dns_response(pkt: &[u8]) -> Result<ParsedDnsPacket, SensorError> {
         tx_id,
         query_name,
         answers,
+        aliases,
     })
 }
 
@@ -352,6 +408,101 @@ fn read_be_u32(src: &[u8], off: usize) -> Result<u32, SensorError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const HEADER_TAIL: [u8; 8] = [0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+
+    fn response(question: &str, records: &[(&str, u16, Vec<u8>)]) -> Vec<u8> {
+        let mut pkt = vec![0x12, 0x34, 0x81, 0x80];
+        pkt.extend_from_slice(&HEADER_TAIL);
+        if let Some(count) = pkt.get_mut(6..8) {
+            count.copy_from_slice(&u16::try_from(records.len()).unwrap_or(0).to_be_bytes());
+        }
+        pkt.extend_from_slice(&encode_name(question));
+        pkt.extend_from_slice(&[0x00, 0x01, 0x00, 0x01]);
+        for (owner, rtype, rdata) in records {
+            pkt.extend_from_slice(&encode_name(owner));
+            pkt.extend_from_slice(&rtype.to_be_bytes());
+            pkt.extend_from_slice(&[0x00, 0x01]);
+            pkt.extend_from_slice(&60u32.to_be_bytes());
+            pkt.extend_from_slice(&u16::try_from(rdata.len()).unwrap_or(0).to_be_bytes());
+            pkt.extend_from_slice(rdata);
+        }
+        pkt
+    }
+
+    fn encode_name(name: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        for label in name.split('.') {
+            out.push(u8::try_from(label.len()).unwrap_or(0));
+            out.extend_from_slice(label.as_bytes());
+        }
+        out.push(0);
+        out
+    }
+
+    #[test]
+    fn answers_for_names_the_client_did_not_ask_about_are_dropped() {
+        let pkt = response(
+            "api.example.com",
+            &[
+                ("api.example.com", 1, vec![198, 51, 100, 7]),
+                ("bank.example.net", 1, vec![203, 0, 113, 9]),
+            ],
+        );
+        let parsed = parse_dns_response(&pkt).expect("parse");
+        let kept = parsed.answers_in_bailiwick();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            kept.first().map(|a| a.ip),
+            Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7)))
+        );
+    }
+
+    #[test]
+    fn a_cname_chain_from_the_question_name_is_in_bailiwick() {
+        let pkt = response(
+            "www.example.com",
+            &[
+                ("www.example.com", 5, encode_name("edge.cdn.example.net")),
+                ("edge.cdn.example.net", 1, vec![198, 51, 100, 8]),
+                ("unrelated.example.org", 1, vec![203, 0, 113, 1]),
+            ],
+        );
+        let parsed = parse_dns_response(&pkt).expect("parse");
+        let kept = parsed.answers_in_bailiwick();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            kept.first().map(|a| a.domain.as_str()),
+            Some("edge.cdn.example.net")
+        );
+    }
+
+    #[test]
+    fn a_cname_loop_ends_without_looping_forever() {
+        let pkt = response(
+            "a.example.com",
+            &[
+                ("a.example.com", 5, encode_name("b.example.com")),
+                ("b.example.com", 5, encode_name("a.example.com")),
+                ("b.example.com", 1, vec![198, 51, 100, 9]),
+            ],
+        );
+        let parsed = parse_dns_response(&pkt).expect("parse");
+        assert_eq!(parsed.answers_in_bailiwick().len(), 1);
+    }
+
+    #[test]
+    fn a_name_learned_by_one_cgroup_is_not_visible_to_another() {
+        let mut map = DnsCorrelationMap::new(8);
+        let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 10));
+        map.insert(ip, "api.example.com", 7, 1_000);
+        assert!(map.get(7, ip).is_some());
+        assert!(map.get(8, ip).is_none());
+        assert_eq!(
+            map.get(7, ip).map(|entry| entry.domain.as_str()),
+            Some("api.example.com")
+        );
+    }
 
     #[test]
     fn rejects_malformed_dns_names_forward_ptrs_and_reserved_labels() {
