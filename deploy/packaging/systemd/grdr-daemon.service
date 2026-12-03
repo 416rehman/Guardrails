@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
 [Unit]
 Description=Guardrails ADR Endpoint Daemon (Protected Profile)
 After=network-online.target grdr-decide.socket grdr-local.socket

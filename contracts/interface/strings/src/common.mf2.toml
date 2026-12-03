@@ -568,3 +568,95 @@ desc = "Browser AI data class: Customer PII"
 max = 36
 risk = "normal"
 msg = "Customer PII"
+
+["common.mode.user"]
+rust_variant = "CommonModeUser"
+desc = "The User install profile, the one name for it on every surface"
+max = 32
+risk = "normal"
+msg = "User mode"
+
+["common.mode.protected"]
+rust_variant = "CommonModeProtected"
+desc = "The Protected install profile, the one name for it on every surface"
+max = 32
+risk = "normal"
+msg = "Protected"
+
+["common.state.unavailable"]
+rust_variant = "CommonStateUnavailable"
+desc = "Value shown when a figure cannot be read right now"
+max = 32
+risk = "normal"
+msg = "Unavailable"
+
+["common.state.not_reported"]
+rust_variant = "CommonStateNotReported"
+desc = "Value shown when the service has not reported a figure"
+max = 32
+risk = "normal"
+msg = "Not reported"
+
+["common.state.not_checked"]
+rust_variant = "CommonStateNotChecked"
+desc = "Setup state of a step this screen cannot check"
+max = 32
+risk = "normal"
+msg = "Not checked"
+
+["common.state.not_verified"]
+rust_variant = "CommonStateNotVerified"
+desc = "Value shown when no hook or sandbox has been proven yet"
+max = 32
+risk = "normal"
+msg = "Not verified"
+
+["common.state.not_applicable"]
+rust_variant = "CommonStateNotApplicable"
+desc = "Value shown for a figure that does not apply to this install"
+max = 32
+risk = "normal"
+msg = "Not applicable"
+
+["common.profile.label"]
+rust_variant = "CommonProfileLabel"
+desc = "The one name for the install profile choice"
+max = 48
+risk = "normal"
+msg = "Protection profile"
+
+["common.provenance.unverified"]
+rust_variant = "CommonProvenanceUnverified"
+desc = "Origin of a trace step could not be verified"
+max = 32
+risk = "normal"
+msg = "Unverified"
+
+["common.provenance.claimed"]
+rust_variant = "CommonProvenanceClaimed"
+desc = "Origin of a trace step reported by an agent"
+max = 32
+risk = "normal"
+msg = "Claimed only"
+
+["common.provenance.observed"]
+rust_variant = "CommonProvenanceObserved"
+desc = "Origin of a trace step recorded by an OS sensor"
+max = 32
+risk = "normal"
+msg = "Observed OS"
+
+["common.provenance.mediated"]
+rust_variant = "CommonProvenanceMediated"
+desc = "Origin of a trace step handled by a control point"
+max = 32
+risk = "normal"
+msg = "Mediated boundary"
+
+["common.provenance.reconciled"]
+rust_variant = "CommonProvenanceReconciled"
+desc = "Origin of a trace step corroborated across sources"
+max = 32
+risk = "normal"
+msg = "Reconciled"
+

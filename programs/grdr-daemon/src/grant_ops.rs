@@ -8,13 +8,14 @@
 use std::collections::VecDeque;
 
 use grdr_model::{
-    ActionAttempt, ActionClass, ControlPoint, Grant, GrantScope, KillScope, KillSwitchState,
-    SignatureStatus, TrustedKeyInfo, verify_grant,
+    ActionAttempt, ActionClass, ControlPoint, Grant, GrantScope, KeyPurpose, KillScope,
+    KillSwitchState, SignatureStatus, SigningKeypairExt as _, keys_for, verify_grant,
 };
 use grdr_wire::messages::{DecideRequestFrame, WireActionClass, WireControlPoint};
 use jiff::Timestamp;
 
 use crate::state::DaemonData;
+use crate::types::DecisionOrigin;
 
 const MAX_ACTIVE_GRANTS: usize = 256;
 const MAX_REVOKED_GRANT_HISTORY: usize = 2_048;
@@ -44,6 +45,21 @@ pub(crate) fn validate_and_insert_grant(
                 return Err(
                     "GRDR-DAEM-0004: Once grant requires remaining_uses == Some(1)".to_string(),
                 );
+            }
+            let ttl = grdr_wire::limits::embedded_limits()
+                .map_err(|e| format!("GRDR-DAEM-0002: limits unavailable: {e}"))?
+                .once_grant_ttl_s;
+            let latest = now
+                .as_second()
+                .saturating_add(i64::try_from(ttl).unwrap_or(i64::MAX));
+            match grant.expires_at {
+                Some(exp) if exp > now && exp.as_second() <= latest => {}
+                _ => {
+                    return Err(
+                        "GRDR-DAEM-0004: Once grant requires an expiry within the configured limit"
+                            .to_string(),
+                    );
+                }
             }
         }
         GrantScope::OneHour => {
@@ -76,11 +92,8 @@ pub(crate) fn validate_and_insert_grant(
         return Err("GRDR-DAEM-0002: active grant table full".to_string());
     }
 
-    let mut verifier_keys = guard.trusted_keys.clone();
-    verifier_keys.push(TrustedKeyInfo {
-        key_id: guard.signing_key.key_id().to_string(),
-        public_key_b64: guard.signing_key.public_key_b64().to_string(),
-    });
+    let mut verifier_keys = keys_for(&guard.trusted_keys, KeyPurpose::Grant);
+    verifier_keys.push(guard.signing_key.public_info_for(&[KeyPurpose::Grant]));
     if verify_grant(&grant, &verifier_keys) != SignatureStatus::Verified {
         return Err(
             "GRDR-DAEM-0004: grant missing valid cryptographic approval signature".to_string(),
@@ -179,12 +192,18 @@ pub(crate) fn verify_matching_active_grant(
     grant_id: &str,
     req: &DecideRequestFrame,
     now: Timestamp,
+    origin: DecisionOrigin,
 ) -> Option<String> {
     let trimmed = grant_id.trim();
     if trimmed.is_empty() || guard.revoked_grant_ids.iter().any(|r| r == trimmed) {
         return None;
     }
     let grant = guard.grants.iter().find(|g| g.grant_id == trimmed)?;
+    if origin == DecisionOrigin::ExternalSensor
+        && (matches!(grant.scope, GrantScope::Once) || grant.remaining_uses.is_some())
+    {
+        return None;
+    }
     let pat = grant.target_pattern.trim();
     if pat.is_empty() || pat == "*" || pat == "**" {
         return None;

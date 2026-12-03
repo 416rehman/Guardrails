@@ -18,16 +18,17 @@ use grdr_store_local::checkpoint::{
 };
 use grdr_store_local::daemon_codecs::{encode_grant_json, encode_pack_json, encode_receipt_json};
 use grdr_store_local::spool_io::SpoolLane;
-use grdr_store_local::{PersistedDaemonSnapshot, SNAPSHOT_SCHEMA_VERSION};
+use grdr_store_local::{OperatorPin, PersistedDaemonSnapshot, SNAPSHOT_SCHEMA_VERSION};
 use grdr_wire::messages::{
     BundleLoadFrame, DecideRequestFrame, DecideVerdictFrame, EngineAuthoredRecord,
     EngineResultFrame, WireActionClass, WireControlPoint, WireVerdict,
 };
 use jiff::Timestamp;
 
-use crate::dir_guard::{p8_redact_target, scrub_p8_text, session_recorder_key};
+use crate::dir_guard::{scrub_p8_text, session_recorder_key};
 use crate::grant_ops::verify_matching_active_grant;
 use crate::state::{CallerPrincipal, DaemonData, DaemonLifecycle};
+use crate::types::DecisionOrigin;
 
 const MAX_ENGINE_AUTHORED_RECORDS: usize = 16;
 const MAX_ENGINE_RECORD_PAYLOAD_BYTES: usize = 256 * 1024;
@@ -52,12 +53,25 @@ pub(crate) fn persist_snapshot(guard: &mut DaemonData) -> Result<(), String> {
         packs: guard.packs.clone(),
         grants: guard.grants.clone(),
         revoked_grant_ids: guard.revoked_grant_ids.iter().cloned().collect(),
-        trusted_keys: guard.trusted_keys.clone(),
+        trusted_keys: guard
+            .trusted_keys
+            .iter()
+            .filter(|key| !guard.fleet_pinned_keys.contains(key))
+            .cloned()
+            .collect(),
+        operator_pins: guard
+            .operator_pinned_keys
+            .iter()
+            .map(|key| OperatorPin {
+                key_id: key.key_id.clone(),
+            })
+            .collect(),
         kill_switch: guard.kill_switch.clone(),
         attempts: Vec::new(),
         receipts: guard.recent_receipts.clone(),
         pending_attempts: Vec::new(),
         pending_receipts: Vec::new(),
+        last_checkin_server_s: guard.last_checkin_server_s,
     };
     guard
         .local_store
@@ -210,7 +224,7 @@ pub(crate) fn build_signed_receipt(
         WireVerdict::Ask => Verdict::StepUp,
         WireVerdict::Block | WireVerdict::Unspecified => Verdict::Deny,
     };
-    let redacted_target = p8_redact_target(&req.target);
+    let redacted_target = grdr_model::receipt_target_fingerprint(&req.target);
     let digest = sha256_hex(format!("{receipt_id}:{attempt_id}:{redacted_target}").as_bytes());
     let mut receipt = DecisionReceipt {
         receipt_id: receipt_id.to_string(),
@@ -256,6 +270,7 @@ pub(crate) fn resolve_outcome(
     kill_reason: Option<String>,
     engine_outcome: Result<EngineResultFrame, String>,
     now: Timestamp,
+    origin: DecisionOrigin,
 ) -> EngineOutcome {
     if let Some(reason) = kill_reason {
         return EngineOutcome {
@@ -274,7 +289,7 @@ pub(crate) fn resolve_outcome(
             guard.lifecycle = DaemonLifecycle::Healthy;
             guard.degraded_reason.clear();
             let claimed_gid = res.consumed_grant_id.trim();
-            let verified_gid = verify_matching_active_grant(guard, claimed_gid, req, now);
+            let verified_gid = verify_matching_active_grant(guard, claimed_gid, req, now, origin);
             let forged_grant_claim = !claimed_gid.is_empty() && verified_gid.is_none();
             let mut verdict = match WireVerdict::try_from(res.verdict) {
                 Ok(WireVerdict::Unspecified) | Err(_) => WireVerdict::Block,
@@ -511,7 +526,7 @@ mod tests {
             scope: GrantScope::Once,
             grade: ApprovalGrade::G1,
             granted_at: now,
-            expires_at: None,
+            expires_at: now.checked_add(jiff::SignedDuration::from_secs(300)).ok(),
             remaining_uses: Some(1),
             note: "allow single authorized ssh read".to_string(),
             key_id: None,
@@ -556,6 +571,7 @@ mod tests {
                 consumed_grant_id: "gr-nonexistent".to_string(),
             }),
             now,
+            DecisionOrigin::Interactive,
         );
         assert_eq!(forged_out.verdict, WireVerdict::Block);
         assert!(forged_out.consumed_grant_id.is_none());
@@ -579,6 +595,7 @@ mod tests {
                 consumed_grant_id: "gr-valid-ssh-read".to_string(),
             }),
             now,
+            DecisionOrigin::Interactive,
         );
         assert_eq!(mismatched_out.verdict, WireVerdict::Block);
         assert!(mismatched_out.consumed_grant_id.is_none());
@@ -631,6 +648,7 @@ mod tests {
                 consumed_grant_id: "gr-valid-ssh-read".to_string(),
             }),
             now,
+            DecisionOrigin::Interactive,
         );
         assert_eq!(ok_out.verdict, WireVerdict::Allow);
         assert_eq!(
@@ -692,7 +710,7 @@ mod tests {
             scope: GrantScope::Once,
             grade: ApprovalGrade::G1,
             granted_at: now,
-            expires_at: None,
+            expires_at: now.checked_add(jiff::SignedDuration::from_secs(300)).ok(),
             remaining_uses: Some(1),
             note: "single use grant".to_string(),
             key_id: None,
@@ -751,6 +769,7 @@ mod tests {
                     consumed_grant_id: "gr-once-restart".to_string(),
                 }),
                 now,
+                DecisionOrigin::Interactive,
             );
             assert_eq!(outcome.verdict, WireVerdict::Allow);
             assert_eq!(

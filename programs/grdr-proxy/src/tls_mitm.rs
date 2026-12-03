@@ -151,7 +151,7 @@ pub async fn run_selective_tls_mitm<C: ProxyDecisionClient + 'static>(
     mitm_ca: Arc<EphemeralMitmCa>,
     state: Arc<ProxyGatewayState<C>>,
 ) -> Result<(), ProxyError> {
-    let peer = resolve_tcp_loopback_provenance(&client).process();
+    let peer = resolve_tcp_loopback_provenance(&client).await.process();
     let connect_host = target.host;
     let connect_port = target.port;
     let client_alpn = target.client_alpn;

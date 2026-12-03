@@ -1586,6 +1586,7 @@ mod tests {
                 user_display: None,
                 last_seen: Timestamp::from_second(1_700_000_000).unwrap(),
                 public_key: None,
+                last_refusal: None,
             },
         )
         .unwrap();
@@ -1735,6 +1736,27 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires GRDR_TEST_SYSTEM_CA_BUNDLE to point to a stock system bundle"]
+    fn server_preflight_stock_system_ca_bundle() {
+        use crate::server_preflight::{build_s3_client_with_ssl_test, build_tls_cfg_with_ssl_test};
+
+        let bundle = std::env::var_os("GRDR_TEST_SYSTEM_CA_BUNDLE").unwrap();
+        let path = std::path::Path::new(&bundle);
+        let mut opts = PreflightOptions::for_profile("embedded");
+        opts.ssl_cert_file = Some(path);
+        let report = build_preflight_report(&opts);
+        assert_ne!(report.overall, CheckOutcome::Fail, "{report:?}");
+        assert!(
+            report
+                .checks
+                .iter()
+                .any(|c| c.id.as_deref() == Some("PF-09") && c.outcome == CheckOutcome::Pass)
+        );
+        assert!(build_tls_cfg_with_ssl_test(&[], Some(path)).is_ok());
+        assert!(build_s3_client_with_ssl_test(&[], Some(path)).is_ok());
+    }
+
+    #[test]
     fn server_preflight_ssl_cert_file_and_symlink_boundaries() {
         use crate::server_preflight::{
             build_s3_client_with_ssl_test, build_tls_cfg_with_ssl_test, probe_certs_with_ssl_test,
@@ -1809,6 +1831,26 @@ mod tests {
         assert!(
             !ssl_only_ok.is_empty() && ssl_only_ok.iter().all(|c| c.outcome == CheckOutcome::Pass),
             "expected standalone valid SSL_CERT_FILE to pass"
+        );
+
+        let near_expiry = now_s + 85 * 86_400;
+        let ambient_checks = probe_certs_with_ssl_test(&[], Some(&ca_file), near_expiry);
+        assert!(
+            ambient_checks
+                .iter()
+                .all(|c| c.outcome != CheckOutcome::Fail)
+        );
+        assert!(
+            ambient_checks
+                .iter()
+                .any(|c| c.outcome == CheckOutcome::Warn && c.detail.contains("expires in 5d"))
+        );
+        let explicit_checks =
+            probe_certs_with_ssl_test(std::slice::from_ref(&ca_file), None, near_expiry);
+        assert!(
+            explicit_checks
+                .iter()
+                .any(|c| c.outcome == CheckOutcome::Fail && c.detail.contains("expires in 5d"))
         );
 
         let leaf_only_pki = make_test_pki(now_s, 60, [127, 0, 0, 1], "localhost", true);
@@ -1967,12 +2009,101 @@ mod tests {
             .is_ok()
         );
 
-        let split_checks =
-            probe_certs_with_ssl_test(&[split_leaf_file], Some(&enterprise_ssl_bundle), now_s);
+        let split_checks = probe_certs_with_ssl_test(
+            std::slice::from_ref(&split_leaf_file),
+            Some(&enterprise_ssl_bundle),
+            now_s,
+        );
         assert!(
             !split_checks.is_empty()
                 && split_checks.iter().all(|c| c.outcome == CheckOutcome::Pass),
             "expected split SSL_CERT_FILE root+intermediate to verify --cert-file leaf"
+        );
+
+        let (_, _, untrusted_intermediate, _) = make_three_cert_chain_opts(
+            now_s,
+            ChainOpts {
+                tamper_intermediate: true,
+                tamper_root: false,
+                root_expired: false,
+                root_path_len: None,
+                ca_key_cert_sign: true,
+            },
+        );
+        let rejected_entries = format!(
+            "-----BEGIN CERTIFICATE-----\ninvalid!\n-----END CERTIFICATE-----\n{}{}{}{}{}",
+            encode_b64_pem(&[0x30, 0x03, 0x01]),
+            encode_b64_pem(&leaf_only_pki.leaf_der),
+            encode_b64_pem(&bad_root_sig_der),
+            encode_b64_pem(&expired_root_der),
+            encode_b64_pem(&untrusted_intermediate),
+        );
+        let mixed_bundle = trust_dir.join("mixed.pem");
+        std::fs::write(
+            &mixed_bundle,
+            format!(
+                "{rejected_entries}{}{}",
+                encode_b64_pem(&ok_root_der),
+                encode_b64_pem(&ok_int_der)
+            ),
+        )
+        .unwrap();
+        let explicit_leaf = std::slice::from_ref(&split_leaf_file);
+        let checks = probe_certs_with_ssl_test(explicit_leaf, Some(&mixed_bundle), now_s);
+        assert!(
+            !checks.iter().any(|c| c.outcome == CheckOutcome::Fail),
+            "mixed system CA bundle should pass preflight"
+        );
+        for (idx, reason) in [
+            "Invalid Base64",
+            "Malformed X.509",
+            "keyCertSign",
+            "signature verification",
+            "expired",
+            "trust-chain",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(
+                checks.iter().any(|c| c.outcome == CheckOutcome::Warn
+                    && c.code.as_deref() == Some("GRDR-PREFLIGHT-0004")
+                    && c.detail
+                        .contains(&format!("Skipped certificate #{idx} in SSL_CERT_FILE"))
+                    && c.detail.contains(reason)),
+                "missing PF-09 warning for certificate #{idx}"
+            );
+        }
+        assert!(build_tls_cfg_with_ssl_test(explicit_leaf, Some(&mixed_bundle)).is_ok());
+        assert!(build_s3_client_with_ssl_test(explicit_leaf, Some(&mixed_bundle)).is_ok());
+
+        let rejected_bundle = trust_dir.join("rejected.pem");
+        std::fs::write(&rejected_bundle, rejected_entries).unwrap();
+        let intermediate_only = trust_dir.join("intermediate-only.pem");
+        std::fs::write(&intermediate_only, encode_b64_pem(&ok_int_der)).unwrap();
+        let explicit_root_file = trust_dir.join("explicit-root.pem");
+        std::fs::write(&explicit_root_file, encode_b64_pem(&ok_root_der)).unwrap();
+        let explicit_root = std::slice::from_ref(&explicit_root_file);
+        for bundle in [&rejected_bundle, &intermediate_only] {
+            let checks = probe_certs_with_ssl_test(explicit_root, Some(bundle), now_s);
+            assert!(
+                checks.iter().any(|c| c.outcome == CheckOutcome::Fail
+                    && c.detail.contains("no usable root CA certificates")),
+                "system CA bundle without a usable root should fail preflight"
+            );
+            assert!(build_tls_cfg_with_ssl_test(explicit_root, Some(bundle)).is_err());
+            assert!(build_s3_client_with_ssl_test(explicit_root, Some(bundle)).is_err());
+        }
+
+        let explicit_mixed = std::slice::from_ref(&mixed_bundle);
+        let checks = probe_certs_with_ssl_test(explicit_mixed, Some(&enterprise_ssl_bundle), now_s);
+        assert!(
+            checks.iter().any(|c| c.outcome == CheckOutcome::Fail),
+            "explicit mixed certificate file should fail preflight"
+        );
+        assert!(build_tls_cfg_with_ssl_test(explicit_mixed, Some(&enterprise_ssl_bundle)).is_err());
+        assert!(
+            build_s3_client_with_ssl_test(explicit_mixed, Some(&enterprise_ssl_bundle)).is_err()
         );
 
         for bad_cert_file in [

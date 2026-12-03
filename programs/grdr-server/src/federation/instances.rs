@@ -7,7 +7,6 @@ use grdr_identity::attest::{
     AgentInstanceRecord, InstanceSponsorKind, RetiredSeenEvent, SponsorRef, SponsorState,
 };
 use grdr_identity::broker_types::Ceiling;
-use grdr_identity::jwt_keys::OkpEd25519Jwk;
 use grdr_identity::spiffe::{AgentLifecycle, SpiffeId};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -35,30 +34,6 @@ pub struct RegisterInstanceResponse {
     pub instance: AgentInstanceRecord,
     pub aliased_spiffe_id: String,
     pub local_history_preserved: bool,
-}
-
-#[derive(Debug, Copy, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TrustAnchorKind {
-    IdpJag,
-    SsfTransmitter,
-    WorkloadOidc,
-    HardwareCa,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct RegisterTrustAnchorRequest {
-    pub kind: TrustAnchorKind,
-    pub jwk: OkpEd25519Jwk,
-    pub issuer_url: Option<String>,
-    pub hardware_vendor: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct RegisterTrustAnchorResponse {
-    pub kind: TrustAnchorKind,
-    pub kid: String,
-    pub tenant_id: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -92,65 +67,6 @@ pub async fn list_instances(
         .map(|t| t.instances.values().cloned().collect())
         .unwrap_or_default();
     Ok(Json(out))
-}
-
-pub async fn register_trust_anchor(
-    State(st): State<FederationState>,
-    auth: Option<Extension<AuthContext>>,
-    Json(req): Json<RegisterTrustAnchorRequest>,
-) -> Result<Json<RegisterTrustAnchorResponse>, FedError> {
-    st.ensure_healthy()?;
-    let ctx = require_console_scope(auth.as_deref(), "identity:write")?;
-    req.jwk
-        .public_key_bytes()
-        .map_err(|e| api_bad_request(&e.to_string()))?;
-    let kid = req.jwk.kid.clone();
-    if kid.trim().is_empty() {
-        return Err(api_bad_request("trust anchor JWK requires non-empty kid"));
-    }
-
-    let mut rt = st.runtime.write().await;
-    {
-        let tenant = rt.tenant_mut(&ctx.tenant_id);
-        if let Some(iss) = req
-            .issuer_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            grdr_identity::http_security::validate_exact_endpoint_url(iss, false)
-                .map_err(|e| api_bad_request(&format!("invalid trusted issuer_url: {e}")))?;
-            if !tenant.trusted_federated_issuers.iter().any(|x| x == iss) {
-                tenant.trusted_federated_issuers.push(iss.to_owned());
-            }
-        }
-        match req.kind {
-            TrustAnchorKind::IdpJag => tenant.trusted_idp_keys.push(req.jwk),
-            TrustAnchorKind::SsfTransmitter => tenant.trusted_ssf_keys.push(req.jwk),
-            TrustAnchorKind::WorkloadOidc => tenant.trusted_federated_jwks.push(req.jwk),
-            TrustAnchorKind::HardwareCa => {
-                let vendor = req
-                    .hardware_vendor
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
-                    .ok_or_else(|| {
-                        api_bad_request("hardware_vendor required for HardwareCa trust anchor")
-                    })?;
-                tenant
-                    .trusted_hardware_ca_keys
-                    .entry(vendor.to_owned())
-                    .or_default()
-                    .push(req.jwk);
-            }
-        }
-    }
-    st.persist_runtime(&rt)?;
-    Ok(Json(RegisterTrustAnchorResponse {
-        kind: req.kind,
-        kid,
-        tenant_id: ctx.tenant_id.clone(),
-    }))
 }
 
 pub async fn register_instance(

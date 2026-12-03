@@ -8,10 +8,18 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { renderBrowserMdmArtifact, STATIC_MDM_OUTPUTS } from "../mdm/render-mdm.mjs";
+import { buildTargetManifest } from "../scripts/build.mjs";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const EXT_ROOT = resolve(TEST_DIR, "..");
 const DIST_ROOT = resolve(EXT_ROOT, "dist");
+const PACKAGE_VERSION = JSON.parse(readFileSync(resolve(EXT_ROOT, "package.json"), "utf8")).version;
+
+if (!existsSync(resolve(DIST_ROOT, "lib/wasm-host.mjs"))) {
+  throw new Error(
+    "GRDR-EXT-0906 dist/ is missing; run the build:wasm and build scripts of @grdr/browser-ext before its tests",
+  );
+}
 
 const aiDestinations = JSON.parse(readFileSync(resolve(EXT_ROOT, "data/ai-destinations.json"), "utf8"));
 const dlpDetectors = JSON.parse(readFileSync(resolve(EXT_ROOT, "data/dlp-detectors.json"), "utf8"));
@@ -36,7 +44,7 @@ const { bootstrapContentBridge } = await import(
 const { ExtensionRuntimeController, registerRuntimeMessageListener } = await import(
   pathToFileURL(resolve(DIST_ROOT, "lib/service-worker.mjs")).href
 );
-const { createPreviewSnapshot, matchesDestinationHost, verdictLabel } = await import(
+const { createPreviewSnapshot, matchesDestinationHost, unwrapSnapshotResponse, verdictLabel } = await import(
   pathToFileURL(resolve(DIST_ROOT, "lib/ui-i18n.mjs")).href
 );
 
@@ -75,18 +83,21 @@ test("chrome, edge, and firefox MV3 manifests stay explicit without <all_urls> a
     const base = resolve(DIST_ROOT, target);
     const manifest = JSON.parse(readFileSync(resolve(base, "manifest.json"), "utf8"));
     assert.equal(manifest.manifest_version, 3);
+    assert.equal(manifest.version, PACKAGE_VERSION);
     assert.equal(manifest.host_permissions.includes("<all_urls>"), false);
     assert.ok(manifest.host_permissions.includes("https://chatgpt.com/*"));
     assert.ok(manifest.host_permissions.includes("https://claude.ai/*"));
     assert.ok(manifest.content_security_policy.extension_pages.includes("'wasm-unsafe-eval'"));
     assert.equal(manifest.content_scripts[0].run_at, "document_start");
     assert.equal(manifest.content_scripts[0].world, "ISOLATED");
-    assert.equal(manifest.content_scripts[0].match_about_blank, true);
-    assert.equal(manifest.content_scripts[0].match_origin_as_fallback, true);
-    assert.equal(manifest.content_scripts[1].run_at, "document_start");
-    assert.equal(manifest.content_scripts[1].world, "MAIN");
-    assert.equal(manifest.content_scripts[1].match_about_blank, true);
-    assert.equal(manifest.content_scripts[1].match_origin_as_fallback, true);
+    assert.equal(manifest.content_scripts.length, 1);
+    assert.deepEqual(manifest.content_scripts[0].js, ["content/bridge.js"]);
+    const matches = manifest.content_scripts[0].matches;
+    for (const excluded of ["https://github.com/*", "https://*.google.com/*", "https://accounts.google.com/*"]) {
+      assert.equal(matches.includes(excluded), false);
+    }
+    assert.ok(matches.includes("https://github.com/copilot/*"));
+    assert.ok(matches.includes("https://gemini.google.com/*"));
     assert.ok(existsSync(resolve(base, "wasm/grdr_browser_wasm.wasm")));
     assert.ok(existsSync(resolve(base, "ui/tokens.css")));
     assert.ok(existsSync(resolve(base, "ui/assets/guardrails-mark.png")));
@@ -95,11 +106,79 @@ test("chrome, edge, and firefox MV3 manifests stay explicit without <all_urls> a
 
     if (target === "firefox") {
       assert.equal(manifest.browser_specific_settings.gecko.id, "adr@guardrails.dev");
+      assert.deepEqual(manifest.browser_specific_settings.gecko.data_collection_permissions.required,
+        ["browsingActivity", "websiteActivity", "websiteContent"]);
+      assert.equal(manifest.permissions.includes("identity.email"), false);
       assert.deepEqual(manifest.background.scripts, ["background/service-worker.js"]);
     } else {
       assert.equal(manifest.background.service_worker, "background/service-worker.js");
+      assert.ok(manifest.permissions.includes("identity.email"));
     }
   }
+});
+
+test("build rejects direct and wildcard matches for header-only hosts", () => {
+  for (const match of ["https://accounts.google.com/*", "https://*.google.com/*", "https://login.live.com/*"]) {
+    const invalid = structuredClone(aiDestinations);
+    invalid.destinations[0].contentScriptMatches.push(match);
+    assert.throws(() => buildTargetManifest("chrome", invalid, tenantProviders), /GRDR-EXT-0911/);
+  }
+});
+
+test("snapshot replies without policy state are rejected before rendering", () => {
+  for (const response of [undefined, { ok: false }, { ok: false, snapshot: undefined }]) {
+    assert.throws(() => unwrapSnapshotResponse(response), /GRDR-EXT-0304/);
+  }
+});
+
+test("work-only profiles with unavailable or unverified accounts expose only presence", async () => {
+  const profileSources = [
+    undefined,
+    async () => ({ email: "", id: "" }),
+    async () => ({ email: "maria@personal.example", id: "private" }),
+    async () => { throw new Error("Identity provider unavailable"); },
+  ];
+  for (const getProfileUserInfo of profileSources) {
+    const rules = { dynamic: [{ id: 1 }], session: [{ id: 2 }] };
+    const controller = new ExtensionRuntimeController({
+      identity: { getProfileUserInfo },
+      storage: { managed: { get: async () => ({ profileScope: "work-only", organizationDomain: "work.example" }) } },
+      declarativeNetRequest: {
+        getDynamicRules: async () => rules.dynamic,
+        updateDynamicRules: async () => { rules.dynamic = []; },
+        getSessionRules: async () => rules.session,
+        updateSessionRules: async (update) => {
+          assert.deepEqual(update, { removeRuleIds: [2] });
+          rules.session = [];
+        },
+      },
+    });
+    await controller.initialize();
+    assert.deepEqual(controller.getSnapshot(), { coverage: "excluded" });
+    assert.deepEqual(rules, { dynamic: [], session: [] });
+  }
+});
+
+test("the GitHub Copilot page hook observes Copilot POSTs and skips PR comments", async () => {
+  const requests = [];
+  const win = {
+    location: { href: "https://github.com/copilot" },
+    navigator: {},
+    addEventListener() {},
+    fetch: async () => "sent",
+  };
+  installPageHooks(win, {}, {
+    async requestDecision(request) {
+      requests.push(request.url);
+      return { verdict: "allow" };
+    },
+    emitTelemetry() {},
+  });
+  const init = { method: "POST", body: "text" };
+  assert.equal(await win.fetch("/owner/project/pull/1/comments", init), "sent");
+  assert.deepEqual(requests, []);
+  assert.equal(await win.fetch("/github/chat/threads/1", init), "sent");
+  assert.deepEqual(requests, ["https://github.com/github/chat/threads/1"]);
 });
 
 test("Wasm policy engine instantiates with zero imports and detects secrets, failsafe files, and degraded lock", async () => {
@@ -216,7 +295,7 @@ test("Native Messaging length-prefixed protocol handles chunked framing, redacti
   assert.equal(JSON.stringify(redacted).includes(syntheticAnthropic), false);
 
   const bridge = new NativeHostBridge();
-  const missingStatus = bridge.connect(() => null, "0.1.0", "chrome", {
+  const missingStatus = bridge.connect(() => null, PACKAGE_VERSION, "chrome", {
     organizationId: "org",
     serverOrigin: "http://127.0.0.1:8787",
     failClosedOnDegraded: false,
@@ -255,7 +334,7 @@ test("Native Messaging length-prefixed protocol handles chunked framing, redacti
       onMessage: { addListener: (fn) => (messageListener = fn) },
       onDisconnect: { addListener: () => {} },
     }),
-    "0.1.0",
+    PACKAGE_VERSION,
     "chrome",
     {
       organizationId: "org",
@@ -528,11 +607,12 @@ test("ExtensionRuntimeController coordinates Wasm evaluation, DNR, WebMCP ledger
   assert.equal(snap.recentDecisions.length, 1);
 });
 
-test("MDM templates render valid escaped configs matching checked-in files", () => {
+test("build renders every MDM template into dist/mdm with valid, escaped content", () => {
   for (const [fmt, rel] of STATIC_MDM_OUTPUTS) {
-    const filePath = resolve(EXT_ROOT, "mdm", rel);
-    assert.ok(existsSync(filePath), `Missing static MDM template ${rel}`);
+    const filePath = resolve(DIST_ROOT, "mdm", rel);
+    assert.ok(existsSync(filePath), `Missing rendered MDM template ${rel}`);
     const content = readFileSync(filePath, "utf8");
+    assert.equal(content, `${renderBrowserMdmArtifact(fmt)}\n`);
     if (rel.endsWith(".json")) {
       JSON.parse(content);
     } else if (rel.endsWith(".xml") || rel.endsWith(".admx") || rel.endsWith(".adml") || rel.endsWith(".mobileconfig")) {
@@ -549,6 +629,15 @@ test("MDM templates render valid escaped configs matching checked-in files", () 
       assert.ok(renderedCustom.includes("&lt;b&gt;"));
     }
   }
+});
+
+test("MDM update manifest and install URLs carry the package version", () => {
+  const updateXml = readFileSync(resolve(DIST_ROOT, "mdm/chrome-update-manifest.xml"), "utf8");
+  assert.ok(updateXml.includes(`version="${PACKAGE_VERSION}"`));
+  assert.ok(updateXml.includes(`guardrails-chrome-${PACKAGE_VERSION}.crx`));
+  const firefox = JSON.parse(readFileSync(resolve(DIST_ROOT, "mdm/firefox-policies.json"), "utf8"));
+  const [entry] = Object.values(firefox.policies.ExtensionSettings);
+  assert.ok(entry.install_url.endsWith(`guardrails-firefox-${PACKAGE_VERSION}.xpi`));
 });
 
 test("Wasm ABI enforces Watch/Off failsafe floor locks, mask bounds, UTF-8, NUL rejection, and dotfiles", async () => {
@@ -827,7 +916,7 @@ test("Native protocol framing bounds, timeout degradation, DNR CRLF guard, MDM v
       onMessage: { addListener() {} },
       onDisconnect: { addListener() {} },
     }),
-    "0.1.0",
+    PACKAGE_VERSION,
     "chrome",
     {
       organizationId: "org-corp-prod",
@@ -885,6 +974,7 @@ test("Native protocol framing bounds, timeout degradation, DNR CRLF guard, MDM v
   const fakeApi = {
     runtime: {
       id: "self-ext-id",
+      getURL: (path) => `chrome-extension://self-ext-id/${path}`,
       onMessage: { addListener: (fn) => (messageHandler = fn) },
     },
     storage: {
@@ -912,7 +1002,7 @@ test("Native protocol framing bounds, timeout degradation, DNR CRLF guard, MDM v
   const controllerA = new ExtensionRuntimeController(fakeApi);
   const wasmBytes = readFileSync(resolve(DIST_ROOT, "chrome/wasm/grdr_browser_wasm.wasm"));
   await controllerA.initialize(wasmBytes);
-  registerRuntimeMessageListener(fakeApi, controllerA, Promise.resolve());
+  registerRuntimeMessageListener(fakeApi, controllerA);
   assert.equal(await controllerA.setAppModeOverride("chatgpt", "watch"), false);
   const degDecision = await controllerA.inspectAction({
     requestId: "sw-deg-1",
@@ -935,15 +1025,28 @@ test("Native protocol framing bounds, timeout degradation, DNR CRLF guard, MDM v
   assert.equal(controllerB.getSnapshot().counters.blockedSession, 1);
 
   assert.ok(messageHandler);
-  const tabResp = await new Promise((resolveMsg) => {
-    messageHandler(
-      { type: "ext:set_app_mode", appId: "gemini", mode: "block" },
-      { id: "self-ext-id", tab: { id: 99 } },
-      resolveMsg,
-    );
+  const request = (message, sender) => new Promise((resolveMsg) => {
+    messageHandler(message, { id: "self-ext-id", ...sender }, resolveMsg);
   });
-  assert.equal(tabResp.ok, false);
-  assert.ok(String(tabResp.error).includes("GRDR-EXT-0301"));
+  const getSnapshot = { type: "ext:get_snapshot" };
+  const setMode = { type: "ext:set_app_mode", appId: "gemini", mode: "block" };
+  const tab = { id: 99, url: fakeApi.runtime.getURL("ui/options.html") };
+  assert.deepEqual(await request(getSnapshot, { url: tab.url, tab }), controllerA.getSnapshot());
+  const popupUrl = fakeApi.runtime.getURL("ui/popup.html");
+  assert.deepEqual(await request(getSnapshot, { url: popupUrl }), controllerA.getSnapshot());
+
+  for (const sender of [
+    { url: "https://gemini.google.com/", tab },
+    { url: "https://gemini.google.com/" },
+    { url: "chrome-extension://self-ext-id-other/ui/options.html", tab },
+    { tab },
+  ]) {
+    for (const message of [getSnapshot, setMode]) {
+      const response = await request(message, sender);
+      assert.equal(response.ok, false);
+      assert.match(response.error, /GRDR-EXT-0301/);
+    }
+  }
 
   const foreignResp = await new Promise((resolveMsg) => {
     messageHandler(

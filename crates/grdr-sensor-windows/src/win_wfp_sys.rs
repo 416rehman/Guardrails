@@ -347,9 +347,11 @@ fn ensure_tier_provider_and_sublayer(
             FwpmFreeMemory0(&mut free_target);
         }
     }
+    let brand = crate::brand_config::load_windows_brand_config()
+        .map_err(|err| WfpCallError::InvalidInput(err.to_string()))?;
     if prov_rc == hresult_to_u32(FWP_E_PROVIDER_NOT_FOUND) {
-        let mut name = encode_utf16_nul("Guardrails ADR")?;
-        let mut desc = encode_utf16_nul("Guardrails ADR network containment provider")?;
+        let mut name = encode_utf16_nul(&brand.wfp_provider_name)?;
+        let mut desc = encode_utf16_nul(&brand.wfp_provider_description)?;
         #[allow(unsafe_code, reason = "Register Guardrails WFP provider.")]
         // SAFETY: name and desc UTF-16 buffers outlive FwpmProviderAdd0.
         let add_rc = unsafe {
@@ -374,8 +376,8 @@ fn ensure_tier_provider_and_sublayer(
     }
 
     if !check_sublayer_present(engine, &sub_guid)? {
-        let mut name = encode_utf16_nul("Guardrails Session Containment")?;
-        let mut desc = encode_utf16_nul("Dedicated high-weight Guardrails containment sublayer")?;
+        let mut name = encode_utf16_nul(&brand.wfp_sublayer_name)?;
+        let mut desc = encode_utf16_nul(&brand.wfp_sublayer_description)?;
         let mut prov_key = prov_guid;
         #[allow(unsafe_code, reason = "Register Guardrails WFP sublayer.")]
         // SAFETY: name, desc, and prov_key outlive FwpmSubLayerAdd0.

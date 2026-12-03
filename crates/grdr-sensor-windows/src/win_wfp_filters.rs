@@ -208,8 +208,10 @@ pub(crate) fn install_single_filter(
     provider_guid: GUID,
     sublayer_guid: GUID,
 ) -> Result<u64, WfpCallError> {
+    let brand = crate::brand_config::load_windows_brand_config()
+        .map_err(|err| WfpCallError::InvalidInput(err.to_string()))?;
     let mut name = encode_utf16_nul(&rule.rule_name)?;
-    let mut desc = encode_utf16_nul("Guardrails session containment rule")?;
+    let mut desc = encode_utf16_nul(&brand.wfp_rule_description)?;
     let mut prov_key = provider_guid;
     let mut weight_val = rule.weight;
 

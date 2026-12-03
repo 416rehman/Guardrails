@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+// Unit tests for scripts/dev/build-pool.mjs covering slots, env isolation, and free space guards.
+
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+
+import {
+  acquireSlot,
+  buildRustVerifyBatches,
+  buildSlotEnv,
+  classifyCommandKind,
+  normalizeSubprocessStatus,
+  releaseSlot,
+  resolveBuildRoot,
+} from "./build-pool.mjs";
+
+test("resolveBuildRoot prefers GRDR_BUILD_ROOT and never points at D:", () => {
+  const custom = mkdtempSync(join(tmpdir(), "grdr-broot-"));
+  try {
+    assert.equal(resolveBuildRoot({ GRDR_BUILD_ROOT: custom }), resolve(custom));
+    const def = resolveBuildRoot({});
+    assert.equal(def.toLowerCase().startsWith("d:"), false);
+  } finally {
+    rmSync(custom, { recursive: true, force: true });
+  }
+});
+
+test("acquireSlot reclaims dead-PID stale lockfiles and releases cleanly", () => {
+  const dir = mkdtempSync(join(tmpdir(), "grdr-slots-"));
+  try {
+    const lock0 = join(dir, "slot-0.lock");
+    writeFileSync(lock0, "999999\n0\n", "utf8");
+    const past = new Date(Date.now() - 20_000);
+    utimesSync(lock0, past, past);
+
+    const acquired = acquireSlot(dir, "slot", 2);
+    assert.equal(acquired.index, 0);
+    assert.equal(existsSync(acquired.lockPath), true);
+    releaseSlot(acquired.lockPath);
+    assert.equal(existsSync(acquired.lockPath), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("buildSlotEnv configures pool target dir and job limits", () => {
+  const root = mkdtempSync(join(tmpdir(), "grdr-env-"));
+  try {
+    const env = buildSlotEnv({ buildRoot: root, slotName: "pool-p0", prio: true, env: { PATH: process.env.PATH } });
+    assert.equal(env.CARGO_TARGET_DIR, resolve(root, "pool-p0"));
+    assert.equal(env.CARGO_INCREMENTAL, "0");
+    assert.equal(env.CARGO_PROFILE_DEV_DEBUG, "0");
+    assert.equal(env.CARGO_BUILD_JOBS, "6");
+    assert.equal(classifyCommandKind(["cargo", "fmt", "--check"]), "light");
+    assert.equal(classifyCommandKind(["cargo", "clippy", "--locked"]), "rust");
+    assert.equal(classifyCommandKind(["pnpm", "run", "test"]), "pnpm");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("buildRustVerifyBatches cleans workspace crates before clippy and test and rejects unsafe inputs", () => {
+  assert.deepEqual(buildRustVerifyBatches(["grdr-schema", "grdr-server"]), [
+    ["cargo", "clean", "--locked", "--workspace"],
+    ["cargo", "clippy", "--locked", "-p", "grdr-schema", "-p", "grdr-server", "--all-targets", "--", "-D", "warnings"],
+    ["cargo", "test", "--locked", "-p", "grdr-schema", "-p", "grdr-server"],
+  ]);
+  assert.throws(() => buildRustVerifyBatches([]), /GRDR-DEV-0003/);
+  assert.throws(() => buildRustVerifyBatches(null), /GRDR-DEV-0003/);
+  assert.throws(() => buildRustVerifyBatches(["--manifest-path"]), /GRDR-DEV-0004/);
+  assert.throws(() => buildRustVerifyBatches(["grdr-core && echo pwn"]), /GRDR-DEV-0004/);
+
+  assert.equal(normalizeSubprocessStatus({ status: 0, error: undefined, signal: null }), 0);
+  assert.equal(normalizeSubprocessStatus({ status: null, error: undefined, signal: "SIGTERM" }), 1);
+  assert.equal(normalizeSubprocessStatus({ status: null, error: new Error("ENOENT"), signal: null }), 1);
+});

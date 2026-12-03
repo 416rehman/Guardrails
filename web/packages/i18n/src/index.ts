@@ -284,6 +284,15 @@ export function presentVerdict(
   return { label: capitalizeLabel(verdict), iconKey: "verdict.allow", tone: "neutral" };
 }
 
+export function presentProvenance(value: string | undefined, locale?: LocaleCode) {
+  const entry = findPresentationEntry("ProvenanceSource", value ?? "unverified");
+  return {
+    label: t((entry?.labelKey ?? "common.provenance.unverified") as MessageKey, undefined, locale),
+    iconKey: entry?.iconKey ?? "provenance.unverified",
+    tone: entry?.tone ?? "neutral",
+  };
+}
+
 export function presentAssurance(
   level: "AL0" | "AL1" | "AL2" | "AL3" | "AL4",
   control: string,

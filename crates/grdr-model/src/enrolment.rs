@@ -2,9 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! The enrolment record: the one type `grdr join` writes and `grdr-daemon` reads from
-//! `enrolment-state.json`. Both sides use [`DeviceLifecycleState::validate`], so the writer cannot
-//! store what the reader refuses.
+//! Shared enrolment record and validation for `grdr join` and `grdr-daemon`.
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -165,10 +163,11 @@ mod tests {
         FleetTrust {
             deployment_id: Some("dep-prod-1".to_owned()),
             spki_pins: vec![PIN.to_owned()],
-            pinned_keys: vec![TrustedKeyInfo {
-                key_id: "fleet-k1".to_owned(),
-                public_key_b64: KEY_B64.to_owned(),
-            }],
+            pinned_keys: vec![TrustedKeyInfo::new(
+                "fleet-k1",
+                KEY_B64,
+                &[crate::KeyPurpose::CheckinReply],
+            )],
         }
     }
 
@@ -242,10 +241,11 @@ mod tests {
         assert_eq!(
             with(FleetTrust {
                 deployment_id: Some("d".to_owned()),
-                pinned_keys: vec![TrustedKeyInfo {
-                    key_id: "a=b".to_owned(),
-                    public_key_b64: KEY_B64.to_owned(),
-                }],
+                pinned_keys: vec![TrustedKeyInfo::new(
+                    "a=b",
+                    KEY_B64,
+                    &[crate::KeyPurpose::CheckinReply],
+                )],
                 ..FleetTrust::default()
             }),
             Err(EnrolmentRecordError::PinnedKey)

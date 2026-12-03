@@ -8,7 +8,7 @@ Security teams (through the Console) and the operators who run it (through the O
 
 ## Use it
 
-Build the web apps once, then start a local server with sample data:
+Build the web apps once, then start a local server with sample data.
 
 ```sh
 pnpm --dir web install --frozen-lockfile
@@ -19,11 +19,27 @@ cargo run -p grdr-server -- \
   --data-dir ./grdr-data --demo-seed
 ```
 
-Open `http://127.0.0.1:8787/` for the Console and `http://127.0.0.1:8788/` for the Operator plane. `--demo-seed` fills the store with sample devices and sessions; leave it out for a real install.
+Open the single-use Console link printed at startup. By default, it expires after two minutes and signs that browser tab into the local organisation, where you can view activity and propose policy changes. Restart the server if the link expires before you use it. Set `--web-dir` to the built Console directory to load the web app. Without those assets, the sign-in page displays the authenticated overview. Omit `--demo-seed` for a real install.
 
-Main options (each also reads an environment variable): `--bind` (`GRDR_SERVER_BIND`, default `127.0.0.1:8787`), `--operator-bind` (`GRDR_OPERATOR_BIND`, default `127.0.0.1:8788`), `--data-dir`, `--profile` (`embedded`, `ha` or `distributed`), `--postgres-dsn`, `--nats-url`, `--object-store-dir`, `--memory`, `--api-token`, `--operator-token`, `--step-up-token`, `--enroll-token`, `--cors-origins`, `--max-body-bytes`.
+To sign into the Operator plane at `http://127.0.0.1:8788/`, configure its own credential with `GRDR_OPERATOR_TOKEN` or an Operator principal in `GRDR_PRINCIPALS_FILE`. Configure Console credentials for multi-tenant or network deployments.
+
+For approvals that require step-up, register an Ed25519 `step_up_public_key` for the approver in the file named by `--principals-file` (`GRDR_PRINCIPALS_FILE`). Sign in as that principal, get a challenge from `POST /v1/step-up:challenge`, then send the signed proof with the operation. The challenge and proof bind to the exact request.
+
+Main options include `--bind`, `--operator-bind`, `--data-dir`, `--profile` (`embedded`, `ha` or `distributed`), `--postgres-dsn`, `--nats-url`, `--object-store-dir`, `--memory`, `--api-token`, `--operator-token`, `--principals-file`, `--enroll-token`, `--cors-origins`, `--operator-cors-origins` and `--max-body-bytes`. Run `grdr-server --help` for their environment variables.
+
+The launch link signs in on the server's own origin. See the [development launch command](../../README.md#2-start-grdr-server-connect-rpc--split-consoleoperator-hosts) for configuring other browser origins.
 
 For containers and Kubernetes see [`deploy/`](../../deploy/).
+
+## Token issuer and workload trust
+
+Set `--public-url` or `GRDR_PUBLIC_URL` to the externally visible HTTPS origin of the Console, such as `https://grdr.example.internal`. Discovery, the signing-key URL, and the default token audience use this address. An embedded server on loopback uses its bound HTTP address when the setting is absent. The `ha` and `distributed` profiles always require an explicit address.
+
+In Console **Settings**, organisation administrators can register and remove workload identity issuers. Each organisation starts with an empty list. For an online issuer, enter its exact HTTPS issuer URL to use OIDC discovery. The server refreshes signing keys after the configured cache lifetime and checks outbound destinations. For an offline or private-network issuer, import its public JWKS JSON file and replace it when keys rotate.
+
+Deployments upgrading from an earlier beta must register external issuers again. Previously stored signing keys were not associated with individual issuers.
+
+The defaults for device authorisation, signing-key cache lifetime, workload issuers per organisation, and snapshot size live in `contracts/limits.toml`. To override them at startup, pass a copy of that contract with the desired values via `--federation-limits-file` or `GRDR_FEDERATION_LIMITS_FILE`.
 
 ## What it does
 
@@ -32,7 +48,8 @@ For containers and Kubernetes see [`deploy/`](../../deploy/).
 - Sends exports and notifications through a durable outbox.
 - Identity federation endpoints: OpenID Connect (OIDC) signing keys, OAuth 2.0 token exchange, SCIM v2 (the standard for provisioning users and agents from an identity provider) and Shared Signals events.
 - Enrolls devices with an enrolment token.
-- Console and Operator tokens must be different. On a loopback address a missing token is generated at start-up; on any other address the server refuses to start without one.
+- Publishes reviewed policy packs to endpoints and signs decision receipts when it creates them. On startup, the server checks stored signatures, sets aside records it cannot verify, and reports a Finding. Policy edits that weaken protections go through a PolicyChange approval.
+- Console and Operator credentials must be distinct. A network listener requires a configured credential for its own realm.
 
 ## Limits
 

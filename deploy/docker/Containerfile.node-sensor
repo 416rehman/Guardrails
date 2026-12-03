@@ -1,4 +1,6 @@
 # syntax=docker/dockerfile:1.7
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
 # Multi-arch Kubernetes and container node sensor image (docs/design/10, 24).
 # Static musl binaries on distroless static; DaemonSet grants BPF/PERFMON/SYS_RESOURCE,
 # while container sidecar mode stays unprivileged as UID 65532.

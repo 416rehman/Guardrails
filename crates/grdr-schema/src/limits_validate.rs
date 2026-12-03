@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_checkin::validate_checkin;
+use crate::limits_egress::validate_egress;
 use crate::limits_parse::validate_broker;
-use crate::limits_proxy_mitm::validate_proxy_mitm;
 use crate::limits_types::{
-    EndpointLimits, LIMITS_SCHEMA_V1ALPHA1, LimitsConfig, LimitsError, PackLimits, RetryLimits,
-    ServerLimits, UplinkLimits,
+    LIMITS_SCHEMA_V1ALPHA1, LimitsConfig, LimitsError, PackLimits, ServerLimits, UplinkLimits,
 };
-use crate::limits_validate_enrolment::validate_enrolment;
-use crate::limits_validate_outbox::validate_outbox;
+use crate::limits_validate_endpoint::validate_endpoint;
+use crate::limits_validate_outbox::{validate_outbox, validate_retry};
 
 pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     if cfg.schema != LIMITS_SCHEMA_V1ALPHA1 {
@@ -22,167 +22,8 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     validate_retry(&cfg.retry)?;
     validate_server(&cfg.server)?;
     validate_broker(&cfg.broker)?;
-    Ok(())
-}
-
-fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> {
-    validate_proxy_mitm(&ep.proxy_mitm)?;
-    validate_enrolment(&ep.enrolment)?;
-    let mem = &ep.memory_mb;
-    for (k, v) in [
-        ("endpoint.memory_mb.daemon", mem.daemon),
-        ("endpoint.memory_mb.engine", mem.engine),
-        ("endpoint.memory_mb.uplink", mem.uplink),
-        ("endpoint.memory_mb.proxy", mem.proxy),
-        ("endpoint.memory_mb.tray", mem.tray),
-        ("endpoint.memory_mb.console", mem.console),
-        ("endpoint.memory_mb.updater", mem.updater),
-        ("endpoint.memory_mb.approve", mem.approve),
-        (
-            "endpoint.memory_mb.total_resident_target",
-            mem.total_resident_target,
-        ),
-        (
-            "endpoint.latency_ms.shim_hang_max",
-            ep.latency_ms.shim_hang_max,
-        ),
-        (
-            "endpoint.latency_ms.policy_1000_p99",
-            ep.latency_ms.policy_1000_p99,
-        ),
-        (
-            "endpoint.latency_ms.proxy_added_p99",
-            ep.latency_ms.proxy_added_p99,
-        ),
-        (
-            "endpoint.latency_ms.proxy_first_byte_p99",
-            ep.latency_ms.proxy_first_byte_p99,
-        ),
-    ] {
-        ensure_positive_u64(k, u64::from(v))?;
-    }
-    if !(ep.cpu_pct.idle_max.is_finite()
-        && ep.cpu_pct.idle_max > 0.0
-        && ep.cpu_pct.idle_max <= 100.0)
-    {
-        return Err(bound_err(
-            "endpoint.cpu_pct.idle_max",
-            "must be in (0.0, 100.0]",
-        ));
-    }
-    ensure_positive_u64(
-        "endpoint.disk_mb.total_cap",
-        u64::from(ep.disk_mb.total_cap),
-    )?;
-    for (k, v) in [
-        ("endpoint.disk_mb.spool_cap", ep.disk_mb.spool_cap),
-        (
-            "endpoint.disk_mb.decision_reserve",
-            ep.disk_mb.decision_reserve,
-        ),
-        ("endpoint.disk_mb.cache_cap", ep.disk_mb.cache_cap),
-    ] {
-        ensure_le(k, u64::from(v), u64::from(ep.disk_mb.total_cap))?;
-    }
-    for (k, low, high) in [
-        (
-            "endpoint.latency_ms.hook_linux_p50",
-            ep.latency_ms.hook_linux_p50,
-            ep.latency_ms.hook_linux_p99,
-        ),
-        (
-            "endpoint.latency_ms.hook_macos_p50",
-            ep.latency_ms.hook_macos_p50,
-            ep.latency_ms.hook_macos_p99,
-        ),
-        (
-            "endpoint.latency_ms.hook_windows_p50",
-            ep.latency_ms.hook_windows_p50,
-            ep.latency_ms.hook_windows_p99,
-        ),
-        (
-            "endpoint.latency_ms.fastpath_cached_us",
-            ep.latency_ms.fastpath_cached_us,
-            ep.latency_ms.fastpath_uncached_us,
-        ),
-        (
-            "endpoint.prompts.median_per_dev_day",
-            ep.prompts.median_per_dev_day,
-            ep.prompts.p95_per_dev_day,
-        ),
-    ] {
-        ensure_le(k, u64::from(low), u64::from(high))?;
-    }
-    if ep.ipc.max_frame_bytes < 1024 || ep.ipc.max_frame_bytes > 64 * 1024 * 1024 {
-        return Err(bound_err(
-            "endpoint.ipc.max_frame_bytes",
-            "must be in [1024, 67108864]",
-        ));
-    }
-    ensure_positive_u64("endpoint.ipc.connect_timeout_ms", ep.ipc.connect_timeout_ms)?;
-    ensure_positive_u64("endpoint.ipc.read_timeout_ms", ep.ipc.read_timeout_ms)?;
-    ensure_positive_u64(
-        "endpoint.ipc.command_hold_max_ms",
-        ep.ipc.command_hold_max_ms,
-    )?;
-    for (k, v) in [
-        (
-            "endpoint.linux_sensor.catalogue_file_max_bytes",
-            ep.linux_sensor.catalogue_file_max_bytes,
-        ),
-        (
-            "endpoint.linux_sensor.seccheck_line_max_bytes",
-            ep.linux_sensor.seccheck_line_max_bytes as u64,
-        ),
-        (
-            "endpoint.linux_sensor.cri_field_max_bytes",
-            ep.linux_sensor.cri_field_max_bytes as u64,
-        ),
-        (
-            "endpoint.linux_sensor.cri_annotations_max",
-            ep.linux_sensor.cri_annotations_max as u64,
-        ),
-        (
-            "endpoint.linux_sensor.trampoline_cap",
-            u64::from(ep.linux_sensor.trampoline_cap),
-        ),
-        (
-            "endpoint.linux_sensor.trampoline_slots_enforce",
-            u64::from(ep.linux_sensor.trampoline_slots_enforce),
-        ),
-        (
-            "endpoint.sandbox.floor_pubkey_max_bytes",
-            ep.sandbox.floor_pubkey_max_bytes as u64,
-        ),
-        (
-            "endpoint.sandbox.seccomp_denied_rules_max",
-            ep.sandbox.seccomp_denied_rules_max as u64,
-        ),
-        (
-            "endpoint.sandbox.default_memory_limit_bytes",
-            ep.sandbox.default_memory_limit_bytes,
-        ),
-        (
-            "endpoint.sandbox.default_cgroup_pids_max",
-            u64::from(ep.sandbox.default_cgroup_pids_max),
-        ),
-    ] {
-        ensure_positive_u64(k, v)?;
-    }
-    ensure_le(
-        "endpoint.linux_sensor.trampoline_slots_enforce",
-        u64::from(ep.linux_sensor.trampoline_slots_enforce),
-        u64::from(ep.linux_sensor.trampoline_cap),
-    )?;
-    if !(ep.prompts.max_opaque_pct.is_finite()
-        && ep.prompts.max_opaque_pct >= 0.0
-        && ep.prompts.max_opaque_pct <= 100.0)
-    {
-        return Err(bound_err(
-            "endpoint.prompts.max_opaque_pct",
-            "must be in [0.0, 100.0]",
-        ));
-    }
+    validate_egress(&cfg.egress)?;
+    crate::limits_cli::validate_cli(&cfg.cli)?;
     Ok(())
 }
 
@@ -250,35 +91,31 @@ fn validate_uplink(u: &UplinkLimits) -> Result<(), LimitsError> {
             "max_batch_bytes and max_batch_events must be > 0",
         ));
     }
-    Ok(())
-}
-
-fn validate_retry(r: &RetryLimits) -> Result<(), LimitsError> {
-    for (name, pol) in [
-        ("retry.uplink_reconnect", &r.uplink_reconnect),
-        ("retry.ingest_flush", &r.ingest_flush),
-        ("retry.kms_unwrap", &r.kms_unwrap),
-        ("retry.webhook_deliver", &r.webhook_deliver),
-    ] {
-        ensure_positive_u64(name, u64::from(pol.max_attempts))?;
-        ensure_positive_u64(name, pol.initial_backoff_ms)?;
-        ensure_le(name, pol.initial_backoff_ms, pol.max_backoff_ms)?;
-        if !(pol.multiplier.is_finite() && pol.multiplier >= 1.0) {
-            return Err(bound_err(name, "multiplier must be >= 1.0"));
-        }
-        if !(pol.jitter.is_finite() && pol.jitter >= 0.0 && pol.jitter <= 1.0) {
-            return Err(bound_err(name, "jitter must be in [0.0, 1.0]"));
-        }
-    }
-    Ok(())
+    validate_checkin(s)
 }
 
 fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
-    if s.ingest.max_body_bytes == 0 {
-        return Err(bound_err("server.ingest.max_body_bytes", "must be > 0"));
+    let federation = &s.federation;
+    if federation.default_oidc_scopes.is_empty()
+        || federation
+            .default_oidc_scopes
+            .iter()
+            .any(|scope| !federation.allowed_oidc_scopes.contains(scope))
+        || federation.max_snapshot_bytes == 0
+        || federation.device_poll_interval_secs == 0
+        || federation.device_poll_interval_secs >= federation.device_expires_secs
+        || federation.max_device_codes == 0
+        || federation.max_ssf_events == 0
+        || federation.max_leases == 0
+        || federation.max_workload_issuers == 0
+        || federation.jwks_cache_secs == 0
+    {
+        return Err(bound_err("server.federation", "invalid federation limits"));
     }
+    crate::limits_rest::validate_rest(&s.rest)?;
+    crate::limits_rest::validate_mcp(&s.mcp)?;
+    crate::limits_rest::validate_ingest(&s.ingest)?;
     for (k, v) in [
-        ("server.ingest.max_skew_seconds", s.ingest.max_skew_seconds),
         (
             "server.relational.transaction_life_ms",
             s.relational.transaction_life_ms,
@@ -479,7 +316,7 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
     Ok(())
 }
 
-fn bound_err(key: &str, reason: &str) -> LimitsError {
+pub(crate) fn bound_err(key: &str, reason: &str) -> LimitsError {
     LimitsError::InvalidBound {
         key: key.to_string(),
         reason: reason.to_string(),
@@ -493,14 +330,14 @@ fn ensure_range(key: &str, value: u64, min: u64, max: u64) -> Result<(), LimitsE
     Ok(())
 }
 
-fn ensure_positive_u64(key: &str, value: u64) -> Result<(), LimitsError> {
+pub(crate) fn ensure_positive_u64(key: &str, value: u64) -> Result<(), LimitsError> {
     if value == 0 {
         return Err(bound_err(key, "must be > 0"));
     }
     Ok(())
 }
 
-fn ensure_le(key: &str, low: u64, high: u64) -> Result<(), LimitsError> {
+pub(crate) fn ensure_le(key: &str, low: u64, high: u64) -> Result<(), LimitsError> {
     if low > high {
         return Err(bound_err(key, &format!("{low} exceeds upper bound {high}")));
     }

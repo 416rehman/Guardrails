@@ -5,7 +5,6 @@
 
 pub mod codecs;
 pub mod containers;
-pub mod egress;
 pub mod mapping;
 pub mod redaction;
 pub mod replay;
@@ -20,6 +19,7 @@ mod export_tests;
 use std::sync::Mutex;
 
 use grdr_crypto::{SigningKeypair, sha256_hex, verify_bytes};
+use grdr_egress::EgressError;
 use grdr_model::DecisionReceipt;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -37,11 +37,6 @@ pub use containers::{
     format_security_lake_object_key, generate_splunk_cim_knowledge_objects,
     write_ocsf13_parquet_object,
 };
-pub use egress::{
-    DEFAULT_EGRESS_TIMEOUT_MS, EgressPolicy, MAX_EGRESS_RESPONSE_BYTES, ValidatedEgressTarget,
-    build_pinned_http_client, read_bounded_http_body, resolve_and_pin_target, validate_export_url,
-    validate_resolved_addrs,
-};
 pub use mapping::{
     ExportMappingManifest, MappingSchemaRef, downconvert_ocsf19_to_13, embedded_mapping_manifests,
     find_mapping_manifest, map_receipt_with_manifest, receipt_to_ocsf19_with_identity,
@@ -52,8 +47,8 @@ pub use redaction::{
     redact_untrusted_text_with, strip_control_and_bidi,
 };
 pub use replay::{
-    LakeReplayBatch, LakeReplayPlan, build_rustls_client_config, deliver_syslog_rfc5425,
-    format_syslog_message, replay_lake_records,
+    LakeReplayBatch, LakeReplayPlan, deliver_syslog_rfc5425, format_syslog_message,
+    replay_lake_records,
 };
 pub use signatures::{
     AwsSigV4Credentials, DEFAULT_WEBHOOK_TOLERANCE_SECS, StandardWebhookHeaders,
@@ -61,9 +56,9 @@ pub use signatures::{
     sign_standard_webhook_hmac, verify_standard_webhook_ed25519, verify_standard_webhook_hmac,
 };
 pub use sinks::{
-    DeliveryOutcome, HttpExportConfig, OtlpWireFormat, deliver_agent365_otlp,
-    deliver_chronicle_udm, deliver_elastic_bulk, deliver_http_post, deliver_otlp_http,
-    deliver_s3_sigv4_put, deliver_splunk_hec, deliver_webhook_ed25519, deliver_webhook_hmac,
+    HttpExportConfig, OtlpWireFormat, deliver_agent365_otlp, deliver_chronicle_udm,
+    deliver_elastic_bulk, deliver_http_post, deliver_otlp_http, deliver_s3_sigv4_put,
+    deliver_splunk_hec, deliver_webhook_ed25519, deliver_webhook_hmac,
 };
 pub use syslog::{
     ParsedSyslogEvent, format_cef_line, format_leef_line, format_rfc5424_syslog,
@@ -85,6 +80,18 @@ pub enum ExportError {
     SinkUnavailable(String),
     #[error("GRDR-EXP-0005: transient export transport failure: {0}")]
     Transient(String),
+}
+
+impl From<EgressError> for ExportError {
+    fn from(err: EgressError) -> Self {
+        match err {
+            EgressError::Transient(_) => Self::Transient(err.to_string()),
+            EgressError::InvalidRequest(_) => Self::Serialization(err.to_string()),
+            EgressError::Denied(_)
+            | EgressError::ResponseRejected(_)
+            | EgressError::Settings(_) => Self::SinkUnavailable(err.to_string()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

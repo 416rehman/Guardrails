@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-FileCopyrightText: The Guardrails ADR Authors -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <Package
     Name="Guardrails ADR"
     Manufacturer="Loonaro"
@@ -29,7 +32,7 @@
     </StandardDirectory>
 
     <StandardDirectory Id="CommonAppDataFolder">
-      <Directory Id="DataDir" Name="grdr">
+      <Directory Id="DataDir" Name="$(var.WindowsDataDir)">
         <Directory Id="StateDir" Name="state" />
       </Directory>
     </StandardDirectory>
@@ -39,7 +42,7 @@
         <CreateFolder>
           <Permission User="SYSTEM" GenericAll="yes" />
           <Permission User="Administrators" GenericAll="yes" />
-          <Permission User="Users" GenericRead="yes" GenericExecute="yes" />
+          <Permission User="Users" Read="yes" ReadAttributes="yes" ReadExtendedAttributes="yes" ReadPermission="yes" Synchronize="yes" Traverse="yes" />
         </CreateFolder>
       </Component>
 
@@ -47,9 +50,9 @@
         <CreateFolder>
           <Permission User="SYSTEM" GenericAll="yes" />
           <Permission User="Administrators" GenericAll="yes" />
-          <Permission User="NT SERVICE\grdr-daemon" GenericAll="yes" />
-          <Permission User="NT SERVICE\grdr-engine" GenericRead="yes" />
-          <Permission User="NT SERVICE\grdr-proxy" GenericRead="yes" />
+          <util:PermissionEx Domain="NT SERVICE" User="$(var.DaemonServiceName)" GenericAll="yes" />
+          <util:PermissionEx Domain="NT SERVICE" User="grdr-engine"
+            Read="yes" ReadAttributes="yes" ReadExtendedAttributes="yes" ReadPermission="yes" Synchronize="yes" />
         </CreateFolder>
         <RegistryKey Root="HKLM" Key="SOFTWARE\GuardrailsADR">
           <RegistryValue Name="DataDir" Type="string" Value="[DataDir]" />
@@ -61,8 +64,9 @@
         <CreateFolder>
           <Permission User="SYSTEM" GenericAll="yes" />
           <Permission User="Administrators" GenericAll="yes" />
-          <Permission User="NT SERVICE\grdr-daemon" GenericAll="yes" />
-          <Permission User="NT SERVICE\grdr-engine" GenericRead="yes" />
+          <util:PermissionEx Domain="NT SERVICE" User="$(var.DaemonServiceName)" GenericAll="yes" />
+          <util:PermissionEx Domain="NT SERVICE" User="grdr-engine"
+            Read="yes" ReadAttributes="yes" ReadExtendedAttributes="yes" ReadPermission="yes" Synchronize="yes" />
         </CreateFolder>
       </Component>
 
@@ -70,21 +74,29 @@
         <File Id="GrdrDaemonExe" Source="$(var.BinDir)\grdr-daemon.exe" KeyPath="yes" />
         <ServiceInstall
           Id="GrdrDaemonSvc"
-          Name="grdr-daemon"
+          Name="$(var.DaemonServiceName)"
           DisplayName="Guardrails ADR Daemon"
           Description="Core endpoint decision broker and sensor coordinator."
           Type="ownProcess"
           Start="auto"
-          Account="NT SERVICE\grdr-daemon"
-          Arguments="--profile protected"
+          Account="NT SERVICE\$(var.DaemonServiceName)"
+          Arguments="--service --profile protected --data-dir &quot;[DataDir].&quot;"
           ErrorControl="normal">
-          <Permission User="SYSTEM" GenericAll="yes" />
-          <Permission User="Administrators" GenericAll="yes" />
-          <Permission User="NT SERVICE\grdr-daemon" GenericRead="yes" />
+          <util:PermissionEx User="SYSTEM" GenericAll="yes" />
+          <util:PermissionEx User="Administrators" GenericAll="yes" />
+          <util:PermissionEx Domain="NT SERVICE" User="$(var.DaemonServiceName)"
+            ServiceQueryConfig="yes" ServiceQueryStatus="yes" ServiceInterrogate="yes"
+            ServiceEnumerateDependents="yes" ReadPermission="yes" />
+          <util:ServiceConfig
+            FirstFailureActionType="restart"
+            SecondFailureActionType="restart"
+            ThirdFailureActionType="none"
+            RestartServiceDelayInSeconds="2"
+            ResetPeriodInDays="1" />
         </ServiceInstall>
         <ServiceControl
           Id="GrdrDaemonCtrl"
-          Name="grdr-daemon"
+          Name="$(var.DaemonServiceName)"
           Start="install"
           Stop="both"
           Remove="uninstall"
@@ -103,9 +115,9 @@
           Account="NT SERVICE\grdr-engine"
           Arguments="--device-id local-endpoint"
           ErrorControl="normal">
-          <Permission User="SYSTEM" GenericAll="yes" />
-          <Permission User="Administrators" GenericAll="yes" />
-          <Permission User="NT SERVICE\grdr-daemon" GenericAll="yes" />
+          <util:PermissionEx User="SYSTEM" GenericAll="yes" />
+          <util:PermissionEx User="Administrators" GenericAll="yes" />
+          <util:PermissionEx Domain="NT SERVICE" User="$(var.DaemonServiceName)" GenericAll="yes" />
         </ServiceInstall>
         <ServiceControl
           Id="GrdrEngineCtrl"
@@ -136,6 +148,12 @@
     </ComponentGroup>
 
     <ComponentGroup Id="ProxyComponents" Directory="BinDir">
+      <Component Id="ProxyDataDirSecurity" Guid="C81B09B3-A1E2-4F4B-9C4D-10293847560B" Directory="DataDir">
+        <CreateFolder>
+          <util:PermissionEx Domain="NT SERVICE" User="grdr-proxy"
+            Read="yes" ReadAttributes="yes" ReadExtendedAttributes="yes" ReadPermission="yes" Synchronize="yes" />
+        </CreateFolder>
+      </Component>
       <Component Id="ProxyService" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475605">
         <File Id="GrdrProxyExe" Source="$(var.BinDir)\grdr-proxy.exe" KeyPath="yes" />
         <ServiceInstall
@@ -148,9 +166,9 @@
           Account="NT SERVICE\grdr-proxy"
           Arguments="--protected"
           ErrorControl="normal">
-          <Permission User="SYSTEM" GenericAll="yes" />
-          <Permission User="Administrators" GenericAll="yes" />
-          <Permission User="NT SERVICE\grdr-daemon" GenericAll="yes" />
+          <util:PermissionEx User="SYSTEM" GenericAll="yes" />
+          <util:PermissionEx User="Administrators" GenericAll="yes" />
+          <util:PermissionEx Domain="NT SERVICE" User="$(var.DaemonServiceName)" GenericAll="yes" />
         </ServiceInstall>
         <ServiceControl
           Id="GrdrProxyCtrl"

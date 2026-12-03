@@ -21,6 +21,7 @@ mod tests {
     fn sqlite_relational_passes_port_contract() {
         let store = SqliteRelationalStore::open_in_memory().unwrap();
         grdr_ports_testkit::assert_relational_store_contract(&store).unwrap();
+        grdr_ports_testkit::assert_kv_conditional_write_race(&store).unwrap();
     }
 
     #[test]
@@ -48,6 +49,7 @@ mod tests {
             user_display: None,
             last_seen: Timestamp::from_second(1_700_000_000).unwrap(),
             public_key: None,
+            last_refusal: None,
         };
 
         {

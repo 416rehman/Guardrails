@@ -2,13 +2,11 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Keeps the daemon's trusted keys tied to the fleet the enrolment record names. Keys the record
-//! pinned, and keys learned from check-ins, belong to one deployment: a different deployment, a
-//! different server or leaving the fleet drops them all before the new record's keys are pinned.
+//! A snapshot can contain learned keys. The marker binds them to the fleet that supplied them.
 
 use std::path::Path;
 
-use grdr_model::TrustedKeyInfo;
+use grdr_model::{KeyPurpose, TrustedKeyInfo};
 use grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir;
 use grdr_wire::limits::embedded_limits;
 use serde::{Deserialize, Serialize};
@@ -22,7 +20,6 @@ const APPLIED_FLEET_FILE: &str = "applied-fleet.json";
 struct AppliedFleet {
     server_url: String,
     deployment_id: Option<String>,
-    pinned_key_ids: Vec<String>,
 }
 
 impl AppliedFleet {
@@ -30,56 +27,68 @@ impl AppliedFleet {
         Self {
             server_url: link.server_url.clone(),
             deployment_id: link.trust.deployment_id.clone(),
-            pinned_key_ids: link
-                .trust
-                .pinned_keys
-                .iter()
-                .map(|key| key.key_id.clone())
-                .collect(),
         }
-    }
-
-    fn same_fleet(&self, other: &Self) -> bool {
-        self.server_url == other.server_url && self.deployment_id == other.deployment_id
     }
 }
 
-/// Makes the trusted keys match `next` (`None` when the device is not enrolled), persists the
-/// daemon snapshot and resyncs the engine when they changed.
 pub(crate) fn reconcile_trusted_keys(
     state: &DaemonState,
     next: Option<&EnrolledLink>,
+    cli_pins: &[TrustedKeyInfo],
 ) -> Result<(), String> {
-    let (data_dir, previous) = {
-        let guard = state
-            .inner
-            .lock()
-            .map_err(|_| "daemon state lock poisoned".to_owned())?;
-        (guard.data_dir.clone(), load_applied(&guard.data_dir)?)
-    };
+    let data_dir = state
+        .inner
+        .lock()
+        .map_err(|_| "daemon state lock poisoned".to_owned())?
+        .data_dir
+        .clone();
+    let previous = load_applied(&data_dir)?;
     let marker_path = data_dir.join(APPLIED_FLEET_FILE);
     let applied = next.map(AppliedFleet::of);
-    let changed = {
+    {
         let mut guard = state
             .inner
             .lock()
             .map_err(|_| "daemon state lock poisoned".to_owned())?;
         let before = guard.trusted_keys.clone();
-        match (&previous, &applied) {
-            (Some(old), Some(new)) if old.same_fleet(new) => guard
+        let previous_operator = guard.operator_pinned_keys.clone();
+        let previous_fleet = guard.fleet_pinned_keys.clone();
+        if previous != applied {
+            guard
+                .operator_pinned_keys
+                .retain(|key| !key.allows(KeyPurpose::CheckinReply) || cli_pins.contains(key));
+            guard.trusted_keys = guard.operator_pinned_keys.clone();
+        } else {
+            guard
                 .trusted_keys
-                .retain(|key| !old.pinned_key_ids.contains(&key.key_id)),
-            _ => guard.trusted_keys.clear(),
+                .retain(|key| !previous_fleet.contains(key));
         }
-        if let Some(link) = next {
-            add_keys(&mut guard.trusted_keys, &link.trust.pinned_keys);
+        guard.fleet_pinned_keys = next
+            .into_iter()
+            .flat_map(|link| &link.trust.pinned_keys)
+            .filter(|key| {
+                !guard
+                    .operator_pinned_keys
+                    .iter()
+                    .any(|pin| pin.key_id == key.key_id)
+            })
+            .cloned()
+            .collect();
+        for key in guard.fleet_pinned_keys.clone() {
+            guard
+                .trusted_keys
+                .retain(|known| known.key_id != key.key_id);
+            guard.trusted_keys.push(key);
         }
-        let changed = guard.trusted_keys != before;
-        if changed {
-            crate::receipt_audit::persist_snapshot(&mut guard)?;
+        if (guard.trusted_keys != before || guard.operator_pinned_keys != previous_operator)
+            && let Err(err) = crate::receipt_audit::persist_snapshot(&mut guard)
+        {
+            guard.trusted_keys = before;
+            guard.operator_pinned_keys = previous_operator;
+            guard.fleet_pinned_keys = previous_fleet;
+            return Err(err);
         }
-        changed
-    };
+    }
     match &applied {
         Some(marker) if previous.as_ref() != Some(marker) => {
             let json =
@@ -91,10 +100,7 @@ pub(crate) fn reconcile_trusted_keys(
         }
         _ => {}
     }
-    if changed {
-        crate::engine_snapshot::sync_engine_trust_keys(state)?;
-    }
-    Ok(())
+    crate::engine_snapshot::sync_engine_trust_keys(state)
 }
 
 fn load_applied(data_dir: &Path) -> Result<Option<AppliedFleet>, String> {
@@ -104,17 +110,13 @@ fn load_applied(data_dir: &Path) -> Result<Option<AppliedFleet>, String> {
     let Some(raw) = read_trusted_file(&data_dir.join(APPLIED_FLEET_FILE), max_bytes)? else {
         return Ok(None);
     };
-    serde_json::from_str(&raw)
-        .map(Some)
-        .map_err(|e| format!("fleet marker is not valid: {e}"))
-}
-
-fn add_keys(trusted: &mut Vec<TrustedKeyInfo>, keys: &[TrustedKeyInfo]) {
-    for key in keys {
-        if !trusted.iter().any(|known| known.key_id == key.key_id) {
-            trusted.push(key.clone());
-        }
-    }
+    serde_json::from_str(&raw).map(Some).map_err(|e| {
+        format!(
+            "fleet marker is not valid at line {}, column {}",
+            e.line(),
+            e.column()
+        )
+    })
 }
 
 #[cfg(test)]
@@ -178,10 +180,7 @@ mod tests {
     }
 
     fn key(key_id: &str) -> TrustedKeyInfo {
-        TrustedKeyInfo {
-            key_id: key_id.to_owned(),
-            public_key_b64: KEY_B64.to_owned(),
-        }
+        TrustedKeyInfo::new(key_id, KEY_B64, &[KeyPurpose::CheckinReply])
     }
 
     fn link(server: &str, deployment: &str, key_ids: &[&str]) -> EnrolledLink {
@@ -198,32 +197,33 @@ mod tests {
     #[test]
     fn a_new_deployment_drops_the_old_fleets_keys_and_pins_only_its_own() {
         let daemon = TestDaemon::new();
-        reconcile_trusted_keys(&daemon.state, Some(&link(SERVER, "dep-a", &["a-1"])))
+        reconcile_trusted_keys(&daemon.state, Some(&link(SERVER, "dep-a", &["a-1"])), &[])
             .expect("first fleet");
         daemon.learn_from_check_in("a-learned");
         assert_eq!(daemon.key_ids(), ["a-1", "a-learned"]);
 
-        reconcile_trusted_keys(&daemon.state, Some(&link(SERVER, "dep-b", &["b-1"])))
+        reconcile_trusted_keys(&daemon.state, Some(&link(SERVER, "dep-b", &["b-1"])), &[])
             .expect("second fleet");
         assert_eq!(daemon.key_ids(), ["b-1"]);
-        assert_eq!(daemon.persisted_key_ids(), ["b-1"]);
+        assert!(daemon.persisted_key_ids().is_empty());
 
         reconcile_trusted_keys(
             &daemon.state,
             Some(&link("https://other.guardrails.test", "dep-b", &["b-1"])),
+            &[],
         )
         .expect("moved server");
         assert_eq!(daemon.key_ids(), ["b-1"]);
     }
 
     #[test]
-    fn leaving_the_fleet_drops_every_fleet_key() {
+    fn leaving_the_fleet_drops_fleet_keys_and_keeps_local_pins() {
         let daemon = TestDaemon::new();
-        reconcile_trusted_keys(&daemon.state, Some(&link(SERVER, "dep-a", &["a-1"])))
+        reconcile_trusted_keys(&daemon.state, Some(&link(SERVER, "dep-a", &["a-1"])), &[])
             .expect("join");
         daemon.learn_from_check_in("a-learned");
 
-        reconcile_trusted_keys(&daemon.state, None).expect("leave");
+        reconcile_trusted_keys(&daemon.state, None, &[]).expect("leave");
         assert!(daemon.key_ids().is_empty());
         assert!(daemon.persisted_key_ids().is_empty());
         assert!(!daemon.root.join("data").join(APPLIED_FLEET_FILE).exists());
@@ -232,11 +232,15 @@ mod tests {
     #[test]
     fn the_same_deployment_keeps_learned_keys_but_loses_unlisted_pins() {
         let daemon = TestDaemon::new();
-        reconcile_trusted_keys(&daemon.state, Some(&link(SERVER, "dep-a", &["a-1", "a-2"])))
-            .expect("join");
+        reconcile_trusted_keys(
+            &daemon.state,
+            Some(&link(SERVER, "dep-a", &["a-1", "a-2"])),
+            &[],
+        )
+        .expect("join");
         daemon.learn_from_check_in("rotated-by-server");
 
-        reconcile_trusted_keys(&daemon.state, Some(&link(SERVER, "dep-a", &["a-2"])))
+        reconcile_trusted_keys(&daemon.state, Some(&link(SERVER, "dep-a", &["a-2"])), &[])
             .expect("rejoin");
         assert_eq!(daemon.key_ids(), ["rotated-by-server", "a-2"]);
     }
@@ -245,7 +249,7 @@ mod tests {
     fn keys_of_unknown_origin_are_dropped_on_the_first_enrolment() {
         let daemon = TestDaemon::new();
         daemon.learn_from_check_in("stale");
-        reconcile_trusted_keys(&daemon.state, Some(&link(SERVER, "dep-a", &["a-1"])))
+        reconcile_trusted_keys(&daemon.state, Some(&link(SERVER, "dep-a", &["a-1"])), &[])
             .expect("join");
         assert_eq!(daemon.key_ids(), ["a-1"]);
     }

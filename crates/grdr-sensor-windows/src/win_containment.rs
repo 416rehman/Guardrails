@@ -16,8 +16,8 @@ pub struct AppContainerProvisioned {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AclJournalEntry {
     pub target_path: String,
-    pub prior_dacl_sddl: String,
-    pub protected_dacl: bool,
+    pub sandbox_sid: String,
+    pub access_mask: u32,
 }
 
 #[derive(Debug)]
@@ -77,6 +77,25 @@ impl WinJobObjectHandle {
         }
     }
 
+    #[cfg(windows)]
+    pub fn assign_process_handle(
+        &self,
+        proc_handle: *mut core::ffi::c_void,
+    ) -> Result<(), WindowsSensorError> {
+        self.inner.assign_process_handle(proc_handle)
+    }
+
+    pub fn apply_ui_restrictions(&self) -> Result<(), WindowsSensorError> {
+        #[cfg(windows)]
+        {
+            self.inner.apply_ui_restrictions()
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(())
+        }
+    }
+
     pub fn terminate(&self, exit_code: u32) -> Result<(), WindowsSensorError> {
         #[cfg(windows)]
         {
@@ -107,6 +126,48 @@ impl WinRestrictedTokenHandle {
                 plan.sandbox_sid
             )))
         }
+    }
+
+    pub fn from_current_lua(
+        deny_elevate: bool,
+        low_integrity: bool,
+    ) -> Result<Self, WindowsSensorError> {
+        #[cfg(windows)]
+        {
+            let inner = crate::win_containment_sys::WinRestrictedToken::from_current_lua(
+                deny_elevate,
+                low_integrity,
+            )?;
+            Ok(Self {
+                inner,
+                sandbox_sid: String::new(),
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (deny_elevate, low_integrity);
+            Err(WindowsSensorError::Containment(
+                "Win32 restricted token unavailable on non-Windows host".to_string(),
+            ))
+        }
+    }
+
+    pub fn apply_low_integrity_label(&self) -> Result<(), WindowsSensorError> {
+        #[cfg(windows)]
+        {
+            self.inner.apply_low_integrity_label()
+        }
+        #[cfg(not(windows))]
+        {
+            Err(WindowsSensorError::Containment(
+                "Win32 Low integrity label unavailable on non-Windows host".to_string(),
+            ))
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn raw_token_handle(&self) -> *mut core::ffi::c_void {
+        self.inner.raw_token_handle()
     }
 
     pub fn sandbox_sid(&self) -> &str {
@@ -150,6 +211,11 @@ impl WinSecurityCapabilitiesHandle {
         &self.package_sid
     }
 
+    #[cfg(windows)]
+    pub fn raw_app_container_sid(&self) -> *mut core::ffi::c_void {
+        self.inner.app_container_sid_ptr()
+    }
+
     pub fn is_valid(&self) -> bool {
         #[cfg(windows)]
         {
@@ -174,7 +240,7 @@ pub fn provision_app_container(
     }
     #[cfg(windows)]
     {
-        crate::win_containment_sys::provision_win_app_container(
+        crate::win_containment_lowil::provision_win_app_container(
             profile_name,
             display_name,
             description,
@@ -192,7 +258,7 @@ pub fn provision_app_container(
 pub fn remove_app_container(profile_name: &str) -> Result<(), WindowsSensorError> {
     #[cfg(windows)]
     {
-        crate::win_containment_sys::delete_win_app_container(profile_name)
+        crate::win_containment_lowil::delete_win_app_container(profile_name)
     }
     #[cfg(not(windows))]
     {
@@ -274,6 +340,71 @@ mod tests {
             WinRestrictedTokenHandle::from_plan(&plan_user.token).expect("derive restricted token");
         assert!(token.is_valid());
         assert_eq!(token.sandbox_sid(), "S-1-5-21-1000-2000-3000-1001");
+        token
+            .apply_low_integrity_label()
+            .expect("apply WinLowLabelSid integrity label");
+        let lua_token = WinRestrictedTokenHandle::from_current_lua(true, true)
+            .expect("derive LUA Low-IL restricted token");
+        assert!(lua_token.is_valid());
+    }
+
+    #[cfg(windows)]
+    fn plan_for(target: &str, sid: &str) -> DenyAcePlan {
+        DenyAcePlan {
+            target_path: target.to_string(),
+            sandbox_sid: sid.to_string(),
+            deny_read_write: true,
+            deny_execute: false,
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn overlapping_sessions_remove_only_their_own_deny_ace() {
+        const SID_A: &str = "S-1-5-80-4101-1";
+        const SID_B: &str = "S-1-5-80-4102-1";
+        let dir = std::env::temp_dir().join(format!("grdr-acl-overlap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let target = dir.to_string_lossy().into_owned();
+        let count = |sid: &str, mask: u32| {
+            crate::win_acl_sys::count_deny_aces(&target, sid, mask).expect("count deny aces")
+        };
+
+        let session_a = apply_deny_aces(&[plan_for(&target, SID_A)]).expect("session A");
+        let session_b = apply_deny_aces(&[plan_for(&target, SID_B)]).expect("session B");
+        let mask_a = session_a.first().expect("entry A").access_mask;
+        let mask_b = session_b.first().expect("entry B").access_mask;
+        assert_eq!((count(SID_A, mask_a), count(SID_B, mask_b)), (1, 1));
+
+        restore_deny_aces(&session_a).expect("restore A");
+        assert_eq!(count(SID_A, mask_a), 0, "A removed");
+        assert_eq!(count(SID_B, mask_b), 1, "B untouched by A restore");
+
+        restore_deny_aces(&session_b).expect("restore B");
+        assert_eq!(count(SID_B, mask_b), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sessions_sharing_one_sid_keep_the_ace_until_the_last_restore() {
+        const SID: &str = "S-1-5-80-4103-1";
+        let dir = std::env::temp_dir().join(format!("grdr-acl-shared-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let target = dir.to_string_lossy().into_owned();
+
+        let first = apply_deny_aces(&[plan_for(&target, SID)]).expect("first");
+        let second = apply_deny_aces(&[plan_for(&target, SID)]).expect("second");
+        let mask = first.first().expect("entry").access_mask;
+        let count =
+            || crate::win_acl_sys::count_deny_aces(&target, SID, mask).expect("count deny aces");
+        assert_eq!(count(), 1, "one shared ACE");
+
+        restore_deny_aces(&first).expect("restore first");
+        assert_eq!(count(), 1, "second session still protected");
+        restore_deny_aces(&second).expect("restore second");
+        assert_eq!(count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(windows)]
@@ -295,14 +426,20 @@ mod tests {
         }])
         .expect("apply Deny ACE");
         assert_eq!(entries.len(), 1);
-        assert!(
-            entries
-                .first()
-                .is_some_and(|e| e.prior_dacl_sddl.starts_with("D:"))
+        let applied = entries.first().expect("journal entry");
+        assert_eq!(
+            crate::win_acl_sys::count_deny_aces(&target, &ac.sid_string, applied.access_mask)
+                .expect("count after apply"),
+            1
         );
 
-        let restored = restore_deny_aces(&entries).expect("restore prior DACL");
+        let restored = restore_deny_aces(&entries).expect("remove session Deny ACE");
         assert_eq!(restored, 1);
+        assert_eq!(
+            crate::win_acl_sys::count_deny_aces(&target, &ac.sid_string, applied.access_mask)
+                .expect("count after restore"),
+            0
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
         remove_app_container(&profile).expect("cleanup AppContainer profile");

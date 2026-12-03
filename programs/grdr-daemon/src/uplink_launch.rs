@@ -2,15 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Starts, restarts and retires the uplink child from the enrolment record, so a packaged install
-//! needs no launch flags and a re-enrolment takes effect without restarting the daemon.
-
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use grdr_crypto::sha256_hex;
-use grdr_model::enrolment::ENROLMENT_RECORD_FILE;
-use grdr_wire::limits::embedded_limits;
+use grdr_model::{KeyPurpose, TrustedKeyInfo};
 use grdr_wire::peer_auth::Profile;
 
 use crate::child_loop::build_uplink_args;
@@ -19,11 +13,9 @@ use crate::enrolment_record::{
     resolve_fleet_link,
 };
 use crate::fleet_trust::reconcile_trusted_keys;
+use crate::pinned_keys::pin_at_start;
 use crate::state::{DaemonState, FleetEnrollment, UplinkState, now_wall};
 use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild};
-
-#[derive(Clone, PartialEq, Eq)]
-struct RecordStamp(Option<String>);
 
 struct LaunchPaths {
     state_dir: PathBuf,
@@ -36,21 +28,7 @@ pub(crate) struct UplinkLauncher {
     profile: Profile,
     isolated: bool,
     overrides: UplinkOverrides,
-    watched: RecordStamp,
-}
-
-impl RecordStamp {
-    fn of(state_dir: &Path) -> Self {
-        let digest = embedded_limits().ok().and_then(|limits| {
-            let file = std::fs::File::open(state_dir.join(ENROLMENT_RECORD_FILE)).ok()?;
-            let mut bytes = Vec::new();
-            file.take(limits.enrolment_record_max_bytes.saturating_add(1))
-                .read_to_end(&mut bytes)
-                .ok()?;
-            Some(sha256_hex(&bytes))
-        });
-        Self(digest)
-    }
+    applied: Option<FleetLink>,
 }
 
 impl UplinkLauncher {
@@ -66,40 +44,77 @@ impl UplinkLauncher {
             profile,
             isolated,
             overrides,
-            watched: RecordStamp(None),
+            applied: None,
         })
     }
 
-    pub(crate) fn start(&mut self, state: &DaemonState) -> Result<(), String> {
-        self.apply(state)
+    pub(crate) fn start(
+        &mut self,
+        state: &DaemonState,
+        cli_pins: &[TrustedKeyInfo],
+    ) -> Result<(), String> {
+        let paths = launch_paths(state).ok_or("daemon state lock poisoned")?;
+        let link = resolve_fleet_link(self.profile, &paths.state_dir, &self.overrides)?;
+        let has_cli_anchor = cli_pins
+            .iter()
+            .any(|key| key.allows(KeyPurpose::CheckinReply));
+        if has_cli_anchor
+            && (self.profile == Profile::Protected
+                || !matches!(&link, FleetLink::Enrolled(fleet) if fleet.trust.deployment_id.is_some())
+                    && self
+                        .overrides
+                        .deployment_id
+                        .as_ref()
+                        .is_none_or(|id| id.trim().is_empty()))
+        {
+            return Err(format!(
+                "{CODE_ENROLMENT}: --pinned-key for checkin-reply requires a deployment id and is only allowed in the user profile"
+            ));
+        }
+        let needs_cli_anchor = matches!(&link, FleetLink::Enrolled(fleet)
+            if !fleet.trust.pinned_keys.iter().any(|key| key.allows(KeyPurpose::CheckinReply)));
+        pin_at_start(state, cli_pins, needs_cli_anchor)?;
+        self.apply(state, &paths, link, cli_pins);
+        Ok(())
     }
 
     pub(crate) fn follow_record(&mut self, state: &DaemonState) {
         let Some(paths) = launch_paths(state) else {
             return;
         };
-        if RecordStamp::of(&paths.state_dir) == self.watched {
-            return;
-        }
-        if let Err(err) = self.apply(state) {
-            tracing::warn!(error = %err, "enrolment record change not applied");
+        match resolve_fleet_link(self.profile, &paths.state_dir, &self.overrides) {
+            Ok(link) if self.applied.as_ref() != Some(&link) => {
+                self.apply(state, &paths, link, &[])
+            }
+            Ok(_) => {}
+            Err(err) => publish_degraded(state, err),
         }
     }
 
-    fn apply(&mut self, state: &DaemonState) -> Result<(), String> {
-        let paths = launch_paths(state).ok_or("daemon state lock poisoned")?;
-        self.watched = RecordStamp::of(&paths.state_dir);
-        let link = resolve_fleet_link(self.profile, &paths.state_dir, &self.overrides)?;
+    fn apply(
+        &mut self,
+        state: &DaemonState,
+        paths: &LaunchPaths,
+        link: FleetLink,
+        cli_pins: &[TrustedKeyInfo],
+    ) {
         retire_uplink(state);
-        match link {
-            FleetLink::NotEnrolled => match reconcile_trusted_keys(state, None) {
-                Ok(()) => publish(state, FleetEnrollment::Unenrolled, UplinkState::LocalOnly),
-                Err(err) => publish_degraded(state, format!("{CODE_ENROLMENT}: {err}")),
-            },
-            FleetLink::Refused(reason) => publish_degraded(state, reason),
-            FleetLink::Enrolled(link) => self.launch(state, &paths, &link),
+        let fleet = match &link {
+            FleetLink::Enrolled(fleet) => Some(fleet),
+            FleetLink::NotEnrolled | FleetLink::Refused(_) => None,
+        };
+        if let Err(err) = reconcile_trusted_keys(state, fleet, cli_pins) {
+            publish_degraded(state, format!("{CODE_ENROLMENT}: {err}"));
+            return;
         }
-        Ok(())
+        match &link {
+            FleetLink::NotEnrolled => {
+                publish(state, FleetEnrollment::Unenrolled, UplinkState::LocalOnly)
+            }
+            FleetLink::Refused(reason) => publish_degraded(state, reason.clone()),
+            FleetLink::Enrolled(fleet) => self.launch(state, paths, fleet),
+        }
+        self.applied = Some(link);
     }
 
     fn launch(&self, state: &DaemonState, paths: &LaunchPaths, link: &EnrolledLink) {
@@ -110,10 +125,6 @@ impl UplinkLauncher {
             );
             return;
         };
-        if let Err(err) = reconcile_trusted_keys(state, Some(link)) {
-            publish_degraded(state, format!("{CODE_ENROLMENT}: {err}"));
-            return;
-        }
         let spec = uplink_spec(
             bin,
             paths,
@@ -215,9 +226,18 @@ fn paired_pinned_keys(state: &DaemonState, link: &EnrolledLink) -> Vec<String> {
         return Vec::new();
     };
     guard
-        .trusted_keys
+        .operator_pinned_keys
         .iter()
-        .map(|key| format!("{}={}", key.key_id, key.public_key_b64))
+        .chain(&guard.fleet_pinned_keys)
+        .filter(|key| key.allows(KeyPurpose::CheckinReply))
+        .map(|key| {
+            TrustedKeyInfo::new(
+                &key.key_id,
+                &key.public_key_b64,
+                &[KeyPurpose::CheckinReply],
+            )
+            .pinned_spec()
+        })
         .collect()
 }
 
@@ -229,8 +249,7 @@ mod tests {
         KEY_B64, PIN, SERVER, enrolled, record_json, standalone,
     };
     use grdr_model::InstallProfile;
-    use grdr_model::TrustedKeyInfo;
-    use grdr_model::enrolment::FleetTrust;
+    use grdr_model::enrolment::{ENROLMENT_RECORD_FILE, FleetTrust};
     use grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir;
 
     struct TestDaemon {
@@ -297,10 +316,11 @@ mod tests {
         FleetTrust {
             deployment_id: Some("dep-prod-1".to_owned()),
             spki_pins: vec![PIN.to_owned()],
-            pinned_keys: vec![TrustedKeyInfo {
-                key_id: "fleet-k1".to_owned(),
-                public_key_b64: KEY_B64.to_owned(),
-            }],
+            pinned_keys: vec![TrustedKeyInfo::new(
+                "fleet-k1",
+                KEY_B64,
+                &[grdr_model::KeyPurpose::CheckinReply],
+            )],
         }
     }
 
@@ -308,7 +328,7 @@ mod tests {
     fn without_a_record_the_device_stays_local_and_starts_no_uplink() {
         let daemon = TestDaemon::new();
         let mut uplink = launcher(Some("grdr-uplink"));
-        uplink.start(&daemon.state).expect("start");
+        uplink.start(&daemon.state, &[]).expect("start");
         assert_eq!(
             daemon.fleet(),
             (FleetEnrollment::Unenrolled, UplinkState::LocalOnly)
@@ -323,7 +343,7 @@ mod tests {
             &record_json(&enrolled(SERVER, FleetTrust::default())).replace("https://", "http://"),
         );
         let mut uplink = launcher(Some("grdr-uplink"));
-        uplink.start(&daemon.state).expect("start");
+        uplink.start(&daemon.state, &[]).expect("start");
         let (fleet, state) = daemon.fleet();
         assert_eq!(fleet, FleetEnrollment::Enrolled);
         assert!(
@@ -338,7 +358,7 @@ mod tests {
         let daemon = TestDaemon::new();
         daemon.write_record(&record_json(&enrolled(SERVER, FleetTrust::default())));
         let mut uplink = launcher(None);
-        uplink.start(&daemon.state).expect("start");
+        uplink.start(&daemon.state, &[]).expect("start");
         let (fleet, state) = daemon.fleet();
         assert_eq!(fleet, FleetEnrollment::Enrolled);
         assert!(
@@ -352,7 +372,7 @@ mod tests {
         let daemon = TestDaemon::new();
         daemon.write_record(&record_json(&enrolled(SERVER, trusted())));
         let mut uplink = launcher(Some("grdr-uplink-missing"));
-        uplink.start(&daemon.state).expect("start");
+        uplink.start(&daemon.state, &[]).expect("start");
         let spec = daemon.uplink_spec().expect("uplink spec recorded");
         assert!(spec.protected_profile);
         let args = &spec.extra_args;
@@ -361,7 +381,7 @@ mod tests {
         assert!(pair("--deployment-id", "dep-prod-1"), "{args:?}");
         assert!(pair("--spki-pin", PIN), "{args:?}");
         assert!(
-            pair("--pinned-key", &format!("fleet-k1={KEY_B64}")),
+            pair("--pinned-key", &format!("checkin-reply:fleet-k1={KEY_B64}")),
             "{args:?}"
         );
         assert_eq!(daemon.fleet().0, FleetEnrollment::Enrolled);
@@ -371,7 +391,7 @@ mod tests {
     fn a_changed_record_is_followed_without_restarting_the_daemon() {
         let daemon = TestDaemon::new();
         let mut uplink = launcher(Some("grdr-uplink-missing"));
-        uplink.start(&daemon.state).expect("start");
+        uplink.start(&daemon.state, &[]).expect("start");
         assert_eq!(daemon.fleet().0, FleetEnrollment::Unenrolled);
 
         daemon.write_record(&record_json(&enrolled(SERVER, trusted())));

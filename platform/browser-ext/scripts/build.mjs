@@ -6,14 +6,20 @@ import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import * as esbuild from "esbuild";
+
+import { STATIC_MDM_OUTPUTS, renderBrowserMdmArtifact } from "../mdm/render-mdm.mjs";
+
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const EXT_ROOT = resolve(SCRIPT_DIR, "..");
 const REPO_ROOT = resolve(EXT_ROOT, "../..");
 const DIST_ROOT = resolve(EXT_ROOT, "dist");
+const PACKAGE_VERSION = JSON.parse(readFileSync(resolve(EXT_ROOT, "package.json"), "utf8")).version;
+const disclosure = JSON.parse(readFileSync(resolve(EXT_ROOT, "data/disclosure.json"), "utf8"));
 
 async function loadLucideModeIcons() {
   const req = createRequire(import.meta.url);
-  const lucideCjs = req.resolve("lucide-react", { paths: [resolve(REPO_ROOT, "web/packages/ui")] });
+  const lucideCjs = req.resolve("lucide-react");
   const iconsDir = resolve(dirname(lucideCjs), "../esm/icons");
   const mapping = {
     off: "circle-off.mjs",
@@ -29,53 +35,59 @@ async function loadLucideModeIcons() {
   return result;
 }
 
-function createVirtualAssetsPlugin(lucideJson, tokensJson) {
+function createVirtualAssetsPlugin(modules) {
   return {
     name: "grdr-virtual-assets",
     setup(build) {
-      build.onResolve({ filter: /^virtual:grdr-lucide-modes$/ }, () => ({
-        path: "grdr-lucide-modes",
-        namespace: "grdr-virtual",
-      }));
-      build.onResolve({ filter: /^virtual:grdr-tokens$/ }, () => ({
-        path: "grdr-tokens",
-        namespace: "grdr-virtual",
-      }));
+      build.onResolve({ filter: /^virtual:grdr-/ }, (args) => {
+        const name = args.path.slice("virtual:".length);
+        return Object.hasOwn(modules, name) ? { path: name, namespace: "grdr-virtual" } : undefined;
+      });
       build.onLoad({ filter: /.*/, namespace: "grdr-virtual" }, (args) => ({
-        contents: args.path === "grdr-lucide-modes" ? lucideJson : tokensJson,
+        contents: modules[args.path],
         loader: "json",
       }));
     },
   };
 }
 
-function loadEsbuildPath() {
-  const direct = resolve(REPO_ROOT, "web/node_modules/esbuild/lib/main.js");
-  if (existsSync(direct)) return direct;
-  const pnpmStore = resolve(REPO_ROOT, "web/node_modules/.pnpm");
-  const candidate = resolve(pnpmStore, "esbuild@0.25.12/node_modules/esbuild/lib/main.js");
-  if (existsSync(candidate)) return candidate;
-  throw new Error("GRDR-EXT-0901 esbuild not found in web/node_modules");
-}
-
 function uniqueSorted(values) {
   return [...new Set(values)].sort();
 }
 
+function matchHost(pattern) {
+  const host = /^https:\/\/(\*\.)?([a-z0-9.-]+)\/[\w./-]*\*?$/.exec(pattern);
+  if (!host) throw new Error(`GRDR-EXT-0910 Invalid catalogue match ${pattern}`);
+  return { wildcard: Boolean(host[1]), domain: host[2] };
+}
+
+function getContentMatches(destinations, tenants) {
+  const headerOnlyHosts = tenants.providers.flatMap((provider) => provider.headerOnlyHosts ?? []);
+  const matches = uniqueSorted(destinations.destinations.flatMap((dest) => dest.contentScriptMatches));
+  for (const pattern of matches) {
+    const { wildcard, domain } = matchHost(pattern);
+    if (headerOnlyHosts.some((host) => host === domain || (wildcard && host.endsWith(`.${domain}`)))) {
+      throw new Error(`GRDR-EXT-0911 Header-only host in content-script match ${pattern}`);
+    }
+  }
+  return matches;
+}
+
 export function buildTargetManifest(target, destinationsCatalog, tenantCatalog) {
-  const aiContentMatches = uniqueSorted(
-    destinationsCatalog.destinations.flatMap((d) => d.hostPermissions),
-  );
+  const aiContentMatches = getContentMatches(destinationsCatalog, tenantCatalog);
   const hostPermissions = uniqueSorted([
     ...aiContentMatches,
-    ...tenantCatalog.providers.flatMap((p) => p.hostPermissions),
-  ]);
+    ...tenantCatalog.providers.flatMap((p) => p.headerMatches),
+  ].map((pattern) => {
+    const { wildcard, domain } = matchHost(pattern);
+    return `https://${wildcard ? "*." : ""}${domain}/*`;
+  }));
 
   const base = {
     manifest_version: 3,
     name: "__MSG_extTitle__",
     description: "__MSG_extDescription__",
-    version: "0.1.0",
+    version: PACKAGE_VERSION,
     default_locale: "en",
     icons: {
       "16": "ui/assets/guardrails-mark.png",
@@ -94,7 +106,10 @@ export function buildTargetManifest(target, destinationsCatalog, tenantCatalog) 
       page: "ui/options.html",
       open_in_tab: true,
     },
-    permissions: ["declarativeNetRequest", "nativeMessaging", "storage", "tabs"],
+    permissions: [
+      "declarativeNetRequest", "nativeMessaging", "scripting", "storage",
+      ...(target === "firefox" ? [] : ["identity", "identity.email"]),
+    ],
     host_permissions: hostPermissions,
     storage: {
       managed_schema: "managed_schema.json",
@@ -104,19 +119,7 @@ export function buildTargetManifest(target, destinationsCatalog, tenantCatalog) 
         matches: aiContentMatches,
         js: ["content/bridge.js"],
         run_at: "document_start",
-        all_frames: true,
-        match_about_blank: true,
-        match_origin_as_fallback: true,
         world: "ISOLATED",
-      },
-      {
-        matches: aiContentMatches,
-        js: ["content/page-hook.js"],
-        run_at: "document_start",
-        all_frames: true,
-        match_about_blank: true,
-        match_origin_as_fallback: true,
-        world: "MAIN",
       },
     ],
     content_security_policy: {
@@ -134,8 +137,12 @@ export function buildTargetManifest(target, destinationsCatalog, tenantCatalog) 
       browser_specific_settings: {
         gecko: {
           id: "adr@guardrails.dev",
-          strict_min_version: "128.0",
+          strict_min_version: "140.0",
+          data_collection_permissions: {
+            required: uniqueSorted(disclosure.sent.flatMap((entry) => entry.firefox)),
+          },
         },
+        gecko_android: { strict_min_version: "142.0" },
       },
     };
   }
@@ -150,9 +157,6 @@ export function buildTargetManifest(target, destinationsCatalog, tenantCatalog) 
 }
 
 export async function buildAll() {
-  const esbuildMod = await import(pathToFileURL(loadEsbuildPath()).href);
-  const esbuild = esbuildMod.default ?? esbuildMod;
-
   const destinations = JSON.parse(
     readFileSync(resolve(EXT_ROOT, "data/ai-destinations.json"), "utf8"),
   );
@@ -160,19 +164,27 @@ export async function buildAll() {
     readFileSync(resolve(EXT_ROOT, "data/tenant-providers.json"), "utf8"),
   );
 
-  const wasmBin = resolve(
-    EXT_ROOT,
-    "wasm-core/target/wasm32-unknown-unknown/release/grdr_browser_wasm.wasm",
-  );
+  const cargoTargetDir = process.env.CARGO_TARGET_DIR
+    ? resolve(process.env.CARGO_TARGET_DIR)
+    : resolve(EXT_ROOT, "wasm-core/target");
+  const wasmBin = resolve(cargoTargetDir, "wasm32-unknown-unknown/release/grdr_browser_wasm.wasm");
   if (!existsSync(wasmBin)) {
-    throw new Error(`GRDR-EXT-0902 Built Wasm binary missing at ${wasmBin}`);
+    throw new Error(
+      `GRDR-EXT-0902 Built Wasm binary missing at ${wasmBin}; run the build:wasm script first`,
+    );
   }
   const tokensCss = resolve(REPO_ROOT, "web/packages/tokens/src/tokens.css");
   const markPng = resolve(REPO_ROOT, "contracts/interface/brand/guardrails-mark.png");
 
-  const tokensJson = readFileSync(resolve(REPO_ROOT, "contracts/interface/tokens.json"), "utf8");
-  const lucideJson = JSON.stringify(await loadLucideModeIcons());
-  const virtualPlugin = createVirtualAssetsPlugin(lucideJson, tokensJson);
+  const virtualPlugin = createVirtualAssetsPlugin({
+    "grdr-disclosure": JSON.stringify({
+      ...disclosure,
+      watchedMatches: getContentMatches(destinations, tenantProviders),
+    }),
+    "grdr-lucide-modes": JSON.stringify(await loadLucideModeIcons()),
+    "grdr-tokens": readFileSync(resolve(REPO_ROOT, "contracts/interface/tokens.json"), "utf8"),
+    "grdr-ext-meta": JSON.stringify({ version: PACKAGE_VERSION }),
+  });
 
   rmSync(DIST_ROOT, { recursive: true, force: true });
   mkdirSync(DIST_ROOT, { recursive: true });
@@ -199,6 +211,15 @@ export async function buildAll() {
   });
 
   const targets = ["chrome", "edge", "firefox"];
+  const tokensBundle = resolve(DIST_ROOT, "tokens");
+  await esbuild.build({
+    entryPoints: [tokensCss],
+    outdir: tokensBundle,
+    bundle: true,
+    assetNames: "assets/fonts/[name]-[hash]",
+    loader: { ".woff": "file", ".woff2": "file" },
+  });
+
   for (const target of targets) {
     const outDir = resolve(DIST_ROOT, target);
     mkdirSync(resolve(outDir, "background"), { recursive: true });
@@ -207,7 +228,7 @@ export async function buildAll() {
     mkdirSync(resolve(outDir, "wasm"), { recursive: true });
 
     await esbuild.build({
-      entryPoints: [resolve(EXT_ROOT, "src/service-worker.ts")],
+      entryPoints: [resolve(EXT_ROOT, "src/background.ts")],
       outfile: resolve(outDir, "background/service-worker.js"),
       bundle: true,
       format: "esm",
@@ -260,7 +281,7 @@ export async function buildAll() {
     copyFileSync(resolve(EXT_ROOT, "ui/popup.html"), resolve(outDir, "ui/popup.html"));
     copyFileSync(resolve(EXT_ROOT, "ui/options.html"), resolve(outDir, "ui/options.html"));
     copyFileSync(resolve(EXT_ROOT, "ui/ui-common.css"), resolve(outDir, "ui/ui-common.css"));
-    copyFileSync(tokensCss, resolve(outDir, "ui/tokens.css"));
+    cpSync(tokensBundle, resolve(outDir, "ui"), { recursive: true });
     copyFileSync(markPng, resolve(outDir, "ui/assets/guardrails-mark.png"));
     copyFileSync(
       resolve(EXT_ROOT, "manifests/managed_schema.json"),
@@ -274,6 +295,13 @@ export async function buildAll() {
       `${JSON.stringify(manifest, null, 2)}\n`,
       "utf8",
     );
+  }
+
+  const mdmOutDir = resolve(DIST_ROOT, "mdm");
+  for (const [format, rel] of STATIC_MDM_OUTPUTS) {
+    const outFile = resolve(mdmOutDir, rel);
+    mkdirSync(dirname(outFile), { recursive: true });
+    writeFileSync(outFile, `${renderBrowserMdmArtifact(format)}\n`, "utf8");
   }
 
   console.log(`browser-ext build complete: ${targets.join(", ")} -> ${DIST_ROOT}`);

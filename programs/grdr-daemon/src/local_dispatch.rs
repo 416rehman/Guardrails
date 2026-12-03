@@ -2,8 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Authenticated client dispatch for `grdr-daemon` (`decide` and `local` IPC endpoints)
-//! enforcing caller lineage/privilege gating on mutations, signed grant lifecycle, and scoped receipts.
+//! Authenticated IPC dispatch for decisions, sensor observations, and local commands.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -21,10 +20,31 @@ use grdr_wire::peer_auth::{AuthenticatedChannel, FrameStream};
 use prost::Message;
 
 use crate::dir_guard::{scrub_p8_text, session_recorder_key};
-use crate::state::{AuthenticatedClientInfo, CallerPrincipal, DaemonState, now_wall};
+use crate::sensor_ingest::handle_sensor_ingest_frame;
+use crate::state::{
+    AuthenticatedClientInfo, CallerPrincipal, DaemonState, DecisionOrigin, now_wall,
+};
 
 const MAX_LOCAL_RECEIPTS: usize = 64;
 const MAX_LOCAL_HISTORY: usize = 64;
+
+pub(crate) fn authorize_client<S: FrameStream>(
+    chan: &AuthenticatedChannel<S>,
+    service: EndpointServiceKind,
+    expected_started_at_ticks: Option<u64>,
+    win_elevated_admin: Option<bool>,
+) -> AuthenticatedClientInfo {
+    let peer = chan.peer();
+    AuthenticatedClientInfo {
+        principal: CallerPrincipal::from_peer(peer),
+        privileged_local: service == EndpointServiceKind::Local
+            && crate::dir_guard::is_privileged_local_caller(
+                peer,
+                expected_started_at_ticks,
+                win_elevated_admin,
+            ),
+    }
+}
 
 pub fn handle_authenticated_client<S: FrameStream>(
     mut chan: AuthenticatedChannel<S>,
@@ -63,7 +83,29 @@ pub fn handle_authenticated_client<S: FrameStream>(
             }
             Some(WirePayload::CreditGrant(_)) => {}
             Some(WirePayload::DecideRequest(req)) if service == EndpointServiceKind::Decide => {
-                handle_decide_frame(&mut chan, stream_id, &req, state, &clock, &client.principal);
+                handle_decide_frame(
+                    &mut chan,
+                    stream_id,
+                    &req,
+                    state,
+                    &clock,
+                    &client.principal,
+                    DecisionOrigin::Interactive,
+                );
+            }
+            Some(WirePayload::DecideRequest(req))
+                if service == EndpointServiceKind::SensorIngest =>
+            {
+                if !handle_sensor_ingest_frame(
+                    &mut chan,
+                    stream_id,
+                    req,
+                    state,
+                    &clock,
+                    &client.principal,
+                ) {
+                    break;
+                }
             }
             Some(WirePayload::LocalRequest(req)) if service == EndpointServiceKind::Local => {
                 let resp =
@@ -80,7 +122,7 @@ pub fn handle_authenticated_client<S: FrameStream>(
                 }
             }
             Some(_) => {
-                let _ = chan.send_frame(WireFrame::with_payload(
+                if let Err(err) = chan.send_frame(WireFrame::with_payload(
                     stream_id,
                     0,
                     WirePayload::Error(ErrorFrame {
@@ -88,7 +130,9 @@ pub fn handle_authenticated_client<S: FrameStream>(
                         message: "unsupported frame for endpoint service".to_string(),
                         retryable: false,
                     }),
-                ));
+                )) {
+                    tracing::debug!(error = %err, "unsupported frame error send failed");
+                }
                 break;
             }
             None => break,
@@ -96,13 +140,14 @@ pub fn handle_authenticated_client<S: FrameStream>(
     }
 }
 
-fn handle_decide_frame<S: FrameStream>(
+pub(crate) fn handle_decide_frame<S: FrameStream>(
     chan: &mut AuthenticatedChannel<S>,
     stream_id: u64,
     req: &DecideRequestFrame,
     state: &DaemonState,
     clock: &SystemClock,
     caller: &CallerPrincipal,
+    origin: DecisionOrigin,
 ) {
     let epoch = state.inner.lock().map_or(1, |g| g.epoch);
     let accepted_mono = clock
@@ -125,7 +170,7 @@ fn handle_decide_frame<S: FrameStream>(
         return;
     }
 
-    let verdict = match state.decide_request(req, Some(caller)) {
+    let verdict = match state.decide_request_with_origin(req, Some(caller), origin) {
         Ok(v) => v,
         Err(err) => DecideVerdictFrame {
             request_id: req.request_id.clone(),
@@ -180,6 +225,9 @@ pub fn dispatch_local_command(
         }
         LocalCommandKind::QueryHistory => handle_query_history(req, state),
         LocalCommandKind::QuerySpool => handle_query_spool(req, state),
+        LocalCommandKind::SetRuleMode => {
+            crate::rule_ops::handle_set_rule_mode(req, state, privileged_caller)
+        }
         LocalCommandKind::Unspecified => {
             local_err(req, "GRDR-DAEM-0004", "unspecified local command kind")
         }
@@ -553,7 +601,9 @@ mod tests {
             scope: GrantScope::Session,
             grade: ApprovalGrade::G1,
             granted_at: now_wall(),
-            expires_at: None,
+            expires_at: now_wall()
+                .checked_add(jiff::SignedDuration::from_secs(300))
+                .ok(),
             remaining_uses: Some(1),
             note: "unit test grant".into(),
             key_id: None,
@@ -941,6 +991,339 @@ mod tests {
         let log = crate::engine_snapshot::engine_state_dir(&state_dir).join("findings-spool.jsonl");
         let raw = std::fs::read_to_string(log).expect("findings log");
         assert_eq!(raw.lines().count(), 1, "same code, varying detail");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sensor_ingest_dispatch_overrides_control_point_signs_receipt_protects_once_grants_and_rejects_bad_frames()
+     {
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+
+        use grdr_model::{
+            ControlPoint, KeyPurpose, SignatureStatus, TrustedKeyInfo, verify_receipt,
+        };
+        use grdr_store_local::LocalStore;
+        use grdr_wire::frame::{
+            IPC_WIRE_VERSION, IpcFrameError, decode_proto_payload, encode_proto_payload,
+        };
+        use grdr_wire::messages::{ChannelProfileKind, HelloFrame};
+        use grdr_wire::peer_auth::{
+            OsPeerClaims, Profile, ServerIdentityPolicy, UnixPeerClaims, accept,
+        };
+
+        struct RecordingPipe {
+            inbound: VecDeque<Vec<u8>>,
+            outbound: Arc<Mutex<Vec<Vec<u8>>>>,
+        }
+
+        impl FrameStream for RecordingPipe {
+            fn send_frame_bytes(&mut self, payload: &[u8]) -> Result<(), IpcFrameError> {
+                if let Ok(mut out) = self.outbound.lock() {
+                    out.push(payload.to_vec());
+                }
+                Ok(())
+            }
+
+            fn recv_frame_bytes(&mut self, _max_bytes: usize) -> Result<Vec<u8>, IpcFrameError> {
+                self.inbound.pop_front().ok_or_else(|| IpcFrameError::Io {
+                    detail: "eof".to_string(),
+                })
+            }
+        }
+
+        let dir = private_ephemeral_base_dir().join(format!(
+            "grdr-daemon-sensor-ingest-unit-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let data_dir = dir.join("data");
+        let state_dir = dir.join("state");
+        let state =
+            DaemonState::initialize(data_dir.clone(), state_dir.clone(), InstallProfile::User)
+                .expect("DaemonState init");
+
+        let now = now_wall();
+        let (signer, device_id) = {
+            let g = state.inner.lock().expect("lock state");
+            (g.signing_key.clone(), g.device_id.clone())
+        };
+        let mut once_grant = Grant {
+            grant_id: "gr-sensor-untouched-once".to_string(),
+            rule_id: "essentials.credential-stores".to_string(),
+            session_id: "sess-sensor".to_string(),
+            device_id,
+            action_class: ActionClass::FileRead,
+            target_pattern: "/home/user/.ssh/id_rsa".to_string(),
+            scope: GrantScope::Once,
+            grade: ApprovalGrade::G1,
+            granted_at: now,
+            expires_at: now.checked_add(jiff::SignedDuration::from_secs(300)).ok(),
+            remaining_uses: Some(1),
+            note: "interactive single-use grant".to_string(),
+            key_id: None,
+            signature: None,
+        };
+        signer.sign_grant(&mut once_grant).expect("sign once grant");
+        state.issue_grant(once_grant).expect("issue once grant");
+
+        let encode = |frame: WireFrame| encode_proto_payload(&frame, 1_048_576).expect("encode");
+        let hello = encode(WireFrame::with_payload(
+            1,
+            1,
+            WirePayload::Hello(HelloFrame {
+                protocol_version: IPC_WIRE_VERSION,
+                service: EndpointServiceKind::SensorIngest as i32,
+                profile: ChannelProfileKind::User as i32,
+                client_nonce: vec![0xAB; 24],
+                pid: 4242,
+                capabilities: vec!["sensor-ingest".into()],
+            }),
+        ));
+        let valid_obs = encode(WireFrame::with_payload(
+            1,
+            2,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: "obs-unit-1".into(),
+                session_id: "sess-sensor".into(),
+                action_class: WireActionClass::FileRead as i32,
+                control_point: WireControlPoint::Hook as i32,
+                target: "/home/user/.ssh/id_rsa".into(),
+                ..Default::default()
+            }),
+        ));
+        let bad_class = encode(WireFrame::with_payload(
+            2,
+            3,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: "obs-bad-class".into(),
+                action_class: WireActionClass::Unspecified as i32,
+                target: "/tmp/x".into(),
+                ..Default::default()
+            }),
+        ));
+        let bad_payload = encode(WireFrame::with_payload(
+            3,
+            4,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: "obs-bad-payload".into(),
+                action_class: WireActionClass::FileRead as i32,
+                target: "/tmp/x".into(),
+                raw_payload: vec![9, 8, 7],
+                ..Default::default()
+            }),
+        ));
+        let bad_local = encode(WireFrame::with_payload(
+            4,
+            5,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                kind: LocalCommandKind::Status as i32,
+                ..Default::default()
+            }),
+        ));
+
+        let outbound = Arc::new(Mutex::new(Vec::new()));
+        let pipe = RecordingPipe {
+            inbound: VecDeque::from(vec![hello, valid_obs, bad_class, bad_payload, bad_local]),
+            outbound: Arc::clone(&outbound),
+        };
+        let claims = OsPeerClaims::Unix(UnixPeerClaims {
+            uid: 1000,
+            gid: 1000,
+            pid: Some(4242),
+            peer_started_at_ticks: Some(10),
+            has_pidfd: true,
+            local_peertoken_verified: false,
+        });
+        let policy = ServerIdentityPolicy {
+            profile: Profile::User,
+            allowed_client_uids: vec![1000],
+            allowed_windows_sids: vec![],
+            minimum_integrity_rid: 0x2000,
+            reject_app_container: true,
+            require_start_time_before_connect: true,
+            require_open_as_self_pipe_check: false,
+            require_kernel_peer_token: true,
+        };
+        let (chan, _) = accept(pipe, &claims, 100, &policy)
+            .expect("accept")
+            .first_frame(
+                EndpointServiceKind::SensorIngest,
+                "sha256:floor",
+                1,
+                HandoverStage::Normal,
+                1_048_576,
+            )
+            .expect("handshake");
+
+        let client = authorize_client(
+            &chan,
+            EndpointServiceKind::SensorIngest,
+            Some(10),
+            Some(true),
+        );
+        assert!(
+            !client.privileged_local,
+            "SensorIngest must never be marked privileged_local"
+        );
+        let stop = AtomicBool::new(false);
+        handle_authenticated_client(
+            chan,
+            EndpointServiceKind::SensorIngest,
+            &state,
+            &stop,
+            client,
+        );
+
+        let frames: Vec<WireFrame> = outbound
+            .lock()
+            .expect("lock outbound")
+            .iter()
+            .map(|b| decode_proto_payload(b, 1_048_576).expect("decode outbound"))
+            .collect();
+        assert_eq!(frames.len(), 6, "expected Ready + Ack + Verdict + 3 Errors");
+        assert!(matches!(frames[0].payload, Some(WirePayload::Ready(_))));
+        assert!(matches!(
+            &frames[1].payload,
+            Some(WirePayload::DecideAck(ack)) if ack.request_id == "obs-unit-1"
+        ));
+        let Some(WirePayload::DecideVerdict(verdict)) = &frames[2].payload else {
+            panic!("expected DecideVerdict frame");
+        };
+        assert_eq!(verdict.request_id, "obs-unit-1");
+        let wv = WireVerdict::try_from(verdict.verdict).expect("wire verdict");
+        assert!(
+            matches!(wv, WireVerdict::Block | WireVerdict::Ask),
+            "expected restrictive verdict, got {wv:?}"
+        );
+        assert!(matches!(
+            &frames[3].payload,
+            Some(WirePayload::Error(err)) if err.code == "GRDR-DAEM-0004" && !err.retryable
+        ));
+        assert!(matches!(
+            &frames[4].payload,
+            Some(WirePayload::Error(err)) if err.code == "GRDR-DAEM-0004" && !err.retryable
+        ));
+        assert!(matches!(
+            &frames[5].payload,
+            Some(WirePayload::Error(err)) if err.code == "GRDR-DAEM-0004" && !err.retryable
+        ));
+
+        let receipts = LocalStore::open(data_dir.join("snapshot-store"))
+            .expect("open store")
+            .read_receipt_wal()
+            .expect("read receipts");
+        let receipt = receipts
+            .iter()
+            .find(|r| r.receipt_id == verdict.receipt_id)
+            .expect("persisted receipt");
+        assert_eq!(receipt.control_point, ControlPoint::Sensor);
+        assert_eq!(receipt.agent_name, "os-sensor");
+        assert!(receipt.session_id.starts_with("sensor:"));
+        assert!(receipt.session_id.ends_with(":sess-sensor"));
+        let pub_raw = std::fs::read_to_string(state_dir.join("floor.pub")).expect("floor.pub");
+        let (key_id, key_b64) = pub_raw.trim().split_once(':').expect("key pair");
+        assert_eq!(
+            verify_receipt(
+                receipt,
+                &[TrustedKeyInfo::new(key_id, key_b64, &[KeyPurpose::Receipt])],
+            ),
+            SignatureStatus::Verified
+        );
+
+        {
+            let guard = state.inner.lock().expect("lock state");
+            assert_eq!(guard.grants.len(), 1);
+            let direct = crate::grant_ops::verify_matching_active_grant(
+                &guard,
+                "gr-sensor-untouched-once",
+                &DecideRequestFrame {
+                    request_id: "obs-direct".into(),
+                    session_id: "sess-sensor".into(),
+                    action_class: WireActionClass::FileRead as i32,
+                    control_point: WireControlPoint::Sensor as i32,
+                    target: "/home/user/.ssh/id_rsa".into(),
+                    ..Default::default()
+                },
+                now,
+                DecisionOrigin::ExternalSensor,
+            );
+            assert!(
+                direct.is_none(),
+                "ExternalSensor must never match Once grants"
+            );
+        }
+
+        if let Ok(mut lim) = state.sensor_ingest_limiter.lock() {
+            *lim = crate::sensor_ingest::SensorIngestLimiter::with_budget(1, 60_000);
+        }
+        let outbound_lim = Arc::new(Mutex::new(Vec::new()));
+        let obs1 = encode(WireFrame::with_payload(
+            1,
+            2,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: "obs-rate-1".into(),
+                action_class: WireActionClass::FileRead as i32,
+                target: "/tmp/a".into(),
+                ..Default::default()
+            }),
+        ));
+        let obs2 = encode(WireFrame::with_payload(
+            2,
+            3,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: "obs-rate-2".into(),
+                action_class: WireActionClass::FileRead as i32,
+                target: "/tmp/b".into(),
+                ..Default::default()
+            }),
+        ));
+        let hello2 = encode(WireFrame::with_payload(
+            1,
+            1,
+            WirePayload::Hello(HelloFrame {
+                protocol_version: IPC_WIRE_VERSION,
+                service: EndpointServiceKind::SensorIngest as i32,
+                profile: ChannelProfileKind::User as i32,
+                client_nonce: vec![0xCD; 24],
+                pid: 4242,
+                capabilities: vec![],
+            }),
+        ));
+        let pipe2 = RecordingPipe {
+            inbound: VecDeque::from(vec![hello2, obs1, obs2]),
+            outbound: Arc::clone(&outbound_lim),
+        };
+        let (chan2, _) = accept(pipe2, &claims, 100, &policy)
+            .expect("accept2")
+            .first_frame(
+                EndpointServiceKind::SensorIngest,
+                "sha256:floor",
+                1,
+                HandoverStage::Normal,
+                1_048_576,
+            )
+            .expect("handshake2");
+        let client2 = authorize_client(&chan2, EndpointServiceKind::SensorIngest, Some(10), None);
+        handle_authenticated_client(
+            chan2,
+            EndpointServiceKind::SensorIngest,
+            &state,
+            &stop,
+            client2,
+        );
+        let lim_frames: Vec<WireFrame> = outbound_lim
+            .lock()
+            .expect("lock outbound2")
+            .iter()
+            .map(|b| decode_proto_payload(b, 1_048_576).expect("decode outbound2"))
+            .collect();
+        assert_eq!(state.ipc_drops.load(Ordering::Relaxed), 1);
+        assert!(matches!(
+            lim_frames.last().and_then(|f| f.payload.as_ref()),
+            Some(WirePayload::Error(err)) if err.code == "GRDR-DAEM-0002" && err.retryable
+        ));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

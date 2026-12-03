@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use grdr_crypto::{SigningKeypair, verify_bytes};
-use grdr_model::{IdentityMode, TrustedKeyInfo};
+use grdr_model::{IdentityMode, KeyPurpose, TrustedKeyInfo};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -153,7 +153,7 @@ pub fn verify_privacy_artefact(
     };
     let trusted = trusted_keys
         .iter()
-        .find(|k| k.key_id == kid)
+        .find(|k| k.key_id == kid && k.allows(KeyPurpose::Evidence))
         .ok_or_else(|| ComplyError::VerificationFailed {
             detail: format!("untrusted privacy artefact signer `{kid}`"),
         })?;

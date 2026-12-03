@@ -62,7 +62,8 @@ impl<C: DecisionClient> AcpWireServer<C> {
 
     #[must_use]
     pub fn host_public_info(&self) -> TrustedKeyInfo {
-        self.host_keypair.public_info()
+        self.host_keypair
+            .public_info_for(&[grdr_model::KeyPurpose::Envelope])
     }
 
     pub fn verify_incoming_envelope(

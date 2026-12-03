@@ -215,12 +215,13 @@ def _mkdir_private(path: pathlib.Path) -> None:
         os.chmod(path, 0o700)
 
 
-def _smoke_endpoints(ours_state: pathlib.Path) -> tuple[str, str, str]:
+def _smoke_endpoints(ours_state: pathlib.Path) -> tuple[str, str, str, str]:
     pid = os.getpid()
     if os.name == "nt":
         return (
             rf"\\.\pipe\grdr-smoke-{pid}-decide",
             rf"\\.\pipe\grdr-smoke-{pid}-local",
+            rf"\\.\pipe\grdr-smoke-{pid}-ingest",
             rf"\\.\pipe\grdr-smoke-{pid}-missing",
         )
     run_dir = ours_state / "run"
@@ -229,13 +230,14 @@ def _smoke_endpoints(ours_state: pathlib.Path) -> tuple[str, str, str]:
     _mkdir_private(run_dir)
     decide_ep = run_dir / f"decide-{pid}.sock"
     local_ep = run_dir / f"local-{pid}.sock"
+    ingest_ep = run_dir / f"ingest-{pid}.sock"
     missing_ep = run_dir / f"missing-{pid}.sock"
-    for sock in (decide_ep, local_ep, missing_ep):
+    for sock in (decide_ep, local_ep, ingest_ep, missing_ep):
         try:
             sock.unlink()
         except FileNotFoundError:
             pass
-    return (str(decide_ep), str(local_ep), str(missing_ep))
+    return (str(decide_ep), str(local_ep), str(ingest_ep), str(missing_ep))
 
 
 def _is_unix_socket(path: pathlib.Path) -> bool:
@@ -249,6 +251,7 @@ def _wait_smoke_daemon(
     proc: subprocess.Popen[bytes],
     decide_ep: str,
     local_ep: str,
+    ingest_ep: str,
     daemon_state: pathlib.Path,
     timeout_s: float = 20.0,
 ) -> bool:
@@ -262,13 +265,18 @@ def _wait_smoke_daemon(
             if os.name == "nt":
                 pipe_leaf = decide_ep.rsplit("\\", 1)[-1]
                 local_leaf = local_ep.rsplit("\\", 1)[-1]
+                ingest_leaf = ingest_ep.rsplit("\\", 1)[-1]
                 try:
                     pipes = os.listdir(r"\\.\pipe")
-                    if pipe_leaf in pipes and local_leaf in pipes:
+                    if pipe_leaf in pipes and local_leaf in pipes and ingest_leaf in pipes:
                         return True
                 except OSError:
                     pass
-            elif _is_unix_socket(pathlib.Path(decide_ep)) and _is_unix_socket(pathlib.Path(local_ep)):
+            elif (
+                _is_unix_socket(pathlib.Path(decide_ep))
+                and _is_unix_socket(pathlib.Path(local_ep))
+                and _is_unix_socket(pathlib.Path(ingest_ep))
+            ):
                 return True
         time.sleep(0.1)
     return False
@@ -294,7 +302,7 @@ def _verify_live_daemon_and_fail_closed(paths: dict[str, pathlib.Path]) -> int:
     for d in (daemon_data, daemon_state, empty_state):
         _mkdir_private(d)
 
-    decide_ep, local_ep, missing_ep = _smoke_endpoints(ours_state)
+    decide_ep, local_ep, ingest_ep, missing_ep = _smoke_endpoints(ours_state)
     log_path = ours_state / "daemon.log"
     daemon_cmd = [
         str(paths["daemon_bin"]),
@@ -308,6 +316,8 @@ def _verify_live_daemon_and_fail_closed(paths: dict[str, pathlib.Path]) -> int:
         decide_ep,
         "--local-endpoint",
         local_ep,
+        "--sensor-ingest-endpoint",
+        ingest_ep,
     ]
     daemon_proc: subprocess.Popen[bytes] | None = None
     try:
@@ -318,7 +328,7 @@ def _verify_live_daemon_and_fail_closed(paths: dict[str, pathlib.Path]) -> int:
                 stdout=log_fh,
                 stderr=subprocess.STDOUT,
             )
-            if not _wait_smoke_daemon(daemon_proc, decide_ep, local_ep, daemon_state):
+            if not _wait_smoke_daemon(daemon_proc, decide_ep, local_ep, ingest_ep, daemon_state):
                 _stop_daemon(daemon_proc)
                 detail = log_path.read_text(encoding="utf-8", errors="replace")
                 print(f"smoke daemon failed to become ready: {detail}", file=sys.stderr)
@@ -396,7 +406,7 @@ def _verify_live_daemon_and_fail_closed(paths: dict[str, pathlib.Path]) -> int:
     finally:
         _stop_daemon(daemon_proc)
         if os.name != "nt":
-            for sock in (decide_ep, local_ep):
+            for sock in (decide_ep, local_ep, ingest_ep):
                 sock_path = pathlib.Path(sock)
                 if os.path.lexists(sock_path):
                     sock_path.unlink()

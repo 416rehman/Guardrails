@@ -17,8 +17,8 @@ use grdr_store_local::checkpoint::load_and_verify_checkpoint_checked;
 use grdr_store_local::recorder::FlightRecorderDb;
 use grdr_store_local::spool::{SegmentedSpool, SpoolPolicy};
 use grdr_wire::messages::{
-    BundleLoadFrame, DaemonHealthSummary, DecideRequestFrame, DecideVerdictFrame,
-    EngineForwardFrame, EngineResultFrame, WireEnforcementMode,
+    BundleLoadFrame, DecideRequestFrame, DecideVerdictFrame, EngineForwardFrame, EngineResultFrame,
+    WireControlPoint,
 };
 use jiff::Timestamp;
 
@@ -34,10 +34,10 @@ use crate::receipt_audit::{
     build_bundle_frame, kill_switch_block_reason, now_wall_checked, persist_snapshot,
     record_decision_audit, resolve_outcome,
 };
-use crate::supervisor::SupervisedChild;
+use crate::sensor_ingest::SensorIngestLimiter;
 pub use crate::types::{
     AuthenticatedClientInfo, CallerPrincipal, ChildSlot, DaemonData, DaemonLifecycle,
-    FleetEnrollment, UplinkState,
+    DecisionOrigin, FleetEnrollment, UplinkState,
 };
 
 #[derive(Clone)]
@@ -47,6 +47,7 @@ pub struct DaemonState {
     pub uplink_child: Arc<Mutex<ChildSlot>>,
     pub updater_child: Arc<Mutex<ChildSlot>>,
     pub ipc_drops: Arc<AtomicU64>,
+    pub(crate) sensor_ingest_limiter: Arc<Mutex<SensorIngestLimiter>>,
 }
 
 impl DaemonState {
@@ -77,6 +78,11 @@ impl DaemonState {
         let snap = local_store.load_snapshot().map_err(|err| {
             format!("GRDR-DAEM-0001: corrupt snapshot store refused fail-closed: {err}")
         })?;
+        let last_checkin_server_s = snap.as_ref().and_then(|s| s.last_checkin_server_s);
+        let persisted_pins = snap
+            .as_ref()
+            .map(|s| s.operator_pins.clone())
+            .unwrap_or_default();
         let (
             device_id,
             packs,
@@ -138,6 +144,8 @@ impl DaemonState {
         )?;
         let hostname = platform_hostname();
         let discovery = discover_installed_agents(&hostname, profile, now_ts);
+        let operator_pinned_keys =
+            crate::pinned_keys::restored_pins(&trusted_keys, &persisted_pins);
         let data = DaemonData {
             device_id,
             hostname,
@@ -156,8 +164,11 @@ impl DaemonState {
             prior_floor_rules: floor.doc.rules.clone(),
             signing_key,
             trusted_keys,
+            operator_pinned_keys,
+            fleet_pinned_keys: Vec::new(),
             kill_switch,
-            last_checkin_server_s: None,
+            last_checkin_server_s,
+            last_refusal: None,
             data_dir,
             state_dir,
             local_store,
@@ -179,11 +190,20 @@ impl DaemonState {
             uplink_child: Arc::new(Mutex::new(ChildSlot::empty())),
             updater_child: Arc::new(Mutex::new(ChildSlot::empty())),
             ipc_drops: Arc::new(AtomicU64::new(0)),
+            sensor_ingest_limiter: Arc::new(
+                Mutex::new(SensorIngestLimiter::from_embedded_limits()),
+            ),
         })
     }
 
     pub fn record_ipc_drop(&self) {
         self.ipc_drops.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn try_acquire_sensor_ingest_budget(&self, now_mono_ms: u64) -> bool {
+        self.sensor_ingest_limiter
+            .lock()
+            .is_ok_and(|mut limiter| limiter.try_acquire(now_mono_ms))
     }
 
     #[must_use]
@@ -227,114 +247,34 @@ impl DaemonState {
         }
     }
 
-    #[must_use]
-    pub fn health_summary(&self) -> DaemonHealthSummary {
-        let (engine_alive, rss_bytes, engine_partial) = self
-            .engine
-            .lock()
-            .ok()
-            .and_then(|g| {
-                g.child.as_ref().map(|c| {
-                    (
-                        c.is_healthy(),
-                        c.last_rss_bytes,
-                        c.sandbox_partial_reason.clone(),
-                    )
-                })
-            })
-            .unwrap_or((false, 0, None));
-        let uplink_child_alive = self
-            .uplink_child
-            .lock()
-            .ok()
-            .is_some_and(|g| g.child.as_ref().is_some_and(SupervisedChild::is_healthy));
-        let updater_alive = self
-            .updater_child
-            .lock()
-            .ok()
-            .is_some_and(|g| g.child.as_ref().is_some_and(SupervisedChild::is_healthy));
-        let Ok(guard) = self.inner.lock() else {
-            return DaemonHealthSummary::default();
-        };
-        let uplink_alive =
-            uplink_child_alive || matches!(guard.uplink, UplinkState::Connected { .. });
-        let floor_digest = format!("{}:{}", guard.floor.digest_hex, guard.floor.epoch);
-        let drops = self.ipc_drops.load(Ordering::Relaxed);
-        let degraded_reason = if !guard.degraded_reason.is_empty() {
-            guard.degraded_reason.clone()
-        } else if drops > 0 {
-            format!("overload:ipc-drops={drops}")
-        } else if guard.persistence_errors > 0 {
-            format!("audit-persistence-fault:{}", guard.persistence_errors)
-        } else if let Some(reason) = crate::sensor_health::degraded_reason(&guard.sensors) {
-            reason
-        } else if !guard.org_intel_degraded_reason.is_empty() {
-            guard.org_intel_degraded_reason.clone()
-        } else {
-            engine_partial
-                .or_else(|| guard.sandbox_partial_reason.clone())
-                .unwrap_or_default()
-        };
-        DaemonHealthSummary {
-            pid: std::process::id(),
-            enforcement_mode: WireEnforcementMode::Block as i32,
-            degraded_reason,
-            floor_digest,
-            engine_alive,
-            uplink_alive,
-            updater_alive,
-            spool_bytes: guard.spool.total_bytes(),
-            gap_count: u64::try_from(guard.spool.gap_records().len()).unwrap_or(0),
-            rss_bytes,
-            receipts_total: guard.receipts_total,
-        }
-    }
-
-    /// Show the latest sensor coverage and record one coverage-gap finding per gap. A gap counts as
-    /// recorded only once its finding is written; a failed write is counted in
-    /// `persistence_errors` and retried on the next tick.
-    pub(crate) fn publish_sensor_reports(&self, reports: Vec<crate::sensor_health::SensorReport>) {
-        let Ok(mut guard) = self.inner.lock() else {
-            tracing::error!("daemon state lock poisoned; sensor coverage not published");
-            return;
-        };
-        let now = now_wall();
-        let pending: Vec<_> =
-            crate::sensor_health::unrecorded_gaps(&guard.recorded_sensor_gaps, &reports)
-                .into_iter()
-                .cloned()
-                .collect();
-        for gap in pending {
-            let written = gap
-                .coverage_finding(&guard.device_id, &guard.hostname, now)
-                .map(|finding| {
-                    crate::engine_snapshot::append_daemon_finding(&guard.state_dir, &finding)
-                });
-            match written {
-                Some(Ok(())) => {
-                    guard
-                        .recorded_sensor_gaps
-                        .retain(|done| done.source != gap.source);
-                    guard.recorded_sensor_gaps.push(gap);
-                }
-                Some(Err(err)) => {
-                    guard.persistence_errors = guard.persistence_errors.saturating_add(1);
-                    tracing::warn!(error = %err, source = %gap.source, "sensor coverage finding not recorded");
-                }
-                None => {}
-            }
-        }
-        guard
-            .recorded_sensor_gaps
-            .retain(|done| reports.iter().any(|current| current.same_condition(done)));
-        guard.sensors = reports;
-    }
-
     pub fn decide_request(
         &self,
         req: &DecideRequestFrame,
         caller: Option<&CallerPrincipal>,
     ) -> Result<DecideVerdictFrame, String> {
+        self.decide_request_with_origin(req, caller, DecisionOrigin::Interactive)
+    }
+
+    pub(crate) fn decide_sensor_request(
+        &self,
+        req: &DecideRequestFrame,
+    ) -> Result<DecideVerdictFrame, String> {
+        self.decide_request_with_origin(req, None, DecisionOrigin::BuiltInSensor)
+    }
+
+    pub(crate) fn decide_request_with_origin(
+        &self,
+        req: &DecideRequestFrame,
+        caller: Option<&CallerPrincipal>,
+        origin: DecisionOrigin,
+    ) -> Result<DecideVerdictFrame, String> {
+        if origin == DecisionOrigin::Interactive
+            && req.control_point == WireControlPoint::Sensor as i32
+        {
+            return Err(
+                "GRDR-DAEM-0004: sensor decisions require the dedicated sensor path".into(),
+            );
+        }
         let now = now_wall_checked()?;
         let attempt_id = if req.request_id.is_empty() {
             uuid::Uuid::now_v7().to_string()
@@ -361,7 +301,7 @@ impl DaemonState {
             let internal_req_id = format!("fwd-{}", uuid::Uuid::now_v7().simple());
             let fwd = EngineForwardFrame {
                 request_id: internal_req_id.clone(),
-                attempt_id: internal_req_id,
+                attempt_id: attempt_id.clone(),
                 agent: req.agent.clone(),
                 control_point: req.control_point,
                 action_class: req.action_class,
@@ -390,8 +330,10 @@ impl DaemonState {
                 now,
             )
             .or(pre_kill_reason);
-            let out = resolve_outcome(&mut guard, req, live_ks, engine_outcome, now);
-            if let Some(gid) = out.consumed_grant_id.clone() {
+            let out = resolve_outcome(&mut guard, req, live_ks, engine_outcome, now, origin);
+            if origin != DecisionOrigin::ExternalSensor
+                && let Some(gid) = out.consumed_grant_id.clone()
+            {
                 let g = &mut *guard;
                 if consume_grant(&mut g.grants, &mut g.revoked_grant_ids, &gid) {
                     persist_snapshot(&mut guard)?;
@@ -482,6 +424,25 @@ impl DaemonState {
             self.prepare_engine_bundle_from_data(&mut guard)?
         };
         self.push_bundle_to_engine_slot(bundle)
+    }
+
+    /// The mode a rule holds now: the daemon's packs first, the Essentials baseline otherwise.
+    #[must_use]
+    pub fn rule_mode(&self, rule_id: &str) -> Option<grdr_model::Mode> {
+        let guard = self.inner.lock().ok()?;
+        guard
+            .packs
+            .iter()
+            .flat_map(|pack| pack.rules.iter())
+            .find(|rule| rule.id == rule_id)
+            .map(|rule| rule.mode)
+            .or_else(|| {
+                grdr_model::eval::essentials_pack()
+                    .rules
+                    .into_iter()
+                    .find(|rule| rule.id == rule_id)
+                    .map(|rule| rule.mode)
+            })
     }
 
     pub fn set_rule_mode(&self, rule_id: &str, next_mode: grdr_model::Mode) -> Result<(), String> {

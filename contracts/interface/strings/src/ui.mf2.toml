@@ -1,0 +1,858 @@
+# Summary lines the view-models render for Home and the tray (D-69).
+
+["ui.summary.line"]
+rust_variant = "UiSummaryLine"
+desc = "Profile followed by what the agents on the device are doing"
+max = 96
+risk = "normal"
+msg = '''
+.input {$profile :string}
+.input {$agents :string}
+{{{$profile}. {$agents}}}
+'''
+
+["ui.summary.scanning"]
+rust_variant = "UiSummaryScanning"
+desc = "Summary while the local agent scan runs"
+max = 96
+risk = "normal"
+msg = "Scanning this device for coding agents."
+
+["ui.summary.no_agents"]
+rust_variant = "UiSummaryNoAgents"
+desc = "Summary when the scan found no coding agent"
+max = 96
+risk = "normal"
+msg = "No coding agents detected yet."
+
+["ui.summary.all_inside"]
+rust_variant = "UiSummaryAllInside"
+desc = "Summary when every agent is inside the boundary"
+max = 96
+risk = "normal"
+msg = "Every detected agent has a verified hook or sandbox."
+
+["ui.summary.awaiting"]
+rust_variant = "UiSummaryAwaiting"
+desc = "Summary naming the agents whose hooks are not yet proven; {agents} is a list"
+max = 96
+risk = "normal"
+msg = '''
+.input {$agents :string}
+{{Assurance level not yet verified for {$agents}.}}
+'''
+
+["ui.summary.frozen"]
+rust_variant = "UiSummaryFrozen"
+desc = "Summary while the kill switch freezes every agent action"
+max = 96
+risk = "normal"
+msg = "Frozen by the kill switch: every agent action is denied."
+
+["ui.summary.degraded"]
+rust_variant = "UiSummaryDegraded"
+desc = "Summary when the service reports a degraded condition"
+max = 96
+risk = "normal"
+msg = '''
+.input {$reason :string}
+{{{$reason}}}
+'''
+
+["ui.summary.connecting"]
+rust_variant = "UiSummaryConnecting"
+desc = "Summary while the first connection is made"
+max = 96
+risk = "normal"
+msg = "Connecting to the local protection service."
+
+["ui.summary.offline_none"]
+rust_variant = "UiSummaryOfflineNone"
+desc = "Summary when the service is offline and the scan found no agent"
+max = 96
+risk = "normal"
+msg = "Service offline. No local agents detected yet."
+
+["ui.summary.offline_one"]
+rust_variant = "UiSummaryOfflineOne"
+desc = "Summary when the service is offline and the scan found one agent"
+max = 96
+risk = "normal"
+msg = "Service offline. 1 local agent found by a read-only scan."
+
+["ui.summary.offline_many"]
+rust_variant = "UiSummaryOfflineMany"
+desc = "Summary when the service is offline and the scan found several agents"
+max = 96
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{Service offline. {$count} local agents found by a read-only scan.}}
+'''
+
+["ui.calls.held"]
+rust_variant = "UiCallsHeld"
+desc = "How many recorded calls asked and how many were blocked"
+max = 96
+risk = "normal"
+msg = '''
+.input {$ask :number}
+.input {$blocked :number}
+{{{$ask} ask · {$blocked} blocked}}
+'''
+
+["ui.calls.held_window"]
+rust_variant = "UiCallsHeldWindow"
+desc = "The same counts among the newest calls only"
+max = 96
+risk = "normal"
+msg = '''
+.input {$window :number}
+.input {$ask :number}
+.input {$blocked :number}
+{{Newest {$window}: {$ask} ask · {$blocked} blocked}}
+'''
+
+["ui.calls.connecting"]
+rust_variant = "UiCallsConnecting"
+desc = "Calls line while the first connection is made"
+max = 96
+risk = "normal"
+msg = "Connecting to the protection service..."
+
+["ui.calls.unavailable"]
+rust_variant = "UiCallsUnavailable"
+desc = "Calls line while the service cannot be reached"
+max = 96
+risk = "normal"
+msg = "Unavailable while the service is unreachable"
+
+["ui.day.mon"]
+rust_variant = "UiDayMon"
+desc = "Short weekday name used under the 7-day chart: Mon"
+max = 12
+risk = "normal"
+msg = "Mon"
+
+["ui.day.tue"]
+rust_variant = "UiDayTue"
+desc = "Short weekday name used under the 7-day chart: Tue"
+max = 12
+risk = "normal"
+msg = "Tue"
+
+["ui.day.wed"]
+rust_variant = "UiDayWed"
+desc = "Short weekday name used under the 7-day chart: Wed"
+max = 12
+risk = "normal"
+msg = "Wed"
+
+["ui.day.thu"]
+rust_variant = "UiDayThu"
+desc = "Short weekday name used under the 7-day chart: Thu"
+max = 12
+risk = "normal"
+msg = "Thu"
+
+["ui.day.fri"]
+rust_variant = "UiDayFri"
+desc = "Short weekday name used under the 7-day chart: Fri"
+max = 12
+risk = "normal"
+msg = "Fri"
+
+["ui.day.sat"]
+rust_variant = "UiDaySat"
+desc = "Short weekday name used under the 7-day chart: Sat"
+max = 12
+risk = "normal"
+msg = "Sat"
+
+["ui.day.sun"]
+rust_variant = "UiDaySun"
+desc = "Short weekday name used under the 7-day chart: Sun"
+max = 12
+risk = "normal"
+msg = "Sun"
+
+["ui.agent.hooks_found_offline"]
+rust_variant = "UiAgentHooksFoundOffline"
+desc = "Agent hook line when hook files exist but the service is offline"
+max = 96
+risk = "normal"
+msg = "Hook files found (service offline)"
+
+["ui.agent.scan_only"]
+rust_variant = "UiAgentScanOnly"
+desc = "Agent hook line when only a read-only scan has run"
+max = 96
+risk = "normal"
+msg = "Read-only scan"
+
+["ui.notice.service_unreachable"]
+rust_variant = "UiNoticeServiceUnreachable"
+desc = "Notification title when the protection service cannot be reached"
+max = 96
+risk = "normal"
+msg = "The protection service is unreachable"
+
+["ui.setup.scan_label"]
+rust_variant = "UiSetupScanLabel"
+desc = "Setup step: the local agent scan"
+max = 120
+risk = "normal"
+msg = "Read-only agent scan completed"
+
+["ui.setup.scan_one"]
+rust_variant = "UiSetupScanOne"
+desc = "Setup step detail: one agent found"
+max = 120
+risk = "normal"
+msg = "Detected 1 local agent"
+
+["ui.setup.scan_many"]
+rust_variant = "UiSetupScanMany"
+desc = "Setup step detail: several agents found"
+max = 120
+risk = "normal"
+msg = '''
+.input {$count :number}
+{{Detected {$count} local agents}}
+'''
+
+["ui.setup.pack_label"]
+rust_variant = "UiSetupPackLabel"
+desc = "Setup step: the Essentials pack is loaded"
+max = 120
+risk = "normal"
+msg = "Essentials policy pack staged"
+
+["ui.setup.pack_known"]
+rust_variant = "UiSetupPackKnown"
+desc = "Setup step detail when the service reported its rules"
+max = 120
+risk = "normal"
+msg = "Rules reported by the service"
+
+["ui.setup.pack_unknown"]
+rust_variant = "UiSetupPackUnknown"
+desc = "Setup step detail when the service has not reported its rules"
+max = 120
+risk = "normal"
+msg = "The service has not reported its rules"
+
+["ui.setup.keys_label"]
+rust_variant = "UiSetupKeysLabel"
+desc = "Setup step: receipt signing keys"
+max = 120
+risk = "normal"
+msg = "Local receipt signing keys ready"
+
+["ui.setup.keys_unknown"]
+rust_variant = "UiSetupKeysUnknown"
+desc = "Setup step detail: the key state is not read by this screen"
+max = 120
+risk = "normal"
+msg = "This screen cannot read the key state"
+
+["ui.setup.profile_label"]
+rust_variant = "UiSetupProfileLabel"
+desc = "Setup step: choose the install profile"
+max = 120
+risk = "normal"
+msg = "Protection profile"
+
+["ui.setup.profile_detail"]
+rust_variant = "UiSetupProfileDetail"
+desc = "Setup step detail: the current install profile"
+max = 120
+risk = "normal"
+msg = '''
+.input {$profile :string}
+{{Current: {$profile}}}
+'''
+
+["ui.setup.canary_label"]
+rust_variant = "UiSetupCanaryLabel"
+desc = "Setup step: prove the hook works"
+max = 120
+risk = "normal"
+msg = "Prove hook enforcement in the next session"
+
+["ui.setup.canary_detail"]
+rust_variant = "UiSetupCanaryDetail"
+desc = "Setup step detail: when the hook is proven"
+max = 120
+risk = "normal"
+msg = "Verified on the first recorded action"
+
+["ui.setup.stepup_label"]
+rust_variant = "UiSetupStepupLabel"
+desc = "Setup step: biometric approval"
+max = 120
+risk = "normal"
+msg = "Enable biometric approval"
+
+["ui.setup.stepup_windows"]
+rust_variant = "UiSetupStepupWindows"
+desc = "Setup step detail on Windows"
+max = 120
+risk = "normal"
+msg = "Windows Hello can confirm approvals once enabled"
+
+["ui.setup.stepup_macos"]
+rust_variant = "UiSetupStepupMacos"
+desc = "Setup step detail on macOS"
+max = 120
+risk = "normal"
+msg = "Touch ID can confirm approvals once enabled"
+
+["ui.setup.stepup_other"]
+rust_variant = "UiSetupStepupOther"
+desc = "Setup step detail on other systems"
+max = 120
+risk = "normal"
+msg = "The system prompt can confirm approvals once enabled"
+
+["ui.tile.assurance_headline"]
+rust_variant = "UiTileAssuranceHeadline"
+desc = "Home tile title: how far agents are checked"
+max = 120
+risk = "normal"
+msg = "Assurance level"
+
+["ui.tile.assurance_offline"]
+rust_variant = "UiTileAssuranceOffline"
+desc = "Home tile note while the service is offline"
+max = 120
+risk = "normal"
+msg = "Could not verify hooks while the service is offline"
+
+["ui.tile.checking"]
+rust_variant = "UiTileChecking"
+desc = "Home tile note while the scan runs"
+max = 120
+risk = "normal"
+msg = "Checking"
+
+["ui.tile.assurance_not_verified_note"]
+rust_variant = "UiTileAssuranceNotVerifiedNote"
+desc = "Home tile note when no agent has proven a hook or sandbox"
+max = 120
+risk = "normal"
+msg = "No agent has proven its hook or sandbox yet"
+
+["ui.tile.assurance_note"]
+rust_variant = "UiTileAssuranceNote"
+desc = "Home tile note under the assurance percentage"
+max = 120
+risk = "normal"
+msg = "Agents checked at a hook or sandbox"
+
+["ui.tile.pack_headline"]
+rust_variant = "UiTilePackHeadline"
+desc = "Home tile title: the active pack"
+max = 120
+risk = "normal"
+msg = "Active pack"
+
+["ui.tile.pack_not_reported_note"]
+rust_variant = "UiTilePackNotReportedNote"
+desc = "Home tile note when the service has not reported its rules"
+max = 120
+risk = "normal"
+msg = "The service has not reported its rules"
+
+["ui.tile.pack_note"]
+rust_variant = "UiTilePackNote"
+desc = "Home tile note under the pack name"
+max = 120
+risk = "normal"
+msg = "Narrowing applies at once. Widening asks first."
+
+["ui.tile.open_setup"]
+rust_variant = "UiTileOpenSetup"
+desc = "Home tile action: open Setup"
+max = 32
+risk = "normal"
+msg = "Open setup"
+
+["ui.tile.review_rules"]
+rust_variant = "UiTileReviewRules"
+desc = "Home tile action: open Rules"
+max = 32
+risk = "normal"
+msg = "Review rules"
+
+["ui.notice.approval_waiting"]
+rust_variant = "UiNoticeApprovalWaiting"
+desc = "Notification title: an approval is waiting; {rule} is the rule title"
+max = 120
+risk = "normal"
+msg = '''
+.input {$rule :string}
+{{Approval waiting for {$rule}}}
+'''
+
+["ui.notice.action_blocked"]
+rust_variant = "UiNoticeActionBlocked"
+desc = "Notification title: an action was blocked; {rule} is the rule title"
+max = 120
+risk = "normal"
+msg = '''
+.input {$rule :string}
+{{Action blocked by {$rule}}}
+'''
+
+["ui.notice.service_condition"]
+rust_variant = "UiNoticeServiceCondition"
+desc = "Notification title: a service condition; {rule} names it"
+max = 120
+risk = "normal"
+msg = '''
+.input {$rule :string}
+{{Service condition: {$rule}}}
+'''
+
+["ui.session.allowed"]
+rust_variant = "UiSessionAllowed"
+desc = "Session row summary when nothing was held or blocked"
+max = 32
+risk = "normal"
+msg = "Allowed"
+
+["ui.session.counts"]
+rust_variant = "UiSessionCounts"
+desc = "Session row summary of blocked and held actions"
+max = 120
+risk = "normal"
+msg = '''
+.input {$blocked :number}
+.input {$ask :number}
+{{{$blocked} blocked · {$ask} ask}}
+'''
+
+["ui.privacy.capture_scope"]
+rust_variant = "UiPrivacyCaptureScope"
+desc = "Privacy screen: what is captured"
+max = 120
+risk = "normal"
+msg = "Command names, rules and redacted hashes stay local"
+
+["ui.privacy.dest_org"]
+rust_variant = "UiPrivacyDestOrg"
+desc = "Privacy screen: where telemetry goes under an organisation"
+max = 120
+risk = "normal"
+msg = "Organisation server uplink"
+
+["ui.privacy.dest_local"]
+rust_variant = "UiPrivacyDestLocal"
+desc = "Privacy screen: where telemetry goes with no organisation"
+max = 120
+risk = "normal"
+msg = "Local device only"
+
+["ui.privacy.profile_managed"]
+rust_variant = "UiPrivacyProfileManaged"
+desc = "Privacy profile label: managed by an organisation"
+max = 32
+risk = "normal"
+msg = "Managed"
+
+["ui.privacy.profile_standalone"]
+rust_variant = "UiPrivacyProfileStandalone"
+desc = "Privacy profile label: not managed"
+max = 32
+risk = "normal"
+msg = "Standalone"
+
+["ui.privacy.reason_retention"]
+rust_variant = "UiPrivacyReasonRetention"
+desc = "Why the retention figure is unavailable"
+max = 120
+risk = "normal"
+msg = "The service has not reported its retention setting"
+
+["ui.privacy.reason_holds"]
+rust_variant = "UiPrivacyReasonHolds"
+desc = "Why the legal hold count is unavailable"
+max = 120
+risk = "normal"
+msg = "Legal holds are set on the organisation server"
+
+["ui.privacy.reason_reads"]
+rust_variant = "UiPrivacyReasonReads"
+desc = "Why the re-identification count is unavailable"
+max = 120
+risk = "normal"
+msg = "Only the organisation server counts these reads"
+
+["ui.widen.preset_watch_title"]
+rust_variant = "UiWidenPresetWatchTitle"
+desc = "Weaker-protection title: switch to the Watch only preset"
+max = 120
+risk = "normal"
+msg = "Switch the policy preset to Watch only"
+
+["ui.widen.preset_watch_detail"]
+rust_variant = "UiWidenPresetWatchDetail"
+desc = "Weaker-protection detail: the Watch only preset"
+max = 120
+risk = "normal"
+msg = "Watch only stops blocking and asking. It needs an operating system confirmation."
+
+["ui.widen.rule_title"]
+rust_variant = "UiWidenRuleTitle"
+desc = "Weaker-protection title for one rule; {title} is the rule title"
+max = 120
+risk = "normal"
+msg = '''
+.input {$title :string}
+{{Weaken rule: {$title}}}
+'''
+
+["ui.widen.rule_detail"]
+rust_variant = "UiWidenRuleDetail"
+desc = "Weaker-protection detail for one rule"
+max = 120
+risk = "normal"
+msg = '''
+.input {$from :string}
+.input {$to :string}
+{{Lowering enforcement from {$from} to {$to} weakens local protection and needs an operating system confirmation.}}
+'''
+
+["ui.widen.profile_title"]
+rust_variant = "UiWidenProfileTitle"
+desc = "Weaker-protection title: lower the install profile; {profile} is the new profile"
+max = 120
+risk = "normal"
+msg = '''
+.input {$profile :string}
+{{Lower the install profile to {$profile}}}
+'''
+
+["ui.widen.profile_detail"]
+rust_variant = "UiWidenProfileDetail"
+desc = "Weaker-protection detail: lower the install profile"
+max = 120
+risk = "normal"
+msg = "This removes system-level tamper resistance and needs an operating system confirmation."
+
+["ui.preset.recommended"]
+rust_variant = "UiPresetRecommended"
+desc = "Policy preset name: Recommended"
+max = 32
+risk = "normal"
+msg = "Recommended"
+
+["ui.preset.stricter"]
+rust_variant = "UiPresetStricter"
+desc = "Policy preset name: Stricter"
+max = 32
+risk = "normal"
+msg = "Stricter"
+
+["ui.preset.watch_only"]
+rust_variant = "UiPresetWatchOnly"
+desc = "Policy preset name: Watch only"
+max = 32
+risk = "normal"
+msg = "Watch only"
+
+["ui.approval.presence"]
+rust_variant = "UiApprovalPresence"
+desc = "Grade an approval needs: the person is present"
+max = 32
+risk = "normal"
+msg = "User presence"
+
+["ui.setup.recommendation"]
+rust_variant = "UiSetupRecommendation"
+desc = "Setup line naming the profile Guardrails recommends; {profile} is its name"
+max = 96
+risk = "normal"
+msg = '''
+.input {$profile :string}
+{{Recommended: {$profile}}}
+'''
+
+["ui.rule.unnamed"]
+rust_variant = "UiRuleUnnamed"
+desc = "Title shown for a rule the service gave no title; its id is shown beside it"
+max = 32
+risk = "normal"
+msg = "Unnamed rule"
+
+["ui.rule.all_matching"]
+rust_variant = "UiRuleAllMatching"
+desc = "Rule target when the rule names no path or pattern"
+max = 48
+risk = "normal"
+msg = "all matching actions"
+
+["ui.rule.note_protected"]
+rust_variant = "UiRuleNoteProtected"
+desc = "Rule note: a locked rule on a Protected install"
+max = 64
+risk = "normal"
+msg = "Held by the Protected install"
+
+["ui.rule.note_floor"]
+rust_variant = "UiRuleNoteFloor"
+desc = "Rule note: a locked rule on a User mode install"
+max = 64
+risk = "normal"
+msg = "Baseline floor active"
+
+["ui.rule.note_active"]
+rust_variant = "UiRuleNoteActive"
+desc = "Rule note for an unlocked rule; {mode} is the mode name"
+max = 64
+risk = "normal"
+msg = '''
+.input {$mode :string}
+{{Active {$mode} policy rule}}
+'''
+
+["ui.degraded.sensor_reduced"]
+rust_variant = "UiDegradedSensorReduced"
+desc = "Why protection is degraded: some sensors are not running"
+max = 140
+risk = "normal"
+msg = "Some activity sensors are not running, so recorded actions may be incomplete."
+
+["ui.degraded.audit_fault"]
+rust_variant = "UiDegradedAuditFault"
+desc = "Why protection is degraded: the audit log cannot be written"
+max = 140
+risk = "normal"
+msg = "Writing the audit log is failing, so recent actions may be missing."
+
+["ui.degraded.other"]
+rust_variant = "UiDegradedOther"
+desc = "Why protection is degraded when the reason is not one Guardrails recognises"
+max = 140
+risk = "normal"
+msg = "The protection service reported a problem."
+
+["ui.degraded.with_code"]
+rust_variant = "UiDegradedWithCode"
+desc = "A degraded sentence followed by the service's own reason code, quoted"
+max = 140
+risk = "normal"
+msg = '''
+.input {$sentence :string}
+.input {$code :string}
+{{{$sentence} Code: "{$code}"}}
+'''
+
+["ui.calls.sensors_reduced"]
+rust_variant = "UiCallsSensorsReduced"
+desc = "Home note while sensors are reduced and the action count cannot be trusted"
+max = 48
+risk = "normal"
+msg = "Sensors reduced: not counted"
+
+["ui.rule.unnamed_with_id"]
+rust_variant = "UiRuleUnnamedWithId"
+desc = "Title of a rule the service gave no title; {id} is its identifier, quoted"
+max = 140
+risk = "normal"
+msg = '''
+.input {$id :string}
+{{Unnamed rule "{$id}"}}
+'''
+
+["ui.offline.code"]
+rust_variant = "UiOfflineCode"
+desc = "The service's own code for why it cannot be reached, quoted"
+max = 64
+risk = "normal"
+msg = '''
+.input {$code :string}
+{{Code: "{$code}"}}
+'''
+
+["ui.grant.scoped"]
+rust_variant = "UiGrantScoped"
+desc = "Grant scope when the service names none"
+max = 32
+risk = "normal"
+msg = "Scoped"
+
+["ui.grant.matched_target"]
+rust_variant = "UiGrantMatchedTarget"
+desc = "Grant target when the service names none"
+max = 48
+risk = "normal"
+msg = "matched target"
+
+["ui.grant.session"]
+rust_variant = "UiGrantSession"
+desc = "Grant expiry when the service names none"
+max = 32
+risk = "normal"
+msg = "Session"
+
+["ui.condition.fix_diagnostics"]
+rust_variant = "UiConditionFixDiagnostics"
+desc = "What to do about a degraded service"
+max = 140
+risk = "normal"
+msg = "Run diagnostics to inspect local service logs."
+
+["ui.condition.fix_spool"]
+rust_variant = "UiConditionFixSpool"
+desc = "What to do about a backlog in the local audit spool"
+max = 140
+risk = "normal"
+msg = "Events flush once local audit catches up."
+
+["ui.condition.fix_enforcement"]
+rust_variant = "UiConditionFixEnforcement"
+desc = "What to do when enforcement is off"
+max = 140
+risk = "normal"
+msg = "Turn a rule back on in Rules."
+
+["ui.condition.spool"]
+rust_variant = "UiConditionSpool"
+desc = "Condition: bytes queued in the local audit spool; {bytes} is a count"
+max = 140
+risk = "normal"
+msg = '''
+.input {$bytes :string}
+{{{$bytes} bytes queued in the local audit spool}}
+'''
+
+["ui.setup.confirm_profile"]
+rust_variant = "UiSetupConfirmProfile"
+desc = "Setup button that confirms the chosen protection profile"
+max = 32
+risk = "normal"
+msg = "Confirm profile"
+
+["ui.profile.confirmed"]
+rust_variant = "UiProfileConfirmed"
+desc = "Notice: the install profile is confirmed; {profile} is its name"
+max = 140
+risk = "normal"
+msg = '''
+.input {$profile :string}
+{{Confirmed {$profile}}}
+'''
+
+["ui.profile.needs_installer"]
+rust_variant = "UiProfileNeedsInstaller"
+desc = "Notice: changing the install profile needs the OS installer; {profile} is the requested profile"
+max = 140
+risk = "normal"
+msg = '''
+.input {$profile :string}
+{{Changing to {$profile} needs the operating system installer}}
+'''
+
+["ui.grant.once"]
+rust_variant = "UiGrantOnce"
+desc = "Grant scope: one use"
+max = 32
+risk = "normal"
+msg = "Once"
+
+["ui.grant.one_hour"]
+rust_variant = "UiGrantOneHour"
+desc = "Grant scope: one hour"
+max = 32
+risk = "normal"
+msg = "One hour"
+
+["ui.grant.expires_at"]
+rust_variant = "UiGrantExpiresAt"
+desc = "Grant expiry; {time} is the local clock time"
+max = 48
+risk = "normal"
+msg = '''
+.input {$time :string}
+{{Until {$time}}}
+'''
+
+["ui.grant.until_session_end"]
+rust_variant = "UiGrantUntilSessionEnd"
+desc = "Grant expiry when it lasts as long as the session"
+max = 48
+risk = "normal"
+msg = "Until the session ends"
+
+["ui.notice.change_failed"]
+rust_variant = "UiNoticeChangeFailed"
+desc = "Notice: a requested change was not made"
+max = 96
+risk = "normal"
+msg = "The change was not made. Run diagnostics if it keeps happening."
+
+["ui.fail.launch"]
+rust_variant = "UiFailLaunch"
+desc = "Notice: a helper program could not be started"
+max = 140
+risk = "normal"
+msg = "The helper program could not be started. Run diagnostics to check the install."
+
+["ui.fail.dialog_exited"]
+rust_variant = "UiFailDialogExited"
+desc = "Notice: the approval dialog closed before an answer"
+max = 140
+risk = "normal"
+msg = "The approval dialog closed before an answer. Open it again to continue."
+
+["ui.fail.revoke_rejected"]
+rust_variant = "UiFailRevokeRejected"
+desc = "Notice: the service rejected revoking a grant"
+max = 140
+risk = "normal"
+msg = "The service rejected revoking this grant. Run diagnostics, then try again."
+
+["ui.fail.service_offline_grant"]
+rust_variant = "UiFailServiceOfflineGrant"
+desc = "Notice: a grant was not revoked because the service is offline"
+max = 140
+risk = "normal"
+msg = "The service is offline, so the grant was not revoked. Start it, then try again."
+
+["ui.diag.running"]
+rust_variant = "UiDiagRunning"
+desc = "Diagnostics result: the service answers and trusts this app"
+max = 140
+risk = "normal"
+msg = "The protection service is running and trusted."
+
+["ui.diag.unreachable"]
+rust_variant = "UiDiagUnreachable"
+desc = "Diagnostics result: the service cannot be reached"
+max = 140
+risk = "normal"
+msg = "The protection service is not reachable. Start it, then run diagnostics again."
+
+["ui.diag.refused"]
+rust_variant = "UiDiagRefused"
+desc = "Diagnostics result: the service answered but did not accept the check"
+max = 140
+risk = "normal"
+msg = "The protection service answered but did not accept the check."
+
+["ui.fail.review_unavailable"]
+rust_variant = "UiFailReviewUnavailable"
+desc = "Why a review decision cannot be made yet"
+max = 140
+risk = "normal"
+msg = "Review decisions are not available yet: the service has no review call."
+
+["ui.fail.unknown_mode"]
+rust_variant = "UiFailUnknownMode"
+desc = "Notice: a requested rule mode is not one Guardrails knows"
+max = 140
+risk = "normal"
+msg = "That mode is not recognised, so nothing was changed."
+

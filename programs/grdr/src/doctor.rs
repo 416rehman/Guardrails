@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::BTreeSet;
 use std::process::ExitCode;
 
 use jiff::Timestamp;
 use serde::Serialize;
 
 use grdr_agents::{
-    CODE_WIN_SNAPSHOT_UNAVAILABLE, DoctorSeverity, ObservedWindowsAgent, ProcessSnapshotSource,
-    WindowsDiscoveryTracker, WindowsOptionalTelemetryState, WindowsProcessEntry,
-    WindowsTelemetryAdvisory, WindowsTelemetryRegistryReader, WslBridgeProcess, detect_hostname,
-    discover_local_agents, evaluate_windows_telemetry,
+    AgentCatalogue, CODE_WIN_SNAPSHOT_UNAVAILABLE, DoctorSeverity, HookDialectTable,
+    HookFormatState, ObservedWindowsAgent, ProcessSnapshotSource, WindowsDiscoveryTracker,
+    WindowsOptionalTelemetryState, WindowsProcessEntry, WindowsTelemetryAdvisory,
+    WindowsTelemetryRegistryReader, WslBridgeProcess, detect_hostname, discover_local_agents,
+    evaluate_windows_telemetry,
 };
 use grdr_model::{CodedError, InstallProfile};
 
@@ -29,6 +31,19 @@ pub enum WindowsProcessDoctorSection {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DoctorHookFormat {
+    pub agent: String,
+    pub format: HookFormatState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum HookFormatSection {
+    Checked { agents: Vec<DoctorHookFormat> },
+    Unavailable { error_code: String, reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DoctorReport {
     pub device_name: String,
     pub os: String,
@@ -37,29 +52,37 @@ pub struct DoctorReport {
     pub worst_severity: DoctorSeverity,
     pub windows_telemetry: WindowsTelemetryAdvisory,
     pub windows_process_observation: WindowsProcessDoctorSection,
+    pub hook_formats: HookFormatSection,
     pub discovered_agent_count: usize,
     pub discovered_mcp_count: usize,
     pub checked_at: Timestamp,
+}
+
+/// What device discovery found, as the doctor report consumes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DoctorInventory {
+    pub hook_formats: HookFormatSection,
+    pub agent_count: usize,
+    pub mcp_count: usize,
 }
 
 struct PeerOsWindowsProcessSource;
 
 pub fn run_doctor(json: bool, profile: InstallProfile, strict: bool) -> ExitCode {
     let report = collect_doctor_report(profile);
+    let code = exit_code_for_report(&report, strict);
 
     if json {
-        match serde_json::to_string_pretty(&report) {
-            Ok(out) => println!("{out}"),
-            Err(err) => {
-                eprintln!("GRDR-DOC-0002: failed serializing doctor report: {err}");
-                return ExitCode::FAILURE;
-            }
-        }
-    } else {
-        print_human_report(&report);
+        let status = if code == ExitCode::SUCCESS {
+            crate::cli_term::ExitStatusCode::Success
+        } else {
+            crate::cli_term::ExitStatusCode::NegativeAnswer
+        };
+        return crate::cli_contract::emit_json_success("doctor.run", &report, None, status);
     }
 
-    exit_code_for_report(&report, strict)
+    print_human_report(&report);
+    code
 }
 
 impl ProcessSnapshotSource for PeerOsWindowsProcessSource {
@@ -94,22 +117,49 @@ pub fn collect_doctor_report(profile: InstallProfile) -> DoctorReport {
     let telemetry_reader = grdr_agents::windows_telemetry::SystemWindowsTelemetryReader;
     let process_source = PeerOsWindowsProcessSource;
     let discovery = discover_local_agents(profile, "grdr-hook", &grdr_peer_os::OsLocalFs);
+    let hook_formats = hook_formats_for(discovery.agents.iter().map(|a| a.kind.as_str()));
     build_doctor_report_with(
         &device_name,
         profile,
-        discovery.agents.len(),
-        discovery.mcp_servers.len(),
+        DoctorInventory {
+            hook_formats,
+            agent_count: discovery.agents.len(),
+            mcp_count: discovery.mcp_servers.len(),
+        },
         &telemetry_reader,
         &process_source,
         Timestamp::now(),
     )
 }
 
+pub fn hook_formats_for<'a>(agent_kinds: impl Iterator<Item = &'a str>) -> HookFormatSection {
+    let loaded = AgentCatalogue::embedded()
+        .and_then(|cat| HookDialectTable::embedded().map(|table| (cat, table)));
+    let (catalogue, table) = match loaded {
+        Ok(pair) => pair,
+        Err(err) => {
+            return HookFormatSection::Unavailable {
+                error_code: err.code,
+                reason: err.message,
+            };
+        }
+    };
+    let kinds: BTreeSet<&str> = agent_kinds.collect();
+    let agents = kinds
+        .into_iter()
+        .filter_map(|kind| catalogue.resolve(kind))
+        .map(|manifest| DoctorHookFormat {
+            agent: manifest.id.clone(),
+            format: table.format_state(manifest),
+        })
+        .collect();
+    HookFormatSection::Checked { agents }
+}
+
 pub fn build_doctor_report_with(
     device_name: &str,
     profile: InstallProfile,
-    discovered_agent_count: usize,
-    discovered_mcp_count: usize,
+    inventory: DoctorInventory,
     telemetry_reader: &dyn WindowsTelemetryRegistryReader,
     process_source: &dyn ProcessSnapshotSource,
     now: Timestamp,
@@ -131,7 +181,9 @@ pub fn build_doctor_report_with(
         WindowsProcessDoctorSection::NotApplicable
     };
 
-    let worst_severity = windows_telemetry.severity;
+    let worst_severity = windows_telemetry
+        .severity
+        .max(hook_format_severity(&inventory.hook_formats));
 
     DoctorReport {
         device_name: device_name.into(),
@@ -141,8 +193,9 @@ pub fn build_doctor_report_with(
         worst_severity,
         windows_telemetry,
         windows_process_observation,
-        discovered_agent_count,
-        discovered_mcp_count,
+        hook_formats: inventory.hook_formats,
+        discovered_agent_count: inventory.agent_count,
+        discovered_mcp_count: inventory.mcp_count,
         checked_at: now,
     }
 }
@@ -155,14 +208,81 @@ pub fn exit_code_for_report(report: &DoctorReport, strict: bool) -> ExitCode {
     }
 }
 
+fn hook_format_severity(section: &HookFormatSection) -> DoctorSeverity {
+    match section {
+        HookFormatSection::Unavailable { .. } => DoctorSeverity::Error,
+        HookFormatSection::Checked { agents }
+            if agents
+                .iter()
+                .any(|a| matches!(a.format, HookFormatState::NoHookFormat { .. })) =>
+        {
+            DoctorSeverity::Advisory
+        }
+        HookFormatSection::Checked { .. } => DoctorSeverity::Info,
+    }
+}
+
+fn print_hook_formats(section: &HookFormatSection) {
+    let agents = match section {
+        HookFormatSection::Unavailable { error_code, reason } => {
+            println!("Hook formats unavailable ({error_code}): {reason}");
+            return;
+        }
+        HookFormatSection::Checked { agents } => agents,
+    };
+    for entry in agents {
+        match &entry.format {
+            HookFormatState::Declared { .. } => {}
+            HookFormatState::NoHookFormat { .. } => println!(
+                "Hook format: none for `{}`. Guardrails cannot answer this agent's hook calls, so it is not protected by hooks.",
+                entry.agent
+            ),
+            HookFormatState::NoNativeHook => println!(
+                "Hook format: `{}` has no hook support, so it is not protected by hooks.",
+                entry.agent
+            ),
+        }
+    }
+}
+
 fn print_human_report(report: &DoctorReport) {
+    let term = crate::cli_term::TermKit::new(false);
     println!(
-        "Guardrails ADR doctor ({}, {} / {}, profile: {:?}, severity: {:?})",
-        report.device_name, report.os, report.arch, report.install_profile, report.worst_severity
+        "{}",
+        term.kv(
+            "Device",
+            &format!(
+                "{} ({} / {}, {:?})",
+                report.device_name, report.os, report.arch, report.install_profile
+            )
+        )
     );
     println!(
-        "Inventory: {} configured agent(s), {} MCP server(s)",
-        report.discovered_agent_count, report.discovered_mcp_count
+        "{}",
+        term.kv(
+            "Severity",
+            &term.badge(&format!("{:?}", report.worst_severity))
+        )
+    );
+    let agent_unit = if report.discovered_agent_count == 1 {
+        "agent"
+    } else {
+        "agents"
+    };
+    let mcp_unit = if report.discovered_mcp_count == 1 {
+        "MCP server"
+    } else {
+        "MCP servers"
+    };
+    println!(
+        "{}",
+        term.kv(
+            "Inventory",
+            &format!(
+                "{} {agent_unit}, {} {mcp_unit}",
+                report.discovered_agent_count, report.discovered_mcp_count
+            )
+        )
     );
 
     let state_label = match report.windows_telemetry.state {
@@ -178,6 +298,7 @@ fn print_human_report(report: &DoctorReport) {
         state_label, report.windows_telemetry.summary
     );
     println!("Guidance: {}", report.windows_telemetry.guidance);
+    print_hook_formats(&report.hook_formats);
 
     match &report.windows_process_observation {
         WindowsProcessDoctorSection::NotApplicable => {
@@ -246,8 +367,11 @@ mod tests {
         let linux_report = build_doctor_report_with(
             "linux-ci",
             InstallProfile::User,
-            1,
-            2,
+            DoctorInventory {
+                hook_formats: hook_formats_for(["claude-code"].into_iter()),
+                agent_count: 1,
+                mcp_count: 2,
+            },
             &MockTelemetry {
                 windows: false,
                 snapshot: WindowsTelemetryRegistrySnapshot::default(),
@@ -265,8 +389,11 @@ mod tests {
         let win_exposed = build_doctor_report_with(
             "win-endpoint",
             InstallProfile::Protected,
-            2,
-            1,
+            DoctorInventory {
+                hook_formats: hook_formats_for(std::iter::empty()),
+                agent_count: 2,
+                mcp_count: 1,
+            },
             &MockTelemetry {
                 windows: true,
                 snapshot: WindowsTelemetryRegistrySnapshot {
@@ -297,5 +424,37 @@ mod tests {
             win_exposed.windows_process_observation,
             WindowsProcessDoctorSection::Observed { ref active_agents, .. } if active_agents.len() == 1
         ));
+    }
+
+    #[test]
+    fn doctor_reports_an_agent_with_no_hook_format_as_advisory() {
+        let section = hook_formats_for(["roo-code", "claude-code", "roo-code"].into_iter());
+        let HookFormatSection::Checked { agents } = &section else {
+            panic!("embedded tables load");
+        };
+        assert_eq!(agents.len(), 2);
+        let roo = agents.iter().find(|a| a.agent == "roo-code").unwrap();
+        assert!(matches!(roo.format, HookFormatState::NoHookFormat { .. }));
+        let report = build_doctor_report_with(
+            "linux-ci",
+            InstallProfile::User,
+            DoctorInventory {
+                hook_formats: section,
+                agent_count: 2,
+                mcp_count: 0,
+            },
+            &MockTelemetry {
+                windows: false,
+                snapshot: WindowsTelemetryRegistrySnapshot::default(),
+            },
+            &MockProcesses(Vec::new()),
+            Timestamp::now(),
+        );
+        assert_eq!(report.worst_severity, DoctorSeverity::Advisory);
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(
+            json["hook_formats"]["agents"][1]["format"]["state"],
+            "no-hook-format"
+        );
     }
 }

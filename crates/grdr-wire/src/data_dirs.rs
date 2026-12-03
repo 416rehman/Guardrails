@@ -2,9 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! The one place that says where the endpoint daemon keeps its data and state directories. The
-//! daemon, the CLI, the hook and every other endpoint program resolve them here, with the names
-//! taken from the brand manifest, so a file one program writes is where the others look.
+//! Shared data and state paths for endpoint programs.
 
 use std::path::PathBuf;
 
@@ -193,13 +191,19 @@ mod tests {
             ..env()
         };
         for (platform, data) in [
-            (PlatformKind::Linux, "/var/lib/grdr"),
-            (PlatformKind::MacOs, "/Library/Application Support/grdr"),
-            (PlatformKind::Windows, r"C:\ProgramData\grdrwin"),
+            (PlatformKind::Linux, PathBuf::from("/var/lib/grdr")),
+            (
+                PlatformKind::MacOs,
+                PathBuf::from("/Library/Application Support/grdr"),
+            ),
+            (
+                PlatformKind::Windows,
+                PathBuf::from(r"C:\ProgramData").join("grdrwin"),
+            ),
         ] {
             let dirs = resolve(Profile::Protected, platform, &hostile);
-            assert_eq!(dirs.data_dir, Path::new(data));
-            assert_eq!(dirs.state_dir, Path::new(data).join("state"));
+            assert_eq!(dirs.state_dir, data.join("state"));
+            assert_eq!(dirs.data_dir, data);
         }
     }
 

@@ -2,9 +2,6 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! The names the brand manifest gives the endpoint daemon's data and state directories, read once
-//! here so every program resolves the same paths.
-
 use crate::brand::{BRAND_MANIFEST_RAW, strip_toml_comment_quote_aware, unquote_toml_scalar};
 
 #[derive(Clone, Debug, PartialEq, Eq)]

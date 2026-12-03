@@ -2,15 +2,11 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! The enrolment record `grdr join` writes (`enrolment-state.json`, the shared
-//! `grdr_model::enrolment` type) is the single source of the fleet server origin, deployment id
-//! and pins the uplink starts with. The protected profile reads nothing else; a record that fails
-//! any check is refused and the device stays local-only.
+//! The protected profile takes fleet connection settings from the enrolment record.
 
 use std::io::Read as _;
 use std::path::Path;
 
-use grdr_model::TrustedKeyInfo;
 use grdr_model::enrolment::{DeviceLifecycleState, ENROLMENT_RECORD_FILE, FleetTrust};
 use grdr_peer_os::fs_open::{
     OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_file, verify_open_file_trust,
@@ -27,7 +23,7 @@ pub(crate) struct EnrolledLink {
     pub(crate) trust: FleetTrust,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FleetLink {
     NotEnrolled,
     Enrolled(EnrolledLink),
@@ -40,7 +36,6 @@ pub(crate) struct UplinkOverrides {
     pub(crate) server: Option<String>,
     pub(crate) deployment_id: Option<String>,
     pub(crate) spki_pins: Vec<String>,
-    pub(crate) pinned_keys: Vec<TrustedKeyInfo>,
 }
 
 impl UplinkOverrides {
@@ -48,13 +43,10 @@ impl UplinkOverrides {
         clean_opt(self.server.as_deref()).is_none()
             && clean_opt(self.deployment_id.as_deref()).is_none()
             && self.spki_pins.is_empty()
-            && self.pinned_keys.is_empty()
     }
 }
 
-/// Resolves what the uplink should connect to. `Err` is an operator mistake at startup (command
-/// line values on the protected profile); a bad record is `Ok(FleetLink::Refused)` so the daemon
-/// keeps enforcing locally.
+/// A refused record leaves local enforcement running. Invalid startup flags return an error.
 pub(crate) fn resolve_fleet_link(
     profile: Profile,
     state_dir: &Path,
@@ -96,8 +88,13 @@ fn read_record(state_dir: &Path) -> Result<Option<EnrolledLink>, String> {
         return Ok(None);
     };
     let label = redact_path_label(&path);
-    let record = serde_json::from_str::<DeviceLifecycleState>(&raw)
-        .map_err(|e| format!("{label} is not a valid record: {e}"))?;
+    let record = serde_json::from_str::<DeviceLifecycleState>(&raw).map_err(|e| {
+        format!(
+            "{label} is not a valid record at line {}, column {}",
+            e.line(),
+            e.column()
+        )
+    })?;
     record.validate().map_err(|e| format!("{label}: {e}"))?;
     Ok(match record {
         DeviceLifecycleState::Standalone { .. } => None,
@@ -130,9 +127,12 @@ pub(crate) fn read_trusted_file(path: &Path, max_bytes: u64) -> Result<Option<St
         .map_err(|e| format!("open {label}: {e}"))?;
     verify_open_file_trust(&file, false).map_err(|e| format!("trust check {label}: {e}"))?;
     let mut raw = String::new();
-    file.take(max_bytes)
+    file.take(max_bytes.saturating_add(1))
         .read_to_string(&mut raw)
         .map_err(|e| format!("read {label}: {e}"))?;
+    if u64::try_from(raw.len()).map_or(true, |len| len > max_bytes) {
+        return Err(format!("{label} exceeds the size cap"));
+    }
     Ok(Some(raw))
 }
 
@@ -143,14 +143,20 @@ fn merge_overrides(
     if overrides.is_empty() {
         return Ok(record);
     }
-    let (record_server, mut trust) = match record {
-        Some(EnrolledLink { server_url, trust }) => (Some(server_url), trust),
-        None => (None, FleetTrust::default()),
-    };
-    let Some(server_url) = clean_opt(overrides.server.as_deref()).or(record_server) else {
+    let Some(server_url) = clean_opt(overrides.server.as_deref())
+        .or_else(|| record.as_ref().map(|link| link.server_url.clone()))
+    else {
         return Ok(None);
     };
-    trust.deployment_id = clean_opt(overrides.deployment_id.as_deref()).or(trust.deployment_id);
+    let deployment_id = clean_opt(overrides.deployment_id.as_deref()).or_else(|| {
+        record
+            .as_ref()
+            .and_then(|link| link.trust.deployment_id.clone())
+    });
+    let mut trust = record
+        .filter(|link| link.server_url == server_url && link.trust.deployment_id == deployment_id)
+        .map_or_else(FleetTrust::default, |link| link.trust);
+    trust.deployment_id = deployment_id;
     for pin in overrides
         .spki_pins
         .iter()
@@ -159,20 +165,6 @@ fn merge_overrides(
         if !trust.spki_pins.contains(&pin) {
             trust.spki_pins.push(pin);
         }
-    }
-    for key in &overrides.pinned_keys {
-        if !trust
-            .pinned_keys
-            .iter()
-            .any(|known| known.key_id == key.key_id)
-        {
-            trust.pinned_keys.push(key.clone());
-        }
-    }
-    if !trust.pinned_keys.is_empty() && trust.deployment_id.is_none() {
-        return Err(format!(
-            "{CODE_ENROLMENT}: --pinned-key requires --deployment-id or a deployment_id in the enrolment record"
-        ));
     }
     Ok(Some(EnrolledLink { server_url, trust }))
 }
@@ -229,6 +221,7 @@ mod tests {
     use super::fixtures::{KEY_B64, PIN, SERVER, enrolled, record_json, standalone};
     use super::*;
     use crate::dir_guard::{ensure_dir_secure, private_ephemeral_base_dir};
+    use grdr_model::TrustedKeyInfo;
     use grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir;
     use std::path::PathBuf;
 
@@ -263,10 +256,11 @@ mod tests {
         FleetTrust {
             deployment_id: Some("dep-prod-1".to_owned()),
             spki_pins: vec![PIN.to_owned()],
-            pinned_keys: vec![TrustedKeyInfo {
-                key_id: "fleet-k1".to_owned(),
-                public_key_b64: KEY_B64.to_owned(),
-            }],
+            pinned_keys: vec![TrustedKeyInfo::new(
+                "fleet-k1",
+                KEY_B64,
+                &[grdr_model::KeyPurpose::CheckinReply],
+            )],
         }
     }
 
@@ -414,10 +408,6 @@ mod tests {
             server: Some("http://127.0.0.1:18941".to_owned()),
             deployment_id: Some("dep-dev".to_owned()),
             spki_pins: vec![PIN.to_owned()],
-            pinned_keys: vec![TrustedKeyInfo {
-                key_id: "k1".to_owned(),
-                public_key_b64: KEY_B64.to_owned(),
-            }],
         };
         let FleetLink::Enrolled(link) =
             resolve_fleet_link(Profile::User, &dir.0, &dev).expect("dev link")
@@ -427,12 +417,5 @@ mod tests {
         assert_eq!(link.server_url, "http://127.0.0.1:18941");
         assert_eq!(link.trust.deployment_id.as_deref(), Some("dep-dev"));
         assert!(!dir.0.join(ENROLMENT_RECORD_FILE).exists());
-
-        let orphan = UplinkOverrides {
-            server: Some("http://127.0.0.1:18941".to_owned()),
-            pinned_keys: dev.pinned_keys,
-            ..UplinkOverrides::default()
-        };
-        assert!(resolve_fleet_link(Profile::User, &dir.0, &orphan).is_err());
     }
 }

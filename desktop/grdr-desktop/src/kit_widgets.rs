@@ -1,14 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 use grdr_strings::sanitize_untrusted_text;
 use grdr_ui_model::{Intent, ModeLevel};
 use rune::{Cursor, El, Shadow, Tx, col, el, row, spacer, text};
 use rune_kit::{Divider, Progress, SegmentedControl, State};
 
 use crate::kit::{ChipSurface, DesktopApp};
-use crate::theme::StudioTheme;
+use crate::theme::{StudioTheme, space};
+
+const COPY_FULL_TEXT: &str = "Copy full text";
 
 #[must_use]
 pub fn secondary_button(
-    key: &'static str,
+    key: &str,
     label: &str,
     t: &StudioTheme,
     on_press: impl Fn(&mut DesktopApp) + 'static,
@@ -21,7 +26,7 @@ pub fn secondary_button(
         .cursor(Cursor::Pointer)
         .continuous_corners()
         .h(34.0)
-        .px(12.0)
+        .px(space::md())
         .radius(8.0)
         .fill(t.c.recessed)
         .border(1.0, t.c.border_strong)
@@ -33,17 +38,46 @@ pub fn secondary_button(
         .on_press(on_press)
 }
 
+/// A button that cannot be used: no press handler, out of the focus order, dimmed for assistive
+/// technology.
+#[must_use]
+pub fn locked_button(key: &str, label: &str, t: &StudioTheme) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .disabled(true)
+        .continuous_corners()
+        .h(34.0)
+        .px(space::md())
+        .radius(8.0)
+        .fill(t.c.recessed)
+        .border(1.0, t.c.border_subtle)
+        .center()
+        .child(text(label).font(t.body_strong).color(t.c.ink_muted))
+}
+
 #[must_use]
 pub fn quoted_chip(raw: &str, surface: ChipSurface, t: &StudioTheme) -> El {
     let safe = sanitize_untrusted_text(raw);
+    let max_chars = grdr_wire::limits::embedded_limits().map_or(usize::MAX, |l| {
+        usize::try_from(l.desktop_chip_max_chars).unwrap_or(usize::MAX)
+    });
+    let truncated = safe.chars().count() > max_chars;
+    let preview: String = if truncated {
+        let kept: String = safe.chars().take(max_chars).collect();
+        format!("{kept}\u{2026}")
+    } else {
+        safe.clone()
+    };
     let (fill, border) = match surface {
         ChipSurface::OnCanvas => (t.c.recessed, t.c.border_subtle),
         ChipSurface::OnRecessed => (t.c.canvas, t.c.border_strong),
     };
-    row()
-        .px(8.0)
-        .pt(4.0)
-        .pb(4.0)
+    let chip = row()
+        .px(space::sm())
+        .pt(space::xs())
+        .pb(space::xs())
         .radius(5.0)
         .fill(fill)
         .border(1.0, border)
@@ -55,7 +89,24 @@ pub fn quoted_chip(raw: &str, surface: ChipSurface, t: &StudioTheme) -> El {
             color: t.c.inset_well,
             inset: true,
         })
-        .child(text(safe).font(t.mono).color(t.c.ink_primary).wrap())
+        .child(text(preview).font(t.mono).color(t.c.ink_primary));
+    if !truncated {
+        return chip;
+    }
+    let full = safe;
+    col().gap(space::xs()).child(chip).child(
+        row()
+            .key(format!("chip-copy-{}", full.len()))
+            .role("button")
+            .label(COPY_FULL_TEXT)
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .focus_ring(2.0, 2.0, t.c.accent)
+            .on_press(move |s: &mut DesktopApp| {
+                s.dispatch(Intent::CopyText { text: full.clone() });
+            })
+            .child(text(COPY_FULL_TEXT).font(t.caption).color(t.c.accent)),
+    )
 }
 
 #[must_use]
@@ -67,9 +118,9 @@ pub fn quoted_box(raw: &str, surface: ChipSurface, t: &StudioTheme) -> El {
     };
     col()
         .w_full()
-        .px(10.0)
-        .pt(6.0)
-        .pb(6.0)
+        .px(space::sm())
+        .pt(space::sm())
+        .pb(space::sm())
         .radius(6.0)
         .fill(fill)
         .border(1.0, border)
@@ -81,14 +132,20 @@ pub fn quoted_box(raw: &str, surface: ChipSurface, t: &StudioTheme) -> El {
             color: t.c.inset_well,
             inset: true,
         })
-        .child(text(safe).font(t.mono).color(t.c.ink_primary).wrap().w_full())
+        .child(
+            text(safe)
+                .font(t.mono)
+                .color(t.c.ink_primary)
+                .wrap()
+                .w_full(),
+        )
 }
 
 #[must_use]
 pub fn ledger_header(title: &str, right_meta: &str, t: &StudioTheme) -> El {
     col()
         .w_full()
-        .gap(8.0)
+        .gap(space::sm())
         .child(
             row()
                 .w_full()
@@ -102,7 +159,12 @@ pub fn ledger_header(title: &str, right_meta: &str, t: &StudioTheme) -> El {
 
 #[must_use]
 pub fn metric_strip(metrics: &[(&str, &str, &str)], t: &StudioTheme) -> El {
-    let mut strip = row().w_full().pt(12.0).pb(4.0).gap(20.0).items_stretch();
+    let mut strip = row()
+        .w_full()
+        .pt(space::md())
+        .pb(space::xs())
+        .gap(space::md())
+        .items_stretch();
 
     for (idx, &(value, label, note)) in metrics.iter().enumerate() {
         if idx > 0 {
@@ -111,7 +173,7 @@ pub fn metric_strip(metrics: &[(&str, &str, &str)], t: &StudioTheme) -> El {
         strip = strip.child(
             col()
                 .grow(1.0)
-                .gap(2.0)
+                .gap(space::xs())
                 .child(text(value).font(t.metric_num).color(t.c.ink_primary))
                 .child(text(label).font(t.caption).color(t.c.ink_secondary))
                 .child(text(note).font(t.caption).color(t.c.ink_muted)),
@@ -121,7 +183,14 @@ pub fn metric_strip(metrics: &[(&str, &str, &str)], t: &StudioTheme) -> El {
 }
 
 #[must_use]
-pub fn mode_segmented(rule_id: String, current: ModeLevel, locked: bool, t: &StudioTheme) -> El {
+pub fn mode_segmented(
+    rule_id: String,
+    current: ModeLevel,
+    floor_mode: ModeLevel,
+    locked: bool,
+    read_only: bool,
+    t: &StudioTheme,
+) -> El {
     let selected = Some(current as usize);
     let mut control = SegmentedControl::new(&["Off", "Watch", "Ask", "Block"], selected)
         .label(format!("Enforcement mode for {rule_id}"))
@@ -139,9 +208,9 @@ pub fn mode_segmented(rule_id: String, current: ModeLevel, locked: bool, t: &Stu
             });
         });
 
-    if locked {
-        for idx in 0..3 {
-            if idx != current as usize {
+    if locked || read_only {
+        for idx in 0..4 {
+            if read_only || idx < (floor_mode as usize) {
                 control = control.segment_state(idx, State::Disabled);
             }
         }

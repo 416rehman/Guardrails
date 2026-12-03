@@ -1092,7 +1092,7 @@ cargo test -p grdr-agents --locked
 node scripts/check-architecture.mjs
 ```
 
-<!-- source: docs/extending/adding-an-integration-destination.md sha256:b29753b92372589f418e0db8773feb8351cc6bd7d0d74c1b6734753dbffb2c27 -->
+<!-- source: docs/extending/adding-an-integration-destination.md sha256:3b1f00c728a50f7d49dd0414f245200843a1eec4d7c1aa01e82990208dffe1e5 -->
 # Adding a delivery destination
 
 A destination is where the server delivers evidence, alerts and exports. Declare it; do not edit code.
@@ -1103,23 +1103,55 @@ Only the GRC evidence push (targets `ciso-assistant` and `probo`) enqueues deliv
 
 ## Declare it
 
-Create a JSON file and point `GRDR_OUTBOX_DESTINATIONS_FILE` at it. The server refuses the file unless it is a regular file (not a symlink) owned by the server user or root, writable by no one else, and no larger than `server.outbox.max_destinations_file_bytes` in `contracts/limits.toml`. On Windows the owner must be Administrators, SYSTEM or the service account, and ordinary users must have no write entry. Each entry names the organisation, the destination id, the endpoint, the sink kind and its options:
+Create a JSON file and point `GRDR_OUTBOX_DESTINATIONS_FILE` at it. The server refuses the file unless it is a regular file (not a symlink) owned by the server user or root, writable by no one else, and no larger than `server.outbox.max_destinations_file_bytes` in `contracts/limits.toml`. On Windows the owner must be Administrators, SYSTEM or the service account, and ordinary users must have no write entry. Each destination names the organisation, the destination id, the endpoint, the sink kind and its options:
 
 ```json
-[
-  {
-    "organisation_id": "org_acme",
-    "destination_id": "ciso-assistant",
-    "endpoint_url": "https://grc.acme.example/api/evidence",
-    "allow_private_ranges": false,
-    "host_constraints": ["acme.example"],
-    "sink_kind": {"kind": "webhook_ed25519"},
-    "paused": false
-  }
-]
+{
+  "organisations": [
+    {
+      "organisation_id": "org_acme",
+      "egress": {"allowed_internal_ranges": ["10.20.0.0/16"], "request_timeout_ms": 15000}
+    }
+  ],
+  "destinations": [
+    {
+      "organisation_id": "org_acme",
+      "destination_id": "ciso-assistant",
+      "endpoint_url": "https://grc.acme.example/api/evidence",
+      "host_constraints": ["acme.example"],
+      "sink_kind": {"kind": "webhook_ed25519"},
+      "paused": false
+    }
+  ]
+}
 ```
 
+## Reach an on-site destination
+
+Every destination, whether a SIEM sink, a chat or paging channel, a webhook or the mail relay, follows the same outbound rules. By default only public addresses are reached; loopback, private, link-local and other internal ranges are refused, and cloud metadata addresses are refused always. An administrator allows the internal ranges that on-site destinations live in (an air-gapped site delivers only to internal hosts) under the organisation's `egress.allowed_internal_ranges`. Plain `http`, syslog without TLS and SMTP without TLS are accepted only when every address of the destination is inside an allowed range. `request_timeout_ms` (HTTP and syslog) and `smtp_timeout_ms` override the `[egress.delivery]` defaults of `contracts/limits.toml` within its `min_timeout_ms..=max_timeout_ms` bounds. The server checks the settings when it reads the file and records every change in the audit log before applying it. The file is the only source of these settings: an organisation left out of it goes back to the defaults at the next start, so deleting a range from the file revokes it.
+
 The webhook is signed with the server's Ed25519 key (Standard Webhooks `v1a`); the receiver verifies it with the published public key.
+
+## Sign notifications
+
+For a Signed webhook notification channel, set the destination's `sink_kind` to:
+
+```json
+{
+  "kind": "notification",
+  "channel": "signed_webhook",
+  "signing": {
+    "primary": {
+      "scheme": "v1a_ed25519",
+      "secret_ref": {"store": "keystore", "key": "paging_current"}
+    }
+  }
+}
+```
+
+Provision a base64-encoded 32-byte Ed25519 seed for `v1a_ed25519` and give the receiver the corresponding public key. For `v1_hmac_sha256`, provision a Standard Webhooks `whsec_` secret and configure the receiver with the same value. Keep signing material in the secret store.
+
+To rotate a key, provision the new secret first, make it `signing.primary`, and put the old reference under `signing.previous.key` with an RFC 3339 `signing.previous.expires_at`. During that overlap, `webhook-signature` includes both signatures. Receivers verify the exact request body with `webhook-id`, `webhook-timestamp` and `webhook-signature`. Remove the previous reference after the overlap.
 
 ## Provide a secret (only for kinds that need one)
 
@@ -1129,7 +1161,7 @@ Kinds such as `splunk_hec` name a `secret_ref`. Store its value in the OS keysto
 printf '%s' "$HEC_TOKEN" | grdr-server --provision-outbox-secret org_acme:hec-token
 ```
 
-`store: "env"` reads an environment variable of that name and is for bootstrap only. Until the secret exists, the item waits (no attempt is burned) and the destination shows the missing secret as its last error. On Linux the keystore is the kernel keyring: it is lost at reboot, and a container's default seccomp profile (or the Helm `RuntimeDefault` profile) can block it, which the server reports at error level at startup. Use `env` refs in that case.
+`store: "env"` reads `GRDR_OUTBOX_SECRET_<ORG_DIGEST>_<KEY>` for bootstrap. `ORG_DIGEST` is the first 32 uppercase hexadecimal characters of the SHA-256 of the UTF-8 organisation ID. `KEY` is the reference key and uses ASCII letters, digits and underscores. Until the secret exists, the item waits (no attempt is burned) and the destination shows the missing secret as its last error. On Linux the keystore is the kernel keyring: it is lost at reboot, and a container's default seccomp profile (or the Helm `RuntimeDefault` profile) can block it, which the server reports at error level at startup. Use `env` refs in that case.
 
 ## Test it
 
@@ -1180,7 +1212,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:6e5a04ee9c035a21540b327b3cf99a4e163403835bfde8dfe122f1c1c7519b60 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:188e44868bbbf1f8f941319b55043f9b906300cf8ec8ef25135a20906fc22548 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1202,7 +1234,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (476 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (509 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1218,6 +1250,8 @@ Generated automatically from `contracts/codes/registry.toml` (476 registered cod
 | `GRDR-AGENTS-0004` | `grdr-agents` | `crates/grdr-agents/src/catalogue.rs` |
 | `GRDR-AGENTS-0005` | `grdr-agents` | `crates/grdr-agents/src/blocks_catalogue.rs` |
 | `GRDR-AGENTS-0006` | `grdr-agents` | `crates/grdr-agents/src/mdm_render.rs` |
+| `GRDR-AGENTS-0007` | `grdr-agents` | `crates/grdr-agents/src/hook_dialects.rs` |
+| `GRDR-AGENTS-0008` | `grdr-agents` | `crates/grdr-agents/src/hook_dialects.rs` |
 | `GRDR-AI-0001` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
 | `GRDR-AI-0002` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
 | `GRDR-AI-0003` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
@@ -1227,6 +1261,7 @@ Generated automatically from `contracts/codes/registry.toml` (476 registered cod
 | `GRDR-AIRGAP-0002` | `grdr` | `programs/grdr/src/airgap.rs` |
 | `GRDR-AIRGAP-0003` | `grdr` | `programs/grdr/src/airgap_bundle.rs` |
 | `GRDR-AIRGAP-0004` | `grdr` | `programs/grdr/src/airgap_bundle.rs` |
+| `GRDR-AIRGAP-0005` | `grdr` | `programs/grdr/src/airgap.rs` |
 | `GRDR-ANALYZE-0001` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
 | `GRDR-ANALYZE-0002` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
 | `GRDR-ANALYZE-0003` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
@@ -1242,6 +1277,10 @@ Generated automatically from `contracts/codes/registry.toml` (476 registered cod
 | `GRDR-API-0401` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-API-0404` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-API-0409` | `grdr-model` | `crates/grdr-model/src/error.rs` |
+| `GRDR-APRV-0001` | `grdr-approve` | `programs/grdr-approve/src/error.rs` |
+| `GRDR-APRV-0002` | `grdr-approve` | `programs/grdr-approve/src/error.rs` |
+| `GRDR-APRV-0003` | `grdr-approve` | `programs/grdr-approve/src/error.rs` |
+| `GRDR-APRV-0004` | `grdr-approve` | `programs/grdr-approve/src/error.rs` |
 | `GRDR-AUDIT-0001` | `grdr-core` | `crates/grdr-core/src/audit/mod.rs` |
 | `GRDR-AUDIT-0002` | `grdr-core` | `crates/grdr-core/src/audit/mod.rs` |
 | `GRDR-AUDIT-0003` | `grdr-core` | `crates/grdr-core/src/audit/mod.rs` |
@@ -1252,6 +1291,9 @@ Generated automatically from `contracts/codes/registry.toml` (476 registered cod
 | `GRDR-AUDIT-0008` | `grdr-core` | `crates/grdr-core/src/audit/mod.rs` |
 | `GRDR-AUDIT-0009` | `grdr-core` | `crates/grdr-core/src/audit/mod.rs` |
 | `GRDR-AUDIT-0010` | `grdr-core` | `crates/grdr-core/src/audit/mod.rs` |
+| `GRDR-AUTH-0001` | `grdr-server` | `programs/grdr-server/src/console_launch.rs` |
+| `GRDR-AUTH-0002` | `grdr-server` | `programs/grdr-server/src/main.rs` |
+| `GRDR-AUTH-0003` | `grdr-server` | `programs/grdr-server/src/step_up.rs` |
 | `GRDR-AUTH-0403` | `grdr-server` | `programs/grdr-server/src/rpc/mod.rs` |
 | `GRDR-BLOB-0001` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-BLOB-0002` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
@@ -1322,9 +1364,15 @@ Generated automatically from `contracts/codes/registry.toml` (476 registered cod
 | `GRDR-DAEM-0005` | `grdr-daemon` | `programs/grdr-daemon/src/supervisor.rs` |
 | `GRDR-DAEM-0006` | `grdr-daemon` | `programs/grdr-daemon/src/floor_compiler.rs` |
 | `GRDR-DAEM-0007` | `grdr-daemon` | `programs/grdr-daemon/src/intel_packs.rs` |
+| `GRDR-DAEM-0008` | `grdr-daemon` | `programs/grdr-daemon/src/pinned_keys.rs` |
+| `GRDR-DAEM-0009` | `grdr-daemon` | `programs/grdr-daemon/src/uplink.rs` |
+| `GRDR-DAEM-0010` | `grdr-daemon` | `programs/grdr-daemon/src/pinned_keys.rs` |
+| `GRDR-DAEM-0011` | `grdr-daemon` | `programs/grdr-daemon/src/pinned_keys.rs` |
 | `GRDR-DAEMON-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-DEC-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
 | `GRDR-DEC-0002` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
+| `GRDR-DESK-0001` | `grdr-desktop` | `desktop/grdr-desktop/src/ipc_client.rs` |
+| `GRDR-DESK-0002` | `grdr-desktop` | `desktop/grdr-desktop/src/ipc_client.rs` |
 | `GRDR-DETECT-0001` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
 | `GRDR-DETECT-0002` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
 | `GRDR-DETECT-0003` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
@@ -1333,6 +1381,10 @@ Generated automatically from `contracts/codes/registry.toml` (476 registered cod
 | `GRDR-DETECT-0006` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
 | `GRDR-DISC-0001` | `grdr-core` | `crates/grdr-core/src/discover.rs` |
 | `GRDR-DISC-0002` | `grdr-core` | `crates/grdr-core/src/discover.rs` |
+| `GRDR-DISC-0100` | `grdr-agents` | `crates/grdr-agents/examples/discovery_recall/main.rs` |
+| `GRDR-DISC-0101` | `grdr-agents` | `crates/grdr-agents/examples/discovery_recall/cells.rs` |
+| `GRDR-DISC-0102` | `grdr-agents` | `crates/grdr-agents/examples/discovery_recall/replay.rs` |
+| `GRDR-DISC-0103` | `grdr-agents` | `crates/grdr-agents/examples/discovery_recall/main.rs` |
 | `GRDR-DLP-0001` | `grdr-ports` | `crates/grdr-ports/src/dlp.rs` |
 | `GRDR-DLP-0002` | `grdr-ports` | `crates/grdr-ports/src/dlp.rs` |
 | `GRDR-DLP-0003` | `grdr-ports` | `crates/grdr-ports/src/dlp.rs` |
@@ -1340,6 +1392,11 @@ Generated automatically from `contracts/codes/registry.toml` (476 registered cod
 | `GRDR-DLP-0005` | `grdr-ports` | `crates/grdr-ports/src/dlp.rs` |
 | `GRDR-DOC-0001` | `grdr-agents` | `crates/grdr-agents/src/windows_telemetry.rs` |
 | `GRDR-DOC-0002` | `grdr` | `programs/grdr/src/doctor.rs` |
+| `GRDR-EGRESS-0001` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
+| `GRDR-EGRESS-0002` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
+| `GRDR-EGRESS-0003` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
+| `GRDR-EGRESS-0004` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
+| `GRDR-EGRESS-0005` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
 | `GRDR-ENGINE-0001` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |
 | `GRDR-ENGINE-0002` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |
 | `GRDR-ENGINE-0003` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |
@@ -1368,6 +1425,7 @@ Generated automatically from `contracts/codes/registry.toml` (476 registered cod
 | `GRDR-HOOK-0002` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0003` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0004` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
+| `GRDR-HOOK-0005` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-ID-0001` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0002` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0003` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
@@ -1404,6 +1462,7 @@ Generated automatically from `contracts/codes/registry.toml` (476 registered cod
 | `GRDR-INT-0008` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INT-0009` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INT-0010` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INTEG-0001` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INTEL-0001` | `grdr-intel` | `crates/grdr-intel/src/lib.rs` |
 | `GRDR-INTEL-0002` | `grdr-intel` | `crates/grdr-intel/src/lib.rs` |
 | `GRDR-INTEL-0003` | `grdr-intel` | `crates/grdr-intel/src/lib.rs` |
@@ -1489,6 +1548,7 @@ Generated automatically from `contracts/codes/registry.toml` (476 registered cod
 | `GRDR-PEER-0004` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0005` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0006` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
+| `GRDR-PEER-0007` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PG-0001` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
 | `GRDR-PG-0002` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
 | `GRDR-PG-0003` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
@@ -1569,6 +1629,7 @@ Generated automatically from `contracts/codes/registry.toml` (476 registered cod
 | `GRDR-SCHEMA-0005` | `grdr-schema` | `crates/grdr-schema/src/codes.rs` |
 | `GRDR-SCHEMA-0006` | `grdr-schema` | `crates/grdr-schema/src/codes.rs` |
 | `GRDR-SCHEMA-0007` | `grdr-schema` | `crates/grdr-schema/src/codes.rs` |
+| `GRDR-SCHEMA-0100` | `grdr-schema` | `crates/grdr-schema/src/special_actions.rs` |
 | `GRDR-SENSOR-0001` | `grdr-sensor-linux` | `crates/grdr-sensor-linux/src/lib.rs` |
 | `GRDR-SENSOR-0002` | `grdr-sensor-linux` | `crates/grdr-sensor-linux/src/lib.rs` |
 | `GRDR-SENSOR-0003` | `grdr-sensor-linux` | `crates/grdr-sensor-linux/src/lib.rs` |
@@ -1597,6 +1658,7 @@ Generated automatically from `contracts/codes/registry.toml` (476 registered cod
 | `GRDR-TENANT-0002` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-TENANT-0003` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-TRAY-0001` | `grdr-tray` | `programs/grdr-tray/src/main.rs` |
+| `GRDR-TRAY-0002` | `grdr-tray` | `programs/grdr-tray/src/ipc.rs` |
 | `GRDR-UPD-0001` | `grdr-update` | `crates/grdr-update/src/lib.rs` |
 | `GRDR-UPD-0002` | `grdr-update` | `crates/grdr-update/src/lib.rs` |
 | `GRDR-UPD-0003` | `grdr-update` | `crates/grdr-update/src/lib.rs` |
@@ -1636,6 +1698,7 @@ Generated automatically from `contracts/codes/registry.toml` (476 registered cod
 | `GRDR-UPLINK-0012` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-UPLINK-0013` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-UPLINK-0014` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
+| `GRDR-UPLINK-0015` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-WIN-0001` | `grdr-agents` | `crates/grdr-agents/src/windows_discovery.rs` |
 | `GRDR-WIN-0002` | `grdr-agents` | `crates/grdr-agents/src/windows_process_parse.rs` |
 | `GRDR-WINSENS-0001` | `grdr-sensor-windows` | `crates/grdr-sensor-windows/src/lib.rs` |
@@ -1644,6 +1707,8 @@ Generated automatically from `contracts/codes/registry.toml` (476 registered cod
 | `GRDR-WINSENS-0004` | `grdr-sensor-windows` | `crates/grdr-sensor-windows/src/lib.rs` |
 | `GRDR-WINSENS-0005` | `grdr-sensor-windows` | `crates/grdr-sensor-windows/src/lib.rs` |
 | `GRDR-WINSENS-0006` | `grdr-sensor-windows` | `crates/grdr-sensor-windows/src/lib.rs` |
+| `GRDR-WINSENS-0007` | `grdr-sensor-windows` | `crates/grdr-sensor-windows/src/lib.rs` |
+| `GRDR-WINSENS-0008` | `grdr-sensor-windows` | `crates/grdr-sensor-windows/src/lib.rs` |
 | `GRDR-WIRE-0001` | `grdr-wire` | `crates/grdr-wire/src/lib.rs` |
 | `GRDR-WIRE-0002` | `grdr-wire` | `crates/grdr-wire/src/lib.rs` |
 | `GRDR-WIRE-0003` | `grdr-wire` | `crates/grdr-wire/src/lib.rs` |
@@ -1683,7 +1748,7 @@ Generated automatically from `contracts/codes/registry.toml` (476 registered cod
 | `GRDR-WIRE-0038` | `grdr-wire` | `crates/grdr-wire/src/frame.rs` |
 | `GRDR-WIRE-0039` | `grdr-wire` | `crates/grdr-wire/src/codes.rs` |
 
-<!-- source: docs/product/reference/_generated/crate-layers.md sha256:60630af676aaadcdd345be9e35860b7735c110a6a304956116df4226235917da -->
+<!-- source: docs/product/reference/_generated/crate-layers.md sha256:e3d47c2b2453540501f16284f22a15a77083d04203d143ade4d8b537ba6804e4 -->
 ---
 id: ref-crate-layers
 type: reference
@@ -1703,7 +1768,7 @@ title: Workspace Crate Layers
 
 # Workspace Crate Layers (`contracts/architecture.toml`)
 
-Generated automatically from `contracts/architecture.toml` (62 registered crates).
+Generated automatically from `contracts/architecture.toml` (67 registered crates).
 
 | Layer | Crate |
 | --- | --- |
@@ -1721,6 +1786,7 @@ Generated automatically from `contracts/architecture.toml` (62 registered crates
 | `1` | `grdr-model` |
 | `1` | `grdr-review` |
 | `1` | `grdr-wasm` |
+| `2` | `grdr-egress` |
 | `2` | `grdr-messages` |
 | `2` | `grdr-ports` |
 | `2` | `grdr-ports-testkit` |
@@ -1751,8 +1817,10 @@ Generated automatically from `contracts/architecture.toml` (62 registered crates
 | `3` | `grdr-store-local` |
 | `3` | `grdr-ui-model` |
 | `3` | `grdr-update` |
+| `3` | `grdr-windows-wire` |
 | `4` | `grdr` |
 | `4` | `grdr-acp` |
+| `4` | `grdr-amsi` |
 | `4` | `grdr-approve` |
 | `4` | `grdr-daemon` |
 | `4` | `grdr-engine` |
@@ -1766,6 +1834,8 @@ Generated automatically from `contracts/architecture.toml` (62 registered crates
 | `4` | `grdr-tray` |
 | `4` | `grdr-updater` |
 | `4` | `grdr-uplink` |
+| `4` | `grdr-wsl-guest` |
+| `4` | `grdr-wsl-plugin` |
 | `tool` | `grdr-conformance` |
 | `tool` | `grdr-policy-ref` |
 | `tool` | `grdr-schema-lint` |

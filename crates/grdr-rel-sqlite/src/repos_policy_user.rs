@@ -8,7 +8,7 @@ use rusqlite::types::Value;
 use grdr_model::{CodedError, PolicyPack};
 use grdr_ports::{
     EntityKind, EntitySearchHit, KvSnapshotRepo, MigrationRecord, PolicyRepo, ProfileKind,
-    RelationalStorePort, SingleCtx, TenantCtx, TenantUserRecord, UserRepo,
+    RelationalStorePort, SingleCtx, StoredPolicyPack, TenantCtx, TenantUserRecord, UserRepo,
 };
 
 use crate::store::{
@@ -17,6 +17,26 @@ use crate::store::{
 };
 
 impl PolicyRepo for SqliteRelationalStore {
+    fn delete_pack_if_unchanged(
+        &self,
+        ctx: &SingleCtx,
+        stored: &StoredPolicyPack,
+    ) -> Result<bool, CodedError> {
+        let org = ctx.organisation_id().as_str();
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction().map_err(sql_io_err)?;
+        let removed = tx.execute(
+            "DELETE FROM policy_pack WHERE organisation_id = ?1 AND pack_id = ?2 AND payload_json = ?3",
+            rusqlite::params![org, stored.row_id, stored.payload_json],
+        ).map_err(sql_io_err)?;
+        if removed == 0 {
+            return Ok(false);
+        }
+        delete_fts_parent(&tx, org, &format!("pack:{}", stored.row_id))?;
+        tx.commit().map_err(sql_io_err)?;
+        Ok(true)
+    }
+
     fn upsert_pack(&self, ctx: &SingleCtx, pack: &PolicyPack) -> Result<(), CodedError> {
         let payload = encode_json(pack)?;
         let org = ctx.organisation_id().as_str();
@@ -67,11 +87,12 @@ impl PolicyRepo for SqliteRelationalStore {
         raw.map(|s| decode_json(&s)).transpose()
     }
 
-    fn list_packs(&self, ctx: &TenantCtx) -> Result<Vec<PolicyPack>, CodedError> {
+    fn list_pack_rows(&self, ctx: &TenantCtx) -> Result<Vec<StoredPolicyPack>, CodedError> {
         let conn = self.lock_conn()?;
         let placeholders = in_placeholders(ctx.organisation_ids().len(), 1);
         let sql = format!(
-            "SELECT payload_json FROM policy_pack WHERE organisation_id IN ({placeholders}) ORDER BY pack_id ASC"
+            "SELECT json_object('row_id', pack_id, 'payload_json', payload_json)
+             FROM policy_pack WHERE organisation_id IN ({placeholders}) ORDER BY pack_id ASC"
         );
         let mut params = Vec::new();
         append_org_params(ctx, &mut params);
@@ -179,6 +200,34 @@ impl KvSnapshotRepo for SqliteRelationalStore {
         )
         .map_err(sql_io_err)?;
         Ok(())
+    }
+
+    fn put_kv_if_unchanged(
+        &self,
+        ctx: &SingleCtx,
+        namespace: &str,
+        key: &str,
+        expected: Option<&str>,
+        value_json: &str,
+    ) -> Result<bool, CodedError> {
+        let conn = self.lock_conn()?;
+        let now_str = Timestamp::now().to_string();
+        let org = ctx.organisation_id().as_str();
+        let changed = match expected {
+            None => conn.execute(
+                "INSERT INTO tenant_kv (organisation_id, namespace, entry_key, value_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(organisation_id, namespace, entry_key) DO NOTHING",
+                rusqlite::params![org, namespace, key, value_json, now_str],
+            ),
+            Some(previous) => conn.execute(
+                "UPDATE tenant_kv SET value_json = ?4, updated_at = ?5
+                 WHERE organisation_id = ?1 AND namespace = ?2 AND entry_key = ?3 AND value_json = ?6",
+                rusqlite::params![org, namespace, key, value_json, now_str, previous],
+            ),
+        }
+        .map_err(sql_io_err)?;
+        Ok(changed == 1)
     }
 
     fn get_kv(

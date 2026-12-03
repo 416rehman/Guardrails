@@ -101,6 +101,7 @@ services:
     environment:
       GRDR_SERVER_PROFILE: ha
       GRDR_SERVER_BIND: "0.0.0.0:8787"
+      GRDR_PUBLIC_URL: "${GRDR_PUBLIC_URL:?set GRDR_PUBLIC_URL to the HTTPS Console origin}"
       GRDR_OPERATOR_BIND: "${GRDR_OPERATOR_BIND:-0.0.0.0:44444}"
       GRDR_DATA_DIR: /var/lib/grdr
       GRDR_OBJECT_STORE_DIR: /var/lib/grdr-objects
@@ -155,6 +156,7 @@ services:
     environment:
       GRDR_SERVER_PROFILE: ha
       GRDR_SERVER_BIND: "0.0.0.0:8787"
+      GRDR_PUBLIC_URL: "${GRDR_PUBLIC_URL:?set GRDR_PUBLIC_URL to the HTTPS Console origin}"
       GRDR_OPERATOR_BIND: "${GRDR_OPERATOR_BIND:-0.0.0.0:44444}"
       GRDR_DATA_DIR: /var/lib/grdr
       GRDR_OBJECT_STORE_DIR: /var/lib/grdr-objects

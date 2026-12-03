@@ -17,6 +17,7 @@ services:
     environment:
       GRDR_SERVER_PROFILE: embedded
       GRDR_SERVER_BIND: "0.0.0.0:8787"
+      GRDR_PUBLIC_URL: "${GRDR_PUBLIC_URL:-http://127.0.0.1:8787}"
       GRDR_OPERATOR_BIND: "${GRDR_OPERATOR_BIND:-0.0.0.0:44444}"
       GRDR_DATA_DIR: /var/lib/grdr
       GRDR_WEB_DIR: /usr/share/grdr/web

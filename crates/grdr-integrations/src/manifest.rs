@@ -3,10 +3,10 @@
 
 use std::collections::BTreeMap;
 
+use grdr_egress::{EgressPolicy, is_valid_dns_suffix, validate_url};
 use serde::{Deserialize, Serialize};
 
 use crate::IntegrationError;
-use crate::egress::{is_valid_dns_suffix, validate_egress_url};
 
 const DEFAULT_DENY_SCOPES: &[&str] = &[
     "script_execution",
@@ -167,7 +167,6 @@ pub struct IntegrationInstance {
     pub manifest_key: String,
     pub base_url: String,
     pub secret_refs: BTreeMap<String, SecretRef>,
-    pub allow_private_ranges: bool,
     pub health: ConnectorHealth,
 }
 
@@ -211,9 +210,12 @@ impl IntegrationHost {
         Ok(key)
     }
 
+    /// Registers an instance whose base URL must satisfy `egress`, the policy of the instance's
+    /// organisation, narrowed to the manifest's host constraints.
     pub fn create_instance(
         &mut self,
         instance: IntegrationInstance,
+        egress: &EgressPolicy,
     ) -> Result<(), IntegrationError> {
         if instance.instance_id.trim().is_empty() || instance.org_id.trim().is_empty() {
             return Err(IntegrationError::InvalidManifest(
@@ -239,10 +241,9 @@ impl IntegrationHost {
             .filter(|c| c.field_type == ConfigFieldType::HttpsUrl)
             .flat_map(|c| c.host_constraints.iter().cloned())
             .collect();
-        validate_egress_url(
+        validate_url(
             &instance.base_url,
-            &host_constraints,
-            instance.allow_private_ranges,
+            &egress.clone().with_host_constraints(host_constraints),
         )?;
 
         for secret in instance.secret_refs.values() {

@@ -276,7 +276,7 @@ impl SupervisedChild {
             }) if hb.seq == seq => {
                 self.monitor.record_heartbeat(now);
                 let _ = self.ladder.tick_stability(now);
-                let os_rss = child_process_rss_bytes(&self.child);
+                let os_rss = child_process_rss_bytes(&mut self.child);
                 self.last_rss_bytes = match os_rss {
                     Some(kernel_bytes) => kernel_bytes.max(hb.rss_bytes),
                     None => hb.rss_bytes,

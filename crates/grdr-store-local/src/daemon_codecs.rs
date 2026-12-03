@@ -5,7 +5,7 @@
 //! Typed JSON codecs for `grdr-daemon` storage, check-in, grant, receipt, and history messages
 //! so privileged layer-4 daemon code avoids direct `serde_json` dependency (`ARCH-004`).
 
-use grdr_model::{DecisionReceipt, DeviceCheckinRequest, DeviceCheckinResponse, Grant, PolicyPack};
+use grdr_model::{DecisionReceipt, DeviceCheckinRequest, Grant, PolicyPack};
 use serde::{Deserialize, Serialize};
 
 use crate::StoreError;
@@ -67,13 +67,4 @@ pub fn decode_history_entries_json(bytes: &[u8]) -> Result<Vec<RecorderHistoryIt
 
 pub fn encode_checkin_request_json(req: &DeviceCheckinRequest) -> Result<Vec<u8>, StoreError> {
     serde_json::to_vec(req).map_err(|e| StoreError::Codec(e.to_string()))
-}
-
-pub fn decode_checkin_response_json(bytes: &[u8]) -> Result<DeviceCheckinResponse, StoreError> {
-    serde_json::from_slice(bytes).map_err(|e| StoreError::Codec(e.to_string()))
-}
-
-#[must_use]
-pub fn encode_checkin_response_json_for_test(resp: &DeviceCheckinResponse) -> Vec<u8> {
-    serde_json::to_vec(resp).unwrap_or_default()
 }

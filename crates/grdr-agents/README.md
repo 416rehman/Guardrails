@@ -24,6 +24,10 @@ cargo run -p grdr -- scan
 cargo test -p grdr-agents --locked
 ```
 
+Run the [discovery recall lab](examples/discovery_recall/README.md) to see how
+often passes 2 and 3 recognize generated coding agents and how often they flag
+LLM clients that don't follow model tool requests.
+
 ## Related
 
 - [`packs/catalogue`](../../packs/catalogue/): the agent list.

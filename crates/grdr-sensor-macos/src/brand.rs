@@ -41,6 +41,10 @@ pub struct MacOsLimitsSnapshot {
     pub max_pack_bytes: u64,
     pub transcript_chunk_max_bytes: usize,
     pub transcript_skip_cap_bytes: usize,
+    pub max_queued_events: usize,
+    pub max_callback_batch: usize,
+    pub fsevents_latency_ms: u64,
+    pub max_pending_handoff_paths: usize,
 }
 
 impl MacOsBrandConfig {
@@ -172,6 +176,7 @@ impl MacOsLimitsSnapshot {
                 MacOsSensorError::Source(format!("failed loading embedded schema limits: {err}"))
             })?;
             let ipc_max_frame_bytes = cfg.endpoint.ipc.max_frame_bytes;
+            let macos = cfg.endpoint.macos_sensor;
             let max_pack_bytes = u64::from(cfg.packs.max_pack_bundle_mb)
                 .checked_mul(BYTES_PER_MIB)
                 .ok_or_else(|| {
@@ -186,6 +191,10 @@ impl MacOsLimitsSnapshot {
                 max_pack_bytes,
                 transcript_chunk_max_bytes: ipc_max_frame_bytes.min(TRANSCRIPT_CHUNK_CAP_BYTES),
                 transcript_skip_cap_bytes: ipc_max_frame_bytes,
+                max_queued_events: macos.max_queued_events,
+                max_callback_batch: macos.max_callback_batch,
+                fsevents_latency_ms: macos.fsevents_latency_ms,
+                max_pending_handoff_paths: macos.max_pending_handoff_paths,
             })
         });
         cached.clone()
@@ -260,5 +269,9 @@ mod tests {
         assert_eq!(limits.hook_macos_p99_ms, 50);
         assert_eq!(limits.max_pack_bytes, 33_554_432);
         assert_eq!(limits.transcript_chunk_max_bytes, 65_536);
+        assert_eq!(limits.max_queued_events, 8_192);
+        assert_eq!(limits.max_callback_batch, 4_096);
+        assert_eq!(limits.fsevents_latency_ms, 50);
+        assert_eq!(limits.max_pending_handoff_paths, 256);
     }
 }

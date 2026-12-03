@@ -5,7 +5,7 @@
 //! Re-hosted `command-hook` providers run under the shim's shared watchdog budget (`docs/design/07`).
 
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use grdr_wire::messages::WireVerdict;
 
@@ -15,10 +15,18 @@ use crate::provider_exec::{
     failure_mode_outcome, lookup_provider_index,
 };
 
-/// Time kept between the last provider deadline and the watchdog so a verdict can still be written.
-pub const WATCHDOG_MARGIN_MS: u64 = 50;
-
 pub type Publish<'a> = &'a mut dyn FnMut(Option<&HookVerdictOutcome>);
+
+/// Reserves the configured margin for delivering a verdict before the watchdog fires.
+pub fn provider_deadline(
+    started: Instant,
+    watchdog_deadline: Instant,
+    watchdog_margin_ms: u64,
+) -> Instant {
+    watchdog_deadline
+        .checked_sub(Duration::from_millis(watchdog_margin_ms))
+        .map_or(started, |deadline| deadline.max(started))
+}
 
 /// Applies each provider the daemon asked for, stopping at the first `Block`.
 ///

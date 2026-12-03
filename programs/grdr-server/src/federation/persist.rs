@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 
 use grdr_crypto::AeadKey;
 use grdr_identity::locator::{is_reparse_or_symlink, open_regular_nofollow};
-use grdr_identity::standards_adapters::TokenStatusList;
+use grdr_identity::standards_adapters::{MAX_STATUS_LIST_BYTES, TokenStatusList};
 use grdr_model::CodedError;
-use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
+use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_CORRUPT, CODE_STORE_IO};
 use jiff::Timestamp;
 use zeroize::Zeroizing;
 
@@ -17,47 +17,45 @@ use crate::store::StorageBackend;
 
 use super::runtime::api_internal;
 use super::types::{
-    FEDERATION_STATE_FILENAME, FedError, FederationDefaultsConfig, FederationLimits,
-    FederationRuntime, PersistedFederationSnapshot,
+    FEDERATION_STATE_FILENAME, FedError, FederationLimits, FederationRuntime,
+    PersistedFederationSnapshot,
 };
 
-const DEFAULTS_JSON: &str = include_str!("defaults.json");
 const SNAPSHOT_DOMAIN: &str = "grdr.fed.snapshot.v1";
 
-pub fn load_defaults_config() -> (FederationDefaultsConfig, FederationLimits) {
-    let defaults: FederationDefaultsConfig =
-        serde_json::from_str(DEFAULTS_JSON).unwrap_or_else(|_| FederationDefaultsConfig {
-            default_spiffe_domains: vec!["org-default".to_string(), "local".to_string()],
-            allowed_oidc_scopes: vec!["broker:lease".to_string(), "identity:read".to_string()],
-            trusted_federated_issuers: vec![],
-            ssf_events_requested: vec![],
-            max_snapshot_bytes: 33_554_432,
-            device_expires_secs: 600,
-            device_poll_interval_secs: 5,
-        });
-    let schema_limits = grdr_schema::limits::load_embedded_limits().ok();
-    let max_outcomes = schema_limits
-        .as_ref()
-        .map_or(4_096, |l| l.broker.circuit_breaker.max_outcomes);
-    let max_devices = schema_limits
-        .as_ref()
-        .and_then(|l| usize::try_from(l.server.enrolment.max_devices_default).ok())
-        .unwrap_or(10_000);
-    let max_skew_secs = schema_limits
-        .as_ref()
-        .and_then(|l| i64::try_from(l.server.preflight.clock_skew_http_fail_s).ok())
-        .unwrap_or(60);
-    let limits = FederationLimits {
-        max_device_codes: max_outcomes,
-        max_ssf_events: max_outcomes,
-        max_leases: max_outcomes.saturating_mul(2),
+pub fn load_limits(path: Option<&Path>) -> Result<FederationLimits, CodedError> {
+    let read_error = || {
+        CodedError::new(
+            CODE_INVALID_INPUT,
+            "Unable to read the federation limits file.",
+            "Check the file specified by --federation-limits-file.",
+        )
+    };
+    let source = path
+        .map(fs::read_to_string)
+        .transpose()
+        .map_err(|_| read_error())?;
+    let schema = grdr_schema::limits::parse_limits_toml(
+        source
+            .as_deref()
+            .unwrap_or(grdr_schema::limits::EMBEDDED_LIMITS_TOML),
+    )
+    .map_err(|err| {
+        CodedError::new(
+            CODE_INVALID_INPUT,
+            err.to_string(),
+            "Correct the federation limits contract.",
+        )
+    })?;
+    let max_devices =
+        usize::try_from(schema.server.enrolment.max_devices_default).map_err(|_| read_error())?;
+    let max_skew_secs =
+        i64::try_from(schema.server.preflight.clock_skew_http_fail_s).map_err(|_| read_error())?;
+    Ok(FederationLimits {
+        federation: schema.server.federation,
         max_devices,
         max_skew_secs,
-        max_snapshot_bytes: defaults.max_snapshot_bytes,
-        device_expires_secs: defaults.device_expires_secs,
-        device_poll_interval_secs: defaults.device_poll_interval_secs,
-    };
-    (defaults, limits)
+    })
 }
 
 pub fn resolve_state_dir(backend: &StorageBackend) -> Option<PathBuf> {
@@ -199,6 +197,11 @@ pub fn persist_snapshot_atomic(dir: &Path, rt: &FederationRuntime) -> Result<(),
         grdr_crypto::seal_token(&rt.snapshot_key, SNAPSHOT_DOMAIN, b"snapshot", &bytes)
             .map_err(|e| api_internal(&format!("encrypt federation snapshot: {e}")))?,
     );
+    if sealed.len() > rt.limits.federation.max_snapshot_bytes {
+        return Err(api_internal(
+            "federation snapshot exceeds configured byte limit",
+        ));
+    }
     let target = dir.join(FEDERATION_STATE_FILENAME);
     let tmp = dir.join(format!("{FEDERATION_STATE_FILENAME}.tmp"));
 
@@ -244,7 +247,25 @@ fn apply_snapshot(
     mut snap: PersistedFederationSnapshot,
 ) -> Result<(), CodedError> {
     let now_sec = Timestamp::now().as_second();
-    for tenant in snap.tenants.values_mut() {
+    for (tenant_id, tenant) in &mut snap.tenants {
+        let mut status_indices = std::collections::BTreeSet::new();
+        let mut lease_jtis = std::collections::BTreeSet::new();
+        tenant.leases.retain(|lease| lease.expires_at > now_sec);
+        if tenant_id != &tenant.tenant_id
+            || tenant.leases.iter().any(|lease| {
+                &lease.tenant_id != tenant_id
+                    || lease.status_index == 0
+                    || lease.status_index / 8 >= MAX_STATUS_LIST_BYTES
+                    || !status_indices.insert(lease.status_index)
+                    || !lease_jtis.insert(lease.jti.as_str())
+            })
+        {
+            return Err(CodedError::new(
+                CODE_STORE_CORRUPT,
+                "Federation snapshot contains inconsistent organisation leases.",
+                "Restore valid federation snapshot.",
+            ));
+        }
         let mut status_list = if tenant.status_list_bytes.is_empty() {
             TokenStatusList::with_capacity_bits(4096)
         } else {
@@ -256,6 +277,10 @@ fn apply_snapshot(
                 )
             })?
         };
+        tenant.trusted_spiffe_domains =
+            std::collections::BTreeSet::from([super::runtime::tenant_trust_domain(
+                &tenant.tenant_id,
+            )]);
         for lease in &tenant.leases {
             if lease.revoked {
                 let _ = rt.jti_deny_list.revoke(

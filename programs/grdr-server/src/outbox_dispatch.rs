@@ -10,7 +10,8 @@ use grdr_integrations::grc::GrcPushEnvelope;
 use grdr_integrations::mailer::{MailMessage, SmtpSmartHostConfig};
 use grdr_integrations::manifest::SecretRef;
 use grdr_integrations::notifications::{
-    ChatButtonPolicy, NotificationAlert, NotificationChannelKind, QuietHoursPolicy,
+    ChatButtonPolicy, NotificationAlert, NotificationChannelKind, NotificationSigningKeys,
+    QuietHoursPolicy,
 };
 use grdr_integrations::outbox::{CircuitState, OutboxLimits, OutboxQueue};
 use grdr_jobs::SqliteJobJournal;
@@ -41,7 +42,10 @@ pub enum OutboxSinkKind {
         port: u16,
         use_tls: bool,
     },
-    Notification(NotificationChannelKind),
+    Notification {
+        channel: NotificationChannelKind,
+        signing: Option<NotificationSigningKeys>,
+    },
     SmtpSmartHost {
         config: SmtpSmartHostConfig,
     },
@@ -51,7 +55,6 @@ pub enum OutboxSinkKind {
 pub struct OutboxDestinationSpec {
     pub destination_id: String,
     pub endpoint_url: String,
-    pub allow_private_ranges: bool,
     pub host_constraints: Vec<String>,
     pub sink_kind: OutboxSinkKind,
     pub paused: bool,
@@ -63,7 +66,13 @@ impl OutboxDestinationSpec {
     /// endpoint, which is a secret, out of stored dead letters.
     #[must_use]
     pub fn route_fingerprint(&self) -> String {
-        let route = serde_json::json!([self.endpoint_url, self.sink_kind, self.host_constraints]);
+        let sink = match &self.sink_kind {
+            OutboxSinkKind::Notification { channel, .. } => {
+                json!({ "kind": "notification", "channel": channel })
+            }
+            other => json!(other),
+        };
+        let route = json!([self.endpoint_url, sink, self.host_constraints]);
         sha256_hex(route.to_string().as_bytes())
     }
 }

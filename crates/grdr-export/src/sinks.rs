@@ -4,9 +4,8 @@
 use std::collections::BTreeMap;
 
 use grdr_crypto::SigningKeypair;
-use reqwest::Method;
-use reqwest::header::{
-    AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER,
+use grdr_egress::{
+    DeliveryOutcome, EgressPolicy, HttpRequest, HttpResponse, pin_url, send, send_pinned,
 };
 use serde::{Deserialize, Serialize};
 use url::Host;
@@ -17,40 +16,12 @@ use crate::codecs::{
     format_otlp_logs_json, format_splunk_hec_payload, parse_elastic_bulk_errors,
     parse_otlp_partial_success, validate_chronicle_url,
 };
-use crate::egress::{
-    EgressPolicy, ValidatedEgressTarget, build_pinned_http_client, read_bounded_http_body,
-    resolve_and_pin_target,
-};
 use crate::signatures::{
-    AwsSigV4Credentials, sign_aws_sigv4_put, sign_standard_webhook_ed25519,
-    sign_standard_webhook_hmac,
+    AwsSigV4Credentials, WebhookSigningKey, sign_aws_sigv4_put, sign_standard_webhook,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "outcome", rename_all = "snake_case")]
-pub enum DeliveryOutcome {
-    Delivered {
-        http_status: u16,
-        bytes_sent: usize,
-    },
-    RetryableFailure {
-        http_status: u16,
-        retry_after_secs: Option<u64>,
-        reason: String,
-    },
-    DeadLetter {
-        http_status: u16,
-        reason: String,
-    },
-    PartialSuccessRejected {
-        rejected_count: u64,
-        reason: String,
-    },
-    Deferred {
-        retry_after_secs: u64,
-        reason: String,
-    },
-}
+const POST: &str = "POST";
+const PUT: &str = "PUT";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -66,11 +37,10 @@ pub struct HttpExportConfig {
     pub extra_headers: BTreeMap<String, String>,
 }
 
-struct HttpRawResponse {
-    http_status: u16,
-    retry_after_secs: Option<u64>,
+/// A sent request and the answer, kept together so the outcome can report the bytes sent.
+struct Exchange {
     bytes_sent: usize,
-    body_text: String,
+    resp: HttpResponse,
 }
 
 pub async fn deliver_http_post(
@@ -78,16 +48,8 @@ pub async fn deliver_http_post(
     content_type: &str,
     body: Vec<u8>,
 ) -> Result<DeliveryOutcome, ExportError> {
-    let raw = execute_pinned_request(
-        &cfg.endpoint_url,
-        &cfg.egress,
-        Method::POST,
-        content_type,
-        &cfg.extra_headers,
-        body,
-    )
-    .await?;
-    Ok(classify_http_status(&raw))
+    let ex = post(cfg, content_type, body).await?;
+    Ok(DeliveryOutcome::from_http(&ex.resp, ex.bytes_sent))
 }
 
 pub async fn deliver_webhook_ed25519(
@@ -97,22 +59,12 @@ pub async fn deliver_webhook_ed25519(
     keypair: &SigningKeypair,
     now_secs: i64,
 ) -> Result<DeliveryOutcome, ExportError> {
-    let hdr = sign_standard_webhook_ed25519(dedup_key, now_secs, body_json, keypair)?;
-    let mut signed_cfg = cfg.clone();
-    signed_cfg
-        .extra_headers
-        .insert("webhook-id".to_owned(), hdr.webhook_id);
-    signed_cfg.extra_headers.insert(
-        "webhook-timestamp".to_owned(),
-        hdr.webhook_timestamp.to_string(),
-    );
-    signed_cfg
-        .extra_headers
-        .insert("webhook-signature".to_owned(), hdr.webhook_signature);
-    deliver_http_post(
-        &signed_cfg,
-        "application/json",
-        body_json.as_bytes().to_vec(),
+    deliver_webhook(
+        cfg,
+        dedup_key,
+        body_json,
+        WebhookSigningKey::Ed25519(keypair),
+        now_secs,
     )
     .await
 }
@@ -124,24 +76,31 @@ pub async fn deliver_webhook_hmac(
     secret_key: &[u8],
     now_secs: i64,
 ) -> Result<DeliveryOutcome, ExportError> {
-    let hdr = sign_standard_webhook_hmac(dedup_key, now_secs, body_json, secret_key)?;
+    deliver_webhook(
+        cfg,
+        dedup_key,
+        body_json,
+        WebhookSigningKey::HmacSha256(secret_key),
+        now_secs,
+    )
+    .await
+}
+
+async fn deliver_webhook(
+    cfg: &HttpExportConfig,
+    dedup_key: &str,
+    body_json: &str,
+    key: WebhookSigningKey<'_>,
+    now_secs: i64,
+) -> Result<DeliveryOutcome, ExportError> {
+    let body = body_json.as_bytes();
+    let headers = sign_standard_webhook(dedup_key, now_secs, body, &[key])?.into_http_headers();
     let mut signed_cfg = cfg.clone();
     signed_cfg
         .extra_headers
-        .insert("webhook-id".to_owned(), hdr.webhook_id);
-    signed_cfg.extra_headers.insert(
-        "webhook-timestamp".to_owned(),
-        hdr.webhook_timestamp.to_string(),
-    );
-    signed_cfg
-        .extra_headers
-        .insert("webhook-signature".to_owned(), hdr.webhook_signature);
-    deliver_http_post(
-        &signed_cfg,
-        "application/json",
-        body_json.as_bytes().to_vec(),
-    )
-    .await
+        .retain(|name, _| !headers.keys().any(|key| name.eq_ignore_ascii_case(key)));
+    signed_cfg.extra_headers.extend(headers);
+    deliver_http_post(&signed_cfg, "application/json", body.to_vec()).await
 }
 
 pub async fn deliver_splunk_hec(
@@ -153,10 +112,9 @@ pub async fn deliver_splunk_hec(
     let payload = format_splunk_hec_payload(envelopes, index)?;
     let mut authed = cfg.clone();
     strip_auth_headers(&mut authed.extra_headers);
-    authed.extra_headers.insert(
-        AUTHORIZATION.as_str().to_owned(),
-        format!("Splunk {hec_token}"),
-    );
+    authed
+        .extra_headers
+        .insert("authorization".to_owned(), format!("Splunk {hec_token}"));
     deliver_http_post(&authed, "application/json", payload.into_bytes()).await
 }
 
@@ -177,16 +135,8 @@ pub async fn deliver_otlp_http(
             encode_otlp_logs_protobuf(envelopes),
         ),
     };
-    let raw = execute_pinned_request(
-        &cfg.endpoint_url,
-        &cfg.egress,
-        Method::POST,
-        content_type,
-        &cfg.extra_headers,
-        bytes,
-    )
-    .await?;
-    Ok(classify_otlp_response(&raw))
+    let ex = post(cfg, content_type, bytes).await?;
+    Ok(classify_otlp_response(&ex))
 }
 
 pub async fn deliver_agent365_otlp(
@@ -201,16 +151,8 @@ pub async fn deliver_agent365_otlp(
     authed
         .extra_headers
         .insert("authorization".to_owned(), format!("Bearer {bearer_token}"));
-    let raw = execute_pinned_request(
-        &authed.endpoint_url,
-        &authed.egress,
-        Method::POST,
-        "application/json",
-        &authed.extra_headers,
-        body.into_bytes(),
-    )
-    .await?;
-    Ok(classify_otlp_response(&raw))
+    let ex = post(&authed, "application/json", body.into_bytes()).await?;
+    Ok(classify_otlp_response(&ex))
 }
 
 pub async fn deliver_chronicle_udm(
@@ -231,17 +173,9 @@ pub async fn deliver_elastic_bulk(
     cfg: &HttpExportConfig,
     ndjson_body: &str,
 ) -> Result<DeliveryOutcome, ExportError> {
-    let raw = execute_pinned_request(
-        &cfg.endpoint_url,
-        &cfg.egress,
-        Method::POST,
-        "application/x-ndjson",
-        &cfg.extra_headers,
-        ndjson_body.as_bytes().to_vec(),
-    )
-    .await?;
-    if (200..300).contains(&raw.http_status)
-        && let Ok(errs) = parse_elastic_bulk_errors(&raw.body_text)
+    let ex = post(cfg, "application/x-ndjson", ndjson_body.as_bytes().to_vec()).await?;
+    if (200..300).contains(&ex.resp.http_status)
+        && let Ok(errs) = parse_elastic_bulk_errors(&body_text(&ex.resp))
         && let Some(first) = errs.first()
     {
         return Ok(DeliveryOutcome::PartialSuccessRejected {
@@ -249,7 +183,7 @@ pub async fn deliver_elastic_bulk(
             reason: format!("{}: {}", first.item_id, first.reason),
         });
     }
-    Ok(classify_http_status(&raw))
+    Ok(DeliveryOutcome::from_http(&ex.resp, ex.bytes_sent))
 }
 
 pub async fn deliver_s3_sigv4_put(
@@ -260,7 +194,7 @@ pub async fn deliver_s3_sigv4_put(
     content_type: &str,
     payload: Vec<u8>,
 ) -> Result<DeliveryOutcome, ExportError> {
-    let target = resolve_and_pin_target(endpoint_url, egress).await?;
+    let target = pin_url(endpoint_url, egress).await?;
     let host_authority = match target.url.host() {
         Some(Host::Ipv6(v6)) => format!("[{v6}]"),
         _ => target.host.clone(),
@@ -269,98 +203,47 @@ pub async fn deliver_s3_sigv4_put(
         Some(p) => format!("{host_authority}:{p}"),
         None => host_authority,
     };
-    let signed = sign_aws_sigv4_put(target.url.path(), &host_header, &payload, amz_date, creds)?;
-    let raw = execute_resolved_request(target, egress, Method::PUT, content_type, &signed, payload)
-        .await?;
-    Ok(classify_http_status(&raw))
+    let headers = sign_aws_sigv4_put(target.url.path(), &host_header, &payload, amz_date, creds)?;
+    let bytes_sent = payload.len();
+    let req = HttpRequest {
+        method: PUT.to_owned(),
+        url: target.url.to_string(),
+        content_type: content_type.to_owned(),
+        headers,
+        body: payload,
+    };
+    let resp = send_pinned(&target, &req, egress).await?;
+    Ok(DeliveryOutcome::from_http(&resp, bytes_sent))
 }
 
-async fn execute_pinned_request(
-    endpoint_url: &str,
-    egress: &EgressPolicy,
-    method: Method,
+async fn post(
+    cfg: &HttpExportConfig,
     content_type: &str,
-    extra_headers: &BTreeMap<String, String>,
     body: Vec<u8>,
-) -> Result<HttpRawResponse, ExportError> {
-    let target = resolve_and_pin_target(endpoint_url, egress).await?;
-    execute_resolved_request(target, egress, method, content_type, extra_headers, body).await
-}
-
-async fn execute_resolved_request(
-    target: ValidatedEgressTarget,
-    egress: &EgressPolicy,
-    method: Method,
-    content_type: &str,
-    extra_headers: &BTreeMap<String, String>,
-    body: Vec<u8>,
-) -> Result<HttpRawResponse, ExportError> {
-    let client = build_pinned_http_client(&target, egress)?;
-    let headers = build_header_map(content_type, extra_headers)?;
+) -> Result<Exchange, ExportError> {
     let bytes_sent = body.len();
-
-    let resp = client
-        .request(method, target.url)
-        .headers(headers)
-        .body(body)
-        .send()
-        .await
-        .map_err(classify_send_error)?;
-
-    let http_status = resp.status().as_u16();
-    let retry_after_secs = resp
-        .headers()
-        .get(RETRY_AFTER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<u64>().ok());
-    let resp_bytes = read_bounded_http_body(resp, egress.max_response_bytes).await?;
-    let body_text = String::from_utf8_lossy(&resp_bytes).into_owned();
-
-    Ok(HttpRawResponse {
-        http_status,
-        retry_after_secs,
-        bytes_sent,
-        body_text,
-    })
+    let req = HttpRequest {
+        method: POST.to_owned(),
+        url: cfg.endpoint_url.clone(),
+        content_type: content_type.to_owned(),
+        headers: cfg.extra_headers.clone(),
+        body,
+    };
+    let resp = send(&req, &cfg.egress).await?;
+    Ok(Exchange { bytes_sent, resp })
 }
 
-fn classify_send_error(err: reqwest::Error) -> ExportError {
-    let transient = err.is_connect() || err.is_timeout() || err.is_request() || err.is_body();
-    let detail = err.without_url().to_string();
-    if transient {
-        ExportError::Transient(format!("HTTP request failed: {detail}"))
-    } else {
-        ExportError::SinkUnavailable(format!("HTTP request failed: {detail}"))
-    }
+fn body_text(resp: &HttpResponse) -> String {
+    String::from_utf8_lossy(&resp.body).into_owned()
 }
 
 fn strip_auth_headers(headers: &mut BTreeMap<String, String>) {
     headers.retain(|k, _| !k.eq_ignore_ascii_case("authorization"));
 }
 
-fn build_header_map(
-    content_type: &str,
-    extra: &BTreeMap<String, String>,
-) -> Result<HeaderMap, ExportError> {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        CONTENT_TYPE,
-        HeaderValue::from_str(content_type)
-            .map_err(|e| ExportError::Serialization(e.to_string()))?,
-    );
-    for (k, v) in extra {
-        let name = HeaderName::from_bytes(k.as_bytes())
-            .map_err(|e| ExportError::Serialization(e.to_string()))?;
-        let val =
-            HeaderValue::from_str(v).map_err(|e| ExportError::Serialization(e.to_string()))?;
-        headers.insert(name, val);
-    }
-    Ok(headers)
-}
-
-fn classify_otlp_response(raw: &HttpRawResponse) -> DeliveryOutcome {
-    if raw.http_status == 200
-        && let Ok(Some(partial)) = parse_otlp_partial_success(&raw.body_text)
+fn classify_otlp_response(ex: &Exchange) -> DeliveryOutcome {
+    if ex.resp.http_status == 200
+        && let Ok(Some(partial)) = parse_otlp_partial_success(&body_text(&ex.resp))
         && partial.rejected_log_records > 0
     {
         return DeliveryOutcome::PartialSuccessRejected {
@@ -368,26 +251,5 @@ fn classify_otlp_response(raw: &HttpRawResponse) -> DeliveryOutcome {
             reason: partial.error_message,
         };
     }
-    classify_http_status(raw)
-}
-
-fn classify_http_status(raw: &HttpRawResponse) -> DeliveryOutcome {
-    if (200..300).contains(&raw.http_status) {
-        return DeliveryOutcome::Delivered {
-            http_status: raw.http_status,
-            bytes_sent: raw.bytes_sent,
-        };
-    }
-    let snippet: String = raw.body_text.chars().take(240).collect();
-    if raw.http_status == 408 || raw.http_status == 429 || raw.http_status >= 500 {
-        return DeliveryOutcome::RetryableFailure {
-            http_status: raw.http_status,
-            retry_after_secs: raw.retry_after_secs,
-            reason: format!("HTTP {}: {snippet}", raw.http_status),
-        };
-    }
-    DeliveryOutcome::DeadLetter {
-        http_status: raw.http_status,
-        reason: format!("HTTP {}: {snippet}", raw.http_status),
-    }
+    DeliveryOutcome::from_http(&ex.resp, ex.bytes_sent)
 }

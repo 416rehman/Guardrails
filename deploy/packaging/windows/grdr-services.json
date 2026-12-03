@@ -17,7 +17,7 @@
       "name": "grdr-daemon",
       "display_name": "Guardrails ADR Daemon",
       "binary": "grdr-daemon.exe",
-      "args": ["--profile", "protected"],
+      "args": ["--service", "--profile", "protected"],
       "account": "NT SERVICE\\grdr-daemon",
       "start_type": "auto",
       "sid_type": "restricted",

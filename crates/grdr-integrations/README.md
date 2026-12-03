@@ -18,9 +18,11 @@ The server. Developers extending Guardrails with a new connector use its SDK hel
 - **Cloud agent callouts**: parses Anthropic hook and Copilot Studio requests and returns a decision.
 - **Plugins**: a manifest format for connectors, and a WebAssembly component runtime with fixed limits and grants.
 - **SDK helpers**: scaffolds a new connector, records HTTP cassettes with secrets scrubbed, checks vendor sunset dates and runs fault-injection suites.
-- A guarded HTTP transport that only dials pinned, validated targets.
+- Notifications, pollers and mail sent through the shared outbound transport in [`grdr-egress`](../grdr-egress/).
 
 ## Use it
+
+Signed webhook notifications can be verified using the same Standard Webhooks headers as exports. The [delivery destination guide](../../docs/extending/adding-an-integration-destination.md) covers choosing a key and rotating it.
 
 ```sh
 cargo test -p grdr-integrations --locked

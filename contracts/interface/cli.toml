@@ -1,5 +1,14 @@
 # Guardrails ADR CLI grammar, verbs, and exit codes (design/23 section 11, ARCH-023).
 schema = "grdr.cli.v1alpha1"
+# How strong the agent gate is. `request` means the CLI declines a state change from a caller its
+# process tree shows to be an agent; a caller that detaches from its parent (setsid, a double
+# fork, systemd-run, a terminal multiplexer, a scheduled task) is not seen. The server's
+# propose-only rule for agent sessions is the enforcement (design 23, P13).
+control = "request"
+# Programs that run a script. When the command lines of the process tree cannot be read, an ancestor
+# from this list means the tree cannot be trusted. Matched on the file name without `.exe` and
+# without a trailing version, so `python3.12` is `python`.
+agent_interpreters = ["node", "nodejs", "deno", "bun", "python", "pythonw", "ruby", "perl", "java", "dotnet", "php"]
 
 [[exit_code]]
 code = 0
@@ -36,7 +45,8 @@ name = "init"
 kind = "top-level"
 desc = "Initialize local agent protection profile and run discovery scan"
 flags = ["--json", "--plain", "--lang", "--context"]
-agent_callable = true
+agent_callable = false
+effect = "mutate"
 
 [[command]]
 name = "scan"
@@ -44,6 +54,7 @@ kind = "top-level"
 desc = "Scan endpoint for coding agents, MCP servers, skills, and rules"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = true
+effect = "read"
 
 [[command]]
 name = "protect"
@@ -51,6 +62,7 @@ kind = "top-level"
 desc = "Enable boundary protection for discovered agents"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = false
+effect = "mutate"
 
 [[command]]
 name = "join"
@@ -58,6 +70,7 @@ kind = "top-level"
 desc = "Enroll this endpoint into a Guardrails server organisation"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = false
+effect = "mutate"
 
 [[command]]
 name = "leave"
@@ -65,6 +78,7 @@ kind = "top-level"
 desc = "Disconnect endpoint from remote organisation back to local mode"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = false
+effect = "mutate"
 
 [[command]]
 name = "uninstall"
@@ -72,6 +86,7 @@ kind = "top-level"
 desc = "Remove local hooks, autostart registrations, and endpoint state"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = false
+effect = "mutate"
 
 [[command]]
 name = "status"
@@ -79,6 +94,7 @@ kind = "top-level"
 desc = "Show current protection mode, daemon health, and assurance levels"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = true
+effect = "read"
 
 [[command]]
 name = "why"
@@ -86,6 +102,7 @@ kind = "top-level"
 desc = "Explain a blocked, held, changed, or delayed receipt reference"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = true
+effect = "read"
 
 [[command]]
 name = "run"
@@ -93,6 +110,7 @@ kind = "top-level"
 desc = "Launch a wrapped coding agent inside the OS boundary"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = false
+effect = "mutate"
 
 [[command]]
 name = "doctor"
@@ -100,6 +118,7 @@ kind = "top-level"
 desc = "Diagnose hook health, script fonts, daemon connectivity, and canary"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = true
+effect = "read"
 
 [[command]]
 name = "egress"
@@ -107,6 +126,7 @@ kind = "top-level"
 desc = "Inspect or verify local egress proxy routing"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = true
+effect = "read"
 
 [[command]]
 name = "support-bundle"
@@ -114,6 +134,7 @@ kind = "top-level"
 desc = "Generate redacted diagnostic archive without secret or prompt content"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = false
+effect = "mutate"
 
 [[command]]
 name = "login"
@@ -121,6 +142,7 @@ kind = "top-level"
 desc = "Authenticate console or CLI session against remote server"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = false
+effect = "mutate"
 
 [[command]]
 name = "logout"
@@ -128,14 +150,17 @@ kind = "top-level"
 desc = "Clear active console or CLI authentication session"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = false
+effect = "mutate"
 
 [[command]]
 name = "policy"
 kind = "noun"
-verbs = ["list", "get", "create", "update", "delete", "replay"]
+verbs = ["list", "get", "create", "update", "delete", "replay", "apply", "check"]
 desc = "Manage policy packs and rules"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = true
+effect = "propose"
+read_verbs = ["list", "get", "replay", "check"]
 
 [[command]]
 name = "mode"
@@ -144,6 +169,8 @@ verbs = ["get", "set"]
 desc = "Inspect or switch rule enforcement modes"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = false
+effect = "mutate"
+read_verbs = ["get"]
 
 [[command]]
 name = "privacy"
@@ -152,6 +179,8 @@ verbs = ["get", "set", "export"]
 desc = "Inspect privacy capture rules and local exclusions"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = true
+effect = "propose"
+read_verbs = ["get", "export"]
 
 [[command]]
 name = "console"
@@ -160,6 +189,7 @@ verbs = ["serve", "open"]
 desc = "Launch local Web console server"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = false
+effect = "mutate"
 
 [[command]]
 name = "response"
@@ -168,6 +198,8 @@ verbs = ["list", "approve", "deny", "kill", "release"]
 desc = "Inspect approvals, findings, and kill switches"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = false
+effect = "mutate"
+read_verbs = ["list"]
 
 [[command]]
 name = "server"
@@ -176,6 +208,7 @@ verbs = ["preflight", "migrate", "airgap-import"]
 desc = "Administer self-hosted Guardrails server lifecycle"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = false
+effect = "mutate"
 
 [[command]]
 name = "operator"
@@ -184,3 +217,124 @@ verbs = ["config-export", "config-apply", "backup", "restore-drill"]
 desc = "Execute operator plane runtime administration tasks"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = false
+effect = "mutate"
+
+[[command]]
+name = "check"
+kind = "top-level"
+desc = "Evaluate one action attempt against local policy"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = true
+effect = "read"
+
+# `hook install` previews unless it is given `--apply`; the command keeps that split and refuses an
+# agent that asks to apply, through the same lineage rule. The table gates `hook uninstall`.
+[[command]]
+name = "hook"
+kind = "noun"
+verbs = ["status", "install", "uninstall"]
+desc = "Inspect, install or remove agent hooks"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = false
+effect = "mutate"
+read_verbs = ["status", "install"]
+
+# Previews unless it is given `--apply`; the command refuses an agent that asks to apply.
+[[command]]
+name = "install-hook"
+kind = "top-level"
+desc = "Install agent hooks"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = true
+effect = "read"
+
+[[command]]
+name = "uninstall-hook"
+kind = "top-level"
+desc = "Remove agent hooks and restore the agent configuration"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = false
+effect = "mutate"
+
+[[command]]
+name = "audit"
+kind = "noun"
+verbs = ["verify"]
+desc = "Verify local audit log integrity"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = true
+effect = "read"
+
+[[command]]
+name = "mcp-proxy"
+kind = "top-level"
+desc = "Wrap a stdio MCP server and enforce policy on its tool calls"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = true
+effect = "read"
+
+[[command]]
+name = "comply"
+kind = "top-level"
+desc = "Evaluate, export and verify compliance artefacts"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = true
+effect = "read"
+
+[[command]]
+name = "airgap"
+kind = "top-level"
+desc = "Build or verify offline air-gap pack bundles"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = false
+effect = "mutate"
+
+[[command]]
+name = "sessions"
+kind = "noun"
+verbs = ["list", "show", "timeline"]
+desc = "List or inspect recorded local agent sessions"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = false
+effect = "read"
+read_verbs = ["list", "show", "timeline"]
+
+[[command]]
+name = "prompts"
+kind = "noun"
+verbs = ["budget"]
+desc = "Inspect approval prompt budget and snooze limits"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = true
+effect = "read"
+read_verbs = ["budget"]
+
+[[command]]
+name = "approvals"
+kind = "noun"
+verbs = ["list", "approve"]
+desc = "List pending approvals or open the native confirmation surface"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = false
+effect = "mutate"
+read_verbs = ["list"]
+
+[[command]]
+name = "exceptions"
+kind = "noun"
+verbs = ["request"]
+desc = "Request a scoped policy exception, which waits for approval"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = true
+effect = "propose"
+read_verbs = []
+
+[[command]]
+name = "protection"
+kind = "noun"
+verbs = ["status", "pause", "lower-profile"]
+desc = "Inspect or request changes to endpoint protection"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = false
+effect = "mutate"
+read_verbs = ["status"]

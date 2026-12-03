@@ -35,7 +35,7 @@ pub(crate) async fn serve_http2_mitm<C: ProxyDecisionClient + 'static>(
     revocation: TlsRevocationStatus,
     state: Arc<ProxyGatewayState<C>>,
 ) -> Result<(), ProxyError> {
-    let peer_provenance = resolve_tcp_loopback_provenance(client_tls.get_ref().0);
+    let peer_provenance = resolve_tcp_loopback_provenance(client_tls.get_ref().0).await;
 
     let flow = state.mitm_body_budget.config();
     let (sender, conn) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())

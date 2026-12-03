@@ -4,7 +4,6 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 pub mod compile_targets;
-pub mod egress;
 pub mod enrichment;
 #[cfg(test)]
 pub mod extender_sdk;
@@ -20,7 +19,6 @@ pub mod outbox;
 pub(crate) mod plugin_creds;
 pub mod pollers;
 pub mod saas;
-pub mod transport;
 pub mod vpa;
 pub(crate) mod vpa_auth;
 #[cfg(test)]
@@ -36,10 +34,11 @@ mod outbox_probe_tests;
 #[cfg(test)]
 mod sdk_tests;
 #[cfg(test)]
+mod test_support;
+#[cfg(test)]
 mod tests;
 
 pub use compile_targets::{CompileTargetKind, CompileTargetOutput, compile_down_to_target};
-pub use egress::{is_valid_dns_suffix, validate_egress_url};
 pub use enrichment::{AssetThreatContext, EnrichedFinding, enrich_finding_context};
 #[cfg(test)]
 pub use extender_sdk::{
@@ -69,16 +68,16 @@ pub use manifest::{
     SecretRef, StabilityClass, SupportTier, VendorApiCompat, validate_manifest,
 };
 pub use notifications::{
-    ChatButtonPolicy, NotificationAlert, NotificationChannelKind, PagingDecision, QuietHoursPolicy,
-    SoarGeneratedArtifacts, SyncOrigin, TicketLinkRecord, TicketVendor, apply_ticket_sync,
-    build_alertmanager_payload, build_pagerduty_event_payload, build_slack_or_mattermost_payload,
-    build_teams_card_payload, dispatch_notification, escape_inert_slack_text,
-    escape_inert_teams_text, evaluate_paging_route, generate_soar_artifacts,
-    verify_chat_callback_action,
+    ChatButtonPolicy, NotificationAlert, NotificationChannelKind, NotificationRoute,
+    PagingDecision, QuietHoursPolicy, SoarGeneratedArtifacts, SyncOrigin, TicketLinkRecord,
+    TicketVendor, apply_ticket_sync, build_alertmanager_payload, build_pagerduty_event_payload,
+    build_slack_or_mattermost_payload, build_teams_card_payload, dispatch_notification,
+    escape_inert_slack_text, escape_inert_teams_text, evaluate_paging_route,
+    generate_soar_artifacts, verify_chat_callback_action,
 };
 pub use outbox::{
-    CircuitBreakerConfig, CircuitState, DeliveryOutcome, ExportCursor, ExportEnvelope,
-    ExportStream, OutboxItem, OutboxItemState, OutboxLimits, OutboxQueue,
+    CircuitBreakerConfig, CircuitState, ExportCursor, ExportEnvelope, ExportStream, OutboxItem,
+    OutboxItemState, OutboxLimits, OutboxQueue,
 };
 pub use pollers::{
     McpRegistryEntry, McpRegistryPage, TimeWindowSlice, parse_defender_agents_info,
@@ -90,11 +89,6 @@ pub use saas::{
     OpenAiCompliancePage, RateBudgetTracker, SaasParseLimits, connector_assurance,
     parse_anthropic_compliance_page, parse_anthropic_compliance_page_with_limits,
     parse_openai_compliance_page, parse_openai_compliance_page_with_limits, sanitize_inert_text,
-};
-pub use transport::{
-    DEFAULT_HTTP_TIMEOUT_MS, HttpRequestSpec, HttpResponseData, HttpTransportPolicy,
-    MAX_HTTP_RESPONSE_BYTES, PinnedHttpTarget, build_pinned_client, execute_pinned_http,
-    resolve_pinned_url, validate_ip_addrs,
 };
 pub use vpa::{
     AnthropicHookRequest, CalloutDecision, CopilotEnvPolicy, CopilotStudioRequest,
@@ -112,8 +106,12 @@ pub use wasm_runtime::{
 };
 pub use yaml_manifest::parse_integration_yaml_manifest;
 
+pub const CODE_WEBHOOK_SIGNING: &str = "GRDR-INTEG-0001";
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IntegrationError {
+    #[error("{code}: invalid Signed webhook signing configuration: {0}", code = CODE_WEBHOOK_SIGNING)]
+    WebhookSigning(&'static str),
     #[error("GRDR-INT-0001: manifest validation failed: {0}")]
     InvalidManifest(String),
     #[error("GRDR-INT-0002: forbidden action scope `{0}` rejected by SR-33")]
@@ -134,4 +132,18 @@ pub enum IntegrationError {
     OutboxState(String),
     #[error("GRDR-INT-0010: transient transport failure: {0}")]
     Transient(String),
+}
+
+impl From<grdr_egress::EgressError> for IntegrationError {
+    fn from(err: grdr_egress::EgressError) -> Self {
+        use grdr_egress::EgressError;
+        match err {
+            EgressError::Transient(_) => Self::Transient(err.to_string()),
+            EgressError::Denied(_) => Self::EgressDenied(err.to_string()),
+            EgressError::ResponseRejected(_) => Self::MalformedPayload(err.to_string()),
+            EgressError::InvalidRequest(_) | EgressError::Settings(_) => {
+                Self::InvalidManifest(err.to_string())
+            }
+        }
+    }
 }

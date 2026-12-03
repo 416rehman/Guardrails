@@ -18,7 +18,7 @@ schema = "grdr.architecture.v1"
   "grdr-review",
   "grdr-wasm",
 ]
-2 = ["grdr-messages", "grdr-ports", "grdr-ports-testkit", "grdr-strings", "grdr-wire"]
+2 = ["grdr-egress", "grdr-messages", "grdr-ports", "grdr-ports-testkit", "grdr-strings", "grdr-wire"]
 3 = [
   "grdr-agents",
   "grdr-blob",
@@ -45,10 +45,12 @@ schema = "grdr.architecture.v1"
   "grdr-store-local",
   "grdr-ui-model",
   "grdr-update",
+  "grdr-windows-wire",
 ]
 4 = [
   "grdr",
   "grdr-acp",
+  "grdr-amsi",
   "grdr-approve",
   "grdr-daemon",
   "grdr-engine",
@@ -62,14 +64,19 @@ schema = "grdr.architecture.v1"
   "grdr-tray",
   "grdr-updater",
   "grdr-uplink",
+  "grdr-wsl-guest",
+  "grdr-wsl-plugin",
 ]
 tool = ["grdr-conformance", "grdr-policy-ref", "grdr-schema-lint"]
 
 [same_layer_edges]
 # Explicit allow-list of same-layer normal dependencies (RFC / ADR required to add edges).
+"grdr-agents" = ["grdr-peer-os"]
 "grdr-core" = ["grdr-crypto", "grdr-fastpath", "grdr-model"]
 "grdr-fastpath-ffi" = ["grdr-fastpath"]
+"grdr-egress" = ["grdr-wire"]
 "grdr-ffi" = ["grdr-core", "grdr-fastpath", "grdr-model"]
+"grdr-integrations" = ["grdr-export"]
 "grdr-intel" = ["grdr-crypto", "grdr-model"]
 "grdr-llm-proto" = ["grdr-model"]
 "grdr-mcp-proto" = ["grdr-model"]
@@ -78,7 +85,8 @@ tool = ["grdr-conformance", "grdr-policy-ref", "grdr-schema-lint"]
 "grdr-peer-os" = ["grdr-os-service"]
 "grdr-ports-testkit" = ["grdr-ports"]
 "grdr-review" = ["grdr-crypto", "grdr-model"]
-"grdr-sensor-windows" = ["grdr-os-service"]
+"grdr-sandbox-engine" = ["grdr-sensor-windows"]
+"grdr-sensor-windows" = ["grdr-os-service", "grdr-windows-wire"]
 "grdr-wasm" = ["grdr-core", "grdr-fastpath", "grdr-model"]
 
 [crypto_boundary]
@@ -113,4 +121,4 @@ os_adapters = [
   "grdr-sensor-macos",
   "grdr-sensor-windows",
 ]
-ffi_crates = ["grdr-fastpath-ffi", "grdr-ffi"]
+ffi_crates = ["grdr-fastpath-ffi", "grdr-ffi", "grdr-wasm"]

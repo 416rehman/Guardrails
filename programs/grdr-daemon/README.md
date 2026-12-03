@@ -6,6 +6,8 @@ The background service on each machine. It receives questions from the hook and 
 
 IT staff install it as a service; developers run it by hand. Users never call it directly.
 
+On Windows, the MSI starts the protected daemon with `--service`. Administrators can start, stop, or check `grdr-daemon` in Windows Services or with `sc.exe`. The installer allows two restart attempts after crashes and resets the failure count after a day without a crash.
+
 ## Use it
 
 Check that local connections work without changing anything on the machine:
@@ -22,7 +24,7 @@ cargo run -p grdr-daemon -- --profile user --data-dir ./grdr-daemon-data \
   --uplink-bin target/debug/grdr-uplink --server http://127.0.0.1:8787
 ```
 
-Options: `--profile user|protected`, `--data-dir`, `--state-dir`, `--decide-endpoint`, `--local-endpoint`, `--engine-bin`, `--uplink-bin`, `--updater-bin`, `--server`, `--isolated` (no outbound connections beyond an allow-list), `--deployment-id` and `--pinned-key`.
+Options: `--profile user|protected`, `--data-dir`, `--state-dir`, `--decide-endpoint`, `--local-endpoint`, `--sensor-ingest-endpoint`, `--engine-bin`, `--uplink-bin`, `--updater-bin`, `--server`, `--isolated` (no outbound connections beyond an allow-list), `--deployment-id` and `--pinned-key <purpose>[,<purpose>]:<key_id>=<base64>` (each key names what it may verify; `checkin-reply` keys need `--deployment-id`; pin the fleet key for `policy-bundle,grant,receipt,org-intel,checkin-reply`, which `grdr-server` prints at start).
 
 ## What it does
 
@@ -32,9 +34,15 @@ Options: `--profile user|protected`, `--data-dir`, `--state-dir`, `--decide-endp
 - Compiles and signs the floor file that the hook falls back to.
 - Restarts crashed helpers with back-off, and quarantines one that keeps failing.
 
+## Connect a separate sensor
+
+A native sensor process can connect to the daemon's `sensor-ingest` Unix socket or Windows named pipe. Use [`grdr-wire`](../../crates/grdr-wire/) to resolve the address and verify the daemon, then open the channel with `EndpointServiceKind::SensorIngest`. Submit one `DecideRequestFrame` per observation. The daemon records it as a sensor observation and responds with a `DecideAckFrame` followed by a `DecideVerdictFrame` that identifies the signed Receipt.
+
+The daemon verifies the process identity and full ancestry supplied by the operating system before completing channel setup, and refuses processes in an agent tree or with unverified ancestry. In the Protected profile, only system or administrator sensor processes may connect. In the User profile you can choose a local address with `--sensor-ingest-endpoint` or `GRDR_SENSOR_INGEST_ENDPOINT`.
+
 ## Limits
 
-- The `protected` profile refuses the directory, helper, server and endpoint overrides above.
+- The `protected` profile refuses helper, server, and endpoint overrides.
 - Installing it as a system service uses the files in [`deploy/packaging`](../../deploy/packaging/).
 
 ## Related

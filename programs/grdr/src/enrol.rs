@@ -571,10 +571,11 @@ mod tests {
             fleet_trust: FleetTrust {
                 deployment_id: Some("dep-prod-1".into()),
                 spki_pins: vec!["ab".repeat(32)],
-                pinned_keys: vec![grdr_model::TrustedKeyInfo {
-                    key_id: "fleet-k1".into(),
-                    public_key_b64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
-                }],
+                pinned_keys: vec![grdr_model::TrustedKeyInfo::new(
+                    "fleet-k1",
+                    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                    &[grdr_model::KeyPurpose::CheckinReply],
+                )],
             },
         };
         let doc = serde_json::to_value(&pinned).unwrap();

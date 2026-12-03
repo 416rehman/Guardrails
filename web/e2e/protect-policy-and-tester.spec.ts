@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import {
   assertNoHorizontalOverflow,
   attachDiagnostics,
@@ -7,7 +10,7 @@ import {
 } from "./helpers";
 
 test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", () => {
-  test("creates, edits, replays, evaluates in Tester, persists across reload, and deletes a Cedar rule", async ({
+  test("publishes and evaluates a Cedar rule, and requires approval to delete it after promotion", async ({
     page,
   }, testInfo) => {
     const diagnostics = attachDiagnostics(page);
@@ -65,8 +68,6 @@ test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", () 
     await page.getByRole("button", { name: "Confirm promotion to block" }).click();
     await expect(page.getByRole("heading", { name: /Replay impact before promoting/ })).toHaveCount(0);
 
-    await captureVerifiedScreenshot(page, testInfo.project.name, "02-protect-rules");
-
     await page.goto("/tester");
     await expect(page.getByRole("heading", { name: "Live policy tester" })).toBeVisible();
     await assertNoHorizontalOverflow(page, "Tester initial");
@@ -89,12 +90,15 @@ test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", () 
     await page.goto("/protect/rules");
     await expect(page.getByText(updatedTitle)).toBeVisible();
     await page.getByRole("button", { name: `Delete rule ${updatedTitle}` }).click();
+    diagnostics.assertClean();
+
     await page.getByRole("button", { name: "Confirm delete" }).click();
-    await expect(page.getByText(updatedTitle)).toHaveCount(0);
+    await expect(page.getByText(/This policy edit requires approval/)).toBeVisible();
+    await expect(ruleRow).toBeVisible();
+    await assertNoHorizontalOverflow(page, "Protect rules approval required");
+    await captureVerifiedScreenshot(page, testInfo.project.name, "02-protect-rules");
 
     await page.reload();
-    await expect(page.getByText(updatedTitle)).toHaveCount(0);
-
-    diagnostics.assertClean();
+    await expect(ruleRow.getByRole("radio", { name: "Block" })).toBeChecked();
   });
 });

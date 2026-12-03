@@ -1,5 +1,9 @@
 {{- define "grdr-server.podSpec" -}}
 {{- include "grdr-server.validate" . -}}
+{{- $publicUrl := trim .Values.publicUrl -}}
+{{- if and (not $publicUrl) .Values.ingress.enabled -}}
+{{- $publicUrl = printf "https://%s" (lower (trimSuffix "." (trim .Values.ingress.host))) -}}
+{{- end -}}
 {{- with .Values.imagePullSecrets }}
 imagePullSecrets:
   {{- toYaml . | nindent 2 }}
@@ -149,6 +153,8 @@ containers:
     image: {{ include "grdr-server.image" . }}
     imagePullPolicy: {{ .Values.image.pullPolicy }}
     args:
+      - "--public-url"
+      - {{ required "Set publicUrl to the HTTPS Console origin when Console ingress is disabled" $publicUrl | quote }}
       - "--bind"
       - "0.0.0.0:{{ .Values.service.targetPort }}"
       {{- if .Values.operator.enabled }}
@@ -253,12 +259,6 @@ containers:
           secretKeyRef:
             name: {{ trim .Values.operator.existingSecret }}
             key: operator-token
-      - name: GRDR_STEP_UP_TOKEN
-        valueFrom:
-          secretKeyRef:
-            name: {{ trim .Values.operator.existingSecret }}
-            key: step-up-token
-            optional: true
       {{- end }}
       {{- if (trim .Values.storage.database.existingSecret) }}
       - name: GRDR_POSTGRES_DSN

@@ -7,6 +7,9 @@
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
+use grdr_wire::fleet_response::{
+    HEADER_CONTENT_DIGEST, HEADER_REQUEST_BINDING, HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT,
+};
 use grdr_wire::limits::embedded_limits;
 use reqwest::header::HeaderMap;
 
@@ -188,13 +191,13 @@ pub(crate) async fn execute_bounded_post(
     let mut req = client
         .post(url)
         .header("content-type", "application/json")
-        .header("content-digest", &req_headers.content_digest)
+        .header(HEADER_CONTENT_DIGEST, &req_headers.content_digest)
         .header("grdr-device", &req_headers.grdr_device)
-        .header("x-grdr-req-digest", &req_headers.request_sig_digest_b64);
+        .header(HEADER_REQUEST_BINDING, &req_headers.request_sig_digest_b64);
     if !req_headers.signature.is_empty() {
         req = req
-            .header("signature-input", &req_headers.signature_input)
-            .header("signature", &req_headers.signature);
+            .header(HEADER_SIGNATURE_INPUT, &req_headers.signature_input)
+            .header(HEADER_SIGNATURE, &req_headers.signature);
     }
     if !req_headers.grdr_cert_b64.is_empty() {
         req = req.header("grdr-cert", &req_headers.grdr_cert_b64);

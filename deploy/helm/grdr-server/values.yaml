@@ -15,6 +15,9 @@ fullnameOverride: ""
 
 # Deployment profile: embedded | ha | distributed
 profile: "ha"
+
+# Public Console origin. A configured Console ingress supplies its HTTPS origin when empty.
+publicUrl: ""
 replicaCount: 2
 
 upgrade:

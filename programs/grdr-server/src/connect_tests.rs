@@ -213,6 +213,144 @@ async fn connect_unary_json_proto_get_etag_and_error_envelope() {
 }
 
 #[tokio::test]
+async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
+    use grdr_model::proto_conv::{attempt_to_proto, key_to_proto, receipt_to_proto};
+    use grdr_model::{
+        ActionAttempt, ControlPoint, KeyPurpose, KillSwitchState, SigningKeypairExt as _,
+        receipt_target_fingerprint,
+    };
+    use grdr_proto::api::verdict::IngestBatchResponse;
+    use grdr_proto::common::ProvenanceSource;
+    use serde_json::json;
+
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let app = routes::build_router(state, None);
+    let signer = grdr_crypto::SigningKeypair::generate().unwrap();
+    let (status, _): (_, DeviceCheckinResponse) = rpc_post_json(
+        &app,
+        "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
+        &DeviceCheckinRequest {
+            device_id: Some("dev-trace-origin".into()),
+            hostname: "trace-endpoint".into(),
+            device_public_key: Some(key_to_proto(
+                &signer.public_info_for(&KeyPurpose::DEVICE_REPORTED),
+            )),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut receipts = Vec::new();
+    let mut late_receipt = None;
+    let mut unsigned_receipt = None;
+    let mut attempts = Vec::new();
+    let now = jiff::Timestamp::now();
+    for (id, declared) in [
+        ("missing", None),
+        ("unknown", Some("PROVENANCE_SOURCE_FUTURE")),
+        ("claimed", Some("PROVENANCE_SOURCE_CLAIMED")),
+        ("unsigned", Some("PROVENANCE_SOURCE_OBSERVED")),
+        ("signed", Some("PROVENANCE_SOURCE_OBSERVED")),
+        ("late", Some("PROVENANCE_SOURCE_OBSERVED")),
+    ] {
+        let attempt = ActionAttempt {
+            id: id.into(),
+            session_id: "sess-trace-origin".into(),
+            device_id: "dev-trace-origin".into(),
+            agent_name: "local-agent".into(),
+            control_point: if id == "claimed" {
+                ControlPoint::Hook
+            } else {
+                ControlPoint::Sensor
+            },
+            target: "read-report".into(),
+            timestamp: now,
+            ..Default::default()
+        };
+        let mut body = serde_json::to_value(attempt_to_proto(&attempt)).unwrap();
+        if let Some(source) = declared {
+            body["provenance"] = json!(source);
+        } else {
+            body.as_object_mut().unwrap().remove("provenance");
+        }
+        attempts.push(body);
+        if matches!(id, "signed" | "unsigned" | "late") {
+            let mut receipt =
+                grdr_core::policy::evaluate(&attempt, &[], &[], &KillSwitchState::Inactive, now);
+            if id != "unsigned" {
+                receipt.target = receipt_target_fingerprint(&attempt.target);
+                signer.sign_receipt(&mut receipt).unwrap();
+            }
+            if id == "late" {
+                late_receipt = Some(receipt_to_proto(&receipt));
+            } else if id == "unsigned" {
+                unsigned_receipt = Some(receipt_to_proto(&receipt));
+            } else {
+                receipts.push(receipt_to_proto(&receipt));
+            }
+        }
+    }
+    let (status, ingested): (_, IngestBatchResponse) = rpc_post_json(
+        &app,
+        "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch",
+        &json!({ "deviceId": "dev-trace-origin", "attempts": attempts, "receipts": receipts }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ingested.accepted, 7);
+
+    let (status, _, _) = rpc_post_raw(
+        &app,
+        "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch",
+        &json!({ "deviceId": "dev-trace-origin", "receipts": [unsigned_receipt.unwrap()] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let lookup = GetSessionRequest {
+        id: "sess-trace-origin".into(),
+    };
+    let (status, detail): (_, GetSessionResponse) = rpc_post_json(
+        &app,
+        "/grdr.api.activity.v1alpha1.SessionService/GetSession",
+        &lookup,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail.attempts.len(), 6);
+    for step in detail.attempts {
+        let expected = match step.id.as_str() {
+            "signed" => ProvenanceSource::Observed,
+            "claimed" => ProvenanceSource::Claimed,
+            _ => ProvenanceSource::Unspecified,
+        };
+        assert_eq!(step.provenance, expected as i32, "{}", step.id);
+    }
+
+    let (status, _): (_, IngestBatchResponse) = rpc_post_json(
+        &app,
+        "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch",
+        &json!({ "deviceId": "dev-trace-origin", "receipts": [late_receipt.unwrap()] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, detail): (_, GetSessionResponse) = rpc_post_json(
+        &app,
+        "/grdr.api.activity.v1alpha1.SessionService/GetSession",
+        &lookup,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let late = detail
+        .attempts
+        .iter()
+        .find(|attempt| attempt.id == "late")
+        .unwrap();
+    assert_eq!(late.provenance, ProvenanceSource::Observed as i32);
+}
+
+#[tokio::test]
 async fn aip158_sealed_pagination_and_aip160_filtering() {
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
     let app = routes::build_router(state, None);
@@ -724,7 +862,7 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
         &DeleteRuleRequest { id: rule_id },
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED);
 
     let (st, packs): (_, ListPacksResponse) = rpc_post_json(
         &app,

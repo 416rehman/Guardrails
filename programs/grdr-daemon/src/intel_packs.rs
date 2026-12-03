@@ -14,7 +14,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use grdr_crypto::verify_bytes;
-use grdr_model::TrustedKeyInfo;
+use grdr_model::{KeyPurpose, TrustedKeyInfo, keys_for};
 use grdr_store_local::fs_hardening::redact_path_label;
 use grdr_wire::frame::{WireFrame, WirePayload, encode_proto_payload};
 use grdr_wire::limits::embedded_limits;
@@ -166,10 +166,10 @@ fn verified_pack_json(raw: &str, trusted_keys: &[TrustedKeyInfo]) -> Result<Stri
     if envelope.kind != ORG_INTEL_KIND {
         return Err(format!("pack kind must be `{ORG_INTEL_KIND}`"));
     }
-    let signer = trusted_keys
-        .iter()
+    let signer = keys_for(trusted_keys, KeyPurpose::OrgIntel)
+        .into_iter()
         .find(|key| key.key_id == envelope.key_id)
-        .ok_or_else(|| "signing key is not in the trusted keys".to_owned())?;
+        .ok_or_else(|| "signing key is not trusted for organisation intel packs".to_owned())?;
     verify_bytes(
         &signer.public_key_b64,
         ORG_INTEL_SIGNATURE_DOMAIN,
@@ -343,6 +343,36 @@ mod tests {
         );
         assert_eq!(
             loaded_packs(&root, &[trusted.public_info()]),
+            ["{\"ok\":1}"]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_pack_is_loaded_only_when_its_signer_is_trusted_for_org_intel() {
+        let root = scratch_dir("purpose");
+        let signer = deployment_key();
+        stage(
+            &root,
+            &[(
+                "pack.json",
+                &signed_envelope(&signer, ORG_INTEL_KIND, "{\"ok\":1}"),
+            )],
+        );
+        for refused in [
+            KeyPurpose::KernelObject,
+            KeyPurpose::Grant,
+            KeyPurpose::PolicyBundle,
+            KeyPurpose::CheckinReply,
+        ] {
+            assert!(
+                loaded_packs(&root, &[signer.public_info_for(&[refused])]).is_empty(),
+                "a key for `{}` signed an intel pack",
+                refused.name()
+            );
+        }
+        assert_eq!(
+            loaded_packs(&root, &[signer.public_info_for(&[KeyPurpose::OrgIntel])]),
             ["{\"ok\":1}"]
         );
         let _ = std::fs::remove_dir_all(&root);

@@ -81,12 +81,11 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
 
     worker
-        .register_destination(
+        .register_local_destination(
             &org_id,
             OutboxDestinationSpec {
                 destination_id: "ciso-assistant".to_owned(),
                 endpoint_url: format!("http://{addr}/grc-hook"),
-                allow_private_ranges: true,
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::WebhookEd25519,
                 paused: false,
@@ -125,12 +124,11 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
     }
 
     worker
-        .register_destination(
+        .register_local_destination(
             &org_id,
             OutboxDestinationSpec {
                 destination_id: "probo".to_owned(),
                 endpoint_url: format!("http://{addr}/grc-reject"),
-                allow_private_ranges: true,
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::WebhookEd25519,
                 paused: false,
@@ -153,12 +151,11 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
     assert!(matches!(snap.circuit_state, CircuitState::Closed { .. }));
 
     worker
-        .register_destination(
+        .register_local_destination(
             &org_id,
             OutboxDestinationSpec {
                 destination_id: "probo".to_owned(),
                 endpoint_url: format!("http://{addr}/grc-hook"),
-                allow_private_ranges: true,
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::WebhookEd25519,
                 paused: false,
@@ -229,12 +226,11 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
             kp.clone(),
         )
         .expect("w1");
-        w1.register_destination(
+        w1.register_local_destination(
             &org_a,
             OutboxDestinationSpec {
                 destination_id: "siem".to_owned(),
                 endpoint_url: format!("http://{addr}/splunk"),
-                allow_private_ranges: true,
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::SplunkHec {
                     secret_ref: SecretRef {
@@ -264,14 +260,16 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
         assert_eq!(w1.snapshot_destination(&org_a, "siem").queued_count, 1);
 
         // Quiet hours defer the notification without counting an attempt or a breaker failure.
-        w1.register_destination(
+        w1.register_local_destination(
             &org_b,
             OutboxDestinationSpec {
                 destination_id: "slack-quiet".to_owned(),
                 endpoint_url: format!("http://{addr}/splunk"),
-                allow_private_ranges: true,
                 host_constraints: Vec::new(),
-                sink_kind: OutboxSinkKind::Notification(NotificationChannelKind::Slack),
+                sink_kind: OutboxSinkKind::Notification {
+                    channel: NotificationChannelKind::Slack,
+                    signing: None,
+                },
                 paused: false,
             },
         )
@@ -333,12 +331,11 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
         let w2 = OutboxWorker::new("w2".to_owned(), Arc::new(journal2), Arc::new(store2), kp)
             .expect("w2");
         assert_eq!(w2.snapshot_destination(&org_a, "siem").queued_count, 1);
-        w2.register_destination(
+        w2.register_local_destination(
             &org_a,
             OutboxDestinationSpec {
                 destination_id: "siem".to_owned(),
                 endpoint_url: format!("http://{addr}/splunk"),
-                allow_private_ranges: true,
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::SplunkHec {
                     secret_ref: SecretRef {
@@ -401,12 +398,11 @@ async fn outbox_memory_multi_retry_and_org_scoped_sync_work() {
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
     let org = OrgId::new("org_mem_retry").expect("org");
     worker
-        .register_destination(
+        .register_local_destination(
             &org,
             OutboxDestinationSpec {
                 destination_id: "mem-dest".to_owned(),
                 endpoint_url: format!("http://{addr}/retry-then-ok"),
-                allow_private_ranges: true,
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::WebhookEd25519,
                 paused: false,
@@ -459,4 +455,83 @@ async fn outbox_memory_multi_retry_and_org_scoped_sync_work() {
     {
         assert_ne!(conn.queued_items, 99);
     }
+}
+
+#[test]
+fn signed_webhook_destination_requires_a_primary_secret_on_registration_and_update() {
+    use grdr_export::signatures::WebhookSigningScheme;
+    use grdr_integrations::CODE_WEBHOOK_SIGNING;
+    use grdr_integrations::notifications::{NotificationSigningKeyRef, NotificationSigningKeys};
+
+    let state = AppState::init(StorageBackend::Memory, true).expect("state");
+    let worker = OutboxWorker::for_app_state(&state).expect("worker");
+    let org = OrgId::new("org-a").expect("organisation");
+    let mut destination = OutboxDestinationSpec {
+        destination_id: "paging".to_owned(),
+        endpoint_url: "https://example.com/notification".to_owned(),
+        host_constraints: Vec::new(),
+        sink_kind: OutboxSinkKind::Notification {
+            channel: NotificationChannelKind::SignedWebhook,
+            signing: None,
+        },
+        paused: false,
+    };
+    let missing_key = worker
+        .register_destination(&org, destination.clone())
+        .expect_err("key required");
+    assert_eq!(missing_key.code, CODE_WEBHOOK_SIGNING);
+    assert!(!worker.has_configured_destination(&org, "paging"));
+
+    let invalid = destination.clone();
+    let signing = NotificationSigningKeys {
+        primary: NotificationSigningKeyRef {
+            scheme: WebhookSigningScheme::V1aEd25519,
+            secret_ref: SecretRef {
+                key: "paging".to_owned(),
+                store: "keystore".to_owned(),
+            },
+        },
+        previous: None,
+    };
+    destination.sink_kind = OutboxSinkKind::Notification {
+        channel: NotificationChannelKind::SignedWebhook,
+        signing: Some(signing.clone()),
+    };
+    let encoded = serde_json::to_string(&destination).expect("encode manifest");
+    let decoded: OutboxDestinationSpec = serde_json::from_str(&encoded).expect("decode manifest");
+    worker
+        .register_destination(&org, decoded)
+        .expect("register");
+    let update_error = worker
+        .register_destination(&org, invalid)
+        .expect_err("key stays required");
+    assert_eq!(update_error.code, CODE_WEBHOOK_SIGNING);
+    assert_eq!(
+        worker
+            .lock_engine()
+            .expect("engine")
+            .orgs
+            .get(&org)
+            .expect("organisation")
+            .destinations
+            .get("paging"),
+        Some(&destination)
+    );
+
+    let mut rotated = destination.clone();
+    rotated.sink_kind = OutboxSinkKind::Notification {
+        channel: NotificationChannelKind::SignedWebhook,
+        signing: Some(NotificationSigningKeys {
+            primary: NotificationSigningKeyRef {
+                secret_ref: SecretRef {
+                    key: "paging_next".to_owned(),
+                    store: "keystore".to_owned(),
+                },
+                ..signing.primary
+            },
+            previous: None,
+        }),
+    };
+    assert_eq!(rotated.route_fingerprint(), destination.route_fingerprint());
+    worker.register_destination(&org, rotated).expect("rotate");
 }

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import type { AiDestinationSpec, BrowserMode, ExtensionStateSnapshot } from "./types.js";
+import type { AiDestinationSpec, BrowserMode, ExtensionSnapshot } from "./types.js";
+import { renderDisclosure } from "./ui-disclosure.js";
 import {
   applyBidiRoot,
   createBidiEl,
@@ -44,11 +45,15 @@ function describeCapabilities(dest: AiDestinationSpec): string {
 
 function renderOptions(
   root: HTMLElement,
-  snapshot: ExtensionStateSnapshot,
+  snapshot: ExtensionSnapshot,
   onSetMode: (appId: string, mode: BrowserMode) => Promise<void>,
   onReconnect: () => Promise<void>,
 ): void {
   root.replaceChildren();
+  if (snapshot.coverage !== "active") {
+    root.appendChild(renderDisclosure(snapshot.coverage));
+    return;
+  }
 
   const header = el("header", "ext-options-header");
   const brand = el("div", "ext-brand");
@@ -77,6 +82,7 @@ function renderOptions(
   header.appendChild(brand);
 
   const actions = el("div", "ext-row-gap");
+  actions.appendChild(el("span", "ext-muted", `v${snapshot.extensionVersion}`));
   const connected = snapshot.nativeStatus.kind === "connected";
   actions.appendChild(
     el(
@@ -93,10 +99,13 @@ function renderOptions(
   actions.appendChild(reconnectBtn);
   header.appendChild(actions);
   root.appendChild(header);
+  root.appendChild(renderDisclosure(snapshot.coverage));
 
   const hostMeta =
     snapshot.nativeStatus.kind === "connected"
-      ? `Protocol v${snapshot.nativeStatus.protocolVersion} / Host ${snapshot.nativeStatus.hostVersion}`
+      ? snapshot.nativeStatus.hostVersion === null
+        ? `Protocol v${snapshot.nativeStatus.protocolVersion}`
+        : `Protocol v${snapshot.nativeStatus.protocolVersion} / Host ${snapshot.nativeStatus.hostVersion}`
       : snapshot.nativeStatus.kind === "degraded"
         ? `${snapshot.nativeStatus.errorCode}: ${snapshot.nativeStatus.message}`
         : "Connecting";
@@ -239,18 +248,6 @@ function renderOptions(
   twoCol.appendChild(mcpCard);
   root.appendChild(twoCol);
 
-  const scopeCard = el("section", "ext-card");
-  scopeCard.appendChild(
-    el("h2", "ext-h2", localize("scopeHeading", "Inspection boundaries and sensor scope")),
-  );
-  scopeCard.appendChild(
-    el(
-      "p",
-      "ext-muted",
-      "Guardrails inspects outbound fetch, XHR, WebSocket, beacon, FormData uploads, and WebMCP registerTool invocations. Keystroke, paste, and clipboard listeners are never registered. When Chrome DevTools Protocol debugging is attached or the native grdr.browser host is absent, status transitions to Degraded.",
-    ),
-  );
-  root.appendChild(scopeCard);
 }
 
 async function init(): Promise<void> {
@@ -260,7 +257,7 @@ async function init(): Promise<void> {
 
   const ext = getExtRuntime();
   const preview = new URLSearchParams(window.location.search).get("preview");
-  let snapshot: ExtensionStateSnapshot;
+  let snapshot: ExtensionSnapshot;
   try {
     snapshot =
       ext?.runtime?.sendMessage && !preview
@@ -269,6 +266,7 @@ async function init(): Promise<void> {
   } catch (err) {
     root.replaceChildren();
     const alert = el("section", "ext-degraded-alert");
+    alert.role = "alert";
     alert.appendChild(el("div", "ext-item-title", "GRDR-EXT-0304: Policy state unavailable"));
     alert.appendChild(
       createBidiEl(
@@ -277,7 +275,7 @@ async function init(): Promise<void> {
         err instanceof Error ? err.message : "Background service worker failed responding.",
       ),
     );
-    root.appendChild(alert);
+    root.append(alert, renderDisclosure());
     return;
   }
 
@@ -285,7 +283,7 @@ async function init(): Promise<void> {
     if (ext?.runtime?.sendMessage && !preview) {
       const raw = await ext.runtime.sendMessage({ type: "ext:set_app_mode", appId, mode });
       snapshot = unwrapSnapshotResponse(raw);
-    } else {
+    } else if (snapshot.coverage === "active") {
       snapshot = {
         ...snapshot,
         destinations: snapshot.destinations.map((d) =>

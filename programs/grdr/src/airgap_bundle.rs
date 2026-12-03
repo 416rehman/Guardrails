@@ -3,24 +3,21 @@
 //! Air-gap OCI-layout / POSIX tar bundle construction helpers.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use grdr_crypto::SigningKeypair;
 use grdr_model::SigningKeypairExt as _;
 use grdr_update::{
-    AirgapArtifact, AirgapBundleEntry, AirgapBundleManifest, RolloutHaltEntry, RootKeyRole,
-    RootMetadata, SignedMetadata, TufRole, TufRootKind, canonical_sha256, sign_dsse_envelope,
-    sign_metadata,
+    AirgapBundleEntry, AirgapBundleManifest, RolloutHaltEntry, RootKeyRole, RootMetadata,
+    SignedMetadata, TufRole, TufRootKind, canonical_sha256, sign_dsse_envelope, sign_metadata,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::airgap::AirgapCliError;
-use crate::fs_safe::{
-    load_or_create_private_keypair, read_bounded_regular, reject_symlinks_on_existing_prefixes,
-};
-use crate::tar_archive::{TarEntry, validate_archive_rel_path, write_tar_file};
+use crate::airgap_pack::read_verified_pack_files;
+use crate::fs_safe::load_or_create_private_keypair;
+use crate::tar_archive::{TarEntry, write_tar_file};
 
 pub const PATH_OCI_LAYOUT: &str = "oci-layout";
 pub const PATH_INDEX_JSON: &str = "index.json";
@@ -31,8 +28,6 @@ pub const PATH_NOTICES: &str = "THIRD-PARTY-NOTICES";
 pub const PATH_TERMS: &str = "terms.txt";
 pub const AIRGAP_PAYLOAD_TYPE: &str = "application/vnd.grdr.airgap-manifest+json";
 pub const OCI_LAYOUT_BYTES: &[u8] = br#"{"imageLayoutVersion":"1.0.0"}"#;
-const MAX_PACK_FILES: usize = 256;
-const MAX_PACK_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const SECONDS_PER_DAY: i64 = 86_400;
 
 #[derive(Debug, Clone)]
@@ -68,42 +63,32 @@ pub fn build_airgap_tar(
     let halted_releases = req.halted_releases;
     let key_dir = req.key_dir;
     let allow_ephemeral_dev_keys = req.allow_ephemeral_dev_keys;
-    reject_symlinks_on_existing_prefixes(packs_dir)
-        .map_err(|e| io_err(packs_dir, &e.to_string()))?;
-    let dir_meta =
-        fs::symlink_metadata(packs_dir).map_err(|e| io_err(packs_dir, &e.to_string()))?;
-    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
-        return Err(io_err(
-            packs_dir,
-            "packs_dir must be a real non-symlink directory",
-        ));
+    let pack_files = read_verified_pack_files(packs_dir)?;
+    let mut manifest_entries = Vec::new();
+    let mut tar_entries = Vec::new();
+    for file in pack_files {
+        tar_entries.push(TarEntry {
+            path: file.entry.path.clone(),
+            bytes: file.bytes,
+        });
+        manifest_entries.push(file.entry);
     }
-
-    let mut files = Vec::new();
-    collect_pack_files(packs_dir, packs_dir, &mut files, 0)?;
-    if files.is_empty() {
-        return Err(AirgapCliError::InvalidInput(
-            "no pack files found to bundle".into(),
-        ));
+    let terms = format!(
+        "bundle_id={bundle_id}\nversion={version}\nlicense=Apache-2.0\nnotices={PATH_NOTICES}\n"
+    );
+    for (path, bytes) in [
+        (PATH_OCI_LAYOUT, OCI_LAYOUT_BYTES),
+        (PATH_NOTICES, b"Guardrails ADR (Apache-2.0).\n".as_slice()),
+        (PATH_TERMS, terms.as_bytes()),
+    ] {
+        manifest_entries.push(bundle_metadata_entry(path, version, bytes));
+        tar_entries.push(TarEntry {
+            path: path.into(),
+            bytes: bytes.to_vec(),
+        });
     }
-    files.extend([
-        AirgapArtifact {
-            path: PATH_OCI_LAYOUT.into(),
-            bytes: OCI_LAYOUT_BYTES.to_vec(),
-        },
-        AirgapArtifact {
-            path: PATH_NOTICES.into(),
-            bytes: b"Guardrails ADR (Apache-2.0).\n".to_vec(),
-        },
-        AirgapArtifact {
-            path: PATH_TERMS.into(),
-            bytes: format!(
-                "bundle_id={bundle_id}\nversion={version}\nlicense=Apache-2.0\nnotices={PATH_NOTICES}\n"
-            )
-            .into_bytes(),
-        },
-    ]);
-    files.sort_by(|a, b| a.path.cmp(&b.path));
+    manifest_entries.sort_by(|a, b| a.path.cmp(&b.path));
+    tar_entries.sort_by(|a, b| a.path.cmp(&b.path));
 
     let (signer_a, signer_b) = resolve_signing_pair(key_dir, allow_ephemeral_dev_keys)?;
     let now = Timestamp::now();
@@ -116,23 +101,6 @@ pub fn build_airgap_tar(
     let root_meta = build_project_root_metadata(&signer_a, &signer_b, expires)?;
     let root_fp = root_fingerprint(&root_meta.signed)?;
     let root_json = serde_json::to_vec_pretty(&root_meta).map_err(bad_input)?;
-
-    let mut manifest_entries = Vec::with_capacity(files.len());
-    let mut tar_entries = Vec::new();
-    for item in &files {
-        let (pack_id, pack_ver) = infer_pack_id_and_version(&item.path, version);
-        manifest_entries.push(AirgapBundleEntry {
-            path: item.path.clone(),
-            pack_id,
-            version: pack_ver,
-            sha256: canonical_sha256(&item.bytes),
-            length: u64::try_from(item.bytes.len()).unwrap_or(u64::MAX),
-        });
-        tar_entries.push(TarEntry {
-            path: item.path.clone(),
-            bytes: item.bytes.clone(),
-        });
-    }
 
     let manifest = AirgapBundleManifest {
         bundle_id: bundle_id.to_owned(),
@@ -195,7 +163,7 @@ pub fn build_airgap_tar(
         bundle_version: version.to_owned(),
         root_fingerprint: root_fp,
         manifest_sha256: manifest_sha,
-        entries_count: files.len(),
+        entries_count: manifest.entries.len(),
         out: out.display().to_string(),
     })
 }
@@ -207,68 +175,14 @@ pub fn root_fingerprint(root: &RootMetadata) -> Result<String, AirgapCliError> {
     ))
 }
 
-fn collect_pack_files(
-    root: &Path,
-    dir: &Path,
-    out: &mut Vec<AirgapArtifact>,
-    depth: usize,
-) -> Result<(), AirgapCliError> {
-    if depth > 12 {
-        return Err(AirgapCliError::InvalidInput(
-            "directory depth exceeded 12".into(),
-        ));
+fn bundle_metadata_entry(path: &str, version: &str, bytes: &[u8]) -> AirgapBundleEntry {
+    AirgapBundleEntry {
+        path: path.into(),
+        pack_id: "grdr.bundle".into(),
+        version: version.into(),
+        sha256: canonical_sha256(bytes),
+        length: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
     }
-    let mut children: Vec<PathBuf> = fs::read_dir(dir)
-        .map_err(|e| io_err(dir, &e.to_string()))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| io_err(dir, &e.to_string()))?
-        .into_iter()
-        .map(|e| e.path())
-        .collect();
-    children.sort();
-    for path in children {
-        let meta = fs::symlink_metadata(&path).map_err(|e| io_err(&path, &e.to_string()))?;
-        if meta.file_type().is_symlink() {
-            return Err(io_err(&path, "symlinks forbidden in packs_dir"));
-        }
-        if meta.is_dir() {
-            collect_pack_files(root, &path, out, depth.saturating_add(1))?;
-        } else if meta.is_file() {
-            if out.len() >= MAX_PACK_FILES || meta.len() > MAX_PACK_FILE_BYTES {
-                return Err(AirgapCliError::InvalidInput(
-                    "pack file limit exceeded".into(),
-                ));
-            }
-            let rel = path
-                .strip_prefix(root)
-                .map_err(|e| io_err(&path, &e.to_string()))?;
-            let rel_posix = format!("packs/{}", rel.to_string_lossy().replace('\\', "/"));
-            validate_archive_rel_path(&rel_posix).map_err(bad_input)?;
-            let bytes = read_bounded_regular(&path, MAX_PACK_FILE_BYTES)
-                .map_err(|e| io_err(&path, &e.to_string()))?;
-            out.push(AirgapArtifact {
-                path: rel_posix,
-                bytes,
-            });
-        }
-    }
-    Ok(())
-}
-
-fn infer_pack_id_and_version(rel_path: &str, bundle_version: &str) -> (String, String) {
-    if !rel_path.starts_with("packs/") {
-        return ("grdr.bundle".into(), bundle_version.to_owned());
-    }
-    let mut parts = rel_path.split('/');
-    let _ = parts.next();
-    let pack_id = match parts.next() {
-        Some("essentials") => "grdr.essentials".into(),
-        Some("detections") => "grdr.det.core".into(),
-        Some("compliance") => "grdr.compliance".into(),
-        Some(other) => format!("grdr.{other}"),
-        None => "grdr.bundle".into(),
-    };
-    (pack_id, bundle_version.to_owned())
 }
 
 fn resolve_signing_pair(
@@ -303,8 +217,8 @@ fn build_project_root_metadata(
     expires: Timestamp,
 ) -> Result<SignedMetadata<RootMetadata>, AirgapCliError> {
     let mut keys = BTreeMap::new();
-    keys.insert(signer_a.key_id().to_owned(), signer_a.public_info());
-    keys.insert(signer_b.key_id().to_owned(), signer_b.public_info());
+    keys.insert(signer_a.key_id().to_owned(), signer_a.public_info_for(&[]));
+    keys.insert(signer_b.key_id().to_owned(), signer_b.public_info_for(&[]));
     let mut roles = BTreeMap::new();
     for role in [TufRole::Root, TufRole::Binaries, TufRole::Content] {
         roles.insert(
@@ -334,13 +248,6 @@ fn build_project_root_metadata(
         },
         &[signer_a, signer_b],
     )?)
-}
-
-fn io_err(path: &Path, detail: &str) -> AirgapCliError {
-    AirgapCliError::Io {
-        path: path.display().to_string(),
-        detail: detail.to_owned(),
-    }
 }
 
 fn bad_input(err: impl ToString) -> AirgapCliError {

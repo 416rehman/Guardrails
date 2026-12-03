@@ -28,7 +28,6 @@
   "aiDestinationsHeading": { "message": "ضوابط وجهات الذكاء الاصطناعي" },
   "tenantHeadersHeading": { "message": "رؤوس تقييد المستأجر" },
   "webMcpHeading": { "message": "أدوات WebMCP المسجلة" },
-  "scopeHeading": { "message": "حدود الفحص ونطاق المستشعر" },
   "modeOff": { "message": "إيقاف" },
   "modeWatch": { "message": "مراقبة" },
   "modeAsk": { "message": "سؤال" },
@@ -40,5 +39,44 @@
   "noticeConfirmPrefix": { "message": "تأكيد الإجراء على" },
   "noticeDismiss": { "message": "إغلاق" },
   "noticeCancelTransfer": { "message": "إلغاء النقل" },
-  "noticeConfirmContinue": { "message": "تأكيد والمتابعة" }
+  "noticeConfirmContinue": { "message": "تأكيد والمتابعة" },
+  "privacyHeading": {
+    "message": "ما الذي يراقبه Guardrails"
+  },
+  "privacyInspected": {
+    "message": "ما يتحقق منه على هذا الجهاز"
+  },
+  "privacyInspectedContent": {
+    "message": "في صفحات الذكاء الاصطناعي المدرجة أدناه، يتحقق Guardrails من المطالبات الصادرة وتفاصيل الملفات المرفوعة واستدعاءات الأدوات على الصفحة."
+  },
+  "privacyInspectedIdentity": {
+    "message": "في وضع العمل فقط، يقارن Guardrails نطاق البريد الإلكتروني لحساب المتصفح بنطاق مؤسستك على هذا الجهاز."
+  },
+  "privacySent": {
+    "message": "ما يشاركه مع برنامج Guardrails المحلي"
+  },
+  "privacySentActivity": {
+    "message": "موقع الذكاء الاصطناعي ومسار الطلب ونوع الإجراء وامتدادات الملفات وتفاصيل الأدوات المستخدمة لاتخاذ قرار وفق السياسة."
+  },
+  "privacySentMatches": {
+    "message": "معرّفات القواعد التي رصدت بيانات حساسة."
+  },
+  "privacyNeverCollected": {
+    "message": "ما يبقى خاصًا"
+  },
+  "privacyNeverBrowserData": {
+    "message": "لا يقرأ Guardrails سجل التصفح أو ضغطات المفاتيح أو الحافظة أو كلمات المرور المحفوظة. تبقى المطالبات الكاملة ومحتويات الملفات على هذا الجهاز."
+  },
+  "privacyNeverIdentity": {
+    "message": "لا يخزّن Guardrails عنوان البريد الإلكتروني لحساب المتصفح أو معرّف حساب الملف الشخصي ولا يشاركهما."
+  },
+  "privacyWatchedPages": {
+    "message": "صفحات الذكاء الاصطناعي التي يمكن لـ Guardrails مراقبتها"
+  },
+  "privacyProfileExcluded": {
+    "message": "Guardrails مثبّت في هذا الملف الشخصي. فحص الصفحات وقيود تسجيل الدخول الخاصة بالمؤسسة متوقفة."
+  },
+  "privacyProfilePending": {
+    "message": "يتحقق Guardrails مما إذا كان هذا الملف الشخصي للمتصفح مشمولًا."
+  }
 }

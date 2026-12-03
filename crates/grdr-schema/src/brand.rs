@@ -22,6 +22,20 @@ pub struct BrandDisplayStrings {
     pub windows_program_dir: String,
 }
 
+/// Windows identity values from `[os_identity]`. They are required by the Windows sensor
+/// and native components, so they are parsed apart from the display strings every product
+/// consumer reads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrandWindowsIdentity {
+    pub driver_altitude: String,
+    pub daemon_service: String,
+    pub wsl_vsock_port: String,
+    /// Where the guest helper is mounted and named inside the WSL VM.
+    pub wsl_guest_path: String,
+    /// Folder next to the WSL plug-in that holds the guest helper on the host.
+    pub wsl_guest_install_dir: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DataClass {
@@ -288,11 +302,62 @@ pub fn load_embedded_brand_display() -> Result<BrandDisplayStrings, String> {
     parse_brand_display_toml(BRAND_MANIFEST_RAW)
 }
 
-pub fn parse_brand_display_toml(raw: &str) -> Result<BrandDisplayStrings, String> {
-    let mut section = String::new();
-    let (mut id_prod, mut short_name, mut ns, mut disp_name, mut mac_label, mut win_dir) =
-        (None, None, None, None, None, None);
+pub fn load_embedded_brand_windows() -> Result<BrandWindowsIdentity, String> {
+    parse_brand_windows_toml(BRAND_MANIFEST_RAW)
+}
 
+pub fn parse_brand_windows_toml(raw: &str) -> Result<BrandWindowsIdentity, String> {
+    let values = quoted_values(raw)?;
+    let required = |key: &str| {
+        values
+            .iter()
+            .find(|(section, name, _)| section == "os_identity" && name == key)
+            .map(|(_, _, value)| value.clone())
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| format!("brand manifest missing os_identity.{key}"))
+    };
+    Ok(BrandWindowsIdentity {
+        driver_altitude: required("windows_driver_altitude")?,
+        daemon_service: required("windows_daemon_service")?,
+        wsl_vsock_port: required("windows_wsl_vsock_port")?,
+        wsl_guest_path: required("windows_wsl_guest_path")?,
+        wsl_guest_install_dir: required("windows_wsl_guest_install_dir")?,
+    })
+}
+
+pub fn parse_brand_display_toml(raw: &str) -> Result<BrandDisplayStrings, String> {
+    let values = quoted_values(raw)?;
+    let find = |wanted_section: &str, wanted_key: &str| {
+        values
+            .iter()
+            .find(|(section, key, _)| section == wanted_section && key == wanted_key)
+            .map(|(_, _, value)| value.clone())
+            .filter(|value| !value.is_empty())
+    };
+
+    let product_name = find("display", "name")
+        .or_else(|| find("identity", "product_name"))
+        .ok_or_else(|| "brand manifest missing display.name or identity.product_name".to_owned())?;
+    let short = find("identity", "short_name").unwrap_or_else(|| product_name.clone());
+    let namespace = find("identity", "namespace").unwrap_or_else(|| "grdr".into());
+    let macos_agent_label = find("os_identity", "macos_agent_label")
+        .unwrap_or_else(|| format!("local.{namespace}.agent"));
+    let windows_program_dir =
+        find("os_identity", "windows_program_dir").unwrap_or_else(|| product_name.clone());
+
+    Ok(BrandDisplayStrings {
+        product_name,
+        short_name: short,
+        namespace,
+        macos_agent_label,
+        windows_program_dir,
+    })
+}
+
+/// Every `key = "value"` pair of the manifest with its section, in file order.
+fn quoted_values(raw: &str) -> Result<Vec<(String, String, String)>, String> {
+    let mut section = String::new();
+    let mut values = Vec::new();
     for (idx, raw_line) in raw.lines().enumerate() {
         let trimmed = strip_toml_comment_quote_aware(raw_line).trim();
         if trimmed.is_empty() {
@@ -317,41 +382,9 @@ pub fn parse_brand_display_toml(raw: &str) -> Result<BrandDisplayStrings, String
                 section
             )
         })?;
-        match (section.as_str(), key) {
-            ("identity", "product_name") => id_prod = Some(val),
-            ("identity", "short_name") => short_name = Some(val),
-            ("identity", "namespace") => ns = Some(val),
-            ("os_identity", "macos_agent_label") => mac_label = Some(val),
-            ("os_identity", "windows_program_dir") => win_dir = Some(val),
-            ("display", "name") => disp_name = Some(val),
-            _ => {}
-        }
+        values.push((section.clone(), key.to_owned(), val));
     }
-
-    let product_name = disp_name
-        .or(id_prod)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "brand manifest missing display.name or identity.product_name".to_owned())?;
-    let short = short_name
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| product_name.clone());
-    let namespace = ns
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "grdr".into());
-    let macos_agent_label = mac_label
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| format!("local.{namespace}.agent"));
-    let windows_program_dir = win_dir
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| product_name.clone());
-
-    Ok(BrandDisplayStrings {
-        product_name,
-        short_name: short,
-        namespace,
-        macos_agent_label,
-        windows_program_dir,
-    })
+    Ok(values)
 }
 
 fn decode_toml_string(raw: &str) -> Option<String> {
@@ -455,4 +488,45 @@ pub(crate) fn unquote_toml_scalar(raw: &str) -> String {
         return String::new();
     }
     s.to_owned()
+}
+
+#[cfg(test)]
+mod windows_identity_tests {
+    use super::*;
+
+    const MANIFEST: &str = r#"
+[identity]
+product_name = "Example"
+[os_identity]
+windows_driver_altitude = "370500"
+windows_daemon_service = "ex-daemon"
+windows_wsl_vsock_port = "4242"
+windows_wsl_guest_path = "/mnt/wsl/ex-guest/ex-wsl-guest"
+windows_wsl_guest_install_dir = "guest"
+"#;
+
+    #[test]
+    fn windows_identity_is_read_without_the_display_strings_needing_it() {
+        let windows = parse_brand_windows_toml(MANIFEST).expect("windows identity");
+        assert_eq!(windows.driver_altitude, "370500");
+        assert_eq!(windows.daemon_service, "ex-daemon");
+        assert_eq!(windows.wsl_vsock_port, "4242");
+        assert_eq!(windows.wsl_guest_path, "/mnt/wsl/ex-guest/ex-wsl-guest");
+        assert_eq!(windows.wsl_guest_install_dir, "guest");
+        let display = parse_brand_display_toml("[identity]\nproduct_name = \"Example\"\n")
+            .expect("display strings need no windows keys");
+        assert_eq!(display.product_name, "Example");
+    }
+
+    #[test]
+    fn a_missing_windows_key_names_the_key() {
+        let err = parse_brand_windows_toml("[os_identity]\nwindows_daemon_service = \"x\"\n")
+            .expect_err("missing altitude");
+        assert!(err.contains("windows_driver_altitude"), "{err}");
+    }
+
+    #[test]
+    fn embedded_manifest_carries_the_windows_identity() {
+        assert!(load_embedded_brand_windows().is_ok());
+    }
 }

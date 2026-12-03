@@ -9,8 +9,8 @@ use std::path::PathBuf;
 
 use grdr_crypto::SigningKeypair;
 use grdr_model::{
-    DecisionReceipt, DiscoveryReport, Grant, InstallProfile, KillSwitchState, PolicyPack,
-    TrustedKeyInfo,
+    CheckinRefusal, DecisionReceipt, DiscoveryReport, Grant, InstallProfile, KillSwitchState,
+    PolicyPack, TrustedKeyInfo,
 };
 use grdr_os_service::ladder::LadderRung;
 use grdr_store_local::LocalStore;
@@ -22,6 +22,13 @@ use grdr_wire::peer_auth::VerifiedPeer;
 use crate::floor_compiler::CompiledFloorCache;
 use crate::sensor_health::SensorReport;
 use crate::supervisor::{RestartSpec, SupervisedChild};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecisionOrigin {
+    Interactive,
+    BuiltInSensor,
+    ExternalSensor,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DaemonLifecycle {
@@ -82,8 +89,13 @@ pub struct DaemonData {
     pub prior_floor_rules: Vec<FloorRuleRecord>,
     pub signing_key: SigningKeypair,
     pub trusted_keys: Vec<TrustedKeyInfo>,
+    /// The keys of `--pinned-key`; a check-in reply never changes them.
+    pub operator_pinned_keys: Vec<TrustedKeyInfo>,
+    /// Pins read from the enrolment record on each start, kept out of the snapshot.
+    pub fleet_pinned_keys: Vec<TrustedKeyInfo>,
     pub kill_switch: KillSwitchState,
     pub last_checkin_server_s: Option<i64>,
+    pub last_refusal: Option<CheckinRefusal>,
     pub data_dir: PathBuf,
     pub state_dir: PathBuf,
     pub local_store: LocalStore,

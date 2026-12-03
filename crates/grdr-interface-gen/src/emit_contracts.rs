@@ -91,11 +91,15 @@ struct CliCommandEntry<'a> {
     desc: &'a str,
     flags: &'a [String],
     agent_callable: bool,
+    effect: &'static str,
+    read_verbs: &'a [String],
 }
 
 #[derive(Serialize)]
 struct CliManifest<'a> {
     schema: &'a str,
+    control: &'a str,
+    interpreters: &'a [String],
     exit_codes: Vec<CliExitEntry<'a>>,
     commands: Vec<CliCommandEntry<'a>>,
 }
@@ -256,6 +260,8 @@ pub fn render_cli_json(bundle: &InterfaceBundle) -> Result<String, GenError> {
     };
     let manifest = CliManifest {
         schema: &cli.schema,
+        control: &cli.control,
+        interpreters: &cli.interpreters,
         exit_codes: cli
             .exit_codes
             .iter()
@@ -275,6 +281,8 @@ pub fn render_cli_json(bundle: &InterfaceBundle) -> Result<String, GenError> {
                 desc: &c.desc,
                 flags: &c.flags,
                 agent_callable: c.agent_callable,
+                effect: c.effect.as_str(),
+                read_verbs: &c.read_verbs,
             })
             .collect(),
     };

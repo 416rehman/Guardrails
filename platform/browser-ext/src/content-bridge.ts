@@ -1,28 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import type { NoticeLocaleStrings, PageOutboundInspectPayload, PageTelemetryEvent } from "./content-notice.js";
+import { inactiveDecision, type NoticeLocaleStrings, type PageOutboundInspectPayload, type PageTelemetryEvent } from "./content-notice.js";
+import { PROFILE_COVERAGE_KEY, type StorageChanges } from "./service-worker-config.js";
 import type { BrowserInspectDecision } from "./types.js";
 
 const BRIDGE_POST_MSG_TYPE = "__grdr_ext_bridge_init";
 
-declare const chrome: {
+export interface BridgeExtApi {
   runtime?: {
     sendMessage: (message: unknown) => Promise<unknown>;
   };
   i18n?: {
     getMessage: (key: string) => string;
   };
-};
+  storage?: {
+    onChanged?: { addListener: (listener: (changes: StorageChanges, area: string) => void) => void };
+  };
+}
 
-declare const browser: {
-  runtime?: {
-    sendMessage: (message: unknown) => Promise<unknown>;
-  };
-  i18n?: {
-    getMessage: (key: string) => string;
-  };
-};
+declare const chrome: BridgeExtApi;
+declare const browser: BridgeExtApi;
 
 function getRuntimeApi() {
   if (typeof chrome !== "undefined" && chrome.runtime) {
@@ -64,19 +62,11 @@ function failClosedBridgeDecision(payload: PageOutboundInspectPayload, reason: s
   };
 }
 
-export interface BridgeExtApi {
-  runtime?: {
-    sendMessage: (message: unknown) => Promise<unknown>;
-  };
-  i18n?: {
-    getMessage: (key: string) => string;
-  };
-}
-
 export function bootstrapContentBridge(
   win: Window,
   doc: Document,
   runtimeOverride?: BridgeExtApi | null,
+  activate?: () => Promise<boolean>,
 ): void {
   const ext = runtimeOverride ?? getRuntimeApi();
   if (!ext?.runtime) {
@@ -104,6 +94,13 @@ export function bootstrapContentBridge(
   }
 
   const channel = new MessageChannel();
+  let active = true;
+  ext.storage?.onChanged?.addListener((changes, area) => {
+    if (area === "local" && PROFILE_COVERAGE_KEY in changes) {
+      active = changes[PROFILE_COVERAGE_KEY]?.newValue === "active";
+      channel.port1.postMessage({ type: "coverage", active });
+    }
+  });
   channel.port1.onmessage = async (evt: MessageEvent) => {
     const inbound = evt.data as
       | { kind: "inspect"; payload: PageOutboundInspectPayload }
@@ -111,6 +108,10 @@ export function bootstrapContentBridge(
       | undefined;
     if (!inbound) return;
 
+    if (!active) {
+      if (inbound.kind === "inspect") channel.port1.postMessage(inactiveDecision(inbound.payload.requestId));
+      return;
+    }
     if (inbound.kind === "telemetry") {
       try {
         await ext.runtime?.sendMessage({
@@ -128,9 +129,9 @@ export function bootstrapContentBridge(
         const decision = (await ext.runtime?.sendMessage({
           type: "ext:inspect",
           payload: inbound.payload,
-        })) as BrowserInspectDecision | undefined;
+        })) as BrowserInspectDecision | { coverage: string } | undefined;
         channel.port1.postMessage(
-          decision ??
+          decision && "coverage" in decision ? inactiveDecision(inbound.payload.requestId) : decision ??
             failClosedBridgeDecision(
               inbound.payload,
               "Background worker returned empty decision; applied fail-closed protection.",
@@ -150,17 +151,51 @@ export function bootstrapContentBridge(
 
   const targetOrigin =
     win.location?.origin && win.location.origin !== "null" ? win.location.origin : "*";
-  win.postMessage(
-    {
-      type: BRIDGE_POST_MSG_TYPE,
-      token: bootNonce,
-      labels,
-    },
-    targetOrigin,
-    [channel.port2],
+  const transfer = () => win.postMessage(
+    { type: BRIDGE_POST_MSG_TYPE, token: bootNonce, labels }, targetOrigin, [channel.port2],
   );
+  if (!activate) {
+    transfer();
+    return;
+  }
+  void activate().then((installed) => {
+    if (installed) {
+      transfer();
+    } else {
+      channel.port1.close();
+      channel.port2.close();
+      if (doc.documentElement?.dataset.grdrBoot === bootNonce) delete doc.documentElement.dataset.grdrBoot;
+      if (doc.documentElement) delete doc.documentElement.dataset.grdrDir;
+    }
+  });
+}
+
+async function activateContentBridge(win: Window, doc: Document): Promise<void> {
+  const ext = getRuntimeApi();
+  const runtime = ext?.runtime;
+  if (!runtime) return;
+  const request = async (type: string): Promise<boolean> => {
+    try {
+      const response = await runtime.sendMessage({ type }) as { ok?: boolean } | undefined;
+      return response?.ok === true;
+    } catch {
+      return false;
+    }
+  };
+  if (!(await request("ext:page_coverage"))) return;
+  if (!doc.documentElement) {
+    await new Promise<void>((resolve) => {
+      const observer = new MutationObserver(() => {
+        if (!doc.documentElement) return;
+        observer.disconnect();
+        resolve();
+      });
+      observer.observe(doc, { childList: true });
+    });
+  }
+  bootstrapContentBridge(win, doc, ext, () => request("ext:activate_page_hook"));
 }
 
 if (typeof window !== "undefined" && typeof document !== "undefined") {
-  bootstrapContentBridge(window, document);
+  void activateContentBridge(window, document);
 }

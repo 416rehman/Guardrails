@@ -16,6 +16,14 @@ use subtle::ConstantTimeEq as _;
 use zeroize::{Zeroize, Zeroizing};
 
 mod aead;
+mod asymmetric;
+pub use asymmetric::{
+    EcdsaCurve, RsaPadding, validate_ecdsa_public_key, validate_rsa_public_key, verify_ecdsa_jws,
+    verify_rsa_sha256,
+};
+pub mod approver;
+#[cfg(feature = "test-keys")]
+pub mod approver_test_keys;
 pub mod codes;
 pub use aead::{AeadKey, open_token, seal_token};
 pub use codes::{
@@ -26,6 +34,7 @@ pub use codes::{
 
 pub const SHA256_DIGEST_LEN: usize = 32;
 pub const SHA256_HEX_LEN: usize = 64;
+pub const DSSE_SIGNATURE_DOMAIN: &str = "dsse.v1";
 const HMAC_BLOCK_BYTES: usize = 64;
 const HASH_DOMAIN_PREFIX: &[u8] = b"grdr.hash.v1\0";
 const SIGNATURE_DOMAIN_PREFIX: &[u8] = b"grdr.sig.v1\0";
@@ -153,6 +162,20 @@ impl SigningKeypair {
 
 pub fn fill_random(dest: &mut [u8]) -> Result<(), CryptoError> {
     getrandom::fill(dest).map_err(|e| CryptoError::Entropy(e.to_string()))
+}
+
+#[must_use]
+pub fn dsse_pae(payload_type: &str, payload: &[u8]) -> Vec<u8> {
+    let header = format!(
+        "DSSEv1 {} {} {} ",
+        payload_type.len(),
+        payload_type,
+        payload.len()
+    );
+    let mut out = Vec::with_capacity(header.len().saturating_add(payload.len()));
+    out.extend_from_slice(header.as_bytes());
+    out.extend_from_slice(payload);
+    out
 }
 
 #[must_use]
@@ -371,11 +394,23 @@ pub fn verify_bytes(
         .map_err(|_| CryptoError::VerificationFailed)
 }
 
+pub fn validate_ed25519_public_key(public_key: &[u8; 32]) -> Result<(), CryptoError> {
+    let verifying_key = VerifyingKey::from_bytes(public_key)
+        .map_err(|e| CryptoError::InvalidKey(format!("invalid Ed25519 public key: {e}")))?;
+    if verifying_key.is_weak() {
+        return Err(CryptoError::InvalidKey(
+            "weak small-order Ed25519 public key rejected".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub fn verify_ed25519_raw(
     public_key: &[u8; 32],
     message: &[u8],
     signature: &[u8; 64],
 ) -> Result<(), CryptoError> {
+    validate_ed25519_public_key(public_key)?;
     let verifying_key = VerifyingKey::from_bytes(public_key)
         .map_err(|e| CryptoError::InvalidKey(format!("invalid Ed25519 public key: {e}")))?;
     let sig = Signature::from_bytes(signature);
