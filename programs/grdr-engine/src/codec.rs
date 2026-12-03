@@ -317,13 +317,7 @@ pub(crate) fn grants_require_scrub(live_grants: &[Grant], incoming_grants: &[Gra
         let Some(next) = incoming_grants.iter().find(|g| g.grant_id == live.grant_id) else {
             return true;
         };
-        if next.rule_id != live.rule_id
-            || next.session_id != live.session_id
-            || next.target_pattern != live.target_pattern
-            || next.scope != live.scope
-            || next.grade != live.grade
-            || next.expires_at != live.expires_at
-        {
+        if next != live {
             return true;
         }
     }

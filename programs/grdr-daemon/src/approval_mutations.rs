@@ -6,7 +6,7 @@ use grdr_wire::approval::{FREEZE_TARGET, StatementPurpose};
 
 use crate::approval_ops::{
     INVALID_APPROVAL, accept_command_proof, invalidate_kill_switch_approvals,
-    minimum_kill_switch_grade,
+    kill_switch_approval_allowed,
 };
 use crate::grant_ops::{apply_local_kill_switch, revoke_grant_entry, validate_and_insert_grant};
 use crate::receipt_audit::now_wall_checked;
@@ -23,7 +23,7 @@ impl DaemonState {
             let statement =
                 accept_command_proof(&mut guard, note, StatementPurpose::KillSwitch, caller, now)?;
             let active = statement.target_pattern == FREEZE_TARGET;
-            if statement.grade < minimum_kill_switch_grade(&guard, active) {
+            if !kill_switch_approval_allowed(&guard, &statement) {
                 return Err(INVALID_APPROVAL.to_owned());
             }
             let prior = guard.kill_switch.clone();

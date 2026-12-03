@@ -19,7 +19,8 @@ use grdr_wire::peer_auth::Profile;
 use grdr_approve::decision::{ApproveReport, DecisionEnv, execute_approval_decision};
 use grdr_approve::error::ApproveError;
 use grdr_approve::ipc::{
-    default_data_dir, detect_active_profile, fetch_daemon_context, find_receipt_in_user_snapshot,
+    default_data_dir, detect_active_profile, fetch_approval_target, fetch_daemon_context,
+    find_receipt_in_user_snapshot,
 };
 use grdr_approve::mode_change::{DaemonMode, bound_target, resolve_mode_change};
 use grdr_approve::os_presence::enrol_platform_approver;
@@ -225,6 +226,11 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
     let (rule_id, agent_name, session_id, canonical_call, target_pattern, why, action_class_str) =
         if let Some(ref rcpt) = matched_receipt {
             validate_receipt_immutable(cli, rcpt)?;
+            let target = if is_preview {
+                rcpt.target.clone()
+            } else {
+                fetch_approval_target(profile, cli.local_endpoint.as_deref(), rcpt)?
+            };
             (
                 rcpt.rule_id.clone().ok_or_else(|| {
                     ApproveError::DeniedOrInvalid(format!(
@@ -234,7 +240,7 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
                 })?,
                 rcpt.agent_name.clone(),
                 rcpt.session_id.clone(),
-                rcpt.target.clone(),
+                target,
                 rcpt.target.clone(),
                 rcpt.reason.clone(),
                 action_class_label(rcpt.action_class).to_owned(),
@@ -287,6 +293,12 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
         server_url: cli.server_url.clone(),
         deployment_fingerprint: cli.fingerprint.clone(),
     })?;
+
+    if !is_preview && matched_receipt.is_some() && prompt.control_chars_stripped {
+        return Err(ApproveError::DeniedOrInvalid(
+            "Approval target contains unprintable characters".to_owned(),
+        ));
+    }
 
     #[cfg(feature = "dev")]
     if let Some(report) = dev_preview(cli, &prompt)? {

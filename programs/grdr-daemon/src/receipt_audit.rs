@@ -375,7 +375,20 @@ pub(crate) fn record_decision_audit(
     persist_checkpoint(guard, now, recorder_seq)?;
     guard.receipts_total = guard.receipts_total.saturating_add(1);
     guard.recent_receipts.push(signed.clone());
-    guard.receipt_owners.push((receipt_id.clone(), principal));
+    let target = grdr_wire::messages::decision_target(
+        signed.action_class,
+        &req.target,
+        &req.command_line,
+        &req.summary,
+    );
+    guard.receipt_owners.push(crate::types::ReceiptOwner {
+        receipt_id: receipt_id.clone(),
+        principal,
+        approval_target: (out.verdict == WireVerdict::Ask
+            && !target.trim().is_empty()
+            && target.len() <= crate::approval_ops::MAX_APPROVAL_BYTES)
+            .then(|| target.to_owned()),
+    });
     if guard.recent_receipts.len() > MAX_RECENT_RECEIPTS {
         let _ = guard.recent_receipts.remove(0);
     }
@@ -697,7 +710,7 @@ mod tests {
         let mut rev_grant = once_grant.clone();
         rev_grant.grant_id = "gr-rev-restart".to_string();
         rev_grant.scope = GrantScope::Session;
-        rev_grant.remaining_uses = Some(5);
+        rev_grant.remaining_uses = None;
         signer.sign_grant(&mut rev_grant).expect("sign rev");
 
         state

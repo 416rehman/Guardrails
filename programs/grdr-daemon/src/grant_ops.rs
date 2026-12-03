@@ -19,10 +19,10 @@ use crate::approval_ops::{
     accept_grant_proof, approval_action_digest, device_max_grade, grant_action_digest,
     verify_enrolled_grant,
 };
-use crate::state::{CallerPrincipal, DaemonData};
+use crate::state::{CallerPrincipal, DaemonData, FleetEnrollment};
 use crate::types::DecisionOrigin;
 
-const MAX_ACTIVE_GRANTS: usize = 256;
+pub(crate) const MAX_ACTIVE_GRANTS: usize = 256;
 const MAX_REVOKED_GRANT_HISTORY: usize = 2_048;
 const GRANT_CLOCK_SKEW_SECONDS: i64 = 60;
 static ESSENTIALS: LazyLock<grdr_model::PolicyPack> =
@@ -32,16 +32,7 @@ pub(crate) fn fresh_grant_time(granted_at: Timestamp, now: Timestamp) -> bool {
     granted_at.as_second().abs_diff(now.as_second()) <= GRANT_CLOCK_SKEW_SECONDS.unsigned_abs()
 }
 
-pub(crate) fn grant_issued_in_future(granted_at: Timestamp, now: Timestamp) -> bool {
-    granted_at.as_second() > now.as_second().saturating_add(GRANT_CLOCK_SKEW_SECONDS)
-}
-
-pub(crate) fn validate_and_insert_grant(
-    guard: &mut DaemonData,
-    mut grant: Grant,
-    now: Timestamp,
-    caller: Option<&CallerPrincipal>,
-) -> Result<(), String> {
+fn validate_grant_scope(grant: &Grant) -> Result<(), String> {
     let gid = grant.grant_id.as_str();
     if gid.is_empty()
         || gid.len() > 128
@@ -71,11 +62,12 @@ pub(crate) fn validate_and_insert_grant(
             let ttl = grdr_wire::limits::embedded_limits()
                 .map_err(|e| format!("GRDR-DAEM-0002: limits unavailable: {e}"))?
                 .once_grant_ttl_s;
-            let latest = now
+            let latest = grant
+                .granted_at
                 .as_second()
                 .saturating_add(i64::try_from(ttl).unwrap_or(i64::MAX));
             match grant.expires_at {
-                Some(exp) if exp > now && exp.as_second() <= latest => {}
+                Some(exp) if exp.as_second() <= latest => {}
                 _ => {
                     return Err(
                         "GRDR-DAEM-0004: Once grant requires an expiry within the configured limit"
@@ -88,7 +80,7 @@ pub(crate) fn validate_and_insert_grant(
             let Some(exp) = grant.expires_at else {
                 return Err("GRDR-DAEM-0004: OneHour grant requires expires_at".to_string());
             };
-            if exp <= now || exp.as_second() > now.as_second().saturating_add(3_660) {
+            if exp.as_second() > grant.granted_at.as_second().saturating_add(3_600) {
                 return Err("GRDR-DAEM-0004: OneHour grant expiry out of bounds".to_string());
             }
         }
@@ -98,8 +90,24 @@ pub(crate) fn validate_and_insert_grant(
             }
         }
     }
+    if grant.scope != GrantScope::Once && grant.remaining_uses.is_some() {
+        return Err("GRDR-DAEM-0004: only Once grants may carry a use count".to_owned());
+    }
+    if grant.expires_at.is_some_and(|exp| exp <= grant.granted_at) {
+        return Err("GRDR-DAEM-0004: invalid grant lifetime".to_owned());
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_and_insert_grant(
+    guard: &mut DaemonData,
+    mut grant: Grant,
+    now: Timestamp,
+    caller: Option<&CallerPrincipal>,
+) -> Result<(), String> {
+    validate_grant_scope(&grant)?;
     if grant.expires_at.is_some_and(|exp| exp <= now) {
-        return Err("GRDR-DAEM-0004: grant is already expired".to_string());
+        return Err("GRDR-DAEM-0004: grant is already expired".to_owned());
     }
     if !fresh_grant_time(grant.granted_at, now) {
         return Err("GRDR-DAEM-0004: grant issue time outside the allowed window".to_string());
@@ -108,6 +116,7 @@ pub(crate) fn validate_and_insert_grant(
         return Err("GRDR-DAEM-0004: grant device_id mismatch".to_string());
     }
     prune_expired_grants(guard, now);
+    let gid = grant.grant_id.as_str();
     if guard.revoked_grant_ids.iter().any(|r| r == gid)
         || guard.grants.iter().any(|entry| entry.grant_id == gid)
     {
@@ -152,11 +161,11 @@ fn local_grant_allowed(guard: &DaemonData, grant: &Grant) -> bool {
     }
     if grant.action_class == ActionClass::ConfigChange {
         return guard.install_profile == InstallProfile::Protected
+            && guard.fleet == FleetEnrollment::Unenrolled
             && grant.grade >= ApprovalGrade::G2
             && grant.scope == GrantScope::Once;
     }
-    (grant.scope == GrantScope::Once || grant.remaining_uses.is_none())
-        && !guard.forced_deny_rule_ids.contains(&grant.rule_id)
+    !guard.forced_deny_rule_ids.contains(&grant.rule_id)
         && minimum_grade(guard, &grant.rule_id).is_some_and(|minimum| grant.grade >= minimum)
         && policy_rules(guard)
             .filter(|rule| rule.enabled && rule.id == grant.rule_id)
@@ -164,18 +173,27 @@ fn local_grant_allowed(guard: &DaemonData, grant: &Grant) -> bool {
 }
 
 pub(crate) fn valid_server_grant(guard: &DaemonData, grant: &Grant) -> bool {
-    let key_id = grant.key_id.as_deref();
-    if grant.device_id != guard.device_id
-        || key_id == Some(guard.signing_key.key_id())
-        || guard
-            .grant_signer
-            .verifier()
-            .is_some_and(|key| key_id == Some(key.key_id.as_str()))
+    server_grant_admissible(guard, grant)
+        && verify_grant(grant, &keys_for(&guard.trusted_keys, KeyPurpose::Grant))
+            == SignatureStatus::Verified
+}
+
+pub(crate) fn server_grant_admissible(guard: &DaemonData, grant: &Grant) -> bool {
+    // The fleet signature covers the caller's note, which cannot confer a role.
+    if grant
+        .approver_kind()
+        .is_some_and(|role| !role.eq_ignore_ascii_case("self"))
     {
         return false;
     }
-    let keys = keys_for(&guard.trusted_keys, KeyPurpose::Grant);
-    verify_grant(grant, &keys) == SignatureStatus::Verified
+    let key_id = grant.key_id.as_deref();
+    grant.device_id == guard.device_id
+        && key_id != Some(guard.signing_key.key_id())
+        && !guard
+            .grant_signer
+            .verifier()
+            .is_some_and(|key| key_id == Some(key.key_id.as_str()))
+        && validate_grant_scope(grant).is_ok()
 }
 
 pub(crate) fn valid_grant_issuer(guard: &DaemonData, grant: &Grant) -> bool {
@@ -308,27 +326,9 @@ pub(crate) fn verify_matching_active_grant(
         || minimum_grade(guard, rule_id).is_none_or(|grade| grant.grade < grade)
         || !policy_rules(guard)
             .filter(|rule| rule.enabled && rule.id == rule_id)
-            .all(|rule| match rule.mode {
-                Mode::Ask => true,
-                Mode::Block => {
-                    !rule.locked
-                        && grant.grade >= ApprovalGrade::G1
-                        && grant.has_exception_approver()
-                }
-                Mode::Off | Mode::Watch => false,
-            })
+            .all(|rule| rule.mode == Mode::Ask)
         || !valid_grant_issuer(guard, grant)
     {
-        return None;
-    }
-    let pat = grant.target_pattern.trim();
-    if pat.is_empty() || pat == "*" || pat == "**" {
-        return None;
-    }
-    if grant.device_id != guard.device_id || grant_issued_in_future(grant.granted_at, now) {
-        return None;
-    }
-    if matches!(grant.scope, GrantScope::OneHour) && grant.expires_at.is_none_or(|exp| exp <= now) {
         return None;
     }
     let action_class =

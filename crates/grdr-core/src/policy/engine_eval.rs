@@ -203,7 +203,10 @@ impl Engine {
                 now,
             );
         }
-        if resolved.verdict != Verdict::Modify && !resolved.consumed_grant_ids.is_empty() {
+        if options.eligible_grant_ids.is_none()
+            && resolved.verdict != Verdict::Modify
+            && !resolved.consumed_grant_ids.is_empty()
+        {
             self.spent_once_grants.retain(|_, exp| *exp > now);
             let pending_once_spends = resolved
                 .consumed_grant_ids

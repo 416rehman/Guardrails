@@ -78,6 +78,12 @@ pub struct ChildSlot {
     pub last_ladder_rung: LadderRung,
 }
 
+pub(crate) struct ReceiptOwner {
+    pub(crate) receipt_id: String,
+    pub(crate) principal: CallerPrincipal,
+    pub(crate) approval_target: Option<String>,
+}
+
 pub struct DaemonData {
     pub device_id: String,
     pub hostname: String,
@@ -116,7 +122,7 @@ pub struct DaemonData {
     pub epoch: u64,
     pub receipts_total: u64,
     pub recent_receipts: Vec<DecisionReceipt>,
-    pub receipt_owners: Vec<(String, CallerPrincipal)>,
+    pub(crate) receipt_owners: Vec<ReceiptOwner>,
     pub last_recorder_head_seq: u64,
     pub persistence_errors: u64,
     pub sensors: Vec<SensorReport>,

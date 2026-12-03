@@ -18,7 +18,7 @@ use jiff::Timestamp;
 use prost::Message as _;
 
 use crate::dir_guard::scrub_p8_text;
-use crate::grant_ops::{consume_grant, grant_issued_in_future, minimum_grade, valid_grant_issuer};
+use crate::grant_ops::{consume_grant, minimum_grade, valid_grant_issuer};
 use crate::local_dispatch::{local_err, local_ok};
 use crate::state::{CallerPrincipal, DaemonData, DaemonState, FleetEnrollment};
 
@@ -84,9 +84,9 @@ pub(crate) fn apply_rule_mode_mutation(
 
     let is_locked = rule_locked || guard.forced_deny_rule_ids.contains(rule_id);
     if next_mode < current_mode {
-        if is_locked {
+        if is_locked || guard.fleet == FleetEnrollment::Enrolled {
             return Err(format!(
-                "GRDR-DAEM-0004: locked rule `{rule_id}` cannot be widened"
+                "GRDR-DAEM-0004: rule `{rule_id}` cannot be widened locally"
             ));
         }
         let matching_grant = find_active_config_change_grant(
@@ -136,13 +136,7 @@ fn find_active_config_change_grant(
         if grant.device_id != guard.device_id || grant.action_class != ActionClass::ConfigChange {
             continue;
         }
-        if grant_issued_in_future(grant.granted_at, now) {
-            continue;
-        }
-        if grant.expires_at.is_some_and(|exp| exp <= now) {
-            continue;
-        }
-        if grant.scope != GrantScope::Once || grant.remaining_uses.is_none_or(|rem| rem == 0) {
+        if grant.scope != GrantScope::Once || !grant.is_active(now) {
             continue;
         }
         if grant.rule_id == rule_id

@@ -306,6 +306,14 @@ fn apply_validated_checkin_response(
             ));
         }
     }
+    if resp.grants.len()
+        > crate::grant_ops::MAX_ACTIVE_GRANTS.saturating_sub(data.local_grant_owners.len())
+    {
+        return Err(CheckinRejected::local(
+            "check-in exceeds the active grant limit",
+        ));
+    }
+    let mut grant_ids = std::collections::BTreeSet::new();
     for grant in &resp.grants {
         if verify_grant(grant, verification_keys) != SignatureStatus::Verified {
             return Err(signature_refusal(
@@ -317,11 +325,13 @@ fn apply_validated_checkin_response(
                 key_id_max_chars,
             ));
         }
-        if grant.device_id != data.device_id {
-            return Err(CheckinRejected::local(format!(
-                "check-in grant `{}` device_id mismatch",
-                grant.grant_id
-            )));
+        if !crate::grant_ops::server_grant_admissible(data, grant) {
+            return Err(CheckinRejected::local(
+                "check-in grant is invalid for this device",
+            ));
+        }
+        if !grant_ids.insert(&grant.grant_id) {
+            return Err(CheckinRejected::local("duplicate grant in check-in"));
         }
         if data.revoked_grant_ids.iter().any(|r| r == &grant.grant_id) {
             return Err(CheckinRejected::local(format!(
@@ -654,6 +664,66 @@ mod tests {
         let bytes = reply_json(&resp);
         let sig = chain.sign(&bytes);
         (bytes, sig)
+    }
+
+    #[test]
+    fn a_signed_checkin_admits_only_unambiguous_grants_for_its_device() {
+        let (state, base) = private_state("grant-device");
+        let mut data = state.inner.lock().expect("lock");
+        let now = Timestamp::from_second(NOW_S).expect("ts");
+        let chain = Chain::new(now);
+        let trusted = chain.pinned();
+        let local = signed_grant(&chain.fleet, &data.device_id, now);
+        let foreign = signed_grant(&chain.fleet, "other-device", now);
+        let wildcard = signed_grant(&chain.fleet, "*", now);
+        let mut role_claim = local.clone();
+        role_claim.note = "approver:admin".to_owned();
+        chain.fleet.sign_grant(&mut role_claim).expect("sign grant");
+        let mut invalid_scope = local.clone();
+        invalid_scope.remaining_uses = Some(2);
+        chain
+            .fleet
+            .sign_grant(&mut invalid_scope)
+            .expect("sign grant");
+
+        for grants in [
+            vec![foreign],
+            vec![wildcard],
+            vec![role_claim],
+            vec![invalid_scope],
+            vec![local.clone(), local.clone()],
+        ] {
+            let mut reply = reply_for(&data, now);
+            reply.grants = grants;
+            let bytes = reply_json(&reply);
+            let signature = chain.sign(&bytes);
+            assert!(
+                apply_verified_checkin(
+                    &mut data,
+                    &bytes,
+                    &trusted,
+                    &signature,
+                    &chain.cert_b64,
+                    now
+                )
+                .is_err()
+            );
+            assert!(data.grants.is_empty());
+        }
+        let (bytes, signature) = signed_reply_with_fleet_artefacts(&data, &chain, now, true, false);
+        apply_verified_checkin(
+            &mut data,
+            &bytes,
+            &trusted,
+            &signature,
+            &chain.cert_b64,
+            now,
+        )
+        .expect("signed device grant");
+        assert_eq!(data.grants, [local]);
+        drop(data);
+        drop(state);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

@@ -136,10 +136,11 @@ pub(crate) fn prepare_approval(
                         && receipt.target == statement.target_pattern
                         && receipt.receipt_digest == statement.action_digest
                 });
-                let owner_matches = guard
-                    .receipt_owners
-                    .iter()
-                    .any(|(id, owner)| id == &statement.receipt_id && owner == caller);
+                let owner_matches = guard.receipt_owners.iter().any(|owner| {
+                    owner.receipt_id == statement.receipt_id
+                        && &owner.principal == caller
+                        && owner.approval_target.is_some()
+                });
                 if !receipt_matches || !owner_matches {
                     return Err(INVALID_APPROVAL.to_owned());
                 }
@@ -153,12 +154,7 @@ pub(crate) fn prepare_approval(
         }
         StatementPurpose::KillSwitch => {
             if special_action_class(&statement.rule_id) != Some(SpecialActionClass::KillSwitch)
-                || !matches!(
-                    statement.target_pattern.as_str(),
-                    FREEZE_TARGET | RESUME_TARGET
-                )
-                || statement.grade
-                    < minimum_kill_switch_grade(guard, statement.target_pattern == FREEZE_TARGET)
+                || !kill_switch_approval_allowed(guard, &statement)
             {
                 return Err(INVALID_APPROVAL.to_owned());
             }
@@ -182,7 +178,8 @@ pub(crate) fn prepare_approval(
             None
         }
         StatementPurpose::JoinTeam => {
-            if special_action_class(&statement.rule_id) != Some(SpecialActionClass::JoinTeam)
+            if guard.fleet != FleetEnrollment::Unenrolled
+                || special_action_class(&statement.rule_id) != Some(SpecialActionClass::JoinTeam)
                 || statement.target_pattern.trim().is_empty()
                 || statement.grade < ApprovalGrade::G2
             {
@@ -238,17 +235,18 @@ pub(crate) fn prepare_approval(
     Ok(reply)
 }
 
-pub(crate) fn minimum_kill_switch_grade(guard: &DaemonData, freeze: bool) -> ApprovalGrade {
-    if !freeze
-        && (guard.install_profile == InstallProfile::Protected
-            || guard.fleet == FleetEnrollment::Enrolled)
-    {
-        ApprovalGrade::G2
-    } else if guard.install_profile == InstallProfile::Protected {
-        ApprovalGrade::G1
-    } else {
-        ApprovalGrade::G0
-    }
+pub(crate) fn kill_switch_approval_allowed(
+    guard: &DaemonData,
+    statement: &ApprovalStatement,
+) -> bool {
+    let minimum = match (statement.target_pattern.as_str(), guard.install_profile) {
+        (RESUME_TARGET, _) if guard.fleet == FleetEnrollment::Enrolled => return false,
+        (RESUME_TARGET, InstallProfile::Protected) => ApprovalGrade::G2,
+        (FREEZE_TARGET, InstallProfile::Protected) => ApprovalGrade::G1,
+        (FREEZE_TARGET | RESUME_TARGET, InstallProfile::User) => ApprovalGrade::G0,
+        _ => return false,
+    };
+    statement.grade >= minimum
 }
 
 pub(crate) fn accept_grant_proof(
@@ -358,7 +356,9 @@ pub(crate) fn accept_reload_proof(
 ) -> Result<StatementPurpose, String> {
     let note = parse_note(raw)?;
     let purpose = match note.statement.as_ref().map(|statement| statement.purpose) {
-        Some(StatementPurpose::JoinTeam) => StatementPurpose::JoinTeam,
+        Some(StatementPurpose::JoinTeam) if guard.fleet == FleetEnrollment::Unenrolled => {
+            StatementPurpose::JoinTeam
+        }
         Some(StatementPurpose::Reload) if privileged_caller => StatementPurpose::Reload,
         _ => return Err(INVALID_APPROVAL.to_owned()),
     };
@@ -385,6 +385,25 @@ pub(crate) fn handle_prepare_approval(
     match result {
         Ok(payload) => local_ok(req, "approval-prepared", payload, None),
         Err(err) => approval_error(req, &err),
+    }
+}
+
+pub(crate) fn handle_read_approval_target(
+    req: &LocalRequestFrame,
+    state: &DaemonState,
+    caller: &CallerPrincipal,
+) -> LocalResponseFrame {
+    let Ok(data) = state.inner.lock() else {
+        return local_err(req, "GRDR-DAEM-0002", "state lock poisoned");
+    };
+    let target = data
+        .receipt_owners
+        .iter()
+        .find(|owner| owner.receipt_id == req.argument && &owner.principal == caller)
+        .and_then(|owner| owner.approval_target.as_ref());
+    match target {
+        Some(target) => local_ok(req, "approval-target", target.as_bytes().to_vec(), None),
+        None => approval_error(req, INVALID_APPROVAL),
     }
 }
 
@@ -633,6 +652,68 @@ pub(crate) mod tests {
         assert_enrolled_grant(InstallProfile::User);
     }
 
+    #[test]
+    fn only_the_receipt_owner_can_read_the_pending_approval_target() {
+        let root = crate::dir_guard::private_ephemeral_base_dir()
+            .join(format!(".grdr-target-{}", uuid::Uuid::now_v7().simple()));
+        let state =
+            DaemonState::initialize(root.join("data"), root.join("state"), InstallProfile::User)
+                .expect("daemon");
+        let caller = CallerPrincipal {
+            uid: Some(42),
+            windows_sid: None,
+        };
+        let other = CallerPrincipal {
+            uid: Some(43),
+            windows_sid: None,
+        };
+        let target = "/home/dev/.ssh/id_rsa";
+        let now = Timestamp::now();
+        let verdict = {
+            let mut data = state.inner.lock().expect("lock");
+            let request = DecideRequestFrame {
+                action_class: grdr_wire::messages::WireActionClass::FileRead as i32,
+                target: target.to_owned(),
+                ..Default::default()
+            };
+            crate::receipt_audit::record_decision_audit(
+                &mut data,
+                "attempt",
+                &request,
+                crate::decision_outcome::EngineOutcome {
+                    verdict: WireVerdict::Ask,
+                    rule_id: "essentials.credential-stores".to_owned(),
+                    reason: String::new(),
+                    labels: Vec::new(),
+                    floor_fallback: false,
+                    degraded_reason: String::new(),
+                    consumed_grant_ids: Vec::new(),
+                    authored_records: Vec::new(),
+                },
+                now,
+                caller.clone(),
+            )
+            .expect("record decision")
+        };
+        let request = LocalRequestFrame {
+            argument: verdict.receipt_id,
+            ..Default::default()
+        };
+        let refused = handle_read_approval_target(&request, &state, &other);
+        assert_eq!(refused.error_code, "GRDR-DAEM-0004");
+        assert!(refused.payload.is_empty());
+        let accepted = handle_read_approval_target(&request, &state, &caller);
+        assert_eq!(accepted.payload, target.as_bytes());
+        let data = state.inner.lock().expect("lock");
+        assert_eq!(
+            data.recent_receipts.last().expect("receipt").target,
+            grdr_model::receipt_target_fingerprint(target)
+        );
+        drop(data);
+        drop(state);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     fn assert_enrolled_grant(profile: InstallProfile) {
         use grdr_wire::messages::{
             DecideRequestFrame, WireActionClass, WireControlPoint, WireVerdict,
@@ -699,9 +780,11 @@ pub(crate) mod tests {
             statement: None,
             proof: None,
         };
-        guard
-            .receipt_owners
-            .push((receipt.receipt_id.clone(), caller.clone()));
+        guard.receipt_owners.push(crate::types::ReceiptOwner {
+            receipt_id: receipt.receipt_id.clone(),
+            principal: caller.clone(),
+            approval_target: Some(req.target.clone()),
+        });
         guard.recent_receipts.push(receipt);
         let statement = ApprovalStatement::for_grant(&grant, &note);
         let mut foreign_device = statement.clone();
@@ -898,12 +981,37 @@ pub(crate) mod tests {
                 .last_mut()
                 .expect("release challenge");
             pending.not_before = Instant::now();
+            guard.fleet = FleetEnrollment::Enrolled;
         }
-        assert!(
-            !state
-                .set_kill_switch(&argument, &caller)
-                .expect("approved release")
-        );
+        assert!(state.set_kill_switch(&argument, &caller).is_err());
+        {
+            let mut guard = state.inner.lock().expect("lock");
+            assert!(matches!(guard.kill_switch, KillSwitchState::Frozen { .. }));
+            guard.fleet = FleetEnrollment::Unenrolled;
+            let pair = install_approver(&mut guard, ApprovalGrade::G1);
+            let release = command_statement(
+                &guard,
+                StatementPurpose::KillSwitch,
+                kill_switch_rule(),
+                RESUME_TARGET,
+                ApprovalGrade::G0,
+                now,
+            );
+            let release = signed_note(&mut guard, &release, &pair, &caller, now);
+            guard
+                .pending_approvals
+                .last_mut()
+                .expect("release challenge")
+                .not_before = Instant::now();
+            let argument = serde_json::to_string(&release).expect("release note");
+            drop(guard);
+            assert!(
+                !state
+                    .set_kill_switch(&argument, &caller)
+                    .expect("approved release")
+            );
+            assert!(state.set_kill_switch(&argument, &caller).is_err());
+        }
         assert!(state.set_kill_switch(&argument, &caller).is_err());
         assert!(
             state

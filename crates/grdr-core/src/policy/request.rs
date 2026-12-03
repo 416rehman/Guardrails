@@ -116,6 +116,7 @@ pub struct RequestBuildOptions {
     pub extra_absent: BTreeSet<ContextField>,
     pub extra_pending: BTreeSet<ContextField>,
     pub skill_meta: Option<SkillRequestMeta>,
+    /// When set, the caller admits and consumes the grants after the final verdict.
     pub eligible_grant_ids: Option<BTreeSet<String>>,
 }
 

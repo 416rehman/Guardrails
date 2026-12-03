@@ -105,6 +105,31 @@ impl DaemonContext {
     }
 }
 
+pub fn fetch_approval_target(
+    profile: Profile,
+    endpoint_override: Option<&str>,
+    receipt: &DecisionReceipt,
+) -> Result<String, ApproveError> {
+    let reply = send_local_command(
+        profile,
+        endpoint_override,
+        LocalCommandKind::ReadApprovalTarget,
+        receipt.receipt_id.clone(),
+        Vec::new(),
+        0,
+    )?;
+    reply
+        .ok
+        .then_some(reply.payload)
+        .and_then(|payload| String::from_utf8(payload).ok())
+        .filter(|target| grdr_model::receipt_target_fingerprint(target) == receipt.target)
+        .ok_or_else(|| {
+            ApproveError::DeniedOrInvalid(
+                "Approval target is unavailable. Retry the action.".to_owned(),
+            )
+        })
+}
+
 pub fn fetch_daemon_context(
     profile: Profile,
     endpoint_override: Option<&str>,

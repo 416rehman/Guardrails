@@ -66,14 +66,12 @@ fn action_rows(prompt: &CanonicalApprovalPrompt) -> Vec<PromptRow> {
             prompt.action_label.clone(),
             ValueSize::Short,
         ),
-    ];
-    if prompt.kind == ApprovalKind::RequestException {
-        rows.push(row(
+        row(
             say(l, MessageKey::ApproveRowTarget, &[]),
-            prompt.target_pattern.clone(),
+            prompt.what.clone(),
             ValueSize::Long,
-        ));
-    }
+        ),
+    ];
     rows.extend(rule_rows(prompt));
     rows.push(row(
         say(l, MessageKey::ApproveRowWhy, &[]),

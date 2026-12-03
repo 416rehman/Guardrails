@@ -405,7 +405,7 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
     chan.send_frame(WireFrame::with_payload(
         1,
         13,
-        WirePayload::EngineForward(forward),
+        WirePayload::EngineForward(forward.clone()),
     ))?;
     let grant_res = recv_engine_result(&mut chan)?;
     let consumed = grant_res
@@ -422,10 +422,23 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
         );
     }
 
-    // Verify essentials_pack was NOT displaced by pack-custom.
+    forward.request_id = "req-curl-grant-retry".to_owned();
     chan.send_frame(WireFrame::with_payload(
         1,
         14,
+        WirePayload::EngineForward(forward),
+    ))?;
+    let retry = recv_engine_result(&mut chan)?;
+    if retry.verdict != WireVerdict::Allow as i32
+        || retry.consumed_grant_ids != grant_res.consumed_grant_ids
+    {
+        return Err(format!("engine spent a grant before daemon confirmation: {retry:?}").into());
+    }
+
+    // Verify essentials_pack was NOT displaced by pack-custom.
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        15,
         WirePayload::EngineForward(EngineForwardFrame {
             request_id: "req-ess".to_string(),
             attempt_id: "att-ess".to_string(),

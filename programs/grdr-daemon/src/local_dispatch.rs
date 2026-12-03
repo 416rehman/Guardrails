@@ -18,7 +18,8 @@ use grdr_wire::peer_auth::{AuthenticatedChannel, FrameStream};
 use prost::Message;
 
 use crate::approval_ops::{
-    handle_issue_grant, handle_kill_switch, handle_prepare_approval, handle_revoke_grant,
+    handle_issue_grant, handle_kill_switch, handle_prepare_approval, handle_read_approval_target,
+    handle_revoke_grant,
 };
 use crate::dir_guard::{scrub_p8_text, session_recorder_key};
 use crate::sensor_ingest::handle_sensor_ingest_frame;
@@ -225,6 +226,7 @@ fn dispatch_with_access(
         LocalCommandKind::Ping | LocalCommandKind::Status | LocalCommandKind::QuerySpool => true,
         LocalCommandKind::ListReceipts
         | LocalCommandKind::PrepareApproval
+        | LocalCommandKind::ReadApprovalTarget
         | LocalCommandKind::IssueGrant
         | LocalCommandKind::RevokeGrant
         | LocalCommandKind::SetKillSwitch
@@ -246,6 +248,7 @@ fn dispatch_with_access(
         LocalCommandKind::SetKillSwitch => handle_kill_switch(req, state, caller),
         LocalCommandKind::IssueGrant => handle_issue_grant(req, state, caller),
         LocalCommandKind::PrepareApproval => handle_prepare_approval(req, state, caller),
+        LocalCommandKind::ReadApprovalTarget => handle_read_approval_target(req, state, caller),
         LocalCommandKind::RevokeGrant => handle_revoke_grant(req, state, caller),
         LocalCommandKind::Reload => {
             crate::rule_ops::handle_local_reload(req, state, caller, privileged_caller)
@@ -380,7 +383,7 @@ fn handle_list_receipts(
             let owner_ok = guard
                 .receipt_owners
                 .iter()
-                .any(|(rid, owner)| rid == &r.receipt_id && owner == caller);
+                .any(|owner| owner.receipt_id == r.receipt_id && &owner.principal == caller);
             owner_ok && (session_filter.is_empty() || r.session_id == session_filter)
         })
         .take(limit)

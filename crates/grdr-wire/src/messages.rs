@@ -120,6 +120,7 @@ pub enum LocalCommandKind {
     QuerySpool = 10,
     SetRuleMode = 11,
     PrepareApproval = 12,
+    ReadApprovalTarget = 13,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

@@ -50,9 +50,11 @@ grdr-daemon --profile user --approval-device-id <device-id> --enrol-approver <fi
 
 Use `--profile protected` for a Protected device. The daemon reads enrolment from the Windows machine registry at startup. Restart it to pick up the credential.
 
-Windows Hello supports G1 on Protected devices. On User devices, a verified Windows Hello approval still records as G0 because the daemon runs under the user's account. Rules that require a higher grade stay blocked until an eligible approval channel is available. The Windows daemon keeps its local grant key in Credential Manager and seals it to the daemon process. Local grants expire when that process exits. The daemon can also accept grants signed by a trusted Guardrails server.
+Windows Hello supports G1 on Protected devices. On User devices, a verified Windows Hello approval still records as G0 because the daemon runs under the user's account. Rules that require a higher grade stay blocked until an eligible approval channel is available. The native approval prompt shows the target held for that caller. The daemon stores a fingerprint of the target in the receipt. The Windows daemon keeps its local grant key in Credential Manager and seals it to the daemon process. Local grants expire when that process exits. The daemon can also accept grants signed by a trusted Guardrails server for this device.
 
 The device owner must confirm local grant revocation and policy reload with the enrolled credential. Use `grdr-approve --kind confirm-revoke-grant --target-pattern <grant-id>` for revocation or `grdr-approve --kind confirm-reload` to refresh policy. Policy reload also requires local administrative access.
+
+For a device managed by a team, use fleet controls to release a freeze or widen policy.
 
 ## Limits
 
