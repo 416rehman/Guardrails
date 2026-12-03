@@ -34,6 +34,8 @@ More commands (run each with `--help`):
 | `join <server>`, `leave`, `protect` | Enrol with a server, return to standalone, or move to the Protected profile |
 | `server preflight` and `server migrate` | Check a server's storage; move an embedded install to PostgreSQL |
 
+When `SSL_CERT_FILE` points to the system CA bundle, `server preflight` warns about individual certificates it skips. The bundle must supply at least one usable root CA. Certificates supplied through `--cert-file` are checked strictly. With `--strict`, warnings also cause a nonzero exit.
+
 ## What works today
 
 The commands above exist and have tests. `scan`, `doctor`, `check`, `hook` and `audit verify` work on a single machine with no server.
