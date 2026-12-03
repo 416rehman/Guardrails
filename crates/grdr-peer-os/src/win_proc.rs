@@ -136,7 +136,15 @@ pub(crate) fn read_windows_peer_observation(pid: u32) -> Result<PeerObservation,
                 Err(unverified) => Err(hidden_by_service_owner(pid, unverified)),
             }
         }
-        Err((code, err)) => Err(open_failure_error(pid, code, snap_entry.is_some(), err)),
+        Err((code, err)) => {
+            // A process can exit after the snapshot but before OpenProcess.
+            let in_snapshot = if code == Some(ERROR_INVALID_PARAMETER) && snap_entry.is_some() {
+                snapshot_process_map()?.contains_key(&pid)
+            } else {
+                snap_entry.is_some()
+            };
+            Err(open_failure_error(pid, code, in_snapshot, err))
+        }
     }
 }
 
@@ -186,7 +194,7 @@ fn open_failure_error(pid: u32, code: Option<u32>, in_snapshot: bool, err: PeerE
 /// Another process can hold an exited process's handle open, so `OpenProcess` still succeeds;
 /// a set exit code (or a pid missing from the snapshot) shows the process is gone.
 #[cfg(windows)]
-fn held_process_exited(exit_code: u32) -> bool {
+pub(crate) fn held_process_exited(exit_code: u32) -> bool {
     u32::try_from(STILL_ACTIVE).ok() != Some(exit_code)
 }
 
@@ -408,7 +416,7 @@ pub(crate) fn read_process_id(proc_raw: HANDLE) -> Result<u32, PeerError> {
     unsafe_code,
     reason = "Win32 GetExitCodeProcess on held process handle"
 )]
-fn read_process_exit_code(proc_raw: HANDLE) -> Result<u32, PeerError> {
+pub(crate) fn read_process_exit_code(proc_raw: HANDLE) -> Result<u32, PeerError> {
     let mut exit_code = 0u32;
     // SAFETY: `proc_raw` is a valid open process handle and `exit_code` is stack-local.
     let ok = unsafe { GetExitCodeProcess(proc_raw, &raw mut exit_code) };

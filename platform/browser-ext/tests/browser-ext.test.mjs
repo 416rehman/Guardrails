@@ -44,7 +44,7 @@ const { bootstrapContentBridge } = await import(
 const { ExtensionRuntimeController, registerRuntimeMessageListener } = await import(
   pathToFileURL(resolve(DIST_ROOT, "lib/service-worker.mjs")).href
 );
-const { createPreviewSnapshot, matchesDestinationHost, verdictLabel } = await import(
+const { createPreviewSnapshot, matchesDestinationHost, unwrapSnapshotResponse, verdictLabel } = await import(
   pathToFileURL(resolve(DIST_ROOT, "lib/ui-i18n.mjs")).href
 );
 
@@ -122,6 +122,12 @@ test("build rejects direct and wildcard matches for header-only hosts", () => {
     const invalid = structuredClone(aiDestinations);
     invalid.destinations[0].contentScriptMatches.push(match);
     assert.throws(() => buildTargetManifest("chrome", invalid, tenantProviders), /GRDR-EXT-0911/);
+  }
+});
+
+test("snapshot replies without policy state are rejected before rendering", () => {
+  for (const response of [undefined, { ok: false }, { ok: false, snapshot: undefined }]) {
+    assert.throws(() => unwrapSnapshotResponse(response), /GRDR-EXT-0304/);
   }
 });
 
@@ -968,6 +974,7 @@ test("Native protocol framing bounds, timeout degradation, DNR CRLF guard, MDM v
   const fakeApi = {
     runtime: {
       id: "self-ext-id",
+      getURL: (path) => `chrome-extension://self-ext-id/${path}`,
       onMessage: { addListener: (fn) => (messageHandler = fn) },
     },
     storage: {
@@ -1018,15 +1025,28 @@ test("Native protocol framing bounds, timeout degradation, DNR CRLF guard, MDM v
   assert.equal(controllerB.getSnapshot().counters.blockedSession, 1);
 
   assert.ok(messageHandler);
-  const tabResp = await new Promise((resolveMsg) => {
-    messageHandler(
-      { type: "ext:set_app_mode", appId: "gemini", mode: "block" },
-      { id: "self-ext-id", tab: { id: 99 } },
-      resolveMsg,
-    );
+  const request = (message, sender) => new Promise((resolveMsg) => {
+    messageHandler(message, { id: "self-ext-id", ...sender }, resolveMsg);
   });
-  assert.equal(tabResp.ok, false);
-  assert.ok(String(tabResp.error).includes("GRDR-EXT-0301"));
+  const getSnapshot = { type: "ext:get_snapshot" };
+  const setMode = { type: "ext:set_app_mode", appId: "gemini", mode: "block" };
+  const tab = { id: 99, url: fakeApi.runtime.getURL("ui/options.html") };
+  assert.deepEqual(await request(getSnapshot, { url: tab.url, tab }), controllerA.getSnapshot());
+  const popupUrl = fakeApi.runtime.getURL("ui/popup.html");
+  assert.deepEqual(await request(getSnapshot, { url: popupUrl }), controllerA.getSnapshot());
+
+  for (const sender of [
+    { url: "https://gemini.google.com/", tab },
+    { url: "https://gemini.google.com/" },
+    { url: "chrome-extension://self-ext-id-other/ui/options.html", tab },
+    { tab },
+  ]) {
+    for (const message of [getSnapshot, setMode]) {
+      const response = await request(message, sender);
+      assert.equal(response.ok, false);
+      assert.match(response.error, /GRDR-EXT-0301/);
+    }
+  }
 
   const foreignResp = await new Promise((resolveMsg) => {
     messageHandler(
