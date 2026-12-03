@@ -4,7 +4,7 @@ Reads the traffic between an agent and a model provider (and between agents) so 
 
 ## Who uses it
 
-The network proxy and the hook broker.
+The network proxy and the tool broker.
 
 ## What it does
 
@@ -14,6 +14,7 @@ The network proxy and the hook broker.
 - Decompresses request and response bodies with strict size limits and refuses nested or oversize encodings.
 - Reads the signature headers of AWS-signed requests to identify the signer (`sigv4`) and parses JWS signature envelopes.
 - Keeps a registry of decoy values and spots them in outgoing traffic (`decoy_registry`, `decoy_scan`).
+- Gives the proxy and tool broker the same rules for identifying clipboard writes and production targets, and for checking whether a required snapshot is supported. Clipboard findings use a keyed digest and contain no clipboard contents.
 - Strict JSON parsing with depth and size caps.
 
 ## Use it

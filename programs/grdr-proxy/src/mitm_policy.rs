@@ -25,7 +25,6 @@ use grdr_os_clock::{Clock, SystemClock};
 use grdr_strings::sanitize_untrusted_text;
 
 use crate::cred_inject::PeerSocketProvenance;
-use crate::egress_controls::ClipboardUiActSignal;
 use crate::honeytoken::{DecoyScanInput, find_decoy_off_runtime};
 use crate::router::{MAX_PROXY_BODY_BYTES, ProxyGatewayState};
 use crate::router_http::{ProxyAttemptInput, build_proxy_attempt, copy_safe_outbound_headers};
@@ -363,9 +362,9 @@ pub(crate) async fn run_content_and_taint_checks<C: ProxyDecisionClient + 'stati
         )));
     }
 
-    let ui_signal: Option<ClipboardUiActSignal> = {
+    let ui_signal = {
         let ctrl = state.controls.lock().await;
-        ctrl.detect_clipboard_write(body_str)
+        ctrl.clipboard_write(body_str)
     };
     if let Some(sig) = ui_signal {
         let ui_attempt = ActionAttempt {
