@@ -7,6 +7,7 @@ pub mod artifacts;
 pub mod browser;
 pub mod connect;
 pub mod domain;
+pub mod enrolment;
 pub mod error;
 pub mod eval;
 mod eval_rules;

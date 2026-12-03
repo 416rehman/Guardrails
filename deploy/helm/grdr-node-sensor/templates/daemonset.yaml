@@ -1,3 +1,5 @@
+{{- /* SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: The Guardrails ADR Authors */ -}}
 {{- if and .Values.daemonset.enabled (or (eq .Values.mode "daemonset") (eq .Values.mode "hybrid")) }}
 {{- include "grdr-node-sensor.validate" . -}}
 apiVersion: apps/v1
@@ -115,7 +117,7 @@ spec:
               readOnly: true
             {{- end }}
             - name: state
-              mountPath: /var/lib/guardrails
+              mountPath: /var/lib/grdr
             - name: run
               mountPath: /run/guardrails
             - name: tmp

@@ -29,7 +29,7 @@ use crate::store::AppState;
 use super::gitops::{GitopsStore, api_error_json_response};
 use super::rest::BrandInfo;
 use super::rest::rate_limit::rate_limited_response;
-use bearer::{McpAuthState, require_mcp_bearer, unauthorized_challenge};
+use bearer::{McpAuthState, McpOrigin, require_mcp_bearer, unauthorized_challenge};
 use tools::{
     SCOPE_MCP_API_READ, SCOPE_MCP_PROPOSE, SCOPE_MCP_READ, execute_tool, has_scope,
     is_proposal_write_tool, list_tools_json, wrap_tool_result_mcp,
@@ -86,10 +86,11 @@ async fn get_protected_resource_metadata(
 ) -> Json<Value> {
     let brand = BrandInfo::embedded();
     let sec_ref = security.as_ref().map(|Extension(cfg)| cfg);
-    let origin = resolve_request_origin(&headers, sec_ref, &brand);
+    let issuer = federation.issuer_url().await;
+    let origin = resolve_request_origin(&headers, sec_ref, &issuer);
     Json(json!({
         "resource": format!("{origin}{MCP_PATH}"),
-        "authorization_servers": [federation.issuer_url().await],
+        "authorization_servers": [issuer],
         "resource_name": format!("{} MCP Server", brand.product_name),
         "scopes_supported": [SCOPE_MCP_READ, SCOPE_MCP_PROPOSE, SCOPE_MCP_API_READ],
         "bearer_methods_supported": ["header"],
@@ -130,13 +131,9 @@ async fn handle_mcp_rpc(
     Extension(gitops): Extension<GitopsStore>,
     Extension(proposals): Extension<McpProposalStore>,
     Extension(auth): Extension<AuthContext>,
-    security: Option<Extension<ServerSecurityConfig>>,
-    headers: HeaderMap,
+    Extension(McpOrigin(origin)): Extension<McpOrigin>,
     Json(req): Json<JsonRpcRequest>,
 ) -> Response {
-    let brand = BrandInfo::embedded();
-    let sec_ref = security.as_ref().map(|Extension(cfg)| cfg);
-    let origin = resolve_request_origin(&headers, sec_ref, &brand);
     if auth.plane != AuthPlane::Console {
         return unauthorized_challenge(
             &origin,
@@ -179,6 +176,7 @@ async fn handle_mcp_rpc(
 
     match req.method.as_str() {
         "initialize" => {
+            let brand = BrandInfo::embedded();
             let mut resp = Json(json!({
                 "jsonrpc": "2.0",
                 "id": req.id,
@@ -271,9 +269,9 @@ async fn handle_mcp_rpc(
 
 pub(crate) fn canonical_mcp_origins(
     security: Option<&ServerSecurityConfig>,
-    brand: &BrandInfo,
+    public_url: &str,
 ) -> Vec<String> {
-    let mut origins = vec![format!("https://{}", brand.domain)];
+    let mut origins = vec![public_url.to_owned()];
     if let Some(sec) = security {
         for raw in &sec.cors_origins {
             if let Some(norm) = normalize_origin(raw)
@@ -318,9 +316,9 @@ fn normalize_origin(raw: &str) -> Option<String> {
 pub(crate) fn resolve_request_origin(
     headers: &HeaderMap,
     security: Option<&ServerSecurityConfig>,
-    brand: &BrandInfo,
+    public_url: &str,
 ) -> String {
-    let allowed = canonical_mcp_origins(security, brand);
+    let allowed = canonical_mcp_origins(security, public_url);
     if let Some(host_hdr) = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
@@ -338,10 +336,7 @@ pub(crate) fn resolve_request_origin(
     {
         return matched.clone();
     }
-    allowed
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| format!("https://{}", brand.domain))
+    public_url.to_owned()
 }
 
 fn has_any_mcp_scope(auth: &AuthContext) -> bool {

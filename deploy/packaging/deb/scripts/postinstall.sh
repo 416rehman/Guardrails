@@ -19,7 +19,7 @@ if command -v systemd-sysusers >/dev/null 2>&1; then
 fi
 
 ensure_safe_dir /etc/grdr root root 0750
-ensure_safe_dir /var/lib/guardrails root root 0750
+ensure_safe_dir /var/lib/grdr root root 0750
 ensure_safe_dir /run/guardrails root root 0755
 
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then

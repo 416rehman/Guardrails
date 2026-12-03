@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
@@ -340,6 +343,7 @@ export function ConsoleShell() {
         snapshot,
         loadPhase,
         streamState,
+        streamVersion,
         invalidateAll,
         theme,
         onToggleTheme: () =>
@@ -428,7 +432,7 @@ export function ConsoleShell() {
                 <UiSdkInlineBar>
                   <div style={{ flex: 1, maxWidth: 380 }} data-agent-secret="true">
                     <TextInput
-                      label="Operator bearer token"
+                      label="Console bearer token"
                       isLabelHidden
                       type="password"
                       placeholder="Paste --api-token value"

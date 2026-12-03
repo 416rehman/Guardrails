@@ -27,7 +27,7 @@ cargo run -p grdr-uplink -- herd-sim --devices 1000000 --cells 100 --duration-se
 
 ## Managed endpoint setup
 
-Place the server origin, deployment ID, and enrollment secret in the daemon's private `uplink-config.json` as `server_url`, `deployment_id`, and `enroll_token`. Provision the fleet public key as a daemon pin for the fleet key purposes. The daemon starts the uplink and gives it a short-lived transport key over the inherited channel. The uplink sends the enrollment secret only when the pinned fleet confirms the device needs enrollment. Later reports use the device credential.
+Provision the daemon's enrolment record with the fleet's HTTPS origin, deployment ID and public verification key. For first enrolment, place `uplink-config.json` in the daemon's private data directory with `server_url`, `deployment_id` and `enroll_token`. The origin and deployment ID must match the enrolment record. The daemon gives the uplink a short-lived transport key over the inherited channel. The uplink presents the secret only after verifying that the fleet requires enrolment. Once the device checks in, remove the file. Later reports use the device credential.
 
 ## Related
 

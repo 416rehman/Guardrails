@@ -24,7 +24,7 @@ use crate::schedule::ScheduleManager;
 use crate::staging_fs::ensure_private_staging_dir;
 use crate::tls_pin::TlsPinPolicy;
 use crate::watermark::WatermarkTracker;
-use crate::worker_connect::decode_configure_auth_payload;
+use crate::worker_connect::{configure_transport, decode_configure_auth_payload};
 use crate::worker_http::{
     FlushRequest, LiveEnv, execute_live_flush_batch, process_checkin_command,
 };
@@ -215,37 +215,13 @@ impl UplinkWorkerState {
                     &err,
                 ),
             },
-            "configure_transport" => {
-                let result = self
-                    .pinned_anchor
-                    .as_ref()
-                    .ok_or_else(|| UplinkError::CertificateInvalid {
-                        reason: "transport provisioning requires a pinned fleet anchor".into(),
-                    })
-                    .and_then(|anchor| {
-                        EphemeralTransportSigner::from_ipc(
-                            &cmd.payload,
-                            &self.device_id,
-                            &anchor.deployment_id,
-                        )
-                    });
-                match result {
-                    Ok(signer) => {
-                        self.transport_signer = Some(signer);
-                        UplinkEventFrame {
-                            command_id: cmd.command_id.clone(),
-                            ack_lane: "transport-configured".into(),
-                            ..UplinkEventFrame::default()
-                        }
-                    }
-                    Err(err) => degraded_event(
-                        &cmd.command_id,
-                        &cmd.lane,
-                        self.watermarks.durable_through(),
-                        &err,
-                    ),
-                }
-            }
+            "configure_transport" => configure_transport(
+                cmd,
+                &self.device_id,
+                self.pinned_anchor.as_ref(),
+                &mut self.transport_signer,
+                self.watermarks.durable_through(),
+            ),
             "flush_spool" => self.handle_flush_spool(cmd, clock),
             "check_in" => self.handle_check_in(cmd, clock),
             "stage_artifact" | "stage_artifact_chunk" => handle_stage_artifact_command(

@@ -1,4 +1,6 @@
 # syntax=docker/dockerfile:1.7
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
 # Multi-arch Kubernetes and container node sensor image (docs/design/10, 24).
 # Static musl binaries on distroless static; DaemonSet grants BPF/PERFMON/SYS_RESOURCE,
 # while container sidecar mode stays unprivileged as UID 65532.
@@ -44,9 +46,9 @@ RUN case "${TARGETARCH}" in \
          /rootfs/usr/local/bin \
          /rootfs/usr/libexec/grdr \
          /rootfs/etc/ssl/certs \
-         /rootfs/var/lib/guardrails/data \
-         /rootfs/var/lib/guardrails/state \
-         /rootfs/var/lib/guardrails/run \
+         /rootfs/var/lib/grdr/data \
+         /rootfs/var/lib/grdr/state \
+         /rootfs/var/lib/grdr/run \
          /rootfs/run/guardrails \
          /rootfs/tmp \
     && install -m 0755 "target/${MUSL_TARGET}/release/grdr-daemon" /rootfs/usr/local/bin/grdr-daemon \
@@ -61,10 +63,10 @@ RUN case "${TARGETARCH}" in \
     && install -m 0755 "target/${MUSL_TARGET}/release/grdr-mcp" /rootfs/usr/local/bin/grdr-mcp \
     && install -m 0755 "target/${MUSL_TARGET}/release/grdr-acp" /rootfs/usr/local/bin/grdr-acp \
     && cp /etc/ssl/certs/ca-certificates.crt /rootfs/etc/ssl/certs/ca-certificates.crt \
-    && chown -R 65532:65532 /rootfs/var/lib/guardrails \
+    && chown -R 65532:65532 /rootfs/var/lib/grdr \
     && chown 0:0 /rootfs/run/guardrails \
-    && chmod 0750 /rootfs/var/lib/guardrails /rootfs/var/lib/guardrails/data /rootfs/var/lib/guardrails/state \
-    && chmod 0755 /rootfs/var/lib/guardrails/run /rootfs/run/guardrails \
+    && chmod 0750 /rootfs/var/lib/grdr /rootfs/var/lib/grdr/data /rootfs/var/lib/grdr/state \
+    && chmod 0755 /rootfs/var/lib/grdr/run /rootfs/run/guardrails \
     && chmod 1777 /rootfs/tmp
 
 FROM ${DISTROLESS_STATIC} AS runtime
@@ -77,15 +79,15 @@ LABEL org.opencontainers.image.title="grdr-node-sensor" \
 COPY --from=rust-builder /rootfs/usr/local/bin /usr/local/bin
 COPY --from=rust-builder /rootfs/usr/libexec/grdr /usr/libexec/grdr
 COPY --from=rust-builder /rootfs/etc/ssl/certs /etc/ssl/certs
-COPY --from=rust-builder --chown=65532:65532 /rootfs/var/lib/guardrails /var/lib/guardrails
+COPY --from=rust-builder --chown=65532:65532 /rootfs/var/lib/grdr /var/lib/grdr
 COPY --from=rust-builder --chown=0:0 /rootfs/run/guardrails /run/guardrails
 
 USER 65532:65532
-ENV GRDR_DATA_DIR=/var/lib/guardrails/data \
-    GRDR_STATE_DIR=/var/lib/guardrails/state \
-    XDG_RUNTIME_DIR=/var/lib/guardrails/run \
+ENV GRDR_DATA_DIR=/var/lib/grdr/data \
+    GRDR_STATE_DIR=/var/lib/grdr/state \
+    XDG_RUNTIME_DIR=/var/lib/grdr/run \
     SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 
 ENTRYPOINT ["/usr/local/bin/grdr-daemon"]
 # Sidecar container defaults to unprivileged user profile; DaemonSet overrides to protected as UID 0.
-CMD ["--profile", "user", "--data-dir", "/var/lib/guardrails/data", "--state-dir", "/var/lib/guardrails/state"]
+CMD ["--profile", "user", "--data-dir", "/var/lib/grdr/data", "--state-dir", "/var/lib/grdr/state"]

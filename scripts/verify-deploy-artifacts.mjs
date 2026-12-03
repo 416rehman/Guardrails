@@ -290,6 +290,7 @@ function checkContainersAndCompose(errors) {
     GRDR_OPERATOR_TOKEN: "verify-placeholder-op-token",
     GRDR_ENROLL_TOKEN: "verify-placeholder-token",
     GRDR_POSTGRES_PASSWORD: "verify-placeholder-pass",
+    GRDR_PUBLIC_URL: "https://app.example.invalid",
     GRDR_POSTGRES_DSN: "postgresql://grdr@postgres:5432/grdr?sslmode=verify-full",
     GRDR_CA_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt",
     GRDR_PG_TLS_CERT_FILE: "/etc/ssl/certs/pg-server.crt",
@@ -332,7 +333,7 @@ function checkHelmCharts(errors) {
 
     const lintArgs = ["lint", base, "--set", `image.digest=${TEST_DIGEST}`];
     if (chart === "grdr-server") {
-      lintArgs.push("--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec");
+      lintArgs.push("--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "publicUrl=https://app.example.invalid");
     }
     mustCommand("helm", lintArgs);
   }
@@ -349,6 +350,9 @@ function checkHelmCharts(errors) {
     "--set", "operator.ingress.tls.secretName=ops-tls",
     "--set", "global.imageRegistry=mirror.example.invalid/grdr",
   ]);
+  if (!embeddedOut.includes('"https://app.example.invalid"')) {
+    errors.push("grdr-server Console ingress must supply its HTTPS origin");
+  }
   if (!embeddedOut.includes("kind: StatefulSet")) errors.push("grdr-server embedded profile must render StatefulSet");
   if (!embeddedOut.includes("mirror.example.invalid/grdr/grdr-server@sha256:")) {
     errors.push("grdr-server global.imageRegistry override did not apply to digest-pinned image");
@@ -369,6 +373,7 @@ function checkHelmCharts(errors) {
     "--set", "profile=ha",
     "--set", "operator.existingSecret=op-sec",
     "--set", "storage.database.existingSecret=db-sec",
+    "--set", "publicUrl=https://app.example.invalid",
     "--set", "pkcs11Sidecar.enabled=true",
     "--set", `pkcs11Sidecar.image.digest=${TEST_DIGEST}`,
     "--set", "autoscaling.enabled=true",
@@ -395,16 +400,17 @@ function checkHelmCharts(errors) {
     errors.push("grdr-node-sensor hybrid mode missing DaemonSet, ValidatingAdmissionPolicy, or Ignore webhook");
   }
 
+  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec"], "missing publicUrl without Console ingress", errors);
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server"], "empty image.digest", errors);
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${ZERO_DIGEST}`], "zero image.digest", errors);
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret="], "missing operator.existingSecret", errors);
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret="], "missing ha database secret", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "storage.objectStore.dir=/var/lib/grdr/objects"], "overlapping objectStore.dir", errors);
+  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "publicUrl=https://app.example.invalid", "--set", "storage.objectStore.dir=/var/lib/grdr/objects"], "overlapping objectStore.dir", errors);
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "profile=embedded", "--set", "upgrade.strategy=Recreate"], "embedded Recreate", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "storage.database.sslMode=require"], "sslMode=require", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "extraEnv[0].name=GRDR_API_TOKEN", "--set", "extraEnv[0].value=x"], "extraEnv secret override", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "extraEnv[0].name=LD_PRELOAD", "--set", "extraEnv[0].value=/tmp/evil.so"], "extraEnv LD_PRELOAD", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "extraEnv[0].name=SSL_CERT_FILE", "--set", "extraEnv[0].value=/tmp/evil.pem"], "extraEnv SSL_CERT_FILE", errors);
+  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "publicUrl=https://app.example.invalid", "--set", "storage.database.sslMode=require"], "sslMode=require", errors);
+  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "publicUrl=https://app.example.invalid", "--set", "extraEnv[0].name=GRDR_API_TOKEN", "--set", "extraEnv[0].value=x"], "extraEnv secret override", errors);
+  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "publicUrl=https://app.example.invalid", "--set", "extraEnv[0].name=LD_PRELOAD", "--set", "extraEnv[0].value=/tmp/evil.so"], "extraEnv LD_PRELOAD", errors);
+  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "publicUrl=https://app.example.invalid", "--set", "extraEnv[0].name=SSL_CERT_FILE", "--set", "extraEnv[0].value=/tmp/evil.pem"], "extraEnv SSL_CERT_FILE", errors);
   for (const badCidr of [
     "169.254.169.254/32",
     "169.252.0.0/14",
@@ -439,7 +445,7 @@ function checkHelmCharts(errors) {
     "64.0.0.0/2",
     "126.0.0.0/7",
   ]) {
-    assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", `networkPolicy.allowEgressCidrs={${badCidr}}`], `server disallowed egress CIDR ${badCidr}`, errors);
+    assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "publicUrl=https://app.example.invalid", "--set", `networkPolicy.allowEgressCidrs={${badCidr}}`], `server disallowed egress CIDR ${badCidr}`, errors);
     assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", `networkPolicy.allowEgressCidrs={${badCidr}}`], `sensor disallowed egress CIDR ${badCidr}`, errors);
   }
   for (const badOpCidr of [
@@ -458,7 +464,7 @@ function checkHelmCharts(errors) {
     "::fffe:0:0/95",
     "0:0:0:0:0:8000:0:0/81",
   ]) {
-    assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "operator.ingress.enabled=true", "--set", "operator.ingress.host=ops.example.invalid", "--set", "operator.ingress.tls.secretName=ops-tls", "--set", `operator.ingress.allowCidrs={${badOpCidr}}`], `server disallowed operator ingress CIDR ${badOpCidr}`, errors);
+    assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec", "--set", "publicUrl=https://app.example.invalid", "--set", "operator.ingress.enabled=true", "--set", "operator.ingress.host=ops.example.invalid", "--set", "operator.ingress.tls.secretName=ops-tls", "--set", `operator.ingress.allowCidrs={${badOpCidr}}`], `server disallowed operator ingress CIDR ${badOpCidr}`, errors);
   }
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "profile=embedded", "--set", "ingress.enabled=true", "--set", "ingress.host=Example.Invalid.", "--set", "ingress.tls.secretName=api-tls", "--set", "operator.ingress.enabled=true", "--set", "operator.ingress.host=example.invalid", "--set", "operator.ingress.tls.secretName=ops-tls"], "normalized D-70 host collision", errors);
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-server", "--set", `image.digest=${TEST_DIGEST}`, "--set", "operator.existingSecret=op-sec", "--set", "profile=embedded", "--set", "ingress.enabled=true", "--set", "ingress.host=app.example.invalid", "--set", "ingress.tls.enabled=false"], "ingress.tls.enabled=false", errors);
@@ -535,7 +541,7 @@ function checkPackagingUnits(errors) {
   for (const nfpm of ["deploy/packaging/deb/nfpm.yaml", "deploy/packaging/rpm/nfpm.yaml"]) {
     const txt = readRel(nfpm);
     if (!txt.includes("bubblewrap") || !txt.includes("socat") || !txt.includes("owner: root")) {
-      errors.push(`${nfpm}: missing bubblewrap/socat weak deps or root ownership on /run/guardrails and /var/lib/guardrails`);
+      errors.push(`${nfpm}: missing bubblewrap/socat weak deps or root ownership on /run/guardrails and /var/lib/grdr`);
     }
   }
   for (const nfpmSrv of ["deploy/packaging/deb/nfpm-server.yaml", "deploy/packaging/rpm/nfpm-server.yaml"]) {

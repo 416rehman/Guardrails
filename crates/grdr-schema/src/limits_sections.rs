@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_airgap::{AIRGAP_KEYS, AIRGAP_SECTION};
 use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
 use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
+use crate::limits_updater::{UPDATER_KEYS, UPDATER_SECTION};
 
 const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ("", &["schema"]),
+    (AIRGAP_SECTION, AIRGAP_KEYS),
+    (UPDATER_SECTION, UPDATER_KEYS),
     (
         "endpoint.memory_mb",
         &[
@@ -50,6 +54,14 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "connect_timeout_ms",
             "read_timeout_ms",
             "command_hold_max_ms",
+        ],
+    ),
+    (
+        "endpoint.enrolment",
+        &[
+            "record_max_bytes",
+            "credential_file_max_bytes",
+            "audit_scan_max_bytes",
         ],
     ),
     (
@@ -306,6 +318,22 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "max_s3_response_bytes",
             "max_cert_pem_bytes",
             "max_drill_marker_bytes",
+        ],
+    ),
+    (
+        "server.federation",
+        &[
+            "allowed_oidc_scopes",
+            "default_oidc_scopes",
+            "ssf_events_requested",
+            "max_snapshot_bytes",
+            "device_expires_secs",
+            "device_poll_interval_secs",
+            "max_device_codes",
+            "max_ssf_events",
+            "max_leases",
+            "max_workload_issuers",
+            "jwks_cache_secs",
         ],
     ),
     (

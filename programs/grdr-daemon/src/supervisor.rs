@@ -61,6 +61,7 @@ pub struct RestartSpec {
     pub work_dir: PathBuf,
     pub ladder_path: PathBuf,
     pub protected_profile: bool,
+    pub(crate) uplink_origin: Option<crate::uplink_transport::UplinkOrigin>,
 }
 
 pub struct SupervisedChild {
@@ -76,6 +77,7 @@ pub struct SupervisedChild {
     pub unhealthy_reason: Option<String>,
     pub sandbox_partial_reason: Option<String>,
     crash_epochs_s: Vec<i64>,
+    pub(crate) uplink_origin: Option<crate::uplink_transport::UplinkOrigin>,
     pub(crate) transport_lease: Option<(u64, i64)>,
 }
 
@@ -236,6 +238,7 @@ impl SupervisedChild {
             unhealthy_reason: None,
             sandbox_partial_reason,
             crash_epochs_s,
+            uplink_origin: spec.uplink_origin.clone(),
             transport_lease: None,
         })
     }

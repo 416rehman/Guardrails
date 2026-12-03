@@ -3,8 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::limits_airgap::AirgapLimits;
 use crate::limits_egress::EgressLimits;
 use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
+pub use crate::limits_updater::UpdaterLimits;
 
 pub const LIMITS_SCHEMA_V1ALPHA1: &str = "grdr.limits.v1alpha1";
 
@@ -17,6 +19,8 @@ pub struct LimitsConfig {
     pub retry: RetryLimits,
     pub server: ServerLimits,
     pub broker: BrokerLimits,
+    pub airgap: AirgapLimits,
+    pub updater: UpdaterLimits,
     pub egress: EgressLimits,
     pub cli: CliLimits,
 }
@@ -51,6 +55,7 @@ pub struct EndpointLimits {
     pub disk_mb: EndpointDiskMb,
     pub latency_ms: EndpointLatencyMs,
     pub ipc: EndpointIpcLimits,
+    pub enrolment: EndpointEnrolmentLimits,
     pub prompts: EndpointPromptLimits,
     pub ui: EndpointUiLimits,
     pub linux_sensor: EndpointLinuxSensorLimits,
@@ -173,6 +178,13 @@ pub struct EndpointIpcLimits {
     pub command_hold_max_ms: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointEnrolmentLimits {
+    pub record_max_bytes: u64,
+    pub credential_file_max_bytes: u64,
+    pub audit_scan_max_bytes: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EndpointPromptLimits {
     pub median_per_dev_day: u32,
@@ -266,6 +278,7 @@ pub struct RetryPolicy {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServerLimits {
+    pub federation: ServerFederationLimits,
     pub ingest: ServerIngestLimits,
     pub lake: ServerLakeLimits,
     pub relational: ServerRelationalLimits,
@@ -276,6 +289,22 @@ pub struct ServerLimits {
     pub rest: ServerRestLimits,
     pub mcp: ServerMcpLimits,
     pub outbox: ServerOutboxLimits,
+}
+
+/// Token service bounds and defaults.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerFederationLimits {
+    pub allowed_oidc_scopes: Vec<String>,
+    pub default_oidc_scopes: Vec<String>,
+    pub ssf_events_requested: Vec<String>,
+    pub max_snapshot_bytes: usize,
+    pub device_expires_secs: u32,
+    pub device_poll_interval_secs: u32,
+    pub max_device_codes: usize,
+    pub max_ssf_events: usize,
+    pub max_leases: usize,
+    pub max_workload_issuers: usize,
+    pub jwks_cache_secs: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

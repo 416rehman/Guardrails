@@ -25,8 +25,9 @@ homebrew_tap = "416rehman/guardrails"
 
 [trust]
 mode = "tuf"
-initial_root_path = "deploy/release/tuf/1.root.json"
-trusted_root_path = "deploy/release/sigstore/trusted_root.json"
+# initial_root_path and trusted_root_path are added with the files themselves: the project root comes
+# out of the phased root ceremony (grdr server keys init --ceremony) and is pinned by fingerprint,
+# and the Sigstore trusted root is the public-good file pinned by digest or TUF target.
 require_slsa_provenance = true
 require_platform_signature = false
 signature_algorithms = ["ecdsa-p256-sha256", "ed25519"]
@@ -63,6 +64,8 @@ immutable_cache = true
 [signing]
 sigstore_oidc_issuer = "https://token.actions.githubusercontent.com"
 workflow_repository = "416rehman/Guardrails"
+workflow_path = ".github/workflows/release-please.yml"
+source_ref = "refs/heads/main"
 dsse_payload_type = "application/vnd.guardrails.pack+json"
 
 [links]

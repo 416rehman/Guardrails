@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 use grdr_ipc_os::LocalEndpointAddress;
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_strings::{BRAND_NAME, BRAND_SHORT_NAME};
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+use grdr_wire::data_dirs::{DataDirs, DirEnv, resolve_data_dirs};
 #[cfg(unix)]
 use grdr_wire::endpoint::PathExpectation;
 use grdr_wire::endpoint::{EndpointOverrides, PlatformKind, resolve_endpoint};
@@ -54,7 +56,6 @@ pub(crate) struct BrandPaths {
 }
 
 pub(crate) fn brand_paths() -> Result<BrandPaths, String> {
-    let namespace = require_toml_value("identity", "namespace")?;
     let short_name = require_toml_value("identity", "short_name")?;
     let product_name = require_toml_value("identity", "product_name")?;
     #[cfg(windows)]
@@ -82,15 +83,13 @@ pub(crate) fn brand_paths() -> Result<BrandPaths, String> {
     #[cfg(any(target_os = "linux", test))]
     let linux_protected_dirs = [
         PathBuf::from(format!("/run/{short_lower}")),
-        PathBuf::from(format!("/var/lib/{namespace}/state")),
+        protected_dirs(PlatformKind::Linux)?.state_dir,
     ];
     #[cfg(target_os = "macos")]
-    let macos_protected_dirs = [
-        PathBuf::from(format!("/Library/Application Support/{namespace}")),
-        PathBuf::from(format!("/Library/Application Support/{namespace}/run")),
-    ];
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let _ = namespace;
+    let macos_protected_dirs = {
+        let data_dir = protected_dirs(PlatformKind::MacOs)?.data_dir;
+        [data_dir.clone(), data_dir.join("run")]
+    };
 
     Ok(BrandPaths {
         short_name,
@@ -103,6 +102,18 @@ pub(crate) fn brand_paths() -> Result<BrandPaths, String> {
         #[cfg(target_os = "macos")]
         macos_protected_dirs,
     })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn protected_dirs(platform: PlatformKind) -> Result<DataDirs, String> {
+    let names = grdr_schema::brand_data_dirs()
+        .ok_or_else(|| "GRDR-CLI-0001: brand manifest names no data directory".to_owned())?;
+    Ok(resolve_data_dirs(
+        Profile::Protected,
+        platform,
+        &DirEnv::default(),
+        &names,
+    ))
 }
 
 pub(crate) fn cli_limits() -> Result<EmbeddedLimits, String> {

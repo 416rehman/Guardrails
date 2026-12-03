@@ -11,8 +11,7 @@ use grdr_model::TrustedKeyInfo;
 use serde::{Deserialize, Serialize};
 
 use crate::UpdateError;
-
-const DEFAULT_MAX_DSSE_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
+use crate::updater_limits::updater_limits;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DsseLimits {
@@ -40,17 +39,18 @@ pub struct DsseTargetStatement {
     pub length: u64,
 }
 
-impl Default for DsseLimits {
-    fn default() -> Self {
-        Self {
-            max_payload_bytes: DEFAULT_MAX_DSSE_PAYLOAD_BYTES,
-        }
+impl DsseLimits {
+    /// The payload bound from `contracts/limits.toml` (`updater.dsse_max_payload_bytes`).
+    pub fn from_limits() -> Result<Self, UpdateError> {
+        Ok(Self {
+            max_payload_bytes: updater_limits()?.dsse_max_payload_bytes,
+        })
     }
 }
 
 impl DsseEnvelope {
     pub fn decode_payload(&self) -> Result<Vec<u8>, UpdateError> {
-        self.decode_payload_with_limits(&DsseLimits::default())
+        self.decode_payload_with_limits(&DsseLimits::from_limits()?)
     }
 
     pub fn decode_payload_with_limits(&self, limits: &DsseLimits) -> Result<Vec<u8>, UpdateError> {
@@ -114,7 +114,12 @@ pub fn verify_dsse_envelope(
     trusted_keys: &[TrustedKeyInfo],
     threshold: u32,
 ) -> Result<Vec<u8>, UpdateError> {
-    verify_dsse_envelope_with_limits(envelope, trusted_keys, threshold, &DsseLimits::default())
+    verify_dsse_envelope_with_limits(
+        envelope,
+        trusted_keys,
+        threshold,
+        &DsseLimits::from_limits()?,
+    )
 }
 
 pub fn verify_dsse_envelope_with_limits(
@@ -137,6 +142,7 @@ pub fn verify_dsse_envelope_with_limits(
     let pae = dsse_pae(&envelope.payload_type, &payload_bytes);
 
     let mut verified_key_ids = BTreeSet::new();
+    let mut verified_pubkeys: BTreeSet<[u8; 32]> = BTreeSet::new();
     for entry in &envelope.signatures {
         if verified_key_ids.contains(&entry.keyid) {
             continue;
@@ -144,12 +150,22 @@ pub fn verify_dsse_envelope_with_limits(
         let Some(key) = trusted_keys.iter().find(|k| k.key_id == entry.keyid) else {
             continue;
         };
+        let Ok(pk_raw) = B64.decode(key.public_key_b64.trim()) else {
+            continue;
+        };
+        let Ok(pk_arr) = <[u8; 32]>::try_from(pk_raw) else {
+            continue;
+        };
+        if verified_pubkeys.contains(&pk_arr) {
+            continue;
+        }
         if verify_bytes(&key.public_key_b64, DSSE_SIGNATURE_DOMAIN, &pae, &entry.sig).is_ok() {
             verified_key_ids.insert(entry.keyid.clone());
+            verified_pubkeys.insert(pk_arr);
         }
     }
 
-    let verified_count = u32::try_from(verified_key_ids.len()).unwrap_or(u32::MAX);
+    let verified_count = u32::try_from(verified_pubkeys.len()).unwrap_or(u32::MAX);
     if verified_count < threshold {
         return Err(UpdateError::InvalidSignature(format!(
             "DSSE verified {verified_count} unique signatures, required threshold {threshold}"
@@ -203,6 +219,30 @@ mod tests {
         };
         assert!(matches!(
             verify_dsse_envelope(&dup_env, &trusted, 2),
+            Err(UpdateError::InvalidSignature(_))
+        ));
+
+        let alias_trusted = vec![
+            k1.public_info(),
+            TrustedKeyInfo {
+                key_id: "alias-kid".into(),
+                public_key_b64: k1.public_key_b64(),
+                purposes: Vec::new(),
+            },
+        ];
+        let alias_env = DsseEnvelope {
+            payload_type: env.payload_type.clone(),
+            payload: env.payload.clone(),
+            signatures: vec![
+                env.signatures[0].clone(),
+                DsseSignature {
+                    keyid: "alias-kid".into(),
+                    sig: env.signatures[0].sig.clone(),
+                },
+            ],
+        };
+        assert!(matches!(
+            verify_dsse_envelope(&alias_env, &alias_trusted, 2),
             Err(UpdateError::InvalidSignature(_))
         ));
 

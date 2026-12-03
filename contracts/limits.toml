@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
 # Guardrails ADR Operational Limits, Budgets, and Retry Policies (ADR-0022, P15, docs/design/03, 11, 20, 21, 22, 32)
 schema = "grdr.limits.v1alpha1"
 
@@ -42,6 +44,11 @@ max_frame_bytes = 1048576
 connect_timeout_ms = 500
 read_timeout_ms = 1500
 command_hold_max_ms = 1000
+
+[endpoint.enrolment]
+record_max_bytes = 65536
+credential_file_max_bytes = 65536
+audit_scan_max_bytes = 16777216
 
 [endpoint.prompts]
 median_per_dev_day = 3
@@ -194,6 +201,19 @@ max_ca_chain_depth = 8
 max_s3_response_bytes = 65536
 max_cert_pem_bytes = 2097152
 max_drill_marker_bytes = 65536
+
+[server.federation]
+allowed_oidc_scopes = "broker:lease identity:read mcp:invoke openid profile"
+default_oidc_scopes = "broker:lease identity:read"
+ssf_events_requested = "https://schemas.openid.net/secevent/caep/event-type/session-revoked https://schemas.openid.net/secevent/caep/event-type/credential-change https://schemas.openid.net/secevent/caep/event-type/assurance-level-change https://schemas.openid.net/secevent/risc/event-type/account-disabled"
+max_snapshot_bytes = 33554432
+device_expires_secs = 600
+device_poll_interval_secs = 5
+max_device_codes = 4096
+max_ssf_events = 4096
+max_leases = 8192
+max_workload_issuers = 64
+jwks_cache_secs = 300
 
 [server.enrolment]
 default_rate_per_hour = 6000
@@ -349,6 +369,43 @@ min_calls = 20
 error_rate_bp = 500
 cooldown_ms = 60000
 max_outcomes = 4096
+
+[airgap]
+max_pack_files = 384
+max_asset_file_bytes = 16777216
+max_part_bytes = 67108864
+max_parts_count = 256
+max_reassembled_archive_bytes = 67108864
+max_archive_entries = 512
+max_parts_manifest_bytes = 2097152
+max_archive_entry_bytes = 33554432
+max_mirror_json_bytes = 16777216
+max_mirror_target_bytes = 134217728
+max_mirror_redirect_hops = 5
+mirror_http_timeout_s = 30
+max_ceremony_json_bytes = 16777216
+max_key_file_bytes = 4096
+max_state_json_bytes = 1048576
+max_installed_manifest_bytes = 256
+max_resume_json_bytes = 4194304
+max_root_metadata_bytes = 1048576
+max_artefact_bytes = 268435456
+max_meta_json_bytes = 8388608
+default_bundle_expires_days = 365
+default_root_expires_days = 365
+default_freshness_vouch_hours = 720
+max_freshness_vouch_hours = 720
+
+[updater]
+dsse_max_payload_bytes = 67108864
+self_hosted_min_delay_hours = 48
+self_hosted_jitter_hours = 24
+ddsketch_max_buckets = 512
+max_slot_journal_bytes = 4194304
+max_tuf_journal_bytes = 2097152
+max_cohort_journal_bytes = 1048576
+max_failed_config_history = 32
+max_compat_matrix_bytes = 1048576
 
 # Every outgoing delivery (SIEM exports, chat, paging, webhooks, mail). Organisations may
 # override the timeouts within min_timeout_ms..=max_timeout_ms and allow internal ranges.

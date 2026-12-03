@@ -6,11 +6,13 @@
 
 use grdr_crypto::sha256_hex;
 use grdr_proto::api::verdict::IngestBatchResponse;
+use grdr_wire::messages::{UplinkCommandFrame, UplinkEventFrame};
 
-use crate::auth::OutboundAuth;
+use crate::auth::{EphemeralTransportSigner, FleetTrustAnchor, OutboundAuth};
 use crate::error::UplinkError;
 use crate::lanes::{Lane, WatermarkAdvance};
 use crate::watermark::WatermarkTracker;
+use crate::worker_verify::degraded_event;
 
 pub(crate) fn decode_configure_auth_payload(raw: &[u8]) -> Result<OutboundAuth, UplinkError> {
     if raw.is_empty() || raw.len() > 16_384 {
@@ -21,6 +23,33 @@ pub(crate) fn decode_configure_auth_payload(raw: &[u8]) -> Result<OutboundAuth, 
     serde_json::from_slice::<OutboundAuth>(raw).map_err(|e| UplinkError::InvalidEndpoint {
         detail: format!("invalid configure_auth JSON payload: {e}"),
     })
+}
+
+pub(crate) fn configure_transport(
+    cmd: &UplinkCommandFrame,
+    device_id: &str,
+    anchor: Option<&FleetTrustAnchor>,
+    transport_signer: &mut Option<EphemeralTransportSigner>,
+    durable_through_seq: u64,
+) -> UplinkEventFrame {
+    let result = anchor
+        .ok_or_else(|| UplinkError::CertificateInvalid {
+            reason: "transport provisioning requires a pinned fleet anchor".into(),
+        })
+        .and_then(|anchor| {
+            EphemeralTransportSigner::from_ipc(&cmd.payload, device_id, &anchor.deployment_id)
+        });
+    match result {
+        Ok(signer) => {
+            *transport_signer = Some(signer);
+            UplinkEventFrame {
+                command_id: cmd.command_id.clone(),
+                ack_lane: "transport-configured".into(),
+                ..UplinkEventFrame::default()
+            }
+        }
+        Err(err) => degraded_event(&cmd.command_id, &cmd.lane, durable_through_seq, &err),
+    }
 }
 
 pub(crate) fn apply_connect_ingest_ack(
