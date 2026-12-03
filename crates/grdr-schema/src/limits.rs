@@ -41,11 +41,12 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
 }
 
 fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsError> {
-    let (m, d, l, i, p, ls, ms, ws, sb) = (
+    let (m, d, l, i, en, p, ls, ms, ws, sb) = (
         "endpoint.memory_mb",
         "endpoint.disk_mb",
         "endpoint.latency_ms",
         "endpoint.ipc",
+        "endpoint.enrolment",
         "endpoint.prompts",
         "endpoint.linux_sensor",
         "endpoint.macos_sensor",
@@ -93,6 +94,11 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             connect_timeout_ms: req_u64(sections, i, "connect_timeout_ms")?,
             read_timeout_ms: req_u64(sections, i, "read_timeout_ms")?,
             command_hold_max_ms: req_u64(sections, i, "command_hold_max_ms")?,
+        },
+        enrolment: EndpointEnrolmentLimits {
+            record_max_bytes: req_u64(sections, en, "record_max_bytes")?,
+            credential_file_max_bytes: req_u64(sections, en, "credential_file_max_bytes")?,
+            audit_scan_max_bytes: req_u64(sections, en, "audit_scan_max_bytes")?,
         },
         prompts: EndpointPromptLimits {
             median_per_dev_day: req_u32(sections, p, "median_per_dev_day")?,
@@ -422,6 +428,9 @@ mod tests {
         assert_eq!(cfg.endpoint.memory_mb.daemon, 40);
         assert_eq!(cfg.endpoint.latency_ms.watchdog_margin, 50);
         assert_eq!(cfg.endpoint.ipc.max_frame_bytes, 1_048_576);
+        assert_eq!(cfg.endpoint.enrolment.record_max_bytes, 65_536);
+        assert_eq!(cfg.endpoint.enrolment.credential_file_max_bytes, 65_536);
+        assert_eq!(cfg.endpoint.enrolment.audit_scan_max_bytes, 16_777_216);
         assert_eq!(cfg.packs.max_pack_bundle_mb, 32);
         assert_eq!(cfg.uplink.schedule.max_batch_bytes, 262_144);
         assert_eq!(cfg.retry.uplink_reconnect.max_attempts, 16);

@@ -57,6 +57,14 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "endpoint.enrolment",
+        &[
+            "record_max_bytes",
+            "credential_file_max_bytes",
+            "audit_scan_max_bytes",
+        ],
+    ),
+    (
         "endpoint.prompts",
         &[
             "median_per_dev_day",

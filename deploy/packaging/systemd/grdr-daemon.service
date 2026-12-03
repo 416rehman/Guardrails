@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
 [Unit]
 Description=Guardrails ADR Endpoint Daemon (Protected Profile)
 After=network-online.target grdr-decide.socket grdr-local.socket
@@ -14,7 +16,7 @@ ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=2s
 TimeoutStopSec=10s
-StateDirectory=guardrails
+StateDirectory=grdr
 StateDirectoryMode=0750
 RuntimeDirectory=guardrails
 RuntimeDirectoryMode=0755
@@ -32,7 +34,7 @@ ProtectControlGroups=true
 LockPersonality=true
 RestrictRealtime=true
 RestrictSUIDSGID=true
-ReadWritePaths=/var/lib/guardrails /run/guardrails
+ReadWritePaths=/var/lib/grdr /run/guardrails
 PrivateTmp=true
 LimitNOFILE=65536
 MemoryHigh=40M
