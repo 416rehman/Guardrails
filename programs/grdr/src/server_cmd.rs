@@ -2052,7 +2052,7 @@ mod tests {
         let checks = probe_certs_with_ssl_test(explicit_leaf, Some(&mixed_bundle), now_s);
         assert!(
             !checks.iter().any(|c| c.outcome == CheckOutcome::Fail),
-            "{checks:?}"
+            "mixed system CA bundle should pass preflight"
         );
         for (idx, reason) in [
             "Invalid Base64",
@@ -2071,7 +2071,7 @@ mod tests {
                     && c.detail
                         .contains(&format!("Skipped certificate #{idx} in SSL_CERT_FILE"))
                     && c.detail.contains(reason)),
-                "missing PF-09 warning for certificate #{idx}: {checks:?}"
+                "missing PF-09 warning for certificate #{idx}"
             );
         }
         assert!(build_tls_cfg_with_ssl_test(explicit_leaf, Some(&mixed_bundle)).is_ok());
@@ -2089,7 +2089,7 @@ mod tests {
             assert!(
                 checks.iter().any(|c| c.outcome == CheckOutcome::Fail
                     && c.detail.contains("no usable root CA certificates")),
-                "{checks:?}"
+                "system CA bundle without a usable root should fail preflight"
             );
             assert!(build_tls_cfg_with_ssl_test(explicit_root, Some(bundle)).is_err());
             assert!(build_s3_client_with_ssl_test(explicit_root, Some(bundle)).is_err());
@@ -2099,7 +2099,7 @@ mod tests {
         let checks = probe_certs_with_ssl_test(explicit_mixed, Some(&enterprise_ssl_bundle), now_s);
         assert!(
             checks.iter().any(|c| c.outcome == CheckOutcome::Fail),
-            "{checks:?}"
+            "explicit mixed certificate file should fail preflight"
         );
         assert!(build_tls_cfg_with_ssl_test(explicit_mixed, Some(&enterprise_ssl_bundle)).is_err());
         assert!(
