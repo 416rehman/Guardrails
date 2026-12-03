@@ -5,14 +5,13 @@ use std::collections::BTreeSet;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use grdr_crypto::{SigningKeypair, verify_bytes};
+pub use grdr_crypto::dsse_pae;
+use grdr_crypto::{DSSE_SIGNATURE_DOMAIN, SigningKeypair, verify_bytes};
 use grdr_model::TrustedKeyInfo;
 use serde::{Deserialize, Serialize};
 
 use crate::UpdateError;
 use crate::updater_limits::updater_limits;
-
-const DSSE_SIG_DOMAIN: &str = "dsse.v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DsseLimits {
@@ -79,20 +78,6 @@ impl DsseEnvelope {
     }
 }
 
-#[must_use]
-pub fn dsse_pae(payload_type: &str, payload: &[u8]) -> Vec<u8> {
-    let header = format!(
-        "DSSEv1 {} {} {} ",
-        payload_type.len(),
-        payload_type,
-        payload.len()
-    );
-    let mut out = Vec::with_capacity(header.len().saturating_add(payload.len()));
-    out.extend_from_slice(header.as_bytes());
-    out.extend_from_slice(payload);
-    out
-}
-
 pub fn sign_dsse_envelope(
     payload_type: &str,
     payload: &[u8],
@@ -111,7 +96,7 @@ pub fn sign_dsse_envelope(
     let pae = dsse_pae(payload_type, payload);
     let mut signatures = Vec::with_capacity(signers.len());
     for signer in signers {
-        let sig = signer.sign_bytes(DSSE_SIG_DOMAIN, &pae);
+        let sig = signer.sign_bytes(DSSE_SIGNATURE_DOMAIN, &pae);
         signatures.push(DsseSignature {
             keyid: signer.key_id().to_owned(),
             sig,
@@ -174,7 +159,7 @@ pub fn verify_dsse_envelope_with_limits(
         if verified_pubkeys.contains(&pk_arr) {
             continue;
         }
-        if verify_bytes(&key.public_key_b64, DSSE_SIG_DOMAIN, &pae, &entry.sig).is_ok() {
+        if verify_bytes(&key.public_key_b64, DSSE_SIGNATURE_DOMAIN, &pae, &entry.sig).is_ok() {
             verified_key_ids.insert(entry.keyid.clone());
             verified_pubkeys.insert(pk_arr);
         }

@@ -18,6 +18,7 @@ pub enum PostgresStatementId {
     GetFinding,
     ListFindings,
     UpsertPolicyPack,
+    DeletePolicyPack,
     GetPolicyPack,
     ListPolicyPacks,
     UpsertUser,
@@ -49,6 +50,7 @@ impl PostgresSqlRegistry {
         PostgresStatementId::GetFinding,
         PostgresStatementId::ListFindings,
         PostgresStatementId::UpsertPolicyPack,
+        PostgresStatementId::DeletePolicyPack,
         PostgresStatementId::GetPolicyPack,
         PostgresStatementId::ListPolicyPacks,
         PostgresStatementId::UpsertUser,
@@ -128,11 +130,22 @@ impl PostgresSqlRegistry {
                    channel = EXCLUDED.channel,
                    payload_json = EXCLUDED.payload_json"
             }
+            PostgresStatementId::DeletePolicyPack => {
+                "WITH removed AS (
+                   DELETE FROM policy_pack WHERE organisation_id = $1 AND pack_id = $2
+                     AND payload_json = $3::jsonb RETURNING pack_id
+                 ), removed_index AS (
+                   DELETE FROM entity_search_index WHERE organisation_id = $1 AND parent_key = $4
+                     AND EXISTS (SELECT 1 FROM removed)
+                 )
+                 SELECT 1 FROM removed"
+            }
             PostgresStatementId::GetPolicyPack => {
                 "SELECT payload_json::text FROM policy_pack WHERE pack_id = $1 AND organisation_id = ANY($2::text[]) LIMIT 1"
             }
             PostgresStatementId::ListPolicyPacks => {
-                "SELECT payload_json::text FROM policy_pack WHERE organisation_id = ANY($1::text[]) ORDER BY pack_id ASC"
+                "SELECT jsonb_build_object('row_id', pack_id, 'payload_json', payload_json::text)::text
+                 FROM policy_pack WHERE organisation_id = ANY($1::text[]) ORDER BY pack_id ASC"
             }
             PostgresStatementId::UpsertUser => {
                 "INSERT INTO user_profile (organisation_id, user_id, display_name, email, department, pseudonym_id, payload_json)

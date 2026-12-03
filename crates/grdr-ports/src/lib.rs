@@ -67,7 +67,8 @@ pub use jobs::{
 };
 pub use relational::{
     DeviceRepo, EntityKind, EntitySearchHit, FindingRepo, KvSnapshotRepo, MigrationRecord,
-    PolicyRepo, RelationalStorePort, SessionSummaryRepo, TenantUserRecord, UserRepo,
+    PolicyRepo, RelationalStorePort, SessionSummaryRepo, StoredPolicyPack, TenantUserRecord,
+    UserRepo,
 };
 pub use tenant::{
     CODE_BLOB_INVALID_PATH, CODE_TENANT_INVALID_ID, CODE_TENANT_SCOPE_MISMATCH,
