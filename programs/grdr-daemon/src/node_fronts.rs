@@ -344,7 +344,7 @@ mod tests {
         );
         assert_eq!(
             decide_fanotify_open(&present, OpenOwner::Session("s1".into()), |_| {
-                Ok(WireVerdict::Deny as i32)
+                Ok(WireVerdict::Block as i32)
             }),
             Some(false)
         );
