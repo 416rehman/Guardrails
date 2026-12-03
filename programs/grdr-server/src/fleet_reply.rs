@@ -12,18 +12,16 @@ use std::sync::Mutex;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use axum::response::Response;
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
-use grdr_crypto::{SHA256_DIGEST_LEN, SigningKeypair};
+use grdr_crypto::SigningKeypair;
 use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
 use grdr_proto::common::ErrorClass;
 use grdr_wire::WireError;
 use grdr_wire::checkin_reply::sign_checkin_reply;
 use grdr_wire::fleet_response::{
-    HEADER_CHECKIN_SIGNATURE, HEADER_CONTENT_DIGEST, HEADER_REQUEST_BINDING, HEADER_RESPONSE_CERT,
-    HEADER_SERVER_TIME, HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT, ResponseKeyCertificate,
-    is_valid_rfc9421_token, max_response_cert_lifetime_s, sign_response,
+    HEADER_CHECKIN_SIGNATURE, HEADER_CONTENT_DIGEST, HEADER_RESPONSE_CERT, HEADER_SERVER_TIME,
+    HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT, ResponseKeyCertificate, is_valid_rfc9421_token,
+    max_response_cert_lifetime_s, sign_response,
 };
 use grdr_wire::limits::embedded_limits;
 use jiff::Timestamp;
@@ -52,6 +50,7 @@ struct ResponseKeyLease {
 /// What a device sent to bind the reply to its request.
 pub(crate) enum RequestBinding {
     Bound(String),
+    #[cfg(test)]
     Unbound,
 }
 
@@ -118,6 +117,7 @@ impl FleetReplySigner {
                     server_time_unix_s: now_unix_s,
                 })
             }
+            #[cfg(test)]
             RequestBinding::Unbound => None,
         };
         Ok(ReplyProof {
@@ -227,33 +227,11 @@ pub(crate) fn load_or_create_deployment_id(dir: Option<&Path>) -> Result<String,
 }
 
 /// The binding a device asked for: a base64 SHA-256 digest of its request signature.
-pub(crate) fn request_binding(headers: &HeaderMap) -> RequestBinding {
-    headers
-        .get(HEADER_REQUEST_BINDING)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|v| {
-            STANDARD
-                .decode(v)
-                .is_ok_and(|raw| raw.len() == SHA256_DIGEST_LEN)
-        })
-        .map_or(RequestBinding::Unbound, |v| {
-            RequestBinding::Bound(v.to_owned())
-        })
-}
-
-/// Sign a successful check-in `reply`, and prove it against the request when `binding` is set.
-///
-/// A failure to sign never falls back to an unsigned reply: the device would refuse it anyway,
-/// and the operator needs the error.
 pub(crate) async fn sign_checkin_response(
     state: &AppState,
     binding: &RequestBinding,
     reply: Response,
 ) -> Response {
-    if !reply.status().is_success() {
-        return reply;
-    }
     let (mut parts, body) = reply.into_parts();
     let request_id = extract_request_id(&parts.headers);
     let signing_failed = |detail: String| {

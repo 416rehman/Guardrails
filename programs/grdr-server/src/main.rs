@@ -10,6 +10,9 @@ mod connect_error;
 mod connect_tests;
 mod demo;
 mod demo_devices;
+mod device_auth;
+#[cfg(test)]
+mod device_auth_tests;
 mod exports;
 #[deny(clippy::arithmetic_side_effects)]
 mod federation;
@@ -270,6 +273,12 @@ async fn main() -> ExitCode {
         step_up_public_keys: principals.step_up_public_keys,
     };
 
+    if let Some(token) = security.enroll_token.as_deref()
+        && let Err(err) = state.register_bootstrap_deployment_key(token)
+    {
+        error!(code = %err.code, "Failed to register the server enrollment key");
+        return ExitCode::FAILURE;
+    }
     let console_router = routes::build_console_router_with_security(
         state.clone(),
         args.web_dir.clone(),

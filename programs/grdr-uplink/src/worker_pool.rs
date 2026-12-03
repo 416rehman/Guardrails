@@ -140,6 +140,24 @@ impl WorkerHttpPool {
         req_headers: &Rfc9421RequestHeaders,
         outbound_auth: &OutboundAuth,
     ) -> Result<(HeaderMap, Vec<u8>), UplinkError> {
+        let (status, headers, body) =
+            self.post_bounded_json_response(client, url, body, req_headers, outbound_auth)?;
+        if !status.is_success() {
+            return Err(UplinkError::Transport {
+                detail: format!("fleet endpoint returned HTTP {}", status.as_u16()),
+            });
+        }
+        Ok((headers, body))
+    }
+
+    pub(crate) fn post_bounded_json_response(
+        &self,
+        client: &reqwest::Client,
+        url: &str,
+        body: &[u8],
+        req_headers: &Rfc9421RequestHeaders,
+        outbound_auth: &OutboundAuth,
+    ) -> Result<(reqwest::StatusCode, HeaderMap, Vec<u8>), UplinkError> {
         let max_bytes =
             embedded_limits().map_or(DEFAULT_MAX_HTTP_BODY_BYTES, |l| l.max_frame_bytes);
         if tokio::runtime::Handle::try_current().is_ok() {
@@ -187,7 +205,7 @@ pub(crate) async fn execute_bounded_post(
     req_headers: &Rfc9421RequestHeaders,
     outbound_auth: &OutboundAuth,
     max_bytes: usize,
-) -> Result<(HeaderMap, Vec<u8>), UplinkError> {
+) -> Result<(reqwest::StatusCode, HeaderMap, Vec<u8>), UplinkError> {
     let mut req = client
         .post(url)
         .header("content-type", "application/json")
@@ -237,12 +255,7 @@ pub(crate) async fn execute_bounded_post(
     }
 
     let buf = read_bounded_chunks(&mut resp, max_bytes).await?;
-    if !status.is_success() {
-        return Err(UplinkError::Transport {
-            detail: format!("fleet endpoint returned HTTP {}", status.as_u16()),
-        });
-    }
-    Ok((headers, buf))
+    Ok((status, headers, buf))
 }
 
 async fn read_bounded_chunks(

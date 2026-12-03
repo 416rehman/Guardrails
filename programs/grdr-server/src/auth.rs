@@ -8,6 +8,7 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::Response;
 use grdr_crypto::{AeadKey, sha256_hex};
+use grdr_wire::device_request::ENROL_TOKEN_HEADER;
 use tower_http::cors::CorsLayer;
 
 use crate::connect_codec::extract_request_id;
@@ -19,12 +20,13 @@ use crate::auth_principals::{
 };
 
 pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
-const ENROLL_HEADER: &str = "x-guardrails-enroll-token";
+pub(crate) const DEVICE_TENANT: &str = "org-default";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthPlane {
     Console,
     Operator,
+    Device,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -170,7 +172,7 @@ fn build_cors_from_origins(configured: &[String], defaults: &[HeaderValue]) -> C
             header::AUTHORIZATION,
             header::CONTENT_TYPE,
             header::IF_NONE_MATCH,
-            header::HeaderName::from_static(ENROLL_HEADER),
+            header::HeaderName::from_static(ENROL_TOKEN_HEADER),
             header::HeaderName::from_static("connect-protocol-version"),
             header::HeaderName::from_static("connect-timeout-ms"),
             header::HeaderName::from_static("grdr-request-id"),
@@ -285,88 +287,17 @@ pub async fn require_dedicated_operator_auth(
     )
 }
 
-pub async fn require_device_or_console_auth(
-    State(auth_state): State<AuthLayerState>,
-    mut request: Request,
-    next: Next,
-) -> Response {
-    let security = &auth_state.security;
-    let is_checkin =
-        request.uri().path() == "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin";
-    let enroll_token = security.enroll_token.as_deref();
-
-    if let Some(expected) = enroll_token
-        && matches_enroll_or_bearer(request.headers(), expected)
-    {
-        let scopes = if is_checkin {
-            vec!["device:checkin".into(), "ingest:write".into()]
-        } else {
-            vec!["ingest:write".into()]
-        };
-        request.extensions_mut().insert(AuthContext {
-            principal_id: "device-enroller".into(),
-            tenant_id: "org-default".into(),
-            plane: AuthPlane::Console,
-            scopes,
-            confirmation: ConfirmAssertion::None,
-        });
-        return next.run(request).await;
-    }
-
-    if let Some(token) = bearer_token(request.headers()) {
-        if security
-            .operator_token
-            .as_deref()
-            .is_some_and(|op| constant_time_eq(token, op))
-        {
-            let req_id = extract_request_id(request.headers());
-            return unauthorized_response(
-                &req_id,
-                "Operator plane credentials are isolated and rejected on Console origin (D-70).",
-                "Authenticate with an enrollment or console bearer token instead.",
-            );
-        }
-        if let Some(ctx) = resolve_console_principal(security, token, request.headers()) {
-            request.extensions_mut().insert(ctx);
-            return next.run(request).await;
-        }
-    }
-
-    let (message, next_step) = if is_checkin {
-        (
-            "Device enrollment token required.",
-            "Provide X-Guardrails-Enroll-Token or Authorization: Bearer matching --enroll-token.",
-        )
-    } else {
-        (
-            "Telemetry ingest token required.",
-            "Provide an enrollment or console bearer token.",
-        )
-    };
-    let req_id = extract_request_id(request.headers());
-    unauthorized_response(&req_id, message, next_step)
-}
-
 fn unauthorized_response(request_id: &str, message: &str, next_step: &str) -> Response {
     let err = ApiError::unauthenticated(message, next_step);
     encode_connect_error(WireEncoding::Json, request_id, &err)
 }
 
-fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     value
         .strip_prefix("Bearer ")
         .or_else(|| value.strip_prefix("bearer "))
         .map(str::trim)
-}
-
-fn matches_enroll_or_bearer(headers: &HeaderMap, expected: &str) -> bool {
-    if let Some(raw) = headers.get(ENROLL_HEADER).and_then(|v| v.to_str().ok())
-        && constant_time_eq(raw.trim(), expected)
-    {
-        return true;
-    }
-    bearer_token(headers).is_some_and(|token| constant_time_eq(token, expected))
 }
 
 fn extract_query_param(query: &str, key: &str) -> Option<String> {

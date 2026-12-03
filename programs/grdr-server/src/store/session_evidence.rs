@@ -34,12 +34,11 @@ pub(super) fn resolve_stored_provenance(data: &mut StoreData) {
     }
 }
 
-pub(super) fn resolve_batch_provenance(data: &mut StoreData, batch: &mut BatchEventsInput) {
-    let key = data
-        .devices
-        .iter()
-        .find(|device| device.id == batch.device_id)
-        .and_then(|device| device.public_key.as_ref());
+pub(super) fn resolve_batch_provenance(
+    data: &mut StoreData,
+    batch: &mut BatchEventsInput,
+    key: &TrustedKeyInfo,
+) {
     let mut receipts = ReceiptsByAttempt::new();
     for receipt in &batch.receipts {
         if receipt.device_id == batch.device_id {
@@ -54,7 +53,7 @@ pub(super) fn resolve_batch_provenance(data: &mut StoreData, batch: &mut BatchEv
     let mut updated = Vec::new();
     for attempt in &mut data.attempts {
         existing_ids.insert(attempt.id.clone());
-        if let Some(source) = verified_source(attempt, &receipts, key)
+        if let Some(source) = verified_source(attempt, &receipts, Some(key))
             && source != attempt.provenance
         {
             attempt.provenance = source;
@@ -79,7 +78,7 @@ pub(super) fn resolve_batch_provenance(data: &mut StoreData, batch: &mut BatchEv
         }
     }
     for attempt in &mut batch.attempts {
-        attempt.provenance = resolve_source(attempt, &receipts, key);
+        attempt.provenance = resolve_source(attempt, &receipts, Some(key));
     }
     data.attempts.extend(batch.attempts.iter().cloned());
     batch.attempts.extend(updated);

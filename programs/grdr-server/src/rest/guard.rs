@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::sync::Arc;
+
 use axum::Json;
 use axum::extract::{Extension, State};
 use axum::http::StatusCode;
@@ -16,6 +18,8 @@ use grdr_proto::serde_proto::ProtoEnumCodec;
 use serde_json::{Value, json};
 
 use crate::auth::AuthContext;
+use crate::device_auth::{EndpointRequest, audit_denial};
+use crate::fleet_reply::{RequestBinding, sign_checkin_response};
 use crate::store::AppState;
 
 use super::super::gitops::api_error_json_response;
@@ -103,12 +107,15 @@ pub async fn post_guard(
 
 pub async fn post_ingest(
     State(state): State<AppState>,
-    Extension(auth): Extension<AuthContext>,
+    Extension(endpoint): Extension<Arc<EndpointRequest>>,
     Json(req): Json<IngestBatchRequest>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("ingest:write")) {
-        return api_error_json_response(&err);
-    }
+    let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
+    let reply = ingest(&state, &endpoint, req).await;
+    sign_checkin_response(&state, &binding, reply).await
+}
+
+async fn ingest(state: &AppState, endpoint: &EndpointRequest, req: IngestBatchRequest) -> Response {
     let max_events = state.limits.server.rest.max_batch_events;
     if req.attempts.len().saturating_add(req.receipts.len()) > max_events {
         return (
@@ -155,14 +162,17 @@ pub async fn post_ingest(
             }
         }
     }
-    match state
-        .ingest_batch(BatchEventsInput {
-            device_id: req.device_id,
-            attempts,
-            receipts,
-        })
-        .await
-    {
+    let result = state
+        .ingest_batch(
+            endpoint,
+            BatchEventsInput {
+                device_id: req.device_id,
+                attempts,
+                receipts,
+            },
+        )
+        .await;
+    match audit_denial(state, "device.ingest_denied", endpoint, result).await {
         Ok(res) => {
             state.bump_revision(CollectionKind::Sessions);
             state.bump_revision(CollectionKind::Approvals);
@@ -178,7 +188,7 @@ pub async fn post_ingest(
             )
                 .into_response()
         }
-        Err(err) => api_error_json_response(&err.into()),
+        Err(err) => api_error_json_response(&err),
     }
 }
 

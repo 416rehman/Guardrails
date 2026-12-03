@@ -4,83 +4,24 @@
 use jiff::Timestamp;
 
 use grdr_model::{
-    CodedError, DeploymentKey, DeploymentKeyStatus, InstallerSpec, IntegrationCategory,
-    IntegrationEntry, IntegrationHealthState, MdmFormat, MdmRenderRequest, MdmRenderResponse,
+    CodedError, DeploymentKey, InstallerSpec, IntegrationCategory, IntegrationEntry,
+    IntegrationHealthState, MdmFormat, MdmRenderRequest, MdmRenderResponse,
     OTLP_DEFAULT_BIND_ADDRESS, OTLP_DEFAULT_GRPC_PORT, OTLP_DEFAULT_HTTP_PORT, OtlpFanoutConfig,
     ReadinessCheck,
 };
 
 pub(crate) const CODE_CONNECT_INVALID: &str = "GRDR-CONNECT-0001";
 pub(crate) const DEMO_ORIGIN: &str = "https://guardrails.internal:8443";
-const SECONDS_PER_DAY: i64 = 86_400;
 
 pub(crate) struct DemoConnectState {
-    pub deployment_keys: Vec<DeploymentKey>,
     pub integrations: Vec<IntegrationEntry>,
     pub otlp_config: OtlpFanoutConfig,
 }
 
 pub(crate) fn demo_connect_state(now: Timestamp) -> DemoConnectState {
-    let created = Timestamp::from_second(now.as_second().saturating_sub(14 * SECONDS_PER_DAY))
-        .unwrap_or(now)
-        .to_string();
-    let expires_pilot =
-        Timestamp::from_second(now.as_second().saturating_add(16 * SECONDS_PER_DAY))
-            .unwrap_or(now)
-            .to_string();
-    let expires_fleet =
-        Timestamp::from_second(now.as_second().saturating_add(45 * SECONDS_PER_DAY))
-            .unwrap_or(now)
-            .to_string();
-    let expires_legacy =
-        Timestamp::from_second(now.as_second().saturating_add(5 * SECONDS_PER_DAY))
-            .unwrap_or(now)
-            .to_string();
     let recent_sync = Timestamp::from_second(now.as_second().saturating_sub(420))
         .unwrap_or(now)
         .to_string();
-
-    let deployment_keys = vec![
-        DeploymentKey {
-            id: "key-pilot-wave-1".into(),
-            label: "Pilot Wave 1".into(),
-            token_preview: "grdr_wk_pilot_9f1a".into(),
-            install_profile: "standard".into(),
-            wave: "wave-1-pilot".into(),
-            max_uses: 50,
-            used_count: 14,
-            status: DeploymentKeyStatus::Active,
-            created_at: created.clone(),
-            expires_at: expires_pilot,
-            created_by: "maya.chen@acme.dev".into(),
-        },
-        DeploymentKey {
-            id: "key-eng-mac-fleet".into(),
-            label: "Engineering Mac Fleet".into(),
-            token_preview: "grdr_wk_mac_48c2".into(),
-            install_profile: "enforced".into(),
-            wave: "wave-2-eng".into(),
-            max_uses: 50,
-            used_count: 48,
-            status: DeploymentKeyStatus::Active,
-            created_at: created.clone(),
-            expires_at: expires_fleet,
-            created_by: "priya.nair@acme.dev".into(),
-        },
-        DeploymentKey {
-            id: "key-legacy-contractor".into(),
-            label: "Legacy Contractor Key".into(),
-            token_preview: "grdr_wk_old_03b7".into(),
-            install_profile: "watch".into(),
-            wave: "wave-0-trial".into(),
-            max_uses: 25,
-            used_count: 21,
-            status: DeploymentKeyStatus::Revoked,
-            created_at: created,
-            expires_at: expires_legacy,
-            created_by: "secops@acme.dev".into(),
-        },
-    ];
 
     let integrations = vec![
         IntegrationEntry {
@@ -211,7 +152,6 @@ pub(crate) fn demo_connect_state(now: Timestamp) -> DemoConnectState {
     };
 
     DemoConnectState {
-        deployment_keys,
         integrations,
         otlp_config,
     }

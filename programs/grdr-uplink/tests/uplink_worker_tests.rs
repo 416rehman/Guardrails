@@ -866,6 +866,17 @@ fn run_daemon_schema_and_live_dialer_test() -> Result<(), Box<dyn Error>> {
         deployment_id: "dep-live-1".to_string(),
         fleet_public_keys: keys,
     };
+    let device_key = SigningKeypair::generate()?;
+    let transport_key = SigningKeypair::generate()?;
+    let cert = TransportKeyCertificate::issue(
+        &device_key,
+        "dev-live-1",
+        &anchor.deployment_id,
+        &transport_key,
+        clock.now_wall()?.as_second(),
+        3_600,
+    )?;
+    let signer = EphemeralTransportSigner::new(transport_key, cert)?;
 
     // Spin up a bounded loopback listener that immediately accepts and closes TCP without TLS,
     // forcing `Dialer` + `reqwest::Client` to execute an actual outbound HTTPS dial in `Isolated` mode.
@@ -889,6 +900,7 @@ fn run_daemon_schema_and_live_dialer_test() -> Result<(), Box<dyn Error>> {
                 allow_list: vec![AllowEntry::parse("127.0.0.1/32")?],
             },
             pinned_anchor: Some(anchor.clone()),
+            transport_signer: Some(signer),
             ..UplinkWorkerConfig::default()
         },
         &clock,

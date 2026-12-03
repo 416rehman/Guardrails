@@ -32,6 +32,7 @@ mod supervisor;
 mod types;
 mod uplink;
 mod uplink_config;
+mod uplink_transport;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -209,7 +210,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         .state_dir
         .clone()
         .unwrap_or_else(|| data_dir.join("state"));
-    let state = DaemonState::initialize(data_dir.clone(), state_dir.clone(), install_profile)
+    let mut state = DaemonState::initialize(data_dir.clone(), state_dir.clone(), install_profile)
         .map_err(DaemonError::InitFailed)?;
     report_scm_state(ScmState::StartPending, 0)
         .map_err(|err| DaemonError::InitFailed(err.to_string()))?;
@@ -222,6 +223,9 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         &cli_pinned_keys,
     )
     .map_err(DaemonError::InitFailed)?;
+    state
+        .fleet_deployment
+        .clone_from(&uplink_settings.deployment_id);
     pinned_keys::pin_at_start(
         &state,
         &cli_pinned_keys,

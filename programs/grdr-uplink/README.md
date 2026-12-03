@@ -25,6 +25,10 @@ cargo run -p grdr-uplink -- herd-sim --devices 1000000 --cells 100 --duration-se
 - Signs requests with HTTP message signatures (RFC 9421), spreads reconnect times with jitter and back-off, and keeps separate lanes for different kinds of traffic.
 - Uses an allow-list and pinned server keys.
 
+## Managed endpoint setup
+
+Place the server origin, deployment ID, and enrollment secret in the daemon's private `uplink-config.json` as `server_url`, `deployment_id`, and `enroll_token`. Provision the fleet public key as a daemon pin for the fleet key purposes. The daemon starts the uplink and gives it a short-lived transport key over the inherited channel. The uplink sends the enrollment secret only when the pinned fleet confirms the device needs enrollment. Later reports use the device credential.
+
 ## Related
 
 - [`grdr-daemon`](../grdr-daemon/): hands it data and starts it.

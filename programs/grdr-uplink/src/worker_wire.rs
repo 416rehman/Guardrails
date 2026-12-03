@@ -4,16 +4,13 @@
 
 //! Request building and response-header helpers shared by the live check-in and flush paths.
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
-use grdr_crypto::sha256_digest;
 use grdr_model::proto_conv::{attempt_to_proto, receipt_to_proto};
 use grdr_model::{ActionAttempt, DecisionReceipt, TrustedKeyInfo};
 use grdr_proto::api::verdict::IngestBatchRequest;
 use grdr_proto::common as pb;
 use grdr_wire::fleet_response::{
     HEADER_CHECKIN_SIGNATURE, HEADER_CONTENT_DIGEST, HEADER_RESPONSE_CERT, HEADER_SERVER_TIME,
-    HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT, compute_rfc9530_sha256_digest,
+    HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT,
 };
 use grdr_wire::generate_nonce;
 use reqwest::header::HeaderMap;
@@ -69,7 +66,6 @@ pub(crate) fn build_bound_request_headers(
     provided: Option<&Rfc9421RequestHeaders>,
     signer: Option<&EphemeralTransportSigner>,
     kind: RequestKind,
-    device_id: &str,
     target_url: &str,
     body: &[u8],
     created_unix_s: i64,
@@ -77,26 +73,13 @@ pub(crate) fn build_bound_request_headers(
     if let Some(h) = provided {
         return Ok(h.clone());
     }
+    let signer = signer.ok_or_else(|| UplinkError::SignatureCreationFailed {
+        detail: "live fleet requests require a device transport credential".to_owned(),
+    })?;
     let nonce = generate_nonce().map_err(|e| UplinkError::SignatureCreationFailed {
         detail: e.to_string(),
     })?;
-    if let Some(s) = signer {
-        return s.sign_request("POST", target_url, body, kind, created_unix_s, Some(&nonce));
-    }
-    let content_digest = compute_rfc9530_sha256_digest(body);
-    let binding_input = format!("{device_id}:{nonce}:{content_digest}");
-    let request_sig_digest_b64 = STANDARD.encode(sha256_digest(binding_input.as_bytes()));
-    Ok(Rfc9421RequestHeaders {
-        content_digest,
-        signature_input: format!(
-            "sig1=(\"@method\" \"@target-uri\" \"content-digest\" \"grdr-device\");created={created_unix_s};nonce=\"{nonce}\""
-        ),
-        signature: String::new(),
-        grdr_device: device_id.to_string(),
-        grdr_cert_b64: String::new(),
-        request_sig_digest_b64,
-        created_unix_s,
-    })
+    signer.sign_request("POST", target_url, body, kind, created_unix_s, Some(&nonce))
 }
 
 /// The RFC 9421 response proof headers of a fleet reply.

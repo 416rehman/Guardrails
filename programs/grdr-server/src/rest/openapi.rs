@@ -79,6 +79,9 @@ fn operation_object(endpoint: &EndpointSpec, page: PageBounds) -> Value {
             json!(format!("{:?}", endpoint.plane).to_lowercase()),
         );
     }
+    if endpoint.plane == EndpointPlane::Device {
+        op.insert("security".into(), json!([{ "deviceSignature": [] }]));
+    }
     if !endpoint.terraform.is_empty()
         && let Ok(value) = serde_json::to_value(&endpoint.terraform)
     {
@@ -168,6 +171,12 @@ pub fn build_openapi_document(page: PageBounds) -> Result<Value, &'static Endpoi
                     "type": "http",
                     "scheme": "bearer",
                     "bearerFormat": "JWT"
+                },
+                "deviceSignature": {
+                    "type": "apiKey",
+                    "in": "header",
+                    "name": "Signature",
+                    "description": "RFC 9421 device signature with Signature-Input, Content-Digest, Grdr-Device and Grdr-Cert."
                 }
             },
             "schemas": {

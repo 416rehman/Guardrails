@@ -5,6 +5,7 @@ mod adapters;
 mod browser;
 mod connect;
 mod connect_mdm;
+pub(crate) mod device_credentials;
 pub(crate) mod kv;
 mod overview;
 mod persistence;
@@ -109,8 +110,8 @@ use grdr_crypto::{AeadKey, SigningKeypair, load_or_create_keypair};
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{
     ActionAttempt, ApprovalRequest, AuditEntry, BrowserAppPolicy, CodedError, DecisionReceipt,
-    DeploymentKey, Device, Finding, Grant, IntegrationEntry, KillSwitchState, LiveEvent,
-    OrgPrivacyConfig, OtlpFanoutConfig, PolicyPack, SigningKeypairExt as _, StorageMode, Verdict,
+    Device, Finding, Grant, IntegrationEntry, KillSwitchState, LiveEvent, OrgPrivacyConfig,
+    OtlpFanoutConfig, PolicyPack, SigningKeypairExt as _, StorageMode, Verdict,
 };
 use grdr_ports::{ErasureReceipt, ProfileKind};
 #[cfg(test)]
@@ -140,8 +141,6 @@ pub struct StoreData {
     pub user_directory: Vec<users::DirectoryUserRecord>,
     #[serde(default)]
     pub privacy: OrgPrivacyConfig,
-    #[serde(default)]
-    pub deployment_keys: Vec<DeploymentKey>,
     #[serde(default)]
     pub integrations: Vec<IntegrationEntry>,
     #[serde(default)]
@@ -302,7 +301,6 @@ impl Default for StoreData {
             packs: vec![policy::essentials_pack()],
             user_directory: Vec::new(),
             privacy: OrgPrivacyConfig::default(),
-            deployment_keys: Vec::new(),
             integrations: Vec::new(),
             otlp_config: OtlpFanoutConfig::default(),
             browser_policies: Vec::new(),
@@ -415,9 +413,8 @@ impl AppState {
             data.findings = seed.findings;
             data.audit = seed.audit;
         }
-        if demo_seed && data.deployment_keys.is_empty() && data.integrations.is_empty() {
+        if demo_seed && data.integrations.is_empty() {
             let demo_connect = connect_mdm::demo_connect_state(now);
-            data.deployment_keys = demo_connect.deployment_keys;
             data.integrations = demo_connect.integrations;
             data.otlp_config = demo_connect.otlp_config;
         }

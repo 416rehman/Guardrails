@@ -45,6 +45,7 @@ pub struct DaemonState {
     pub engine: Arc<Mutex<ChildSlot>>,
     pub uplink_child: Arc<Mutex<ChildSlot>>,
     pub updater_child: Arc<Mutex<ChildSlot>>,
+    pub(crate) fleet_deployment: Option<String>,
     pub ipc_drops: Arc<AtomicU64>,
 }
 
@@ -186,6 +187,7 @@ impl DaemonState {
             engine: Arc::new(Mutex::new(ChildSlot::empty())),
             uplink_child: Arc::new(Mutex::new(ChildSlot::empty())),
             updater_child: Arc::new(Mutex::new(ChildSlot::empty())),
+            fleet_deployment: None,
             ipc_drops: Arc::new(AtomicU64::new(0)),
         })
     }

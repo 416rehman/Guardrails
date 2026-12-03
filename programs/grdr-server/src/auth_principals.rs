@@ -47,7 +47,7 @@ pub(crate) fn resolve_console_principal(
     {
         return Some(AuthContext {
             principal_id: "console-admin".into(),
-            tenant_id: "org-default".into(),
+            tenant_id: crate::auth::DEVICE_TENANT.into(),
             plane: AuthPlane::Console,
             scopes: vec!["*".into()],
             confirmation: hdr_confirm,

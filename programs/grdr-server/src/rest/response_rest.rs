@@ -20,6 +20,7 @@ use grdr_proto::api::response::{DecideApprovalRequest, UpdateFindingRequest};
 use grdr_proto::common::CollectionKind;
 
 use crate::auth::AuthContext;
+use crate::device_auth::require_tenant_console;
 use crate::store::AppState;
 
 use super::super::gitops::{GitopsStore, api_error_json_response};
@@ -186,17 +187,16 @@ pub async fn list_deployment_keys(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> Response {
+    if let Err(err) = require_tenant_console(&auth) {
+        return api_error_json_response(&err.into());
+    }
     if let Err(err) = authorize_rest(&auth, RestPolicy::read("keys:read")) {
         return api_error_json_response(&err);
     }
-    let keys: Vec<_> = state
-        .inner
-        .read()
-        .await
-        .deployment_keys
-        .iter()
-        .map(deployment_key_to_proto)
-        .collect();
+    let keys = match state.deployment_keys() {
+        Ok(keys) => keys.iter().map(deployment_key_to_proto).collect::<Vec<_>>(),
+        Err(err) => return api_error_json_response(&err.into()),
+    };
     let tag = source_etag(&state, &auth, EtagSource::Keys);
     with_tag(Json(json!({ "keys": keys })).into_response(), &tag)
 }
@@ -206,17 +206,19 @@ pub async fn get_deployment_key(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Response {
+    if let Err(err) = require_tenant_console(&auth) {
+        return api_error_json_response(&err.into());
+    }
     if let Err(err) = authorize_rest(&auth, RestPolicy::read("keys:read")) {
         return api_error_json_response(&err);
     }
-    let found = state
-        .inner
-        .read()
-        .await
-        .deployment_keys
-        .iter()
-        .find(|k| k.id == id)
-        .map(deployment_key_to_proto);
+    let found = match state.deployment_keys() {
+        Ok(keys) => keys
+            .iter()
+            .find(|k| k.id == id)
+            .map(deployment_key_to_proto),
+        Err(err) => return api_error_json_response(&err.into()),
+    };
     let Some(key) = found else {
         return (
             StatusCode::NOT_FOUND,
@@ -233,6 +235,9 @@ pub async fn create_deployment_key(
     Extension(auth): Extension<AuthContext>,
     Json(req): Json<CreateDeploymentKeyRequest>,
 ) -> Response {
+    if let Err(err) = require_tenant_console(&auth) {
+        return api_error_json_response(&err.into());
+    }
     if let Err(err) = authorize_rest(
         &auth,
         RestPolicy::human_write("keys:write", AssuranceRule::Confirmed),
@@ -266,6 +271,9 @@ pub async fn delete_deployment_key(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Response {
+    if let Err(err) = require_tenant_console(&auth) {
+        return api_error_json_response(&err.into());
+    }
     if let Err(err) = authorize_rest(
         &auth,
         RestPolicy::human_write("keys:write", AssuranceRule::Confirmed),

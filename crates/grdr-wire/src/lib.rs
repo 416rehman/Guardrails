@@ -5,6 +5,8 @@
 #[cfg(feature = "json-envelope")]
 pub mod checkin_reply;
 pub mod codes;
+#[cfg(feature = "json-envelope")]
+pub mod device_request;
 pub mod dialer;
 mod dialer_net;
 pub mod endpoint;

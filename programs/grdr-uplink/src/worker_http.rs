@@ -9,7 +9,11 @@ use std::net::IpAddr;
 
 use grdr_wire::WireError;
 use grdr_wire::checkin_reply::verify_checkin_reply;
+use grdr_wire::device_request::{
+    CHECKIN_PATH, DEVICE_NOT_ENROLLED, ENROL_DEVICE_PATH, INGEST_PATH,
+};
 use grdr_wire::messages::UplinkCommandFrame;
+use serde_json::Value;
 
 use crate::auth::{
     EphemeralTransportSigner, FleetTrustAnchor, OutboundAuth, RequestKind, ResponseVerifier,
@@ -18,15 +22,14 @@ use crate::auth::{
 use crate::dialer::{DialPurpose, NetworkMode};
 use crate::error::UplinkError;
 use crate::lanes::{Lane, PackedPushBatch, WatermarkAdvance};
+use crate::rfc9421::Rfc9421RequestHeaders;
 use crate::tls_pin::TlsPinPolicy;
 use crate::watermark::WatermarkTracker;
-use crate::worker_connect::{
-    apply_connect_ingest_ack, has_rfc9421_response_headers, validate_connect_checkin_response,
-};
+use crate::worker_connect::apply_connect_ingest_ack;
 use crate::worker_pool::WorkerHttpPool;
 use crate::worker_verify::{
-    CheckInDirective, SignedFlushAck, check_and_record_replay, prevalidate_checkin_directive,
-    verify_egress_and_directive, verify_flush_ack_and_advance,
+    CheckInDirective, check_and_record_replay, prevalidate_checkin_directive,
+    verify_egress_and_directive,
 };
 use crate::worker_wire::{
     anchor_to_trusted_keys, append_rpc_path, build_bound_request_headers,
@@ -216,19 +219,15 @@ pub(crate) fn execute_live_checkin(
         network_mode,
         tls_pins,
         pinned_anchor,
-        signer,
-        outbound_auth,
-        device_id: expected_device_id,
         now_wall_s,
         now_mono_ms,
+        ..
     } = env;
-    let has_anchor = pinned_anchor.is_some() && verifier.is_some();
-    if !has_anchor && !outbound_auth.has_credentials() && signer.is_none() {
+    let (Some(anchor), Some(verifier)) = (pinned_anchor, verifier) else {
         return Err(UplinkError::AckUnverified {
-            reason: "refusing live check_in without pinned fleet trust anchor or credentials"
-                .to_string(),
+            reason: "live check_in requires a pinned fleet trust anchor".to_owned(),
         });
-    }
+    };
     if directive.server_url.trim().is_empty() {
         return Err(UplinkError::InvalidEndpoint {
             detail: "check_in server_url must not be empty".to_string(),
@@ -242,39 +241,76 @@ pub(crate) fn execute_live_checkin(
         tls_pins,
         now_mono_ms,
     )?;
-    let target_url = append_rpc_path(
-        &directive.server_url,
-        "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
-    );
-    let req_headers = build_bound_request_headers(
-        directive.request_headers.as_ref(),
-        signer,
-        RequestKind::CheckIn,
-        expected_device_id,
-        &target_url,
-        &directive.request_json,
-        now_wall_s,
-    )?;
-
-    let (headers, body) = pool.post_bounded_json(
-        &client,
-        &target_url,
-        &directive.request_json,
-        &req_headers,
-        outbound_auth,
-    )?;
-    let has_signed = has_rfc9421_response_headers(&headers);
+    let (headers, body, req_headers) = post_checkin(pool, &client, env, directive, verifier)?;
     let checkin_sig_b64 = extract_checkin_sig_b64(&headers, &body);
-    if pinned_anchor.is_some() || verifier.is_some() || has_signed || !checkin_sig_b64.is_empty() {
-        let (Some(anchor), Some(verifier)) = (pinned_anchor, verifier) else {
-            return Err(UplinkError::AckUnverified {
-                reason: "refusing signed check_in verification without pinned fleet trust anchor"
-                    .to_string(),
-            });
-        };
+    let proof = extract_signed_response_headers(&headers)?;
+    verifier.verify_response(
+        &req_headers,
+        &SignedResponse {
+            content_digest: &proof.content_digest,
+            signature_input: &proof.signature_input,
+            signature: &proof.signature,
+            response_cert: proof.response_cert.as_ref(),
+            server_time_unix_s: proof.server_time_unix_s,
+            body: &body,
+        },
+        now_wall_s,
+        now_mono_ms,
+    )?;
+    check_and_record_replay(seen_digests, &req_headers.request_sig_digest_b64)?;
+    if checkin_sig_b64.is_empty() {
+        return Err(UplinkError::AckUnverified {
+            reason: "live check_in response missing Ed25519 check-in signature".to_string(),
+        });
+    }
+    let cert = proof
+        .response_cert
+        .as_ref()
+        .ok_or_else(missing_response_cert)?;
+    let trusted = anchor_to_trusted_keys(anchor);
+    verify_checkin_reply(&trusted, &body, &checkin_sig_b64, cert).map_err(checkin_unverified)?;
+    Ok(LiveCheckInReply {
+        server_url: directive.server_url.clone(),
+        body,
+        proof: CheckInProof {
+            signature_b64: checkin_sig_b64,
+            response_cert_b64: cert.to_header_b64().map_err(checkin_unverified)?,
+        },
+    })
+}
+
+fn post_checkin(
+    pool: &WorkerHttpPool,
+    client: &reqwest::Client,
+    env: LiveEnv<'_>,
+    directive: &CheckInDirective,
+    verifier: &mut ResponseVerifier,
+) -> Result<(reqwest::header::HeaderMap, Vec<u8>, Rfc9421RequestHeaders), UplinkError> {
+    let target = append_rpc_path(&directive.server_url, CHECKIN_PATH);
+    let request = build_bound_request_headers(
+        directive.request_headers.as_ref(),
+        env.signer,
+        RequestKind::CheckIn,
+        &target,
+        &directive.request_json,
+        env.now_wall_s,
+    )?;
+    let (status, headers, body) = pool.post_bounded_json_response(
+        client,
+        &target,
+        &directive.request_json,
+        &request,
+        &OutboundAuth::default(),
+    )?;
+    if status.is_success() {
+        return Ok((headers, body, request));
+    }
+    if status == reqwest::StatusCode::NOT_FOUND
+        && let (Some(signer), Some(token)) = (env.signer, &env.outbound_auth.enroll_token)
+    {
         let proof = extract_signed_response_headers(&headers)?;
-        let _meta = verifier.verify_response(
-            &req_headers,
+        verifier.verify_response(
+            &request,
             &SignedResponse {
                 content_digest: &proof.content_digest,
                 signature_input: &proof.signature_input,
@@ -283,38 +319,52 @@ pub(crate) fn execute_live_checkin(
                 server_time_unix_s: proof.server_time_unix_s,
                 body: &body,
             },
-            now_wall_s,
-            now_mono_ms,
+            env.now_wall_s,
+            env.now_mono_ms,
         )?;
-        check_and_record_replay(seen_digests, &req_headers.request_sig_digest_b64)?;
-        if checkin_sig_b64.is_empty() {
+        if !enrolment_required(&body) {
             return Err(UplinkError::AckUnverified {
-                reason: "live check_in response missing Ed25519 check-in signature".to_string(),
+                reason: "fleet response did not authorize device enrollment".to_owned(),
             });
         }
-        let cert = proof
-            .response_cert
-            .as_ref()
-            .ok_or_else(missing_response_cert)?;
-        let trusted = anchor_to_trusted_keys(anchor);
-        verify_checkin_reply(&trusted, &body, &checkin_sig_b64, cert)
-            .map_err(checkin_unverified)?;
-        return Ok(LiveCheckInReply {
-            server_url: directive.server_url.clone(),
-            body,
-            proof: CheckInProof {
-                signature_b64: checkin_sig_b64,
-                response_cert_b64: cert.to_header_b64().map_err(checkin_unverified)?,
-            },
-        });
+        let target = append_rpc_path(&directive.server_url, ENROL_DEVICE_PATH);
+        let request = build_bound_request_headers(
+            None,
+            Some(signer),
+            RequestKind::CheckIn,
+            &target,
+            &directive.request_json,
+            env.now_wall_s,
+        )?;
+        let auth = OutboundAuth {
+            enroll_token: Some(token.clone()),
+            bearer_token: None,
+        };
+        let (headers, body) =
+            pool.post_bounded_json(client, &target, &directive.request_json, &request, &auth)?;
+        return Ok((headers, body, request));
     }
-
-    validate_connect_checkin_response(&body, expected_device_id, now_wall_s)?;
-    Ok(LiveCheckInReply {
-        server_url: directive.server_url.clone(),
-        body,
-        proof: CheckInProof::default(),
+    Err(UplinkError::Transport {
+        detail: format!("fleet endpoint returned HTTP {}", status.as_u16()),
     })
+}
+
+fn enrolment_required(body: &[u8]) -> bool {
+    let Ok(error) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    error.get("code").and_then(Value::as_str) == Some("not_found")
+        && error
+            .get("details")
+            .and_then(Value::as_array)
+            .is_some_and(|details| {
+                details.iter().any(|detail| {
+                    detail.get("type").and_then(Value::as_str)
+                        == Some("grdr.common.v1alpha1.ErrorDetail")
+                        && detail.pointer("/debug/code").and_then(Value::as_str)
+                            == Some(DEVICE_NOT_ENROLLED)
+                })
+            })
 }
 
 pub(crate) fn execute_live_flush_batch(
@@ -329,7 +379,6 @@ pub(crate) fn execute_live_flush_batch(
         network_mode,
         tls_pins,
         signer,
-        outbound_auth,
         device_id,
         now_wall_s,
         now_mono_ms,
@@ -341,11 +390,9 @@ pub(crate) fn execute_live_flush_batch(
         resolved_ips,
         batch,
     } = *request;
-    if verifier.is_none() && !outbound_auth.has_credentials() && signer.is_none() {
-        return Err(UplinkError::AckUnverified {
-            reason: "offline-queued: awaiting pinned fleet trust anchor or credentials".to_string(),
-        });
-    }
+    let verifier = verifier.ok_or_else(|| UplinkError::AckUnverified {
+        reason: "offline-queued: awaiting pinned fleet trust anchor".to_owned(),
+    })?;
     let payload = build_ingest_batch_request(device_id, &batch.records)?;
     let expected_count = payload
         .receipts
@@ -362,15 +409,11 @@ pub(crate) fn execute_live_flush_batch(
         tls_pins,
         now_mono_ms,
     )?;
-    let target_url = append_rpc_path(
-        server_url,
-        "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch",
-    );
+    let target_url = append_rpc_path(server_url, INGEST_PATH);
     let req_headers = build_bound_request_headers(
         None,
         signer,
         RequestKind::PushBatch,
-        device_id,
         &target_url,
         &req_bytes,
         now_wall_s,
@@ -380,30 +423,23 @@ pub(crate) fn execute_live_flush_batch(
         &target_url,
         &req_bytes,
         &req_headers,
-        outbound_auth,
+        &OutboundAuth::default(),
     )?;
-    if verifier.is_some() || has_rfc9421_response_headers(&headers) {
-        let proof = extract_signed_response_headers(&headers)?;
-        let ack = SignedFlushAck {
-            request_headers: req_headers,
-            content_digest: proof.content_digest,
-            signature_input: proof.signature_input,
-            signature: proof.signature,
-            response_cert: proof.response_cert,
+    let proof = extract_signed_response_headers(&headers)?;
+    verifier.verify_response(
+        &req_headers,
+        &SignedResponse {
+            content_digest: &proof.content_digest,
+            signature_input: &proof.signature_input,
+            signature: &proof.signature,
+            response_cert: proof.response_cert.as_ref(),
             server_time_unix_s: proof.server_time_unix_s,
-            response_body: body,
-        };
-        return verify_flush_ack_and_advance(
-            verifier,
-            watermarks,
-            seen_digests,
-            device_id,
-            lane,
-            &ack,
-            now_wall_s,
-            now_mono_ms,
-        );
-    }
+            body: &body,
+        },
+        now_wall_s,
+        now_mono_ms,
+    )?;
+    check_and_record_replay(seen_digests, &req_headers.request_sig_digest_b64)?;
     apply_connect_ingest_ack(watermarks, lane, batch.max_seq, expected_count, &body)
 }
 
@@ -418,6 +454,23 @@ mod tests {
     use reqwest::header::HeaderMap;
 
     use crate::auth::{RequestKind, TransportKeyCertificate};
+
+    #[test]
+    fn enrolment_requires_the_fleet_error_code() {
+        let error = |code: &str| {
+            serde_json::to_vec(&serde_json::json!({
+                "code": "not_found",
+                "details": [{
+                    "type": "grdr.common.v1alpha1.ErrorDetail",
+                    "debug": {"code": code}
+                }]
+            }))
+            .unwrap()
+        };
+        assert!(enrolment_required(&error(DEVICE_NOT_ENROLLED)));
+        assert!(!enrolment_required(&error("GRDR-API-0404")));
+        assert!(!enrolment_required(b"{}"));
+    }
 
     #[test]
     fn builds_proto_ingest_batch_request_and_requires_server_time_header() {
@@ -492,7 +545,6 @@ mod tests {
             None,
             Some(&signer),
             RequestKind::PushBatch,
-            "dev-1",
             "https://cell.fleet.example/v1/push",
             b"{}",
             1_700_000_100,

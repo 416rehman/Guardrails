@@ -206,6 +206,54 @@ pub struct DeviceCheckinRequest {
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct RotateDeviceKeyRequest {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "device_id")]
+    pub device_id: String,
+    #[prost(message, optional, tag = "2")]
+    #[serde(alias = "new_key")]
+    pub new_key: Option<TrustedKeyInfo>,
+    #[prost(string, tag = "3")]
+    #[serde(alias = "old_key_signature_b64")]
+    pub old_key_signature_b64: String,
+    #[prost(string, tag = "4")]
+    #[serde(alias = "new_key_signature_b64")]
+    pub new_key_signature_b64: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RotateDeviceKeyResponse {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RevokeDeviceRequest {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "device_id")]
+    pub device_id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RevokeDeviceResponse {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AllowDeviceReenrolmentRequest {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "device_id")]
+    pub device_id: String,
+    #[prost(message, optional, tag = "2")]
+    #[serde(alias = "replacement_key")]
+    pub replacement_key: Option<TrustedKeyInfo>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AllowDeviceReenrolmentResponse {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct DeviceCheckinResponse {
     #[prost(message, optional, tag = "1")]
     pub device: Option<Device>,

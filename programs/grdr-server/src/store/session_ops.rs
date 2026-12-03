@@ -12,23 +12,23 @@ use grdr_model::{
     BatchEventsResponse, CheckinRefusal, CodedError, DecideInput, DecisionReceipt, Device,
     DeviceCheckinRequest, DeviceCheckinResponse, Grant, Incident, KeyPurpose,
     SessionDetailResponse, SessionSummary, SignatureStatus, SigningKeypairExt as _, TrustedKeyInfo,
-    Verdict, slugify_id, summarize_session_turns, summarize_sessions, verify_receipt,
+    Verdict, summarize_session_turns, summarize_sessions, verify_receipt,
 };
 
 use super::AppState;
+use super::device_credentials::{forbidden, invalid_proof};
 use super::persistence::{
     bump_rule_counters, expire_pending_approvals, find_rule_metadata, record_attempt_and_receipt,
     trim_retained,
 };
 use super::users;
+use crate::device_auth::EndpointRequest;
 
-const GRANT_ANY_DEVICE: &str = "*";
 const ERROR_CODE_PREFIX: &str = "GRDR-";
 const ERROR_CODE_MAX_LEN: usize = 32;
 
-/// A device receives only the grants that name it or every device.
 fn grant_applies_to(grant: &Grant, device_id: &str) -> bool {
-    grant.device_id == GRANT_ANY_DEVICE || grant.device_id == device_id
+    grant.device_id == device_id
 }
 
 fn is_error_code(code: &str) -> bool {
@@ -42,6 +42,7 @@ fn is_error_code(code: &str) -> bool {
 impl AppState {
     pub async fn checkin_device(
         &self,
+        endpoint: &EndpointRequest,
         req: DeviceCheckinRequest,
     ) -> Result<DeviceCheckinResponse, CodedError> {
         if req.hostname.trim().is_empty() {
@@ -67,10 +68,33 @@ impl AppState {
             refused_at: refusal.refused_at.min(now),
             ..refusal
         });
-        let device_id = req
-            .device_id
-            .filter(|id| !id.trim().is_empty())
-            .unwrap_or_else(|| format!("dev-{}", slugify_id(&req.hostname, 48, "node")));
+        let device_id = endpoint.proof.device_id.clone();
+        if req.device_id.as_deref().is_some_and(|id| id != device_id) {
+            return Err(forbidden(
+                "Check-in device ID does not match the credential.",
+            ));
+        }
+        let mut guard = self.inner.write().await;
+        let existing = guard.devices.iter().find(|device| device.id == device_id);
+        let key = if let Some(token) = &endpoint.enrol_token {
+            self.enrol_endpoint(
+                &endpoint.proof,
+                req.device_public_key.as_ref().ok_or_else(invalid_proof)?,
+                token,
+                existing.is_some(),
+            )?
+        } else {
+            let enrolled_key = self.authenticate_endpoint(&endpoint.proof)?;
+            if req.device_public_key.as_ref().is_some_and(|reported| {
+                reported.key_id != enrolled_key.key_id
+                    || reported.public_key_b64 != enrolled_key.public_key_b64
+            }) {
+                return Err(forbidden(
+                    "Reported key does not match the enrolled device key.",
+                ));
+            }
+            enrolled_key
+        };
 
         let device = Device {
             id: device_id.clone(),
@@ -87,14 +111,11 @@ impl AppState {
             user_id: req.user_id,
             user_display: req.user_display,
             last_seen: now,
-            public_key: req
-                .device_public_key
-                .map(|key| TrustedKeyInfo::device_key(key.key_id, key.public_key_b64)),
+            public_key: Some(key),
             last_refusal,
         };
 
         let (packs, grants, kill_switch) = {
-            let mut guard = self.inner.write().await;
             let code_before = guard
                 .devices
                 .iter()
@@ -108,10 +129,10 @@ impl AppState {
                         id: format!("aud_{}", Uuid::now_v7().simple()),
                         timestamp: now,
                         kind: "device.checkin_refused".into(),
-                        actor: device.hostname.clone(),
+                        actor: device.id.clone(),
                         summary: format!(
                             "Endpoint {} refused a check-in reply ({})",
-                            device.hostname,
+                            device.id,
                             device
                                 .last_refusal
                                 .as_ref()
@@ -131,10 +152,10 @@ impl AppState {
                         id: format!("aud_{}", Uuid::now_v7().simple()),
                         timestamp: now,
                         kind: "device.enrolled".into(),
-                        actor: device.hostname.clone(),
+                        actor: device.id.clone(),
                         summary: format!(
                             "Enrolled endpoint {} ({} agents)",
-                            device.hostname,
+                            device.id,
                             device.agents.len()
                         ),
                         target: device.id.clone(),
@@ -155,11 +176,12 @@ impl AppState {
             )
         };
 
+        drop(guard);
         self.emit_live(
             "inventory.device",
             format!(
                 "Endpoint {} checked in ({} agents)",
-                device.hostname,
+                device.id,
                 device.agents.len()
             ),
             None,
@@ -239,6 +261,7 @@ impl AppState {
 
     pub async fn ingest_batch(
         &self,
+        endpoint: &EndpointRequest,
         mut batch: BatchEventsInput,
     ) -> Result<BatchEventsResponse, CodedError> {
         let now = Timestamp::now();
@@ -247,6 +270,37 @@ impl AppState {
 
         {
             let mut guard = self.inner.write().await;
+            let key = self.authenticate_endpoint(&endpoint.proof)?;
+            let device_id = endpoint.proof.device_id.as_str();
+            if batch.device_id != device_id
+                || batch
+                    .attempts
+                    .iter()
+                    .any(|attempt| attempt.device_id != device_id)
+                || batch
+                    .receipts
+                    .iter()
+                    .any(|receipt| receipt.device_id != device_id)
+            {
+                return Err(forbidden("Ingest device ID does not match the credential."));
+            }
+            for receipt in &mut batch.receipts {
+                if verify_receipt(receipt, std::slice::from_ref(&key)) != SignatureStatus::Verified
+                {
+                    return Err(invalid_proof());
+                }
+                if let Some(id) = &receipt.grant_id
+                    && !guard
+                        .grants
+                        .iter()
+                        .any(|grant| grant.grant_id == *id && grant_applies_to(grant, device_id))
+                {
+                    return Err(forbidden(
+                        "Receipt grant is unavailable to the authenticated device.",
+                    ));
+                }
+                receipt.signature_verified = Some(true);
+            }
             let device_name = guard
                 .devices
                 .iter()
@@ -254,7 +308,7 @@ impl AppState {
                 .map(|d| d.hostname.clone())
                 .unwrap_or_else(|| batch.device_id.clone());
 
-            super::session_evidence::resolve_batch_provenance(&mut guard, &mut batch);
+            super::session_evidence::resolve_batch_provenance(&mut guard, &mut batch, &key);
             for receipt in &batch.receipts {
                 if guard
                     .receipts
@@ -265,7 +319,10 @@ impl AppState {
                 }
                 bump_rule_counters(&mut guard.packs, receipt);
                 if let Some(grant_id) = receipt.grant_id.as_deref()
-                    && let Some(grant) = guard.grants.iter_mut().find(|g| g.grant_id == grant_id)
+                    && let Some(grant) = guard
+                        .grants
+                        .iter_mut()
+                        .find(|g| g.grant_id == grant_id && grant_applies_to(g, device_id))
                 {
                     grant.consume_use();
                 }
@@ -379,21 +436,18 @@ impl AppState {
             .collect();
         users::mask_attempts(&mut attempts, &guard);
 
-        let mut keys = self.trusted_keys();
-        for device in &guard.devices {
-            if let Some(pk) = &device.public_key
-                && !keys.iter().any(|existing| existing.key_id == pk.key_id)
-            {
-                keys.push(pk.clone());
-            }
-        }
+        let enrolled_keys = self.receipt_device_keys()?;
+        let fleet_keys = self.trusted_keys();
         let receipts: Vec<DecisionReceipt> = guard
             .receipts
             .iter()
             .filter(|r| r.session_id == session_id)
             .cloned()
             .map(|mut r| {
-                r.signature_verified = match verify_receipt(&r, &keys) {
+                let keys = enrolled_keys
+                    .get(&r.device_id)
+                    .map_or(fleet_keys.as_slice(), Vec::as_slice);
+                r.signature_verified = match verify_receipt(&r, keys) {
                     SignatureStatus::Verified => Some(true),
                     SignatureStatus::Invalid => Some(false),
                     SignatureStatus::Unsigned => None,

@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use jiff::Timestamp;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use grdr_model::{
     AuditEntry, CREDENTIAL_EXPIRY_WARNING_DAYS, CodedError, ConnectConfigResponse,
     CreateDeploymentKeyRequest, CreateDeploymentKeyResponse, DeploymentKey, DeploymentKeyStatus,
-    IntegrationEntry, IntegrationHealthState, MdmRenderRequest, MdmRenderResponse, slugify_id,
+    IntegrationEntry, IntegrationHealthState, MdmRenderRequest, MdmRenderResponse,
 };
 
 use super::AppState;
@@ -21,18 +23,9 @@ const MAX_KEY_TTL_DAYS: u32 = 365;
 const SECONDS_PER_DAY: i64 = 86_400;
 
 impl AppState {
-    pub async fn connect_config(&self) -> ConnectConfigResponse {
-        let now_str = Timestamp::now().to_string();
+    pub async fn connect_config(&self) -> Result<ConnectConfigResponse, CodedError> {
+        let deployment_keys = self.deployment_keys()?;
         let guard = self.inner.read().await;
-        let deployment_keys = guard
-            .deployment_keys
-            .iter()
-            .cloned()
-            .map(|mut key| {
-                key.status = key.effective_status(&now_str);
-                key
-            })
-            .collect();
         let integrations = guard
             .integrations
             .iter()
@@ -43,13 +36,13 @@ impl AppState {
             })
             .collect();
 
-        ConnectConfigResponse {
+        Ok(ConnectConfigResponse {
             server_origin: DEMO_ORIGIN.into(),
             installers: default_installers(DEMO_ORIGIN),
             deployment_keys,
             otlp: guard.otlp_config.clone(),
             integrations,
-        }
+        })
     }
 
     pub async fn create_deployment_key(
@@ -84,11 +77,18 @@ impl AppState {
         let expires_at = Timestamp::from_second(now.as_second().saturating_add(ttl_secs))
             .unwrap_or(now)
             .to_string();
-        let raw_uuid = Uuid::now_v7().simple().to_string();
-        let suffix: String = raw_uuid.chars().take(16).collect();
+        let mut secret = Zeroizing::new([0_u8; 32]);
+        grdr_crypto::fill_random(secret.as_mut()).map_err(|_| {
+            CodedError::new(
+                grdr_model::error::CODE_STORE_IO,
+                "Deployment key generation failed.",
+                "Retry key creation.",
+            )
+        })?;
+        let suffix = URL_SAFE_NO_PAD.encode(secret.as_ref());
         let preview_part: String = suffix.chars().take(8).collect();
         let plaintext_token = format!("grdr_wk_{suffix}");
-        let key_id = format!("key-{}", slugify_id(label, 40, "wave"));
+        let key_id = format!("key-{}", Uuid::now_v7().simple());
 
         let key = DeploymentKey {
             id: key_id,
@@ -113,7 +113,7 @@ impl AppState {
         };
 
         let mut guard = self.inner.write().await;
-        guard.deployment_keys.insert(0, key.clone());
+        self.issue_deployment_credential(&key, &plaintext_token)?;
         guard.audit.insert(
             0,
             AuditEntry {
@@ -139,26 +139,7 @@ impl AppState {
     pub async fn revoke_deployment_key(&self, id: &str) -> Result<DeploymentKey, CodedError> {
         let now = Timestamp::now();
         let mut guard = self.inner.write().await;
-        let idx = guard
-            .deployment_keys
-            .iter()
-            .position(|k| k.id == id)
-            .ok_or_else(|| {
-                CodedError::new(
-                    CODE_CONNECT_NOT_FOUND,
-                    format!("Deployment key `{id}` was not found."),
-                    "Refresh Connect keys and retry.",
-                )
-            })?;
-
-        let updated = {
-            let key = guard
-                .deployment_keys
-                .get_mut(idx)
-                .ok_or_else(|| CodedError::new(CODE_CONNECT_NOT_FOUND, "Missing key", "Retry"))?;
-            key.status = DeploymentKeyStatus::Revoked;
-            key.clone()
-        };
+        let updated = self.revoke_deployment_credential(id)?;
 
         guard.audit.insert(
             0,
@@ -179,11 +160,10 @@ impl AppState {
         &self,
         req: MdmRenderRequest,
     ) -> Result<MdmRenderResponse, CodedError> {
-        let guard = self.inner.read().await;
+        let deployment_keys = self.deployment_keys()?;
         let selected_key = match req.deployment_key_id.as_deref() {
             Some(kid) if !kid.trim().is_empty() => Some(
-                guard
-                    .deployment_keys
+                deployment_keys
                     .iter()
                     .find(|k| k.id == kid)
                     .ok_or_else(|| {

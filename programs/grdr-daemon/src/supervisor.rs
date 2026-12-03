@@ -76,6 +76,7 @@ pub struct SupervisedChild {
     pub unhealthy_reason: Option<String>,
     pub sandbox_partial_reason: Option<String>,
     crash_epochs_s: Vec<i64>,
+    pub(crate) transport_lease: Option<(u64, i64)>,
 }
 
 impl ChildRole {
@@ -235,6 +236,7 @@ impl SupervisedChild {
             unhealthy_reason: None,
             sandbox_partial_reason,
             crash_epochs_s,
+            transport_lease: None,
         })
     }
 

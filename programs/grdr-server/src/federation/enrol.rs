@@ -11,7 +11,7 @@ use grdr_identity::attest::{
 };
 use grdr_identity::jwt_keys::{MAX_FEDERATION_TOKEN_TTL_SECS, verify_jwt_with_jwks};
 use grdr_identity::spiffe::SpiffeId;
-use grdr_model::{DeploymentKeyStatus, Device, InstallProfile};
+use grdr_model::{Device, InstallProfile};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -112,7 +112,6 @@ pub async fn admit_deployment_key(
         .map_err(|e| api_bad_request(&format!("invalid device public key: {e}")))?;
 
     let now = Timestamp::now();
-    let now_str = now.to_string();
     let mut store_guard = st.app.inner.write().await;
     let mut rt = st.runtime.write().await;
     {
@@ -130,25 +129,24 @@ pub async fn admit_deployment_key(
         }
     }
 
-    let key_idx = store_guard
-        .deployment_keys
-        .iter()
-        .position(|k| k.id == req.deployment_key_id)
-        .ok_or_else(|| api_not_found("deployment key not found"))?;
-    let key_ref = store_guard
-        .deployment_keys
-        .get_mut(key_idx)
-        .ok_or_else(|| api_not_found("deployment key missing"))?;
-    match key_ref.effective_status(&now_str) {
-        DeploymentKeyStatus::Active => {}
-        DeploymentKeyStatus::Exhausted => return Err(api_denied("deployment key quota exhausted")),
-        DeploymentKeyStatus::Expired => return Err(api_denied("deployment key expired")),
-        DeploymentKeyStatus::Revoked => return Err(api_denied("deployment key revoked")),
+    if ctx.tenant_id != crate::auth::DEVICE_TENANT {
+        return Err(api_denied(
+            "Deployment key belongs to another organisation.",
+        ));
     }
-    if key_ref.used_count >= key_ref.max_uses {
-        return Err(api_denied("deployment key quota reached"));
-    }
-    let profile = parse_deployment_profile(&key_ref.install_profile)?;
+    let deployment_key = st
+        .app
+        .admit_federated_device(&req.deployment_key_id)
+        .map_err(|err| {
+            if err.code == grdr_model::error::CODE_NOT_FOUND {
+                api_not_found(&err.message)
+            } else if err.code == crate::store::device_credentials::CODE_DEVICE_FORBIDDEN {
+                api_denied(&err.message)
+            } else {
+                api_internal(&err.message)
+            }
+        })?;
+    let profile = parse_deployment_profile(&deployment_key.install_profile)?;
     let essentials_locked = profile == InstallProfile::Protected;
     let initial_state =
         if req.approve_admission == Some(true) && profile == InstallProfile::Protected {
@@ -167,7 +165,6 @@ pub async fn admit_deployment_key(
         || format!("dk_{}", req.deployment_key_id),
         |c| c.key_id.clone(),
     );
-    key_ref.used_count = key_ref.used_count.saturating_add(1);
     store_guard.devices.push(Device {
         id: req.device_id.clone(),
         hostname: req.hostname.clone(),

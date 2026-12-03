@@ -227,9 +227,6 @@ impl EmbeddedStorage {
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "kill_switch")? {
             data.kill_switch = v;
         }
-        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "deployment_keys")? {
-            data.deployment_keys = v;
-        }
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "integrations")? {
             data.integrations = v;
         }
@@ -297,12 +294,6 @@ impl EmbeddedStorage {
             &self.org_ctx,
             "kill_switch",
             &data.kill_switch,
-        )?;
-        put_kv_json(
-            &self.relational,
-            &self.org_ctx,
-            "deployment_keys",
-            &data.deployment_keys,
         )?;
         put_kv_json(
             &self.relational,

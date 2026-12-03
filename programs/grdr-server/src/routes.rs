@@ -13,12 +13,16 @@ use std::path::PathBuf;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use axum::{Extension, Router, middleware};
+use grdr_wire::device_request::{
+    CHECKIN_PATH, ENROL_DEVICE_PATH, INGEST_PATH, ROTATE_DEVICE_KEY_PATH,
+};
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::auth::{
     self, AuthLayerState, ServerSecurityConfig, require_console_auth,
-    require_dedicated_operator_auth, require_device_or_console_auth,
+    require_dedicated_operator_auth,
 };
+use crate::device_auth::require_device_proof;
 use crate::rpc;
 use crate::store::AppState;
 
@@ -74,20 +78,28 @@ pub fn build_console_router_with_federation(
     );
 
     let device_routes = Router::new()
+        .route(ENROL_DEVICE_PATH, post(rpc::inventory::enrol_device))
         .route(
-            "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
-            post(rpc::inventory::device_checkin),
+            ROTATE_DEVICE_KEY_PATH,
+            post(rpc::device_keys::rotate_device_key),
         )
-        .route(
-            "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch",
-            post(rpc::verdict::ingest_batch),
-        )
+        .merge(rest::device_v1_router())
+        .route(CHECKIN_PATH, post(rpc::inventory::device_checkin))
+        .route(INGEST_PATH, post(rpc::verdict::ingest_batch))
         .layer(middleware::from_fn_with_state(
             auth_state.clone(),
-            require_device_or_console_auth,
+            require_device_proof,
         ));
 
     let console_routes = Router::new()
+        .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDevice",
+            post(rpc::device_keys::revoke_device),
+        )
+        .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/AllowDeviceReenrolment",
+            post(rpc::device_keys::allow_device_reenrolment),
+        )
         .route(
             "/grdr.api.overview.v1alpha1.OverviewService/GetOverview",
             get(rpc::overview::get_overview).post(rpc::overview::get_overview),
