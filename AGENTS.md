@@ -22,7 +22,12 @@ Read `docs/product/MANDATE.md` before planning or reviewing work. It holds the o
 - **Production only:** no demo data, mock backends, placeholder values or stubs in shipped code paths; operator-tunable values come from config, packs, manifests or `contracts/limits.toml`.
 - **No direct edits to `.git` internals or unpinned external CI actions.**
 - **Plan / Design Doc Alignment Gate:** Every non-trivial feature, refactor, or PR must cite its governing `docs/design/` document or decision/principle IDs (`D-01`..`D-71`, `P1`..`P17`) alongside `Closes #<n>`. Never deviate silently from the planned architecture or introduce unapproved frameworks (`next`, `nuxt`, `express`, `fastify`, `koa`, `@nestjs/*`, `prisma`, `drizzle-orm`, `mongodb`, `mongoose`) into `web/`; update `docs/design/` first before changing any chosen architecture component.
-- **Security & Visual Audit Hooks:** Every non-UI `git commit` or `gh pr create` (`crates/` excluding `crates/grdr-ui-model/`, `programs/`, `bpf/`, `contracts/proto/`, `contracts/cedar/`, `contracts/limits.toml`, `contracts/support.toml`, `deploy/`, `scripts/`, `platform/`, `.github/workflows/`, `.github/actions/`, `.claude/hooks/`, `.claude/settings.json`, `.agents/hooks/`, `.agents/hooks.json`, `security/`, `web/packages/api/`, plus any `security/trust-core.paths` match) requires a clean `grdr-security-audit` pass stamped in `.git/grdr-security-audit.json` via `node .claude/hooks/security-audit-check.mjs --record` (zero unresolved blocking or hardening items, with heightened review for `security/trust-core.paths`). UI changes similarly require a `grdr-visual-audit` pass stamped via `node .claude/hooks/visual-audit-check.mjs --record`.
+- **Fast-Ship & Massively Batched Wave Audits (<10 min target, ADR-0043):** Individual MRs ship on green deterministic local and CI gates (`0` synchronous per-MR LLM judge blocks), leaving `docs-check.mjs`, `structure-check.mjs`, `branch-check.mjs`, and committed-screenshot bans always enforced:
+  - Create fast worktrees (`GRDR_WT_ROOT`, never slow HDDs): `node scripts/dev/worktree.mjs create --issue <n> --branch <branch>` (or `rescue` on stale `index.lock`, zero `.git/` edits).
+  - Verify touched files/crates via pooled NVMe/temp `kache` builds: `node scripts/dev/build-pool.mjs verify --cwd <wt>`.
+  - Ship deterministically in ~15s without LLM CI waits: `node scripts/dev/ship.mjs --issue <n> --cwd <wt> --branch <branch> --commit "<subject>" --body-file <file>` (UI PRs pass `--screenshots p1,p2`).
+  - Run `node scripts/dev/merge-queue.mjs --watch --include-open` asynchronously to update behind PRs, squash-merge green PRs, prune worktrees, and flag wave audits.
+  - Run LLM security, architecture, and UI visual reviews asynchronously across whole merged waves (default 20 commits / 10 trust-core commits, blocker/major findings only) via `node scripts/dev/batch-audit.mjs plan --write` or `run-codex`. File actionable findings as neutral fix issues (and D-62 private advisories when security-sensitive).
 
 ## Engineering principles
 1. **(Pre-release / Beta dev lifecycle only; drop this rule at GA release):** Do not maintain backward compatibility with previous unreleased dev versions of this platform. Delete outdated code outright with no compatibility layers, migration scripts, or fallback shims (still model data schemas and versioned contracts cleanly for future post-GA compatibility).
@@ -36,10 +41,8 @@ Read `docs/product/MANDATE.md` before planning or reviewing work. It holds the o
 9. Push back on harmful changes: if a requested task or change would hurt the end product more than it helps (for example, hard-coding compile-time types in a way that breaks data-driven extensibility or destroys modularity), push back directly, explain the concrete harm, and propose a better alternative before implementing it.
 
 ## Verification gates
-Run these before opening or merging a PR:
-- `cargo fmt --all -- --check`
-- `cargo clippy --workspace --locked --all-targets -- -D warnings`
-- `cargo test --workspace --locked`
-- `cargo deny --config security/deny.toml check`
+Run fast local verification per issue before shipping (CI runs the full workspace matrix on PRs):
+- Fast per-MR local gate: `node scripts/dev/build-pool.mjs verify --cwd <wt>`
+- Full manual Rust gates: `cargo fmt --all -- --check`, `cargo clippy --workspace --locked --all-targets -- -D warnings`, `cargo test --workspace --locked`, `cargo deny --config security/deny.toml check`
 - For `web/`: `pnpm --dir web run typecheck`, `pnpm --dir web run test`, `pnpm --dir web run build`
-- For hooks: `node --test .claude/hooks/branch-check.test.mjs .claude/hooks/ci-stop.test.mjs .claude/hooks/docs-check.test.mjs .claude/hooks/structure-check.test.mjs .claude/hooks/visual-audit-check.test.mjs .claude/hooks/security-audit-check.test.mjs .agents/hooks/agy-pre-tool-use.test.mjs`
+- For hooks & dev scripts: `node --test scripts/dev/*.test.mjs .claude/hooks/branch-check.test.mjs .claude/hooks/ci-stop.test.mjs .claude/hooks/design-check.test.mjs .claude/hooks/docs-check.test.mjs .claude/hooks/security-audit-check.test.mjs .claude/hooks/structure-check.test.mjs .claude/hooks/visual-audit-check.test.mjs .agents/hooks/agy-pre-tool-use.test.mjs`
