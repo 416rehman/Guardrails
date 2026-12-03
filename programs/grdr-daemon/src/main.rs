@@ -531,6 +531,6 @@ mod chart_tests {
 
     #[test]
     fn the_chart_mounts_the_state_directory_the_protected_profile_uses() {
-        assert!(NODE_SENSOR_DAEMONSET.contains("mountPath: /var/lib/guardrails"));
+        assert!(NODE_SENSOR_DAEMONSET.contains("mountPath: /var/lib/grdr"));
     }
 }

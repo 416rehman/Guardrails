@@ -25,9 +25,9 @@ pub fn lsm_bprm_check_security(ctx: LsmContext) -> i32 {
     else {
         return 0;
     };
+    let policy = MapPolicy::for_family(BpfProgramFamily::LsmExec);
     let subject = Subject::current();
     let lineage = current_lineage(&subject);
-    let policy = MapPolicy::for_family(BpfProgramFamily::LsmExec);
     let outcome = evaluate_execve(
         &policy,
         lineage.as_ref(),
@@ -35,7 +35,7 @@ pub fn lsm_bprm_check_security(ctx: LsmContext) -> i32 {
         inode_expectation_hash(id.dev, id.ino),
         subject.now_ns,
     );
-    if is_reportable(lineage.is_some(), &outcome)
+    if is_reportable(lineage.is_present(), &outcome)
         && let Some(filename_src) = layout.read::<usize>(bprm, LayoutField::BinprmFilename)
     {
         emit::exec(

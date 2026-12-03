@@ -498,7 +498,7 @@ class WorkflowTest(unittest.TestCase):
         )
         build_line = (
             "      - run: |\n"
-            '          PATH="$RUNNER_TEMP/bpf-linker/bin:$PATH" cargo +"$RUST_NIGHTLY_TOOLCHAIN"'
+            '          PATH="$BPF_LINKER_DIR:$PATH" cargo +"$RUST_NIGHTLY_TOOLCHAIN"'
             ' build --release --locked --manifest-path bpf/grdr-sensor-linux-bpf/Cargo.toml'
             ' --features kernel-programs --bin "$OBJECT_NAME" --target bpfel-unknown-none -Z build-std=core\n'
         )

@@ -42,9 +42,9 @@ pub fn lsm_unix_stream_connect(ctx: LsmContext) -> i32 {
     if ctx.arg::<i32>(3) != 0 {
         return ctx.arg::<i32>(3);
     }
+    let policy = MapPolicy::for_family(BpfProgramFamily::IpcEdge);
     let subject = Subject::current();
     let lineage = current_lineage(&subject);
-    let policy = MapPolicy::for_family(BpfProgramFamily::IpcEdge);
     let peer: usize = ctx.arg(1);
     let Some((socket_inode, kind)) = broker_socket_of_peer(peer) else {
         let Some(outcome) = evaluate_escaped_suspect(policy.mode(), lineage.as_ref()) else {
@@ -70,7 +70,7 @@ pub fn lsm_unix_stream_connect(ctx: LsmContext) -> i32 {
         kind == IpcEdgeKind::UnixSocketBroker,
         session_overflowed(subject.cgroup_id),
     );
-    if is_reportable(lineage.is_some(), &outcome) {
+    if is_reportable(lineage.is_present(), &outcome) {
         emit::ipc(
             &subject,
             outcome.verdict,
@@ -109,16 +109,16 @@ fn broker_socket_of_peer(peer: usize) -> Option<(u64, IpcEdgeKind)> {
 
 #[inline(always)]
 fn uring_verdict() -> i32 {
+    let policy = MapPolicy::for_family(BpfProgramFamily::UringGuard);
     let subject = Subject::current();
     let lineage = current_lineage(&subject);
-    let policy = MapPolicy::for_family(BpfProgramFamily::UringGuard);
     let outcome = evaluate_uring_guard(
         policy.mode(),
         lineage.as_ref(),
         UringOpClass::Cmd,
         session_overflowed(subject.cgroup_id),
     );
-    if is_reportable(lineage.is_some(), &outcome) {
+    if is_reportable(lineage.is_present(), &outcome) {
         emit::ipc(
             &subject,
             outcome.verdict,

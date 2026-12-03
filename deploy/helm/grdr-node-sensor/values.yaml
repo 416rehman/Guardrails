@@ -41,7 +41,7 @@ daemonset:
   # The signed kernel object in the image and the release key that verifies its manifest. The
   # chart pins the key in the daemon's trusted-key store as `grdr-kernel-object-manifest`, trusted
   # for the kernel object and for nothing else. With an empty path the node runs without the
-  # kernel sensor. Mount durable storage at /var/lib/guardrails/state if Pod restarts must
+  # kernel sensor. Mount durable storage at /var/lib/grdr/state if Pod restarts must
   # preserve the kernel-object.sequence anti-rollback floor across container lifecycles.
   kernelObject:
     path: ""

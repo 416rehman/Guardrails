@@ -212,9 +212,9 @@ fn target_of_dentry(layout: Layout, dentry: usize) -> Option<FileTarget> {
 #[inline(always)]
 fn decide(target: Option<FileTarget>, access: &FileAccess) -> i32 {
     let Some(target) = target else { return 0 };
+    let policy = MapPolicy::for_family(BpfProgramFamily::LsmFile);
     let subject = Subject::current();
     let lineage = current_lineage(&subject);
-    let policy = MapPolicy::for_family(BpfProgramFamily::LsmFile);
     let outcome = evaluate_file_open(
         &policy,
         lineage.as_ref(),
@@ -230,7 +230,7 @@ fn decide(target: Option<FileTarget>, access: &FileAccess) -> i32 {
     let watch_read = access.op == FileOpKind::Open
         && (access.flags & OPEN_ACCESS_MODE_MASK) != OPEN_FLAG_WRONLY
         && policy.is_read_watched_inode(target.id.dev, target.id.ino);
-    if is_reportable(lineage.is_some(), &outcome) || watch_read {
+    if is_reportable(lineage.is_present(), &outcome) || watch_read {
         emit::file(
             &subject,
             outcome.verdict,

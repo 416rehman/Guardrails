@@ -58,12 +58,17 @@ fn on_exec(ctx: &RawTracePointContext) -> Option<()> {
 
 #[inline(always)]
 fn mark_escape_after_exec(subject: &Subject, ns: grdr_sensor_linux_bpf::TaskNsIds) {
-    let Some(mut entry) = lineage_of(subject.task.tgid) else {
+    let mut lineage = lineage_of(subject.task.tgid);
+    if !lineage.is_present() {
         return;
-    };
-    if detect_namespace_escape(&entry, subject.cgroup_id, ns) {
-        entry.state = LineageState::EscapedSuspect;
-        let _ = PROC_LINEAGE.insert(&entry.tgid, &LineageSlot::from_entry(&entry), 0);
+    }
+    if detect_namespace_escape(&lineage.entry, subject.cgroup_id, ns) {
+        lineage.entry.state = LineageState::EscapedSuspect;
+        let _ = PROC_LINEAGE.insert(
+            &lineage.entry.tgid,
+            &LineageSlot::from_entry(&lineage.entry),
+            0,
+        );
     }
 }
 
@@ -77,8 +82,9 @@ fn on_fork(ctx: &RawTracePointContext) -> Option<()> {
     if parent_tgid == child_tgid {
         return Some(());
     }
-    let parent_entry = lineage_of(parent_tgid).filter(|entry| entry.is_managed())?;
-    let entry = child_entry(layout, &parent_entry, child, child_tgid);
+    let parent_lookup = lineage_of(parent_tgid);
+    let parent_entry = parent_lookup.as_ref().filter(|entry| entry.is_managed())?;
+    let entry = child_entry(layout, parent_entry, child, child_tgid);
     let recorded = PROC_LINEAGE
         .insert(&child_tgid, &LineageSlot::from_entry(&entry), 0)
         .is_ok();
@@ -115,7 +121,8 @@ fn on_exit(ctx: &RawTracePointContext) -> Option<()> {
         return Some(());
     }
     let tgid = layout.task_tgid(task)?;
-    lineage_of(tgid).filter(|entry| entry.is_managed())?;
+    let lookup = lineage_of(tgid);
+    lookup.as_ref().filter(|entry| entry.is_managed())?;
     PROC_LINEAGE.remove(&tgid).ok()?;
     emit::proc_exit(&Subject::current())
 }

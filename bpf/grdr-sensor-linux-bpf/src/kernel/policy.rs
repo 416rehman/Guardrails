@@ -20,6 +20,57 @@ use crate::maps::{
 
 const EPERM: i32 = 1;
 
+const ABSENT_ENTRY: ProcLineageEntry = ProcLineageEntry {
+    tgid: 0,
+    ppid: 0,
+    root_agent_tgid: 0,
+    session_hash: 0,
+    cgroup_id: 0,
+    ns: TaskNsIds::new(0, 0, 0, 0),
+    state: LineageState::Unmanaged,
+    isolation: IsolationScope::Host,
+    generation: 0,
+    verdict_cap: RingEventVerdict::Observed,
+};
+
+#[derive(Clone, Copy)]
+pub struct LineageLookup {
+    present: bool,
+    pub entry: ProcLineageEntry,
+}
+
+impl LineageLookup {
+    #[inline(always)]
+    pub const fn absent() -> Self {
+        Self {
+            present: false,
+            entry: ABSENT_ENTRY,
+        }
+    }
+
+    #[inline(always)]
+    pub const fn present(entry: ProcLineageEntry) -> Self {
+        Self {
+            present: true,
+            entry,
+        }
+    }
+
+    #[inline(always)]
+    pub const fn is_present(&self) -> bool {
+        self.present
+    }
+
+    #[inline(always)]
+    pub const fn as_ref(&self) -> Option<&ProcLineageEntry> {
+        if self.present {
+            Some(&self.entry)
+        } else {
+            None
+        }
+    }
+}
+
 pub struct Subject {
     pub task: RingTaskIds,
     pub cgroup_id: u64,
@@ -133,10 +184,12 @@ impl PolicyView for MapPolicy {
 
 #[inline(always)]
 /// A slot that no longer parses is treated as a sandbox escape, so corruption denies in enforce mode.
-pub fn lineage_of(tgid: u32) -> Option<ProcLineageEntry> {
-    // SAFETY: the slot is copied out immediately; a concurrent update only yields a stale entry.
-    let slot = unsafe { PROC_LINEAGE.get(&tgid) }?;
-    Some(slot.to_entry().unwrap_or(ProcLineageEntry {
+pub fn lineage_of(tgid: u32) -> LineageLookup {
+    // SAFETY: the slot pointer is read immediately; a concurrent update only yields a stale entry.
+    let Some(slot) = (unsafe { PROC_LINEAGE.get(&tgid) }) else {
+        return LineageLookup::absent();
+    };
+    LineageLookup::present(slot.to_entry().unwrap_or(ProcLineageEntry {
         tgid,
         ppid: 0,
         root_agent_tgid: 0,
@@ -168,10 +221,10 @@ pub fn flag_session_overflow(cgroup_id: u64, now_ns: u64) {
 /// The lineage of the running task. A sandboxed task that left its namespaces or cgroup since the
 /// entry was recorded, or whose task/namespace structs cannot be read, is marked an escape here
 /// so unshare, setns, and read failures never fail open.
-pub fn current_lineage(subject: &Subject) -> Option<ProcLineageEntry> {
-    let mut entry = lineage_of(subject.task.tgid)?;
-    if entry.state != LineageState::ContainedSandbox {
-        return Some(entry);
+pub fn current_lineage(subject: &Subject) -> LineageLookup {
+    let mut lookup = lineage_of(subject.task.tgid);
+    if !lookup.is_present() || lookup.entry.state != LineageState::ContainedSandbox {
+        return lookup;
     }
     // SAFETY: the helper takes no arguments and returns the running task.
     let task = usize::try_from(unsafe { bpf_get_current_task() }).ok();
@@ -179,26 +232,37 @@ pub fn current_lineage(subject: &Subject) -> Option<ProcLineageEntry> {
         .zip(task)
         .and_then(|(layout, task)| layout.task_ns_ids(task));
     let escaped = match ns {
-        Some(ns) => detect_namespace_escape(&entry, subject.cgroup_id, ns),
+        Some(ns) => detect_namespace_escape(&lookup.entry, subject.cgroup_id, ns),
         None => true,
     };
     if escaped {
-        entry.state = LineageState::EscapedSuspect;
-        let _ = PROC_LINEAGE.insert(&entry.tgid, &LineageSlot::from_entry(&entry), 0);
+        lookup.entry.state = LineageState::EscapedSuspect;
+        let _ = PROC_LINEAGE.insert(
+            &lookup.entry.tgid,
+            &LineageSlot::from_entry(&lookup.entry),
+            0,
+        );
     }
-    Some(entry)
+    lookup
 }
 
 #[inline(always)]
 /// Lineage lookup with cgroup-escape detection for program types (such as `cgroup_sock_addr`)
 /// that cannot call `bpf_probe_read_kernel` to read task namespace structs.
-pub fn current_cgroup_lineage(subject: &Subject) -> Option<ProcLineageEntry> {
-    let mut entry = lineage_of(subject.task.tgid)?;
-    if detect_cgroup_escape(&entry, subject.cgroup_id) {
-        entry.state = LineageState::EscapedSuspect;
-        let _ = PROC_LINEAGE.insert(&entry.tgid, &LineageSlot::from_entry(&entry), 0);
+pub fn current_cgroup_lineage(subject: &Subject) -> LineageLookup {
+    let mut lookup = lineage_of(subject.task.tgid);
+    if !lookup.is_present() {
+        return lookup;
     }
-    Some(entry)
+    if detect_cgroup_escape(&lookup.entry, subject.cgroup_id) {
+        lookup.entry.state = LineageState::EscapedSuspect;
+        let _ = PROC_LINEAGE.insert(
+            &lookup.entry.tgid,
+            &LineageSlot::from_entry(&lookup.entry),
+            0,
+        );
+    }
+    lookup
 }
 
 #[inline(always)]

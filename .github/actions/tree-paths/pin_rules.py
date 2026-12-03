@@ -110,7 +110,7 @@ BPF_NIGHTLY_LINES = {
     ): "installs the dated nightly toolchain for the bpfel-unknown-none kernel object build",
     (
         "kernel-object.yml",
-        'PATH="$RUNNER_TEMP/bpf-linker/bin:$PATH" cargo +"$RUST_NIGHTLY_TOOLCHAIN" build --release --locked --manifest-path bpf/grdr-sensor-linux-bpf/Cargo.toml --features kernel-programs --bin "$OBJECT_NAME" --target bpfel-unknown-none -Z build-std=core',
+        'PATH="$BPF_LINKER_DIR:$PATH" cargo +"$RUST_NIGHTLY_TOOLCHAIN" build --release --locked --manifest-path bpf/grdr-sensor-linux-bpf/Cargo.toml --features kernel-programs --bin "$OBJECT_NAME" --target bpfel-unknown-none -Z build-std=core',
     ): "builds bpf/grdr-sensor-linux-bpf with the dated nightly toolchain for bpfel-unknown-none",
 }
 STATUS_CONDITIONS = {

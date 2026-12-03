@@ -25,9 +25,9 @@ pub fn lsm_ptrace_access_check(ctx: LsmContext) -> i32 {
     let Some(target) = layout().and_then(|layout| layout.task_tgid(child)) else {
         return 0;
     };
+    let policy = MapPolicy::for_family(BpfProgramFamily::LsmTask);
     let subject = Subject::current();
     let lineage = current_lineage(&subject);
-    let policy = MapPolicy::for_family(BpfProgramFamily::LsmTask);
     let outcome = evaluate_ptrace(
         &policy,
         lineage.as_ref(),
@@ -37,7 +37,7 @@ pub fn lsm_ptrace_access_check(ctx: LsmContext) -> i32 {
     );
     finish(
         &subject,
-        lineage.is_some(),
+        lineage.is_present(),
         &outcome,
         IpcEvent {
             kind: RingEventKind::TaskPtrace,
@@ -57,9 +57,9 @@ pub fn lsm_task_kill(ctx: LsmContext) -> i32 {
     let Some(target) = layout().and_then(|layout| layout.task_tgid(victim)) else {
         return 0;
     };
+    let policy = MapPolicy::for_family(BpfProgramFamily::LsmTask);
     let subject = Subject::current();
     let lineage = current_lineage(&subject);
-    let policy = MapPolicy::for_family(BpfProgramFamily::LsmTask);
     let protected = if policy.is_protected_tgid(target) {
         target
     } else {
@@ -76,7 +76,7 @@ pub fn lsm_task_kill(ctx: LsmContext) -> i32 {
     );
     finish(
         &subject,
-        lineage.is_some(),
+        lineage.is_present(),
         &outcome,
         IpcEvent {
             kind: RingEventKind::TaskPtrace,
@@ -95,7 +95,7 @@ pub fn lsm_task_fix_setuid(ctx: LsmContext) -> i32 {
     let (new_cred, old_cred): (usize, usize) = (ctx.arg(0), ctx.arg(1));
     let Some(layout) = layout() else { return 0 };
     let subject = Subject::current();
-    if current_lineage(&subject).is_none() {
+    if !current_lineage(&subject).is_present() {
         return 0;
     }
     let next_uid: u32 = layout.read(new_cred, LayoutField::CredUid).unwrap_or(0);
@@ -134,13 +134,13 @@ fn bpf_operation(ctx: &LsmContext, earlier_result: i32) -> i32 {
         return earlier_result;
     }
     let command: i32 = ctx.arg(0);
+    let policy = MapPolicy::for_family(BpfProgramFamily::LsmTask);
     let subject = Subject::current();
     let lineage = current_lineage(&subject);
-    let policy = MapPolicy::for_family(BpfProgramFamily::LsmTask);
     let outcome = evaluate_bpf_or_module_op(&policy, lineage.as_ref(), subject.cgroup_id, false);
     finish(
         &subject,
-        lineage.is_some(),
+        lineage.is_present(),
         &outcome,
         IpcEvent {
             kind: RingEventKind::ModuleOrBpfTamper,
@@ -160,13 +160,13 @@ pub fn lsm_kernel_module_request(ctx: LsmContext) -> i32 {
         return ctx.arg::<i32>(1);
     }
     let name_src: usize = ctx.arg(0);
+    let policy = MapPolicy::for_family(BpfProgramFamily::LsmTask);
     let subject = Subject::current();
     let lineage = current_lineage(&subject);
-    let policy = MapPolicy::for_family(BpfProgramFamily::LsmTask);
     let outcome = evaluate_bpf_or_module_op(&policy, lineage.as_ref(), subject.cgroup_id, true);
     finish(
         &subject,
-        lineage.is_some(),
+        lineage.is_present(),
         &outcome,
         IpcEvent {
             kind: RingEventKind::ModuleOrBpfTamper,
