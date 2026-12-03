@@ -4,10 +4,12 @@
 use crate::limits_proxy_mitm::validate_proxy_mitm;
 use crate::limits_types::{EndpointLimits, LimitsError};
 use crate::limits_validate::{bound_err, ensure_le, ensure_positive_u64};
+use crate::limits_validate_enrolment::validate_enrolment;
 use crate::limits_validate_windows::validate_windows_sensor;
 
 pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> {
     validate_proxy_mitm(&ep.proxy_mitm)?;
+    validate_enrolment(&ep.enrolment)?;
     let mem = &ep.memory_mb;
     for (k, v) in [
         ("endpoint.memory_mb.daemon", mem.daemon),
