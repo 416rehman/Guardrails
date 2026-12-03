@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (500 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (505 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -162,6 +162,10 @@ Generated automatically from `contracts/codes/registry.toml` (500 registered cod
 | `GRDR-DETECT-0006` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
 | `GRDR-DISC-0001` | `grdr-core` | `crates/grdr-core/src/discover.rs` |
 | `GRDR-DISC-0002` | `grdr-core` | `crates/grdr-core/src/discover.rs` |
+| `GRDR-DISC-0100` | `grdr-agents` | `crates/grdr-agents/examples/discovery_recall/main.rs` |
+| `GRDR-DISC-0101` | `grdr-agents` | `crates/grdr-agents/examples/discovery_recall/cells.rs` |
+| `GRDR-DISC-0102` | `grdr-agents` | `crates/grdr-agents/examples/discovery_recall/replay.rs` |
+| `GRDR-DISC-0103` | `grdr-agents` | `crates/grdr-agents/examples/discovery_recall/main.rs` |
 | `GRDR-DLP-0001` | `grdr-ports` | `crates/grdr-ports/src/dlp.rs` |
 | `GRDR-DLP-0002` | `grdr-ports` | `crates/grdr-ports/src/dlp.rs` |
 | `GRDR-DLP-0003` | `grdr-ports` | `crates/grdr-ports/src/dlp.rs` |
@@ -239,6 +243,7 @@ Generated automatically from `contracts/codes/registry.toml` (500 registered cod
 | `GRDR-INT-0008` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INT-0009` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INT-0010` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INTEG-0001` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INTEL-0001` | `grdr-intel` | `crates/grdr-intel/src/lib.rs` |
 | `GRDR-INTEL-0002` | `grdr-intel` | `crates/grdr-intel/src/lib.rs` |
 | `GRDR-INTEL-0003` | `grdr-intel` | `crates/grdr-intel/src/lib.rs` |

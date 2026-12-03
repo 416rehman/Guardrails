@@ -33,7 +33,8 @@ export interface AiDestinationSpec {
   category: string;
   hosts: string[];
   wildcardHosts?: string[];
-  hostPermissions: string[];
+  contentScriptMatches: string[];
+  requestMatches?: string[];
   uploadPathHints: string[];
   anonymousPathHints: string[];
   defaultMode: BrowserMode;
@@ -53,8 +54,8 @@ export interface DnrProviderSpec {
   id: string;
   name: string;
   headerName: string;
-  requestDomains: string[];
-  hostPermissions: string[];
+  headerMatches: string[];
+  headerOnlyHosts?: string[];
   multiValueSeparator: string;
   omitConsumerAccountsHeader: boolean;
   blockUrlFilters: string[];
@@ -123,12 +124,17 @@ export interface DlpDetectorsCatalog {
 
 export interface ManagedExtensionConfig {
   organizationId: string;
+  organizationDomain: string;
+  profileScope: "all" | "work-only";
   serverOrigin: string;
   failClosedOnDegraded: boolean;
   blockAnonymousSessions: boolean;
   tenantRestrictions: Record<string, string[]>;
   appModes: Record<string, BrowserMode>;
 }
+
+export type ProfileCoverage = "pending" | "active" | "excluded";
+export type ExtensionSnapshot = ExtensionStateSnapshot | { coverage: "pending" | "excluded" };
 
 export interface BrowserInspectRequest {
   requestId: string;
@@ -188,6 +194,7 @@ export interface DecisionLedgerEntry {
 }
 
 export interface ExtensionStateSnapshot {
+  coverage: "active";
   extensionVersion: string;
   browserTarget: BrowserTarget;
   nativeStatus: NativeHostStatus;
