@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (509 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (511 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -47,6 +47,8 @@ Generated automatically from `contracts/codes/registry.toml` (509 registered cod
 | `GRDR-AIRGAP-0003` | `grdr` | `programs/grdr/src/airgap_bundle.rs` |
 | `GRDR-AIRGAP-0004` | `grdr` | `programs/grdr/src/airgap_bundle.rs` |
 | `GRDR-AIRGAP-0005` | `grdr` | `programs/grdr/src/airgap.rs` |
+| `GRDR-AIRGAP-0006` | `grdr` | `programs/grdr/src/airgap_limits.rs` |
+| `GRDR-AIRGAP-0007` | `grdr` | `programs/grdr/src/airgap_state.rs` |
 | `GRDR-ANALYZE-0001` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
 | `GRDR-ANALYZE-0002` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
 | `GRDR-ANALYZE-0003` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |

@@ -289,11 +289,9 @@ fn apply_validated_checkin_response(
     }
 
     let adopted = (!resp.trusted_keys.is_empty()).then(|| {
-        adopted_keys(
-            &data.operator_pinned_keys,
-            resp.trusted_keys.clone(),
-            fleet_key_purposes,
-        )
+        let mut pins = data.operator_pinned_keys.clone();
+        pins.extend_from_slice(&data.fleet_pinned_keys);
+        adopted_keys(&pins, resp.trusted_keys.clone(), fleet_key_purposes)
     });
     let verification_keys: &[TrustedKeyInfo] = adopted.as_deref().unwrap_or(pinned_keys);
     for pack in &resp.packs {

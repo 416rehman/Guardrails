@@ -8,7 +8,7 @@ use std::path::Path;
 
 use grdr_core::detect::pack_sig::{verify_pack_file, verify_project_pack_signature_json};
 use grdr_schema::limits::load_embedded_limits;
-use grdr_update::AirgapBundleEntry;
+use grdr_update::{AirgapBundleEntry, canonical_sha256};
 
 use crate::airgap::AirgapCliError;
 use crate::fs_safe::{
@@ -93,13 +93,32 @@ pub(crate) fn read_verified_pack_files(root: &Path) -> Result<Vec<PackFile>, Air
                 ));
             }
         }
-        if manifest.verified_file_sha256s.len() > MAX_PACK_FILES.saturating_sub(files.len()) {
+        let pack_file_count = manifest.verified_file_sha256s.len().saturating_add(1);
+        if pack_file_count > MAX_PACK_FILES.saturating_sub(files.len()) {
             return Err(pack_error(
                 name,
                 SIGNATURE_FILE,
                 "bundle pack file count exceeds limit",
             ));
         }
+        let signature = signature.into_bytes();
+        let signature_len = u64::try_from(signature.len()).unwrap_or(u64::MAX);
+        remaining_bytes = remaining_bytes
+            .checked_sub(signature_len)
+            .ok_or_else(|| pack_error(name, SIGNATURE_FILE, "signature exceeds pack byte limit"))?;
+        let archive_path = format!("packs/{name}/{SIGNATURE_FILE}");
+        validate_archive_rel_path(&archive_path)
+            .map_err(|err| pack_error(name, SIGNATURE_FILE, err))?;
+        files.push(PackFile {
+            entry: AirgapBundleEntry {
+                path: archive_path,
+                pack_id: manifest.pack_id.clone(),
+                version: manifest.version.clone(),
+                sha256: canonical_sha256(&signature),
+                length: signature_len,
+            },
+            bytes: signature,
+        });
         for (rel, (sha256, length)) in manifest.verified_file_sha256s {
             let archive_path = format!("packs/{name}/{rel}");
             validate_archive_rel_path(&archive_path).map_err(|err| pack_error(name, &rel, err))?;

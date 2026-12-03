@@ -3,8 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::limits_airgap::AirgapLimits;
 use crate::limits_egress::EgressLimits;
 use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
+pub use crate::limits_updater::UpdaterLimits;
 
 pub const LIMITS_SCHEMA_V1ALPHA1: &str = "grdr.limits.v1alpha1";
 
@@ -17,6 +19,8 @@ pub struct LimitsConfig {
     pub retry: RetryLimits,
     pub server: ServerLimits,
     pub broker: BrokerLimits,
+    pub airgap: AirgapLimits,
+    pub updater: UpdaterLimits,
     pub egress: EgressLimits,
     pub cli: CliLimits,
 }
@@ -51,6 +55,7 @@ pub struct EndpointLimits {
     pub disk_mb: EndpointDiskMb,
     pub latency_ms: EndpointLatencyMs,
     pub ipc: EndpointIpcLimits,
+    pub enrolment: EndpointEnrolmentLimits,
     pub prompts: EndpointPromptLimits,
     pub ui: EndpointUiLimits,
     pub linux_sensor: EndpointLinuxSensorLimits,
@@ -171,6 +176,13 @@ pub struct EndpointIpcLimits {
     pub connect_timeout_ms: u64,
     pub read_timeout_ms: u64,
     pub command_hold_max_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointEnrolmentLimits {
+    pub record_max_bytes: u64,
+    pub credential_file_max_bytes: u64,
+    pub audit_scan_max_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

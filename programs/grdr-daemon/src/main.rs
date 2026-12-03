@@ -14,6 +14,8 @@ mod child_loop;
 mod decision_outcome;
 mod dir_guard;
 mod engine_snapshot;
+mod enrolment_record;
+mod fleet_trust;
 mod floor_compiler;
 mod grant_ops;
 mod grant_signer;
@@ -39,7 +41,7 @@ mod types;
 #[cfg(unix)]
 mod unix_endpoint;
 mod uplink;
-mod uplink_config;
+mod uplink_launch;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -54,24 +56,24 @@ use grdr_os_service::unix_control::{
     install_signal_handlers, send_systemd_notify, shutdown_requested, take_reload_requested,
 };
 use grdr_os_service::win_scm::{ScmState, report_scm_state};
+use grdr_wire::data_dirs::{DataDirs, data_dirs};
 use grdr_wire::messages::EndpointServiceKind;
 use grdr_wire::peer_auth::Profile;
 use thiserror::Error;
 
-use crate::brand::{BrandIdentity, brand_identity, default_data_dir};
-use crate::child_loop::{
-    build_engine_args, build_updater_args, build_uplink_args, kill_slot, supervise_children,
-};
+use crate::brand::{BrandIdentity, brand_identity};
+use crate::child_loop::{build_engine_args, build_updater_args, kill_slot, supervise_children};
 use crate::engine_snapshot::initialize_engine_child;
+use crate::enrolment_record::UplinkOverrides;
 use crate::ipc_server::{join_listeners, start_listeners};
 use crate::runtime_loops::{
     ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence, discover_trusted_sibling,
 };
 use crate::self_test::{run_ephemeral_self_test, run_readonly_self_test};
 use crate::sensor_loop::{PlatformSensor, poll_and_dispatch_sensors};
-use crate::state::{DaemonState, FleetEnrollment, now_wall};
+use crate::state::{DaemonState, now_wall};
 use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild};
-use crate::uplink_config::{provision_uplink_child_auth, resolve_effective_uplink_settings};
+use crate::uplink_launch::UplinkLauncher;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(crate) enum DaemonError {
@@ -225,47 +227,41 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     let cli_pinned_keys =
         pinned_keys::parse_cli_pinned_keys(&args.pinned_key).map_err(DaemonError::InitFailed)?;
 
-    let data_dir = args
-        .data_dir
-        .clone()
-        .unwrap_or_else(|| default_data_dir(profile, brand));
-    let state_dir = args
-        .state_dir
-        .clone()
-        .unwrap_or_else(|| data_dir.join("state"));
+    let defaults = data_dirs(profile).ok_or_else(|| {
+        DaemonError::InitFailed("brand manifest names no data directory".to_string())
+    })?;
+    let (data_dir, default_state_dir) = match args.data_dir.clone() {
+        Some(dir) => {
+            let under = DataDirs::under(dir);
+            (under.data_dir, under.state_dir)
+        }
+        None => (defaults.data_dir, defaults.state_dir),
+    };
+    let state_dir = args.state_dir.clone().unwrap_or(default_state_dir);
     let state = DaemonState::initialize(data_dir.clone(), state_dir.clone(), install_profile)
         .map_err(DaemonError::InitFailed)?;
     report_scm_state(ScmState::StartPending, 0)
         .map_err(|err| DaemonError::InitFailed(err.to_string()))?;
-    let uplink_settings = resolve_effective_uplink_settings(
-        &data_dir,
-        profile,
-        args.server.as_deref(),
-        args.deployment_id.as_deref(),
-        &args.spki_pin,
-        &cli_pinned_keys,
-    )
-    .map_err(DaemonError::InitFailed)?;
-    pinned_keys::pin_at_start(
-        &state,
-        &cli_pinned_keys,
-        uplink_settings.server_url.is_some(),
-    )
-    .map_err(DaemonError::InitFailed)?;
-    let uplink_pins =
-        uplink_config::paired_pinned_keys(&state, uplink_settings.deployment_id.is_some());
-    {
-        let mut guard = state
-            .inner
-            .lock()
-            .map_err(|_| DaemonError::InitFailed("daemon state lock poisoned".to_string()))?;
-        guard.fleet = if uplink_settings.server_url.is_some() {
-            FleetEnrollment::Enrolled
-        } else {
-            FleetEnrollment::Unenrolled
-        };
-    }
     let is_protected = profile == Profile::Protected;
+    let uplink_bin = args.uplink_bin.clone().or_else(|| {
+        is_protected
+            .then(|| discover_trusted_sibling("grdr-uplink", is_protected))
+            .flatten()
+    });
+    let mut uplink = UplinkLauncher::new(
+        uplink_bin,
+        profile,
+        args.isolated,
+        UplinkOverrides {
+            server: args.server.clone(),
+            deployment_id: args.deployment_id.clone(),
+            spki_pins: args.spki_pin.clone(),
+        },
+    )
+    .map_err(DaemonError::InitFailed)?;
+    uplink
+        .start(&state, &cli_pinned_keys)
+        .map_err(DaemonError::InitFailed)?;
     let device_id = state.device_id();
     let hostname = state
         .inner
@@ -280,11 +276,6 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     let engine_bin = args.engine_bin.clone().or_else(|| {
         is_protected
             .then(|| discover_trusted_sibling("grdr-engine", is_protected))
-            .flatten()
-    });
-    let uplink_bin = args.uplink_bin.clone().or_else(|| {
-        is_protected
-            .then(|| discover_trusted_sibling("grdr-uplink", is_protected))
             .flatten()
     });
     let updater_bin = args.updater_bin.clone().or_else(|| {
@@ -315,35 +306,6 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             guard.sandbox_partial_reason = partial;
         }
         if let Ok(mut slot) = state.engine.lock() {
-            slot.spec = Some(spec);
-            slot.last_ladder_rung = child.ladder.rung();
-            slot.child = Some(child);
-        }
-    }
-
-    if let Some(ref uplink_path) = uplink_bin {
-        let uplink_args = build_uplink_args(
-            &state_dir,
-            &device_id,
-            uplink_settings.server_url.as_deref(),
-            args.isolated,
-            uplink_settings.deployment_id.as_deref(),
-            &uplink_pins,
-            &uplink_settings.spki_pins,
-        );
-        let spec = RestartSpec {
-            role: ChildRole::Uplink,
-            bin_path: uplink_path.clone(),
-            extra_args: uplink_args,
-            work_dir: state_dir.clone(),
-            ladder_path: data_dir.join("uplink-ladder.bin"),
-            protected_profile: is_protected,
-        };
-        let mut child = SupervisedChild::spawn(&spec, now_wall())
-            .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
-        provision_uplink_child_auth(&mut child, uplink_settings.auth_envelope.as_ref())
-            .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
-        if let Ok(mut slot) = state.uplink_child.lock() {
             slot.spec = Some(spec);
             slot.last_ladder_rung = child.ladder.rung();
             slot.child = Some(child);
@@ -426,6 +388,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
                 tracing::warn!(error = %err, "systemd READY notify failed");
             }
         }
+        uplink.follow_record(&state);
         supervise_children(&state, &clock, hb_seq);
         proxy_slot.start_or_supervise(now_wall().as_second());
         poll_and_dispatch_sensors(&state, &mut sensor);

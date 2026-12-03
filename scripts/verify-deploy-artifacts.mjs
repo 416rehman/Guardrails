@@ -541,7 +541,7 @@ function checkPackagingUnits(errors) {
   for (const nfpm of ["deploy/packaging/deb/nfpm.yaml", "deploy/packaging/rpm/nfpm.yaml"]) {
     const txt = readRel(nfpm);
     if (!txt.includes("bubblewrap") || !txt.includes("socat") || !txt.includes("owner: root")) {
-      errors.push(`${nfpm}: missing bubblewrap/socat weak deps or root ownership on /run/guardrails and /var/lib/guardrails`);
+      errors.push(`${nfpm}: missing bubblewrap/socat weak deps or root ownership on /run/guardrails and /var/lib/grdr`);
     }
   }
   for (const nfpmSrv of ["deploy/packaging/deb/nfpm-server.yaml", "deploy/packaging/rpm/nfpm-server.yaml"]) {

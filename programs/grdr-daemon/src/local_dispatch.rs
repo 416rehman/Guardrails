@@ -282,7 +282,12 @@ fn handle_local_status(
         .ok()
         .and_then(|g| {
             let uplink = match &g.uplink {
-                crate::state::UplinkState::LocalOnly => "local_only".to_string(),
+                crate::state::UplinkState::LocalOnly
+                    if g.fleet == crate::state::FleetEnrollment::Unenrolled =>
+                {
+                    "not_enrolled".to_string()
+                }
+                crate::state::UplinkState::LocalOnly => "connecting".to_string(),
                 crate::state::UplinkState::Connected { server_url } => {
                     if privileged_caller {
                         format!("connected:{server_url}")

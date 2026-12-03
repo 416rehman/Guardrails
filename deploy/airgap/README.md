@@ -1,0 +1,65 @@
+# Air-Gap Deployment & Site Mirror Assets
+
+This directory contains offline air-gap distribution and site-mirror configurations for Guardrails ADR:
+
+- `zarf.yaml`: Zarf 1.x Apache-2.0 package deploying `grdr-server` via Helm (`values-airgap.yaml`), architecture-filtered `grdr` host binaries (`linux/amd64`, `linux/arm64`), and the `grdr-airgap.tar` bundle (carrying signed TUF metadata, packs, offline docs, CycloneDX SBOM, OpenVEX, and notices). Both `GRDR_SOURCE_IMAGE_DIGEST` (create-time) and `GRDR_SERVER_IMAGE_DIGEST` (deploy-time) fail closed unless set to a valid non-zero `sha256:<64hex>` digest.
+- `values-airgap.yaml`: Offline Helm overrides for `deploy/helm/grdr-server` enforcing filesystem object storage, verified TLS database mode, restricted cluster egress, private CA mount, and fail-closed `image.digest: ""` until supplied at deploy time.
+- `nginx-repo.conf` & `sync-apt-dnf-mirror.sh`: Hardened TLS site repository mirror configuration and atomic staging script verifying every signed APT `InRelease`/`Release` (`Acquire-By-Hash: yes` + `by-hash/SHA256` immutable caching) and every signed RPM `repomd.xml.asc` + `rpmkeys --checksig` before promotion.
+- `zot-config.json`: OCI 1.1 Referrers-capable site container registry configuration enforcing air-gap bundle manifest annotations.
+- `distribution-fallback.yml`: TLS-enforced registry configuration for legacy environments without OCI 1.1 Referrers support.
+- `k3s-import-images.sh`: Offline `k3s`/`RKE2` containerd archive staging script requiring a signed `images.sha256` manifest (`.sigstore.json` via `grdr verify-artefact` or `.asc`/`.gpg` via `gpgv`), strict filename allowlisting (`.tar`, `.tar.gz`, `.tgz`, `.oci.tar`, `.tar.zst`), zero extra unmanifested archives, and symlink rejection.
+- `terraform-mirror.tfrc`: Filesystem provider mirror configuration forbidding outbound registry lookups (`direct { exclude = ["*/*"] }`).
+
+## CLI Workflow Summary
+
+1. Create the project or deployment root offline: `grdr server keys init --ceremony --kind project|deployment --out-dir ...`
+2. Build full or delta bundles (optionally split for FAT32 media) against the ceremony root, signed in two environments:
+   1. Stage the manifest: `grdr airgap build --packs-dir packs --out grdr-airgap-1.0.0.tar --created-at 2026-11-01T00:00:00Z` writes `grdr-airgap-1.0.0.tar.manifest.json` and no bundle.
+   2. Each custodian signs it with its own key, in its own environment: `grdr airgap sign-manifest --manifest grdr-airgap-1.0.0.tar.manifest.json --expected-manifest-sha256 <the manifest sha256 the staging run printed> --key release-signer.key --out release-signer.sig.json`, then the same with `rebuilder.key`.
+   3. Assemble: `grdr airgap build --packs-dir packs --out grdr-airgap-1.0.0.tar --created-at 2026-11-01T00:00:00Z --project-root 1.root.json --expected-root-fingerprint <fp> --ops-key release-ops.key --manifest-signature release-signer.sig.json --manifest-signature rebuilder.sig.json`. Use the same `--created-at` and inputs, or the signatures no longer match.
+3. Verify the bundle offline against the ceremony root (or an already-initialized `--state-dir`): `grdr airgap verify --bundle ... --root 1.root.json --expected-fingerprint <ceremony_fp> --state-dir <dir> --accept-terms <manifest_sha256>` (`--print-root` inspects unverified metadata only).
+4. Import into site server storage and audit log: `grdr server airgap import ...`; on a standalone host stage from removable media with `grdr update import ...`
+5. Verify standalone release artefacts offline against the pinned `trusted_root.json`: `grdr verify-artefact ...`
+6. Synchronize a site TUF mirror from an `https://` origin or a directory, export delta, content or metadata bundles, or vouch for freshness: `grdr server mirror sync --from <origin>`, `grdr server mirror export`, `grdr server mirror vouch`.
+
+## Checking a release before you install it
+
+`grdr verify-artefact` needs no network. Give it the file, its `.sigstore.json` bundle and the Sigstore
+`trusted_root.json`, and tell it which trusted root to believe:
+
+```
+grdr verify-artefact --artefact grdr-server.tar --bundle grdr-server.tar.sigstore.json \
+  --trusted-root trusted_root.json --trusted-root-sha256 <digest you confirmed out of band>
+```
+
+It checks the Fulcio certificate chain, the transparency-log proof and the timestamps in the bundle,
+then that the build came from the release workflow pinned in this build of `grdr` (`dist.toml`,
+section `signing`). Add `--tuf-root`, `--expected-root-fingerprint` and the TUF files to also require
+that the file is a signed target of the project. It never reads the expected workflow from the files
+you hand it. A different publisher needs `--expected-issuer`, `--expected-repository` and
+`--expected-workflow` on the command line.
+
+## Importing a bundle
+
+`grdr server airgap import --bundle <file> --state-dir <dir> --blob-store-dir <dir>` verifies the bundle
+against the pinned project root, shows the combined terms, and loads nothing until you pass
+`--accept-terms <manifest digest>`. A bundle that is interrupted can be resumed with
+`--resume-session <id>`; `--pause-after-blobs <n>` stops after n blobs for a later run. Every import,
+accepted terms included, is appended to the audit log in the state directory.
+
+On a standalone machine, `grdr update import <source>` takes the same options. The source is a bundle (`.tar` or
+`.parts.json`), a mirror export archive, or a directory holding either one; a mirror export or a mirror
+tree needs `--mirror-dir`, and a first import needs `--root` with `--expected-fingerprint`. Pass the same
+`--mirror-dir` when you import a bundle: a signed `rollout.json` in that mirror that halts or withdraws
+`<bundle_id>@<bundle_version>` refuses the bundle, including after a metadata export carried the halt
+across the gap.
+
+## Creating a root with two custodians
+
+No machine holds more than its own key. Each custodian runs `contribute` and `sign` on its own
+machine; `draft` and `combine` read only public files.
+
+1. `grdr server keys init --ceremony --phase contribute --kind project --role release-signer --environment <where> --key-dir <private dir> --out contribution.json` on each custodian machine.
+2. `grdr server keys init --ceremony --phase draft --kind project --contribution a.json --contribution b.json --contribution ops.json --out root.draft.json`
+3. `grdr server keys init --ceremony --phase sign --role release-signer --key-dir <private dir> --draft root.draft.json --out signature.json` on each custodian machine.
+4. `grdr server keys init --ceremony --phase combine --draft root.draft.json --signature a.json --signature b.json --out-dir out` writes `1.root.json` and the transcript, and prints the fingerprint to publish.

@@ -170,6 +170,7 @@ impl DaemonState {
             signing_key,
             trusted_keys,
             operator_pinned_keys,
+            fleet_pinned_keys: Vec::new(),
             kill_switch,
             last_checkin_server_s,
             last_refusal: None,

@@ -11,8 +11,10 @@ use grdr_crypto::{SigningKeypair, load_or_create_keypair};
 use grdr_ipc_os::LocalEndpointAddress;
 use grdr_ipc_os::proto_io::ProtoIpcStream;
 use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, SystemConnector};
+use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, ENROLMENT_RECORD_FILE};
 use grdr_model::{
-    ActionClass, ApprovalGrade, Grant, GrantScope, SigningKeypairExt, verify_receipt,
+    ActionClass, ApprovalGrade, Grant, GrantScope, InstallProfile, SigningKeypairExt,
+    verify_receipt,
 };
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_os_service::pipe_dacl::{
@@ -806,66 +808,251 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-#[test]
-fn reload_without_approval_is_refused_regardless_of_fleet_enrolment() {
-    let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
-    let Some(uplink_exe) = daemon_exe
-        .parent()
-        .map(|p| p.join(format!("grdr-uplink{}", std::env::consts::EXE_SUFFIX)))
-        .filter(|p| p.is_file())
-    else {
-        return;
-    };
-    for (enrolled, base_offset) in [(false, 800_000u32), (true, 810_000u32)] {
+const FLEET_SERVER: &str = "https://fleet.guardrails.test";
+const FLEET_STATUS_POLLS: u64 = 30;
+const FLEET_STATUS_POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+fn enrolled_record_json() -> Result<String, serde_json::Error> {
+    record_json(&DeviceLifecycleState::Enrolled {
+        server_url: FLEET_SERVER.to_owned(),
+        profile: InstallProfile::User,
+        capture_level: CaptureLevel::Metadata,
+        local_org_alias: "org_local_standalone".to_owned(),
+        server_org_id: "org_test".to_owned(),
+        readers: Vec::new(),
+        locked_rules: Vec::new(),
+        backfill_audit: false,
+        history_preserved_entries: 0,
+        joined_at: Timestamp::UNIX_EPOCH,
+        project_root_fingerprint: None,
+        deployment_root_fingerprint: None,
+        fleet_trust: Box::default(),
+    })
+}
+
+fn standalone_record_json() -> Result<String, serde_json::Error> {
+    record_json(&DeviceLifecycleState::Standalone {
+        profile: InstallProfile::User,
+        capture_level: CaptureLevel::Metadata,
+        local_org_id: "org_local_standalone".to_owned(),
+        history_preserved_entries: 0,
+        updated_at: Timestamp::UNIX_EPOCH,
+    })
+}
+
+fn record_json(record: &DeviceLifecycleState) -> Result<String, serde_json::Error> {
+    serde_json::to_string_pretty(record)
+}
+
+struct FleetStatus {
+    uplink: String,
+    uplink_alive: bool,
+    privileged: bool,
+}
+
+struct EnrolmentFixture {
+    root: PathBuf,
+    uplink_exe: PathBuf,
+    decide_ep: String,
+    local_ep: String,
+    ingest_ep: String,
+}
+
+impl EnrolmentFixture {
+    fn new(base_offset: u32) -> Result<Self, Box<dyn Error>> {
+        let uplink_src = built_uplink_exe()?;
         let base_id = std::process::id().saturating_add(base_offset);
         let root = test_root_dir(base_id);
         let _ = std::fs::remove_dir_all(&root);
-        let staged_uplink =
-            stage_trusted_test_bin(&root.join("bin"), &uplink_exe).expect("stage grdr-uplink");
+        let uplink_exe = stage_trusted_test_bin(&root.join("bin"), &uplink_src)?;
+        std::fs::create_dir_all(root.join("state"))?;
         let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, base_id);
-        let mut cmd = Command::new(&daemon_exe);
-        cmd.args(["--profile", "user", "--data-dir"])
-            .arg(root.join("data"))
+        Ok(Self {
+            root,
+            uplink_exe,
+            decide_ep,
+            local_ep,
+            ingest_ep,
+        })
+    }
+
+    fn write_record(&self, json: &str) -> Result<(), Box<dyn Error>> {
+        std::fs::write(self.root.join("state").join(ENROLMENT_RECORD_FILE), json)?;
+        Ok(())
+    }
+
+    fn spawn_daemon(&self) -> Result<ChildGuard, Box<dyn Error>> {
+        let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
+        let child = Command::new(daemon_exe)
+            .args(["--profile", "user", "--data-dir"])
+            .arg(self.root.join("data"))
             .args(["--state-dir"])
-            .arg(root.join("state"))
-            .args(["--decide-endpoint", &decide_ep])
-            .args(["--local-endpoint", &local_ep])
-            .args(["--sensor-ingest-endpoint", &ingest_ep])
+            .arg(self.root.join("state"))
+            .args(["--decide-endpoint", &self.decide_ep])
+            .args(["--local-endpoint", &self.local_ep])
+            .args(["--sensor-ingest-endpoint", &self.ingest_ep])
             .args(["--uplink-bin"])
-            .arg(&staged_uplink)
+            .arg(&self.uplink_exe)
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if enrolled {
-            cmd.args(["--server", "https://fleet.example.test"]);
-        }
-        let _daemon = ChildGuard(cmd.spawn().expect("spawn daemon"));
-        let mut chan = connect_and_open(&endpoint_to_addr(&local_ep), EndpointServiceKind::Local)
-            .expect("connect local");
-        if !daemon_reports_privileged_caller(&mut chan, 1).expect("status probe") {
-            let _ = std::fs::remove_dir_all(&root);
-            continue;
-        }
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(ChildGuard(child))
+    }
+
+    fn status(&self, seq: u64) -> Result<FleetStatus, Box<dyn Error>> {
+        let mut chan = connect_and_open(
+            &endpoint_to_addr(&self.local_ep),
+            EndpointServiceKind::Local,
+        )?;
         chan.send_frame(WireFrame::with_payload(
             1,
-            2,
+            seq,
             WirePayload::LocalRequest(LocalRequestFrame {
-                request_id: "reload-fleet".to_string(),
-                kind: LocalCommandKind::Reload as i32,
+                request_id: format!("fleet-status-{seq}"),
+                kind: LocalCommandKind::Status as i32,
                 argument: String::new(),
                 payload: Vec::new(),
                 limit: 0,
             }),
-        ))
-        .expect("send reload");
-        let Some(WirePayload::LocalResponse(resp)) =
-            chan.recv_frame().expect("reload reply").payload
-        else {
-            panic!("expected LocalResponse for Reload");
+        ))?;
+        let Some(WirePayload::LocalResponse(resp)) = chan.recv_frame()?.payload else {
+            return Err("expected LocalResponse for Status".into());
         };
-        assert!(!resp.ok, "{resp:?}");
-        assert_eq!(resp.error_code, "GRDR-DAEM-0004", "{resp:?}");
-        let _ = std::fs::remove_dir_all(&root);
+        let doc: serde_json::Value = serde_json::from_slice(&resp.payload)?;
+        let uplink = doc
+            .get("uplink")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("status reply lacks uplink")?
+            .to_owned();
+        Ok(FleetStatus {
+            uplink,
+            uplink_alive: resp.health.ok_or("status reply lacks health")?.uplink_alive,
+            privileged: status_reports_privileged_caller(&resp.payload)?,
+        })
     }
+
+    fn wait_for_status(
+        &self,
+        accept: impl Fn(&FleetStatus) -> bool,
+    ) -> Result<FleetStatus, Box<dyn Error>> {
+        for attempt in 0..FLEET_STATUS_POLLS {
+            let status = self.status(attempt.saturating_add(1))?;
+            if accept(&status) {
+                return Ok(status);
+            }
+            std::thread::sleep(FLEET_STATUS_POLL_INTERVAL);
+        }
+        Err("status never reached the expected fleet state".into())
+    }
+}
+
+/// `cargo test -p grdr-daemon` does not build the sibling `grdr-uplink`, so build it next to the
+/// daemon when it is missing. A build that fails fails the test.
+fn built_uplink_exe() -> Result<PathBuf, Box<dyn Error>> {
+    let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
+    let bin_dir = daemon_exe
+        .parent()
+        .ok_or("daemon binary has no directory")?;
+    let uplink = bin_dir.join(format!("grdr-uplink{}", std::env::consts::EXE_SUFFIX));
+    if uplink.is_file() {
+        return Ok(uplink);
+    }
+    let mut build = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    build.args(["build", "--locked", "-p", "grdr-uplink"]);
+    if bin_dir.file_name().is_some_and(|name| name == "release") {
+        build.arg("--release");
+    }
+    let status = build.status()?;
+    if !status.success() || !uplink.is_file() {
+        return Err(format!("building grdr-uplink failed ({status})").into());
+    }
+    Ok(uplink)
+}
+
+impl Drop for EnrolmentFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+#[test]
+fn daemon_without_an_enrolment_record_stays_unenrolled_and_local_only() {
+    let fixture = EnrolmentFixture::new(820_000).expect("fixture");
+    let _daemon = fixture.spawn_daemon().expect("spawn daemon");
+    let status = fixture.wait_for_status(|_| true).expect("fleet status");
+    assert_eq!(status.uplink, "not_enrolled");
+    assert!(
+        !status.uplink_alive,
+        "an unenrolled device must not start the uplink"
+    );
+}
+
+#[test]
+fn daemon_with_an_enrolment_record_starts_the_uplink_from_it() {
+    let fixture = EnrolmentFixture::new(830_000).expect("fixture");
+    fixture
+        .write_record(&enrolled_record_json().expect("record json"))
+        .expect("write record");
+    let _daemon = fixture.spawn_daemon().expect("spawn daemon");
+    let status = fixture
+        .wait_for_status(|s| s.uplink_alive)
+        .expect("the uplink must run for an enrolled device");
+    assert_ne!(status.uplink, "not_enrolled", "{}", status.uplink);
+}
+
+#[test]
+fn daemon_refuses_a_tampered_enrolment_record_and_starts_no_uplink() {
+    let fixture = EnrolmentFixture::new(840_000).expect("fixture");
+    fixture
+        .write_record(
+            &enrolled_record_json()
+                .expect("record json")
+                .replace("https://", "http://"),
+        )
+        .expect("write record");
+    let _daemon = fixture.spawn_daemon().expect("spawn daemon");
+    let status = fixture.wait_for_status(|_| true).expect("fleet status");
+    assert!(status.uplink.starts_with("degraded"), "{}", status.uplink);
+    if status.privileged {
+        assert!(
+            status.uplink.contains("record refused"),
+            "{}",
+            status.uplink
+        );
+    }
+    assert!(
+        !status.uplink_alive,
+        "a refused record must not start the uplink"
+    );
+}
+
+#[test]
+fn daemon_follows_a_changed_enrolment_record_without_restarting() {
+    let fixture = EnrolmentFixture::new(850_000).expect("fixture");
+    let _daemon = fixture.spawn_daemon().expect("spawn daemon");
+    assert_eq!(
+        fixture
+            .wait_for_status(|_| true)
+            .expect("fleet status")
+            .uplink,
+        "not_enrolled"
+    );
+
+    fixture
+        .write_record(&enrolled_record_json().expect("record json"))
+        .expect("write record");
+    let joined = fixture
+        .wait_for_status(|s| s.uplink != "not_enrolled" && s.uplink_alive)
+        .expect("joining must start the uplink");
+    assert!(joined.uplink_alive);
+
+    fixture
+        .write_record(&standalone_record_json().expect("record json"))
+        .expect("write record");
+    let left = fixture
+        .wait_for_status(|s| s.uplink == "not_enrolled")
+        .expect("fleet status");
+    assert!(!left.uplink_alive, "leaving the fleet must stop the uplink");
 }
 
 fn run_daemon_self_test_and_dacl_checks() -> Result<(), Box<dyn Error>> {

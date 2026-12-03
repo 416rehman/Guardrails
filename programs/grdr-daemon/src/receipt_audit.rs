@@ -45,7 +45,12 @@ pub(crate) fn persist_snapshot(guard: &mut DaemonData) -> Result<(), String> {
             .cloned()
             .collect(),
         revoked_grant_ids: guard.revoked_grant_ids.iter().cloned().collect(),
-        trusted_keys: guard.trusted_keys.clone(),
+        trusted_keys: guard
+            .trusted_keys
+            .iter()
+            .filter(|key| !guard.fleet_pinned_keys.contains(key))
+            .cloned()
+            .collect(),
         operator_pins: guard
             .operator_pinned_keys
             .iter()

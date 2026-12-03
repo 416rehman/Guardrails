@@ -32,7 +32,9 @@ pub const ESSENTIALS_DISK_CEDAR: &str =
     include_str!("../../../../packs/essentials/rules/essentials.cedar");
 
 const ESSENTIALS_DISK_PACK_TOML: &str = include_str!("../../../../packs/essentials/pack.toml");
-const ESSENTIALS_DISK_SIG_JSON: &str = include_str!("../../../../packs/essentials/signature.json");
+/// Signature document for the embedded Essentials pack.
+pub const ESSENTIALS_DISK_SIG_JSON: &str =
+    include_str!("../../../../packs/essentials/signature.json");
 const ESSENTIALS_DISK_LISTS_YAML: &str =
     include_str!("../../../../packs/essentials/lists/protected-paths.yaml");
 const ESSENTIALS_DISK_SESSION_YAML: &str =
@@ -40,6 +42,24 @@ const ESSENTIALS_DISK_SESSION_YAML: &str =
 const ESSENTIALS_DISK_VECTORS_YAML: &str =
     include_str!("../../../../packs/essentials/tests/essentials-vectors.yaml");
 const EMBEDDED_TRUST_ROOTS_TOML: &str = include_str!("../../../../packs/trust-roots.toml");
+
+/// Files covered by the embedded Essentials pack signature.
+pub const ESSENTIALS_SIGNED_FILES: &[(&str, &[u8])] = &[
+    (
+        "lists/protected-paths.yaml",
+        ESSENTIALS_DISK_LISTS_YAML.as_bytes(),
+    ),
+    ("pack.toml", ESSENTIALS_DISK_PACK_TOML.as_bytes()),
+    ("rules/essentials.cedar", ESSENTIALS_DISK_CEDAR.as_bytes()),
+    (
+        "session-rules.yaml",
+        ESSENTIALS_DISK_SESSION_YAML.as_bytes(),
+    ),
+    (
+        "tests/essentials-vectors.yaml",
+        ESSENTIALS_DISK_VECTORS_YAML.as_bytes(),
+    ),
+];
 
 #[derive(Debug, Clone)]
 pub struct PackTomlMeta {
@@ -68,29 +88,13 @@ fn verify_embedded_essentials_signature() -> Result<(), PolicyError> {
         rule_id: "packs/essentials".into(),
         detail: e.to_string(),
     })?;
-    let embedded_files: &[(&str, &[u8])] = &[
-        (
-            "lists/protected-paths.yaml",
-            ESSENTIALS_DISK_LISTS_YAML.as_bytes(),
-        ),
-        ("pack.toml", ESSENTIALS_DISK_PACK_TOML.as_bytes()),
-        ("rules/essentials.cedar", ESSENTIALS_DISK_CEDAR.as_bytes()),
-        (
-            "session-rules.yaml",
-            ESSENTIALS_DISK_SESSION_YAML.as_bytes(),
-        ),
-        (
-            "tests/essentials-vectors.yaml",
-            ESSENTIALS_DISK_VECTORS_YAML.as_bytes(),
-        ),
-    ];
-    if verified.verified_file_sha256s.len() != embedded_files.len() {
+    if verified.verified_file_sha256s.len() != ESSENTIALS_SIGNED_FILES.len() {
         return Err(PolicyError::ValidationFailed {
             rule_id: "packs/essentials".into(),
             detail: "embedded essentials manifest file count mismatch".into(),
         });
     }
-    for &(rel_path, bytes) in embedded_files {
+    for &(rel_path, bytes) in ESSENTIALS_SIGNED_FILES {
         let Some((expected_sha, expected_len)) = verified.verified_file_sha256s.get(rel_path)
         else {
             return Err(PolicyError::ValidationFailed {

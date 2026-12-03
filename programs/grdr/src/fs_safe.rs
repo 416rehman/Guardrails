@@ -17,8 +17,6 @@ use os::{
 };
 use zeroize::Zeroize;
 
-const MAX_KEY_FILE_BYTES: u64 = 4096;
-
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FsSafeError {
     #[error("GRDR-FS-0001: I/O error on `{path}`: {detail}")]
@@ -29,6 +27,114 @@ pub enum FsSafeError {
     PolicyViolation { path: String, detail: String },
     #[error("GRDR-FS-0004: cryptographic key error on `{path}`: {detail}")]
     Crypto { path: String, detail: String },
+}
+
+pub struct StateDirLock {
+    _file: fs::File,
+}
+
+pub fn path_exists_nofollow(path: &Path) -> Result<bool, FsSafeError> {
+    reject_symlinks_on_existing_prefixes(path)?;
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if is_symlink_or_reparse(&meta) {
+                return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
+            }
+            Ok(true)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(io_err(path, &err.to_string())),
+    }
+}
+
+pub fn is_regular_file_nofollow(path: &Path) -> Result<bool, FsSafeError> {
+    reject_symlinks_on_existing_prefixes(path)?;
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if is_symlink_or_reparse(&meta) {
+                return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
+            }
+            Ok(meta.is_file())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(io_err(path, &err.to_string())),
+    }
+}
+
+pub fn acquire_state_dir_lock(dir: &Path) -> Result<StateDirLock, FsSafeError> {
+    ensure_safe_dir_all(dir, true)?;
+    let lock_path = dir.join(".grdr-state.lock");
+    reject_symlinks_on_existing_prefixes(&lock_path)?;
+    let pre_meta = match fs::symlink_metadata(&lock_path) {
+        Ok(meta) => {
+            if is_symlink_or_reparse(&meta) || !meta.is_file() {
+                return Err(FsSafeError::SymlinkForbidden(
+                    lock_path.display().to_string(),
+                ));
+            }
+            Some(meta)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(io_err(&lock_path, &err.to_string())),
+    };
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    apply_nofollow_flags(&mut opts);
+    let file = opts
+        .open(&lock_path)
+        .map_err(|e| io_err(&lock_path, &e.to_string()))?;
+    let handle_meta = file
+        .metadata()
+        .map_err(|e| io_err(&lock_path, &e.to_string()))?;
+    if is_symlink_or_reparse(&handle_meta) || !handle_meta.is_file() {
+        return Err(FsSafeError::SymlinkForbidden(
+            lock_path.display().to_string(),
+        ));
+    }
+    if let Some(pre) = &pre_meta {
+        verify_same_file_identity(&lock_path, pre, &handle_meta)?;
+    }
+    set_private_file_handle_mode(&lock_path, &file)?;
+    file.lock()
+        .map_err(|e| io_err(&lock_path, &format!("exclusive lock failed: {e}")))?;
+    Ok(StateDirLock { _file: file })
+}
+
+pub fn remove_dir_tree_nofollow(root: &Path) -> Result<(), FsSafeError> {
+    reject_symlinks_on_existing_prefixes(root)?;
+    let meta = match fs::symlink_metadata(root) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(io_err(root, &err.to_string())),
+    };
+    if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+        return Err(FsSafeError::SymlinkForbidden(root.display().to_string()));
+    }
+    remove_dir_children_nofollow(root)?;
+    fs::remove_dir(root).map_err(|e| io_err(root, &e.to_string()))
+}
+
+fn remove_dir_children_nofollow(dir: &Path) -> Result<(), FsSafeError> {
+    for entry in fs::read_dir(dir).map_err(|e| io_err(dir, &e.to_string()))? {
+        let entry = entry.map_err(|e| io_err(dir, &e.to_string()))?;
+        let child = entry.path();
+        let meta = fs::symlink_metadata(&child).map_err(|e| io_err(&child, &e.to_string()))?;
+        if is_symlink_or_reparse(&meta) {
+            return Err(FsSafeError::SymlinkForbidden(child.display().to_string()));
+        }
+        if meta.is_dir() {
+            remove_dir_children_nofollow(&child)?;
+            fs::remove_dir(&child).map_err(|e| io_err(&child, &e.to_string()))?;
+        } else {
+            fs::remove_file(&child).map_err(|e| io_err(&child, &e.to_string()))?;
+        }
+    }
+    Ok(())
 }
 
 pub fn reject_symlinks_on_existing_prefixes(path: &Path) -> Result<(), FsSafeError> {
@@ -133,6 +239,12 @@ pub fn read_bounded_regular(path: &Path, max_bytes: u64) -> Result<Vec<u8>, FsSa
     Ok(raw)
 }
 
+fn key_file_limit(path: &Path) -> Result<u64, FsSafeError> {
+    crate::airgap_limits::airgap_limits()
+        .map(|limits| limits.max_key_file_bytes)
+        .map_err(|e| io_err(path, &e.to_string()))
+}
+
 pub fn read_bounded_utf8(path: &Path, max_bytes: u64) -> Result<String, FsSafeError> {
     let raw = read_bounded_regular(path, max_bytes)?;
     String::from_utf8(raw).map_err(|e| {
@@ -140,6 +252,41 @@ pub fn read_bounded_utf8(path: &Path, max_bytes: u64) -> Result<String, FsSafeEr
         bytes.zeroize();
         io_err(path, "invalid UTF-8")
     })
+}
+
+/// Appends `bytes` to a regular file without following links, then syncs it to disk.
+pub fn append_regular_nofollow(path: &Path, bytes: &[u8]) -> Result<(), FsSafeError> {
+    reject_symlinks_on_existing_prefixes(path)?;
+    let pre_meta = match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if is_symlink_or_reparse(&meta) || !meta.is_file() {
+                return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
+            }
+            Some(meta)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(io_err(path, &err.to_string())),
+    };
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    apply_nofollow_flags(&mut opts);
+    let mut file = opts.open(path).map_err(|e| io_err(path, &e.to_string()))?;
+    let handle_meta = file.metadata().map_err(|e| io_err(path, &e.to_string()))?;
+    if is_symlink_or_reparse(&handle_meta) || !handle_meta.is_file() {
+        return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
+    }
+    if let Some(pre) = &pre_meta {
+        verify_same_file_identity(path, pre, &handle_meta)?;
+    }
+    set_private_file_handle_mode(path, &file)?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|e| io_err(path, &e.to_string()))
 }
 
 pub fn atomic_write_bytes(
@@ -228,7 +375,7 @@ pub fn load_or_create_private_keypair(path: &Path) -> Result<SigningKeypair, FsS
                 return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
             }
             check_private_file_mode(path, &meta)?;
-            let raw = zeroize::Zeroizing::new(read_bounded_utf8(path, MAX_KEY_FILE_BYTES)?);
+            let raw = zeroize::Zeroizing::new(read_bounded_utf8(path, key_file_limit(path)?)?);
             SigningKeypair::from_seed_b64(&raw).map_err(|e| FsSafeError::Crypto {
                 path: path.display().to_string(),
                 detail: e.to_string(),
