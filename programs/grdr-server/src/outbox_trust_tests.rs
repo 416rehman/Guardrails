@@ -7,7 +7,6 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::post;
 use grdr_integrations::manifest::SecretRef;
-use grdr_peer_os::fs_open::create_private_dir_all;
 use grdr_ports::OrgId;
 use tokio::net::TcpListener;
 
@@ -21,12 +20,22 @@ struct ScratchDir(PathBuf);
 
 impl ScratchDir {
     fn new(tag: &str) -> Self {
-        let dir = Self(std::env::temp_dir().join(format!(
+        let path = std::env::temp_dir().join(format!(
             "grdr-outbox-trust-{tag}-{}",
             uuid::Uuid::now_v7().simple()
-        )));
-        create_private_dir_all(&dir.0).expect("private scratch directory");
-        dir
+        ));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&path)
+                .expect("private scratch directory");
+        }
+        #[cfg(not(unix))]
+        grdr_peer_os::fs_open::create_private_dir_all(&path).expect("private scratch directory");
+        Self(path)
     }
 }
 
