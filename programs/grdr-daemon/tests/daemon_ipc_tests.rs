@@ -1492,7 +1492,6 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             return Err(format!("unsigned IssueGrant must fail closed: {unsigned_reply:?}").into());
         }
 
-        // Reload command refreshes engine bundle + persisted engine.snapshot cleanly.
         local_chan.send_frame(WireFrame::with_payload(
             1,
             11,
@@ -1507,9 +1506,9 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         let reload_reply = local_chan.recv_frame()?;
         if !matches!(
             reload_reply.payload,
-            Some(WirePayload::LocalResponse(ref r)) if r.ok
+            Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004"
         ) {
-            return Err(format!("Reload command failed: {reload_reply:?}").into());
+            return Err(format!("Reload accepted without approval: {reload_reply:?}").into());
         }
 
         // Live rule mode narrowing, Status rules/grants projection, ConfigChange Once grant widening,

@@ -17,7 +17,9 @@ use grdr_wire::messages::{
 use grdr_wire::peer_auth::{AuthenticatedChannel, FrameStream};
 use prost::Message;
 
-use crate::approval_ops::{handle_issue_grant, handle_kill_switch, handle_prepare_approval};
+use crate::approval_ops::{
+    handle_issue_grant, handle_kill_switch, handle_prepare_approval, handle_revoke_grant,
+};
 use crate::dir_guard::{scrub_p8_text, session_recorder_key};
 use crate::sensor_ingest::handle_sensor_ingest_frame;
 use crate::state::{
@@ -224,6 +226,7 @@ fn dispatch_with_access(
         LocalCommandKind::ListReceipts
         | LocalCommandKind::PrepareApproval
         | LocalCommandKind::IssueGrant
+        | LocalCommandKind::RevokeGrant
         | LocalCommandKind::SetKillSwitch
         | LocalCommandKind::Reload => access != LocalAccess::ReadOnly,
         _ => privileged_caller,
@@ -243,7 +246,7 @@ fn dispatch_with_access(
         LocalCommandKind::SetKillSwitch => handle_kill_switch(req, state, caller),
         LocalCommandKind::IssueGrant => handle_issue_grant(req, state, caller),
         LocalCommandKind::PrepareApproval => handle_prepare_approval(req, state, caller),
-        LocalCommandKind::RevokeGrant => handle_revoke_grant(req, state),
+        LocalCommandKind::RevokeGrant => handle_revoke_grant(req, state, caller),
         LocalCommandKind::Reload => {
             crate::rule_ops::handle_local_reload(req, state, caller, privileged_caller)
         }
@@ -388,18 +391,6 @@ fn handle_list_receipts(
     match encode_receipt_list_json(&ordered) {
         Ok(bytes) => local_ok(req, &format!("receipts:{}", ordered.len()), bytes, None),
         Err(err) => local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&err.to_string())),
-    }
-}
-
-fn handle_revoke_grant(req: &LocalRequestFrame, state: &DaemonState) -> LocalResponseFrame {
-    match state.revoke_grant(&req.argument) {
-        Ok(()) => local_ok(
-            req,
-            "grant-revoked",
-            Vec::new(),
-            Some(state.health_summary()),
-        ),
-        Err(err) => local_err(req, "GRDR-DAEM-0004", &scrub_p8_text(&err)),
     }
 }
 

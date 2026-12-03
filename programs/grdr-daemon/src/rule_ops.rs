@@ -231,32 +231,31 @@ pub(crate) fn handle_local_reload(
     caller: &CallerPrincipal,
     privileged_caller: bool,
 ) -> LocalResponseFrame {
-    if !req.argument.is_empty() {
-        let approved = crate::receipt_audit::now_wall_checked().and_then(|now| {
-            let mut guard = state
-                .inner
-                .lock()
-                .map_err(|_| "GRDR-DAEM-0002: state lock poisoned".to_owned())?;
-            crate::approval_ops::accept_command_proof(
-                &mut guard,
-                &req.argument,
-                grdr_wire::approval::StatementPurpose::JoinTeam,
-                caller,
-                now,
-            )
-        });
-        return match approved {
-            Ok(_) => local_ok(
+    let approval = crate::receipt_audit::now_wall_checked().and_then(|now| {
+        let mut data = state
+            .inner
+            .lock()
+            .map_err(|_| "GRDR-DAEM-0002: state lock poisoned".to_owned())?;
+        crate::approval_ops::accept_reload_proof(
+            &mut data,
+            &req.argument,
+            caller,
+            now,
+            privileged_caller,
+        )
+    });
+    match approval {
+        Ok(grdr_wire::approval::StatementPurpose::JoinTeam) => {
+            return local_ok(
                 req,
                 "join-team-confirmed",
                 Vec::new(),
                 Some(state.health_summary()),
-            ),
-            Err(err) => local_err(req, "GRDR-DAEM-0004", &scrub_p8_text(&err)),
-        };
-    }
-    if !privileged_caller {
-        return local_err(req, "GRDR-DAEM-0004", "reload requires a privileged caller");
+            );
+        }
+        Ok(grdr_wire::approval::StatementPurpose::Reload) => {}
+        Ok(_) => return local_err(req, "GRDR-DAEM-0004", crate::approval_ops::INVALID_APPROVAL),
+        Err(err) => return local_err(req, "GRDR-DAEM-0004", &scrub_p8_text(&err)),
     }
     if let Err(err) = state.recompile_floor(None) {
         return local_err(req, "GRDR-DAEM-0006", &scrub_p8_text(&err));
@@ -703,12 +702,29 @@ mod tests {
             DaemonState::initialize(dir.join("data"), dir.join("state"), InstallProfile::User)
                 .expect("DaemonState init");
         let caller = crate::dir_guard::default_principal();
-        state.inner.lock().expect("lock").fleet = fleet;
+        let note = {
+            use crate::approval_ops::tests::{command_statement, install_approver, signed_note};
+            use grdr_wire::approval::{RELOAD_TARGET, StatementPurpose};
+
+            let now = Timestamp::now();
+            let mut data = state.inner.lock().expect("lock");
+            data.fleet = fleet;
+            let approver = install_approver(&mut data, ApprovalGrade::G1);
+            let statement = command_statement(
+                &data,
+                StatementPurpose::Reload,
+                "",
+                RELOAD_TARGET,
+                ApprovalGrade::G0,
+                now,
+            );
+            signed_note(&mut data, &statement, &approver, &caller, now)
+        };
         let response = dispatch_local_command(
             &LocalRequestFrame {
                 request_id: "reload-fleet".to_owned(),
                 kind: LocalCommandKind::Reload as i32,
-                argument: String::new(),
+                argument: serde_json::to_string(&note).expect("reload note"),
                 payload: Vec::new(),
                 limit: 0,
             },

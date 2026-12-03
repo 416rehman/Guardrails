@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 
 use grdr_schema::BrandDataDirs;
+pub use grdr_schema::brand_data_dirs;
 
 use crate::endpoint::PlatformKind;
 use crate::peer_auth::Profile;
@@ -79,7 +80,7 @@ pub fn current_platform() -> PlatformKind {
 /// The directories for `profile` on this machine, or `None` when the brand manifest names none.
 #[must_use]
 pub fn data_dirs(profile: Profile) -> Option<DataDirs> {
-    let names = grdr_schema::brand_data_dirs()?;
+    let names = brand_data_dirs()?;
     Some(resolve_data_dirs(
         profile,
         current_platform(),

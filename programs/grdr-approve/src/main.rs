@@ -12,6 +12,7 @@ use grdr_strings::BRAND_SHORT_NAME;
 #[cfg(feature = "dev")]
 use grdr_ui_model::ApprovalChoice;
 use grdr_ui_model::{detect_locale, locale_from_tag};
+use grdr_wire::approval::RELOAD_TARGET;
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::peer_auth::Profile;
 
@@ -181,7 +182,13 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
     };
 
     let data_dir = default_data_dir(profile, cli.data_dir.as_deref());
-    let matched_receipt = if let Some(ref wanted) = cli.receipt {
+    let maintenance = matches!(
+        cli.kind,
+        ApprovalKind::ConfirmReload | ApprovalKind::ConfirmRevokeGrant
+    );
+    let matched_receipt = if maintenance {
+        None
+    } else if let Some(ref wanted) = cli.receipt {
         let from_ipc = context.as_ref().and_then(|ctx| {
             ctx.receipts
                 .iter()
@@ -383,6 +390,35 @@ fn validate_receipt_immutable(
 type RequestFields = (String, String, String, String, String, String, String);
 
 fn explicit_request_fields(cli: &Cli) -> Result<RequestFields, ApproveError> {
+    let maintenance = match cli.kind {
+        ApprovalKind::ConfirmRevokeGrant => {
+            let id = cli
+                .target_pattern
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| {
+                    ApproveError::DeniedOrInvalid(
+                        "Specify the grant ID with --target-pattern".to_owned(),
+                    )
+                })?;
+            Some((format!("Revoke grant {id}"), id.to_owned()))
+        }
+        ApprovalKind::ConfirmReload => {
+            Some(("Reload local policy".to_owned(), RELOAD_TARGET.to_owned()))
+        }
+        _ => None,
+    };
+    if let Some((call, target)) = maintenance {
+        return Ok((
+            String::new(),
+            BRAND_SHORT_NAME.to_owned(),
+            String::new(),
+            call,
+            target,
+            String::new(),
+            action_class_label(ActionClass::ConfigChange).to_owned(),
+        ));
+    }
     validate_explicit_inputs(cli)?;
     let incomplete =
         || ApproveError::DeniedOrInvalid("incomplete explicit approval inputs".to_owned());
@@ -440,6 +476,7 @@ fn validate_explicit_inputs(cli: &Cli) -> Result<(), ApproveError> {
         ApprovalKind::ConfirmJoinTeam => {
             cli.server_url.is_none() || cli.fingerprint.is_none() || cli.why.is_none()
         }
+        ApprovalKind::ConfirmRevokeGrant | ApprovalKind::ConfirmReload => false,
     };
     if missing {
         return Err(ApproveError::DeniedOrInvalid(

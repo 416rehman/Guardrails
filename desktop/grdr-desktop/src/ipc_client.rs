@@ -342,26 +342,26 @@ pub fn revoke_grant_remote(
     grant_id: &str,
 ) -> Result<String, EffectFailure> {
     validate_cli_identifier("grant", grant_id)?;
-    let wire_profile = to_wire_profile(profile);
-    match send_local_command(
-        wire_profile,
-        LocalCommandKind::RevokeGrant,
-        grant_id.to_owned(),
-        Vec::new(),
-        0,
-    ) {
-        Ok(resp) if resp.ok => Ok(format!("Revoked grant {grant_id}")),
-        Ok(resp) => Err(EffectFailure::Said(with_code(
-            detect_locale(),
-            &say(detect_locale(), MessageKey::UiFailRevokeRejected, &[]),
-            &resp.error_code,
-        ))),
-        Err(err) => Err(EffectFailure::Said(with_code(
-            detect_locale(),
-            &say(detect_locale(), MessageKey::UiFailServiceOfflineGrant, &[]),
-            &err,
-        ))),
+    let bin = crate::ipc_transport::resolve_sibling_binary("grdr-approve", profile)?;
+    let profile = match profile {
+        InstallProfile::User => "user",
+        InstallProfile::Protected => "protected",
+    };
+    let status = Command::new(bin)
+        .args([
+            "--kind",
+            "confirm-revoke-grant",
+            "--target-pattern",
+            grant_id,
+            "--profile",
+            profile,
+        ])
+        .status()
+        .map_err(|_| EffectFailure::said(MessageKey::UiFailLaunch))?;
+    if !status.success() {
+        return Err(EffectFailure::said(MessageKey::UiFailRevokeRejected));
     }
+    Ok(format!("Revoked grant {grant_id}"))
 }
 
 /// Opens the OS approval for freezing, or for resuming, every agent action on this device.

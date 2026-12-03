@@ -15,6 +15,7 @@ pub use grdr_schema::special_actions::{
     FREEZE_TARGET, RESUME_TARGET, SpecialActionClass, rule_id_for_class, special_action_class,
 };
 
+pub const RELOAD_TARGET: &str = "local-policy";
 const STATEMENT_DOMAIN: &[u8] = b"grdr.stepup.v1\0";
 
 #[derive(Debug, thiserror::Error)]
@@ -41,6 +42,8 @@ pub enum StatementPurpose {
     Grant,
     KillSwitch,
     JoinTeam,
+    RevokeGrant,
+    Reload,
 }
 
 /// Field order is part of the signed payload.

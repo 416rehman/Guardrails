@@ -47,8 +47,7 @@ pub struct DecisionEnv<'a> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
-    KillSwitch,
-    JoinTeam,
+    Command(StatementPurpose, LocalCommandKind),
     Grant,
 }
 
@@ -71,9 +70,18 @@ fn route_for(prompt: &CanonicalApprovalPrompt) -> Route {
         prompt.kill_switch,
     ) {
         (ApprovalKind::ConfirmJoinTeam, _, _) | (_, Some(SpecialActionClass::JoinTeam), _) => {
-            Route::JoinTeam
+            Route::Command(StatementPurpose::JoinTeam, LocalCommandKind::Reload)
         }
-        (ApprovalKind::ConfirmWidening, _, Some(_)) => Route::KillSwitch,
+        (ApprovalKind::ConfirmWidening, _, Some(_)) => Route::Command(
+            StatementPurpose::KillSwitch,
+            LocalCommandKind::SetKillSwitch,
+        ),
+        (ApprovalKind::ConfirmRevokeGrant, _, _) => {
+            Route::Command(StatementPurpose::RevokeGrant, LocalCommandKind::RevokeGrant)
+        }
+        (ApprovalKind::ConfirmReload, _, _) => {
+            Route::Command(StatementPurpose::Reload, LocalCommandKind::Reload)
+        }
         _ => Route::Grant,
     }
 }
@@ -112,7 +120,7 @@ fn spec_for(
             Route::Grant if prompt.kind == ApprovalKind::ConfirmWidening => {
                 ActionClass::ConfigChange
             }
-            Route::KillSwitch | Route::JoinTeam | Route::Grant => action_class,
+            Route::Command(..) | Route::Grant => action_class,
         },
         target_pattern,
         scope,
@@ -142,7 +150,9 @@ pub fn execute_approval_decision(
     action_class: ActionClass,
 ) -> Result<ApproveReport, ApproveError> {
     let route = route_for(prompt);
-    if route == Route::JoinTeam && env.profile == Profile::User {
+    if matches!(route, Route::Command(StatementPurpose::JoinTeam, _))
+        && env.profile == Profile::User
+    {
         return Err(ApproveError::Unavailable(
             "Joining a team requires an enrolled G2 approver".to_owned(),
         ));
@@ -162,9 +172,13 @@ pub fn execute_approval_decision(
             };
             scope
         }
-        ApprovalKind::ConfirmWidening | ApprovalKind::ConfirmJoinTeam => GrantScope::Once,
+        ApprovalKind::ConfirmWidening
+        | ApprovalKind::ConfirmJoinTeam
+        | ApprovalKind::ConfirmRevokeGrant
+        | ApprovalKind::ConfirmReload => GrantScope::Once,
     };
-    if route != Route::KillSwitch && !wait_out_time_lock(surface, prompt)? {
+    let is_kill_switch = matches!(route, Route::Command(StatementPurpose::KillSwitch, _));
+    if !is_kill_switch && !wait_out_time_lock(surface, prompt)? {
         return Ok(ApproveReport::denied(
             prompt,
             "Cancelled during the time lock",
@@ -190,17 +204,10 @@ pub fn execute_approval_decision(
     };
 
     let (grant_id, message) = match route {
-        Route::KillSwitch | Route::JoinTeam => {
-            let (purpose, command) = match route {
-                Route::JoinTeam => (StatementPurpose::JoinTeam, LocalCommandKind::Reload),
-                _ => (
-                    StatementPurpose::KillSwitch,
-                    LocalCommandKind::SetKillSwitch,
-                ),
-            };
+        Route::Command(purpose, command) => {
             let statement = command_statement(purpose, device_id, &spec)?;
             let statement = prepare_statement(env.profile, env.local_endpoint, &statement)?;
-            if route == Route::KillSwitch && !wait_out_time_lock(surface, prompt)? {
+            if is_kill_switch && !wait_out_time_lock(surface, prompt)? {
                 return Ok(ApproveReport::denied(
                     prompt,
                     "Cancelled during the time lock",
@@ -233,7 +240,9 @@ pub fn execute_approval_decision(
         ApprovalKind::ConfirmWidening
         | ApprovalKind::ConfirmJoinTeam
         | ApprovalKind::RequestException => DecisionStatus::ProposalSubmitted,
-        ApprovalKind::ApproveAction => DecisionStatus::Approved,
+        ApprovalKind::ApproveAction
+        | ApprovalKind::ConfirmRevokeGrant
+        | ApprovalKind::ConfirmReload => DecisionStatus::Approved,
     };
     Ok(ApproveReport {
         status,

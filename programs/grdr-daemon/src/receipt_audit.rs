@@ -706,9 +706,25 @@ mod tests {
         state
             .issue_grant(rev_grant.clone(), None)
             .expect("issue rev grant");
-        state
-            .revoke_grant(&rev_grant.grant_id)
-            .expect("revoke grant");
+        let caller = default_principal();
+        let proof = {
+            use crate::approval_ops::tests::{command_statement, install_approver, signed_note};
+            use grdr_wire::approval::StatementPurpose;
+
+            let mut data = state.inner.lock().expect("state");
+            let approver = install_approver(&mut data, ApprovalGrade::G1);
+            let statement = command_statement(
+                &data,
+                StatementPurpose::RevokeGrant,
+                "",
+                &rev_grant.grant_id,
+                ApprovalGrade::G1,
+                now,
+            );
+            signed_note(&mut data, &statement, &approver, &caller, now)
+        };
+        let note = serde_json::to_string(&proof).expect("revoke note");
+        state.revoke_grant(&note, &caller).expect("revoke grant");
 
         let read_req = DecideRequestFrame {
             request_id: "req-consume-once".to_string(),

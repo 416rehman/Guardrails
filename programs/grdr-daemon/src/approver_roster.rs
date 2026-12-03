@@ -65,7 +65,8 @@ mod windows {
     }
 
     fn registry_location(profile: InstallProfile, device_id: &str) -> Result<String, String> {
-        let brand = crate::brand::brand_identity()?;
+        let brand = grdr_wire::data_dirs::brand_data_dirs()
+            .ok_or_else(|| "GRDR-DAEM-0001: brand manifest names no data directory".to_owned())?;
         let profile = match profile {
             InstallProfile::User => "user",
             InstallProfile::Protected => "protected",

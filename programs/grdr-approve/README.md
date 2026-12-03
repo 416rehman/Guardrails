@@ -8,7 +8,9 @@ Displays the action Guardrails is holding and sends the person's decision to the
 2. Give the public credential to the administrator who registers approvers for the device. [Daemon enrolment instructions](../grdr-daemon/README.md#enrol-a-windows-hello-approver)
 3. Open the approval prompt for the action from Guardrails and confirm with Windows Hello when prompted.
 
-The daemon checks the proof against the enrolled credential and the exact approval request. Windows Hello supplies G1 approval.
+The daemon checks the proof against the enrolled credential and the exact approval request. Windows Hello supplies G1 approval on Protected devices. User-profile devices record the approval as G0.
+
+Use `--kind confirm-revoke-grant --target-pattern <grant-id>` to revoke a specific grant. Use `--kind confirm-reload` from a privileged terminal to reload local policy.
 
 ## Related
 
