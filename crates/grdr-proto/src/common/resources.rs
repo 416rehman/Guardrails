@@ -267,7 +267,11 @@ pub struct ActionAttempt {
     #[serde(alias = "duration_ms")]
     pub duration_ms: u64,
     #[prost(enumeration = "super::enums_ext::ProvenanceSource", tag = "18")]
-    #[serde(with = "provenance_source_serde")]
+    #[serde(
+        default,
+        deserialize_with = "super::enums_ext::deserialize_provenance",
+        serialize_with = "provenance_source_serde::serialize"
+    )]
     pub provenance: i32,
     #[prost(message, repeated, tag = "19")]
     #[serde(alias = "secondary_actions")]

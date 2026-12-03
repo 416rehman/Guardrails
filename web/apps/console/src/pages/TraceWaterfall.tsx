@@ -2,12 +2,11 @@ import { useMemo, useState } from "react";
 import type {
   ActionAttempt,
   DecisionReceipt,
-  ProvenanceSource,
   SpanKind,
   TurnSummary,
 } from "@grdr/api";
 import { formatActionLabel, pluralize } from "@grdr/i18n";
-import { EntityLink, type EntityTarget, Quoted, VerdictBadge } from "@grdr/kit";
+import { EntityLink, type EntityTarget, ProvenanceBadge, Quoted, VerdictBadge } from "@grdr/kit";
 import { Badge, Button, GrdrIcon, HStack, StatusInline, Text, VStack } from "@grdr/ui";
 
 function spanKindLabel(kind: SpanKind | undefined): string {
@@ -26,23 +25,6 @@ function spanKindLabel(kind: SpanKind | undefined): string {
       return "Context compaction";
     default:
       return "Tool call";
-  }
-}
-
-function provenanceMeta(source: ProvenanceSource | undefined): {
-  label: string;
-  tone: "allow" | "ask" | "neutral";
-  icon: "shield-check" | "eye" | "circle";
-} {
-  switch (source) {
-    case "mediated":
-      return { label: "Mediated boundary", tone: "allow", icon: "shield-check" };
-    case "reconciled":
-      return { label: "Reconciled", tone: "allow", icon: "shield-check" };
-    case "observed":
-      return { label: "Observed OS", tone: "allow", icon: "eye" };
-    default:
-      return { label: "Claimed only", tone: "ask", icon: "circle" };
   }
 }
 
@@ -143,7 +125,6 @@ export function TraceWaterfall({
           const pct = Math.max(8, Math.min(100, Math.round((duration / maxDurationMs) * 100)));
           const offsetPct = Math.min(72, index * 9);
           const clampedWidth = Math.max(8, Math.min(100 - offsetPct, pct));
-          const prov = provenanceMeta(attempt.provenance);
           const secondary = attempt.secondary_actions ?? [];
           const hasChildren = secondary.length > 0;
           const isExpanded = expandedSpans[attempt.id] ?? hasChildren;
@@ -190,11 +171,7 @@ export function TraceWaterfall({
                 </VStack>
 
                 <VStack gap={1} align="end">
-                  <StatusInline
-                    tone={prov.tone}
-                    icon={<GrdrIcon name={prov.icon} size={12} />}
-                    label={prov.label}
-                  />
+                  <ProvenanceBadge source={attempt.provenance} />
                   <span className="mono tabular" style={{ fontSize: 12, color: "var(--ink-secondary)" }}>
                     {`${duration} ms`}
                   </span>

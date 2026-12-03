@@ -1,4 +1,5 @@
 export * from "./VerdictBadge";
+export * from "./ProvenanceBadge";
 export * from "./Quoted";
 export * from "./EntityLink";
 export * from "./ModeControl";

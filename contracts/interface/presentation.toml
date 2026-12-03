@@ -519,3 +519,38 @@ value = "G3"
 label = "approval.grade.g3"
 icon = "security.lock"
 tone = "danger"
+
+[[entry]]
+enum = "ProvenanceSource"
+value = "unverified"
+label = "common.provenance.unverified"
+icon = "provenance.unverified"
+tone = "neutral"
+
+[[entry]]
+enum = "ProvenanceSource"
+value = "claimed"
+label = "common.provenance.claimed"
+icon = "provenance.claimed"
+tone = "warning"
+
+[[entry]]
+enum = "ProvenanceSource"
+value = "observed"
+label = "common.provenance.observed"
+icon = "provenance.observed"
+tone = "success"
+
+[[entry]]
+enum = "ProvenanceSource"
+value = "mediated"
+label = "common.provenance.mediated"
+icon = "provenance.mediated"
+tone = "success"
+
+[[entry]]
+enum = "ProvenanceSource"
+value = "reconciled"
+label = "common.provenance.reconciled"
+icon = "provenance.reconciled"
+tone = "success"

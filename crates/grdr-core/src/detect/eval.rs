@@ -60,10 +60,18 @@ pub fn compile_sigma_rule(
         }
         selections.insert(sel_name.clone(), CompiledSelection { predicates });
     }
-    Ok(CompiledSigmaRule {
-        rule: rule.clone(),
-        selections,
-    })
+    let mut rule = rule.clone();
+    if rule
+        .logsource
+        .service
+        .as_deref()
+        .is_some_and(|service| service.eq_ignore_ascii_case("sensor"))
+    {
+        rule.min_provenance = rule
+            .min_provenance
+            .max(grdr_model::ProvenanceSource::Observed.evidence_grade());
+    }
+    Ok(CompiledSigmaRule { rule, selections })
 }
 
 /// Evaluates a precompiled Sigma rule against `ev` without per-event regex/CIDR compilation.

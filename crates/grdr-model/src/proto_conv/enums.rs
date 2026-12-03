@@ -309,6 +309,7 @@ pub fn proto_to_span_kind(val: i32) -> SpanKind {
 
 pub fn provenance_to_proto(val: ProvenanceSource) -> i32 {
     match val {
+        ProvenanceSource::Unverified => pb::ProvenanceSource::Unspecified as i32,
         ProvenanceSource::Claimed => pb::ProvenanceSource::Claimed as i32,
         ProvenanceSource::Observed => pb::ProvenanceSource::Observed as i32,
         ProvenanceSource::Mediated => pb::ProvenanceSource::Mediated as i32,
@@ -319,9 +320,10 @@ pub fn provenance_to_proto(val: ProvenanceSource) -> i32 {
 pub fn proto_to_provenance(val: i32) -> ProvenanceSource {
     match pb::ProvenanceSource::try_from(val).ok() {
         Some(pb::ProvenanceSource::Claimed) => ProvenanceSource::Claimed,
+        Some(pb::ProvenanceSource::Observed) => ProvenanceSource::Observed,
         Some(pb::ProvenanceSource::Mediated) => ProvenanceSource::Mediated,
         Some(pb::ProvenanceSource::Reconciled) => ProvenanceSource::Reconciled,
-        _ => ProvenanceSource::Observed,
+        Some(pb::ProvenanceSource::Unspecified) | None => ProvenanceSource::Unverified,
     }
 }
 

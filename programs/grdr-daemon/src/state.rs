@@ -18,6 +18,7 @@ use grdr_store_local::recorder::FlightRecorderDb;
 use grdr_store_local::spool::{SegmentedSpool, SpoolPolicy};
 use grdr_wire::messages::{
     BundleLoadFrame, DecideRequestFrame, DecideVerdictFrame, EngineForwardFrame, EngineResultFrame,
+    WireControlPoint,
 };
 use jiff::Timestamp;
 
@@ -239,6 +240,24 @@ impl DaemonState {
         req: &DecideRequestFrame,
         caller: Option<&CallerPrincipal>,
     ) -> Result<DecideVerdictFrame, String> {
+        if req.control_point == WireControlPoint::Sensor as i32 {
+            return Err("GRDR-DAEM-0004: sensor decisions must originate inside the daemon".into());
+        }
+        self.decide(req, caller)
+    }
+
+    pub(crate) fn decide_sensor_request(
+        &self,
+        req: &DecideRequestFrame,
+    ) -> Result<DecideVerdictFrame, String> {
+        self.decide(req, None)
+    }
+
+    fn decide(
+        &self,
+        req: &DecideRequestFrame,
+        caller: Option<&CallerPrincipal>,
+    ) -> Result<DecideVerdictFrame, String> {
         let now = now_wall_checked()?;
         let attempt_id = if req.request_id.is_empty() {
             uuid::Uuid::now_v7().to_string()
@@ -265,7 +284,7 @@ impl DaemonState {
             let internal_req_id = format!("fwd-{}", uuid::Uuid::now_v7().simple());
             let fwd = EngineForwardFrame {
                 request_id: internal_req_id.clone(),
-                attempt_id: internal_req_id,
+                attempt_id: attempt_id.clone(),
                 agent: req.agent.clone(),
                 control_point: req.control_point,
                 action_class: req.action_class,
