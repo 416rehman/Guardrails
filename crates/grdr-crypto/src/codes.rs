@@ -13,6 +13,8 @@ pub const CODE_CRYPTO_SERIALIZATION: &str = "GRDR-CRYPTO-0005";
 pub const CODE_CRYPTO_IO: &str = "GRDR-CRYPTO-0006";
 pub const CODE_CRYPTO_AEAD_ENCRYPT: &str = "GRDR-CRYPTO-0007";
 pub const CODE_CRYPTO_INVALID_TOKEN: &str = "GRDR-CRYPTO-0008";
+pub const CODE_CRYPTO_FIPS_SELF_TEST_FAILED: &str = "GRDR-CRYPTO-0009";
+pub const CODE_CRYPTO_FIPS_MODULE_UNAVAILABLE: &str = "GRDR-CRYPTO-0010";
 
 #[derive(Debug)]
 pub enum CryptoError {
@@ -24,6 +26,8 @@ pub enum CryptoError {
     Io(String),
     AeadEncrypt(String),
     InvalidToken,
+    FipsSelfTestFailed(String),
+    FipsModuleUnavailable(String),
 }
 
 impl CryptoError {
@@ -38,6 +42,8 @@ impl CryptoError {
             Self::Io(_) => CODE_CRYPTO_IO,
             Self::AeadEncrypt(_) => CODE_CRYPTO_AEAD_ENCRYPT,
             Self::InvalidToken => CODE_CRYPTO_INVALID_TOKEN,
+            Self::FipsSelfTestFailed(_) => CODE_CRYPTO_FIPS_SELF_TEST_FAILED,
+            Self::FipsModuleUnavailable(_) => CODE_CRYPTO_FIPS_MODULE_UNAVAILABLE,
         }
     }
 }
@@ -88,6 +94,18 @@ impl fmt::Display for CryptoError {
                     "{CODE_CRYPTO_INVALID_TOKEN}: invalid or tampered sealed token"
                 )
             }
+            Self::FipsSelfTestFailed(detail) => {
+                write!(
+                    f,
+                    "{CODE_CRYPTO_FIPS_SELF_TEST_FAILED}: startup crypto self-test failed: {detail}"
+                )
+            }
+            Self::FipsModuleUnavailable(detail) => {
+                write!(
+                    f,
+                    "{CODE_CRYPTO_FIPS_MODULE_UNAVAILABLE}: validated FIPS module required but unavailable: {detail}"
+                )
+            }
         }
     }
 }
@@ -110,6 +128,8 @@ mod tests {
             CODE_CRYPTO_IO,
             CODE_CRYPTO_AEAD_ENCRYPT,
             CODE_CRYPTO_INVALID_TOKEN,
+            CODE_CRYPTO_FIPS_SELF_TEST_FAILED,
+            CODE_CRYPTO_FIPS_MODULE_UNAVAILABLE,
         ] {
             assert!(
                 reg.contains(&format!("{code} =")),

@@ -17,6 +17,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 mod aead;
 mod asymmetric;
+mod fips;
+pub use aead::{AeadKey, open_token, seal_token};
 pub use asymmetric::{
     EcdsaCurve, RsaPadding, validate_ecdsa_public_key, validate_rsa_public_key, verify_ecdsa_jws,
     verify_rsa_sha256,
@@ -25,11 +27,18 @@ pub mod approver;
 #[cfg(feature = "test-keys")]
 pub mod approver_test_keys;
 pub mod codes;
-pub use aead::{AeadKey, open_token, seal_token};
 pub use codes::{
-    CODE_CRYPTO_AEAD_ENCRYPT, CODE_CRYPTO_ENTROPY, CODE_CRYPTO_INVALID_KEY,
-    CODE_CRYPTO_INVALID_SIGNATURE, CODE_CRYPTO_INVALID_TOKEN, CODE_CRYPTO_IO,
-    CODE_CRYPTO_SERIALIZATION, CODE_CRYPTO_VERIFICATION_FAILED, CryptoError,
+    CODE_CRYPTO_AEAD_ENCRYPT, CODE_CRYPTO_ENTROPY, CODE_CRYPTO_FIPS_MODULE_UNAVAILABLE,
+    CODE_CRYPTO_FIPS_SELF_TEST_FAILED, CODE_CRYPTO_INVALID_KEY, CODE_CRYPTO_INVALID_SIGNATURE,
+    CODE_CRYPTO_INVALID_TOKEN, CODE_CRYPTO_IO, CODE_CRYPTO_SERIALIZATION,
+    CODE_CRYPTO_VERIFICATION_FAILED, CryptoError,
+};
+pub use fips::{
+    FIPS_REQUIRE_VALIDATED_ENV, FipsBuildProfile, FipsPlatformEligibility, FipsSbomClaim,
+    FipsSelfTestReport, FipsStartupMode, FipsTlsPolicy, FipsValidationState, TlsCipherSuite,
+    TlsKeyExchangeGroup, compiled_fips_profile, evaluate_sbom_fips_claim, filter_tls_cipher_suites,
+    filter_tls_kx_groups, parse_fips_startup_mode, run_startup_crypto_self_test,
+    startup_crypto_self_test_from_env, startup_fips_mode_from_env,
 };
 
 pub const SHA256_DIGEST_LEN: usize = 32;

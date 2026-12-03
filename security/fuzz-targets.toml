@@ -70,3 +70,38 @@ component = "grdr_fastpath_scanner"
 source = "fuzz/fuzz_targets/fuzz_fastpath_scan.rs"
 oracle = "No-panic bounded scanner matching grdr-core floor table semantics"
 schedule = ["nightly"]
+
+[[target]]
+name = "fuzz_sensor_linux_cri"
+component = "linux_sensor_cri_client"
+source = "fuzz/fuzz_targets/fuzz_sensor_linux_cri.rs"
+oracle = "Bounded CRI protobuf parsing and container metadata extraction without panics"
+schedule = ["nightly"]
+
+[[target]]
+name = "fuzz_sensor_linux_dns"
+component = "linux_sensor_cgroup_dns"
+source = "fuzz/fuzz_targets/fuzz_sensor_linux_dns.rs"
+oracle = "Bounded DNS packet decoding and label compression rejection without panics"
+schedule = ["nightly"]
+
+[[target]]
+name = "fuzz_sensor_linux_fanotify"
+component = "linux_sensor_fanotify_broker"
+source = "fuzz/fuzz_targets/fuzz_sensor_linux_fanotify.rs"
+oracle = "Bounded fanotify event framing and fail-closed verdict handling without panics"
+schedule = ["nightly"]
+
+[[target]]
+name = "fuzz_sensor_linux_ring_frame"
+component = "linux_sensor_ebpf_ring_frame"
+source = "fuzz/fuzz_targets/fuzz_sensor_linux_ring_frame.rs"
+oracle = "Bounded eBPF ring-buffer wire decoding and version/length checks without panics"
+schedule = ["nightly"]
+
+[[target]]
+name = "fuzz_sensor_linux_seccheck"
+component = "linux_sensor_seccheck_decoder"
+source = "fuzz/fuzz_targets/fuzz_sensor_linux_seccheck.rs"
+oracle = "Bounded gVisor seccheck wire parsing and bounds validation without panics"
+schedule = ["nightly"]

@@ -355,7 +355,8 @@ fn check_manifest_content(
     let field = |key: &str| oidc.get(key).and_then(|v| v.as_str());
     let identity_matches = field("issuer") == Some(identity.issuer.as_str())
         && field("repository") == Some(identity.repository.as_str())
-        && field("workflow_path").is_none_or(|w| w == identity.workflow_path);
+        && field("workflow_path") == Some(identity.workflow_path.as_str())
+        && field("source_ref") == Some(identity.source_ref.as_str());
     if !identity_matches {
         return Err(UpdateError::UnauthorizedRoot(
             "release-manifest provenance constraints mismatch the pinned release identity".into(),

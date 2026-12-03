@@ -360,6 +360,12 @@ fn effective_effect(command: &Command, contract: &Contract) -> Effect {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if !matches!(cli.command, Command::Doctor { .. })
+        && let Err(err) = grdr_crypto::startup_crypto_self_test_from_env()
+    {
+        eprintln!("{err}");
+        return ExitCode::FAILURE;
+    }
     let contract = match Contract::load() {
         Ok(contract) => contract,
         Err(err) => {
