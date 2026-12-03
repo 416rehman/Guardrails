@@ -42,7 +42,12 @@ for target in \
   fuzz_tuf_dsse \
   fuzz_otlp \
   fuzz_pack_manifest \
-  fuzz_fastpath_scan
+  fuzz_fastpath_scan \
+  fuzz_sensor_linux_cri \
+  fuzz_sensor_linux_dns \
+  fuzz_sensor_linux_fanotify \
+  fuzz_sensor_linux_ring_frame \
+  fuzz_sensor_linux_seccheck
 do
   cp "${FUZZ_TARGET_DIR}/${target}" "${OUT}/${target}"
 done

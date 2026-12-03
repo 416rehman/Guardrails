@@ -40,6 +40,13 @@ import urllib.parse
 import urllib.request
 import zlib
 
+try:
+    from compression import zstd as _stdlib_zstd
+except ImportError:
+    _stdlib_zstd = None
+
+ZSTD_ERRORS = (_stdlib_zstd.ZstdError,) if _stdlib_zstd is not None else ()
+
 sys.dont_write_bytecode = True
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "pins")]
@@ -75,6 +82,7 @@ PLATFORM_KEY = re.compile(r"[a-z0-9]+-[a-z0-9_]+")
 VERSION_FLAG = re.compile(r"--?[a-z][a-z-]*")
 MINISIGN_KEY = re.compile(r"RW[A-Za-z0-9+/]{54}")
 CHECKSUM_LINE = re.compile(r"(?P<digest>\S+) [ *](?P<name>.+)")
+CHECKSUMS_KEYS = ("checksums", "checksums_size", "checksums_sha256")
 SIGNATURE_KEYS = ("signature", "signature_size", "minisign_key")
 ROW_KEYS = {"file", "size", "sha256", "binary", "member", "member_size"}
 SYSTEMS = {"Darwin": "macos"}
@@ -113,6 +121,12 @@ class Row:
 
 
 @dataclasses.dataclass(frozen=True)
+class Checksums:
+    download: Download
+    sha256: str
+
+
+@dataclasses.dataclass(frozen=True)
 class Minisign:
     signature: Download
     key: str
@@ -125,8 +139,7 @@ class Pin:
     repository: str
     version_flag: str
     timeout: int
-    checksums: Download
-    checksums_sha256: str
+    checksums: Checksums | None  # None when the release publishes no checksum manifest.
     minisign: Minisign | None  # None when the release publishes no signature.
     rows: dict[str, Row]
 
@@ -141,7 +154,7 @@ class Signed:
 class Fetched:
     pin: Pin
     row: Row
-    checksums: bytes
+    checksums: bytes | None  # None when the release publishes no checksum manifest.
     signed: Signed | None  # None when the release publishes no signature.
     asset: bytes
 
@@ -302,6 +315,14 @@ def read_row(platform_key, row, refused, locate, where):
     return Row(platform_key, asset, text(row, "sha256", DIGEST, where), binary, member)
 
 
+def read_checksums(table, locate, where):
+    if not any(key in table for key in CHECKSUMS_KEYS):
+        return None
+    name = text(table, "checksums", FILE_NAME, where)
+    manifest = Download(name, size(table, "checksums_size", where), locate(name))
+    return Checksums(manifest, text(table, "checksums_sha256", DIGEST, where))
+
+
 def read_minisign(table, locate, where):
     if not any(key in table for key in SIGNATURE_KEYS):
         return None
@@ -311,7 +332,9 @@ def read_minisign(table, locate, where):
 
 
 def check_roles(checksums, minisign, rows, where):
-    named = [checksums.name] + ([] if minisign is None else [minisign.signature.name])
+    named = ([] if checksums is None else [checksums.download.name]) + (
+        [] if minisign is None else [minisign.signature.name]
+    )
     if len(set(named)) != len(named):
         raise Refusal(MALFORMED, f"{where} checksums and signature name one file")
     by_file = {}
@@ -340,9 +363,10 @@ def validate(tool, table, install):
     assets = required(table, "assets", where)
     if not isinstance(assets, dict) or not assets:
         raise Refusal(MALFORMED, f"{where} assets is not a table of platform rows")
-    checksums_name = text(table, "checksums", FILE_NAME, where)
-    checksums = Download(checksums_name, size(table, "checksums_size", where), locate(checksums_name))
+    checksums = read_checksums(table, locate, where)
     minisign_pin = read_minisign(table, locate, where)
+    if minisign_pin is not None and checksums is None:
+        raise Refusal(MISSING, f"{where} signature requires checksums")
     rows = {key: read_row(key, row, refused, locate, where) for key, row in assets.items()}
     check_roles(checksums, minisign_pin, rows, where)
     return Pin(
@@ -352,7 +376,6 @@ def validate(tool, table, install):
         version_flag=text(table, "version_flag", VERSION_FLAG, where),
         timeout=timeout,
         checksums=checksums,
-        checksums_sha256=text(table, "checksums_sha256", DIGEST, where),
         minisign=minisign_pin,
         rows=rows,
     )
@@ -412,7 +435,7 @@ def download(item, timeout, open_url):
 
 
 def fetch(pin, row, open_url):
-    checksums = download(pin.checksums, pin.timeout, open_url)
+    checksums = None if pin.checksums is None else download(pin.checksums.download, pin.timeout, open_url)
     signed = None
     if pin.minisign is not None:
         signed = Signed(pin.minisign, download(pin.minisign.signature, pin.timeout, open_url))
@@ -430,20 +453,114 @@ def listed_digest(checksums, name, file):
     return found[0]["digest"]
 
 
-def archive_member(data, member, file):
+def _extract_seekable_tar(fileobj, mode, member, file):
     try:
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+        with tarfile.open(fileobj=fileobj, mode=mode) as archive:
             found = [info for info in archive if info.name == member.name]
             if len(found) != 1:
                 raise Refusal(ARCHIVE, f"the archive has {len(found)} members named {member.name}", file)
             if found[0].type not in REGULAR_MEMBER or found[0].size != member.size:
                 raise Refusal(ARCHIVE, f"{member.name} is not a regular file of {member.size} bytes", file)
-            content = read_bounded(archive.extractfile(found[0]), member.size)
-    except (tarfile.TarError, OSError, EOFError, zlib.error) as error:
+            extracted = archive.extractfile(found[0])
+            if extracted is None:
+                raise Refusal(ARCHIVE, f"{member.name} has no regular file stream", file)
+            content = read_bounded(extracted, member.size)
+    except (tarfile.TarError, OSError, EOFError, zlib.error, *ZSTD_ERRORS) as error:
         raise Refusal(ARCHIVE, f"the archive cannot be read: {type(error).__name__}", file) from None
     if len(content) != member.size:
         raise Refusal(ARCHIVE, f"{member.name} is not {member.size} bytes", file)
     return content
+
+
+def _pump_stdin(stream, data):
+    try:
+        stream.write(data)
+        stream.flush()
+    except (BrokenPipeError, OSError):
+        pass
+    finally:
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+
+def _extract_zst_stream(data, member, file, timeout):
+    try:
+        proc = subprocess.Popen(
+            ["zstd", "-dc"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError as error:
+        raise Refusal(ARCHIVE, f"cannot run zstd for {file}: {type(error).__name__}", file) from None
+    timed_out = threading.Event()
+
+    def stop():
+        timed_out.set()
+        if proc.poll() is None:
+            proc.kill()
+
+    timer = threading.Timer(timeout, stop)
+    timer.daemon = True
+    writer = threading.Thread(target=_pump_stdin, args=(proc.stdin, data), daemon=True)
+    timer.start()
+    writer.start()
+    count = 0
+    content = None
+    try:
+        with tarfile.open(fileobj=proc.stdout, mode="r|") as archive:
+            for info in archive:
+                if info.name != member.name:
+                    continue
+                count += 1
+                if count > 1 or info.type not in REGULAR_MEMBER or info.size != member.size:
+                    raise Refusal(ARCHIVE, f"{member.name} is not a regular file of {member.size} bytes", file)
+                extracted = archive.extractfile(info)
+                if extracted is None:
+                    raise Refusal(ARCHIVE, f"{member.name} has no regular file stream", file)
+                content = read_bounded(extracted, member.size)
+        writer.join(timeout)
+        if writer.is_alive():
+            raise TimeoutError("zstd input timed out")
+        code = proc.wait(timeout=timeout)
+        if timed_out.is_set():
+            raise Refusal(ARCHIVE, f"zstd did not end within {timeout} s", file)
+        if code != 0:
+            raise Refusal(ARCHIVE, f"zstd exited with status {code}", file)
+    except Refusal:
+        raise
+    except (tarfile.TarError, OSError, EOFError, subprocess.SubprocessError, TimeoutError) as error:
+        if timed_out.is_set():
+            raise Refusal(ARCHIVE, f"zstd did not end within {timeout} s", file) from None
+        raise Refusal(ARCHIVE, f"the archive cannot be read: {type(error).__name__}", file) from None
+    finally:
+        timer.cancel()
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        writer.join(1)
+    if count != 1 or content is None:
+        raise Refusal(ARCHIVE, f"the archive has {count} members named {member.name}", file)
+    if len(content) != member.size:
+        raise Refusal(ARCHIVE, f"{member.name} is not {member.size} bytes", file)
+    return content
+
+
+def archive_member(data, member, file, timeout=60):
+    if file.endswith(".tar.gz"):
+        return _extract_seekable_tar(io.BytesIO(data), "r:gz", member, file)
+    if file.endswith(".tar.zst"):
+        if _stdlib_zstd is not None and "zst" in tarfile.TarFile.OPEN_METH:
+            return _extract_seekable_tar(io.BytesIO(data), "r:zst", member, file)
+        return _extract_zst_stream(data, member, file, timeout)
+    raise Refusal(ARCHIVE, "unsupported archive format", file)
 
 
 def check_signature(signed, checksums_name, checksums, openssl, timeout):
@@ -455,15 +572,22 @@ def check_signature(signed, checksums_name, checksums, openssl, timeout):
 
 def verify(fetched, openssl):
     pin, row = fetched.pin, fetched.row
-    if sha256(fetched.checksums) != pin.checksums_sha256:
-        raise Refusal(DIGEST_MISMATCH, "the checksum file's sha256 is not the pinned one", pin.checksums.name)
-    if fetched.signed is not None:
-        check_signature(fetched.signed, pin.checksums.name, fetched.checksums, openssl, pin.timeout)
-    if listed_digest(fetched.checksums, row.asset.name, pin.checksums.name) != row.sha256:
-        raise Refusal(DIGEST_MISMATCH, "the checksum file lists another sha256", row.asset.name)
+    if pin.checksums is not None:
+        if fetched.checksums is None or sha256(fetched.checksums) != pin.checksums.sha256:
+            raise Refusal(DIGEST_MISMATCH, "the checksum file's sha256 is not the pinned one", pin.checksums.download.name)
+        if pin.minisign is not None:
+            if fetched.signed is None:
+                raise Refusal(SIGNATURE, "missing signature", pin.minisign.signature.name)
+            check_signature(fetched.signed, pin.checksums.download.name, fetched.checksums, openssl, pin.timeout)
+        if listed_digest(fetched.checksums, row.asset.name, pin.checksums.download.name) != row.sha256:
+            raise Refusal(DIGEST_MISMATCH, "the checksum file lists another sha256", row.asset.name)
     if sha256(fetched.asset) != row.sha256:
         raise Refusal(DIGEST_MISMATCH, "the asset's sha256 is not the pinned one", row.asset.name)
-    content = fetched.asset if row.member is None else archive_member(fetched.asset, row.member, row.asset.name)
+    content = (
+        fetched.asset
+        if row.member is None
+        else archive_member(fetched.asset, row.member, row.asset.name, pin.timeout)
+    )
     return Verified(pin, row, content)
 
 
@@ -535,7 +659,9 @@ def listing_problem(listed, name, pinned_size, digest):
 
 def check_release(pin, run):
     listed = release_assets(pin, run)
-    expected = {pin.checksums.name: (pin.checksums.size, f"sha256:{pin.checksums_sha256}")}
+    expected = {}
+    if pin.checksums is not None:
+        expected[pin.checksums.download.name] = (pin.checksums.download.size, f"sha256:{pin.checksums.sha256}")
     expected |= {row.asset.name: (row.asset.size, f"sha256:{row.sha256}") for row in pin.rows.values()}
     if pin.minisign is not None:
         expected[pin.minisign.signature.name] = (pin.minisign.signature.size, None)
