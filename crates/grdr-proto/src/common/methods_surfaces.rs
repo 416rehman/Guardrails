@@ -441,5 +441,6 @@ pub fn find_method(path: &str) -> Option<&'static MethodDescriptor> {
     ALL_METHODS
         .iter()
         .chain(SURFACES_AND_OPERATOR_METHODS.iter())
+        .chain(crate::api::operator_organisation::METHODS)
         .find(|entry| entry.path == path)
 }

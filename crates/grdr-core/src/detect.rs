@@ -96,6 +96,7 @@ pub fn finding_from_receipt(receipt: &DecisionReceipt, device_name: &str) -> Opt
 
     match receipt.verdict {
         Verdict::Deny => Some(Finding {
+            organisation: None,
             id: finding_id,
             session_id: receipt.session_id.clone(),
             device_id: receipt.device_id.clone(),
@@ -124,6 +125,7 @@ pub fn finding_from_receipt(receipt: &DecisionReceipt, device_name: &str) -> Opt
             detected_at: receipt.decided_at,
         }),
         Verdict::StepUp => Some(Finding {
+            organisation: None,
             id: finding_id,
             session_id: receipt.session_id.clone(),
             device_id: receipt.device_id.clone(),
@@ -147,6 +149,7 @@ pub fn finding_from_receipt(receipt: &DecisionReceipt, device_name: &str) -> Opt
             if receipt.mode_applied == Some(Mode::Watch) && analysis.risk_score >= 40 =>
         {
             Some(Finding {
+                organisation: None,
                 id: finding_id,
                 session_id: receipt.session_id.clone(),
                 device_id: receipt.device_id.clone(),
@@ -175,10 +178,14 @@ pub fn correlate_incidents(
     findings: &[Finding],
     session_states: &BTreeMap<String, SessionRuleState>,
 ) -> Vec<Incident> {
-    let mut grouped: BTreeMap<(String, String), IncidentAcc> = BTreeMap::new();
+    let mut grouped: BTreeMap<(Option<String>, String, String), IncidentAcc> = BTreeMap::new();
 
     for finding in findings {
-        let key = (finding.device_id.clone(), finding.session_id.clone());
+        let key = (
+            finding.organisation.clone(),
+            finding.device_id.clone(),
+            finding.session_id.clone(),
+        );
         let acc = grouped.entry(key).or_insert_with(|| IncidentAcc {
             session_id: finding.session_id.clone(),
             device_id: finding.device_id.clone(),
@@ -209,8 +216,8 @@ pub fn correlate_incidents(
     }
 
     let mut incidents: Vec<Incident> = grouped
-        .into_values()
-        .map(|acc| {
+        .into_iter()
+        .map(|((organisation, _, _), acc)| {
             let labels = session_states
                 .get(&acc.session_id)
                 .map(SessionRuleState::labels_vec)
@@ -223,6 +230,7 @@ pub fn correlate_incidents(
             };
             let title = format!("{} session incident ({finding_count})", acc.agent_name);
             Incident {
+                organisation,
                 id: deterministic_incident_id(&acc.device_id, &acc.session_id),
                 session_id: acc.session_id,
                 device_id: acc.device_id,
@@ -277,6 +285,7 @@ mod tests {
         let t2 = Timestamp::from_second(1_700_000_050).unwrap();
         let findings = vec![
             Finding {
+                organisation: None,
                 id: "f1".into(),
                 session_id: "sess-a".into(),
                 device_id: "dev-1".into(),
@@ -293,6 +302,7 @@ mod tests {
                 detected_at: t1,
             },
             Finding {
+                organisation: None,
                 id: "f2".into(),
                 session_id: "sess-a".into(),
                 device_id: "dev-1".into(),

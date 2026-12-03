@@ -9,6 +9,7 @@ use prost::bytes::Buf;
 use prost::encoding::decode_key;
 
 use crate::ProtoError;
+use crate::api::operator_organisation;
 use crate::canonical::{
     bootstrap,
     common_types::{
@@ -240,6 +241,15 @@ impl_known_field_tags!(
     operator::ListTargetHealthResponse => [1],
     operator::ListOperatorAuditRequest => [1, 2],
     operator::ListOperatorAuditResponse => [1, 2],
+    operator_organisation::OrganisationRecord => [1, 2, 3, 4, 5, 6],
+    operator_organisation::CreateOrganisationRequest => [1, 2],
+    operator_organisation::CreateOrganisationResponse => [1],
+    operator_organisation::GetOrganisationRequest => [1],
+    operator_organisation::GetOrganisationResponse => [1],
+    operator_organisation::ListOrganisationsRequest => [],
+    operator_organisation::ListOrganisationsResponse => [1],
+    operator_organisation::SuspendOrganisationRequest => [1],
+    operator_organisation::SuspendOrganisationResponse => [1],
 );
 
 impl UnknownFields {

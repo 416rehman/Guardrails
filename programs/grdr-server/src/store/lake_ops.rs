@@ -16,8 +16,7 @@ use grdr_ports::{
 };
 
 use super::{
-    EVENTS_STREAM, EmbeddedStorage, LEASE_TTL_MS, STORE_CONSUMER_GROUP, STORE_HOLDER_NAME,
-    STORE_LEASE_NAME,
+    EmbeddedStorage, LEASE_TTL_MS, STORE_CONSUMER_GROUP, STORE_HOLDER_NAME, STORE_LEASE_NAME,
 };
 
 impl EmbeddedStorage {
@@ -69,7 +68,7 @@ impl EmbeddedStorage {
             .collect();
         let range = self
             .bus
-            .append(&self.org_ctx, EVENTS_STREAM, 0, &messages, now_ms)?;
+            .append(&self.org_ctx, &self.events_stream, 0, &messages, now_ms)?;
         let mut fence = self.bus_fence.lock().map_err(|_| {
             CodedError::new(
                 CODE_STORE_IO,
@@ -87,7 +86,7 @@ impl EmbeddedStorage {
         {
             self.bus.subscribe(
                 STORE_CONSUMER_GROUP,
-                EVENTS_STREAM,
+                &self.events_stream,
                 0,
                 STORE_HOLDER_NAME,
                 renewed,
@@ -106,7 +105,7 @@ impl EmbeddedStorage {
         )?;
         self.bus.commit(
             STORE_CONSUMER_GROUP,
-            EVENTS_STREAM,
+            &self.events_stream,
             0,
             range.last_offset,
             None,

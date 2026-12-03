@@ -162,7 +162,7 @@ pub async fn admit_deployment_key(
         last_refusal: None,
     });
     st.app
-        .persist_store(&store_guard)
+        .persist_store(&mut store_guard)
         .map_err(|e| api_internal(&e.message))?;
     drop(store_guard);
 

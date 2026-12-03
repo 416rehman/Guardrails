@@ -18,15 +18,15 @@ use grdr_proto::api::surfaces::{
 };
 use grdr_proto::common::CollectionKind;
 
-use crate::rpc::{revision_for_ctx, run_rpc, run_rpc_ctx};
+use crate::rpc::{revision_for_ctx, run_rpc_ctx};
 use crate::store::AppState;
 
 pub async fn explain_receipt(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ExplainReceipt",
         state,
         request,
-        |state, req: ExplainReceiptRequest| async move {
+        |state, _auth, req: ExplainReceiptRequest| async move {
             let exp = state.explain_receipt(&req.reference).await?;
             Ok((
                 ExplainReceiptResponse {
@@ -255,13 +255,13 @@ pub async fn get_provider_workspace(
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetProviderWorkspace",
         state,
         request,
-        |state, auth, req: GetProviderWorkspaceRequest| async move {
+        |state, auth, _req: GetProviderWorkspaceRequest| async move {
             let rev =
                 revision_for_ctx(&state, &auth, CollectionKind::ProviderWorkspace, "provider");
-            let mut out = state
-                .get_provider_workspace(req.org_set.as_deref(), &auth.principal_id)
-                .await;
-            out.revision = Some(rev.clone());
+            let out = grdr_proto::api::surfaces::GetProviderWorkspaceResponse {
+                revision: Some(rev.clone()),
+                ..Default::default()
+            };
             Ok((out, Some(rev)))
         },
     )
@@ -276,13 +276,14 @@ pub async fn switch_provider_org(
         "/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg",
         state,
         request,
-        |state, auth, req: SwitchProviderOrgRequest| async move {
-            let out = state
-                .switch_provider_org(req.org_id.as_deref(), req.reason.as_deref(), &auth)
-                .await?;
-            state.bump_revision(CollectionKind::ProviderWorkspace);
-            state.bump_revision(CollectionKind::AuditEvents);
-            Ok((out, None))
+        |_state, _auth, req: SwitchProviderOrgRequest| async move {
+            if req.org_id.is_some_and(|id| !id.trim().is_empty()) {
+                return Err(provider_delegation_required());
+            }
+            Ok((
+                grdr_proto::api::surfaces::SwitchProviderOrgResponse::default(),
+                None,
+            ))
         },
     )
     .await
@@ -296,14 +297,16 @@ pub async fn advance_provider_ring(
         "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
         state,
         request,
-        |state, auth, req: AdvanceProviderRingRequest| async move {
-            let ring = state
-                .advance_provider_ring(&req.ring, &req.target_version, &auth)
-                .await?;
-            state.bump_revision(CollectionKind::ProviderWorkspace);
-            state.bump_revision(CollectionKind::AuditEvents);
-            Ok((AdvanceProviderRingResponse { ring: Some(ring) }, None))
+        |_state, _auth, _req: AdvanceProviderRingRequest| async move {
+            Err::<(AdvanceProviderRingResponse, _), _>(provider_delegation_required())
         },
     )
     .await
+}
+
+fn provider_delegation_required() -> crate::connect_error::ApiError {
+    crate::rpc::permission_denied_err(
+        "This credential has no active provider delegation for the operation.",
+        "Use a provider credential with a delegation for the organisation.",
+    )
 }

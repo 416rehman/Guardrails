@@ -12,9 +12,8 @@ use serde::de::DeserializeOwned;
 use grdr_blob::FilesystemBlobStore;
 use grdr_bus_log::SqliteLogBus;
 use grdr_bus_nats::{NatsConfig, NatsJetStreamBus};
-use grdr_crypto::load_or_create_keypair;
 use grdr_jobs::SqliteJobJournal;
-use grdr_lake::LakeStore;
+use grdr_lake::{LakeStore, LocalLakeKek};
 use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
 use grdr_model::{CodedError, summarize_sessions};
 use grdr_ports::{
@@ -33,7 +32,6 @@ use super::users::DirectoryUserRecord;
 #[path = "lake_ops.rs"]
 mod lake_ops;
 
-const EMBEDDED_ORG_ID: &str = "org-embedded";
 pub(super) const KV_NAMESPACE_STATE: &str = "server_state";
 pub(super) const KV_KEY_RECEIPTS: &str = "receipts";
 const EVENTS_STREAM: &str = "events";
@@ -46,24 +44,26 @@ pub(crate) struct EmbeddedStorage {
     pub(super) org_ctx: SingleCtx,
     pub(super) relational: ServerRelational,
     bus: ServerBus,
+    events_stream: String,
     jobs: SqliteJobJournal,
     lake: LakeStore<FilesystemBlobStore>,
     bus_fence: Mutex<FencingToken>,
 }
 
 impl EmbeddedStorage {
-    pub(crate) fn open(dir: &Path) -> Result<Self, CodedError> {
+    pub(crate) fn open(dir: &Path, org: &OrgId) -> Result<Self, CodedError> {
         let relational = ServerRelational::Sqlite(SqliteRelationalStore::open(
             &dir.join("relational.sqlite3"),
         )?);
         let bus = ServerBus::Log(SqliteLogBus::open(&dir.join("bus.sqlite3"))?);
-        Self::open_with_adapters(dir, &dir.join("blobs"), relational, bus)
+        Self::open_with_adapters(dir, &dir.join("blobs"), relational, bus, org)
     }
 
     pub(crate) fn open_ha(
         state_dir: &Path,
         object_store_dir: &Path,
         postgres_dsn: &str,
+        org: &OrgId,
     ) -> Result<Self, CodedError> {
         fs::create_dir_all(state_dir).map_err(|e| {
             CodedError::new(
@@ -73,9 +73,11 @@ impl EmbeddedStorage {
             )
         })?;
         let pg_cfg = PostgresConfig::parse_dsn(postgres_dsn)?;
-        let relational = ServerRelational::Postgres(PostgresRelationalStore::connect(pg_cfg)?);
+        let store = PostgresRelationalStore::connect(pg_cfg)?;
+        store.verify_tenant_role()?;
+        let relational = ServerRelational::Postgres(store);
         let bus = ServerBus::Log(SqliteLogBus::open(&state_dir.join("bus.sqlite3"))?);
-        Self::open_with_adapters(state_dir, object_store_dir, relational, bus)
+        Self::open_with_adapters(state_dir, object_store_dir, relational, bus, org)
     }
 
     pub(crate) fn open_distributed(
@@ -83,6 +85,7 @@ impl EmbeddedStorage {
         object_store_dir: &Path,
         postgres_dsn: &str,
         nats_url: &str,
+        org: &OrgId,
     ) -> Result<Self, CodedError> {
         fs::create_dir_all(state_dir).map_err(|e| {
             CodedError::new(
@@ -95,10 +98,12 @@ impl EmbeddedStorage {
             )
         })?;
         let pg_cfg = PostgresConfig::parse_dsn(postgres_dsn)?;
-        let relational = ServerRelational::Postgres(PostgresRelationalStore::connect(pg_cfg)?);
+        let store = PostgresRelationalStore::connect(pg_cfg)?;
+        store.verify_tenant_role()?;
+        let relational = ServerRelational::Postgres(store);
         let nats_cfg = NatsConfig::parse_url(nats_url)?;
         let bus = ServerBus::Nats(NatsJetStreamBus::connect(nats_cfg)?);
-        Self::open_with_adapters(state_dir, object_store_dir, relational, bus)
+        Self::open_with_adapters(state_dir, object_store_dir, relational, bus, org)
     }
 
     fn open_with_adapters(
@@ -106,25 +111,20 @@ impl EmbeddedStorage {
         blobs_dir: &Path,
         relational: ServerRelational,
         bus: ServerBus,
+        org: &OrgId,
     ) -> Result<Self, CodedError> {
-        let org = OrgId::new(EMBEDDED_ORG_ID)?;
-        let org_ctx = SingleCtx::new(org);
+        let org_ctx = SingleCtx::new(org.clone());
+        let events_stream = match &bus {
+            ServerBus::Nats(_) => format!("{EVENTS_STREAM}-{}", org.as_str()),
+            ServerBus::Log(_) => EVENTS_STREAM.into(),
+        };
 
         let jobs = SqliteJobJournal::open(&state_dir.join("jobs.sqlite3"))?;
-        let lake_kek = load_or_create_keypair(&state_dir.join("lake.kek"))
-            .map_err(|e| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Failed initializing lake KEK: {e}"),
-                    "Verify write permissions in state directory.",
-                )
-            })?
-            .derive_aead_key("lake.kek.v1");
         let lake_blobs = FilesystemBlobStore::open(blobs_dir)?;
-        let lake = LakeStore::open(
+        let lake = LakeStore::open_with_local_key(
             &state_dir.join("lake-catalogue.sqlite3"),
             lake_blobs,
-            lake_kek,
+            &LocalLakeKek::open(state_dir)?,
         )?;
 
         let now_ms = Timestamp::now().as_millisecond();
@@ -138,7 +138,7 @@ impl EmbeddedStorage {
             };
         let sub = bus.subscribe(
             STORE_CONSUMER_GROUP,
-            EVENTS_STREAM,
+            &events_stream,
             0,
             STORE_HOLDER_NAME,
             fence,
@@ -149,6 +149,7 @@ impl EmbeddedStorage {
             org_ctx,
             relational,
             bus,
+            events_stream,
             jobs,
             lake,
             bus_fence: Mutex::new(sub.fence),

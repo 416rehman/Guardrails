@@ -311,6 +311,51 @@ CREATE INDEX IF NOT EXISTS idx_device_last_seen
     ON device (organisation_id, last_seen DESC, device_id ASC);
 "#,
     },
+    PostgresMigration {
+        version: 4,
+        name: "0004_bind_single_organisation_and_add_directory",
+        phase: MigrationPhase::Expand,
+        sql: r#"
+CREATE TABLE organisation (
+    organisation_id TEXT PRIMARY KEY,
+    initial INTEGER UNIQUE CHECK (initial = 1),
+    record TEXT NOT NULL
+);
+
+ALTER TABLE delegation_snapshot ENABLE ROW LEVEL SECURITY;
+ALTER TABLE delegation_snapshot FORCE ROW LEVEL SECURITY;
+ALTER TABLE delegation_snapshot DROP CONSTRAINT delegation_snapshot_pkey;
+ALTER TABLE delegation_snapshot ADD PRIMARY KEY (organisation_id, snapshot_id);
+CREATE POLICY delegation_snapshot_read_scope ON delegation_snapshot FOR SELECT USING (
+    snapshot_id = NULLIF(current_setting('grdr.orgset', true), '')
+    AND organisation_id = ANY(string_to_array(COALESCE(current_setting('grdr.orgs', true), ''), ','))
+);
+
+DO $policies$
+DECLARE
+    relation TEXT;
+    prefix TEXT;
+    single_org CONSTANT TEXT := 'organisation_id = NULLIF(current_setting(''grdr.org'', true), '''')';
+    set_member CONSTANT TEXT := 'organisation_id = ANY(string_to_array(COALESCE(current_setting(''grdr.orgs'', true), ''''), '',''))
+        AND organisation_id IN (SELECT organisation_id FROM delegation_snapshot
+            WHERE snapshot_id = NULLIF(current_setting(''grdr.orgset'', true), ''''))';
+BEGIN
+    FOREACH relation IN ARRAY ARRAY['device', 'session_summary', 'finding', 'policy_pack',
+        'user_profile', 'tenant_kv', 'entity_search_index'] LOOP
+        prefix := CASE WHEN relation = 'entity_search_index' THEN 'entity_search' ELSE relation END;
+        EXECUTE format('ALTER POLICY %I ON %I USING (%s OR (%s))',
+            prefix || '_tenant_select_rls', relation, single_org, set_member);
+        EXECUTE format('ALTER POLICY %I ON %I WITH CHECK (%s)',
+            prefix || '_tenant_insert_rls', relation, single_org);
+        EXECUTE format('ALTER POLICY %I ON %I USING (%s) WITH CHECK (%s)',
+            prefix || '_tenant_update_rls', relation, single_org, single_org);
+        EXECUTE format('ALTER POLICY %I ON %I USING (%s)',
+            prefix || '_tenant_delete_rls', relation, single_org);
+    END LOOP;
+END;
+$policies$;
+"#,
+    },
 ];
 
 pub(crate) const OFFLINE_SCHEMA_SQL: &str = r#"

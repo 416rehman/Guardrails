@@ -34,18 +34,21 @@ use crate::aip::collections::{
 };
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
 use crate::fleet_reply::{request_binding, sign_checkin_response};
-use crate::rpc::{CollectionPageSpec, PageParams, page_collection, revision_for, run_rpc};
+use crate::rpc::{
+    CollectionPageSpec, PageParams, page_collection_ctx, revision_for_ctx, run_rpc_ctx,
+};
 use crate::store::AppState;
 
 pub async fn list_devices(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices",
         state,
         request,
-        |state, req: ListDevicesRequest| async move {
+        |state, auth, req: ListDevicesRequest| async move {
             let devices = state.inner.read().await.devices.clone();
-            let (paged, rev) = page_collection(
+            let (paged, rev) = page_collection_ctx(
                 &state,
+                &auth,
                 devices,
                 PageParams {
                     page_size: req.page_size,
@@ -82,11 +85,11 @@ pub async fn device_checkin(State(state): State<AppState>, request: Request<Body
 }
 
 async fn run_device_checkin(state: AppState, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
         state,
         request,
-        |state, req: DeviceCheckinRequest| async move {
+        |state, _auth, req: DeviceCheckinRequest| async move {
             let mut agents = Vec::with_capacity(req.agents.len());
             for a in req.agents {
                 agents.push(proto_to_agent(a).map_err(|msg| {
@@ -151,11 +154,11 @@ async fn run_device_checkin(state: AppState, request: Request<Body>) -> Response
 }
 
 pub async fn list_agents(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.inventory.v1alpha1.InventoryService/ListAgents",
         state,
         request,
-        |state, req: ListAgentsRequest| async move {
+        |state, auth, req: ListAgentsRequest| async move {
             let guard = state.inner.read().await;
             let mut rows = Vec::new();
             for dev in &guard.devices {
@@ -169,8 +172,9 @@ pub async fn list_agents(State(state): State<AppState>, request: Request<Body>) 
                 }
             }
             drop(guard);
-            let (paged, rev) = page_collection(
+            let (paged, rev) = page_collection_ctx(
                 &state,
+                &auth,
                 rows,
                 PageParams {
                     page_size: req.page_size,
@@ -208,11 +212,11 @@ pub async fn list_agents(State(state): State<AppState>, request: Request<Body>) 
 }
 
 pub async fn list_mcp_servers(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.inventory.v1alpha1.InventoryService/ListMcpServers",
         state,
         request,
-        |state, req: ListMcpServersRequest| async move {
+        |state, auth, req: ListMcpServersRequest| async move {
             let guard = state.inner.read().await;
             let mut rows = Vec::new();
             for dev in &guard.devices {
@@ -226,8 +230,9 @@ pub async fn list_mcp_servers(State(state): State<AppState>, request: Request<Bo
                 }
             }
             drop(guard);
-            let (paged, rev) = page_collection(
+            let (paged, rev) = page_collection_ctx(
                 &state,
+                &auth,
                 rows,
                 PageParams {
                     page_size: req.page_size,
@@ -265,14 +270,15 @@ pub async fn list_mcp_servers(State(state): State<AppState>, request: Request<Bo
 }
 
 pub async fn list_artifacts(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.inventory.v1alpha1.InventoryService/ListArtifacts",
         state,
         request,
-        |state, req: ListArtifactsRequest| async move {
+        |state, auth, req: ListArtifactsRequest| async move {
             let artifacts = state.artifacts().await;
-            let (paged, rev) = page_collection(
+            let (paged, rev) = page_collection_ctx(
                 &state,
+                &auth,
                 artifacts,
                 PageParams {
                     page_size: req.page_size,
@@ -302,12 +308,17 @@ pub async fn list_artifacts(State(state): State<AppState>, request: Request<Body
 }
 
 pub async fn get_connect_config(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.inventory.v1alpha1.InventoryService/GetConnectConfig",
         state,
         request,
-        |state, _req: GetConnectConfigRequest| async move {
-            let rev = revision_for(&state, CollectionKind::ConnectConfig, "connect_config");
+        |state, auth, _req: GetConnectConfigRequest| async move {
+            let rev = revision_for_ctx(
+                &state,
+                &auth,
+                CollectionKind::ConnectConfig,
+                "connect_config",
+            );
             let cfg = state.connect_config().await;
             Ok((connect_config_to_proto(&cfg, Some(rev.clone())), Some(rev)))
         },
@@ -319,11 +330,11 @@ pub async fn create_deployment_key(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.inventory.v1alpha1.InventoryService/CreateDeploymentKey",
         state,
         request,
-        |state, req: CreateDeploymentKeyRequest| async move {
+        |state, _auth, req: CreateDeploymentKeyRequest| async move {
             let out = state
                 .create_deployment_key(ModelCreateKeyReq {
                     label: req.label,
@@ -351,11 +362,11 @@ pub async fn revoke_deployment_key(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDeploymentKey",
         state,
         request,
-        |state, req: RevokeDeploymentKeyRequest| async move {
+        |state, _auth, req: RevokeDeploymentKeyRequest| async move {
             let key = state.revoke_deployment_key(&req.id).await?;
             state.bump_revision(CollectionKind::ConnectConfig);
             state.bump_revision(CollectionKind::AuditEvents);
@@ -371,11 +382,11 @@ pub async fn revoke_deployment_key(
 }
 
 pub async fn render_mdm_config(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.inventory.v1alpha1.InventoryService/RenderMdmConfig",
         state,
         request,
-        |state, req: RenderMdmConfigRequest| async move {
+        |state, _auth, req: RenderMdmConfigRequest| async move {
             let format = proto_to_mdm_format(req.format).ok_or_else(|| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
@@ -399,12 +410,12 @@ pub async fn render_mdm_config(State(state): State<AppState>, request: Request<B
 }
 
 pub async fn list_integrations(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.inventory.v1alpha1.InventoryService/ListIntegrations",
         state,
         request,
-        |state, _req: ListIntegrationsRequest| async move {
-            let rev = revision_for(&state, CollectionKind::Integrations, "integrations");
+        |state, auth, _req: ListIntegrationsRequest| async move {
+            let rev = revision_for_ctx(&state, &auth, CollectionKind::Integrations, "integrations");
             let integrations = state
                 .list_integrations()
                 .await
@@ -427,11 +438,11 @@ pub async fn check_integration_readiness(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness",
         state,
         request,
-        |state, req: CheckIntegrationReadinessRequest| async move {
+        |state, _auth, req: CheckIntegrationReadinessRequest| async move {
             let entry = state.check_integration_readiness(&req.id).await?;
             state.bump_revision(CollectionKind::Integrations);
             state.bump_revision(CollectionKind::ConnectConfig);

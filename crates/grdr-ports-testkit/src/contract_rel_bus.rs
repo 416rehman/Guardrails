@@ -121,6 +121,7 @@ pub fn assert_relational_store_contract(store: &impl RelationalStorePort) -> Res
     }
 
     let finding = Finding {
+        organisation: None,
         id: "fnd-1".into(),
         session_id: "sess-1".into(),
         device_id: "dev-shared-id".into(),

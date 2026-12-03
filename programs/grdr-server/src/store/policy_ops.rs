@@ -132,6 +132,7 @@ impl AppState {
                 &mut guard,
                 candidate,
                 AuditEntry {
+                    organisation: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "policy.rule.created".into(),
@@ -195,6 +196,7 @@ impl AppState {
                 &mut guard,
                 candidate,
                 AuditEntry {
+                    organisation: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "policy.rule.mode_updated".into(),
@@ -309,6 +311,7 @@ impl AppState {
                 &mut guard,
                 candidate,
                 AuditEntry {
+                    organisation: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "policy.rule.updated".into(),
@@ -361,6 +364,7 @@ impl AppState {
                 &mut guard,
                 candidate,
                 AuditEntry {
+                    organisation: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "policy.rule.deleted".into(),

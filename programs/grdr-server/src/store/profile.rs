@@ -246,6 +246,35 @@ fn validate_separated_dirs(
 }
 
 impl StorageBackend {
+    pub(crate) fn for_organisation(&self, id: &grdr_ports::OrgId) -> Result<Self, CodedError> {
+        match self {
+            Self::Ha {
+                postgres_dsn,
+                object_store_dir,
+                state_dir,
+            } => Ok(Self::Ha {
+                postgres_dsn: postgres_dsn.clone(),
+                object_store_dir: object_store_dir.clone(),
+                state_dir: state_dir.join("organisations").join(id.as_str()),
+            }),
+            Self::Distributed {
+                postgres_dsn,
+                nats_url,
+                object_store_dir,
+                state_dir,
+            } => Ok(Self::Distributed {
+                postgres_dsn: postgres_dsn.clone(),
+                nats_url: nats_url.clone(),
+                object_store_dir: object_store_dir.clone(),
+                state_dir: state_dir.join("organisations").join(id.as_str()),
+            }),
+            Self::Memory | Self::Disk(_) => Err(CodedError::new(
+                CODE_STORE_PROFILE_MISMATCH,
+                "This storage profile supports one organisation.",
+                "Use HA or distributed storage for multiple organisations.",
+            )),
+        }
+    }
     pub fn from_flags(memory: bool, data_dir: Option<PathBuf>) -> Self {
         if memory {
             Self::Memory

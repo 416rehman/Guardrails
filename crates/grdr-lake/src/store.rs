@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::{self, File};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
@@ -23,6 +23,7 @@ use crate::erasure::{
 };
 use crate::fence::check_and_advance_fence;
 use crate::flush::{FlushContext, flush_org_batches, json_io_err};
+use crate::local_kek::LocalLakeKek;
 use crate::manifest_verify::{
     daily_agg_rows_conn, export_segment_as_par1_conn, verify_manifest_chain_conn,
 };
@@ -43,6 +44,7 @@ pub struct LakeStore<B: BlobPort> {
     pitr_lag_ms: i64,
     signing_key: Option<SigningKeypair>,
     trusted_manifest_keys: Vec<[u8; 32]>,
+    _key_lease: Option<File>,
 }
 
 impl<B: BlobPort + std::fmt::Debug> std::fmt::Debug for LakeStore<B> {
@@ -63,6 +65,17 @@ impl<B: BlobPort + std::fmt::Debug> std::fmt::Debug for LakeStore<B> {
 }
 
 impl<B: BlobPort> LakeStore<B> {
+    pub fn open_with_local_key(
+        catalogue_path: &Path,
+        blobs: B,
+        key: &LocalLakeKek,
+    ) -> Result<Self, CodedError> {
+        let (key, lease) = key.load()?;
+        let mut store = Self::open(catalogue_path, blobs, key)?;
+        store._key_lease = Some(lease);
+        Ok(store)
+    }
+
     pub fn open(catalogue_path: &Path, blobs: B, org_kek: AeadKey) -> Result<Self, CodedError> {
         if let Some(parent) = catalogue_path.parent()
             && !parent.as_os_str().is_empty()
@@ -89,6 +102,7 @@ impl<B: BlobPort> LakeStore<B> {
             pitr_lag_ms: DEFAULT_PITR_LAG_MS,
             signing_key: None,
             trusted_manifest_keys: Vec::new(),
+            _key_lease: None,
         })
     }
 
@@ -104,6 +118,7 @@ impl<B: BlobPort> LakeStore<B> {
             pitr_lag_ms: DEFAULT_PITR_LAG_MS,
             signing_key: None,
             trusted_manifest_keys: Vec::new(),
+            _key_lease: None,
         })
     }
 

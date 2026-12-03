@@ -401,6 +401,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
                 kind: "privacy.config.updated".into(),
@@ -412,7 +413,7 @@ impl AppState {
                 target: "org-privacy".into(),
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         drop(guard);
         self.emit_live(
             "privacy.updated",

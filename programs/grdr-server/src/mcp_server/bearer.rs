@@ -65,6 +65,13 @@ pub(super) async fn require_mcp_bearer(
         Ok(verified) => verified,
         Err(err) => return unauthorized_challenge(&origin, err.message()),
     };
+    if verified.tenant_id != state.federation.app.org_id().as_str() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "insufficient_scope"})),
+        )
+            .into_response();
+    }
     request.extensions_mut().insert(McpOrigin(origin));
     request.extensions_mut().insert(AuthContext {
         principal_id: format!("{AGENT_PRINCIPAL_PREFIX}{}", verified.subject),

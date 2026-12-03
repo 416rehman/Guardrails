@@ -4,13 +4,16 @@
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND};
+use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
 use grdr_model::eval::add_seconds;
 use grdr_model::{
     ApprovalRequest, ApprovalState, AuditEntry, CodedError, DecideApprovalInput, Finding, Grant,
-    GrantScope, KillAction, KillSwitchInput, KillSwitchState, SigningKeypairExt as _,
+    GrantScope, KillAction, KillScope, KillSwitchInput, KillSwitchState, SigningKeypairExt as _,
     UpdateFindingInput,
 };
+use grdr_schema::cedar::{TenantAction, TenantCaller, tenant_allows};
+
+use crate::auth::AuthContext;
 
 use super::AppState;
 
@@ -19,9 +22,9 @@ impl AppState {
         &self,
         approval_id: &str,
         input: DecideApprovalInput,
+        auth: &AuthContext,
     ) -> Result<ApprovalRequest, CodedError> {
         let now = Timestamp::now();
-        let actor = input.actor.unwrap_or_else(|| "console-operator".into());
         let note = input.note.unwrap_or_default();
         let scope = input.scope.unwrap_or(GrantScope::Session);
 
@@ -45,12 +48,30 @@ impl AppState {
                         CodedError::new(CODE_NOT_FOUND, "Missing approval", "Retry.")
                     })?;
 
+                if input.approve
+                    && !tenant_allows(
+                        TenantCaller::Account,
+                        TenantAction::Approve {
+                            actor: &auth.principal_id,
+                            initiator: req.requested_by.as_deref().unwrap_or_default(),
+                        },
+                        &auth.tenant_id,
+                        self.org_id().as_str(),
+                    )
+                {
+                    return Err(CodedError::new(
+                        CODE_POLICY_DENIED,
+                        "Approval needs a known requester and a distinct approver.",
+                        "Have another authorised account decide the approval.",
+                    ));
+                }
+
                 match req.state {
                     ApprovalState::Pending { expires_at } if expires_at <= now => {
                         if let Some(slot) = guard.approvals.get_mut(idx) {
                             slot.state = ApprovalState::Expired { expired_at: now };
                         }
-                        self.persist_store(&guard)?;
+                        self.persist_store(&mut guard)?;
                         return Err(CodedError::new(
                             CODE_CONFLICT,
                             "This approval request has expired.",
@@ -116,6 +137,7 @@ impl AppState {
                 guard.audit.insert(
                     0,
                     AuditEntry {
+                        organisation: None,
                         id: format!("aud_{}", Uuid::now_v7().simple()),
                         timestamp: now,
                         kind: if input.approve {
@@ -123,7 +145,7 @@ impl AppState {
                         } else {
                             "approval.denied".into()
                         },
-                        actor,
+                        actor: auth.principal_id.clone(),
                         summary: format!(
                             "{} `{}` for {}",
                             if input.approve { "Approved" } else { "Denied" },
@@ -134,7 +156,7 @@ impl AppState {
                     },
                 );
 
-                self.persist_store(&guard)?;
+                self.persist_store(&mut guard)?;
                 decided
             };
 
@@ -166,6 +188,7 @@ impl AppState {
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    organisation: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "finding.lifecycle_updated".into(),
@@ -184,7 +207,7 @@ impl AppState {
                     target: updated.id.clone(),
                 },
             );
-            self.persist_store(&guard)?;
+            self.persist_store(&mut guard)?;
             updated
         };
 
@@ -198,8 +221,32 @@ impl AppState {
 
     pub async fn set_kill_switch(
         &self,
-        input: KillSwitchInput,
+        mut input: KillSwitchInput,
     ) -> Result<KillSwitchState, CodedError> {
+        if input.scope == KillScope::Organisation && input.target_id.is_empty() {
+            input.target_id = self.org_id().to_string();
+        }
+        if input.action != KillAction::Release {
+            let store = self.inner.read().await;
+            let belongs = match input.scope {
+                KillScope::Organisation => input.target_id == self.org_id().as_str(),
+                KillScope::Device => store
+                    .devices
+                    .iter()
+                    .any(|device| device.id == input.target_id),
+                KillScope::Session => store
+                    .attempts
+                    .iter()
+                    .any(|attempt| attempt.session_id == input.target_id),
+            };
+            if !belongs {
+                return Err(CodedError::new(
+                    grdr_ports::CODE_TENANT_SCOPE_MISMATCH,
+                    "The kill-switch target is unavailable in this organisation.",
+                    "Use an identifier from the authenticated organisation.",
+                ));
+            }
+        }
         let now = Timestamp::now();
         let next = match input.action {
             KillAction::Release => KillSwitchState::Inactive,
@@ -228,6 +275,7 @@ impl AppState {
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    organisation: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "kill_switch.updated".into(),
@@ -236,7 +284,7 @@ impl AppState {
                     target: "kill-switch".into(),
                 },
             );
-            self.persist_store(&guard)?;
+            self.persist_store(&mut guard)?;
         }
 
         self.emit_live(

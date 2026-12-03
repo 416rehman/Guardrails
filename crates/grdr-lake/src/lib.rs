@@ -9,6 +9,7 @@ mod erasure;
 mod fence;
 mod flush;
 mod fuse_filter;
+mod local_kek;
 mod manifest_verify;
 mod parquet_codec;
 mod parquet_modular;
@@ -24,6 +25,7 @@ mod segment_split;
 mod store;
 mod thrift_compact;
 
+pub use local_kek::LocalLakeKek;
 pub use rebuild::LakeRebuildResult;
 pub use store::LakeStore;
 

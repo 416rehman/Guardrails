@@ -18,15 +18,15 @@ use grdr_proto::api::verdict::{
 use grdr_proto::common::CollectionKind;
 
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
-use crate::rpc::run_rpc;
+use crate::rpc::run_rpc_ctx;
 use crate::store::AppState;
 
 pub async fn evaluate(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate",
         state,
         request,
-        |state, req: EvaluateRequest| async move {
+        |state, auth, req: EvaluateRequest| async move {
             let action_class = proto_to_action_class(req.action_class).ok_or_else(|| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
@@ -45,7 +45,7 @@ pub async fn evaluate(State(state): State<AppState>, request: Request<Body>) -> 
                 target: req.target,
                 summary: req.summary,
             };
-            let receipt = state.evaluate_and_record(input).await?;
+            let receipt = state.evaluate_and_record(input, &auth.principal_id).await?;
             state.bump_revision(CollectionKind::Sessions);
             state.bump_revision(CollectionKind::Approvals);
             state.bump_revision(CollectionKind::Findings);
@@ -64,11 +64,11 @@ pub async fn evaluate(State(state): State<AppState>, request: Request<Body>) -> 
 }
 
 pub async fn evaluate_browser(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
         state,
         request,
-        |state, req: EvaluateBrowserRequest| async move {
+        |state, _auth, req: EvaluateBrowserRequest| async move {
             let dlp_class = proto_to_browser_dlp(req.dlp_class).ok_or_else(|| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
@@ -95,11 +95,22 @@ pub async fn evaluate_browser(State(state): State<AppState>, request: Request<Bo
 }
 
 pub async fn ingest_batch(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch",
         state,
         request,
-        |state, req: IngestBatchRequest| async move {
+        |state, auth, req: IngestBatchRequest| async move {
+            let record = state.organisation_directory.get(state.org_id())?;
+            if !record.is_some_and(|org| match org.state {
+                crate::store::organisation::OrganisationState::Active => true,
+                crate::store::organisation::OrganisationState::Suspended => req.attempts.is_empty(),
+                _ => false,
+            }) {
+                return Err(crate::rpc::permission_denied_err(
+                    "This organisation is currently refusing this telemetry batch.",
+                    "Retain the batch on the endpoint until intake resumes.",
+                ));
+            }
             let mut attempts = Vec::with_capacity(req.attempts.len());
             for a in req.attempts {
                 attempts.push(proto_to_attempt(a).map_err(|msg| {
@@ -123,11 +134,14 @@ pub async fn ingest_batch(State(state): State<AppState>, request: Request<Body>)
                 })?);
             }
             let res = state
-                .ingest_batch(BatchEventsInput {
-                    device_id: req.device_id,
-                    attempts,
-                    receipts,
-                })
+                .ingest_batch(
+                    BatchEventsInput {
+                        device_id: req.device_id,
+                        attempts,
+                        receipts,
+                    },
+                    &auth.principal_id,
+                )
                 .await?;
             state.bump_revision(CollectionKind::Sessions);
             state.bump_revision(CollectionKind::Approvals);

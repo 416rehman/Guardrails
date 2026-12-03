@@ -63,7 +63,7 @@ impl AppState {
                 .map(|c| (c.capture_level.clone(), c.pending_capture_change.clone()));
             let audit_len_before = guard.audit.len();
             if ops::activate_due_capture_and_audit(&mut guard, now)
-                && let Err(err) = self.persist_store(&guard)
+                && let Err(err) = self.persist_store(&mut guard)
             {
                 if let (Some((prev_cap, prev_pending)), Some(comp)) =
                     (prev_snapshot, guard.surfaces.compliance.as_mut())
@@ -174,6 +174,7 @@ impl AppState {
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    organisation: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "compliance.capture.activated".to_owned(),
@@ -223,7 +224,7 @@ impl AppState {
                 },
             )?;
             if let Some(summary) = staged_summary {
-                self.persist_store(&guard)?;
+                self.persist_store(&mut guard)?;
                 drop(guard);
                 self.emit_live(
                     "privacy.updated",
@@ -277,6 +278,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
                 kind: "compliance.retention.updated".to_owned(),
@@ -288,7 +290,7 @@ impl AppState {
                 target: "compliance-retention".to_owned(),
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         drop(guard);
         self.emit_live(
             "privacy.updated",
@@ -330,6 +332,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
                 kind: "onboarding.profile.updated".to_owned(),
@@ -341,7 +344,7 @@ impl AppState {
                 target: "first-run".to_owned(),
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         let out = build_first_run_state(&guard);
         drop(guard);
         self.emit_live(
@@ -364,7 +367,7 @@ impl AppState {
             let mut g = self.inner.write().await;
             ensure_compliance_seeded(&mut g, now);
             if ops::activate_due_capture_and_audit(&mut g, now) {
-                self.persist_store(&g)?;
+                self.persist_store(&mut g)?;
             }
         }
         let guard = self.inner.read().await;
@@ -389,7 +392,7 @@ impl AppState {
             let mut g = self.inner.write().await;
             ensure_compliance_seeded(&mut g, now);
             if ops::activate_due_capture_and_audit(&mut g, now) {
-                self.persist_store(&g)?;
+                self.persist_store(&mut g)?;
             }
         }
         let guard = self.inner.read().await;
@@ -445,6 +448,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
                 kind: rec.audit_kind.clone(),
@@ -456,7 +460,7 @@ impl AppState {
                 target: sanitize_inert_text(&rec.target_ref),
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(rec)
     }
 }

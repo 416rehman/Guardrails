@@ -15,7 +15,7 @@ use crate::auth::AuthContext;
 
 use super::runtime::{
     api_bad_request, api_conflict, api_denied, api_not_found, auth_actor, default_instance_ceiling,
-    require_console_scope, revoke_tenant_leases, tenant_trust_domain,
+    require_console_scope, revoke_tenant_leases,
 };
 use super::types::{FedError, FederationState};
 
@@ -76,8 +76,7 @@ pub async fn register_instance(
 ) -> Result<Json<RegisterInstanceResponse>, FedError> {
     st.ensure_healthy()?;
     let ctx = require_console_scope(auth.as_deref(), "identity:write")?;
-    let expected_dom = tenant_trust_domain(&ctx.tenant_id);
-    if tenant_trust_domain(&req.org_id) != expected_dom {
+    if req.org_id != ctx.tenant_id {
         return Err(api_denied(
             "cannot register agent instance in another tenant trust domain",
         ));

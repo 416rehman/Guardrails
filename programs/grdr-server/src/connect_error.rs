@@ -178,6 +178,12 @@ impl ApiError {
                 "PRECONDITION_CONFLICT",
                 ErrorClass::Conflict,
             )
+        } else if err.code == grdr_ports::CODE_TENANT_SCOPE_MISMATCH {
+            (
+                ConnectCode::PermissionDenied,
+                "PERMISSION_DENIED",
+                ErrorClass::Permission,
+            )
         } else if err.code == CODE_POLICY_DENIED {
             (
                 ConnectCode::PermissionDenied,

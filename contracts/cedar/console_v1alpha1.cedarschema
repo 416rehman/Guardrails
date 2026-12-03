@@ -23,6 +23,20 @@ namespace Grdr::Console {
     lineage: Set<String>,
   };
 
+  type TenantContext = { organisation: Organisation };
+
+  action "tenant.read", "tenant.propose", "tenant.change" appliesTo {
+    principal: [User, ServiceAccount, AgentSession],
+    resource: Organisation,
+    context: TenantContext,
+  };
+
+  action "tenant.approve" appliesTo {
+    principal: ServiceAccount,
+    resource: Organisation,
+    context: { organisation: Organisation, initiator: ServiceAccount },
+  };
+
   action "policy.read" appliesTo {
     principal: [User, ServiceAccount, AgentSession],
     resource: [PolicyPack, PolicyRule],

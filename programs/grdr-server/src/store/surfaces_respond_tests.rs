@@ -161,6 +161,8 @@ async fn w3_4_persisted_kill_switch_webauthn_rosters_provider_caps_and_containme
         ProfileKind::Embedded,
         StorageBackend::Disk(dir.path().to_path_buf()),
         false,
+        Some("Test organisation".into()),
+        None,
     )
     .expect("init store");
 
@@ -295,6 +297,8 @@ async fn w3_4_persisted_kill_switch_webauthn_rosters_provider_caps_and_containme
         ProfileKind::Embedded,
         StorageBackend::Disk(dir.path().to_path_buf()),
         false,
+        Some("Test organisation".into()),
+        None,
     )
     .expect("reopen from disk");
     assert!(
@@ -605,6 +609,7 @@ async fn w3_4_adversarial_provider_cap_ha_store_tamper_hunts_suppressions_and_so
         let mut guard = app.inner.write().await;
         for i in 0..100_u32 {
             let f = Finding {
+                organisation: None,
                 id: format!("f-{i}"),
                 session_id: format!("sess-{i}"),
                 device_id: "dev-1".into(),
@@ -627,6 +632,7 @@ async fn w3_4_adversarial_provider_cap_ha_store_tamper_hunts_suppressions_and_so
         }
         // Historical finding 48h ago in org-1 -> retro page_eligible must be false!
         let old_f = Finding {
+            organisation: None,
             id: "f-old".into(),
             session_id: "sess-old".into(),
             device_id: "dev-1".into(),
@@ -657,6 +663,7 @@ async fn w3_4_adversarial_provider_cap_ha_store_tamper_hunts_suppressions_and_so
 
         // Cross-tenant attempt/receipt/finding owned by org-2 -> MUST NOT leak to org-1 hunts!
         let other_f = Finding {
+            organisation: None,
             id: "f-org2".into(),
             session_id: "sess-org2".into(),
             device_id: "dev-org2".into(),
@@ -1193,6 +1200,8 @@ async fn w3_4_pass3_adversarial_b1_b2_h4_h5_invariants() {
         ProfileKind::Embedded,
         StorageBackend::Disk(dir.path().to_path_buf()),
         false,
+        Some("Test organisation".into()),
+        None,
     )
     .expect("disk init validates respond even when respond-ops.json absent");
 
@@ -1488,6 +1497,7 @@ async fn w3_4_pass3_adversarial_b1_b2_h4_h5_invariants() {
     {
         let mut guard = app.inner.write().await;
         let resolved = Finding {
+            organisation: None,
             id: "f-res".into(),
             session_id: "s-t1".into(),
             device_id: "d-t1".into(),
@@ -1510,11 +1520,13 @@ async fn w3_4_pass3_adversarial_b1_b2_h4_h5_invariants() {
                 .is_none()
         );
         let open1 = Finding {
+            organisation: None,
             id: "f-o1".into(),
             lifecycle: FindingLifecycle::Open,
             ..resolved.clone()
         };
         let open2 = Finding {
+            organisation: None,
             id: "f-o2".into(),
             session_id: "s-t2".into(),
             lifecycle: FindingLifecycle::Open,

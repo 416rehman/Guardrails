@@ -112,6 +112,7 @@ services:
       GRDR_WEB_DIR: /usr/share/grdr/web
       GRDR_OPERATOR_WEB_DIR: /usr/share/grdr/operator-web
       GRDR_POSTGRES_DSN: ${GRDR_POSTGRES_DSN:?set GRDR_POSTGRES_DSN with sslmode=verify-full}
+      GRDR_OPERATOR_POSTGRES_DSN: ${GRDR_OPERATOR_POSTGRES_DSN:?set the organisation directory role DSN}
       GRDR_API_TOKEN: ${GRDR_API_TOKEN:?set GRDR_API_TOKEN before starting ha compose}
       GRDR_OPERATOR_TOKEN: ${GRDR_OPERATOR_TOKEN:?set GRDR_OPERATOR_TOKEN before starting ha compose}
       GRDR_ENROLL_TOKEN: ${GRDR_ENROLL_TOKEN:?set GRDR_ENROLL_TOKEN before starting ha compose}
@@ -167,6 +168,7 @@ services:
       GRDR_WEB_DIR: /usr/share/grdr/web
       GRDR_OPERATOR_WEB_DIR: /usr/share/grdr/operator-web
       GRDR_POSTGRES_DSN: ${GRDR_POSTGRES_DSN:?set GRDR_POSTGRES_DSN with sslmode=verify-full}
+      GRDR_OPERATOR_POSTGRES_DSN: ${GRDR_OPERATOR_POSTGRES_DSN:?set the organisation directory role DSN}
       GRDR_API_TOKEN: ${GRDR_API_TOKEN:?set GRDR_API_TOKEN before starting ha compose}
       GRDR_OPERATOR_TOKEN: ${GRDR_OPERATOR_TOKEN:?set GRDR_OPERATOR_TOKEN before starting ha compose}
       GRDR_ENROLL_TOKEN: ${GRDR_ENROLL_TOKEN:?set GRDR_ENROLL_TOKEN before starting ha compose}

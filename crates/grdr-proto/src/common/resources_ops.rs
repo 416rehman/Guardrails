@@ -136,6 +136,9 @@ pub struct PolicyPack {
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ApprovalRequest {
+    #[prost(string, optional, tag = "20")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub organisation: Option<String>,
     #[prost(string, tag = "1")]
     pub id: String,
     #[prost(string, tag = "2")]
@@ -194,6 +197,9 @@ pub struct ApprovalRequest {
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Finding {
+    #[prost(string, optional, tag = "15")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub organisation: Option<String>,
     #[prost(string, tag = "1")]
     pub id: String,
     #[prost(string, tag = "2")]
@@ -237,6 +243,9 @@ pub struct Finding {
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Incident {
+    #[prost(string, optional, tag = "15")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub organisation: Option<String>,
     #[prost(string, tag = "1")]
     pub id: String,
     #[prost(string, tag = "2")]
@@ -281,6 +290,9 @@ pub struct Incident {
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AuditEntry {
+    #[prost(string, optional, tag = "7")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub organisation: Option<String>,
     #[prost(string, tag = "1")]
     pub id: String,
     #[prost(string, tag = "2")]
@@ -424,6 +436,7 @@ mod tests {
         assert_eq!(from_json, artifact);
 
         let finding = Finding {
+            organisation: None,
             id: "fnd-1".into(),
             finding_class: FindingClass::Other as i32,
             finding_class_other: Some("supply_chain_drift".into()),

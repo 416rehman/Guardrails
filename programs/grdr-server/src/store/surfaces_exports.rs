@@ -51,6 +51,13 @@ impl AppState {
     /// Starts the delivery worker, first bringing the destinations file's egress settings into
     /// force, each change audited before it is saved.
     pub async fn start_outbox_delivery(&self) -> Result<(), CodedError> {
+        if !self
+            .organisation_directory
+            .get(self.org_id())?
+            .is_some_and(|org| org.state == super::organisation::OrganisationState::Active)
+        {
+            return Ok(());
+        }
         let worker = OutboxWorker::for_app_state(self)?;
         self.apply_egress_settings(&worker, worker.declared_egress(), DESTINATIONS_FILE_ACTOR)
             .await?;
@@ -178,7 +185,7 @@ impl AppState {
             format!("Exported {filename}"),
             format_norm.clone(),
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
 
         Ok(ExportComplianceArtifactResponse {
             format: format_norm,
@@ -336,7 +343,7 @@ impl AppState {
             summary.clone(),
             target_norm.clone(),
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
 
         Ok(PushGrcEvidenceResponse {
             target: target_norm,

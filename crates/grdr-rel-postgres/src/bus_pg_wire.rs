@@ -59,20 +59,20 @@ DROP POLICY IF EXISTS grdr_bus_message_insert_rls ON bus_message;
 DROP POLICY IF EXISTS grdr_bus_message_update_rls ON bus_message;
 DROP POLICY IF EXISTS grdr_bus_message_delete_rls ON bus_message;
 CREATE POLICY grdr_bus_message_select_rls ON bus_message FOR SELECT USING (
-    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+    organisation_id = NULLIF(current_setting('grdr.org', true), '')
     OR (
         NULLIF(current_setting('app.org_ids', true), '') IS NOT NULL
         AND organisation_id = ANY(string_to_array(current_setting('app.org_ids', true), ','))
     )
 );
 CREATE POLICY grdr_bus_message_insert_rls ON bus_message FOR INSERT WITH CHECK (
-    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+    organisation_id = NULLIF(current_setting('grdr.org', true), '')
 );
 CREATE POLICY grdr_bus_message_update_rls ON bus_message FOR UPDATE
-    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''))
-    WITH CHECK (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+    USING (organisation_id = NULLIF(current_setting('grdr.org', true), ''))
+    WITH CHECK (organisation_id = NULLIF(current_setting('grdr.org', true), ''));
 CREATE POLICY grdr_bus_message_delete_rls ON bus_message FOR DELETE
-    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+    USING (organisation_id = NULLIF(current_setting('grdr.org', true), ''));
 COMMIT;
 ";
 
@@ -87,7 +87,6 @@ pub(crate) fn bus_rls_statements(ctx: &TenantCtx) -> Result<Vec<String>, CodedEr
             for org in set.organisation_ids() {
                 safe_orgs.push(sanitize_org_token(org.as_str())?);
             }
-            stmts.push("SET LOCAL app.org_id = ''".into());
             stmts.push(format!("SET LOCAL app.org_ids = '{}'", safe_orgs.join(",")));
         }
     }

@@ -51,14 +51,22 @@ impl FilesystemBlobStore {
     }
 
     fn org_root(&self, org: &OrgId) -> Result<PathBuf, CodedError> {
-        let dir = self.root_dir.join(format!("org={}", org.as_str()));
+        let dir = self.org_dir(org);
         fs::create_dir_all(&dir).map_err(|e| blob_io(&dir, &e))?;
+        Self::checked_org_dir(dir)
+    }
+
+    fn org_dir(&self, org: &OrgId) -> PathBuf {
+        self.root_dir.join(format!("org={}", org.as_str()))
+    }
+
+    fn checked_org_dir(dir: PathBuf) -> Result<PathBuf, CodedError> {
         let canonical = fs::canonicalize(&dir).map_err(|e| blob_io(&dir, &e))?;
-        if !canonical.starts_with(&self.root_dir) {
+        if canonical != dir {
             return Err(CodedError::new(
                 CODE_BLOB_INVALID_PATH,
-                "Organisation blob directory escaped storage root.",
-                "Verify filesystem layout and symlinks.",
+                "Organisation blob directory resolves to a different path.",
+                "Use a separate directory for each organisation's blobs.",
             ));
         }
         Ok(canonical)
@@ -272,14 +280,11 @@ impl BlobPort for FilesystemBlobStore {
     ) -> Result<Vec<BlobMetadata>, CodedError> {
         let mut out = Vec::new();
         for org in ctx.organisation_ids() {
-            let org_dir = self.root_dir.join(format!("org={}", org.as_str()));
+            let org_dir = self.org_dir(org);
             if !org_dir.is_dir() {
                 continue;
             }
-            let canon_org = fs::canonicalize(&org_dir).map_err(|e| blob_io(&org_dir, &e))?;
-            if !canon_org.starts_with(&self.root_dir) {
-                continue;
-            }
+            let canon_org = Self::checked_org_dir(org_dir)?;
             walk_org_dir(&canon_org, &canon_org, org, prefix.as_str(), &mut out)?;
         }
         out.sort_by(|a, b| a.path.cmp(&b.path));

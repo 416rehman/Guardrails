@@ -86,7 +86,16 @@ pub struct OutboxWorker {
 
 impl OutboxWorker {
     pub fn for_app_state(state: &AppState) -> Result<Arc<Self>, CodedError> {
-        Self::with_declaration(state, declared_outbox)
+        Self::with_declaration(state, || {
+            let mut declared = declared_outbox()?;
+            declared
+                .organisations
+                .retain(|(org, _)| org == state.org_id());
+            declared
+                .destinations
+                .retain(|(org, _)| org == state.org_id());
+            Ok(declared)
+        })
     }
 
     /// The worker for `state`, built from `declare` the first time. Declared egress settings
@@ -181,10 +190,26 @@ impl OutboxWorker {
                     _ = worker.wake_notify.notified() => {}
                     _ = tokio::time::sleep(interval) => {}
                 }
+                match app_state.organisation_directory.get(app_state.org_id()) {
+                    Ok(Some(org))
+                        if org.state == crate::store::organisation::OrganisationState::Active => {}
+                    Ok(Some(org))
+                        if org.state
+                            == crate::store::organisation::OrganisationState::Suspended =>
+                    {
+                        continue;
+                    }
+                    Ok(_) => break,
+                    Err(err) => {
+                        tracing::error!(code = %err.code, "outbox organisation state check failed");
+                        continue;
+                    }
+                }
                 if let Err(err) = worker.drain_once(Some(&app_state)).await {
                     tracing::error!(code = %err.code, "outbox background drain failed");
                 }
             }
+            worker.loop_started.store(false, Ordering::SeqCst);
         });
     }
 

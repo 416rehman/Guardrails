@@ -13,8 +13,8 @@ use crate::connect_codec::extract_request_id;
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
 
 use crate::auth::{
-    AuthContext, AuthLayerState, AuthPlane, CONSOLE_ADMIN_ID, ConfirmAssertion, DEFAULT_TENANT,
-    OPERATOR_ADMIN_ID, PrincipalIdentity, ServerSecurityConfig, constant_time_eq,
+    AuthContext, AuthLayerState, AuthPlane, CONSOLE_ADMIN_ID, ConfirmAssertion, OPERATOR_ADMIN_ID,
+    PrincipalIdentity, ServerSecurityConfig, constant_time_eq,
 };
 
 impl ServerSecurityConfig {
@@ -40,6 +40,7 @@ pub(crate) fn resolve_console_principal(
     security: &ServerSecurityConfig,
     token: &str,
     headers: &HeaderMap,
+    bootstrap_org: &grdr_ports::OrgId,
 ) -> Option<AuthContext> {
     let hdr_confirm = parse_confirm_assertion(headers, ConfirmAssertion::None);
     if let Some(expected) = security.api_token.as_deref()
@@ -47,7 +48,7 @@ pub(crate) fn resolve_console_principal(
     {
         return Some(AuthContext {
             principal_id: CONSOLE_ADMIN_ID.into(),
-            tenant_id: DEFAULT_TENANT.into(),
+            tenant_id: bootstrap_org.as_str().into(),
             plane: AuthPlane::Console,
             scopes: vec!["*".into()],
             confirmation: hdr_confirm,
@@ -77,13 +78,7 @@ pub(crate) fn resolve_operator_principal(
             principal_id: OPERATOR_ADMIN_ID.into(),
             tenant_id: "operator-realm".into(),
             plane: AuthPlane::Operator,
-            scopes: vec![
-                "operator:*".into(),
-                "overview:read".into(),
-                "keys:read".into(),
-                "audit:export".into(),
-                "audit:read".into(),
-            ],
+            scopes: vec!["operator:*".into()],
             confirmation: hdr_confirm,
         });
     }

@@ -48,6 +48,7 @@ pub fn parse_sysmon_event_xml(
         && parsed.system_pid != expected_pid
     {
         return Ok(SysmonNormalizationOutcome::TamperFinding(Finding {
+            organisation: None,
             id: format!(
                 "fnd-sysmon-spoof-{}-{}",
                 parsed.system_pid,

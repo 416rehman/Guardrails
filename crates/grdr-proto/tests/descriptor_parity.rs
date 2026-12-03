@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use grdr_proto::api::operator_organisation;
 use grdr_proto::canonical::{
     bootstrap,
     common_types::{
@@ -814,6 +815,42 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
         (
             "grdr.operator.v1alpha1.ListOperatorAuditResponse",
             operator::ListOperatorAuditResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.OrganisationRecord",
+            operator_organisation::OrganisationRecord::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.CreateOrganisationRequest",
+            operator_organisation::CreateOrganisationRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.CreateOrganisationResponse",
+            operator_organisation::CreateOrganisationResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.GetOrganisationRequest",
+            operator_organisation::GetOrganisationRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.GetOrganisationResponse",
+            operator_organisation::GetOrganisationResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ListOrganisationsRequest",
+            operator_organisation::ListOrganisationsRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.ListOrganisationsResponse",
+            operator_organisation::ListOrganisationsResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.SuspendOrganisationRequest",
+            operator_organisation::SuspendOrganisationRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.SuspendOrganisationResponse",
+            operator_organisation::SuspendOrganisationResponse::KNOWN_TAGS,
         ),
     ];
 

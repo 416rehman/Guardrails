@@ -87,6 +87,7 @@ pub async fn post_guard(
 
     run_guard(
         &state,
+        &auth.principal_id,
         DecideInput {
             session_id,
             device_id,
@@ -156,11 +157,14 @@ pub async fn post_ingest(
         }
     }
     match state
-        .ingest_batch(BatchEventsInput {
-            device_id: req.device_id,
-            attempts,
-            receipts,
-        })
+        .ingest_batch(
+            BatchEventsInput {
+                device_id: req.device_id,
+                attempts,
+                receipts,
+            },
+            &auth.principal_id,
+        )
         .await
     {
         Ok(res) => {
@@ -182,8 +186,8 @@ pub async fn post_ingest(
     }
 }
 
-async fn run_guard(state: &AppState, input: DecideInput) -> Response {
-    match state.evaluate_and_record(input).await {
+async fn run_guard(state: &AppState, principal: &str, input: DecideInput) -> Response {
+    match state.evaluate_and_record(input, principal).await {
         Ok(receipt) => {
             let verdict_proto = verdict_to_proto(receipt.verdict);
             let verdict_str = match receipt.verdict {

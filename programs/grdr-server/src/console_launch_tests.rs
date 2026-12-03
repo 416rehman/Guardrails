@@ -51,8 +51,13 @@ async fn error_detail(response: Response) -> Value {
 #[tokio::test]
 async fn only_the_console_origin_can_exchange_and_use_the_link() {
     let state = AppState::init(StorageBackend::Memory, false).unwrap();
-    let (launch, code) =
-        ConsoleLaunch::new(HOST.parse().unwrap(), &state.limits.server.rest, None).unwrap();
+    let (launch, code) = ConsoleLaunch::new(
+        HOST.parse().unwrap(),
+        state.org_id().clone(),
+        &state.limits.server.rest,
+        None,
+    )
+    .unwrap();
     let link = launch.link(&code);
     assert_eq!(
         link.split_once('#').map(|(url, _)| url),
@@ -307,8 +312,13 @@ async fn state_privacy(app: &Router, bearer: &str) -> String {
 #[test]
 fn launch_and_session_expiry_fail_closed() {
     let limits = grdr_schema::limits::load_embedded_limits().unwrap();
-    let (launch, token) =
-        ConsoleLaunch::new(HOST.parse().unwrap(), &limits.server.rest, None).unwrap();
+    let (launch, token) = ConsoleLaunch::new(
+        HOST.parse().unwrap(),
+        grdr_ports::OrgId::new("org_launch_test").unwrap(),
+        &limits.server.rest,
+        None,
+    )
+    .unwrap();
     let mut access = launch.access.lock().unwrap();
     let Access::Launch { expires_at, .. } = &mut *access else {
         panic!("expected launch");
@@ -318,8 +328,13 @@ fn launch_and_session_expiry_fail_closed() {
     assert!(launch.exchange(token.as_bytes()).is_none());
     assert!(matches!(*launch.access.lock().unwrap(), Access::Expired));
 
-    let (launch, token) =
-        ConsoleLaunch::new(HOST.parse().unwrap(), &limits.server.rest, None).unwrap();
+    let (launch, token) = ConsoleLaunch::new(
+        HOST.parse().unwrap(),
+        grdr_ports::OrgId::new("org_launch_test").unwrap(),
+        &limits.server.rest,
+        None,
+    )
+    .unwrap();
     let session = launch.exchange(token.as_bytes()).unwrap();
     let request = local_request(Method::GET, CONSOLE_OVERVIEW_PATH)
         .body(Body::empty())

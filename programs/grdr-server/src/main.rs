@@ -70,11 +70,18 @@ struct Args {
     #[arg(long, env = "GRDR_DATA_DIR")]
     data_dir: Option<PathBuf>,
 
+    /// Name for the organisation created at first start.
+    #[arg(long, env = "GRDR_ORGANISATION_NAME")]
+    organisation_name: Option<String>,
+
     #[arg(long, env = "GRDR_SERVER_PROFILE", default_value = "embedded")]
     profile: String,
 
     #[arg(long, env = "GRDR_POSTGRES_DSN")]
     postgres_dsn: Option<String>,
+
+    #[arg(long, env = "GRDR_OPERATOR_POSTGRES_DSN")]
+    operator_postgres_dsn: Option<String>,
 
     #[arg(long, env = "GRDR_NATS_URL")]
     nats_url: Option<String>,
@@ -201,7 +208,13 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let state = match AppState::init_with_profile(profile, backend, args.demo_seed) {
+    let state = match AppState::init_with_profile(
+        profile,
+        backend,
+        args.demo_seed,
+        args.organisation_name,
+        args.operator_postgres_dsn.as_deref(),
+    ) {
         Ok(s) => s,
         Err(err) => {
             error!(code = %err.code, message = %err.message, "Failed initializing server state");
@@ -370,6 +383,7 @@ async fn main() -> ExitCode {
         };
         let Some((launch, token)) = console_launch::ConsoleLaunch::new(
             console_address,
+            state.org_id().clone(),
             &state.limits.server.rest,
             overview,
         ) else {
@@ -383,7 +397,7 @@ async fn main() -> ExitCode {
         security.console_launch = Some(Arc::new(launch));
         Some(link)
     };
-    let console_router = routes::build_console_router_with_federation(
+    let console_router = routes::build_tenant_listener(
         state.clone(),
         args.web_dir.clone(),
         security.clone(),

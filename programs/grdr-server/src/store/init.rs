@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use grdr_core::policy;
+use grdr_crypto::{SigningKeypair, load_or_create_keypair};
+use grdr_model::{CodedError, error::CODE_STORE_IO};
+use grdr_ports::ProfileKind;
+use jiff::Timestamp;
+use tokio::sync::{RwLock, broadcast};
+
+use crate::aip::revision::RevisionTable;
+use crate::demo;
+use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
+
+use super::organisation::{Organisation, OrganisationDirectory};
+use super::persistence::EmbeddedStorage;
+use super::{
+    AppState, StorageBackend, StoreData, browser, connect_mdm, kv, session_evidence,
+    surfaces_respond_store, validate_backend_endpoints,
+};
+
+impl AppState {
+    #[cfg(test)]
+    pub fn init(backend: StorageBackend, demo_seed: bool) -> Result<Self, CodedError> {
+        Self::init_with_profile(
+            ProfileKind::Embedded,
+            backend,
+            demo_seed,
+            Some("Test organisation".into()),
+            None,
+        )
+    }
+
+    pub fn init_with_profile(
+        profile: ProfileKind,
+        backend: StorageBackend,
+        demo_seed: bool,
+        organisation_name: Option<String>,
+        operator_postgres_dsn: Option<&str>,
+    ) -> Result<Self, CodedError> {
+        validate_backend_endpoints(profile, &backend)?;
+        let identity_dir = match &backend {
+            StorageBackend::Disk(dir) => Some(dir.as_path()),
+            StorageBackend::Ha { state_dir, .. }
+            | StorageBackend::Distributed { state_dir, .. } => Some(state_dir.as_path()),
+            StorageBackend::Memory => None,
+        };
+        if let Some(dir) = identity_dir {
+            std::fs::create_dir_all(dir).map_err(|error| {
+                CodedError::new(
+                    CODE_STORE_IO,
+                    format!("Server state directory: {error}"),
+                    "Check the data directory and retry.",
+                )
+            })?;
+        }
+        let directory =
+            match &backend {
+                StorageBackend::Disk(_) | StorageBackend::Memory => {
+                    OrganisationDirectory::open_embedded(identity_dir)?
+                }
+                StorageBackend::Ha { .. } | StorageBackend::Distributed { .. } => {
+                    let dsn = operator_postgres_dsn.ok_or_else(|| CodedError::new(
+                    CODE_STORE_IO,
+                    "The PostgreSQL organisation directory requires an operator database role.",
+                    "Set --operator-postgres-dsn to the directory-only role connection string.",
+                ))?;
+                    OrganisationDirectory::open_postgres(dsn)?
+                }
+            };
+        let organisation = directory.bootstrap(organisation_name)?;
+        Self::open_organisation(backend, organisation, Arc::new(directory), demo_seed)
+    }
+
+    pub(crate) fn open_organisation(
+        backend: StorageBackend,
+        organisation: Organisation,
+        organisation_directory: Arc<OrganisationDirectory>,
+        demo_seed: bool,
+    ) -> Result<Self, CodedError> {
+        let org = &organisation.id;
+        let now = Timestamp::now();
+        let signing_key = match &backend {
+            StorageBackend::Disk(dir) => {
+                load_or_create_keypair(&dir.join("signing.key")).map_err(|e| {
+                    CodedError::new(
+                        CODE_STORE_IO,
+                        format!("Failed initializing server signing key: {e}"),
+                        "Verify write permissions in --data-dir.",
+                    )
+                })?
+            }
+            StorageBackend::Ha { state_dir, .. }
+            | StorageBackend::Distributed { state_dir, .. } => {
+                load_or_create_keypair(&state_dir.join("signing.key")).map_err(|e| {
+                    CodedError::new(
+                        CODE_STORE_IO,
+                        format!("Failed initializing server signing key: {e}"),
+                        "Verify write permissions in state directory.",
+                    )
+                })?
+            }
+            StorageBackend::Memory => SigningKeypair::generate().map_err(|e| {
+                CodedError::new(
+                    CODE_STORE_IO,
+                    format!("Failed generating ephemeral signing key: {e}"),
+                    "Check OS entropy availability.",
+                )
+            })?,
+        };
+
+        let storage = match &backend {
+            StorageBackend::Disk(dir) => Some(Arc::new(EmbeddedStorage::open(dir, org)?)),
+            StorageBackend::Memory => None,
+            StorageBackend::Ha {
+                postgres_dsn,
+                object_store_dir,
+                state_dir,
+            } => Some(Arc::new(EmbeddedStorage::open_ha(
+                state_dir,
+                object_store_dir,
+                postgres_dsn,
+                org,
+            )?)),
+            StorageBackend::Distributed {
+                postgres_dsn,
+                nats_url,
+                object_store_dir,
+                state_dir,
+            } => Some(Arc::new(EmbeddedStorage::open_distributed(
+                state_dir,
+                object_store_dir,
+                postgres_dsn,
+                nats_url,
+                org,
+            )?)),
+        };
+
+        let mut data = match &storage {
+            Some(store) => {
+                let mut stored = store.restore_store_data(&signing_key, now)?;
+                session_evidence::resolve_stored_provenance(&mut stored);
+                stored
+            }
+            None => StoreData::default(),
+        };
+        let essentials = policy::essentials_pack();
+        if !data.packs.iter().any(|pack| pack.id == essentials.id) {
+            data.packs.insert(0, essentials);
+        }
+        if let Some(respond) =
+            surfaces_respond_store::load_persisted_respond(&backend, &signing_key)?
+        {
+            data.respond = respond;
+        }
+        data.respond.validate_on_restore()?;
+
+        if demo_seed && data.devices.is_empty() && data.attempts.is_empty() {
+            let seed = demo::build_demo_seed(now);
+            data.user_directory = seed.user_directory;
+            data.devices = seed.devices;
+            data.attempts = seed.attempts;
+            data.receipts = seed.receipts;
+            data.approvals = seed.approvals;
+            data.grants = seed.grants;
+            data.findings = seed.findings;
+            data.audit = seed.audit;
+        }
+        if demo_seed && data.deployment_keys.is_empty() && data.integrations.is_empty() {
+            let demo_connect = connect_mdm::demo_connect_state(now);
+            data.deployment_keys = demo_connect.deployment_keys;
+            data.integrations = demo_connect.integrations;
+            data.otlp_config = demo_connect.otlp_config;
+        }
+        if demo_seed && data.browser_policies.is_empty() {
+            data.browser_policies = browser::demo_browser_policies();
+        }
+
+        data.bind_organisation(org)?;
+        let page_key = signing_key.derive_aead_key("aip158.page_token");
+        let (live_tx, _) = broadcast::channel(256);
+        let limits = grdr_schema::limits::load_embedded_limits().map_err(|e| {
+            CodedError::new(
+                CODE_STORE_IO,
+                format!("Embedded operational limits failed to load: {e}"),
+                "Restore contracts/limits.toml.",
+            )
+        })?;
+        let kv = kv::DurableKv::new(storage.clone())?;
+        let identity_dir = match &backend {
+            StorageBackend::Disk(dir) => Some(dir.as_path()),
+            StorageBackend::Ha { state_dir, .. }
+            | StorageBackend::Distributed { state_dir, .. } => Some(state_dir.as_path()),
+            StorageBackend::Memory => None,
+        };
+        let fleet_replies = Arc::new(FleetReplySigner::new(load_or_create_deployment_id(
+            identity_dir,
+        )?));
+        Ok(Self {
+            organisation: Arc::new(organisation),
+            organisation_directory,
+            limits: Arc::new(limits),
+            kv,
+            inner: Arc::new(RwLock::new(data)),
+            live_tx,
+            storage,
+            backend,
+            signing_key,
+            fleet_replies,
+            page_key,
+            revisions: Arc::new(RevisionTable::new()),
+            live_tickets: Arc::new(Mutex::new(BTreeMap::new())),
+        })
+    }
+}

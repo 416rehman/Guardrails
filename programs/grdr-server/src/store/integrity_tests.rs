@@ -73,7 +73,10 @@ fn decision() -> DecideInput {
 async fn startup_quarantines_unverified_packs_and_receipts_once() {
     let dir = StateDir::new();
     let state = dir.open();
-    let valid = state.evaluate_and_record(decision()).await.unwrap();
+    let valid = state
+        .evaluate_and_record(decision(), "acc_test")
+        .await
+        .unwrap();
     let storage = state.storage.as_ref().unwrap();
 
     let mut unsigned_pack = essentials_pack();
@@ -193,7 +196,10 @@ async fn reviewed_publication_and_decision_survive_restart_with_original_signatu
         verify_pack(pack, &state.trusted_keys()),
         SignatureStatus::Verified
     );
-    let receipt = state.evaluate_and_record(decision()).await.unwrap();
+    let receipt = state
+        .evaluate_and_record(decision(), "acc_test")
+        .await
+        .unwrap();
     assert_eq!(
         verify_receipt(&receipt, &state.trusted_keys()),
         SignatureStatus::Verified
@@ -217,7 +223,10 @@ async fn reviewed_publication_and_decision_survive_restart_with_original_signatu
     );
     drop(data);
 
-    let next = restored.evaluate_and_record(decision()).await.unwrap();
+    let next = restored
+        .evaluate_and_record(decision(), "acc_test")
+        .await
+        .unwrap();
     let storage = restored.storage.as_ref().unwrap();
     let mut entries: Vec<Value> = storage
         .kv_list("decision_audit")
@@ -269,7 +278,10 @@ async fn endpoint_receipts_keep_their_original_device_signature() {
     )));
     state.checkin_device(device).await.unwrap();
 
-    let mut receipt = state.evaluate_and_record(decision()).await.unwrap();
+    let mut receipt = state
+        .evaluate_and_record(decision(), "acc_test")
+        .await
+        .unwrap();
     receipt.receipt_id = "rcp-device".into();
     device_key.sign_receipt(&mut receipt).unwrap();
     let batch = BatchEventsInput {
@@ -279,8 +291,15 @@ async fn endpoint_receipts_keep_their_original_device_signature() {
     };
     let mut unsigned = batch.clone();
     unsigned.receipts.first_mut().unwrap().signature = None;
-    assert!(state.ingest_batch(unsigned).await.is_err());
-    assert_eq!(state.ingest_batch(batch).await.unwrap().accepted, 1);
+    assert!(state.ingest_batch(unsigned, "dev_test").await.is_err());
+    assert_eq!(
+        state
+            .ingest_batch(batch, "dev_test")
+            .await
+            .unwrap()
+            .accepted,
+        1
+    );
     drop(state);
 
     let reopened = dir.open();

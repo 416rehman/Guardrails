@@ -112,6 +112,7 @@ impl AppState {
                 guard.audit.insert(
                     0,
                     AuditEntry {
+                        organisation: None,
                         id: format!("aud_{}", Uuid::now_v7().simple()),
                         timestamp: now,
                         kind: "device.checkin_refused".into(),
@@ -135,6 +136,7 @@ impl AppState {
                 guard.audit.insert(
                     0,
                     AuditEntry {
+                        organisation: None,
                         id: format!("aud_{}", Uuid::now_v7().simple()),
                         timestamp: now,
                         kind: "device.enrolled".into(),
@@ -149,7 +151,7 @@ impl AppState {
                 );
             }
             trim_retained(&mut guard);
-            self.persist_store(&guard)?;
+            self.persist_store(&mut guard)?;
             (
                 guard
                     .packs
@@ -190,6 +192,7 @@ impl AppState {
     pub async fn evaluate_and_record(
         &self,
         input: DecideInput,
+        principal: &str,
     ) -> Result<DecisionReceipt, CodedError> {
         if input.target.trim().is_empty() {
             return Err(CodedError::new(
@@ -234,8 +237,14 @@ impl AppState {
             if let Some(storage) = &self.storage {
                 storage.record_decision_audit(&self.signing_key, &receipt)?;
             }
-            record_attempt_and_receipt(&mut guard, attempt.clone(), receipt.clone(), now);
-            self.persist_store(&guard)?;
+            record_attempt_and_receipt(
+                &mut guard,
+                attempt.clone(),
+                receipt.clone(),
+                now,
+                principal,
+            );
+            self.persist_store(&mut guard)?;
             receipt
         };
 
@@ -256,6 +265,7 @@ impl AppState {
     pub async fn ingest_batch(
         &self,
         mut batch: BatchEventsInput,
+        principal: &str,
     ) -> Result<BatchEventsResponse, CodedError> {
         let now = Timestamp::now();
         let accepted = batch.attempts.len().saturating_add(batch.receipts.len());
@@ -304,6 +314,8 @@ impl AppState {
                     guard.approvals.insert(
                         0,
                         ApprovalRequest {
+                            organisation: None,
+                            requested_by: Some(principal.into()),
                             id: format!("apr_{}", Uuid::now_v7().simple()),
                             receipt_id: receipt.receipt_id.clone(),
                             session_id: receipt.session_id.clone(),
@@ -335,7 +347,7 @@ impl AppState {
                 guard.receipts.push(receipt);
             }
             trim_retained(&mut guard);
-            self.persist_store(&guard)?;
+            self.persist_store(&mut guard)?;
             if let Some(storage) = &self.storage {
                 storage.append_and_commit_batch(&batch)?;
             }
@@ -374,7 +386,7 @@ impl AppState {
         let now = Timestamp::now();
         let mut guard = self.inner.write().await;
         if expire_pending_approvals(&mut guard.approvals, now) {
-            let _ = self.persist_store(&guard);
+            let _ = self.persist_store(&mut guard);
         }
         guard.approvals.clone()
     }

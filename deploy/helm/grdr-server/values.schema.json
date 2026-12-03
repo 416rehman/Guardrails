@@ -316,10 +316,11 @@
         "database": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["existingSecret", "urlKey", "sslMode"],
+          "required": ["existingSecret", "urlKey", "operatorUrlKey", "sslMode"],
           "properties": {
             "existingSecret": { "type": "string" },
             "urlKey": { "type": "string", "minLength": 1 },
+            "operatorUrlKey": { "type": "string", "minLength": 1 },
             "sslMode": { "type": "string", "enum": ["verify-full"] }
           }
         },

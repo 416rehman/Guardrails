@@ -6,10 +6,14 @@ mod browser;
 mod connect;
 mod connect_mdm;
 mod decision_state;
+mod init;
 mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 pub(crate) mod kv;
+pub(crate) mod organisation;
+#[cfg(test)]
+pub(crate) mod organisation_tests;
 mod overview;
 mod persistence;
 mod policy_ops;
@@ -27,7 +31,6 @@ mod surfaces_holds;
 mod surfaces_operator;
 mod surfaces_operator_helpers;
 mod surfaces_operator_ops;
-mod surfaces_provider;
 #[cfg_attr(
     not(test),
     allow(
@@ -108,15 +111,14 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{RwLock, broadcast};
 use uuid::Uuid;
 
-use grdr_core::policy;
-use grdr_crypto::{AeadKey, SigningKeypair, load_or_create_keypair};
+use grdr_crypto::{AeadKey, SigningKeypair};
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{
     ActionAttempt, ApprovalRequest, AuditEntry, BrowserAppPolicy, CodedError, DecisionReceipt,
     DeploymentKey, Device, Finding, Grant, IntegrationEntry, KillSwitchState, LiveEvent,
     OrgPrivacyConfig, OtlpFanoutConfig, PolicyPack, Verdict,
 };
-use grdr_ports::{ErasureReceipt, ProfileKind};
+use grdr_ports::{ErasureReceipt, OrgId};
 #[cfg(test)]
 use grdr_ports::{
     LakeCompactionResult, LakeFlushResult, LakeManifest, LakeQueryIr, LakeQueryResult,
@@ -124,8 +126,8 @@ use grdr_ports::{
 use grdr_proto::common::CollectionKind;
 
 use crate::aip::revision::RevisionTable;
-use crate::demo;
-use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
+use crate::fleet_reply::FleetReplySigner;
+use organisation::{Organisation, OrganisationDirectory};
 use persistence::EmbeddedStorage;
 #[cfg(test)]
 pub use profile::{
@@ -173,6 +175,8 @@ pub(crate) struct LiveStreamTicket {
 
 #[derive(Clone)]
 pub struct AppState {
+    pub(crate) organisation: Arc<Organisation>,
+    pub(crate) organisation_directory: Arc<OrganisationDirectory>,
     pub inner: Arc<RwLock<StoreData>>,
     pub live_tx: broadcast::Sender<LiveEvent>,
     pub(crate) storage: Option<Arc<EmbeddedStorage>>,
@@ -211,145 +215,8 @@ impl Default for StoreData {
 }
 
 impl AppState {
-    #[cfg(test)]
-    pub fn init(backend: StorageBackend, demo_seed: bool) -> Result<Self, CodedError> {
-        Self::init_with_profile(ProfileKind::Embedded, backend, demo_seed)
-    }
-
-    pub fn init_with_profile(
-        profile: ProfileKind,
-        backend: StorageBackend,
-        demo_seed: bool,
-    ) -> Result<Self, CodedError> {
-        validate_backend_endpoints(profile, &backend)?;
-
-        let now = Timestamp::now();
-        let signing_key = match &backend {
-            StorageBackend::Disk(dir) => {
-                load_or_create_keypair(&dir.join("signing.key")).map_err(|e| {
-                    CodedError::new(
-                        CODE_STORE_IO,
-                        format!("Failed initializing server signing key: {e}"),
-                        "Verify write permissions in --data-dir.",
-                    )
-                })?
-            }
-            StorageBackend::Ha { state_dir, .. }
-            | StorageBackend::Distributed { state_dir, .. } => {
-                load_or_create_keypair(&state_dir.join("signing.key")).map_err(|e| {
-                    CodedError::new(
-                        CODE_STORE_IO,
-                        format!("Failed initializing server signing key: {e}"),
-                        "Verify write permissions in state directory.",
-                    )
-                })?
-            }
-            StorageBackend::Memory => SigningKeypair::generate().map_err(|e| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Failed generating ephemeral signing key: {e}"),
-                    "Check OS entropy availability.",
-                )
-            })?,
-        };
-
-        let storage = match &backend {
-            StorageBackend::Disk(dir) => Some(Arc::new(EmbeddedStorage::open(dir)?)),
-            StorageBackend::Memory => None,
-            StorageBackend::Ha {
-                postgres_dsn,
-                object_store_dir,
-                state_dir,
-            } => Some(Arc::new(EmbeddedStorage::open_ha(
-                state_dir,
-                object_store_dir,
-                postgres_dsn,
-            )?)),
-            StorageBackend::Distributed {
-                postgres_dsn,
-                nats_url,
-                object_store_dir,
-                state_dir,
-            } => Some(Arc::new(EmbeddedStorage::open_distributed(
-                state_dir,
-                object_store_dir,
-                postgres_dsn,
-                nats_url,
-            )?)),
-        };
-
-        let mut data = match &storage {
-            Some(store) => {
-                let mut stored = store.restore_store_data(&signing_key, now)?;
-                session_evidence::resolve_stored_provenance(&mut stored);
-                stored
-            }
-            None => StoreData::default(),
-        };
-        let essentials = policy::essentials_pack();
-        if !data.packs.iter().any(|pack| pack.id == essentials.id) {
-            data.packs.insert(0, essentials);
-        }
-        if let Some(respond) =
-            surfaces_respond_store::load_persisted_respond(&backend, &signing_key)?
-        {
-            data.respond = respond;
-        }
-        data.respond.validate_on_restore()?;
-
-        if demo_seed && data.devices.is_empty() && data.attempts.is_empty() {
-            let seed = demo::build_demo_seed(now);
-            data.user_directory = seed.user_directory;
-            data.devices = seed.devices;
-            data.attempts = seed.attempts;
-            data.receipts = seed.receipts;
-            data.approvals = seed.approvals;
-            data.grants = seed.grants;
-            data.findings = seed.findings;
-            data.audit = seed.audit;
-        }
-        if demo_seed && data.deployment_keys.is_empty() && data.integrations.is_empty() {
-            let demo_connect = connect_mdm::demo_connect_state(now);
-            data.deployment_keys = demo_connect.deployment_keys;
-            data.integrations = demo_connect.integrations;
-            data.otlp_config = demo_connect.otlp_config;
-        }
-        if demo_seed && data.browser_policies.is_empty() {
-            data.browser_policies = browser::demo_browser_policies();
-        }
-
-        let page_key = signing_key.derive_aead_key("aip158.page_token");
-        let (live_tx, _) = broadcast::channel(256);
-        let limits = grdr_schema::limits::load_embedded_limits().map_err(|e| {
-            CodedError::new(
-                CODE_STORE_IO,
-                format!("Embedded operational limits failed to load: {e}"),
-                "Restore contracts/limits.toml.",
-            )
-        })?;
-        let kv = kv::DurableKv::new(storage.clone())?;
-        let identity_dir = match &backend {
-            StorageBackend::Disk(dir) => Some(dir.as_path()),
-            StorageBackend::Ha { state_dir, .. }
-            | StorageBackend::Distributed { state_dir, .. } => Some(state_dir.as_path()),
-            StorageBackend::Memory => None,
-        };
-        let fleet_replies = Arc::new(FleetReplySigner::new(load_or_create_deployment_id(
-            identity_dir,
-        )?));
-        Ok(Self {
-            limits: Arc::new(limits),
-            kv,
-            inner: Arc::new(RwLock::new(data)),
-            live_tx,
-            storage,
-            backend,
-            signing_key,
-            fleet_replies,
-            page_key,
-            revisions: Arc::new(RevisionTable::new()),
-            live_tickets: Arc::new(Mutex::new(BTreeMap::new())),
-        })
+    pub(crate) fn org_id(&self) -> &OrgId {
+        &self.organisation.id
     }
 
     pub(crate) fn issue_live_ticket(
@@ -358,7 +225,7 @@ impl AppState {
     ) -> Result<String, CodedError> {
         let now = Timestamp::now();
         let expires_at = Timestamp::from_second(now.as_second().saturating_add(30)).unwrap_or(now);
-        let ticket =
+        let nonce =
             crate::auth::random_csprng_hex("grdr.live.ticket.v1", ctx.principal_id.as_bytes())
                 .ok_or_else(|| {
                     CodedError::new(
@@ -367,6 +234,7 @@ impl AppState {
                         "Check system entropy source and retry.",
                     )
                 })?;
+        let ticket = format!("{}.{}", self.org_id(), nonce);
         if let Ok(mut guard) = self.live_tickets.lock() {
             guard.retain(|_, v| v.expires_at > now);
             if guard.len() >= 1024
@@ -393,7 +261,8 @@ impl AppState {
         self.revisions.bump(collection)
     }
 
-    pub(crate) fn persist_store(&self, data: &StoreData) -> Result<(), CodedError> {
+    pub(crate) fn persist_store(&self, data: &mut StoreData) -> Result<(), CodedError> {
+        data.bind_organisation(self.org_id())?;
         if let Some(store) = &self.storage {
             store.persist_store_data(data)?;
         }

@@ -117,6 +117,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud-{}", Uuid::now_v7().simple()),
                 kind: "connect.key.created".into(),
                 actor: "console-operator".into(),
@@ -128,7 +129,7 @@ impl AppState {
                 timestamp: now,
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
 
         Ok(CreateDeploymentKeyResponse {
             key,
@@ -163,6 +164,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud-{}", Uuid::now_v7().simple()),
                 kind: "connect.key.revoked".into(),
                 actor: "console-operator".into(),
@@ -171,7 +173,7 @@ impl AppState {
                 timestamp: now,
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(updated)
     }
 
@@ -254,6 +256,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud-{}", Uuid::now_v7().simple()),
                 kind: "integration.readiness.checked".into(),
                 actor: "console-operator".into(),
@@ -262,7 +265,7 @@ impl AppState {
                 timestamp: now,
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(updated)
     }
 }

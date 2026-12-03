@@ -230,6 +230,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
                 kind: "operator.config.staged".to_owned(),
@@ -238,7 +239,7 @@ impl AppState {
                 target: rev_id,
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(revision_to_proto(&entry))
     }
 
@@ -354,6 +355,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
                 kind: "operator.config.applied".to_owned(),
@@ -362,7 +364,7 @@ impl AppState {
                 target: target_id.to_owned(),
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         drop(guard);
         self.emit_live(
             "privacy.updated",
@@ -479,6 +481,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
                 kind: "operator.config.rolled_back".to_owned(),
@@ -490,7 +493,7 @@ impl AppState {
                 target: restored_record.revision_id.clone(),
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         drop(guard);
         self.emit_live(
             "privacy.updated",

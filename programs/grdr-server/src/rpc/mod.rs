@@ -4,6 +4,7 @@
 pub mod activity;
 pub mod inventory;
 pub mod operator;
+pub mod operator_organisation;
 pub mod overview;
 pub mod policy;
 pub mod response;
@@ -38,18 +39,8 @@ use crate::connect_error::{
 use crate::store::AppState;
 
 const MAX_RPC_BODY_BYTES: usize = 2 * 1024 * 1024;
-const DEFAULT_TENANT: &str = "org-default";
-const DEFAULT_PRINCIPAL: &str = "console-admin";
 const PUBLIC_HEALTH_PATH: &str = "/grdr.api.overview.v1alpha1.OverviewService/GetHealth";
 const OPERATOR_SVC: &str = "grdr.api.operator.v1alpha1.OperatorService";
-const OPERATOR_ALLOWED_OVERVIEW_PATHS: &[&str] = &[
-    PUBLIC_HEALTH_PATH,
-    "/grdr.api.overview.v1alpha1.OverviewService/GetOverview",
-    "/grdr.api.overview.v1alpha1.OverviewService/ListKeys",
-    "/grdr.api.overview.v1alpha1.OverviewService/ExportOcsf",
-    "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
-    "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",
-];
 
 pub struct PageParams<'a> {
     pub page_size: u32,
@@ -66,34 +57,33 @@ pub struct CollectionPageSpec {
     pub default_order: OrderSpec,
 }
 
-pub async fn run_rpc<Req, Resp, F, Fut>(
-    method_path: &'static str,
-    state: AppState,
-    request: Request<Body>,
-    handler: F,
-) -> Response
-where
-    Req: Message + DeserializeOwned + Default,
-    Resp: Message + Serialize,
-    F: FnOnce(AppState, Req) -> Fut,
-    Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>>,
-{
-    run_rpc_ctx(method_path, state, request, |state, _auth, req| {
-        handler(state, req)
-    })
-    .await
+pub(crate) trait RpcState {
+    fn organisation(&self) -> Option<&grdr_ports::OrgId>;
 }
 
-pub async fn run_rpc_ctx<Req, Resp, F, Fut>(
+impl RpcState for AppState {
+    fn organisation(&self) -> Option<&grdr_ports::OrgId> {
+        Some(self.org_id())
+    }
+}
+
+impl RpcState for std::sync::Arc<crate::store::organisation::OrganisationDirectory> {
+    fn organisation(&self) -> Option<&grdr_ports::OrgId> {
+        None
+    }
+}
+
+pub async fn run_rpc_ctx<S, Req, Resp, F, Fut>(
     method_path: &'static str,
-    state: AppState,
+    state: S,
     request: Request<Body>,
     handler: F,
 ) -> Response
 where
+    S: RpcState,
     Req: Message + DeserializeOwned + Default,
     Resp: Message + Serialize,
-    F: FnOnce(AppState, AuthContext, Req) -> Fut,
+    F: FnOnce(S, AuthContext, Req) -> Fut,
     Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>>,
 {
     let (parts, body) = request.into_parts();
@@ -122,7 +112,7 @@ where
     let auth = if method_path == PUBLIC_HEALTH_PATH {
         AuthContext {
             principal_id: "public-health".into(),
-            tenant_id: DEFAULT_TENANT.into(),
+            tenant_id: String::new(),
             plane: AuthPlane::Console,
             scopes: vec!["overview:read".into()],
             confirmation: ConfirmAssertion::None,
@@ -139,6 +129,25 @@ where
             ),
         );
     };
+
+    if method_path != PUBLIC_HEALTH_PATH
+        && auth.plane == AuthPlane::Console
+        && !matches!(
+            parts.extensions.get::<grdr_ports::TenantCtx>(),
+            Some(grdr_ports::TenantCtx::Single(ctx))
+                if Some(ctx.organisation_id()) == state.organisation()
+                    && ctx.organisation_id().as_str() == auth.tenant_id
+        )
+    {
+        return encode_connect_error(
+            encoding,
+            &request_id,
+            &permission_denied_err(
+                "The request has no matching organisation context.",
+                "Authenticate to the organisation before using its API.",
+            ),
+        );
+    }
 
     if let Err(err) = authorize_descriptor(desc, &auth) {
         return encode_connect_error(encoding, &request_id, &err);
@@ -191,16 +200,17 @@ fn authorize_descriptor(
     desc: &grdr_proto::common::MethodDescriptor,
     auth: &AuthContext,
 ) -> Result<(), ApiError> {
-    if desc.service == OPERATOR_SVC && auth.plane != AuthPlane::Operator {
+    let operator_method = matches!(
+        desc.service,
+        OPERATOR_SVC | grdr_proto::api::operator_organisation::SERVICE
+    );
+    if operator_method && auth.plane != AuthPlane::Operator {
         return Err(permission_denied_err(
             "OperatorService requires the dedicated Operator Plane listener and realm (D-70).",
             "Send operator RPCs to --operator-bind with --operator-token.",
         ));
     }
-    if auth.plane == AuthPlane::Operator
-        && desc.service != OPERATOR_SVC
-        && !OPERATOR_ALLOWED_OVERVIEW_PATHS.contains(&desc.path)
-    {
+    if auth.plane == AuthPlane::Operator && !operator_method && desc.path != PUBLIC_HEALTH_PATH {
         return Err(permission_denied_err(
             "Operator Plane cannot access tenant content or policy APIs (D-70).",
             "Administer tenant resources on the tenant Console listener.",
@@ -234,7 +244,17 @@ fn authorize_descriptor(
     Ok(())
 }
 
-fn permission_denied_err(message: &str, fix: &str) -> ApiError {
+pub(crate) fn scoped_resource_error(error: grdr_model::CodedError) -> ApiError {
+    if error.code == grdr_model::error::CODE_NOT_FOUND {
+        return permission_denied_err(
+            "The resource is unavailable in this organisation.",
+            "Use a resource identifier from the authenticated organisation.",
+        );
+    }
+    ApiError::from_coded(error)
+}
+
+pub(crate) fn permission_denied_err(message: &str, fix: &str) -> ApiError {
     ApiError::new(ApiErrorInner {
         code: ConnectCode::PermissionDenied,
         grdr_code: "GRDR-AUTH-0403".into(),
@@ -244,22 +264,6 @@ fn permission_denied_err(message: &str, fix: &str) -> ApiError {
         fix: fix.into(),
         metadata: std::collections::BTreeMap::new(),
     })
-}
-
-pub fn page_collection<T: KeysetItem + Clone>(
-    state: &AppState,
-    items: Vec<T>,
-    params: PageParams<'_>,
-    spec: CollectionPageSpec,
-) -> Result<(PagedSlice<T>, RevisionMeta), ApiError> {
-    let default_ctx = AuthContext {
-        principal_id: DEFAULT_PRINCIPAL.into(),
-        tenant_id: DEFAULT_TENANT.into(),
-        plane: AuthPlane::Console,
-        scopes: Vec::new(),
-        confirmation: ConfirmAssertion::None,
-    };
-    page_collection_ctx(state, &default_ctx, items, params, spec)
 }
 
 pub fn page_collection_ctx<T: KeysetItem + Clone>(
@@ -299,10 +303,6 @@ pub fn page_collection_ctx<T: KeysetItem + Clone>(
         .revisions
         .meta_for(spec.collection, tenant, &digest_seed);
     Ok((paged, rev))
-}
-
-pub fn revision_for(state: &AppState, collection: CollectionKind, seed: &str) -> RevisionMeta {
-    state.revisions.meta_for(collection, DEFAULT_TENANT, seed)
 }
 
 pub fn revision_for_ctx(

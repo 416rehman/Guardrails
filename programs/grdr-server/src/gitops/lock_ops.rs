@@ -410,6 +410,7 @@ fn require_reason(reason: &str) -> Result<(), ApiError> {
 
 fn drift_finding(reason: &str, target: &str) -> Finding {
     Finding {
+        organisation: None,
         id: format!("fnd_{}", Uuid::now_v7().simple()),
         session_id: "gitops-drift".into(),
         device_id: "control-plane".into(),

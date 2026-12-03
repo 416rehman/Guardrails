@@ -141,6 +141,7 @@ async fn compliance_honesty_lag_not_evaluable_and_works_council_drill_down() {
         let mut g = state.inner.write().await;
         let now = Timestamp::now();
         g.findings.push(Finding {
+            organisation: None,
             id: open_fnd_id.clone(),
             session_id: "sess-drill-open".into(),
             device_id: "dev-drill".into(),
@@ -157,6 +158,7 @@ async fn compliance_honesty_lag_not_evaluable_and_works_council_drill_down() {
             detected_at: now,
         });
         g.findings.push(Finding {
+            organisation: None,
             id: resolved_fnd_id.clone(),
             session_id: "sess-drill-closed".into(),
             device_id: "dev-drill".into(),
@@ -315,6 +317,8 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
             signature_verified: None,
         });
         g.approvals.push(ApprovalRequest {
+            organisation: None,
+            requested_by: None,
             id: "apr-eva-1".into(),
             receipt_id: "rcp-eva-1".into(),
             session_id: "sess-eva-01".into(),
@@ -352,6 +356,7 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
             signature: None,
         });
         g.findings.push(Finding {
+            organisation: None,
             id: "fnd-eva-1".into(),
             session_id: "sess-eva-01".into(),
             device_id: "dev-eva".into(),

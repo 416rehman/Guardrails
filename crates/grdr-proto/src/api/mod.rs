@@ -4,6 +4,7 @@
 pub mod activity;
 pub mod inventory;
 pub mod operator;
+pub mod operator_organisation;
 pub mod overview;
 pub mod policy;
 pub mod response;

@@ -151,6 +151,7 @@ impl SensorReport {
     ) -> Option<Finding> {
         let reason = self.coverage.reason()?;
         Some(Finding {
+            organisation: None,
             id: format!(
                 "find-sensor-{}-{}",
                 self.source,

@@ -168,6 +168,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud-{}", Uuid::now_v7().simple()),
                 kind: AUDIT_KIND.to_owned(),
                 actor: actor.to_owned(),
@@ -176,7 +177,7 @@ impl AppState {
                 timestamp: Timestamp::now(),
             },
         );
-        self.persist_store(&guard)
+        self.persist_store(&mut guard)
     }
 }
 

@@ -19,16 +19,15 @@ use grdr_proto::api::operator::{
 };
 use grdr_proto::api::overview::{IssueLiveTicketRequest, IssueLiveTicketResponse};
 use grdr_proto::api::surfaces::{
-    AdvanceProviderRingRequest, AdvanceProviderRingResponse, ApproveLegalHoldRequest,
-    ApproveLegalHoldResponse, ApproveReidentificationRequest, ApproveReidentificationResponse,
-    CompleteFirstRunRequest, CompleteFirstRunResponse, CreateLegalHoldRequest,
-    CreateLegalHoldResponse, DecideReviewClusterRequest, DecideReviewClusterResponse,
-    ExplainReceiptRequest, ExplainReceiptResponse, ExportComplianceArtifactRequest,
-    ExportComplianceArtifactResponse, GetComplianceWorkspaceRequest,
-    GetComplianceWorkspaceResponse, GetProviderWorkspaceRequest, GetProviderWorkspaceResponse,
-    ListReviewQueueRequest, ListReviewQueueResponse, PushGrcEvidenceRequest,
-    PushGrcEvidenceResponse, RequestReidentificationRequest, RequestReidentificationResponse,
-    SwitchProviderOrgRequest, SwitchProviderOrgResponse, UpdateCompliancePolicyRequest,
+    AdvanceProviderRingRequest, ApproveLegalHoldRequest, ApproveLegalHoldResponse,
+    ApproveReidentificationRequest, ApproveReidentificationResponse, CompleteFirstRunRequest,
+    CompleteFirstRunResponse, CreateLegalHoldRequest, CreateLegalHoldResponse,
+    DecideReviewClusterRequest, DecideReviewClusterResponse, ExplainReceiptRequest,
+    ExplainReceiptResponse, ExportComplianceArtifactRequest, ExportComplianceArtifactResponse,
+    GetComplianceWorkspaceRequest, GetComplianceWorkspaceResponse, GetProviderWorkspaceRequest,
+    GetProviderWorkspaceResponse, ListReviewQueueRequest, ListReviewQueueResponse,
+    PushGrcEvidenceRequest, PushGrcEvidenceResponse, RequestReidentificationRequest,
+    RequestReidentificationResponse, SwitchProviderOrgRequest, UpdateCompliancePolicyRequest,
 };
 
 use crate::auth::{
@@ -403,7 +402,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
             .is_some()
     );
 
-    // First-run + per-principal Provider acting-as isolation + Ring promotion
+    // First-run and provider actions without a delegation.
     let (st, fr): (_, CompleteFirstRunResponse) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/CompleteFirstRun",
@@ -419,21 +418,19 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     assert_eq!(st, StatusCode::OK);
     assert!(fr.first_run.expect("first_run").confirmed);
 
-    let (st, switched): (_, SwitchProviderOrgResponse) = post_json(
+    let (st, _): (_, serde_json::Value) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg",
         ALICE_TOK,
         true,
         &SwitchProviderOrgRequest {
-            org_id: Some("org-acme-core".into()),
-            reason: Some("Review queue drill".into()),
+            org_id: Some("org_other".into()),
+            reason: Some("Review queue".into()),
         },
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(switched.acting_as_org_id.as_deref(), Some("org-acme-core"));
+    assert_eq!(st, StatusCode::FORBIDDEN);
 
-    // Bob must NOT see Alice's acting-as session
     let (st, bob_ws): (_, GetProviderWorkspaceResponse) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetProviderWorkspace",
@@ -444,8 +441,10 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     .await;
     assert_eq!(st, StatusCode::OK);
     assert!(bob_ws.acting_as_org_id.is_none());
+    assert!(bob_ws.orgs.is_empty());
+    assert!(bob_ws.rings.is_empty());
 
-    let (st, promoted_ring): (_, AdvanceProviderRingResponse) = post_json(
+    let (st, _): (_, serde_json::Value) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
         CONSOLE_TOK,
@@ -456,8 +455,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         },
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(promoted_ring.ring.expect("ring").target_version, "1.3.0");
+    assert_eq!(st, StatusCode::FORBIDDEN);
 
     // Live stream ticket (never puts api_token in URL)
     let (st, ticket): (_, IssueLiveTicketResponse) = post_json(
@@ -710,7 +708,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         .unwrap();
     assert_eq!(preflight_get.status(), StatusCode::METHOD_NOT_ALLOWED);
 
-    // 4. AdvanceProviderRing rejects downward rollback (1.2.0 -> 0.0.1)
+    // 4. Console credentials cannot advance a provider ring without delegation.
     let (st_down, _) = post_raw_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
@@ -722,7 +720,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         },
     )
     .await;
-    assert_eq!(st_down, StatusCode::BAD_REQUEST);
+    assert_eq!(st_down, StatusCode::FORBIDDEN);
 
     // 5. Locked rule promotion via DecideReviewCluster is rejected explicitly
     let (_, queue): (_, ListReviewQueueResponse) = post_json(
@@ -861,10 +859,18 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         },
     )
     .await;
-    assert_eq!(st_cross_reid, StatusCode::NOT_FOUND);
+    assert_eq!(st_cross_reid, StatusCode::FORBIDDEN);
 
+    let state_b = crate::store::organisation_tests::tenant("Organisation B", "admin@beta.example");
+    let mut security_b = test_security();
+    security_b
+        .principal_tokens
+        .get_mut(TENANT_B_TOK)
+        .unwrap()
+        .tenant_id = state_b.org_id().to_string();
+    let console_b = routes::build_console_router_with_security(state_b, None, security_b);
     let (st, comp_b): (_, GetComplianceWorkspaceResponse) = post_json(
-        &console_app,
+        &console_b,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
         TENANT_B_TOK,
         false,
@@ -902,7 +908,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
     assert_eq!(st, StatusCode::OK);
 
     let (st, queue_b): (_, ListReviewQueueResponse) = post_json(
-        &console_app,
+        &console_b,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ListReviewQueue",
         TENANT_B_TOK,
         false,
@@ -910,12 +916,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let b_cluster = queue_b
-        .clusters
-        .iter()
-        .find(|c| c.id == locked_cluster.id)
-        .expect("tenant b cluster");
-    assert_eq!(b_cluster.status, 1);
+    assert!(!queue_b.clusters.iter().any(|c| c.id == locked_cluster.id));
 }
 
 #[tokio::test]
@@ -982,7 +983,9 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_ne!(ticket1.ticket, ticket2.ticket);
-    assert_eq!(ticket1.ticket.len(), 64);
+    let (org, nonce) = ticket1.ticket.split_once('.').unwrap();
+    assert_eq!(org, empty_state.org_id().as_str());
+    assert_eq!(nonce.len(), 64);
     assert!(empty_state.consume_live_ticket(&ticket1.ticket).is_some());
     assert!(empty_state.consume_live_ticket(&ticket1.ticket).is_none());
 

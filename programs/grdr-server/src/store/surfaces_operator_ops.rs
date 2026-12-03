@@ -52,6 +52,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
                 kind: "operator.upgrade.preflight".to_owned(),
@@ -62,7 +63,7 @@ impl AppState {
                 target: trimmed.to_owned(),
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
 
         Ok(RunUpgradePreflightResponse {
             target_version: trimmed.to_owned(),
@@ -83,7 +84,7 @@ impl AppState {
         ensure_operator_seeded(&mut guard, now);
 
         let probe_ok: Result<(), String> = match needle {
-            "target-relational" => match self.persist_store(&guard) {
+            "target-relational" => match self.persist_store(&mut guard) {
                 Ok(()) => Ok(()),
                 Err(e) => Err(format!(
                     "Relational persistence check failed: {}",
@@ -155,6 +156,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
                 kind: "operator.target.breaker_reset".to_owned(),
@@ -166,7 +168,7 @@ impl AppState {
                 target: updated.id.clone(),
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(target_to_proto(&updated))
     }
 
@@ -203,7 +205,9 @@ impl AppState {
         let digest = sha256_hex(&snapshot_bytes);
         let roundtrip_ok = serde_json::from_slice::<StoreData>(&snapshot_bytes).is_ok();
         let storage_ok = match &self.storage {
-            Some(storage) => self.persist_store(&guard).is_ok() && storage.lake_manifest().is_ok(),
+            Some(storage) => {
+                self.persist_store(&mut guard).is_ok() && storage.lake_manifest().is_ok()
+            }
             None => true,
         };
 
@@ -258,6 +262,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
                 kind: format!("operator.drill.{kind_norm}"),
@@ -269,7 +274,7 @@ impl AppState {
                 target: rec.drill_id.clone(),
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(drill_to_proto(&rec))
     }
 }

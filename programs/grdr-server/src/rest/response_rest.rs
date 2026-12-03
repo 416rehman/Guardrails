@@ -153,8 +153,8 @@ pub async fn decide_approval(
                 approve: req.approve,
                 scope: Some(GrantScope::Once),
                 note: req.note,
-                actor: Some(auth.principal_id),
             },
+            &auth,
         )
         .await
     {

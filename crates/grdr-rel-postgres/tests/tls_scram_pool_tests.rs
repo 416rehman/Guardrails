@@ -1011,7 +1011,7 @@ fn postgres_bus_wire_atomic_rls_fence_and_monotonic_guards() {
                     let sql = std::str::from_utf8(&body).unwrap_or("");
                     if sql.contains("CREATE POLICY grdr_bus_message_select_rls") {
                         assert!(sql.contains("BEGIN;") && sql.contains("COMMIT;"));
-                        assert!(sql.contains("NULLIF(current_setting('app.org_id', true), '')"));
+                        assert!(sql.contains("NULLIF(current_setting('grdr.org', true), '')"));
                         assert!(sql.contains("app.org_ids"));
                         saw_atomic_ddl = true;
                     }

@@ -17,6 +17,7 @@ pub(crate) fn record_attempt_and_receipt(
     attempt: ActionAttempt,
     receipt: DecisionReceipt,
     now: Timestamp,
+    principal: &str,
 ) {
     bump_rule_counters(&mut guard.packs, &receipt);
 
@@ -26,6 +27,8 @@ pub(crate) fn record_attempt_and_receipt(
         guard.approvals.insert(
             0,
             ApprovalRequest {
+                organisation: None,
+                requested_by: Some(principal.into()),
                 id: format!("apr_{}", Uuid::now_v7().simple()),
                 receipt_id: receipt.receipt_id.clone(),
                 session_id: attempt.session_id.clone(),

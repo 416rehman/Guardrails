@@ -317,7 +317,6 @@ pub struct DecideApprovalInput {
     pub approve: bool,
     pub scope: Option<GrantScope>,
     pub note: Option<String>,
-    pub actor: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

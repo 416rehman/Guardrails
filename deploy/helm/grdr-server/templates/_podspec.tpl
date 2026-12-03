@@ -95,6 +95,11 @@ initContainers:
           secretKeyRef:
             name: {{ trim .Values.storage.database.existingSecret }}
             key: {{ .Values.storage.database.urlKey }}
+      - name: GRDR_OPERATOR_POSTGRES_DSN
+        valueFrom:
+          secretKeyRef:
+            name: {{ trim .Values.storage.database.existingSecret }}
+            key: {{ .Values.storage.database.operatorUrlKey }}
       {{- end }}
       {{- if (trim .Values.storage.nats.url) }}
       - name: GRDR_NATS_URL

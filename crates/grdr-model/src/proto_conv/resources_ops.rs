@@ -95,6 +95,7 @@ pub fn approval_to_proto(a: &ApprovalRequest) -> pb::ApprovalRequest {
         ),
     };
     pb::ApprovalRequest {
+        organisation: a.organisation.clone(),
         id: a.id.clone(),
         receipt_id: a.receipt_id.clone(),
         session_id: a.session_id.clone(),
@@ -119,6 +120,7 @@ pub fn approval_to_proto(a: &ApprovalRequest) -> pb::ApprovalRequest {
 
 pub fn finding_to_proto(f: &Finding) -> pb::Finding {
     pb::Finding {
+        organisation: f.organisation.clone(),
         id: f.id.clone(),
         session_id: f.session_id.clone(),
         device_id: f.device_id.clone(),
@@ -146,6 +148,7 @@ pub fn proto_to_finding(f: pb::Finding) -> Result<Finding, String> {
         "finding_class_other",
     )?;
     Ok(Finding {
+        organisation: f.organisation,
         id: f.id,
         session_id: f.session_id,
         device_id: f.device_id,
@@ -165,6 +168,7 @@ pub fn proto_to_finding(f: pb::Finding) -> Result<Finding, String> {
 
 pub fn incident_to_proto(i: &Incident) -> pb::Incident {
     pb::Incident {
+        organisation: i.organisation.clone(),
         id: i.id.clone(),
         session_id: i.session_id.clone(),
         device_id: i.device_id.clone(),
@@ -189,6 +193,7 @@ pub fn incident_to_proto(i: &Incident) -> pb::Incident {
 
 pub fn audit_to_proto(a: &AuditEntry) -> pb::AuditEntry {
     pb::AuditEntry {
+        organisation: a.organisation.clone(),
         id: a.id.clone(),
         timestamp: a.timestamp.to_string(),
         kind: a.kind.clone(),

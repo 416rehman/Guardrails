@@ -7,6 +7,8 @@ pub mod gitops;
 pub mod mcp_server;
 #[path = "rest/mod.rs"]
 pub mod rest;
+#[path = "tenant_dispatch.rs"]
+mod tenant_dispatch;
 
 use std::path::PathBuf;
 
@@ -21,6 +23,8 @@ use crate::auth::{
 };
 use crate::rpc;
 use crate::store::AppState;
+
+pub(crate) use tenant_dispatch::build_tenant_listener;
 
 const WEBHOOK_SEAL_DOMAIN: &str = "grdr.webhook.signing.key.v1";
 pub const CONSOLE_OVERVIEW_PATH: &str = "/grdr.api.overview.v1alpha1.OverviewService/GetOverview";
@@ -65,6 +69,7 @@ pub fn build_console_router_with_federation(
     fed_state: crate::federation::FederationState,
 ) -> Router {
     let cors = auth::build_cors_layer(&security);
+    let tenant_state = state.clone();
     let auth_state = AuthLayerState {
         security: security.clone(),
         app: state.clone(),
@@ -382,7 +387,10 @@ pub fn build_console_router_with_federation(
     } else {
         api
     };
-    attach_static_dir(api, web_dir)
+    attach_static_dir(api, web_dir).layer(middleware::from_fn_with_state(
+        tenant_state,
+        auth::admit_console_route,
+    ))
 }
 
 pub fn build_operator_router_with_security(
@@ -402,27 +410,29 @@ pub fn build_operator_router_with_security(
         get(rpc::overview::get_health).post(rpc::overview::get_health),
     );
 
+    let organisation_routes = Router::new()
+        .route(
+            grdr_proto::api::operator_organisation::CREATE,
+            post(rpc::operator_organisation::create),
+        )
+        .route(
+            grdr_proto::api::operator_organisation::GET,
+            get(rpc::operator_organisation::get).post(rpc::operator_organisation::get),
+        )
+        .route(
+            grdr_proto::api::operator_organisation::LIST,
+            get(rpc::operator_organisation::list).post(rpc::operator_organisation::list),
+        )
+        .route(
+            grdr_proto::api::operator_organisation::SUSPEND,
+            post(rpc::operator_organisation::suspend),
+        )
+        .layer(middleware::from_fn_with_state(
+            security.clone(),
+            auth::require_organisation_operator_auth,
+        ))
+        .with_state(state.organisation_directory.clone());
     let operator_routes = Router::new()
-        .route(
-            "/grdr.api.overview.v1alpha1.OverviewService/GetOverview",
-            get(rpc::overview::get_overview).post(rpc::overview::get_overview),
-        )
-        .route(
-            "/grdr.api.overview.v1alpha1.OverviewService/ListKeys",
-            get(rpc::overview::list_keys).post(rpc::overview::list_keys),
-        )
-        .route(
-            "/grdr.api.overview.v1alpha1.OverviewService/ExportOcsf",
-            get(rpc::overview::export_ocsf).post(rpc::overview::export_ocsf),
-        )
-        .route(
-            "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
-            get(rpc::overview::export_audit_jsonl).post(rpc::overview::export_audit_jsonl),
-        )
-        .route(
-            "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",
-            get(rpc::response::list_audit_events).post(rpc::response::list_audit_events),
-        )
         .route(
             "/grdr.api.operator.v1alpha1.OperatorService/GetOperatorState",
             get(rpc::operator::get_operator_state).post(rpc::operator::get_operator_state),
@@ -454,7 +464,8 @@ pub fn build_operator_router_with_security(
         .layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_dedicated_operator_auth,
-        ));
+        ))
+        .merge(organisation_routes);
 
     let op_gitops = gitops::GitopsStore::new(state.kv.clone(), state.limits.clone());
     let op_idempotency =

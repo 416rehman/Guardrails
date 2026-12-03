@@ -20,7 +20,7 @@ pub(super) fn test_security() -> ServerSecurityConfig {
         "human-admin".into(),
         PrincipalIdentity {
             principal_id: "alice".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             scopes: vec!["*".into()],
             assurance: ConfirmAssertion::StepUpVerified,
@@ -30,7 +30,7 @@ pub(super) fn test_security() -> ServerSecurityConfig {
         "human-reviewer".into(),
         PrincipalIdentity {
             principal_id: "carol".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             scopes: vec!["*".into()],
             assurance: ConfirmAssertion::StepUpVerified,
@@ -40,7 +40,7 @@ pub(super) fn test_security() -> ServerSecurityConfig {
         "human-normal".into(),
         PrincipalIdentity {
             principal_id: "bob".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             scopes: vec!["*".into()],
             assurance: ConfirmAssertion::ConfirmedIntent,
@@ -60,7 +60,7 @@ pub(super) fn test_security() -> ServerSecurityConfig {
         "agent-tok".into(),
         PrincipalIdentity {
             principal_id: "agent:triage".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             scopes: vec!["mcp:read".into(), "mcp:propose".into()],
             assurance: ConfirmAssertion::ConfirmedIntent,
@@ -493,9 +493,8 @@ async fn gitops_cross_tenant_isolation_lock_on_apply_terminal_states_and_diff_ha
     .await;
     assert_eq!(st_b, StatusCode::OK);
 
-    let (st_b2, b2) = send_req(&app, "GET", "/v1/gitops-binding", "org2-admin", None, None).await;
-    assert_eq!(st_b2, StatusCode::OK);
-    assert_eq!(b2["binding"]["source"], "git");
+    let (st_b2, _) = send_req(&app, "GET", "/v1/gitops-binding", "org2-admin", None, None).await;
+    assert_eq!(st_b2, StatusCode::FORBIDDEN);
 
     // Org-1 PolicyChange cannot bypass GITOPS_LOCKED via :apply, and org-2 cannot access it.
     let (_, c1) = send_req(
@@ -545,7 +544,7 @@ async fn gitops_cross_tenant_isolation_lock_on_apply_terminal_states_and_diff_ha
         None,
     )
     .await;
-    assert_eq!(st_cross, StatusCode::NOT_FOUND);
+    assert_eq!(st_cross, StatusCode::FORBIDDEN);
 
     // Nobody can drop the lock with a plain PUT; it takes the two-operator removal flow.
     let (st_unlock_fail, _) = send_req(

@@ -20,7 +20,7 @@ use grdr_schema::limits::ServerRestLimits;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, single_header};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, single_header};
 use crate::auth_principals::parse_confirm_assertion;
 
 #[cfg(test)]
@@ -110,6 +110,7 @@ enum Access {
 }
 
 pub struct ConsoleLaunch {
+    organisation: grdr_ports::OrgId,
     host: String,
     origin: String,
     storage_key: String,
@@ -122,6 +123,7 @@ pub struct ConsoleLaunch {
 impl ConsoleLaunch {
     pub fn new(
         address: SocketAddr,
+        organisation: grdr_ports::OrgId,
         limits: &ServerRestLimits,
         overview: Option<String>,
     ) -> Option<(Self, Zeroizing<String>)> {
@@ -142,6 +144,7 @@ impl ConsoleLaunch {
         };
         Some((
             Self {
+                organisation,
                 host,
                 origin,
                 storage_key: storage.console_token_storage_key,
@@ -236,7 +239,7 @@ impl ConsoleLaunch {
         *last_seen = now;
         Some(AuthContext {
             principal_id: LAUNCH_PRINCIPAL_ID.into(),
-            tenant_id: DEFAULT_TENANT.into(),
+            tenant_id: self.organisation.to_string(),
             plane: AuthPlane::Console,
             scopes: LOCAL_SCOPES.iter().map(ToString::to_string).collect(),
             confirmation: parse_confirm_assertion(request.headers(), ConfirmAssertion::None),

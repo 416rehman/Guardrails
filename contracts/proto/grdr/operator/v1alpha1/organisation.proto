@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+syntax = "proto3";
+
+package grdr.operator.v1alpha1;
+
+import "grdr/common/v1alpha1/options.proto";
+
+// Whether the organisation can admit traffic or is undergoing removal.
+enum OrganisationState {
+  // No lifecycle state was supplied.
+  ORGANISATION_STATE_UNSPECIFIED = 0;
+  // Admits normal Console and endpoint operations.
+  ORGANISATION_STATE_ACTIVE = 1 [(grdr.common.v1alpha1.wire_name) = "active"];
+  // Routine changes and endpoint enrolment are suspended.
+  ORGANISATION_STATE_SUSPENDED = 2 [(grdr.common.v1alpha1.wire_name) = "suspended"];
+  // Erasure has started.
+  ORGANISATION_STATE_DELETING = 3 [(grdr.common.v1alpha1.wire_name) = "deleting"];
+  // Erasure has completed and the identifier remains reserved.
+  ORGANISATION_STATE_DELETED = 4 [(grdr.common.v1alpha1.wire_name) = "deleted"];
+}
+
+// Organisation lifecycle metadata. This service exposes no tenant data.
+message OrganisationRecord {
+  // Stable identifier allocated when the organisation is created.
+  string organisation_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // Organisation name shown to administrators.
+  string name = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Current lifecycle state.
+  OrganisationState state = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Customer ownership or the owning provider identifier.
+  string owner_of_record = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // Principal that created the record.
+  string created_by = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // RFC 3339 time when the organisation was created.
+  string created_at = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Registers a new organisation in this deployment.
+message CreateOrganisationRequest {
+  // Name shown to administrators.
+  string name = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Owning provider identifier for provider-originated organisations.
+  string provider_id = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  reserved 900 to 999;
+}
+
+// Identifies an organisation for a directory read.
+message GetOrganisationRequest {
+  // Identifier allocated when the organisation was created.
+  string organisation_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  reserved 900 to 999;
+}
+
+// Identifies the organisation to suspend.
+message SuspendOrganisationRequest {
+  // Identifier allocated when the organisation was created.
+  string organisation_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  reserved 900 to 999;
+}
+
+// Reads the organisation directory for the deployment.
+message ListOrganisationsRequest {}
+
+// Organisations registered in the deployment.
+message ListOrganisationsResponse {
+  // Directory records ordered by organisation identifier.
+  repeated OrganisationRecord organisations = 1;
+  reserved 900 to 999;
+}
+
+// The directory record after creation.
+message CreateOrganisationResponse {
+  // Organisation lifecycle metadata.
+  OrganisationRecord organisation = 1;
+  reserved 900 to 999;
+}
+
+// The current directory record.
+message GetOrganisationResponse {
+  // Organisation lifecycle metadata.
+  OrganisationRecord organisation = 1;
+  reserved 900 to 999;
+}
+
+// The directory record after suspension.
+message SuspendOrganisationResponse {
+  // Organisation lifecycle metadata.
+  OrganisationRecord organisation = 1;
+  reserved 900 to 999;
+}
+
+// Directory and lifecycle operations on the dedicated Operator listener.
+service OrganisationService {
+  // Creates an organisation in the deployment.
+  rpc CreateOrganisation(CreateOrganisationRequest) returns (CreateOrganisationResponse) {
+    option (grdr.common.v1alpha1.scope) = "operator:organisation:write";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+  // Reads lifecycle metadata for one organisation.
+  rpc GetOrganisation(GetOrganisationRequest) returns (GetOrganisationResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "operator:organisation:read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+  // Lists registered organisations.
+  rpc ListOrganisations(ListOrganisationsRequest) returns (ListOrganisationsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "operator:organisation:read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+  // Stops organisation changes and new enrolments.
+  rpc SuspendOrganisation(SuspendOrganisationRequest) returns (SuspendOrganisationResponse) {
+    option (grdr.common.v1alpha1.scope) = "operator:organisation:write";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+}
