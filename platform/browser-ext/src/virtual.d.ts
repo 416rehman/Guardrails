@@ -32,3 +32,17 @@ declare module "virtual:grdr-ext-meta" {
   const extMeta: { version: string };
   export default extMeta;
 }
+
+declare module "virtual:grdr-disclosure" {
+  interface DisclosureEntry {
+    dataClass: "identifier" | "structural" | "derived" | "content";
+    message: string;
+  }
+  const disclosure: {
+    watchedMatches: string[];
+    inspected: DisclosureEntry[];
+    sent: DisclosureEntry[];
+    neverCollected: DisclosureEntry[];
+  };
+  export default disclosure;
+}

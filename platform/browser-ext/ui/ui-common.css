@@ -437,3 +437,27 @@ body {
     min-inline-size: 0;
   }
 }
+.ext-disclosure .ext-h2,
+.ext-disclosure dl {
+  margin: 0;
+}
+
+.ext-disclosure dt {
+  font-weight: 600;
+}
+
+.ext-disclosure dt:not(:first-child) {
+  margin-block-start: var(--space-2);
+}
+
+.ext-disclosure dd {
+  margin-inline-start: 0;
+}
+
+.ext-disclosure summary {
+  cursor: pointer;
+}
+
+.ext-disclosure li {
+  overflow-wrap: anywhere;
+}
