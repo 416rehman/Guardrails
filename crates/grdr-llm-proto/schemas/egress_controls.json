@@ -41,11 +41,14 @@
     },
     {
       "binary": "get-clipboard"
+    },
+    {
+      "binary": "xclip",
+      "arg_patterns": ["-o", "-out"]
     }
   ],
   "default_production_target_prefixes": [
     "org.production-",
     "prod."
-  ],
-  "snapshot_obligation_name": "snapshot"
+  ]
 }
