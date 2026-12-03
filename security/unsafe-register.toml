@@ -259,7 +259,7 @@ verification = ["cargo test -p grdr-os-service"]
 crate = "grdr-os-service"
 file = "crates/grdr-os-service/src/win_scm.rs"
 symbol = "ScopedScHandle::drop"
-lines = "75-83"
+lines = "76-84"
 invariant = "Non-null SC_HANDLE originates from OpenSCManagerW or OpenServiceW and is closed once via CloseServiceHandle."
 owner = "endpoint"
 verification = ["cargo test -p grdr-os-service"]
@@ -268,7 +268,7 @@ verification = ["cargo test -p grdr-os-service"]
 crate = "grdr-os-service"
 file = "crates/grdr-os-service/src/win_scm.rs"
 symbol = "query_service_process"
-lines = "92-124"
+lines = "87-119"
 invariant = "Service name is validated against NUL/slash/empty/len; SC_HANDLEs are RAII-wrapped in ScopedScHandle."
 owner = "endpoint"
 verification = ["cargo test -p grdr-os-service"]
@@ -277,26 +277,26 @@ verification = ["cargo test -p grdr-os-service"]
 crate = "grdr-os-service"
 file = "crates/grdr-os-service/src/win_scm.rs"
 symbol = "demand_start_service"
-lines = "126-205"
+lines = "121-200"
 invariant = "Validates service name, caps timeout, treats ERROR_SERVICE_ALREADY_RUNNING and SERVICE_STOP_PENDING safely, and wraps all SCM handles in ScopedScHandle."
 owner = "endpoint"
 verification = ["cargo test -p grdr-os-service"]
 
 [[entry]]
 crate = "grdr-os-service"
-file = "crates/grdr-os-service/src/win_scm.rs"
-symbol = "register_scm_handler"
-lines = "207-227"
-invariant = "Validates service name, checks RegisterServiceCtrlHandlerExW non-null handle, and stores it in AtomicPtr<c_void>."
+file = "crates/grdr-os-service/src/win_scm_host.rs"
+symbol = "dispatch_service"
+lines = "141-179"
+invariant = "StartServiceCtrlDispatcherW receives a null-terminated table whose UTF-16 name and service entry pointer remain valid for the entire call."
 owner = "endpoint"
 verification = ["cargo test -p grdr-os-service"]
 
 [[entry]]
 crate = "grdr-os-service"
-file = "crates/grdr-os-service/src/win_scm.rs"
-symbol = "report_scm_state"
-lines = "229-277"
-invariant = "Reads SERVICE_STATUS_HANDLE from AtomicPtr, validates non-null handle, updates dwCheckPoint monotonically, and clears handle after ScmState::Stopped."
+file = "crates/grdr-os-service/src/win_scm_host.rs"
+symbol = "register_handler"
+lines = "204-224"
+invariant = "Passes a validated UTF-16 service name and null context; publishes only a non-null status handle under the status mutex."
 owner = "endpoint"
 verification = ["cargo test -p grdr-os-service"]
 
@@ -304,17 +304,17 @@ verification = ["cargo test -p grdr-os-service"]
 crate = "grdr-os-service"
 file = "crates/grdr-os-service/src/win_scm.rs"
 symbol = "query_handle_status"
-lines = "279-323"
+lines = "202-246"
 invariant = "Zero-initialized SERVICE_STATUS_PROCESS buffer size and returned cbBytesNeeded are validated before reading dwCurrentState/dwProcessId."
 owner = "endpoint"
 verification = ["cargo test -p grdr-os-service"]
 
 [[entry]]
 crate = "grdr-os-service"
-file = "crates/grdr-os-service/src/win_scm.rs"
-symbol = "scm_control_callback"
-lines = "325-344"
-invariant = "Win32 LPHANDLER_FUNCTION_EX callback reads no pointers, updates AtomicBool flags atomically, and returns ERROR_CALL_NOT_IMPLEMENTED for unknown controls."
+file = "crates/grdr-os-service/src/win_scm_host.rs"
+symbol = "set_service_status"
+lines = "241-258"
+invariant = "SetServiceStatus borrows initialized status storage, uses the registered handle only under the status mutex, and makes at most one terminal Stopped call."
 owner = "endpoint"
 verification = ["cargo test -p grdr-os-service"]
 
