@@ -1,0 +1,17 @@
+# Source directories in this checkout that do not require a release signature.
+agents
+base
+building-blocks
+catalogue
+cloud
+credential-locator
+dataflow
+destructive
+egress
+elevate
+l0
+lists
+mcp
+rules
+secrets
+supply-chain
