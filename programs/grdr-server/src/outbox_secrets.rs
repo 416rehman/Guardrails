@@ -7,8 +7,10 @@ use std::sync::Arc;
 use grdr_crypto::{encode_lower_hex, fill_random, sha256_hex};
 use grdr_identity::keystore::OsKeystore;
 use grdr_identity::secret_store::SecretStore;
+use grdr_integrations::CODE_WEBHOOK_SIGNING;
 use grdr_integrations::mailer::SmtpAuthMode;
 use grdr_integrations::manifest::SecretRef;
+use grdr_integrations::notifications::NotificationChannelKind;
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_IO};
 use grdr_ports::OrgId;
@@ -22,6 +24,7 @@ const KEYSTORE_NAMESPACE: &str = "grdr-outbox";
 const KEYSTORE_ENTROPY: &[u8] = b"grdr-outbox-secrets";
 const KEYSTORE_SUBDIR: &str = "outbox-secrets";
 const ORG_DIGEST_HEX_CHARS: usize = 32;
+const ENV_SECRET_PREFIX: &str = "GRDR_OUTBOX_SECRET";
 const MAX_SECRET_KEY_CHARS: usize = 64;
 const PROBE_KEY_PREFIX: &str = "outbox-probe-";
 const PROBE_SUFFIX_BYTES: usize = 8;
@@ -51,9 +54,52 @@ pub(crate) fn open_keystore(backend: &StorageBackend) -> Option<Arc<OsKeystore>>
     }
 }
 
-/// Rejects a `SecretRef` naming a store this server cannot read, instead of deferring forever.
+/// Rejects destination secret references that cannot be resolved by the worker.
 pub(crate) fn validate_secret_refs(spec: &OutboxDestinationSpec) -> Result<(), CodedError> {
+    if let OutboxSinkKind::Notification { channel, signing } = &spec.sink_kind {
+        let detail = match (channel, signing) {
+            (NotificationChannelKind::SignedWebhook, None) => {
+                Some("a primary signing key reference is required")
+            }
+            (NotificationChannelKind::SignedWebhook, Some(keys))
+                if keys.previous.as_ref().is_some_and(|prior| {
+                    let previous = &prior.key.secret_ref;
+                    let primary = &keys.primary.secret_ref;
+                    previous.key == primary.key
+                        || (cfg!(windows)
+                            && previous.store == ENV_REF_STORE
+                            && primary.store == ENV_REF_STORE
+                            && previous.key.eq_ignore_ascii_case(&primary.key))
+                }) =>
+            {
+                Some("the primary and previous keys must have distinct reference names")
+            }
+            (NotificationChannelKind::SignedWebhook, Some(_)) | (_, None) => None,
+            (_, Some(_)) => Some("signing keys are only accepted for Signed webhook channels"),
+        };
+        if let Some(detail) = detail {
+            return Err(CodedError::new(
+                CODE_WEBHOOK_SIGNING,
+                detail,
+                "Configure the notification channel's signing key references.",
+            ));
+        }
+    }
     for secret_ref in secret_refs(spec) {
+        let key = &secret_ref.key;
+        if key.trim().is_empty()
+            || key.chars().count() > MAX_SECRET_KEY_CHARS
+            || (secret_ref.store == ENV_REF_STORE
+                && !key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'))
+        {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "Outbox secret reference has an invalid key.",
+                "Provide a key of at most 64 characters. For environment references use ASCII letters, digits and underscores.",
+            ));
+        }
         if !matches!(
             secret_ref.store.as_str(),
             ENV_REF_STORE | KEYSTORE_REF_STORE
@@ -91,14 +137,32 @@ pub(crate) fn secret_refs(spec: &OutboxDestinationSpec) -> Vec<&SecretRef> {
             }
             SmtpAuthMode::None => Vec::new(),
         },
+        OutboxSinkKind::Notification {
+            signing: Some(keys),
+            ..
+        } => std::iter::once(&keys.primary.secret_ref)
+            .chain(keys.previous.iter().map(|prior| &prior.key.secret_ref))
+            .collect(),
         _ => Vec::new(),
     }
 }
 
+fn org_digest(org: &OrgId) -> String {
+    sha256_hex(org.as_str().as_bytes())
+        .chars()
+        .take(ORG_DIGEST_HEX_CHARS)
+        .collect()
+}
+
 fn keystore_key(org: &OrgId, key: &str) -> String {
-    let digest = sha256_hex(org.as_str().as_bytes());
-    let org_part = digest.get(..ORG_DIGEST_HEX_CHARS).unwrap_or(&digest);
-    format!("{org_part}.{key}")
+    format!("{}.{key}", org_digest(org))
+}
+
+fn env_secret_name(org: &OrgId, key: &str) -> String {
+    format!(
+        "{ENV_SECRET_PREFIX}_{}_{key}",
+        org_digest(org).to_ascii_uppercase()
+    )
 }
 
 /// Resolves the destination's `SecretRef`s. Values already held in memory win; `env` refs are
@@ -115,7 +179,7 @@ pub(crate) async fn resolve_destination_secrets(
             continue;
         }
         let value = match secret_ref.store.as_str() {
-            ENV_REF_STORE => std::env::var(&secret_ref.key).ok(),
+            ENV_REF_STORE => std::env::var(env_secret_name(org, &secret_ref.key)).ok(),
             KEYSTORE_REF_STORE => match keystore {
                 Some(store) => load_utf8(store, &keystore_key(org, &secret_ref.key)).await,
                 None => None,
@@ -175,6 +239,17 @@ pub(crate) async fn provision_secret(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn environment_keys_are_scoped_to_the_organisation() {
+        let a = OrgId::new("acme.prod").expect("org");
+        let b = OrgId::new("acme").expect("org");
+        let a_env = env_secret_name(&a, "TOKEN");
+        let b_env = env_secret_name(&b, "TOKEN");
+        assert_ne!(a_env.to_ascii_uppercase(), b_env.to_ascii_uppercase());
+        assert_ne!(env_secret_name(&b, &a_env), a_env);
+        assert_ne!(env_secret_name(&a, "PATH"), "PATH");
+    }
 
     #[test]
     fn keystore_keys_cannot_collide_across_organisations() {
