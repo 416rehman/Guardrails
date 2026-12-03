@@ -311,7 +311,6 @@ pub fn authenticate_accepted_stream(
         peer_hold.chain_started_at_ticks(),
         None,
     );
-    drop(peer_hold);
     Ok((chan, info))
 }
 
