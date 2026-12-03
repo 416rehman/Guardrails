@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+SERVER_PUBLIC_URL = "publicUrl=https://grdr.example.invalid"
 TEST_DIGEST = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 
 
@@ -26,7 +27,7 @@ class DeployManifestTests(unittest.TestCase):
             self.assertNotIn(bad, exec_line)
         self.assertIn("User=root", systemd_daemon)
         self.assertIn("ConfigurationDirectoryMode=0750", systemd_daemon)
-        self.assertIn("ReadWritePaths=/var/lib/guardrails /run/guardrails", systemd_daemon)
+        self.assertIn("ReadWritePaths=/var/lib/grdr /run/guardrails", systemd_daemon)
 
         decide_sock = (ROOT / "deploy/packaging/systemd/grdr-decide.socket").read_text("utf-8")
         local_sock = (ROOT / "deploy/packaging/systemd/grdr-local.socket").read_text("utf-8")
@@ -51,7 +52,6 @@ class DeployManifestTests(unittest.TestCase):
         win_svc = json.loads((ROOT / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
         brand = tomllib.loads((ROOT / "contracts/interface/brand/brand.toml").read_text("utf-8"))
         service_name = brand["os_identity"]["windows_daemon_service"]
-        self.assertEqual(win_svc["data_dir"], r"C:\ProgramData\Guardrails\data")
         self.assertEqual(win_svc["pipes"]["decide"], r"\\.\pipe\grdr-protected-decide")
         self.assertEqual(win_svc["pipes"]["local"], r"\\.\pipe\grdr-protected-local")
         daemon_entry = next(s for s in win_svc["services"] if s["name"] == service_name)
@@ -61,6 +61,60 @@ class DeployManifestTests(unittest.TestCase):
         for worker in win_svc["child_workers"]:
             self.assertNotIn("--sandboxed", worker["args"])
             self.assertEqual(worker["sid_type"], "restricted")
+
+    def test_every_daemon_launch_definition_leaves_enrolment_to_the_record(self) -> None:
+        brand = tomllib.loads((ROOT / "contracts/interface/brand/brand.toml").read_text("utf-8"))
+        namespace = brand["identity"]["namespace"]
+        windows_data_dir = brand["os_identity"]["windows_data_dir"]
+
+        launch_definitions = (
+            "deploy/packaging/systemd/grdr-daemon.service",
+            "deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist",
+            "deploy/packaging/windows/grdr-services.json",
+            "deploy/packaging/wix/Package.wxs",
+            "deploy/helm/grdr-node-sensor/templates/daemonset.yaml",
+        )
+        for rel in launch_definitions:
+            text = (ROOT / rel).read_text("utf-8")
+            for flag in ("--uplink-bin", "--server", "--spki-pin", "--pinned-key", "--deployment-id"):
+                self.assertNotIn(flag, text, f"{rel} hands the daemon {flag}")
+
+        helm_args = re.search(
+            r'args:\n((?:\s+- "[^"]+"\n)+)',
+            (ROOT / "deploy/helm/grdr-node-sensor/templates/daemonset.yaml").read_text("utf-8"),
+        )
+        self.assertIsNotNone(helm_args)
+        self.assertEqual(re.findall(r'"([^"]+)"', helm_args.group(1)), ["--profile", "protected"])
+
+        win_svc = json.loads((ROOT / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
+        self.assertEqual([s["name"] for s in win_svc["services"]], ["grdr-daemon"])
+        wxs_tree = ET.parse(ROOT / "deploy/packaging/wix/Package.wxs")
+        ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
+        self.assertNotIn(
+            "grdr-uplink",
+            [el.attrib["Name"] for el in wxs_tree.findall(".//w:ServiceInstall", ns)],
+        )
+        wxs_text = (ROOT / "deploy/packaging/wix/Package.wxs").read_text("utf-8")
+        self.assertNotIn(r"NT SERVICE\grdr-uplink", wxs_text)
+        self.assertIn("grdr-uplink.exe", wxs_text)
+
+        data_dir = wxs_tree.find(".//w:Directory[@Id='DataDir']", ns)
+        self.assertEqual(data_dir.attrib["Name"], "$(var.WindowsDataDir)")
+        self.assertEqual(data_dir.find("w:Directory", ns).attrib["Name"], "state")
+        self.assertEqual(win_svc["data_dir"], rf"C:\ProgramData\{windows_data_dir}")
+
+        systemd_daemon = (ROOT / "deploy/packaging/systemd/grdr-daemon.service").read_text("utf-8")
+        self.assertIn(f"StateDirectory={namespace}\n", systemd_daemon)
+        self.assertIn(f"ReadWritePaths=/var/lib/{namespace} ", systemd_daemon)
+        for pkg in ("deb", "rpm"):
+            nfpm_txt = (ROOT / f"deploy/packaging/{pkg}/nfpm.yaml").read_text("utf-8")
+            self.assertIn(f'dst: "/var/lib/{namespace}"', nfpm_txt)
+            self.assertIn(f"/var/lib/{namespace} root root", (ROOT / f"deploy/packaging/{pkg}/scripts/postinstall.sh").read_text("utf-8"))
+
+        launchd_daemon = plistlib.loads(
+            (ROOT / "deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist").read_bytes()
+        )
+        self.assertEqual(launchd_daemon["WorkingDirectory"], f"/Library/Application Support/{namespace}")
 
     def test_server_manifests_isolate_dedicated_service_accounts(self) -> None:
         systemd_srv = (ROOT / "deploy/packaging/systemd/grdr-server.service").read_text("utf-8")
@@ -97,7 +151,7 @@ class DeployManifestTests(unittest.TestCase):
         svc_installs = wxs_tree.findall(".//w:ServiceInstall", ns)
         self.assertEqual(
             [el.attrib["Name"] for el in svc_installs],
-            ["$(var.DaemonServiceName)", "grdr-engine", "grdr-uplink", "grdr-proxy"],
+            ["$(var.DaemonServiceName)", "grdr-engine", "grdr-proxy"],
         )
         daemon = svc_installs[0]
         self.assertEqual(daemon.attrib["Arguments"], '--service --profile protected --data-dir "[DataDir]."')
@@ -162,7 +216,7 @@ class DeployManifestTests(unittest.TestCase):
             nfpm_txt = (ROOT / f"deploy/packaging/{pkg}/nfpm.yaml").read_text("utf-8")
             for b in expected_bins:
                 self.assertIn(f"${{GRDR_BIN_DIR}}/{b}", nfpm_txt)
-            self.assertIn("/var/lib/guardrails", nfpm_txt)
+            self.assertIn("/var/lib/grdr", nfpm_txt)
             self.assertIn("owner: root", nfpm_txt)
             self.assertNotIn("owner: grdr", nfpm_txt)
 
@@ -280,6 +334,8 @@ class DeployManifestTests(unittest.TestCase):
                 "w5",
                 "deploy/helm/grdr-server",
                 "--set",
+                SERVER_PUBLIC_URL,
+                "--set",
                 f"image.digest={TEST_DIGEST}",
                 "--set",
                 "operator.existingSecret=op-sec",
@@ -321,6 +377,8 @@ class DeployManifestTests(unittest.TestCase):
                 "w5",
                 "deploy/helm/grdr-server",
                 "--set",
+                SERVER_PUBLIC_URL,
+                "--set",
                 f"image.digest={TEST_DIGEST}",
                 "--set",
                 "operator.existingSecret=op-sec",
@@ -342,6 +400,8 @@ class DeployManifestTests(unittest.TestCase):
                 "template",
                 "w5-ca",
                 "deploy/helm/grdr-server",
+                "--set",
+                SERVER_PUBLIC_URL,
                 "--set",
                 f"image.digest={TEST_DIGEST}",
                 "--set",
@@ -381,11 +441,11 @@ class DeployManifestTests(unittest.TestCase):
         daemon_block = sensor_rendered.split("kind: DaemonSet", 1)[1]
         self.assertNotIn("--data-dir", daemon_block.split("volumes:", 1)[0])
         self.assertNotIn("sensor.toml", daemon_block)
-        self.assertIn("mountPath: /var/lib/guardrails", daemon_block)
+        self.assertIn("mountPath: /var/lib/grdr", daemon_block)
         self.assertIn("mountPath: /run/guardrails", daemon_block)
         self.assertIn("mountPath: /etc/grdr/certs/ca.crt", daemon_block)
         self.assertEqual(sensor_rendered.count("subPath: ca.crt"), 2)
-        self.assertIn("/var/lib/guardrails/run", sensor_rendered)
+        self.assertIn("/var/lib/grdr/run", sensor_rendered)
         self.assertIn("GRDR_SERVER_URL", sensor_rendered)
 
     def test_terraform_modules_enforce_d70_wif_and_tls(self) -> None:
@@ -497,7 +557,7 @@ class DeployManifestTests(unittest.TestCase):
             )
             for chart in ("grdr-server", "grdr-node-sensor"):
                 extra = (
-                    ["--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec"]
+                    ["--set", SERVER_PUBLIC_URL, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec"]
                     if chart == "grdr-server"
                     else []
                 )

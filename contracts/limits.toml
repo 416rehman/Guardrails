@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
 # Guardrails ADR Operational Limits, Budgets, and Retry Policies (ADR-0022, P15, docs/design/03, 11, 20, 21, 22, 32)
 schema = "grdr.limits.v1alpha1"
 
@@ -42,6 +44,11 @@ max_frame_bytes = 1048576
 connect_timeout_ms = 500
 read_timeout_ms = 1500
 command_hold_max_ms = 1000
+
+[endpoint.enrolment]
+record_max_bytes = 65536
+credential_file_max_bytes = 65536
+audit_scan_max_bytes = 16777216
 
 [endpoint.prompts]
 median_per_dev_day = 3

@@ -1,3 +1,5 @@
+{{- /* SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: The Guardrails ADR Authors */ -}}
 {{- if and .Values.sidecar.enabled .Values.sidecar.sandboxTemplateConfigMap.enabled }}
 {{- include "grdr-node-sensor.validate" . -}}
 apiVersion: v1
@@ -25,18 +27,18 @@ data:
             - "--profile"
             - "user"
             - "--data-dir"
-            - "/var/lib/guardrails/data"
+            - "/var/lib/grdr/data"
             - "--state-dir"
-            - "/var/lib/guardrails/state"
+            - "/var/lib/grdr/state"
           env:
             - name: HOME
-              value: "/var/lib/guardrails"
+              value: "/var/lib/grdr"
             - name: GRDR_DATA_DIR
-              value: "/var/lib/guardrails/data"
+              value: "/var/lib/grdr/data"
             - name: GRDR_STATE_DIR
-              value: "/var/lib/guardrails/state"
+              value: "/var/lib/grdr/state"
             - name: XDG_RUNTIME_DIR
-              value: "/var/lib/guardrails/run"
+              value: "/var/lib/grdr/run"
             {{- if .Values.server.endpoint }}
             - name: GRDR_SERVER_URL
               value: {{ .Values.server.endpoint | quote }}
@@ -67,7 +69,7 @@ data:
             - name: grdr-tmp
               mountPath: /tmp
             - name: grdr-state
-              mountPath: /var/lib/guardrails
+              mountPath: /var/lib/grdr
             {{- if (trim .Values.server.caConfigMap) }}
             - name: server-ca
               mountPath: /etc/grdr/certs/ca.crt
