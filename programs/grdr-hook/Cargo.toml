@@ -21,5 +21,8 @@ grdr-wire = { workspace = true, default-features = false }
 jiff = { workspace = true }
 thiserror = { workspace = true }
 
+[build-dependencies]
+grdr-agents = { workspace = true }
+
 [lints]
 workspace = true

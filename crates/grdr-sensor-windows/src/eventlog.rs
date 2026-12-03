@@ -71,7 +71,7 @@ pub struct WinAiChannelRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CapturedWindowsEvent {
     PowerShellScriptBlock(RawScriptBlockEvent),
-    Sysmon(SysmonNormalizationOutcome),
+    Sysmon(Box<SysmonNormalizationOutcome>),
     WinAiChannel(WinAiChannelRecord),
 }
 
@@ -331,7 +331,7 @@ impl LiveWindowsEventLogCollector {
                 let meta = parse_windows_event_xml(xml)?;
                 let expected_pid = self.resolve_verified_sysmon_pid(meta.system_pid);
                 let Some(sysmon_pid) = expected_pid else {
-                    return Ok(CapturedWindowsEvent::Sysmon(
+                    return Ok(CapturedWindowsEvent::Sysmon(Box::new(
                         SysmonNormalizationOutcome::TamperFinding(Finding {
                             id: format!(
                                 "fnd-sysmon-unverified-{}-{}",
@@ -359,7 +359,7 @@ impl LiveWindowsEventLogCollector {
                                 .unwrap_or_else(|| meta.computer.clone()),
                             detected_at: meta.timestamp,
                         }),
-                    ));
+                    )));
                 };
                 let target_pid = meta
                     .data
@@ -376,7 +376,7 @@ impl LiveWindowsEventLogCollector {
                     device_id,
                     device_name,
                 )?;
-                Ok(CapturedWindowsEvent::Sysmon(outcome))
+                Ok(CapturedWindowsEvent::Sysmon(Box::new(outcome)))
             }
             _ => parse_win_ai_event_xml(channel, xml).map(CapturedWindowsEvent::WinAiChannel),
         }
@@ -510,7 +510,7 @@ mod tests {
     #[test]
     fn sysmon_and_ps4104_fail_closed_when_host_unverified() {
         let collector = LiveWindowsEventLogCollector::new().expect("limits");
-        let sysmon_xml = r#"<Event><System><EventID>1</EventID><TimeCreated SystemTime="2026-11-27T01:00:00Z"/><Execution ProcessID="4000"/></System><EventData><Data Name="ProcessId">5100</Data><Data Name="Image">C:\Windows\System32\cmd.exe</Data></EventData></Event>"#;
+        let sysmon_xml = r#"<Event><System><EventID>1</EventID><TimeCreated SystemTime="2026-11-27T01:00:00Z"/><Execution ProcessID="0"/></System><EventData><Data Name="ProcessId">5100</Data><Data Name="Image">C:\Windows\System32\cmd.exe</Data></EventData></Event>"#;
         let outcome = collector
             .normalize_xml(
                 EventLogChannelKind::SysmonOperational,
@@ -520,9 +520,16 @@ mod tests {
                 "win",
             )
             .expect("unverified Sysmon yields tamper finding");
+        let CapturedWindowsEvent::Sysmon(boxed) = outcome else {
+            panic!("expected Sysmon outcome, got {outcome:?}");
+        };
+        let SysmonNormalizationOutcome::TamperFinding(finding) = *boxed else {
+            panic!("expected TamperFinding, got {boxed:?}");
+        };
+        assert_eq!(finding.class, FindingClass::Tamper);
         assert!(matches!(
-            outcome,
-            CapturedWindowsEvent::Sysmon(SysmonNormalizationOutcome::TamperFinding(_))
+            finding.rule_id.as_deref(),
+            Some("windows.sysmon.pid_unverified" | "windows.sysmon.pid_validation")
         ));
 
         let ps_xml = r#"<Event><System><EventID>4104</EventID><TimeCreated SystemTime="2026-11-27T01:00:00Z"/><Execution ProcessID="999999"/></System><EventData><Data Name="ScriptBlockText">Write-Output ok</Data><Data Name="ScriptBlockId">sb-1</Data></EventData></Event>"#;
@@ -597,5 +604,25 @@ mod tests {
         let events = collector.poll_events(16, "sess-1", "dev-1", "win");
         assert!(events.len() <= 16);
         collector.stop();
+    }
+
+    #[test]
+    fn captured_windows_event_boxes_sysmon_and_rejects_malformed_xml() {
+        assert!(
+            std::mem::size_of::<CapturedWindowsEvent>()
+                < std::mem::size_of::<SysmonNormalizationOutcome>()
+        );
+
+        let collector = LiveWindowsEventLogCollector::new().expect("limits");
+        let err = collector
+            .normalize_xml(
+                EventLogChannelKind::SysmonOperational,
+                "<Event><Broken/></Event>",
+                "sess-1",
+                "dev-1",
+                "win",
+            )
+            .expect_err("malformed Sysmon XML must fail");
+        assert!(matches!(err, WindowsSensorError::Sysmon(_)));
     }
 }
