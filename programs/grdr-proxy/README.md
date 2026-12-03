@@ -12,7 +12,7 @@ Developers and IT staff, to cover agents that do not offer a hook, and to watch 
 cargo run -p grdr-proxy -- --http-port 18080 --tunnel-port 18081
 ```
 
-Point an agent's base URL at `http://127.0.0.1:18080` or `http://[::1]:18080`, or send its connections through the CONNECT or SOCKS5 listener on port 18081. Both ports listen on `127.0.0.1` and `[::1]` only. Startup fails if either loopback address is unavailable on either port.
+Point an agent's base URL at `http://127.0.0.1:18080` or `http://[::1]:18080`, or send its connections through the CONNECT or SOCKS5 listener on port 18081. Each port listens on the available loopback addresses. On an IPv4-only host, both services remain available on `127.0.0.1`. Use `--loopback-mode dual-stack` to require both addresses on each port. If a port has no available loopback address or a bind fails for another reason, such as the address already being in use, startup fails.
 
 Other options: `--daemon-endpoint`, `--local-endpoint`, `--control-endpoint`, `--state-dir`, `--protected`, `--timeout-ms`, `--otlp-collector-url`, `--web-bot-auth-seed-env`, `--signature-agent`, `--selective-tls-mitm`, `--gateway-secret-env`.
 
