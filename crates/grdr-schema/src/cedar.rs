@@ -203,5 +203,43 @@ mod tests {
             when { context.roles.contains("operator-admin") && context.person_proof_age_s <= 300 };
         "#;
         assert!(validate_policy_source(CedarPlane::Operator, operator_policy).is_ok());
+
+        assert!(matches!(
+            validate_policy_source(CedarPlane::Operator, console_policy),
+            Err(CedarSchemaError::PolicyValidation { .. })
+        ));
+    }
+
+    #[test]
+    fn an_agent_session_cannot_make_a_console_approval_request() {
+        let schema = parse_schema(CedarPlane::Console).unwrap();
+        let action = r#"Grdr::Console::Action::"policy.approve""#.parse().unwrap();
+        let context = cedar_policy::Context::from_json_value(
+            serde_json::json!({
+                "roles": ["policy-approver"],
+                "token_scopes": ["policy:approve"],
+                "person_proof_age_s": 0,
+                "lineage": []
+            }),
+            Some((&schema, &action)),
+        )
+        .unwrap();
+        let request_error = |principal: &str| {
+            cedar_policy::Request::new(
+                principal.parse().unwrap(),
+                action.clone(),
+                r#"Grdr::Console::PolicyRule::"rule""#.parse().unwrap(),
+                context.clone(),
+                Some(&schema),
+            )
+            .err()
+        };
+        assert!(request_error(r#"Grdr::Console::User::"approver""#).is_none());
+        assert!(matches!(
+            request_error(r#"Grdr::Console::AgentSession::"session""#),
+            Some(cedar_policy::RequestValidationError::InvalidPrincipalType(
+                _
+            ))
+        ));
     }
 }

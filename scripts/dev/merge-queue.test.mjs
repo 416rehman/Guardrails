@@ -5,7 +5,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { classifyPrAction } from "./merge-queue.mjs";
+import {
+  buildDeleteBranchArgs,
+  buildMergePrArgs,
+  classifyPrAction,
+  DEFAULT_GH_TIMEOUT_MS,
+  runGh,
+} from "./merge-queue.mjs";
 
 test("classifyPrAction merges green PRs, updates behind PRs, queues failing/conflicting, and waits on pending", () => {
   assert.equal(
@@ -168,4 +174,66 @@ test("classifyPrAction retains failures from distinct workflow and check names",
     ],
   });
   assert.deepEqual(result, { action: "queue-fix", reason: "checks-failed", failing: ["tests"] });
+});
+
+test("buildMergePrArgs and buildDeleteBranchArgs validate inputs and guard against fork/ref/repo abuse", async () => {
+  const args = buildMergePrArgs(722, "abc1234");
+  assert.deepEqual(args, ["pr", "merge", "722", "--squash", "--match-head-commit", "abc1234"]);
+  assert.equal(args.includes("--delete-branch"), false);
+  assert.equal(DEFAULT_GH_TIMEOUT_MS, 120_000);
+
+  assert.throws(() => buildMergePrArgs(0, "abc1234"), /GRDR-DEV-0007/);
+  assert.throws(() => buildMergePrArgs(-1, "abc1234"), /GRDR-DEV-0007/);
+  assert.throws(() => buildMergePrArgs("--admin", "abc1234"), /GRDR-DEV-0007/);
+  assert.throws(() => buildMergePrArgs(722, "--force"), /GRDR-DEV-0007/);
+  assert.throws(() => buildMergePrArgs(722, "xyz"), /GRDR-DEV-0007/);
+
+  assert.deepEqual(
+    buildDeleteBranchArgs("416rehman/Guardrails", {
+      isCrossRepository: false,
+      baseRefName: "main",
+      headRefName: "fix/724-pool-clean",
+    }),
+    ["api", "-X", "DELETE", "repos/416rehman/Guardrails/git/refs/heads/fix/724-pool-clean"],
+  );
+  assert.equal(
+    buildDeleteBranchArgs("416rehman/Guardrails", {
+      isCrossRepository: true,
+      baseRefName: "main",
+      headRefName: "feat/fork-branch",
+    }),
+    null,
+  );
+  assert.equal(
+    buildDeleteBranchArgs("416rehman/Guardrails", {
+      baseRefName: "main",
+      headRefName: "feat/missing-flag",
+    }),
+    null,
+  );
+  for (const badRef of ["main", "master", "a/../b", "a/./b", "a//b", "/leading", "trailing/", "foo.lock", "bad~1", "bad@{0}", ".hidden"]) {
+    assert.equal(
+      buildDeleteBranchArgs("416rehman/Guardrails", {
+        isCrossRepository: false,
+        baseRefName: "release",
+        headRefName: badRef,
+      }),
+      null,
+      `expected ref ${badRef} to be rejected`,
+    );
+  }
+  assert.equal(
+    buildDeleteBranchArgs("416rehman/Guardrails", {
+      isCrossRepository: false,
+      baseRefName: "release/v1",
+      headRefName: "release/v1",
+    }),
+    null,
+  );
+  assert.throws(
+    () => buildDeleteBranchArgs("416rehman/../other", { isCrossRepository: false, headRefName: "fix/a" }),
+    /GRDR-DEV-0006/,
+  );
+  await assert.rejects(() => runGh(["pr", "list"], "owner/repo?foo=bar"), /GRDR-DEV-0006/);
+  await assert.rejects(() => runGh(["pr", "list"], "owner/repo", { timeoutMs: 0 }), /GRDR-DEV-0008/);
 });

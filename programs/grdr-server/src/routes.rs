@@ -23,6 +23,7 @@ use crate::rpc;
 use crate::store::AppState;
 
 const WEBHOOK_SEAL_DOMAIN: &str = "grdr.webhook.signing.key.v1";
+pub const CONSOLE_OVERVIEW_PATH: &str = "/grdr.api.overview.v1alpha1.OverviewService/GetOverview";
 
 #[cfg(test)]
 pub fn build_router(state: AppState, web_dir: Option<PathBuf>) -> Router {
@@ -89,7 +90,7 @@ pub fn build_console_router_with_federation(
 
     let console_routes = Router::new()
         .route(
-            "/grdr.api.overview.v1alpha1.OverviewService/GetOverview",
+            CONSOLE_OVERVIEW_PATH,
             get(rpc::overview::get_overview).post(rpc::overview::get_overview),
         )
         .route(
@@ -347,8 +348,11 @@ pub fn build_console_router_with_federation(
         state.signing_key.derive_aead_key(WEBHOOK_SEAL_DOMAIN),
     );
     let mcp_proposals = mcp_server::McpProposalStore::new(state.kv.clone(), state.limits.clone());
+    let launch = security.console_launch.clone();
+    let mut federation_auth = auth_state.clone();
+    federation_auth.security.console_launch = None;
     let fed_protected = crate::federation::protected_routes(fed_state.clone()).layer(
-        middleware::from_fn_with_state(auth_state.clone(), require_console_auth),
+        middleware::from_fn_with_state(federation_auth, require_console_auth),
     );
 
     let api = Router::new()
@@ -372,14 +376,20 @@ pub fn build_console_router_with_federation(
         .layer(DefaultBodyLimit::max(security.max_body_bytes))
         .layer(cors);
 
+    let api = if let Some(launch) = launch {
+        api.merge(launch.router())
+    } else {
+        api
+    };
     attach_static_dir(api, web_dir)
 }
 
 pub fn build_operator_router_with_security(
     state: AppState,
     operator_web_dir: Option<PathBuf>,
-    security: ServerSecurityConfig,
+    mut security: ServerSecurityConfig,
 ) -> Router {
+    security.console_launch = None;
     let cors = auth::build_operator_cors_layer(&security);
     let auth_state = AuthLayerState {
         security: security.clone(),
@@ -467,11 +477,13 @@ pub fn build_operator_router_with_security(
 }
 
 fn attach_static_dir(router: Router, web_dir: Option<PathBuf>) -> Router {
-    if let Some(dir) = web_dir
-        && dir.join("index.html").is_file()
-    {
+    if let Some(dir) = web_dir.filter(|dir| has_web_index(dir)) {
         let serve = ServeDir::new(&dir).fallback(ServeFile::new(dir.join("index.html")));
         return router.fallback_service(serve);
     }
     router
+}
+
+pub fn has_web_index(web_dir: &std::path::Path) -> bool {
+    web_dir.join("index.html").is_file()
 }

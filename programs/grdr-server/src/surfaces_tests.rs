@@ -32,8 +32,7 @@ use grdr_proto::api::surfaces::{
 };
 
 use crate::auth::{
-    AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig,
-    generate_random_bearer_token,
+    AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig, random_csprng_hex,
 };
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
@@ -922,8 +921,8 @@ async fn security_planes_fail_closed_and_block_downgrades() {
 #[tokio::test]
 async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
     // 1. CSPRNG bearer tokens & single-use live tickets emit full-entropy distinct hex values
-    let tok1 = generate_random_bearer_token().expect("token1");
-    let tok2 = generate_random_bearer_token().expect("token2");
+    let tok1 = random_csprng_hex("grdr.test", b"test").expect("token1");
+    let tok2 = random_csprng_hex("grdr.test", b"test").expect("token2");
     assert_eq!(tok1.len(), 64);
     assert_eq!(tok2.len(), 64);
     assert_ne!(tok1, tok2);

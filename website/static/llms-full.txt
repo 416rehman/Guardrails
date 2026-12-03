@@ -1212,7 +1212,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:935ffa5c569afbdfa5a1b5c9b523111c76ca292b978692cfcd78c200f7814fb0 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:2964971007fba177dcd4bb965cba113b694b4dee63406d4f278ff3d69d7b2fd8 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1234,7 +1234,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (508 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (511 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1293,6 +1293,9 @@ Generated automatically from `contracts/codes/registry.toml` (508 registered cod
 | `GRDR-AUDIT-0008` | `grdr-core` | `crates/grdr-core/src/audit/mod.rs` |
 | `GRDR-AUDIT-0009` | `grdr-core` | `crates/grdr-core/src/audit/mod.rs` |
 | `GRDR-AUDIT-0010` | `grdr-core` | `crates/grdr-core/src/audit/mod.rs` |
+| `GRDR-AUTH-0001` | `grdr-server` | `programs/grdr-server/src/console_launch.rs` |
+| `GRDR-AUTH-0002` | `grdr-server` | `programs/grdr-server/src/main.rs` |
+| `GRDR-AUTH-0003` | `grdr-server` | `programs/grdr-server/src/step_up.rs` |
 | `GRDR-AUTH-0403` | `grdr-server` | `programs/grdr-server/src/rpc/mod.rs` |
 | `GRDR-BLOB-0001` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-BLOB-0002` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
