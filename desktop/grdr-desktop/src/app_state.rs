@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use grdr_strings::MessageKey;
@@ -9,10 +10,13 @@ use rune::Waker;
 
 use crate::ipc_client::{
     DaemonUpdate, EffectFailure, apply_rule_mode_remote, launch_approval_prompt,
-    launch_web_console, launch_widening_confirmation, revoke_grant_remote, run_diagnostics_probe,
-    spawn_polling_thread, toggle_kill_switch_remote,
+    launch_web_console, launch_widening_confirmation, run_diagnostics_probe, spawn_polling_thread,
+    toggle_kill_switch_remote,
 };
-use crate::ipc_transport::{current_os_kind, detect_agent_caller, detect_hostname, detect_profile};
+use crate::ipc_decode::validate_cli_identifier;
+use crate::ipc_transport::{
+    current_os_kind, detect_agent_caller, detect_hostname, detect_profile, resolve_sibling_binary,
+};
 
 const BRAND_MARK_PNG: &[u8] =
     include_bytes!("../../../contracts/interface/brand/guardrails-mark.png");
@@ -218,6 +222,30 @@ fn execute_effect(
         }
         grdr_ui_model::Effect::NotifyReadOnly { reason } => Ok(reason.clone()),
     }
+}
+
+fn revoke_grant_remote(profile: InstallProfile, grant_id: &str) -> Result<String, EffectFailure> {
+    validate_cli_identifier("grant", grant_id)?;
+    let bin = resolve_sibling_binary("grdr-approve", profile)?;
+    let profile = match profile {
+        InstallProfile::User => "user",
+        InstallProfile::Protected => "protected",
+    };
+    let status = Command::new(bin)
+        .args([
+            "--kind",
+            "confirm-revoke-grant",
+            "--target-pattern",
+            grant_id,
+            "--profile",
+            profile,
+        ])
+        .status()
+        .map_err(|_| EffectFailure::said(MessageKey::UiFailLaunch))?;
+    if !status.success() {
+        return Err(EffectFailure::said(MessageKey::UiFailRevokeRejected));
+    }
+    Ok(format!("Revoked grant {grant_id}"))
 }
 
 #[cfg(test)]

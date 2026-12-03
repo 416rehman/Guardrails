@@ -42,10 +42,16 @@ The daemon verifies the process identity and full ancestry supplied by the opera
 
 ## Enrol a Windows Hello approver
 
-Run `grdr-approve --enrol-authenticator` as the device owner and save the public credential it prints as JSON. Verify that the credential came from the intended owner. Copy the device ID from the daemon status. From an elevated terminal, register the credential for the device's current profile:
+As the device owner, export the public credential to a JSON file:
 
 ```powershell
-grdr-daemon --profile user --approval-device-id <device-id> --enrol-approver <file>
+grdr-approve --enrol-authenticator | Set-Content -LiteralPath .\approver.json -Encoding Ascii
+```
+
+Verify that the credential came from the intended owner. Copy the device ID from the daemon status. From an elevated terminal, register the credential for the device's current profile:
+
+```powershell
+grdr-daemon --profile user --approval-device-id '<device-id>' --enrol-approver .\approver.json
 ```
 
 Use `--profile protected` for a Protected device. The daemon reads enrolment from the Windows machine registry at startup. Restart it to pick up the credential.
