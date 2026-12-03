@@ -22,3 +22,4 @@ Per [GOVERNANCE.md](../GOVERNANCE.md), an accepted RFC in `rfcs/` is required be
 | --- | --- | --- |
 | [0000](0000-template.md) | Standard RFC Template | Template |
 | [0001](0001-spine-and-architecture-baseline.md) | Architecture Spine, Layering, and Public Surfaces Baseline | Accepted |
+| [0018](0018-local-sensor-ingest.md) | Local Sensor Ingest | Draft |

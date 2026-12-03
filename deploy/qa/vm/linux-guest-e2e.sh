@@ -237,6 +237,7 @@ fi
 DAEMON_STATE="${WORK_DIR}/daemon-state"
 DECIDE_SOCK="${WORK_DIR}/run/decide.sock"
 LOCAL_SOCK="${WORK_DIR}/run/local.sock"
+INGEST_SOCK="${WORK_DIR}/run/sensor-ingest.sock"
 MISSING_SOCK="${WORK_DIR}/run/missing-decide.sock"
 FLOOR_BIN="${DAEMON_STATE}/floor.bin"
 FLOOR_PUB="${DAEMON_STATE}/floor.pub"
@@ -249,6 +250,7 @@ DAEMON_ARGS=(
   --state-dir "${DAEMON_STATE}"
   --decide-endpoint "${DECIDE_SOCK}"
   --local-endpoint "${LOCAL_SOCK}"
+  --sensor-ingest-endpoint "${INGEST_SOCK}"
 )
 if [[ -x "${BIN_DIR}/grdr-engine" ]]; then
   DAEMON_ARGS+=(--engine-bin "${BIN_DIR}/grdr-engine")
@@ -261,7 +263,7 @@ DAEMON_PID=$!
 
 DAEMON_READY=0
 for _ in $(seq 1 40); do
-  if [[ -S "${DECIDE_SOCK}" && -S "${LOCAL_SOCK}" && -f "${FLOOR_BIN}" && -f "${FLOOR_PUB}" ]]; then
+  if [[ -S "${DECIDE_SOCK}" && -S "${LOCAL_SOCK}" && -S "${INGEST_SOCK}" && -f "${FLOOR_BIN}" && -f "${FLOOR_PUB}" ]]; then
     DAEMON_READY=1
     break
   fi

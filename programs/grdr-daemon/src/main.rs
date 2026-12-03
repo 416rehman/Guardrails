@@ -17,6 +17,7 @@ mod intel_packs;
 mod ipc_server;
 mod ladder_codec;
 mod local_dispatch;
+mod peer_lineage;
 mod peer_transport;
 mod pinned_keys;
 mod receipt_audit;
@@ -24,12 +25,15 @@ mod rule_ops;
 mod runtime_loops;
 mod self_test;
 mod sensor_health;
+mod sensor_ingest;
 mod sensor_loop;
 mod state;
 mod state_health;
 mod status_projection;
 mod supervisor;
 mod types;
+#[cfg(unix)]
+mod unix_endpoint;
 mod uplink;
 mod uplink_config;
 
@@ -55,7 +59,7 @@ use crate::child_loop::{
     build_engine_args, build_updater_args, build_uplink_args, kill_slot, supervise_children,
 };
 use crate::engine_snapshot::initialize_engine_child;
-use crate::ipc_server::{ListenerConfig, bind_endpoint, serve_bound_until};
+use crate::ipc_server::{join_listeners, start_listeners};
 use crate::runtime_loops::{
     ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence, discover_trusted_sibling,
 };
@@ -96,6 +100,8 @@ struct Args {
     decide_endpoint: Option<String>,
     #[arg(long)]
     local_endpoint: Option<String>,
+    #[arg(long)]
+    sensor_ingest_endpoint: Option<String>,
     #[arg(long)]
     engine_bin: Option<PathBuf>,
     #[arg(long)]
@@ -187,6 +193,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     if profile == Profile::Protected
         && (args.decide_endpoint.is_some()
             || args.local_endpoint.is_some()
+            || args.sensor_ingest_endpoint.is_some()
             || args.engine_bin.is_some()
             || args.uplink_bin.is_some()
             || args.updater_bin.is_some()
@@ -355,28 +362,22 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         });
     }
 
-    let decide_bound = bind_endpoint(&ListenerConfig {
-        service: EndpointServiceKind::Decide,
-        profile,
-        endpoint_override: args.decide_endpoint.clone(),
-    })
-    .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
-    let local_bound = bind_endpoint(&ListenerConfig {
-        service: EndpointServiceKind::Local,
-        profile,
-        endpoint_override: args.local_endpoint.clone(),
-    })
-    .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
-    proxy_slot.start_or_supervise(now_wall().as_second());
-
     let stop = Arc::new(AtomicBool::new(false));
-    let d_state = state.clone();
-    let d_stop = Arc::clone(&stop);
-    let decide_thread =
-        std::thread::spawn(move || serve_bound_until(decide_bound, d_state, d_stop));
-    let l_state = state.clone();
-    let l_stop = Arc::clone(&stop);
-    let local_thread = std::thread::spawn(move || serve_bound_until(local_bound, l_state, l_stop));
+    let listeners = start_listeners(
+        profile,
+        &[
+            (EndpointServiceKind::Decide, args.decide_endpoint.as_deref()),
+            (EndpointServiceKind::Local, args.local_endpoint.as_deref()),
+            (
+                EndpointServiceKind::SensorIngest,
+                args.sensor_ingest_endpoint.as_deref(),
+            ),
+        ],
+        &state,
+        &stop,
+    )?;
+
+    proxy_slot.start_or_supervise(now_wall().as_second());
 
     let mut loop_err = notify_systemd_msg("READY=1\n")
         .and_then(|()| {
@@ -390,7 +391,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     let mut scheduler = SchedulerCadence::new(&device_id);
     let mut hb_seq = 1u64;
     while loop_err.is_none() && !shutdown_requested() && !stop.load(Ordering::SeqCst) {
-        if decide_thread.is_finished() || local_thread.is_finished() {
+        if listeners.iter().any(std::thread::JoinHandle::is_finished) {
             stop.store(true, Ordering::SeqCst);
             loop_err = Some(DaemonError::RuntimeFailed(
                 "IPC listener thread exited unexpectedly".to_string(),
@@ -429,17 +430,11 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     kill_slot(&state.engine);
     kill_slot(&state.uplink_child);
     kill_slot(&state.updater_child);
-    let d_res = decide_thread
-        .join()
-        .map_err(|_| DaemonError::RuntimeFailed("decide listener panicked".to_string()));
-    let l_res = local_thread
-        .join()
-        .map_err(|_| DaemonError::RuntimeFailed("local listener panicked".to_string()));
+    let listener_result = join_listeners(listeners);
     if let Some(err) = loop_err {
         return Err(err);
     }
-    d_res?.map_err(|e| DaemonError::RuntimeFailed(e.to_string()))?;
-    l_res?.map_err(|e| DaemonError::RuntimeFailed(e.to_string()))?;
+    listener_result?;
     stopping
 }
 
