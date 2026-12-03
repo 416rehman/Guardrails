@@ -18,6 +18,7 @@ export function registerRuntimeMessageListener(
 ): void {
   if (!runtimeApi.runtime?.onMessage) return;
   const selfExtId = runtimeApi.runtime.id;
+  const extensionRoot = runtimeApi.runtime.getURL("");
 
   runtimeApi.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (selfExtId && sender.id !== selfExtId) {
@@ -32,10 +33,6 @@ export function registerRuntimeMessageListener(
     const tabId = sender.tab?.id ?? 0;
     const pageUrl = sender.url ?? sender.tab?.url;
     const isWatchedTab = Boolean(tabId && isWatchedPage(pageUrl) && (sender.frameId ?? 0) === 0);
-    const senderPage = sender.url?.split(/[?#]/, 1)[0];
-    const isExtensionUi = ["ui/popup.html", "ui/options.html"].some((path) =>
-      senderPage === runtimeApi.runtime?.getURL?.(path) && senderPage !== undefined
-    );
 
     const respond = async () => {
       const coverage = await controller.getCoverage();
@@ -138,8 +135,8 @@ export function registerRuntimeMessageListener(
         return;
       }
 
-      if (sender.tab && !isExtensionUi) {
-        sendResponse({ ok: false, error: "GRDR-EXT-0301 Tab context denied" });
+      if (!sender.url?.startsWith(extensionRoot)) {
+        sendResponse({ ok: false, error: "GRDR-EXT-0301 Extension page required" });
         return;
       }
 
