@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import browserSession from "../../../../contracts/interface/browser-session.json";
 
 const TOKEN_STORAGE_KEY = browserSession.consoleTokenStorageKey;
