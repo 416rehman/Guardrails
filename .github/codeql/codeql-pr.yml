@@ -1,0 +1,13 @@
+name: "Guardrails PR CodeQL Config"
+
+paths-ignore:
+  - "**/tests/**"
+  - "**/benches/**"
+  - "**/examples/**"
+  - "**/fixtures/**"
+  - "**/*.test.*"
+  - "**/*.spec.*"
+  - "**/node_modules/**"
+  - "docs/**"
+  - "third_party/**"
+  - "target/**"

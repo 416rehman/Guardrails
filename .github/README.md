@@ -11,6 +11,7 @@ Contributors, to see what runs on their pull request, and maintainers.
 | Path | What it holds |
 | --- | --- |
 | `workflows/` | The CI workflows, listed below |
+| `codeql/` | CodeQL analysis configs: PR-scoped fast config and full scheduled config |
 | `actions/` | Reusable actions with Python tests: `install-tool` (downloads a pinned tool and checks its checksum and signature), `pins` (reads tool and image pins from `security/supply-chain/build-tools.toml`) and `tree-paths` (reads the Rust toolchain pinned in `rust-toolchain.toml`, and checks which paths a change touches) |
 | `install-smoke/` | The Python driver and fixtures for the install smoke test that `install-smoke.yml` runs on Linux, macOS and Windows |
 | `ISSUE_TEMPLATE/` | Forms for bug reports, feature requests and security work items. Report a vulnerability as described in [`SECURITY.md`](../SECURITY.md), not here |
