@@ -3,12 +3,17 @@ name = "grdr-model"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
+readme = "README.md"
 
 [package.metadata.grdr]
 layer = 1
 privilege = "none"
 surface = "public"
 renders = "none"
+
+[features]
+# Key helpers that trust every purpose but the kernel object; for test fixtures only.
+testkit = []
 
 [dependencies]
 grdr-crypto = { workspace = true }

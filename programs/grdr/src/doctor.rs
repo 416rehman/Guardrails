@@ -46,20 +46,19 @@ struct PeerOsWindowsProcessSource;
 
 pub fn run_doctor(json: bool, profile: InstallProfile, strict: bool) -> ExitCode {
     let report = collect_doctor_report(profile);
+    let code = exit_code_for_report(&report, strict);
 
     if json {
-        match serde_json::to_string_pretty(&report) {
-            Ok(out) => println!("{out}"),
-            Err(err) => {
-                eprintln!("GRDR-DOC-0002: failed serializing doctor report: {err}");
-                return ExitCode::FAILURE;
-            }
-        }
-    } else {
-        print_human_report(&report);
+        let status = if code == ExitCode::SUCCESS {
+            crate::cli_term::ExitStatusCode::Success
+        } else {
+            crate::cli_term::ExitStatusCode::NegativeAnswer
+        };
+        return crate::cli_contract::emit_json_success("doctor.run", &report, None, status);
     }
 
-    exit_code_for_report(&report, strict)
+    print_human_report(&report);
+    code
 }
 
 impl ProcessSnapshotSource for PeerOsWindowsProcessSource {
@@ -156,13 +155,43 @@ pub fn exit_code_for_report(report: &DoctorReport, strict: bool) -> ExitCode {
 }
 
 fn print_human_report(report: &DoctorReport) {
+    let term = crate::cli_term::TermKit::new(false);
     println!(
-        "Guardrails ADR doctor ({}, {} / {}, profile: {:?}, severity: {:?})",
-        report.device_name, report.os, report.arch, report.install_profile, report.worst_severity
+        "{}",
+        term.kv(
+            "Device",
+            &format!(
+                "{} ({} / {}, {:?})",
+                report.device_name, report.os, report.arch, report.install_profile
+            )
+        )
     );
     println!(
-        "Inventory: {} configured agent(s), {} MCP server(s)",
-        report.discovered_agent_count, report.discovered_mcp_count
+        "{}",
+        term.kv(
+            "Severity",
+            &term.badge(&format!("{:?}", report.worst_severity))
+        )
+    );
+    let agent_unit = if report.discovered_agent_count == 1 {
+        "agent"
+    } else {
+        "agents"
+    };
+    let mcp_unit = if report.discovered_mcp_count == 1 {
+        "MCP server"
+    } else {
+        "MCP servers"
+    };
+    println!(
+        "{}",
+        term.kv(
+            "Inventory",
+            &format!(
+                "{} {agent_unit}, {} {mcp_unit}",
+                report.discovered_agent_count, report.discovered_mcp_count
+            )
+        )
     );
 
     let state_label = match report.windows_telemetry.state {

@@ -1,4 +1,4 @@
-# Rune Patch Queue (`docs/design/28-desktop-and-developer-experience.md`)
+# Rune Patch Queue
 
 Pinned upstream commit: `ec399fdccaac12aba3b639cde54189eecad4b89c` (`anomalyco/rune`).
 

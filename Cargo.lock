@@ -994,6 +994,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "clap",
+ "grdr",
  "grdr-agents",
  "grdr-blob",
  "grdr-bus-log",
@@ -1011,6 +1012,7 @@ dependencies = [
  "grdr-rel-sqlite",
  "grdr-sandbox-engine",
  "grdr-schema",
+ "grdr-store-local",
  "grdr-strings",
  "grdr-update",
  "grdr-wire",
@@ -1066,6 +1068,7 @@ dependencies = [
  "grdr-core",
  "grdr-crypto",
  "grdr-model",
+ "grdr-peer-os",
  "grdr-ports",
  "grdr-schema",
  "jiff 1.0.2",
@@ -1075,14 +1078,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-amsi"
+version = "0.1.0"
+dependencies = [
+ "grdr-sensor-windows",
+ "grdr-windows-wire",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "grdr-approve"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "clap",
+ "grdr-crypto",
+ "grdr-ipc-os",
+ "grdr-model",
+ "grdr-os-clock",
+ "grdr-peer-os",
+ "grdr-schema",
+ "grdr-store-local",
  "grdr-strings",
  "grdr-ui-model",
+ "grdr-wire",
+ "jiff 1.0.2",
  "serde",
  "serde_json",
+ "thiserror",
+ "zeroize",
 ]
 
 [[package]]
@@ -1277,6 +1301,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-egress"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "grdr-schema",
+ "grdr-wire",
+ "idna",
+ "ipnet",
+ "reqwest",
+ "rustls",
+ "rustls-pki-types",
+ "rustls-platform-verifier",
+ "serde",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "url",
+]
+
+[[package]]
 name = "grdr-engine"
 version = "0.1.0"
 dependencies = [
@@ -1305,21 +1349,16 @@ dependencies = [
  "axum",
  "base64",
  "grdr-crypto",
+ "grdr-egress",
  "grdr-model",
  "grdr-ports",
  "grdr-schema",
- "idna",
- "ipnet",
  "jiff 1.0.2",
  "reqwest",
- "rustls",
- "rustls-pki-types",
- "rustls-platform-verifier",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
- "tokio-rustls",
  "url",
  "uuid",
  "zeroize",
@@ -1416,21 +1455,17 @@ dependencies = [
  "base64",
  "grdr-core",
  "grdr-crypto",
+ "grdr-egress",
  "grdr-model",
  "grdr-ports",
  "grdr-schema",
- "idna",
- "ipnet",
  "jiff 1.0.2",
  "reqwest",
  "rustls",
- "rustls-pki-types",
- "rustls-platform-verifier",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
- "tokio-rustls",
  "url",
  "uuid",
  "zeroize",
@@ -1629,6 +1664,7 @@ dependencies = [
  "grdr-model",
  "grdr-os-clock",
  "grdr-ports",
+ "grdr-schema",
  "grdr-wire",
  "jiff 1.0.2",
  "libc",
@@ -1830,6 +1866,7 @@ name = "grdr-sandbox-engine"
 version = "0.1.0"
 dependencies = [
  "grdr-model",
+ "grdr-sensor-windows",
  "libc",
  "serde",
  "serde_json",
@@ -1898,11 +1935,15 @@ dependencies = [
  "grdr-os-service",
  "grdr-ports",
  "grdr-ports-testkit",
+ "grdr-schema",
+ "grdr-windows-wire",
  "jiff 1.0.2",
  "serde",
  "serde_json",
+ "subtle",
  "thiserror",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -1920,6 +1961,7 @@ dependencies = [
  "grdr-comply",
  "grdr-core",
  "grdr-crypto",
+ "grdr-egress",
  "grdr-export",
  "grdr-identity",
  "grdr-integrations",
@@ -1927,6 +1969,7 @@ dependencies = [
  "grdr-lake",
  "grdr-messages",
  "grdr-model",
+ "grdr-os-clock",
  "grdr-peer-os",
  "grdr-ports",
  "grdr-proto",
@@ -1935,6 +1978,8 @@ dependencies = [
  "grdr-review",
  "grdr-schema",
  "grdr-strings",
+ "grdr-uplink",
+ "grdr-wire",
  "jiff 1.0.2",
  "prost",
  "reqwest",
@@ -1983,8 +2028,18 @@ name = "grdr-tray"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "grdr-agents",
+ "grdr-crypto",
+ "grdr-ipc-os",
+ "grdr-model",
+ "grdr-os-clock",
+ "grdr-peer-os",
+ "grdr-schema",
+ "grdr-store-local",
  "grdr-strings",
  "grdr-ui-model",
+ "grdr-wire",
+ "jiff 1.0.2",
  "serde",
  "serde_json",
  "thiserror",
@@ -1997,7 +2052,11 @@ dependencies = [
  "grdr-core",
  "grdr-messages",
  "grdr-model",
+ "grdr-schema",
  "grdr-strings",
+ "grdr-ui-model",
+ "grdr-wire",
+ "jiff 1.0.2",
  "serde",
 ]
 
@@ -2081,12 +2140,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-windows-wire"
+version = "0.1.0"
+
+[[package]]
 name = "grdr-wire"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "grdr-crypto",
  "grdr-fastpath",
  "grdr-model",
+ "grdr-proto",
  "grdr-schema",
  "jiff 1.0.2",
  "prost",
@@ -2096,10 +2161,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-wsl-guest"
+version = "0.1.0"
+dependencies = [
+ "grdr-windows-wire",
+ "libc",
+ "zeroize",
+]
+
+[[package]]
+name = "grdr-wsl-plugin"
+version = "0.1.0"
+dependencies = [
+ "grdr-sensor-windows",
+ "grdr-windows-wire",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
 name = "h2"
-version = "0.4.20"
+version = "0.4.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d29020232d6aa3fb1daca64c1127cf662cf97f254ae16c18c05b8ab635fc118"
+checksum = "b634322c4924093fe6a6e05ecbe5717cd3c6014934455f4ae8e5cf14ba3264a8"
 dependencies = [
  "atomic-waker",
  "bytes",

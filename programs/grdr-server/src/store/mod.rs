@@ -5,6 +5,7 @@ mod adapters;
 mod browser;
 mod connect;
 mod connect_mdm;
+pub(crate) mod kv;
 mod lake_ops;
 mod overview;
 mod persistence;
@@ -120,6 +121,7 @@ use grdr_proto::common::CollectionKind;
 
 use crate::aip::revision::RevisionTable;
 use crate::demo;
+use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
 use persistence::EmbeddedStorage;
 use profile::resolve_ha_dirs;
 #[cfg(test)]
@@ -173,9 +175,12 @@ pub struct AppState {
     pub(crate) storage: Option<Arc<EmbeddedStorage>>,
     pub backend: StorageBackend,
     pub signing_key: SigningKeypair,
+    pub(crate) fleet_replies: Arc<FleetReplySigner>,
     pub page_key: AeadKey,
     pub revisions: Arc<RevisionTable>,
     pub(crate) live_tickets: Arc<Mutex<BTreeMap<String, LiveStreamTicket>>>,
+    pub limits: Arc<grdr_schema::limits::LimitsConfig>,
+    pub kv: kv::DurableKv,
 }
 
 impl StorageBackend {
@@ -432,12 +437,32 @@ impl AppState {
 
         let page_key = signing_key.derive_aead_key("aip158.page_token");
         let (live_tx, _) = broadcast::channel(256);
+        let limits = grdr_schema::limits::load_embedded_limits().map_err(|e| {
+            CodedError::new(
+                CODE_STORE_IO,
+                format!("Embedded operational limits failed to load: {e}"),
+                "Restore contracts/limits.toml.",
+            )
+        })?;
+        let kv = kv::DurableKv::new(storage.clone())?;
+        let identity_dir = match &backend {
+            StorageBackend::Disk(dir) => Some(dir.as_path()),
+            StorageBackend::Ha { state_dir, .. }
+            | StorageBackend::Distributed { state_dir, .. } => Some(state_dir.as_path()),
+            StorageBackend::Memory => None,
+        };
+        let fleet_replies = Arc::new(FleetReplySigner::new(load_or_create_deployment_id(
+            identity_dir,
+        )?));
         Ok(Self {
+            limits: Arc::new(limits),
+            kv,
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,
             backend,
             signing_key,
+            fleet_replies,
             page_key,
             revisions: Arc::new(RevisionTable::new()),
             live_tickets: Arc::new(Mutex::new(BTreeMap::new())),

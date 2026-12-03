@@ -31,6 +31,7 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
+grdr-model = { workspace = true, features = ["testkit"] }
 uuid = { workspace = true }
 
 [lints]

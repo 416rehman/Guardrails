@@ -16,6 +16,9 @@ use subtle::ConstantTimeEq as _;
 use zeroize::{Zeroize, Zeroizing};
 
 mod aead;
+pub mod approver;
+#[cfg(feature = "test-keys")]
+pub mod approver_test_keys;
 pub mod codes;
 pub use aead::{AeadKey, open_token, seal_token};
 pub use codes::{

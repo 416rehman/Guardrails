@@ -25,6 +25,7 @@ grdr-comply = { version = "0.1.0", path = "crates/grdr-comply" }
 grdr-conformance = { version = "0.1.0", path = "crates/grdr-conformance" }
 grdr-core = { version = "0.1.0", path = "crates/grdr-core" }
 grdr-crypto = { version = "0.1.0", path = "crates/grdr-crypto" }
+grdr-egress = { version = "0.1.0", path = "crates/grdr-egress" }
 grdr-export = { version = "0.1.0", path = "crates/grdr-export" }
 grdr-fastpath = { version = "0.1.0", path = "crates/grdr-fastpath" }
 grdr-fastpath-ffi = { version = "0.1.0", path = "crates/grdr-fastpath-ffi" }
@@ -61,6 +62,7 @@ grdr-strings = { version = "0.1.0", path = "crates/grdr-strings" }
 grdr-ui-model = { version = "0.1.0", path = "crates/grdr-ui-model" }
 grdr-update = { version = "0.1.0", path = "crates/grdr-update" }
 grdr-wasm = { version = "0.1.0", path = "crates/grdr-wasm" }
+grdr-windows-wire = { version = "0.1.0", path = "crates/grdr-windows-wire" }
 grdr-wire = { version = "0.1.0", path = "crates/grdr-wire" }
 hex = "0.4"
 idna = "1.1"

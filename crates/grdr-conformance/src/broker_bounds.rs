@@ -255,7 +255,7 @@ pub fn run_broker_and_bounds_checks() -> Result<Vec<ScenarioResult>, Conformance
     forged_ack.signature_b64 = "forged_invalid_signature".into();
     let forged_fallback = simulate_shim_fail_safe_eval(
         Some(&forged_ack),
-        Some(&kp.public_info()),
+        Some(&kp.public_info_for(&[grdr_model::KeyPurpose::Envelope])),
         None,
         ActionClass::FileWrite,
         "claude-code",

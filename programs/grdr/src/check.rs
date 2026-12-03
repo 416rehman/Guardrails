@@ -12,7 +12,9 @@ use grdr_core::policy;
 use grdr_model::{
     ActionAttempt, ActionClass, ControlPoint, DecisionReceipt, KillSwitchState, Verdict,
 };
-use grdr_wire::messages::{LocalCommandKind, LocalResponseFrame};
+use grdr_wire::messages::{
+    LocalCommandKind, LocalResponseFrame, RuleModeAppliedFrame, SetRuleModeFrame,
+};
 use grdr_wire::peer_auth::Profile;
 use jiff::Timestamp;
 use serde::Serialize;
@@ -282,15 +284,29 @@ pub(crate) fn handle_proposal_command(
                 return ExitCode::from(2);
             }
         };
+        let assignment = target.split_once('=');
+        let (command, argument, request_payload) = match assignment {
+            Some((rule_id, mode)) => (
+                LocalCommandKind::SetRuleMode,
+                "",
+                SetRuleModeFrame::request_payload(rule_id, mode),
+            ),
+            None => (LocalCommandKind::Reload, target, Vec::new()),
+        };
         match query_local_command(
-            LocalCommandKind::Reload,
-            target,
-            Vec::new(),
+            command,
+            argument,
+            request_payload,
             profile,
             None,
             timeout_ms,
         ) {
-            Ok(resp) if resp.ok => {
+            Ok(resp)
+                if resp.ok
+                    && assignment.is_none_or(|(rule_id, mode)| {
+                        RuleModeAppliedFrame::confirm(&resp, rule_id, mode).is_ok()
+                    }) =>
+            {
                 let payload = ProposalPayload {
                     proposal_id,
                     kind: kind.to_owned(),
@@ -308,6 +324,9 @@ pub(crate) fn handle_proposal_command(
                     "GRDR-CLI-0005: daemon rejected `{kind}` ({}): {}",
                     resp.error_code, resp.message
                 );
+                if resp.ok {
+                    return ExitCode::from(4);
+                }
                 return daemon_refusal_exit_code(&resp);
             }
             Err(IpcCallError::FailClosed(err)) => {

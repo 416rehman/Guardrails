@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use grdr_crypto::{SigningKeypair, sha256_hex, verify_bytes};
-use grdr_model::{SignatureStatus, SigningKeypairExt as _, TrustedKeyInfo};
+use grdr_model::{KeyPurpose, SignatureStatus, SigningKeypairExt as _, TrustedKeyInfo};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -290,7 +290,7 @@ pub fn export_offline_bundle(
     items: &[EvidenceItem],
     now: Timestamp,
 ) -> Result<OfflineEvidenceBundle, ComplyError> {
-    let root_key = keypair.public_info();
+    let root_key = keypair.public_info_for(&[KeyPurpose::Evidence]);
     let fingerprint = deployment_fingerprint(&root_key);
     let trusted_keys = vec![root_key.clone()];
     let assessment_results = export_assessment_results(organisation, items, now)?;

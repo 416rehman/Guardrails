@@ -22,6 +22,7 @@ grdr-compat = { workspace = true }
 grdr-comply = { workspace = true }
 grdr-core = { workspace = true }
 grdr-crypto = { workspace = true }
+grdr-egress = { workspace = true }
 grdr-export = { workspace = true }
 grdr-identity = { workspace = true }
 grdr-integrations = { workspace = true }
@@ -37,6 +38,7 @@ grdr-rel-sqlite = { workspace = true }
 grdr-review = { workspace = true }
 grdr-schema = { workspace = true }
 grdr-strings = { workspace = true }
+grdr-wire = { workspace = true }
 jiff = { workspace = true }
 prost = { workspace = true }
 reqwest = { workspace = true }
@@ -52,6 +54,11 @@ tracing-subscriber = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true }
+
+[dev-dependencies]
+grdr-model = { workspace = true, features = ["testkit"] }
+grdr-os-clock = { workspace = true }
+grdr-uplink = { path = "../grdr-uplink" }
 
 [lints]
 workspace = true

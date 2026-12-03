@@ -180,6 +180,9 @@ pub fn dispatch_local_command(
         }
         LocalCommandKind::QueryHistory => handle_query_history(req, state),
         LocalCommandKind::QuerySpool => handle_query_spool(req, state),
+        LocalCommandKind::SetRuleMode => {
+            crate::rule_ops::handle_set_rule_mode(req, state, privileged_caller)
+        }
         LocalCommandKind::Unspecified => {
             local_err(req, "GRDR-DAEM-0004", "unspecified local command kind")
         }
@@ -548,7 +551,9 @@ mod tests {
             scope: GrantScope::Session,
             grade: ApprovalGrade::G1,
             granted_at: now_wall(),
-            expires_at: None,
+            expires_at: now_wall()
+                .checked_add(jiff::SignedDuration::from_secs(300))
+                .ok(),
             remaining_uses: Some(1),
             note: "unit test grant".into(),
             key_id: None,

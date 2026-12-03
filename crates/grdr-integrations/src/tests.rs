@@ -3,20 +3,21 @@
 
 use std::collections::BTreeMap;
 
+use grdr_egress::{DeliveryOutcome, validate_url};
 use grdr_model::{ActionClass, AssuranceLevel, ControlPoint, ProvenanceSource};
 use jiff::Timestamp;
 use serde_json::json;
 
 use crate::outbox::Admission;
+use crate::test_support::strict_policy;
 use crate::{
     AuthScheme, CaptureCeiling, CircuitBreakerConfig, CircuitState, CodecKind, ConfigFieldSpec,
     ConfigFieldType, ConnectorDirection, ConnectorHealth, ConnectorKind, ConnectorManifest,
-    DeliveryOutcome, ExportEnvelope, ExportStream, GrcControlStatus, GrcEvidenceInput,
-    GrcPushPayload, GrcTarget, IntegrationError, IntegrationHost, IntegrationInstance,
-    OutboxItemState, OutboxLimits, OutboxQueue, RateBudgetTracker, SaasParseLimits, SecretRef,
-    StabilityClass, SupportTier, VendorApiCompat, build_grc_evidence_push, connector_assurance,
-    parse_anthropic_compliance_page, parse_anthropic_compliance_page_with_limits,
-    parse_openai_compliance_page, sanitize_inert_text, validate_egress_url,
+    ExportEnvelope, ExportStream, GrcControlStatus, GrcEvidenceInput, GrcPushPayload, GrcTarget,
+    IntegrationError, IntegrationHost, IntegrationInstance, OutboxItemState, OutboxLimits,
+    OutboxQueue, RateBudgetTracker, SaasParseLimits, SecretRef, StabilityClass, SupportTier,
+    VendorApiCompat, build_grc_evidence_push, connector_assurance, parse_anthropic_compliance_page,
+    parse_anthropic_compliance_page_with_limits, parse_openai_compliance_page, sanitize_inert_text,
 };
 
 fn ts(sec: i64) -> Timestamp {
@@ -107,11 +108,10 @@ fn integration_host_enforces_manifest_and_ssrf_rules() {
         manifest_key: key.clone(),
         base_url: "https://169.254.169.254/latest".into(),
         secret_refs: secrets.clone(),
-        allow_private_ranges: false,
         health: ConnectorHealth::Healthy,
     };
     assert!(matches!(
-        host.create_instance(ssrf_instance),
+        host.create_instance(ssrf_instance, &strict_policy()),
         Err(IntegrationError::EgressDenied(_))
     ));
 
@@ -121,10 +121,9 @@ fn integration_host_enforces_manifest_and_ssrf_rules() {
         manifest_key: key,
         base_url: "https://hec.example.test".into(),
         secret_refs: secrets,
-        allow_private_ranges: false,
         health: ConnectorHealth::Healthy,
     };
-    host.create_instance(valid_instance)
+    host.create_instance(valid_instance, &strict_policy())
         .expect("create instance");
     assert!(host.instance("inst-ok").is_some());
 }
@@ -259,6 +258,8 @@ fn outbox_circuit_breaker_transitions_closed_open_half_open_closed() {
     assert_eq!(queue.admit(&id2, t0).expect("closed"), Admission::Dispatch);
 
     let retryable = |reason: &str| DeliveryOutcome::RetryableFailure {
+        http_status: 503,
+        retry_after_secs: None,
         reason: reason.into(),
     };
     queue
@@ -313,7 +314,14 @@ fn outbox_circuit_breaker_transitions_closed_open_half_open_closed() {
     ));
 
     queue
-        .record_delivery(&id1, DeliveryOutcome::Success, t_probe2)
+        .record_delivery(
+            &id1,
+            DeliveryOutcome::Delivered {
+                http_status: 200,
+                bytes_sent: 0,
+            },
+            t_probe2,
+        )
         .expect("probe 1 ok");
     assert_eq!(
         queue.admit(&id2, t_probe2).expect("re-probe 2"),
@@ -322,7 +330,10 @@ fn outbox_circuit_breaker_transitions_closed_open_half_open_closed() {
     queue
         .record_delivery(
             &id2,
-            DeliveryOutcome::Success,
+            DeliveryOutcome::Delivered {
+                http_status: 200,
+                bytes_sent: 0,
+            },
             ts(t_probe2.as_second().saturating_add(1)),
         )
         .expect("probe 2 ok");
@@ -345,14 +356,13 @@ fn rejects_ssrf_bypasses_manifest_injection_grc_delimiters_and_outbox_overwrites
         "https://2130706433/decimal",
         "https://0x7f000001/hex",
         "https://localhost./admin",
-        "https://api.example.test?redirect=1",
         "https://api.example.test#frag",
         "https://api.example.test\\evil",
         "https://[::1%25eth0]/zone",
     ] {
         assert!(
             matches!(
-                validate_egress_url(bad_url, &[], false),
+                validate_url(bad_url, &strict_policy()).map_err(IntegrationError::from),
                 Err(IntegrationError::EgressDenied(_))
             ),
             "expected SSRF guard to deny {bad_url}"
@@ -450,7 +460,14 @@ fn rejects_ssrf_bypasses_manifest_injection_grc_delimiters_and_outbox_overwrites
     };
     let id = queue.enqueue(env.clone()).expect("first enqueue");
     queue
-        .record_delivery(&id, DeliveryOutcome::Success, t0)
+        .record_delivery(
+            &id,
+            DeliveryOutcome::Delivered {
+                http_status: 200,
+                bytes_sent: 0,
+            },
+            t0,
+        )
         .expect("deliver");
     queue.enqueue(env).expect("idempotent re-enqueue");
     assert!(matches!(
@@ -465,4 +482,64 @@ fn rejects_ssrf_bypasses_manifest_injection_grc_delimiters_and_outbox_overwrites
         }),
         Err(IntegrationError::OutboxState(_))
     ));
+}
+
+#[tokio::test]
+async fn chat_sink_reaches_an_internal_range_only_once_the_organisation_allows_it() {
+    use axum::Router;
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use grdr_model::{ApprovalGrade, FindingClass};
+
+    use crate::notifications::{
+        ChatButtonPolicy, NotificationAlert, NotificationChannelKind, NotificationRoute,
+        QuietHoursPolicy, dispatch_notification,
+    };
+    use crate::test_support::loopback_policy;
+
+    let app = Router::new().route("/hook", post(|| async { StatusCode::OK }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let url = format!("http://{addr}/hook");
+    let route = NotificationRoute {
+        channel: NotificationChannelKind::Slack,
+        endpoint_url: &url,
+        routing_key: None,
+        quiet_hours_recheck_secs: 300,
+    };
+    let alert = NotificationAlert {
+        alert_id: "al-onsite".to_owned(),
+        finding_class: FindingClass::Threat,
+        severity_label: "high".to_owned(),
+        title: "On-site chat".to_owned(),
+        untrusted_summary: "detail".to_owned(),
+        console_url: String::new(),
+        rule_id: "rule-1".to_owned(),
+        rule_min_grade: ApprovalGrade::G0,
+        author_principal_id: "author".to_owned(),
+        created_at: Timestamp::UNIX_EPOCH,
+    };
+    let buttons = ChatButtonPolicy {
+        buttons_enabled: false,
+    };
+    let quiet = QuietHoursPolicy {
+        enabled: false,
+        start_hour_utc: 0,
+        end_hour_utc: 0,
+        bypass_for_tamper: false,
+    };
+    let refused = dispatch_notification(route, &alert, &buttons, &quiet, "Brand", &strict_policy())
+        .await
+        .expect_err("internal range refused by default");
+    assert!(matches!(refused, IntegrationError::EgressDenied(_)));
+    let delivered =
+        dispatch_notification(route, &alert, &buttons, &quiet, "Brand", &loopback_policy())
+            .await
+            .expect("allowed range delivers");
+    assert!(matches!(delivered, DeliveryOutcome::Delivered { .. }));
 }

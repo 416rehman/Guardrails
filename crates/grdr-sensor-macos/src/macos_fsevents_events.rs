@@ -10,7 +10,11 @@ use std::sync::Mutex;
 use crate::fsevents_queue::{FseventsQueue, WatchTarget};
 use crate::seatbelt::canonicalize_macos_path;
 
-const MAX_CALLBACK_BATCH: usize = 4_096;
+#[derive(Debug)]
+pub(crate) struct FseventsCallbackContext {
+    pub(crate) queue: Mutex<FseventsQueue>,
+    pub(crate) max_callback_batch: usize,
+}
 
 /// The directories to hand to FSEvents, and the roots to filter its events by.
 /// A root that does not exist yet is watched through its nearest existing ancestor.
@@ -59,16 +63,14 @@ pub(crate) unsafe extern "C" fn fsevents_callback(
     {
         return;
     }
-    let count = num_events.min(MAX_CALLBACK_BATCH);
-    #[allow(
-        unsafe_code,
-        reason = "Borrow FseventsQueue Arc and C-string path slice."
-    )]
-    // SAFETY: CoreServices retains context and supplies count non-null C-strings during callback.
-    let (events, queue) = unsafe {
+    // SAFETY: The stream retains the context until callbacks finish. CoreServices supplies
+    // num_events paths and flags, and every non-null path points to a C string.
+    let (events, context, count) = unsafe {
+        let context = &*client_call_back_info.cast::<FseventsCallbackContext>();
+        let count = num_events.min(context.max_callback_batch);
         let path_slice = std::slice::from_raw_parts(event_paths.cast::<*const c_char>(), count);
         let flag_slice = std::slice::from_raw_parts(event_flags, count);
-        let collected: Vec<(PathBuf, u32)> = path_slice
+        let events: Vec<(PathBuf, u32)> = path_slice
             .iter()
             .zip(flag_slice)
             .filter(|(p, _)| !p.is_null())
@@ -77,12 +79,9 @@ pub(crate) unsafe extern "C" fn fsevents_callback(
                 (!s.is_empty()).then(|| (PathBuf::from(canonicalize_macos_path(s.as_ref())), flags))
             })
             .collect();
-        (
-            collected,
-            &*client_call_back_info.cast::<Mutex<FseventsQueue>>(),
-        )
+        (events, context, count)
     };
-    if let Ok(mut guard) = queue.lock() {
+    if let Ok(mut guard) = context.queue.lock() {
         let truncated = num_events.saturating_sub(count);
         if truncated > 0 {
             guard.lose_events(u64::try_from(truncated).unwrap_or(u64::MAX));
@@ -96,17 +95,38 @@ pub(crate) unsafe extern "C" fn fsevents_callback(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::macos_probes::MAX_QUEUED_EVENTS;
+    use crate::brand::MacOsLimitsSnapshot;
     use std::ffi::CString;
+    use std::path::Path;
     use std::ptr::null;
 
     const DIR_RENAMED: u32 = 0x0002_0000 | 0x0000_0800;
 
-    #[test]
     #[allow(
         unsafe_code,
         reason = "Drives the FSEvents callback with a valid C event array."
     )]
+    fn deliver(context: &FseventsCallbackContext, paths: &[&Path], flags: &[u32]) {
+        assert_eq!(paths.len(), flags.len());
+        let c_paths: Vec<CString> = paths
+            .iter()
+            .map(|p| CString::new(p.to_string_lossy().as_bytes()).expect("path without NUL"))
+            .collect();
+        let pointers: Vec<*const c_char> = c_paths.iter().map(|p| p.as_ptr()).collect();
+        // SAFETY: The context, C strings, pointers and flags all outlive the callback.
+        unsafe {
+            fsevents_callback(
+                null(),
+                std::ptr::from_ref(context).cast_mut().cast::<c_void>(),
+                pointers.len(),
+                pointers.as_ptr().cast_mut().cast::<c_void>(),
+                flags.as_ptr(),
+                null(),
+            );
+        }
+    }
+
+    #[test]
     fn callback_rescans_a_swapped_root_and_ignores_its_ancestor() {
         let base =
             std::env::temp_dir().join(format!("grdr-fsevents-callback-{}", std::process::id()));
@@ -115,33 +135,44 @@ mod tests {
         std::fs::create_dir_all(payload.parent().expect("payload parent")).expect("create tree");
         std::fs::write(&payload, b"x").expect("write payload");
 
+        let limits = MacOsLimitsSnapshot::try_embedded().expect("embedded limits");
         let (_, targets) = resolve_watch_ancestors(std::slice::from_ref(&root));
-        let queue = Mutex::new(FseventsQueue::new(targets));
-        let c_paths: Vec<CString> = [&root, &base]
-            .iter()
-            .map(|p| CString::new(p.to_string_lossy().as_bytes()).expect("path without NUL"))
-            .collect();
-        let pointers: Vec<*const c_char> = c_paths.iter().map(|p| p.as_ptr()).collect();
-        let flags = [DIR_RENAMED, DIR_RENAMED];
-        // SAFETY: pointers and flags hold two valid entries each and outlive the call; queue is a live Mutex.
-        unsafe {
-            fsevents_callback(
-                null(),
-                std::ptr::from_ref(&queue).cast_mut().cast::<c_void>(),
-                2,
-                pointers.as_ptr().cast_mut().cast::<c_void>(),
-                flags.as_ptr(),
-                null(),
-            );
-        }
+        let context = FseventsCallbackContext {
+            queue: Mutex::new(FseventsQueue::new(targets, limits.max_queued_events)),
+            max_callback_batch: limits.max_callback_batch,
+        };
+        deliver(&context, &[&root, &base], &[DIR_RENAMED, DIR_RENAMED]);
 
-        let drained = queue
+        let drained = context
+            .queue
             .lock()
             .expect("queue lock")
             .take_pending()
-            .expand(MAX_QUEUED_EVENTS);
+            .expand(limits.max_queued_events, limits.max_queued_events);
         assert_eq!(drained.paths, vec![payload]);
         assert_eq!(drained.lost_events, 0);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn callback_counts_events_past_the_configured_batch() {
+        let root = std::env::temp_dir().join(format!("grdr-fsevents-batch-{}", std::process::id()));
+        let recorded = root.join("recorded");
+        let truncated = root.join("truncated");
+        let (_, targets) = resolve_watch_ancestors(std::slice::from_ref(&root));
+        let context = FseventsCallbackContext {
+            queue: Mutex::new(FseventsQueue::new(targets, 4)),
+            max_callback_batch: 1,
+        };
+        deliver(&context, &[&recorded, &truncated], &[0, 0]);
+
+        let drained = context
+            .queue
+            .lock()
+            .expect("queue lock")
+            .take_pending()
+            .expand(4, 4);
+        assert_eq!(drained.paths, vec![recorded]);
+        assert_eq!(drained.lost_events, 1);
     }
 }

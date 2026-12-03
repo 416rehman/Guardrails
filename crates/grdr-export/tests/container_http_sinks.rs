@@ -8,12 +8,12 @@ use std::collections::BTreeMap;
 use std::error::Error;
 
 use grdr_crypto::SigningKeypair;
+use grdr_egress::{DeliveryOutcome, EgressPolicy, OrgEgressSettings};
 use grdr_export::sinks::{
-    DeliveryOutcome, HttpExportConfig, deliver_elastic_bulk, deliver_splunk_hec,
-    deliver_webhook_ed25519,
+    HttpExportConfig, deliver_elastic_bulk, deliver_splunk_hec, deliver_webhook_ed25519,
 };
 use grdr_export::{
-    DEFAULT_WEBHOOK_TOLERANCE_SECS, EgressPolicy, build_stream_envelope, find_mapping_manifest,
+    DEFAULT_WEBHOOK_TOLERANCE_SECS, build_stream_envelope, find_mapping_manifest,
     verify_standard_webhook_ed25519,
 };
 use jiff::Timestamp;
@@ -96,15 +96,15 @@ impl Sink {
             .unwrap_or_default())
     }
 
-    fn config(&self, path: &str) -> HttpExportConfig {
-        HttpExportConfig {
+    fn config(&self, path: &str) -> Result<HttpExportConfig, Box<dyn Error>> {
+        Ok(HttpExportConfig {
             endpoint_url: format!("{}{path}", self.base),
-            egress: EgressPolicy {
-                allow_private_ranges: true,
-                ..EgressPolicy::default()
-            },
+            egress: EgressPolicy::for_org(&OrgEgressSettings {
+                allowed_internal_ranges: vec!["127.0.0.0/8".to_owned()],
+                ..OrgEgressSettings::default()
+            })?,
             extra_headers: BTreeMap::new(),
-        }
+        })
     }
 }
 
@@ -130,7 +130,7 @@ async fn signed_webhook_arrives_with_a_verifiable_ed25519_signature() {
     let body = r#"{"finding":"fnd-1","severity":"high"}"#;
 
     let outcome = deliver_webhook_ed25519(
-        &sink.config("/webhook"),
+        &sink.config("/webhook").expect("config"),
         "finding:fnd-1:1",
         body,
         &keypair,
@@ -196,7 +196,7 @@ async fn splunk_hec_batch_carries_token_and_one_event_per_line() {
         .collect();
 
     let outcome = deliver_splunk_hec(
-        &sink.config("/services/collector/event"),
+        &sink.config("/services/collector/event").expect("config"),
         "hec-token-123",
         "agent_security",
         &envelopes,
@@ -243,7 +243,7 @@ async fn throttling_and_rejections_are_classified_for_the_outbox() {
     sink.stub("/rejected", 400, json!({}), "bad request")
         .await
         .expect("stub");
-    let cfg = |path: &str| sink.config(path);
+    let cfg = |path: &str| sink.config(path).expect("config");
 
     let busy = deliver_elastic_bulk(&cfg("/busy"), "{\"index\":{}}\n{}\n")
         .await
@@ -295,9 +295,12 @@ async fn elastic_bulk_item_errors_surface_as_partial_rejection() {
     .await
     .expect("stub");
 
-    let outcome = deliver_elastic_bulk(&sink.config("/_bulk"), "{\"index\":{}}\n{}\n")
-        .await
-        .expect("bulk outcome");
+    let outcome = deliver_elastic_bulk(
+        &sink.config("/_bulk").expect("config"),
+        "{\"index\":{}}\n{}\n",
+    )
+    .await
+    .expect("bulk outcome");
     assert!(matches!(
         outcome,
         DeliveryOutcome::PartialSuccessRejected {

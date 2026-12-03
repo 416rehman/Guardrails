@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use grdr_crypto::load_or_create_keypair;
+use grdr_crypto::{SigningKeypair, load_or_create_keypair};
 use grdr_ipc_os::LocalEndpointAddress;
 use grdr_ipc_os::proto_io::ProtoIpcStream;
 use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, SystemConnector};
@@ -25,11 +25,15 @@ use grdr_store_local::daemon_codecs::{
 use grdr_wire::frame::{IPC_WIRE_VERSION, WireFrame, WirePayload};
 use grdr_wire::messages::{
     ChannelProfileKind, DecideRequestFrame, EndpointServiceKind, HelloFrame, LocalCommandKind,
-    LocalRequestFrame, WireActionClass, WireControlPoint, WireVerdict,
+    LocalRequestFrame, SetRuleModeFrame, WireActionClass, WireControlPoint, WireVerdict,
 };
 use grdr_wire::peer_auth::{ClientIdentityPolicy, OsPeerClaims, Profile, open};
 use jiff::Timestamp;
 use prost::Message;
+
+const ORG_INTEL_SIGNATURE_DOMAIN: &str = "grdr.org-intel-pack.v1";
+const SAMPLE_INTEL_PACK_JSON: &str =
+    include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
 
 struct ChildGuard(Child);
 
@@ -38,6 +42,16 @@ impl Drop for ChildGuard {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+fn signed_org_intel(key: &SigningKeypair, pack: &str) -> String {
+    serde_json::json!({
+        "kind": "org-intel",
+        "key_id": key.key_id(),
+        "signature": key.sign_bytes(ORG_INTEL_SIGNATURE_DOMAIN, pack.as_bytes()),
+        "pack": pack,
+    })
+    .to_string()
 }
 
 #[test]
@@ -237,6 +251,29 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
         .expect("stage trusted grdr-engine test binary");
     let (d1, l1) = test_endpoints(&root, base_id);
 
+    let deployment_key = SigningKeypair::generate().expect("generate deployment key");
+    let deployment_pin = format!(
+        "checkin-reply,org-intel:{}={}",
+        deployment_key.key_id(),
+        deployment_key.public_key_b64()
+    );
+    let intel_dir = data_dir.join("intel-packs");
+    grdr_peer_os::fs_open::create_private_dir_all(&intel_dir).expect("create intel-packs dir");
+    let unsigned_only_pack =
+        SAMPLE_INTEL_PACK_JSON.replace("guardrails-fake-helper", "guardrails-unsigned-helper");
+    std::fs::write(
+        intel_dir.join("a-schema-invalid.json"),
+        signed_org_intel(&deployment_key, "{\"not\":\"an intel pack\"}"),
+    )
+    .expect("stage signed but schema-invalid pack");
+    std::fs::write(
+        intel_dir.join("b-sample.json"),
+        signed_org_intel(&deployment_key, SAMPLE_INTEL_PACK_JSON),
+    )
+    .expect("stage signed org-intel pack");
+    std::fs::write(intel_dir.join("c-unsigned.json"), &unsigned_only_pack)
+        .expect("stage unsigned pack that must be refused");
+
     let stderr_log = root.join("daemon1.stderr");
     std::fs::create_dir_all(&root).expect("create test root");
     let daemon1 = ChildGuard(
@@ -247,6 +284,8 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
             .arg(&state_dir)
             .args(["--decide-endpoint", &d1])
             .args(["--local-endpoint", &l1])
+            .args(["--deployment-id", "test-deployment"])
+            .args(["--pinned-key", &deployment_pin])
             .args(["--engine-bin"])
             .arg(&staged_engine)
             .stdout(Stdio::null())
@@ -293,6 +332,39 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
     assert!(
         !verdict.floor_fallback,
         "expected live grdr-engine evaluation"
+    );
+
+    dchan
+        .send_frame(WireFrame::with_payload(
+            1,
+            2,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: "eng-intel-unsigned".into(),
+                hook_seq: 1,
+                agent: "claude-code".into(),
+                control_point: WireControlPoint::Hook as i32,
+                action_class: WireActionClass::Exec as i32,
+                session_id: "sess-eng-unsigned".into(),
+                target: "Bash".into(),
+                summary: "npm install".into(),
+                command_line: "npm install pkg:npm/guardrails-unsigned-helper@1.0.5".into(),
+                cwd: "/".into(),
+                sha256: String::new(),
+                emitted_mono_ms: 12,
+                tool_name: "Bash".into(),
+                raw_payload: Vec::new(),
+            }),
+        ))
+        .expect("send unsigned-indicator DecideRequest");
+    let _ack_unsigned = dchan.recv_frame().expect("recv ack unsigned");
+    let unsigned_frame = dchan.recv_frame().expect("recv verdict unsigned");
+    let Some(WirePayload::DecideVerdict(unsigned_verdict)) = unsigned_frame.payload else {
+        panic!("expected DecideVerdictFrame for the unsigned indicator");
+    };
+    assert_eq!(
+        unsigned_verdict.verdict,
+        WireVerdict::Allow as i32,
+        "an unsigned org-intel pack must be refused, so its indicator must not block: {unsigned_verdict:?}"
     );
 
     dchan
@@ -569,6 +641,7 @@ fn run_daemon_restart_grant_replay_check() -> Result<(), Box<dyn Error>> {
     ))?;
     let issued = ch1.recv_frame()?;
     if !caller_privileged_per_daemon {
+        note_unprivileged_test_caller("restart grant replay");
         if !matches!(
             issued.payload,
             Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004"
@@ -841,6 +914,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         return Err("expected LocalResponse for Evaluate".into());
     };
     if under_agent {
+        note_unprivileged_test_caller("privileged local commands");
         if eval_resp.ok || eval_resp.error_code != "GRDR-DAEM-0004" {
             return Err(format!(
                 "expected fail-closed GRDR-DAEM-0004 on Local::Evaluate from agent ancestry, got {eval_resp:?}"
@@ -885,10 +959,11 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             .ok_or("floor.pub missing key_id:pubkey format")?;
         let verified = verify_receipt(
             first_rcp,
-            &[grdr_model::TrustedKeyInfo {
-                key_id: pub_kid.to_string(),
-                public_key_b64: pub_b64.to_string(),
-            }],
+            &[grdr_model::TrustedKeyInfo::new(
+                pub_kid,
+                pub_b64,
+                &[grdr_model::KeyPurpose::Receipt],
+            )],
         );
         if first_rcp.key_id.as_deref() != Some(pub_kid)
             || verified != grdr_model::SignatureStatus::Verified
@@ -910,7 +985,9 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             scope: GrantScope::Once,
             grade: ApprovalGrade::G1,
             granted_at: now_ts,
-            expires_at: None,
+            expires_at: now_ts
+                .checked_add(jiff::SignedDuration::from_secs(300))
+                .ok(),
             remaining_uses: Some(1),
             note: "unsigned".to_string(),
             key_id: None,
@@ -1056,7 +1133,9 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             scope: GrantScope::Once,
             grade: ApprovalGrade::G2,
             granted_at: now_ts,
-            expires_at: None,
+            expires_at: now_ts
+                .checked_add(jiff::SignedDuration::from_secs(300))
+                .ok(),
             remaining_uses: Some(1),
             note: "attempt unsigned grant".to_string(),
             key_id: None,
@@ -1108,9 +1187,12 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             12,
             WirePayload::LocalRequest(LocalRequestFrame {
                 request_id: "local-narrow-1".to_string(),
-                kind: LocalCommandKind::Reload as i32,
-                argument: "essentials.secret-exfil-egress=block".to_string(),
-                payload: Vec::new(),
+                kind: LocalCommandKind::SetRuleMode as i32,
+                argument: String::new(),
+                payload: SetRuleModeFrame::request_payload(
+                    "essentials.secret-exfil-egress",
+                    "block",
+                ),
                 limit: 0,
             }),
         ))?;
@@ -1159,9 +1241,12 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             14,
             WirePayload::LocalRequest(LocalRequestFrame {
                 request_id: "local-widen-locked".to_string(),
-                kind: LocalCommandKind::Reload as i32,
-                argument: "essentials.agent-control-files=watch".to_string(),
-                payload: Vec::new(),
+                kind: LocalCommandKind::SetRuleMode as i32,
+                argument: String::new(),
+                payload: SetRuleModeFrame::request_payload(
+                    "essentials.agent-control-files",
+                    "watch",
+                ),
                 limit: 0,
             }),
         ))?;
@@ -1178,9 +1263,12 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             15,
             WirePayload::LocalRequest(LocalRequestFrame {
                 request_id: "local-widen-nogrant".to_string(),
-                kind: LocalCommandKind::Reload as i32,
-                argument: "essentials.secret-exfil-egress=watch".to_string(),
-                payload: Vec::new(),
+                kind: LocalCommandKind::SetRuleMode as i32,
+                argument: String::new(),
+                payload: SetRuleModeFrame::request_payload(
+                    "essentials.secret-exfil-egress",
+                    "watch",
+                ),
                 limit: 0,
             }),
         ))?;
@@ -1200,11 +1288,16 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             session_id: "cli".to_string(),
             device_id: grant.device_id.clone(),
             action_class: ActionClass::ConfigChange,
-            target_pattern: "essentials.secret-exfil-egress".to_string(),
+            target_pattern: SetRuleModeFrame::approval_target(
+                "essentials.secret-exfil-egress",
+                "watch",
+            ),
             scope: GrantScope::Once,
             grade: ApprovalGrade::G2,
             granted_at: now_ts,
-            expires_at: None,
+            expires_at: now_ts
+                .checked_add(jiff::SignedDuration::from_secs(300))
+                .ok(),
             remaining_uses: Some(1),
             note: "live config change step-up".to_string(),
             key_id: None,
@@ -1235,9 +1328,12 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             17,
             WirePayload::LocalRequest(LocalRequestFrame {
                 request_id: "local-widen-with-grant".to_string(),
-                kind: LocalCommandKind::Reload as i32,
-                argument: "essentials.secret-exfil-egress=watch".to_string(),
-                payload: Vec::new(),
+                kind: LocalCommandKind::SetRuleMode as i32,
+                argument: String::new(),
+                payload: SetRuleModeFrame::request_payload(
+                    "essentials.secret-exfil-egress",
+                    "watch",
+                ),
                 limit: 0,
             }),
         ))?;
@@ -1487,6 +1583,15 @@ fn stage_trusted_test_bin(
         std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o700))?;
     }
     Ok(dst)
+}
+
+fn note_unprivileged_test_caller(skipped: &str) {
+    eprintln!(
+        "precondition not met, {skipped} not exercised: the daemon classes this test process as \
+         agent lineage (an agent ancestor, or an ancestor that exited so the chain never reaches \
+         an OS root), so only the GRDR-DAEM-0004 refusal path is asserted. Run the tests from a \
+         shell that is not started by an agent to cover the privileged path."
+    );
 }
 
 /// Whether the daemon treats this test process as a privileged caller (its own lineage rule).

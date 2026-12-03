@@ -9,8 +9,8 @@ use std::path::PathBuf;
 
 use grdr_crypto::SigningKeypair;
 use grdr_model::{
-    DecisionReceipt, DiscoveryReport, Grant, InstallProfile, KillSwitchState, PolicyPack,
-    TrustedKeyInfo,
+    CheckinRefusal, DecisionReceipt, DiscoveryReport, Grant, InstallProfile, KillSwitchState,
+    PolicyPack, TrustedKeyInfo,
 };
 use grdr_os_service::ladder::LadderRung;
 use grdr_store_local::LocalStore;
@@ -72,6 +72,7 @@ pub struct DaemonData {
     pub lifecycle: DaemonLifecycle,
     pub degraded_reason: String,
     pub sandbox_partial_reason: Option<String>,
+    pub org_intel_degraded_reason: String,
     pub discovery: DiscoveryReport,
     pub packs: Vec<PolicyPack>,
     pub grants: Vec<Grant>,
@@ -80,8 +81,11 @@ pub struct DaemonData {
     pub prior_floor_rules: Vec<FloorRuleRecord>,
     pub signing_key: SigningKeypair,
     pub trusted_keys: Vec<TrustedKeyInfo>,
+    /// The keys of `--pinned-key`; a check-in reply never changes them.
+    pub operator_pinned_keys: Vec<TrustedKeyInfo>,
     pub kill_switch: KillSwitchState,
     pub last_checkin_server_s: Option<i64>,
+    pub last_refusal: Option<CheckinRefusal>,
     pub data_dir: PathBuf,
     pub state_dir: PathBuf,
     pub local_store: LocalStore,

@@ -387,3 +387,25 @@ fn apply_platform_open_flags(opts: &mut OpenOptions, is_dir: bool, _unix_mode: u
 
 #[cfg(not(any(unix, windows)))]
 fn apply_platform_open_flags(_opts: &mut OpenOptions, _is_dir: bool, _unix_mode: u32) {}
+
+/// The first of `candidates` that opens without following links and passes the trust check for a
+/// system binary, so a helper such as `osascript` is never found through the search path.
+#[cfg(unix)]
+pub fn resolve_pinned_posix_binary(candidates: &[&str]) -> Option<std::path::PathBuf> {
+    candidates.iter().find_map(|candidate| {
+        let path = Path::new(candidate);
+        let file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0o600).ok()?;
+        verify_open_file_trust(&file, true).ok()?;
+        Some(path.to_path_buf())
+    })
+}
+
+#[cfg(all(test, unix))]
+mod pinned_tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_binary_is_not_resolved() {
+        assert!(resolve_pinned_posix_binary(&["/nonexistent/grdr-helper"]).is_none());
+    }
+}

@@ -13,10 +13,12 @@ mod dir_guard;
 mod engine_snapshot;
 mod floor_compiler;
 mod grant_ops;
+mod intel_packs;
 mod ipc_server;
 mod ladder_codec;
 mod local_dispatch;
 mod peer_transport;
+mod pinned_keys;
 mod receipt_audit;
 mod rule_ops;
 mod runtime_loops;
@@ -24,6 +26,7 @@ mod self_test;
 mod sensor_health;
 mod sensor_loop;
 mod state;
+mod state_health;
 mod status_projection;
 mod supervisor;
 mod types;
@@ -37,7 +40,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use clap::{Parser, ValueEnum};
-use grdr_model::{InstallProfile, TrustedKeyInfo};
+use grdr_model::InstallProfile;
 use grdr_os_clock::SystemClock;
 use grdr_os_service::unix_control::{
     install_signal_handlers, send_systemd_notify, shutdown_requested, take_reload_requested,
@@ -189,7 +192,8 @@ fn run_daemon(args: &Args) -> Result<(), DaemonError> {
             "Protected profile prohibits CLI binary, server, or endpoint overrides".to_string(),
         ));
     }
-    let cli_pinned_keys = parse_cli_pinned_keys(&args.pinned_key)?;
+    let cli_pinned_keys =
+        pinned_keys::parse_cli_pinned_keys(&args.pinned_key).map_err(DaemonError::InitFailed)?;
 
     let data_dir = args
         .data_dir
@@ -204,13 +208,20 @@ fn run_daemon(args: &Args) -> Result<(), DaemonError> {
     let uplink_settings = resolve_effective_uplink_settings(
         &data_dir,
         profile,
-        &state,
         args.server.as_deref(),
         args.deployment_id.as_deref(),
         &args.spki_pin,
         &cli_pinned_keys,
     )
     .map_err(DaemonError::InitFailed)?;
+    pinned_keys::pin_at_start(
+        &state,
+        &cli_pinned_keys,
+        uplink_settings.server_url.is_some(),
+    )
+    .map_err(DaemonError::InitFailed)?;
+    let uplink_pins =
+        uplink_config::paired_pinned_keys(&state, uplink_settings.deployment_id.is_some());
     {
         let mut guard = state
             .inner
@@ -221,15 +232,6 @@ fn run_daemon(args: &Args) -> Result<(), DaemonError> {
         } else {
             FleetEnrollment::Unenrolled
         };
-        for pk in cli_pinned_keys {
-            if !guard
-                .trusted_keys
-                .iter()
-                .any(|existing| existing.key_id == pk.key_id)
-            {
-                guard.trusted_keys.push(pk);
-            }
-        }
     }
     let is_protected = profile == Profile::Protected;
     let device_id = state.device_id();
@@ -294,7 +296,7 @@ fn run_daemon(args: &Args) -> Result<(), DaemonError> {
             uplink_settings.server_url.as_deref(),
             args.isolated,
             uplink_settings.deployment_id.as_deref(),
-            &uplink_settings.pinned_keys,
+            &uplink_pins,
             &uplink_settings.spki_pins,
         );
         let spec = RestartSpec {
@@ -444,31 +446,6 @@ fn notify_systemd_msg(msg: &str) -> Result<(), DaemonError> {
             .map_err(|e| DaemonError::RuntimeFailed(format!("systemd notify: {e}")))?;
     }
     Ok(())
-}
-
-fn parse_cli_pinned_keys(raw_args: &[String]) -> Result<Vec<TrustedKeyInfo>, DaemonError> {
-    let mut keys = Vec::with_capacity(raw_args.len());
-    for entry in raw_args {
-        let trimmed = entry.trim();
-        let Some((key_id, pub_b64)) = trimmed.split_once('=').or_else(|| trimmed.split_once(':'))
-        else {
-            return Err(DaemonError::InitFailed(
-                "invalid --pinned-key format (expected <key_id>=<base64_ed25519>)".to_string(),
-            ));
-        };
-        let kid = key_id.trim();
-        let pub_key = pub_b64.trim();
-        if kid.is_empty() || pub_key.len() < 32 {
-            return Err(DaemonError::InitFailed(
-                "invalid --pinned-key key_id or public key encoding".to_string(),
-            ));
-        }
-        keys.push(TrustedKeyInfo {
-            key_id: kid.to_owned(),
-            public_key_b64: pub_key.to_owned(),
-        });
-    }
-    Ok(keys)
 }
 
 fn default_data_dir(profile: Profile, brand: &crate::brand::BrandIdentity) -> PathBuf {

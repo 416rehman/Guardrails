@@ -1,0 +1,30 @@
+# qa
+
+Scripts that test the real binaries and installers outside the unit-test suite: in containers, in virtual machines and on CI runners.
+
+## Who uses it
+
+Contributors and release engineers. The GitHub workflows `lab.yml` and `install-smoke.yml` run several of these.
+
+## What is here
+
+- `run_slice0_lab.py` and `jobs/e2e-slice0.toml`: the first end-to-end check on Linux, macOS and Windows. It builds the real binaries, installs the hook, confirms risky actions are blocked, sends data to an embedded server and restores the agent's settings byte for byte. `jobs/selftest.toml` and `jobs/selftest-fail.toml` check the lab runner itself (tool versions, and a job that must fail).
+- `run-slice0-e2e.sh`, `Dockerfile`, `Dockerfile.dockerignore` and `docker-compose.yml`: the same check inside containers (a server container and an endpoint container; the `Dockerfile` also has a browser test stage).
+- `run-airgap-s31.sh`: runs the air-gap conformance test, checks that isolated mode refuses destinations outside its allow-list, then builds an air-gap bundle and verifies it offline.
+- `smoke_cell.py`: the build, install, choose and uninstall steps for the matrix in [`../smoke.toml`](../smoke.toml).
+- `dast_start.py`: builds the web apps and the server and starts an embedded server for the security scan configured in [`../ci`](../ci/).
+- `test_deploy_manifests.py`: unit tests for the packaging, container and Helm files.
+- `vm/`: scripts for virtual machines: `vmware-e2e.ps1` (Windows 11, Ubuntu, Rocky and an EDR (endpoint detection and response) test machine, with a snapshot to roll back to), `wsl-e2e.ps1`, `linux-guest-e2e.sh` and `win-guest-e2e.ps1`.
+
+## Use it
+
+```sh
+python3 -I -B deploy/qa/run_slice0_lab.py
+python3 -m unittest deploy/qa/test_deploy_manifests.py
+```
+
+The end-to-end script builds the workspace, so it takes a while and needs a Rust toolchain and Python 3.11 or newer (for `tomllib`). The virtual machine scripts need VMware Workstation or WSL (Windows Subsystem for Linux) and prepared guest images.
+
+## Related
+
+- [`../packaging`](../packaging/), [`../compose`](../compose/): what these scripts exercise.

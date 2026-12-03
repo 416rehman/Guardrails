@@ -137,7 +137,7 @@ variable "bootstrap_existing_secret" {
 
 variable "operator_existing_secret" {
   type        = string
-  description = "Existing Kubernetes Secret name holding operator-token and optional step-up-token (D-70)."
+  description = "Existing Kubernetes Secret name holding operator-token (D-70)."
   default     = "grdr-operator"
 
   validation {

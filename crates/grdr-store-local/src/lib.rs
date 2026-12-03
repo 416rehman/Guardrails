@@ -22,7 +22,7 @@ use grdr_model::{
     ActionAttempt, CodedError, DecisionReceipt, Grant, KillSwitchState, PolicyPack, TrustedKeyInfo,
     Verdict,
 };
-use grdr_ports::{PortSnapshot, StorePort};
+use grdr_ports::{PORT_SNAPSHOT_VERSION, PortSnapshot, StorePort};
 use serde::{Deserialize, Serialize};
 
 use crate::fs_hardening::{
@@ -30,7 +30,11 @@ use crate::fs_hardening::{
     read_bounded_nofollow, redact_path_label,
 };
 
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+/// The version the store writes. Version 2 added `operator_pins`.
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 2;
+/// The oldest version the store still reads. A version 1 file has no operator pins, which is what
+/// its missing field reads as.
+const OLDEST_READABLE_SNAPSHOT_VERSION: u32 = 1;
 const SNAPSHOT_FILE: &str = "state.json";
 const EPOCH_FILE: &str = "store.epoch";
 const SIGNING_KEY_FILE: &str = "signing.key";
@@ -49,6 +53,13 @@ pub enum StoreError {
     Key(String),
 }
 
+/// A key an operator pinned, by id. The daemon keeps the set so that a key pinned once and no
+/// longer pinned is removed at the next start, whatever it was trusted for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperatorPin {
+    pub key_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PersistedDaemonSnapshot {
@@ -60,11 +71,16 @@ pub struct PersistedDaemonSnapshot {
     #[serde(default)]
     pub revoked_grant_ids: Vec<String>,
     pub trusted_keys: Vec<TrustedKeyInfo>,
+    #[serde(default)]
+    pub operator_pins: Vec<OperatorPin>,
     pub kill_switch: KillSwitchState,
     pub attempts: Vec<ActionAttempt>,
     pub receipts: Vec<DecisionReceipt>,
     pub pending_attempts: Vec<ActionAttempt>,
     pub pending_receipts: Vec<DecisionReceipt>,
+    /// Server time of the newest accepted check-in reply, kept so a restart cannot replay older ones.
+    #[serde(default)]
+    pub last_checkin_server_s: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -139,13 +155,18 @@ impl LocalStore {
         };
         let snap: PersistedDaemonSnapshot =
             serde_json::from_slice(&raw).map_err(|e| StoreError::Codec(e.to_string()))?;
-        if snap.schema_version != SNAPSHOT_SCHEMA_VERSION {
+        if !(OLDEST_READABLE_SNAPSHOT_VERSION..=SNAPSHOT_SCHEMA_VERSION)
+            .contains(&snap.schema_version)
+        {
             return Err(StoreError::Codec(format!(
                 "unsupported snapshot schema_version {}",
                 snap.schema_version
             )));
         }
-        Ok(Some(snap))
+        Ok(Some(PersistedDaemonSnapshot {
+            schema_version: SNAPSHOT_SCHEMA_VERSION,
+            ..snap
+        }))
     }
 
     pub fn save_snapshot(&self, snapshot: &PersistedDaemonSnapshot) -> Result<(), StoreError> {
@@ -258,18 +279,20 @@ impl From<StoreError> for CodedError {
 impl From<&PortSnapshot> for PersistedDaemonSnapshot {
     fn from(s: &PortSnapshot) -> Self {
         Self {
-            schema_version: s.schema_version,
+            schema_version: SNAPSHOT_SCHEMA_VERSION,
             device_id: s.device_id.clone(),
             hostname: s.hostname.clone(),
             packs: s.packs.clone(),
             grants: s.grants.clone(),
             revoked_grant_ids: Vec::new(),
             trusted_keys: s.trusted_keys.clone(),
+            operator_pins: Vec::new(),
             kill_switch: s.kill_switch.clone(),
             attempts: s.attempts.clone(),
             receipts: s.receipts.clone(),
             pending_attempts: s.pending_attempts.clone(),
             pending_receipts: s.pending_receipts.clone(),
+            last_checkin_server_s: None,
         }
     }
 }
@@ -277,7 +300,7 @@ impl From<&PortSnapshot> for PersistedDaemonSnapshot {
 impl From<PersistedDaemonSnapshot> for PortSnapshot {
     fn from(s: PersistedDaemonSnapshot) -> Self {
         Self {
-            schema_version: s.schema_version,
+            schema_version: PORT_SNAPSHOT_VERSION,
             device_id: s.device_id,
             hostname: s.hostname,
             packs: s.packs,
@@ -364,11 +387,15 @@ mod tests {
             grants: vec![],
             revoked_grant_ids: vec!["gr-revoked-1".into()],
             trusted_keys: vec![kp1.public_info()],
+            operator_pins: vec![OperatorPin {
+                key_id: kp1.key_id().to_owned(),
+            }],
             kill_switch: KillSwitchState::Inactive,
             attempts: vec![],
             receipts: vec![receipt.clone()],
             pending_attempts: vec![],
             pending_receipts: vec![receipt.clone()],
+            last_checkin_server_s: Some(1_760_000_000),
         };
         store.save_snapshot(&snapshot).unwrap();
         store.append_receipt_wal(&receipt).unwrap();
@@ -384,11 +411,66 @@ mod tests {
         assert_eq!(loaded.pending_receipts.len(), 1);
         assert_eq!(loaded.trusted_keys.len(), 1);
         assert_eq!(loaded.revoked_grant_ids, vec!["gr-revoked-1"]);
+        assert_eq!(loaded.last_checkin_server_s, Some(1_760_000_000));
 
         let wal = reopened.read_receipt_wal().unwrap();
         assert_eq!(wal.len(), 1);
         assert_eq!(wal[0].receipt_id, "rcp-1");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_version_1_snapshot_loads_with_no_operator_pins_and_other_versions_are_refused() {
+        let dir =
+            std::env::temp_dir().join(format!("grdr-store-local-schema-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = LocalStore::open(dir.clone()).unwrap();
+        let snapshot = PersistedDaemonSnapshot {
+            schema_version: SNAPSHOT_SCHEMA_VERSION,
+            device_id: "dev-1".into(),
+            hostname: "workstation".into(),
+            packs: vec![],
+            grants: vec![],
+            revoked_grant_ids: vec![],
+            trusted_keys: vec![],
+            operator_pins: vec![OperatorPin {
+                key_id: "pinned".into(),
+            }],
+            kill_switch: KillSwitchState::Inactive,
+            attempts: vec![],
+            receipts: vec![],
+            pending_attempts: vec![],
+            pending_receipts: vec![],
+            last_checkin_server_s: None,
+        };
+        store.save_snapshot(&snapshot).unwrap();
+        assert_eq!(store.load_snapshot().unwrap(), Some(snapshot.clone()));
+
+        let path = dir.join(SNAPSHOT_FILE);
+        let rewrite = |version: u32, drop_pins: bool| {
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            value["schema_version"] = version.into();
+            if drop_pins {
+                value.as_object_mut().unwrap().remove("operator_pins");
+            }
+            fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        };
+
+        rewrite(1, true);
+        let old = store.load_snapshot().unwrap().unwrap();
+        assert_eq!(old.operator_pins, Vec::<OperatorPin>::new());
+        assert_eq!(old.schema_version, SNAPSHOT_SCHEMA_VERSION);
+        assert_eq!(old.device_id, "dev-1");
+
+        for unsupported in [0, SNAPSHOT_SCHEMA_VERSION + 1] {
+            rewrite(unsupported, false);
+            assert!(
+                matches!(store.load_snapshot(), Err(StoreError::Codec(_))),
+                "version {unsupported} must be refused"
+            );
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

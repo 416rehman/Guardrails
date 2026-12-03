@@ -394,6 +394,87 @@ pub(crate) fn decode_xml_entities(raw: &str) -> String {
     out
 }
 
+#[cfg(any(windows, test))]
+pub(crate) fn sysmon_parent_dir_matches(image_path: &str, sys_root: &str) -> bool {
+    let img = image_path.trim().replace('/', "\\");
+    let img_clean = img.strip_prefix("\\\\?\\").unwrap_or(&img);
+    let root = sys_root
+        .trim()
+        .trim_end_matches(['\\', '/'])
+        .replace('/', "\\");
+    let root_clean = root.strip_prefix("\\\\?\\").unwrap_or(&root);
+    if root_clean.is_empty() {
+        return false;
+    }
+    let Some((parent, file_name)) = img_clean.rsplit_once('\\') else {
+        return false;
+    };
+    let is_sysmon_name = file_name.eq_ignore_ascii_case("sysmon.exe")
+        || file_name.eq_ignore_ascii_case("sysmon64.exe");
+    if !is_sysmon_name {
+        return false;
+    }
+    parent.eq_ignore_ascii_case(root_clean)
+        || parent.eq_ignore_ascii_case(&format!("{root_clean}\\system32"))
+}
+
+pub(crate) fn verify_sysmon_key(pid: u32) -> Option<crate::win_process::WindowsProcessKey> {
+    if pid == 0 {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        let (creation_time_100ns, Some(image_path)) =
+            crate::win_process::query_process_identity_fields(pid)
+        else {
+            return None;
+        };
+        if creation_time_100ns == 0 {
+            return None;
+        }
+        let Ok(sys_root) = std::env::var("SystemRoot") else {
+            return None;
+        };
+        if !sysmon_parent_dir_matches(&image_path, &sys_root) {
+            return None;
+        }
+        let p = std::path::Path::new(&image_path);
+        if crate::win_odr_trust::verify_microsoft_authenticode(p).unwrap_or(false) {
+            Some(crate::win_process::WindowsProcessKey {
+                pid,
+                creation_time_100ns,
+            })
+        } else {
+            None
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+pub(crate) fn detect_sysmon_key() -> Option<crate::win_process::WindowsProcessKey> {
+    #[cfg(windows)]
+    {
+        crate::win_process::snapshot_native_processes()
+            .ok()
+            .and_then(|procs| {
+                procs
+                    .into_iter()
+                    .find(|p| {
+                        let lower = p.exe_name.to_ascii_lowercase();
+                        (lower == "sysmon.exe" || lower == "sysmon64.exe")
+                            && verify_sysmon_key(p.key.pid).is_some()
+                    })
+                    .map(|p| p.key)
+            })
+    }
+    #[cfg(not(windows))]
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,6 +540,30 @@ mod tests {
         assert!(matches!(
             out2,
             SysmonNormalizationOutcome::Attempt(att) if att.action_class == ActionClass::ConfigChange
+        ));
+    }
+
+    #[test]
+    fn enforces_strict_case_insensitive_sysmon_parent_directories() {
+        assert!(sysmon_parent_dir_matches(
+            "c:\\windows\\system32\\Sysmon64.exe",
+            "C:\\Windows"
+        ));
+        assert!(sysmon_parent_dir_matches(
+            "\\\\?\\C:\\WINDOWS\\Sysmon.exe",
+            "C:\\Windows\\"
+        ));
+        assert!(!sysmon_parent_dir_matches(
+            "C:\\Windows\\Temp\\Sysmon64.exe",
+            "C:\\Windows"
+        ));
+        assert!(!sysmon_parent_dir_matches(
+            "C:\\Windows\\Tasks\\sysmon.exe",
+            "C:\\Windows"
+        ));
+        assert!(!sysmon_parent_dir_matches(
+            "C:\\Users\\agent\\Sysmon64.exe",
+            "C:\\Windows"
         ));
     }
 }

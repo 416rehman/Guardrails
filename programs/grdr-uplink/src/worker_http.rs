@@ -7,6 +7,8 @@
 use std::collections::VecDeque;
 use std::net::IpAddr;
 
+use grdr_wire::WireError;
+use grdr_wire::checkin_reply::verify_checkin_reply;
 use grdr_wire::messages::UplinkCommandFrame;
 
 use crate::auth::{
@@ -24,7 +26,7 @@ use crate::worker_connect::{
 use crate::worker_pool::WorkerHttpPool;
 use crate::worker_verify::{
     CheckInDirective, SignedFlushAck, check_and_record_replay, prevalidate_checkin_directive,
-    verify_checkin_response_pinned, verify_egress_and_directive, verify_flush_ack_and_advance,
+    verify_egress_and_directive, verify_flush_ack_and_advance,
 };
 use crate::worker_wire::{
     anchor_to_trusted_keys, append_rpc_path, build_bound_request_headers,
@@ -53,15 +55,23 @@ pub(crate) struct FlushRequest<'a> {
     pub(crate) batch: &'a PackedPushBatch,
 }
 
+/// The signature over a check-in reply and the certificate that vouches for its key, as the
+/// daemon needs them to verify the reply itself.
+#[derive(Default)]
+pub(crate) struct CheckInProof {
+    pub(crate) signature_b64: String,
+    pub(crate) response_cert_b64: String,
+}
+
 pub(crate) struct LiveCheckInReply {
     pub(crate) server_url: String,
     pub(crate) body: Vec<u8>,
-    pub(crate) checkin_sig_b64: String,
+    pub(crate) proof: CheckInProof,
 }
 
 pub(crate) struct LiveCheckInOutcome {
     pub(crate) server_url: String,
-    pub(crate) response_hash: String,
+    pub(crate) proof: CheckInProof,
     pub(crate) response_body: Vec<u8>,
 }
 
@@ -111,15 +121,27 @@ pub(crate) fn process_checkin_command(
         } else {
             extract_body_sig_b64(&directive.response_payload)
         };
+        let response_cert_b64 = match directive.response_cert.as_ref() {
+            Some(cert) => cert.to_header_b64().map_err(checkin_unverified)?,
+            None => String::new(),
+        };
         if !sig.is_empty()
             && let Some(anchor) = pinned_anchor
         {
+            let cert = directive
+                .response_cert
+                .as_ref()
+                .ok_or_else(missing_response_cert)?;
             let trusted = anchor_to_trusted_keys(anchor);
-            verify_checkin_response_pinned(&trusted, &directive.response_payload, &sig)?;
+            verify_checkin_reply(&trusted, &directive.response_payload, &sig, cert)
+                .map_err(checkin_unverified)?;
         }
         return Ok(LiveCheckInOutcome {
             server_url: directive.server_url,
-            response_hash: sig,
+            proof: CheckInProof {
+                signature_b64: sig,
+                response_cert_b64,
+            },
             response_body: directive.response_payload,
         });
     }
@@ -137,9 +159,21 @@ pub(crate) fn process_checkin_command(
     )?;
     Ok(LiveCheckInOutcome {
         server_url: reply.server_url,
-        response_hash: reply.checkin_sig_b64,
+        proof: reply.proof,
         response_body: reply.body,
     })
+}
+
+fn checkin_unverified(err: WireError) -> UplinkError {
+    UplinkError::AckUnverified {
+        reason: err.to_string(),
+    }
+}
+
+fn missing_response_cert() -> UplinkError {
+    UplinkError::AckUnverified {
+        reason: "check-in reply carries no response key certificate".to_string(),
+    }
 }
 
 fn parse_checkin_command(
@@ -258,12 +292,20 @@ pub(crate) fn execute_live_checkin(
                 reason: "live check_in response missing Ed25519 check-in signature".to_string(),
             });
         }
+        let cert = proof
+            .response_cert
+            .as_ref()
+            .ok_or_else(missing_response_cert)?;
         let trusted = anchor_to_trusted_keys(anchor);
-        verify_checkin_response_pinned(&trusted, &body, &checkin_sig_b64)?;
+        verify_checkin_reply(&trusted, &body, &checkin_sig_b64, cert)
+            .map_err(checkin_unverified)?;
         return Ok(LiveCheckInReply {
             server_url: directive.server_url.clone(),
             body,
-            checkin_sig_b64,
+            proof: CheckInProof {
+                signature_b64: checkin_sig_b64,
+                response_cert_b64: cert.to_header_b64().map_err(checkin_unverified)?,
+            },
         });
     }
 
@@ -271,7 +313,7 @@ pub(crate) fn execute_live_checkin(
     Ok(LiveCheckInReply {
         server_url: directive.server_url.clone(),
         body,
-        checkin_sig_b64: String::new(),
+        proof: CheckInProof::default(),
     })
 }
 

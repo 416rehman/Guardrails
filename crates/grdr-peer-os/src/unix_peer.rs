@@ -346,6 +346,9 @@ pub(crate) fn read_macos_peer_observation(pid: u32) -> Result<crate::PeerObserva
                 }),
             });
         }
+        if os_err.raw_os_error() == Some(libc::ESRCH) {
+            return Err(PeerError::ProcessExited(pid));
+        }
         return Err(PeerError::Unverifiable(format!(
             "proc_pidinfo(PROC_PIDTBSDINFO, {pid}) failed: {os_err}"
         )));

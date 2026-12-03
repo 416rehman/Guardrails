@@ -1,6 +1,6 @@
 {
   "schema": "grdr.docs-index.v1alpha1",
-  "total_documents": 35,
+  "total_documents": 37,
   "documents": [
     {
       "path": "docs/product/concepts/architecture-and-trust.md",
@@ -55,6 +55,12 @@
       "title": "Diagnostics, Support Bundles, and Offline Verification",
       "sha256": "30f391087b635cbf9ea867d078a4179d5152d331af35100563940404a5d88d4a",
       "bytes": 1337
+    },
+    {
+      "path": "docs/product/README.md",
+      "title": "product",
+      "sha256": "66c299f2232af8ee1fc7d4c6f7674c961bdcbc5c23d15e36e5333807be244ed9",
+      "bytes": 944
     },
     {
       "path": "docs/product/tutorials/quickstart.md",
@@ -147,6 +153,12 @@
       "bytes": 1929
     },
     {
+      "path": "docs/runbooks/README.md",
+      "title": "runbooks",
+      "sha256": "5d7cf326f499917e72e642d94fc898bd05b36172fea6130dc75756bb3ac2f749",
+      "bytes": 587
+    },
+    {
       "path": "docs/extending/adding-a-port-adapter.md",
       "title": "Adding a Port Adapter",
       "sha256": "883cbec7d475a51128f1c4a57dd5963dabff65f81cb29caa742468b0ec2e2280",
@@ -167,8 +179,8 @@
     {
       "path": "docs/extending/adding-an-integration-destination.md",
       "title": "Adding a delivery destination",
-      "sha256": "b29753b92372589f418e0db8773feb8351cc6bd7d0d74c1b6734753dbffb2c27",
-      "bytes": 2873
+      "sha256": "d1df7bb1edf4510bf88c3c56190c0aa7c9c0cb6fa52f68f24e8a7fcbd5cd95d9",
+      "bytes": 4172
     },
     {
       "path": "docs/extending/README.md",
@@ -197,14 +209,14 @@
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "eb272bc7fc5342466e8b207bc52cd37fd12c2529e06a59de7491ffc07d998e77",
-      "bytes": 36195
+      "sha256": "c9829283b5e64666bf118d572c7b2782551c97db232af65e77b814eb54062f07",
+      "bytes": 37924
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",
       "title": "Workspace Crate Layers (`contracts/architecture.toml`)",
-      "sha256": "60630af676aaadcdd345be9e35860b7735c110a6a304956116df4226235917da",
-      "bytes": 1965
+      "sha256": "e3d47c2b2453540501f16284f22a15a77083d04203d143ade4d8b537ba6804e4",
+      "bytes": 2096
     },
     {
       "path": "docs/product/reference/_generated/surfaces-and-support.md",

@@ -8,6 +8,7 @@ import { isSafeRepoRelative, normalizeRepoRelPath } from "./security-audit-glob.
 
 export const SECURITY_AUDIT_RECORD_REL = ".git/grdr-security-audit.json";
 export const GIT_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
+export const DEFAULT_BASE_REFS = Object.freeze(["origin/main", "main"]);
 const VALID_REF_RE = /^(?!-)(?!.*\.\.)[^\x00-\x20\x7f~^:?*\[\\]+$/;
 const VALID_BATCH_SOURCES = new Set(["disk", "staged", "head"]);
 const VALID_OBJECT_TYPES = new Set(["blob", "tree", "commit", "tag"]);

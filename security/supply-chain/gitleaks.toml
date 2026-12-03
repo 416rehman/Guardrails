@@ -38,6 +38,15 @@ paths = [
   '''^web/tests/console\.test\.tsx$''',
 ]
 
+# Deterministic Standard Webhooks conformance test vector in sdk/conformance/webhooks-vectors.json.
+[[allowlists]]
+description = "deterministic Standard Webhooks HMAC test vector in conformance fixture"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "secret"
+regexes = ['''^whsec_dGhpcy1pcy1hLWRldGVybWluaXN0aWMtdGVzdC1rZXk=$''']
+paths = ['''^sdk/conformance/webhooks-vectors\.json$''']
+
 # Secret redaction pattern pack lists PEM header prefixes for P8/P14 detection (not key material).
 [[allowlists]]
 description = "PEM private key header marker prefixes in secret-markers pattern pack"

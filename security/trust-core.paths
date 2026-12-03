@@ -1,8 +1,9 @@
 # Trust-core paths (D-63, ADR-0043, ADR-0046): runtime security boundaries and CI/security policy gates.
 # Literal :(glob,icase) lines only (no brace expansion); validated by check_tree.py & test_trust_core_touched.py.
 
-# Kernel sensors
+# Kernel sensors & native Windows binaries/drivers
 bpf/**
+platform/windows/**
 
 # Cryptographic, policy, fastpath, FFI, wire, identity, update, reference model, sandbox, and OS adapter crates
 crates/grdr-crypto/**
@@ -10,6 +11,7 @@ crates/grdr-core/**
 crates/grdr-fastpath/**
 crates/grdr-fastpath-ffi/**
 crates/grdr-ffi/**
+crates/grdr-wasm/**
 crates/grdr-wire/**
 crates/grdr-ipc-os/**
 crates/grdr-peer-os/**
@@ -24,7 +26,9 @@ crates/grdr-sandbox-engine/**
 crates/grdr-sensor-linux/**
 crates/grdr-sensor-macos/**
 crates/grdr-sensor-windows/**
+crates/grdr-windows-wire/**
 crates/grdr-export/**
+crates/grdr-egress/**
 crates/grdr-saas/**
 crates/grdr-store-local/**
 crates/grdr-agents/src/abom.rs
@@ -83,6 +87,9 @@ programs/grdr-proxy/**
 programs/grdr-mcp/**
 programs/grdr-acp/**
 programs/grdr-run/**
+programs/grdr-wsl-plugin/**
+programs/grdr-wsl-guest/**
+programs/grdr-amsi/**
 programs/grdr-server/src/auth.rs
 programs/grdr-server/src/outbox*.rs
 programs/grdr-server/src/federation/**
@@ -129,3 +136,7 @@ security/**
 **/.config/deny.exceptions.toml
 **/.cargo/deny.toml
 **/.cargo/deny.exceptions.toml
+
+# Declares which rules act on the device itself and which never get a plain click
+contracts/interface/special_actions.json
+crates/grdr-schema/src/special_actions.rs

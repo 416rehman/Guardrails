@@ -14,6 +14,8 @@
 use grdr_fastpath::FastActionClass;
 use grdr_model::{ActionClass, ControlPoint};
 
+pub use crate::uplink_frames::{UplinkCommandFrame, UplinkEventFrame};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]
 #[repr(i32)]
 pub enum WireControlPoint {
@@ -111,6 +113,7 @@ pub enum LocalCommandKind {
     Reload = 8,
     QueryHistory = 9,
     QuerySpool = 10,
+    SetRuleMode = 11,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -259,6 +262,82 @@ pub struct LocalRequestFrame {
     pub limit: u32,
 }
 
+/// Payload of `LocalCommandKind::SetRuleMode`: the rule and the mode (`off`, `watch`, `ask` or
+/// `block`) a caller asks for.
+#[derive(Clone, PartialEq, Eq, prost::Message)]
+pub struct SetRuleModeFrame {
+    #[prost(string, tag = "1")]
+    pub rule_id: String,
+    #[prost(string, tag = "2")]
+    pub mode: String,
+}
+
+impl SetRuleModeFrame {
+    const APPROVAL_TARGET_PREFIX: &'static str = "mode:";
+
+    /// The target a grant carries when it approves moving `rule_id` to `mode`; the grant covers
+    /// that one change and no other mode.
+    #[must_use]
+    pub fn approval_target(rule_id: &str, mode: &str) -> String {
+        format!("{}{rule_id}:{mode}", Self::APPROVAL_TARGET_PREFIX)
+    }
+
+    /// Whether `target` claims to approve a mode change.
+    #[must_use]
+    pub fn is_approval_target(target: &str) -> bool {
+        target.trim().starts_with(Self::APPROVAL_TARGET_PREFIX)
+    }
+
+    /// The request payload for asking the daemon to set `rule_id` to `mode`.
+    #[must_use]
+    pub fn request_payload(rule_id: &str, mode: &str) -> Vec<u8> {
+        use prost::Message as _;
+        Self {
+            rule_id: rule_id.to_owned(),
+            mode: mode.to_owned(),
+        }
+        .encode_to_vec()
+    }
+}
+
+/// Payload of a successful `SetRuleMode` reply: the mode the rule has now, read back after the
+/// change, so a caller reports only what the daemon holds.
+#[derive(Clone, PartialEq, Eq, prost::Message)]
+pub struct RuleModeAppliedFrame {
+    #[prost(string, tag = "1")]
+    pub rule_id: String,
+    #[prost(string, tag = "2")]
+    pub effective_mode: String,
+}
+
+impl RuleModeAppliedFrame {
+    /// Checks a `SetRuleMode` reply against what was asked: success only when the daemon said ok
+    /// and reports the requested mode for that rule.
+    pub fn confirm(
+        response: &LocalResponseFrame,
+        rule_id: &str,
+        requested_mode: &str,
+    ) -> Result<Self, String> {
+        use prost::Message as _;
+        if !response.ok {
+            return Err(if response.message.trim().is_empty() {
+                "the daemon refused the rule mode change".to_owned()
+            } else {
+                response.message.clone()
+            });
+        }
+        let applied = Self::decode(response.payload.as_slice())
+            .map_err(|_| "the daemon did not confirm the rule mode".to_owned())?;
+        if applied.rule_id != rule_id || applied.effective_mode != requested_mode {
+            return Err(format!(
+                "the daemon holds {} for {}, not {requested_mode}",
+                applied.effective_mode, applied.rule_id
+            ));
+        }
+        Ok(applied)
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, prost::Message)]
 pub struct DaemonHealthSummary {
     #[prost(uint32, tag = "1")]
@@ -386,38 +465,6 @@ pub struct BundleLoadFrame {
     pub kill_switch_active: bool,
     #[prost(string, tag = "5")]
     pub kill_switch_reason: String,
-}
-
-#[derive(Clone, PartialEq, Eq, prost::Message)]
-pub struct UplinkCommandFrame {
-    #[prost(string, tag = "1")]
-    pub command_id: String,
-    #[prost(string, tag = "2")]
-    pub action: String,
-    #[prost(string, tag = "3")]
-    pub lane: String,
-    #[prost(uint64, tag = "4")]
-    pub seq_hint: u64,
-    #[prost(bytes = "vec", tag = "5")]
-    pub payload: Vec<u8>,
-}
-
-#[derive(Clone, PartialEq, Eq, prost::Message)]
-pub struct UplinkEventFrame {
-    #[prost(string, tag = "1")]
-    pub command_id: String,
-    #[prost(string, tag = "2")]
-    pub ack_lane: String,
-    #[prost(uint64, tag = "3")]
-    pub durable_through_seq: u64,
-    #[prost(string, tag = "4")]
-    pub durable_through_hash: String,
-    #[prost(bytes = "vec", tag = "5")]
-    pub checkin_blob: Vec<u8>,
-    #[prost(string, tag = "6")]
-    pub staged_manifest_path: String,
-    #[prost(string, tag = "7")]
-    pub degraded_reason: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
