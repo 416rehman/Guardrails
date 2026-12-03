@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (507 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (510 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -76,6 +76,9 @@ Generated automatically from `contracts/codes/registry.toml` (507 registered cod
 | `GRDR-AUDIT-0008` | `grdr-core` | `crates/grdr-core/src/audit/mod.rs` |
 | `GRDR-AUDIT-0009` | `grdr-core` | `crates/grdr-core/src/audit/mod.rs` |
 | `GRDR-AUDIT-0010` | `grdr-core` | `crates/grdr-core/src/audit/mod.rs` |
+| `GRDR-AUTH-0001` | `grdr-server` | `programs/grdr-server/src/console_launch.rs` |
+| `GRDR-AUTH-0002` | `grdr-server` | `programs/grdr-server/src/main.rs` |
+| `GRDR-AUTH-0003` | `grdr-server` | `programs/grdr-server/src/step_up.rs` |
 | `GRDR-AUTH-0403` | `grdr-server` | `programs/grdr-server/src/rpc/mod.rs` |
 | `GRDR-BLOB-0001` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-BLOB-0002` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
