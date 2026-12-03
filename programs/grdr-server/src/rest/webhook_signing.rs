@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use grdr_crypto::{SigningKeypair, fill_random, hmac_sha256, sha256_hex};
+use grdr_crypto::{SigningKeypair, fill_random, sha256_hex};
+use grdr_export::signatures::{StandardWebhookHeaders, WebhookSigningKey, sign_standard_webhook};
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
 use grdr_proto::common::ErrorClass;
-use jiff::Timestamp;
 
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 
@@ -72,35 +72,30 @@ pub(crate) fn sign_webhook_header(
     msg_id: &str,
     ts_unix: i64,
     payload: &[u8],
-) -> String {
-    let mut signed = format!("{msg_id}.{ts_unix}.").into_bytes();
-    signed.extend_from_slice(payload);
-    let mut parts = Vec::new();
-    if let Some(sig) = sign_one(&ep.primary, &signed) {
-        parts.push(sig);
-    }
-    let now = Timestamp::now().as_second();
-    if let Some(prev) = &ep.previous
-        && prev.expires_at_unix.is_none_or(|exp| now <= exp)
-        && let Some(sig) = sign_one(prev, &signed)
-    {
-        parts.push(sig);
-    }
-    parts.join(" ")
-}
-
-fn sign_one(mat: &SigningMaterial, msg: &[u8]) -> Option<String> {
-    match mat.alg {
-        WebhookSigningAlg::Ed25519 => {
-            let sig = mat.ed25519.as_ref()?.sign_ed25519_raw(msg);
-            Some(format!("v1a,{}", B64.encode(sig)))
-        }
-        WebhookSigningAlg::HmacSha256 => {
-            let secret = mat.hmac_secret.as_deref()?;
-            let mac = hmac_sha256(secret, msg);
-            Some(format!("v1,{}", B64.encode(mac)))
-        }
-    }
+) -> Result<StandardWebhookHeaders, ApiError> {
+    let invalid_key = || {
+        ApiError::invalid_argument(
+            CODE_INVALID_INPUT,
+            "WEBHOOK_SIGNING_FAILED",
+            "Webhook signing material is unavailable or invalid.",
+            "Rotate the webhook signing key.",
+        )
+    };
+    let keys = std::iter::once(&ep.primary)
+        .chain(ep.previous.iter().filter(|prev| {
+            prev.expires_at_unix
+                .is_none_or(|expires_at| ts_unix <= expires_at)
+        }))
+        .map(|mat| match mat.alg {
+            WebhookSigningAlg::Ed25519 => mat.ed25519.as_ref().map(WebhookSigningKey::Ed25519),
+            WebhookSigningAlg::HmacSha256 => mat
+                .hmac_secret
+                .as_deref()
+                .map(WebhookSigningKey::HmacSha256),
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(invalid_key)?;
+    sign_standard_webhook(msg_id, ts_unix, payload, &keys).map_err(|_| invalid_key())
 }
 
 pub(crate) fn to_public_endpoint(ep: &StoredWebhookEndpoint) -> PublicWebhookEndpoint {
