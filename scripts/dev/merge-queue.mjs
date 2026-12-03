@@ -3,7 +3,7 @@
 // Zero-LLM parallel pull request updater, squash-merger, and wave-audit notifier.
 
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -60,6 +60,12 @@ async function runGh(args, ghRepo) {
   return stdout;
 }
 
+function removeFixQueueEntry(stateDir, prNum) {
+  try {
+    unlinkSync(join(stateDir, "ci-fix-queue", `${prNum}.json`));
+  } catch {}
+}
+
 async function processPrEntry(entry, { stateDir, repoRoot, ghRepo }) {
   const prNum = Number(entry.pr);
   const raw = await runGh(
@@ -69,10 +75,13 @@ async function processPrEntry(entry, { stateDir, repoRoot, ghRepo }) {
   const snap = JSON.parse(raw);
   const decision = classifyPrAction(snap);
   if (decision.action === "skip") {
-    if (snap.state !== "OPEN" && entry.watchFile) {
-      const doneDir = join(stateDir, "ci-done");
-      mkdirSync(doneDir, { recursive: true });
-      renameSync(entry.watchFile, join(doneDir, `${prNum}.json`));
+    if (snap.state !== "OPEN") {
+      removeFixQueueEntry(stateDir, prNum);
+      if (entry.watchFile) {
+        const doneDir = join(stateDir, "ci-done");
+        mkdirSync(doneDir, { recursive: true });
+        renameSync(entry.watchFile, join(doneDir, `${prNum}.json`));
+      }
     }
     return { pr: prNum, ...decision };
   }
@@ -118,6 +127,7 @@ async function processPrEntry(entry, { stateDir, repoRoot, ghRepo }) {
       mkdirSync(doneDir, { recursive: true });
       renameSync(entry.watchFile, join(doneDir, `${prNum}.json`));
     }
+    removeFixQueueEntry(stateDir, prNum);
     const mergedLog = join(stateDir, "merged.jsonl");
     mkdirSync(stateDir, { recursive: true });
     writeFileSync(

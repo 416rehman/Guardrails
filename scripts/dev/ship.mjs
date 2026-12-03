@@ -18,9 +18,27 @@ const CONVENTIONAL_SUBJECT_RE =
   /^(feat|fix|chore|docs|refactor|test|ci|build|perf|style)(\([a-z0-9._-]+\))?:\s+\S/;
 const AI_TRAILER_RE = /(?:^|\n)Co-Authored-By\s*:|\bGenerated with\b|\u{1F916}/iu;
 const COMMITTED_SHOT_RE = /^(?:(?:web|desktop)\/screenshots\/|.*\/__screenshots__\/)/i;
-const WORK_BRANCH_RE =
-  /^(?:(feat|fix|chore|docs|refactor)\/([a-z0-9][a-z0-9._-]{1,78})|issue\/([1-9][0-9]*)-([a-z0-9]+(?:-[a-z0-9]+)*))$/;
+const WORK_PREFIXES = new Set(["feat", "fix", "chore", "docs", "refactor"]);
+const SLUG_RE = /^[a-z0-9][a-z0-9._-]{1,78}$/;
+const ISSUE_NUM_RE = /^[1-9][0-9]*$/;
+const ISSUE_WORD_RE = /^[a-z0-9]+$/;
 const ISSUE_LINK_RE = /(?:Closes|Fixes|Resolves|Refs?)\s+#([1-9]\d*)\b/gi;
+
+function isValidWorkBranch(branch) {
+  const text = String(branch ?? "");
+  const slash = text.indexOf("/");
+  if (slash <= 0 || text.indexOf("/", slash + 1) !== -1) return false;
+  const prefix = text.slice(0, slash);
+  const rest = text.slice(slash + 1);
+  if (WORK_PREFIXES.has(prefix)) return SLUG_RE.test(rest);
+  if (prefix === "issue") {
+    const dash = rest.indexOf("-");
+    if (dash <= 0 || !ISSUE_NUM_RE.test(rest.slice(0, dash))) return false;
+    const parts = rest.slice(dash + 1).split("-");
+    return parts.length > 0 && parts.every((part) => ISSUE_WORD_RE.test(part));
+  }
+  return false;
+}
 
 export function resolveShipStateDir(env = process.env) {
   if (env.GRDR_SHIP_STATE_DIR && env.GRDR_SHIP_STATE_DIR.trim()) return resolve(env.GRDR_SHIP_STATE_DIR.trim());
@@ -49,7 +67,7 @@ export function validateShipInputs({
     errors.push(`ship: invalid target branch "${String(branch)}"`);
   } else {
     readFileSync(resolve(repoRoot, ".claude/hooks/branch-rules.json"), "utf8");
-    if (!WORK_BRANCH_RE.test(branch)) {
+    if (!isValidWorkBranch(branch)) {
       errors.push(`ship: branch "${branch}" does not match .claude/hooks/branch-rules.json`);
     }
   }

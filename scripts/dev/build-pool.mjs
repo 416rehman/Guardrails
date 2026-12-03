@@ -3,7 +3,7 @@
 // OS-portable pooled NVMe build runner and fast touched-crate verifier.
 
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -62,27 +62,26 @@ export function acquireSlot(slotsDir, prefix, count) {
   for (;;) {
     for (let i = 0; i < count; i += 1) {
       const lockPath = join(slotsDir, `${prefix}-${i}.lock`);
+      const ownerPath = join(slotsDir, `${prefix}-${i}.owner`);
       for (let tries = 0; tries < 2; tries += 1) {
         try {
           const fd = openSync(lockPath, "wx");
           writeFileSync(fd, `${process.pid}\n${Date.now()}\n`);
           closeSync(fd);
-          return { index: i, lockPath };
+          try {
+            writeFileSync(ownerPath, `${process.pid}\n`, "utf8");
+          } catch {}
+          return { index: i, lockPath, ownerPath };
         } catch (err) {
           if (err?.code !== "EEXIST") throw err;
           let reclaimed = false;
           try {
-            const rfd = openSync(lockPath, "r");
-            let first = "";
-            let ageMs = 0;
+            let ownerPid = -1;
             try {
-              first = readFileSync(rfd, "utf8").split(/\r?\n/)[0].trim();
-              ageMs = Date.now() - fstatSync(rfd).mtimeMs;
-            } finally {
-              closeSync(rfd);
-            }
-            const ownerPid = /^\d+$/.test(first) ? Number.parseInt(first, 10) : -1;
-            if (ageMs > 5000 && !isPidAlive(ownerPid)) {
+              const first = readFileSync(ownerPath, "utf8").split(/\r?\n/)[0].trim();
+              if (/^\d+$/.test(first)) ownerPid = Number.parseInt(first, 10);
+            } catch {}
+            if (Date.now() - statSync(lockPath).mtimeMs > 5000 && !isPidAlive(ownerPid)) {
               unlinkSync(lockPath);
               reclaimed = true;
             }
@@ -99,6 +98,9 @@ export function releaseSlot(lockPath) {
   if (!lockPath) return;
   try {
     unlinkSync(lockPath);
+  } catch {}
+  try {
+    unlinkSync(lockPath.replace(/\.lock$/, ".owner"));
   } catch {}
 }
 
