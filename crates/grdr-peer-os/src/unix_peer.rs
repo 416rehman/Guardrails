@@ -301,7 +301,6 @@ fn read_platform_unix_peer(
             local_peertoken_verified: true,
         },
         chain_started_at_ticks: started_us,
-        pidfd: None,
     })
 }
 
@@ -453,6 +452,5 @@ fn read_platform_unix_peer(
             local_peertoken_verified: false,
         },
         chain_started_at_ticks: None,
-        pidfd: None,
     })
 }

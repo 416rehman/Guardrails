@@ -209,12 +209,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let sock_path = root.join("ingest.sock");
         let resolved = ResolvedEndpoint {
+            service: EndpointServiceKind::SensorIngest,
+            profile: Profile::User,
+            source: grdr_wire::endpoint::AddressSource::Override,
             unix_path: Some(sock_path.clone()),
             pipe_name: None,
         };
-        let bound =
-            bind_platform_endpoint(EndpointServiceKind::SensorIngest, Profile::User, &resolved)
-                .expect("bind initial socket");
+        let bound = bind_platform_endpoint(resolved.service, resolved.profile, &resolved)
+            .expect("bind initial socket");
         let orig_meta = std::fs::symlink_metadata(&sock_path).expect("stat initial");
 
         std::fs::remove_file(&sock_path).expect("remove initial");

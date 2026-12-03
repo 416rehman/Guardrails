@@ -14,7 +14,7 @@ use crate::unix_peer::verify_linux_pidfd_matches_pid;
 pub struct UnixPeerHold {
     pub claims: UnixPeerClaims,
     pub(crate) chain_started_at_ticks: Option<u64>,
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     pub(crate) pidfd: Option<std::os::fd::OwnedFd>,
 }
 
