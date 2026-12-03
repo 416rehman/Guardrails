@@ -4,15 +4,22 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 pub mod a2a;
+pub mod a2a_grpc;
 pub mod bedrock_stream;
 pub mod compression;
+pub mod decoy_registry;
+pub mod decoy_scan;
+pub mod egress_controls;
 pub mod error;
 mod inflate;
 pub mod jws;
+mod out_buf;
 pub mod providers;
 pub mod realtime;
 pub mod schema;
+pub mod sigv4;
 pub mod stream;
+pub mod stream_rules;
 pub mod strict_json;
 
 pub use error::ProtoError;

@@ -1,0 +1,3601 @@
+{
+  "openapi": "3.1.0",
+  "jsonSchemaDialect": "https://spec.openapis.org/oas/3.1/dialect/base",
+  "info": {
+    "title": "Guardrails ADR Control Plane API",
+    "version": "0.1.0",
+    "description": "Versioned REST /v1 and Connect gateway for Guardrails.",
+    "contact": {
+      "name": "Guardrails ADR",
+      "url": "https://guardrailshq.com"
+    },
+    "license": {
+      "name": "Apache-2.0"
+    },
+    "x-brand-namespace": "grdr"
+  },
+  "servers": [
+    {
+      "url": "/v1",
+      "description": "Control plane v1 REST base"
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/openapi.json": {
+      "get": {
+        "summary": "OpenAPI 3.1 specification document",
+        "operationId": "get_openapi",
+        "x-grdr-plane": "public",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "Service health status",
+        "operationId": "get_health",
+        "x-grdr-plane": "public",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/overview": {
+      "get": {
+        "summary": "Control plane overview metrics",
+        "operationId": "get_overview",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/step-up:challenge": {
+      "post": {
+        "summary": "Issue the calling principal a single-use step-up challenge to sign with its approval key",
+        "operationId": "issue_step_up_challenge",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/guard": {
+      "post": {
+        "summary": "Gateway Guardrail decision evaluation",
+        "operationId": "guard",
+        "x-grdr-agent-runtime": true,
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/ingest": {
+      "post": {
+        "summary": "Ingest SDK or device attempt telemetry",
+        "operationId": "ingest",
+        "x-grdr-agent-runtime": true,
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/devices": {
+      "get": {
+        "summary": "List devices with cursor pagination and AIP-160 filters",
+        "operationId": "list_devices",
+        "parameters": [
+          {
+            "name": "page_size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 50
+            }
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order_by",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-grdr-items-field": "devices",
+        "x-grdr-paginated": true,
+        "x-grdr-terraform": [
+          {
+            "data_source": "grdr_devices"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/agents": {
+      "get": {
+        "summary": "List discovered agents",
+        "operationId": "list_agents",
+        "parameters": [
+          {
+            "name": "page_size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 50
+            }
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order_by",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-grdr-items-field": "items",
+        "x-grdr-paginated": true,
+        "x-grdr-terraform": [
+          {
+            "data_source": "grdr_agents"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/mcp-servers": {
+      "get": {
+        "summary": "List discovered MCP servers",
+        "operationId": "list_mcp_servers",
+        "parameters": [
+          {
+            "name": "page_size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 50
+            }
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order_by",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-grdr-items-field": "items",
+        "x-grdr-paginated": true,
+        "x-grdr-terraform": [
+          {
+            "data_source": "grdr_mcp_servers"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/artifacts": {
+      "get": {
+        "summary": "List discovered skills and plugin artifacts",
+        "operationId": "list_artifacts",
+        "parameters": [
+          {
+            "name": "page_size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 50
+            }
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order_by",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-grdr-items-field": "artifacts",
+        "x-grdr-paginated": true,
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/sessions": {
+      "get": {
+        "summary": "List sessions",
+        "operationId": "list_sessions",
+        "parameters": [
+          {
+            "name": "page_size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 50
+            }
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order_by",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-grdr-items-field": "sessions",
+        "x-grdr-paginated": true,
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/sessions/{id}": {
+      "get": {
+        "summary": "Get single session timeline and receipts",
+        "operationId": "get_session",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/findings": {
+      "get": {
+        "summary": "List findings",
+        "operationId": "list_findings",
+        "parameters": [
+          {
+            "name": "page_size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 50
+            }
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order_by",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-grdr-items-field": "findings",
+        "x-grdr-paginated": true,
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/findings/{id}": {
+      "patch": {
+        "summary": "Update finding lifecycle",
+        "operationId": "update_finding",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/incidents": {
+      "get": {
+        "summary": "List correlated incidents",
+        "operationId": "list_incidents",
+        "parameters": [
+          {
+            "name": "page_size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 50
+            }
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order_by",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-grdr-items-field": "incidents",
+        "x-grdr-paginated": true,
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/approvals": {
+      "get": {
+        "summary": "List pending and decided approval requests",
+        "operationId": "list_approvals",
+        "parameters": [
+          {
+            "name": "page_size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 50
+            }
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order_by",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-grdr-items-field": "approvals",
+        "x-grdr-paginated": true,
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/approvals/{id}:decide": {
+      "post": {
+        "summary": "Approve or deny an approval request",
+        "operationId": "decide_approval",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/kill-switch": {
+      "get": {
+        "summary": "Get kill switch state",
+        "operationId": "get_kill_switch",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      },
+      "put": {
+        "summary": "Update kill switch state",
+        "operationId": "put_kill_switch",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/audit-events": {
+      "get": {
+        "summary": "List tamper-evident audit events",
+        "operationId": "list_audit_events",
+        "parameters": [
+          {
+            "name": "page_size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 50
+            }
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order_by",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-grdr-items-field": "entries",
+        "x-grdr-paginated": true,
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/users": {
+      "get": {
+        "summary": "List tenant users",
+        "operationId": "list_users",
+        "parameters": [
+          {
+            "name": "page_size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 50
+            }
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order_by",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-grdr-items-field": "users",
+        "x-grdr-paginated": true,
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/packs": {
+      "get": {
+        "summary": "List policy packs",
+        "operationId": "list_packs",
+        "x-grdr-items-field": "packs",
+        "x-grdr-terraform": [
+          {
+            "data_source": "grdr_policy_packs"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/browser-policies": {
+      "get": {
+        "summary": "List Browser AI policies",
+        "operationId": "list_browser_policies",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/browser-policies/{id}": {
+      "put": {
+        "summary": "Update Browser AI policy",
+        "operationId": "update_browser_policy",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/rules": {
+      "post": {
+        "summary": "Create a policy rule (GitOps-lock aware)",
+        "operationId": "create_rule",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/rules/{id}": {
+      "patch": {
+        "summary": "Update a policy rule",
+        "operationId": "update_rule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete a policy rule",
+        "operationId": "delete_rule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/rules/{id}:mode": {
+      "post": {
+        "summary": "Update policy rule mode",
+        "operationId": "set_rule_mode",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/rules/{id}:replay": {
+      "post": {
+        "summary": "Replay rule against historical telemetry",
+        "operationId": "replay_rule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/policy-changes": {
+      "get": {
+        "summary": "List GitOps policy changes",
+        "operationId": "list_policy_changes",
+        "x-grdr-items-field": "changes",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create candidate PolicyChange",
+        "operationId": "create_policy_change",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "x-grdr-terraform": [
+          {
+            "resource": "grdr_policy_change",
+            "role": "create",
+            "id_field": "change.id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/policy-changes/{id}": {
+      "get": {
+        "summary": "Get PolicyChange details and diff",
+        "operationId": "get_policy_change",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-grdr-terraform": [
+          {
+            "resource": "grdr_policy_change",
+            "role": "read"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/policy-changes/{id}:check": {
+      "post": {
+        "summary": "Check Cedar policy compilation and semantic diff",
+        "operationId": "check_policy_change",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/policy-changes/{id}:simulate": {
+      "post": {
+        "summary": "Run 4-bucket historical replay simulation",
+        "operationId": "simulate_policy_change",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/policy-changes/{id}:apply": {
+      "post": {
+        "summary": "Apply PolicyChange or transition to awaiting approval",
+        "operationId": "apply_policy_change",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/policy-changes/{id}:approve": {
+      "post": {
+        "summary": "Human approval of PolicyChange",
+        "operationId": "approve_policy_change",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/policy-changes/{id}:deny": {
+      "post": {
+        "summary": "Deny a PolicyChange",
+        "operationId": "deny_policy_change",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/policy-changes/{id}:cancel": {
+      "post": {
+        "summary": "Cancel or halt a PolicyChange",
+        "operationId": "cancel_policy_change",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/policy-changes/{id}:resume": {
+      "post": {
+        "summary": "Resume a halted PolicyChange",
+        "operationId": "resume_policy_change",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/gitops-binding": {
+      "get": {
+        "summary": "Get active GitOps repository binding and drift state",
+        "operationId": "get_gitops_binding",
+        "x-grdr-terraform": [
+          {
+            "data_source": "grdr_gitops_binding"
+          },
+          {
+            "resource": "grdr_gitops_binding",
+            "role": "read"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      },
+      "put": {
+        "summary": "Bind tenant policy writes to Git or Terraform",
+        "operationId": "upsert_gitops_binding",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "x-grdr-plane": "operator",
+        "x-grdr-terraform": [
+          {
+            "resource": "grdr_gitops_binding",
+            "role": "create",
+            "id_field": "binding.repoUrl"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/gitops-binding:edit-anyway": {
+      "post": {
+        "summary": "Request a policy edit that bypasses the GitOps lock; two operators must prove it",
+        "operationId": "request_edit_anyway",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "x-grdr-plane": "operator",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/gitops-binding:reconcile": {
+      "post": {
+        "summary": "Reconcile GitOps bundle commit hash",
+        "operationId": "reconcile_gitops_binding",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "x-grdr-plane": "operator",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/gitops-bundle": {
+      "get": {
+        "summary": "Export the signed policy bundle for Git or Terraform",
+        "operationId": "get_gitops_bundle",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/webhook-endpoints": {
+      "get": {
+        "summary": "List webhook endpoints",
+        "operationId": "list_webhook_endpoints",
+        "x-grdr-items-field": "endpoints",
+        "x-grdr-terraform": [
+          {
+            "data_source": "grdr_webhook_endpoints"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create webhook endpoint",
+        "operationId": "create_webhook_endpoint",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "x-grdr-terraform": [
+          {
+            "resource": "grdr_webhook_endpoint",
+            "role": "create",
+            "id_field": "endpoint.id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/webhook-endpoints/{id}": {
+      "get": {
+        "summary": "Get webhook endpoint details",
+        "operationId": "get_webhook_endpoint",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-grdr-terraform": [
+          {
+            "resource": "grdr_webhook_endpoint",
+            "role": "read"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      },
+      "patch": {
+        "summary": "Update webhook endpoint URL or topics in place",
+        "operationId": "update_webhook_endpoint",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "x-grdr-terraform": [
+          {
+            "resource": "grdr_webhook_endpoint",
+            "role": "update"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete webhook endpoint",
+        "operationId": "delete_webhook_endpoint",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "x-grdr-terraform": [
+          {
+            "resource": "grdr_webhook_endpoint",
+            "role": "delete"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/webhook-endpoints/{id}:send-test": {
+      "post": {
+        "summary": "Send signed Standard Webhooks test delivery",
+        "operationId": "send_test_webhook",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/webhook-endpoints/{id}:rotate-key": {
+      "post": {
+        "summary": "Rotate webhook signing key with dual-key grace period",
+        "operationId": "rotate_webhook_key",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/change-feed": {
+      "get": {
+        "summary": "Poll signed export change feed",
+        "operationId": "list_change_feed",
+        "x-grdr-items-field": "events",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/operations/{id}": {
+      "get": {
+        "summary": "Get async operation job status",
+        "operationId": "get_operation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/operations/{id}:cancel": {
+      "post": {
+        "summary": "Cancel an async operation",
+        "operationId": "cancel_operation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/integrations": {
+      "get": {
+        "summary": "List integrations",
+        "operationId": "list_integrations",
+        "x-grdr-items-field": "integrations",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/deployment-keys": {
+      "get": {
+        "summary": "List deployment keys without their secrets",
+        "operationId": "list_deployment_keys",
+        "x-grdr-terraform": [
+          {
+            "data_source": "grdr_deployment_keys"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create deployment key",
+        "operationId": "create_deployment_key",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "x-grdr-terraform": [
+          {
+            "resource": "grdr_deployment_key",
+            "role": "create",
+            "id_field": "key.id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/deployment-keys/{id}": {
+      "get": {
+        "summary": "Get one deployment key without its secret",
+        "operationId": "get_deployment_key",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-grdr-terraform": [
+          {
+            "resource": "grdr_deployment_key",
+            "role": "read"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Revoke deployment key",
+        "operationId": "delete_deployment_key",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "x-grdr-terraform": [
+          {
+            "resource": "grdr_deployment_key",
+            "role": "delete"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/gitops-binding:change": {
+      "post": {
+        "summary": "Request replacing or removing the GitOps lock; two operators must prove it",
+        "operationId": "request_binding_change",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "x-grdr-plane": "operator",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/gitops-operations/{id}:challenge": {
+      "post": {
+        "summary": "Issue the calling operator a one-time challenge for a GitOps operation",
+        "operationId": "challenge_gitops_operation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "x-grdr-plane": "operator",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/gitops-operations/{id}:attest": {
+      "post": {
+        "summary": "Submit an operator's signed proof for a GitOps operation",
+        "operationId": "attest_gitops_operation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "x-grdr-plane": "operator",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    }
+  },
+  "x-grdr-connect-methods": [
+    {
+      "service": "grdr.api.overview.v1alpha1.OverviewService",
+      "method": "GetHealth",
+      "connectPath": "/grdr.api.overview.v1alpha1.OverviewService/GetHealth",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": true
+    },
+    {
+      "service": "grdr.api.overview.v1alpha1.OverviewService",
+      "method": "GetOverview",
+      "connectPath": "/grdr.api.overview.v1alpha1.OverviewService/GetOverview",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": true
+    },
+    {
+      "service": "grdr.api.overview.v1alpha1.OverviewService",
+      "method": "ListKeys",
+      "connectPath": "/grdr.api.overview.v1alpha1.OverviewService/ListKeys",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.overview.v1alpha1.OverviewService",
+      "method": "ExportOcsf",
+      "connectPath": "/grdr.api.overview.v1alpha1.OverviewService/ExportOcsf",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.overview.v1alpha1.OverviewService",
+      "method": "ExportAuditJsonl",
+      "connectPath": "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.overview.v1alpha1.OverviewService",
+      "method": "IssueLiveTicket",
+      "connectPath": "/grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.verdict.v1alpha1.VerdictService",
+      "method": "Evaluate",
+      "connectPath": "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.verdict.v1alpha1.VerdictService",
+      "method": "EvaluateBrowser",
+      "connectPath": "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.verdict.v1alpha1.VerdictService",
+      "method": "IngestBatch",
+      "connectPath": "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "ListPacks",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/ListPacks",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "CreateRule",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/CreateRule",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "UpdateRule",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/UpdateRule",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "DeleteRule",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/DeleteRule",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "UpdateRuleMode",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/UpdateRuleMode",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "ReplayRule",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/ReplayRule",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "ListBrowserPolicies",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/ListBrowserPolicies",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "UpdateBrowserPolicy",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/UpdateBrowserPolicy",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "ListDevices",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": true
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "DeviceCheckin",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "ListAgents",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/ListAgents",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": true
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "ListMcpServers",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/ListMcpServers",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": true
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "ListArtifacts",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/ListArtifacts",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": true
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "GetConnectConfig",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/GetConnectConfig",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "CreateDeploymentKey",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/CreateDeploymentKey",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "RevokeDeploymentKey",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDeploymentKey",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "RenderMdmConfig",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/RenderMdmConfig",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "ListIntegrations",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/ListIntegrations",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": true
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "CheckIntegrationReadiness",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.SessionService",
+      "method": "ListSessions",
+      "connectPath": "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": true
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.SessionService",
+      "method": "GetSession",
+      "connectPath": "/grdr.api.activity.v1alpha1.SessionService/GetSession",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": true
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.SessionService",
+      "method": "GetQuerySchema",
+      "connectPath": "/grdr.api.activity.v1alpha1.SessionService/GetQuerySchema",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.SessionService",
+      "method": "GetQueryEntities",
+      "connectPath": "/grdr.api.activity.v1alpha1.SessionService/GetQueryEntities",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.SessionService",
+      "method": "GetQueryUserIntent",
+      "connectPath": "/grdr.api.activity.v1alpha1.SessionService/GetQueryUserIntent",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.SessionService",
+      "method": "SampleQuery",
+      "connectPath": "/grdr.api.activity.v1alpha1.SessionService/SampleQuery",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.UserService",
+      "method": "ListUsers",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.UserService/ListUsers",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": true
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.UserService",
+      "method": "GetUser",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.UserService/GetUser",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.UserService",
+      "method": "GetPrivacyConfig",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.UserService/GetPrivacyConfig",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.UserService",
+      "method": "UpdatePrivacyConfig",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.UserService/UpdatePrivacyConfig",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.response.v1alpha1.ResponseService",
+      "method": "ListApprovals",
+      "connectPath": "/grdr.api.response.v1alpha1.ResponseService/ListApprovals",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.response.v1alpha1.ResponseService",
+      "method": "DecideApproval",
+      "connectPath": "/grdr.api.response.v1alpha1.ResponseService/DecideApproval",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.response.v1alpha1.ResponseService",
+      "method": "ListFindings",
+      "connectPath": "/grdr.api.response.v1alpha1.ResponseService/ListFindings",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": true
+    },
+    {
+      "service": "grdr.api.response.v1alpha1.ResponseService",
+      "method": "UpdateFinding",
+      "connectPath": "/grdr.api.response.v1alpha1.ResponseService/UpdateFinding",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.response.v1alpha1.ResponseService",
+      "method": "ListIncidents",
+      "connectPath": "/grdr.api.response.v1alpha1.ResponseService/ListIncidents",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": true
+    },
+    {
+      "service": "grdr.api.response.v1alpha1.ResponseService",
+      "method": "GetKillSwitch",
+      "connectPath": "/grdr.api.response.v1alpha1.ResponseService/GetKillSwitch",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.response.v1alpha1.ResponseService",
+      "method": "SetKillSwitch",
+      "connectPath": "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.response.v1alpha1.ResponseService",
+      "method": "ListAuditEvents",
+      "connectPath": "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
+      "method": "ExplainReceipt",
+      "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/ExplainReceipt",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
+      "method": "ListReviewQueue",
+      "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/ListReviewQueue",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
+      "method": "DecideReviewCluster",
+      "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/DecideReviewCluster",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
+      "method": "GetComplianceWorkspace",
+      "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
+      "method": "UpdateCompliancePolicy",
+      "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/UpdateCompliancePolicy",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
+      "method": "CreateLegalHold",
+      "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/CreateLegalHold",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
+      "method": "ApproveLegalHold",
+      "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveLegalHold",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
+      "method": "ExportComplianceArtifact",
+      "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/ExportComplianceArtifact",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
+      "method": "PushGrcEvidence",
+      "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/PushGrcEvidence",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
+      "method": "RequestReidentification",
+      "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/RequestReidentification",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
+      "method": "ApproveReidentification",
+      "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveReidentification",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
+      "method": "CompleteFirstRun",
+      "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/CompleteFirstRun",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
+      "method": "GetProviderWorkspace",
+      "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/GetProviderWorkspace",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
+      "method": "SwitchProviderOrg",
+      "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.surfaces.v1alpha1.SurfaceService",
+      "method": "AdvanceProviderRing",
+      "connectPath": "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    }
+  ],
+  "x-grdr-descriptor-files": 39,
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    },
+    "schemas": {
+      "PageInfo": {
+        "type": "object",
+        "properties": {
+          "nextPageToken": {
+            "type": "string"
+          },
+          "prevPageToken": {
+            "type": "string"
+          },
+          "totalSizeEstimate": {
+            "type": "integer"
+          },
+          "hasMore": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ApiError": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "details": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "PolicyChange": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "DRAFT",
+              "CHECKED",
+              "FAILED",
+              "AWAITING_APPROVAL",
+              "ROLLING_OUT",
+              "HALTED",
+              "APPLIED",
+              "DENIED",
+              "SUPERSEDED"
+            ]
+          }
+        }
+      },
+      "WebhookEndpoint": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "signingAlgorithm": {
+            "type": "string",
+            "enum": [
+              "ed25519",
+              "hmac_sha256"
+            ]
+          }
+        }
+      }
+    },
+    "responses": {
+      "ErrorResponse": {
+        "description": "Structured Connect / RFC 9457 error payload",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -3,6 +3,7 @@ name = "grdr-core"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
+readme = "README.md"
 
 [package.metadata.grdr]
 layer = 1
@@ -29,6 +30,7 @@ url = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+grdr-model = { workspace = true, features = ["testkit"] }
 serde_json = { workspace = true }
 
 [lints]

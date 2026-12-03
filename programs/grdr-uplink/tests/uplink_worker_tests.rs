@@ -8,8 +8,8 @@ use std::process::{Child, Command, Stdio};
 use grdr_crypto::{SigningKeypair, sha256_hex};
 use grdr_ipc_os::proto_io::{DuplexPipe, ProtoIpcStream};
 use grdr_model::{
-    ArtifactEntry, ArtifactKind, ArtifactRiskFlag, ArtifactScope, DeviceCheckinRequest,
-    InstallProfile,
+    ActionClass, ArtifactEntry, ArtifactKind, ArtifactRiskFlag, ArtifactScope, ControlPoint,
+    DecisionReceipt, DeviceCheckinRequest, InstallProfile, Verdict,
 };
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_uplink::allowlist::AllowEntry;
@@ -19,7 +19,8 @@ use grdr_uplink::auth::{
 };
 use grdr_uplink::dialer::NetworkMode;
 use grdr_uplink::lanes::Lane;
-use grdr_uplink::worker::{UplinkWorkerConfig, UplinkWorkerState, verify_checkin_response_pinned};
+use grdr_uplink::worker::{UplinkWorkerConfig, UplinkWorkerState};
+use grdr_wire::checkin_reply::verify_checkin_reply;
 use grdr_wire::frame::{IPC_WIRE_VERSION, WireFrame, WirePayload};
 use grdr_wire::generate_nonce;
 use grdr_wire::messages::{
@@ -27,6 +28,52 @@ use grdr_wire::messages::{
     UplinkCommandFrame,
 };
 use grdr_wire::peer_auth::{ClientIdentityPolicy, OsPeerClaims, Profile, open};
+use jiff::Timestamp;
+
+fn sample_receipt_payload(receipt_id: &str, device_id: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+    let r = DecisionReceipt {
+        receipt_id: receipt_id.to_string(),
+        attempt_id: format!("att-{receipt_id}"),
+        session_id: "sess-1".to_string(),
+        device_id: device_id.to_string(),
+        agent_name: "claude".to_string(),
+        action_class: ActionClass::Exec,
+        control_point: ControlPoint::Hook,
+        target: "echo test".to_string(),
+        verdict: Verdict::Allow,
+        would_be: None,
+        rule_id: None,
+        pack_id: None,
+        mode_applied: None,
+        grant_id: None,
+        reason: "ok".to_string(),
+        next_step: String::new(),
+        receipt_digest: sha256_hex(receipt_id.as_bytes()),
+        decided_at: Timestamp::UNIX_EPOCH,
+        key_id: None,
+        signature: None,
+        signature_verified: None,
+    };
+    Ok(serde_json::to_vec(&r)?)
+}
+
+fn flush_directive_bytes(
+    seq: u64,
+    entry_hash_hex: &str,
+    payload: Vec<u8>,
+    server_url: Option<&str>,
+    verified_ack: Option<serde_json::Value>,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    Ok(serde_json::to_vec(&serde_json::json!({
+        "records": [{
+            "seq": seq,
+            "entry_hash_hex": entry_hash_hex,
+            "payload": payload,
+        }],
+        "server_url": server_url,
+        "verified_ack": verified_ack,
+    }))?)
+}
 
 struct ChildGuard(Child);
 
@@ -113,13 +160,39 @@ fn run_uplink_worker_test() -> Result<(), Box<dyn Error>> {
 
     chan.send_frame(WireFrame::with_payload(
         1,
+        10,
+        WirePayload::UplinkCommand(UplinkCommandFrame {
+            command_id: "it-config-auth".to_string(),
+            action: "configure_auth".to_string(),
+            lane: "decision".to_string(),
+            seq_hint: 0,
+            payload: br#"{"enroll_token":"enr-it-1","bearer_token":"br-it-1"}"#.to_vec(),
+        }),
+    ))?;
+    let auth_reply = chan.recv_frame()?;
+    if !matches!(
+        auth_reply.payload,
+        Some(WirePayload::UplinkEvent(ref ev)) if ev.ack_lane == "auth-configured" && ev.degraded_reason.is_empty()
+    ) {
+        return Err(format!("configure_auth over IPC failed: {auth_reply:?}").into());
+    }
+
+    let wal_hash = sha256_hex(b"audit-record");
+    chan.send_frame(WireFrame::with_payload(
+        1,
         2,
         WirePayload::UplinkCommand(UplinkCommandFrame {
             command_id: "it-flush-offline".to_string(),
             action: "flush_spool".to_string(),
             lane: "decision".to_string(),
             seq_hint: 42,
-            payload: b"audit-record".to_vec(),
+            payload: flush_directive_bytes(
+                42,
+                &wal_hash,
+                sample_receipt_payload("rcp-42", "dev-it")?,
+                None,
+                None,
+            )?,
         }),
     ))?;
     let ev_reply = chan.recv_frame()?;
@@ -131,6 +204,28 @@ fn run_uplink_worker_test() -> Result<(), Box<dyn Error>> {
             && !ev.degraded_reason.contains("offline-queued")
     {
         return Err(format!("offline flush must NOT advance durable_through: {ev:?}").into());
+    }
+
+    // Raw non-JSON flush_spool directive must fail with GRDR-UPLINK-0001 instead of wrapping raw bytes.
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        3,
+        WirePayload::UplinkCommand(UplinkCommandFrame {
+            command_id: "it-flush-malformed".to_string(),
+            action: "flush_spool".to_string(),
+            lane: "decision".to_string(),
+            seq_hint: 43,
+            payload: b"not-json-directive".to_vec(),
+        }),
+    ))?;
+    let mal_reply = chan.recv_frame()?;
+    let Some(WirePayload::UplinkEvent(mal_ev)) = mal_reply.payload else {
+        return Err("expected UplinkEvent reply for malformed directive".into());
+    };
+    if !mal_ev.degraded_reason.contains("GRDR-UPLINK-0001") {
+        return Err(
+            format!("malformed flush_spool must reject with GRDR-UPLINK-0001: {mal_ev:?}").into(),
+        );
     }
 
     // Exercise >64 frames with explicit CreditGrant replenishment.
@@ -185,10 +280,12 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
         stage_dir.clone(),
         UplinkWorkerConfig {
             device_id: "dev-real-01".to_string(),
+            server_url: None,
             network_mode: NetworkMode::Isolated {
                 allow_list: vec![AllowEntry::parse("cell.fleet.example")?],
             },
             pinned_anchor: Some(anchor),
+            ..UplinkWorkerConfig::default()
         },
         &clock,
     )?;
@@ -200,7 +297,7 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
             action: "flush_spool".to_string(),
             lane: "bogus".to_string(),
             seq_hint: 1,
-            payload: b"x".to_vec(),
+            payload: flush_directive_bytes(1, &sha256_hex(b"x"), b"x".to_vec(), None, None)?,
         },
         &clock,
     );
@@ -209,13 +306,14 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
     }
 
     // Unacked flush keeps record buffered with durable_through == 0.
+    let unacked_hash = sha256_hex(b"spine-ev-1");
     let unacked = st.handle_command(
         &UplinkCommandFrame {
             command_id: "offline-1".to_string(),
             action: "flush_spool".to_string(),
             lane: "spine".to_string(),
-            seq_hint: 9,
-            payload: b"spine-ev-1".to_vec(),
+            seq_hint: 8,
+            payload: flush_directive_bytes(8, &unacked_hash, b"spine-ev-1".to_vec(), None, None)?,
         },
         &clock,
     );
@@ -223,7 +321,7 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
         return Err("offline flush must stay buffered and keep durable_through=0".into());
     }
 
-    // Signed verified ack advances Spine watermark and prunes Spine without touching Decision.
+    // Signed verified ack advances Spine watermark and returns exact WAL entry_hash_hex.
     let now_s = clock.now_wall()?.as_second();
     let t_cert = TransportKeyCertificate::issue(
         &device_kp,
@@ -259,9 +357,13 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
         body,
         now_s,
     )?;
-    let signed_payload = serde_json::to_vec(&serde_json::json!({
-        "records": [b"spine-ev-2".to_vec()],
-        "verified_ack": {
+    let spine_9_hash = sha256_hex(b"spine-ev-9");
+    let signed_payload = flush_directive_bytes(
+        9,
+        &spine_9_hash,
+        b"spine-ev-9".to_vec(),
+        None,
+        Some(serde_json::json!({
             "request_headers": req_headers,
             "content_digest": cd,
             "signature_input": sig_in,
@@ -269,23 +371,26 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
             "response_cert": r_cert,
             "server_time_unix_s": now_s,
             "response_body": body.to_vec()
-        }
-    }))?;
+        })),
+    )?;
     let acked = st.handle_command(
         &UplinkCommandFrame {
             command_id: "signed-flush".to_string(),
             action: "flush_spool".to_string(),
             lane: "spine".to_string(),
-            seq_hint: 10,
+            seq_hint: 9,
             payload: signed_payload.clone(),
         },
         &clock,
     );
     if !acked.degraded_reason.is_empty()
         || acked.durable_through_seq != 9
+        || acked.durable_through_hash != spine_9_hash
         || st.durable_through_for(Lane::Decision) != 0
     {
-        return Err(format!("verified spine ack failed isolation check: {acked:?}").into());
+        return Err(
+            format!("verified spine ack failed WAL hash/isolation check: {acked:?}").into(),
+        );
     }
 
     // Replay of identical signed request_sig_digest_b64 must fail closed.
@@ -310,7 +415,13 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
             action: "flush_spool".to_string(),
             lane: "spine".to_string(),
             seq_hint: 10,
-            payload: b"spine-ev-10".to_vec(),
+            payload: flush_directive_bytes(
+                10,
+                &sha256_hex(b"spine-ev-10"),
+                b"spine-ev-10".to_vec(),
+                None,
+                None,
+            )?,
         },
         &clock,
     );
@@ -339,9 +450,12 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
         epoch_body,
         now_s,
     )?;
-    let epoch_payload = serde_json::to_vec(&serde_json::json!({
-        "records": [b"spine-ev-11".to_vec()],
-        "verified_ack": {
+    let epoch_payload = flush_directive_bytes(
+        11,
+        &sha256_hex(b"spine-ev-11"),
+        b"spine-ev-11".to_vec(),
+        None,
+        Some(serde_json::json!({
             "request_headers": epoch_req_hdr,
             "content_digest": ecd,
             "signature_input": esig_in,
@@ -349,8 +463,8 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
             "response_cert": r_cert,
             "server_time_unix_s": now_s,
             "response_body": epoch_body.to_vec()
-        }
-    }))?;
+        })),
+    )?;
     let epoch_ev = st.handle_command(
         &UplinkCommandFrame {
             command_id: "epoch-flip".to_string(),
@@ -385,9 +499,12 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
         bad_body,
         now_s,
     )?;
-    let mismatched_payload = serde_json::to_vec(&serde_json::json!({
-        "records": [b"spine-ev-3".to_vec()],
-        "verified_ack": {
+    let mismatched_payload = flush_directive_bytes(
+        12,
+        &sha256_hex(b"spine-ev-3"),
+        b"spine-ev-3".to_vec(),
+        None,
+        Some(serde_json::json!({
             "request_headers": bad_req_hdr,
             "content_digest": bcd,
             "signature_input": bsig_in,
@@ -395,8 +512,8 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
             "response_cert": r_cert,
             "server_time_unix_s": now_s,
             "response_body": bad_body.to_vec()
-        }
-    }))?;
+        })),
+    )?;
     let mismatch_ev = st.handle_command(
         &UplinkCommandFrame {
             command_id: "signed-flush-mismatch".to_string(),
@@ -444,6 +561,7 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
         user_id: None,
         user_display: None,
         device_public_key: None,
+        last_refusal: None,
     };
     let wrap_checkin_directive = |req: &DeviceCheckinRequest,
                                   hdr: &serde_json::Value,
@@ -709,16 +827,166 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
         return Err("oversized stage_artifact seq_hint must fail closed".into());
     }
 
-    if verify_checkin_response_pinned(&[], b"{}", "sig").is_ok() {
+    if verify_checkin_reply(&[], b"{}", "sig", &r_cert).is_ok() {
         return Err("empty pinned keys must fail".into());
     }
-    let dup_key = grdr_model::TrustedKeyInfo {
-        key_id: "k-dup".to_string(),
-        public_key_b64: fleet_kp.public_key_b64(),
-    };
-    if verify_checkin_response_pinned(&[dup_key.clone(), dup_key], b"{}", "sig").is_ok() {
+    let dup_key = grdr_model::TrustedKeyInfo::new(
+        "k-dup",
+        fleet_kp.public_key_b64(),
+        &[grdr_model::KeyPurpose::CheckinReply],
+    );
+    if verify_checkin_reply(&[dup_key.clone(), dup_key], b"{}", "sig", &r_cert).is_ok() {
         return Err("duplicate key_id in pinned keys must fail closed".into());
     }
+    let _ = std::fs::remove_dir_all(&stage_dir);
+    Ok(())
+}
+
+#[test]
+fn uplink_accepts_daemon_checkin_request_schema_and_invokes_live_dialer() {
+    let res = run_daemon_schema_and_live_dialer_test();
+    assert!(res.is_ok(), "{res:?}");
+}
+
+fn run_daemon_schema_and_live_dialer_test() -> Result<(), Box<dyn Error>> {
+    let clock = SystemClock::new();
+    let stage_dir = std::env::temp_dir().join(format!(
+        "grdr-uplink-live-dial-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&stage_dir);
+
+    let fleet_kp = SigningKeypair::generate()?;
+    let mut keys = BTreeMap::new();
+    keys.insert(
+        fleet_kp.key_id().to_string(),
+        fleet_kp.public_key_b64().to_string(),
+    );
+    let anchor = FleetTrustAnchor {
+        deployment_id: "dep-live-1".to_string(),
+        fleet_public_keys: keys,
+    };
+
+    // Spin up a bounded loopback listener that immediately accepts and closes TCP without TLS,
+    // forcing `Dialer` + `reqwest::Client` to execute an actual outbound HTTPS dial in `Isolated` mode.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let server_thread = std::thread::spawn(move || {
+        for _ in 0..2 {
+            if let Ok((stream, _)) = listener.accept() {
+                drop(stream);
+            }
+        }
+    });
+    let live_url = format!("https://127.0.0.1:{port}");
+
+    let mut st = UplinkWorkerState::with_config(
+        stage_dir.clone(),
+        UplinkWorkerConfig {
+            device_id: "dev-live-1".to_string(),
+            server_url: Some(live_url.clone()),
+            network_mode: NetworkMode::Isolated {
+                allow_list: vec![AllowEntry::parse("127.0.0.1/32")?],
+            },
+            pinned_anchor: Some(anchor.clone()),
+            ..UplinkWorkerConfig::default()
+        },
+        &clock,
+    )?;
+
+    let raw_checkin = serde_json::to_vec(&DeviceCheckinRequest {
+        device_id: Some("dev-live-1".to_string()),
+        hostname: "host-workstation".to_string(),
+        os: "linux".to_string(),
+        arch: "x86_64".to_string(),
+        install_profile: InstallProfile::User,
+        daemon_version: "0.1.0".to_string(),
+        hook_effective: true,
+        agents: Vec::new(),
+        mcp_servers: Vec::new(),
+        artifacts: Vec::new(),
+        user_id: None,
+        user_display: None,
+        device_public_key: None,
+        last_refusal: None,
+    })?;
+
+    let ev = st.handle_command(
+        &UplinkCommandFrame {
+            command_id: "live-ci-1".to_string(),
+            action: "check_in".to_string(),
+            lane: "decision".to_string(),
+            seq_hint: 0,
+            payload: raw_checkin.clone(),
+        },
+        &clock,
+    );
+    if ev
+        .degraded_reason
+        .contains("invalid check_in directive payload")
+    {
+        return Err(format!("schema mismatch regression: {ev:?}").into());
+    }
+    if !ev.degraded_reason.contains("GRDR-UPLINK-0013") {
+        return Err(format!(
+            "expected live reqwest TLS/HTTP execution error against closed TCP listener, got: {ev:?}"
+        )
+        .into());
+    }
+
+    // Flush spool via live Dialer path must also invoke HTTPS transport and preserve queued items on failure.
+    let flush_dir = flush_directive_bytes(
+        1,
+        &sha256_hex(b"rec-1"),
+        sample_receipt_payload("rcp-live-1", "dev-live-1")?,
+        Some(&live_url),
+        None,
+    )?;
+    let fev = st.handle_command(
+        &UplinkCommandFrame {
+            command_id: "live-flush-1".to_string(),
+            action: "flush_spool".to_string(),
+            lane: "decision".to_string(),
+            seq_hint: 1,
+            payload: flush_dir,
+        },
+        &clock,
+    );
+    if !fev.degraded_reason.contains("GRDR-UPLINK-0013") || st.queued_total() == 0 {
+        return Err(format!(
+            "expected live flush_spool transport failure preserving queue, got: {fev:?}, queued={}",
+            st.queued_total()
+        )
+        .into());
+    }
+
+    // SSRF guard in Standard mode must still block raw DeviceCheckinRequest targeting 127.0.0.1.
+    let mut std_worker = UplinkWorkerState::with_config(
+        stage_dir.join("std"),
+        UplinkWorkerConfig {
+            device_id: "dev-live-1".to_string(),
+            server_url: Some(format!("https://127.0.0.1:{port}")),
+            network_mode: NetworkMode::Standard,
+            pinned_anchor: Some(anchor),
+            ..UplinkWorkerConfig::default()
+        },
+        &clock,
+    )?;
+    let ssrf_ev = std_worker.handle_command(
+        &UplinkCommandFrame {
+            command_id: "live-ci-ssrf".to_string(),
+            action: "check_in".to_string(),
+            lane: "decision".to_string(),
+            seq_hint: 0,
+            payload: raw_checkin,
+        },
+        &clock,
+    );
+    if !ssrf_ev.degraded_reason.contains("GRDR-CFG-0020") {
+        return Err(format!("Standard mode must reject loopback SSRF target: {ssrf_ev:?}").into());
+    }
+
+    let _ = server_thread.join();
     let _ = std::fs::remove_dir_all(&stage_dir);
     Ok(())
 }

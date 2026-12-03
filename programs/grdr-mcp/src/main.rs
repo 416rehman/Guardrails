@@ -92,7 +92,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cli.timeout_ms,
     )?;
     let mut service =
-        McpBrokerService::new(source, cli.server_name, cli.agent_name, cli.session_id)
+        McpBrokerService::try_new(source, cli.server_name, cli.agent_name, cli.session_id)?
             .with_progressive_tools(cli.progressive_tools);
 
     match cli.mode {

@@ -15,6 +15,7 @@ use grdr_peer_os::fs_open::{
     OpenNofollowAccess, check_no_ancestor_symlinks, create_private_dir_all, open_nofollow_file,
     set_private_file_mode, sync_parent_dir, verify_open_file_trust,
 };
+use grdr_wire::peer_auth::Profile;
 
 use crate::dialect::escape_json;
 pub use crate::handover::{HANDOVER_MARKER_MAX_MS, active_handover_remaining_ms};
@@ -36,15 +37,6 @@ pub fn resolve_protected_state_dir(protected: bool) -> PathBuf {
     if protected {
         return system_state_dir();
     }
-    if let Some(explicit) = std::env::var_os("GRDR_STATE_DIR")
-        && let Some(text) = explicit.to_str()
-        && !text.trim().is_empty()
-    {
-        let candidate = PathBuf::from(text);
-        if is_safe_non_temp_candidate(&candidate) {
-            return candidate;
-        }
-    }
     user_default_state_dir().unwrap_or_else(system_state_dir)
 }
 
@@ -60,14 +52,7 @@ pub fn resolve_offline_spool_dir(protected: bool, state_dir: &Path) -> PathBuf {
 
 #[must_use]
 pub fn system_state_dir() -> PathBuf {
-    #[cfg(windows)]
-    {
-        PathBuf::from(r"C:\ProgramData\Guardrails\state")
-    }
-    #[cfg(not(windows))]
-    {
-        PathBuf::from("/var/lib/guardrails/state")
-    }
+    grdr_wire::data_dirs::state_dir(Profile::Protected)
 }
 
 pub fn enqueue_offline_metadata(
@@ -132,41 +117,8 @@ pub fn enqueue_offline_metadata(
 }
 
 fn user_default_state_dir() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        if let Some(local_app) = std::env::var_os("LOCALAPPDATA")
-            && let Some(text) = local_app.to_str()
-            && !text.trim().is_empty()
-        {
-            let candidate = PathBuf::from(text).join("Guardrails").join("state");
-            if is_safe_non_temp_candidate(&candidate) {
-                return Some(candidate);
-            }
-        }
-        None
-    }
-    #[cfg(not(windows))]
-    {
-        if let Some(xdg_state) = std::env::var_os("XDG_STATE_HOME")
-            && let Some(text) = xdg_state.to_str()
-            && !text.trim().is_empty()
-        {
-            let candidate = PathBuf::from(text).join("guardrails");
-            if is_safe_non_temp_candidate(&candidate) {
-                return Some(candidate);
-            }
-        }
-        if let Some(home) = std::env::var_os("HOME")
-            && let Some(text) = home.to_str()
-            && !text.trim().is_empty()
-        {
-            let candidate = PathBuf::from(text).join(".local/state/guardrails");
-            if is_safe_non_temp_candidate(&candidate) {
-                return Some(candidate);
-            }
-        }
-        None
-    }
+    Some(grdr_wire::data_dirs::state_dir(Profile::User))
+        .filter(|dir| is_safe_non_temp_candidate(dir))
 }
 
 fn rotate_spool_queue(

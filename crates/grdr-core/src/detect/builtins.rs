@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use grdr_crypto::{domain_sha256_digest, encode_lower_hex};
-use grdr_model::{Finding, FindingClass, FindingLifecycle, FindingSeverity};
+use grdr_model::{Finding, FindingClass, FindingLifecycle, FindingSeverity, ProvenanceSource};
 
 use crate::detect::corr::compute_scoped_dedup_key;
 use crate::detect::types::{
@@ -35,6 +35,7 @@ pub(super) fn evaluate_builtin_rules(
     out: &mut DetectOutput,
 ) {
     let now_sec = ev.observed_at.as_second();
+    let verified_evidence = ev.provenance_grade >= ProvenanceSource::Observed.evidence_grade();
 
     let org_sess = format!(
         "{}:{}:{}:{}",
@@ -43,7 +44,9 @@ pub(super) fn evaluate_builtin_rules(
         ev.session_id.len(),
         ev.session_id
     );
-    if ev.fields.get("telemetry.source") == Some(&"hook") {
+    if ev.provenance_grade >= ProvenanceSource::Claimed.evidence_grade()
+        && ev.fields.get("telemetry.source") == Some(&"hook")
+    {
         if state.hook_last_seen_sec.len() >= MAX_ENGINE_LINEAGES
             && !state.hook_last_seen_sec.contains_key(&org_sess)
             && let Some(oldest) = state
@@ -62,7 +65,8 @@ pub(super) fn evaluate_builtin_rules(
         state.hook_last_seen_sec.insert(org_sess.clone(), next_hook);
         state.sensor_exec_without_hook.remove(&org_sess);
         state.sensor_exec_last_seen_sec.remove(&org_sess);
-    } else if ev.fields.get("telemetry.source") == Some(&"sensor")
+    } else if verified_evidence
+        && ev.fields.get("telemetry.source") == Some(&"sensor")
         && ev.fields.get("hook.matched") == Some(&"false")
     {
         if state.sensor_exec_without_hook.len() >= MAX_ENGINE_LINEAGES
@@ -127,7 +131,7 @@ pub(super) fn evaluate_builtin_rules(
         && loaded_ids.contains("grdr.det.core.r34.effect-mismatch")
         && ev.category.eq_ignore_ascii_case("process")
         && ev.service.eq_ignore_ascii_case("sensor");
-    if !r34_yaml_covers && ev.fields.get("effect.mismatch") == Some(&"true") {
+    if verified_evidence && !r34_yaml_covers && ev.fields.get("effect.mismatch") == Some(&"true") {
         emit_builtin_finding(
             state,
             ev,

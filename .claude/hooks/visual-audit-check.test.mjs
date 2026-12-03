@@ -91,3 +91,94 @@ test("supports git worktree .git gitdir file without throwing EEXIST", (t) => {
   recordVisualAudit({ cwd: dir, verdict: "pass", summary: "Worktree clean", unresolvedIssues: 0, unresolvedPolish: 0 });
   assert.deepEqual(evaluateVisualAuditFiles(["web/apps/console/src/App.tsx"], dir), []);
 });
+
+test("treats Markdown-only changes under UI paths as documentation", (t) => {
+  const dir = makeTempUiRepo(t);
+  const docs = ["web/apps/console/README.md", "desktop/grdr-desktop/src/README.md", "contracts/interface/brand/README.md"];
+  assert.deepEqual(evaluateVisualAuditFiles(docs, dir), []);
+});
+
+test("still requires screenshots when Markdown ships with rendered UI files", (t) => {
+  const dir = makeTempUiRepo(t);
+  const uiFiles = [
+    "web/apps/console/src/App.tsx",
+    "web/packages/ui/src/theme.css",
+    "web/packages/ui/src/tokens.ts",
+    "web/packages/ui/package.json",
+    "web/apps/console/public/logo.svg",
+    "web/apps/console/public/icon.png",
+    "web/packages/i18n/locales/en.mf2.toml",
+    "contracts/interface/brand/brand.toml",
+    "crates/grdr-ui-model/src/lib.rs",
+    "desktop/grdr-desktop/src/main.rs",
+  ];
+  for (const file of uiFiles) {
+    const findings = evaluateVisualAuditFiles(["web/apps/console/README.md", file], dir);
+    assert.ok(findings.some((m) => m.includes("UI changes detected")), `${file} must require a screenshot audit`);
+  }
+});
+
+function makeMergeRepo(t, mainUi) {
+  const dir = makeTempUiRepo(t);
+  const git = (...args) => spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+  writeFileSync(join(dir, mainUi), "export const v = 0;\n", "utf8");
+  git("add", mainUi);
+  git("commit", "-m", "feat(web): base ui");
+  git("switch", "-c", "feat/branch");
+  writeFileSync(join(dir, "notes.txt"), "branch work\n", "utf8");
+  git("add", "notes.txt");
+  git("commit", "-m", "feat: branch work");
+  git("switch", "main");
+  writeFileSync(join(dir, mainUi), "export const v = 1;\n", "utf8");
+  git("add", mainUi);
+  git("commit", "-m", "feat(web): main ui change");
+  git("switch", "feat/branch");
+  return { dir, git };
+}
+
+const COMMIT_PAYLOAD = { tool_input: { command: 'git commit -m "chore: merge main"' } };
+
+test("merge commit that only brings in main's UI changes needs no screenshots", (t) => {
+  const { dir, git } = makeMergeRepo(t, "web/apps/console/src/App.tsx");
+  git("merge", "--no-ff", "--no-commit", "main");
+  assert.deepEqual(evaluateVisualAuditToolPayload(COMMIT_PAYLOAD, dir), []);
+});
+
+test("merge commit still requires screenshots for UI files the branch changes or resolves differently", (t) => {
+  const ui = "web/apps/console/src/App.tsx";
+  const own = makeMergeRepo(t, ui);
+  own.git("merge", "--no-ff", "--no-commit", "main");
+  writeFileSync(join(own.dir, "web/apps/console/src/Extra.tsx"), "export const e = 1;\n", "utf8");
+  own.git("add", "web/apps/console/src/Extra.tsx");
+  const ownFindings = evaluateVisualAuditToolPayload(COMMIT_PAYLOAD, own.dir);
+  assert.ok(ownFindings.some((m) => m.includes("UI changes detected")));
+
+  const conflict = makeMergeRepo(t, ui);
+  writeFileSync(join(conflict.dir, ui), "export const v = 2;\n", "utf8");
+  conflict.git("commit", "-am", "feat(web): branch ui change");
+  conflict.git("merge", "--no-ff", "--no-commit", "main");
+  writeFileSync(join(conflict.dir, ui), "export const v = 3;\n", "utf8");
+  conflict.git("add", ui);
+  const resolved = evaluateVisualAuditToolPayload(COMMIT_PAYLOAD, conflict.dir);
+  assert.ok(resolved.some((m) => m.includes("UI changes detected")));
+});
+
+test("merge of a branch that is not on main keeps every staged UI file in scope", (t) => {
+  const { dir, git } = makeMergeRepo(t, "web/apps/console/src/App.tsx");
+  git("switch", "-c", "side", "main");
+  writeFileSync(join(dir, "web/apps/console/src/Side.tsx"), "export const s = 1;\n", "utf8");
+  git("add", "web/apps/console/src/Side.tsx");
+  git("commit", "-m", "feat(web): side ui");
+  git("switch", "feat/branch");
+  git("merge", "--no-ff", "--no-commit", "side");
+  const findings = evaluateVisualAuditToolPayload(COMMIT_PAYLOAD, dir);
+  assert.ok(findings.some((m) => m.includes("UI changes detected")));
+});
+
+test("non-merge commit with a staged UI file still requires screenshots", (t) => {
+  const { dir, git } = makeMergeRepo(t, "web/apps/console/src/App.tsx");
+  writeFileSync(join(dir, "web/apps/console/src/App.tsx"), "export const v = 9;\n", "utf8");
+  git("add", "web/apps/console/src/App.tsx");
+  const findings = evaluateVisualAuditToolPayload(COMMIT_PAYLOAD, dir);
+  assert.ok(findings.some((m) => m.includes("UI changes detected")));
+});

@@ -9,7 +9,7 @@ import type {
   SessionDetailResponse,
 } from "@grdr/api";
 import { formatActionLabel, presentAssurance } from "@grdr/i18n";
-import { EntityLink, type EntityTarget, Quoted, VerdictBadge } from "@grdr/kit";
+import { EntityLink, type EntityTarget, ProvenanceBadge, Quoted, VerdictBadge } from "@grdr/kit";
 import {
   Badge,
   Button,
@@ -388,6 +388,7 @@ export function SessionAttemptDrawer({
       <HStack justify="between" align="center" style={{ flexWrap: "wrap", gap: 8 }}>
         <HStack gap={2} align="center" style={{ columnGap: 6, rowGap: 2, flexWrap: "wrap" }}>
           <strong>{formatActionLabel(attempt.action_class)}</strong>
+          <ProvenanceBadge source={attempt.provenance} />
           {receipt?.rule_id && (
             <>
               <span style={{ color: "var(--ink-muted)" }} aria-hidden="true">·</span>

@@ -63,6 +63,8 @@ immutable_cache = true
 [signing]
 sigstore_oidc_issuer = "https://token.actions.githubusercontent.com"
 workflow_repository = "416rehman/Guardrails"
+workflow_path = ".github/workflows/release.yml"
+source_ref = "refs/heads/main"
 dsse_payload_type = "application/vnd.guardrails.pack+json"
 
 [links]

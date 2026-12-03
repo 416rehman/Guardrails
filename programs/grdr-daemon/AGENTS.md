@@ -16,8 +16,9 @@ The minimal core of design/03 section 1: process tree, floor-table evaluation, a
 - Trust core: `programs/grdr-daemon/**` in security/trust-core.paths.
 - Its closure holds no content parser, only the generated protobuf codec (ARCH-004).
 - Binds no TCP listener and reaches no network (design/11 section 14).
-- Exposes only `decide`, `local` and `provider`, each peer-checked (design/11 section 1).
+- Exposes only `decide`, `local`, `sensor-ingest` and `provider`, each peer-checked (design/11 section 1).
 - The only writer of every lane (R-08).
+- Every trusted key carries purposes: `--pinned-key` takes `<purpose>[,<purpose>]:<key_id>=<base64>`, each verifier asks for the keys of its own purpose (`grdr_model::keys_for`), and a check-in reply delegates only what a fleet key signs, within the pinned fleet key's purposes, and never changes the keys the operator pinned. Given any `--pinned-key`, the pins are the complete set of operator pins: a key pinned before and not now, and any persisted check-in or kernel-object key, is dropped at start, and the change is written to the snapshot before serving (`pinned_keys::pin_at_start`).
 
 ## Allowed dependencies
 Layers 0 to 3, wiring only, minus every content parser (ARCH-004). Same-layer edges: none (no program depends on another).

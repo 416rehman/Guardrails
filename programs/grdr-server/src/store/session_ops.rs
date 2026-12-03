@@ -5,22 +5,40 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use grdr_core::{detect, policy, session};
-use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
+use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_STORE_IO};
 use grdr_model::eval::add_seconds;
 use grdr_model::{
     ActionAttempt, ApprovalRequest, ApprovalState, AuditEntry, BatchEventsInput,
-    BatchEventsResponse, CodedError, DecideInput, DecisionReceipt, Device, DeviceCheckinRequest,
-    DeviceCheckinResponse, Incident, SessionDetailResponse, SessionSummary, SignatureStatus,
-    SigningKeypairExt as _, TrustedKeyInfo, Verdict, slugify_id, summarize_session_turns,
-    summarize_sessions, verify_receipt,
+    BatchEventsResponse, CheckinRefusal, CodedError, DecideInput, DecisionReceipt, Device,
+    DeviceCheckinRequest, DeviceCheckinResponse, Grant, Incident, SessionDetailResponse,
+    SessionSummary, SignatureStatus, SigningKeypairExt as _, TrustedKeyInfo, Verdict, slugify_id,
+    summarize_session_turns, summarize_sessions, verify_pack,
 };
 
 use super::AppState;
-use super::persistence::{
+use super::decision_state::{
     bump_rule_counters, expire_pending_approvals, find_rule_metadata, record_attempt_and_receipt,
     trim_retained,
 };
+use super::integrity::{receipt_signature_error, server_keys};
 use super::users;
+
+const GRANT_ANY_DEVICE: &str = "*";
+const ERROR_CODE_PREFIX: &str = "GRDR-";
+const ERROR_CODE_MAX_LEN: usize = 32;
+
+/// A device receives only the grants that name it or every device.
+fn grant_applies_to(grant: &Grant, device_id: &str) -> bool {
+    grant.device_id == GRANT_ANY_DEVICE || grant.device_id == device_id
+}
+
+fn is_error_code(code: &str) -> bool {
+    code.starts_with(ERROR_CODE_PREFIX)
+        && code.len() <= ERROR_CODE_MAX_LEN
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
+}
 
 impl AppState {
     pub async fn checkin_device(
@@ -35,7 +53,21 @@ impl AppState {
             ));
         }
 
+        if let Some(refusal) = &req.last_refusal
+            && !is_error_code(&refusal.code)
+        {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "Check-in refusal code is not a GRDR error code.",
+                "Report the GRDR-<AREA>-<NNNN> code of the refusal.",
+            ));
+        }
+
         let now = Timestamp::now();
+        let last_refusal = req.last_refusal.map(|refusal| CheckinRefusal {
+            refused_at: refusal.refused_at.min(now),
+            ..refusal
+        });
         let device_id = req
             .device_id
             .filter(|id| !id.trim().is_empty())
@@ -56,11 +88,46 @@ impl AppState {
             user_id: req.user_id,
             user_display: req.user_display,
             last_seen: now,
-            public_key: req.device_public_key,
+            public_key: req
+                .device_public_key
+                .map(|key| TrustedKeyInfo::device_key(key.key_id, key.public_key_b64)),
+            last_refusal,
         };
 
+        let trusted_keys = self.trusted_keys();
         let (packs, grants, kill_switch) = {
             let mut guard = self.inner.write().await;
+            if let Some(storage) = &self.storage
+                && let Some(key) = &device.public_key
+            {
+                storage.pin_receipt_key(&self.signing_key, &device_id, key)?;
+            }
+            let code_before = guard
+                .devices
+                .iter()
+                .find(|d| d.id == device_id)
+                .and_then(|d| d.last_refusal.as_ref().map(|r| r.code.clone()));
+            let code_now = device.last_refusal.as_ref().map(|r| r.code.as_str());
+            if code_now.is_some() && code_now != code_before.as_deref() {
+                guard.audit.insert(
+                    0,
+                    AuditEntry {
+                        id: format!("aud_{}", Uuid::now_v7().simple()),
+                        timestamp: now,
+                        kind: "device.checkin_refused".into(),
+                        actor: device.hostname.clone(),
+                        summary: format!(
+                            "Endpoint {} refused a check-in reply ({})",
+                            device.hostname,
+                            device
+                                .last_refusal
+                                .as_ref()
+                                .map_or("unknown", |r| r.code.as_str())
+                        ),
+                        target: device.id.clone(),
+                    },
+                );
+            }
             if let Some(existing) = guard.devices.iter_mut().find(|d| d.id == device_id) {
                 *existing = device.clone();
             } else {
@@ -81,13 +148,19 @@ impl AppState {
                     },
                 );
             }
+            trim_retained(&mut guard);
             self.persist_store(&guard)?;
             (
-                guard.packs.clone(),
+                guard
+                    .packs
+                    .iter()
+                    .filter(|pack| verify_pack(pack, &trusted_keys) == SignatureStatus::Verified)
+                    .cloned()
+                    .collect(),
                 guard
                     .grants
                     .iter()
-                    .filter(|g| g.is_active(now))
+                    .filter(|g| g.is_active(now) && grant_applies_to(g, &device_id))
                     .cloned()
                     .collect(),
                 guard.kill_switch.clone(),
@@ -110,7 +183,7 @@ impl AppState {
             grants,
             kill_switch,
             server_time: now,
-            trusted_keys: self.trusted_keys(),
+            trusted_keys,
         })
     }
 
@@ -151,14 +224,18 @@ impl AppState {
                     now,
                 )
             };
-            let _ = self.signing_key.sign_receipt(&mut receipt);
+            self.signing_key.sign_receipt(&mut receipt).map_err(|_| {
+                CodedError::new(
+                    CODE_STORE_IO,
+                    "Could not sign the decision receipt.",
+                    "Check the server signing key and retry.",
+                )
+            })?;
+            if let Some(storage) = &self.storage {
+                storage.record_decision_audit(&self.signing_key, &receipt)?;
+            }
             record_attempt_and_receipt(&mut guard, attempt.clone(), receipt.clone(), now);
             self.persist_store(&guard)?;
-            if let Some(storage) = &self.storage
-                && let Ok(bytes) = serde_json::to_vec(&receipt)
-            {
-                storage.append_and_commit_event(&attempt.device_id, &bytes)?;
-            }
             receipt
         };
 
@@ -178,17 +255,27 @@ impl AppState {
 
     pub async fn ingest_batch(
         &self,
-        batch: BatchEventsInput,
+        mut batch: BatchEventsInput,
     ) -> Result<BatchEventsResponse, CodedError> {
         let now = Timestamp::now();
-        let accepted = batch.receipts.len();
+        let accepted = batch.attempts.len().saturating_add(batch.receipts.len());
         let mut findings_created: usize = 0;
-
-        let bus_payload = serde_json::to_vec(&batch).unwrap_or_default();
-        let device_id_for_bus = batch.device_id.clone();
 
         {
             let mut guard = self.inner.write().await;
+            let device_key = guard
+                .devices
+                .iter()
+                .find(|device| device.id == batch.device_id)
+                .and_then(|device| device.public_key.as_ref());
+            for receipt in &batch.receipts {
+                if receipt.device_id != batch.device_id {
+                    return Err(receipt_signature_error());
+                }
+                if !self.verify_ingested_receipt(receipt, device_key)? {
+                    return Err(receipt_signature_error());
+                }
+            }
             let device_name = guard
                 .devices
                 .iter()
@@ -196,16 +283,8 @@ impl AppState {
                 .map(|d| d.hostname.clone())
                 .unwrap_or_else(|| batch.device_id.clone());
 
-            for attempt in batch.attempts {
-                if !guard
-                    .attempts
-                    .iter()
-                    .any(|existing| existing.id == attempt.id)
-                {
-                    guard.attempts.push(attempt);
-                }
-            }
-            for receipt in batch.receipts {
+            super::session_evidence::resolve_batch_provenance(&mut guard, &mut batch);
+            for receipt in &batch.receipts {
                 if guard
                     .receipts
                     .iter()
@@ -213,7 +292,7 @@ impl AppState {
                 {
                     continue;
                 }
-                bump_rule_counters(&mut guard.packs, &receipt);
+                bump_rule_counters(&mut guard.packs, receipt);
                 if let Some(grant_id) = receipt.grant_id.as_deref()
                     && let Some(grant) = guard.grants.iter_mut().find(|g| g.grant_id == grant_id)
                 {
@@ -247,25 +326,25 @@ impl AppState {
                         },
                     );
                 }
-                if let Some(finding) = detect::finding_from_receipt(&receipt, &device_name) {
+                if let Some(finding) = detect::finding_from_receipt(receipt, &device_name) {
                     guard.findings.insert(0, finding);
                     findings_created = findings_created.saturating_add(1);
                 }
+                let mut receipt = receipt.clone();
+                receipt.signature_verified = Some(true);
                 guard.receipts.push(receipt);
             }
             trim_retained(&mut guard);
             self.persist_store(&guard)?;
-            if let Some(storage) = &self.storage
-                && !bus_payload.is_empty()
-            {
-                storage.append_and_commit_event(&device_id_for_bus, &bus_payload)?;
+            if let Some(storage) = &self.storage {
+                storage.append_and_commit_batch(&batch)?;
             }
         }
 
         if accepted > 0 {
             self.emit_live(
                 "uplink.batch",
-                format!("Ingested {accepted} endpoint decision receipt(s)"),
+                format!("Ingested {accepted} endpoint trace record(s)"),
                 None,
             );
         }
@@ -331,27 +410,11 @@ impl AppState {
             .collect();
         users::mask_attempts(&mut attempts, &guard);
 
-        let mut keys = self.trusted_keys();
-        for device in &guard.devices {
-            if let Some(pk) = &device.public_key
-                && !keys.iter().any(|existing| existing.key_id == pk.key_id)
-            {
-                keys.push(pk.clone());
-            }
-        }
         let receipts: Vec<DecisionReceipt> = guard
             .receipts
             .iter()
             .filter(|r| r.session_id == session_id)
             .cloned()
-            .map(|mut r| {
-                r.signature_verified = match verify_receipt(&r, &keys) {
-                    SignatureStatus::Verified => Some(true),
-                    SignatureStatus::Invalid => Some(false),
-                    SignatureStatus::Unsigned => None,
-                };
-                r
-            })
             .collect();
 
         let turns = summarize_session_turns(&attempts, &receipts);
@@ -371,6 +434,6 @@ impl AppState {
     }
 
     pub fn trusted_keys(&self) -> Vec<TrustedKeyInfo> {
-        vec![self.signing_key.public_info()]
+        server_keys(&self.signing_key)
     }
 }

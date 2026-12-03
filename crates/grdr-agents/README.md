@@ -1,0 +1,35 @@
+# grdr-agents
+
+Finds the AI coding agents, Model Context Protocol (MCP) servers and agent SDKs on a machine, and installs or removes the Guardrails hook in each agent's settings.
+
+## Who uses it
+
+The `grdr` command (`grdr scan`, `grdr doctor`, `grdr hook ...`) and the contributors who add support for a new agent.
+
+## What it does
+
+- **Discovery**: looks in the usual places for each agent and reads its MCP server list. Which agents and where to look is data, not code: it comes from the catalogue in [`packs/catalogue/`](../../packs/catalogue/), so adding an agent means adding a YAML file.
+- **Building blocks**: scans a workspace for agent SDKs and frameworks listed in [`packs/building-blocks/`](../../packs/building-blocks/), within fixed time and size budgets.
+- **Hook install and removal**: shows a dry-run diff, writes the hook entry, keeps a journal of the original file, and restores it on uninstall (`install_hook`, `uninstall_hook`, `hook_status`).
+- **Hook health**: a canary check that proves the hook really runs.
+- **Inventory**: compares what is declared with what is observed, notes drift, and exports an agent bill of materials in CycloneDX 1.7 or OCSF (an open security event schema) format.
+- **Credential inventory**: lists where credentials are stored, using the locators in [`packs/credential-locator/`](../../packs/credential-locator/).
+- **Triage** of findings, and importers for external agent catalogues.
+- Windows process and telemetry discovery, and rendering of device-management (MDM) snippets.
+
+## Use it
+
+```sh
+cargo run -p grdr -- scan
+cargo test -p grdr-agents --locked
+```
+
+Run the [discovery recall lab](examples/discovery_recall/README.md) to see how
+often passes 2 and 3 recognize generated coding agents and how often they flag
+LLM clients that don't follow model tool requests.
+
+## Related
+
+- [`packs/catalogue`](../../packs/catalogue/): the agent list.
+- [`grdr`](../../programs/grdr/): the command line that calls this crate.
+- [Adding an agent manifest](../../docs/extending/adding-an-agent-manifest.md): the walkthrough.

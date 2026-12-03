@@ -16,8 +16,23 @@ use subtle::ConstantTimeEq as _;
 use zeroize::{Zeroize, Zeroizing};
 
 mod aead;
+mod asymmetric;
 mod fips;
 pub use aead::{AeadKey, open_token, seal_token};
+pub use asymmetric::{
+    EcdsaCurve, RsaPadding, validate_ecdsa_public_key, validate_rsa_public_key, verify_ecdsa_jws,
+    verify_rsa_sha256,
+};
+pub mod approver;
+#[cfg(feature = "test-keys")]
+pub mod approver_test_keys;
+pub mod codes;
+pub use codes::{
+    CODE_CRYPTO_AEAD_ENCRYPT, CODE_CRYPTO_ENTROPY, CODE_CRYPTO_FIPS_MODULE_UNAVAILABLE,
+    CODE_CRYPTO_FIPS_SELF_TEST_FAILED, CODE_CRYPTO_INVALID_KEY, CODE_CRYPTO_INVALID_SIGNATURE,
+    CODE_CRYPTO_INVALID_TOKEN, CODE_CRYPTO_IO, CODE_CRYPTO_SERIALIZATION,
+    CODE_CRYPTO_VERIFICATION_FAILED, CryptoError,
+};
 pub use fips::{
     FIPS_REQUIRE_VALIDATED_ENV, FipsBuildProfile, FipsPlatformEligibility, FipsSbomClaim,
     FipsSelfTestReport, FipsStartupMode, FipsTlsPolicy, FipsValidationState, TlsCipherSuite,
@@ -28,34 +43,11 @@ pub use fips::{
 
 pub const SHA256_DIGEST_LEN: usize = 32;
 pub const SHA256_HEX_LEN: usize = 64;
+pub const DSSE_SIGNATURE_DOMAIN: &str = "dsse.v1";
 const HMAC_BLOCK_BYTES: usize = 64;
 const HASH_DOMAIN_PREFIX: &[u8] = b"grdr.hash.v1\0";
 const SIGNATURE_DOMAIN_PREFIX: &[u8] = b"grdr.sig.v1\0";
 const SIGNATURE_V2_DOMAIN_PREFIX: &[u8] = b"grdr.sig.v2\0";
-
-#[derive(Debug, thiserror::Error)]
-pub enum CryptoError {
-    #[error("GRDR-CRYPTO-0001: OS entropy generation failed: {0}")]
-    Entropy(String),
-    #[error("GRDR-CRYPTO-0002: invalid Ed25519 key material: {0}")]
-    InvalidKey(String),
-    #[error("GRDR-CRYPTO-0003: invalid Ed25519 signature encoding: {0}")]
-    InvalidSignature(String),
-    #[error("GRDR-CRYPTO-0004: signature verification failed")]
-    VerificationFailed,
-    #[error("GRDR-CRYPTO-0005: canonical payload serialization failed: {0}")]
-    Serialization(String),
-    #[error("GRDR-CRYPTO-0006: key storage I/O failed: {0}")]
-    Io(String),
-    #[error("GRDR-CRYPTO-0007: token encryption failed: {0}")]
-    AeadEncrypt(String),
-    #[error("GRDR-CRYPTO-0008: invalid or tampered sealed token")]
-    InvalidToken,
-    #[error("GRDR-CRYPTO-0009: startup crypto self-test failed: {0}")]
-    FipsSelfTestFailed(String),
-    #[error("GRDR-CRYPTO-0010: validated FIPS module required but unavailable: {0}")]
-    FipsModuleUnavailable(String),
-}
 
 #[derive(Clone)]
 pub struct SigningKeypair {
@@ -182,6 +174,20 @@ pub fn fill_random(dest: &mut [u8]) -> Result<(), CryptoError> {
 }
 
 #[must_use]
+pub fn dsse_pae(payload_type: &str, payload: &[u8]) -> Vec<u8> {
+    let header = format!(
+        "DSSEv1 {} {} {} ",
+        payload_type.len(),
+        payload_type,
+        payload.len()
+    );
+    let mut out = Vec::with_capacity(header.len().saturating_add(payload.len()));
+    out.extend_from_slice(header.as_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+#[must_use]
 pub fn sha256_digest(bytes: &[u8]) -> [u8; SHA256_DIGEST_LEN] {
     Sha256::digest(bytes).into()
 }
@@ -263,6 +269,31 @@ pub fn hmac_sha256_hex(key: &[u8], data: &[u8]) -> String {
 pub fn domain_hmac_sha256(key: &[u8], domain: &str, data: &[u8]) -> [u8; SHA256_DIGEST_LEN] {
     let msg = domain_separated_message(HASH_DOMAIN_PREFIX, domain, data);
     hmac_sha256(key, &msg)
+}
+
+pub fn pbkdf2_hmac_sha256(
+    ikm: &[u8],
+    salt: &[u8],
+    iterations: u32,
+) -> Result<Zeroizing<[u8; SHA256_DIGEST_LEN]>, CryptoError> {
+    let count = std::num::NonZeroU32::new(iterations)
+        .ok_or_else(|| CryptoError::InvalidKey("PBKDF2 iteration count must be positive".into()))?;
+    let mut out = Zeroizing::new([0u8; SHA256_DIGEST_LEN]);
+    aws_lc_rs::pbkdf2::derive(
+        aws_lc_rs::pbkdf2::PBKDF2_HMAC_SHA256,
+        count,
+        salt,
+        ikm,
+        out.as_mut(),
+    );
+    Ok(out)
+}
+
+pub fn random_bytes_16() -> Result<[u8; 16], CryptoError> {
+    let rng = aws_lc_rs::rand::SystemRandom::new();
+    let rnd: aws_lc_rs::rand::Random<[u8; 16]> = aws_lc_rs::rand::generate(&rng)
+        .map_err(|_| CryptoError::Entropy("aws-lc-rs RNG failure".into()))?;
+    Ok(rnd.expose())
 }
 
 #[must_use]
@@ -372,11 +403,23 @@ pub fn verify_bytes(
         .map_err(|_| CryptoError::VerificationFailed)
 }
 
+pub fn validate_ed25519_public_key(public_key: &[u8; 32]) -> Result<(), CryptoError> {
+    let verifying_key = VerifyingKey::from_bytes(public_key)
+        .map_err(|e| CryptoError::InvalidKey(format!("invalid Ed25519 public key: {e}")))?;
+    if verifying_key.is_weak() {
+        return Err(CryptoError::InvalidKey(
+            "weak small-order Ed25519 public key rejected".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub fn verify_ed25519_raw(
     public_key: &[u8; 32],
     message: &[u8],
     signature: &[u8; 64],
 ) -> Result<(), CryptoError> {
+    validate_ed25519_public_key(public_key)?;
     let verifying_key = VerifyingKey::from_bytes(public_key)
         .map_err(|e| CryptoError::InvalidKey(format!("invalid Ed25519 public key: {e}")))?;
     let sig = Signature::from_bytes(signature);
@@ -532,5 +575,21 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pbkdf2_hmac_sha256_matches_one_round_hmac_and_rejects_zero() {
+        let ikm = random_bytes_16().unwrap();
+        let salt = random_bytes_16().unwrap();
+
+        assert!(pbkdf2_hmac_sha256(&ikm, &salt, 0).is_err());
+
+        let derived1 = pbkdf2_hmac_sha256(&ikm, &salt, 1).unwrap();
+        let mut salt_blk = salt.to_vec();
+        salt_blk.extend_from_slice(&1u32.to_be_bytes());
+        assert_eq!(*derived1, hmac_sha256(&ikm, &salt_blk));
+
+        let derived4096 = pbkdf2_hmac_sha256(&ikm, &salt, 4096).unwrap();
+        assert_ne!(*derived4096, *derived1);
     }
 }

@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, header};
@@ -12,9 +13,17 @@ use tower_http::cors::CorsLayer;
 
 use crate::connect_codec::extract_request_id;
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
+use crate::console_launch::LAUNCH_PRINCIPAL_ID;
 use crate::store::AppState;
 
+use crate::auth_principals::{
+    resolve_console_principal, resolve_operator_principal, with_step_up_proof,
+};
+
 pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
+pub const CONSOLE_ADMIN_ID: &str = "console-admin";
+pub const OPERATOR_ADMIN_ID: &str = "operator-admin";
+pub const DEFAULT_TENANT: &str = "org-default";
 const ENROLL_HEADER: &str = "x-guardrails-enroll-token";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,10 +32,11 @@ pub enum AuthPlane {
     Operator,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfirmAssertion {
     None,
     ConfirmedIntent,
+    ApprovalKeyRegistered { confirmed: bool },
     StepUpVerified,
 }
 
@@ -48,16 +58,20 @@ pub struct AuthContext {
     pub confirmation: ConfirmAssertion,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ServerSecurityConfig {
     pub api_token: Option<String>,
     pub operator_token: Option<String>,
-    pub step_up_token: Option<String>,
+    pub console_launch: Option<Arc<crate::console_launch::ConsoleLaunch>>,
     pub enroll_token: Option<String>,
     pub cors_origins: Vec<String>,
     pub operator_cors_origins: Vec<String>,
     pub max_body_bytes: usize,
     pub principal_tokens: BTreeMap<String, PrincipalIdentity>,
+    /// Configured principals keyed by the SHA-256 digest of their bearer token.
+    pub principal_token_hashes: BTreeMap<String, PrincipalIdentity>,
+    /// Ed25519 public keys principals use to prove GitOps approvals, keyed by principal id.
+    pub step_up_public_keys: BTreeMap<String, String>,
 }
 
 #[derive(Clone)]
@@ -68,7 +82,12 @@ pub struct AuthLayerState {
 
 impl ConfirmAssertion {
     pub fn is_confirmed(self) -> bool {
-        matches!(self, Self::ConfirmedIntent | Self::StepUpVerified)
+        matches!(
+            self,
+            Self::ConfirmedIntent
+                | Self::ApprovalKeyRegistered { confirmed: true }
+                | Self::StepUpVerified
+        )
     }
 
     pub fn is_step_up(self) -> bool {
@@ -96,12 +115,14 @@ impl Default for ServerSecurityConfig {
         Self {
             api_token: None,
             operator_token: None,
-            step_up_token: None,
+            console_launch: None,
             enroll_token: None,
             cors_origins: Vec::new(),
             operator_cors_origins: Vec::new(),
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             principal_tokens: BTreeMap::new(),
+            principal_token_hashes: BTreeMap::new(),
+            step_up_public_keys: BTreeMap::new(),
         }
     }
 }
@@ -114,43 +135,25 @@ pub fn random_csprng_hex(domain: &str, context: &[u8]) -> Option<String> {
     Some(sha256_hex(sealed.as_bytes()))
 }
 
-pub fn generate_random_bearer_token() -> Option<String> {
-    random_csprng_hex("grdr.bootstrap.bearer.v1", b"bootstrap")
-}
-
 pub fn build_cors_layer(security: &ServerSecurityConfig) -> CorsLayer {
-    let defaults = [
-        HeaderValue::from_static("http://127.0.0.1:5173"),
-        HeaderValue::from_static("http://localhost:5173"),
-        HeaderValue::from_static("http://127.0.0.1:8787"),
-        HeaderValue::from_static("http://localhost:8787"),
-    ];
-    build_cors_from_origins(&security.cors_origins, &defaults)
+    build_cors_from_origins(&security.cors_origins)
 }
 
 pub fn build_operator_cors_layer(security: &ServerSecurityConfig) -> CorsLayer {
-    let defaults = [
-        HeaderValue::from_static("http://127.0.0.1:5174"),
-        HeaderValue::from_static("http://localhost:5174"),
-        HeaderValue::from_static("http://127.0.0.1:8788"),
-        HeaderValue::from_static("http://localhost:8788"),
-    ];
-    build_cors_from_origins(&security.operator_cors_origins, &defaults)
+    build_cors_from_origins(&security.operator_cors_origins)
 }
 
-fn build_cors_from_origins(configured: &[String], defaults: &[HeaderValue]) -> CorsLayer {
-    let custom: Vec<HeaderValue> = configured
+fn build_cors_from_origins(configured: &[String]) -> CorsLayer {
+    let origins: Vec<HeaderValue> = configured
         .iter()
         .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
+        .filter(|s| {
+            url::Url::parse(s).is_ok_and(|url| {
+                matches!(url.scheme(), "http" | "https") && url.origin().ascii_serialization() == *s
+            })
+        })
         .filter_map(|s| HeaderValue::from_str(s).ok())
         .collect();
-
-    let origins = if custom.is_empty() {
-        defaults.to_vec()
-    } else {
-        custom
-    };
 
     CorsLayer::new()
         .allow_methods([
@@ -167,7 +170,8 @@ fn build_cors_from_origins(configured: &[String], defaults: &[HeaderValue]) -> C
             header::HeaderName::from_static("connect-timeout-ms"),
             header::HeaderName::from_static("grdr-request-id"),
             header::HeaderName::from_static("x-grdr-confirm"),
-            header::HeaderName::from_static("x-grdr-step-up"),
+            header::HeaderName::from_static(crate::step_up::CHALLENGE_HEADER),
+            header::HeaderName::from_static(crate::step_up::PROOF_HEADER),
         ])
         .expose_headers([
             header::ETAG,
@@ -188,6 +192,20 @@ pub async fn require_console_auth(
         && let Some(ctx) = auth_state.app.consume_live_ticket(&ticket)
         && ctx.plane == AuthPlane::Console
     {
+        if ctx.principal_id == LAUNCH_PRINCIPAL_ID {
+            let Some(deadline) = security
+                .console_launch
+                .as_deref()
+                .and_then(|launch| launch.live_deadline(&request))
+            else {
+                return unauthorized_response(
+                    &extract_request_id(request.headers()),
+                    "The local Console session is expired or the request is from another origin.",
+                    "Open the Console on the origin shown by the server.",
+                );
+            };
+            request.extensions_mut().insert(deadline);
+        }
         request.extensions_mut().insert(ctx);
         return next.run(request).await;
     }
@@ -196,10 +214,23 @@ pub async fn require_console_auth(
         let req_id = extract_request_id(request.headers());
         return unauthorized_response(
             &req_id,
-            "Console bearer token required.",
-            "Provide Authorization: Bearer <token> matching --api-token or GRDR_API_TOKEN.",
+            "Console sign-in required.",
+            "Open the launch link from server startup or provide your configured console bearer token.",
         );
     };
+
+    if let Some(launch) = security.console_launch.as_deref()
+        && let Some(ctx) = launch.authenticate(&request, token)
+        && let Some(deadline) = launch.live_deadline(&request)
+    {
+        request.extensions_mut().insert(deadline);
+        request.extensions_mut().insert(ctx);
+        let mut response = next.run(request).await;
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return response;
+    }
 
     if security
         .operator_token
@@ -215,6 +246,10 @@ pub async fn require_console_auth(
     }
 
     if let Some(ctx) = resolve_console_principal(security, token, request.headers()) {
+        let (ctx, mut request) = match with_step_up_proof(&auth_state, ctx, request).await {
+            Ok(proved) => proved,
+            Err(refusal) => return *refusal,
+        };
         request.extensions_mut().insert(ctx);
         return next.run(request).await;
     }
@@ -229,7 +264,7 @@ pub async fn require_console_auth(
 
 pub async fn require_dedicated_operator_auth(
     State(auth_state): State<AuthLayerState>,
-    mut request: Request,
+    request: Request,
     next: Next,
 ) -> Response {
     let security = &auth_state.security;
@@ -256,6 +291,10 @@ pub async fn require_dedicated_operator_auth(
     }
 
     if let Some(ctx) = resolve_operator_principal(security, token, request.headers()) {
+        let (ctx, mut request) = match with_step_up_proof(&auth_state, ctx, request).await {
+            Ok(proved) => proved,
+            Err(refusal) => return *refusal,
+        };
         request.extensions_mut().insert(ctx);
         return next.run(request).await;
     }
@@ -288,7 +327,7 @@ pub async fn require_device_or_console_auth(
         };
         request.extensions_mut().insert(AuthContext {
             principal_id: "device-enroller".into(),
-            tenant_id: "org-default".into(),
+            tenant_id: DEFAULT_TENANT.into(),
             plane: AuthPlane::Console,
             scopes,
             confirmation: ConfirmAssertion::None,
@@ -330,115 +369,31 @@ pub async fn require_device_or_console_auth(
     unauthorized_response(&req_id, message, next_step)
 }
 
-fn resolve_console_principal(
-    security: &ServerSecurityConfig,
-    token: &str,
-    headers: &HeaderMap,
-) -> Option<AuthContext> {
-    let hdr_confirm = parse_confirm_assertion(security, headers, ConfirmAssertion::None);
-    if let Some(expected) = security.api_token.as_deref()
-        && constant_time_eq(token, expected)
-    {
-        return Some(AuthContext {
-            principal_id: "console-admin".into(),
-            tenant_id: "org-default".into(),
-            plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
-            confirmation: hdr_confirm,
-        });
-    }
-    for (cand_tok, id) in &security.principal_tokens {
-        if id.plane == AuthPlane::Console && constant_time_eq(token, cand_tok) {
-            return Some(AuthContext {
-                principal_id: id.principal_id.clone(),
-                tenant_id: id.tenant_id.clone(),
-                plane: AuthPlane::Console,
-                scopes: id.scopes.clone(),
-                confirmation: parse_confirm_assertion(security, headers, id.assurance),
-            });
-        }
-    }
-    None
-}
-
-fn resolve_operator_principal(
-    security: &ServerSecurityConfig,
-    token: &str,
-    headers: &HeaderMap,
-) -> Option<AuthContext> {
-    let hdr_confirm = parse_confirm_assertion(security, headers, ConfirmAssertion::None);
-    if let Some(expected) = security.operator_token.as_deref()
-        && constant_time_eq(token, expected)
-    {
-        return Some(AuthContext {
-            principal_id: "operator-admin".into(),
-            tenant_id: "operator-realm".into(),
-            plane: AuthPlane::Operator,
-            scopes: vec![
-                "operator:*".into(),
-                "overview:read".into(),
-                "keys:read".into(),
-                "audit:export".into(),
-                "audit:read".into(),
-            ],
-            confirmation: hdr_confirm,
-        });
-    }
-    for (cand_tok, id) in &security.principal_tokens {
-        if id.plane == AuthPlane::Operator && constant_time_eq(token, cand_tok) {
-            return Some(AuthContext {
-                principal_id: id.principal_id.clone(),
-                tenant_id: id.tenant_id.clone(),
-                plane: AuthPlane::Operator,
-                scopes: id.scopes.clone(),
-                confirmation: parse_confirm_assertion(security, headers, id.assurance),
-            });
-        }
-    }
-    None
-}
-
-fn parse_confirm_assertion(
-    security: &ServerSecurityConfig,
-    headers: &HeaderMap,
-    base: ConfirmAssertion,
-) -> ConfirmAssertion {
-    let has_valid_step_up = security.step_up_token.as_deref().is_some_and(|expected| {
-        !expected.is_empty()
-            && headers
-                .get("x-grdr-step-up")
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| constant_time_eq(v.trim(), expected))
-    });
-    let has_confirm = headers
-        .get("x-grdr-confirm")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| {
-            matches!(
-                v.trim(),
-                "confirmed" | "consequence" | "typed" | "propose" | "quorum"
-            )
-        });
-    if base == ConfirmAssertion::StepUpVerified || has_valid_step_up {
-        ConfirmAssertion::StepUpVerified
-    } else if base == ConfirmAssertion::ConfirmedIntent || has_confirm {
-        ConfirmAssertion::ConfirmedIntent
-    } else {
-        ConfirmAssertion::None
-    }
-}
-
 fn unauthorized_response(request_id: &str, message: &str, next_step: &str) -> Response {
     let err = ApiError::unauthenticated(message, next_step);
     encode_connect_error(WireEncoding::Json, request_id, &err)
 }
 
 fn bearer_token(headers: &HeaderMap) -> Option<&str> {
-    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    value
-        .strip_prefix("Bearer ")
-        .or_else(|| value.strip_prefix("bearer "))
-        .map(str::trim)
+    let (scheme, token) =
+        single_header(headers, header::AUTHORIZATION.as_str())?.split_once(' ')?;
+    let token = token.trim_start_matches(' ');
+    (scheme.eq_ignore_ascii_case("Bearer") && valid_bearer_token(token)).then_some(token)
+}
+
+pub(crate) fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let all = headers.get_all(name);
+    let mut values = all.iter();
+    let value = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(value)
+}
+
+pub(crate) fn valid_bearer_token(token: &str) -> bool {
+    let unpadded = token.trim_end_matches('=');
+    !unpadded.is_empty()
+        && unpadded.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/')
+        })
 }
 
 fn matches_enroll_or_bearer(headers: &HeaderMap, expected: &str) -> bool {

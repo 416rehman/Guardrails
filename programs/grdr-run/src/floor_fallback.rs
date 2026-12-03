@@ -85,52 +85,18 @@ pub(crate) fn default_state_dir(
         }
         return Ok(root.to_path_buf());
     }
-    if let Ok(explicit) = std::env::var("GRDR_STATE_DIR")
-        && !explicit.trim().is_empty()
-    {
-        let p = PathBuf::from(&explicit);
-        if !is_safe_non_temp_candidate(&p) {
-            return Err(RunError::PolicyDenied(format!(
-                "GRDR_STATE_DIR `{explicit}` rejected: must be non-temp absolute non-symlink directory"
-            )));
-        }
-        return Ok(p);
+    let dir = grdr_wire::data_dirs::state_dir(Profile::User);
+    if !is_safe_non_temp_candidate(&dir) {
+        return Err(RunError::PolicyDenied(format!(
+            "state dir `{}` rejected: must be non-temp absolute non-symlink directory",
+            dir.display()
+        )));
     }
-    #[cfg(windows)]
-    {
-        let local_app = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .filter(|p| is_safe_non_temp_candidate(p))
-            .ok_or_else(|| {
-                RunError::GateUnavailable(
-                    "LOCALAPPDATA unavailable for user profile floor state dir".into(),
-                )
-            })?;
-        Ok(local_app.join("Guardrails").join("state"))
-    }
-    #[cfg(not(windows))]
-    {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .filter(|p| is_safe_non_temp_candidate(p))
-            .ok_or_else(|| {
-                RunError::GateUnavailable(
-                    "HOME unavailable for user profile floor state dir".into(),
-                )
-            })?;
-        Ok(home.join(".local/state/guardrails"))
-    }
+    Ok(dir)
 }
 
 pub(crate) fn system_state_dir() -> PathBuf {
-    #[cfg(windows)]
-    {
-        PathBuf::from("C:\\ProgramData\\Guardrails\\state")
-    }
-    #[cfg(not(windows))]
-    {
-        PathBuf::from("/var/lib/guardrails/state")
-    }
+    grdr_wire::data_dirs::state_dir(Profile::Protected)
 }
 
 pub(crate) fn evaluate_signed_floor_file(

@@ -53,8 +53,10 @@ where
                 match res? {
                     LineEvent::Eof => {
                         client_eof = true;
-                        if let Some(mut cin) = child_in_opt.take() {
-                            let _ = cin.shutdown().await;
+                        if let Some(mut cin) = child_in_opt.take()
+                            && let Err(err) = cin.shutdown().await
+                        {
+                            tracing::debug!(error = %err, "stdio child stdin shutdown failed");
                         }
                     }
                     LineEvent::Line(client_line) => {

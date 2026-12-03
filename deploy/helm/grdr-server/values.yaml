@@ -15,6 +15,9 @@ fullnameOverride: ""
 
 # Deployment profile: embedded | ha | distributed
 profile: "ha"
+
+# Public Console origin. A configured Console ingress supplies its HTTPS origin when empty.
+publicUrl: ""
 replicaCount: 2
 
 upgrade:
@@ -30,6 +33,13 @@ serviceAccount:
 
 preflight:
   enabled: true
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "250m"
+      memory: "256Mi"
 
 pkcs11Sidecar:
   enabled: false
@@ -99,6 +109,16 @@ operator:
     existingSecret: ""
   existingSecret: ""
 
+metrics:
+  # Keep disabled until grdr-server exposes the --metrics-bind :9090 listener.
+  enabled: false
+  port: 9090
+  service:
+    type: "ClusterIP"
+    port: 9090
+    annotations: {}
+  allowNamespaces: []
+
 storage:
   embedded:
     persistence:
@@ -112,7 +132,7 @@ storage:
     sslMode: "verify-full"
   objectStore:
     provider: "s3"
-    dir: "/var/lib/grdr/objects"
+    dir: "/var/lib/grdr-objects"
     endpoint: ""
     bucket: ""
     backupBucket: ""

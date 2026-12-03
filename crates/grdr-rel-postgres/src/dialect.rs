@@ -18,12 +18,15 @@ pub enum PostgresStatementId {
     GetFinding,
     ListFindings,
     UpsertPolicyPack,
+    DeletePolicyPack,
     GetPolicyPack,
     ListPolicyPacks,
     UpsertUser,
     GetUser,
     ListUsers,
     PutKv,
+    PutKvIfAbsent,
+    PutKvIfUnchanged,
     GetKv,
     ListKv,
     DeleteKv,
@@ -47,12 +50,15 @@ impl PostgresSqlRegistry {
         PostgresStatementId::GetFinding,
         PostgresStatementId::ListFindings,
         PostgresStatementId::UpsertPolicyPack,
+        PostgresStatementId::DeletePolicyPack,
         PostgresStatementId::GetPolicyPack,
         PostgresStatementId::ListPolicyPacks,
         PostgresStatementId::UpsertUser,
         PostgresStatementId::GetUser,
         PostgresStatementId::ListUsers,
         PostgresStatementId::PutKv,
+        PostgresStatementId::PutKvIfAbsent,
+        PostgresStatementId::PutKvIfUnchanged,
         PostgresStatementId::GetKv,
         PostgresStatementId::ListKv,
         PostgresStatementId::DeleteKv,
@@ -124,11 +130,22 @@ impl PostgresSqlRegistry {
                    channel = EXCLUDED.channel,
                    payload_json = EXCLUDED.payload_json"
             }
+            PostgresStatementId::DeletePolicyPack => {
+                "WITH removed AS (
+                   DELETE FROM policy_pack WHERE organisation_id = $1 AND pack_id = $2
+                     AND payload_json = $3::jsonb RETURNING pack_id
+                 ), removed_index AS (
+                   DELETE FROM entity_search_index WHERE organisation_id = $1 AND parent_key = $4
+                     AND EXISTS (SELECT 1 FROM removed)
+                 )
+                 SELECT 1 FROM removed"
+            }
             PostgresStatementId::GetPolicyPack => {
                 "SELECT payload_json::text FROM policy_pack WHERE pack_id = $1 AND organisation_id = ANY($2::text[]) LIMIT 1"
             }
             PostgresStatementId::ListPolicyPacks => {
-                "SELECT payload_json::text FROM policy_pack WHERE organisation_id = ANY($1::text[]) ORDER BY pack_id ASC"
+                "SELECT jsonb_build_object('row_id', pack_id, 'payload_json', payload_json::text)::text
+                 FROM policy_pack WHERE organisation_id = ANY($1::text[]) ORDER BY pack_id ASC"
             }
             PostgresStatementId::UpsertUser => {
                 "INSERT INTO user_profile (organisation_id, user_id, display_name, email, department, pseudonym_id, payload_json)
@@ -152,6 +169,18 @@ impl PostgresSqlRegistry {
                  ON CONFLICT (organisation_id, namespace, entry_key) DO UPDATE SET
                    value_json = EXCLUDED.value_json,
                    updated_at = EXCLUDED.updated_at"
+            }
+            PostgresStatementId::PutKvIfAbsent => {
+                "INSERT INTO tenant_kv (organisation_id, namespace, entry_key, value_json, updated_at)
+                 VALUES ($1, $2, $3, $4::jsonb, NOW())
+                 ON CONFLICT (organisation_id, namespace, entry_key) DO NOTHING
+                 RETURNING 1"
+            }
+            PostgresStatementId::PutKvIfUnchanged => {
+                "UPDATE tenant_kv SET value_json = $4::jsonb, updated_at = NOW()
+                 WHERE organisation_id = $1 AND namespace = $2 AND entry_key = $3
+                   AND value_json::text = $5
+                 RETURNING 1"
             }
             PostgresStatementId::GetKv => {
                 "SELECT value_json::text FROM tenant_kv WHERE namespace = $1 AND entry_key = $2 AND organisation_id = ANY($3::text[]) LIMIT 1"

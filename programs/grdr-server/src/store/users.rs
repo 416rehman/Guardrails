@@ -365,8 +365,8 @@ impl AppState {
     pub async fn update_privacy_config_with_auth(
         &self,
         input: UpdatePrivacyConfigInput,
-        step_up_confirmed: bool,
-    ) -> Result<OrgPrivacyConfig, CodedError> {
+        auth: &crate::auth::AuthContext,
+    ) -> Result<OrgPrivacyConfig, crate::connect_error::ApiError> {
         let now = Timestamp::now();
         let mut guard = self.inner.write().await;
         let actor = input
@@ -377,33 +377,26 @@ impl AppState {
             .unwrap_or("console-admin")
             .to_string();
 
-        if let Some(mode) = input.identity_mode {
-            if guard.privacy.identity_mode == IdentityMode::Pseudonymous
-                && mode == IdentityMode::Named
-                && !step_up_confirmed
-            {
-                return Err(CodedError::new(
-                    CODE_INVALID_INPUT,
-                    "Downgrading privacy mode from works-council pseudonymous to named requires step-up authorization.",
-                    "Confirm step-up verification with a valid X-Grdr-Step-Up credential before switching to named mode.",
-                ));
-            }
-            guard.privacy.identity_mode = mode;
-            if mode == IdentityMode::Pseudonymous {
-                guard.privacy.user_risk_scoring = false;
-            }
+        let identity_mode = input.identity_mode.unwrap_or(guard.privacy.identity_mode);
+        if identity_mode == IdentityMode::Pseudonymous && input.user_risk_scoring == Some(true) {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "Per-user risk scoring cannot be enabled in works-council pseudonymous mode.",
+                "Switch identity_mode to named first.",
+            )
+            .into());
         }
-        if let Some(scoring) = input.user_risk_scoring {
-            if scoring && guard.privacy.identity_mode == IdentityMode::Pseudonymous {
-                return Err(CodedError::new(
-                    CODE_INVALID_INPUT,
-                    "Per-user risk scoring cannot be enabled in works-council pseudonymous mode.",
-                    "Switch identity_mode to named first.",
-                ));
-            }
-            guard.privacy.user_risk_scoring = scoring;
+        if guard.privacy.identity_mode == IdentityMode::Pseudonymous
+            && identity_mode == IdentityMode::Named
+        {
+            crate::step_up::require_step_up(auth)?;
         }
 
+        guard.privacy.identity_mode = identity_mode;
+        guard.privacy.user_risk_scoring = identity_mode == IdentityMode::Named
+            && input
+                .user_risk_scoring
+                .unwrap_or(guard.privacy.user_risk_scoring);
         let updated = guard.privacy.clone();
         guard.audit.insert(
             0,

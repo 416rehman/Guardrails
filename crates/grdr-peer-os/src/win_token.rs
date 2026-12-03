@@ -12,11 +12,17 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{
-    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, PSID, TOKEN_MANDATORY_LABEL,
-    TOKEN_USER, TokenImpersonationLevel, TokenIntegrityLevel, TokenIsAppContainer, TokenUser,
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, PSID, SID_AND_ATTRIBUTES,
+    TOKEN_ELEVATION, TOKEN_GROUPS, TOKEN_MANDATORY_LABEL, TOKEN_USER, TokenElevation, TokenGroups,
+    TokenImpersonationLevel, TokenIntegrityLevel, TokenIsAppContainer, TokenUser,
 };
 
 use crate::PeerError;
+
+const WIN_SE_GROUP_ENABLED: u32 = 0x0000_0004;
+const WIN_SE_GROUP_USE_FOR_DENY_ONLY: u32 = 0x0000_0010;
+const WIN_BUILTIN_ADMINS_SID: &str = "S-1-5-32-544";
+const MAX_TOKEN_GROUP_COUNT: usize = 4096;
 
 pub(crate) struct ScopedWinHandle(pub(crate) HANDLE);
 
@@ -246,4 +252,88 @@ pub(crate) fn psid_to_string(psid: PSID) -> Result<String, PeerError> {
     }
     String::from_utf16(&units)
         .map_err(|_| PeerError::Unverifiable("invalid UTF-16 SID string".to_string()))
+}
+
+#[allow(
+    unsafe_code,
+    reason = "Reads TokenElevation and TokenGroups from verified process token"
+)]
+pub(crate) fn read_token_is_elevated_admin(tok: HANDLE) -> Result<bool, PeerError> {
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut ret_len: u32 = 0;
+    let sz = u32::try_from(std::mem::size_of::<TOKEN_ELEVATION>()).unwrap_or(4);
+    // SAFETY: `elevation` is stack storage sized for `TOKEN_ELEVATION`.
+    let elev_ok = unsafe {
+        GetTokenInformation(
+            tok,
+            TokenElevation,
+            (&raw mut elevation).cast::<c_void>(),
+            sz,
+            &mut ret_len,
+        )
+    };
+    if elev_ok == 0 {
+        return Err(PeerError::Unverifiable(format!(
+            "GetTokenInformation(TokenElevation) failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    if elevation.TokenIsElevated == 0 {
+        return Ok(false);
+    }
+
+    let (buf, written) = query_token_info(tok, TokenGroups)?;
+    let header_len = std::mem::size_of::<u32>();
+    if written < header_len {
+        return Err(PeerError::Unverifiable(
+            "truncated TOKEN_GROUPS header".to_string(),
+        ));
+    }
+    let groups_ptr = buf.as_ptr().cast::<TOKEN_GROUPS>();
+    // SAFETY: `buf` is 8-byte aligned and `written >= size_of::<u32>()`.
+    let group_count_u32 = unsafe { (*groups_ptr).GroupCount };
+    let group_count = usize::try_from(group_count_u32)
+        .ok()
+        .filter(|&n| n <= MAX_TOKEN_GROUP_COUNT)
+        .ok_or_else(|| PeerError::Unverifiable("excessive TokenGroups count".to_string()))?;
+
+    let groups_offset = std::mem::offset_of!(TOKEN_GROUPS, Groups);
+    let entry_size = std::mem::size_of::<SID_AND_ATTRIBUTES>();
+    let needed_bytes = group_count
+        .checked_mul(entry_size)
+        .and_then(|n| groups_offset.checked_add(n))
+        .ok_or_else(|| PeerError::Unverifiable("TokenGroups size overflow".to_string()))?;
+    if written < needed_bytes {
+        return Err(PeerError::Unverifiable(
+            "truncated TOKEN_GROUPS entries".to_string(),
+        ));
+    }
+
+    let base_bytes = buf.as_ptr().cast::<u8>();
+    for idx in 0..group_count {
+        let Some(offset) = idx
+            .checked_mul(entry_size)
+            .and_then(|n| groups_offset.checked_add(n))
+        else {
+            return Err(PeerError::Unverifiable(
+                "TokenGroups offset overflow".to_string(),
+            ));
+        };
+        // SAFETY: `offset + entry_size <= needed_bytes <= written <= buf_bytes`.
+        let entry = unsafe {
+            base_bytes
+                .add(offset)
+                .cast::<SID_AND_ATTRIBUTES>()
+                .read_unaligned()
+        };
+        let enabled = (entry.Attributes & WIN_SE_GROUP_ENABLED) != 0;
+        let deny_only = (entry.Attributes & WIN_SE_GROUP_USE_FOR_DENY_ONLY) != 0;
+        if enabled && !deny_only && !entry.Sid.is_null() {
+            let sid = psid_to_string(entry.Sid)?;
+            if sid == WIN_BUILTIN_ADMINS_SID {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }

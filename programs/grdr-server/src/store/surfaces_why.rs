@@ -3,7 +3,9 @@
 
 use grdr_messages::{AgentNoticeInput, AgentVerb, NextStepKind, build_block_card};
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
-use grdr_model::{ActionClass, ApprovalState, CodedError, Verdict};
+use grdr_model::{
+    ActionClass, ApprovalState, CodedError, SignatureStatus, Verdict, verify_receipt,
+};
 use grdr_proto::api::surfaces::WhyExplanation;
 use grdr_strings::{Locale, MessageKey, lookup, sanitize_untrusted_text as sanitize_inert_text};
 
@@ -141,6 +143,24 @@ impl AppState {
             .clone()
             .unwrap_or_else(|| "essentials.baseline".to_owned());
         let (pack_id, rule_title) = resolve_rule_meta(&guard, &rule_id, receipt.verdict);
+        let device_key = guard
+            .devices
+            .iter()
+            .find(|device| device.id == receipt.device_id)
+            .and_then(|device| device.public_key.clone());
+        drop(guard);
+
+        let sig_status = match verify_receipt(&receipt, &self.trusted_keys()) {
+            SignatureStatus::Verified => "verified",
+            SignatureStatus::Unsigned => "unsigned",
+            SignatureStatus::Invalid => {
+                if self.verify_ingested_receipt(&receipt, device_key.as_ref())? {
+                    "verified"
+                } else {
+                    "invalid"
+                }
+            }
+        };
 
         let target = attempt
             .as_ref()
@@ -226,11 +246,6 @@ impl AppState {
             Verdict::Allow => "Why this was allowed".to_owned(),
             Verdict::Deny | Verdict::StepUp | Verdict::Modify | Verdict::Defer => card.heading,
         };
-        let sig_status = if receipt.signature.is_some() && receipt.key_id.is_some() {
-            "verified".to_owned()
-        } else {
-            "unsigned".to_owned()
-        };
         let primary_action_label = match (&receipt.verdict, &approval) {
             (Verdict::StepUp, Some(a)) if matches!(a.state, ApprovalState::Pending { .. }) => {
                 "Review pending approval".to_owned()
@@ -260,7 +275,7 @@ impl AppState {
             agent_told: card.agent_told,
             timestamp: receipt.decided_at.to_string(),
             key_id: receipt.key_id,
-            signature_status: sig_status,
+            signature_status: sig_status.to_owned(),
             primary_action_label,
             primary_action_route: action_route,
             approval_id: approval.map(|a| a.id),

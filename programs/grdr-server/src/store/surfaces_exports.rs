@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+#[path = "../outbox.rs"]
+pub(crate) mod outbox;
+
 use jiff::Timestamp;
 use uuid::Uuid;
 
 use grdr_comply::{
-    default_registry, export_assessment_results, export_component_definition, export_evidence_csv,
-    export_evidence_markdown,
+    export_assessment_results, export_component_definition, export_evidence_csv,
+    export_evidence_markdown, format_utc_quarter, load_embedded_compliance_pack,
+    validate_oscal_assessment_json, validate_oscal_component_json,
 };
 use grdr_crypto::sha256_hex;
 use grdr_integrations::{GrcEvidenceInput, GrcTarget, build_grc_evidence_push};
@@ -14,15 +18,46 @@ use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{AssuranceLevel, CodedError, Verdict};
 use grdr_proto::api::surfaces::{ExportComplianceArtifactResponse, PushGrcEvidenceResponse};
 
+use self::outbox::OutboxWorker;
+use self::outbox::dispatch::OutboxDispatchPayload;
+use self::outbox::egress::DESTINATIONS_FILE_ACTOR;
 use crate::auth::AuthContext;
 
 use super::AppState;
-use super::surfaces_comply_helpers::{comply_to_coded, evaluate_live_evidence};
+use super::surfaces_comply_helpers::{comply_to_coded, evaluate_live_evidence_with_lake};
 use super::surfaces_comply_seed::ensure_compliance_seeded;
 use super::surfaces_holds::push_compliance_audit;
 use super::surfaces_types::DisclosureRecord;
 
 impl AppState {
+    pub async fn provision_outbox_secret(
+        &self,
+        org_and_key: &str,
+        value: &str,
+    ) -> Result<(), CodedError> {
+        let Some((org, key)) = org_and_key.split_once(':') else {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "Outbox secret target must be ORG:KEY.",
+                "Pass the organisation and the SecretRef key separated by a colon.",
+            ));
+        };
+        let org_id = self::outbox::bootstrap::resolve_org_id(org)?;
+        OutboxWorker::for_app_state(self)?
+            .provision_secret(&org_id, key, value)
+            .await
+    }
+
+    /// Starts the delivery worker, first bringing the destinations file's egress settings into
+    /// force, each change audited before it is saved.
+    pub async fn start_outbox_delivery(&self) -> Result<(), CodedError> {
+        let worker = OutboxWorker::for_app_state(self)?;
+        self.apply_egress_settings(&worker, worker.declared_egress(), DESTINATIONS_FILE_ACTOR)
+            .await?;
+        worker.ensure_background_loop(self);
+        Ok(())
+    }
+
     pub async fn export_compliance_artifact(
         &self,
         format: &str,
@@ -30,21 +65,35 @@ impl AppState {
     ) -> Result<ExportComplianceArtifactResponse, CodedError> {
         let now = Timestamp::now();
         let format_norm = format.trim().to_ascii_lowercase();
-        let registry = default_registry();
+        let loaded = load_embedded_compliance_pack().map_err(comply_to_coded)?;
+        let registry = &loaded.registry;
+        let lake_result = match &self.storage {
+            Some(s) => match s.lake_manifest() {
+                Ok(manifest) => Ok(manifest),
+                Err(_) => Err(()),
+            },
+            None => Ok(None),
+        };
 
         let (items, mut guard) = {
             let mut g = self.inner.write().await;
             ensure_compliance_seeded(&mut g, now);
-            let evaluated = evaluate_live_evidence(&g, &self.signing_key, &auth.tenant_id, now);
+            let evaluated = evaluate_live_evidence_with_lake(
+                &g,
+                &self.signing_key,
+                &auth.tenant_id,
+                lake_result.as_ref().map(Option::as_ref).map_err(|_| ()),
+                now,
+            )?;
             (evaluated, g)
         };
 
         let (filename, content_type, payload, oscal_version) = match format_norm.as_str() {
             "oscal-component" | "oscal_component" => {
                 let doc = export_component_definition(
-                    &registry,
+                    registry,
                     "Guardrails ADR Control Definition",
-                    "1.0.0",
+                    &loaded.manifest.version,
                     now,
                 );
                 let json = serde_json::to_string_pretty(&doc).map_err(|e| {
@@ -54,6 +103,7 @@ impl AppState {
                         "Retry OSCAL export.",
                     )
                 })?;
+                validate_oscal_component_json(&json).map_err(comply_to_coded)?;
                 (
                     "guardrails-oscal-component-definition.json".to_owned(),
                     "application/json".to_owned(),
@@ -71,6 +121,7 @@ impl AppState {
                         "Retry OSCAL assessment export.",
                     )
                 })?;
+                validate_oscal_assessment_json(&json).map_err(comply_to_coded)?;
                 (
                     "guardrails-oscal-assessment-results.json".to_owned(),
                     "application/json".to_owned(),
@@ -114,7 +165,7 @@ impl AppState {
                     target_ref: filename.clone(),
                     legal_basis: "Audit and regulator evidence disclosure".to_owned(),
                     timestamp: now.to_string(),
-                    quarter: "2026-Q4".to_owned(),
+                    quarter: format_utc_quarter(now),
                     summary: format!("Exported {filename} ({format_norm}, sha256:{short_dig})"),
                 },
             );
@@ -158,9 +209,22 @@ impl AppState {
             }
         };
 
+        let lake_result = match &self.storage {
+            Some(s) => match s.lake_manifest() {
+                Ok(manifest) => Ok(manifest),
+                Err(_) => Err(()),
+            },
+            None => Ok(None),
+        };
         let mut guard = self.inner.write().await;
         ensure_compliance_seeded(&mut guard, now);
-        let evaluated = evaluate_live_evidence(&guard, &self.signing_key, &auth.tenant_id, now);
+        let evaluated = evaluate_live_evidence_with_lake(
+            &guard,
+            &self.signing_key,
+            &auth.tenant_id,
+            lake_result.as_ref().map(Option::as_ref).map_err(|_| ()),
+            now,
+        )?;
         let evidence_bytes = serde_json::to_vec(&evaluated).map_err(|e| {
             CodedError::new(
                 CODE_INVALID_INPUT,
@@ -215,36 +279,71 @@ impl AppState {
             )
         })?;
 
-        let preview = serde_json::to_string_pretty(&envelope).unwrap_or_default();
-        let circuit_state = if let Some(ref mut comp) = guard.surfaces.compliance
+        let org_id = self::outbox::bootstrap::resolve_org_id(&auth.tenant_id)?;
+        let preview = serde_json::to_string_pretty(&envelope).map_err(|e| {
+            CodedError::new(
+                CODE_INVALID_INPUT,
+                format!("Failed encoding GRC envelope preview: {e}"),
+                "Verify GRC payload fields.",
+            )
+        })?;
+        let envelope_id = envelope.dedup_key.clone();
+        let worker = OutboxWorker::for_app_state(self)?;
+        let _job_id = worker.enqueue_dispatch(
+            &target_norm,
+            &envelope_id,
+            &auth.tenant_id,
+            OutboxDispatchPayload::GrcEnvelope(envelope),
+        )?;
+
+        if let Some(ref mut comp) = guard.surfaces.compliance
             && let Some(conn) = comp.connectors.iter_mut().find(|c| c.id == target_norm)
         {
             conn.queued_items = conn.queued_items.saturating_add(1);
-            conn.circuit_state.clone()
+        }
+        drop(guard);
+
+        let configured = worker.has_configured_destination(&org_id, &target_norm);
+        let snap = worker.snapshot_destination(&org_id, &target_norm);
+        let (audit_action, summary) = if configured {
+            (
+                "compliance.grc.queued",
+                format!(
+                    "Signed GRC evidence envelope {envelope_id} queued for delivery to {target_norm}"
+                ),
+            )
         } else {
-            "closed".to_owned()
+            (
+                "compliance.grc.queued",
+                format!(
+                    "Signed GRC evidence envelope {envelope_id} durably queued for {target_norm} (awaiting a configured destination)"
+                ),
+            )
+        };
+        let outbox_state = "queued".to_owned();
+
+        let mut guard = self.inner.write().await;
+        let circuit_state = match snap.circuit_state {
+            grdr_integrations::outbox::CircuitState::Closed { .. } => "closed".to_owned(),
+            grdr_integrations::outbox::CircuitState::Open { .. } => "open".to_owned(),
+            grdr_integrations::outbox::CircuitState::HalfOpen { .. } => "half_open".to_owned(),
         };
         push_compliance_audit(
             &mut guard,
             now,
-            "compliance.grc.queued",
+            audit_action,
             auth.principal_id.clone(),
-            format!(
-                "Queued signed GRC evidence envelope {} for {target_norm} outbox",
-                envelope.dedup_key
-            ),
+            summary.clone(),
             target_norm.clone(),
         );
         self.persist_store(&guard)?;
 
         Ok(PushGrcEvidenceResponse {
             target: target_norm,
-            envelope_id: envelope.dedup_key,
-            outbox_state: "queued".to_owned(),
+            envelope_id,
+            outbox_state,
             circuit_state,
-            summary: format!(
-                "Signed evidence envelope queued in outbox for {target:?} (awaiting configured webhook delivery)"
-            ),
+            summary,
             payload_preview: preview,
         })
     }

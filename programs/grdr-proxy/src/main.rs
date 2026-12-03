@@ -4,16 +4,19 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use tokio::net::TcpListener;
+use tokio::task::JoinSet;
 use tracing_subscriber::EnvFilter;
 use url::Url;
 
+use grdr_os_clock::{Clock, SystemClock};
 use grdr_wire::peer_auth::Profile;
 
 use grdr_proxy::control_ipc_server::{bind_local_control_endpoint, run_local_control_ipc_server};
@@ -21,9 +24,28 @@ use grdr_proxy::egress::EgressGuardConfig;
 use grdr_proxy::local_control::poll_daemon_local_once;
 use grdr_proxy::otlp::{OtlpCollectorConfig, OtlpUpstreamShipper};
 use grdr_proxy::router::{ProxyGatewayState, build_proxy_router};
+use grdr_proxy::tls_ca::TlsInterceptionMode;
 use grdr_proxy::tunnel::{UpstreamProxyConfig, run_tunnel_listener};
 use grdr_proxy::web_bot_auth::WebBotAuthSigner;
-use grdr_proxy::{DEFAULT_DECIDE_TIMEOUT_MS, IpcProxyDecisionClient};
+use grdr_proxy::{CODE_PROXY_TRANSPORT, DEFAULT_DECIDE_TIMEOUT_MS, IpcProxyDecisionClient};
+
+const LOOPBACK_ADDRESSES: [IpAddr; 2] = [
+    IpAddr::V4(Ipv4Addr::LOCALHOST),
+    IpAddr::V6(Ipv6Addr::LOCALHOST),
+];
+
+#[cfg(target_os = "linux")]
+const ADDRESS_FAMILY_UNSUPPORTED: i32 = 97;
+#[cfg(target_os = "macos")]
+const ADDRESS_FAMILY_UNSUPPORTED: i32 = 47;
+#[cfg(windows)]
+const ADDRESS_FAMILY_UNSUPPORTED: i32 = 10047;
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum LoopbackMode {
+    Available,
+    DualStack,
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -37,6 +59,9 @@ struct Cli {
     /// Loopback port for the CONNECT / SOCKS5 tunnel listener.
     #[arg(long, default_value_t = 18081)]
     tunnel_port: u16,
+    /// Use available loopback addresses or require both IPv4 and IPv6.
+    #[arg(long, value_enum, default_value = "available")]
+    loopback_mode: LoopbackMode,
     /// Optional non-Protected override for grdr-daemon Decide IPC endpoint.
     #[arg(long)]
     daemon_endpoint: Option<String>,
@@ -67,6 +92,17 @@ struct Cli {
     /// Poll interval in milliseconds for fetching control updates via daemon Local IPC.
     #[arg(long, default_value_t = 5_000)]
     control_poll_ms: u64,
+    /// Enable selective ephemeral leaf-CA TLS interception (Protected profile only).
+    #[arg(long, default_value_t = false)]
+    selective_tls_mitm: bool,
+    /// Optional env var holding a shared bearer secret for stateless cloud gateway adapters.
+    #[arg(long)]
+    gateway_secret_env: Option<String>,
+}
+
+struct LoopbackListeners {
+    port: u16,
+    sockets: Vec<TcpListener>,
 }
 
 #[tokio::main]
@@ -82,17 +118,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         Profile::User
     };
-    let http_addr = SocketAddr::from((IpAddr::V4(Ipv4Addr::LOCALHOST), cli.http_port));
-    let tunnel_addr = SocketAddr::from((IpAddr::V4(Ipv4Addr::LOCALHOST), cli.tunnel_port));
-    let http_listener = TcpListener::bind(http_addr).await?;
-    let actual_http_port = http_listener.local_addr()?.port();
-    if actual_http_port == 0 {
-        return Err("GRDR-PROXY-0005: loopback HTTP listener bound to port 0".into());
-    }
-    let tunnel_listener = TcpListener::bind(tunnel_addr).await?;
+    let http = bind_loopback_listeners("HTTP", cli.http_port, cli.loopback_mode, TcpListener::bind)
+        .await?;
+    let tunnel = bind_loopback_listeners(
+        "tunnel",
+        cli.tunnel_port,
+        cli.loopback_mode,
+        TcpListener::bind,
+    )
+    .await?;
 
     let env_map: BTreeMap<String, String> = std::env::vars().collect();
     let upstream_chain = UpstreamProxyConfig::try_from_env_map(&env_map)?;
+    if let Some(ref chain) = upstream_chain {
+        chain.reject_self_ports(&[http.port, tunnel.port])?;
+    }
     let egress_cfg = EgressGuardConfig::default();
 
     let client = IpcProxyDecisionClient::new(
@@ -121,12 +161,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let poll_client = client.clone();
     let state = Arc::new(
-        ProxyGatewayState::new_with_profile(profile, client, actual_http_port, egress_cfg)?
+        ProxyGatewayState::new_with_profile(profile, client, http.port, egress_cfg)?
+            .with_tunnel_port(Some(tunnel.port))
             .with_upstream_chain(upstream_chain.clone())
             .with_otlp_shipper(otlp_shipper)
             .with_web_bot_signer(signer)
             .with_swg_env(&env_map),
     );
+    if cli.selective_tls_mitm {
+        let now_s = SystemClock::new().now_wall()?.as_second();
+        drop(
+            state
+                .enable_selective_tls_interception(TlsInterceptionMode::Selective, now_s)
+                .await?,
+        );
+    }
+    if let Some(secret_var) = cli.gateway_secret_env.as_deref()
+        && let Ok(secret_val) = std::env::var(secret_var)
+    {
+        let trimmed = secret_val.trim().to_owned();
+        if !trimmed.is_empty() {
+            state.set_gateway_shared_secret(Some(trimmed)).await;
+        }
+    }
 
     if let Some(ctrl_ep) = cli.control_endpoint {
         let bound = bind_local_control_endpoint(profile, Some(&ctrl_ep))?;
@@ -149,17 +206,147 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let router = build_proxy_router(Arc::clone(&state));
-    let http_task = tokio::spawn(async move {
-        if let Err(err) = axum::serve(http_listener, router).await {
-            tracing::error!(error = %err, "proxy HTTP listener stopped with error");
-        }
-    });
-    let tunnel_task = tokio::spawn(async move {
-        if let Err(err) = run_tunnel_listener(tunnel_listener, state, upstream_chain).await {
-            tracing::error!(error = %err, "proxy tunnel listener stopped with error");
-        }
-    });
+    let mut listener_tasks = JoinSet::new();
+    for socket in http.sockets {
+        let router = router.clone();
+        listener_tasks.spawn(async move {
+            if let Err(err) = axum::serve(socket, router).await {
+                tracing::error!(error = %err, "proxy HTTP listener stopped with error");
+            }
+        });
+    }
+    for socket in tunnel.sockets {
+        let state = Arc::clone(&state);
+        let upstream_chain = upstream_chain.clone();
+        listener_tasks.spawn(async move {
+            if let Err(err) = run_tunnel_listener(socket, state, upstream_chain).await {
+                tracing::error!(error = %err, "proxy tunnel listener stopped with error");
+            }
+        });
+    }
 
-    tokio::try_join!(http_task, tunnel_task)?;
+    while let Some(result) = listener_tasks.join_next().await {
+        result?;
+    }
     Ok(())
+}
+
+async fn bind_loopback_listeners(
+    listener: &str,
+    mut port: u16,
+    mode: LoopbackMode,
+    mut bind: impl AsyncFnMut(SocketAddr) -> io::Result<TcpListener>,
+) -> io::Result<LoopbackListeners> {
+    let mut sockets = Vec::with_capacity(LOOPBACK_ADDRESSES.len());
+    for ip in LOOPBACK_ADDRESSES {
+        let addr = SocketAddr::new(ip, port);
+        match bind(addr).await {
+            Ok(socket) => {
+                let bound_addr = socket.local_addr().map_err(|err| {
+                    io::Error::new(
+                        err.kind(),
+                        format!("{CODE_PROXY_TRANSPORT}: could not read {listener} listener address on {addr}: {err}"),
+                    )
+                })?;
+                port = bound_addr.port();
+                if port == 0 {
+                    return Err(io::Error::other(format!(
+                        "{CODE_PROXY_TRANSPORT}: loopback {listener} listener bound to port 0"
+                    )));
+                }
+                sockets.push(socket);
+            }
+            Err(err) if matches!(mode, LoopbackMode::Available) && loopback_unavailable(&err) => {
+                tracing::warn!(code = CODE_PROXY_TRANSPORT, listener, %addr, error = %err, "loopback address unavailable");
+            }
+            Err(err) => {
+                return Err(io::Error::new(
+                    err.kind(),
+                    format!(
+                        "{CODE_PROXY_TRANSPORT}: could not bind {listener} listener on {addr}: {err}"
+                    ),
+                ));
+            }
+        }
+    }
+    if sockets.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::AddrNotAvailable,
+            format!(
+                "{CODE_PROXY_TRANSPORT}: no loopback address available for {listener} listener"
+            ),
+        ));
+    }
+    Ok(LoopbackListeners { port, sockets })
+}
+
+fn loopback_unavailable(err: &io::Error) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    if err.raw_os_error() == Some(ADDRESS_FAMILY_UNSUPPORTED) {
+        return true;
+    }
+    matches!(
+        err.kind(),
+        io::ErrorKind::AddrNotAvailable | io::ErrorKind::Unsupported
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn keeps_ipv4_when_ipv6_is_unavailable() -> io::Result<()> {
+        let listeners = bind_loopback_listeners("HTTP", 0, LoopbackMode::Available, async |addr| {
+            if addr.is_ipv6() {
+                if addr.port() == 0 {
+                    return Err(io::Error::other("IPv6 bind did not reuse the IPv4 port"));
+                }
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                return Err(io::Error::from_raw_os_error(ADDRESS_FAMILY_UNSUPPORTED));
+                #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            TcpListener::bind(addr).await
+        })
+        .await?;
+        let [socket] = listeners.sockets.as_slice() else {
+            return Err(io::Error::other("expected one loopback listener"));
+        };
+        let addr = socket.local_addr()?;
+        if addr != SocketAddr::from((Ipv4Addr::LOCALHOST, listeners.port)) {
+            return Err(io::Error::other(format!(
+                "unexpected IPv4 listener address {addr}"
+            )));
+        }
+        tokio::try_join!(tokio::net::TcpStream::connect(addr), socket.accept())?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn requires_ipv6_when_dual_stack_is_configured() {
+        let result = bind_loopback_listeners("tunnel", 0, LoopbackMode::DualStack, async |addr| {
+            if addr.is_ipv6() {
+                return Err(io::ErrorKind::AddrNotAvailable.into());
+            }
+            TcpListener::bind(addr).await
+        })
+        .await;
+        assert!(
+            matches!(result, Err(err) if err.kind() == io::ErrorKind::AddrNotAvailable
+            && err.to_string().contains("could not bind tunnel listener on [::1]:"))
+        );
+    }
+
+    #[tokio::test]
+    async fn requires_at_least_one_loopback_address() {
+        let result = bind_loopback_listeners("HTTP", 0, LoopbackMode::Available, async |_| {
+            Err(io::ErrorKind::AddrNotAvailable.into())
+        })
+        .await;
+        assert!(
+            matches!(result, Err(err) if err.kind() == io::ErrorKind::AddrNotAvailable
+            && err.to_string().contains("no loopback address available for HTTP listener"))
+        );
+    }
 }

@@ -24,6 +24,7 @@ grdr-os-clock = { workspace = true }
 grdr-os-service = { workspace = true }
 grdr-peer-os = { workspace = true }
 grdr-store-local = { workspace = true }
+grdr-schema = { workspace = true }
 grdr-update = { workspace = true }
 grdr-wire = { workspace = true }
 jiff = { workspace = true }
@@ -34,6 +35,7 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
+grdr-model = { workspace = true, features = ["testkit"] }
 uuid = { workspace = true }
 
 [lints]

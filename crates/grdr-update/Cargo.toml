@@ -14,6 +14,7 @@ renders = "none"
 base64 = { workspace = true }
 grdr-crypto = { workspace = true }
 grdr-model = { workspace = true }
+grdr-schema = { workspace = true }
 jiff = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -21,3 +22,6 @@ thiserror = { workspace = true }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+grdr-model = { workspace = true, features = ["testkit"] }

@@ -6,10 +6,15 @@
 
 //! Guardrails ADR Layer 4 privileged update verifier and atomic A/B slot manager (`grdr-updater`).
 
+pub mod cohort_fips;
+pub mod compat_config;
+mod compat_toml;
+pub mod confine;
 mod dsse_guard;
 pub mod error;
 pub mod fs_safe;
 pub mod handover;
+mod limits;
 pub mod p7_delta;
 mod slot_journal;
 pub mod slots;

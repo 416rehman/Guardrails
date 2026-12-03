@@ -1,0 +1,537 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::post;
+use grdr_crypto::SigningKeypair;
+use grdr_export::signatures::{DEFAULT_WEBHOOK_TOLERANCE_SECS, verify_standard_webhook_ed25519};
+use grdr_integrations::manifest::SecretRef;
+use grdr_integrations::notifications::{
+    ChatButtonPolicy, NotificationAlert, NotificationChannelKind, QuietHoursPolicy,
+};
+use grdr_integrations::outbox::CircuitState;
+use grdr_model::{ApprovalGrade, FindingClass};
+use grdr_ports::OrgId;
+use jiff::Timestamp;
+use tokio::net::TcpListener;
+
+use super::OutboxWorker;
+use super::bootstrap::{open_journal_and_store, resolve_org_id};
+use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
+use crate::store::{AppState, StorageBackend};
+
+#[tokio::test]
+async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
+    let received: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let cap = Arc::clone(&received);
+
+    let app = Router::new()
+        .route(
+            "/grc-hook",
+            post({
+                let cap = Arc::clone(&cap);
+                move |hdrs: HeaderMap, body: String| async move {
+                    let sig = hdrs
+                        .get("webhook-signature")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_owned();
+                    let wh_id = hdrs
+                        .get("webhook-id")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_owned();
+                    let ts = hdrs
+                        .get("webhook-timestamp")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_owned();
+                    cap.lock()
+                        .expect("lock")
+                        .push((format!("{wh_id}|{ts}|{sig}"), body));
+                    StatusCode::OK
+                }
+            }),
+        )
+        .route(
+            "/grc-reject",
+            post(|| async { (StatusCode::BAD_REQUEST, "invalid schema") }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let state = AppState::init(StorageBackend::Memory, true).expect("init state");
+    let org_id = OrgId::new("org_default").expect("org");
+    let auth = AuthContext {
+        principal_id: "op-admin".to_owned(),
+        tenant_id: "org_default".to_owned(),
+        plane: AuthPlane::Operator,
+        scopes: vec!["*".to_owned()],
+        confirmation: ConfirmAssertion::ConfirmedIntent,
+    };
+    let worker = OutboxWorker::for_app_state(&state).expect("worker");
+
+    worker
+        .register_local_destination(
+            &org_id,
+            OutboxDestinationSpec {
+                destination_id: "ciso-assistant".to_owned(),
+                endpoint_url: format!("http://{addr}/grc-hook"),
+                host_constraints: Vec::new(),
+                sink_kind: OutboxSinkKind::WebhookEd25519,
+                paused: false,
+            },
+        )
+        .expect("register");
+
+    let resp = state
+        .push_grc_evidence("ciso-assistant", &auth)
+        .await
+        .expect("push grc");
+    assert_eq!(resp.outbox_state, "queued");
+    let drained = worker.drain_once(Some(&state)).await.expect("drain");
+    assert_eq!(drained.delivered, 1, "{drained:?}");
+
+    {
+        let captured = received.lock().expect("lock");
+        assert_eq!(captured.len(), 1);
+        let (meta, body) = &captured[0];
+        let mut parts = meta.split('|');
+        let wh_id = parts.next().expect("id");
+        let ts: i64 = parts.next().expect("ts").parse().expect("parse ts");
+        let sig = parts.next().expect("sig");
+        assert!(
+            verify_standard_webhook_ed25519(
+                wh_id,
+                ts,
+                sig,
+                body,
+                &state.signing_key.public_key_bytes(),
+                Timestamp::now().as_second(),
+                DEFAULT_WEBHOOK_TOLERANCE_SECS,
+            )
+            .is_ok()
+        );
+    }
+
+    worker
+        .register_local_destination(
+            &org_id,
+            OutboxDestinationSpec {
+                destination_id: "probo".to_owned(),
+                endpoint_url: format!("http://{addr}/grc-reject"),
+                host_constraints: Vec::new(),
+                sink_kind: OutboxSinkKind::WebhookEd25519,
+                paused: false,
+            },
+        )
+        .expect("register probo");
+
+    let rej_resp = state
+        .push_grc_evidence("probo", &auth)
+        .await
+        .expect("push probo");
+    assert_eq!(rej_resp.outbox_state, "queued");
+    let rejected = worker.drain_once(Some(&state)).await.expect("drain probo");
+    assert_eq!(rejected.dead_lettered, 1, "{rejected:?}");
+    let dlq = worker.list_dead_letters(&org_id);
+    assert_eq!(dlq.len(), 1);
+    assert_eq!(dlq[0].destination_id, "probo");
+    let snap = worker.snapshot_destination(&org_id, "ciso-assistant");
+    assert_eq!(snap.delivered_count, 1);
+    assert!(matches!(snap.circuit_state, CircuitState::Closed { .. }));
+
+    worker
+        .register_local_destination(
+            &org_id,
+            OutboxDestinationSpec {
+                destination_id: "probo".to_owned(),
+                endpoint_url: format!("http://{addr}/grc-hook"),
+                host_constraints: Vec::new(),
+                sink_kind: OutboxSinkKind::WebhookEd25519,
+                paused: false,
+            },
+        )
+        .expect("re-register probo");
+    assert_eq!(
+        worker.list_dead_letters(&org_id).len(),
+        1,
+        "a changed route keeps its dead letters for an explicit replay"
+    );
+    worker
+        .retry_dead_letter(&org_id, &dlq[0].item_id)
+        .expect("retry dlq");
+    let _ = worker
+        .drain_once(Some(&state))
+        .await
+        .expect("drain retried");
+    assert!(worker.list_dead_letters(&org_id).is_empty());
+    assert_eq!(received.lock().expect("lock").len(), 2);
+}
+
+#[tokio::test]
+async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_hours() {
+    assert!(resolve_org_id("").is_err());
+    assert!(resolve_org_id("invalid org!").is_err());
+
+    let dir = std::env::temp_dir().join(format!(
+        "grdr-outbox-test-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let backend = StorageBackend::Disk(dir.clone());
+    let org_a = OrgId::new("org_alpha").expect("org a");
+    let org_b = OrgId::new("org_beta").expect("org b");
+    let kp = SigningKeypair::generate().expect("kp");
+
+    let seen_headers: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let cap = Arc::clone(&seen_headers);
+    let app = Router::new()
+        .route(
+            "/splunk",
+            post({
+                let cap = Arc::clone(&cap);
+                move |hdrs: HeaderMap| async move {
+                    if let Some(auth) = hdrs.get("authorization").and_then(|v| v.to_str().ok()) {
+                        cap.lock().expect("lock").push(auth.to_owned());
+                    }
+                    StatusCode::OK
+                }
+            }),
+        )
+        .route(
+            "/flaky",
+            post(|| async { (StatusCode::SERVICE_UNAVAILABLE, "busy") }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    {
+        let (journal, store) = open_journal_and_store(&backend).expect("open 1");
+        let w1 = OutboxWorker::new(
+            "w1".to_owned(),
+            Arc::new(journal),
+            Arc::new(store),
+            kp.clone(),
+        )
+        .expect("w1");
+        w1.register_local_destination(
+            &org_a,
+            OutboxDestinationSpec {
+                destination_id: "siem".to_owned(),
+                endpoint_url: format!("http://{addr}/splunk"),
+                host_constraints: Vec::new(),
+                sink_kind: OutboxSinkKind::SplunkHec {
+                    secret_ref: SecretRef {
+                        key: "hec_tok".to_owned(),
+                        store: "env".to_owned(),
+                    },
+                    index: "main".to_owned(),
+                },
+                paused: true,
+            },
+        )
+        .expect("reg a");
+        w1.set_org_secret(&org_a, "hec_tok", "super-secret-hec-token".to_owned())
+            .expect("set org a secret");
+        w1.enqueue_dispatch(
+            "siem",
+            "dedup-1",
+            org_a.as_str(),
+            OutboxDispatchPayload::ExportEnvelopes {
+                envelopes: Vec::new(),
+            },
+        )
+        .expect("enq a");
+        // Org B must not see Org A destination or queued job.
+        assert!(!w1.has_configured_destination(&org_b, "siem"));
+        assert_eq!(w1.snapshot_destination(&org_b, "siem").queued_count, 0);
+        assert_eq!(w1.snapshot_destination(&org_a, "siem").queued_count, 1);
+
+        // Quiet hours defer the notification without counting an attempt or a breaker failure.
+        w1.register_local_destination(
+            &org_b,
+            OutboxDestinationSpec {
+                destination_id: "slack-quiet".to_owned(),
+                endpoint_url: format!("http://{addr}/splunk"),
+                host_constraints: Vec::new(),
+                sink_kind: OutboxSinkKind::Notification {
+                    channel: NotificationChannelKind::Slack,
+                    signing: None,
+                },
+                paused: false,
+            },
+        )
+        .expect("reg b");
+        let now_h =
+            u8::try_from(Timestamp::now().as_second().rem_euclid(86_400) / 3_600).unwrap_or(0);
+        w1.enqueue_dispatch(
+            "slack-quiet",
+            "alert-quiet-now",
+            org_b.as_str(),
+            OutboxDispatchPayload::Notification {
+                alert: NotificationAlert {
+                    alert_id: "al-q2".to_owned(),
+                    finding_class: FindingClass::Threat,
+                    severity_label: "high".to_owned(),
+                    title: "Threat".to_owned(),
+                    untrusted_summary: "details".to_owned(),
+                    console_url: "https://app.guardrailshq.com/f/2".to_owned(),
+                    rule_id: "r1".to_owned(),
+                    rule_min_grade: ApprovalGrade::G1,
+                    author_principal_id: "u1".to_owned(),
+                    created_at: Timestamp::UNIX_EPOCH,
+                },
+                routing_key: None,
+                buttons: ChatButtonPolicy {
+                    buttons_enabled: false,
+                },
+                quiet: QuietHoursPolicy {
+                    enabled: true,
+                    start_hour_utc: now_h,
+                    end_hour_utc: (now_h + 1) % 24,
+                    bypass_for_tamper: false,
+                },
+                brand_name: "Guardrails".to_owned(),
+            },
+        )
+        .expect("enq b2");
+        let drain1 = w1.drain_once(None).await.expect("drain1");
+        assert!(drain1.deferred >= 1);
+        assert_eq!(drain1.retried, 0);
+        assert_eq!(
+            w1.snapshot_destination(&org_b, "slack-quiet")
+                .delivered_count,
+            0
+        );
+    }
+
+    // Reopen persistent SQLite worker after restart: Org A job and destination reload cleanly,
+    // secret stays out of SQLite payload, and providing secret_ref delivers the queued job.
+    {
+        for fname in ["outbox-jobs.sqlite3", "outbox-jobs.sqlite3-wal"] {
+            if let Ok(bytes) = std::fs::read(dir.join(fname)) {
+                let text = String::from_utf8_lossy(&bytes);
+                assert!(!text.contains("super-secret-hec-token"));
+            }
+        }
+
+        let (journal2, store2) = open_journal_and_store(&backend).expect("open 2");
+        let w2 = OutboxWorker::new("w2".to_owned(), Arc::new(journal2), Arc::new(store2), kp)
+            .expect("w2");
+        assert_eq!(w2.snapshot_destination(&org_a, "siem").queued_count, 1);
+        w2.register_local_destination(
+            &org_a,
+            OutboxDestinationSpec {
+                destination_id: "siem".to_owned(),
+                endpoint_url: format!("http://{addr}/splunk"),
+                host_constraints: Vec::new(),
+                sink_kind: OutboxSinkKind::SplunkHec {
+                    secret_ref: SecretRef {
+                        key: "hec_tok".to_owned(),
+                        store: "env".to_owned(),
+                    },
+                    index: "main".to_owned(),
+                },
+                paused: false,
+            },
+        )
+        .expect("unpause a");
+        assert!(w2.has_configured_destination(&org_a, "siem"));
+        w2.set_org_secret(&org_a, "hec_tok", "super-secret-hec-token".to_owned())
+            .expect("set secret");
+        let drain2 = w2.drain_once(None).await.expect("drain2");
+        assert_eq!(drain2.delivered, 1);
+        assert_eq!(w2.snapshot_destination(&org_a, "siem").delivered_count, 1);
+        assert_eq!(
+            seen_headers.lock().expect("lock").as_slice(),
+            &["Splunk super-secret-hec-token".to_owned()]
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn outbox_memory_multi_retry_and_org_scoped_sync_work() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Duration;
+
+    let hits = Arc::new(AtomicU32::new(0));
+    let hits_srv = Arc::clone(&hits);
+    let app = Router::new().route(
+        "/retry-then-ok",
+        post(move || {
+            let hits_srv = Arc::clone(&hits_srv);
+            async move {
+                let n = hits_srv.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+                if n < 3 {
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [("retry-after", "1")],
+                        "slow down",
+                    )
+                } else {
+                    (StatusCode::OK, [("retry-after", "0")], "ok")
+                }
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let state = AppState::init(StorageBackend::Memory, true).expect("state");
+    let worker = OutboxWorker::for_app_state(&state).expect("worker");
+    let org = OrgId::new("org_mem_retry").expect("org");
+    worker
+        .register_local_destination(
+            &org,
+            OutboxDestinationSpec {
+                destination_id: "mem-dest".to_owned(),
+                endpoint_url: format!("http://{addr}/retry-then-ok"),
+                host_constraints: Vec::new(),
+                sink_kind: OutboxSinkKind::WebhookEd25519,
+                paused: false,
+            },
+        )
+        .expect("register");
+    worker
+        .enqueue_dispatch(
+            "mem-dest",
+            "k-retry",
+            org.as_str(),
+            OutboxDispatchPayload::ExportEnvelopes {
+                envelopes: Vec::new(),
+            },
+        )
+        .expect("enqueue");
+
+    let d1 = worker.drain_once(Some(&state)).await.expect("drain 1");
+    assert_eq!(d1.retried, 1);
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    let d2 = worker.drain_once(Some(&state)).await.expect("drain 2");
+    assert_eq!(d2.retried, 1);
+    tokio::time::sleep(Duration::from_millis(3_800)).await;
+    let d3 = worker.drain_once(Some(&state)).await.expect("drain 3");
+    assert_eq!(d3.delivered, 1);
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
+
+    // Org-scoped sync ignores snapshots from unrelated orgs on compliance surface.
+    let other_org = OrgId::new("org_other").expect("other");
+    let mut foreign_snaps = BTreeMap::new();
+    foreign_snaps.insert(
+        (other_org, "ciso-assistant".to_owned()),
+        super::dispatch::DestinationRuntimeSnapshot {
+            destination_id: "ciso-assistant".to_owned(),
+            configured: true,
+            paused: false,
+            circuit_state: CircuitState::Closed {
+                consecutive_failures: 0,
+            },
+            queued_count: 99,
+            delivered_count: 99,
+            dead_letter_count: 0,
+            last_error: Some("foreign error".to_owned()),
+        },
+    );
+    super::dispatch::sync_connector_records(&state, &foreign_snaps, None, Timestamp::now()).await;
+    let store_guard = state.inner.read().await;
+    if let Some(ref comp) = store_guard.surfaces.compliance
+        && let Some(conn) = comp.connectors.iter().find(|c| c.id == "ciso-assistant")
+    {
+        assert_ne!(conn.queued_items, 99);
+    }
+}
+
+#[test]
+fn signed_webhook_destination_requires_a_primary_secret_on_registration_and_update() {
+    use grdr_export::signatures::WebhookSigningScheme;
+    use grdr_integrations::CODE_WEBHOOK_SIGNING;
+    use grdr_integrations::notifications::{NotificationSigningKeyRef, NotificationSigningKeys};
+
+    let state = AppState::init(StorageBackend::Memory, true).expect("state");
+    let worker = OutboxWorker::for_app_state(&state).expect("worker");
+    let org = OrgId::new("org-a").expect("organisation");
+    let mut destination = OutboxDestinationSpec {
+        destination_id: "paging".to_owned(),
+        endpoint_url: "https://example.com/notification".to_owned(),
+        host_constraints: Vec::new(),
+        sink_kind: OutboxSinkKind::Notification {
+            channel: NotificationChannelKind::SignedWebhook,
+            signing: None,
+        },
+        paused: false,
+    };
+    let missing_key = worker
+        .register_destination(&org, destination.clone())
+        .expect_err("key required");
+    assert_eq!(missing_key.code, CODE_WEBHOOK_SIGNING);
+    assert!(!worker.has_configured_destination(&org, "paging"));
+
+    let invalid = destination.clone();
+    let signing = NotificationSigningKeys {
+        primary: NotificationSigningKeyRef {
+            scheme: WebhookSigningScheme::V1aEd25519,
+            secret_ref: SecretRef {
+                key: "paging".to_owned(),
+                store: "keystore".to_owned(),
+            },
+        },
+        previous: None,
+    };
+    destination.sink_kind = OutboxSinkKind::Notification {
+        channel: NotificationChannelKind::SignedWebhook,
+        signing: Some(signing.clone()),
+    };
+    let encoded = serde_json::to_string(&destination).expect("encode manifest");
+    let decoded: OutboxDestinationSpec = serde_json::from_str(&encoded).expect("decode manifest");
+    worker
+        .register_destination(&org, decoded)
+        .expect("register");
+    let update_error = worker
+        .register_destination(&org, invalid)
+        .expect_err("key stays required");
+    assert_eq!(update_error.code, CODE_WEBHOOK_SIGNING);
+    assert_eq!(
+        worker
+            .lock_engine()
+            .expect("engine")
+            .orgs
+            .get(&org)
+            .expect("organisation")
+            .destinations
+            .get("paging"),
+        Some(&destination)
+    );
+
+    let mut rotated = destination.clone();
+    rotated.sink_kind = OutboxSinkKind::Notification {
+        channel: NotificationChannelKind::SignedWebhook,
+        signing: Some(NotificationSigningKeys {
+            primary: NotificationSigningKeyRef {
+                secret_ref: SecretRef {
+                    key: "paging_next".to_owned(),
+                    store: "keystore".to_owned(),
+                },
+                ..signing.primary
+            },
+            previous: None,
+        }),
+    };
+    assert_eq!(rotated.route_fingerprint(), destination.route_fingerprint());
+    worker.register_destination(&org, rotated).expect("rotate");
+}

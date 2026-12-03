@@ -5,10 +5,10 @@
 //! Cryptographic check-in, P8 metadata privacy validation, flush ack verification,
 //! and egress dial enforcement for `grdr-uplink`.
 
-use std::collections::{BTreeMap, VecDeque};
-use std::net::{IpAddr, ToSocketAddrs as _};
+use std::collections::VecDeque;
+use std::net::IpAddr;
 
-use grdr_crypto::{sha256_hex, verify_bytes};
+use grdr_crypto::sha256_hex;
 use grdr_model::{DeviceCheckinRequest, TrustedKeyInfo};
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::UplinkEventFrame;
@@ -22,6 +22,7 @@ use crate::auth::{
 use crate::dialer::{DialPurpose, DialTarget, Dialer, NetworkMode, ProxySelection};
 use crate::error::UplinkError;
 use crate::lanes::{Lane, WatermarkAdvance};
+use crate::tls_pin::{TlsPinPolicy, bounded_async_dns_resolve};
 use crate::watermark::WatermarkTracker;
 
 const MAX_REPLAY_DIGESTS: usize = 1_024;
@@ -45,7 +46,7 @@ const P8_FORBIDDEN_MARKERS: [&str; 15] = [
     "password=",
 ];
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub(crate) struct CheckInDirective {
     #[serde(default)]
     pub(crate) server_url: String,
@@ -67,12 +68,27 @@ pub(crate) struct CheckInDirective {
     pub(crate) server_time_unix_s: i64,
     #[serde(default)]
     pub(crate) response_payload: Vec<u8>,
+    #[serde(default)]
+    pub(crate) checkin_signature_b64: String,
+    #[serde(default)]
+    pub(crate) spki_pins: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct FlushRecordWire {
+    pub(crate) seq: u64,
+    pub(crate) entry_hash_hex: String,
+    pub(crate) payload: Vec<u8>,
 }
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct FlushSpoolDirective {
     #[serde(default)]
-    pub(crate) records: Vec<Vec<u8>>,
+    pub(crate) records: Vec<FlushRecordWire>,
+    #[serde(default)]
+    pub(crate) server_url: Option<String>,
+    #[serde(default)]
+    pub(crate) resolved_ips: Vec<IpAddr>,
     pub(crate) verified_ack: Option<SignedFlushAck>,
 }
 
@@ -99,44 +115,6 @@ struct SignedFlushAckBody {
     device_id: Option<String>,
     #[serde(default)]
     lane: Option<String>,
-}
-
-/// Verify a check-in payload strictly against non-empty pinned trusted fleet keys without duplicates.
-pub fn verify_checkin_response_pinned(
-    pinned_keys: &[TrustedKeyInfo],
-    payload: &[u8],
-    signature_b64: &str,
-) -> Result<(), UplinkError> {
-    if pinned_keys.is_empty() {
-        return Err(UplinkError::AckUnverified {
-            reason: "refusing check-in verification without pinned trusted keys".to_string(),
-        });
-    }
-    if signature_b64.trim().is_empty() {
-        return Err(UplinkError::AckUnverified {
-            reason: "refusing unsigned check-in response".to_string(),
-        });
-    }
-    let mut key_map: BTreeMap<&str, &str> = BTreeMap::new();
-    for k in pinned_keys {
-        if key_map
-            .insert(k.key_id.as_str(), k.public_key_b64.as_str())
-            .is_some()
-        {
-            return Err(UplinkError::AckUnverified {
-                reason: format!("duplicate key_id '{}' in pinned keys", k.key_id),
-            });
-        }
-    }
-    if key_map
-        .values()
-        .any(|pk| verify_bytes(pk, "grdr.checkin.v1\0", payload, signature_b64).is_ok())
-    {
-        return Ok(());
-    }
-    Err(UplinkError::AckUnverified {
-        reason: "check-in signature did not verify against any pinned key".to_string(),
-    })
 }
 
 pub(crate) fn validate_checkin_p8(req: &DeviceCheckinRequest) -> Result<(), UplinkError> {
@@ -267,22 +245,11 @@ pub(crate) fn verify_flush_ack_and_advance(
     Ok((advance, sha256_hex(&ack.response_body)))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn verify_egress_and_directive(
-    network_mode: &NetworkMode,
+pub(crate) fn prevalidate_checkin_directive(
     pinned_anchor: Option<&FleetTrustAnchor>,
-    verifier: Option<&mut ResponseVerifier>,
-    seen_digests: &mut VecDeque<String>,
     expected_device_id: &str,
     directive: &CheckInDirective,
-    now_wall_s: i64,
-    now_mono_ms: u64,
 ) -> Result<(), UplinkError> {
-    let (Some(anchor), Some(verifier)) = (pinned_anchor, verifier) else {
-        return Err(UplinkError::AckUnverified {
-            reason: "refusing check_in verification without pinned fleet trust anchor".to_string(),
-        });
-    };
     let max_bytes = max_response_bytes();
     if directive.response_payload.len() > max_bytes || directive.request_json.len() > max_bytes {
         return Err(UplinkError::AckUnverified {
@@ -290,6 +257,12 @@ pub(crate) fn verify_egress_and_directive(
         });
     }
     if !directive.pinned_keys.is_empty() {
+        let Some(anchor) = pinned_anchor else {
+            return Err(UplinkError::AckUnverified {
+                reason: "refusing check_in verification without pinned fleet trust anchor"
+                    .to_string(),
+            });
+        };
         let mut seen_kids = std::collections::BTreeSet::new();
         let all_match = directive.pinned_keys.iter().all(|k| {
             seen_kids.insert(k.key_id.as_str())
@@ -304,45 +277,6 @@ pub(crate) fn verify_egress_and_directive(
             });
         }
     }
-    if directive.server_url.trim().is_empty() {
-        return Err(UplinkError::InvalidEndpoint {
-            detail: "check_in server_url must not be empty".to_string(),
-        });
-    }
-
-    let parsed = parse_https_target(&directive.server_url)?;
-    let dialer = Dialer::new(network_mode.clone(), ProxySelection::Direct);
-    // Enforce Isolated allowlist BEFORE any DNS resolution leaks hostnames (P16).
-    dialer.check_host_allowed(
-        &parsed.host,
-        "target destination not in isolated allow_list",
-    )?;
-
-    let resolved_ips = if !directive.resolved_ips.is_empty() {
-        directive.resolved_ips.clone()
-    } else if let Some(ip) = parsed.host_ip {
-        vec![ip]
-    } else {
-        (&*parsed.host, parsed.port)
-            .to_socket_addrs()
-            .map_err(|e| UplinkError::Transport {
-                detail: format!("DNS resolution failed for {}: {e}", parsed.host),
-            })?
-            .map(|sa| sa.ip())
-            .collect()
-    };
-
-    let plan = dialer.authorize_dial(
-        &DialTarget {
-            uri: directive.server_url.clone(),
-            purpose: DialPurpose::FleetControl,
-            resolved_ips,
-        },
-        None,
-        now_mono_ms,
-    )?;
-    let _client = dialer.build_http_client_for_plan(Some(&plan))?;
-
     if !directive.request_json.is_empty() {
         let req: DeviceCheckinRequest =
             serde_json::from_slice(&directive.request_json).map_err(|e| {
@@ -359,6 +293,103 @@ pub(crate) fn verify_egress_and_directive(
         }
         validate_checkin_p8(&req)?;
     }
+    Ok(())
+}
+
+pub(crate) fn parse_and_validate_flush_directive(
+    raw: &[u8],
+) -> Result<FlushSpoolDirective, UplinkError> {
+    if raw.is_empty() {
+        return Err(UplinkError::InvalidEndpoint {
+            detail: "flush_spool directive payload must not be empty".to_string(),
+        });
+    }
+    let dir: FlushSpoolDirective =
+        serde_json::from_slice(raw).map_err(|e| UplinkError::InvalidEndpoint {
+            detail: format!("malformed flush_spool directive JSON: {e}"),
+        })?;
+    for rec in &dir.records {
+        if rec.seq == 0 {
+            return Err(UplinkError::InvalidEndpoint {
+                detail: "flush_spool record seq must be >= 1".to_string(),
+            });
+        }
+        if !is_valid_sha256_hex(&rec.entry_hash_hex) {
+            return Err(UplinkError::InvalidEndpoint {
+                detail: format!(
+                    "flush_spool record seq={} has invalid entry_hash_hex",
+                    rec.seq
+                ),
+            });
+        }
+        if rec.payload.is_empty() {
+            return Err(UplinkError::InvalidEndpoint {
+                detail: format!(
+                    "flush_spool record seq={} payload must not be empty",
+                    rec.seq
+                ),
+            });
+        }
+    }
+    Ok(dir)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn verify_egress_and_directive(
+    dns_rt: &tokio::runtime::Runtime,
+    network_mode: &NetworkMode,
+    tls_pins: &TlsPinPolicy,
+    pinned_anchor: Option<&FleetTrustAnchor>,
+    verifier: Option<&mut ResponseVerifier>,
+    seen_digests: &mut VecDeque<String>,
+    expected_device_id: &str,
+    directive: &CheckInDirective,
+    now_wall_s: i64,
+    now_mono_ms: u64,
+) -> Result<(), UplinkError> {
+    let (_anchor, verifier) = match (pinned_anchor, verifier) {
+        (Some(a), Some(v)) => (a, v),
+        _ => {
+            return Err(UplinkError::AckUnverified {
+                reason: "refusing check_in verification without pinned fleet trust anchor"
+                    .to_string(),
+            });
+        }
+    };
+    prevalidate_checkin_directive(pinned_anchor, expected_device_id, directive)?;
+    if directive.server_url.trim().is_empty() {
+        return Err(UplinkError::InvalidEndpoint {
+            detail: "check_in server_url must not be empty".to_string(),
+        });
+    }
+
+    let parsed = parse_https_target(&directive.server_url)?;
+    let dialer =
+        Dialer::new(network_mode.clone(), ProxySelection::Direct).with_tls_pins(tls_pins.clone());
+    // Enforce Isolated allowlist BEFORE any DNS resolution leaks hostnames (P16).
+    dialer.check_host_allowed(
+        &parsed.host,
+        "target destination not in isolated allow_list",
+    )?;
+
+    let resolved_ips = if !directive.resolved_ips.is_empty() {
+        directive.resolved_ips.clone()
+    } else if let Some(ip) = parsed.host_ip {
+        vec![ip]
+    } else {
+        bounded_async_dns_resolve(dns_rt, &parsed.host, parsed.port)?
+    };
+
+    let plan = dialer.authorize_dial(
+        &DialTarget {
+            uri: directive.server_url.clone(),
+            purpose: DialPurpose::FleetControl,
+            resolved_ips,
+        },
+        None,
+        now_mono_ms,
+    )?;
+    let _client = dialer.build_http_client_for_plan(Some(&plan))?;
 
     let req_headers =
         directive
@@ -399,10 +430,11 @@ pub(crate) fn degraded_event(
         checkin_blob: Vec::new(),
         staged_manifest_path: String::new(),
         degraded_reason: err.to_string(),
+        ..UplinkEventFrame::default()
     }
 }
 
-fn check_and_record_replay(
+pub(crate) fn check_and_record_replay(
     seen: &mut VecDeque<String>,
     req_digest_b64: &str,
 ) -> Result<(), UplinkError> {
@@ -435,6 +467,10 @@ fn parse_lane_str(raw: &str) -> Option<Lane> {
         "bulk" => Some(Lane::Bulk),
         _ => None,
     }
+}
+
+fn is_valid_sha256_hex(raw: &str) -> bool {
+    raw.len() == 64 && raw.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn contains_p8_pii_or_secret(raw: &str) -> bool {

@@ -9,18 +9,20 @@
 
 use std::path::PathBuf;
 
-use grdr_compat::CompatMatrix;
 use grdr_crypto::load_or_create_keypair;
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_update::{
-    DsseEnvelope, DsseLimits, FreshnessStatement, PackKind, RootMetadata, SignedMetadata,
-    SnapshotMetadata, TargetsMetadata, TimestampMetadata, TufRootKind, UpdateSlot,
+    DsseEnvelope, FreshnessStatement, PackKind, RootMetadata, SignedMetadata, SnapshotMetadata,
+    TargetsMetadata, TimestampMetadata, TufRootKind, UpdateSlot,
 };
 use grdr_wire::messages::{UpdaterCommandFrame, UpdaterEventFrame};
 use serde::Deserialize;
 
+use crate::cohort_fips::{worker_fips_self_test, worker_verify_handshake};
+use crate::compat_config::resolve_worker_compat_matrix;
+use crate::confine::confine_path_under_root;
 use crate::error::UpdaterError;
-use crate::fs_safe::{confine_path_under_root, ensure_safe_dir, path_exists_nofollow};
+use crate::fs_safe::{ensure_safe_dir, path_exists_nofollow};
 use crate::handover::{DEFAULT_HANDOVER_WINDOW_MS, HandoverCoordinator, boot_mono_ms};
 use crate::p7_delta::enforce_p7_json_purity;
 use crate::slots::{SlotActivationManager, UpdateAuthority};
@@ -36,42 +38,6 @@ pub struct UpdaterWorkerConfig {
     pub authority: UpdateAuthority,
     pub project_root: Option<SignedMetadata<RootMetadata>>,
     pub deployment_root: Option<SignedMetadata<RootMetadata>>,
-}
-
-#[derive(Debug, Deserialize)]
-struct HandoverDirective {
-    slot: String,
-    binary_path: PathBuf,
-    expected_sha256: String,
-    #[serde(default = "default_handover_ms")]
-    window_ms: u64,
-}
-
-#[derive(Debug, Deserialize)]
-struct RotateRootDirective {
-    root_kind: TufRootKind,
-    next_root: SignedMetadata<RootMetadata>,
-}
-
-#[derive(Debug, Deserialize)]
-struct VerifyAndActivateDirective {
-    channel: String,
-    target_path: String,
-    component_name: String,
-    snapshot_published_unix_s: i64,
-    artifact_bytes: Vec<u8>,
-    timestamp: SignedMetadata<TimestampMetadata>,
-    snapshot: SignedMetadata<SnapshotMetadata>,
-    targets: SignedMetadata<TargetsMetadata>,
-    binaries_targets: Option<SignedMetadata<TargetsMetadata>>,
-    freshness: Option<SignedMetadata<FreshnessStatement>>,
-    dsse_envelope: DsseEnvelope,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct SignedBinaryStatement {
-    #[serde(default)]
-    security_floor: Option<u64>,
 }
 
 /// Stateful worker managing verified slot transitions, handover markers, and persistent TUF roots.
@@ -157,6 +123,12 @@ impl UpdaterWorkerState {
         })
     }
 
+    fn trusted_project_root(&self) -> Option<&SignedMetadata<RootMetadata>> {
+        self.verifier
+            .as_ref()
+            .and_then(DualRootVerifier::project_root_signed)
+    }
+
     #[must_use]
     pub const fn security_floor(&self) -> u64 {
         self.slots.security_floor()
@@ -176,6 +148,28 @@ impl UpdaterWorkerState {
             "rotate_root" => self.handle_rotate_root(cmd, clock),
             "verify_and_activate" => self.handle_verify_and_activate(cmd, clock),
             "verify_pack_p7" => self.handle_verify_p7(cmd),
+            "fips_self_test" => {
+                let a = self.slots.active_slot();
+                worker_fips_self_test(
+                    cmd,
+                    slot_label(a.slot),
+                    &a.version,
+                    self.slots.security_floor(),
+                    clock,
+                )
+            }
+            "verify_handshake" => {
+                let a = self.slots.active_slot();
+                worker_verify_handshake(
+                    cmd,
+                    &self.state_root,
+                    self.trusted_project_root(),
+                    slot_label(a.slot),
+                    &a.version,
+                    self.slots.security_floor(),
+                    clock,
+                )
+            }
             other => Err(UpdaterError::SlotTransitionInvalid {
                 detail: format!("unsupported updater action `{other}`"),
             }),
@@ -345,7 +339,8 @@ impl UpdaterWorkerState {
         let now = clock.now_wall().map_err(|e| UpdaterError::ClockFailed {
             detail: e.to_string(),
         })?;
-        verifier.rotate_root(dir.root_kind, dir.next_root, now)?;
+        let root_kind = dir.root_kind;
+        verifier.rotate_root(root_kind, dir.next_root, now)?;
         let active = self.slots.active_slot();
         Ok(UpdaterEventFrame {
             command_id: cmd.command_id.clone(),
@@ -364,12 +359,11 @@ impl UpdaterWorkerState {
         cmd: &UpdaterCommandFrame,
         clock: &dyn Clock,
     ) -> Result<UpdaterEventFrame, UpdaterError> {
-        let verifier = self
-            .verifier
-            .as_mut()
-            .ok_or_else(|| UpdaterError::TufVerification {
+        if self.verifier.is_none() {
+            return Err(UpdaterError::TufVerification {
                 detail: "refusing update verification without pinned TUF roots".to_string(),
-            })?;
+            });
+        }
         let directive: VerifyAndActivateDirective =
             serde_json::from_slice(&cmd.payload).map_err(|e| UpdaterError::TufVerification {
                 detail: format!("invalid verify_and_activate JSON: {e}"),
@@ -377,7 +371,18 @@ impl UpdaterWorkerState {
         let now = clock.now_wall().map_err(|e| UpdaterError::ClockFailed {
             detail: e.to_string(),
         })?;
-        let trusted_compat = CompatMatrix::default_v1();
+        let trusted_compat = resolve_worker_compat_matrix(
+            Some(&self.state_root),
+            self.trusted_project_root(),
+            directive.compat_matrix_dsse.as_ref(),
+            now,
+        )?;
+        let verifier = self
+            .verifier
+            .as_mut()
+            .ok_or_else(|| UpdaterError::TufVerification {
+                detail: "refusing update verification without pinned TUF roots".to_string(),
+            })?;
         let verified = verifier.verify_bundle(
             &StagedUpdateBundle {
                 root_kind: TufRootKind::Project,
@@ -397,12 +402,11 @@ impl UpdaterWorkerState {
             },
             now,
         )?;
-        let decoded = directive
-            .dsse_envelope
-            .decode_payload_with_limits(&DsseLimits::default())
-            .map_err(|e| UpdaterError::TufVerification {
+        let decoded = directive.dsse_envelope.decode_payload().map_err(|e| {
+            UpdaterError::TufVerification {
                 detail: format!("failed to decode verified DSSE statement: {e}"),
-            })?;
+            }
+        })?;
         let signed_stmt: SignedBinaryStatement =
             serde_json::from_slice(&decoded).map_err(|e| UpdaterError::TufVerification {
                 detail: format!("invalid DSSE SignedBinaryStatement JSON: {e}"),
@@ -477,3 +481,9 @@ const fn slot_label(slot: UpdateSlot) -> &'static str {
         UpdateSlot::SlotB => "slot_b",
     }
 }
+
+#[path = "worker_directives.rs"]
+mod directives;
+use directives::{
+    HandoverDirective, RotateRootDirective, SignedBinaryStatement, VerifyAndActivateDirective,
+};

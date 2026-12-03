@@ -1,9 +1,21 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-FileCopyrightText: The Guardrails ADR Authors -->
 <Project Sdk="WixToolset.Sdk/5.0.2">
   <PropertyGroup>
     <OutputName>GuardrailsADR</OutputName>
     <OutputType>Package</OutputType>
     <InstallerPlatform Condition="'$(InstallerPlatform)' == ''">x64</InstallerPlatform>
     <ProductVersion Condition="'$(ProductVersion)' == ''">0.1.0</ProductVersion>
-    <DefineConstants>ProductVersion=$(ProductVersion);BinDir=$(BinDir)</DefineConstants>
+    <BrandManifest>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)..\..\..\contracts\interface\brand\brand.toml'))</BrandManifest>
+    <DaemonServiceName>$([System.Text.RegularExpressions.Regex]::Match('$(BrandManifest)', '(?m)^windows_daemon_service\s*=\s*"([^"]+)"').Groups[1].Value)</DaemonServiceName>
+    <WindowsDataDir>$([System.Text.RegularExpressions.Regex]::Match('$(BrandManifest)', '(?m)^windows_data_dir\s*=\s*"([^"]+)"').Groups[1].Value)</WindowsDataDir>
+    <DefineConstants>ProductVersion=$(ProductVersion);BinDir=$(BinDir);DaemonServiceName=$(DaemonServiceName);WindowsDataDir=$(WindowsDataDir)</DefineConstants>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
+  </ItemGroup>
+  <Target Name="ValidateWindowsIdentity" BeforeTargets="CoreCompile">
+    <Error Condition="'$(WindowsDataDir)' == ''" Text="The brand manifest must define windows_data_dir." />
+    <Error Condition="'$(DaemonServiceName)' == ''" Text="The brand manifest must define windows_daemon_service." />
+  </Target>
 </Project>

@@ -2,8 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! OS-peer-authenticated local IPC listener lifecycle for `grdr-daemon` (`decide` and `local`
-//! endpoints) with worker-offloaded handshakes so stalling clients cannot DoS the accept loop.
+//! OS-peer-authenticated IPC listeners with handshakes outside the accept loop.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -15,24 +14,19 @@ use grdr_wire::endpoint::{EndpointOverrides, PlatformKind, ResolvedEndpoint, res
 use grdr_wire::messages::EndpointServiceKind;
 use grdr_wire::peer_auth::Profile;
 
+use crate::DaemonError;
 use crate::local_dispatch::handle_authenticated_client;
 use crate::peer_transport::{
-    AuthContext, PlatformChannelStream, authenticate_accepted_stream, bind_platform_endpoint,
+    BoundEndpoint, IpcServerError, authenticate_accepted_stream, bind_platform_endpoint,
 };
-pub use crate::peer_transport::{BoundEndpoint, IpcServerError};
 use crate::state::DaemonState;
 
 const ACCEPT_SLICE: Duration = Duration::from_millis(250);
 const MAX_CONCURRENT_IPC_CLIENTS: usize = 32;
 
-#[derive(Debug, Clone)]
-pub struct ListenerConfig {
-    pub service: EndpointServiceKind,
-    pub profile: Profile,
-    pub endpoint_override: Option<String>,
-}
-
 struct ActiveWorkerPermit(Arc<AtomicUsize>);
+
+type ListenerThread = JoinHandle<Result<(), IpcServerError>>;
 
 impl Drop for ActiveWorkerPermit {
     fn drop(&mut self) {
@@ -40,24 +34,66 @@ impl Drop for ActiveWorkerPermit {
     }
 }
 
-pub fn bind_endpoint(config: &ListenerConfig) -> Result<BoundEndpoint, IpcServerError> {
-    let resolved = resolve_service_endpoint(config)?;
-    bind_platform_endpoint(config.service, config.profile, &resolved)
+pub fn start_listeners(
+    profile: Profile,
+    services: &[(EndpointServiceKind, Option<&str>)],
+    state: &DaemonState,
+    stop: &Arc<AtomicBool>,
+) -> Result<Vec<ListenerThread>, DaemonError> {
+    let endpoints = services
+        .iter()
+        .copied()
+        .map(|(service, endpoint_override)| {
+            let resolved = resolve_service_endpoint(service, profile, endpoint_override)?;
+            bind_platform_endpoint(service, profile, &resolved)
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| DaemonError::InitFailed(err.to_string()))?;
+
+    let mut listeners = Vec::with_capacity(endpoints.len());
+    for mut bound in endpoints {
+        let state = state.clone();
+        let listener_stop = Arc::clone(stop);
+        let name = format!("ipc-{:?}", bound.auth.service);
+        match std::thread::Builder::new().name(name).spawn(move || {
+            let active_workers = Arc::new(AtomicUsize::new(0));
+            let result = serve_platform_loop(&mut bound, &state, &listener_stop, &active_workers);
+            listener_stop.store(true, Ordering::SeqCst);
+            result
+        }) {
+            Ok(listener) => listeners.push(listener),
+            Err(err) => {
+                stop.store(true, Ordering::SeqCst);
+                join_listeners(listeners)?;
+                return Err(DaemonError::InitFailed(format!(
+                    "start IPC listener: {err}"
+                )));
+            }
+        }
+    }
+    Ok(listeners)
 }
 
-pub fn serve_bound_until(
-    mut bound: BoundEndpoint,
-    state: DaemonState,
-    stop: Arc<AtomicBool>,
-) -> Result<(), IpcServerError> {
-    let active_workers = Arc::new(AtomicUsize::new(0));
-    let res = serve_platform_loop(&mut bound, &state, &stop, &active_workers);
-    stop.store(true, Ordering::SeqCst);
-    res
+pub fn join_listeners(listeners: Vec<ListenerThread>) -> Result<(), DaemonError> {
+    let mut result = Ok(());
+    for listener in listeners {
+        let joined = match listener.join() {
+            Ok(res) => res.map_err(|err| DaemonError::RuntimeFailed(err.to_string())),
+            Err(_) => Err(DaemonError::RuntimeFailed(
+                "IPC listener panicked".to_string(),
+            )),
+        };
+        result = result.and(joined);
+    }
+    result
 }
 
-fn resolve_service_endpoint(config: &ListenerConfig) -> Result<ResolvedEndpoint, IpcServerError> {
-    if config.profile == Profile::Protected && config.endpoint_override.is_some() {
+fn resolve_service_endpoint(
+    service: EndpointServiceKind,
+    profile: Profile,
+    endpoint_override: Option<&str>,
+) -> Result<ResolvedEndpoint, IpcServerError> {
+    if profile == Profile::Protected && endpoint_override.is_some() {
         return Err(IpcServerError::Failed(
             "Protected profile prohibits explicit endpoint overrides".to_string(),
         ));
@@ -68,19 +104,20 @@ fn resolve_service_endpoint(config: &ListenerConfig) -> Result<ResolvedEndpoint,
         xdg_runtime_dir: std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from),
         local_app_data: std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from),
         #[cfg(windows)]
-        windows_user_sid: (config.profile != Profile::Protected)
+        windows_user_sid: (profile != Profile::Protected)
             .then(|| grdr_peer_os::win_peer::current_process_sid().ok())
             .flatten(),
         ..EndpointOverrides::default()
     };
 
-    if config.profile != Profile::Protected {
-        let env_key = match config.service {
+    if profile != Profile::Protected {
+        let env_key = match service {
             EndpointServiceKind::Decide => Some("GRDR_DECIDE_ENDPOINT"),
             EndpointServiceKind::Local => Some("GRDR_LOCAL_ENDPOINT"),
+            EndpointServiceKind::SensorIngest => Some("GRDR_SENSOR_INGEST_ENDPOINT"),
             _ => None,
         };
-        let raw_override = config.endpoint_override.clone().or_else(|| {
+        let raw_override = endpoint_override.map(str::to_owned).or_else(|| {
             env_key
                 .and_then(|k| std::env::var(k).ok())
                 .filter(|v| !v.trim().is_empty())
@@ -102,8 +139,69 @@ fn resolve_service_endpoint(config: &ListenerConfig) -> Result<ResolvedEndpoint,
         PlatformKind::Linux
     };
 
-    resolve_endpoint(config.service, config.profile, &overrides, platform)
+    resolve_endpoint(service, profile, &overrides, platform)
         .map_err(|err| IpcServerError::Failed(format!("resolve endpoint: {err}")))
+}
+
+#[cfg(unix)]
+pub(crate) fn adopt_service_listener(
+    service: EndpointServiceKind,
+) -> Result<Option<std::os::unix::net::UnixListener>, IpcServerError> {
+    let name = match service {
+        EndpointServiceKind::Decide => "decide",
+        EndpointServiceKind::Local => "local",
+        _ => return Ok(None),
+    };
+    #[cfg(target_os = "linux")]
+    if let Some(listener) = try_adopt_systemd_listener(name)? {
+        return Ok(Some(listener));
+    }
+    let Some(fd) = grdr_os_service::unix_control::activate_macos_sockets(name)
+        .ok()
+        .and_then(|fds| fds.into_iter().next())
+    else {
+        return Ok(None);
+    };
+    Ok(Some(std::os::unix::net::UnixListener::from(fd)))
+}
+
+#[cfg(target_os = "linux")]
+fn try_adopt_systemd_listener(
+    expected_name: &str,
+) -> Result<Option<std::os::unix::net::UnixListener>, IpcServerError> {
+    let raw_fds = std::env::var("LISTEN_FDS").ok();
+    if raw_fds.as_deref().is_none_or(|v| v.trim().is_empty()) {
+        return Ok(None);
+    }
+    let cfg = grdr_os_service::lifecycle::ServiceActivationConfig {
+        expected_pid: Some(std::process::id()),
+        listen_fds_raw: raw_fds,
+        listen_pid_raw: std::env::var("LISTEN_PID").ok(),
+        listen_fdnames_raw: std::env::var("LISTEN_FDNAMES").ok(),
+        launchd_socket_names: Vec::new(),
+        notify_socket: std::env::var("NOTIFY_SOCKET").ok(),
+    };
+    let adopted = grdr_os_service::lifecycle::parse_systemd_listen_fds(&cfg).map_err(|err| {
+        IpcServerError::Failed(format!("systemd socket activation invalid: {err}"))
+    })?;
+    if let Some(found) = adopted
+        .iter()
+        .find(|l| l.endpoint_name.eq_ignore_ascii_case(expected_name) && l.descriptor_id.is_some())
+        && let Some(raw_fd) = found.descriptor_id
+    {
+        let listener = grdr_peer_os::adopt_unix_listener_fd(raw_fd).map_err(|err| {
+            IpcServerError::Failed(format!(
+                "systemd inherited socket `{expected_name}` invalid: {err}"
+            ))
+        })?;
+        return Ok(Some(listener));
+    }
+    if !adopted.is_empty() {
+        return Err(IpcServerError::Failed(format!(
+            "systemd LISTEN_FDNAMES missing expected socket `{expected_name}`"
+        )));
+    }
+    Ok(None)
 }
 
 #[cfg(windows)]
@@ -141,7 +239,9 @@ fn serve_platform_loop(
             .spawn(move || {
                 let _permit = permit;
                 match authenticate_accepted_stream(stream, &auth_ref, &digest, epoch) {
-                    Ok(chan) => handle_authenticated_client(chan, auth_ref.service, &st, &stop_ref),
+                    Ok((chan, client)) => {
+                        handle_authenticated_client(chan, auth_ref.service, &st, &stop_ref, client)
+                    }
                     Err(reason) => tracing::warn!("{reason}"),
                 }
             })
@@ -163,8 +263,6 @@ fn serve_platform_loop(
 ) -> Result<(), IpcServerError> {
     use grdr_ipc_os::transport::{FixedTimestampSource, IpcDeadline};
     use grdr_os_clock::{Clock, SystemClock};
-    use std::os::unix::fs::FileTypeExt as _;
-
     let clock = SystemClock::new();
     let cap_ms = u64::try_from(ACCEPT_SLICE.as_millis()).unwrap_or(250);
     let auth = Arc::new(bound.auth.clone());
@@ -203,7 +301,9 @@ fn serve_platform_loop(
             .spawn(move || {
                 let _permit = permit;
                 match authenticate_accepted_stream(link, &auth_ref, &digest, epoch) {
-                    Ok(chan) => handle_authenticated_client(chan, auth_ref.service, &st, &stop_ref),
+                    Ok((chan, client)) => {
+                        handle_authenticated_client(chan, auth_ref.service, &st, &stop_ref, client)
+                    }
                     Err(reason) => tracing::warn!("{reason}"),
                 }
             })
@@ -213,14 +313,6 @@ fn serve_platform_loop(
     }
     bound.acceptor.stop();
     join_all_workers(workers);
-    if !bound.adopted_from_launchd
-        && let Ok(meta) = std::fs::symlink_metadata(&bound.sock_path)
-        && !meta.file_type().is_symlink()
-        && meta.file_type().is_socket()
-        && let Err(err) = std::fs::remove_file(&bound.sock_path)
-    {
-        tracing::warn!(error = %err, "failed removing unix socket on shutdown");
-    }
     Ok(())
 }
 
@@ -272,8 +364,25 @@ fn floor_snapshot(state: &DaemonState) -> (String, u64) {
     (guard.floor.digest_hex.clone(), guard.epoch)
 }
 
-pub(crate) fn _check_auth_types(
-    _ctx: &AuthContext,
-    _chan: &grdr_wire::peer_auth::AuthenticatedChannel<PlatformChannelStream>,
-) {
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protected_profile_rejects_sensor_ingest_endpoint_override() {
+        let override_raw = if cfg!(windows) {
+            r"\\.\pipe\grdr-override-ingest"
+        } else {
+            "/tmp/grdr-override-ingest.sock"
+        };
+        let res = resolve_service_endpoint(
+            EndpointServiceKind::SensorIngest,
+            Profile::Protected,
+            Some(override_raw),
+        );
+        assert!(
+            res.is_err(),
+            "Protected profile must refuse sensor-ingest override"
+        );
+    }
 }

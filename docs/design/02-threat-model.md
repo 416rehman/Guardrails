@@ -270,6 +270,7 @@ The Requires column names what must exist for the requirement to hold, or for it
 | 48 | Sensors run declarative manifests only; server integrations are WebAssembly with explicit grants or out-of-process, with an egress allow-list and secrets by reference | integrations | Integrations host |
 | 49 | Privacy floor: re-identification needs a purpose, an incident reference and two approvers and is shown to the subject; no layer can hide the disclosure surface; the pack validator rejects grouping by principal | `identity`, daemon, verifier | Server `identity`, for the vault |
 | 50 | A server restore mints a new server epoch and replays revocations, kill states and consumed token ids from versioned object storage; the audit log is never restored backwards | `store`, `control`, `audit` | Server |
+| 51 | Every trusted key names what it may verify (`policy-bundle`, `grant`, `receipt`, `org-intel`, `checkin-reply`, `kernel-object`, `envelope`, `evidence`, `model-pack`), and each verifier asks for the keys of its own purpose only, so whoever holds one signing pipeline cannot sign what another signs. A check-in reply delegates at most the purposes a fleet key signs, within what the pinned fleet key holds, and never `kernel-object`, which only an operator pins; the pinned keys and the check-in keys survive a reply, and a purpose a reader does not know grants nothing | daemon, `grdr-model` | None |
 
 ### 3.9 Non-goals and residual risks
 

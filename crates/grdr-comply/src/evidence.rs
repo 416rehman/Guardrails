@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use grdr_crypto::{SigningKeypair, verify_bytes};
-use grdr_model::{SignatureStatus, TrustedKeyInfo};
+use grdr_model::{KeyPurpose, SignatureStatus, TrustedKeyInfo};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -111,6 +111,15 @@ struct CanonicalEvidencePayload<'a> {
 }
 
 pub fn validate_evidence_query(query: &EvidenceQuery) -> Result<(), ComplyError> {
+    if query.id.trim().is_empty()
+        || query.version.trim().is_empty()
+        || query.capability.trim().is_empty()
+    {
+        return Err(ComplyError::InvalidEvidenceQuery {
+            query_id: query.id.clone(),
+            detail: "evidence query `id`, `version`, and `capability` must not be empty".into(),
+        });
+    }
     if query.max_class > EvidenceDataClass::Derived {
         return Err(ComplyError::InvalidEvidenceQuery {
             query_id: query.id.clone(),
@@ -119,6 +128,12 @@ pub fn validate_evidence_query(query: &EvidenceQuery) -> Result<(), ComplyError>
     }
 
     for read in &query.reads {
+        if read.field_path.trim().is_empty() {
+            return Err(ComplyError::InvalidEvidenceQuery {
+                query_id: query.id.clone(),
+                detail: "read `field_path` must not be empty".into(),
+            });
+        }
         if read.data_class > EvidenceDataClass::Derived {
             return Err(ComplyError::InvalidEvidenceQuery {
                 query_id: query.id.clone(),
@@ -155,7 +170,7 @@ pub fn evaluate_evidence_item(
     keypair: &SigningKeypair,
 ) -> Result<EvidenceItem, ComplyError> {
     validate_evidence_query(query)?;
-    let _cap = registry.capability(&query.capability)?;
+    registry.capability(&query.capability)?;
 
     if input.organisation.trim().is_empty() {
         return Err(ComplyError::InvalidEvidenceInput {
@@ -262,7 +277,10 @@ pub fn verify_evidence_item(item: &EvidenceItem, keys: &[TrustedKeyInfo]) -> Sig
     let (Some(kid), Some(sig)) = (item.key_id.as_deref(), item.signature.as_deref()) else {
         return SignatureStatus::Unsigned;
     };
-    let Some(trusted) = keys.iter().find(|k| k.key_id == kid) else {
+    let Some(trusted) = keys
+        .iter()
+        .find(|k| k.key_id == kid && k.allows(KeyPurpose::Evidence))
+    else {
         return SignatureStatus::Invalid;
     };
     let Ok(payload) = canonical_evidence_bytes(item) else {

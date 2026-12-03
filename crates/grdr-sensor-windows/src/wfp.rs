@@ -4,13 +4,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::WindowsSensorError;
+use crate::sensor_limits::windows_sensor_limits;
 
 pub const WFP_PROVIDER_KEY: &str = "grdr.wfp.provider.v1";
 pub const WFP_SUBLAYER_KEY: &str = "grdr.wfp.sublayer.v1";
-pub const WFP_SUBLAYER_WEIGHT: u16 = 0x7000;
-const WEIGHT_BLOCK_ALL: u64 = 100;
-const WEIGHT_ALLOW_PROXY: u64 = 200;
-const WEIGHT_BLOCK_CONSOLE_LOOPBACK: u64 = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -56,12 +53,21 @@ pub struct WfpSublayerPlan {
     pub rules: Vec<WfpFilterRule>,
 }
 
+pub fn plan_session_wfp_filters_from_runtime(
+    principal: WfpPrincipalKey,
+    console_port: Option<u16>,
+) -> Result<WfpSublayerPlan, WindowsSensorError> {
+    let proxy_port = crate::brand_config::resolve_runtime_proxy_port(None)?;
+    plan_session_wfp_filters(principal, proxy_port, console_port)
+}
+
 pub fn plan_session_wfp_filters(
     principal: WfpPrincipalKey,
     proxy_port: u16,
     console_port: Option<u16>,
 ) -> Result<WfpSublayerPlan, WindowsSensorError> {
     validate_principal(&principal)?;
+    let limits = windows_sensor_limits()?;
     if proxy_port == 0 {
         return Err(WindowsSensorError::Wfp(
             "proxy_port cannot be 0 in session WFP plan".into(),
@@ -82,7 +88,7 @@ pub fn plan_session_wfp_filters(
             layer,
             principal: principal.clone(),
             action: WfpFilterAction::HardBlock,
-            weight: WEIGHT_BLOCK_ALL,
+            weight: limits.wfp_weight_block_all,
             persistent: false,
             remote_port: None,
             loopback_only: false,
@@ -92,7 +98,7 @@ pub fn plan_session_wfp_filters(
             layer,
             principal: principal.clone(),
             action: WfpFilterAction::AllowLoopbackProxyOnly,
-            weight: WEIGHT_ALLOW_PROXY,
+            weight: limits.wfp_weight_allow_proxy,
             persistent: false,
             remote_port: Some(proxy_port),
             loopback_only: true,
@@ -103,7 +109,7 @@ pub fn plan_session_wfp_filters(
                 layer,
                 principal: principal.clone(),
                 action: WfpFilterAction::HardBlock,
-                weight: WEIGHT_BLOCK_CONSOLE_LOOPBACK,
+                weight: limits.wfp_weight_block_console_loopback,
                 persistent: false,
                 remote_port: Some(c_port),
                 loopback_only: true,
@@ -117,7 +123,7 @@ pub fn plan_session_wfp_filters(
             layer: recv_layer,
             principal: principal.clone(),
             action: WfpFilterAction::HardBlock,
-            weight: WEIGHT_BLOCK_CONSOLE_LOOPBACK,
+            weight: limits.wfp_weight_block_console_loopback,
             persistent: false,
             remote_port: None,
             loopback_only: true,
@@ -127,7 +133,7 @@ pub fn plan_session_wfp_filters(
     Ok(WfpSublayerPlan {
         provider_key: WFP_PROVIDER_KEY,
         sublayer_key: WFP_SUBLAYER_KEY,
-        sublayer_weight: WFP_SUBLAYER_WEIGHT,
+        sublayer_weight: limits.wfp_sublayer_weight,
         rules,
     })
 }
@@ -135,6 +141,7 @@ pub fn plan_session_wfp_filters(
 pub fn plan_service_wfp_filters(
     service_sids: &[String],
 ) -> Result<WfpSublayerPlan, WindowsSensorError> {
+    let limits = windows_sensor_limits()?;
     let mut rules = Vec::new();
     for sid in service_sids {
         let principal = WfpPrincipalKey::ServiceSid {
@@ -147,7 +154,7 @@ pub fn plan_service_wfp_filters(
                 layer,
                 principal: principal.clone(),
                 action: WfpFilterAction::HardBlock,
-                weight: WEIGHT_BLOCK_ALL,
+                weight: limits.wfp_weight_block_all,
                 persistent: true,
                 remote_port: None,
                 loopback_only: false,
@@ -157,7 +164,7 @@ pub fn plan_service_wfp_filters(
     Ok(WfpSublayerPlan {
         provider_key: WFP_PROVIDER_KEY,
         sublayer_key: WFP_SUBLAYER_KEY,
-        sublayer_weight: WFP_SUBLAYER_WEIGHT,
+        sublayer_weight: limits.wfp_sublayer_weight,
         rules,
     })
 }
@@ -183,12 +190,14 @@ mod tests {
 
     #[test]
     fn session_wfp_plan_keys_on_sid_blocks_console_and_recv_and_permits_only_proxy() {
+        let proxy_port = crate::brand_config::resolve_runtime_proxy_port(Some(28_080)).unwrap();
+        let console_port = proxy_port.saturating_add(111);
         let plan = plan_session_wfp_filters(
             WfpPrincipalKey::AppContainerPackageSid {
                 package_sid: "S-1-15-2-1001".into(),
             },
-            18080,
-            Some(43199),
+            proxy_port,
+            Some(console_port),
         )
         .unwrap();
         assert!(plan.rules.iter().all(|r| !r.persistent));
@@ -196,7 +205,7 @@ mod tests {
             plan.rules
                 .iter()
                 .any(|r| r.action == WfpFilterAction::AllowLoopbackProxyOnly
-                    && r.remote_port == Some(18080)
+                    && r.remote_port == Some(proxy_port)
                     && r.loopback_only)
         );
         assert!(
@@ -210,13 +219,14 @@ mod tests {
             plan.rules
                 .iter()
                 .any(|r| r.action == WfpFilterAction::HardBlock
-                    && r.remote_port == Some(43199)
-                    && r.weight > WEIGHT_ALLOW_PROXY)
+                    && r.remote_port == Some(console_port)
+                    && r.weight > windows_sensor_limits().unwrap().wfp_weight_allow_proxy)
         );
     }
 
     #[test]
     fn service_wfp_plan_rejects_malformed_sids_and_colliding_console_port() {
+        let proxy_port = crate::brand_config::resolve_runtime_proxy_port(Some(28_080)).unwrap();
         assert!(plan_service_wfp_filters(&["".into()]).is_err());
         assert!(plan_service_wfp_filters(&["S-1-".into()]).is_err());
         assert!(plan_service_wfp_filters(&["S-1-5".into()]).is_err());
@@ -225,8 +235,8 @@ mod tests {
                 WfpPrincipalKey::SandboxSid {
                     sid: "S-1-5-80-99".into()
                 },
-                18080,
-                Some(18080),
+                proxy_port,
+                Some(proxy_port),
             )
             .is_err()
         );

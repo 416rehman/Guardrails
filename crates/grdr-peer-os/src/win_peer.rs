@@ -33,7 +33,8 @@ mod win_impl {
     use crate::PeerError;
     use crate::win_token::{
         LocalAllocGuard, ScopedWinHandle, psid_to_string, read_token_impersonation_level,
-        read_token_integrity_rid, read_token_is_app_container, read_token_user_sid,
+        read_token_integrity_rid, read_token_is_app_container, read_token_is_elevated_admin,
+        read_token_user_sid,
     };
 
     const SYSTEM_INTEGRITY_RID: u32 = 0x4000;
@@ -424,17 +425,71 @@ mod win_impl {
         reason = "Queries current process token SID via GetCurrentProcess"
     )]
     pub fn current_process_sid() -> Result<String, PeerError> {
+        // SAFETY: GetCurrentProcess returns a pseudo-handle valid for the caller.
+        read_process_sid(unsafe { GetCurrentProcess() })
+    }
+
+    #[allow(unsafe_code, reason = "Reads the user SID from the process token")]
+    pub(crate) fn read_process_sid(process: HANDLE) -> Result<String, PeerError> {
         let mut tok_raw: HANDLE = null_mut();
-        // SAFETY: `GetCurrentProcess` pseudo-handle with `OpenProcessToken`.
-        let tok_ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok_raw) };
+        // SAFETY: The caller keeps the process handle open for this query.
+        let tok_ok = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut tok_raw) };
         if tok_ok == 0 || tok_raw.is_null() {
             return Err(PeerError::Unverifiable(format!(
-                "OpenProcessToken(current) failed: {}",
+                "OpenProcessToken failed: {}",
                 std::io::Error::last_os_error()
             )));
         }
         let _tok_guard = ScopedWinHandle(tok_raw);
         read_token_user_sid(tok_raw)
+    }
+
+    #[allow(
+        unsafe_code,
+        reason = "Opens token of held Windows process handle for elevation and admin group check"
+    )]
+    pub fn windows_handle_is_elevated_admin(
+        proc_handle: BorrowedHandle<'_>,
+    ) -> Result<bool, PeerError> {
+        let mut tok_raw: HANDLE = null_mut();
+        // SAFETY: `proc_handle` is a live `PROCESS_QUERY_LIMITED_INFORMATION` handle.
+        let tok_ok = unsafe {
+            OpenProcessToken(
+                proc_handle.as_raw_handle() as HANDLE,
+                TOKEN_QUERY,
+                &mut tok_raw,
+            )
+        };
+        if tok_ok == 0 || tok_raw.is_null() {
+            return Err(PeerError::Unverifiable(format!(
+                "OpenProcessToken failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        let _tok_guard = ScopedWinHandle(tok_raw);
+        read_token_is_elevated_admin(tok_raw)
+    }
+
+    #[allow(
+        unsafe_code,
+        reason = "Opens limited-information handle and token for Windows PID elevation check"
+    )]
+    pub fn windows_pid_is_elevated_admin(pid: u32) -> Result<bool, PeerError> {
+        if pid == 0 {
+            return Ok(false);
+        }
+        // SAFETY: `OpenProcess` with `PROCESS_QUERY_LIMITED_INFORMATION` inspects target token.
+        let proc_raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if proc_raw.is_null() {
+            return Err(PeerError::Unverifiable(format!(
+                "OpenProcess({pid}) failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        let _proc_guard = ScopedWinHandle(proc_raw);
+        // SAFETY: `_proc_guard` keeps `proc_raw` valid for the scope of `BorrowedHandle`.
+        let borrowed = unsafe { BorrowedHandle::borrow_raw(proc_raw as _) };
+        windows_handle_is_elevated_admin(borrowed)
     }
 
     const fn zero_ft() -> FILETIME {
@@ -448,9 +503,12 @@ mod win_impl {
 #[cfg(windows)]
 pub use crate::win_acl::{restrict_windows_dir_handle_dacl, verify_windows_path_security};
 #[cfg(windows)]
+pub(crate) use win_impl::read_process_sid;
+#[cfg(windows)]
 pub use win_impl::{
     current_filetime_100ns, current_process_sid, read_windows_pipe_client_pre,
     read_windows_pipe_server, verify_windows_pipe_client_post_read,
+    windows_handle_is_elevated_admin, windows_pid_is_elevated_admin,
 };
 
 #[cfg(not(windows))]
@@ -463,6 +521,11 @@ pub fn current_process_sid() -> Result<String, crate::PeerError> {
     Err(crate::PeerError::Unverifiable(
         "Windows SID unavailable on non-Windows host".to_string(),
     ))
+}
+
+#[cfg(not(windows))]
+pub fn windows_pid_is_elevated_admin(_pid: u32) -> Result<bool, crate::PeerError> {
+    Ok(false)
 }
 
 #[cfg(not(windows))]

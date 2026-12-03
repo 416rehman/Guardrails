@@ -72,10 +72,53 @@ pub trait FindingRepo {
     fn list_findings(&self, ctx: &TenantCtx) -> Result<Vec<Finding>, CodedError>;
 }
 
+#[derive(serde::Deserialize)]
+pub struct StoredPolicyPack {
+    pub row_id: String,
+    pub payload_json: String,
+}
+
+impl StoredPolicyPack {
+    pub fn decode(&self) -> Result<PolicyPack, CodedError> {
+        serde_json::from_str(&self.payload_json).map_err(|_| {
+            CodedError::new(
+                grdr_model::error::CODE_STORE_CORRUPT,
+                "Could not read a stored policy pack.",
+                "Inspect the policy pack in the relational store.",
+            )
+        })
+    }
+
+    pub fn from_pack(pack: &PolicyPack) -> Result<Self, CodedError> {
+        let payload_json = serde_json::to_string(pack).map_err(|_| {
+            CodedError::new(
+                grdr_model::error::CODE_STORE_IO,
+                "Could not encode a policy pack.",
+                "Check the pack and retry.",
+            )
+        })?;
+        Ok(Self {
+            row_id: pack.id.clone(),
+            payload_json,
+        })
+    }
+}
+
 pub trait PolicyRepo {
     fn upsert_pack(&self, ctx: &SingleCtx, pack: &PolicyPack) -> Result<(), CodedError>;
+    fn delete_pack_if_unchanged(
+        &self,
+        ctx: &SingleCtx,
+        stored: &StoredPolicyPack,
+    ) -> Result<bool, CodedError>;
     fn get_pack(&self, ctx: &TenantCtx, pack_id: &str) -> Result<Option<PolicyPack>, CodedError>;
-    fn list_packs(&self, ctx: &TenantCtx) -> Result<Vec<PolicyPack>, CodedError>;
+    fn list_pack_rows(&self, ctx: &TenantCtx) -> Result<Vec<StoredPolicyPack>, CodedError>;
+    fn list_packs(&self, ctx: &TenantCtx) -> Result<Vec<PolicyPack>, CodedError> {
+        self.list_pack_rows(ctx)?
+            .iter()
+            .map(StoredPolicyPack::decode)
+            .collect()
+    }
 }
 
 pub trait UserRepo {
@@ -96,6 +139,17 @@ pub trait KvSnapshotRepo {
         key: &str,
         value_json: &str,
     ) -> Result<(), CodedError>;
+    /// Writes `value_json` only when the entry still holds `expected` (`None` means the entry
+    /// must be absent). Returns whether the write happened, so concurrent writers cannot both win.
+    /// `expected` must be the exact text `get_kv` returned.
+    fn put_kv_if_unchanged(
+        &self,
+        ctx: &SingleCtx,
+        namespace: &str,
+        key: &str,
+        expected: Option<&str>,
+        value_json: &str,
+    ) -> Result<bool, CodedError>;
     fn get_kv(
         &self,
         ctx: &TenantCtx,

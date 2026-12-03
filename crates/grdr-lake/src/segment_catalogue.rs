@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use std::collections::BTreeSet;
+
+use rusqlite::Connection;
+
+use grdr_model::CodedError;
+use grdr_ports::{LakeObservable, OrgId};
+
+use crate::flush::json_io_err;
+use crate::fuse_filter::ObservableFuseFilter;
+use crate::schema::lake_sql_err;
+use crate::segment_split::SealedSegment;
+
+pub(crate) fn insert_segment_rows(
+    conn: &Connection,
+    org_id: &OrgId,
+    seg: &SealedSegment,
+    fence: i64,
+) -> Result<(), CodedError> {
+    let device_ids: BTreeSet<&str> = seg.records.iter().map(|r| r.device_id.as_str()).collect();
+    let session_ids: BTreeSet<&str> = seg
+        .records
+        .iter()
+        .map(|r| r.root_session_id.as_str())
+        .collect();
+    let min_obs = seg.records.iter().map(|r| r.observed_time_ms).min();
+    let max_obs = seg.records.iter().map(|r| r.observed_time_ms).max();
+    let all_obs: Vec<LakeObservable> = seg
+        .records
+        .iter()
+        .flat_map(|r| r.observables.iter().cloned())
+        .collect();
+    let filter_bytes = ObservableFuseFilter::build(&all_obs).encode();
+
+    conn.execute(
+        "INSERT INTO lake_segments (
+            organisation_id, segment_id, retention_class, day, object_key, row_count, size_bytes,
+            digest_sha256, schema_rev, data_key_id, device_ids_json, root_session_ids_json,
+            min_observed_ms, max_observed_ms, fence, logical_deleted_at_ms, physical_deleted_at_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?10, ?11, ?12, ?13, ?14, NULL, NULL)",
+        rusqlite::params![
+            org_id.as_str(),
+            seg.segment_id,
+            seg.class.as_str(),
+            seg.day,
+            seg.object_key,
+            i64::try_from(seg.row_count()).unwrap_or(i64::MAX),
+            i64::try_from(seg.size_bytes).unwrap_or(i64::MAX),
+            seg.digest,
+            seg.data_key_id,
+            serde_json::to_string(&device_ids).map_err(json_io_err)?,
+            serde_json::to_string(&session_ids).map_err(json_io_err)?,
+            min_obs.unwrap_or_default(),
+            max_obs.unwrap_or_default(),
+            fence
+        ],
+    )
+    .map_err(lake_sql_err)?;
+    conn.execute(
+        "INSERT INTO lake_segment_filters (organisation_id, segment_id, filter_blob, observable_count)
+         VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![
+            org_id.as_str(),
+            seg.segment_id,
+            filter_bytes,
+            i64::try_from(all_obs.len()).unwrap_or(i64::MAX)
+        ],
+    )
+    .map_err(lake_sql_err)?;
+    for rec in &seg.records {
+        for obs in &rec.observables {
+            conn.execute(
+                "INSERT OR IGNORE INTO lake_observables (organisation_id, observable_type, value, segment_id, event_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![
+                    org_id.as_str(),
+                    obs.observable_type,
+                    obs.value,
+                    seg.segment_id,
+                    rec.event_id
+                ],
+            )
+            .map_err(lake_sql_err)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn retire_segment(
+    conn: &Connection,
+    org_id: &OrgId,
+    segment_id: &str,
+    now_ms: i64,
+) -> Result<(), CodedError> {
+    conn.execute(
+        "UPDATE lake_segments SET logical_deleted_at_ms = ?3
+         WHERE organisation_id = ?1 AND segment_id = ?2",
+        rusqlite::params![org_id.as_str(), segment_id, now_ms],
+    )
+    .map_err(lake_sql_err)?;
+    conn.execute(
+        "DELETE FROM lake_observables
+         WHERE organisation_id = ?1 AND segment_id = ?2",
+        rusqlite::params![org_id.as_str(), segment_id],
+    )
+    .map_err(lake_sql_err)?;
+    conn.execute(
+        "DELETE FROM lake_segment_filters
+         WHERE organisation_id = ?1 AND segment_id = ?2",
+        rusqlite::params![org_id.as_str(), segment_id],
+    )
+    .map_err(lake_sql_err)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod test_support {
+    use rusqlite::Connection;
+
+    use grdr_model::CodedError;
+    use grdr_ports::{BlobPort, CODE_LAKE_IO, SingleCtx};
+
+    use crate::schema::lake_sql_err;
+    use crate::store::LakeStore;
+
+    impl<B: BlobPort> LakeStore<B> {
+        pub(crate) fn with_catalogue<R>(
+            &self,
+            f: impl FnOnce(&Connection) -> R,
+        ) -> Result<R, CodedError> {
+            let conn = self.lock_cat()?;
+            Ok(f(&conn))
+        }
+
+        pub(crate) fn active_segment_rows(&self, ctx: &SingleCtx) -> Result<Vec<u64>, CodedError> {
+            let conn = self.lock_cat()?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT row_count FROM lake_segments
+                     WHERE organisation_id = ?1 AND logical_deleted_at_ms IS NULL
+                     ORDER BY row_count DESC",
+                )
+                .map_err(lake_sql_err)?;
+            let rows = stmt
+                .query_map(rusqlite::params![ctx.organisation_id().as_str()], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .map_err(lake_sql_err)?;
+            let mut out = Vec::new();
+            for row in rows {
+                let row_count = u64::try_from(row.map_err(lake_sql_err)?).map_err(|_| {
+                    CodedError::new(
+                        CODE_LAKE_IO,
+                        "Catalogue row count is negative.",
+                        "Inspect lake_segments catalogue integrity.",
+                    )
+                })?;
+                out.push(row_count);
+            }
+            Ok(out)
+        }
+    }
+}

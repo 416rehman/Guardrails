@@ -11,7 +11,7 @@ use clap::{Args, ValueEnum};
 use grdr_agents::{detect_home_dir, detect_state_dir};
 use grdr_comply::deployment_fingerprint;
 use grdr_crypto::{SigningKeypair, fill_random, sha256_hex, verify_bytes};
-use grdr_model::{InstallProfile, SigningKeypairExt as _, TrustedKeyInfo};
+use grdr_model::{InstallProfile, KeyPurpose, SigningKeypairExt as _, TrustedKeyInfo};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -262,7 +262,7 @@ pub fn build_redacted_bundle(
         None => SigningKeypair::generate()
             .map_err(|e| SupportBundleError::VerificationFailed(e.to_string()))?,
     };
-    let root_key = keypair.public_info();
+    let root_key = keypair.public_info_for(&[KeyPurpose::Evidence]);
     let fp = deployment_fingerprint(&root_key);
 
     let mut members = BTreeMap::new();

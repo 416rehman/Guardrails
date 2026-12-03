@@ -27,6 +27,14 @@ pub(crate) async fn handle_socks5<C: ProxyDecisionClient + 'static>(
     .await
     .map_err(|_| ProxyError::Sr39Rejected("SOCKS5 handshake timed out".into()))??;
 
+    let _slot = match state.tunnels.admit_session(&reg.session_id) {
+        Ok(slot) => slot,
+        Err(err) => {
+            send_tunnel_bytes(&mut client, &[0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).await;
+            return Err(err);
+        }
+    };
+
     if let Err(err) = crate::tunnel::authorize_and_vet(&state, &reg.session_id, &host, port).await {
         send_tunnel_bytes(&mut client, &[0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).await;
         return Err(err);
@@ -52,12 +60,21 @@ pub(crate) async fn handle_socks5<C: ProxyDecisionClient + 'static>(
         &host,
         port,
         &reg.session_id,
+        &reg.caller_program,
         &state,
     )
     .await?;
-    crate::tunnel::enforce_tunnel_tls_decision(&host, tls_decision)?;
 
-    crate::tunnel::bridge_with_egress_cut(client, upstream_stream, &reg.session_id, &state).await
+    crate::tunnel::bridge_or_mitm_tunnel(
+        client,
+        upstream_stream,
+        &host,
+        port,
+        reg,
+        tls_decision,
+        state,
+    )
+    .await
 }
 
 async fn socks5_handshake<C: ProxyDecisionClient + 'static>(

@@ -1,0 +1,42 @@
+# proto
+
+The Protobuf definitions of every message and service in Guardrails: the API the web Console and Operator call, and the messages the endpoint programs exchange.
+
+## Who uses it
+
+Integrators who call the server's API, and contributors who change a message.
+
+## What is here
+
+36 `.proto` files under `grdr/`, one folder per package (all at version `v1alpha1` except `bootstrap`, which is `v1`):
+
+- `api/`: the services the server offers, one package each: `overview`, `inventory`, `verdict`, `policy`, `activity` (sessions), `tenancy` (users), `response`, `surfaces` and `operator`.
+- `common/`: shared enums, identifiers, resources and options (including how a field is classified and redacted).
+- Messages for the pieces of the product: `decide`, `decision`, `event`, `entity`, `finding`, `fleet`, `identity`, `ingest`, `inventory`, `assurance`, `export`, `feed`, `provider`, `local`, `embed` and `bootstrap`.
+- `buf.yaml` and `buf.gen.yaml`: the settings for the `buf` tool. Generation produces an OpenAPI description through `protoc-gen-connect-openapi`.
+
+The server speaks these over Connect (HTTP with Protobuf or JSON); the Rust types are in [`grdr-proto`](../../crates/grdr-proto/).
+
+## Use it
+
+Check the files against their compiled descriptor and the rules:
+
+```sh
+cargo run -p grdr-schema-lint -- check
+cargo test -p grdr-proto --locked
+```
+
+Call a running server (the example uses the JSON encoding the health check uses):
+
+```sh
+curl "http://127.0.0.1:8787/grdr.api.overview.v1alpha1.OverviewService/GetHealth?encoding=json"
+```
+
+## Status
+
+Everything is `v1alpha1`. Messages can change before a stable release, and a breaking change needs an accepted RFC (see [`rfcs/`](../../rfcs/)).
+
+## Related
+
+- [`grdr-server`](../../programs/grdr-server/): serves the `api` packages.
+- [`web/packages/api`](../../web/packages/api/): the browser client.

@@ -259,6 +259,7 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
         TrustedKeyInfo {
             key_id: root_signer.key_id().to_string(),
             public_key_b64: root_signer.public_key_b64(),
+            purposes: Vec::new(),
         },
     );
     keys.insert(
@@ -266,6 +267,7 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
         TrustedKeyInfo {
             key_id: role_signer.key_id().to_string(),
             public_key_b64: role_signer.public_key_b64(),
+            purposes: Vec::new(),
         },
     );
     let expires = now.checked_add(jiff::Span::new().seconds(86_400))?;
@@ -635,6 +637,7 @@ fn updater_rejects_duplicate_dsse_keys_and_tampered_freshness_statement() {
         TrustedKeyInfo {
             key_id: root_kp.key_id().to_string(),
             public_key_b64: root_kp.public_key_b64(),
+            purposes: Vec::new(),
         },
     );
     keys.insert(
@@ -642,6 +645,7 @@ fn updater_rejects_duplicate_dsse_keys_and_tampered_freshness_statement() {
         TrustedKeyInfo {
             key_id: "alias-1".to_string(),
             public_key_b64: dup_kp.public_key_b64(),
+            purposes: Vec::new(),
         },
     );
     keys.insert(
@@ -649,6 +653,7 @@ fn updater_rejects_duplicate_dsse_keys_and_tampered_freshness_statement() {
         TrustedKeyInfo {
             key_id: "alias-2".to_string(),
             public_key_b64: format!(" {} ", dup_kp.public_key_b64()),
+            purposes: Vec::new(),
         },
     );
     let mut roles = std::collections::BTreeMap::new();
@@ -807,6 +812,7 @@ fn updater_rejects_duplicate_dsse_keys_and_tampered_freshness_statement() {
         TrustedKeyInfo {
             key_id: root_kp.key_id().to_string(),
             public_key_b64: root_kp.public_key_b64(),
+            purposes: Vec::new(),
         },
     );
     let mut clean_roles = std::collections::BTreeMap::new();
@@ -842,6 +848,7 @@ fn updater_rejects_duplicate_dsse_keys_and_tampered_freshness_statement() {
         TrustedKeyInfo {
             key_id: fleet_kp.key_id().to_string(),
             public_key_b64: fleet_kp.public_key_b64(),
+            purposes: Vec::new(),
         },
     );
     let mut dep_roles = std::collections::BTreeMap::new();
@@ -873,7 +880,7 @@ fn updater_rejects_duplicate_dsse_keys_and_tampered_freshness_statement() {
     .unwrap();
     let mut fv = DualRootVerifier::with_timestamp(clean_proj, Some(dep_root), now)
         .unwrap()
-        .with_dsse_limits(DsseLimits::default());
+        .with_dsse_limits(DsseLimits::from_limits().expect("embedded limits"));
     let valid_dsse = sign_dsse_envelope(
         "application/vnd.grdr.binary-manifest+json",
         &stmt_b,

@@ -1,0 +1,70 @@
+name: sdk
+
+# The generated SDK sources must match the OpenAPI document the server emits
+# (sdk/openapi/grdr-v1.openapi.json, kept current by a grdr-server test), and every SDK's tests
+# must pass. The jobs use the runner image's own node, python3 and go; the Terraform provider
+# module pins its Go version in go.mod and Go fetches that toolchain itself.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: sdk-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  sdk:
+    name: SDK generation and tests
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - name: Generated sources match the OpenAPI document
+        run: node sdk/tools/generate.mjs --check
+      - name: Generator tests
+        run: node --test sdk/tools/generate.test.mjs
+      - name: TypeScript SDKs
+        run: |
+          node --experimental-strip-types --test sdk/typescript/grdr-api/test/api.test.ts
+          node --experimental-strip-types --test sdk/typescript/grdr-sdk/test/sdk.test.ts
+      - name: Python SDKs
+        run: |
+          python3 -I -B -m unittest discover -s sdk/python/grdr-api/tests -t sdk/python/grdr-api
+          python3 -I -B -m unittest discover -s sdk/python/grdr/tests -t sdk/python/grdr
+      - name: Go SDK
+        working-directory: sdk/go/grdr
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test ./...
+      - name: Terraform provider
+        working-directory: sdk/terraform-provider-grdr
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test ./...
+      - name: Go module licences
+        run: |
+          node --test sdk/tools/go-licences.test.mjs
+          node sdk/tools/go-licences.mjs sdk/go/grdr sdk/terraform-provider-grdr

@@ -174,7 +174,7 @@ impl AppState {
                         rule.mode.label(),
                         next_mode.label()
                     ),
-                    "Supply a valid X-Grdr-Step-Up credential or StepUpVerified principal before weakening.",
+                    "Send a step-up proof signed with your registered approval key before weakening.",
                 ));
             }
             let replay = self.replay_rule(&existing.rule_id, next_mode).await?;

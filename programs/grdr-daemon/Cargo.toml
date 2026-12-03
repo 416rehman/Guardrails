@@ -23,15 +23,25 @@ grdr-model = { workspace = true }
 grdr-os-clock = { workspace = true }
 grdr-os-service = { workspace = true }
 grdr-peer-os = { workspace = true }
+grdr-ports = { workspace = true }
 grdr-sandbox-engine = { workspace = true }
+grdr-sensor-linux = { workspace = true }
+grdr-sensor-macos = { workspace = true }
+grdr-sensor-windows = { workspace = true }
 grdr-store-local = { workspace = true }
 grdr-wire = { workspace = true }
 jiff = { workspace = true }
 prost = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
+zeroize = { workspace = true }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+grdr-model = { workspace = true, features = ["testkit"] }

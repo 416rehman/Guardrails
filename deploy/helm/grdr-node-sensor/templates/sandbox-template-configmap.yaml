@@ -1,4 +1,7 @@
+{{- /* SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: The Guardrails ADR Authors */ -}}
 {{- if and .Values.sidecar.enabled .Values.sidecar.sandboxTemplateConfigMap.enabled }}
+{{- include "grdr-node-sensor.validate" . -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -20,7 +23,37 @@ data:
         - name: grdr-node-sensor
           image: {{ include "grdr-node-sensor.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          args: ["--profile", "user", "--data-dir", "/var/lib/grdr"]
+          args:
+            - "--profile"
+            - "user"
+            - "--data-dir"
+            - "/var/lib/grdr/data"
+            - "--state-dir"
+            - "/var/lib/grdr/state"
+          env:
+            - name: HOME
+              value: "/var/lib/grdr"
+            - name: GRDR_DATA_DIR
+              value: "/var/lib/grdr/data"
+            - name: GRDR_STATE_DIR
+              value: "/var/lib/grdr/state"
+            - name: XDG_RUNTIME_DIR
+              value: "/var/lib/grdr/run"
+            {{- if .Values.server.endpoint }}
+            - name: GRDR_SERVER_URL
+              value: {{ .Values.server.endpoint | quote }}
+            {{- end }}
+            {{- if .Values.server.enrollExistingSecret }}
+            - name: GRDR_ENROLL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.server.enrollExistingSecret }}
+                  key: enroll-token
+            {{- end }}
+            {{- if (trim .Values.server.caConfigMap) }}
+            - name: SSL_CERT_FILE
+              value: "/etc/grdr/certs/ca.crt"
+            {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -37,9 +70,20 @@ data:
               mountPath: /tmp
             - name: grdr-state
               mountPath: /var/lib/grdr
+            {{- if (trim .Values.server.caConfigMap) }}
+            - name: server-ca
+              mountPath: /etc/grdr/certs/ca.crt
+              subPath: ca.crt
+              readOnly: true
+            {{- end }}
       volumes:
         - name: grdr-tmp
           emptyDir: {}
         - name: grdr-state
           emptyDir: {}
+        {{- if (trim .Values.server.caConfigMap) }}
+        - name: server-ca
+          configMap:
+            name: {{ trim .Values.server.caConfigMap }}
+        {{- end }}
 {{- end }}

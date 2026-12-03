@@ -2,7 +2,35 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
+#[cfg(feature = "json-envelope")]
+pub mod checkin_reply;
+pub mod codes;
+mod credit_flow;
+pub mod data_dirs;
+pub mod dialer;
+mod dialer_net;
 pub mod endpoint;
+pub use codes::{
+    CODE_WIRE_CODEC, CODE_WIRE_CRYPTO, CODE_WIRE_EGRESS_BLOCKED, CODE_WIRE_EXPIRED_TIMESTAMP,
+    CODE_WIRE_FLOOR_EMPTY_KEYS, CODE_WIRE_FLOOR_EXPIRED, CODE_WIRE_FLOOR_INVALID_HEADER,
+    CODE_WIRE_FLOOR_MALFORMED_FIELD, CODE_WIRE_FLOOR_TOO_LARGE, CODE_WIRE_FLOOR_TOO_MANY_RULES,
+    CODE_WIRE_FLOOR_TRUNCATED, CODE_WIRE_FLOOR_UNTRUSTED_SIGNATURE, CODE_WIRE_FRAME_TOO_LARGE,
+    CODE_WIRE_INVALID_MAGIC, CODE_WIRE_IPC_CREDIT_EXHAUSTED, CODE_WIRE_IPC_CREDIT_OVERFLOW,
+    CODE_WIRE_IPC_EMPTY_PAYLOAD, CODE_WIRE_IPC_END_OF_STREAM, CODE_WIRE_IPC_FRAME_TOO_LARGE,
+    CODE_WIRE_IPC_INVALID_PROTOBUF, CODE_WIRE_IPC_IO, CODE_WIRE_IPC_LIMITS_UNAVAILABLE,
+    CODE_WIRE_IPC_PROTOCOL_VERSION, CODE_WIRE_IPC_TIMED_OUT, CODE_WIRE_IPC_TRUNCATED_FRAME,
+    CODE_WIRE_IPC_ZERO_LENGTH, CODE_WIRE_PEER_FOREIGN_UID, CODE_WIRE_PEER_PID_REUSE,
+    CODE_WIRE_PEER_PRIVILEGE_TOO_LOW, CODE_WIRE_PEER_PROFILE_MISMATCH,
+    CODE_WIRE_PEER_PROTOCOL_REJECTED, CODE_WIRE_PEER_TRANSIENT_RESTART,
+    CODE_WIRE_PEER_UNAUTHENTICATED, CODE_WIRE_PEER_UNSAFE_PATH, CODE_WIRE_PEER_UNTRUSTED_SERVER,
+    CODE_WIRE_REPLAY_DETECTED, CODE_WIRE_TRUNCATED_FRAME, CODE_WIRE_UNSUPPORTED_VERSION,
+};
+pub use dialer::{
+    DialPurpose, Dialer, EgressDialPlan, EgressDialReceipt, EgressDialRequest, EgressRouteError,
+    IsolatedAllowRule, NetworkMode, ProxySelection, validate_egress_request,
+};
+#[cfg(feature = "json-envelope")]
+pub mod fleet_response;
 pub mod floor_bin;
 mod floor_cursor;
 pub mod frame;
@@ -11,15 +39,18 @@ pub mod messages;
 pub mod peer_auth;
 pub mod peer_policy;
 pub mod peer_types;
+mod uplink_frames;
+mod worker_frames;
 
 #[cfg(feature = "json-envelope")]
 use std::collections::HashMap;
+use std::fmt;
 
 #[cfg(feature = "json-envelope")]
 use grdr_crypto::{SigningKeypair, verify_bytes};
 use grdr_crypto::{fill_random, sha256_hex};
 #[cfg(feature = "json-envelope")]
-use grdr_model::TrustedKeyInfo;
+use grdr_model::{KeyPurpose, TrustedKeyInfo};
 #[cfg(feature = "json-envelope")]
 use jiff::Timestamp;
 #[cfg(feature = "json-envelope")]
@@ -42,23 +73,15 @@ const MAX_NONCE_LEN: usize = 256;
 #[cfg(feature = "json-envelope")]
 const MAX_REPLAY_SKEW_S: i64 = 31_536_000;
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WireError {
-    #[error("GRDR-WIRE-0001: wire frame size {size} exceeds maximum {max}")]
     FrameTooLarge { size: usize, max: usize },
-    #[error("GRDR-WIRE-0002: wire frame truncated (needed {needed} bytes, got {available})")]
     TruncatedFrame { needed: usize, available: usize },
-    #[error("GRDR-WIRE-0003: invalid wire frame magic header")]
     InvalidMagic,
-    #[error("GRDR-WIRE-0004: unsupported wire protocol version {0}")]
     UnsupportedVersion(u16),
-    #[error("GRDR-WIRE-0005: wire codec error: {0}")]
     Codec(String),
-    #[error("GRDR-WIRE-0006: wire signature verification error: {0}")]
     Crypto(String),
-    #[error("GRDR-WIRE-0007: duplicate nonce replayed")]
     ReplayDetected { key_id: String, nonce: String },
-    #[error("GRDR-WIRE-0008: wire envelope timestamp outside allowed skew window")]
     ExpiredTimestamp,
 }
 
@@ -95,17 +118,58 @@ impl WireError {
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
-            Self::FrameTooLarge { .. } => "GRDR-WIRE-0001",
-            Self::TruncatedFrame { .. } => "GRDR-WIRE-0002",
-            Self::InvalidMagic => "GRDR-WIRE-0003",
-            Self::UnsupportedVersion(_) => "GRDR-WIRE-0004",
-            Self::Codec(_) => "GRDR-WIRE-0005",
-            Self::Crypto(_) => "GRDR-WIRE-0006",
-            Self::ReplayDetected { .. } => "GRDR-WIRE-0007",
-            Self::ExpiredTimestamp => "GRDR-WIRE-0008",
+            Self::FrameTooLarge { .. } => codes::CODE_WIRE_FRAME_TOO_LARGE,
+            Self::TruncatedFrame { .. } => codes::CODE_WIRE_TRUNCATED_FRAME,
+            Self::InvalidMagic => codes::CODE_WIRE_INVALID_MAGIC,
+            Self::UnsupportedVersion(_) => codes::CODE_WIRE_UNSUPPORTED_VERSION,
+            Self::Codec(_) => codes::CODE_WIRE_CODEC,
+            Self::Crypto(_) => codes::CODE_WIRE_CRYPTO,
+            Self::ReplayDetected { .. } => codes::CODE_WIRE_REPLAY_DETECTED,
+            Self::ExpiredTimestamp => codes::CODE_WIRE_EXPIRED_TIMESTAMP,
         }
     }
 }
+
+impl fmt::Display for WireError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::FrameTooLarge { size, max } => write!(
+                f,
+                "{}: wire frame size {size} exceeds maximum {max}",
+                self.code()
+            ),
+            Self::TruncatedFrame { needed, available } => write!(
+                f,
+                "{}: wire frame truncated (needed {needed} bytes, got {available})",
+                self.code()
+            ),
+            Self::InvalidMagic => write!(f, "{}: invalid wire frame magic header", self.code()),
+            Self::UnsupportedVersion(ver) => {
+                write!(
+                    f,
+                    "{}: unsupported wire protocol version {ver}",
+                    self.code()
+                )
+            }
+            Self::Codec(detail) => write!(f, "{}: wire codec error: {detail}", self.code()),
+            Self::Crypto(detail) => {
+                write!(
+                    f,
+                    "{}: wire signature verification error: {detail}",
+                    self.code()
+                )
+            }
+            Self::ReplayDetected { .. } => write!(f, "{}: duplicate nonce replayed", self.code()),
+            Self::ExpiredTimestamp => write!(
+                f,
+                "{}: wire envelope timestamp outside allowed skew window",
+                self.code()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for WireError {}
 
 pub fn generate_nonce() -> Result<String, WireError> {
     let mut raw = [0u8; 16];
@@ -212,7 +276,7 @@ pub fn verify_envelope<T: Serialize>(
     }
     let Some(trusted) = trusted_keys
         .iter()
-        .find(|k| k.key_id == envelope.sender_key_id)
+        .find(|k| k.key_id == envelope.sender_key_id && k.allows(KeyPurpose::Envelope))
     else {
         return Err(WireError::Crypto("untrusted sender key_id".into()));
     };
@@ -397,5 +461,38 @@ mod tests {
                 .expect("embedded limits")
                 .max_frame_bytes
         );
+    }
+
+    #[cfg(feature = "json-envelope")]
+    #[test]
+    fn an_envelope_verifies_only_under_a_key_pinned_for_envelopes() {
+        use grdr_model::{ActionClass, DecideInput, KeyPurpose, SigningKeypairExt as _};
+
+        let kp = SigningKeypair::generate().unwrap();
+        let now = Timestamp::from_second(1_700_000_000).unwrap();
+        let input = DecideInput {
+            session_id: None,
+            device_id: None,
+            device_name: None,
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::Exec,
+            control_point: None,
+            target: "git status".into(),
+            summary: None,
+        };
+        let env = sign_envelope(&kp, generate_nonce().unwrap(), now, input).unwrap();
+        for purpose in KeyPurpose::ALL
+            .into_iter()
+            .filter(|purpose| *purpose != KeyPurpose::Envelope)
+        {
+            let keys = [kp.public_info_for(&[purpose])];
+            assert!(
+                verify_envelope(&env, &keys).is_err(),
+                "a key pinned for {} signed an envelope",
+                purpose.name()
+            );
+        }
+        let keys = [kp.public_info_for(&[KeyPurpose::Envelope])];
+        verify_envelope(&env, &keys).unwrap();
     }
 }

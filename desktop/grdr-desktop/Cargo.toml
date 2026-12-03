@@ -13,11 +13,27 @@ renders = "rune"
 [workspace]
 
 [dependencies]
+grdr-agents = { path = "../../crates/grdr-agents" }
+grdr-ipc-os = { path = "../../crates/grdr-ipc-os" }
 grdr-messages = { path = "../../crates/grdr-messages" }
+grdr-model = { path = "../../crates/grdr-model" }
+grdr-schema = { path = "../../crates/grdr-schema" }
+grdr-os-clock = { path = "../../crates/grdr-os-clock" }
+grdr-peer-os = { path = "../../crates/grdr-peer-os" }
 grdr-strings = { path = "../../crates/grdr-strings" }
 grdr-ui-model = { path = "../../crates/grdr-ui-model" }
+grdr-wire = { path = "../../crates/grdr-wire" }
 rune = { git = "https://github.com/anomalyco/rune.git", rev = "ec399fdccaac12aba3b639cde54189eecad4b89c" }
 rune-kit = { git = "https://github.com/anomalyco/rune.git", rev = "ec399fdccaac12aba3b639cde54189eecad4b89c", default-features = false }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[features]
+# Fixture scenes for screenshots; never part of a release build.
+dev-scenes = ["grdr-ui-model/demo"]
+
+[dev-dependencies]
+grdr-ui-model = { path = "../../crates/grdr-ui-model", features = ["demo"] }
 
 [patch.crates-io]
 accesskit_atspi_common = { git = "https://github.com/anomalyco/rune.git", rev = "ec399fdccaac12aba3b639cde54189eecad4b89c" }

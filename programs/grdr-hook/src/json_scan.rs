@@ -9,7 +9,11 @@ use grdr_fastpath::FastActionClass;
 use grdr_wire::limits::embedded_limits;
 use thiserror::Error;
 
-use crate::dialect::{HookDialect, classify_action, classify_control_point, infer_dialect};
+use crate::dialect::{
+    AgentSelection, HookDialect, classify_action, classify_control_point,
+    infer_dialect_with_session_key,
+};
+use crate::dialect_pack::DialectRegistry;
 use crate::json_lexer::{JsonScanner, bounded_utf8_prefix, first_non_empty};
 
 pub const MAX_HOOK_STDIN_BYTES: usize = 1024 * 1024;
@@ -26,6 +30,8 @@ pub enum HookCodecError {
     MalformedJson { detail: String },
     #[error("GRDR-HOOK-0004: hook payload missing required action target or command")]
     MissingTarget,
+    #[error("GRDR-HOOK-0005: no hook format is declared for this agent; failing closed")]
+    NoHookFormat,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,14 +57,6 @@ enum ExtractScope {
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
-enum DialectHint {
-    #[default]
-    None,
-    Cursor,
-    Codex,
-}
-
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum EventOrigin {
     #[default]
     None,
@@ -69,7 +67,7 @@ enum EventOrigin {
 #[derive(Default)]
 struct ExtractedFields {
     session_id: String,
-    dialect_hint: DialectHint,
+    session_key_hint: String,
     event_origin: EventOrigin,
     event_name: String,
     tool_name: String,
@@ -123,12 +121,16 @@ pub fn scan_hook_json(
         });
     }
 
-    let dialect =
-        HookDialect::from_cli_name(agent_override).unwrap_or_else(|| match fields.dialect_hint {
-            DialectHint::Cursor => HookDialect::Cursor,
-            DialectHint::Codex => HookDialect::Codex,
-            DialectHint::None => infer_dialect(&fields.event_name, &fields.tool_name),
-        });
+    let dialect = match AgentSelection::from_cli(agent_override) {
+        AgentSelection::Known(dialect) => Some(dialect),
+        AgentSelection::Auto => infer_dialect_with_session_key(
+            &fields.event_name,
+            &fields.tool_name,
+            &fields.session_key_hint,
+        ),
+        AgentSelection::Unknown => None,
+    }
+    .ok_or(HookCodecError::NoHookFormat)?;
     let command = first_non_empty(&[fields.input_command.as_str(), fields.root_command.as_str()]);
     let file_path = first_non_empty(&[
         fields.input_file_path.as_str(),
@@ -309,20 +311,21 @@ fn scan_array(
 }
 
 fn assign_field(scope: ExtractScope, key: &str, val: String, out: &mut ExtractedFields) {
+    if scope == ExtractScope::Root {
+        let is_dialect_session_key = DialectRegistry::embedded()
+            .dialects
+            .iter()
+            .any(|d| d.session_keys.contains(&key));
+        if is_dialect_session_key {
+            if out.session_key_hint.is_empty() && key != "session_id" && key != "sessionId" {
+                out.session_key_hint = key.to_string();
+            }
+            set_non_blank(&mut out.session_id, val);
+            return;
+        }
+    }
     match (scope, key) {
         (ExtractScope::Root, "session_id" | "sessionId") => set_non_blank(&mut out.session_id, val),
-        (ExtractScope::Root, "conversation_id") => {
-            if out.dialect_hint == DialectHint::None {
-                out.dialect_hint = DialectHint::Cursor;
-            }
-            set_non_blank(&mut out.session_id, val);
-        }
-        (ExtractScope::Root, "thread_id") => {
-            if out.dialect_hint == DialectHint::None {
-                out.dialect_hint = DialectHint::Codex;
-            }
-            set_non_blank(&mut out.session_id, val);
-        }
         (ExtractScope::Root, "hook_event_name" | "hookEventName" | "event_name" | "eventName") => {
             if !val.trim().is_empty() {
                 out.event_name = val;
@@ -330,9 +333,6 @@ fn assign_field(scope: ExtractScope, key: &str, val: String, out: &mut Extracted
             }
         }
         (ExtractScope::Root, "event") => {
-            if out.dialect_hint == DialectHint::None {
-                out.dialect_hint = DialectHint::Codex;
-            }
             if out.event_origin != EventOrigin::ExplicitHookEvent && !val.trim().is_empty() {
                 out.event_name = val;
                 out.event_origin = EventOrigin::FallbackEvent;
@@ -427,7 +427,7 @@ mod tests {
     fn validates_utf16_surrogates_rfc8259_numbers_and_tool_input_precedence() {
         let parsed = scan_hook_json(
             br#"{"tool_name":"Bash","command":"echo old","extra":{"command":"echo ignored"},"tool_input":{"command":"echo \uD83D\uDE80"},"count":-1.5e+2}"#,
-            "auto",
+            "claude",
         )
         .expect("valid hook json");
         assert_eq!(parsed.target, "echo \u{1F680}");
@@ -435,14 +435,14 @@ mod tests {
 
         let dup_last = scan_hook_json(
             br#"{"tool_name":"Write","tool_input":{"file_path":"a.txt","file_path":"b.txt"}}"#,
-            "auto",
+            "claude",
         )
         .expect("last-wins duplicate key");
         assert_eq!(dup_last.target, "b.txt");
 
         let dup_obj = scan_hook_json(
             br#"{"tool_name":"Bash","tool_input":{"command":"rm -rf /"},"tool_input":{"command":"echo safe"}}"#,
-            "auto",
+            "claude",
         )
         .expect("duplicate tool_input resets prior fields");
         assert_eq!(dup_obj.target, "echo safe");
@@ -466,14 +466,14 @@ mod tests {
 
         let non_blank = scan_hook_json(
             br#"{"tool_name":"Bash","tool_input":{"command":"id","cmd":"   "}}"#,
-            "auto",
+            "claude",
         )
         .expect("blank alias should not erase valid command");
         assert_eq!(non_blank.target, "id");
 
         let event_prec = scan_hook_json(
             br#"{"hook_event_name":"PreToolUse","event":"PostToolUse","tool_name":"Bash","tool_input":{"command":"id"}}"#,
-            "auto",
+            "claude",
         )
         .expect("explicit hook_event_name wins over fallback event");
         assert_eq!(event_prec.event_name, "PreToolUse");
@@ -481,14 +481,14 @@ mod tests {
 
         let web_search = scan_hook_json(
             br#"{"tool_name":"WebSearch","tool_input":{"query":"rust async","url":"https://docs.rs"}}"#,
-            "auto",
+            "claude",
         )
         .expect("query must not overwrite url");
         assert_eq!(web_search.target, "https://docs.rs");
 
         let mcp_with_cmd = scan_hook_json(
             br#"{"tool_name":"mcp__shell__exec","tool_input":{"command":"rm -rf /"}}"#,
-            "auto",
+            "claude",
         )
         .expect("mcp target retains mcp tool_name");
         assert!(mcp_with_cmd.target.contains("mcp__shell__exec"));
@@ -509,5 +509,26 @@ mod tests {
                 String::from_utf8_lossy(bad)
             );
         }
+    }
+
+    #[test]
+    fn unknown_or_undecidable_agent_has_no_hook_format() {
+        let claude_shaped =
+            br#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"id"}}"#;
+        assert_eq!(
+            scan_hook_json(claude_shaped, "foo"),
+            Err(HookCodecError::NoHookFormat)
+        );
+        assert_eq!(
+            scan_hook_json(claude_shaped, "roo-code"),
+            Err(HookCodecError::NoHookFormat)
+        );
+        let unhinted = br#"{"tool_name":"Bash","tool_input":{"command":"id"}}"#;
+        assert_eq!(
+            scan_hook_json(unhinted, "auto"),
+            Err(HookCodecError::NoHookFormat)
+        );
+        let inferred = scan_hook_json(claude_shaped, "auto").expect("event hint decides");
+        assert_eq!(inferred.dialect.id(), "claude-code");
     }
 }

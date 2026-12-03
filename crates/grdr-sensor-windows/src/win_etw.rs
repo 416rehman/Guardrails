@@ -2,12 +2,11 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-use std::collections::{BTreeSet, VecDeque};
-#[cfg(windows)]
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 #[cfg(windows)]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -16,11 +15,15 @@ use crate::WindowsSensorError;
 #[cfg(windows)]
 use crate::etw::EtwProviderKind;
 use crate::etw::{
-    EtwLossMetrics, EtwSessionDescriptor, EtwSource, RawEtwRecord, default_etw_session_descriptor,
+    EtwDegradation, EtwLossMetrics, EtwSessionDescriptor, EtwSource, RawEtwRecord,
+    default_etw_session_descriptor,
 };
-
+use crate::sensor_limits::windows_sensor_limits;
+use crate::win_etw_lineage::ProcessLineage;
 #[cfg(windows)]
-pub(crate) const ETW_CHANNEL_CAP: usize = 2_048;
+use crate::win_etw_rebuild::SnapshotProcess;
+use crate::win_process::WindowsProcessKey;
+
 const UNIX_EPOCH_100NS_OFFSET: i64 = 116_444_736_000_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,82 +53,167 @@ pub struct LiveEtwSessionStatus {
     pub detail: String,
 }
 
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EtwProviderEntry {
+    pub(crate) guid: ParsedGuid,
+    pub(crate) kind: EtwProviderKind,
+    pub(crate) carries_claimed_pid: bool,
+}
+
 #[derive(Debug)]
 pub(crate) struct EtwSharedQueue {
     pub(crate) queue: Mutex<VecDeque<RawEtwRecord>>,
+    #[cfg(any(windows, test))]
+    pub(crate) queue_cap: usize,
     #[cfg(windows)]
-    pub(crate) providers: Vec<(ParsedGuid, EtwProviderKind)>,
+    pub(crate) providers: Vec<EtwProviderEntry>,
     #[cfg(windows)]
     pub(crate) session_id: String,
-    pub(crate) agent_pids: Mutex<BTreeSet<u32>>,
+    pub(crate) lineage: Arc<ProcessLineage>,
     #[cfg(windows)]
     pub(crate) event_count: AtomicU64,
+    pub(crate) queue_evictions: AtomicU64,
+    pub(crate) callback_panics: AtomicU64,
 }
 
 #[derive(Debug)]
 pub struct LiveWindowsEtwSource {
     descriptor: EtwSessionDescriptor,
     session_state: EtwSessionState,
-    shared: Arc<EtwSharedQueue>,
+    pub(crate) shared: Arc<EtwSharedQueue>,
     last_rate_per_sec: u64,
+    reported: EtwDegradation,
     #[cfg(windows)]
     last_query_at: Option<Instant>,
+    #[cfg(windows)]
+    last_rebuild_at: Option<Instant>,
     #[cfg(windows)]
     last_event_count: u64,
     #[cfg(windows)]
     platform_handle: Option<crate::win_etw_sys::WinEtwHandle>,
 }
 
+impl EtwSharedQueue {
+    #[cfg(any(windows, test))]
+    pub(crate) fn push_record(&self, record: RawEtwRecord) {
+        if let Ok(mut guard) = self.queue.lock() {
+            if guard.len() >= self.queue_cap {
+                guard.pop_front();
+                self.queue_evictions.fetch_add(1, Ordering::Relaxed);
+            }
+            guard.push_back(record);
+        }
+    }
+
+    pub(crate) fn degradation_totals(&self) -> EtwDegradation {
+        EtwDegradation {
+            queue_evictions: self.queue_evictions.load(Ordering::Relaxed),
+            callback_panics: self.callback_panics.load(Ordering::Relaxed),
+            lineage_saturations: self.lineage.saturation_count(),
+        }
+    }
+}
+
 impl LiveWindowsEtwSource {
-    pub fn new(descriptor: EtwSessionDescriptor) -> Self {
+    pub fn new(descriptor: EtwSessionDescriptor) -> Result<Self, WindowsSensorError> {
+        let lineage = ProcessLineage::from_limits(windows_sensor_limits()?)?;
+        Self::with_lineage(descriptor, lineage)
+    }
+
+    pub(crate) fn with_lineage(
+        descriptor: EtwSessionDescriptor,
+        lineage: ProcessLineage,
+    ) -> Result<Self, WindowsSensorError> {
+        #[cfg(any(windows, test))]
+        let limits = windows_sensor_limits()?;
         #[cfg(windows)]
         let mut providers = Vec::with_capacity(descriptor.providers.len());
         #[cfg(windows)]
         for spec in &descriptor.providers {
             if let Ok(parsed) = parse_guid_str(&spec.provider_guid) {
-                providers.push((parsed, spec.kind));
+                providers.push(EtwProviderEntry {
+                    guid: parsed,
+                    kind: spec.kind,
+                    carries_claimed_pid: spec.carries_claimed_pid,
+                });
             }
         }
         let shared = Arc::new(EtwSharedQueue {
             queue: Mutex::new(VecDeque::new()),
+            #[cfg(any(windows, test))]
+            queue_cap: limits.etw_channel_cap,
             #[cfg(windows)]
             providers,
             #[cfg(windows)]
             session_id: descriptor.session_name.clone(),
-            agent_pids: Mutex::new(BTreeSet::new()),
+            lineage: Arc::new(lineage),
             #[cfg(windows)]
             event_count: AtomicU64::new(0),
+            queue_evictions: AtomicU64::new(0),
+            callback_panics: AtomicU64::new(0),
         });
-        Self {
+        Ok(Self {
             descriptor,
             session_state: EtwSessionState::NotStarted,
             shared,
             last_rate_per_sec: 0,
+            reported: EtwDegradation::default(),
             #[cfg(windows)]
             last_query_at: None,
+            #[cfg(windows)]
+            last_rebuild_at: None,
             #[cfg(windows)]
             last_event_count: 0,
             #[cfg(windows)]
             platform_handle: None,
-        }
+        })
     }
 
-    pub fn with_default_descriptor() -> Self {
+    pub fn with_default_descriptor() -> Result<Self, WindowsSensorError> {
         Self::new(default_etw_session_descriptor())
-    }
-
-    pub const fn session_state(&self) -> EtwSessionState {
-        self.session_state
     }
 
     pub fn descriptor(&self) -> &EtwSessionDescriptor {
         &self.descriptor
     }
 
+    pub fn track_agent_key(&self, key: WindowsProcessKey) {
+        self.shared.lineage.track_root(key, String::new());
+    }
+
+    pub fn untrack_agent_key(&self, key: &WindowsProcessKey) {
+        self.shared.lineage.untrack(key);
+    }
+
+    pub fn lineage(&self) -> Arc<ProcessLineage> {
+        Arc::clone(&self.shared.lineage)
+    }
+
+    pub fn tracked_key_count(&self) -> usize {
+        self.shared.lineage.len()
+    }
+
     pub fn track_agent_pid(&self, pid: u32) {
-        if let Ok(mut guard) = self.shared.agent_pids.lock() {
-            guard.insert(pid);
+        #[cfg(windows)]
+        {
+            let (creation_time_100ns, image) =
+                crate::win_process::query_process_identity_fields(pid);
+            if creation_time_100ns != 0 {
+                self.shared.lineage.track_root(
+                    WindowsProcessKey {
+                        pid,
+                        creation_time_100ns,
+                    },
+                    image.unwrap_or_default(),
+                );
+            }
         }
+        #[cfg(not(windows))]
+        self.track_agent_key(WindowsProcessKey {
+            pid,
+            creation_time_100ns: 0,
+        });
     }
 
     pub fn start_session(&mut self) -> Result<LiveEtwSessionStatus, WindowsSensorError> {
@@ -176,7 +264,7 @@ impl LiveWindowsEtwSource {
                     .map(|prev| now.saturating_duration_since(prev).as_secs().max(1))
                     .unwrap_or(1);
                 let current_rate = delta.checked_div(elapsed_secs).unwrap_or(0);
-                let metrics = crate::win_etw_sys::query_win_etw_loss(
+                let mut metrics = crate::win_etw_sys::query_win_etw_loss(
                     handle,
                     &self.descriptor.session_name,
                     self.last_rate_per_sec,
@@ -185,15 +273,48 @@ impl LiveWindowsEtwSource {
                 self.last_rate_per_sec = metrics.current_rate_per_sec;
                 self.last_query_at = Some(now);
                 self.last_event_count = total_events;
+                metrics.degradation = self.shared.degradation_totals();
                 return Ok(metrics);
             }
         }
         Ok(EtwLossMetrics {
-            events_lost: 0,
-            buffers_lost: 0,
             prior_rate_per_sec: self.last_rate_per_sec,
-            current_rate_per_sec: 0,
+            degradation: self.shared.degradation_totals(),
+            ..EtwLossMetrics::default()
         })
+    }
+
+    /// Leaves the lineage overflow state by rebuilding from an OS process snapshot, at most
+    /// once per `etw_flush_timer_secs` so a lineage that still does not fit costs one snapshot
+    /// per interval. A failed snapshot leaves every process included.
+    #[cfg(windows)]
+    fn rebuild_lineage_if_overflowed(&mut self) -> Result<(), WindowsSensorError> {
+        if !self.shared.lineage.needs_rebuild() {
+            return Ok(());
+        }
+        let interval =
+            Duration::from_secs(u64::from(windows_sensor_limits()?.etw_flush_timer_secs));
+        let now = Instant::now();
+        if self
+            .last_rebuild_at
+            .is_some_and(|last| now.saturating_duration_since(last) < interval)
+        {
+            return Ok(());
+        }
+        self.last_rebuild_at = Some(now);
+        let Ok(snapshot) = crate::win_process::snapshot_native_processes() else {
+            return Ok(());
+        };
+        let processes: Vec<SnapshotProcess> = snapshot
+            .into_iter()
+            .map(|process| SnapshotProcess {
+                key: process.key,
+                parent_pid: process.parent_pid,
+                image: process.image_path.unwrap_or(process.exe_name),
+            })
+            .collect();
+        self.shared.lineage.rebuild_from_snapshot(&processes);
+        Ok(())
     }
 
     pub fn stop_session(&mut self) {
@@ -225,6 +346,8 @@ impl EtwSource for LiveWindowsEtwSource {
         if max_records == 0 {
             return Ok(Vec::new());
         }
+        #[cfg(windows)]
+        self.rebuild_lineage_if_overflowed()?;
         let mut guard =
             self.shared.queue.lock().map_err(|_| {
                 WindowsSensorError::Etw("ETW shared queue lock poisoned".to_string())
@@ -232,6 +355,19 @@ impl EtwSource for LiveWindowsEtwSource {
         let drain_count = max_records.min(guard.len());
         Ok(guard.drain(..drain_count).collect())
     }
+
+    fn take_degradation(&mut self) -> EtwDegradation {
+        let totals = self.shared.degradation_totals();
+        let delta = totals.since(&self.reported);
+        self.reported = totals;
+        delta
+    }
+}
+
+pub fn timestamp_to_filetime(ts: Timestamp) -> u64 {
+    let unix_100ns = ts.as_nanosecond().checked_div(100).unwrap_or(0);
+    let filetime = unix_100ns.saturating_add(i128::from(UNIX_EPOCH_100NS_OFFSET));
+    u64::try_from(filetime).unwrap_or(0)
 }
 
 pub fn filetime_to_timestamp(ft_100ns: i64) -> Timestamp {
@@ -294,6 +430,23 @@ pub fn parse_guid_str(raw: &str) -> Result<ParsedGuid, WindowsSensorError> {
 }
 
 #[cfg(test)]
+impl LiveWindowsEtwSource {
+    /// A source whose lineage trusts event timestamps and holds no process handles, so tests
+    /// can track made-up pids.
+    pub(crate) fn with_trusted_hints() -> Result<Self, WindowsSensorError> {
+        let capacity = windows_sensor_limits()?.etw_agent_keys_max;
+        Self::with_lineage(
+            default_etw_session_descriptor(),
+            ProcessLineage::new(capacity),
+        )
+    }
+
+    pub const fn session_state(&self) -> EtwSessionState {
+        self.session_state
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -316,7 +469,7 @@ mod tests {
 
     #[test]
     fn live_source_start_handles_privileges_or_fallback_cleanly() {
-        let mut src = LiveWindowsEtwSource::with_default_descriptor();
+        let mut src = LiveWindowsEtwSource::with_default_descriptor().expect("limits load");
         let status = src.start_session().expect("start or clean W0 fallback");
         assert!(matches!(
             status.session_state,
@@ -328,5 +481,47 @@ mod tests {
         let polled = src.poll_records(8).expect("non-blocking poll");
         assert!(polled.len() <= 8);
         src.stop_session();
+    }
+
+    #[test]
+    fn tracked_roots_are_evicted_by_key_and_membership_follows_creation_time() {
+        let src = LiveWindowsEtwSource::with_trusted_hints().expect("limits load");
+        let key = WindowsProcessKey {
+            pid: 4242,
+            creation_time_100ns: 1_000_000,
+        };
+        src.track_agent_key(key);
+        assert_eq!(src.tracked_key_count(), 1);
+        assert!(src.shared.lineage.is_member(4242, 2_000_000));
+        assert!(!src.shared.lineage.is_member(4242, 500_000));
+        src.untrack_agent_key(&key);
+        assert!(!src.shared.lineage.is_member(4242, 2_000_000));
+    }
+
+    #[test]
+    fn queue_overflow_counts_evictions_and_reports_degradation_delta() {
+        let mut src = LiveWindowsEtwSource::with_trusted_hints().expect("limits load");
+        let cap = src.shared.queue_cap;
+        for idx in 0..cap.saturating_add(3) {
+            src.shared.push_record(RawEtwRecord {
+                provider: crate::etw::EtwProviderKind::KernelFile,
+                event_id: 1,
+                kernel_header_pid: 1,
+                claimed_pid: crate::etw::ClaimedPid::NotCarried,
+                parent_pid: 0,
+                process_image: String::new(),
+                lineage: crate::etw::LineageStanding::Member,
+                target: format!("f{idx}"),
+                session_id: String::new(),
+                agent_name: String::new(),
+                timestamp: Timestamp::UNIX_EPOCH,
+            });
+        }
+        let first = src.take_degradation();
+        assert_eq!(first.queue_evictions, 3);
+        assert!(first.is_degraded());
+        assert!(!src.take_degradation().is_degraded());
+        let metrics = src.query_loss_metrics().expect("metrics");
+        assert_eq!(metrics.degradation.queue_evictions, 3);
     }
 }

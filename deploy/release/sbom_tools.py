@@ -349,6 +349,16 @@ def verify_containerfile_hardening(path: Path) -> None:
         raise ValueError(f"{path} must drop privileges to USER 65532:65532")
     if "--locked" not in text:
         raise ValueError(f"{path} cargo build must use --locked")
+    if "server" in path.name.lower():
+        for req_token in (
+            "/src/web/dist-operator",
+            "GRDR_OPERATOR_BIND",
+            "--operator-bind",
+            "GRDR_OPERATOR_WEB_DIR",
+            "--operator-web-dir",
+        ):
+            if req_token not in text:
+                raise ValueError(f"{path} server Containerfile missing operator plane requirement: {req_token}")
     if "fips" in path.name.lower():
         if "--features fips" not in text:
             raise ValueError(f"{path} FIPS Containerfile must compile with --features fips")

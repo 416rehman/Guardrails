@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! CLI arguments, error types, and snapshot/authored-record envelopes for `grdr-engine`.
+
+use std::path::PathBuf;
+
+use clap::Parser;
+use grdr_core::detect::types::DetectState;
+use grdr_core::policy::EngineSnapshot;
+use grdr_model::{InstallProfile, Mode, TrustedKeyInfo};
+use grdr_wire::frame::DEFAULT_INITIAL_CREDIT;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+pub(crate) const DEFAULT_MAX_ENGINE_SESSIONS: usize = 256;
+pub(crate) const DAEMON_HEARTBEAT_TIMEOUT_MS: u64 = 5_000;
+pub(crate) const CREDIT_REPLENISH_BATCH: u32 = DEFAULT_INITIAL_CREDIT / 2;
+
+pub(crate) const RESERVED_INTERNAL_REQUEST_PREFIX: &str = "__grdr_";
+pub(crate) const LOCAL_CMD_SNAPSHOT_SYNC: &str = "snapshot_sync";
+pub(crate) const LOCAL_CMD_SNAPSHOT_EXPORT: &str = "snapshot_export";
+pub(crate) const LOCAL_CMD_TRUST_KEYS_SYNC: &str = "trust_keys_sync";
+pub(crate) const LOCAL_CMD_INTEL_PACKS_SYNC: &str = "intel_packs_sync";
+
+pub(crate) const ERROR_CODE_INVALID_BUNDLE: &str = "GRDR-ENGINE-0003";
+
+pub(crate) const RECORD_LANE_DECISION: &str = "decision";
+pub(crate) const RECORD_LANE_SPINE: &str = "spine";
+pub(crate) const RECORD_LANE_DETECTION: &str = "detection";
+pub(crate) const RECORD_LANE_STATE: &str = "state";
+pub(crate) const RECORD_LANE_CONFIG: &str = "config";
+
+pub(crate) const RECORD_TYPE_UNSIGNED_RECEIPT: &str = "unsigned_receipt";
+pub(crate) const RECORD_TYPE_ACTION_ATTEMPT: &str = "action_attempt";
+pub(crate) const RECORD_TYPE_DETECTION_FINDING: &str = "detection_finding";
+pub(crate) const RECORD_TYPE_ENGINE_SNAPSHOT: &str = "engine_snapshot";
+pub(crate) const RECORD_TYPE_COMPILED_DOWN: &str = "compiled_down";
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub(crate) enum EngineError {
+    #[error("GRDR-ENGINE-0001: IPC framing error: {0}")]
+    IpcFrame(String),
+    #[error("GRDR-ENGINE-0002: inherited peer handshake rejected: {0}")]
+    PeerRejected(String),
+    #[error("GRDR-ENGINE-0003: invalid policy bundle payload: {0}")]
+    InvalidBundle(String),
+    #[error("GRDR-ENGINE-0004: invalid engine command sequence: {0}")]
+    ProtocolError(String),
+    #[error("GRDR-ENGINE-0005: daemon heartbeat watchdog timeout after {elapsed_ms} ms")]
+    DaemonHeartbeatLost { elapsed_ms: u64 },
+    #[error("GRDR-ENGINE-0006: engine self-test failed: {0}")]
+    SelfTestFailed(String),
+}
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "grdr-engine",
+    about = "Stateless Guardrails ADR policy evaluator"
+)]
+pub(crate) struct Args {
+    #[arg(long)]
+    pub(crate) self_test: bool,
+    #[arg(long, default_value_t = DEFAULT_MAX_ENGINE_SESSIONS)]
+    pub(crate) max_sessions: usize,
+    #[arg(long, default_value = "local-endpoint")]
+    pub(crate) device_id: String,
+    #[arg(long)]
+    pub(crate) infer_bin: Option<PathBuf>,
+    #[arg(long, default_value = "user")]
+    pub(crate) profile: String,
+    #[arg(long)]
+    pub(crate) detect_mode: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PersistedEngineSnapshot {
+    pub(crate) policy: EngineSnapshot,
+    pub(crate) detect: DetectState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SnapshotRestoreEnvelope {
+    pub(crate) snapshot_key_hex: String,
+    #[serde(default)]
+    pub(crate) pack_blobs: Vec<Vec<u8>>,
+    #[serde(default)]
+    pub(crate) trusted_keys: Vec<TrustedKeyInfo>,
+    #[serde(default)]
+    pub(crate) enforce_pack_signatures: bool,
+    pub(crate) snapshot: Option<PersistedEngineSnapshot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TrustKeysSyncEnvelope {
+    #[serde(default)]
+    pub(crate) trusted_keys: Vec<TrustedKeyInfo>,
+    #[serde(default)]
+    pub(crate) enforce_signatures: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct IntelPackSource {
+    pub(crate) name: String,
+    pub(crate) pack_json: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct IntelPacksSyncEnvelope {
+    pub(crate) packs: Vec<IntelPackSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct IntelPacksSyncReport {
+    pub(crate) loaded: usize,
+    pub(crate) refused: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CompiledDownPayload {
+    pub(crate) bundle_hash: String,
+    pub(crate) claude_settings_json: String,
+    pub(crate) codex_requirements_toml: String,
+    pub(crate) claude_rules: usize,
+    pub(crate) codex_rules: usize,
+}
+
+pub(crate) fn parse_install_profile(raw: &str) -> Result<InstallProfile, EngineError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "user" => Ok(InstallProfile::User),
+        "protected" => Ok(InstallProfile::Protected),
+        other => Err(EngineError::ProtocolError(format!(
+            "unsupported engine --profile `{other}` (expected user|protected)"
+        ))),
+    }
+}
+
+pub(crate) fn resolve_default_detect_mode(
+    profile: InstallProfile,
+    override_mode: Option<&str>,
+) -> Result<Mode, EngineError> {
+    match override_mode {
+        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "off" => Ok(Mode::Off),
+            "watch" => Ok(Mode::Watch),
+            "ask" => Ok(Mode::Ask),
+            "block" => Ok(Mode::Block),
+            other => Err(EngineError::ProtocolError(format!(
+                "unsupported --detect-mode `{other}` (expected off|watch|ask|block)"
+            ))),
+        },
+        None => Ok(match profile {
+            InstallProfile::Protected => Mode::Block,
+            InstallProfile::User => Mode::Watch,
+        }),
+    }
+}

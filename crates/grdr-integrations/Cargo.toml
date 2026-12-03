@@ -11,13 +11,28 @@ surface = "internal"
 renders = "none"
 
 [dependencies]
+base64 = { workspace = true }
+grdr-core = { workspace = true }
 grdr-crypto = { workspace = true }
+grdr-egress = { workspace = true }
+grdr-export = { workspace = true }
 grdr-model = { workspace = true }
+grdr-ports = { workspace = true }
+grdr-schema = { workspace = true }
 jiff = { workspace = true }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws-lc-rs"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }
 uuid = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+grdr-model = { workspace = true, features = ["testkit"] }
+axum = { workspace = true }
+reqwest = { workspace = true }
 
 [lints]
 workspace = true

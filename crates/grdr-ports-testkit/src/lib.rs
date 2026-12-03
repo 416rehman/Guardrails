@@ -4,6 +4,7 @@
 
 pub mod contract_blob_jobs;
 pub mod contract_events;
+pub mod contract_kv_race;
 pub mod contract_rel_bus;
 pub mod mem_blob;
 pub mod mem_bus;
@@ -19,6 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use contract_blob_jobs::{assert_blob_port_contract, assert_job_port_contract};
 pub use contract_events::assert_events_port_contract;
+pub use contract_kv_race::assert_kv_conditional_write_race;
 pub use contract_rel_bus::{assert_bus_port_contract, assert_relational_store_contract};
 pub use mem_blob::MemoryBlobStore;
 pub use mem_bus::MemoryLogBus;
@@ -484,6 +486,7 @@ mod tests {
 
         let rel = MemoryRelationalStore::default();
         assert!(assert_relational_store_contract(&rel).is_ok());
+        assert_kv_conditional_write_race(&rel).unwrap();
 
         let bus = MemoryLogBus::default();
         assert!(assert_bus_port_contract(&bus).is_ok());

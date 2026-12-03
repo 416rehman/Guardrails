@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
 # Milestone 16b Air-Gap S-31 Tier-A QA conformance script (`docs/design/24-deployment-and-packaging.md` S-31).
 set -euo pipefail
 
@@ -32,29 +33,101 @@ for BAD_URL in "https://evil.com?.airgap.test" "https://evil.com#x.airgap.test" 
   fi
 done
 
-echo "[4/8] Building and verifying 2-of-2 signed offline OCI/tar air-gap bundle..."
-TAR_PATH="$WORK_DIR/grdr-airgap-0.1.0.tar"
+echo "[4/8] Building and verifying 2-of-2 ceremony-signed offline OCI/tar air-gap bundle..."
+CEREMONY_DIR="$WORK_DIR/ceremony"
+for PAIR in "release-signer:env-release-signer" "rebuilder:env-rebuilder" "release-ops:env-release-ops"; do
+  ROLE="${PAIR%%:*}"
+  ENV_NAME="${PAIR##*:}"
+  "$GRDR_BIN" server keys init --ceremony \
+    --phase contribute \
+    --kind project \
+    --ceremony-id s31-qa \
+    --role "$ROLE" \
+    --environment "$ENV_NAME" \
+    --key-dir "$CEREMONY_DIR/envs/$ENV_NAME/keys" \
+    --out "$CEREMONY_DIR/contributions/$ROLE.json" >/dev/null
+done
+"$GRDR_BIN" server keys init --ceremony \
+  --phase draft \
+  --kind project \
+  --ceremony-id s31-qa \
+  --contribution "$CEREMONY_DIR/contributions/release-signer.json" \
+  --contribution "$CEREMONY_DIR/contributions/rebuilder.json" \
+  --contribution "$CEREMONY_DIR/contributions/release-ops.json" \
+  --out "$CEREMONY_DIR/root.draft.json" >/dev/null
+for PAIR in "release-signer:env-release-signer" "rebuilder:env-rebuilder"; do
+  ROLE="${PAIR%%:*}"
+  ENV_NAME="${PAIR##*:}"
+  "$GRDR_BIN" server keys init --ceremony \
+    --phase sign \
+    --role "$ROLE" \
+    --key-dir "$CEREMONY_DIR/envs/$ENV_NAME/keys" \
+    --draft "$CEREMONY_DIR/root.draft.json" \
+    --out "$CEREMONY_DIR/signatures/$ROLE.json" >/dev/null
+done
+"$GRDR_BIN" server keys init --ceremony \
+  --phase combine \
+  --draft "$CEREMONY_DIR/root.draft.json" \
+  --signature "$CEREMONY_DIR/signatures/release-signer.json" \
+  --signature "$CEREMONY_DIR/signatures/rebuilder.json" \
+  --out-dir "$CEREMONY_DIR/out" \
+  --json > "$WORK_DIR/ceremony.json"
+PROJECT_ROOT="$CEREMONY_DIR/out/1.root.json"
+ROOT_FP="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["root_fingerprint"])' "$WORK_DIR/ceremony.json")"
+
+TAR_PATH="$WORK_DIR/grdr-airgap-1.0.0.tar"
+BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 "$GRDR_BIN" airgap build \
   --packs-dir "$ROOT_DIR/packs" \
-  --key-dir "$WORK_DIR/keys" \
+  --version 1.0.0 \
+  --tuf-version 2 \
+  --created-at "$BUILD_TIME" \
+  --out "$TAR_PATH" \
+  --json > "$WORK_DIR/stage.json"
+STAGED_MANIFEST="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["manifest_path"])' "$WORK_DIR/stage.json")"
+MANIFEST_SHA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["manifest_sha256"])' "$WORK_DIR/stage.json")"
+for PAIR in "release-signer:env-release-signer" "rebuilder:env-rebuilder"; do
+  ROLE="${PAIR%%:*}"
+  ENV_NAME="${PAIR##*:}"
+  "$GRDR_BIN" airgap sign-manifest \
+    --manifest "$STAGED_MANIFEST" \
+    --expected-manifest-sha256 "$MANIFEST_SHA" \
+    --key "$CEREMONY_DIR/envs/$ENV_NAME/keys/$ROLE.key" \
+    --out "$WORK_DIR/$ROLE.manifest.sig.json" >/dev/null
+done
+"$GRDR_BIN" airgap build \
+  --packs-dir "$ROOT_DIR/packs" \
+  --version 1.0.0 \
+  --tuf-version 2 \
+  --created-at "$BUILD_TIME" \
+  --project-root "$PROJECT_ROOT" \
+  --expected-root-fingerprint "$ROOT_FP" \
+  --ops-key "$CEREMONY_DIR/envs/env-release-ops/keys/release-ops.key" \
+  --manifest-signature "$WORK_DIR/release-signer.manifest.sig.json" \
+  --manifest-signature "$WORK_DIR/rebuilder.manifest.sig.json" \
   --out "$TAR_PATH" \
   --json > "$WORK_DIR/build.json"
-ROOT_FP="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["root_fingerprint"])' "$WORK_DIR/build.json")"
-MANIFEST_SHA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["manifest_sha256"])' "$WORK_DIR/build.json")"
 
 "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --print-root --json > "$WORK_DIR/root.json"
 if "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --accept-terms "$MANIFEST_SHA" --json >/dev/null 2>&1; then
-  echo "ERROR: airgap verify succeeded without trusted root or --expected-fingerprint" >&2
+  echo "ERROR: airgap verify succeeded without trusted root" >&2
   exit 1
 fi
-if "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --expected-fingerprint "$ROOT_FP" --json >/dev/null 2>&1; then
+if "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --expected-fingerprint "$ROOT_FP" --accept-terms "$MANIFEST_SHA" --json >/dev/null 2>&1; then
+  echo "ERROR: airgap verify bootstrapped from embedded bundle root without --root" >&2
+  exit 1
+fi
+if "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --root "$PROJECT_ROOT" --expected-fingerprint "$ROOT_FP" --json >/dev/null 2>&1; then
   echo "ERROR: airgap verify succeeded without --accept-terms" >&2
   exit 1
 fi
 
+AIRGAP_STATE="$WORK_DIR/airgap-state"
 "$GRDR_BIN" airgap verify \
   --bundle "$TAR_PATH" \
+  --root "$PROJECT_ROOT" \
   --expected-fingerprint "$ROOT_FP" \
+  --state-dir "$AIRGAP_STATE" \
   --accept-terms "$MANIFEST_SHA" \
   --extract "$WORK_DIR/extracted" \
   --json > "$WORK_DIR/verified.json"
@@ -69,7 +142,7 @@ open(p, "wb").write(data)
 ' "$WORK_DIR/tampered.tar"
 if "$GRDR_BIN" airgap verify \
   --bundle "$WORK_DIR/tampered.tar" \
-  --expected-fingerprint "$ROOT_FP" \
+  --state-dir "$AIRGAP_STATE" \
   --accept-terms "$MANIFEST_SHA" \
   --json >/dev/null 2>&1; then
   echo "ERROR: tampered air-gap bundle was accepted" >&2
@@ -149,7 +222,7 @@ fi
 grep -q "server.airgap.test" "$WORK_DIR/joined-egress.json"
 "$GRDR_BIN" leave --state-dir "$WORK_DIR/state" --json >/dev/null
 grep -q "rcp_s31_verified_01" "$WORK_DIR/state/audit.log.jsonl"
-"$GRDR_BIN" protect --from "$TAR_PATH" --expected-fingerprint "$ROOT_FP" --accept-terms "$MANIFEST_SHA" --state-dir "$WORK_DIR/state" --apply --json >/dev/null
+"$GRDR_BIN" protect --from "$TAR_PATH" --root "$PROJECT_ROOT" --expected-fingerprint "$ROOT_FP" --accept-terms "$MANIFEST_SHA" --state-dir "$WORK_DIR/state" --apply --json >/dev/null
 
 echo "[8/8] Verifying zero outbound external socket connectivity under isolated network namespace..."
 if command -v unshare >/dev/null 2>&1 && unshare -Ur -n true >/dev/null 2>&1; then

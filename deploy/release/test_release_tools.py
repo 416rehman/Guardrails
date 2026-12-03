@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import base64
 import copy
 import hashlib
 import json
@@ -44,6 +45,9 @@ def _assert_matches_schema(doc: object, schema: dict, path: str = "$") -> None:
     if isinstance(doc, str) and "pattern" in schema:
         if not re.match(schema["pattern"], doc):
             raise AssertionError(f"{path}: {doc!r} failed pattern {schema['pattern']}")
+    if isinstance(doc, str) and "minLength" in schema:
+        if len(doc) < schema["minLength"]:
+            raise AssertionError(f"{path}: string len {len(doc)} < minLength {schema['minLength']}")
     if isinstance(doc, int) and not isinstance(doc, bool) and "minimum" in schema:
         if doc < schema["minimum"]:
             raise AssertionError(f"{path}: {doc} < minimum {schema['minimum']}")
@@ -201,6 +205,18 @@ class ReleaseToolsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             rt.validate_tuf_root_doc(with_fleet)
 
+        tampered_exp = copy.deepcopy(real_tuf)
+        tampered_exp["signed"]["expires"] = "2029-11-27T00:00:00Z"
+        with self.assertRaises(ValueError):
+            rt.validate_tuf_root_doc(tampered_exp)
+
+        tampered_sig = copy.deepcopy(real_tuf)
+        sig_raw = bytearray(base64.b64decode(tampered_sig["signatures"][0]["sig"]))
+        sig_raw[0] ^= 0x01
+        tampered_sig["signatures"][0]["sig"] = base64.b64encode(bytes(sig_raw)).decode("ascii")
+        with self.assertRaises(ValueError):
+            rt.validate_tuf_root_doc(tampered_sig)
+
         real_sigstore = json.loads((rt.ROOT / "deploy" / "release" / "sigstore" / "trusted_root.json").read_text("utf-8"))
         rt.validate_sigstore_trusted_root(real_sigstore)
 
@@ -242,6 +258,15 @@ class ReleaseToolsTests(unittest.TestCase):
         self.assertIsNone(manifest["fips_module"])
         self.assertEqual(manifest["fips_status"], "unvalidated-pending-sp-24-2")
         self.assertEqual(manifest["compat"]["min_upgrade_from"], "0.2.0")
+        self.assertEqual(
+            manifest["oidc"],
+            {
+                "issuer": "https://token.actions.githubusercontent.com",
+                "repository": "416rehman/Guardrails",
+                "workflow_path": ".github/workflows/release.yml",
+                "source_ref": "refs/heads/main",
+            },
+        )
 
     def test_grype_report_rejects_kev_and_high_critical(self) -> None:
         st.check_grype_report({"matches": [{"vulnerability": {"id": "CVE-2026-0001", "severity": "Low"}}]})
@@ -279,6 +304,7 @@ class ReleaseToolsTests(unittest.TestCase):
             rt.ROOT / ".clusterfuzzlite" / "build.sh",
         )
         self.assertEqual(len(names), 10)
+        st.verify_containerfile_hardening(rt.ROOT / "deploy" / "docker" / "Containerfile.server")
         st.verify_containerfile_hardening(rt.ROOT / "deploy" / "release" / "fips" / "Containerfile.server-fips")
 
     def test_collect_release_artefacts_and_repo_validation(self) -> None:

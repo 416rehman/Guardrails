@@ -12,6 +12,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -40,6 +41,102 @@ SHA256_PREFIX_RE = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}\Z")
 KID_RE = re.compile(r"^kid_[0-9a-f]{16}\Z")
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
+TUF_ROLE_ORDER = (
+    "root",
+    "timestamp",
+    "snapshot",
+    "targets",
+    "binaries",
+    "content",
+    "content_detection",
+    "content_policy",
+    "content_adapters",
+    "content_dictionary",
+    "intel_base",
+    "intel_rapid",
+    "rollout",
+    "fleet",
+    "post_quantum",
+    "mirror",
+)
+ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
+
+
+def _canonical_root_signed_message(signed: dict[str, Any]) -> bytes:
+    keys = signed.get("keys", {})
+    roles = signed.get("roles", {})
+    unknown_roles = set(roles) - set(TUF_ROLE_ORDER)
+    if unknown_roles:
+        raise ValueError(f"unknown TUF role(s) in root: {sorted(unknown_roles)}")
+    canonical_keys: dict[str, Any] = {}
+    for kid in sorted(keys):
+        key_obj = keys[kid]
+        entry: dict[str, Any] = {
+            "key_id": str(key_obj["key_id"]),
+            "public_key_b64": str(key_obj["public_key_b64"]),
+        }
+        if key_obj.get("purposes"):
+            entry["purposes"] = list(key_obj["purposes"])
+        canonical_keys[kid] = entry
+    canonical_roles: dict[str, Any] = {}
+    for role_name in TUF_ROLE_ORDER:
+        if role_name in roles:
+            role_obj = roles[role_name]
+            canonical_roles[role_name] = {
+                "key_ids": list(role_obj["key_ids"]),
+                "threshold": int(role_obj["threshold"]),
+            }
+    canonical_signed = {
+        "root_kind": str(signed["root_kind"]),
+        "version": int(signed["version"]),
+        "expires": str(signed["expires"]),
+        "keys": canonical_keys,
+        "roles": canonical_roles,
+    }
+    raw = json.dumps(canonical_signed, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return b"grdr.sig.v1\x00tuf.metadata.v1\x00" + raw
+
+
+def _verify_ed25519_signature(pub_bytes: bytes, message: bytes, sig_bytes: bytes) -> bool:
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    except ImportError:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            raise RuntimeError("Ed25519 signature verification requires Python cryptography or Node.js")
+        spki_der = ED25519_SPKI_PREFIX + pub_bytes
+        payload = json.dumps({
+            "spki_b64": base64.b64encode(spki_der).decode("ascii"),
+            "msg_b64": base64.b64encode(message).decode("ascii"),
+            "sig_b64": base64.b64encode(sig_bytes).decode("ascii"),
+        })
+        js = (
+            "const c=require('crypto'),fs=require('fs');"
+            "const d=JSON.parse(fs.readFileSync(0,'utf8'));"
+            "const k=c.createPublicKey({key:Buffer.from(d.spki_b64,'base64'),format:'der',type:'spki'});"
+            "process.exit(c.verify(null,Buffer.from(d.msg_b64,'base64'),k,Buffer.from(d.sig_b64,'base64'))?0:2);"
+        )
+        proc = subprocess.run(
+            [node_bin, "-e", js],
+            input=payload,
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return True
+        if proc.returncode == 2:
+            return False
+        raise RuntimeError(
+            f"Node.js Ed25519 verification failed (exit {proc.returncode}): {(proc.stderr or '').strip()}"
+        )
+    try:
+        Ed25519PublicKey.from_public_bytes(pub_bytes).verify(sig_bytes, message)
+        return True
+    except (InvalidSignature, ValueError):
+        return False
 
 
 def sha256_file(path: Path) -> str:
@@ -222,6 +319,7 @@ def validate_tuf_root_doc(tuf_doc: dict[str, Any], now: datetime | None = None) 
     if "fleet" in roles:
         raise ValueError("D-37 project root must not contain deployment 'fleet' role")
 
+    decoded_keys: dict[str, bytes] = {}
     for kid, key_obj in keys.items():
         if not KID_RE.match(kid) or key_obj.get("key_id") != kid:
             raise ValueError(f"malformed TUF key entry '{kid}'")
@@ -231,6 +329,7 @@ def validate_tuf_root_doc(tuf_doc: dict[str, Any], now: datetime | None = None) 
         expected_kid = f"kid_{hashlib.sha256(pub_raw).hexdigest()[:16]}"
         if kid != expected_kid:
             raise ValueError(f"TUF key_id '{kid}' does not match public key SHA-256 ({expected_kid})")
+        decoded_keys[kid] = pub_raw
 
     for critical_role in ("root", "targets", "binaries"):
         role = roles.get(critical_role)
@@ -263,15 +362,22 @@ def validate_tuf_root_doc(tuf_doc: dict[str, Any], now: datetime | None = None) 
             seen_online_kids.add(kid)
 
     root_role = roles["root"]
-    valid_sigs: set[str] = set()
+    signed_msg = _canonical_root_signed_message(signed)
+    valid_kids: set[str] = set()
+    valid_pubkeys: set[bytes] = set()
     for sig in tuf_doc["signatures"]:
         kid = sig.get("keyid")
-        if kid in root_kids and sig.get("sig"):
+        if kid in root_kids and kid not in valid_kids and sig.get("sig"):
             sig_bytes = base64.b64decode(str(sig["sig"]), validate=True)
             if len(sig_bytes) != 64:
                 raise ValueError(f"TUF signature for '{kid}' must decode to 64 bytes")
-            valid_sigs.add(kid)
-    if len(valid_sigs) < int(root_role["threshold"]):
+            pub_bytes = decoded_keys[kid]
+            if pub_bytes in valid_pubkeys:
+                continue
+            if _verify_ed25519_signature(pub_bytes, signed_msg, sig_bytes):
+                valid_kids.add(kid)
+                valid_pubkeys.add(pub_bytes)
+    if len(valid_pubkeys) < int(root_role["threshold"]):
         raise ValueError("TUF root signatures count below root role threshold")
 
 
@@ -312,6 +418,33 @@ def validate_sigstore_trusted_root(doc: dict[str, Any]) -> None:
                     )
 
 
+def _extract_dist_oidc(dist: dict[str, Any], root: Path | None = None) -> dict[str, str]:
+    signing = dist.get("signing")
+    if not isinstance(signing, dict):
+        raise ValueError("deploy/release/dist.toml missing [signing] section")
+    fields = ("sigstore_oidc_issuer", "workflow_repository", "workflow_path", "source_ref")
+    values: dict[str, str] = {}
+    for field in fields:
+        val = str(signing.get(field, "")).strip()
+        if not val:
+            raise ValueError(f"deploy/release/dist.toml [signing].{field} must be non-empty")
+        values[field] = val
+    if not values["sigstore_oidc_issuer"].startswith("https://"):
+        raise ValueError("deploy/release/dist.toml [signing].sigstore_oidc_issuer must use https://")
+    if root is not None:
+        wf_path = _confine_repo_path(root, values["workflow_path"])
+        if not wf_path.is_file():
+            raise ValueError(
+                f"deploy/release/dist.toml [signing].workflow_path not found: {values['workflow_path']}"
+            )
+    return {
+        "issuer": values["sigstore_oidc_issuer"],
+        "repository": values["workflow_repository"],
+        "workflow_path": values["workflow_path"],
+        "source_ref": values["source_ref"],
+    }
+
+
 def check_release_configs(root: Path = ROOT) -> dict[str, Any]:
     version_file = (root / "deploy" / "release" / "VERSION").read_text("utf-8").strip()
     if not SEMVER_RE.match(version_file):
@@ -342,6 +475,7 @@ def check_release_configs(root: Path = ROOT) -> dict[str, Any]:
                 raise ValueError(f"unpublished/internal crate '{pkg_path}' must not be in release-please-config.json")
 
     dist = tomllib.loads((root / "deploy" / "release" / "dist.toml").read_text("utf-8"))
+    _extract_dist_oidc(dist, root=root)
     tuf_path = _confine_repo_path(root, dist["trust"]["initial_root_path"])
     sigstore_path = _confine_repo_path(root, dist["trust"]["trusted_root_path"])
     validate_tuf_root_doc(json.loads(tuf_path.read_text("utf-8")))
@@ -415,6 +549,7 @@ def build_release_manifest(
 
     t_maj, t_min, _ = parse_semver(bundle_version)
     min_upgrade_from = f"{t_maj}.{max(0, t_min - 2)}.0"
+    oidc = _extract_dist_oidc(dist)
 
     return {
         "schema_version": "grdr.release-manifest.v1",
@@ -433,6 +568,7 @@ def build_release_manifest(
             "tuf_root_sha256": sha256_file(tuf_path),
             "sigstore_trusted_root_sha256": sha256_file(sigstore_path),
         },
+        "oidc": oidc,
         "compat": {
             "contracts": contracts_map,
             "min_upgrade_from": min_upgrade_from,

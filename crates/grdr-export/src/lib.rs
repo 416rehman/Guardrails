@@ -3,17 +3,70 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::arithmetic_side_effects)]
 
+pub mod codecs;
+pub mod containers;
+pub mod mapping;
+pub mod redaction;
+pub mod replay;
+pub mod signatures;
+pub mod sinks;
+pub mod syslog;
+pub mod webhook_sink;
+
+#[cfg(test)]
+mod export_tests;
+
 use std::sync::Mutex;
 
 use grdr_crypto::{SigningKeypair, sha256_hex, verify_bytes};
-use grdr_model::{DecisionReceipt, Verdict};
+use grdr_egress::EgressError;
+use grdr_model::DecisionReceipt;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub use codecs::{
+    ElasticBulkItemError, OtlpPartialSuccessReport, StreamExportEnvelope, build_stream_envelope,
+    encode_otlp_logs_protobuf, format_agent365_otlp_payload, format_chronicle_udm_batch,
+    format_elastic_bulk_ndjson, format_otlp_logs_json, format_sentinel_logs_ingestion,
+    format_splunk_hec_payload, parse_elastic_bulk_errors, parse_otlp_partial_success,
+    validate_chronicle_url,
+};
+pub use containers::{
+    SplunkAppPackage, compress_ndjson_zstd_frame, format_object_storage_key,
+    format_security_lake_object_key, generate_splunk_cim_knowledge_objects,
+    write_ocsf13_parquet_object,
+};
+pub use mapping::{
+    ExportMappingManifest, MappingSchemaRef, downconvert_ocsf19_to_13, embedded_mapping_manifests,
+    find_mapping_manifest, map_receipt_with_manifest, receipt_to_ocsf19_with_identity,
+};
+pub use redaction::{
+    BrandExportIdentity, RedactionPolicy, SecretMarkerPack, default_secret_markers,
+    embedded_brand_identity, is_sensitive_header_name, redact_untrusted_text,
+    redact_untrusted_text_with, strip_control_and_bidi,
+};
+pub use replay::{
+    LakeReplayBatch, LakeReplayPlan, deliver_syslog_rfc5425, format_syslog_message,
+    replay_lake_records,
+};
+pub use signatures::{
+    AwsSigV4Credentials, DEFAULT_WEBHOOK_TOLERANCE_SECS, StandardWebhookHeaders,
+    WebhookSigningScheme, sign_aws_sigv4_put, sign_standard_webhook_ed25519,
+    sign_standard_webhook_hmac, verify_standard_webhook_ed25519, verify_standard_webhook_hmac,
+};
+pub use sinks::{
+    HttpExportConfig, OtlpWireFormat, deliver_agent365_otlp, deliver_chronicle_udm,
+    deliver_elastic_bulk, deliver_http_post, deliver_otlp_http, deliver_s3_sigv4_put,
+    deliver_splunk_hec, deliver_webhook_ed25519, deliver_webhook_hmac,
+};
+pub use syslog::{
+    ParsedSyslogEvent, format_cef_line, format_leef_line, format_rfc5424_syslog,
+    frame_rfc6587_octet, parse_cef_line, parse_leef_line,
+};
+pub use webhook_sink::LiveWebhookSink;
+
 const EXPORT_DOMAIN: &str = "export_bundle";
-const REDACT_MAX_CHARS: usize = 240;
-const SECRET_MARKERS: &[&str] = &["sk-", "ghp_", "github_pat_", "AKIA", "Bearer ", "xoxb-"];
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ExportError {
@@ -25,6 +78,20 @@ pub enum ExportError {
     VerificationFailed,
     #[error("GRDR-EXP-0004: export sink unavailable: {0}")]
     SinkUnavailable(String),
+    #[error("GRDR-EXP-0005: transient export transport failure: {0}")]
+    Transient(String),
+}
+
+impl From<EgressError> for ExportError {
+    fn from(err: EgressError) -> Self {
+        match err {
+            EgressError::Transient(_) => Self::Transient(err.to_string()),
+            EgressError::InvalidRequest(_) => Self::Serialization(err.to_string()),
+            EgressError::Denied(_)
+            | EgressError::ResponseRejected(_)
+            | EgressError::Settings(_) => Self::SinkUnavailable(err.to_string()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -34,13 +101,6 @@ pub enum ExportFormat {
     AuditJsonl,
     CefSyslog,
     SplunkHec,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RedactionPolicy {
-    StrictP8,
-    MetadataOnly,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,75 +158,8 @@ impl ExportSink for MemoryExportSink {
 }
 
 #[must_use]
-pub fn redact_untrusted_text(raw: &str, policy: RedactionPolicy) -> String {
-    if policy == RedactionPolicy::MetadataOnly {
-        return format!("[redacted len={}]", raw.chars().count());
-    }
-
-    let cleaned: String = raw
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(REDACT_MAX_CHARS)
-        .collect();
-
-    if SECRET_MARKERS.iter().any(|m| cleaned.contains(m)) {
-        "[redacted secret material]".to_owned()
-    } else {
-        cleaned.trim().to_owned()
-    }
-}
-
-#[must_use]
 pub fn receipt_to_ocsf19(receipt: &DecisionReceipt, policy: RedactionPolicy) -> Value {
-    let activity_id = match receipt.verdict {
-        Verdict::Allow | Verdict::Modify => 1,
-        Verdict::StepUp | Verdict::Defer => 3,
-        Verdict::Deny => 2,
-    };
-    let severity_id = match receipt.verdict {
-        Verdict::Allow => 1,
-        Verdict::Modify => 2,
-        Verdict::StepUp | Verdict::Defer => 3,
-        Verdict::Deny => 4,
-    };
-    let class_uid = 2004_i64;
-    let category_uid = 2_i64;
-    let type_uid = class_uid.saturating_mul(100).saturating_add(activity_id);
-    let epoch_ms = receipt.decided_at.as_millisecond();
-
-    let safe_target = redact_untrusted_text(&receipt.target, policy);
-    let safe_reason = redact_untrusted_text(&receipt.reason, policy);
-
-    json!({
-        "class_uid": class_uid,
-        "category_uid": category_uid,
-        "activity_id": activity_id,
-        "type_uid": type_uid,
-        "time": epoch_ms,
-        "severity_id": severity_id,
-        "metadata": {
-            "version": "1.9.0",
-            "product": {
-                "name": "Guardrails ADR",
-                "vendor_name": "Loonaro",
-                "uid": "guardrails-adr"
-            },
-            "correlation_uid": receipt.receipt_id,
-            "original_time": receipt.decided_at.to_string(),
-        },
-        "device": {
-            "uid": receipt.device_id,
-            "name": receipt.agent_name,
-        },
-        "resources": [
-            {
-                "name": safe_target,
-                "type": format!("{:?}", receipt.action_class),
-                "rule_id": receipt.rule_id,
-                "reason": safe_reason,
-            }
-        ]
-    })
+    receipt_to_ocsf19_with_identity(receipt, policy, embedded_brand_identity())
 }
 
 pub fn format_receipt(
@@ -174,6 +167,7 @@ pub fn format_receipt(
     format: ExportFormat,
     policy: RedactionPolicy,
 ) -> Result<String, ExportError> {
+    let identity = embedded_brand_identity();
     match format {
         ExportFormat::Ocsf19Jsonl => {
             let val = receipt_to_ocsf19(receipt, policy);
@@ -183,28 +177,19 @@ pub fn format_receipt(
             let mut clean = receipt.clone();
             clean.target = redact_untrusted_text(&receipt.target, policy);
             clean.reason = redact_untrusted_text(&receipt.reason, policy);
+            clean.next_step = redact_untrusted_text(&receipt.next_step, policy);
             serde_json::to_string(&clean).map_err(|e| ExportError::Serialization(e.to_string()))
         }
-        ExportFormat::CefSyslog => {
-            let safe_target = redact_untrusted_text(&receipt.target, policy).replace('|', "/");
-            let rule = receipt.rule_id.as_deref().unwrap_or("none");
-            let sev = match receipt.verdict {
-                Verdict::Deny => 8,
-                Verdict::StepUp | Verdict::Defer => 6,
-                Verdict::Modify => 4,
-                Verdict::Allow => 2,
-            };
-            Ok(format!(
-                "CEF:0|Loonaro|GuardrailsADR|1.0|{rule}|Agent Decision|{sev}|deviceId={} agent={} verdict={:?} act={:?} filePath={safe_target}",
-                receipt.device_id, receipt.agent_name, receipt.verdict, receipt.action_class
-            ))
-        }
+        ExportFormat::CefSyslog => Ok(format_cef_line(receipt, policy, identity)),
         ExportFormat::SplunkHec => {
             let ocsf = receipt_to_ocsf19(receipt, policy);
+            let sourcetype = find_mapping_manifest("ocsf", Some("1.9"))
+                .map(|m| m.default_sourcetype.as_str())
+                .unwrap_or("guardrails:ocsf:1.9");
             let event = json!({
                 "time": receipt.decided_at.as_second(),
-                "source": "guardrails:adr",
-                "sourcetype": "guardrails:ocsf:1.9",
+                "source": format!("{}:adr", identity.namespace),
+                "sourcetype": sourcetype,
                 "event": ocsf,
             });
             serde_json::to_string(&event).map_err(|e| ExportError::Serialization(e.to_string()))
@@ -264,71 +249,4 @@ pub fn verify_export_bundle(
         &bundle.signature,
     )
     .map_err(|_| ExportError::VerificationFailed)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use grdr_model::{ActionClass, ControlPoint, Mode};
-    use grdr_schema::{SchemaKind, schema_for, validate_json};
-
-    fn sample_receipt(target: &str) -> DecisionReceipt {
-        DecisionReceipt {
-            receipt_id: "rcpt-1".into(),
-            attempt_id: "att-1".into(),
-            session_id: "sess-1".into(),
-            device_id: "dev-1".into(),
-            agent_name: "Claude Code".into(),
-            action_class: ActionClass::NetRequest,
-            control_point: ControlPoint::Proxy,
-            target: target.into(),
-            verdict: Verdict::Deny,
-            would_be: None,
-            rule_id: Some("essentials.egress-secrets".into()),
-            pack_id: Some("pack-essentials".into()),
-            mode_applied: Some(Mode::Block),
-            grant_id: None,
-            reason: "Secret token blocked before egress".into(),
-            next_step: "Tell user".into(),
-            receipt_digest: "deadbeef".into(),
-            decided_at: Timestamp::UNIX_EPOCH,
-            key_id: None,
-            signature: None,
-            signature_verified: None,
-        }
-    }
-
-    #[test]
-    fn ocsf19_validates_against_grdr_schema_and_scrubs_secrets() {
-        let r = sample_receipt("Bearer sk-secret-token-value");
-        let val = receipt_to_ocsf19(&r, RedactionPolicy::StrictP8);
-        assert!(validate_json(&schema_for(SchemaKind::OcsfEvent), &val).is_ok());
-        let text = serde_json::to_string(&val).expect("serialize");
-        assert!(!text.contains("sk-secret-token-value"));
-        assert!(text.contains("[redacted secret material]"));
-    }
-
-    #[test]
-    fn signed_export_bundle_verifies_and_detects_tampering() {
-        let kp = SigningKeypair::generate().expect("keypair");
-        let receipts = vec![sample_receipt("https://api.example.com/v1/status")];
-        let mut bundle = sign_export_bundle(
-            "bundle-1",
-            &receipts,
-            ExportFormat::Ocsf19Jsonl,
-            RedactionPolicy::StrictP8,
-            &kp,
-            Timestamp::UNIX_EPOCH,
-        )
-        .expect("sign bundle");
-
-        assert!(verify_export_bundle(&bundle, &kp.public_key_b64()).is_ok());
-
-        bundle.records_jsonl.push_str("\ntampered");
-        assert!(verify_export_bundle(&bundle, &kp.public_key_b64()).is_err());
-
-        let mut sink = MemoryExportSink::default();
-        sink.emit_bundle(&bundle).expect("emit");
-        assert_eq!(sink.drain_bundles().len(), 1);
-    }
 }

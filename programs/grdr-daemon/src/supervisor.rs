@@ -18,7 +18,8 @@ use grdr_wire::frame::{IPC_WIRE_VERSION, WireFrame, WirePayload, embedded_max_fr
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{
     BundleLoadFrame, ChannelProfileKind, EndpointServiceKind, EngineForwardFrame,
-    EngineResultFrame, HeartbeatFrame, HelloFrame, UpdaterCommandFrame, UplinkCommandFrame,
+    EngineResultFrame, HeartbeatFrame, HelloFrame, LocalCommandKind, LocalRequestFrame,
+    UpdaterCommandFrame, UplinkCommandFrame,
 };
 use grdr_wire::peer_auth::{
     AuthenticatedChannel, ClientIdentityPolicy, OsPeerClaims, Profile, open,
@@ -275,7 +276,7 @@ impl SupervisedChild {
             }) if hb.seq == seq => {
                 self.monitor.record_heartbeat(now);
                 let _ = self.ladder.tick_stability(now);
-                let os_rss = child_process_rss_bytes(&self.child);
+                let os_rss = child_process_rss_bytes(&mut self.child);
                 self.last_rss_bytes = match os_rss {
                     Some(kernel_bytes) => kernel_bytes.max(hb.rss_bytes),
                     None => hb.rss_bytes,
@@ -300,6 +301,45 @@ impl SupervisedChild {
         self.channel
             .send_frame(frame)
             .map_err(|err| SupervisorError::ChildError(err.to_string()))
+    }
+
+    pub fn send_control_request(
+        &mut self,
+        argument: &str,
+        payload: Vec<u8>,
+    ) -> Result<(String, Vec<u8>), SupervisorError> {
+        let req_id = format!("ctl-{}", uuid::Uuid::now_v7().simple());
+        let frame = WireFrame::with_payload(
+            1,
+            0,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                request_id: req_id.clone(),
+                kind: LocalCommandKind::Unspecified as i32,
+                argument: argument.to_owned(),
+                payload,
+                limit: 0,
+            }),
+        );
+        self.channel
+            .send_frame(frame)
+            .map_err(|err| SupervisorError::ChildError(err.to_string()))?;
+        match recv_non_credit(&mut self.channel) {
+            Ok(WireFrame {
+                payload: Some(WirePayload::LocalResponse(resp)),
+                ..
+            }) if resp.request_id == req_id && resp.ok => Ok((resp.message, resp.payload)),
+            Ok(WireFrame {
+                payload: Some(WirePayload::LocalResponse(resp)),
+                ..
+            }) => Err(SupervisorError::ChildError(format!(
+                "engine control `{argument}` failed: {}",
+                resp.message
+            ))),
+            Ok(_) => Err(SupervisorError::ChildError(format!(
+                "unexpected reply frame for engine control `{argument}`"
+            ))),
+            Err(err) => Err(SupervisorError::ChildError(err)),
+        }
     }
 
     pub fn forward_to_engine(

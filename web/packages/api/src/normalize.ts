@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import type {
   ActionAttempt,
   ActionClass,
@@ -137,10 +140,14 @@ export function normTrustedKey(raw: RawRecord): TrustedKeyInfo {
 
 export function normAgent(raw: RawRecord): DiscoveredAgent {
   const a = rec(raw.assurance);
+  const vendor = optStr(raw.vendor);
+  const iconKey = optStr(raw.iconKey ?? raw.icon_key);
   return {
     id: str(raw.id),
     name: str(raw.name),
+    ...(vendor ? { vendor } : {}),
     kind: str(raw.kind),
+    ...(iconKey ? { icon_key: iconKey } : {}),
     config_path: str(raw.configPath ?? raw.config_path),
     hook_installed: Boolean(raw.hookInstalled ?? raw.hook_installed),
     mcp_count: num(raw.mcpCount ?? raw.mcp_count),
@@ -237,6 +244,19 @@ export function normSession(raw: RawRecord): SessionSummary {
   };
 }
 
+function normProvenance(raw: unknown): ProvenanceSource {
+  const value = stripEnum(raw, "PROVENANCE_SOURCE_", "unverified");
+  switch (value) {
+    case "claimed":
+    case "observed":
+    case "mediated":
+    case "reconciled":
+      return value;
+    default:
+      return "unverified";
+  }
+}
+
 export function normAttempt(raw: RawRecord): ActionAttempt {
   return {
     id: str(raw.id),
@@ -256,7 +276,7 @@ export function normAttempt(raw: RawRecord): ActionAttempt {
     parent_span_id: optStr(raw.parentSpanId ?? raw.parent_span_id),
     span_kind: stripEnum(raw.spanKind ?? raw.span_kind, "SPAN_KIND_", "execute_tool") as SpanKind,
     duration_ms: num(raw.durationMs ?? raw.duration_ms),
-    provenance: stripEnum(raw.provenance, "PROVENANCE_SOURCE_", "observed") as ProvenanceSource,
+    provenance: normProvenance(raw.provenance),
     secondary_actions: recArr(raw.secondaryActions ?? raw.secondary_actions).map((s) => ({
       command: str(s.command),
       action_class: normActionClass(s.actionClass ?? s.action_class),

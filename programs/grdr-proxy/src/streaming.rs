@@ -14,16 +14,17 @@ use axum::response::Response;
 use futures_util::stream;
 
 use grdr_llm_proto::bedrock_stream::decode_aws_eventstream_frames;
-use grdr_llm_proto::schema::{ProviderFamily, ProviderSchemaRegistry};
+use grdr_llm_proto::schema::ProviderSchemaRegistry;
 use grdr_llm_proto::stream::LlmStreamInspector;
 use grdr_llm_proto::strict_json::{MAX_JSON_DEPTH, MAX_SSE_EVENT_BYTES, parse_strict_json_bytes};
 
 use crate::router::{MAX_UPSTREAM_RESPONSE_BYTES, ProxyGatewayState};
-use crate::router_http::{denial_403, resolve_route_family};
+use crate::router_http::{denial_403, resolve_route_spec};
 use crate::streaming_policy::{
     UnaryDecompressArgs, build_safe_response, check_egress_alive, collect_json_tool_names,
     decompress_and_forward_unary, enforce_sse_deltas, enforce_streamed_tool_calls,
-    inspect_and_decompress_request, parse_response_encodings,
+    enforce_uncompressed_unary_json, first_non_ascii_ws_byte, inspect_and_decompress_request,
+    is_json_leading_byte, parse_response_encodings,
 };
 use crate::{ProxyDecisionClient, ProxyError};
 
@@ -31,12 +32,18 @@ pub use crate::streaming_policy::MAX_DECOMPRESSION_RATIO;
 
 pub const DEFAULT_SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(180);
 const MAX_AWS_FRAME_BUFFER_BYTES: usize = 1_048_576;
-const MAX_SSE_FRAME_BUFFER_BYTES: usize = MAX_SSE_EVENT_BYTES * 2;
+pub(crate) const MAX_SSE_FRAME_BUFFER_BYTES: usize = MAX_SSE_EVENT_BYTES.saturating_mul(2);
 
 enum StreamInspectionMode {
     Plain,
+    SniffPlain {
+        ws_buf: Vec<u8>,
+    },
+    BufferedUnaryJson {
+        body_buf: Vec<u8>,
+    },
     Sse {
-        inspector: Option<LlmStreamInspector>,
+        inspector: Option<Box<LlmStreamInspector>>,
         raw_event_buf: Vec<u8>,
     },
     AwsEventStream {
@@ -73,8 +80,8 @@ struct StreamPumpState<C> {
 
 pub fn inspect_and_decompress_request_body(
     headers: &HeaderMap,
-    raw_body: &[u8],
-) -> Result<Vec<u8>, ProxyError> {
+    raw_body: &Bytes,
+) -> Result<Bytes, ProxyError> {
     inspect_and_decompress_request(headers, raw_body)
 }
 
@@ -126,12 +133,11 @@ pub async fn stream_upstream_response_with_options<C: ProxyDecisionClient + 'sta
         ));
     }
 
-    let family = provider_family_for_route(provider);
-    if !encodings.is_empty() {
+    let spec = provider_spec_for_route(provider);
+    if !is_sse && !is_aws_eventstream && (content_type.contains("json") || !encodings.is_empty()) {
         let args = UnaryDecompressArgs {
             session_id,
             route_id,
-            family,
             status,
             resp_headers,
             encodings,
@@ -143,14 +149,17 @@ pub async fn stream_upstream_response_with_options<C: ProxyDecisionClient + 'sta
     }
 
     let mode = if is_sse {
+        let insp = spec.map_or_else(LlmStreamInspector::generic, |s| {
+            LlmStreamInspector::from_rules(s.id, s.sse_rules)
+        });
         StreamInspectionMode::Sse {
-            inspector: family.map(LlmStreamInspector::new),
+            inspector: Some(Box::new(insp)),
             raw_event_buf: Vec::new(),
         }
     } else if is_aws_eventstream {
         StreamInspectionMode::AwsEventStream { buffer: Vec::new() }
     } else {
-        StreamInspectionMode::Plain
+        StreamInspectionMode::SniffPlain { ws_buf: Vec::new() }
     };
 
     let cut_rx = state.cut_watch.subscribe();
@@ -283,6 +292,31 @@ async fn finish_stream_inspection<C: ProxyDecisionClient + 'static>(
                 "GRDR-PROXY-0006: truncated AWS EventStream frame at EOF",
             ))
         }
+        StreamInspectionMode::SniffPlain { ws_buf } => {
+            if !ws_buf.is_empty() {
+                st.pending_out
+                    .push_back(Bytes::from(std::mem::take(ws_buf)));
+            }
+            Ok(())
+        }
+        StreamInspectionMode::BufferedUnaryJson { body_buf } => {
+            if !body_buf.is_empty() {
+                enforce_uncompressed_unary_json(
+                    &st.state,
+                    &st.session_id,
+                    &st.route_id,
+                    st.max_bytes,
+                    body_buf,
+                )
+                .await
+                .map_err(|err| {
+                    std::io::Error::new(std::io::ErrorKind::PermissionDenied, err.to_string())
+                })?;
+                st.pending_out
+                    .push_back(Bytes::from(std::mem::take(body_buf)));
+            }
+            Ok(())
+        }
         _ => Ok(()),
     }
 }
@@ -295,6 +329,23 @@ async fn inspect_and_queue_chunk<C: ProxyDecisionClient + 'static>(
     match &mut st.mode {
         StreamInspectionMode::Plain => {
             st.pending_out.push_back(chunk);
+            Ok(())
+        }
+        StreamInspectionMode::SniffPlain { ws_buf } => {
+            ws_buf.extend_from_slice(&chunk);
+            if let Some(first_byte) = first_non_ascii_ws_byte(ws_buf) {
+                let buf = std::mem::take(ws_buf);
+                if is_json_leading_byte(first_byte) {
+                    st.mode = StreamInspectionMode::BufferedUnaryJson { body_buf: buf };
+                } else {
+                    st.pending_out.push_back(Bytes::from(buf));
+                    st.mode = StreamInspectionMode::Plain;
+                }
+            }
+            Ok(())
+        }
+        StreamInspectionMode::BufferedUnaryJson { body_buf } => {
+            body_buf.extend_from_slice(&chunk);
             Ok(())
         }
         StreamInspectionMode::Sse {
@@ -390,7 +441,9 @@ async fn inspect_and_queue_chunk<C: ProxyDecisionClient + 'static>(
                             format!("GRDR-PROXY-0006: AWS EventStream JSON rejected: {err}"),
                         )
                     })?;
-                    collect_json_tool_names(&parsed, 0, &mut names);
+                    collect_json_tool_names(&parsed, 0, &mut names).map_err(|err| {
+                        std::io::Error::new(std::io::ErrorKind::InvalidData, err.to_string())
+                    })?;
                 }
             }
             if !names.is_empty() {
@@ -403,7 +456,7 @@ async fn inspect_and_queue_chunk<C: ProxyDecisionClient + 'static>(
     }
 }
 
-fn find_sse_event_boundary(buf: &[u8]) -> Option<usize> {
+pub(crate) fn find_sse_event_boundary(buf: &[u8]) -> Option<usize> {
     let mut i = 0usize;
     let mut line_len = 0usize;
     while let Some(&b) = buf.get(i) {
@@ -451,7 +504,7 @@ fn account_bytes(sent: &mut usize, delta: usize, max_bytes: usize) -> Result<(),
     Ok(())
 }
 
-fn provider_family_for_route(provider: &str) -> Option<ProviderFamily> {
+fn provider_spec_for_route(provider: &str) -> Option<grdr_llm_proto::schema::ProviderSchemaSpec> {
     let registry = ProviderSchemaRegistry::default_embedded().ok()?;
-    resolve_route_family(&registry, provider, None)
+    resolve_route_spec(&registry, provider, None).cloned()
 }

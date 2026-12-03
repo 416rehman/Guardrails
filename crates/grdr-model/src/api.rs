@@ -13,6 +13,7 @@ use crate::domain::{
     GrantScope, InstallProfile, KillScope, KillSwitchState, Mode, SessionLabel, Verdict,
 };
 use crate::identity::UserProfile;
+use crate::key_purpose::KeyPurpose;
 use crate::policy::{ActionAttempt, CompiledFloorTable, DecisionReceipt, PolicyPack, RuleMatch};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +76,15 @@ pub struct Device {
     pub last_seen: Timestamp,
     #[serde(default)]
     pub public_key: Option<TrustedKeyInfo>,
+    #[serde(default)]
+    pub last_refusal: Option<CheckinRefusal>,
+}
+
+/// The last check-in reply a device refused, with the code that says why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckinRefusal {
+    pub code: String,
+    pub refused_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,12 +215,21 @@ pub struct DeviceCheckinRequest {
     pub user_display: Option<String>,
     #[serde(default)]
     pub device_public_key: Option<TrustedKeyInfo>,
+    #[serde(default)]
+    pub last_refusal: Option<CheckinRefusal>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustedKeyInfo {
     pub key_id: String,
     pub public_key_b64: String,
+    /// What the key may verify. A key with none is trusted for nothing.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::key_purpose::lenient_purposes"
+    )]
+    pub purposes: Vec<KeyPurpose>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -378,6 +397,12 @@ impl DecideInput {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| default_summary.into()),
             timestamp: now,
+            provenance: match self.control_point {
+                Some(ControlPoint::Hook | ControlPoint::Connector) => {
+                    crate::ProvenanceSource::Claimed
+                }
+                _ => crate::ProvenanceSource::Unverified,
+            },
             ..Default::default()
         }
     }
