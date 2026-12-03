@@ -56,7 +56,7 @@ fn builds_exact_shipped_pack_contents_and_verifies_after_terms_acceptance() {
     .unwrap();
 
     let mut expected = BTreeMap::new();
-    for dir in fs::read_dir(packs_dir).unwrap() {
+    for dir in fs::read_dir(&packs_dir).unwrap() {
         let dir = dir.unwrap();
         let signature = dir.path().join("signature.json");
         if !signature.is_file() {
