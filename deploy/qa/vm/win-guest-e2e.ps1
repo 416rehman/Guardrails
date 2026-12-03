@@ -280,8 +280,9 @@ try {
     $pipeTag = "grdr-qa-win-$PID"
     $decidePipe = "\\.\pipe\$pipeTag-decide"
     $localPipe = "\\.\pipe\$pipeTag-local"
+    $ingestPipe = "\\.\pipe\$pipeTag-ingest"
     $missingPipe = "\\.\pipe\$pipeTag-missing"
-    $daemonArgs = @("--profile", "user", "--server", $serverUrl, "--data-dir", $daemonData, "--state-dir", $daemonState, "--decide-endpoint", $decidePipe, "--local-endpoint", $localPipe)
+    $daemonArgs = @("--profile", "user", "--server", $serverUrl, "--data-dir", $daemonData, "--state-dir", $daemonState, "--decide-endpoint", $decidePipe, "--local-endpoint", $localPipe, "--sensor-ingest-endpoint", $ingestPipe)
     if (Test-Path $engineExe) {
         $daemonArgs += @("--engine-bin", $engineExe)
     }
@@ -298,7 +299,7 @@ try {
     for ($i = 0; $i -lt 40; $i++) {
         if ((Test-Path $floorBin) -and (Test-Path $floorKey)) {
             $activePipes = [System.IO.Directory]::GetFiles("\\.\pipe\")
-            if ($activePipes -contains $decidePipe -and $activePipes -contains $localPipe) {
+            if ($activePipes -contains $decidePipe -and $activePipes -contains $localPipe -and $activePipes -contains $ingestPipe) {
                 $daemonReady = $true
                 break
             }
