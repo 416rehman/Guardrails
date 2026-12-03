@@ -336,7 +336,7 @@ async fn an_owner_bound_after_the_ask_cannot_be_used_to_decide_it() {
 async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_its_owner() {
     use grdr_model::{
         BatchEventsInput, CreateDeploymentKeyRequest, DecisionReceipt, DeviceCheckinRequest, Mode,
-        Verdict,
+        SigningKeypairExt as _, TrustedKeyInfo, Verdict,
     };
 
     let dir = std::env::temp_dir().join(format!("grdr-chat-e2e-{}", uuid::Uuid::now_v7().simple()));
@@ -359,6 +359,7 @@ async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_it
                 }
                 rule.min_grade = ApprovalGrade::G0;
             }
+            state.sign_published_pack(pack).expect("sign policy pack");
         }
     }
 
@@ -415,7 +416,10 @@ async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_it
             artifacts: Vec::new(),
             user_id: Some("mallory@acme.example".to_owned()),
             user_display: None,
-            device_public_key: None,
+            device_public_key: Some(TrustedKeyInfo::device_key(
+                device_key.key_id(),
+                device_key.public_key_b64(),
+            )),
             last_refusal: None,
         })
         .await
@@ -444,7 +448,7 @@ async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_it
         signature: None,
         signature_verified: None,
     };
-    receipt.receipt_id = "rcpt-e2e".to_owned();
+    device_key.sign_receipt(&mut receipt).expect("sign receipt");
     state
         .ingest_batch(BatchEventsInput {
             device_id: "dev-laptop-7".to_owned(),

@@ -323,8 +323,9 @@ impl AppState {
             }
             None => StoreData::default(),
         };
-        let essentials = policy::essentials_pack();
+        let mut essentials = policy::essentials_pack();
         if !data.packs.iter().any(|pack| pack.id == essentials.id) {
+            policy_ops::sign_policy_pack(&signing_key, &mut essentials)?;
             data.packs.insert(0, essentials);
         }
         if let Some(respond) =
