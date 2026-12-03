@@ -9,11 +9,11 @@ use grdr_integrations::{
     AnthropicHookRequest, handle_anthropic_inference_hook, verify_anthropic_hook_signature,
 };
 use grdr_model::Verdict;
+use grdr_schema::json_scan::{JsonBounds, parse_json_bytes};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use super::{Context, VpaVendor, callout, internal, rejection};
-use crate::rest::json_scan::{JsonBounds, parse_json_bytes};
 use crate::store::AppState;
 use crate::store::outbox::tuning::tuning;
 

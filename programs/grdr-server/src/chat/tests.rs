@@ -57,6 +57,7 @@ fn device(id: &str, user_id: Option<&str>) -> Device {
         user_display: None,
         last_seen: Timestamp::now(),
         public_key: None,
+        last_refusal: None,
     }
 }
 
@@ -415,6 +416,7 @@ async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_it
             user_id: Some("mallory@acme.example".to_owned()),
             user_display: None,
             device_public_key: None,
+            last_refusal: None,
         })
         .await
         .expect("check-in");

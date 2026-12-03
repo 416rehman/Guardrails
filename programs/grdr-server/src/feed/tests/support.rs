@@ -235,6 +235,7 @@ pub(super) fn device(id: &str, user_id: Option<&str>) -> grdr_model::Device {
         user_display: None,
         last_seen: Timestamp::now(),
         public_key: None,
+        last_refusal: None,
     }
 }
 

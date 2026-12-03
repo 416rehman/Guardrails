@@ -9,11 +9,11 @@ use grdr_integrations::{
     CopilotEnvPolicy, CopilotStudioRequest, handle_copilot_studio_webhook, jwt_key_id,
 };
 use grdr_model::Verdict;
+use grdr_schema::json_scan::{JsonBounds, parse_json_bytes};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use super::{Context, Refusal, VpaVendor, callout, internal, rejection};
-use crate::rest::json_scan::{JsonBounds, parse_json_bytes};
 use crate::store::AppState;
 
 const UNKNOWN_ENVIRONMENT: &str = "unknown";

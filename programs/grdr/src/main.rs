@@ -376,6 +376,12 @@ fn contract_key(command: &Command) -> (&'static str, Option<&'static str>) {
         Command::Egress(_) => ("egress", None),
         Command::SupportBundle(_) => ("support-bundle", None),
         Command::Comply { .. } => ("comply", None),
+        Command::Import { action } => (
+            "import",
+            Some(match action {
+                import::ImportCommand::Run { .. } => "run",
+            }),
+        ),
         Command::Airgap { .. } => ("airgap", None),
         Command::Join(_) => ("join", None),
         Command::Leave(_) => ("leave", None),
