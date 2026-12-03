@@ -422,9 +422,9 @@ dependencies = [
 
 [[package]]
 name = "clap"
-version = "4.6.9"
+version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "844c5c0b65be192cb68d570cca1b21a6444431d24e39c084dc0336177015337c"
+checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
 dependencies = [
  "clap_builder",
  "clap_derive",
@@ -432,9 +432,9 @@ dependencies = [
 
 [[package]]
 name = "clap_builder"
-version = "4.6.7"
+version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec0797fb7aeb1406c84efac526901f7ec3ead2124f946b494e72879d4b54704d"
+checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
 dependencies = [
  "anstream",
  "anstyle",
@@ -961,7 +961,7 @@ dependencies = [
  "grdr-strings",
  "grdr-update",
  "grdr-wire",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "reqwest",
  "rusqlite",
  "rustls",
@@ -993,7 +993,7 @@ dependencies = [
  "grdr-peer-os",
  "grdr-strings",
  "grdr-wire",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "prost",
  "serde",
  "serde_json",
@@ -1015,7 +1015,7 @@ dependencies = [
  "grdr-peer-os",
  "grdr-ports",
  "grdr-schema",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "serde",
  "serde_json",
  "uuid",
@@ -1046,7 +1046,7 @@ dependencies = [
  "grdr-strings",
  "grdr-ui-model",
  "grdr-wire",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "serde",
  "serde_json",
  "thiserror",
@@ -1062,7 +1062,7 @@ dependencies = [
  "grdr-model",
  "grdr-ports",
  "grdr-ports-testkit",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "reqwest",
  "rustls",
  "rustls-pki-types",
@@ -1088,7 +1088,7 @@ dependencies = [
  "grdr-ports-testkit",
  "grdr-schema",
  "grdr-strings",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "serde",
  "serde_json",
  "thiserror",
@@ -1143,7 +1143,7 @@ dependencies = [
  "grdr-crypto",
  "grdr-model",
  "grdr-schema",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "serde",
  "serde_json",
  "thiserror",
@@ -1171,7 +1171,7 @@ dependencies = [
  "grdr-schema",
  "grdr-schema-lint",
  "grdr-update",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "serde",
  "serde_json",
  "thiserror",
@@ -1189,7 +1189,7 @@ dependencies = [
  "grdr-schema",
  "idna",
  "ipnet",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "regex",
  "serde",
  "serde_json",
@@ -1233,7 +1233,7 @@ dependencies = [
  "grdr-sensor-windows",
  "grdr-store-local",
  "grdr-wire",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "prost",
  "serde",
  "serde_json",
@@ -1280,7 +1280,7 @@ dependencies = [
  "grdr-peer-os",
  "grdr-ports",
  "grdr-wire",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "serde",
  "serde_json",
  "thiserror",
@@ -1297,7 +1297,7 @@ dependencies = [
  "grdr-model",
  "grdr-ports",
  "grdr-schema",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "reqwest",
  "serde",
  "serde_json",
@@ -1326,7 +1326,7 @@ dependencies = [
  "grdr-core",
  "grdr-fastpath",
  "grdr-model",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "serde",
  "serde_json",
 ]
@@ -1343,7 +1343,7 @@ dependencies = [
  "grdr-os-clock",
  "grdr-peer-os",
  "grdr-wire",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "thiserror",
 ]
 
@@ -1356,7 +1356,7 @@ dependencies = [
  "grdr-crypto",
  "grdr-model",
  "grdr-schema",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "libc",
  "regex",
  "reqwest",
@@ -1381,7 +1381,7 @@ dependencies = [
  "grdr-ports",
  "grdr-schema",
  "grdr-wire",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "serde",
  "serde_json",
  "thiserror",
@@ -1404,7 +1404,7 @@ dependencies = [
  "grdr-model",
  "grdr-ports",
  "grdr-schema",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "reqwest",
  "rustls",
  "serde",
@@ -1448,7 +1448,7 @@ dependencies = [
  "grdr-crypto",
  "grdr-model",
  "grdr-wire",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "libc",
  "serde",
  "serde_json",
@@ -1482,7 +1482,7 @@ dependencies = [
  "grdr-ports",
  "grdr-ports-testkit",
  "grdr-schema",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1496,7 +1496,7 @@ name = "grdr-llm-proto"
 version = "0.1.0"
 dependencies = [
  "grdr-model",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "serde",
  "serde_json",
  "thiserror",
@@ -1523,7 +1523,7 @@ dependencies = [
  "grdr-sandbox-engine",
  "grdr-strings",
  "grdr-wire",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "prost",
  "reqwest",
  "serde",
@@ -1544,7 +1544,7 @@ name = "grdr-mcp-proto"
 version = "0.1.0"
 dependencies = [
  "grdr-model",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "serde",
  "serde_json",
  "thiserror",
@@ -1568,7 +1568,7 @@ dependencies = [
  "grdr-crypto",
  "grdr-proto",
  "grdr-schema",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "serde",
  "serde_json",
  "thiserror",
@@ -1581,7 +1581,7 @@ version = "0.1.0"
 dependencies = [
  "grdr-model",
  "grdr-ports",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "libc",
  "serde",
  "serde_json",
@@ -1594,7 +1594,7 @@ name = "grdr-os-service"
 version = "0.1.0"
 dependencies = [
  "grdr-model",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "libc",
  "serde",
  "serde_json",
@@ -1611,7 +1611,7 @@ dependencies = [
  "grdr-ports",
  "grdr-schema",
  "grdr-wire",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "libc",
  "serde",
  "serde_json",
@@ -1626,7 +1626,7 @@ version = "0.1.0"
 dependencies = [
  "grdr-core",
  "grdr-model",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "serde",
  "thiserror",
 ]
@@ -1637,7 +1637,7 @@ version = "0.1.0"
 dependencies = [
  "grdr-model",
  "grdr-schema",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "serde",
  "serde_json",
 ]
@@ -1650,7 +1650,7 @@ dependencies = [
  "grdr-crypto",
  "grdr-model",
  "grdr-ports",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "uuid",
 ]
 
@@ -1691,7 +1691,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "prost",
  "reqwest",
  "rustls",
@@ -1721,7 +1721,7 @@ dependencies = [
  "grdr-model",
  "grdr-ports",
  "grdr-ports-testkit",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "rusqlite",
  "rustls",
  "rustls-native-certs",
@@ -1741,7 +1741,7 @@ dependencies = [
  "grdr-model",
  "grdr-ports",
  "grdr-ports-testkit",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1779,7 +1779,7 @@ dependencies = [
  "grdr-sensor-macos",
  "grdr-sensor-windows",
  "grdr-wire",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "serde",
  "serde_json",
  "thiserror",
@@ -1799,7 +1799,7 @@ dependencies = [
  "grdr-ports",
  "grdr-ports-testkit",
  "grdr-schema",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "serde",
  "serde_json",
  "thiserror",
@@ -1849,7 +1849,7 @@ dependencies = [
  "grdr-model",
  "grdr-ports",
  "grdr-ports-testkit",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "libc",
  "serde",
  "serde_json",
@@ -1865,7 +1865,7 @@ dependencies = [
  "grdr-ports",
  "grdr-ports-testkit",
  "grdr-schema",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "libc",
  "serde",
  "thiserror",
@@ -1882,7 +1882,7 @@ dependencies = [
  "grdr-ports-testkit",
  "grdr-schema",
  "grdr-windows-wire",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "serde",
  "serde_json",
  "subtle",
@@ -1925,7 +1925,7 @@ dependencies = [
  "grdr-strings",
  "grdr-uplink",
  "grdr-wire",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "prost",
  "reqwest",
  "rusqlite",
@@ -1951,7 +1951,7 @@ dependencies = [
  "grdr-ports",
  "grdr-ports-testkit",
  "grdr-schema",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "libc",
  "rusqlite",
  "serde",
@@ -1984,7 +1984,7 @@ dependencies = [
  "grdr-strings",
  "grdr-ui-model",
  "grdr-wire",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "serde",
  "serde_json",
  "thiserror",
@@ -2001,7 +2001,7 @@ dependencies = [
  "grdr-strings",
  "grdr-ui-model",
  "grdr-wire",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "serde",
 ]
 
@@ -2012,7 +2012,7 @@ dependencies = [
  "base64",
  "grdr-crypto",
  "grdr-model",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "serde",
  "serde_json",
  "thiserror",
@@ -2033,7 +2033,7 @@ dependencies = [
  "grdr-store-local",
  "grdr-update",
  "grdr-wire",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "serde",
  "serde_json",
  "thiserror",
@@ -2056,7 +2056,7 @@ dependencies = [
  "grdr-peer-os",
  "grdr-proto",
  "grdr-wire",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "reqwest",
  "rustls",
  "rustls-native-certs",
@@ -2077,7 +2077,7 @@ dependencies = [
  "grdr-core",
  "grdr-fastpath",
  "grdr-model",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "serde",
  "serde_json",
 ]
@@ -2096,7 +2096,7 @@ dependencies = [
  "grdr-model",
  "grdr-proto",
  "grdr-schema",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "prost",
  "serde",
  "serde_json",
@@ -2227,9 +2227,9 @@ dependencies = [
 
 [[package]]
 name = "hyper"
-version = "1.12.0"
+version = "1.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c3e324da4c95177d6291d4c8730197c0d1822f8a9766814a4a44fa5ab797c9c"
+checksum = "229c6ff5584df4c6becbfe00567128bac768c8cd32ebc8a8366bd81ed072e8f3"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -2454,9 +2454,9 @@ dependencies = [
 
 [[package]]
 name = "ipnet"
-version = "2.12.2"
+version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
+checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
 name = "is_terminal_polyfill"
@@ -2506,12 +2506,12 @@ dependencies = [
 
 [[package]]
 name = "jiff"
-version = "1.0.2"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c5e77cbfb9fff4798e283c2d69dff39fc2c45e7da017e5ce95b654e46ea41236"
+checksum = "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92"
 dependencies = [
- "jiff-core 1.0.1",
- "jiff-static 1.0.2",
+ "jiff-core 1.1.0",
+ "jiff-static 1.1.0",
  "jiff-tzdb-platform 1.0.0",
  "log",
  "portable-atomic",
@@ -2531,9 +2531,9 @@ dependencies = [
 
 [[package]]
 name = "jiff-core"
-version = "1.0.1"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6b46a105a9874634dd96231021526bf24ca04955a5998c59a9c7666e634b7b8"
+checksum = "0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79"
 dependencies = [
  "log",
 ]
@@ -2552,11 +2552,11 @@ dependencies = [
 
 [[package]]
 name = "jiff-static"
-version = "1.0.2"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9067a0b23e5be3147d56b2dcf652b18e6b1364caca93fb157653b6fbcab23a9"
+checksum = "27b729c549d3efb5855b3c80b0ee8ee1850d56330a127382fe2760965741c1f3"
 dependencies = [
- "jiff-core 1.0.1",
+ "jiff-core 1.1.0",
  "proc-macro2",
  "quote",
  "syn 3.0.10",
@@ -3601,7 +3601,7 @@ dependencies = [
  "indexmap 1.9.3",
  "indexmap 2.14.2",
  "jiff 0.2.46",
- "jiff 1.0.2",
+ "jiff 1.1.0",
  "schemars 0.9.0",
  "schemars 1.2.3",
  "serde_core",
