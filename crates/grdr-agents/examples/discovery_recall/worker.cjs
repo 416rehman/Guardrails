@@ -27,13 +27,13 @@ async function main() {
   effect(auxiliary);
   let socket = connect();
   try {
-    let replies = socket[Symbol.asyncIterator]();
+    let replies = socket.iterator();
     socket.write(auxiliary);
     for (let turn = 0; turn < Number(turns); turn++) {
       if (turn && fresh === '1') {
         socket.end();
         socket = connect();
-        replies = socket[Symbol.asyncIterator]();
+        replies = socket.iterator();
       }
       socket.write('m');
       const { value } = await replies.next();
