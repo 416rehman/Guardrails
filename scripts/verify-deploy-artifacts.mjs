@@ -475,6 +475,34 @@ function checkHelmCharts(errors) {
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "networkPolicy.allowEgressCidrs={127.0.0.1/32}"], "sensor loopback egress CIDR", errors);
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "networkPolicy.allowEgressCidrs={\"\"}"], "sensor empty egress CIDR", errors);
   assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "networkPolicy.serverNamespace=", "--set", "networkPolicy.allowEgressCidrs={}"], "sensor empty networkPolicy targets", errors);
+  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "daemonset.kernelObject.path=/usr/lib/grdr/kernel.o", "--set", "daemonset.kernelObject.manifestPublicKey=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="], "sensor kernelObject with pinBpfMaps=false", errors);
+  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", "daemonset.mountCriSocket=true", "--set", "daemonset.criSocketPath=/run/../etc/passwd"], "sensor criSocketPath traversal", errors);
+
+  const kernelSensorOut = mustCommand("helm", [
+    "template", "kernel-sensor", "deploy/helm/grdr-node-sensor",
+    "--set", `image.digest=${TEST_DIGEST}`,
+    "--set", "daemonset.pinBpfMaps=true",
+    "--set", "daemonset.kernelObject.path=/usr/lib/grdr/kernel.o",
+    "--set", "daemonset.kernelObject.manifestPublicKey=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    "--set", "daemonset.mountCriSocket=true",
+    "--set", "daemonset.criSocketPath=/run/crio/crio.sock",
+    "--set", "server.pinnedKeys[0]=checkin-reply:fleet-key=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+  ]);
+  if (!kernelSensorOut.includes("- NET_ADMIN")) {
+    errors.push("grdr-node-sensor with kernelObject must add NET_ADMIN capability");
+  }
+  if (!kernelSensorOut.includes("mountPath: /sys/fs/cgroup") || !kernelSensorOut.includes("path: /sys/fs/cgroup")) {
+    errors.push("grdr-node-sensor with mountKernelFs must mount host /sys/fs/cgroup");
+  }
+  if (!kernelSensorOut.includes("mountPath: /sys/fs/bpf") || kernelSensorOut.includes("mountPath: /sys/fs/bpf/grdr") || kernelSensorOut.includes("DirectoryOrCreate")) {
+    errors.push("grdr-node-sensor with pinBpfMaps=true must mount host /sys/fs/bpf directly without DirectoryOrCreate sub-mount");
+  }
+  if (!kernelSensorOut.includes('mountPath: "/run/crio/crio.sock"') || !kernelSensorOut.includes('path: "/run/crio/crio.sock"')) {
+    errors.push("grdr-node-sensor must mount cri-socket at configured daemonset.criSocketPath");
+  }
+  if (!kernelSensorOut.includes("checkin-reply:fleet-key=") || !kernelSensorOut.includes("kernel-object:grdr-kernel-object-manifest=")) {
+    errors.push("grdr-node-sensor must pass server.pinnedKeys alongside kernel-object pinned key");
+  }
 }
 
 function checkTerraformModules(errors) {

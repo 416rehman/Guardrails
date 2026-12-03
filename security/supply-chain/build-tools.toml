@@ -5,10 +5,11 @@
 # from that image, and its `install` pulls it.
 #
 # A tool installed from release assets by .github/actions/install-tool/install_tool.py also has
-# `version_flag` (prints its version), `checksums` with `checksums_size` and `checksums_sha256`
-# (the release's checksum file), `signature`, `signature_size` and `minisign_key` where the
-# release signs that file, and `[tool.<name>.assets]`, one row per platform key with `file`,
-# `size`, `sha256`, `binary` (the installed name) and, for an archive, `member` and `member_size`.
+# `version_flag` (prints its version), optional `checksums` with `checksums_size` and
+# `checksums_sha256` (when the release publishes a checksum file), optional `signature`,
+# `signature_size` and `minisign_key` (where the release signs that checksum file), and
+# `[tool.<name>.assets]`, one row per platform key with `file`, `size`, `sha256`, `binary` (the
+# installed name) and, for an archive, `member` and `member_size`.
 # `[install]` holds `timeout_seconds`, the deadline of each download and of each command the
 # installer runs; `source_url` and `release_url`, the forms of `source` and of every address the
 # installer fetches, with `{repo}`, `{version}` and `{name}` filled in as text, which apply only to
@@ -150,3 +151,17 @@ install = "python3 -I .github/actions/install-tool/install_tool.py protoc-gen-co
 linux-x86_64 = { file = "protoc-gen-connect-openapi_0.30.0_linux_amd64.tar.gz", size = 7140719, sha256 = "242df46e4876bcd1cb5dc01bf8129316621579a15a5d9f4be161221032225837", member = "protoc-gen-connect-openapi", member_size = 22085794, binary = "protoc-gen-connect-openapi" }
 macos-arm64 = { file = "protoc-gen-connect-openapi_0.30.0_darwin_all.tar.gz", size = 14157827, sha256 = "5886d542d4b4e86134ec78d42ca320ad3a4af31427b508fa48f8e048eb5cbc02", member = "protoc-gen-connect-openapi", member_size = 44379200, binary = "protoc-gen-connect-openapi" }
 windows-x86_64 = { file = "protoc-gen-connect-openapi_0.30.0_windows_amd64.tar.gz", size = 7317380, sha256 = "c9a2e0df03d83baae302ffb51929f1e14ff39be9fbfd7c32a0847d836e251ffe", member = "protoc-gen-connect-openapi.exe", member_size = 22669824, binary = "protoc-gen-connect-openapi.exe" }
+
+# Run at build time only to link the Linux eBPF object; never linked, vendored or redistributed.
+# The release publishes no checksum file or signature, so each platform archive and extracted binary
+# is pinned by exact size and SHA-256 digest here.
+[tool.bpf-linker]
+version = "v0.13.0"
+licence = "MIT OR Apache-2.0"
+source = "https://github.com/aya-rs/bpf-linker"
+version_flag = "--version"
+install = "python3 -I .github/actions/install-tool/install_tool.py bpf-linker --dest target/tools/bin"
+
+[tool.bpf-linker.assets]
+linux-x86_64 = { file = "bpf-linker-x86_64-unknown-linux-musl.tar.zst", size = 27990131, sha256 = "0e9b2b30f68898177f1cb6f0ecbfa909a82479473a49a0ef66529fd088e3e410", member = "bpf-linker", member_size = 104011920, binary = "bpf-linker" }
+linux-arm64 = { file = "bpf-linker-aarch64-unknown-linux-musl.tar.zst", size = 26769853, sha256 = "248e25f5c6a7242b054bd8f705470abb7a5a79b2b7c07df347c5d7049b783452", member = "bpf-linker", member_size = 104100312, binary = "bpf-linker" }
