@@ -192,7 +192,10 @@ export async function resolveProfileCoverage(
 ): Promise<Exclude<ProfileCoverage, "pending">> {
   if (config.profileScope === "all") return "active";
   const domain = config.organizationDomain;
-  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(domain)) {
+  const labels = domain.split(".");
+  if (labels.length < 2 || labels.some((label) =>
+    label === "" || label.startsWith("-") || label.endsWith("-") || /[^a-z0-9-]/.test(label)
+  )) {
     return "excluded";
   }
   try {
