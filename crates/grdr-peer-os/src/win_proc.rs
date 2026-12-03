@@ -136,7 +136,7 @@ pub(crate) fn read_windows_peer_observation(pid: u32) -> Result<PeerObservation,
                 Err(unverified) => Err(hidden_by_service_owner(pid, unverified)),
             }
         }
-        Err((code, err)) => Err(open_failure_error(pid, code, snap_entry.is_some(), err)),
+        Err((code, err)) => Err(open_failure_error(pid, code, err)),
     }
 }
 
@@ -172,11 +172,11 @@ fn hidden_by_service_owner(pid: u32, unverified: PeerError) -> PeerError {
     }
 }
 
-/// `OpenProcess` reports a pid that names no process as `ERROR_INVALID_PARAMETER`; only a pid
-/// also missing from the snapshot is read as exited.
+/// A process can exit after the snapshot, so a listed PID can still produce
+/// `ERROR_INVALID_PARAMETER` from `OpenProcess`.
 #[cfg(windows)]
-fn open_failure_error(pid: u32, code: Option<u32>, in_snapshot: bool, err: PeerError) -> PeerError {
-    if code == Some(ERROR_INVALID_PARAMETER) && !in_snapshot {
+fn open_failure_error(pid: u32, code: Option<u32>, err: PeerError) -> PeerError {
+    if code == Some(ERROR_INVALID_PARAMETER) {
         PeerError::ProcessExited(pid)
     } else {
         err
@@ -563,19 +563,15 @@ mod tests {
     }
 
     #[test]
-    fn only_a_pid_missing_from_the_snapshot_reads_as_exited() {
+    fn invalid_parameter_is_the_only_open_error_read_as_exited() {
         let other = || PeerError::Unverifiable("open failed".to_owned());
         assert_eq!(
-            open_failure_error(42, Some(ERROR_INVALID_PARAMETER), false, other()),
+            open_failure_error(42, Some(ERROR_INVALID_PARAMETER), other()),
             PeerError::ProcessExited(42)
         );
+        assert_eq!(open_failure_error(42, None, other()), other());
         assert_eq!(
-            open_failure_error(42, Some(ERROR_INVALID_PARAMETER), true, other()),
-            other()
-        );
-        assert_eq!(open_failure_error(42, None, false, other()), other());
-        assert_eq!(
-            open_failure_error(42, Some(ERROR_ACCESS_DENIED), false, other()),
+            open_failure_error(42, Some(ERROR_ACCESS_DENIED), other()),
             other()
         );
     }
