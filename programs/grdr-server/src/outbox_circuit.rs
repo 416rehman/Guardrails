@@ -27,8 +27,8 @@ struct Probe {
 }
 
 pub(super) enum SharedAdmission {
-    Dispatch(u64),
-    Defer(i64),
+    Dispatch { generation: u64, now: Timestamp },
+    DeferForMs(i64),
 }
 
 pub(super) enum CircuitOutcome {
@@ -67,15 +67,18 @@ impl OutboxWorker {
                 return Err(expired_claim());
             }
             if matches!(circuit.state, CircuitState::Closed { .. }) {
-                return Ok(SharedAdmission::Dispatch(circuit.generation));
+                return Ok(SharedAdmission::Dispatch {
+                    generation: circuit.generation,
+                    now,
+                });
             }
             if let Some(probe) = circuit.probe.take() {
                 if probe.expires_at_ms > now.as_millisecond() {
-                    return Ok(SharedAdmission::Defer(
-                        probe.expires_at_ms.min(
-                            now.as_millisecond()
-                                .saturating_add(tuning()?.worker_interval_ms_i64()),
-                        ),
+                    return Ok(SharedAdmission::DeferForMs(
+                        probe
+                            .expires_at_ms
+                            .saturating_sub(now.as_millisecond())
+                            .min(tuning()?.worker_interval_ms_i64()),
                     ));
                 }
                 circuit.state.release_probe();
@@ -93,12 +96,19 @@ impl OutboxWorker {
                     let CircuitState::Open { retry_after_at, .. } = circuit.state else {
                         return Err(invalid_circuit());
                     };
-                    return Ok(SharedAdmission::Defer(retry_after_at.as_millisecond()));
+                    return Ok(SharedAdmission::DeferForMs(
+                        retry_after_at
+                            .as_millisecond()
+                            .saturating_sub(now.as_millisecond()),
+                    ));
                 }
                 Err(err) => return Err(map_int_err(err)),
             }
             if pg.update_outbox_circuit(ctx, dest, &job.id, fence, version, &encode(&circuit)?)? {
-                return Ok(SharedAdmission::Dispatch(circuit.generation));
+                return Ok(SharedAdmission::Dispatch {
+                    generation: circuit.generation,
+                    now,
+                });
             }
         }
     }

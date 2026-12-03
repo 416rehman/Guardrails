@@ -153,15 +153,15 @@ impl PostgresRelationalStore {
             .transpose()
     }
 
-    pub fn reschedule_outbox(
+    pub fn reschedule_outbox_after(
         &self,
         ctx: &SingleCtx,
         id: &str,
         fence: FencingToken,
         payload: &str,
-        next_ms: i64,
+        delay_ms: i64,
     ) -> Result<(), CodedError> {
-        self.reschedule_claim(ctx, id, fence, payload, next_ms, None)
+        self.reschedule_claim(ctx, id, fence, payload, delay_ms, None)
     }
 
     pub fn settle_outbox(

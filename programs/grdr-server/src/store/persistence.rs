@@ -23,7 +23,7 @@ use grdr_ports::{
 };
 #[cfg(test)]
 use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
-use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
+use grdr_rel_postgres::{CODE_PG_CONFIG, PostgresConfig, PostgresRelationalStore, PostgresSslMode};
 use grdr_rel_sqlite::SqliteRelationalStore;
 
 use super::StoreData;
@@ -52,7 +52,15 @@ pub(crate) struct EmbeddedStorage {
 }
 
 fn open_postgres(dsn: &str) -> Result<ServerRelational, CodedError> {
-    let store = PostgresRelationalStore::connect(PostgresConfig::parse_dsn(dsn)?)?;
+    let config = PostgresConfig::parse_dsn(dsn)?;
+    if config.ssl_mode != PostgresSslMode::VerifyFull {
+        return Err(CodedError::new(
+            CODE_PG_CONFIG,
+            "Shared storage requires verified PostgreSQL TLS.",
+            "Use sslmode=verify-full in the serving DSN.",
+        ));
+    }
+    let store = PostgresRelationalStore::connect(config)?;
     store.check_runtime_role()?;
     Ok(ServerRelational::Postgres(std::sync::Arc::new(store)))
 }

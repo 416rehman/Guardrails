@@ -59,8 +59,8 @@ fn outbox_compacts_receipts_and_fences_rescheduling() {
             outcome: OutboxFinalState::Delivered(&revs),
         };
         let fence = if n == 0 {
-            let resume_at = now + 250;
-            db.reschedule_outbox(&ctx, &id, fence, "{}", resume_at)
+            let before = db.outbox_circuit(&ctx, DEST).unwrap().now_ms;
+            db.reschedule_outbox_after(&ctx, &id, fence, "{}", 500)
                 .unwrap();
             let deferred = db
                 .get_job(&TenantCtx::Single(ctx.clone()), &id)
@@ -68,9 +68,10 @@ fn outbox_compacts_receipts_and_fences_rescheduling() {
                 .unwrap();
             assert_eq!(deferred.attempts, job.attempts);
             assert_eq!(deferred.state, JobState::Queued);
-            assert_eq!(deferred.not_before_ms, resume_at);
+            let after = db.outbox_circuit(&ctx, DEST).unwrap().now_ms;
+            assert!((before + 500..=after + 500).contains(&deferred.not_before_ms));
             assert_eq!(
-                db.reschedule_outbox(&ctx, &id, fence, "{}", now)
+                db.reschedule_outbox_after(&ctx, &id, fence, "{}", 0)
                     .unwrap_err()
                     .code,
                 CODE_JOBS_STALE_FENCE
@@ -85,7 +86,7 @@ fn outbox_compacts_receipts_and_fences_rescheduling() {
                     .unwrap()
                     .is_none()
             );
-            std::thread::sleep(std::time::Duration::from_millis(250));
+            std::thread::sleep(std::time::Duration::from_millis(500));
             let reclaimed = db
                 .claim_outbox(&ctx, DEST, KIND, "replica-b", 10_000)
                 .unwrap()
@@ -224,7 +225,7 @@ fn outbox_isolates_metadata_jobs_and_fences_by_organisation() {
         CODE_JOBS_STALE_FENCE
     );
     assert_eq!(
-        db.reschedule_outbox(&b, &id, fence, "{}", now)
+        db.reschedule_outbox_after(&b, &id, fence, "{}", 0)
             .unwrap_err()
             .code,
         CODE_JOBS_STALE_FENCE

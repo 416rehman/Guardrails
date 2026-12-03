@@ -24,6 +24,7 @@ use grdr_integrations::notifications::{
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind};
@@ -111,6 +112,7 @@ pub async fn splunk_indexer_ack(
         egress: egress.clone(),
         extra_headers: BTreeMap::new(),
     };
+    let started = Instant::now();
     Some(
         async {
             let token = require_secret(org_secrets, secret_ref)?;
@@ -148,7 +150,9 @@ pub async fn splunk_indexer_ack(
                 SplunkSubmission::AwaitingAck { ack_id, bytes_sent } => {
                     let timeout = seconds_to_ms(tuning()?.outbox.splunk_ack_timeout_secs);
                     let expires_at = Timestamp::from_millisecond(
-                        Timestamp::now().as_millisecond().saturating_add(timeout),
+                        now.as_millisecond()
+                            .saturating_add(elapsed_ms(started))
+                            .saturating_add(timeout),
                     )
                     .unwrap_or(Timestamp::MAX);
                     Ok(OutboxSend::AwaitingAck(PendingAck::AwaitingAck {
@@ -162,6 +166,10 @@ pub async fn splunk_indexer_ack(
         }
         .await,
     )
+}
+
+pub(super) fn elapsed_ms(started: Instant) -> i64 {
+    i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX)
 }
 
 impl From<ExportError> for DispatchError {

@@ -14,7 +14,7 @@ use tokio::time::Instant;
 use super::OutboxWorker;
 use super::circuit::{CircuitOutcome, SharedAdmission};
 use super::deliver::{
-    DispatchError, OutboxSend, PendingAck, dispatch_to_destination, splunk_indexer_ack,
+    DispatchError, OutboxSend, PendingAck, dispatch_to_destination, elapsed_ms, splunk_indexer_ack,
 };
 use super::dispatch::{
     OutboxDestinationSpec, OutboxDrainSummary, StoredJobEnvelope, StoredOutboxJob,
@@ -180,10 +180,12 @@ impl OutboxWorker {
         if self.store.discard_acknowledged(org_id, &mut job)? {
             return self.settle_superseded(ctx, claimed, &job, now);
         }
-        let (circuit_generation, deferral) = if self.store.postgres().is_some() {
+        let (shared_admission, deferral) = if self.store.postgres().is_some() {
             match self.admit_shared_delivery(ctx, &dest.destination_id, claimed)? {
-                SharedAdmission::Dispatch(generation) => (Some(generation), None),
-                SharedAdmission::Defer(delay) => (None, Some(delay)),
+                SharedAdmission::Dispatch { generation, now } => (Some((generation, now)), None),
+                SharedAdmission::DeferForMs(delay) => {
+                    (None, Some(now.as_millisecond().saturating_add(delay)))
+                }
             }
         } else {
             (
@@ -214,6 +216,8 @@ impl OutboxWorker {
         if Instant::now() >= deadline {
             return Err(expired());
         }
+        let started = Instant::now();
+        let ack_clock = shared_admission.map_or(now, |(_, db_time)| db_time);
         let outcome = tokio::time::timeout_at(deadline, async {
             if let Some(outcome) = splunk_indexer_ack(
                 &job.dispatch,
@@ -221,7 +225,7 @@ impl OutboxWorker {
                 org_secrets,
                 &egress,
                 env.ack.as_ref(),
-                now,
+                ack_clock,
             )
             .await
             {
@@ -242,7 +246,7 @@ impl OutboxWorker {
         })
         .await
         .map_err(|_| expired())?;
-        if let Some(generation) = circuit_generation {
+        if let Some((generation, _)) = shared_admission {
             let circuit_outcome = match &outcome {
                 Ok(OutboxSend::Outcome(DeliveryOutcome::Delivered { .. })) => {
                     CircuitOutcome::Delivered
@@ -263,13 +267,16 @@ impl OutboxWorker {
         let outcome = match outcome {
             Ok(OutboxSend::AwaitingAck(ack)) => {
                 let PendingAck::AwaitingAck { expires_at, .. } = &ack;
+                let remaining = expires_at.as_millisecond().saturating_sub(
+                    ack_clock
+                        .as_millisecond()
+                        .saturating_add(elapsed_ms(started)),
+                );
+                let poll_interval =
+                    i64::try_from(tuning()?.outbox.splunk_ack_poll_interval_ms).unwrap_or(i64::MAX);
                 let next = now
                     .as_millisecond()
-                    .saturating_add(
-                        i64::try_from(tuning()?.outbox.splunk_ack_poll_interval_ms)
-                            .unwrap_or(i64::MAX),
-                    )
-                    .min(expires_at.as_millisecond());
+                    .saturating_add(remaining.clamp(0, poll_interval));
                 env.ack = Some(ack);
                 self.lock_engine()?
                     .release_probe(org_id, &dest.destination_id);

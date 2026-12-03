@@ -47,7 +47,8 @@ impl PostgresRelationalStore {
              VALUES ($1, $2, nextval('grdr_job_fence'), $4::bigint)
              ON CONFLICT (name) DO UPDATE SET
                 holder = CASE WHEN grdr_job_lease.expiry <= $3::bigint THEN EXCLUDED.holder ELSE grdr_job_lease.holder END,
-                fence = CASE WHEN grdr_job_lease.expiry <= $3::bigint OR grdr_job_lease.holder = $2 THEN EXCLUDED.fence ELSE grdr_job_lease.fence END,
+                fence = CASE WHEN grdr_job_lease.expiry <= $3::bigint OR grdr_job_lease.holder = $2
+                             THEN nextval('grdr_job_fence') ELSE grdr_job_lease.fence END,
                 expiry = CASE WHEN grdr_job_lease.expiry <= $3::bigint OR grdr_job_lease.holder = $2
                               THEN EXCLUDED.expiry ELSE grdr_job_lease.expiry END
              RETURNING to_jsonb(grdr_job_lease)::text",

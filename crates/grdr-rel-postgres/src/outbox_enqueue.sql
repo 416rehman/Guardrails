@@ -2,7 +2,8 @@
 -- SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 WITH archive AS (
-    SELECT item_id FROM outbox_dlq WHERE organisation_id = $1 AND item_id = $12::text FOR UPDATE
+    SELECT item_id FROM outbox_dlq WHERE organisation_id = $1 AND item_id = $12::text
+      AND entry_json::jsonb->>'destination_id' = $9 FOR UPDATE
 ), existing AS (
     SELECT id FROM grdr_job WHERE organisation_id = $1 AND idempotency_key = $4
     UNION ALL

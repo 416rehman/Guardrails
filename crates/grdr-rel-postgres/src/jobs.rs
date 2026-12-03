@@ -85,7 +85,7 @@ impl PostgresRelationalStore {
         job_id: &str,
         fence: FencingToken,
         payload_json: &str,
-        not_before_ms: i64,
+        schedule_ms: i64,
         now_ms: Option<i64>,
     ) -> Result<(), CodedError> {
         let mut params = vec![
@@ -94,7 +94,7 @@ impl PostgresRelationalStore {
             Some(fence.value().to_string()),
             now_ms.map(|time| time.to_string()),
         ];
-        params.extend(strings([payload_json.into(), not_before_ms.to_string()]));
+        params.extend(strings([payload_json.into(), schedule_ms.to_string()]));
         params.extend(strings([
             OUTBOX_KIND_PREFIX.into(),
             now_ms.is_none().to_string(),
@@ -102,7 +102,10 @@ impl PostgresRelationalStore {
         self.statement_json::<String>(
             &job_scope(ctx)?,
             &format!(
-                "UPDATE grdr_job SET payload_json = $5, not_before_ms = $6::bigint,
+                "UPDATE grdr_job SET payload_json = $5,
+                not_before_ms = CASE WHEN $4::bigint IS NULL
+                    THEN floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint + GREATEST($6::bigint, 0)
+                    ELSE $6::bigint END,
                 state = '{{\"state\":\"queued\"}}', fence = NULL, lease_expires_at_ms = NULL
                 WHERE {CURRENT_JOB} AND starts_with(kind, $7) = $8::boolean
                 RETURNING to_jsonb(id)::text"

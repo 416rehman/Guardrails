@@ -179,12 +179,12 @@ impl OutboxWorker {
             .store
             .encode_job(ctx, &claimed.idempotency_key, &updated_env)?;
         if let Some(pg) = self.store.postgres() {
-            return pg.reschedule_outbox(
+            return pg.reschedule_outbox_after(
                 ctx,
                 &claimed.id,
                 fence,
                 &payload_json,
-                next_not_before_ms,
+                next_not_before_ms.saturating_sub(now.as_millisecond()),
             );
         }
         self.journal.reschedule(

@@ -100,8 +100,9 @@ fn replicas_share_cooldown_and_admit_one_probe() {
     assert!(first.store.decode_job(&ctx, &a).is_ok());
     let foreign = SingleCtx::new(OrgId::new(format!("{org}-other")).unwrap());
     assert!(first.store.decode_job(&foreign, &a).is_err());
-    let SharedAdmission::Dispatch(epoch) =
-        first.admit_shared_delivery(&ctx, DESTINATION, &a).unwrap()
+    let SharedAdmission::Dispatch {
+        generation: epoch, ..
+    } = first.admit_shared_delivery(&ctx, DESTINATION, &a).unwrap()
     else {
         panic!("closed circuit must admit a delivery");
     };
@@ -112,7 +113,7 @@ fn replicas_share_cooldown_and_admit_one_probe() {
     }
     assert!(matches!(
         second.admit_shared_delivery(&ctx, DESTINATION, &b).unwrap(),
-        SharedAdmission::Defer(_)
+        SharedAdmission::DeferForMs(_)
     ));
 
     let row = pg.outbox_circuit(&ctx, DESTINATION).unwrap();
@@ -132,21 +133,22 @@ fn replicas_share_cooldown_and_admit_one_probe() {
         )
         .unwrap()
     );
-    let SharedAdmission::Dispatch(probe) =
-        first.admit_shared_delivery(&ctx, DESTINATION, &a).unwrap()
+    let SharedAdmission::Dispatch {
+        generation: probe, ..
+    } = first.admit_shared_delivery(&ctx, DESTINATION, &a).unwrap()
     else {
         panic!("elapsed cooldown must admit one probe");
     };
     assert!(matches!(
         second.admit_shared_delivery(&ctx, DESTINATION, &b).unwrap(),
-        SharedAdmission::Defer(_)
+        SharedAdmission::DeferForMs(_)
     ));
     first
         .record_shared_circuit(&ctx, DESTINATION, &a, probe, CircuitOutcome::Release)
         .unwrap();
     assert!(matches!(
         second.admit_shared_delivery(&ctx, DESTINATION, &b).unwrap(),
-        SharedAdmission::Dispatch(_)
+        SharedAdmission::Dispatch { .. }
     ));
 }
 
