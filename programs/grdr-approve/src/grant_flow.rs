@@ -3,15 +3,8 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 //! Turns an approved decision into the grant or command the daemon verifies.
-//!
-//! User profile: the person's own daemon key signs a G0 grant (the key shares the agent's uid, so
-//! nothing stronger is claimed). Protected profile: the grant leaves unsigned and carries a
-//! step-up proof the daemon checks against its enrolled approver keys.
 
-use std::path::Path;
-
-use grdr_crypto::SigningKeypair;
-use grdr_model::{ActionClass, ApprovalGrade, Grant, GrantScope, SigningKeypairExt};
+use grdr_model::{ActionClass, ApprovalGrade, Grant, GrantScope};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_store_local::daemon_codecs::encode_grant_json;
 use grdr_wire::messages::{LocalCommandKind, LocalResponseFrame};
@@ -20,18 +13,10 @@ use jiff::SignedDuration;
 
 use crate::assertion::{ApprovalStatement, StatementPurpose, StepUpNote};
 use crate::error::ApproveError;
-use crate::ipc::{derive_device_id, load_user_daemon_keypair, send_local_command};
+use crate::ipc::send_local_command;
 use crate::os_presence::StepUpEvidence;
 
 const ONE_HOUR_SECS: i64 = 3_600;
-const RESUME_ARGUMENT: &str = "off";
-
-/// Who vouches for a grant: the person's own daemon key (User profile, G0), or nobody locally
-/// because the daemon verifies the step-up proof itself (Protected profile).
-pub enum GrantSigner {
-    DaemonKey(Box<SigningKeypair>),
-    ProofOnly,
-}
 
 #[derive(Clone, Debug)]
 pub struct ApprovalSpec {
@@ -51,20 +36,11 @@ pub struct ApprovalSpec {
     pub summary: String,
 }
 
-pub fn resolve_device_id(
-    profile: Profile,
-    data_dir: &Path,
-    daemon_reported: Option<&str>,
-) -> Result<String, ApproveError> {
-    if profile != Profile::Protected
-        && let Some(keypair) = load_user_daemon_keypair(profile, data_dir)?
-    {
-        return Ok(derive_device_id(&keypair));
-    }
+pub fn resolve_device_id(daemon_reported: Option<&str>) -> Result<String, ApproveError> {
     match daemon_reported.map(str::trim).filter(|id| !id.is_empty()) {
         Some(id) => Ok(id.to_owned()),
         None => Err(ApproveError::StepUpFailed(
-            "device id unknown: the daemon reported no receipt that names this device".to_owned(),
+            "device id missing from the daemon status".to_owned(),
         )),
     }
 }
@@ -140,34 +116,51 @@ pub fn command_statement(
         issued_at_unix_ms: u64::try_from(now.as_millisecond()).unwrap_or(0),
         action_digest: spec.action_digest.clone(),
         summary: spec.summary.clone(),
+        expires_at: None,
+        remaining_uses: None,
     })
 }
 
-/// The daemon-issued challenge for the receipt this approval answers.
-///
-/// The daemon has no challenge command yet (#296), so this fails closed: no proof is produced
-/// without a challenge the daemon issued and will consume once.
-pub fn request_daemon_challenge(
-    _profile: Profile,
-    _endpoint_override: Option<&str>,
-    receipt_id: &str,
-) -> Result<String, ApproveError> {
-    if receipt_id.trim().is_empty() {
+pub fn prepare_statement(
+    profile: Profile,
+    endpoint_override: Option<&str>,
+    statement: &ApprovalStatement,
+) -> Result<ApprovalStatement, ApproveError> {
+    let payload = serde_json::to_vec(statement)
+        .map_err(|e| ApproveError::DaemonIpc(format!("encode approval request: {e}")))?;
+    let reply = ensure_ok(send_local_command(
+        profile,
+        endpoint_override,
+        LocalCommandKind::PrepareApproval,
+        String::new(),
+        payload,
+        0,
+    )?)?;
+    let prepared: ApprovalStatement = serde_json::from_slice(&reply.payload)
+        .map_err(|e| ApproveError::DaemonIpc(format!("decode approval challenge: {e}")))?;
+    let mut expected = statement.clone();
+    expected
+        .daemon_challenge
+        .clone_from(&prepared.daemon_challenge);
+    if expected.receipt_id.is_empty() {
+        expected.receipt_id.clone_from(&prepared.receipt_id);
+    }
+    if expected != prepared
+        || expected.receipt_id.is_empty()
+        || expected.daemon_challenge.is_empty()
+    {
         return Err(ApproveError::StepUpFailed(
-            "a signed approval must answer a daemon receipt; this request names none".to_owned(),
+            "daemon returned a different approval request".to_owned(),
         ));
     }
-    Err(ApproveError::Unavailable(
-        "the daemon issues no approval challenge yet, so a signed approval cannot be bound to this request (see #296)"
-            .to_owned(),
-    ))
+    Ok(prepared)
 }
 
 #[must_use]
 pub fn step_up_note(
     spec: &ApprovalSpec,
     statement: Option<&ApprovalStatement>,
-    evidence: &StepUpEvidence,
+    evidence: Option<&StepUpEvidence>,
 ) -> StepUpNote {
     StepUpNote {
         summary: spec.summary.clone(),
@@ -176,8 +169,8 @@ pub fn step_up_note(
         daemon_challenge: spec.daemon_challenge.clone(),
         statement: statement.cloned(),
         proof: match evidence {
-            StepUpEvidence::Click { .. } => None,
-            StepUpEvidence::Signed(proof) => Some(proof.clone()),
+            Some(StepUpEvidence::Signed(proof)) => Some(proof.clone()),
+            _ => None,
         },
     }
 }
@@ -187,46 +180,14 @@ pub fn encode_note(note: &StepUpNote) -> Result<String, ApproveError> {
         .map_err(|e| ApproveError::DaemonIpc(format!("encode step-up note: {e}")))
 }
 
-pub fn grant_signer(profile: Profile, data_dir: &Path) -> Result<GrantSigner, ApproveError> {
-    if profile == Profile::Protected {
-        return Ok(GrantSigner::ProofOnly);
+pub fn seal_grant(mut grant: Grant, note: &StepUpNote) -> Result<Grant, ApproveError> {
+    if note.proof.is_none() {
+        return Err(ApproveError::StepUpFailed(
+            "The daemon requires a signed approval proof".to_owned(),
+        ));
     }
-    load_user_daemon_keypair(profile, data_dir)?
-        .map(|keypair| GrantSigner::DaemonKey(Box::new(keypair)))
-        .ok_or_else(|| {
-            ApproveError::StepUpFailed("signing key not found for User grant approval".to_owned())
-        })
-}
-
-pub fn seal_grant(
-    signer: &GrantSigner,
-    mut grant: Grant,
-    note: &StepUpNote,
-) -> Result<Grant, ApproveError> {
     grant.note = encode_note(note)?;
-    match signer {
-        GrantSigner::ProofOnly => {
-            if note.proof.is_none() {
-                return Err(ApproveError::StepUpFailed(
-                    "Protected profile needs a signed step-up proof; a click is not accepted"
-                        .to_owned(),
-                ));
-            }
-            Ok(grant)
-        }
-        GrantSigner::DaemonKey(keypair) => {
-            if grant.grade != ApprovalGrade::G0 {
-                return Err(ApproveError::StepUpFailed(
-                    "User profile grants are G0 only: the signing key shares the agent's uid"
-                        .to_owned(),
-                ));
-            }
-            keypair
-                .sign_grant(&mut grant)
-                .map_err(|e| ApproveError::DaemonIpc(format!("sign grant: {e}")))?;
-            Ok(grant)
-        }
-    }
+    Ok(grant)
 }
 
 pub fn submit_grant(
@@ -257,28 +218,6 @@ pub fn submit_note_command(
         endpoint_override,
         kind,
         encode_note(note)?,
-        Vec::new(),
-        0,
-    )?)
-}
-
-/// Ends a freeze. The daemon clears the kill switch on the plain argument `off`; it cannot yet
-/// read a signed note for it, so only the User profile may resume this way (#296).
-pub fn submit_resume(
-    profile: Profile,
-    endpoint_override: Option<&str>,
-) -> Result<LocalResponseFrame, ApproveError> {
-    if profile == Profile::Protected {
-        return Err(ApproveError::Unavailable(
-            "resuming a Protected device needs the daemon to verify an approval; it cannot yet (see #296)"
-                .to_owned(),
-        ));
-    }
-    ensure_ok(send_local_command(
-        profile,
-        endpoint_override,
-        LocalCommandKind::SetKillSwitch,
-        RESUME_ARGUMENT.to_owned(),
         Vec::new(),
         0,
     )?)

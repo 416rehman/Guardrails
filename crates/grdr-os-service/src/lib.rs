@@ -8,6 +8,8 @@ pub mod pipe_dacl;
 pub mod rss;
 pub mod supervision;
 pub mod unix_control;
+#[cfg(windows)]
+pub mod win_credentials;
 pub mod win_scm;
 
 use grdr_model::CodedError;

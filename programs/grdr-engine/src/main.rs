@@ -130,6 +130,7 @@ fn run_self_test(
                 epoch: 1,
                 tool_name: "Bash".to_owned(),
                 device_id: device_id.to_owned(),
+                eligible_grant_ids: Vec::new(),
             },
             now_wall,
         )

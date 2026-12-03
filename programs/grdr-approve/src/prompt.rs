@@ -12,13 +12,13 @@ use grdr_schema::special_actions::{
     SpecialActionClass, is_high_risk_action_class, special_action_class,
 };
 use grdr_strings::{Locale, MessageKey, sanitize_untrusted_text};
-use grdr_ui_model::{ApprovalChoice, action_label_key, format_clock, say};
+use grdr_ui_model::{ApprovalChoice, action_label_key, say};
 use grdr_wire::fill_random_bytes;
 use grdr_wire::limits::embedded_limits;
-use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ApproveError;
+use crate::prompt_text::buttons_for;
 pub use crate::prompt_text::{
     PromptRow, ValueSize, action_class_label, format_prompt_plain, parse_action_class,
     prompt_notices, prompt_rows,
@@ -27,7 +27,6 @@ pub use crate::prompt_text::{
 pub use grdr_ui_model::{FREEZE_TARGET, RESUME_TARGET};
 
 const MILLIS_PER_SECOND: u64 = 1_000;
-const ONE_HOUR_SECONDS: i64 = 3_600;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,6 +43,8 @@ pub enum ApprovalKind {
     RequestException,
     ConfirmWidening,
     ConfirmJoinTeam,
+    ConfirmRevokeGrant,
+    ConfirmReload,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,7 +115,7 @@ impl ModeArg {
             .find(|mode| mode.wire() == word)
     }
 
-    fn key(self) -> MessageKey {
+    pub(crate) fn key(self) -> MessageKey {
         match self {
             Self::Off => MessageKey::ApproveModeOff,
             Self::Watch => MessageKey::ApproveModeWatch,
@@ -216,36 +217,27 @@ fn is_high_risk(rule_id: &str, action_class: &str) -> bool {
         || is_high_risk_action_class(action_class)
 }
 
-fn required_grade_for(input: &PromptInput, managed: bool) -> RequiredGrade {
+fn required_grade_for(
+    input: &PromptInput,
+    managed: bool,
+    kill_switch: Option<KillSwitchTarget>,
+) -> RequiredGrade {
     let protected = input.install_profile == InstallProfile::Protected;
-    let grade = match input.kind {
+    match input.kind {
         ApprovalKind::ConfirmJoinTeam => RequiredGrade::G2StepUp,
-        ApprovalKind::ConfirmWidening => {
-            if protected || managed || input.grade == RequiredGrade::G2StepUp {
-                RequiredGrade::G2StepUp
-            } else {
-                RequiredGrade::G1UserPresence
-            }
+        ApprovalKind::ConfirmRevokeGrant | ApprovalKind::ConfirmReload => {
+            RequiredGrade::G1UserPresence
         }
-        ApprovalKind::RequestException => {
-            if protected || managed {
-                RequiredGrade::G2StepUp
-            } else {
-                input.grade
-            }
+        ApprovalKind::ConfirmWidening if kill_switch == Some(KillSwitchTarget::Freeze) => {
+            RequiredGrade::G1UserPresence
         }
-        ApprovalKind::ApproveAction => {
-            if protected && input.grade == RequiredGrade::G0Click {
-                RequiredGrade::G1UserPresence
-            } else {
-                input.grade
-            }
+        ApprovalKind::ConfirmWidening | ApprovalKind::RequestException if protected || managed => {
+            RequiredGrade::G2StepUp
         }
-    };
-    // User profile: the grant-signing key shares the agent's uid, so every approval is G0.
-    match input.install_profile {
-        InstallProfile::User => RequiredGrade::G0Click,
-        InstallProfile::Protected => grade,
+        _ => match input.grade {
+            RequiredGrade::G0Click => RequiredGrade::G1UserPresence,
+            grade => grade,
+        },
     }
 }
 
@@ -261,6 +253,9 @@ fn heading_key(kind: ApprovalKind, kill_switch: Option<KillSwitchTarget>) -> Mes
         (ApprovalKind::RequestException, _) => MessageKey::ApproveHeadingException,
         (ApprovalKind::ConfirmWidening, None) => MessageKey::ApproveHeadingWidening,
         (ApprovalKind::ConfirmJoinTeam, _) => MessageKey::ApproveHeadingJoin,
+        (ApprovalKind::ConfirmRevokeGrant | ApprovalKind::ConfirmReload, _) => {
+            MessageKey::ApproveHeadingAction
+        }
     }
 }
 
@@ -272,19 +267,6 @@ fn lower_first(locale: Locale, text: &str) -> String {
     chars.next().map_or_else(String::new, |first| {
         first.to_lowercase().chain(chars).collect()
     })
-}
-
-/// The local clock time one hour from now, for the "Allow until" button.
-fn one_hour_end_label(locale: Locale) -> String {
-    Timestamp::now()
-        .checked_add(SignedDuration::from_secs(ONE_HOUR_SECONDS))
-        .map_or_else(
-            |_| String::new(),
-            |end| {
-                let local = TimeZone::system().to_datetime(end);
-                format_clock(locale, local.hour(), local.minute())
-            },
-        )
 }
 
 struct EffectContext<'a> {
@@ -335,7 +317,12 @@ fn effect_lines(
                 ("target", ctx.target),
             ],
         )],
-        (ApprovalKind::ConfirmJoinTeam, _) => Vec::new(),
+        (
+            ApprovalKind::ConfirmJoinTeam
+            | ApprovalKind::ConfirmRevokeGrant
+            | ApprovalKind::ConfirmReload,
+            _,
+        ) => Vec::new(),
     }
 }
 
@@ -350,72 +337,6 @@ fn mode_change_line(ctx: &EffectContext<'_>, from: ModeArg, to: ModeArg) -> Stri
             ("to", &say(locale, to.key(), &[])),
         ],
     )
-}
-
-fn buttons_for(
-    input: &PromptInput,
-    kill_switch: Option<KillSwitchTarget>,
-    choices: &[ApprovalChoice],
-) -> Vec<PromptButton> {
-    let locale = input.locale;
-    let cancel = say(locale, MessageKey::ApproveButtonDeny, &[]);
-    let abort = say(locale, MessageKey::ApproveButtonCancel, &[]);
-    let proceed = match (input.kind, kill_switch) {
-        (ApprovalKind::ApproveAction, _) => None,
-        (ApprovalKind::ConfirmWidening, Some(KillSwitchTarget::Freeze)) => {
-            Some(say(locale, MessageKey::ApproveButtonFreeze, &[]))
-        }
-        (ApprovalKind::ConfirmWidening, Some(KillSwitchTarget::Resume)) => {
-            Some(say(locale, MessageKey::ApproveButtonResume, &[]))
-        }
-        (ApprovalKind::ConfirmWidening, None) => Some(input.mode_change.map_or_else(
-            || say(locale, MessageKey::ApproveButtonConfirm, &[]),
-            |(_, to)| {
-                say(
-                    locale,
-                    MessageKey::ApproveButtonSwitch,
-                    &[("mode", &say(locale, to.key(), &[]))],
-                )
-            },
-        )),
-        (ApprovalKind::ConfirmJoinTeam, _) => Some(say(locale, MessageKey::ApproveButtonJoin, &[])),
-        (ApprovalKind::RequestException, _) => {
-            Some(say(locale, MessageKey::ApproveButtonSend, &[]))
-        }
-    };
-    if let Some(label) = proceed {
-        return vec![
-            PromptButton {
-                choice: ApprovalChoice::Deny,
-                label: abort,
-            },
-            PromptButton {
-                choice: ApprovalChoice::AllowOnce,
-                label,
-            },
-        ];
-    }
-    choices
-        .iter()
-        .map(|choice| {
-            let label = match choice {
-                ApprovalChoice::Deny => cancel.clone(),
-                ApprovalChoice::AllowOnce => say(locale, MessageKey::ApproveButtonAllowOnce, &[]),
-                ApprovalChoice::AllowSession => {
-                    say(locale, MessageKey::ApproveButtonAllowSession, &[])
-                }
-                ApprovalChoice::AllowOneHour => say(
-                    locale,
-                    MessageKey::ApproveButtonAllowHour,
-                    &[("until", &one_hour_end_label(locale))],
-                ),
-            };
-            PromptButton {
-                choice: *choice,
-                label,
-            }
-        })
-        .collect()
 }
 
 pub fn build_prompt(input: &PromptInput) -> Result<CanonicalApprovalPrompt, ApproveError> {
@@ -441,14 +362,15 @@ pub fn build_prompt(input: &PromptInput) -> Result<CanonicalApprovalPrompt, Appr
         .transpose()?;
 
     let managed = input.managed_org.is_some();
-    let required_grade = required_grade_for(input, managed);
+    let required_grade = required_grade_for(input, managed, kill_switch);
     let high_risk = input.kind == ApprovalKind::ApproveAction
         && is_high_risk(&input.rule_id, &input.action_class);
 
     let arm_delay_ms = match input.kind {
-        ApprovalKind::ConfirmWidening | ApprovalKind::ConfirmJoinTeam => {
-            limits.prompt_arm_irreversible_ms
-        }
+        ApprovalKind::ConfirmWidening
+        | ApprovalKind::ConfirmJoinTeam
+        | ApprovalKind::ConfirmRevokeGrant
+        | ApprovalKind::ConfirmReload => limits.prompt_arm_irreversible_ms,
         ApprovalKind::ApproveAction | ApprovalKind::RequestException => {
             if high_risk || required_grade == RequiredGrade::G2StepUp {
                 limits.prompt_arm_irreversible_ms
@@ -468,7 +390,9 @@ pub fn build_prompt(input: &PromptInput) -> Result<CanonicalApprovalPrompt, Appr
         ApprovalKind::ApproveAction
         | ApprovalKind::RequestException
         | ApprovalKind::ConfirmWidening
-        | ApprovalKind::ConfirmJoinTeam => vec![ApprovalChoice::Deny, ApprovalChoice::AllowOnce],
+        | ApprovalKind::ConfirmJoinTeam
+        | ApprovalKind::ConfirmRevokeGrant
+        | ApprovalKind::ConfirmReload => vec![ApprovalChoice::Deny, ApprovalChoice::AllowOnce],
     };
 
     // D-31: the time lock applies to standalone User profile widening. Freezing agent actions

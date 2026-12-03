@@ -79,6 +79,7 @@ impl Engine {
             );
             return EngineOutput::Evaluated {
                 receipt: Box::new(receipt),
+                consumed_grant_ids: Vec::new(),
                 executed_verb: cached.executed_verb,
                 obligations: vec![Obligation {
                     kind: grdr_model::eval::ObligationKind::Receipt,
@@ -202,7 +203,10 @@ impl Engine {
                 now,
             );
         }
-        if resolved.verdict != Verdict::Modify && !resolved.consumed_grant_ids.is_empty() {
+        if options.eligible_grant_ids.is_none()
+            && resolved.verdict != Verdict::Modify
+            && !resolved.consumed_grant_ids.is_empty()
+        {
             self.spent_once_grants.retain(|_, exp| *exp > now);
             let pending_once_spends = resolved
                 .consumed_grant_ids
@@ -289,6 +293,7 @@ impl Engine {
 
         EngineOutput::Evaluated {
             receipt: Box::new(receipt),
+            consumed_grant_ids: resolved.consumed_grant_ids,
             executed_verb: resolved.executed_verb,
             obligations: resolved.obligations,
             retry_token: resolved.retry_token,
@@ -414,6 +419,7 @@ impl Engine {
         );
         EngineOutput::Evaluated {
             receipt: Box::new(receipt),
+            consumed_grant_ids: Vec::new(),
             executed_verb,
             obligations: vec![Obligation {
                 kind: ObligationKind::Receipt,

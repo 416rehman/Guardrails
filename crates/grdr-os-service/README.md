@@ -27,3 +27,5 @@ Parts are specific to one platform and only compile and run there.
 
 - [`grdr-daemon`](../../programs/grdr-daemon/): the main user.
 - [`deploy/packaging`](../../deploy/packaging/): the unit files and installers that start the services.
+
+On Windows, the service can store short-lived secrets in Credential Manager with process-bound protection.

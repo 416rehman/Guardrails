@@ -6,15 +6,20 @@
 //! inherited child supervision (`grdr-engine`/`grdr-uplink`/`grdr-updater`/`grdr-proxy`),
 //! live OS sensor telemetry, snapshot sync, and signed binary floor cache (`docs/design/11`).
 
+mod approval_mutations;
+mod approval_ops;
+mod approver_roster;
 mod brand;
 mod catalogue_guard;
 mod child_loop;
+mod decision_outcome;
 mod dir_guard;
 mod engine_snapshot;
 mod enrolment_record;
 mod fleet_trust;
 mod floor_compiler;
 mod grant_ops;
+mod grant_signer;
 mod intel_packs;
 mod ipc_server;
 mod ladder_codec;
@@ -134,6 +139,12 @@ struct Args {
     deployment_id: Option<String>,
     #[arg(long)]
     pinned_key: Vec<String>,
+    /// Register a public Windows Hello credential from an elevated terminal.
+    #[arg(long, value_name = "FILE", conflicts_with = "self_test")]
+    enrol_approver: Option<PathBuf>,
+    /// Device ID shown by the daemon whose Windows Hello key is being registered.
+    #[arg(long, requires = "enrol_approver")]
+    approval_device_id: Option<String>,
     #[arg(long = "spki-pin")]
     spki_pin: Vec<String>,
     #[arg(long)]
@@ -147,7 +158,14 @@ fn main() -> ExitCode {
         .try_init();
     let args = Args::parse();
 
-    let res = if args.self_test {
+    let res = if let Some(path) = &args.enrol_approver {
+        let profile = match args.profile {
+            CliProfile::Protected => grdr_model::InstallProfile::Protected,
+            CliProfile::User => grdr_model::InstallProfile::User,
+        };
+        approver_roster::enrol(profile, args.approval_device_id.as_deref(), path)
+            .map_err(DaemonError::InitFailed)
+    } else if args.self_test {
         run_self_test(&args)
     } else {
         launch_daemon(args)

@@ -220,6 +220,23 @@ impl CompiledFloorCache {
         target: &str,
         command_line: &str,
     ) -> (FastVerdict, String, String) {
+        self.evaluate_with_approvals(
+            action_class_code,
+            agent,
+            target,
+            command_line,
+            &BTreeSet::new(),
+        )
+    }
+
+    pub fn evaluate_with_approvals(
+        &self,
+        action_class_code: i32,
+        agent: &str,
+        target: &str,
+        command_line: &str,
+        approved_rules: &BTreeSet<&str>,
+    ) -> (FastVerdict, String, String) {
         let Some(fast_cls) =
             WireActionClass::from_wire_i32(action_class_code).and_then(WireActionClass::to_fast)
         else {
@@ -238,6 +255,10 @@ impl CompiledFloorCache {
         };
         let mut best: Option<&FloorRuleRecord> = None;
         for rule in &self.doc.rules {
+            if rule.verdict == FastVerdict::StepUp && approved_rules.contains(rule.rule_id.as_str())
+            {
+                continue;
+            }
             let matched = rule.matches(fast_cls, agent, primary)
                 || (primary != target && rule.matches(fast_cls, agent, target));
             if !matched {

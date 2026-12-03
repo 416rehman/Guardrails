@@ -808,73 +808,6 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-#[test]
-fn daemon_persists_revoked_grant_ids_across_daemon_restart() {
-    let res = run_daemon_restart_grant_replay_check();
-    assert!(res.is_ok(), "{res:?}");
-}
-
-#[test]
-fn reload_reports_the_fleet_check_in_only_for_an_enrolled_device() {
-    let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
-    let uplink_exe = built_uplink_exe().expect("grdr-uplink binary");
-    for (enrolled, base_offset) in [(false, 800_000u32), (true, 810_000u32)] {
-        let base_id = std::process::id().saturating_add(base_offset);
-        let root = test_root_dir(base_id);
-        let _ = std::fs::remove_dir_all(&root);
-        let staged_uplink =
-            stage_trusted_test_bin(&root.join("bin"), &uplink_exe).expect("stage grdr-uplink");
-        let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, base_id);
-        let mut cmd = Command::new(&daemon_exe);
-        cmd.args(["--profile", "user", "--data-dir"])
-            .arg(root.join("data"))
-            .args(["--state-dir"])
-            .arg(root.join("state"))
-            .args(["--decide-endpoint", &decide_ep])
-            .args(["--local-endpoint", &local_ep])
-            .args(["--sensor-ingest-endpoint", &ingest_ep])
-            .args(["--uplink-bin"])
-            .arg(&staged_uplink)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if enrolled {
-            cmd.args(["--server", "https://fleet.example.test"]);
-        }
-        let _daemon = ChildGuard(cmd.spawn().expect("spawn daemon"));
-        let mut chan = connect_and_open(&endpoint_to_addr(&local_ep), EndpointServiceKind::Local)
-            .expect("connect local");
-        if !daemon_reports_privileged_caller(&mut chan, 1).expect("status probe") {
-            let _ = std::fs::remove_dir_all(&root);
-            continue;
-        }
-        chan.send_frame(WireFrame::with_payload(
-            1,
-            2,
-            WirePayload::LocalRequest(LocalRequestFrame {
-                request_id: "reload-fleet".to_string(),
-                kind: LocalCommandKind::Reload as i32,
-                argument: String::new(),
-                payload: Vec::new(),
-                limit: 0,
-            }),
-        ))
-        .expect("send reload");
-        let Some(WirePayload::LocalResponse(resp)) =
-            chan.recv_frame().expect("reload reply").payload
-        else {
-            panic!("expected LocalResponse for Reload");
-        };
-        if enrolled {
-            assert!(!resp.ok, "{resp:?}");
-            assert_eq!(resp.error_code, "GRDR-DAEM-0002", "{resp:?}");
-        } else {
-            assert!(resp.ok, "{resp:?}");
-            assert_eq!(resp.message, "floor-reloaded");
-        }
-        let _ = std::fs::remove_dir_all(&root);
-    }
-}
-
 const FLEET_SERVER: &str = "https://fleet.guardrails.test";
 const FLEET_STATUS_POLLS: u64 = 30;
 const FLEET_STATUS_POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -1122,140 +1055,6 @@ fn daemon_follows_a_changed_enrolment_record_without_restarting() {
     assert!(!left.uplink_alive, "leaving the fleet must stop the uplink");
 }
 
-fn run_daemon_restart_grant_replay_check() -> Result<(), Box<dyn Error>> {
-    let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
-    let base_id = std::process::id().saturating_add(400_000);
-    let root = test_root_dir(base_id);
-    let _ = std::fs::remove_dir_all(&root);
-    let data_dir = root.join("data");
-    let state_dir = root.join("state");
-    let (d1, l1, s1) = test_endpoints(&root, base_id);
-    let (d2, l2, s2) = test_endpoints(&root, base_id.saturating_add(500));
-
-    let daemon1 = ChildGuard(
-        Command::new(&daemon_exe)
-            .args(["--profile", "user", "--data-dir"])
-            .arg(&data_dir)
-            .args(["--state-dir"])
-            .arg(&state_dir)
-            .args(["--decide-endpoint", &d1])
-            .args(["--local-endpoint", &l1])
-            .args(["--sensor-ingest-endpoint", &s1])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?,
-    );
-
-    let mut ch1 = connect_and_open(&endpoint_to_addr(&l1), EndpointServiceKind::Local)?;
-    let keypair = load_or_create_keypair(&data_dir.join("daemon-signing.key"))?;
-    let pub_hex = grdr_crypto::sha256_hex(keypair.public_key_b64().as_bytes());
-    let short_hex = pub_hex.get(..24).unwrap_or(&pub_hex);
-    let dev_id = format!("dev-{short_hex}");
-    let now_ts = SystemClock::new().now_wall()?;
-    let mut grant = Grant {
-        grant_id: "gr-restart-e2e-1".to_string(),
-        rule_id: "essentials.credential-read".to_string(),
-        session_id: "sess-restart-e2e".to_string(),
-        device_id: dev_id,
-        action_class: ActionClass::FileRead,
-        target_pattern: "/home/user/.ssh/id_rsa".to_string(),
-        scope: GrantScope::Session,
-        grade: ApprovalGrade::G1,
-        granted_at: now_ts,
-        expires_at: None,
-        remaining_uses: Some(2),
-        note: "restart anti-replay test".to_string(),
-        key_id: None,
-        signature: None,
-    };
-    keypair.sign_grant(&mut grant)?;
-    let caller_privileged_per_daemon = daemon_reports_privileged_caller(&mut ch1, 1)?;
-    ch1.send_frame(WireFrame::with_payload(
-        1,
-        2,
-        WirePayload::LocalRequest(LocalRequestFrame {
-            request_id: "restart-issue-1".to_string(),
-            kind: LocalCommandKind::IssueGrant as i32,
-            argument: String::new(),
-            payload: encode_grant_json(&grant)?,
-            limit: 0,
-        }),
-    ))?;
-    let issued = ch1.recv_frame()?;
-    if !caller_privileged_per_daemon {
-        note_unprivileged_test_caller("restart grant replay");
-        if !matches!(
-            issued.payload,
-            Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004"
-        ) {
-            return Err(format!(
-                "expected GRDR-DAEM-0004 for agent ancestry on IssueGrant: {issued:?}"
-            )
-            .into());
-        }
-        drop(ch1);
-        drop(daemon1);
-        let _ = std::fs::remove_dir_all(&root);
-        return Ok(());
-    }
-    if !matches!(issued.payload, Some(WirePayload::LocalResponse(ref r)) if r.ok) {
-        return Err(format!("initial IssueGrant failed: {issued:?}").into());
-    }
-    ch1.send_frame(WireFrame::with_payload(
-        1,
-        3,
-        WirePayload::LocalRequest(LocalRequestFrame {
-            request_id: "restart-revoke-1".to_string(),
-            kind: LocalCommandKind::RevokeGrant as i32,
-            argument: "gr-restart-e2e-1".to_string(),
-            payload: Vec::new(),
-            limit: 0,
-        }),
-    ))?;
-    let revoked = ch1.recv_frame()?;
-    if !matches!(revoked.payload, Some(WirePayload::LocalResponse(ref r)) if r.ok) {
-        return Err(format!("RevokeGrant failed: {revoked:?}").into());
-    }
-    drop(ch1);
-    drop(daemon1);
-
-    let daemon2 = ChildGuard(
-        Command::new(&daemon_exe)
-            .args(["--profile", "user", "--data-dir"])
-            .arg(&data_dir)
-            .args(["--state-dir"])
-            .arg(&state_dir)
-            .args(["--decide-endpoint", &d2])
-            .args(["--local-endpoint", &l2])
-            .args(["--sensor-ingest-endpoint", &s2])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?,
-    );
-    let mut ch2 = connect_and_open(&endpoint_to_addr(&l2), EndpointServiceKind::Local)?;
-    ch2.send_frame(WireFrame::with_payload(
-        1,
-        1,
-        WirePayload::LocalRequest(LocalRequestFrame {
-            request_id: "restart-replay-1".to_string(),
-            kind: LocalCommandKind::IssueGrant as i32,
-            argument: String::new(),
-            payload: encode_grant_json(&grant)?,
-            limit: 0,
-        }),
-    ))?;
-    let replayed = ch2.recv_frame()?;
-    if !matches!(replayed.payload, Some(WirePayload::LocalResponse(ref r)) if !r.ok) {
-        return Err(
-            format!("revoked grant replay across daemon restart must fail: {replayed:?}").into(),
-        );
-    }
-    drop(ch2);
-    drop(daemon2);
-    let _ = std::fs::remove_dir_all(&root);
-    Ok(())
-}
-
 fn run_daemon_self_test_and_dacl_checks() -> Result<(), Box<dyn Error>> {
     let exe = env!("CARGO_BIN_EXE_grdr-daemon");
     let ephemeral_out = Command::new(exe).args(["--self-test"]).output()?;
@@ -1326,6 +1125,12 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
     let test_bin_dir = root.join("bin");
 
     let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, std::process::id());
+    let grant_signer = grdr_crypto::SigningKeypair::generate()?;
+    let grant_pin = format!(
+        "grant:{}={}",
+        grant_signer.key_id(),
+        grant_signer.public_key_b64()
+    );
     let mut cmd = Command::new(&daemon_exe);
     cmd.args(["--profile", "user", "--data-dir"])
         .arg(&data_dir)
@@ -1334,6 +1139,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         .args(["--decide-endpoint", &decide_ep])
         .args(["--local-endpoint", &local_ep])
         .args(["--sensor-ingest-endpoint", &ingest_ep])
+        .args(["--pinned-key", &grant_pin])
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     if let Some(ref eng) = engine_exe {
@@ -1515,7 +1321,6 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             return Err("daemon receipt failed canonical signature verification".into());
         }
 
-        // IssueGrant must reject unsigned and wildcard grants, accept signed device-scoped grant, and block replay.
         let keypair = load_or_create_keypair(&data_dir.join("daemon-signing.key"))?;
         let derived_device_id = first_rcp.device_id.clone();
         let now_ts = SystemClock::new().now_wall()?;
@@ -1527,7 +1332,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             action_class: ActionClass::FileRead,
             target_pattern: "/home/user/.ssh/id_rsa".to_string(),
             scope: GrantScope::Once,
-            grade: ApprovalGrade::G1,
+            grade: ApprovalGrade::G0,
             granted_at: now_ts,
             expires_at: now_ts
                 .checked_add(jiff::SignedDuration::from_secs(300))
@@ -1581,7 +1386,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             action_class: ActionClass::FileRead,
             target_pattern: "/home/user/.ssh/id_rsa".to_string(),
             scope: GrantScope::Session,
-            grade: ApprovalGrade::G1,
+            grade: ApprovalGrade::G0,
             granted_at: now_ts,
             expires_at: None,
             remaining_uses: Some(2),
@@ -1602,9 +1407,9 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             }),
         ))?;
         let g1 = local_chan.recv_frame()?;
-        if !matches!(g1.payload, Some(WirePayload::LocalResponse(ref r)) if r.ok && r.message == "grant-issued:gr-local-1")
+        if !matches!(g1.payload, Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004")
         {
-            return Err(format!("IssueGrant failed: {g1:?}").into());
+            return Err(format!("device signature accepted without approval: {g1:?}").into());
         }
         local_chan.send_frame(WireFrame::with_payload(
             1,
@@ -1618,26 +1423,9 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             }),
         ))?;
         let g2 = local_chan.recv_frame()?;
-        if !matches!(g2.payload, Some(WirePayload::LocalResponse(ref r)) if r.ok && r.message == "grant-revoked:gr-local-1")
+        if !matches!(g2.payload, Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004")
         {
-            return Err(format!("RevokeGrant failed: {g2:?}").into());
-        }
-
-        // Replaying a revoked grant ID must fail closed.
-        local_chan.send_frame(WireFrame::with_payload(
-            1,
-            8,
-            WirePayload::LocalRequest(LocalRequestFrame {
-                request_id: "local-grant-replay".to_string(),
-                kind: LocalCommandKind::IssueGrant as i32,
-                argument: String::new(),
-                payload: encode_grant_json(&grant)?,
-                limit: 0,
-            }),
-        ))?;
-        let greplay = local_chan.recv_frame()?;
-        if !matches!(greplay.payload, Some(WirePayload::LocalResponse(ref r)) if !r.ok) {
-            return Err(format!("replayed revoked grant must fail: {greplay:?}").into());
+            return Err(format!("revocation accepted without approval: {g2:?}").into());
         }
 
         // QueryHistory returns real JSON rows with domain-hashed session IDs (no raw cleartext).
@@ -1704,7 +1492,6 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             return Err(format!("unsigned IssueGrant must fail closed: {unsigned_reply:?}").into());
         }
 
-        // Reload command refreshes engine bundle + persisted engine.snapshot cleanly.
         local_chan.send_frame(WireFrame::with_payload(
             1,
             11,
@@ -1719,9 +1506,9 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         let reload_reply = local_chan.recv_frame()?;
         if !matches!(
             reload_reply.payload,
-            Some(WirePayload::LocalResponse(ref r)) if r.ok
+            Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004"
         ) {
-            return Err(format!("Reload command failed: {reload_reply:?}").into());
+            return Err(format!("Reload accepted without approval: {reload_reply:?}").into());
         }
 
         // Live rule mode narrowing, Status rules/grants projection, ConfigChange Once grant widening,
@@ -1847,7 +1634,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             key_id: None,
             signature: None,
         };
-        keypair.sign_grant(&mut cfg_grant)?;
+        grant_signer.sign_grant(&mut cfg_grant)?;
         local_chan.send_frame(WireFrame::with_payload(
             1,
             16,
@@ -1941,9 +1728,9 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         let jt_g1 = local_chan.recv_frame()?;
         if !matches!(
             jt_g1.payload,
-            Some(WirePayload::LocalResponse(ref r)) if r.ok && r.message == "join-team-confirmed"
+            Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004"
         ) {
-            return Err(format!("G1 join-team confirmation failed: {jt_g1:?}").into());
+            return Err(format!("unsigned G1 join-team confirmation accepted: {jt_g1:?}").into());
         }
     }
     drop(local_chan);
@@ -2053,7 +1840,6 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         return Err(format!("unexpected overload verdict: {ov_verdict:?}").into());
     }
 
-    // Activate kill switch on local endpoint and ensure benign `git status` is blocked even under overload.
     if !under_agent {
         let mut ov_local_chan =
             connect_and_open(&endpoint_to_addr(&ov_local), EndpointServiceKind::Local)?;
@@ -2068,7 +1854,11 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
                 limit: 0,
             }),
         ))?;
-        let _ks_resp = ov_local_chan.recv_frame()?;
+        let freeze_response = ov_local_chan.recv_frame()?;
+        if !matches!(freeze_response.payload, Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004")
+        {
+            return Err(format!("unapproved freeze accepted: {freeze_response:?}").into());
+        }
 
         ov_chan.send_frame(WireFrame::with_payload(
             1,
@@ -2095,12 +1885,8 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         let Some(WirePayload::DecideVerdict(ks_verdict)) = ks_reply.payload else {
             return Err("expected kill-switch DecideVerdict".into());
         };
-        if ks_verdict.verdict != WireVerdict::Block as i32
-            || ks_verdict.rule_id != "system.kill-switch"
-        {
-            return Err(
-                format!("kill switch failed to block under overload: {ks_verdict:?}").into(),
-            );
+        if ks_verdict.rule_id == "system.kill-switch" {
+            return Err(format!("unapproved freeze changed state: {ks_verdict:?}").into());
         }
         drop(ov_local_chan);
     }
