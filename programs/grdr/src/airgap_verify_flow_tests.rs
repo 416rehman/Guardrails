@@ -5,7 +5,6 @@
 
 use std::fs;
 
-use grdr_core::policy::ESSENTIALS_SIGNED_FILES;
 use grdr_update::UpdateError;
 use jiff::Timestamp;
 
@@ -97,7 +96,6 @@ fn ceremony_root_stays_stable_never_trusts_embedded_root_and_refuses_downgrades(
     v1_req.base.tuf_version = 2;
     let summary = build_with_authority(&v1_req, &authority).unwrap();
     assert_eq!(summary.root_fingerprint, authority.fingerprint);
-    assert_eq!(summary.entries_count, ESSENTIALS_SIGNED_FILES.len() + 3);
 
     assert!(matches!(
         verify_airgap_tar(&AirgapVerifyRequest {

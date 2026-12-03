@@ -3,8 +3,11 @@
 //! Regression coverage for signed packs in staged and assembled air-gap bundles.
 
 use super::*;
-use grdr_core::detect::pack_sig::verify_project_pack_signature_json;
-use grdr_update::AirgapBundleManifest;
+use grdr_core::detect::pack_sig::{
+    load_signed_detection_pack_from_dir, verify_project_pack_signature_json,
+};
+use grdr_core::policy::load_cedar_policy_pack_from_dir;
+use grdr_update::{AirgapBundleManifest, canonical_sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -59,9 +62,18 @@ fn builds_exact_shipped_pack_contents_and_verifies_after_terms_acceptance() {
         if !signature.is_file() {
             continue;
         }
-        let verified =
-            verify_project_pack_signature_json(&fs::read_to_string(signature).unwrap()).unwrap();
+        let signature = fs::read_to_string(signature).unwrap();
+        let verified = verify_project_pack_signature_json(&signature).unwrap();
         let name = dir.file_name();
+        expected.insert(
+            format!("packs/{}/signature.json", name.to_str().unwrap()),
+            (
+                verified.pack_id.clone(),
+                verified.version.clone(),
+                canonical_sha256(signature.as_bytes()),
+                u64::try_from(signature.len()).unwrap(),
+            ),
+        );
         for (file, (sha256, length)) in verified.verified_file_sha256s {
             expected.insert(
                 format!("packs/{}/{file}", name.to_str().unwrap()),
@@ -138,7 +150,14 @@ fn builds_exact_shipped_pack_contents_and_verifies_after_terms_acceptance() {
     })
     .unwrap();
     assert_eq!(ok.verified_entries, summary.entries_count);
-    assert!(extract_dir.join("packs/essentials/pack.toml").is_file());
+    load_signed_detection_pack_from_dir(
+        &extract_dir.join("packs/detections"),
+        &packs_dir.join("trust-roots.toml"),
+        "grdr.det.core",
+        grdr_model::Mode::Watch,
+    )
+    .unwrap();
+    load_cedar_policy_pack_from_dir(&extract_dir.join("packs/essentials")).unwrap();
 }
 
 fn copy_detections(base: &Path) -> PathBuf {
