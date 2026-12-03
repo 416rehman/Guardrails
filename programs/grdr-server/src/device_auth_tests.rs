@@ -256,6 +256,41 @@ async fn checkin_and_enrollment_require_distinct_credentials_and_bind_identity()
 }
 
 #[tokio::test]
+async fn transport_credential_is_bound_to_its_deployment() {
+    let first = AppState::init(crate::store::StorageBackend::Memory, false).unwrap();
+    let second = AppState::init(crate::store::StorageBackend::Memory, false).unwrap();
+    let first_app = crate::routes::build_router(first.clone(), None);
+    let second_app = crate::routes::build_router(second.clone(), None);
+    let first_endpoint = TestEndpoint::named(&first, "endpoint");
+    let second_endpoint = TestEndpoint::named(&second, "endpoint");
+    first_endpoint.enrol(&first_app, &first, "first").await;
+    second_endpoint.enrol(&second_app, &second, "second").await;
+
+    let report = first_endpoint.report("updated first");
+    let (status, error) = post(
+        &second_app,
+        first_endpoint.request(CHECKIN_PATH, &report, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{error}");
+    assert_eq!(
+        post(
+            &first_app,
+            first_endpoint.request(CHECKIN_PATH, &report, None),
+        )
+        .await
+        .0,
+        StatusCode::OK,
+    );
+    let second_data = second.inner.read().await;
+    assert_eq!(second_data.devices[0].hostname, "second");
+    assert!(second_data.audit.iter().any(|entry| {
+        entry.kind == "device.checkin_denied"
+            && entry.summary == crate::store::device_credentials::CODE_DEVICE_PROOF
+    }));
+}
+
+#[tokio::test]
 async fn enrollment_proof_binds_the_token_and_content_type() {
     let state = AppState::init(crate::store::StorageBackend::Memory, false).unwrap();
     let app = crate::routes::build_router(state.clone(), None);

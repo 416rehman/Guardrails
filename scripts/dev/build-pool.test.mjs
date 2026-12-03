@@ -8,7 +8,15 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 
-import { acquireSlot, buildSlotEnv, classifyCommandKind, releaseSlot, resolveBuildRoot } from "./build-pool.mjs";
+import {
+  acquireSlot,
+  buildRustVerifyBatches,
+  buildSlotEnv,
+  classifyCommandKind,
+  normalizeSubprocessStatus,
+  releaseSlot,
+  resolveBuildRoot,
+} from "./build-pool.mjs";
 
 test("resolveBuildRoot prefers GRDR_BUILD_ROOT and never points at D:", () => {
   const custom = mkdtempSync(join(tmpdir(), "grdr-broot-"));
@@ -53,4 +61,20 @@ test("buildSlotEnv configures pool target dir and job limits", () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("buildRustVerifyBatches cleans workspace crates before clippy and test and rejects unsafe inputs", () => {
+  assert.deepEqual(buildRustVerifyBatches(["grdr-schema", "grdr-server"]), [
+    ["cargo", "clean", "--locked", "--workspace"],
+    ["cargo", "clippy", "--locked", "-p", "grdr-schema", "-p", "grdr-server", "--all-targets", "--", "-D", "warnings"],
+    ["cargo", "test", "--locked", "-p", "grdr-schema", "-p", "grdr-server"],
+  ]);
+  assert.throws(() => buildRustVerifyBatches([]), /GRDR-DEV-0003/);
+  assert.throws(() => buildRustVerifyBatches(null), /GRDR-DEV-0003/);
+  assert.throws(() => buildRustVerifyBatches(["--manifest-path"]), /GRDR-DEV-0004/);
+  assert.throws(() => buildRustVerifyBatches(["grdr-core && echo pwn"]), /GRDR-DEV-0004/);
+
+  assert.equal(normalizeSubprocessStatus({ status: 0, error: undefined, signal: null }), 0);
+  assert.equal(normalizeSubprocessStatus({ status: null, error: undefined, signal: "SIGTERM" }), 1);
+  assert.equal(normalizeSubprocessStatus({ status: null, error: new Error("ENOENT"), signal: null }), 1);
 });
