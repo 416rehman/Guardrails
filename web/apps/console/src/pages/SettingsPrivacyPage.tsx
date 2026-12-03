@@ -422,7 +422,7 @@ export function SettingsPrivacyPage({
         </Card>
       </div>
 
-      <WorkloadTrustSection key={streamVersion} streamVersion={streamVersion} />
+      <WorkloadTrustSection streamVersion={streamVersion} />
 
       <Dialog
         isOpen={policyDialog.kind === "confirming"}

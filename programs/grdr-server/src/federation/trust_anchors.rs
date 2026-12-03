@@ -2,22 +2,28 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::{Extension, State};
-use grdr_egress::{EgressPolicy, HttpRequest};
+use grdr_egress::{EgressPolicy, HttpRequest, validate_url};
+use grdr_identity::ceiling_ref::is_safe_resource_string;
 use grdr_identity::http_security::validate_exact_endpoint_url;
 use grdr_identity::jwt_keys::{ExternalJwkSet, OkpEd25519Jwk};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Mutex;
+use url::{Host, Url};
 
 use crate::auth::AuthContext;
 
 use super::runtime::{api_bad_request, api_denied, api_not_found, require_console_scope};
 use super::types::{FedError, FederationRuntime, FederationState, TenantFederationState};
+
+const MAX_OIDC_DOCUMENT_BYTES: usize = 1_048_576;
+const MAX_KEYS_PER_ANCHOR: usize = 16;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct WorkloadTrustAnchor {
@@ -54,7 +60,7 @@ enum TrustAnchorKind {
     HardwareCa,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct RegisterTrustAnchorRequest {
     kind: TrustAnchorKind,
     jwk: Option<Value>,
@@ -82,6 +88,19 @@ pub struct WorkloadAnchorSummary {
     issuer_url: String,
     source: &'static str,
     key_ids: Vec<String>,
+}
+
+impl fmt::Debug for RegisterTrustAnchorRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RegisterTrustAnchorRequest")
+            .field("kind", &self.kind)
+            .field("jwk", &self.jwk.as_ref().map(|_| "[REDACTED]"))
+            .field("jwks", &self.jwks.as_ref().map(|_| "[REDACTED]"))
+            .field("issuer_url", &self.issuer_url)
+            .field("hardware_vendor", &self.hardware_vendor)
+            .field("tenant_id", &self.tenant_id)
+            .finish()
+    }
 }
 
 impl WorkloadTrustAnchor {
@@ -116,14 +135,17 @@ impl WorkloadTrustAnchor {
                 let discovery: DiscoveryDocument =
                     serde_json::from_slice(&fetch_document(&discovery_url).await?)
                         .map_err(|_| lookup_failed())?;
-                if discovery.issuer != issuer {
+                if discovery.issuer != issuer
+                    || !is_safe_resource_string(&discovery.jwks_uri)
+                    || validate_exact_endpoint_url(&discovery.jwks_uri, false).is_err()
+                {
                     return Err(api_denied(
-                        "OIDC discovery issuer does not match registered issuer",
+                        "OIDC discovery issuer does not match registered issuer or has invalid jwks_uri",
                     ));
                 }
                 let jwks = serde_json::from_slice(&fetch_document(&discovery.jwks_uri).await?)
                     .map_err(|_| lookup_failed())?;
-                let keys = public_jwks(jwks).map_err(|_| lookup_failed())?;
+                let keys = ExternalJwkSet::from_public_json(&jwks).map_err(|_| lookup_failed())?;
                 let keys = Arc::new(keys);
                 let expires = Instant::now().checked_add(ttl).ok_or_else(lookup_failed)?;
                 *cache = Some(CachedKeys {
@@ -149,7 +171,9 @@ impl WorkloadTrustAnchor {
 }
 
 async fn fetch(url: &str) -> Result<Vec<u8>, FedError> {
-    let policy = EgressPolicy::embedded().map_err(|_| lookup_failed())?;
+    let policy = EgressPolicy::embedded()
+        .map_err(|_| lookup_failed())?
+        .with_max_response_bytes_cap(MAX_OIDC_DOCUMENT_BYTES);
     let response = grdr_egress::send(
         &HttpRequest {
             method: "GET".into(),
@@ -165,11 +189,62 @@ async fn fetch(url: &str) -> Result<Vec<u8>, FedError> {
     if response.http_status != 200 {
         return Err(lookup_failed());
     }
+    if let Some(content_type) = response.headers.get("content-type") {
+        let media_type = content_type
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if !matches!(
+            media_type.as_str(),
+            "application/json" | "application/jwk-set+json"
+        ) {
+            return Err(lookup_failed());
+        }
+    }
     Ok(response.body)
 }
 
 fn lookup_failed() -> FedError {
     api_denied("OIDC discovery or JWKS fetch failed")
+}
+
+fn canonical_issuer_key(raw: &str) -> Result<String, FedError> {
+    let url = Url::parse(raw)
+        .map_err(|_| api_bad_request("issuer_url must be an HTTPS issuer identifier"))?;
+    let host = match url.host() {
+        Some(Host::Domain(d)) => d.trim_end_matches('.').to_ascii_lowercase(),
+        Some(Host::Ipv4(ip)) => ip.to_string(),
+        Some(Host::Ipv6(ip)) => format!("[{ip}]"),
+        None => return Err(api_bad_request("issuer_url must include a host")),
+    };
+    let port_suffix = match url.port() {
+        Some(port) if port != 443 => format!(":{port}"),
+        _ => String::new(),
+    };
+    let path = url.path().trim_end_matches('/');
+    Ok(format!("{}://{host}{port_suffix}{path}", url.scheme()))
+}
+
+fn reject_self_issuer(issuer: &str, server_issuer: &str) -> Result<(), FedError> {
+    if canonical_issuer_key(issuer)? == canonical_issuer_key(server_issuer)? {
+        return Err(api_bad_request(
+            "the server issuer cannot be registered as an external issuer",
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_map_capacity<V>(
+    map: &BTreeMap<String, V>,
+    key: &str,
+    max_entries: usize,
+) -> Result<(), FedError> {
+    if map.len() >= max_entries && !map.contains_key(key) {
+        return Err(api_denied("organisation trust anchor capacity reached"));
+    }
+    Ok(())
 }
 
 fn issuer_url(input: Option<&str>) -> Result<String, FedError> {
@@ -178,6 +253,7 @@ fn issuer_url(input: Option<&str>) -> Result<String, FedError> {
         || issuer
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+        || !is_safe_resource_string(issuer)
     {
         return Err(api_bad_request(
             "issuer_url must be an HTTPS issuer identifier",
@@ -185,28 +261,11 @@ fn issuer_url(input: Option<&str>) -> Result<String, FedError> {
     }
     validate_exact_endpoint_url(issuer, false)
         .map_err(|_| api_bad_request("issuer_url must be an HTTPS issuer identifier"))?;
+    let egress_policy =
+        EgressPolicy::embedded().map_err(|_| api_bad_request("egress policy unavailable"))?;
+    validate_url(issuer, &egress_policy)
+        .map_err(|_| api_bad_request("issuer_url must be a public HTTPS endpoint"))?;
     Ok(issuer.to_owned())
-}
-
-fn is_public_jwk(key: &Value) -> bool {
-    const PRIVATE_FIELDS: [&str; 8] = ["d", "p", "q", "dp", "dq", "qi", "oth", "k"];
-    key.as_object()
-        .is_some_and(|fields| !PRIVATE_FIELDS.iter().any(|name| fields.contains_key(*name)))
-}
-
-fn public_jwks(jwks: Value) -> Result<ExternalJwkSet, FedError> {
-    if !jwks
-        .get("keys")
-        .and_then(Value::as_array)
-        .is_some_and(|keys| keys.iter().all(is_public_jwk))
-    {
-        return Err(api_bad_request("a JWKS must contain only public keys"));
-    }
-    let keys: ExternalJwkSet =
-        serde_json::from_value(jwks).map_err(|_| api_bad_request("invalid signing JWKS"))?;
-    keys.validate()
-        .map_err(|e| api_bad_request(&e.to_string()))?;
-    Ok(keys)
 }
 
 pub async fn register_trust_anchor(
@@ -225,12 +284,14 @@ pub async fn register_trust_anchor(
     }
     let kind = req.kind;
     let kid = if matches!(kind, TrustAnchorKind::WorkloadOidc) {
-        let issuer = issuer_url(req.issuer_url.as_deref())?;
-        if issuer == st.runtime.read().await.issuer_url {
+        if req.hardware_vendor.is_some() {
             return Err(api_bad_request(
-                "the server issuer cannot be registered as an external issuer",
+                "hardware_vendor applies only to hardware_ca anchors",
             ));
         }
+        let issuer = issuer_url(req.issuer_url.as_deref())?;
+        let server_issuer = st.runtime.read().await.issuer_url.clone();
+        reject_self_issuer(&issuer, &server_issuer)?;
         let imported = match (req.jwks, req.jwk) {
             (Some(keys), None) => Some(keys),
             (None, Some(key)) => Some(serde_json::json!({"keys": [key]})),
@@ -238,7 +299,8 @@ pub async fn register_trust_anchor(
             (Some(_), Some(_)) => return Err(api_bad_request("provide either a JWK or a JWKS")),
         };
         let (source, kid) = if let Some(jwks) = imported {
-            let keys = public_jwks(jwks)?;
+            let keys = ExternalJwkSet::from_public_json(&jwks)
+                .map_err(|error| api_bad_request(&error.to_string()))?;
             let kid = keys.key_ids().into_iter().next();
             (WorkloadKeySource::Imported(keys), kid)
         } else {
@@ -251,19 +313,21 @@ pub async fn register_trust_anchor(
         let mut rt = st.runtime.write().await;
         let max_workload_issuers = rt.limits.federation.max_workload_issuers;
         change_tenant(&st, &mut rt, &ctx.tenant_id, |tenant| {
-            if tenant.workload_trust_anchors.len() >= max_workload_issuers
-                && !tenant.workload_trust_anchors.contains_key(&issuer)
-            {
-                return Err(api_denied("organisation workload issuer capacity reached"));
-            }
+            ensure_map_capacity(
+                &tenant.workload_trust_anchors,
+                &issuer,
+                max_workload_issuers,
+            )?;
             tenant.workload_trust_anchors.insert(issuer, anchor);
             Ok(())
         })?;
         kid
     } else {
         let mut rt = st.runtime.write().await;
+        let max_workload_issuers = rt.limits.federation.max_workload_issuers;
+        let server_issuer = rt.issuer_url.clone();
         Some(change_tenant(&st, &mut rt, &ctx.tenant_id, |tenant| {
-            register_ed25519_anchor(tenant, req)
+            register_ed25519_anchor(tenant, req, max_workload_issuers, &server_issuer)
         })?)
     };
     Ok(Json(RegisterTrustAnchorResponse {
@@ -276,40 +340,70 @@ pub async fn register_trust_anchor(
 fn register_ed25519_anchor(
     tenant: &mut TenantFederationState,
     req: RegisterTrustAnchorRequest,
+    max_issuers: usize,
+    server_issuer: &str,
 ) -> Result<String, FedError> {
-    let jwk: OkpEd25519Jwk = req
+    if req.jwks.is_some() {
+        return Err(api_bad_request(
+            "this trust anchor requires one JWK, not jwks",
+        ));
+    }
+    let raw_jwk = req
         .jwk
-        .filter(is_public_jwk)
-        .and_then(|key| serde_json::from_value(key).ok())
+        .as_ref()
         .ok_or_else(|| api_bad_request("this trust anchor requires one Ed25519 JWK"))?;
+    let jwk =
+        OkpEd25519Jwk::from_public_json(raw_jwk).map_err(|e| api_bad_request(&e.to_string()))?;
     jwk.public_key_bytes()
         .map_err(|e| api_bad_request(&e.to_string()))?;
     let kid = jwk.kid.clone();
-    if kid.trim().is_empty() || req.jwks.is_some() {
-        return Err(api_bad_request(
-            "this trust anchor requires one JWK with a key ID",
-        ));
-    }
     let keys = match req.kind {
-        TrustAnchorKind::IdpJag => tenant
-            .trusted_idp_keys_by_issuer
-            .entry(issuer_url(req.issuer_url.as_deref())?)
-            .or_default(),
-        TrustAnchorKind::SsfTransmitter => tenant
-            .trusted_ssf_keys_by_issuer
-            .entry(issuer_url(req.issuer_url.as_deref())?)
-            .or_default(),
+        TrustAnchorKind::IdpJag => {
+            if req.hardware_vendor.is_some() {
+                return Err(api_bad_request(
+                    "hardware_vendor applies only to hardware_ca anchors",
+                ));
+            }
+            let issuer = issuer_url(req.issuer_url.as_deref())?;
+            reject_self_issuer(&issuer, server_issuer)?;
+            ensure_map_capacity(&tenant.trusted_idp_keys_by_issuer, &issuer, max_issuers)?;
+            tenant.trusted_idp_keys_by_issuer.entry(issuer).or_default()
+        }
+        TrustAnchorKind::SsfTransmitter => {
+            if req.hardware_vendor.is_some() {
+                return Err(api_bad_request(
+                    "hardware_vendor applies only to hardware_ca anchors",
+                ));
+            }
+            let issuer = issuer_url(req.issuer_url.as_deref())?;
+            reject_self_issuer(&issuer, server_issuer)?;
+            ensure_map_capacity(&tenant.trusted_ssf_keys_by_issuer, &issuer, max_issuers)?;
+            tenant.trusted_ssf_keys_by_issuer.entry(issuer).or_default()
+        }
         TrustAnchorKind::HardwareCa => {
+            if req.issuer_url.is_some() {
+                return Err(api_bad_request(
+                    "issuer_url does not apply to hardware_ca anchors",
+                ));
+            }
             let vendor = req
                 .hardware_vendor
-                .filter(|v| !v.trim().is_empty())
-                .ok_or_else(|| api_bad_request("hardware_vendor is required for a hardware CA"))?;
+                .filter(|v| matches!(v.as_str(), "tpm2" | "apple_secure_enclave" | "mdm_scep_ca"))
+                .ok_or_else(|| {
+                    api_bad_request(
+                        "hardware_vendor must be tpm2, apple_secure_enclave, or mdm_scep_ca",
+                    )
+                })?;
+            ensure_map_capacity(&tenant.trusted_hardware_ca_keys, &vendor, max_issuers)?;
             tenant.trusted_hardware_ca_keys.entry(vendor).or_default()
         }
         TrustAnchorKind::WorkloadOidc => {
             return Err(api_bad_request("workload anchors require a key source"));
         }
     };
+    if keys.len() >= MAX_KEYS_PER_ANCHOR && !keys.iter().any(|key| key.kid == kid) {
+        return Err(api_denied("per-anchor key capacity reached"));
+    }
     keys.retain(|key| key.kid != kid);
     keys.push(jwk);
     Ok(kid)

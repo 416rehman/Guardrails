@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import { createContext, useContext } from "react";
 import type { ActionAttempt, GrantScope } from "@grdr/api";
 import type { ConsoleRouteId } from "@grdr/i18n";
