@@ -724,7 +724,7 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
         &DeleteRuleRequest { id: rule_id },
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED);
 
     let (st, packs): (_, ListPacksResponse) = rpc_post_json(
         &app,

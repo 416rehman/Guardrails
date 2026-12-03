@@ -5,21 +5,22 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use grdr_core::{detect, policy, session};
-use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
+use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_STORE_IO};
 use grdr_model::eval::add_seconds;
 use grdr_model::{
     ActionAttempt, ApprovalRequest, ApprovalState, AuditEntry, BatchEventsInput,
     BatchEventsResponse, CheckinRefusal, CodedError, DecideInput, DecisionReceipt, Device,
-    DeviceCheckinRequest, DeviceCheckinResponse, Grant, Incident, KeyPurpose,
-    SessionDetailResponse, SessionSummary, SignatureStatus, SigningKeypairExt as _, TrustedKeyInfo,
-    Verdict, slugify_id, summarize_session_turns, summarize_sessions, verify_receipt,
+    DeviceCheckinRequest, DeviceCheckinResponse, Grant, Incident, SessionDetailResponse,
+    SessionSummary, SignatureStatus, SigningKeypairExt as _, TrustedKeyInfo, Verdict, slugify_id,
+    summarize_session_turns, summarize_sessions, verify_pack,
 };
 
 use super::AppState;
-use super::persistence::{
+use super::decision_state::{
     bump_rule_counters, expire_pending_approvals, find_rule_metadata, record_attempt_and_receipt,
     trim_retained,
 };
+use super::integrity::{receipt_signature_error, server_keys};
 use super::users;
 
 const GRANT_ANY_DEVICE: &str = "*";
@@ -93,8 +94,14 @@ impl AppState {
             last_refusal,
         };
 
+        let trusted_keys = self.trusted_keys();
         let (packs, grants, kill_switch) = {
             let mut guard = self.inner.write().await;
+            if let Some(storage) = &self.storage
+                && let Some(key) = &device.public_key
+            {
+                storage.pin_receipt_key(&self.signing_key, &device_id, key)?;
+            }
             let code_before = guard
                 .devices
                 .iter()
@@ -144,7 +151,12 @@ impl AppState {
             trim_retained(&mut guard);
             self.persist_store(&guard)?;
             (
-                guard.packs.clone(),
+                guard
+                    .packs
+                    .iter()
+                    .filter(|pack| verify_pack(pack, &trusted_keys) == SignatureStatus::Verified)
+                    .cloned()
+                    .collect(),
                 guard
                     .grants
                     .iter()
@@ -171,7 +183,7 @@ impl AppState {
             grants,
             kill_switch,
             server_time: now,
-            trusted_keys: self.trusted_keys(),
+            trusted_keys,
         })
     }
 
@@ -212,14 +224,18 @@ impl AppState {
                     now,
                 )
             };
-            let _ = self.signing_key.sign_receipt(&mut receipt);
+            self.signing_key.sign_receipt(&mut receipt).map_err(|_| {
+                CodedError::new(
+                    CODE_STORE_IO,
+                    "Could not sign the decision receipt.",
+                    "Check the server signing key and retry.",
+                )
+            })?;
+            if let Some(storage) = &self.storage {
+                storage.record_decision_audit(&self.signing_key, &receipt)?;
+            }
             record_attempt_and_receipt(&mut guard, attempt.clone(), receipt.clone(), now);
             self.persist_store(&guard)?;
-            if let Some(storage) = &self.storage
-                && let Ok(bytes) = serde_json::to_vec(&receipt)
-            {
-                storage.append_and_commit_event(&attempt.device_id, &bytes)?;
-            }
             receipt
         };
 
@@ -250,6 +266,19 @@ impl AppState {
 
         {
             let mut guard = self.inner.write().await;
+            let device_key = guard
+                .devices
+                .iter()
+                .find(|device| device.id == batch.device_id)
+                .and_then(|device| device.public_key.as_ref());
+            for receipt in &batch.receipts {
+                if receipt.device_id != batch.device_id {
+                    return Err(receipt_signature_error());
+                }
+                if !self.verify_ingested_receipt(receipt, device_key)? {
+                    return Err(receipt_signature_error());
+                }
+            }
             let device_name = guard
                 .devices
                 .iter()
@@ -266,7 +295,7 @@ impl AppState {
                     guard.attempts.push(attempt);
                 }
             }
-            for receipt in batch.receipts {
+            for mut receipt in batch.receipts {
                 if guard
                     .receipts
                     .iter()
@@ -312,6 +341,7 @@ impl AppState {
                     guard.findings.insert(0, finding);
                     findings_created = findings_created.saturating_add(1);
                 }
+                receipt.signature_verified = Some(true);
                 guard.receipts.push(receipt);
             }
             trim_retained(&mut guard);
@@ -392,27 +422,11 @@ impl AppState {
             .collect();
         users::mask_attempts(&mut attempts, &guard);
 
-        let mut keys = self.trusted_keys();
-        for device in &guard.devices {
-            if let Some(pk) = &device.public_key
-                && !keys.iter().any(|existing| existing.key_id == pk.key_id)
-            {
-                keys.push(pk.clone());
-            }
-        }
         let receipts: Vec<DecisionReceipt> = guard
             .receipts
             .iter()
             .filter(|r| r.session_id == session_id)
             .cloned()
-            .map(|mut r| {
-                r.signature_verified = match verify_receipt(&r, &keys) {
-                    SignatureStatus::Verified => Some(true),
-                    SignatureStatus::Invalid => Some(false),
-                    SignatureStatus::Unsigned => None,
-                };
-                r
-            })
             .collect();
 
         let turns = summarize_session_turns(&attempts, &receipts);
@@ -432,9 +446,6 @@ impl AppState {
     }
 
     pub fn trusted_keys(&self) -> Vec<TrustedKeyInfo> {
-        vec![
-            self.signing_key
-                .public_info_for(&KeyPurpose::fleet_delegable()),
-        ]
+        server_keys(&self.signing_key)
     }
 }

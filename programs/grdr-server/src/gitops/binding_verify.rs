@@ -6,8 +6,7 @@ use std::collections::BTreeMap;
 use grdr_crypto::verify_bytes;
 use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
 use grdr_model::{
-    AuditEntry, Finding, PolicyPack, PolicyRule, SignatureStatus, SigningKeypairExt as _,
-    TrustedKeyInfo, verify_pack,
+    AuditEntry, Finding, PolicyPack, PolicyRule, SignatureStatus, TrustedKeyInfo, verify_pack,
 };
 use grdr_proto::common::{CollectionKind, ErrorClass};
 use jiff::Timestamp;
@@ -166,15 +165,6 @@ pub async fn apply_packs_to_store(
     summary: &str,
     drift_finding: Option<Finding>,
 ) -> Result<(), ApiError> {
-    for pack in &mut next_packs {
-        app_state.signing_key.sign_pack(pack).map_err(|e| {
-            ApiError::from_coded(grdr_model::CodedError::new(
-                grdr_model::error::CODE_STORE_IO,
-                format!("Signing policy pack `{}` failed: {e}", pack.id),
-                "Check the server signing key and retry.",
-            ))
-        })?;
-    }
     let mut store = app_state.inner.write().await;
     if let Some(expected) = expected_before
         && compute_effective_hash(&store.packs)? != expected
@@ -182,6 +172,9 @@ pub async fn apply_packs_to_store(
         return Err(etag_mismatch(
             "Policy packs changed since this change was checked; re-check and apply again.",
         ));
+    }
+    for pack in &mut next_packs {
+        app_state.sign_published_pack(pack)?;
     }
     let previous_packs = std::mem::replace(&mut store.packs, next_packs);
     let previous_findings = store.findings.clone();
