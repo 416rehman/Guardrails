@@ -54,7 +54,7 @@ pub(crate) fn run_ephemeral_self_test(state_override: Option<&Path>) -> Result<(
 }
 
 pub(crate) fn run_readonly_self_test(data_dir: &Path, state_dir: &Path) -> Result<(), DaemonError> {
-    let key_path = data_dir.join("daemon-signing.key");
+    let key_path = data_dir.join("device-identity.key");
     let floor_path = state_dir.join("floor.bin");
     let pub_path = state_dir.join("floor.pub");
     if !key_path.is_file() || !floor_path.is_file() || !pub_path.is_file() {

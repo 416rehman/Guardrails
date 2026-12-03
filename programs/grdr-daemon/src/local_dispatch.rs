@@ -7,9 +7,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use grdr_os_clock::{Clock, SystemClock};
-use grdr_store_local::daemon_codecs::{
-    decode_grant_json, encode_history_entries_json, encode_receipt_list_json,
-};
+use grdr_store_local::daemon_codecs::{encode_history_entries_json, encode_receipt_list_json};
 use grdr_wire::frame::{WireFrame, WirePayload};
 use grdr_wire::messages::{
     DaemonHealthSummary, DecideRequestFrame, DecideVerdictFrame, EndpointServiceKind, ErrorFrame,
@@ -19,11 +17,13 @@ use grdr_wire::messages::{
 use grdr_wire::peer_auth::{AuthenticatedChannel, FrameStream};
 use prost::Message;
 
+use crate::approval_ops::{handle_issue_grant, handle_kill_switch, handle_prepare_approval};
 use crate::dir_guard::{scrub_p8_text, session_recorder_key};
 use crate::sensor_ingest::handle_sensor_ingest_frame;
 use crate::state::{
     AuthenticatedClientInfo, CallerPrincipal, DaemonState, DecisionOrigin, now_wall,
 };
+use crate::types::LocalAccess;
 
 const MAX_LOCAL_RECEIPTS: usize = 64;
 const MAX_LOCAL_HISTORY: usize = 64;
@@ -37,12 +37,15 @@ pub(crate) fn authorize_client<S: FrameStream>(
     let peer = chan.peer();
     AuthenticatedClientInfo {
         principal: CallerPrincipal::from_peer(peer),
-        privileged_local: service == EndpointServiceKind::Local
-            && crate::dir_guard::is_privileged_local_caller(
+        local_access: if service == EndpointServiceKind::Local {
+            crate::dir_guard::local_caller_access(
                 peer,
                 expected_started_at_ticks,
                 win_elevated_admin,
-            ),
+            )
+        } else {
+            LocalAccess::ReadOnly
+        },
     }
 }
 
@@ -109,7 +112,7 @@ pub fn handle_authenticated_client<S: FrameStream>(
             }
             Some(WirePayload::LocalRequest(req)) if service == EndpointServiceKind::Local => {
                 let resp =
-                    dispatch_local_command(&req, state, client.privileged_local, &client.principal);
+                    dispatch_with_access(&req, state, client.local_access, &client.principal);
                 if chan
                     .send_frame(WireFrame::with_payload(
                         stream_id,
@@ -193,19 +196,40 @@ pub(crate) fn handle_decide_frame<S: FrameStream>(
     }
 }
 
+#[cfg(test)]
 pub fn dispatch_local_command(
     req: &LocalRequestFrame,
     state: &DaemonState,
     privileged_caller: bool,
     caller: &CallerPrincipal,
 ) -> LocalResponseFrame {
+    let access = if privileged_caller {
+        LocalAccess::Privileged
+    } else {
+        LocalAccess::ReadOnly
+    };
+    dispatch_with_access(req, state, access, caller)
+}
+
+fn dispatch_with_access(
+    req: &LocalRequestFrame,
+    state: &DaemonState,
+    access: LocalAccess,
+    caller: &CallerPrincipal,
+) -> LocalResponseFrame {
     let kind = LocalCommandKind::try_from(req.kind).unwrap_or(LocalCommandKind::Unspecified);
-    if !privileged_caller
-        && !matches!(
-            kind,
-            LocalCommandKind::Ping | LocalCommandKind::Status | LocalCommandKind::QuerySpool
-        )
-    {
+    let privileged_caller = access == LocalAccess::Privileged;
+    let accessible = match kind {
+        LocalCommandKind::Ping | LocalCommandKind::Status | LocalCommandKind::QuerySpool => true,
+        LocalCommandKind::ListReceipts
+        | LocalCommandKind::PrepareApproval
+        | LocalCommandKind::IssueGrant
+        | LocalCommandKind::RevokeGrant
+        | LocalCommandKind::SetKillSwitch
+        | LocalCommandKind::Reload => access != LocalAccess::ReadOnly,
+        _ => privileged_caller,
+    };
+    if !accessible {
         return local_err(
             req,
             "GRDR-DAEM-0004",
@@ -217,12 +241,11 @@ pub fn dispatch_local_command(
         LocalCommandKind::Status => handle_local_status(req, state, privileged_caller),
         LocalCommandKind::Evaluate => handle_local_evaluate(req, state, caller),
         LocalCommandKind::ListReceipts => handle_list_receipts(req, state, caller),
-        LocalCommandKind::SetKillSwitch => handle_kill_switch(req, state),
-        LocalCommandKind::IssueGrant => handle_issue_grant(req, state),
-        LocalCommandKind::RevokeGrant => handle_revoke_grant(req, state),
-        LocalCommandKind::Reload => {
-            crate::rule_ops::handle_local_reload(req, state, privileged_caller)
-        }
+        LocalCommandKind::SetKillSwitch => handle_kill_switch(req, state, caller),
+        LocalCommandKind::IssueGrant => handle_issue_grant(req, state, caller),
+        LocalCommandKind::PrepareApproval => handle_prepare_approval(req, state, caller),
+        LocalCommandKind::RevokeGrant => handle_revoke_grant(req, state, caller),
+        LocalCommandKind::Reload => crate::rule_ops::handle_local_reload(req, state, caller),
         LocalCommandKind::QueryHistory => handle_query_history(req, state),
         LocalCommandKind::QuerySpool => handle_query_spool(req, state),
         LocalCommandKind::SetRuleMode => {
@@ -362,53 +385,15 @@ fn handle_list_receipts(
     }
 }
 
-fn handle_kill_switch(req: &LocalRequestFrame, state: &DaemonState) -> LocalResponseFrame {
-    let normalized = req.argument.trim().to_ascii_lowercase();
-    let active = normalized != "off" && normalized != "false" && normalized != "clear";
-    match state.set_kill_switch(active, &req.argument) {
+fn handle_revoke_grant(
+    req: &LocalRequestFrame,
+    state: &DaemonState,
+    caller: &CallerPrincipal,
+) -> LocalResponseFrame {
+    match state.revoke_grant(&req.argument, caller) {
         Ok(()) => local_ok(
             req,
-            if active {
-                "kill-switch-active"
-            } else {
-                "kill-switch-cleared"
-            },
-            Vec::new(),
-            Some(state.health_summary()),
-        ),
-        Err(err) => local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&err)),
-    }
-}
-
-fn handle_issue_grant(req: &LocalRequestFrame, state: &DaemonState) -> LocalResponseFrame {
-    let Ok(grant) = decode_grant_json(&req.payload) else {
-        return local_err(req, "GRDR-DAEM-0004", "invalid Grant JSON payload");
-    };
-    let id = grant.grant_id.clone();
-    let res = state.issue_grant(grant);
-    match res {
-        Ok(()) => local_ok(
-            req,
-            &format!("grant-issued:{id}"),
-            Vec::new(),
-            Some(state.health_summary()),
-        ),
-        Err(err) => {
-            let code = if err.contains("GRDR-DAEM-0004") {
-                "GRDR-DAEM-0004"
-            } else {
-                "GRDR-DAEM-0002"
-            };
-            local_err(req, code, &scrub_p8_text(&err))
-        }
-    }
-}
-
-fn handle_revoke_grant(req: &LocalRequestFrame, state: &DaemonState) -> LocalResponseFrame {
-    match state.revoke_grant(&req.argument) {
-        Ok(()) => local_ok(
-            req,
-            &format!("grant-revoked:{}", req.argument.trim()),
+            "grant-revoked",
             Vec::new(),
             Some(state.health_summary()),
         ),
@@ -545,6 +530,10 @@ mod tests {
         assert!(status_resp.ok, "{status_resp:?}");
         let doc: serde_json::Value =
             serde_json::from_slice(&status_resp.payload).expect("status JSON");
+        assert_eq!(
+            doc.get("device_id").and_then(|value| value.as_str()),
+            Some(state.device_id().as_str())
+        );
         assert_ne!(
             doc.get("hostname").and_then(|v| v.as_str()).unwrap_or(""),
             "localhost"
@@ -594,7 +583,7 @@ mod tests {
             action_class: ActionClass::FileRead,
             target_pattern: "/home/user/.ssh/id_rsa".into(),
             scope: GrantScope::Session,
-            grade: ApprovalGrade::G1,
+            grade: ApprovalGrade::G0,
             granted_at: now_wall(),
             expires_at: now_wall()
                 .checked_add(jiff::SignedDuration::from_secs(300))
@@ -617,7 +606,7 @@ mod tests {
             true,
             &principal,
         );
-        assert!(issue_resp.ok, "{issue_resp:?}");
+        assert_eq!(issue_resp.error_code, "GRDR-DAEM-0004");
 
         let revoke_resp = dispatch_local_command(
             &LocalRequestFrame {
@@ -631,7 +620,7 @@ mod tests {
             true,
             &principal,
         );
-        assert!(revoke_resp.ok, "{revoke_resp:?}");
+        assert_eq!(revoke_resp.error_code, "GRDR-DAEM-0004");
 
         // Duplicate revoke must fail cleanly and unprivileged status must redact uplink URL & scanned paths.
         let dup_revoke = dispatch_local_command(
@@ -716,7 +705,7 @@ mod tests {
             true,
             &principal,
         );
-        assert!(ks_resp.ok, "{ks_resp:?}");
+        assert_eq!(ks_resp.error_code, "GRDR-DAEM-0004");
 
         let hist_resp = dispatch_local_command(
             &LocalRequestFrame {
@@ -789,7 +778,6 @@ mod tests {
         assert!(!impostor.ok);
         assert_eq!(impostor.error_code, "GRDR-DAEM-0004");
 
-        // Even a privileged caller cannot make the daemon sign an unsigned grant.
         let privileged_unsigned = issue("privileged-unsigned", payload, true);
         assert!(!privileged_unsigned.ok);
         assert_eq!(privileged_unsigned.error_code, "GRDR-DAEM-0004");
@@ -1040,9 +1028,12 @@ mod tests {
                 .expect("DaemonState init");
 
         let now = now_wall();
-        let (signer, device_id) = {
-            let g = state.inner.lock().expect("lock state");
-            (g.signing_key.clone(), g.device_id.clone())
+        let signer = grdr_crypto::SigningKeypair::generate().expect("grant issuer");
+        let device_id = {
+            let mut data = state.inner.lock().expect("lock state");
+            data.trusted_keys
+                .push(signer.public_info_for(&[KeyPurpose::Grant]));
+            data.device_id.clone()
         };
         let mut once_grant = Grant {
             grant_id: "gr-sensor-untouched-once".to_string(),
@@ -1061,7 +1052,9 @@ mod tests {
             signature: None,
         };
         signer.sign_grant(&mut once_grant).expect("sign once grant");
-        state.issue_grant(once_grant).expect("issue once grant");
+        state
+            .issue_grant(once_grant, None)
+            .expect("issue once grant");
 
         let encode = |frame: WireFrame| encode_proto_payload(&frame, 1_048_576).expect("encode");
         let hello = encode(WireFrame::with_payload(
@@ -1158,10 +1151,7 @@ mod tests {
             Some(10),
             Some(true),
         );
-        assert!(
-            !client.privileged_local,
-            "SensorIngest must never be marked privileged_local"
-        );
+        assert_eq!(client.local_access, LocalAccess::ReadOnly);
         let stop = AtomicBool::new(false);
         handle_authenticated_client(
             chan,
@@ -1241,8 +1231,10 @@ mod tests {
                     target: "/home/user/.ssh/id_rsa".into(),
                     ..Default::default()
                 },
+                "essentials.credential-stores",
                 now,
                 DecisionOrigin::ExternalSensor,
+                None,
             );
             assert!(
                 direct.is_none(),

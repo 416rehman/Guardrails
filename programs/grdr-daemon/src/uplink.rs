@@ -319,7 +319,7 @@ fn apply_validated_checkin_response(
                 key_id_max_chars,
             ));
         }
-        if grant.device_id != "*" && grant.device_id != data.device_id {
+        if grant.device_id != data.device_id {
             return Err(CheckinRejected::local(format!(
                 "check-in grant `{}` device_id mismatch",
                 grant.grant_id
@@ -331,6 +331,11 @@ fn apply_validated_checkin_response(
                 grant.grant_id
             )));
         }
+        if data.local_grant_owners.contains_key(&grant.grant_id) {
+            return Err(CheckinRejected::local(
+                "check-in grant conflicts with a local approval",
+            ));
+        }
     }
 
     data.last_checkin_server_s = Some(server_s);
@@ -340,7 +345,9 @@ fn apply_validated_checkin_response(
     if !resp.packs.is_empty() {
         data.packs = resp.packs;
     }
-    data.grants = resp.grants;
+    data.grants
+        .retain(|grant| data.local_grant_owners.contains_key(&grant.grant_id));
+    data.grants.extend(resp.grants);
     data.kill_switch = resp.kill_switch;
     Ok(())
 }

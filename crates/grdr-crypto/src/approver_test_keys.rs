@@ -10,6 +10,7 @@ use aws_lc_rs::rsa::{KeyPair as RsaKeyPair, KeySize};
 use aws_lc_rs::signature::{
     ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair as _, RSA_PKCS1_SHA256,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use crate::CryptoError;
 
@@ -40,6 +41,11 @@ impl TestApproverKey {
             Self::Rsa(pair) => pair.public_key().as_ref().to_vec(),
             Self::Ecdsa(pair) => pair.public_key().as_ref().to_vec(),
         }
+    }
+
+    pub fn sign_b64(&self, message: &[u8]) -> Result<String, CryptoError> {
+        self.sign(message)
+            .map(|signature| STANDARD.encode(signature))
     }
 
     pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, CryptoError> {

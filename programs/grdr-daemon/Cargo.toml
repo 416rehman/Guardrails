@@ -40,4 +40,5 @@ zeroize = { workspace = true }
 workspace = true
 
 [dev-dependencies]
+grdr-crypto = { workspace = true, features = ["test-keys"] }
 grdr-model = { workspace = true, features = ["testkit"] }

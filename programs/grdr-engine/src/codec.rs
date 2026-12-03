@@ -32,6 +32,7 @@ pub(crate) fn build_verified_bundle(
     version: String,
     packs: Vec<PolicyPack>,
     install_profile: InstallProfile,
+    device_max_grade: ApprovalGrade,
 ) -> Result<VerifiedBundle, EngineError> {
     let layers = Vec::new();
     let hash = VerifiedBundle::compute_bundle_hash(
@@ -40,7 +41,7 @@ pub(crate) fn build_verified_bundle(
         IdentityMode::Named,
         install_profile,
         false,
-        ApprovalGrade::G3,
+        device_max_grade,
     );
     VerifiedBundle::new_verified(
         bundle_id,
@@ -51,7 +52,7 @@ pub(crate) fn build_verified_bundle(
         IdentityMode::Named,
         install_profile,
         false,
-        ApprovalGrade::G3,
+        device_max_grade,
         Vec::new(),
     )
     .map_err(|err| EngineError::InvalidBundle(format!("bundle validation failed: {err}")))
@@ -120,17 +121,13 @@ pub(crate) fn build_attempt(
 ) -> Result<ActionAttempt, EngineError> {
     let action_class = decode_action_class(fwd.action_class)?;
     let control_point = decode_control_point(fwd.control_point)?;
-    let resolved_target = if matches!(action_class, ActionClass::Exec | ActionClass::Elevate)
-        && !fwd.command_line.trim().is_empty()
-    {
-        fwd.command_line.clone()
-    } else if !fwd.target.trim().is_empty() {
-        fwd.target.clone()
-    } else if !fwd.command_line.trim().is_empty() {
-        fwd.command_line.clone()
-    } else {
-        fwd.summary.clone()
-    };
+    let resolved_target = grdr_wire::messages::decision_target(
+        action_class,
+        &fwd.target,
+        &fwd.command_line,
+        &fwd.summary,
+    )
+    .to_owned();
     let summary = if !fwd.summary.trim().is_empty() {
         fwd.summary.clone()
     } else if !fwd.tool_name.trim().is_empty() {
@@ -351,6 +348,7 @@ pub(crate) fn scrub_grants_bundle(
         "scrub".to_owned(),
         vec![empty_pack],
         install_profile,
+        ApprovalGrade::G0,
     )
 }
 
@@ -401,6 +399,7 @@ pub(crate) fn build_compiled_down_payload(
 pub(crate) fn encode_persisted_snapshot_bytes(
     snap: &EngineSnapshot,
     detect_state: DetectState,
+    device_max_grade: ApprovalGrade,
     min_snap_cap: usize,
 ) -> Result<Vec<u8>, EngineError> {
     let limits = embedded_limits().map_err(|err| EngineError::IpcFrame(err.to_string()))?;
@@ -408,6 +407,7 @@ pub(crate) fn encode_persisted_snapshot_bytes(
     let envelope = PersistedEngineSnapshot {
         policy: snap.clone(),
         detect: detect_state,
+        device_max_grade,
     };
     let payload = serde_json::to_vec(&envelope)
         .map_err(|err| EngineError::ProtocolError(format!("serialize engine snapshot: {err}")))?;
@@ -425,6 +425,7 @@ pub(crate) fn encode_state_and_config_records(
     pending_compiled_down: &mut Option<CompiledDownPayload>,
     snap: &EngineSnapshot,
     detect_state: DetectState,
+    device_max_grade: ApprovalGrade,
     last_snapshot_seq: &mut u64,
     min_snap_cap: usize,
     out: &mut Vec<EngineAuthoredRecord>,
@@ -440,7 +441,8 @@ pub(crate) fn encode_state_and_config_records(
         });
     }
     if snap.session_state_seq != *last_snapshot_seq {
-        let payload = encode_persisted_snapshot_bytes(snap, detect_state, min_snap_cap)?;
+        let payload =
+            encode_persisted_snapshot_bytes(snap, detect_state, device_max_grade, min_snap_cap)?;
         *last_snapshot_seq = snap.session_state_seq;
         out.push(EngineAuthoredRecord {
             lane: RECORD_LANE_STATE.to_owned(),

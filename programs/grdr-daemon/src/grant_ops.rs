@@ -6,26 +6,43 @@
 //! kill-switch invariants for `grdr-daemon`.
 
 use std::collections::VecDeque;
+use std::sync::LazyLock;
 
 use grdr_model::{
-    ActionAttempt, ActionClass, ControlPoint, Grant, GrantScope, KeyPurpose, KillScope,
-    KillSwitchState, SignatureStatus, SigningKeypairExt as _, keys_for, verify_grant,
+    ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, Grant, GrantScope, InstallProfile,
+    KeyPurpose, KillScope, KillSwitchState, Mode, SignatureStatus, keys_for, verify_grant,
 };
 use grdr_wire::messages::{DecideRequestFrame, WireActionClass, WireControlPoint};
 use jiff::Timestamp;
 
-use crate::state::DaemonData;
+use crate::approval_ops::{
+    accept_grant_proof, approval_action_digest, device_max_grade, grant_action_digest,
+    verify_enrolled_grant,
+};
+use crate::state::{CallerPrincipal, DaemonData};
 use crate::types::DecisionOrigin;
 
 const MAX_ACTIVE_GRANTS: usize = 256;
 const MAX_REVOKED_GRANT_HISTORY: usize = 2_048;
+const GRANT_CLOCK_SKEW_SECONDS: i64 = 60;
+static ESSENTIALS: LazyLock<grdr_model::PolicyPack> =
+    LazyLock::new(grdr_model::eval::essentials_pack);
+
+pub(crate) fn fresh_grant_time(granted_at: Timestamp, now: Timestamp) -> bool {
+    granted_at.as_second().abs_diff(now.as_second()) <= GRANT_CLOCK_SKEW_SECONDS.unsigned_abs()
+}
+
+pub(crate) fn grant_issued_in_future(granted_at: Timestamp, now: Timestamp) -> bool {
+    granted_at.as_second() > now.as_second().saturating_add(GRANT_CLOCK_SKEW_SECONDS)
+}
 
 pub(crate) fn validate_and_insert_grant(
     guard: &mut DaemonData,
-    grant: Grant,
+    mut grant: Grant,
     now: Timestamp,
+    caller: Option<&CallerPrincipal>,
 ) -> Result<(), String> {
-    let gid = grant.grant_id.trim();
+    let gid = grant.grant_id.as_str();
     if gid.is_empty() || gid.len() > 128 || gid.bytes().any(|b| b.is_ascii_whitespace()) {
         return Err("GRDR-DAEM-0004: invalid grant_id".to_string());
     }
@@ -79,29 +96,98 @@ pub(crate) fn validate_and_insert_grant(
     if grant.expires_at.is_some_and(|exp| exp <= now) {
         return Err("GRDR-DAEM-0004: grant is already expired".to_string());
     }
-    if grant.granted_at.as_second() > now.as_second().saturating_add(60) {
-        return Err("GRDR-DAEM-0004: grant issued_at in future".to_string());
+    if !fresh_grant_time(grant.granted_at, now) {
+        return Err("GRDR-DAEM-0004: grant issue time outside the allowed window".to_string());
     }
     if grant.device_id != guard.device_id {
         return Err("GRDR-DAEM-0004: grant device_id mismatch".to_string());
     }
-    if guard.revoked_grant_ids.iter().any(|r| r == gid) {
-        return Err(format!("GRDR-DAEM-0004: grant '{gid}' replay rejected"));
+    if guard.revoked_grant_ids.iter().any(|r| r == gid)
+        || guard.grants.iter().any(|entry| entry.grant_id == gid)
+    {
+        return Err("GRDR-DAEM-0004: grant replay rejected".to_string());
     }
     if guard.grants.len() >= MAX_ACTIVE_GRANTS {
         return Err("GRDR-DAEM-0002: active grant table full".to_string());
     }
 
-    let mut verifier_keys = keys_for(&guard.trusted_keys, KeyPurpose::Grant);
-    verifier_keys.push(guard.signing_key.public_info_for(&[KeyPurpose::Grant]));
-    if verify_grant(&grant, &verifier_keys) != SignatureStatus::Verified {
-        return Err(
-            "GRDR-DAEM-0004: grant missing valid cryptographic approval signature".to_string(),
-        );
+    if grant.signature.is_none() && grant.key_id.is_none() {
+        let caller =
+            caller.ok_or_else(|| "GRDR-DAEM-0004: approval requires a caller".to_owned())?;
+        if !local_grant_allowed(guard, &grant) {
+            return Err("GRDR-DAEM-0004: local approver cannot issue this grant".to_owned());
+        }
+        accept_grant_proof(guard, &grant, caller, now)?;
+        guard.grant_signer.sign(&mut grant)?;
+        guard
+            .local_grant_owners
+            .insert(grant.grant_id.clone(), caller.clone());
+    } else if !valid_server_grant(guard, &grant) {
+        return Err("GRDR-DAEM-0004: grant requires a verified server signature".to_owned());
     }
-    guard.grants.retain(|g| g.grant_id != gid);
     guard.grants.push(grant);
     Ok(())
+}
+
+fn local_grant_allowed(guard: &DaemonData, grant: &Grant) -> bool {
+    if grant.grade > device_max_grade(guard) {
+        return false;
+    }
+    if grant.action_class == ActionClass::ConfigChange {
+        return guard.install_profile == InstallProfile::Protected
+            && grant.grade >= ApprovalGrade::G2
+            && grant.scope == GrantScope::Once;
+    }
+    (grant.scope == GrantScope::Once || grant.remaining_uses.is_none())
+        && !guard.forced_deny_rule_ids.contains(&grant.rule_id)
+        && minimum_grade(guard, &grant.rule_id).is_some_and(|minimum| grant.grade >= minimum)
+        && policy_rules(guard)
+            .filter(|rule| rule.enabled && rule.id == grant.rule_id)
+            .all(|rule| rule.mode == Mode::Ask)
+}
+
+pub(crate) fn valid_server_grant(guard: &DaemonData, grant: &Grant) -> bool {
+    let key_id = grant.key_id.as_deref();
+    if grant.device_id != guard.device_id
+        || key_id == Some(guard.signing_key.key_id())
+        || guard
+            .grant_signer
+            .verifier()
+            .is_some_and(|key| key_id == Some(key.key_id.as_str()))
+    {
+        return false;
+    }
+    let keys = keys_for(&guard.trusted_keys, KeyPurpose::Grant);
+    verify_grant(grant, &keys) == SignatureStatus::Verified
+}
+
+pub(crate) fn valid_grant_issuer(guard: &DaemonData, grant: &Grant) -> bool {
+    if let Some(key) = guard.grant_signer.verifier()
+        && grant.key_id.as_deref() == Some(key.key_id.as_str())
+    {
+        return guard.local_grant_owners.contains_key(&grant.grant_id)
+            && local_grant_allowed(guard, grant)
+            && verify_enrolled_grant(guard, grant).is_ok()
+            && verify_grant(grant, std::slice::from_ref(key)) == SignatureStatus::Verified;
+    }
+    valid_server_grant(guard, grant)
+}
+
+pub(crate) fn minimum_grade(guard: &DaemonData, rule_id: &str) -> Option<ApprovalGrade> {
+    policy_rules(guard)
+        .filter(|rule| rule.enabled && rule.id == rule_id)
+        .map(|rule| rule.min_grade)
+        .max()
+}
+
+fn policy_rules(guard: &DaemonData) -> impl Iterator<Item = &grdr_model::PolicyRule> {
+    let baseline =
+        (!guard.packs.iter().any(|pack| pack.id == ESSENTIALS.id)).then_some(&*ESSENTIALS);
+    guard
+        .packs
+        .iter()
+        .chain(baseline)
+        .flat_map(|pack| &pack.rules)
 }
 
 pub(crate) fn revoke_grant_entry(guard: &mut DaemonData, grant_id: &str) -> Result<(), String> {
@@ -124,20 +210,17 @@ pub(crate) fn apply_local_kill_switch(
     reason: &str,
     now: Timestamp,
 ) -> Result<(), String> {
-    if !active {
-        match &guard.kill_switch {
-            KillSwitchState::Frozen {
-                scope: KillScope::Organisation,
-                ..
-            }
-            | KillSwitchState::Killed { .. } => {
-                return Err(
-                    "GRDR-DAEM-0004: org-level or permanent Killed switch cannot be cleared locally"
-                        .to_string(),
-                );
-            }
-            KillSwitchState::Inactive | KillSwitchState::Frozen { .. } => {}
-        }
+    if matches!(
+        guard.kill_switch,
+        KillSwitchState::Frozen {
+            scope: KillScope::Organisation,
+            ..
+        } | KillSwitchState::Killed { .. }
+    ) {
+        return Err(
+            "GRDR-DAEM-0004: organisation and permanent kill switches require fleet control"
+                .to_owned(),
+        );
     }
     guard.kill_switch = if active {
         KillSwitchState::Frozen {
@@ -191,16 +274,34 @@ pub(crate) fn verify_matching_active_grant(
     guard: &DaemonData,
     grant_id: &str,
     req: &DecideRequestFrame,
+    rule_id: &str,
     now: Timestamp,
     origin: DecisionOrigin,
+    caller: Option<&CallerPrincipal>,
 ) -> Option<String> {
     let trimmed = grant_id.trim();
     if trimmed.is_empty() || guard.revoked_grant_ids.iter().any(|r| r == trimmed) {
         return None;
     }
     let grant = guard.grants.iter().find(|g| g.grant_id == trimmed)?;
-    if origin == DecisionOrigin::ExternalSensor
-        && (matches!(grant.scope, GrantScope::Once) || grant.remaining_uses.is_some())
+    if !grant_applies_to_caller(guard, grant, origin, caller, &approval_action_digest(req)) {
+        return None;
+    }
+    if guard.forced_deny_rule_ids.contains(rule_id) {
+        return None;
+    }
+    let min_grade = minimum_grade(guard, rule_id)?;
+    if grant.rule_id != rule_id
+        || grant.grade < min_grade
+        || !valid_grant_issuer(guard, grant)
+        || policy_rules(guard)
+            .filter(|rule| rule.enabled && rule.id == rule_id)
+            .any(|rule| {
+                rule.mode == Mode::Block
+                    && (rule.locked
+                        || grant.grade < ApprovalGrade::G1
+                        || !grant.has_exception_approver())
+            })
     {
         return None;
     }
@@ -208,9 +309,7 @@ pub(crate) fn verify_matching_active_grant(
     if pat.is_empty() || pat == "*" || pat == "**" {
         return None;
     }
-    if grant.device_id != guard.device_id
-        || grant.granted_at.as_second() > now.as_second().saturating_add(60)
-    {
+    if grant.device_id != guard.device_id || grant_issued_in_future(grant.granted_at, now) {
         return None;
     }
     if matches!(grant.scope, GrantScope::OneHour) && grant.expires_at.is_none_or(|exp| exp <= now) {
@@ -221,17 +320,13 @@ pub(crate) fn verify_matching_active_grant(
     let control_point = WireControlPoint::from_wire_i32(req.control_point)
         .and_then(WireControlPoint::to_model)
         .unwrap_or(ControlPoint::Hook);
-    let resolved_target = if matches!(action_class, ActionClass::Exec | ActionClass::Elevate)
-        && !req.command_line.trim().is_empty()
-    {
-        req.command_line.clone()
-    } else if !req.target.trim().is_empty() {
-        req.target.clone()
-    } else if !req.command_line.trim().is_empty() {
-        req.command_line.clone()
-    } else {
-        req.summary.clone()
-    };
+    let resolved_target = grdr_wire::messages::decision_target(
+        action_class,
+        &req.target,
+        &req.command_line,
+        &req.summary,
+    )
+    .to_owned();
     let attempt = ActionAttempt {
         id: req.request_id.clone(),
         session_id: if req.session_id.is_empty() {
@@ -250,6 +345,49 @@ pub(crate) fn verify_matching_active_grant(
         ..ActionAttempt::default()
     };
     grant.matches(&attempt, now).then(|| trimmed.to_string())
+}
+
+pub(crate) fn eligible_grant_ids(
+    guard: &DaemonData,
+    req: &DecideRequestFrame,
+    origin: DecisionOrigin,
+    caller: Option<&CallerPrincipal>,
+) -> Vec<String> {
+    let digest = (!guard.local_grant_owners.is_empty()).then(|| approval_action_digest(req));
+    guard
+        .grants
+        .iter()
+        .filter(|grant| {
+            grant_applies_to_caller(
+                guard,
+                grant,
+                origin,
+                caller,
+                digest.as_deref().unwrap_or_default(),
+            )
+        })
+        .map(|grant| grant.grant_id.clone())
+        .collect()
+}
+
+fn grant_applies_to_caller(
+    guard: &DaemonData,
+    grant: &Grant,
+    origin: DecisionOrigin,
+    caller: Option<&CallerPrincipal>,
+    digest: &str,
+) -> bool {
+    if origin == DecisionOrigin::ExternalSensor
+        && (grant.scope == GrantScope::Once || grant.remaining_uses.is_some())
+    {
+        return false;
+    }
+    guard
+        .local_grant_owners
+        .get(&grant.grant_id)
+        .is_none_or(|owner| {
+            caller == Some(owner) && grant_action_digest(grant).is_ok_and(|bound| bound == digest)
+        })
 }
 
 pub(crate) fn restore_revoked_grant_ids(

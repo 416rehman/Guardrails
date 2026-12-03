@@ -38,6 +38,8 @@ pub struct EngineForwardFrame {
     pub tool_name: String,
     #[prost(string, tag = "13")]
     pub device_id: String,
+    #[prost(string, repeated, tag = "14")]
+    pub eligible_grant_ids: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -90,6 +92,9 @@ pub struct BundleLoadFrame {
     pub kill_switch_active: bool,
     #[prost(string, tag = "5")]
     pub kill_switch_reason: String,
+    // grdr:allow-s4 prost enum wire representation backed by ApprovalGrade
+    #[prost(int32, tag = "6")]
+    pub device_max_grade: i32,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

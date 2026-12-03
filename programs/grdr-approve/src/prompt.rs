@@ -216,36 +216,24 @@ fn is_high_risk(rule_id: &str, action_class: &str) -> bool {
         || is_high_risk_action_class(action_class)
 }
 
-fn required_grade_for(input: &PromptInput, managed: bool) -> RequiredGrade {
+fn required_grade_for(
+    input: &PromptInput,
+    managed: bool,
+    kill_switch: Option<KillSwitchTarget>,
+) -> RequiredGrade {
     let protected = input.install_profile == InstallProfile::Protected;
-    let grade = match input.kind {
+    match input.kind {
         ApprovalKind::ConfirmJoinTeam => RequiredGrade::G2StepUp,
-        ApprovalKind::ConfirmWidening => {
-            if protected || managed || input.grade == RequiredGrade::G2StepUp {
-                RequiredGrade::G2StepUp
-            } else {
-                RequiredGrade::G1UserPresence
-            }
+        ApprovalKind::ConfirmWidening if kill_switch == Some(KillSwitchTarget::Freeze) => {
+            RequiredGrade::G1UserPresence
         }
-        ApprovalKind::RequestException => {
-            if protected || managed {
-                RequiredGrade::G2StepUp
-            } else {
-                input.grade
-            }
+        ApprovalKind::ConfirmWidening | ApprovalKind::RequestException if protected || managed => {
+            RequiredGrade::G2StepUp
         }
-        ApprovalKind::ApproveAction => {
-            if protected && input.grade == RequiredGrade::G0Click {
-                RequiredGrade::G1UserPresence
-            } else {
-                input.grade
-            }
-        }
-    };
-    // User profile: the grant-signing key shares the agent's uid, so every approval is G0.
-    match input.install_profile {
-        InstallProfile::User => RequiredGrade::G0Click,
-        InstallProfile::Protected => grade,
+        _ => match input.grade {
+            RequiredGrade::G0Click => RequiredGrade::G1UserPresence,
+            grade => grade,
+        },
     }
 }
 
@@ -441,7 +429,7 @@ pub fn build_prompt(input: &PromptInput) -> Result<CanonicalApprovalPrompt, Appr
         .transpose()?;
 
     let managed = input.managed_org.is_some();
-    let required_grade = required_grade_for(input, managed);
+    let required_grade = required_grade_for(input, managed, kill_switch);
     let high_risk = input.kind == ApprovalKind::ApproveAction
         && is_high_risk(&input.rule_id, &input.action_class);
 

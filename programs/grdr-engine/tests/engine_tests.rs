@@ -139,6 +139,7 @@ fn run_engine_ipc_smoke() -> Result<(), Box<dyn Error>> {
                 epoch: 1,
                 tool_name: "Bash".to_string(),
                 device_id: "dev-engine-1".to_string(),
+                eligible_grant_ids: Vec::new(),
             }),
         ))?;
         let res_frame = recv_non_credit(&mut chan)?;
@@ -237,6 +238,7 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
             epoch: 1,
             tool_name: "Read".to_string(),
             device_id: "dev-taint".to_string(),
+            eligible_grant_ids: Vec::new(),
         }),
     ))?;
     let cred_res = recv_engine_result(&mut chan)?;
@@ -263,6 +265,7 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
                 epoch: 1,
                 tool_name: "Bash".to_string(),
                 device_id: "dev-taint".to_string(),
+                eligible_grant_ids: Vec::new(),
             }),
         ))?;
         let _ = recv_engine_result(&mut chan)?;
@@ -286,6 +289,7 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
             epoch: 1,
             tool_name: "WebFetch".to_string(),
             device_id: "dev-taint".to_string(),
+            eligible_grant_ids: Vec::new(),
         }),
     ))?;
     let exfil_res = recv_engine_result(&mut chan)?;
@@ -351,28 +355,45 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
             grant_blobs: vec![serde_json::to_vec(&grant)?],
             kill_switch_active: false,
             kill_switch_reason: String::new(),
+            device_max_grade: 0,
         }),
     ))?;
 
-    // Check Grant consumption & command_line usage when target is generic summary.
+    let mut forward = EngineForwardFrame {
+        request_id: "req-curl-excluded".to_owned(),
+        attempt_id: "att-curl-excluded".to_owned(),
+        agent: "claude-code".to_owned(),
+        control_point: WireControlPoint::Hook as i32,
+        action_class: WireActionClass::Exec as i32,
+        session_id: "sess-grant".to_owned(),
+        target: "Bash".to_owned(),
+        summary: "Bash".to_owned(),
+        command_line: "curl https://example.com".to_owned(),
+        received_mono_ms: 40,
+        epoch: 2,
+        tool_name: "Bash".to_owned(),
+        device_id: "dev-taint".to_owned(),
+        eligible_grant_ids: Vec::new(),
+    };
     chan.send_frame(WireFrame::with_payload(
         1,
         12,
-        WirePayload::EngineForward(EngineForwardFrame {
-            request_id: "req-curl-grant".to_string(),
-            attempt_id: "att-curl-grant".to_string(),
-            agent: "claude-code".to_string(),
-            control_point: WireControlPoint::Hook as i32,
-            action_class: WireActionClass::Exec as i32,
-            session_id: "sess-grant".to_string(),
-            target: "Bash".to_string(),
-            summary: "Bash".to_string(),
-            command_line: "curl https://example.com".to_string(),
-            received_mono_ms: 40,
-            epoch: 2,
-            tool_name: "Bash".to_string(),
-            device_id: "dev-taint".to_string(),
-        }),
+        WirePayload::EngineForward(forward.clone()),
+    ))?;
+    let excluded_res = recv_engine_result(&mut chan)?;
+    if excluded_res.verdict == WireVerdict::Allow as i32
+        || !excluded_res.consumed_grant_id.is_empty()
+    {
+        return Err(format!("engine used an ineligible grant: {excluded_res:?}").into());
+    }
+
+    forward.request_id = "req-curl-grant".to_owned();
+    forward.attempt_id = "att-curl-grant".to_owned();
+    forward.eligible_grant_ids.push(grant.grant_id.clone());
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        13,
+        WirePayload::EngineForward(forward),
     ))?;
     let grant_res = recv_engine_result(&mut chan)?;
     if grant_res.verdict != WireVerdict::Allow as i32
@@ -384,7 +405,7 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
     // Verify essentials_pack was NOT displaced by pack-custom.
     chan.send_frame(WireFrame::with_payload(
         1,
-        13,
+        14,
         WirePayload::EngineForward(EngineForwardFrame {
             request_id: "req-ess".to_string(),
             attempt_id: "att-ess".to_string(),
@@ -399,6 +420,7 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
             epoch: 2,
             tool_name: "Bash".to_string(),
             device_id: "dev-taint".to_string(),
+            eligible_grant_ids: Vec::new(),
         }),
     ))?;
     let ess_res = recv_engine_result(&mut chan)?;
@@ -442,6 +464,7 @@ fn engine_watchdog_exits_after_daemon_heartbeat_timeout() {
             epoch: 1,
             tool_name: "Bash".to_string(),
             device_id: "dev-hb".to_string(),
+            eligible_grant_ids: Vec::new(),
         }),
     );
     chan.send_frame(frame).expect("send initial forward");
@@ -546,6 +569,7 @@ fn run_engine_negative_and_churn_checks() -> Result<(), Box<dyn Error>> {
                 grant_blobs: Vec::new(),
                 kill_switch_active: false,
                 kill_switch_reason: String::new(),
+                device_max_grade: 0,
             }),
         ))?;
         let status = child.0.wait()?;
@@ -566,6 +590,7 @@ fn run_engine_negative_and_churn_checks() -> Result<(), Box<dyn Error>> {
                 grant_blobs: Vec::new(),
                 kill_switch_active: false,
                 kill_switch_reason: String::new(),
+                device_max_grade: 0,
             }),
         ))?;
         chan.send_frame(WireFrame::with_payload(
@@ -577,6 +602,7 @@ fn run_engine_negative_and_churn_checks() -> Result<(), Box<dyn Error>> {
                 grant_blobs: Vec::new(),
                 kill_switch_active: false,
                 kill_switch_reason: String::new(),
+                device_max_grade: 0,
             }),
         ))?;
         let status = child.0.wait()?;
@@ -599,6 +625,7 @@ fn run_engine_negative_and_churn_checks() -> Result<(), Box<dyn Error>> {
                 grant_blobs: Vec::new(),
                 kill_switch_active: false,
                 kill_switch_reason: String::new(),
+                device_max_grade: 0,
             }),
         ));
         if send_res.is_ok() {
@@ -629,6 +656,7 @@ fn run_engine_negative_and_churn_checks() -> Result<(), Box<dyn Error>> {
                 epoch: 1,
                 tool_name: "Read".to_string(),
                 device_id: "dev-taint-churn".to_string(),
+                eligible_grant_ids: Vec::new(),
             }),
         ))?;
         let _ = recv_engine_result(&mut chan)?;
@@ -651,6 +679,7 @@ fn run_engine_negative_and_churn_checks() -> Result<(), Box<dyn Error>> {
                     epoch: 1,
                     tool_name: "WebFetch".to_string(),
                     device_id: "dev-taint-churn".to_string(),
+                    eligible_grant_ids: Vec::new(),
                 }),
             ))?;
             let _ = recv_engine_result(&mut chan)?;
@@ -673,6 +702,7 @@ fn run_engine_negative_and_churn_checks() -> Result<(), Box<dyn Error>> {
                 epoch: 1,
                 tool_name: "Bash".to_string(),
                 device_id: "dev-taint-churn".to_string(),
+                eligible_grant_ids: Vec::new(),
             }),
         ))?;
         let post = recv_engine_result(&mut chan)?;
@@ -830,6 +860,7 @@ fn run_intel_sigma_and_snapshot_checks() -> Result<(), Box<dyn Error>> {
                 epoch: 1,
                 tool_name: "Bash".to_string(),
                 device_id: "dev-intel-1".to_string(),
+                eligible_grant_ids: Vec::new(),
             }),
         ))?;
         let intel_res = recv_engine_result(&mut chan)?;
@@ -871,6 +902,7 @@ fn run_intel_sigma_and_snapshot_checks() -> Result<(), Box<dyn Error>> {
                 epoch: 1,
                 tool_name: "Read".to_string(),
                 device_id: "dev-intel-1".to_string(),
+                eligible_grant_ids: Vec::new(),
             }),
         ))?;
         let cred_res = recv_engine_result(&mut chan)?;
@@ -911,6 +943,7 @@ fn run_intel_sigma_and_snapshot_checks() -> Result<(), Box<dyn Error>> {
                 epoch: 1,
                 tool_name: "WebFetch".to_string(),
                 device_id: "dev-intel-1".to_string(),
+                eligible_grant_ids: Vec::new(),
             }),
         ))?;
         let dlp_res = recv_engine_result(&mut chan)?;
@@ -983,6 +1016,7 @@ fn run_intel_sigma_and_snapshot_checks() -> Result<(), Box<dyn Error>> {
                 epoch: 1,
                 tool_name: "WebFetch".to_string(),
                 device_id: "dev-intel-1".to_string(),
+                eligible_grant_ids: Vec::new(),
             }),
         ))?;
         let post = recv_engine_result(&mut chan)?;
@@ -1059,6 +1093,7 @@ fn run_adversarial_engine_security_checks() -> Result<(), Box<dyn Error>> {
                 epoch: 1,
                 tool_name: String::new(),
                 device_id: "dev-adv".to_string(),
+                eligible_grant_ids: Vec::new(),
             }),
         ));
         let status = child.0.wait()?;
@@ -1156,6 +1191,7 @@ fn run_adversarial_engine_security_checks() -> Result<(), Box<dyn Error>> {
                 grant_blobs: vec![signed_grant_blob],
                 kill_switch_active: false,
                 kill_switch_reason: String::new(),
+                device_max_grade: 0,
             }),
         ))?;
         chan.send_frame(WireFrame::with_payload(
@@ -1175,6 +1211,7 @@ fn run_adversarial_engine_security_checks() -> Result<(), Box<dyn Error>> {
                 epoch: 2,
                 tool_name: "Read".to_string(),
                 device_id: "dev-adv".to_string(),
+                eligible_grant_ids: vec!["grt-adv-1".to_owned()],
             }),
         ))?;
         let granted_res = recv_engine_result(&mut chan)?;
@@ -1192,6 +1229,7 @@ fn run_adversarial_engine_security_checks() -> Result<(), Box<dyn Error>> {
                 grant_blobs: Vec::new(),
                 kill_switch_active: false,
                 kill_switch_reason: String::new(),
+                device_max_grade: 0,
             }),
         ))?;
         chan.send_frame(WireFrame::with_payload(
@@ -1211,6 +1249,7 @@ fn run_adversarial_engine_security_checks() -> Result<(), Box<dyn Error>> {
                 epoch: 3,
                 tool_name: "Read".to_string(),
                 device_id: "dev-adv".to_string(),
+                eligible_grant_ids: vec!["grt-adv-1".to_owned()],
             }),
         ))?;
         let revoked_res = recv_engine_result(&mut chan)?;
@@ -1241,6 +1280,7 @@ fn run_adversarial_engine_security_checks() -> Result<(), Box<dyn Error>> {
                 grant_blobs: Vec::new(),
                 kill_switch_active: false,
                 kill_switch_reason: String::new(),
+                device_max_grade: 0,
             }),
         ));
         let status = child.0.wait()?;

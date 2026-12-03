@@ -57,10 +57,17 @@ pub struct CallerPrincipal {
     pub windows_sid: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalAccess {
+    ReadOnly,
+    StepUp,
+    Privileged,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthenticatedClientInfo {
     pub principal: CallerPrincipal,
-    pub privileged_local: bool,
+    pub local_access: LocalAccess,
 }
 
 pub struct ChildSlot {
@@ -83,6 +90,10 @@ pub struct DaemonData {
     pub discovery: DiscoveryReport,
     pub packs: Vec<PolicyPack>,
     pub grants: Vec<Grant>,
+    pub grant_signer: crate::grant_signer::LocalGrantSigner,
+    pub local_grant_owners: std::collections::HashMap<String, CallerPrincipal>,
+    pub approvers: Vec<grdr_wire::approval::EnrolledApprover>,
+    pub pending_approvals: Vec<crate::approval_ops::PendingApproval>,
     pub revoked_grant_ids: VecDeque<String>,
     pub forced_deny_rule_ids: BTreeSet<String>,
     pub prior_floor_rules: Vec<FloorRuleRecord>,

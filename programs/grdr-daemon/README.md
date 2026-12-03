@@ -40,6 +40,18 @@ A native sensor process can connect to the daemon's `sensor-ingest` Unix socket 
 
 The daemon verifies the process identity and full ancestry supplied by the operating system before completing channel setup, and refuses processes in an agent tree or with unverified ancestry. In the Protected profile, only system or administrator sensor processes may connect. In the User profile you can choose a local address with `--sensor-ingest-endpoint` or `GRDR_SENSOR_INGEST_ENDPOINT`.
 
+## Enrol a Windows Hello approver
+
+Run `grdr-approve --enrol-authenticator` as the device owner and save the public credential it prints as JSON. Verify that the credential came from the intended owner. Copy the device ID from the daemon status. From an elevated terminal, register the credential for the device's current profile:
+
+```powershell
+grdr-daemon --profile user --approval-device-id <device-id> --enrol-approver <file>
+```
+
+Use `--profile protected` for a Protected device. The daemon reads enrolment from the Windows machine registry at startup. Restart it to pick up the credential.
+
+Windows Hello supports G1 on Protected devices. On User devices, a verified Windows Hello approval still records as G0 because the daemon runs under the user's account. Rules that require a higher grade stay blocked until an eligible approval channel is available. The Windows daemon keeps its local grant key in Credential Manager and seals it to the daemon process. Local grants expire when that process exits. The daemon can also accept grants signed by a trusted Guardrails server.
+
 ## Limits
 
 - The `protected` profile refuses helper, server, and endpoint overrides.

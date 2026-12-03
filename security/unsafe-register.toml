@@ -319,6 +319,60 @@ owner = "endpoint"
 verification = ["cargo test -p grdr-os-service"]
 
 [[entry]]
+crate = "grdr-os-service"
+file = "crates/grdr-os-service/src/win_credentials.rs"
+symbol = "ProcessCredential::store"
+lines = "33-63"
+invariant = "DPAPI seals a writable 32-byte buffer before Credential Manager copies it under the terminated target name."
+owner = "endpoint"
+verification = ["cargo test -p grdr-daemon --locked"]
+
+[[entry]]
+crate = "grdr-os-service"
+file = "crates/grdr-os-service/src/win_credentials.rs"
+symbol = "ProcessCredential::load"
+lines = "65-94"
+invariant = "The Credential Manager allocation stays live through the bounded copy, and DPAPI unseals the copy in this process."
+owner = "endpoint"
+verification = ["cargo test -p grdr-daemon --locked"]
+
+[[entry]]
+crate = "grdr-os-service"
+file = "crates/grdr-os-service/src/win_credentials.rs"
+symbol = "ProcessCredential::drop"
+lines = "98-102"
+invariant = "Credential Manager receives the terminated target name held by the credential."
+owner = "endpoint"
+verification = ["cargo test -p grdr-daemon --locked"]
+
+[[entry]]
+crate = "grdr-os-service"
+file = "crates/grdr-os-service/src/win_credentials.rs"
+symbol = "CredentialBuffer::drop"
+lines = "106-110"
+invariant = "CredFree releases the non-null allocation returned by CredReadW exactly once."
+owner = "endpoint"
+verification = ["cargo test -p grdr-daemon --locked"]
+
+[[entry]]
+crate = "grdr-os-service"
+file = "crates/grdr-os-service/src/win_credentials.rs"
+symbol = "read_machine_binary"
+lines = "113-138"
+invariant = "The registry receives a terminated key name and the capacity of the live, bounded output buffer."
+owner = "endpoint"
+verification = ["cargo test -p grdr-daemon --locked"]
+
+[[entry]]
+crate = "grdr-os-service"
+file = "crates/grdr-os-service/src/win_credentials.rs"
+symbol = "write_machine_binary"
+lines = "140-173"
+invariant = "The opened machine registry handle stays live through the write and closes on either result."
+owner = "endpoint"
+verification = ["cargo test -p grdr-daemon --locked"]
+
+[[entry]]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/scm_probe.rs"
 symbol = "ScopedScHandle::drop"

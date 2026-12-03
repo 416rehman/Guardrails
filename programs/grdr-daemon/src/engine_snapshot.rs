@@ -199,7 +199,17 @@ pub(crate) fn initialize_engine_child(
     child: &mut SupervisedChild,
     state: &DaemonState,
 ) -> Result<(), String> {
-    let (data_dir, state_dir, signing_key, device_id, epoch, pack_blobs, trusted_keys, bundle) = {
+    let (
+        data_dir,
+        state_dir,
+        signing_key,
+        device_id,
+        epoch,
+        pack_blobs,
+        trusted_keys,
+        engine_keys,
+        bundle,
+    ) = {
         let guard = state
             .inner
             .lock()
@@ -217,11 +227,10 @@ pub(crate) fn initialize_engine_child(
             guard.epoch,
             pack_blobs,
             keys_without_kernel_object(&guard.trusted_keys),
+            engine_verification_keys(&guard),
             bundle,
         )
     };
-    let mut engine_keys = trusted_keys.clone();
-    engine_keys.push(signing_key.public_info_for(&KeyPurpose::DEVICE_SIGNED));
 
     let trust_payload = serde_json::to_vec(&TrustKeysSyncWire {
         trusted_keys: engine_keys.clone(),
@@ -279,13 +288,7 @@ pub(crate) fn sync_engine_trust_keys(state: &DaemonState) -> Result<(), String> 
             .inner
             .lock()
             .map_err(|_| "daemon state lock poisoned".to_string())?;
-        let mut keys = keys_without_kernel_object(&guard.trusted_keys);
-        keys.push(
-            guard
-                .signing_key
-                .public_info_for(&KeyPurpose::DEVICE_SIGNED),
-        );
-        keys
+        engine_verification_keys(&guard)
     };
     let payload = serde_json::to_vec(&TrustKeysSyncWire {
         trusted_keys: engine_keys,
@@ -514,4 +517,15 @@ fn parse_snapshot_wire_line(raw: &str) -> Result<(u64, u64, &str), String> {
         return Err("GRDR-DAEM-0001: empty engine.snapshot token".to_owned());
     }
     Ok((epoch, seq, token))
+}
+
+fn engine_verification_keys(guard: &crate::types::DaemonData) -> Vec<TrustedKeyInfo> {
+    let mut keys = keys_without_kernel_object(&guard.trusted_keys);
+    keys.push(
+        guard
+            .signing_key
+            .public_info_for(&KeyPurpose::DEVICE_SIGNED),
+    );
+    keys.extend(guard.grant_signer.verifier().cloned());
+    keys
 }

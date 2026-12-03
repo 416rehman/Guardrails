@@ -94,6 +94,10 @@ use request::build_cedar_request;
 use crate::analyze::{classify_target, normalize_attempt_target};
 use crate::session::SessionRuleState;
 
+// Policy-only callers evaluate rules independently of a particular endpoint's approval channels.
+const POLICY_ONLY_APPROVAL: (InstallProfile, ApprovalGrade) =
+    (InstallProfile::User, ApprovalGrade::G3);
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PolicyError {
     #[error("GRDR-POL-0001: Cedar schema unavailable: {detail}")]
@@ -155,7 +159,16 @@ pub fn evaluate(
     kill_switch: &KillSwitchState,
     now: Timestamp,
 ) -> DecisionReceipt {
-    evaluate_internal(attempt, packs, grants, kill_switch, None, now).0
+    evaluate_internal(
+        attempt,
+        packs,
+        grants,
+        kill_switch,
+        None,
+        POLICY_ONLY_APPROVAL,
+        now,
+    )
+    .0
 }
 
 pub fn evaluate_mut(
@@ -165,7 +178,15 @@ pub fn evaluate_mut(
     kill_switch: &KillSwitchState,
     now: Timestamp,
 ) -> DecisionReceipt {
-    let (receipt, consumed_ids) = evaluate_internal(attempt, packs, grants, kill_switch, None, now);
+    let (receipt, consumed_ids) = evaluate_internal(
+        attempt,
+        packs,
+        grants,
+        kill_switch,
+        None,
+        POLICY_ONLY_APPROVAL,
+        now,
+    );
     consume_matched_grants(&receipt, &consumed_ids, grants);
     receipt
 }
@@ -207,6 +228,7 @@ pub fn evaluate_with_session(
         grants,
         kill_switch,
         Some(session_state),
+        POLICY_ONLY_APPROVAL,
         now,
     );
     consume_matched_grants(&receipt, &consumed_ids, grants);
@@ -243,6 +265,7 @@ fn evaluate_internal(
     grants: &[Grant],
     kill_switch: &KillSwitchState,
     session_state: Option<&SessionRuleState>,
+    (host_profile, device_max_grade): (InstallProfile, ApprovalGrade),
     now: Timestamp,
 ) -> (DecisionReceipt, Vec<String>) {
     let bundle = match compile_packs(
@@ -291,8 +314,8 @@ fn evaluate_internal(
     };
 
     let cfg = VerdictEvalConfig {
-        host_profile: InstallProfile::User,
-        device_max_grade: ApprovalGrade::G3,
+        host_profile,
+        device_max_grade,
         timelock_enabled: false,
         observer: BoundaryObserver::None,
         caps: default_control_point_caps(attempt.control_point, None),

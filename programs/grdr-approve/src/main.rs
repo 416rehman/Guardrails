@@ -295,15 +295,14 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
             UiModeArg::JsonPreview => SurfaceMode::Auto,
         },
     };
-    let daemon_device_id = matched_receipt
-        .as_ref()
-        .or_else(|| context.as_ref().and_then(|ctx| ctx.receipts.last()))
-        .map(|r| r.device_id.as_str());
+    let daemon_device_id = context.as_ref().map(|ctx| ctx.device_id.as_str());
     let env = DecisionEnv {
         profile,
-        data_dir: &data_dir,
         local_endpoint: cli.local_endpoint.as_deref(),
         daemon_device_id,
+        daemon_receipt_digest: matched_receipt
+            .as_ref()
+            .map(|receipt| receipt.receipt_digest.as_str()),
     };
     execute_approval_decision(&env, &surface, &prompt, action_class)
 }
