@@ -341,3 +341,58 @@ purpose = "SIMD Adler-32 implementation enabled by miniz_oxide"
 maintainers = ["mcountryman"]
 unsafe = "six source files declare unsafe items or blocks across architecture configurations, as counted from the archive"
 registry_check = "archive SHA-256 matches the registered checksum, version is unyanked"
+
+[[admission]]
+issue = 389
+crates = ["sigstore-verify"]
+consumers = [{ crate = "grdr", kind = "normal", issue = 154 }]
+resolver = "cargo 1.99.1, resolver 3, default-features = false, features = [\"aws-lc-rs\"]"
+checked = [
+  "cargo-deny 0.21.0 check licenses bans sources with security/deny.toml: exit 0",
+  "cargo-deny 0.21.0 check advisories with security/deny.toml: exit 0 on the lockfile with curve25519-dalek 5.1.0 (main d0c34f3)",
+]
+# Offline verification of real Sigstore bundles for `grdr verify-artefact` (design/24 24-30(c)): the
+# Fulcio certificate chain, signed certificate timestamp, Rekor inclusion proof, checkpoint and
+# promise, and RFC 3161 timestamps. The crate set comes from the sigstore/sigstore-rust workspace.
+# The `sigstore` crate was tried first and refused: its `verify` feature pulls `openidconnect`, whose
+# `rsa` 0.9 carries RUSTSEC-2023-0071 with no fixed release.
+# Build-time code: the proc macros of der_derive, tls_codec_derive and zeroize_derive. No row was
+# audited line by line.
+proc_macros = ["der_derive", "tls_codec_derive", "zeroize_derive"]
+closure = [
+  { name = "base64ct", version = "1.8.3", licence = "Apache-2.0 OR MIT", checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06" },
+  { name = "cms", version = "0.2.3", licence = "Apache-2.0 OR MIT", checksum = "7b77c319abfd5219629c45c34c89ba945ed3c5e49fcde9d16b6c3885f118a730" },
+  { name = "const-oid", version = "0.9.6", licence = "Apache-2.0 OR MIT", checksum = "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8" },
+  { name = "der", version = "0.7.10", licence = "Apache-2.0 OR MIT", checksum = "e7c1832837b905bbfb5101e07cc24c8deddf52f93225eee6ead5f4d63d53ddcb" },
+  { name = "der_derive", version = "0.7.3", licence = "Apache-2.0 OR MIT", checksum = "8034092389675178f570469e6c3b0465d3d30b4505c294a6550db47f3c17ad18" },
+  { name = "flagset", version = "0.4.7", licence = "Apache-2.0", checksum = "b7ac824320a75a52197e8f2d787f6a38b6718bb6897a35142d749af3c0e8f4fe" },
+  { name = "pem", version = "4.0.0", licence = "MIT", checksum = "d354a98a3d1251555de99e8fdd8afda05573c31b82f59063a7b0a29b5527f120" },
+  { name = "pem-rfc7468", version = "0.7.0", licence = "Apache-2.0 OR MIT", checksum = "88b39c9bfcfc231068454382784bb460aae594343fb030d46e9f50a645418412" },
+  { name = "ryu-js", version = "1.0.4", licence = "Apache-2.0 OR BSL-1.0", checksum = "1f232fd0249f55adbe7f15bee58bbbd3d40708000b84e6482066d2ba599e08a9" },
+  { name = "serde_json_canonicalizer", version = "0.4.1", licence = "MIT", checksum = "87f7bb64f8c7e9f783fdfe883b5fe93a90bee1597c63705baa91842c5f698620" },
+  { name = "sigstore-bundle", version = "0.17.0", licence = "Apache-2.0", checksum = "2ecfbb7645777e68567ddfc81a07d57071c36246ff57cd52613224e34ed82e65" },
+  { name = "sigstore-crypto", version = "0.17.0", licence = "Apache-2.0", checksum = "3b3876f3dcd98b7ce983e017e3c2dea6392fefdc2f076d61df4a045e38f53054" },
+  { name = "sigstore-merkle", version = "0.17.0", licence = "Apache-2.0", checksum = "966b4f6e66a447826e8afef42fccd645032aee1a152c4751f2651335221d091d" },
+  { name = "sigstore-rekor", version = "0.17.0", licence = "Apache-2.0", checksum = "662380aad93d9e4b1571c4ea263ad9d50e9509ff342a10d1672dd560af32ee6d" },
+  { name = "sigstore-trust-root", version = "0.17.0", licence = "Apache-2.0", checksum = "2be7d164a8d5137fce8915e76d2b5d67d1db0e2308ad4555f0a9921bc5479b67" },
+  { name = "sigstore-tsa", version = "0.17.0", licence = "Apache-2.0", checksum = "071266fa194f8ebc5fecbfac40fd6bed4373f8af229b55bf79253f1789869544" },
+  { name = "sigstore-types", version = "0.17.0", licence = "Apache-2.0", checksum = "4b7f9226a4d3c1c187ccdc874536a0e581e009427837659519148f57869bb9be" },
+  { name = "sigstore-verify", version = "0.17.0", licence = "Apache-2.0", checksum = "62796f3096793c477dc44d468c1ba8b226b98be6877a3063317e0741d3c0f475" },
+  { name = "spki", version = "0.7.3", licence = "Apache-2.0 OR MIT", checksum = "d91ed6c858b01f942cd56b37a94b3e0a1798290327d1236e4d9cf4eaca44d29d" },
+  { name = "tls_codec", version = "0.4.2", licence = "Apache-2.0 OR MIT", checksum = "0de2e01245e2bb89d6f05801c564fa27624dbd7b1846859876c7dad82e90bf6b" },
+  { name = "tls_codec_derive", version = "0.4.2", licence = "Apache-2.0 OR MIT", checksum = "2d2e76690929402faae40aebdda620a2c0e25dd6d3b9afe48867dfd95991f4bd" },
+  { name = "untrusted", version = "0.7.1", licence = "ISC", checksum = "a156c684c91ea7d62626509bce3cb4e1d9ed5c4d978f7b4352658f96a4c26b4a" },
+  { name = "x509-cert", version = "0.2.5", licence = "Apache-2.0 OR MIT", checksum = "1301e935010a701ae5f8655edc0ad17c44bad3ac5ce8c39185f75453b720ae94" },
+  { name = "zeroize_derive", version = "1.5.0", licence = "Apache-2.0 OR MIT", checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328" },
+]
+
+[[admission.justification]]
+crate = "sigstore-verify"
+purpose = "verifies Sigstore bundles offline against a pinned trusted_root.json for grdr verify-artefact"
+why_not_std = "std has no X.509, ECDSA, RFC 6962 or RFC 3161 support, and hand-written certificate parsing is refused (issue 389)"
+maintainers = ["github:sigstore/sigstore-rust"]
+unsafe = "not audited"
+build_script = "none known; not audited"
+proc_macro = "none in the crate itself; der_derive, tls_codec_derive and zeroize_derive in its closure"
+licence = "Apache-2.0"
+registry_check = "present in the crates.io index at the recorded checksum, not yanked"

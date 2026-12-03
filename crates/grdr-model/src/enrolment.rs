@@ -54,8 +54,12 @@ pub enum DeviceLifecycleState {
         backfill_audit: bool,
         history_preserved_entries: usize,
         joined_at: Timestamp,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_root_fingerprint: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deployment_root_fingerprint: Option<String>,
         #[serde(flatten)]
-        fleet_trust: FleetTrust,
+        fleet_trust: Box<FleetTrust>,
     },
 }
 
@@ -155,7 +159,9 @@ mod tests {
             backfill_audit: false,
             history_preserved_entries: 0,
             joined_at: Timestamp::UNIX_EPOCH,
-            fleet_trust,
+            project_root_fingerprint: None,
+            deployment_root_fingerprint: None,
+            fleet_trust: Box::new(fleet_trust),
         }
     }
 

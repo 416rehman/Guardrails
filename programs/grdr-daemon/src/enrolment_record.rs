@@ -104,7 +104,7 @@ fn read_record(state_dir: &Path) -> Result<Option<EnrolledLink>, String> {
             ..
         } => Some(EnrolledLink {
             server_url,
-            trust: fleet_trust,
+            trust: *fleet_trust,
         }),
     })
 }
@@ -197,7 +197,9 @@ pub(crate) mod fixtures {
             backfill_audit: false,
             history_preserved_entries: 0,
             joined_at: Timestamp::UNIX_EPOCH,
-            fleet_trust,
+            project_root_fingerprint: None,
+            deployment_root_fingerprint: None,
+            fleet_trust: Box::new(fleet_trust),
         }
     }
 

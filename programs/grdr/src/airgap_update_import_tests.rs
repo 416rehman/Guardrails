@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+//! `update import` takes a bundle, an export or a directory, and a halting metadata export
+//! stops the release it names.
+
+use std::fs;
+
+use grdr_update::{ReleasePublishStatus, SignedRolloutPlan};
+use jiff::Timestamp;
+
+use super::*;
+use crate::airgap::airgap_import::run_server_airgap_import;
+use crate::airgap::airgap_mirror::{MirrorExportArgs, MirrorKindCli, run_mirror_export};
+use crate::airgap::airgap_s31_authority::{build_with_authority, create_authority};
+use crate::airgap::airgap_s31_mirror::{SignedOrigin, signed_origin_with};
+use crate::airgap_bundle::AirgapFullBuildRequest;
+
+fn bundle_request<'a>(packs: &'a Path, out: &'a Path) -> AirgapFullBuildRequest<'a> {
+    crate::airgap::airgap_s31_extended::empty_s31_req(packs, out, "test-airgap", "1.0.0")
+}
+
+fn options(work: &Path, name: &str, mirror: Option<PathBuf>) -> ImportOptions {
+    ImportOptions {
+        root: None,
+        expected_fingerprint: None,
+        state_dir: work.join(format!("{name}-state")),
+        blob_store_dir: work.join(format!("{name}-blobs")),
+        mirror_dir: mirror,
+        org_id: "site".into(),
+        registry_out: None,
+        installed_base_sha256: None,
+        print_root: false,
+        accept_terms: None,
+        operator_id: "op".into(),
+        yanks_file: None,
+        deployment_root: None,
+        deployment_key_dir: None,
+        deployment_keys: Vec::new(),
+        valid_hours: None,
+        resume_session: None,
+        pause_after_blobs: None,
+        json: false,
+    }
+}
+
+fn halting_plan(origin: &SignedOrigin, release: &str) {
+    let plan = SignedRolloutPlan {
+        release_id: release.into(),
+        generation: 2,
+        open_at: Timestamp::now(),
+        ramp_window_secs: 60,
+        rate_scale_bps: 10_000,
+        self_hosted_min_delay_hours: 0,
+        self_hosted_jitter_hours: 0,
+        active_ring_index: 0,
+        rings: Vec::new(),
+        publish_status: ReleasePublishStatus::Halted,
+        halted_reason: Some("regression".into()),
+        yanked: None,
+    };
+    origin.publish(2, Some(&plan)).unwrap();
+}
+
+fn export(mirror: &Path, out: &Path, kind: MirrorKindCli) {
+    run_mirror_export(&MirrorExportArgs {
+        mirror_dir: mirror.to_path_buf(),
+        out: out.to_path_buf(),
+        kind,
+        base: None,
+        split_bytes: None,
+        json: false,
+    })
+    .unwrap();
+}
+
+#[test]
+fn sources_are_classified_and_a_halting_metadata_export_refuses_the_halted_release() {
+    let work = std::env::temp_dir().join(format!(
+        "grdr-update-import-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let packs = work.join("packs");
+    crate::airgap::airgap_s31_extended::write_s31_packs(&packs).unwrap();
+    let authority = create_authority(&work.join("authority"), "upd-1").unwrap();
+    let bundle_dir = work.join("bundle");
+    fs::create_dir_all(&bundle_dir).unwrap();
+    let tar = bundle_dir.join("grdr-airgap.tar");
+    let summary = build_with_authority(&bundle_request(&packs, &tar), &authority).unwrap();
+
+    assert_eq!(
+        classify_source(&tar).unwrap(),
+        ImportSource::Bundle(tar.clone())
+    );
+    assert_eq!(
+        classify_source(&bundle_dir).unwrap(),
+        ImportSource::Bundle(tar.clone())
+    );
+    assert!(classify_source(&work.join("packs")).is_err());
+
+    let ceremony_root: grdr_update::SignedMetadata<grdr_update::RootMetadata> =
+        serde_json::from_slice(&fs::read(&authority.root_path).unwrap()).unwrap();
+    let ops_key =
+        crate::airgap::airgap_bundle_tuf::load_existing_private_keypair(&authority.ops_key)
+            .unwrap();
+    let expires = ceremony_root.signed.expires;
+    let origin =
+        signed_origin_with(&work.join("site"), 2, ceremony_root, ops_key, expires).unwrap();
+    assert_eq!(
+        classify_source(&origin.origin).unwrap(),
+        ImportSource::Mirror(origin.origin.clone())
+    );
+    let sync = |from: &Path, mirror: &Path| {
+        run_mirror_sync(&MirrorSyncArgs {
+            from: from.display().to_string(),
+            http_timeout_secs: None,
+            mirror_dir: mirror.to_path_buf(),
+            root: Some(origin.root_path.clone()),
+            expected_root_fingerprint: Some(origin.root_fingerprint.clone()),
+            deployment_root: None,
+            freshness: None,
+            platforms: Vec::new(),
+            all: true,
+            network_mode: crate::egress::NetworkMode::Standard,
+            allow: Vec::new(),
+            json: false,
+        })
+        .unwrap()
+    };
+    sync(&origin.origin, &origin.mirror);
+    let content = work.join("content.tar");
+    export(&origin.mirror, &content, MirrorKindCli::Content);
+    assert_eq!(
+        classify_source(&content).unwrap(),
+        ImportSource::Mirror(content.clone())
+    );
+
+    let site_mirror = work.join("site-mirror");
+    let mut mirror_options = options(&work, "mirror", Some(site_mirror.clone()));
+    mirror_options.root = Some(origin.root_path.clone());
+    mirror_options.expected_fingerprint = Some(origin.root_fingerprint.clone());
+    run_update_import(UpdateImportArgs {
+        source: content,
+        options: mirror_options,
+    })
+    .unwrap();
+    assert!(site_mirror.join("tuf/timestamp.json").is_file());
+
+    let bundle_options = |name: &str| {
+        let mut o = options(&work, name, Some(site_mirror.clone()));
+        o.root = Some(authority.root_path.clone());
+        o.expected_fingerprint = Some(authority.fingerprint.clone());
+        o.accept_terms = Some(summary.manifest_sha256.clone());
+        o
+    };
+    run_server_airgap_import(&ServerAirgapImportArgs {
+        bundle: tar.clone(),
+        options: bundle_options("before-halt"),
+    })
+    .expect("a release nothing halts imports");
+
+    halting_plan(&origin, "test-airgap@1.0.0");
+    sync(&origin.origin, &origin.mirror);
+    let metadata = work.join("metadata.tar");
+    export(&origin.mirror, &metadata, MirrorKindCli::Metadata);
+    let mut halt_options = options(&work, "halt", Some(site_mirror.clone()));
+    halt_options.root = Some(origin.root_path.clone());
+    halt_options.expected_fingerprint = Some(origin.root_fingerprint.clone());
+    run_update_import(UpdateImportArgs {
+        source: metadata,
+        options: halt_options,
+    })
+    .unwrap();
+
+    let refused = run_server_airgap_import(&ServerAirgapImportArgs {
+        bundle: tar,
+        options: bundle_options("after-halt"),
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(refused.contains("test-airgap@1.0.0"), "{refused}");
+    let _ = fs::remove_dir_all(&work);
+}

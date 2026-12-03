@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_airgap::validate_airgap;
 use crate::limits_checkin::validate_checkin;
 use crate::limits_egress::validate_egress;
 use crate::limits_parse::validate_broker;
 use crate::limits_types::{
     LIMITS_SCHEMA_V1ALPHA1, LimitsConfig, LimitsError, PackLimits, ServerLimits, UplinkLimits,
 };
+use crate::limits_updater::validate_updater;
 use crate::limits_validate_endpoint::validate_endpoint;
 use crate::limits_validate_outbox::{validate_outbox, validate_retry};
 
@@ -22,6 +24,8 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     validate_retry(&cfg.retry)?;
     validate_server(&cfg.server)?;
     validate_broker(&cfg.broker)?;
+    validate_airgap(&cfg.airgap)?;
+    validate_updater(&cfg.updater)?;
     validate_egress(&cfg.egress)?;
     crate::limits_cli::validate_cli(&cfg.cli)?;
     Ok(())

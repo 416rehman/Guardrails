@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use clap::Subcommand;
 
+use crate::airgap::airgap_site_cmd::{SiteServerCommand, handle_site_server_command};
 use crate::egress::{EgressComponent, EgressEvalOptions, NetworkMode, run_egress_command};
 use crate::server_migrate::{MigrateHaOptions, run_migrate_command};
 use crate::server_preflight::{
@@ -100,6 +101,8 @@ pub enum ServerCommand {
         #[arg(long, default_value_t = false)]
         json: bool,
     },
+    #[command(flatten)]
+    Site(SiteServerCommand),
 }
 
 pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
@@ -197,6 +200,7 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
             };
             run_migrate_command(&opts, json)
         }
+        ServerCommand::Site(site) => handle_site_server_command(site),
     }
 }
 

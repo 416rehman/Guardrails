@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_airgap::parse_airgap;
 use crate::limits_egress::parse_egress;
 pub use crate::limits_egress::{EgressDeliveryLimits, EgressLimits};
 use crate::limits_parse::{
@@ -10,6 +11,7 @@ use crate::limits_parse::{
 pub use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
 use crate::limits_proxy_mitm::parse_proxy_mitm;
 pub use crate::limits_types::*;
+use crate::limits_updater::parse_updater;
 pub use crate::limits_validate::validate_limits;
 
 pub const EMBEDDED_LIMITS_TOML: &str = include_str!("../../../contracts/limits.toml");
@@ -29,6 +31,8 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
         retry: parse_retry(&sections)?,
         server: parse_server(&sections)?,
         broker: parse_broker(&sections)?,
+        airgap: parse_airgap(&sections)?,
+        updater: parse_updater(&sections)?,
         egress: parse_egress(&sections)?,
         cli: crate::limits_cli::parse_cli(&sections)?,
     };
