@@ -17,6 +17,7 @@ pub mod tcp_peer;
 mod unix_adopt;
 pub mod unix_path;
 pub mod unix_peer;
+mod unix_peer_hold;
 #[cfg(windows)]
 mod win_acl;
 #[cfg(windows)]

@@ -25,6 +25,8 @@ grdr-wire = { workspace = true }
 cargo test -p grdr-wire --locked
 ```
 
+External sensors use `endpoint::resolve_endpoint` with `messages::EndpointServiceKind::SensorIngest`. Use that service in the `HelloFrame`, then exchange the same decision frames as the `Decide` service. The daemon returns the signed Receipt's ID in the Verdict frame.
+
 ## Related
 
 - [`grdr-ipc-os`](../grdr-ipc-os/): the sockets and named pipes these frames travel over.

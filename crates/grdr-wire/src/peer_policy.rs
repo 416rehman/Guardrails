@@ -4,12 +4,60 @@
 
 //! Pure OS-peer claim evaluation policies (`ADR-0051`, `docs/design/11`).
 
+use crate::limits::embedded_limits;
 use crate::peer_auth::{
     ClientIdentityPolicy, Evidence, OsPeerClaims, Profile, Refusal, ScmServiceState,
     ServerIdentityPolicy, VerifiedPeer, WindowsPeerClaims,
 };
 
 const MAX_UNIX_UID_SENTINEL: u32 = u32::MAX;
+const MIN_CLIENT_NONCE_LEN: usize = 16;
+const MAX_CLIENT_NONCE_LEN: usize = 64;
+pub(crate) const SERVER_NONCE_ENTROPY_LEN: usize = 16;
+const MAX_SERVER_NONCE_LEN: usize = MAX_CLIENT_NONCE_LEN + SERVER_NONCE_ENTROPY_LEN;
+
+pub(crate) const fn profile_wire_id(profile: Profile) -> i32 {
+    match profile {
+        Profile::Protected => 1,
+        Profile::User => 2,
+        Profile::Inherited => 3,
+    }
+}
+
+pub(crate) fn validate_max_frame_limit(requested: usize) -> Result<usize, Refusal> {
+    let embedded = embedded_limits().map_err(|err| {
+        Refusal::ProtocolRejected(Evidence::FrameError {
+            detail: err.to_string(),
+        })
+    })?;
+    if requested == 0 || requested > embedded.max_frame_bytes {
+        return Err(Refusal::ProtocolRejected(Evidence::FrameError {
+            detail: "max_frame_bytes outside configured embedded bounds".to_string(),
+        }));
+    }
+    Ok(requested)
+}
+
+pub(crate) fn validate_client_nonce(nonce: &[u8]) -> Result<(), Refusal> {
+    if !(MIN_CLIENT_NONCE_LEN..=MAX_CLIENT_NONCE_LEN).contains(&nonce.len()) {
+        return Err(Refusal::ProtocolRejected(Evidence::FrameError {
+            detail: "HelloFrame client_nonce must be 16..=64 bytes".to_string(),
+        }));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_server_nonce(sent_nonce: &[u8], server_nonce: &[u8]) -> Result<(), Refusal> {
+    if !server_nonce.starts_with(sent_nonce)
+        || server_nonce.len() < sent_nonce.len().saturating_add(SERVER_NONCE_ENTROPY_LEN)
+        || server_nonce.len() > MAX_SERVER_NONCE_LEN
+    {
+        return Err(Refusal::ProtocolRejected(Evidence::FrameError {
+            detail: "server ReadyFrame server_nonce challenge failed".to_string(),
+        }));
+    }
+    Ok(())
+}
 
 pub fn verify_client_peer(
     claims: &OsPeerClaims,

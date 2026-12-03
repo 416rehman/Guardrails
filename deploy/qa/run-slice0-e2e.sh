@@ -18,6 +18,7 @@ FLOOR_BIN="${DAEMON_STATE_DIR}/floor.bin"
 FLOOR_PUB="${DAEMON_STATE_DIR}/floor.pub"
 DECIDE_SOCK="${GRDR_DECIDE_ENDPOINT:-${RUN_DIR}/decide.sock}"
 LOCAL_SOCK="${GRDR_LOCAL_ENDPOINT:-${RUN_DIR}/local.sock}"
+INGEST_SOCK="${GRDR_SENSOR_INGEST_ENDPOINT:-${RUN_DIR}/sensor-ingest.sock}"
 MISSING_SOCK="${RUN_DIR}/missing-decide.sock"
 DAEMON_LOG="$HOME/grdr-daemon.log"
 DAEMON_PID=""
@@ -160,6 +161,7 @@ DAEMON_ARGS=(
   --state-dir "$DAEMON_STATE_DIR"
   --decide-endpoint "$DECIDE_SOCK"
   --local-endpoint "$LOCAL_SOCK"
+  --sensor-ingest-endpoint "$INGEST_SOCK"
 )
 if [ -x /usr/libexec/grdr/grdr-engine ]; then
   DAEMON_ARGS+=(--engine-bin /usr/libexec/grdr/grdr-engine)
@@ -171,12 +173,12 @@ grdr-daemon "${DAEMON_ARGS[@]}" >"$DAEMON_LOG" 2>&1 &
 DAEMON_PID="$!"
 
 for _ in $(seq 1 40); do
-  if [ -S "$DECIDE_SOCK" ] && [ -S "$LOCAL_SOCK" ] && [ -f "$FLOOR_BIN" ] && [ -f "$FLOOR_PUB" ]; then
+  if [ -S "$DECIDE_SOCK" ] && [ -S "$LOCAL_SOCK" ] && [ -S "$INGEST_SOCK" ] && [ -f "$FLOOR_BIN" ] && [ -f "$FLOOR_PUB" ]; then
     break
   fi
   sleep 0.25
 done
-if [ ! -S "$DECIDE_SOCK" ] || [ ! -S "$LOCAL_SOCK" ] || [ ! -f "$FLOOR_BIN" ] || [ ! -f "$FLOOR_PUB" ]; then
+if [ ! -S "$DECIDE_SOCK" ] || [ ! -S "$LOCAL_SOCK" ] || [ ! -S "$INGEST_SOCK" ] || [ ! -f "$FLOOR_BIN" ] || [ ! -f "$FLOOR_PUB" ]; then
   cat "$DAEMON_LOG" >&2 || true
   echo "ERROR: grdr-daemon IPC sockets or signed floor cache did not initialize" >&2
   exit 1
