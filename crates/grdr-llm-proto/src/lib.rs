@@ -9,6 +9,7 @@ pub mod bedrock_stream;
 pub mod compression;
 pub mod decoy_registry;
 pub mod decoy_scan;
+pub mod egress_controls;
 pub mod error;
 mod inflate;
 pub mod jws;
