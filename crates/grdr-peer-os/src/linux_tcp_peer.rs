@@ -144,9 +144,11 @@ fn parse_linux_proc_addr_port(raw: &str, is_v6: bool) -> Option<SocketAddr> {
     }
     let hex: &[u8; 32] = ip_hex.as_bytes().try_into().ok()?;
     let mut octets = [0_u8; 16];
-    for (destination, word) in octets.chunks_exact_mut(4).zip(hex.chunks_exact(8)) {
+    let (destinations, _) = octets.as_chunks_mut::<4>();
+    let (words, _) = hex.as_chunks::<8>();
+    for (destination, word) in destinations.iter_mut().zip(words) {
         let word = u32::from_str_radix(std::str::from_utf8(word).ok()?, 16).ok()?;
-        destination.copy_from_slice(&word.to_ne_bytes());
+        *destination = word.to_ne_bytes();
     }
     Some(SocketAddr::new(IpAddr::V6(Ipv6Addr::from(octets)), port))
 }
