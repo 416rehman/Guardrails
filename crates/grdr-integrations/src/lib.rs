@@ -106,8 +106,12 @@ pub use wasm_runtime::{
 };
 pub use yaml_manifest::parse_integration_yaml_manifest;
 
+pub const CODE_WEBHOOK_SIGNING: &str = "GRDR-INTEG-0001";
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IntegrationError {
+    #[error("{code}: invalid Signed webhook signing configuration: {0}", code = CODE_WEBHOOK_SIGNING)]
+    WebhookSigning(&'static str),
     #[error("GRDR-INT-0001: manifest validation failed: {0}")]
     InvalidManifest(String),
     #[error("GRDR-INT-0002: forbidden action scope `{0}` rejected by SR-33")]

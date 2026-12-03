@@ -466,13 +466,13 @@ impl WebhookStore {
             "test": true,
         }))
         .map_err(|e| corrupt(&format!("Webhook test payload is not serialisable: {e}")))?;
-        let signature = sign_webhook_header(&ep, &msg_id, ts_unix, &body);
+        let headers = sign_webhook_header(&ep, &msg_id, ts_unix, &body)?;
         Ok((
             ep.url,
             SignedWebhookHeaders {
-                webhook_id: msg_id,
-                webhook_timestamp: ts_unix,
-                webhook_signature: signature,
+                webhook_id: headers.webhook_id,
+                webhook_timestamp: headers.webhook_timestamp,
+                webhook_signature: headers.webhook_signature,
                 body,
             },
         ))
