@@ -312,51 +312,37 @@ pub(crate) fn read_macos_peer_observation(pid: u32) -> Result<crate::PeerObserva
         .filter(|&p| p > 0)
         .ok_or_else(|| PeerError::Unverifiable(format!("invalid macOS pid {pid}")))?;
 
-    // SAFETY: `proc_bsdinfo` is a C POD struct valid under zero-initialization before `proc_pidinfo`.
-    let mut bsd: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-    let bsd_sz = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).unwrap_or(0);
-    // SAFETY: `bsd` is stack storage sized to `proc_bsdinfo` for `PROC_PIDTBSDINFO`.
-    let got = unsafe {
-        libc::proc_pidinfo(
-            pid_i32,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            (&raw mut bsd).cast::<libc::c_void>(),
-            bsd_sz,
-        )
+    let bsd = match read_macos_bsd_info(pid_i32) {
+        Ok(bsd) => bsd,
+        Err(os_err) => {
+            if pid == 1 && os_err.raw_os_error() == Some(libc::EPERM) {
+                return Ok(PeerObservation {
+                    credentials: PeerCredentials::MacOs(MacOsAuditToken {
+                        uid: 0,
+                        gid: 0,
+                        pid: 1,
+                        pidversion: 0,
+                        audit_session_id: 0,
+                    }),
+                    hold: ProcessHold::Unheld,
+                    parent_pid: 0,
+                    started_at_ticks: 1,
+                    exe: Some(ExeIdentity {
+                        exe_path: None,
+                        signer_team_id: None,
+                        signing_id: None,
+                    }),
+                });
+            }
+            if os_err.raw_os_error() == Some(libc::ESRCH) {
+                return Err(PeerError::ProcessExited(pid));
+            }
+            return Err(PeerError::Unverifiable(format!(
+                "proc_pidinfo(PROC_PIDTBSDINFO, {pid}) failed: {os_err}"
+            )));
+        }
     };
-    if got != bsd_sz {
-        let os_err = std::io::Error::last_os_error();
-        if pid == 1 && os_err.raw_os_error() == Some(libc::EPERM) {
-            return Ok(PeerObservation {
-                credentials: PeerCredentials::MacOs(MacOsAuditToken {
-                    uid: 0,
-                    gid: 0,
-                    pid: 1,
-                    pidversion: 0,
-                    audit_session_id: 0,
-                }),
-                hold: ProcessHold::Unheld,
-                parent_pid: 0,
-                started_at_ticks: 1,
-                exe: Some(ExeIdentity {
-                    exe_path: None,
-                    signer_team_id: None,
-                    signing_id: None,
-                }),
-            });
-        }
-        if os_err.raw_os_error() == Some(libc::ESRCH) {
-            return Err(PeerError::ProcessExited(pid));
-        }
-        return Err(PeerError::Unverifiable(format!(
-            "proc_pidinfo(PROC_PIDTBSDINFO, {pid}) failed: {os_err}"
-        )));
-    }
-    let started_us = bsd
-        .pbi_start_tvsec
-        .saturating_mul(1_000_000)
-        .saturating_add(bsd.pbi_start_tvusec);
+    let started_us = macos_process_started_us(&bsd);
     if started_us == 0 {
         return Err(PeerError::Unverifiable(format!(
             "missing start timestamp for macOS pid {pid}"
@@ -380,6 +366,39 @@ pub(crate) fn read_macos_peer_observation(pid: u32) -> Result<crate::PeerObserva
             signing_id: None,
         }),
     })
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn macos_process_started_us(bsd: &libc::proc_bsdinfo) -> u64 {
+    bsd.pbi_start_tvsec
+        .saturating_mul(1_000_000)
+        .saturating_add(bsd.pbi_start_tvusec)
+}
+
+#[cfg(target_os = "macos")]
+#[allow(
+    unsafe_code,
+    reason = "Queries Darwin process owner and start time via libproc"
+)]
+pub(crate) fn read_macos_bsd_info(pid: i32) -> std::io::Result<libc::proc_bsdinfo> {
+    let mut bsd = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = std::ffi::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>())
+        .map_err(std::io::Error::other)?;
+    // SAFETY: bsd is writable, aligned storage of size bytes for PROC_PIDTBSDINFO.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            bsd.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if written != size {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: libproc returned the full proc_bsdinfo value, which contains only integers.
+    Ok(unsafe { bsd.assume_init() })
 }
 
 #[cfg(target_os = "macos")]

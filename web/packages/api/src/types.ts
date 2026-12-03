@@ -31,7 +31,7 @@ export type SpanKind =
   | "os_effect"
   | "subagent_spawn"
   | "compaction";
-export type ProvenanceSource = "claimed" | "observed" | "mediated" | "reconciled";
+export type ProvenanceSource = "unverified" | "claimed" | "observed" | "mediated" | "reconciled";
 
 export type ActionClass =
   | "exec"

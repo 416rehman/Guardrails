@@ -211,6 +211,15 @@ export async function buildAll() {
   });
 
   const targets = ["chrome", "edge", "firefox"];
+  const tokensBundle = resolve(DIST_ROOT, "tokens");
+  await esbuild.build({
+    entryPoints: [tokensCss],
+    outdir: tokensBundle,
+    bundle: true,
+    assetNames: "assets/fonts/[name]-[hash]",
+    loader: { ".woff": "file", ".woff2": "file" },
+  });
+
   for (const target of targets) {
     const outDir = resolve(DIST_ROOT, target);
     mkdirSync(resolve(outDir, "background"), { recursive: true });
@@ -272,7 +281,7 @@ export async function buildAll() {
     copyFileSync(resolve(EXT_ROOT, "ui/popup.html"), resolve(outDir, "ui/popup.html"));
     copyFileSync(resolve(EXT_ROOT, "ui/options.html"), resolve(outDir, "ui/options.html"));
     copyFileSync(resolve(EXT_ROOT, "ui/ui-common.css"), resolve(outDir, "ui/ui-common.css"));
-    copyFileSync(tokensCss, resolve(outDir, "ui/tokens.css"));
+    cpSync(tokensBundle, resolve(outDir, "ui"), { recursive: true });
     copyFileSync(markPng, resolve(outDir, "ui/assets/guardrails-mark.png"));
     copyFileSync(
       resolve(EXT_ROOT, "manifests/managed_schema.json"),

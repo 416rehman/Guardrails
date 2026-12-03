@@ -25,7 +25,7 @@ use grdr_wire::messages::{
 };
 use jiff::Timestamp;
 
-use crate::dir_guard::{p8_redact_target, scrub_p8_text, session_recorder_key};
+use crate::dir_guard::{scrub_p8_text, session_recorder_key};
 use crate::grant_ops::verify_matching_active_grant;
 use crate::state::{CallerPrincipal, DaemonData, DaemonLifecycle};
 
@@ -218,7 +218,7 @@ pub(crate) fn build_signed_receipt(
         WireVerdict::Ask => Verdict::StepUp,
         WireVerdict::Block | WireVerdict::Unspecified => Verdict::Deny,
     };
-    let redacted_target = p8_redact_target(&req.target);
+    let redacted_target = grdr_model::receipt_target_fingerprint(&req.target);
     let digest = sha256_hex(format!("{receipt_id}:{attempt_id}:{redacted_target}").as_bytes());
     let mut receipt = DecisionReceipt {
         receipt_id: receipt_id.to_string(),

@@ -7,8 +7,10 @@ use grdr_os_service::unix_control::{
     install_signal_handlers, request_reload, request_shutdown, send_systemd_notify,
     shutdown_requested, take_reload_requested,
 };
+#[cfg(windows)]
+use grdr_os_service::win_scm::dispatch_service;
 use grdr_os_service::win_scm::{
-    ScmState, demand_start_service, query_service_process, register_scm_handler, report_scm_state,
+    ScmState, demand_start_service, query_service_process, report_scm_state,
 };
 use grdr_os_service::{
     ServiceAdapter, ServiceError, ServiceManagerBackend, ServiceManagerState, SystemServiceAdapter,
@@ -50,11 +52,12 @@ fn run_scm_probe() -> Result<(), Box<dyn Error>> {
         ) {
             return Err(format!("expected NotifyFailed for invalid service name `{bad:?}`").into());
         }
+        #[cfg(windows)]
         if !matches!(
-            register_scm_handler(bad),
-            Err(ServiceError::NotifyFailed(_))
+            dispatch_service(bad, || Ok(())),
+            Err(ServiceError::NotifyFailed(ref message)) if message == "invalid SCM service name"
         ) {
-            return Err(format!("expected register_scm_handler fail for `{bad:?}`").into());
+            return Err("expected dispatcher to reject invalid service name".into());
         }
     }
 

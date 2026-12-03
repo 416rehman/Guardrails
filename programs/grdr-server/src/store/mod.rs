@@ -10,7 +10,6 @@ mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 pub(crate) mod kv;
-mod lake_ops;
 mod overview;
 mod persistence;
 mod policy_ops;
@@ -18,6 +17,7 @@ pub mod profile;
 mod query_ir;
 mod receipt_audit;
 mod response_ops;
+mod session_evidence;
 mod session_ops;
 mod surfaces_comply;
 mod surfaces_comply_helpers;
@@ -279,7 +279,11 @@ impl AppState {
         };
 
         let mut data = match &storage {
-            Some(store) => store.restore_store_data(&signing_key, now)?,
+            Some(store) => {
+                let mut stored = store.restore_store_data(&signing_key, now)?;
+                session_evidence::resolve_stored_provenance(&mut stored);
+                stored
+            }
             None => StoreData::default(),
         };
         let essentials = policy::essentials_pack();

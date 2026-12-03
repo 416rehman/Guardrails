@@ -34,6 +34,8 @@ More commands (run each with `--help`):
 | `join <server>`, `leave`, `protect` | Enrol with a server, return to standalone, or move to the Protected profile |
 | `server preflight` and `server migrate` | Check a server's storage; move an embedded install to PostgreSQL |
 
+`grdr airgap build` checks each pack's `signature.json` against the project trust roots and verifies every file named in that signature. The bundle carries the verified files. A missing, changed, or unlisted file stops the build and the error names the pack and file. The shipped `packs/` directory also contains source material listed in `airgap-source-only.txt`. Release bundles omit those unsigned source directories and the pack signatures used during the build.
+
 ## What works today
 
 The commands above exist and have tests. `scan`, `doctor`, `check`, `hook` and `audit verify` work on a single machine with no server.

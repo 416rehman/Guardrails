@@ -23,6 +23,12 @@ pub enum WebhookSigningScheme {
     V1HmacSha256,
 }
 
+#[derive(Clone, Copy)]
+pub enum WebhookSigningKey<'a> {
+    Ed25519(&'a SigningKeypair),
+    HmacSha256(&'a [u8]),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StandardWebhookHeaders {
     pub webhook_id: String,
@@ -38,6 +44,20 @@ pub struct AwsSigV4Credentials {
     pub session_token: Option<String>,
     pub region: String,
     pub service: String,
+}
+
+impl StandardWebhookHeaders {
+    #[must_use]
+    pub fn into_http_headers(self) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("webhook-id".to_owned(), self.webhook_id),
+            (
+                "webhook-timestamp".to_owned(),
+                self.webhook_timestamp.to_string(),
+            ),
+            ("webhook-signature".to_owned(), self.webhook_signature),
+        ])
+    }
 }
 
 impl std::fmt::Debug for AwsSigV4Credentials {
@@ -77,15 +97,12 @@ pub fn sign_standard_webhook_ed25519(
     body: &str,
     keypair: &SigningKeypair,
 ) -> Result<StandardWebhookHeaders, ExportError> {
-    let signed_content = format!("{webhook_id}.{timestamp_secs}.{body}");
-    let raw_sig = keypair.sign_ed25519_raw(signed_content.as_bytes());
-    let sig_b64 = STANDARD.encode(raw_sig);
-    Ok(StandardWebhookHeaders {
-        webhook_id: webhook_id.to_owned(),
-        webhook_timestamp: timestamp_secs,
-        webhook_signature: format!("v1a,{sig_b64}"),
-        scheme: WebhookSigningScheme::V1aEd25519,
-    })
+    sign_standard_webhook(
+        webhook_id,
+        timestamp_secs,
+        body.as_bytes(),
+        &[WebhookSigningKey::Ed25519(keypair)],
+    )
 }
 
 pub fn sign_standard_webhook_hmac(
@@ -94,19 +111,52 @@ pub fn sign_standard_webhook_hmac(
     body: &str,
     secret_key: &[u8],
 ) -> Result<StandardWebhookHeaders, ExportError> {
-    if secret_key.is_empty() {
+    sign_standard_webhook(
+        webhook_id,
+        timestamp_secs,
+        body.as_bytes(),
+        &[WebhookSigningKey::HmacSha256(secret_key)],
+    )
+}
+
+pub fn sign_standard_webhook(
+    webhook_id: &str,
+    timestamp_secs: i64,
+    body: &[u8],
+    keys: &[WebhookSigningKey<'_>],
+) -> Result<StandardWebhookHeaders, ExportError> {
+    let Some(primary) = keys.first() else {
         return Err(ExportError::SigningFailed(
-            "webhook HMAC signing secret must not be empty".to_owned(),
+            "a webhook signing key is required".to_owned(),
         ));
-    }
-    let signed_content = format!("{webhook_id}.{timestamp_secs}.{body}");
-    let mac = hmac_sha256(secret_key, signed_content.as_bytes());
-    let sig_b64 = STANDARD.encode(mac);
+    };
+    let scheme = match primary {
+        WebhookSigningKey::Ed25519(_) => WebhookSigningScheme::V1aEd25519,
+        WebhookSigningKey::HmacSha256(_) => WebhookSigningScheme::V1HmacSha256,
+    };
+    let mut signed_content = format!("{webhook_id}.{timestamp_secs}.").into_bytes();
+    signed_content.extend_from_slice(body);
+    let signatures = keys
+        .iter()
+        .map(|key| match key {
+            WebhookSigningKey::Ed25519(keypair) => {
+                let signature = keypair.sign_ed25519_raw(&signed_content);
+                Ok(format!("v1a,{}", STANDARD.encode(signature)))
+            }
+            WebhookSigningKey::HmacSha256(secret) if !secret.is_empty() => {
+                let signature = hmac_sha256(secret, &signed_content);
+                Ok(format!("v1,{}", STANDARD.encode(signature)))
+            }
+            WebhookSigningKey::HmacSha256(_) => Err(ExportError::SigningFailed(
+                "webhook HMAC signing secret must not be empty".to_owned(),
+            )),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(StandardWebhookHeaders {
         webhook_id: webhook_id.to_owned(),
         webhook_timestamp: timestamp_secs,
-        webhook_signature: format!("v1,{sig_b64}"),
-        scheme: WebhookSigningScheme::V1HmacSha256,
+        webhook_signature: signatures.join(" "),
+        scheme,
     })
 }
 

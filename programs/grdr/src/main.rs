@@ -3,6 +3,7 @@
 
 mod airgap;
 mod airgap_bundle;
+mod airgap_pack;
 mod airgap_verify;
 mod audit;
 mod brand;

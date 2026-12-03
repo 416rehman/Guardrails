@@ -172,13 +172,6 @@ pub(crate) fn session_recorder_key(device_id: &str, session_id: &str) -> String 
 }
 
 #[must_use]
-pub(crate) fn p8_redact_target(target: &str) -> String {
-    let hex = sha256_hex(format!("grdr.target.v1\0{target}").as_bytes());
-    let short = hex.get(..16).unwrap_or(&hex);
-    format!("sha256:{short}")
-}
-
-#[must_use]
 pub(crate) fn scrub_p8_text(raw: &str) -> String {
     scrub_p8_text_capped(raw, 256)
 }

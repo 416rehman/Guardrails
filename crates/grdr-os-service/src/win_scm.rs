@@ -2,7 +2,14 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Win32 Service Control Manager (SCM) status query, demand-start, and handler bridge.
+//! Win32 Service Control Manager (SCM) hosting, status query, and demand-start.
+
+#[cfg(windows)]
+#[path = "win_scm_host.rs"]
+mod host;
+
+#[cfg(windows)]
+pub use host::{dispatch_service, report_scm_state};
 
 use crate::ServiceError;
 
@@ -39,35 +46,29 @@ fn validate_service_name(service_name: &str) -> Result<&str, ServiceError> {
 }
 
 #[cfg(windows)]
+fn to_wide_nul(name: &str) -> Vec<u16> {
+    name.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
 mod win_impl {
-    use std::ffi::c_void;
-    use std::ptr::{null, null_mut};
-    use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
+    use std::ptr::null;
     use std::time::{Duration, Instant};
 
     use windows_sys::Win32::Foundation::{
-        ERROR_CALL_NOT_IMPLEMENTED, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST,
-        GetLastError, NO_ERROR,
+        ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST, GetLastError,
     };
     use windows_sys::Win32::System::Services::{
-        CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceStatusEx,
-        RegisterServiceCtrlHandlerExW, SC_HANDLE, SC_MANAGER_CONNECT, SC_STATUS_PROCESS_INFO,
-        SERVICE_ACCEPT_PARAMCHANGE, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP,
-        SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_PARAMCHANGE, SERVICE_CONTROL_SHUTDOWN,
-        SERVICE_CONTROL_STOP, SERVICE_PAUSED, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START,
-        SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STATUS_HANDLE, SERVICE_STATUS_PROCESS,
-        SERVICE_STOP_PENDING, SERVICE_STOPPED, SERVICE_WIN32_OWN_PROCESS, SetServiceStatus,
-        StartServiceW,
+        CloseServiceHandle, OpenSCManagerW, OpenServiceW, QueryServiceStatusEx, SC_HANDLE,
+        SC_MANAGER_CONNECT, SC_STATUS_PROCESS_INFO, SERVICE_PAUSED, SERVICE_QUERY_STATUS,
+        SERVICE_RUNNING, SERVICE_START, SERVICE_STATUS_PROCESS, SERVICE_STOP_PENDING,
+        SERVICE_STOPPED, StartServiceW,
     };
 
-    use super::{ScmServiceProbe, ScmState, validate_service_name};
+    use super::{ScmServiceProbe, to_wide_nul, validate_service_name};
     use crate::ServiceError;
-    use crate::unix_control::{request_reload, request_shutdown};
 
     const MAX_DEMAND_START_MS: u64 = 60_000;
-
-    static ACTIVE_STATUS_HANDLE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
-    static CHECKPOINT_COUNTER: AtomicU32 = AtomicU32::new(1);
 
     struct ScopedScHandle(SC_HANDLE);
 
@@ -81,12 +82,6 @@ mod win_impl {
                 }
             }
         }
-    }
-
-    fn to_wide_nul(s: &str) -> Vec<u16> {
-        let mut out: Vec<u16> = s.encode_utf16().collect();
-        out.push(0);
-        out
     }
 
     #[allow(
@@ -204,78 +199,6 @@ mod win_impl {
         }
     }
 
-    #[allow(
-        unsafe_code,
-        reason = "RegisterServiceCtrlHandlerExW registers Win32 SCM callback"
-    )]
-    pub fn register_scm_handler(service_name: &str) -> Result<(), ServiceError> {
-        let name = validate_service_name(service_name)?;
-        let wide_name = to_wide_nul(name);
-        // SAFETY: `wide_name` is NUL-terminated UTF-16 and `scm_control_callback` matches LPHANDLER_FUNCTION_EX.
-        let handle = unsafe {
-            RegisterServiceCtrlHandlerExW(wide_name.as_ptr(), Some(scm_control_callback), null())
-        };
-        if handle.is_null() {
-            return Err(ServiceError::NotifyFailed(format!(
-                "RegisterServiceCtrlHandlerExW failed: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-        CHECKPOINT_COUNTER.store(1, Ordering::SeqCst);
-        ACTIVE_STATUS_HANDLE.store(handle, Ordering::SeqCst);
-        Ok(())
-    }
-
-    #[allow(unsafe_code, reason = "SetServiceStatus notifies Win32 SCM")]
-    pub fn report_scm_state(state: ScmState, exit_code: u32) -> Result<(), ServiceError> {
-        let handle: SERVICE_STATUS_HANDLE = ACTIVE_STATUS_HANDLE.load(Ordering::SeqCst);
-        if handle.is_null() {
-            return Ok(());
-        }
-        let current_state = match state {
-            ScmState::StartPending => SERVICE_START_PENDING,
-            ScmState::Running => SERVICE_RUNNING,
-            ScmState::StopPending => SERVICE_STOP_PENDING,
-            ScmState::Stopped => SERVICE_STOPPED,
-        };
-        let controls = if state == ScmState::Running {
-            SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_PARAMCHANGE
-        } else {
-            0
-        };
-        let check_point = if matches!(state, ScmState::StartPending | ScmState::StopPending) {
-            CHECKPOINT_COUNTER.fetch_add(1, Ordering::SeqCst)
-        } else {
-            CHECKPOINT_COUNTER.store(1, Ordering::SeqCst);
-            0
-        };
-        let status = SERVICE_STATUS {
-            dwServiceType: SERVICE_WIN32_OWN_PROCESS,
-            dwCurrentState: current_state,
-            dwControlsAccepted: controls,
-            dwWin32ExitCode: exit_code,
-            dwServiceSpecificExitCode: 0,
-            dwCheckPoint: check_point,
-            dwWaitHint: if matches!(state, ScmState::StartPending | ScmState::StopPending) {
-                2000
-            } else {
-                0
-            },
-        };
-        // SAFETY: `handle` came from `RegisterServiceCtrlHandlerExW` and `status` stays pinned on stack.
-        let ok = unsafe { SetServiceStatus(handle, &status) };
-        if ok == 0 {
-            return Err(ServiceError::NotifyFailed(format!(
-                "SetServiceStatus failed: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-        if state == ScmState::Stopped {
-            ACTIVE_STATUS_HANDLE.store(null_mut(), Ordering::SeqCst);
-        }
-        Ok(())
-    }
-
     #[allow(unsafe_code, reason = "QueryServiceStatusEx queries Win32 service PID")]
     fn query_handle_status(
         svc_raw: SC_HANDLE,
@@ -321,33 +244,10 @@ mod win_impl {
             running: ssp.dwCurrentState == SERVICE_RUNNING,
         })
     }
-
-    #[allow(unsafe_code, reason = "Win32 SCM LPHANDLER_FUNCTION_EX ABI")]
-    unsafe extern "system" fn scm_control_callback(
-        control: u32,
-        _event_type: u32,
-        _event_data: *mut c_void,
-        _context: *mut c_void,
-    ) -> u32 {
-        match control {
-            SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
-                request_shutdown();
-                NO_ERROR
-            }
-            SERVICE_CONTROL_PARAMCHANGE => {
-                request_reload();
-                NO_ERROR
-            }
-            SERVICE_CONTROL_INTERROGATE => NO_ERROR,
-            _ => ERROR_CALL_NOT_IMPLEMENTED,
-        }
-    }
 }
 
 #[cfg(windows)]
-pub use win_impl::{
-    demand_start_service, query_service_process, register_scm_handler, report_scm_state,
-};
+pub use win_impl::{demand_start_service, query_service_process};
 
 #[cfg(not(windows))]
 pub fn query_service_process(service_name: &str) -> Result<Option<ScmServiceProbe>, ServiceError> {
@@ -361,12 +261,6 @@ pub fn demand_start_service(service_name: &str, _timeout_ms: u64) -> Result<u32,
     Err(ServiceError::NotifyFailed(format!(
         "Win32 SCM demand-start unavailable on non-Windows host for '{name}'"
     )))
-}
-
-#[cfg(not(windows))]
-pub fn register_scm_handler(service_name: &str) -> Result<(), ServiceError> {
-    let _ = validate_service_name(service_name)?;
-    Ok(())
 }
 
 #[cfg(not(windows))]
