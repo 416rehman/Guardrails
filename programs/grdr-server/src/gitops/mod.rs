@@ -71,6 +71,7 @@ const READ_POLICY: RestPolicy = RestPolicy {
     actor: ActorRule::AnyAuthenticated,
     plane: PlaneRule::ConsoleOnly,
 };
+pub(crate) const PROPOSAL_SCOPE: &str = "policy:propose";
 
 fn change_response(change: types::PolicyChangeRecord) -> Response {
     let version = change.version;
@@ -112,10 +113,15 @@ pub(crate) async fn create_change(
     Extension(auth): Extension<AuthContext>,
     Json(req): Json<CreatePolicyChangeRequest>,
 ) -> Response {
+    let scope = if auth.allows_scope(PROPOSAL_SCOPE) {
+        PROPOSAL_SCOPE
+    } else {
+        "policy:write"
+    };
     if let Err(err) = authorize_rest(
         &auth,
         RestPolicy {
-            scope: "policy:write",
+            scope,
             assurance: AssuranceRule::Confirmed,
             ..READ_POLICY
         },
