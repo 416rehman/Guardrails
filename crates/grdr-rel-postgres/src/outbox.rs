@@ -44,6 +44,7 @@ pub struct OutboxSettlement<'a> {
 
 pub enum OutboxFinalState<'a> {
     Delivered(&'a [OutboxRecordRevision]),
+    Superseded,
     DeadLetter { json: &'a str, reason: &'a str },
     Rejected { reason: &'a str },
 }
@@ -169,12 +170,13 @@ impl PostgresRelationalStore {
         ctx: &SingleCtx,
         settlement: OutboxSettlement<'_>,
     ) -> Result<(), CodedError> {
-        let (delivered, archive, reason, rejected) = match settlement.outcome {
-            OutboxFinalState::Delivered(records) => (records, None, None, false),
+        let (state, delivered, archive, reason) = match settlement.outcome {
+            OutboxFinalState::Delivered(records) => ("delivered", records, None, None),
+            OutboxFinalState::Superseded => ("superseded", &[][..], None, None),
             OutboxFinalState::DeadLetter { json, reason } => {
-                (&[][..], Some(json), Some(reason), false)
+                ("dead_letter", &[][..], Some(json), Some(reason))
             }
-            OutboxFinalState::Rejected { reason } => (&[][..], None, Some(reason), true),
+            OutboxFinalState::Rejected { reason } => ("rejected", &[][..], None, Some(reason)),
         };
         let mut params = claim_params(ctx, settlement.job_id, settlement.fence, settlement.now_ms);
         params.extend(strings([
@@ -189,7 +191,7 @@ impl PostgresRelationalStore {
             "{OUTBOX_JOB_KIND}.{}",
             settlement.destination
         )));
-        params.push(Some(rejected.to_string()));
+        params.push(Some(state.into()));
         if self
             .outbox_transaction(
                 ctx,

@@ -120,7 +120,8 @@ impl OutboxWorker {
             attempt_count: 0,
             ack: None,
         };
-        let idempotency_key = delivery_key(&dl.destination_id, &dl.dedup_key, Some(item_id));
+        let idempotency_key =
+            delivery_key(org_id, &dl.destination_id, &dl.dedup_key, Some(item_id));
         let payload_json = self
             .store
             .encode_job(&ctx, &idempotency_key, &env_payload)?;

@@ -21,6 +21,7 @@ use super::dispatch::{
     journal_complete_delivery, journal_fail_delivery,
 };
 use super::engine::egress_policy_for;
+use super::enqueue::delivery_key;
 use super::settlement::LOCAL_FAILURE_STATUS;
 use super::tuning::{seconds_to_ms, tuning};
 
@@ -177,6 +178,9 @@ impl OutboxWorker {
             summary.deferred = summary.deferred.saturating_add(1);
             return Ok(());
         }
+        if self.store.discard_acknowledged(org_id, &mut job)? {
+            return self.settle_superseded(ctx, claimed, &job, now);
+        }
         let (circuit_generation, deferral) = if self.store.postgres().is_some() {
             match self.admit_shared_delivery(ctx, &dest.destination_id, claimed)? {
                 SharedAdmission::Dispatch(generation) => (Some(generation), None),
@@ -201,7 +205,6 @@ impl OutboxWorker {
                 "Reclaim the job before delivering it.",
             ));
         }
-        let superseded = self.store.discard_acknowledged(org_id, &mut job)?;
         let expired = || {
             CodedError::new(
                 grdr_ports::CODE_JOBS_STALE_FENCE,
@@ -213,12 +216,6 @@ impl OutboxWorker {
             return Err(expired());
         }
         let outcome = tokio::time::timeout_at(deadline, async {
-            if superseded {
-                return Ok(OutboxSend::Outcome(DeliveryOutcome::Delivered {
-                    http_status: 200,
-                    bytes_sent: 0,
-                }));
-            }
             if let Some(outcome) = splunk_indexer_ack(
                 &job.dispatch,
                 dest,
@@ -235,7 +232,7 @@ impl OutboxWorker {
                 &self.signing_key,
                 &self.mail_ledger,
                 org_secrets,
-                &job.dedup_key,
+                &delivery_key(org_id, &job.destination_id, &job.dedup_key, None),
                 &job.dispatch,
                 dest,
                 &egress,
@@ -248,7 +245,7 @@ impl OutboxWorker {
         .map_err(|_| expired())?;
         if let Some(generation) = circuit_generation {
             let circuit_outcome = match &outcome {
-                Ok(OutboxSend::Outcome(DeliveryOutcome::Delivered { .. })) if !superseded => {
+                Ok(OutboxSend::Outcome(DeliveryOutcome::Delivered { .. })) => {
                     CircuitOutcome::Delivered
                 }
                 Ok(OutboxSend::Outcome(DeliveryOutcome::RetryableFailure { .. }))

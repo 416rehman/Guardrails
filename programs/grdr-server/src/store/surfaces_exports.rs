@@ -22,7 +22,7 @@ use grdr_proto::api::surfaces::{ExportComplianceArtifactResponse, PushGrcEvidenc
 use self::outbox::OutboxWorker;
 use self::outbox::dispatch::OutboxDispatchPayload;
 use self::outbox::egress::DESTINATIONS_FILE_ACTOR;
-use crate::auth::{AuthContext, AuthPlane};
+use crate::auth::{AuthContext, AuthPlane, DEFAULT_TENANT};
 
 use super::surfaces_comply_helpers::{comply_to_coded, evaluate_live_evidence_with_lake};
 use super::surfaces_comply_seed::ensure_compliance_seeded;
@@ -50,8 +50,9 @@ impl OutboxMode {
     }
 }
 
-pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx) -> StoreData {
+pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) -> StoreData {
     let org = ctx.organisation_id().as_str();
+    let owns_unassigned = local && org == DEFAULT_TENANT;
     let owns = |session: &str, device: &str| {
         if data
             .respond
@@ -67,9 +68,14 @@ pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx) -> StoreData {
             device,
             &data.respond.session_orgs,
             &data.respond.device_orgs,
-        )
+        ) || (owns_unassigned
+            && !data.respond.session_orgs.contains_key(session)
+            && !data.respond.device_orgs.contains_key(device))
     };
     let mut scoped = StoreData::default();
+    if owns_unassigned {
+        scoped.packs.clone_from(&data.packs);
+    }
     scoped.devices.extend(
         data.devices
             .iter()
@@ -77,7 +83,7 @@ pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx) -> StoreData {
                 data.respond
                     .device_orgs
                     .get(&d.id)
-                    .is_some_and(|owner| owner == org)
+                    .map_or(owns_unassigned, |owner| owner == org)
             })
             .cloned(),
     );
@@ -124,6 +130,17 @@ impl AppState {
         }
     }
 
+    pub(crate) async fn apply_shared_outbox_config(&self) -> Result<(), CodedError> {
+        if self.outbox_mode() != OutboxMode::Shared {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "Applying shared delivery settings requires HA or Distributed storage.",
+                "Select the shared server storage profile.",
+            ));
+        }
+        OutboxWorker::apply_shared_declaration(self).await
+    }
+
     pub async fn provision_outbox_secret(
         &self,
         org_and_key: &str,
@@ -152,8 +169,10 @@ impl AppState {
             return Ok(());
         }
         let worker = OutboxWorker::for_app_state(self)?;
-        self.apply_egress_settings(&worker, worker.declared_egress(), DESTINATIONS_FILE_ACTOR)
-            .await?;
+        if self.outbox_mode() != OutboxMode::Shared {
+            self.apply_egress_settings(&worker, worker.declared_egress(), DESTINATIONS_FILE_ACTOR)
+                .await?;
+        }
         tracing::info!(public_key = %worker.signing_key.public_key_b64(), "Outbox webhook verification key");
         worker.ensure_background_loop();
         Ok(())
@@ -172,9 +191,9 @@ impl AppState {
         let loaded = load_embedded_compliance_pack().map_err(comply_to_coded)?;
         let registry = &loaded.registry;
         let org_id = self::outbox::bootstrap::resolve_org_id(&auth.tenant_id)?;
-        let shared = self.outbox_mode() == OutboxMode::Shared;
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let lake_result = match &self.storage {
-            _ if shared => Ok(None),
+            _ if !local || org_id.as_str() != DEFAULT_TENANT => Ok(None),
             Some(s) => match s.lake_manifest() {
                 Ok(manifest) => Ok(manifest),
                 Err(_) => Err(()),
@@ -185,9 +204,9 @@ impl AppState {
         let (items, mut guard) = {
             let mut g = self.inner.write().await;
             ensure_compliance_seeded(&mut g, now);
-            let scoped = shared.then(|| tenant_evidence(&g, &SingleCtx::new(org_id)));
+            let scoped = tenant_evidence(&g, &SingleCtx::new(org_id), local);
             let evaluated = evaluate_live_evidence_with_lake(
-                scoped.as_ref().unwrap_or(&g),
+                &scoped,
                 &self.signing_key,
                 &auth.tenant_id,
                 lake_result.as_ref().map(Option::as_ref).map_err(|_| ()),
@@ -329,9 +348,9 @@ impl AppState {
 
         let org_id = self::outbox::bootstrap::resolve_org_id(&auth.tenant_id)?;
         let ctx = SingleCtx::new(org_id.clone());
-        let shared = self.outbox_mode() == OutboxMode::Shared;
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let lake_result = match &self.storage {
-            _ if shared => Ok(None),
+            _ if !local || org_id.as_str() != DEFAULT_TENANT => Ok(None),
             Some(s) => match s.lake_manifest() {
                 Ok(manifest) => Ok(manifest),
                 Err(_) => Err(()),
@@ -340,10 +359,9 @@ impl AppState {
         };
         let mut guard = self.inner.write().await;
         ensure_compliance_seeded(&mut guard, now);
-        let scoped = shared.then(|| tenant_evidence(&guard, &ctx));
-        let evidence = scoped.as_ref().unwrap_or(&guard);
+        let evidence = tenant_evidence(&guard, &ctx, local);
         let evaluated = evaluate_live_evidence_with_lake(
-            evidence,
+            &evidence,
             &self.signing_key,
             &auth.tenant_id,
             lake_result.as_ref().map(Option::as_ref).map_err(|_| ()),
@@ -412,6 +430,17 @@ impl AppState {
         })?;
         let envelope_id = envelope.dedup_key.clone();
         let worker = OutboxWorker::for_app_state(self)?;
+        push_compliance_audit(
+            &mut guard,
+            now,
+            "compliance.grc.requested",
+            auth.principal_id.clone(),
+            format!("GRC evidence delivery requested for envelope {envelope_id}"),
+            target_norm.clone(),
+        );
+        self.persist_store(&guard)?;
+        drop(guard);
+
         let _job_id = worker.enqueue_dispatch(
             &target_norm,
             &envelope_id,
@@ -419,42 +448,23 @@ impl AppState {
             OutboxDispatchPayload::GrcEnvelope(envelope),
         )?;
 
-        drop(guard);
-
         let snap = worker.snapshot_destination(&org_id, &target_norm);
-        let (audit_action, summary) = if snap.configured && !snap.paused {
-            (
-                "compliance.grc.queued",
-                format!(
-                    "Signed GRC evidence envelope {envelope_id} queued for delivery to {target_norm}"
-                ),
+        let summary = if snap.configured && !snap.paused {
+            format!(
+                "Signed GRC evidence envelope {envelope_id} queued for delivery to {target_norm}"
             )
         } else {
-            (
-                "compliance.grc.queued",
-                format!(
-                    "Signed GRC evidence envelope {envelope_id} durably queued for {target_norm} (awaiting a configured destination)"
-                ),
+            format!(
+                "Signed GRC evidence envelope {envelope_id} queued for {target_norm} (awaiting a configured destination)"
             )
         };
         let outbox_state = "queued".to_owned();
 
-        let mut guard = self.inner.write().await;
         let circuit_state = match snap.circuit_state {
             grdr_integrations::outbox::CircuitState::Closed { .. } => "closed".to_owned(),
             grdr_integrations::outbox::CircuitState::Open { .. } => "open".to_owned(),
             grdr_integrations::outbox::CircuitState::HalfOpen { .. } => "half_open".to_owned(),
         };
-        push_compliance_audit(
-            &mut guard,
-            now,
-            audit_action,
-            auth.principal_id.clone(),
-            summary.clone(),
-            target_norm.clone(),
-        );
-        self.persist_store(&guard)?;
-
         Ok(PushGrcEvidenceResponse {
             target: target_norm,
             envelope_id,

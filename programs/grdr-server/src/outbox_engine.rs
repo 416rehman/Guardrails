@@ -305,6 +305,28 @@ impl OutboxEngineState {
         Ok(())
     }
 
+    pub(crate) fn record_superseded(
+        &mut self,
+        org_id: &OrgId,
+        job: &StoredOutboxJob,
+        now: Timestamp,
+    ) -> Result<(), CodedError> {
+        let org_state = self.orgs.entry(org_id.clone()).or_default();
+        let epoch = org_state
+            .queue_epochs
+            .get(&job.dedup_key)
+            .copied()
+            .unwrap_or(0);
+        let key = queue_key_for(&job.destination_id, &job.dedup_key, epoch);
+        if let Some(queue) = org_state.queues.get_mut(&job.destination_id)
+            && queue.item(&key).is_some()
+        {
+            queue.record_superseded(&key, now).map_err(map_int_err)?;
+        }
+        org_state.pending_jobs.remove(&job.item_id);
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_retry(
         &mut self,

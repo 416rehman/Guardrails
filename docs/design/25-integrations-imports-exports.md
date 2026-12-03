@@ -198,6 +198,10 @@ The server starts one outbox worker at startup and wakes it on every enqueue; a 
 
 The schema owner applies PostgreSQL migrations before the replicas start. Serving replicas use a restricted database role and bind a single organisation for outbox transactions. Each replica verifies the same private outbox key at startup. The key protects endpoint URLs, job payloads and dead letters, with ciphertext bound to the organisation and its destination, delivery key or archived item. Replicas share the circuit breaker for each destination. A half-open probe is bound to the claiming job's lease and becomes available again when that lease expires. Embedded disk storage uses a SQLite queue bound to one organisation. In memory mode the delivery worker runs only with `--ephemeral-outbox`. The health response header `grdr-outbox-mode` reports `disabled`, `ephemeral`, `embedded`, or `shared`.
 
+Embedded servers read the destinations file at startup. Shared deployments apply the file with a
+separate `--apply-outbox-config` invocation. Serving replicas read settings from PostgreSQL,
+so a restart cannot reapply an earlier declaration. Pausing a destination preserves its queue.
+
 For Splunk Enterprise tokens with indexer acknowledgement enabled, set `use_ack: true` in the `splunk_hec` destination. The queue stores the channel and acknowledgement identifier from the submission. Workers poll for that identifier and settle the delivery only after a positive acknowledgement. An expired acknowledgement returns the batch to the delivery retry policy.
 
 **Per-sink guarantee.** Webhook, HEC, OTLP, Logs Ingestion and object storage acknowledge at the application layer. Syslog over TLS has no application acknowledgement: a record counts as delivered when written and flushed, and a receiver crash can lose it; the destination page says so and recommends an acknowledged sink when loss matters.

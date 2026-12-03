@@ -75,12 +75,19 @@ Replicas share the same webhook signing identity. Use the `Outbox webhook verifi
 the startup log to configure receivers.
 
 Before starting an HA or Distributed server, run `grdr-server --migrate-postgres --bind 127.0.0.1:8787 --operator-bind 127.0.0.1:8788`
-in a separate process with `GRDR_POSTGRES_DSN` set for the PostgreSQL schema owner. This command
+in a separate process with `GRDR_POSTGRES_DSN` set for the PostgreSQL schema owner and
+`sslmode=verify-full`. This command
 exits after applying migrations. Give the serving role schema and sequence usage,
 `SELECT`, `INSERT`, `UPDATE` and `DELETE` on application tables, and read access to
 `schema_migrations`. Give it only `SELECT` and `INSERT` on `grdr_delivery_key`.
 Start the server with that role's DSN. The role must have no ownership,
 `TRUNCATE` privilege or access to roles that can bypass row-level security.
+
+Apply HA and Distributed destination declarations in a separate server invocation with
+`--apply-outbox-config` and `GRDR_OUTBOX_DESTINATIONS_FILE` set. Use the shared server profile,
+serving DSN, and outbox key for that invocation. It exits after applying the settings.
+Serving replicas read the stored configuration. To stop sending to a destination, declare
+it with `paused: true` and apply the file.
 
 An embedded server with disk storage keeps its organisation's queue in SQLite. With memory storage, outbound
 delivery starts only with `--ephemeral-outbox`. This flag acknowledges that a restart drops pending

@@ -77,6 +77,7 @@ pub struct ExportEnvelope {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum OutboxItemState {
     Queued,
+    Superseded,
     Delivered {
         delivered_at: Timestamp,
     },
@@ -261,6 +262,17 @@ impl OutboxQueue {
             OutboxItemState::Delivered { delivered_at: now },
             now,
         );
+        Ok(())
+    }
+
+    pub fn record_superseded(
+        &mut self,
+        item_id: &str,
+        now: Timestamp,
+    ) -> Result<(), IntegrationError> {
+        let current = self.queued(item_id)?;
+        self.advance_cursor(&current, now);
+        self.finish(item_id, OutboxItemState::Superseded, now);
         Ok(())
     }
 

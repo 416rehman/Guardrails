@@ -21,7 +21,7 @@ WITH finished AS (
     INSERT INTO outbox_record_revision (organisation_id, destination_id, route_fingerprint, stream, record_id, revision)
     SELECT $1, $5, $10, r.stream, r.record_id, r.revision FROM finished
         CROSS JOIN jsonb_to_recordset($8::jsonb) AS r(stream text, record_id text, revision numeric)
-    WHERE $7::text IS NULL AND NOT $12::boolean
+    WHERE $12::text = 'delivered'
     ON CONFLICT (organisation_id, destination_id, route_fingerprint, stream, record_id) DO UPDATE
         SET revision = GREATEST(outbox_record_revision.revision, EXCLUDED.revision)
 ), removed_streams AS (
@@ -30,12 +30,13 @@ WITH finished AS (
     RETURNING s.stream, s.sequence
 ), acked AS (
     INSERT INTO outbox_stream_ack (organisation_id, destination_id, stream, sequence)
-    SELECT $1, $5, stream, sequence FROM removed_streams WHERE NOT $12::boolean
+    SELECT $1, $5, stream, sequence FROM removed_streams WHERE $12::text IN ('delivered', 'superseded')
     ON CONFLICT DO NOTHING
 ), stats AS (
     INSERT INTO outbox_delivery_stats (organisation_id, destination_id, delivered_count, last_delivery_at_ms, last_error)
-    SELECT organisation_id, $5, CASE WHEN $7::text IS NULL AND NOT $12::boolean THEN 1 ELSE 0 END,
-        CASE WHEN $7::text IS NULL AND NOT $12::boolean THEN $4::bigint END, $9 FROM finished
+    SELECT organisation_id, $5, CASE WHEN $12::text = 'delivered' THEN 1 ELSE 0 END,
+        CASE WHEN $12::text = 'delivered' THEN $4::bigint END, $9 FROM finished
+    WHERE $12::text <> 'superseded'
     ON CONFLICT (organisation_id, destination_id) DO UPDATE SET
         delivered_count = outbox_delivery_stats.delivered_count + EXCLUDED.delivered_count,
         last_delivery_at_ms = GREATEST(outbox_delivery_stats.last_delivery_at_ms, EXCLUDED.last_delivery_at_ms),

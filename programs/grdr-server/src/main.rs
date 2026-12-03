@@ -81,6 +81,10 @@ struct Args {
     #[arg(long, requires = "postgres_dsn")]
     migrate_postgres: bool,
 
+    /// Apply the destinations file to the shared delivery queue and exit.
+    #[arg(long, conflicts_with_all = ["migrate_postgres", "memory", "provision_outbox_secret"])]
+    apply_outbox_config: bool,
+
     #[arg(long, env = "GRDR_NATS_URL")]
     nats_url: Option<String>,
 
@@ -192,10 +196,15 @@ async fn main() -> ExitCode {
                 )
             })
             .and_then(|dsn| {
-                grdr_rel_postgres::PostgresRelationalStore::connect(
-                    grdr_rel_postgres::PostgresConfig::parse_dsn(dsn)?,
-                )?
-                .run_migrations()
+                let config = grdr_rel_postgres::PostgresConfig::parse_dsn(dsn)?;
+                if config.ssl_mode != grdr_rel_postgres::PostgresSslMode::VerifyFull {
+                    return Err(grdr_model::CodedError::new(
+                        grdr_rel_postgres::CODE_PG_CONFIG,
+                        "PostgreSQL migrations require verified TLS.",
+                        "Use sslmode=verify-full in the schema owner DSN.",
+                    ));
+                }
+                grdr_rel_postgres::PostgresRelationalStore::connect(config)?.run_migrations()
             });
         return match result {
             Ok(()) => ExitCode::SUCCESS,
@@ -243,6 +252,15 @@ async fn main() -> ExitCode {
         }
     };
     state.ephemeral_outbox = args.ephemeral_outbox;
+    if args.apply_outbox_config {
+        return match state.apply_shared_outbox_config().await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                error!(code = %err.code, message = %err.message, "Could not apply outbox configuration");
+                ExitCode::FAILURE
+            }
+        };
+    }
     info!(
         deployment_id = %state.fleet_replies.deployment_id(),
         fleet_key_id = %state.signing_key.key_id(),

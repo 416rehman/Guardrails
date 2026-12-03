@@ -250,7 +250,7 @@ pub async fn dispatch_to_destination(
     signing_key: &SigningKeypair,
     mail_ledger: &Arc<AddressSuppressionLedger>,
     org_secrets: &BTreeMap<String, String>,
-    dedup_key: &str,
+    webhook_id: &str,
     dispatch: &OutboxDispatchPayload,
     dest: &OutboxDestinationSpec,
     egress: &EgressPolicy,
@@ -274,7 +274,7 @@ pub async fn dispatch_to_destination(
             OutboxSinkKind::WebhookEd25519,
         ) => {
             let body = serde_json::to_string(envs).map_err(DispatchError::from)?;
-            deliver_webhook_ed25519(&cfg, dedup_key, &body, signing_key, now.as_second())
+            deliver_webhook_ed25519(&cfg, webhook_id, &body, signing_key, now.as_second())
                 .await
                 .map_err(DispatchError::from)
         }

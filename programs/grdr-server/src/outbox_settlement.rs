@@ -234,6 +234,36 @@ impl OutboxWorker {
         )
     }
 
+    pub(super) fn settle_superseded(
+        &self,
+        ctx: &SingleCtx,
+        claimed: &JobRecord,
+        job: &StoredOutboxJob,
+        now: Timestamp,
+    ) -> Result<(), CodedError> {
+        if self.store.postgres().is_some() {
+            return self.settle_shared(
+                ctx,
+                claimed,
+                &job.destination_id,
+                &job.route_fingerprint,
+                now,
+                OutboxFinalState::Superseded,
+            );
+        }
+        let JobState::Running { fence, .. } = claimed.state else {
+            return Err(CodedError::new(
+                grdr_ports::CODE_JOBS_INVALID_STATE,
+                "Job has no active lease.",
+                "Reclaim before settling.",
+            ));
+        };
+        self.journal
+            .complete(ctx, &claimed.id, fence, now.as_millisecond())?;
+        self.lock_engine()?
+            .record_superseded(ctx.organisation_id(), job, now)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn fail_to_dlq(
         &self,

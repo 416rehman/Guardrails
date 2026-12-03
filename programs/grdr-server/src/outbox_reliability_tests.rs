@@ -91,6 +91,17 @@ fn enqueue_denies_an_export_from_another_organisation() {
 }
 
 #[test]
+fn delivery_keys_distinguish_organisations_and_destinations() {
+    use super::enqueue::delivery_key;
+
+    let local = OrgId::new("org-local").unwrap();
+    let other = OrgId::new("org-other").unwrap();
+    let key = delivery_key(&local, "siem", "revision", None);
+    assert_ne!(key, delivery_key(&other, "siem", "revision", None));
+    assert_ne!(key, delivery_key(&local, "backup", "revision", None));
+}
+
+#[test]
 fn exhausted_claim_does_not_archive_another_organisations_records() {
     let state = AppState::init(StorageBackend::Memory, false).unwrap();
     let worker = OutboxWorker::with_declaration(&state, || Ok(Default::default())).unwrap();

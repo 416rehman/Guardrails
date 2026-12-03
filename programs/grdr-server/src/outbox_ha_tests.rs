@@ -329,6 +329,23 @@ async fn postgres_replica_failover_retries_with_the_same_dedup_key() {
             .unwrap()
             > baseline
     );
+    let older = envelope(&org, "A", 1);
+    survivor
+        .enqueue_dispatch(
+            DESTINATION,
+            "late-original-revision",
+            org.as_str(),
+            OutboxDispatchPayload::ExportEnvelopes {
+                envelopes: vec![older],
+            },
+        )
+        .unwrap();
+    let pass = survivor.drain_once_for_org(Some(&org)).await.unwrap();
+    assert_eq!(pass.processed, 1);
+    assert_eq!(pass.delivered, 0);
+    let status = survivor.snapshot_destination(&org, DESTINATION);
+    assert_eq!(status.queued_count, 0);
+    assert_eq!(status.delivered_count, 3);
     sink_task.abort();
 }
 

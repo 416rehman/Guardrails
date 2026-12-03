@@ -21,7 +21,7 @@ use grdr_proto::api::surfaces::{
 };
 use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
-use crate::auth::AuthContext;
+use crate::auth::{AuthContext, DEFAULT_TENANT};
 
 use super::surfaces_comply_helpers::{
     build_first_run_state, clean_customer_basis, comply_to_coded, parse_privacy_profile,
@@ -81,9 +81,9 @@ impl AppState {
             }
         }
         let org_id = OrgId::new(tenant_id).ok();
-        let shared = self.outbox_mode() == OutboxMode::Shared;
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let lake_result = match &self.storage {
-            _ if shared => Ok(None),
+            _ if !local || tenant_id != DEFAULT_TENANT => Ok(None),
             Some(s) => match s.lake_manifest() {
                 Ok(manifest) => Ok(manifest),
                 Err(_) => Err(()),
@@ -91,14 +91,12 @@ impl AppState {
             None => Ok(None),
         };
         let guard = self.inner.read().await;
-        let evidence = shared.then(|| {
-            org_id.as_ref().map_or_else(StoreData::default, |org| {
-                tenant_evidence(&guard, &SingleCtx::new(org.clone()))
-            })
+        let evidence = org_id.as_ref().map_or_else(StoreData::default, |org| {
+            tenant_evidence(&guard, &SingleCtx::new(org.clone()), local)
         });
         let mut workspace = workspace::assemble_workspace_response(
             &guard,
-            evidence.as_ref().unwrap_or(&guard),
+            &evidence,
             &self.signing_key,
             tenant_id,
             lake_result.as_ref().map(Option::as_ref).map_err(|_| ()),

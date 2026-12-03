@@ -81,6 +81,8 @@ use self::tuning::tuning;
 use crate::store::AppState;
 use grdr_egress::OrgEgressSettings;
 
+use super::OutboxMode;
+
 static OUTBOX_WORKERS: OnceLock<Mutex<BTreeMap<String, Arc<OutboxWorker>>>> = OnceLock::new();
 
 pub struct OutboxWorker {
@@ -100,7 +102,29 @@ pub struct OutboxWorker {
 
 impl OutboxWorker {
     pub fn for_app_state(state: &AppState) -> Result<Arc<Self>, CodedError> {
-        Self::with_declaration(state, declared_outbox)
+        Self::with_declaration(state, || {
+            if state.outbox_mode() == OutboxMode::Shared {
+                bootstrap::check_shared_serving_config()?;
+                return Ok(DeclaredOutbox::default());
+            }
+            declared_outbox()
+        })
+    }
+
+    pub(super) async fn apply_shared_declaration(state: &AppState) -> Result<(), CodedError> {
+        let declared = bootstrap::shared_outbox_declaration()?;
+        let worker = Self::with_declaration(state, || Ok(DeclaredOutbox::default()))?;
+        state
+            .apply_egress_settings(
+                &worker,
+                &declared.organisations,
+                egress::DESTINATIONS_FILE_ACTOR,
+            )
+            .await?;
+        for (org, spec) in declared.destinations {
+            worker.register_destination(&org, spec)?;
+        }
+        Ok(())
     }
 
     /// The worker for `state`, built from `declare` the first time. Declared egress settings

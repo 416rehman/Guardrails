@@ -108,7 +108,7 @@ pub(super) fn read_shared_key() -> Result<AeadKey, CodedError> {
     #[cfg(windows)]
     grdr_peer_os::fs_open::verify_open_private_file(&file).map_err(|_| invalid())?;
     #[cfg(not(windows))]
-    verify_open_file_trust(&file, true).map_err(|_| invalid())?;
+    verify_open_file_trust(&file, false).map_err(|_| invalid())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
@@ -138,6 +138,28 @@ pub fn declared_outbox() -> Result<DeclaredOutbox, CodedError> {
     };
     let text = read_trusted_destinations_file(Path::new(&path))?;
     parse_declared_outbox(&text)
+}
+
+pub(super) fn shared_outbox_declaration() -> Result<DeclaredOutbox, CodedError> {
+    let path = std::env::var_os(DESTINATIONS_FILE_ENV).ok_or_else(|| {
+        CodedError::new(
+            CODE_INVALID_INPUT,
+            "The shared outbox destinations file is required to apply delivery settings.",
+            "Set GRDR_OUTBOX_DESTINATIONS_FILE for --apply-outbox-config.",
+        )
+    })?;
+    parse_declared_outbox(&read_trusted_destinations_file(Path::new(&path))?)
+}
+
+pub(super) fn check_shared_serving_config() -> Result<(), CodedError> {
+    if std::env::var_os(DESTINATIONS_FILE_ENV).is_some() {
+        return Err(CodedError::new(
+            CODE_INVALID_INPUT,
+            "A serving replica reads its delivery settings from PostgreSQL.",
+            "Set GRDR_OUTBOX_DESTINATIONS_FILE only for --apply-outbox-config.",
+        ));
+    }
+    Ok(())
 }
 
 /// The file decides where alerts and evidence are sent, so it must be a regular file that only

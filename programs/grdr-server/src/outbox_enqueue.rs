@@ -3,7 +3,7 @@
 
 use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
-use grdr_ports::{JobEnqueueOutcome, JobEnqueueRequest, SingleCtx};
+use grdr_ports::{JobEnqueueOutcome, JobEnqueueRequest, OrgId, SingleCtx};
 use jiff::Timestamp;
 
 use super::bootstrap::resolve_org_id;
@@ -56,7 +56,7 @@ impl OutboxWorker {
             attempt_count: 0,
             ack: None,
         };
-        let idempotency_key = delivery_key(destination_id, dedup_key, None);
+        let idempotency_key = delivery_key(&org, destination_id, dedup_key, None);
         let payload_json = self
             .store
             .encode_job(&ctx, &idempotency_key, &env_payload)?;
@@ -122,7 +122,12 @@ impl OutboxWorker {
     }
 }
 
-pub(super) fn delivery_key(destination: &str, dedup: &str, replay_of: Option<&str>) -> String {
-    let fields = serde_json::json!([super::OUTBOX_JOB_KIND, destination, dedup, replay_of]);
+pub(super) fn delivery_key(
+    org: &OrgId,
+    destination: &str,
+    dedup: &str,
+    replay_of: Option<&str>,
+) -> String {
+    let fields = serde_json::json!([OUTBOX_JOB_KIND, org.as_str(), destination, dedup, replay_of]);
     grdr_crypto::sha256_hex(fields.to_string().as_bytes())
 }

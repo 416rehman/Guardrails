@@ -14,7 +14,7 @@ use grdr_integrations::notifications::{
 };
 use grdr_integrations::outbox::CircuitState;
 use grdr_model::{ApprovalGrade, FindingClass};
-use grdr_ports::OrgId;
+use grdr_ports::{OrgId, SingleCtx};
 use jiff::Timestamp;
 use tokio::net::TcpListener;
 
@@ -23,6 +23,39 @@ use super::bootstrap::{open_journal_and_store, resolve_org_id};
 use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind};
 use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
 use crate::store::{AppState, StorageBackend};
+
+#[tokio::test]
+async fn local_evidence_excludes_records_owned_by_another_organisation() {
+    let state = AppState::init(StorageBackend::Memory, true).expect("seeded store");
+    let mut data = state.inner.write().await;
+    let foreign = OrgId::new("org-foreign").expect("foreign org");
+    let local = OrgId::new(crate::auth::DEFAULT_TENANT).expect("local org");
+    let device = data.devices.first().expect("seeded device").id.clone();
+    data.respond
+        .device_orgs
+        .insert(device.clone(), foreign.to_string());
+
+    let local_data = super::super::tenant_evidence(&data, &SingleCtx::new(local), true);
+    assert!(
+        !local_data
+            .devices
+            .iter()
+            .any(|candidate| candidate.id == device)
+    );
+    assert!(
+        !local_data
+            .receipts
+            .iter()
+            .any(|receipt| receipt.device_id == device)
+    );
+
+    let foreign_data = super::super::tenant_evidence(&data, &SingleCtx::new(foreign), true);
+    assert_eq!(foreign_data.devices.len(), 1);
+    assert_eq!(
+        foreign_data.devices.first().expect("owned device").id,
+        device
+    );
+}
 
 #[tokio::test]
 async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
