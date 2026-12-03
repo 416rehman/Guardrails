@@ -225,7 +225,11 @@ pub(crate) fn poll_and_dispatch_sensors(state: &DaemonState, sensor: &mut Platfo
         for attempt in attempts {
             sensor.hook_seq = sensor.hook_seq.saturating_add(1);
             let req = decide_frame(&attempt, sensor.hook_seq, mono_ms);
-            if let Err(err) = state.decide_request(&req, Some(&principal)) {
+            if let Err(err) = state.decide_request_with_origin(
+                &req,
+                Some(&principal),
+                crate::types::DecisionOrigin::BuiltInSensor,
+            ) {
                 tracing::warn!(error = %err, "sensor event decide dispatch failed");
                 first_dispatch_error.get_or_insert_with(|| {
                     SensorReason::with_detail(SensorReasonCode::DispatchFailed, &err)

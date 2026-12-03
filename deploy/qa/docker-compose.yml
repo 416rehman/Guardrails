@@ -58,6 +58,7 @@ services:
       XDG_RUNTIME_DIR: "/home/grdrqa/.local/state/grdr/run"
       GRDR_DECIDE_ENDPOINT: "/home/grdrqa/.local/state/grdr/run/decide.sock"
       GRDR_LOCAL_ENDPOINT: "/home/grdrqa/.local/state/grdr/run/local.sock"
+      GRDR_SENSOR_INGEST_ENDPOINT: "/home/grdrqa/.local/state/grdr/run/sensor-ingest.sock"
       RUST_LOG: info
     tmpfs:
       - /home/grdrqa:rw,nosuid,nodev,uid=10001,gid=10001,size=64m

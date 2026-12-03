@@ -27,7 +27,7 @@ use grdr_wire::messages::{
     ChannelProfileKind, DecideRequestFrame, EndpointServiceKind, HelloFrame, LocalCommandKind,
     LocalRequestFrame, SetRuleModeFrame, WireActionClass, WireControlPoint, WireVerdict,
 };
-use grdr_wire::peer_auth::{ClientIdentityPolicy, OsPeerClaims, Profile, open};
+use grdr_wire::peer_auth::{ClientIdentityPolicy, Evidence, OsPeerClaims, Profile, Refusal, open};
 use jiff::Timestamp;
 use prost::Message;
 
@@ -67,6 +67,257 @@ fn daemon_serves_peer_authenticated_decide_local_grants_killswitch_and_audit() {
 }
 
 #[test]
+fn sensor_ingest_checks_lineage_and_returns_a_signed_receipt() {
+    let res = run_sensor_ingest_checks();
+    assert!(res.is_ok(), "{res:?}");
+}
+
+fn run_sensor_ingest_checks() -> Result<(), Box<dyn Error>> {
+    let id = std::process::id().saturating_add(700_000);
+    let root = test_root_dir(id);
+    let _ = std::fs::remove_dir_all(&root);
+    let data_dir = root.join("data");
+    let state_dir = root.join("state");
+    let (decide, local, ingest) = test_endpoints(&root, id);
+    let daemon = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_grdr-daemon"))
+            .args(["--profile", "user", "--data-dir"])
+            .arg(&data_dir)
+            .arg("--state-dir")
+            .arg(&state_dir)
+            .args(["--decide-endpoint", &decide, "--local-endpoint", &local])
+            .args(["--sensor-ingest-endpoint", &ingest])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
+
+    let mut local_chan = connect_and_open(&endpoint_to_addr(&local), EndpointServiceKind::Local)?;
+    let privileged = daemon_reports_privileged_caller(&mut local_chan, 1)?;
+    drop(local_chan);
+
+    let addr = endpoint_to_addr(&ingest);
+    let mismatch = open_service_channel(&addr, EndpointServiceKind::Decide)?;
+    if !matches!(
+        mismatch,
+        Err(Refusal::ProtocolRejected(Evidence::ChannelMismatch { .. }))
+    ) {
+        return Err(format!("expected ChannelMismatch on Decide hello, got {mismatch:?}").into());
+    }
+
+    let agent = root.join(if cfg!(windows) {
+        "claude.exe"
+    } else {
+        "claude"
+    });
+    let test_exe = std::env::current_exe()?;
+    std::fs::copy(&test_exe, &agent)?;
+    let refused = Command::new(&agent)
+        .args(["--ignored", "--exact", "sensor_ingest_agent_parent"])
+        .env("TEST_SENSOR_INGEST_ENDPOINT", &ingest)
+        .env("TEST_SENSOR_INGEST_CLIENT", &test_exe)
+        .output()?;
+    if !refused.status.success() {
+        return Err(format!(
+            "agent lineage refusal subtest failed: {}{}",
+            String::from_utf8_lossy(&refused.stdout),
+            String::from_utf8_lossy(&refused.stderr)
+        )
+        .into());
+    }
+
+    if privileged {
+        let mut client = connect_and_open(&addr, EndpointServiceKind::SensorIngest)?;
+        client.send_frame(WireFrame::with_payload(
+            1,
+            1,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: "sensor-observation-1".into(),
+                session_id: "sensor-session-1".into(),
+                action_class: WireActionClass::FileRead as i32,
+                control_point: WireControlPoint::Hook as i32,
+                target: "/home/user/.ssh/id_rsa".into(),
+                ..Default::default()
+            }),
+        ))?;
+        let ack_payload = client.recv_frame()?.payload;
+        if !matches!(
+            ack_payload,
+            Some(WirePayload::DecideAck(ref ack)) if ack.request_id == "sensor-observation-1"
+        ) {
+            return Err(format!("expected matching DecideAck, got {ack_payload:?}").into());
+        }
+        let Some(WirePayload::DecideVerdict(verdict)) = client.recv_frame()?.payload else {
+            return Err("expected sensor observation verdict".into());
+        };
+        if verdict.request_id != "sensor-observation-1" {
+            return Err(format!("unexpected verdict request_id: {}", verdict.request_id).into());
+        }
+        let wire_verdict = WireVerdict::try_from(verdict.verdict)?;
+        if !matches!(wire_verdict, WireVerdict::Block | WireVerdict::Ask) {
+            return Err(format!(
+                "expected restrictive verdict (Block/Ask) for sensitive file read, got {wire_verdict:?}"
+            )
+            .into());
+        }
+        let receipts = LocalStore::open(data_dir.join("snapshot-store"))?.read_receipt_wal()?;
+        let receipt = receipts
+            .iter()
+            .find(|receipt| receipt.receipt_id == verdict.receipt_id)
+            .ok_or("observation did not produce a stored receipt")?;
+        if !receipt.session_id.starts_with("sensor:")
+            || !receipt.session_id.ends_with(":sensor-session-1")
+        {
+            return Err(format!("unexpected scoped session_id: {}", receipt.session_id).into());
+        }
+        if receipt.agent_name != "os-sensor" {
+            return Err(format!(
+                "expected default os-sensor agent, got {}",
+                receipt.agent_name
+            )
+            .into());
+        }
+        if receipt.control_point != grdr_model::ControlPoint::Sensor {
+            return Err(format!(
+                "expected ControlPoint::Sensor, got {:?}",
+                receipt.control_point
+            )
+            .into());
+        }
+        let public_key = std::fs::read_to_string(state_dir.join("floor.pub"))?;
+        let (key_id, key) = public_key
+            .trim()
+            .split_once(':')
+            .ok_or("missing floor key")?;
+        let sig_status = verify_receipt(
+            receipt,
+            &[grdr_model::TrustedKeyInfo::new(
+                key_id,
+                key,
+                &[grdr_model::KeyPurpose::Receipt],
+            )],
+        );
+        if sig_status != grdr_model::SignatureStatus::Verified {
+            return Err(format!("receipt signature verification failed: {sig_status:?}").into());
+        }
+
+        client.send_frame(WireFrame::with_payload(
+            2,
+            2,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: "sensor-bad-class".into(),
+                action_class: WireActionClass::Unspecified as i32,
+                target: "/tmp/x".into(),
+                ..Default::default()
+            }),
+        ))?;
+        let bad_class_reply = client.recv_frame()?.payload;
+        if !matches!(
+            bad_class_reply,
+            Some(WirePayload::Error(ref err)) if err.code == "GRDR-DAEM-0004" && !err.retryable
+        ) {
+            return Err(format!(
+                "expected GRDR-DAEM-0004 for unspecified action_class, got {bad_class_reply:?}"
+            )
+            .into());
+        }
+
+        client.send_frame(WireFrame::with_payload(
+            3,
+            3,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: "sensor-raw-payload".into(),
+                action_class: WireActionClass::FileRead as i32,
+                target: "/tmp/x".into(),
+                raw_payload: vec![1, 2, 3],
+                ..Default::default()
+            }),
+        ))?;
+        let raw_payload_reply = client.recv_frame()?.payload;
+        if !matches!(
+            raw_payload_reply,
+            Some(WirePayload::Error(ref err)) if err.code == "GRDR-DAEM-0004" && !err.retryable
+        ) {
+            return Err(format!(
+                "expected GRDR-DAEM-0004 for raw_payload, got {raw_payload_reply:?}"
+            )
+            .into());
+        }
+
+        client.send_frame(WireFrame::with_payload(
+            4,
+            4,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                kind: LocalCommandKind::Status as i32,
+                ..Default::default()
+            }),
+        ))?;
+        let local_reply = client.recv_frame()?.payload;
+        if !matches!(
+            local_reply,
+            Some(WirePayload::Error(ref err)) if err.code == "GRDR-DAEM-0004"
+        ) {
+            return Err(format!(
+                "expected GRDR-DAEM-0004 for LocalRequest on SensorIngest, got {local_reply:?}"
+            )
+            .into());
+        }
+        drop(client);
+    } else {
+        let refused_open = open_service_channel(&addr, EndpointServiceKind::SensorIngest)?;
+        if !matches!(
+            refused_open,
+            Err(Refusal::PrivilegeTooLow(Evidence::AgentLineageDisallowed))
+        ) {
+            return Err(format!(
+                "expected pre-Ready AgentLineageDisallowed under unprivileged caller, got {refused_open:?}"
+            )
+            .into());
+        }
+        note_unprivileged_test_caller("sensor ingest verdict and signed receipt");
+    }
+    drop(daemon);
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+#[ignore = "spawned by the sensor ingest integration test"]
+fn sensor_ingest_agent_parent() {
+    let res = run_sensor_ingest_agent_parent();
+    assert!(res.is_ok(), "{res:?}");
+}
+
+fn run_sensor_ingest_agent_parent() -> Result<(), Box<dyn Error>> {
+    let result = Command::new(std::env::var_os("TEST_SENSOR_INGEST_CLIENT").ok_or("client path")?)
+        .args(["--ignored", "--exact", "sensor_ingest_agent_client"])
+        .status()?;
+    if !result.success() {
+        return Err(format!("agent child client failed with status {result}").into());
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "spawned under an agent executable by the sensor ingest integration test"]
+fn sensor_ingest_agent_client() {
+    let res = run_sensor_ingest_agent_client();
+    assert!(res.is_ok(), "{res:?}");
+}
+
+fn run_sensor_ingest_agent_client() -> Result<(), Box<dyn Error>> {
+    let addr = endpoint_to_addr(&std::env::var("TEST_SENSOR_INGEST_ENDPOINT")?);
+    let res = open_service_channel(&addr, EndpointServiceKind::SensorIngest)?;
+    if !matches!(
+        res,
+        Err(Refusal::PrivilegeTooLow(Evidence::AgentLineageDisallowed))
+    ) {
+        return Err(format!("expected pre-Ready AgentLineageDisallowed, got {res:?}").into());
+    }
+    Ok(())
+}
+
+#[test]
 fn daemon_rejects_corrupt_snapshot_fail_closed() {
     let root = test_root_dir(std::process::id().saturating_add(300_000));
     let _ = std::fs::remove_dir_all(&root);
@@ -79,7 +330,8 @@ fn daemon_rejects_corrupt_snapshot_fail_closed() {
     assert!(write_res.is_ok(), "{write_res:?}");
 
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
-    let (decide_ep, local_ep) = test_endpoints(&root, std::process::id().saturating_add(300_000));
+    let (decide_ep, local_ep, ingest_ep) =
+        test_endpoints(&root, std::process::id().saturating_add(300_000));
     let out = Command::new(&daemon_exe)
         .args(["--profile", "user", "--data-dir"])
         .arg(&data_dir)
@@ -87,6 +339,7 @@ fn daemon_rejects_corrupt_snapshot_fail_closed() {
         .arg(&state_dir)
         .args(["--decide-endpoint", &decide_ep])
         .args(["--local-endpoint", &local_ep])
+        .args(["--sensor-ingest-endpoint", &ingest_ep])
         .output();
     assert!(out.is_ok(), "{out:?}");
     if let Ok(output) = out {
@@ -107,6 +360,26 @@ fn daemon_rejects_protected_cli_overrides_at_startup() {
     assert!(out.is_ok(), "{out:?}");
     if let Ok(output) = out {
         assert!(!output.status.success(), "Protected must reject --server");
+    }
+    let ingest_override = if cfg!(windows) {
+        r"\\.\pipe\grdr-override-ingest"
+    } else {
+        "/tmp/grdr-override-ingest.sock"
+    };
+    let ingest_out = Command::new(&daemon_exe)
+        .args([
+            "--profile",
+            "protected",
+            "--sensor-ingest-endpoint",
+            ingest_override,
+        ])
+        .output();
+    assert!(ingest_out.is_ok(), "{ingest_out:?}");
+    if let Ok(output) = ingest_out {
+        assert!(
+            !output.status.success(),
+            "Protected must reject --sensor-ingest-endpoint"
+        );
     }
 }
 
@@ -151,7 +424,7 @@ fn daemon_protected_accepts_packaging_flags_and_status_reports_hostname_discover
     }
 
     // Live Decide + Local::Status over OS IPC reports OS hostname and P14 DiscoveryReport.
-    let (decide_ep, local_ep) = test_endpoints(&root, base_id);
+    let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, base_id);
     let _daemon = ChildGuard(
         Command::new(&daemon_exe)
             .args(["--profile", "user", "--data-dir"])
@@ -160,6 +433,7 @@ fn daemon_protected_accepts_packaging_flags_and_status_reports_hostname_discover
             .arg(&state_dir)
             .args(["--decide-endpoint", &decide_ep])
             .args(["--local-endpoint", &local_ep])
+            .args(["--sensor-ingest-endpoint", &ingest_ep])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -249,7 +523,7 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
     let state_dir = root.join("state");
     let staged_engine = stage_trusted_test_bin(&root.join("bin"), &engine_exe)
         .expect("stage trusted grdr-engine test binary");
-    let (d1, l1) = test_endpoints(&root, base_id);
+    let (d1, l1, s1) = test_endpoints(&root, base_id);
 
     let deployment_key = SigningKeypair::generate().expect("generate deployment key");
     let deployment_pin = format!(
@@ -284,6 +558,7 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
             .arg(&state_dir)
             .args(["--decide-endpoint", &d1])
             .args(["--local-endpoint", &l1])
+            .args(["--sensor-ingest-endpoint", &s1])
             .args(["--deployment-id", "test-deployment"])
             .args(["--pinned-key", &deployment_pin])
             .args(["--engine-bin"])
@@ -412,7 +687,7 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
     drop(dchan);
     drop(daemon1);
 
-    let (d2, l2) = test_endpoints(&root, base_id.saturating_add(1));
+    let (d2, l2, s2) = test_endpoints(&root, base_id.saturating_add(1));
     let _daemon2 = ChildGuard(
         Command::new(&daemon_exe)
             .args(["--profile", "user", "--data-dir"])
@@ -421,6 +696,7 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
             .arg(&state_dir)
             .args(["--decide-endpoint", &d2])
             .args(["--local-endpoint", &l2])
+            .args(["--sensor-ingest-endpoint", &s2])
             .args(["--engine-bin"])
             .arg(&staged_engine)
             .stdout(Stdio::null())
@@ -470,7 +746,7 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
     drop(_daemon2);
 
     // Tampered engine.snapshot must fail closed rather than silently wiping tainted sessions.
-    let (d3, l3) = test_endpoints(&root, base_id.saturating_add(2));
+    let (d3, l3, s3) = test_endpoints(&root, base_id.saturating_add(2));
     std::fs::write(&snapshot_path, b"grdrsnap1:1:1:tampered-token").expect("tamper snapshot");
     let tamper_out = Command::new(&daemon_exe)
         .args(["--profile", "user", "--data-dir"])
@@ -479,6 +755,7 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
         .arg(&state_dir)
         .args(["--decide-endpoint", &d3])
         .args(["--local-endpoint", &l3])
+        .args(["--sensor-ingest-endpoint", &s3])
         .args(["--engine-bin"])
         .arg(&staged_engine)
         .output()
@@ -497,6 +774,7 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
         .arg(&state_dir)
         .args(["--decide-endpoint", &d3])
         .args(["--local-endpoint", &l3])
+        .args(["--sensor-ingest-endpoint", &s3])
         .args(["--engine-bin"])
         .arg(&staged_engine)
         .output()
@@ -531,7 +809,7 @@ fn reload_reports_the_fleet_check_in_only_for_an_enrolled_device() {
         let _ = std::fs::remove_dir_all(&root);
         let staged_uplink =
             stage_trusted_test_bin(&root.join("bin"), &uplink_exe).expect("stage grdr-uplink");
-        let (decide_ep, local_ep) = test_endpoints(&root, base_id);
+        let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, base_id);
         let mut cmd = Command::new(&daemon_exe);
         cmd.args(["--profile", "user", "--data-dir"])
             .arg(root.join("data"))
@@ -539,6 +817,7 @@ fn reload_reports_the_fleet_check_in_only_for_an_enrolled_device() {
             .arg(root.join("state"))
             .args(["--decide-endpoint", &decide_ep])
             .args(["--local-endpoint", &local_ep])
+            .args(["--sensor-ingest-endpoint", &ingest_ep])
             .args(["--uplink-bin"])
             .arg(&staged_uplink)
             .stdout(Stdio::null())
@@ -588,8 +867,8 @@ fn run_daemon_restart_grant_replay_check() -> Result<(), Box<dyn Error>> {
     let _ = std::fs::remove_dir_all(&root);
     let data_dir = root.join("data");
     let state_dir = root.join("state");
-    let (d1, l1) = test_endpoints(&root, base_id);
-    let (d2, l2) = test_endpoints(&root, base_id.saturating_add(500));
+    let (d1, l1, s1) = test_endpoints(&root, base_id);
+    let (d2, l2, s2) = test_endpoints(&root, base_id.saturating_add(500));
 
     let daemon1 = ChildGuard(
         Command::new(&daemon_exe)
@@ -599,6 +878,7 @@ fn run_daemon_restart_grant_replay_check() -> Result<(), Box<dyn Error>> {
             .arg(&state_dir)
             .args(["--decide-endpoint", &d1])
             .args(["--local-endpoint", &l1])
+            .args(["--sensor-ingest-endpoint", &s1])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?,
@@ -685,6 +965,7 @@ fn run_daemon_restart_grant_replay_check() -> Result<(), Box<dyn Error>> {
             .arg(&state_dir)
             .args(["--decide-endpoint", &d2])
             .args(["--local-endpoint", &l2])
+            .args(["--sensor-ingest-endpoint", &s2])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?,
@@ -782,7 +1063,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
     let state_dir = root.join("state");
     let test_bin_dir = root.join("bin");
 
-    let (decide_ep, local_ep) = test_endpoints(&root, std::process::id());
+    let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, std::process::id());
     let mut cmd = Command::new(&daemon_exe);
     cmd.args(["--profile", "user", "--data-dir"])
         .arg(&data_dir)
@@ -790,6 +1071,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         .arg(&state_dir)
         .args(["--decide-endpoint", &decide_ep])
         .args(["--local-endpoint", &local_ep])
+        .args(["--sensor-ingest-endpoint", &ingest_ep])
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     if let Some(ref eng) = engine_exe {
@@ -1459,7 +1741,8 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
     drop(_daemon);
 
     // 5. Verify overload floor fallback AND SetKillSwitch precedence under overload when engine is absent.
-    let (ov_decide, ov_local) = test_endpoints(&root, std::process::id().saturating_add(100_000));
+    let (ov_decide, ov_local, ov_ingest) =
+        test_endpoints(&root, std::process::id().saturating_add(100_000));
     let ov_root = root.join("overload");
     let _ov_daemon = ChildGuard(
         Command::new(&daemon_exe)
@@ -1469,6 +1752,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             .arg(ov_root.join("state"))
             .args(["--decide-endpoint", &ov_decide])
             .args(["--local-endpoint", &ov_local])
+            .args(["--sensor-ingest-endpoint", &ov_ingest])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?,
@@ -1626,16 +1910,20 @@ fn daemon_reports_privileged_caller(
 fn connect_and_open(
     addr: &LocalEndpointAddress,
     service: EndpointServiceKind,
-) -> Result<
-    grdr_wire::peer_auth::AuthenticatedChannel<ProtoIpcStream<PlatformTestLink>>,
-    Box<dyn Error>,
-> {
+) -> Result<TestChannel, Box<dyn Error>> {
+    Ok(open_service_channel(addr, service)??)
+}
+
+fn open_service_channel(
+    addr: &LocalEndpointAddress,
+    service: EndpointServiceKind,
+) -> Result<Result<TestChannel, Refusal>, Box<dyn Error>> {
     let pre_scm = probe_pre_scm();
     let link = connect_with_retry(addr)?;
     let (claims, connected_at, _hold) = read_server_claims(&link, &pre_scm)?;
     let mut nonce = [0u8; 32];
     grdr_wire::fill_random_bytes(&mut nonce)?;
-    let (chan, _) = open(
+    let res = open(
         ProtoIpcStream::new(link),
         &claims,
         connected_at,
@@ -1649,8 +1937,9 @@ fn connect_and_open(
             capabilities: vec![format!("{service:?}")],
         },
         1_048_576,
-    )?;
-    Ok(chan)
+    )
+    .map(|(chan, _)| chan);
+    Ok(res)
 }
 
 fn test_root_dir(pid: u32) -> PathBuf {
@@ -1680,16 +1969,18 @@ fn test_root_dir(pid: u32) -> PathBuf {
     std::env::temp_dir().join(format!("grdr-daemon-live-{pid}"))
 }
 
-fn test_endpoints(root: &std::path::Path, pid: u32) -> (String, String) {
+fn test_endpoints(root: &std::path::Path, pid: u32) -> (String, String, String) {
     if cfg!(windows) {
         (
             format!(r"\\.\pipe\grdr-it-decide-{pid}"),
             format!(r"\\.\pipe\grdr-it-local-{pid}"),
+            format!(r"\\.\pipe\grdr-it-ingest-{pid}"),
         )
     } else {
         (
             root.join(format!("d-{pid}.sock")).display().to_string(),
             root.join(format!("l-{pid}.sock")).display().to_string(),
+            root.join(format!("s-{pid}.sock")).display().to_string(),
         )
     }
 }
@@ -1710,6 +2001,7 @@ fn endpoint_to_addr(raw: &str) -> LocalEndpointAddress {
 type PlatformTestLink = grdr_ipc_os::windows_pipe::WindowsNamedPipeLink;
 #[cfg(unix)]
 type PlatformTestLink = grdr_ipc_os::unix_domain::UnixDomainLink;
+type TestChannel = grdr_wire::peer_auth::AuthenticatedChannel<ProtoIpcStream<PlatformTestLink>>;
 
 #[cfg(unix)]
 type TestHold = Option<grdr_peer_os::unix_peer::UnixPeerHold>;

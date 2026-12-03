@@ -15,6 +15,7 @@ use grdr_wire::messages::{DecideRequestFrame, WireActionClass, WireControlPoint}
 use jiff::Timestamp;
 
 use crate::state::DaemonData;
+use crate::types::DecisionOrigin;
 
 const MAX_ACTIVE_GRANTS: usize = 256;
 const MAX_REVOKED_GRANT_HISTORY: usize = 2_048;
@@ -191,12 +192,18 @@ pub(crate) fn verify_matching_active_grant(
     grant_id: &str,
     req: &DecideRequestFrame,
     now: Timestamp,
+    origin: DecisionOrigin,
 ) -> Option<String> {
     let trimmed = grant_id.trim();
     if trimmed.is_empty() || guard.revoked_grant_ids.iter().any(|r| r == trimmed) {
         return None;
     }
     let grant = guard.grants.iter().find(|g| g.grant_id == trimmed)?;
+    if origin == DecisionOrigin::ExternalSensor
+        && (matches!(grant.scope, GrantScope::Once) || grant.remaining_uses.is_some())
+    {
+        return None;
+    }
     let pat = grant.target_pattern.trim();
     if pat.is_empty() || pat == "*" || pat == "**" {
         return None;
