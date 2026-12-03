@@ -244,6 +244,19 @@ export function normSession(raw: RawRecord): SessionSummary {
   };
 }
 
+function normProvenance(raw: unknown): ProvenanceSource {
+  const value = stripEnum(raw, "PROVENANCE_SOURCE_", "unverified");
+  switch (value) {
+    case "claimed":
+    case "observed":
+    case "mediated":
+    case "reconciled":
+      return value;
+    default:
+      return "unverified";
+  }
+}
+
 export function normAttempt(raw: RawRecord): ActionAttempt {
   return {
     id: str(raw.id),
@@ -263,7 +276,7 @@ export function normAttempt(raw: RawRecord): ActionAttempt {
     parent_span_id: optStr(raw.parentSpanId ?? raw.parent_span_id),
     span_kind: stripEnum(raw.spanKind ?? raw.span_kind, "SPAN_KIND_", "execute_tool") as SpanKind,
     duration_ms: num(raw.durationMs ?? raw.duration_ms),
-    provenance: stripEnum(raw.provenance, "PROVENANCE_SOURCE_", "observed") as ProvenanceSource,
+    provenance: normProvenance(raw.provenance),
     secondary_actions: recArr(raw.secondaryActions ?? raw.secondary_actions).map((s) => ({
       command: str(s.command),
       action_class: normActionClass(s.actionClass ?? s.action_class),

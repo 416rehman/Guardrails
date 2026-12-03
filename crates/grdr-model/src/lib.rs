@@ -18,6 +18,7 @@ pub mod proto_conv;
 pub mod query_catalog;
 pub mod query_ir;
 pub mod signing;
+mod trace;
 
 pub use grdr_schema::{
     AuditLane, CommitmentClass, ContentKind, DataClass as CanonicalDataClass, FiveWayCommitments,
@@ -37,3 +38,4 @@ pub use policy::*;
 pub use query_catalog::*;
 pub use query_ir::*;
 pub use signing::*;
+pub use trace::receipt_target_fingerprint;

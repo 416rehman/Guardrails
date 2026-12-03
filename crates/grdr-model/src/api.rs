@@ -397,6 +397,12 @@ impl DecideInput {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| default_summary.into()),
             timestamp: now,
+            provenance: match self.control_point {
+                Some(ControlPoint::Hook | ControlPoint::Connector) => {
+                    crate::ProvenanceSource::Claimed
+                }
+                _ => crate::ProvenanceSource::Unverified,
+            },
             ..Default::default()
         }
     }
