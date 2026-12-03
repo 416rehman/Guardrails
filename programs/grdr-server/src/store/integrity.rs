@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use grdr_crypto::{SigningKeypair, open_token, seal_token, sha256_hex, validate_public_key_b64};
+use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_CORRUPT, CODE_STORE_IO};
+use grdr_model::{
+    CodedError, DecisionReceipt, Finding, FindingClass, FindingLifecycle, FindingSeverity,
+    KeyPurpose, SignatureStatus, SigningKeypairExt as _, TrustedKeyInfo, verify_pack,
+    verify_receipt,
+};
+use grdr_ports::TenantCtx;
+use jiff::Timestamp;
+use serde::Serialize;
+use serde_json::Value;
+
+use super::persistence::{EmbeddedStorage, KV_KEY_RECEIPTS, KV_NAMESPACE_STATE};
+use super::{AppState, StoreData};
+
+const QUARANTINE: &str = "store_quarantine";
+const RECEIPT_KEY_PINS: &str = "receipt_key_pins";
+const RECEIPT_KEY_DOMAIN: &str = "grdr.store.receipt_key_pin.v1";
+
+#[derive(Serialize)]
+#[serde(tag = "kind", content = "record", rename_all = "snake_case")]
+enum Artifact<'a> {
+    PolicyPack(&'a str),
+    DecisionReceipt(&'a Value),
+}
+
+#[derive(Serialize)]
+struct QuarantineRecord<'a> {
+    code: &'static str,
+    row_id: &'a str,
+    artifact: Artifact<'a>,
+}
+
+pub(super) fn server_keys(signing_key: &SigningKeypair) -> Vec<TrustedKeyInfo> {
+    vec![signing_key.public_info_for(&KeyPurpose::fleet_delegable())]
+}
+
+pub(super) fn receipt_signature_error() -> CodedError {
+    CodedError::new(
+        CODE_INVALID_INPUT,
+        "Decision receipt signature could not be verified.",
+        "Use the signing key registered by the source device.",
+    )
+}
+
+impl AppState {
+    pub(super) fn verify_ingested_receipt(
+        &self,
+        receipt: &DecisionReceipt,
+    ) -> Result<bool, CodedError> {
+        match &self.storage {
+            Some(store) => store.verify_device_receipt(&self.signing_key, receipt),
+            None => Ok(self
+                .receipt_device_keys()?
+                .get(&receipt.device_id)
+                .is_some_and(|keys| verify_receipt(receipt, keys) == SignatureStatus::Verified)),
+        }
+    }
+}
+
+impl EmbeddedStorage {
+    pub(super) fn restore_store_data(
+        &self,
+        signing_key: &SigningKeypair,
+        now: Timestamp,
+    ) -> Result<StoreData, CodedError> {
+        let mut data = self.load_auxiliary_state()?;
+        let keys = server_keys(signing_key);
+        let ctx = TenantCtx::Single(self.org_ctx.clone());
+        for stored in self.relational.list_pack_rows(&ctx)? {
+            if let Ok(pack) = stored.decode()
+                && stored.row_id == pack.id
+                && verify_pack(&pack, &keys) == SignatureStatus::Verified
+            {
+                data.packs.push(pack);
+            } else {
+                self.quarantine(
+                    &stored.row_id,
+                    Artifact::PolicyPack(&stored.payload_json),
+                    &mut data.findings,
+                    now,
+                )?;
+                if !self
+                    .relational
+                    .delete_pack_if_unchanged(&self.org_ctx, &stored)?
+                {
+                    return Err(CodedError::new(
+                        CODE_STORE_IO,
+                        "Stored policy pack changed during verification.",
+                        "Restart to verify the current policy packs.",
+                    ));
+                }
+            }
+        }
+
+        if let Some(raw) = self.kv_get(KV_NAMESPACE_STATE, KV_KEY_RECEIPTS)? {
+            let receipts: Vec<Value> = serde_json::from_str(&raw).map_err(|_| {
+                CodedError::new(
+                    CODE_STORE_CORRUPT,
+                    "Could not read stored decision receipts.",
+                    "Inspect the receipt collection in the relational store.",
+                )
+            })?;
+            let stored_count = receipts.len();
+            for row in receipts {
+                if let Ok(mut receipt) = serde_json::from_value::<DecisionReceipt>(row.clone())
+                    && (verify_receipt(&receipt, &keys) == SignatureStatus::Verified
+                        || self.verify_device_receipt(signing_key, &receipt)?)
+                {
+                    receipt.signature_verified = Some(true);
+                    data.receipts.push(receipt);
+                } else {
+                    self.quarantine(
+                        row.get("receipt_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default(),
+                        Artifact::DecisionReceipt(&row),
+                        &mut data.findings,
+                        now,
+                    )?;
+                }
+            }
+            if data.receipts.len() != stored_count
+                && !self.kv_put_if_unchanged(
+                    KV_NAMESPACE_STATE,
+                    KV_KEY_RECEIPTS,
+                    Some(&raw),
+                    &encode(&data.receipts)?,
+                )?
+            {
+                return Err(CodedError::new(
+                    CODE_STORE_IO,
+                    "Stored decision receipts changed during verification.",
+                    "Restart to verify the current receipt collection.",
+                ));
+            }
+        }
+        Ok(data)
+    }
+
+    fn quarantine(
+        &self,
+        row_id: &str,
+        artifact: Artifact<'_>,
+        findings: &mut Vec<Finding>,
+        now: Timestamp,
+    ) -> Result<(), CodedError> {
+        let title = match artifact {
+            Artifact::PolicyPack(_) => "Policy pack set aside",
+            Artifact::DecisionReceipt(_) => "Decision receipt set aside",
+        };
+        let record = QuarantineRecord {
+            code: CODE_STORE_CORRUPT,
+            row_id,
+            artifact,
+        };
+        let encoded = encode(&record)?;
+        let digest = sha256_hex(encoded.as_bytes());
+        let finding_id = format!("fnd_store_{digest}");
+        self.relational
+            .put_kv(&self.org_ctx, QUARANTINE, &digest, &encoded)?;
+        if !findings.iter().any(|finding| finding.id == finding_id) {
+            let finding = Finding {
+                id: finding_id,
+                session_id: String::new(),
+                device_id: String::new(),
+                device_name: String::new(),
+                agent_name: String::new(),
+                class: FindingClass::Tamper,
+                finding_class_other: None,
+                severity: FindingSeverity::High,
+                lifecycle: FindingLifecycle::Open,
+                rule_id: None,
+                title: title.into(),
+                summary: format!("{CODE_STORE_CORRUPT} Stored signature could not be verified."),
+                target: digest,
+                detected_at: now,
+            };
+            self.relational.upsert_finding(&self.org_ctx, &finding)?;
+            findings.insert(0, finding);
+        }
+        Ok(())
+    }
+
+    pub(super) fn pin_receipt_key(
+        &self,
+        signing_key: &SigningKeypair,
+        device_id: &str,
+        key: &TrustedKeyInfo,
+    ) -> Result<(), CodedError> {
+        validate_public_key_b64(&key.public_key_b64).map_err(|_| receipt_signature_error())?;
+        let pin_id = pin_id(device_id, &key.key_id)?;
+        let mut prior = self.kv_get(RECEIPT_KEY_PINS, &pin_id)?;
+        let sealing_key = signing_key.derive_aead_key(RECEIPT_KEY_DOMAIN);
+        loop {
+            if let Some(raw) = prior.as_deref()
+                && let Ok(token) = serde_json::from_str::<String>(raw)
+                && let Ok(public_key) =
+                    open_token(&sealing_key, RECEIPT_KEY_DOMAIN, pin_id.as_bytes(), &token)
+            {
+                return if public_key == key.public_key_b64.as_bytes() {
+                    Ok(())
+                } else {
+                    Err(receipt_signature_error())
+                };
+            }
+            let sealed = seal_token(
+                &sealing_key,
+                RECEIPT_KEY_DOMAIN,
+                pin_id.as_bytes(),
+                key.public_key_b64.as_bytes(),
+            )
+            .map_err(|_| store_encoding_error())?;
+            if self.kv_put_if_unchanged(
+                RECEIPT_KEY_PINS,
+                &pin_id,
+                prior.as_deref(),
+                &encode(&sealed)?,
+            )? {
+                return Ok(());
+            }
+            prior = self.kv_get(RECEIPT_KEY_PINS, &pin_id)?;
+        }
+    }
+
+    fn verify_device_receipt(
+        &self,
+        signing_key: &SigningKeypair,
+        receipt: &DecisionReceipt,
+    ) -> Result<bool, CodedError> {
+        let Some(id) = receipt
+            .key_id
+            .as_deref()
+            .filter(|_| receipt.signature.is_some())
+        else {
+            return Ok(false);
+        };
+        let pin_id = pin_id(&receipt.device_id, id)?;
+        let Some(raw) = self.kv_get(RECEIPT_KEY_PINS, &pin_id)? else {
+            return Ok(false);
+        };
+        let Ok(token) = serde_json::from_str::<String>(&raw) else {
+            return Ok(false);
+        };
+        let key = signing_key.derive_aead_key(RECEIPT_KEY_DOMAIN);
+        let Ok(public_key) = open_token(&key, RECEIPT_KEY_DOMAIN, pin_id.as_bytes(), &token) else {
+            return Ok(false);
+        };
+        let Ok(public_key) = String::from_utf8(public_key) else {
+            return Ok(false);
+        };
+        let keys = [TrustedKeyInfo::device_key(id, public_key)];
+        Ok(verify_receipt(receipt, &keys) == SignatureStatus::Verified)
+    }
+}
+
+fn pin_id(device_id: &str, key_id: &str) -> Result<String, CodedError> {
+    Ok(sha256_hex(encode(&(device_id, key_id))?.as_bytes()))
+}
+
+fn encode(value: &impl Serialize) -> Result<String, CodedError> {
+    serde_json::to_string(value).map_err(|_| store_encoding_error())
+}
+
+fn store_encoding_error() -> CodedError {
+    CodedError::new(
+        CODE_STORE_IO,
+        "Could not encode a store integrity record.",
+        "Check server state storage and retry.",
+    )
+}

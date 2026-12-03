@@ -231,6 +231,7 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
     };
     let mut receipts = Vec::new();
     let mut late_receipt = None;
+    let mut unsigned_receipt = None;
     let mut attempts = Vec::new();
     let now = jiff::Timestamp::now();
     for (id, declared) in [
@@ -262,13 +263,17 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
             body.as_object_mut().unwrap().remove("provenance");
         }
         attempts.push(body);
-        if matches!(id, "signed" | "late") {
+        if matches!(id, "unsigned" | "signed" | "late") {
             let mut receipt =
                 grdr_core::policy::evaluate(&attempt, &[], &[], &KillSwitchState::Inactive, now);
             receipt.target = receipt_target_fingerprint(&attempt.target);
-            endpoint.key.sign_receipt(&mut receipt).unwrap();
+            if id != "unsigned" {
+                endpoint.key.sign_receipt(&mut receipt).unwrap();
+            }
             if id == "late" {
                 late_receipt = Some(receipt_to_proto(&receipt));
+            } else if id == "unsigned" {
+                unsigned_receipt = Some(receipt_to_proto(&receipt));
             } else {
                 receipts.push(receipt_to_proto(&receipt));
             }
@@ -282,6 +287,13 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
     assert_eq!(status, StatusCode::OK, "{value}");
     let ingested: IngestBatchResponse = serde_json::from_value(value).unwrap();
     assert_eq!(ingested.accepted, 7);
+
+    let (status, _) = crate::device_auth_tests::post(
+        &app,
+        ingest(json!({ "deviceId": endpoint.id, "receipts": [unsigned_receipt.unwrap()] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     let lookup = GetSessionRequest {
         id: "sess-trace-origin".into(),
@@ -813,7 +825,7 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
         &DeleteRuleRequest { id: rule_id },
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED);
 
     let (st, packs): (_, ListPacksResponse) = rpc_post_json(
         &app,

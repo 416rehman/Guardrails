@@ -15,6 +15,7 @@ use grdr_model::{ActionClass, BatchEventsInput, ControlPoint, DecideInput};
 use grdr_proto::api::verdict::IngestBatchRequest;
 use grdr_proto::common::{ActionClass as ProtoActionClass, CollectionKind};
 use grdr_proto::serde_proto::ProtoEnumCodec;
+use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use crate::auth::AuthContext;
@@ -112,7 +113,7 @@ pub async fn post_ingest(
 ) -> Response {
     let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
     let reply = ingest(&state, &endpoint, req).await;
-    sign_checkin_response(&state, &binding, reply).await
+    sign_checkin_response(&state, &binding, reply, Timestamp::now()).await
 }
 
 async fn ingest(state: &AppState, endpoint: &EndpointRequest, req: IngestBatchRequest) -> Response {

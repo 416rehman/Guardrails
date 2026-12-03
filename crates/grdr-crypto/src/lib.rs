@@ -29,6 +29,7 @@ pub use codes::{
 
 pub const SHA256_DIGEST_LEN: usize = 32;
 pub const SHA256_HEX_LEN: usize = 64;
+pub const DSSE_SIGNATURE_DOMAIN: &str = "dsse.v1";
 const HMAC_BLOCK_BYTES: usize = 64;
 const HASH_DOMAIN_PREFIX: &[u8] = b"grdr.hash.v1\0";
 const SIGNATURE_DOMAIN_PREFIX: &[u8] = b"grdr.sig.v1\0";
@@ -156,6 +157,20 @@ impl SigningKeypair {
 
 pub fn fill_random(dest: &mut [u8]) -> Result<(), CryptoError> {
     getrandom::fill(dest).map_err(|e| CryptoError::Entropy(e.to_string()))
+}
+
+#[must_use]
+pub fn dsse_pae(payload_type: &str, payload: &[u8]) -> Vec<u8> {
+    let header = format!(
+        "DSSEv1 {} {} {} ",
+        payload_type.len(),
+        payload_type,
+        payload.len()
+    );
+    let mut out = Vec::with_capacity(header.len().saturating_add(payload.len()));
+    out.extend_from_slice(header.as_bytes());
+    out.extend_from_slice(payload);
+    out
 }
 
 #[must_use]

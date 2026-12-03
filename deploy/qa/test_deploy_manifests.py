@@ -437,6 +437,7 @@ class DeployManifestTests(unittest.TestCase):
                 self.assertIsNone(re.search(pat, txt), f"{rel} still matches {pat}")
             self.assertIn("--decide-endpoint", txt)
             self.assertIn("--local-endpoint", txt)
+            self.assertIn("--sensor-ingest-endpoint", txt)
 
         qa_compose = (ROOT / "deploy/qa/docker-compose.yml").read_text("utf-8")
         self.assertNotIn("-dev", qa_compose)
@@ -475,6 +476,8 @@ class DeployManifestTests(unittest.TestCase):
 
         smoke_py = (ROOT / "deploy/qa/smoke_cell.py").read_text("utf-8")
         self.assertIn("--decide-endpoint", smoke_py)
+        self.assertIn("--local-endpoint", smoke_py)
+        self.assertIn("--sensor-ingest-endpoint", smoke_py)
         self.assertIn("--state-dir", smoke_py)
         self.assertIn("fail_closed_res.returncode != 2", smoke_py)
 

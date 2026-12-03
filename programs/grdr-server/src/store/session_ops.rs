@@ -5,22 +5,23 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use grdr_core::{detect, policy, session};
-use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
+use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_STORE_IO};
 use grdr_model::eval::add_seconds;
 use grdr_model::{
     ActionAttempt, ApprovalRequest, ApprovalState, AuditEntry, BatchEventsInput,
     BatchEventsResponse, CheckinRefusal, CodedError, DecideInput, DecisionReceipt, Device,
-    DeviceCheckinRequest, DeviceCheckinResponse, Grant, Incident, KeyPurpose,
-    SessionDetailResponse, SessionSummary, SignatureStatus, SigningKeypairExt as _, TrustedKeyInfo,
-    Verdict, summarize_session_turns, summarize_sessions, verify_receipt,
+    DeviceCheckinRequest, DeviceCheckinResponse, Grant, Incident, SessionDetailResponse,
+    SessionSummary, SignatureStatus, SigningKeypairExt as _, TrustedKeyInfo, Verdict,
+    summarize_session_turns, summarize_sessions, verify_pack, verify_receipt,
 };
 
 use super::AppState;
-use super::device_credentials::{forbidden, invalid_proof};
-use super::persistence::{
+use super::decision_state::{
     bump_rule_counters, expire_pending_approvals, find_rule_metadata, record_attempt_and_receipt,
     trim_retained,
 };
+use super::device_credentials::{forbidden, invalid_proof};
+use super::integrity::server_keys;
 use super::users;
 use crate::device_auth::EndpointRequest;
 
@@ -44,6 +45,7 @@ impl AppState {
         &self,
         endpoint: &EndpointRequest,
         req: DeviceCheckinRequest,
+        now: Timestamp,
     ) -> Result<DeviceCheckinResponse, CodedError> {
         if req.hostname.trim().is_empty() {
             return Err(CodedError::new(
@@ -63,7 +65,6 @@ impl AppState {
             ));
         }
 
-        let now = Timestamp::now();
         let last_refusal = req.last_refusal.map(|refusal| CheckinRefusal {
             refused_at: refusal.refused_at.min(now),
             ..refusal
@@ -115,6 +116,7 @@ impl AppState {
             last_refusal,
         };
 
+        let trusted_keys = self.trusted_keys();
         let (packs, grants, kill_switch) = {
             let code_before = guard
                 .devices
@@ -165,7 +167,12 @@ impl AppState {
             trim_retained(&mut guard);
             self.persist_store(&guard)?;
             (
-                guard.packs.clone(),
+                guard
+                    .packs
+                    .iter()
+                    .filter(|pack| verify_pack(pack, &trusted_keys) == SignatureStatus::Verified)
+                    .cloned()
+                    .collect(),
                 guard
                     .grants
                     .iter()
@@ -193,7 +200,7 @@ impl AppState {
             grants,
             kill_switch,
             server_time: now,
-            trusted_keys: self.trusted_keys(),
+            trusted_keys,
         })
     }
 
@@ -234,14 +241,18 @@ impl AppState {
                     now,
                 )
             };
-            let _ = self.signing_key.sign_receipt(&mut receipt);
+            self.signing_key.sign_receipt(&mut receipt).map_err(|_| {
+                CodedError::new(
+                    CODE_STORE_IO,
+                    "Could not sign the decision receipt.",
+                    "Check the server signing key and retry.",
+                )
+            })?;
+            if let Some(storage) = &self.storage {
+                storage.record_decision_audit(&self.signing_key, &receipt)?;
+            }
             record_attempt_and_receipt(&mut guard, attempt.clone(), receipt.clone(), now);
             self.persist_store(&guard)?;
-            if let Some(storage) = &self.storage
-                && let Ok(bytes) = serde_json::to_vec(&receipt)
-            {
-                storage.append_and_commit_event(&attempt.device_id, &bytes)?;
-            }
             receipt
         };
 
@@ -300,6 +311,11 @@ impl AppState {
                     ));
                 }
                 receipt.signature_verified = Some(true);
+            }
+            if !batch.receipts.is_empty()
+                && let Some(storage) = &self.storage
+            {
+                storage.pin_receipt_key(&self.signing_key, device_id, &key)?;
             }
             let device_name = guard
                 .devices
@@ -444,10 +460,13 @@ impl AppState {
             .filter(|r| r.session_id == session_id)
             .cloned()
             .map(|mut r| {
-                let keys = enrolled_keys
-                    .get(&r.device_id)
-                    .map_or(fleet_keys.as_slice(), Vec::as_slice);
-                r.signature_verified = match verify_receipt(&r, keys) {
+                let status = match enrolled_keys.get(&r.device_id) {
+                    Some(keys) if verify_receipt(&r, keys) == SignatureStatus::Verified => {
+                        SignatureStatus::Verified
+                    }
+                    _ => verify_receipt(&r, &fleet_keys),
+                };
+                r.signature_verified = match status {
                     SignatureStatus::Verified => Some(true),
                     SignatureStatus::Invalid => Some(false),
                     SignatureStatus::Unsigned => None,
@@ -473,9 +492,6 @@ impl AppState {
     }
 
     pub fn trusted_keys(&self) -> Vec<TrustedKeyInfo> {
-        vec![
-            self.signing_key
-                .public_info_for(&KeyPurpose::fleet_delegable()),
-        ]
+        server_keys(&self.signing_key)
     }
 }

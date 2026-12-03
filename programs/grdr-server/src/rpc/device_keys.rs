@@ -14,6 +14,7 @@ use grdr_proto::api::inventory::{
 };
 use grdr_proto::common::CollectionKind;
 use grdr_wire::device_request::ROTATE_DEVICE_KEY_PATH;
+use jiff::Timestamp;
 
 use crate::device_auth::{EndpointRequest, audit_denial, require_tenant_console};
 use crate::fleet_reply::{RequestBinding, sign_checkin_response};
@@ -61,7 +62,7 @@ pub async fn rotate_device_key(
         },
     )
     .await;
-    sign_checkin_response(&signing_state, &binding, reply).await
+    sign_checkin_response(&signing_state, &binding, reply, Timestamp::now()).await
 }
 
 pub async fn revoke_device(State(state): State<AppState>, request: Request<Body>) -> Response {

@@ -161,7 +161,7 @@ impl ResponseKeyLease {
             .cert
             .not_before_unix_s
             .saturating_add(lifetime_s.checked_div(2).unwrap_or(0));
-        now_unix_s >= renew_at_s
+        !self.cert.covers(now_unix_s) || now_unix_s >= renew_at_s
     }
 }
 
@@ -226,11 +226,11 @@ pub(crate) fn load_or_create_deployment_id(dir: Option<&Path>) -> Result<String,
     }
 }
 
-/// The binding a device asked for: a base64 SHA-256 digest of its request signature.
 pub(crate) async fn sign_checkin_response(
     state: &AppState,
     binding: &RequestBinding,
     reply: Response,
+    server_time: Timestamp,
 ) -> Response {
     let (mut parts, body) = reply.into_parts();
     let request_id = extract_request_id(&parts.headers);
@@ -261,7 +261,7 @@ pub(crate) async fn sign_checkin_response(
         &state.signing_key,
         binding,
         &bytes,
-        Timestamp::now().as_second(),
+        server_time.as_second(),
     ) {
         Ok(proof) => proof,
         Err(err) => return signing_failed(err.to_string()),
@@ -307,6 +307,9 @@ mod tests {
             response_key_id(&prove(1_000 + half_lifetime_s)),
             response_key_id(&first)
         );
+        let earlier = prove(999);
+        let cert = ResponseKeyCertificate::from_header_b64(&earlier.response_cert_b64).unwrap();
+        assert!(cert.covers(999));
     }
 
     #[test]

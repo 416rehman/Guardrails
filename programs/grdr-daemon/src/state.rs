@@ -34,9 +34,10 @@ use crate::receipt_audit::{
     build_bundle_frame, kill_switch_block_reason, now_wall_checked, persist_snapshot,
     record_decision_audit, resolve_outcome,
 };
+use crate::sensor_ingest::SensorIngestLimiter;
 pub use crate::types::{
     AuthenticatedClientInfo, CallerPrincipal, ChildSlot, DaemonData, DaemonLifecycle,
-    FleetEnrollment, UplinkState,
+    DecisionOrigin, FleetEnrollment, UplinkState,
 };
 
 #[derive(Clone)]
@@ -47,6 +48,7 @@ pub struct DaemonState {
     pub updater_child: Arc<Mutex<ChildSlot>>,
     pub(crate) fleet_deployment: Option<String>,
     pub ipc_drops: Arc<AtomicU64>,
+    pub(crate) sensor_ingest_limiter: Arc<Mutex<SensorIngestLimiter>>,
 }
 
 impl DaemonState {
@@ -189,11 +191,20 @@ impl DaemonState {
             updater_child: Arc::new(Mutex::new(ChildSlot::empty())),
             fleet_deployment: None,
             ipc_drops: Arc::new(AtomicU64::new(0)),
+            sensor_ingest_limiter: Arc::new(
+                Mutex::new(SensorIngestLimiter::from_embedded_limits()),
+            ),
         })
     }
 
     pub fn record_ipc_drop(&self) {
         self.ipc_drops.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn try_acquire_sensor_ingest_budget(&self, now_mono_ms: u64) -> bool {
+        self.sensor_ingest_limiter
+            .lock()
+            .is_ok_and(|mut limiter| limiter.try_acquire(now_mono_ms))
     }
 
     #[must_use]
@@ -242,24 +253,29 @@ impl DaemonState {
         req: &DecideRequestFrame,
         caller: Option<&CallerPrincipal>,
     ) -> Result<DecideVerdictFrame, String> {
-        if req.control_point == WireControlPoint::Sensor as i32 {
-            return Err("GRDR-DAEM-0004: sensor decisions must originate inside the daemon".into());
-        }
-        self.decide(req, caller)
+        self.decide_request_with_origin(req, caller, DecisionOrigin::Interactive)
     }
 
     pub(crate) fn decide_sensor_request(
         &self,
         req: &DecideRequestFrame,
     ) -> Result<DecideVerdictFrame, String> {
-        self.decide(req, None)
+        self.decide_request_with_origin(req, None, DecisionOrigin::BuiltInSensor)
     }
 
-    fn decide(
+    pub(crate) fn decide_request_with_origin(
         &self,
         req: &DecideRequestFrame,
         caller: Option<&CallerPrincipal>,
+        origin: DecisionOrigin,
     ) -> Result<DecideVerdictFrame, String> {
+        if origin == DecisionOrigin::Interactive
+            && req.control_point == WireControlPoint::Sensor as i32
+        {
+            return Err(
+                "GRDR-DAEM-0004: sensor decisions require the dedicated sensor path".into(),
+            );
+        }
         let now = now_wall_checked()?;
         let attempt_id = if req.request_id.is_empty() {
             uuid::Uuid::now_v7().to_string()
@@ -315,8 +331,10 @@ impl DaemonState {
                 now,
             )
             .or(pre_kill_reason);
-            let out = resolve_outcome(&mut guard, req, live_ks, engine_outcome, now);
-            if let Some(gid) = out.consumed_grant_id.clone() {
+            let out = resolve_outcome(&mut guard, req, live_ks, engine_outcome, now, origin);
+            if origin != DecisionOrigin::ExternalSensor
+                && let Some(gid) = out.consumed_grant_id.clone()
+            {
                 let g = &mut *guard;
                 if consume_grant(&mut g.grants, &mut g.revoked_grant_ids, &gid) {
                     persist_snapshot(&mut guard)?;

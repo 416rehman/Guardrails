@@ -18,9 +18,9 @@ use axum::http::{HeaderMap, Request, StatusCode};
 
 use grdr_crypto::verify_bytes;
 use grdr_model::{
-    ActionClass, ApprovalGrade, CheckinRefusal, DeviceCheckinRequest, DeviceCheckinResponse, Grant,
-    GrantScope, InstallProfile, KillScope, KillSwitchState, SignatureStatus,
-    SigningKeypairExt as _, TrustedKeyInfo, verify_grant, verify_pack,
+    ActionClass, ApprovalGrade, CheckinRefusal, CreateRuleInput, DeviceCheckinRequest,
+    DeviceCheckinResponse, Grant, GrantScope, InstallProfile, KillScope, KillSwitchState, Mode,
+    RuleMatch, SignatureStatus, SigningKeypairExt as _, TrustedKeyInfo, verify_grant, verify_pack,
 };
 use grdr_os_clock::SystemClock;
 use grdr_uplink::allowlist::AllowEntry;
@@ -303,6 +303,24 @@ fn reply_opens(
 #[test]
 fn server_reply_is_accepted_by_the_uplink_worker_and_the_daemon_verifier() {
     let fleet = Fleet::start();
+    fleet
+        .runtime
+        .block_on(fleet.state.create_rule(CreateRuleInput {
+            pack_id: None,
+            title: "Observe Git commands".into(),
+            description: "Record Git activity".into(),
+            mode: Mode::Watch,
+            min_grade: None,
+            matcher: RuleMatch {
+                action_classes: vec![ActionClass::Exec],
+                target_prefixes: vec!["git".into()],
+                target_contains: Vec::new(),
+                agents: Vec::new(),
+            },
+            reason_template: "Git command observed".into(),
+            cedar: None,
+        }))
+        .expect("publish reviewed policy");
     let grant = fleet.seed_grant_and_kill_switch();
     let mut device = Device::enrol(&fleet, fleet.anchor());
 

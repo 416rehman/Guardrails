@@ -29,6 +29,7 @@ use grdr_proto::api::inventory::{
 use grdr_proto::common::CollectionKind;
 use grdr_wire::checkin_reply::checkin_reply_to_proto;
 use grdr_wire::device_request::{CHECKIN_PATH, ENROL_DEVICE_PATH};
+use jiff::Timestamp;
 
 use crate::aip::collections::{
     AGENT_DEFAULT_ORDER, AGENT_FILTERS, AGENT_SORT, ARTIFACT_DEFAULT_ORDER, ARTIFACT_FILTERS,
@@ -105,6 +106,7 @@ async fn run_device_checkin(
 ) -> Response {
     let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
     let signing_state = state.clone();
+    let server_time = Timestamp::now();
     let reply = run_rpc(
         path,
         state,
@@ -169,7 +171,9 @@ async fn run_device_checkin(
                 &state,
                 kind,
                 &endpoint,
-                state.checkin_device(&endpoint, model_req).await,
+                state
+                    .checkin_device(&endpoint, model_req, server_time)
+                    .await,
             )
             .await?;
             state.bump_revision(CollectionKind::Devices);
@@ -182,7 +186,7 @@ async fn run_device_checkin(
         },
     )
     .await;
-    sign_checkin_response(&signing_state, &binding, reply).await
+    sign_checkin_response(&signing_state, &binding, reply, server_time).await
 }
 
 pub async fn list_agents(State(state): State<AppState>, request: Request<Body>) -> Response {

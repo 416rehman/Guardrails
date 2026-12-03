@@ -8,6 +8,7 @@ use axum::extract::{Extension, State};
 use axum::http::Request;
 use axum::response::Response;
 use grdr_wire::device_request::INGEST_PATH;
+use jiff::Timestamp;
 
 use grdr_model::proto_conv::{
     browser_eval_to_proto, proto_to_action_class, proto_to_attempt, proto_to_browser_dlp,
@@ -159,5 +160,5 @@ pub async fn ingest_batch(
         },
     )
     .await;
-    sign_checkin_response(&signing_state, &binding, reply).await
+    sign_checkin_response(&signing_state, &binding, reply, Timestamp::now()).await
 }

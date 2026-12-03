@@ -281,7 +281,7 @@ impl AppState {
                 _ => return Err(forbidden("Device ID is unavailable for enrollment.")),
             }
             let previous = credentials.devices.get(device_id);
-            if used_key(credentials, key) {
+            if used_key(credentials, device_id, key) {
                 return Err(forbidden("The proposed device key is already registered."));
             }
             let previous_keys = previous.map_or_else(Vec::new, |device| {
@@ -333,7 +333,7 @@ impl AppState {
     ) -> Result<(), CodedError> {
         valid_key(new_key)?;
         self.update_credentials(|credentials| {
-            if used_key(credentials, new_key) {
+            if used_key(credentials, &proof.device_id, new_key) {
                 return Err(forbidden("The proposed device key is already registered."));
             }
             let device = credentials
@@ -342,11 +342,6 @@ impl AppState {
                 .ok_or_else(not_enrolled)?;
             check_issuing_key(&credentials.deployment_keys, device)?;
             device.authenticate(proof, Timestamp::now())?;
-            if device.key.public_key_b64 == new_key.public_key_b64
-                || device.key.key_id == new_key.key_id
-            {
-                return Err(forbidden("Rotation requires a distinct device key."));
-            }
             let payload = next_device_key_payload(
                 self.fleet_replies.deployment_id(),
                 &proof.device_id,
@@ -488,10 +483,13 @@ fn use_deployment_key(
     Ok(entry.key.clone())
 }
 
-fn used_key(credentials: &DeviceCredentials, candidate: &TrustedKeyInfo) -> bool {
-    credentials.devices.values().any(|device| {
+fn used_key(credentials: &DeviceCredentials, device_id: &str, candidate: &TrustedKeyInfo) -> bool {
+    credentials.devices.iter().any(|(id, device)| {
         std::iter::once(&device.key)
             .chain(&device.previous_keys)
-            .any(|key| key.public_key_b64 == candidate.public_key_b64)
+            .any(|key| {
+                key.public_key_b64 == candidate.public_key_b64
+                    || (id == device_id && key.key_id == candidate.key_id)
+            })
     })
 }
