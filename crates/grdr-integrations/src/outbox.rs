@@ -115,7 +115,7 @@ pub struct OutboxQueue {
     items: BTreeMap<String, OutboxItem>,
     receipts: BTreeMap<String, DedupReceipt>,
     stream_sequences: BTreeMap<ExportStream, u64>,
-    acknowledged: BTreeMap<(ExportStream, u64), ExportCursor>,
+    blocked_cursors: BTreeMap<(ExportStream, u64), ExportCursor>,
     cursors: BTreeMap<ExportStream, ExportCursor>,
     record_cursors: BTreeMap<(ExportStream, String), ExportCursor>,
 }
@@ -143,7 +143,7 @@ impl OutboxQueue {
             items: BTreeMap::new(),
             receipts: BTreeMap::new(),
             stream_sequences: BTreeMap::new(),
-            acknowledged: BTreeMap::new(),
+            blocked_cursors: BTreeMap::new(),
             cursors: BTreeMap::new(),
             record_cursors: BTreeMap::new(),
         }
@@ -271,7 +271,7 @@ impl OutboxQueue {
         now: Timestamp,
     ) -> Result<(), IntegrationError> {
         let current = self.queued(item_id)?;
-        self.advance_cursor(&current, now);
+        self.advance_stream_cursor(&current, None);
         self.finish(item_id, OutboxItemState::Superseded, now);
         Ok(())
     }
@@ -292,8 +292,9 @@ impl OutboxQueue {
         reason: String,
         now: Timestamp,
     ) -> Result<(), IntegrationError> {
-        self.queued(item_id)?;
+        let current = self.queued(item_id)?;
         self.circuit.release_probe();
+        self.advance_stream_cursor(&current, None);
         self.finish(
             item_id,
             OutboxItemState::DeadLettered {
@@ -321,6 +322,7 @@ impl OutboxQueue {
 
     fn finish(&mut self, item_id: &str, state: OutboxItemState, now: Timestamp) {
         self.items.remove(item_id);
+        self.receipts.retain(|_, receipt| receipt.expires_at > now);
         let deadline = now
             .as_millisecond()
             .saturating_add(self.limits.dedup_ttl_ms);
@@ -353,18 +355,37 @@ impl OutboxQueue {
         {
             self.record_cursors.insert(rec_key, cursor.clone());
         }
-        self.acknowledged
-            .insert((env.stream, item.sequence), cursor);
-        let mut sequence = self
-            .cursors
-            .get(&env.stream)
-            .map_or(0, |c| c.last_acked_sequence);
-        while let Some(next) = sequence.checked_add(1) {
-            let Some(cursor) = self.acknowledged.remove(&(env.stream, next)) else {
-                break;
-            };
-            self.cursors.insert(env.stream, cursor);
-            sequence = next;
+        self.advance_stream_cursor(item, Some(cursor));
+    }
+
+    fn advance_stream_cursor(&mut self, item: &OutboxItem, delivered: Option<ExportCursor>) {
+        let stream = item.envelope.stream;
+        let highest = self
+            .blocked_cursors
+            .remove(&(stream, item.sequence))
+            .into_iter()
+            .chain(delivered)
+            .max_by_key(|cursor| cursor.last_acked_sequence);
+        let Some(highest) = highest else {
+            return;
+        };
+        // A stretch of acknowledgements behind a pending item needs only its highest cursor.
+        let prior = self
+            .items
+            .values()
+            .filter(|pending| pending.envelope.stream == stream && pending.sequence < item.sequence)
+            .map(|pending| pending.sequence)
+            .max();
+        if let Some(prior) = prior {
+            let cursor = self
+                .blocked_cursors
+                .entry((stream, prior))
+                .or_insert_with(|| highest.clone());
+            if highest.last_acked_sequence > cursor.last_acked_sequence {
+                *cursor = highest;
+            }
+        } else {
+            self.cursors.insert(stream, highest);
         }
     }
 }

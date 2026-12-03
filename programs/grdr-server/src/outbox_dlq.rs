@@ -129,7 +129,7 @@ impl OutboxWorker {
             kind: format!("{OUTBOX_JOB_KIND}.{}", dl.destination_id),
             idempotency_key,
             payload_json,
-            not_before_ms: now.as_millisecond(),
+            not_before_ms: self.store.postgres().map_or(now.as_millisecond(), |_| 0),
         };
         let new_job_id = if let Some(pg) = self.store.postgres() {
             match pg.replay_outbox_dead_letter(

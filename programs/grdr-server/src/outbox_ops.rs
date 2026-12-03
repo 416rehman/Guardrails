@@ -84,7 +84,6 @@ impl OutboxWorker {
                         claimed,
                         &dest.destination_id,
                         "",
-                        now,
                         OutboxFinalState::Rejected { reason: &reason },
                     );
                 }
@@ -292,7 +291,6 @@ impl OutboxWorker {
                         claimed,
                         &job.destination_id,
                         &job.route_fingerprint,
-                        now,
                         OutboxFinalState::Delivered(&job.dispatch.revisions()),
                     )?;
                 } else {

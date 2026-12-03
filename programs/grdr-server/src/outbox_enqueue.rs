@@ -64,7 +64,7 @@ impl OutboxWorker {
             kind: format!("{OUTBOX_JOB_KIND}.{destination_id}"),
             idempotency_key,
             payload_json,
-            not_before_ms: now.as_millisecond(),
+            not_before_ms: self.store.postgres().map_or(now.as_millisecond(), |_| 0),
         };
         if let Some(pg) = self.store.postgres() {
             let result = pg.enqueue_outbox(

@@ -433,17 +433,21 @@ impl OutboxStore {
         Ok(())
     }
 
-    pub fn prune_dead_letters(&self, cutoff_secs: i64) -> Result<(), CodedError> {
+    pub fn prune_dead_letters(
+        &self,
+        now: jiff::Timestamp,
+        retention_secs: i64,
+    ) -> Result<(), CodedError> {
         if let Some(pg) = self.postgres() {
             for org in pg.outbox_organisations()? {
-                pg.prune_outbox(&SingleCtx::new(org), cutoff_secs)?;
+                pg.prune_outbox(&SingleCtx::new(org), retention_secs)?;
             }
             return Ok(());
         }
         let conn = self.lock()?;
         conn.execute(
             "DELETE FROM outbox_dlq WHERE dead_lettered_at_secs < ?1",
-            params![cutoff_secs],
+            params![now.as_second().saturating_sub(retention_secs)],
         )
         .map_err(sql_err)?;
         Ok(())

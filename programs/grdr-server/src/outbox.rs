@@ -346,10 +346,9 @@ impl OutboxWorker {
     ) -> Result<OutboxDrainSummary, CodedError> {
         let _drain_guard = self.drain_lock.lock().await;
         let now = Timestamp::now();
-        let cutoff = now
-            .as_second()
-            .saturating_sub(tuning()?.dead_letter_retention_secs());
-        self.store.prune_dead_letters(cutoff)?;
+        let retention = tuning()?.dead_letter_retention_secs();
+        let cutoff = now.as_second().saturating_sub(retention);
+        self.store.prune_dead_letters(now, retention)?;
         self.store.compact_finished_jobs(now)?;
         if self.store.postgres().is_some() {
             let destinations = self.store.load_destinations()?;

@@ -488,6 +488,49 @@ fn rejects_ssrf_bypasses_manifest_injection_grc_delimiters_and_outbox_overwrites
     );
 }
 
+#[test]
+fn outbox_cursor_waits_for_pending_deliveries() {
+    let mut queue = OutboxQueue::new(
+        "webhook",
+        CircuitBreakerConfig {
+            failure_threshold: 3,
+            open_cooldown_secs: 60,
+            half_open_success_threshold: 1,
+        },
+        OutboxLimits {
+            max_items: 4,
+            max_cursors: 4,
+            dedup_ttl_ms: 60_000,
+        },
+    );
+    let now = ts(1_760_000_000);
+    let stream = ExportStream::Finding;
+    for id in ["first", "second", "third", "fourth"] {
+        queue
+            .enqueue(ExportEnvelope {
+                grdr_export: "1".into(),
+                stream,
+                record_id: id.into(),
+                revision: 1,
+                dedup_key: id.into(),
+                emitted_at: now,
+                organisation: "org-local".into(),
+                replay: false,
+                record: json!({}),
+            })
+            .unwrap();
+    }
+    queue.record_delivered("fourth", now).unwrap();
+    queue.record_delivered("second", now).unwrap();
+    assert!(queue.cursor(stream).is_none());
+    queue.record_delivered("first", now).unwrap();
+    assert_eq!(queue.cursor(stream).unwrap().last_acked_sequence, 2);
+    queue
+        .record_dead_letter("third", "sink rejection".into(), now)
+        .unwrap();
+    assert_eq!(queue.cursor(stream).unwrap().last_acked_sequence, 4);
+}
+
 #[tokio::test]
 async fn signed_webhook_receiver_verifies_the_wire_body_and_rotation_keys() {
     use axum::Router;

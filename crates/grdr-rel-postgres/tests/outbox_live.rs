@@ -55,8 +55,7 @@ fn outbox_compacts_receipts_and_fences_rescheduling() {
             route_fingerprint: "route-a",
             job_id: &id,
             fence,
-            now_ms: now,
-            expires_at_ms: now + 60_000,
+            dedup_ttl_ms: 60_000,
             outcome: OutboxFinalState::Delivered(&revs),
         };
         let fence = if n == 0 {
@@ -216,8 +215,7 @@ fn outbox_isolates_metadata_jobs_and_fences_by_organisation() {
                 route_fingerprint: "route-a",
                 job_id: &id,
                 fence,
-                now_ms: now,
-                expires_at_ms: now + 60_000,
+                dedup_ttl_ms: 60_000,
                 outcome: OutboxFinalState::Delivered(&[]),
             }
         )
@@ -239,8 +237,7 @@ fn outbox_isolates_metadata_jobs_and_fences_by_organisation() {
                 route_fingerprint: "route-a",
                 job_id: &id,
                 fence,
-                now_ms: now,
-                expires_at_ms: now + 60_000,
+                dedup_ttl_ms: 60_000,
                 outcome: OutboxFinalState::Delivered(&[]),
             }
         )
@@ -264,8 +261,7 @@ fn outbox_isolates_metadata_jobs_and_fences_by_organisation() {
             route_fingerprint: "route-a",
             job_id: &id,
             fence,
-            now_ms: now,
-            expires_at_ms: now + 60_000,
+            dedup_ttl_ms: 60_000,
             outcome: OutboxFinalState::Rejected {
                 reason: "invalid delivery",
             },
@@ -288,7 +284,6 @@ fn outbox_pruning_advances_acknowledged_cursors_past_an_expired_gap() {
     let db = runtime_store().unwrap();
     let tick = jiff::Timestamp::now().as_nanosecond();
     let ctx = SingleCtx::new(OrgId::new(format!("org-pg-retention-{tick}")).unwrap());
-    let now = jiff::Timestamp::now().as_millisecond();
     for n in 0..3 {
         let req = JobEnqueueRequest {
             kind: KIND.into(),
@@ -320,8 +315,7 @@ fn outbox_pruning_advances_acknowledged_cursors_past_an_expired_gap() {
                 route_fingerprint: "route-a",
                 job_id: &id,
                 fence,
-                now_ms: now + n * 1_000,
-                expires_at_ms: now + 60_000,
+                dedup_ttl_ms: 60_000,
                 outcome: if n < 2 {
                     OutboxFinalState::DeadLetter {
                         json: "{}",
@@ -339,17 +333,17 @@ fn outbox_pruning_advances_acknowledged_cursors_past_an_expired_gap() {
         db.outbox_stream_cursor(&ctx, DEST, "finding").unwrap(),
         None
     );
-    db.prune_outbox(&ctx, now / 1_000 + 1).unwrap();
-    assert_eq!(db.outbox_dead_letters(&ctx).unwrap().len(), 1);
+    db.prune_outbox(&ctx, 60).unwrap();
+    assert_eq!(db.outbox_dead_letters(&ctx).unwrap().len(), 2);
     assert_eq!(
         db.outbox_stream_cursor(&ctx, DEST, "finding").unwrap(),
         None
     );
-    db.prune_outbox(&ctx, now / 1_000 + 2).unwrap();
+    db.prune_outbox(&ctx, 0).unwrap();
     assert!(db.outbox_dead_letters(&ctx).unwrap().is_empty());
     let cursor = db.outbox_stream_cursor(&ctx, DEST, "finding").unwrap();
     assert!(cursor.is_some());
-    db.prune_outbox(&ctx, now / 1_000 + 2).unwrap();
+    db.prune_outbox(&ctx, 0).unwrap();
     assert_eq!(
         db.outbox_stream_cursor(&ctx, DEST, "finding").unwrap(),
         cursor

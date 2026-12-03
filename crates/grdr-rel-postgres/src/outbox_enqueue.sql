@@ -15,7 +15,9 @@ WITH archive AS (
 ), inserted AS (
     INSERT INTO grdr_job (organisation_id, id, kind, idempotency_key, delegation_id,
         delegation_epoch, payload_json, not_before_ms, state)
-    SELECT $1, $2, $3, $4, $5, $6::bigint, $7, $8::bigint, '{"state":"queued"}'
+    SELECT $1, $2, $3, $4, $5, $6::bigint, $7,
+        COALESCE(NULLIF($8::bigint, 0), floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint),
+        '{"state":"queued"}'
     WHERE NOT EXISTS (SELECT 1 FROM existing)
       AND ($12::text IS NULL OR EXISTS (SELECT 1 FROM archive))
       AND (SELECT count(*) FROM grdr_job WHERE organisation_id = $1 AND kind = $3 AND state->>'state' IN ('queued', 'running')) < $10::bigint

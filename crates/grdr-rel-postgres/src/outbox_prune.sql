@@ -2,7 +2,8 @@
 -- SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 WITH expired AS (
-    DELETE FROM outbox_dlq WHERE organisation_id = $1 AND dead_lettered_at_secs < $2::bigint
+    DELETE FROM outbox_dlq WHERE organisation_id = $1
+      AND dead_lettered_at_secs <= floor(extract(epoch FROM clock_timestamp()))::bigint - $2::bigint
     RETURNING organisation_id, item_id
 ), removed_streams AS (
     DELETE FROM outbox_job_stream s USING expired e

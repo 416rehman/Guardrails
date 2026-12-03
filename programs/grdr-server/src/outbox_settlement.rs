@@ -74,7 +74,6 @@ impl OutboxWorker {
                 claimed,
                 dest_id,
                 "",
-                now,
                 OutboxFinalState::Rejected {
                     reason: "Invalid queued delivery assignment.",
                 },
@@ -204,7 +203,6 @@ impl OutboxWorker {
         claimed: &JobRecord,
         destination: &str,
         route_fingerprint: &str,
-        now: Timestamp,
         outcome: OutboxFinalState<'_>,
     ) -> Result<(), CodedError> {
         let pg = self
@@ -225,10 +223,7 @@ impl OutboxWorker {
                 route_fingerprint,
                 job_id: &claimed.id,
                 fence,
-                now_ms: now.as_millisecond(),
-                expires_at_ms: now
-                    .as_millisecond()
-                    .saturating_add(tuning()?.queue_limits().dedup_ttl_ms),
+                dedup_ttl_ms: tuning()?.queue_limits().dedup_ttl_ms,
                 outcome,
             },
         )
@@ -247,7 +242,6 @@ impl OutboxWorker {
                 claimed,
                 &job.destination_id,
                 &job.route_fingerprint,
-                now,
                 OutboxFinalState::Superseded,
             );
         }
@@ -294,7 +288,6 @@ impl OutboxWorker {
                 claimed,
                 dest_id,
                 &job.route_fingerprint,
-                now,
                 OutboxFinalState::DeadLetter {
                     json: &archive,
                     reason: &entry.reason,

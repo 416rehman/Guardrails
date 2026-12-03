@@ -6,7 +6,7 @@ use grdr_ports::{CODE_JOBS_IO, FencingToken, JobEnqueueRequest, JobRecord, Singl
 use serde::{Deserialize, Serialize};
 
 use crate::PostgresRelationalStore;
-use crate::jobs::{OUTBOX_KIND_PREFIX, claim_params, job_scope, stale_fence, strings};
+use crate::jobs::{OUTBOX_KIND_PREFIX, job_scope, stale_fence, strings};
 use crate::store::{decode_json, encode_json};
 use crate::wire::WireStatement;
 
@@ -37,8 +37,7 @@ pub struct OutboxSettlement<'a> {
     pub route_fingerprint: &'a str,
     pub job_id: &'a str,
     pub fence: FencingToken,
-    pub now_ms: i64,
-    pub expires_at_ms: i64,
+    pub dedup_ttl_ms: i64,
     pub outcome: OutboxFinalState<'a>,
 }
 
@@ -178,11 +177,13 @@ impl PostgresRelationalStore {
             }
             OutboxFinalState::Rejected { reason } => ("rejected", &[][..], None, Some(reason)),
         };
-        let mut params = claim_params(ctx, settlement.job_id, settlement.fence, settlement.now_ms);
-        params.extend(strings([
+        let mut params = strings([
+            ctx.organisation_id().as_str().into(),
+            settlement.job_id.into(),
+            settlement.fence.value().to_string(),
             settlement.destination.into(),
-            settlement.expires_at_ms.to_string(),
-        ]));
+            settlement.dedup_ttl_ms.max(1).to_string(),
+        ]);
         params.push(archive.map(str::to_owned));
         params.push(Some(encode_json(&delivered)?));
         params.push(reason.map(str::to_owned));
@@ -217,7 +218,7 @@ impl PostgresRelationalStore {
         Ok(())
     }
 
-    pub fn prune_outbox(&self, ctx: &SingleCtx, cutoff_secs: i64) -> Result<(), CodedError> {
+    pub fn prune_outbox(&self, ctx: &SingleCtx, retention_secs: i64) -> Result<(), CodedError> {
         let org = ctx.organisation_id().as_str();
         self.execute_wire_statements(
             &job_scope(ctx)?,
@@ -228,7 +229,7 @@ impl PostgresRelationalStore {
                 },
                 WireStatement {
                     sql: include_str!("outbox_prune.sql"),
-                    params: strings([org.into(), cutoff_secs.to_string()]),
+                    params: strings([org.into(), retention_secs.max(0).to_string()]),
                 },
                 WireStatement {
                     sql: ADVANCE_CURSORS,

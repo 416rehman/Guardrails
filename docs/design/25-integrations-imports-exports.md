@@ -201,6 +201,7 @@ The schema owner applies PostgreSQL migrations before the replicas start. Servin
 Embedded servers read the destinations file at startup. Shared deployments apply the file with a
 separate `--apply-outbox-config` invocation. Serving replicas read settings from PostgreSQL,
 so a restart cannot reapply an earlier declaration. Pausing a destination preserves its queue.
+The database clock controls claim expiry and the retention of delivery receipts and dead letters.
 
 For Splunk Enterprise tokens with indexer acknowledgement enabled, set `use_ack: true` in the `splunk_hec` destination. The queue stores the channel and acknowledgement identifier from the submission. Workers poll for that identifier and settle the delivery only after a positive acknowledgement. An expired acknowledgement returns the batch to the delivery retry policy.
 
