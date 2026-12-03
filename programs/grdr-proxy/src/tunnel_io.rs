@@ -347,7 +347,7 @@ pub async fn peek_and_verify_initial_tls<C: ProxyDecisionClient + 'static>(
             LocalCaTrust::Untrusted
         };
         let now_s = SystemClock::new().now_wall().map_or(0, |t| t.as_second());
-        let peer = resolve_tcp_loopback_provenance(client).process();
+        let peer = resolve_tcp_loopback_provenance(client).await.process();
         let pinning_health =
             if state
                 .pinning_cache

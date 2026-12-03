@@ -6,6 +6,8 @@ The background service on each machine. It receives questions from the hook and 
 
 IT staff install it as a service; developers run it by hand. Users never call it directly.
 
+On Windows, the MSI starts the protected daemon with `--service`. Administrators can start, stop, or check `grdr-daemon` in Windows Services or with `sc.exe`. The installer allows two restart attempts after crashes and resets the failure count after a day without a crash.
+
 ## Use it
 
 Check that local connections work without changing anything on the machine:
@@ -34,7 +36,7 @@ Options: `--profile user|protected`, `--data-dir`, `--state-dir`, `--decide-endp
 
 ## Limits
 
-- The `protected` profile refuses the directory, helper, server and endpoint overrides above.
+- The `protected` profile refuses helper, server, and endpoint overrides.
 - Installing it as a system service uses the files in [`deploy/packaging`](../../deploy/packaging/).
 
 ## Related
