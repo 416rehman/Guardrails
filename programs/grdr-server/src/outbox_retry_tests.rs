@@ -63,7 +63,7 @@ async fn refused_connection_is_retried_and_never_dead_lettered_on_first_failure(
         )
         .expect("enqueue");
 
-    let summary = worker.drain_once(None).await.expect("drain");
+    let summary = worker.drain_once().await.expect("drain");
     assert_eq!(summary.retried, 1, "{summary:?}");
     assert_eq!(summary.dead_lettered, 0);
     let snap = worker.snapshot_destination(&org, "siem");
@@ -119,7 +119,7 @@ async fn quiet_hours_deferral_does_not_burn_attempts_or_trip_the_breaker() {
         )
         .expect("enqueue");
 
-    let summary = worker.drain_once(None).await.expect("drain");
+    let summary = worker.drain_once().await.expect("drain");
     assert_eq!(summary.deferred, 1, "{summary:?}");
     assert_eq!(summary.retried, 0);
     assert_eq!(summary.dead_lettered, 0);

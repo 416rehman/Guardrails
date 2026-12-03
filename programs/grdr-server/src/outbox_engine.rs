@@ -77,7 +77,7 @@ pub(crate) fn queue_key_for(dest_id: &str, dedup_key: &str, epoch: u32) -> Strin
 pub(crate) fn ensure_queue_item(
     queue: &mut OutboxQueue,
     queue_item_id: &str,
-    dedup_key: &str,
+    _dedup_key: &str,
     org_str: &str,
     job_id: &str,
     now: Timestamp,
@@ -88,7 +88,7 @@ pub(crate) fn ensure_queue_item(
     let env = ExportEnvelope {
         grdr_export: "1".to_owned(),
         stream: ExportStream::Health,
-        record_id: dedup_key.to_owned(),
+        record_id: job_id.to_owned(),
         revision: 1,
         dedup_key: queue_item_id.to_owned(),
         emitted_at: now,
@@ -101,6 +101,22 @@ pub(crate) fn ensure_queue_item(
 }
 
 impl OutboxEngineState {
+    pub(crate) fn refresh_destinations(
+        &mut self,
+        destinations: Vec<(OrgId, OutboxDestinationSpec)>,
+    ) {
+        for org in self.orgs.values_mut() {
+            org.destinations.clear();
+        }
+        for (org, spec) in destinations {
+            self.orgs
+                .entry(org)
+                .or_default()
+                .destinations
+                .insert(spec.destination_id.clone(), spec);
+        }
+    }
+
     pub(crate) fn load_from_store(
         store: &OutboxStore,
         cutoff_secs: i64,
@@ -127,6 +143,9 @@ impl OutboxEngineState {
         }
         for (org_id, settings) in store.load_org_egress()? {
             orgs.entry(org_id).or_default().egress = settings;
+        }
+        if store.postgres().is_some() {
+            return Ok(Self { orgs });
         }
         for (org_id, dest_id, delivered_count, last_error) in store.load_delivery_stats()? {
             let org_state = orgs.entry(org_id).or_default();
@@ -283,7 +302,6 @@ impl OutboxEngineState {
         let qkey = queue_key_for(dest_id, &job.dedup_key, epoch);
         let queue = ensure_dest_queue(&mut org_state.queues, dest_id)?;
         queue.record_delivered(&qkey, now).map_err(map_int_err)?;
-        queue.prune_finished();
         Ok(())
     }
 
@@ -293,7 +311,6 @@ impl OutboxEngineState {
         org_id: &OrgId,
         job: &StoredOutboxJob,
         dest_id: &str,
-        next_job_id: String,
         reason: String,
         now: Timestamp,
         summary: &mut OutboxDrainSummary,
@@ -309,10 +326,9 @@ impl OutboxEngineState {
             .record_retryable_failure(&qkey, now)
             .map_err(map_int_err)?;
         org_state.last_errors.insert(dest_id.to_owned(), reason);
-        org_state.pending_jobs.remove(&job.item_id);
-        let mut next_stored = job.clone();
-        next_stored.item_id = next_job_id.clone();
-        org_state.pending_jobs.insert(next_job_id, next_stored);
+        org_state
+            .pending_jobs
+            .insert(job.item_id.clone(), job.clone());
         summary.retried = summary.retried.saturating_add(1);
         Ok(())
     }
@@ -359,19 +375,13 @@ impl OutboxEngineState {
         }
     }
 
-    pub(crate) fn record_deferral(
-        &mut self,
-        org_id: &OrgId,
-        job: &StoredOutboxJob,
-        next_job_id: String,
-        attempts: u32,
-    ) {
+    pub(crate) fn record_deferral(&mut self, org_id: &OrgId, job: &StoredOutboxJob, attempts: u32) {
         let org_state = self.orgs.entry(org_id.clone()).or_default();
-        org_state.pending_jobs.remove(&job.item_id);
         let mut next_stored = job.clone();
-        next_stored.item_id = next_job_id.clone();
         next_stored.attempts = attempts;
-        org_state.pending_jobs.insert(next_job_id, next_stored);
+        org_state
+            .pending_jobs
+            .insert(job.item_id.clone(), next_stored);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -398,7 +408,6 @@ impl OutboxEngineState {
             queue
                 .record_dead_letter(&qkey, format!("HTTP {status_code}: {}", entry.reason), now)
                 .map_err(map_int_err)?;
-            queue.prune_finished();
         }
         org_state
             .last_errors
@@ -442,6 +451,7 @@ impl OutboxEngineState {
                 .get(dest_id)
                 .copied()
                 .unwrap_or(0),
+            last_delivery_at: None,
             dead_letter_count,
             last_error: org_state.last_errors.get(dest_id).cloned(),
         }

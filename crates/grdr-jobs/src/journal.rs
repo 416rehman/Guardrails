@@ -88,6 +88,16 @@ impl SqliteJobJournal {
             return Ok(JobEnqueueOutcome::AlreadyExists(existing));
         }
 
+        let receipt: Option<String> = tx.query_row(
+            "SELECT job_json FROM job_receipt WHERE organisation_id = ?1 AND idempotency_key = ?2
+             AND expires_at_ms > CAST(unixepoch('subsec') * 1000 AS INTEGER)",
+            rusqlite::params![org, req.idempotency_key],
+            |row| row.get(0),
+        ).optional().map_err(jobs_sql_err)?;
+        if let Some(receipt) = receipt {
+            return Ok(JobEnqueueOutcome::AlreadyExists(decode_json(&receipt)?));
+        }
+
         let job = JobRecord {
             organisation_id: ctx.organisation_id().clone(),
             id: format!("job_{}", Uuid::now_v7().simple()),

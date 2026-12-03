@@ -51,7 +51,20 @@ pub(crate) struct EmbeddedStorage {
     bus_fence: Mutex<FencingToken>,
 }
 
+fn open_postgres(dsn: &str) -> Result<ServerRelational, CodedError> {
+    let store = PostgresRelationalStore::connect(PostgresConfig::parse_dsn(dsn)?)?;
+    store.check_runtime_role()?;
+    Ok(ServerRelational::Postgres(std::sync::Arc::new(store)))
+}
+
 impl EmbeddedStorage {
+    pub(crate) fn postgres(&self) -> Option<&std::sync::Arc<PostgresRelationalStore>> {
+        match &self.relational {
+            ServerRelational::Postgres(store) => Some(store),
+            ServerRelational::Sqlite(_) => None,
+        }
+    }
+
     pub(crate) fn open(dir: &Path) -> Result<Self, CodedError> {
         let relational = ServerRelational::Sqlite(SqliteRelationalStore::open(
             &dir.join("relational.sqlite3"),
@@ -72,8 +85,7 @@ impl EmbeddedStorage {
                 "Verify write permissions in state directory.",
             )
         })?;
-        let pg_cfg = PostgresConfig::parse_dsn(postgres_dsn)?;
-        let relational = ServerRelational::Postgres(PostgresRelationalStore::connect(pg_cfg)?);
+        let relational = open_postgres(postgres_dsn)?;
         let bus = ServerBus::Log(SqliteLogBus::open(&state_dir.join("bus.sqlite3"))?);
         Self::open_with_adapters(state_dir, object_store_dir, relational, bus)
     }
@@ -94,8 +106,7 @@ impl EmbeddedStorage {
                 "Verify write permissions in state directory.",
             )
         })?;
-        let pg_cfg = PostgresConfig::parse_dsn(postgres_dsn)?;
-        let relational = ServerRelational::Postgres(PostgresRelationalStore::connect(pg_cfg)?);
+        let relational = open_postgres(postgres_dsn)?;
         let nats_cfg = NatsConfig::parse_url(nats_url)?;
         let bus = ServerBus::Nats(NatsJetStreamBus::connect(nats_cfg)?);
         Self::open_with_adapters(state_dir, object_store_dir, relational, bus)

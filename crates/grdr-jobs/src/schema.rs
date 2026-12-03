@@ -34,6 +34,15 @@ CREATE TABLE IF NOT EXISTS job (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_job_org_idempotency
     ON job (organisation_id, idempotency_key);
 
+CREATE TABLE IF NOT EXISTS job_receipt (
+    organisation_id TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    job_json TEXT NOT NULL,
+    expires_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (organisation_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_job_receipt_expiry ON job_receipt (expires_at_ms);
+
 CREATE TABLE IF NOT EXISTS job_step (
     organisation_id TEXT NOT NULL,
     job_id TEXT NOT NULL,

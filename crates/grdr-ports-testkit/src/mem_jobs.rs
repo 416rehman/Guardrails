@@ -289,6 +289,25 @@ impl JobPort for MemoryJobJournal {
         Ok(None)
     }
 
+    fn reschedule(
+        &self,
+        ctx: &SingleCtx,
+        job_id: &str,
+        fence: FencingToken,
+        payload_json: &str,
+        not_before_ms: i64,
+        now_ms: i64,
+    ) -> Result<(), CodedError> {
+        let mut inner = lock_jobs(&self.inner)?;
+        let job = inner.jobs.get_mut(&(ctx.organisation_id().as_str().into(), job_id.into()))
+            .filter(|job| matches!(job.state, JobState::Running { fence: active, lease_expires_at_ms, .. } if active == fence && lease_expires_at_ms > now_ms))
+            .ok_or_else(|| CodedError::new(CODE_JOBS_STALE_FENCE, "The job lease is no longer current.", "Reclaim the job before rescheduling."))?;
+        job.state = JobState::Queued;
+        job.not_before_ms = not_before_ms;
+        job.payload_json = payload_json.into();
+        Ok(())
+    }
+
     fn acquire_lease(
         &self,
         name: &str,

@@ -53,6 +53,7 @@ const CODE_STARTUP_AUTH: &str = "GRDR-AUTH-0002";
     about = "Guardrails ADR API server and isolated Operator Plane host"
 )]
 struct Args {
+    // grdr:allow-s4 clap parses independent CLI flags
     #[arg(long, env = "GRDR_SERVER_BIND")]
     bind: String,
 
@@ -76,6 +77,10 @@ struct Args {
     #[arg(long, env = "GRDR_POSTGRES_DSN")]
     postgres_dsn: Option<String>,
 
+    /// Apply PostgreSQL migrations in a separate process using the schema owner DSN.
+    #[arg(long, requires = "postgres_dsn")]
+    migrate_postgres: bool,
+
     #[arg(long, env = "GRDR_NATS_URL")]
     nats_url: Option<String>,
 
@@ -88,6 +93,10 @@ struct Args {
 
     #[arg(long, default_value_t = false)]
     memory: bool,
+
+    /// Acknowledge that memory storage drops queued deliveries on restart.
+    #[arg(long)]
+    ephemeral_outbox: bool,
 
     /// JSON file of configured principals (token digests, planes, scopes, GitOps approval keys).
     #[arg(long, env = "GRDR_PRINCIPALS_FILE")]
@@ -171,6 +180,31 @@ async fn main() -> ExitCode {
         .init();
 
     let args = Args::parse();
+    if args.migrate_postgres {
+        let result = args
+            .postgres_dsn
+            .as_deref()
+            .ok_or_else(|| {
+                grdr_model::CodedError::new(
+                    grdr_rel_postgres::CODE_PG_CONFIG,
+                    "A PostgreSQL DSN is required for migrations.",
+                    "Set GRDR_POSTGRES_DSN for the schema owner.",
+                )
+            })
+            .and_then(|dsn| {
+                grdr_rel_postgres::PostgresRelationalStore::connect(
+                    grdr_rel_postgres::PostgresConfig::parse_dsn(dsn)?,
+                )?
+                .run_migrations()
+            });
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                error!(code = %err.code, "PostgreSQL migration failed");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args.bind.trim() == args.operator_bind.trim() && !args.bind.ends_with(":0") {
         error!(
             bind = %args.bind,
@@ -201,13 +235,14 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let state = match AppState::init_with_profile(profile, backend, args.demo_seed) {
+    let mut state = match AppState::init_with_profile(profile, backend, args.demo_seed) {
         Ok(s) => s,
         Err(err) => {
             error!(code = %err.code, message = %err.message, "Failed initializing server state");
             return ExitCode::FAILURE;
         }
     };
+    state.ephemeral_outbox = args.ephemeral_outbox;
     info!(
         deployment_id = %state.fleet_replies.deployment_id(),
         fleet_key_id = %state.signing_key.key_id(),
@@ -400,6 +435,7 @@ async fn main() -> ExitCode {
         operator_bind = %operator_address,
         profile = %profile.as_str(),
         storage = %state.backend.storage_mode().label(),
+        outbox = state.outbox_mode().status(),
         web_dir = ?args.web_dir,
         operator_web_dir = ?args.operator_web_dir,
         demo_seed = args.demo_seed,

@@ -2,12 +2,14 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_model::CodedError;
+#[cfg(test)]
 use grdr_model::error::CODE_INVALID_INPUT;
-use grdr_ports::{JobEnqueueOutcome, JobEnqueueRequest, JobPort, OrgId, SingleCtx};
+use grdr_ports::{JobEnqueueOutcome, JobEnqueueRequest, OrgId, SingleCtx};
 use jiff::Timestamp;
 
 use super::dispatch::{DeadLetterEntry, StoredJobEnvelope, StoredOutboxJob, ensure_dest_queue};
 use super::engine::{ensure_queue_item, queue_key_for};
+use super::enqueue::delivery_key;
 use super::{OUTBOX_JOB_KIND, OutboxWorker};
 
 impl OutboxWorker {
@@ -20,8 +22,10 @@ impl OutboxWorker {
         for entry in self.list_dead_letters(org_id) {
             if entry.destination_id == destination_id
                 && entry.route_fingerprint == route_fingerprint
+                && let Err(err) = self.queue_dead_letter(org_id, entry, route_fingerprint)
+                && err.code != grdr_ports::CODE_JOBS_NOT_FOUND
             {
-                self.retry_dead_letter(org_id, &entry.item_id)?;
+                return Err(err);
             }
         }
         Ok(())
@@ -43,6 +47,24 @@ impl OutboxWorker {
 
     #[must_use]
     pub fn list_dead_letters(&self, org_id: &OrgId) -> Vec<DeadLetterEntry> {
+        if let Some(pg) = self.store.postgres() {
+            return match pg.outbox_dead_letters(&SingleCtx::new(org_id.clone())) {
+                Ok(rows) => rows
+                    .into_iter()
+                    .filter_map(|row| match self.store.decode_shared_dead_letter(org_id, &row) {
+                        Ok(entry) => Some(entry),
+                        Err(err) => {
+                            tracing::error!(code = %err.code, "Could not open shared dead letter");
+                            None
+                        }
+                    })
+                    .collect(),
+                Err(err) => {
+                    tracing::error!(code = %err.code, "Could not read shared dead letters");
+                    Vec::new()
+                }
+            };
+        }
         self.engine
             .lock()
             .ok()
@@ -54,70 +76,100 @@ impl OutboxWorker {
             .unwrap_or_default()
     }
 
+    #[cfg(test)]
     pub(super) fn retry_dead_letter(
         &self,
         org_id: &OrgId,
         item_id: &str,
     ) -> Result<(), CodedError> {
-        let now = Timestamp::now();
-        let Some(dl) = self.store.remove_dead_letter(org_id, item_id)? else {
+        let Some(dl) = self.store.dead_letter_for_replay(org_id, item_id)? else {
             return Err(CodedError::new(
                 CODE_INVALID_INPUT,
                 format!("Dead-letter item `{item_id}` not found."),
                 "List DLQ first.",
             ));
         };
-        let next_epoch = {
-            let mut guard = self.lock_engine()?;
-            let org_state = guard.orgs.entry(org_id.clone()).or_default();
-            org_state.dead_letters.remove(item_id);
-            let e = org_state
-                .queue_epochs
-                .get(&dl.dedup_key)
-                .copied()
-                .unwrap_or(0)
-                .saturating_add(1);
-            org_state.queue_epochs.insert(dl.dedup_key.clone(), e);
-            e
+        let replay_route = if self.store.postgres().is_some() {
+            self.store
+                .shared_destination(&SingleCtx::new(org_id.clone()), &dl.destination_id)?
+                .map(|spec| spec.route_fingerprint())
+                .unwrap_or_default()
+        } else {
+            self.lock_engine()?
+                .route_fingerprint(org_id, &dl.destination_id)
         };
+        self.queue_dead_letter(org_id, dl, &replay_route)
+    }
+
+    fn queue_dead_letter(
+        &self,
+        org_id: &OrgId,
+        dl: DeadLetterEntry,
+        replay_route: &str,
+    ) -> Result<(), CodedError> {
+        let now = Timestamp::now();
         let ctx = SingleCtx::new(org_id.clone());
-        let replay_route = self
-            .lock_engine()?
-            .route_fingerprint(org_id, &dl.destination_id);
+        dl.stored_job.dispatch.check_organisation(org_id)?;
+        let item_id = dl.item_id.as_str();
         let env_payload = StoredJobEnvelope {
             destination_id: dl.destination_id.clone(),
             dedup_key: dl.dedup_key.clone(),
             settled_claims: 0,
-            route_fingerprint: replay_route.clone(),
+            route_fingerprint: replay_route.to_owned(),
             dispatch: dl.stored_job.dispatch,
             attempt_count: 0,
+            ack: None,
         };
-        let payload_json = serde_json::to_string(&env_payload).map_err(|e| {
-            CodedError::new(CODE_INVALID_INPUT, e.to_string(), "Verify DLQ payload.")
-        })?;
+        let idempotency_key = delivery_key(&dl.destination_id, &dl.dedup_key, Some(item_id));
+        let payload_json = self
+            .store
+            .encode_job(&ctx, &idempotency_key, &env_payload)?;
         let job_req = JobEnqueueRequest {
             kind: format!("{OUTBOX_JOB_KIND}.{}", dl.destination_id),
-            idempotency_key: format!(
-                "{}:{}:dlq:{next_epoch}:{}",
-                dl.destination_id,
-                dl.dedup_key,
-                now.as_nanosecond()
-            ),
+            idempotency_key,
             payload_json,
             not_before_ms: now.as_millisecond(),
         };
-        let new_job_id = match self.journal.enqueue(&ctx, &job_req)? {
-            JobEnqueueOutcome::Enqueued(r) | JobEnqueueOutcome::AlreadyExists(r) => r.id,
+        let new_job_id = if let Some(pg) = self.store.postgres() {
+            match pg.replay_outbox_dead_letter(
+                &ctx,
+                &job_req,
+                &dl.destination_id,
+                super::tuning::tuning()?.queue_limits().max_items,
+                &env_payload.dispatch.revisions(),
+                item_id,
+            )? {
+                grdr_rel_postgres::OutboxEnqueue::Enqueued(id)
+                | grdr_rel_postgres::OutboxEnqueue::AlreadyExists(id) => id,
+            }
+        } else {
+            match self.journal.enqueue(&ctx, &job_req)? {
+                JobEnqueueOutcome::Enqueued(r) | JobEnqueueOutcome::AlreadyExists(r) => r.id,
+            }
         };
+        if self.store.postgres().is_none() {
+            self.store.remove_local_dead_letter(org_id, item_id)?;
+        }
         let mut guard = self.lock_engine()?;
         let org_state = guard.orgs.entry(org_id.clone()).or_default();
+        org_state.dead_letters.remove(item_id);
+        if self.store.postgres().is_some() {
+            self.wake_notify.notify_one();
+            return Ok(());
+        }
+        let epoch = org_state
+            .queue_epochs
+            .entry(dl.dedup_key.clone())
+            .or_default();
+        *epoch = epoch.saturating_add(1);
+        let next_epoch = *epoch;
         org_state.pending_jobs.insert(
             new_job_id.clone(),
             StoredOutboxJob {
                 item_id: new_job_id.clone(),
                 destination_id: dl.destination_id.clone(),
                 dedup_key: dl.dedup_key.clone(),
-                route_fingerprint: replay_route,
+                route_fingerprint: replay_route.to_owned(),
                 organisation_id: org_id.as_str().to_owned(),
                 dispatch: env_payload.dispatch,
                 attempts: 0,

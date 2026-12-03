@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -69,12 +68,13 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
         let _ = axum::serve(listener, app).await;
     });
 
-    let state = AppState::init(StorageBackend::Memory, true).expect("init state");
+    let mut state = AppState::init(StorageBackend::Memory, true).expect("init state");
+    state.ephemeral_outbox = true;
     let org_id = OrgId::new("org_default").expect("org");
     let auth = AuthContext {
-        principal_id: "op-admin".to_owned(),
+        principal_id: "console-admin".to_owned(),
         tenant_id: "org_default".to_owned(),
-        plane: AuthPlane::Operator,
+        plane: AuthPlane::Console,
         scopes: vec!["*".to_owned()],
         confirmation: ConfirmAssertion::ConfirmedIntent,
     };
@@ -98,8 +98,25 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
         .await
         .expect("push grc");
     assert_eq!(resp.outbox_state, "queued");
-    let drained = worker.drain_once(Some(&state)).await.expect("drain");
+    let drained = worker.drain_once().await.expect("drain");
     assert_eq!(drained.delivered, 1, "{drained:?}");
+
+    let owner = state.get_compliance_workspace(org_id.as_str()).await;
+    let foreign = state.get_compliance_workspace("org_unrelated").await;
+    let owner_connector = owner
+        .connectors
+        .iter()
+        .find(|entry| entry.id == "ciso-assistant")
+        .expect("owner connector");
+    let foreign_connector = foreign
+        .connectors
+        .iter()
+        .find(|entry| entry.id == "ciso-assistant")
+        .expect("other connector");
+    assert_eq!(owner_connector.delivered_items, 1);
+    assert!(owner_connector.last_delivery_at.is_some());
+    assert_eq!(foreign_connector.delivered_items, 0);
+    assert!(foreign_connector.last_delivery_at.is_none());
 
     {
         let captured = received.lock().expect("lock");
@@ -141,7 +158,7 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
         .await
         .expect("push probo");
     assert_eq!(rej_resp.outbox_state, "queued");
-    let rejected = worker.drain_once(Some(&state)).await.expect("drain probo");
+    let rejected = worker.drain_once().await.expect("drain probo");
     assert_eq!(rejected.dead_lettered, 1, "{rejected:?}");
     let dlq = worker.list_dead_letters(&org_id);
     assert_eq!(dlq.len(), 1);
@@ -170,10 +187,7 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
     worker
         .retry_dead_letter(&org_id, &dlq[0].item_id)
         .expect("retry dlq");
-    let _ = worker
-        .drain_once(Some(&state))
-        .await
-        .expect("drain retried");
+    let _ = worker.drain_once().await.expect("drain retried");
     assert!(worker.list_dead_letters(&org_id).is_empty());
     assert_eq!(received.lock().expect("lock").len(), 2);
 }
@@ -219,13 +233,8 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
 
     {
         let (journal, store) = open_journal_and_store(&backend).expect("open 1");
-        let w1 = OutboxWorker::new(
-            "w1".to_owned(),
-            Arc::new(journal),
-            Arc::new(store),
-            kp.clone(),
-        )
-        .expect("w1");
+        let w1 =
+            OutboxWorker::new("w1".to_owned(), journal, Arc::new(store), kp.clone()).expect("w1");
         w1.register_local_destination(
             &org_a,
             OutboxDestinationSpec {
@@ -238,6 +247,7 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
                         store: "env".to_owned(),
                     },
                     index: "main".to_owned(),
+                    use_ack: false,
                 },
                 paused: true,
             },
@@ -259,9 +269,23 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
         assert_eq!(w1.snapshot_destination(&org_b, "siem").queued_count, 0);
         assert_eq!(w1.snapshot_destination(&org_a, "siem").queued_count, 1);
 
+        assert_eq!(
+            w1.enqueue_dispatch(
+                "siem",
+                "other",
+                org_b.as_str(),
+                OutboxDispatchPayload::ExportEnvelopes {
+                    envelopes: Vec::new()
+                },
+            )
+            .expect_err("embedded delivery rejects a second organisation")
+            .code,
+            grdr_ports::CODE_TENANT_SCOPE_MISMATCH,
+        );
+
         // Quiet hours defer the notification without counting an attempt or a breaker failure.
         w1.register_local_destination(
-            &org_b,
+            &org_a,
             OutboxDestinationSpec {
                 destination_id: "slack-quiet".to_owned(),
                 endpoint_url: format!("http://{addr}/splunk"),
@@ -279,7 +303,7 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
         w1.enqueue_dispatch(
             "slack-quiet",
             "alert-quiet-now",
-            org_b.as_str(),
+            org_a.as_str(),
             OutboxDispatchPayload::Notification {
                 alert: NotificationAlert {
                     alert_id: "al-q2".to_owned(),
@@ -307,11 +331,11 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
             },
         )
         .expect("enq b2");
-        let drain1 = w1.drain_once(None).await.expect("drain1");
+        let drain1 = w1.drain_once().await.expect("drain1");
         assert!(drain1.deferred >= 1);
         assert_eq!(drain1.retried, 0);
         assert_eq!(
-            w1.snapshot_destination(&org_b, "slack-quiet")
+            w1.snapshot_destination(&org_a, "slack-quiet")
                 .delivered_count,
             0
         );
@@ -328,8 +352,7 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
         }
 
         let (journal2, store2) = open_journal_and_store(&backend).expect("open 2");
-        let w2 = OutboxWorker::new("w2".to_owned(), Arc::new(journal2), Arc::new(store2), kp)
-            .expect("w2");
+        let w2 = OutboxWorker::new("w2".to_owned(), journal2, Arc::new(store2), kp).expect("w2");
         assert_eq!(w2.snapshot_destination(&org_a, "siem").queued_count, 1);
         w2.register_local_destination(
             &org_a,
@@ -343,6 +366,7 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
                         store: "env".to_owned(),
                     },
                     index: "main".to_owned(),
+                    use_ack: false,
                 },
                 paused: false,
             },
@@ -351,7 +375,7 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
         assert!(w2.has_configured_destination(&org_a, "siem"));
         w2.set_org_secret(&org_a, "hec_tok", "super-secret-hec-token".to_owned())
             .expect("set secret");
-        let drain2 = w2.drain_once(None).await.expect("drain2");
+        let drain2 = w2.drain_once().await.expect("drain2");
         assert_eq!(drain2.delivered, 1);
         assert_eq!(w2.snapshot_destination(&org_a, "siem").delivered_count, 1);
         assert_eq!(
@@ -420,41 +444,15 @@ async fn outbox_memory_multi_retry_and_org_scoped_sync_work() {
         )
         .expect("enqueue");
 
-    let d1 = worker.drain_once(Some(&state)).await.expect("drain 1");
+    let d1 = worker.drain_once().await.expect("drain 1");
     assert_eq!(d1.retried, 1);
     tokio::time::sleep(Duration::from_millis(1_300)).await;
-    let d2 = worker.drain_once(Some(&state)).await.expect("drain 2");
+    let d2 = worker.drain_once().await.expect("drain 2");
     assert_eq!(d2.retried, 1);
     tokio::time::sleep(Duration::from_millis(3_800)).await;
-    let d3 = worker.drain_once(Some(&state)).await.expect("drain 3");
+    let d3 = worker.drain_once().await.expect("drain 3");
     assert_eq!(d3.delivered, 1);
     assert_eq!(hits.load(Ordering::SeqCst), 3);
-
-    // Org-scoped sync ignores snapshots from unrelated orgs on compliance surface.
-    let other_org = OrgId::new("org_other").expect("other");
-    let mut foreign_snaps = BTreeMap::new();
-    foreign_snaps.insert(
-        (other_org, "ciso-assistant".to_owned()),
-        super::dispatch::DestinationRuntimeSnapshot {
-            destination_id: "ciso-assistant".to_owned(),
-            configured: true,
-            paused: false,
-            circuit_state: CircuitState::Closed {
-                consecutive_failures: 0,
-            },
-            queued_count: 99,
-            delivered_count: 99,
-            dead_letter_count: 0,
-            last_error: Some("foreign error".to_owned()),
-        },
-    );
-    super::dispatch::sync_connector_records(&state, &foreign_snaps, None, Timestamp::now()).await;
-    let store_guard = state.inner.read().await;
-    if let Some(ref comp) = store_guard.surfaces.compliance
-        && let Some(conn) = comp.connectors.iter().find(|c| c.id == "ciso-assistant")
-    {
-        assert_ne!(conn.queued_items, 99);
-    }
 }
 
 #[test]

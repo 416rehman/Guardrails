@@ -25,6 +25,9 @@ docker compose -f deploy/compose/embedded.yml up --build
 ```
 
 The `ha` file needs `GRDR_PUBLIC_URL` set to the shared HTTPS Console origin exposed by your reverse proxy. It also needs `GRDR_POSTGRES_DSN` (with `sslmode=verify-full`), `GRDR_POSTGRES_PASSWORD`, and the files named by `GRDR_CA_CERT_FILE`, `GRDR_PG_TLS_CERT_FILE` and `GRDR_PG_TLS_KEY_FILE`.
+Set `GRDR_OUTBOX_KEY_FILE` to a root-owned 32-byte key file readable by the server container's
+group `65532`. Both replicas mount this file. Run database migrations separately with the schema
+owner DSN before starting replicas with the serving DSN.
 
 ## Related
 

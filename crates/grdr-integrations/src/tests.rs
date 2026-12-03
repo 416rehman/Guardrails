@@ -232,6 +232,7 @@ fn outbox_circuit_breaker_transitions_closed_open_half_open_closed() {
         OutboxLimits {
             max_items: 16,
             max_cursors: 16,
+            dedup_ttl_ms: 60_000,
         },
     );
 
@@ -445,6 +446,7 @@ fn rejects_ssrf_bypasses_manifest_injection_grc_delimiters_and_outbox_overwrites
         OutboxLimits {
             max_items: 1,
             max_cursors: 8,
+            dedup_ttl_ms: 60_000,
         },
     );
     let env = ExportEnvelope {
@@ -469,19 +471,21 @@ fn rejects_ssrf_bypasses_manifest_injection_grc_delimiters_and_outbox_overwrites
             t0,
         )
         .expect("deliver");
-    queue.enqueue(env).expect("idempotent re-enqueue");
+    queue.enqueue(env.clone()).expect("idempotent re-enqueue");
     assert!(matches!(
-        queue.item(&id).expect("item").state,
-        OutboxItemState::Delivered { .. }
+        queue.terminal_state(&id),
+        Some(OutboxItemState::Delivered { .. })
     ));
-    assert!(matches!(
-        queue.enqueue(ExportEnvelope {
-            dedup_key: "finding:f2:1".into(),
-            record_id: "f2".into(),
-            ..queue.item(&id).expect("item").envelope.clone()
-        }),
-        Err(IntegrationError::OutboxState(_))
-    ));
+    assert!(queue.item(&id).is_none());
+    assert!(
+        queue
+            .enqueue(ExportEnvelope {
+                dedup_key: "finding:f2:1".into(),
+                record_id: "f2".into(),
+                ..env
+            })
+            .is_ok()
+    );
 }
 
 #[tokio::test]

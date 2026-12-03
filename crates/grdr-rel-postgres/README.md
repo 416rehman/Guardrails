@@ -6,6 +6,10 @@ The PostgreSQL back end for shared and highly available server installs: the rel
 
 The server in the `ha` and `distributed` profiles. Operators set `GRDR_POSTGRES_DSN`; they never call this crate.
 
+HA and Distributed servers use PostgreSQL for pending deliveries, delivery receipts, destination
+settings and dead letters. A server leases each delivery and another server can reclaim it after the
+lease expires. Per-destination cursors track acknowledged stream sequences.
+
 ## What it offers
 
 - `PostgresRelationalStore`: implements `RelationalStorePort` from [`grdr-ports`](../grdr-ports/) (devices, session summaries, findings, packs, users, snapshots).
@@ -20,7 +24,12 @@ The server in the `ha` and `distributed` profiles. Operators set `GRDR_POSTGRES_
 cargo test -p grdr-rel-postgres --locked
 ```
 
-The tests use a local stand-in server, so they do not need a live PostgreSQL. To check a real database before starting a server, run `grdr server preflight` (see [`programs/grdr`](../../programs/grdr/)).
+The default tests use a local stand-in server. To check outbox fencing, tenant isolation and receipt
+retention, migrate a disposable PostgreSQL database using its owner role. Point
+`GRDR_TEST_POSTGRES_DSN` at the database using a restricted serving role and run
+`cargo test -p grdr-rel-postgres --locked --test outbox_live -- --ignored`.
+To check your own database before starting a server, run `grdr server preflight` (see
+[`programs/grdr`](../../programs/grdr/)).
 
 ## Limits
 

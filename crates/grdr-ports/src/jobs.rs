@@ -176,6 +176,18 @@ pub trait JobPort {
 
     fn get_job(&self, ctx: &TenantCtx, job_id: &str) -> Result<Option<JobRecord>, CodedError>;
 
+    /// Requeues a leased job with a new payload and schedule, keeping its claim count.
+    #[allow(clippy::too_many_arguments)]
+    fn reschedule(
+        &self,
+        ctx: &SingleCtx,
+        job_id: &str,
+        fence: FencingToken,
+        payload_json: &str,
+        not_before_ms: i64,
+        now_ms: i64,
+    ) -> Result<(), CodedError>;
+
     fn acquire_lease(
         &self,
         name: &str,

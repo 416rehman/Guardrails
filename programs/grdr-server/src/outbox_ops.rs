@@ -5,22 +5,28 @@ use std::collections::BTreeMap;
 
 use grdr_egress::DeliveryOutcome;
 use grdr_model::CodedError;
-use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_IO};
-use grdr_ports::{JobEnqueueOutcome, JobEnqueueRequest, JobPort, JobRecord, OrgId, SingleCtx};
+use grdr_model::error::{CODE_INVALID_INPUT, CODE_POLICY_DENIED, CODE_STORE_IO};
+use grdr_ports::{JobRecord, JobState, OrgId, SingleCtx};
+use grdr_rel_postgres::OutboxFinalState;
 use jiff::Timestamp;
+use tokio::time::Instant;
 
 use super::OutboxWorker;
-use super::deliver::{DispatchError, dispatch_to_destination};
+use super::circuit::{CircuitOutcome, SharedAdmission};
+use super::deliver::{
+    DispatchError, OutboxSend, PendingAck, dispatch_to_destination, splunk_indexer_ack,
+};
 use super::dispatch::{
-    DeadLetterEntry, OutboxDestinationSpec, OutboxDrainSummary, StoredJobEnvelope, StoredOutboxJob,
+    OutboxDestinationSpec, OutboxDrainSummary, StoredJobEnvelope, StoredOutboxJob,
     journal_complete_delivery, journal_fail_delivery,
 };
-use super::tuning::{jitter_unit, seconds_to_ms, tuning};
+use super::engine::egress_policy_for;
+use super::settlement::LOCAL_FAILURE_STATUS;
+use super::tuning::{seconds_to_ms, tuning};
 
 const ROUTE_CHANGED_STATUS: u16 = 409;
-const LOCAL_FAILURE_STATUS: u16 = 500;
 
-fn stored_job(
+pub(super) fn stored_job(
     env: &StoredJobEnvelope,
     claimed: &JobRecord,
     org_id: &OrgId,
@@ -37,73 +43,24 @@ fn stored_job(
     }
 }
 
-impl OutboxWorker {
-    /// A failure inside one destination must not stop deliveries for any other destination or
-    /// organisation. The claimed item stays with the journal and is retried when its lease runs
-    /// out; each claim that ends this way counts, and the item is dead-lettered after the
-    /// retry policy's maximum.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn handle_local_failure(
-        &self,
-        ctx: &SingleCtx,
-        org_id: &OrgId,
-        dest_id: &str,
-        claimed: &JobRecord,
-        code: &str,
-        now: Timestamp,
-        summary: &mut OutboxDrainSummary,
-    ) {
-        tracing::error!(
-            code,
-            destination = dest_id,
-            "outbox destination skipped for this pass"
-        );
-        let reason = format!("{code}: local outbox processing failed; will retry");
-        if let Err(err) = self.store.record_last_error(org_id, dest_id, &reason) {
-            tracing::error!(code = %err.code, "could not record the outbox error");
-        }
-        if let Ok(mut engine) = self.lock_engine() {
-            engine.record_last_error(org_id, dest_id, reason);
-            engine.release_probe(org_id, dest_id);
-        }
-        let Ok(policy) = tuning() else {
-            return;
-        };
-        let env = serde_json::from_str::<StoredJobEnvelope>(&claimed.payload_json).ok();
-        let settled = env.as_ref().map_or(0, |e| e.settled_claims);
-        if claimed.attempts.saturating_sub(settled) < policy.retry.max_attempts {
-            return;
-        }
-        let dead_lettered = match &env {
-            Some(env) => {
-                let job = stored_job(env, claimed, org_id, claimed.attempts);
-                self.fail_to_dlq(
-                    ctx,
-                    org_id,
-                    claimed,
-                    &job,
-                    dest_id,
-                    LOCAL_FAILURE_STATUS,
-                    code,
-                    "repeated local processing failures".to_owned(),
-                    now,
-                    summary,
-                )
-            }
-            None => journal_fail_delivery(
-                &self.journal,
-                ctx,
-                Some(claimed),
-                code,
-                "repeated local processing failures",
-                now,
-            ),
-        };
-        if let Err(err) = dead_lettered {
-            tracing::error!(code = %err.code, "could not dead-letter a repeatedly failing outbox item");
-        }
+pub(super) fn check_assigned_delivery(
+    env: &StoredJobEnvelope,
+    claimed: &JobRecord,
+    org: &OrgId,
+    destination: &str,
+) -> Result<(), CodedError> {
+    env.dispatch.check_organisation(org)?;
+    if claimed.organisation_id != *org || env.destination_id != destination {
+        return Err(CodedError::new(
+            CODE_POLICY_DENIED,
+            "The queued delivery does not match its assigned destination.",
+            "Inspect the outbox journal.",
+        ));
     }
+    Ok(())
+}
 
+impl OutboxWorker {
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn process_claimed(
         &self,
@@ -113,14 +70,25 @@ impl OutboxWorker {
         org_secrets: &BTreeMap<String, String>,
         claimed: &JobRecord,
         now: Timestamp,
+        deadline: Instant,
         summary: &mut OutboxDrainSummary,
     ) -> Result<(), CodedError> {
-        let env: StoredJobEnvelope = match serde_json::from_str(&claimed.payload_json) {
+        let mut env = match self.store.decode_job(ctx, claimed) {
             Ok(parsed) => parsed,
-            Err(err) => {
-                let reason = format!("corrupt outbox payload: {err}");
+            Err(_) => {
+                let reason = "The queued delivery payload could not be decoded.".to_owned();
+                if self.store.postgres().is_some() {
+                    return self.settle_shared(
+                        ctx,
+                        claimed,
+                        &dest.destination_id,
+                        "",
+                        now,
+                        OutboxFinalState::Rejected { reason: &reason },
+                    );
+                }
                 journal_fail_delivery(
-                    &self.journal,
+                    self.journal.as_ref(),
                     ctx,
                     Some(claimed),
                     CODE_INVALID_INPUT,
@@ -139,12 +107,39 @@ impl OutboxWorker {
                 return Ok(());
             }
         };
-        let mut env = env;
+        check_assigned_delivery(&env, claimed, org_id, &dest.destination_id)?;
+        let attempts = env.attempt_count.saturating_add(1);
+        let mut job = stored_job(&env, claimed, org_id, attempts);
+        let egress = if let Some(pg) = self.store.postgres() {
+            let active = self.store.shared_destination(ctx, &dest.destination_id)?;
+            if dest.paused || active.as_ref() != Some(dest) {
+                let next_ms = now
+                    .as_millisecond()
+                    .saturating_add(tuning()?.worker_interval_ms_i64());
+                self.defer_claimed(ctx, org_id, claimed, &env, &job, next_ms, now)?;
+                summary.deferred = summary.deferred.saturating_add(1);
+                return Ok(());
+            }
+            let settings = pg
+                .outbox_metadata(
+                    ctx,
+                    grdr_rel_postgres::OutboxMetadataKind::OrganisationEgress,
+                )?
+                .into_iter()
+                .next()
+                .map(|json| serde_json::from_str(&json))
+                .transpose()
+                .map_err(|_| invalid_delivery_settings())?
+                .unwrap_or_default();
+            egress_policy_for(&settings)?.with_host_constraints(dest.host_constraints.clone())
+        } else {
+            self.lock_engine()?.egress_policy(org_id, dest)?
+        };
         if env.route_fingerprint.is_empty() {
             env.route_fingerprint = dest.route_fingerprint();
+            self.defer_claimed(ctx, org_id, claimed, &env, &job, now.as_millisecond(), now)?;
+            return Ok(());
         }
-        let attempts = env.attempt_count.saturating_add(1);
-        let job = stored_job(&env, claimed, org_id, attempts);
         if job.route_fingerprint != dest.route_fingerprint() {
             return self.fail_to_dlq(
                 ctx,
@@ -160,47 +155,170 @@ impl OutboxWorker {
                 summary,
             );
         }
-        let deferral =
-            self.lock_engine()?
-                .poll_or_defer(org_id, &dest.destination_id, &job, now)?;
+        if claimed.attempts.saturating_sub(env.settled_claims) > tuning()?.retry.max_attempts {
+            return self.fail_to_dlq(
+                ctx,
+                org_id,
+                claimed,
+                &job,
+                &dest.destination_id,
+                LOCAL_FAILURE_STATUS,
+                CODE_STORE_IO,
+                "repeated local processing failures".into(),
+                now,
+                summary,
+            );
+        }
+        if self.waits_for_earlier_revision(org_id, &job)? {
+            let next_ms = now
+                .as_millisecond()
+                .saturating_add(tuning()?.worker_interval_ms_i64());
+            self.defer_claimed(ctx, org_id, claimed, &env, &job, next_ms, now)?;
+            summary.deferred = summary.deferred.saturating_add(1);
+            return Ok(());
+        }
+        let (circuit_generation, deferral) = if self.store.postgres().is_some() {
+            match self.admit_shared_delivery(ctx, &dest.destination_id, claimed)? {
+                SharedAdmission::Dispatch(generation) => (Some(generation), None),
+                SharedAdmission::Defer(delay) => (None, Some(delay)),
+            }
+        } else {
+            (
+                None,
+                self.lock_engine()?
+                    .poll_or_defer(org_id, &dest.destination_id, &job, now)?,
+            )
+        };
         if let Some(delay_ms) = deferral {
             self.defer_claimed(ctx, org_id, claimed, &env, &job, delay_ms, now)?;
             summary.deferred = summary.deferred.saturating_add(1);
             return Ok(());
         }
-        let egress = self.lock_engine()?.egress_policy(org_id, dest)?;
-        let outcome = dispatch_to_destination(
-            &self.signing_key,
-            &self.mail_ledger,
-            org_secrets,
-            &job.dedup_key,
-            &job.dispatch,
-            dest,
-            &egress,
-            now,
-        )
-        .await;
+        if !matches!(claimed.state, JobState::Running { .. }) {
+            return Err(grdr_model::CodedError::new(
+                grdr_ports::CODE_JOBS_INVALID_STATE,
+                "Outbox job has no delivery lease.",
+                "Reclaim the job before delivering it.",
+            ));
+        }
+        let superseded = self.store.discard_acknowledged(org_id, &mut job)?;
+        let expired = || {
+            CodedError::new(
+                grdr_ports::CODE_JOBS_STALE_FENCE,
+                "The outbox delivery lease expired.",
+                "Wait for the next claim.",
+            )
+        };
+        if Instant::now() >= deadline {
+            return Err(expired());
+        }
+        let outcome = tokio::time::timeout_at(deadline, async {
+            if superseded {
+                return Ok(OutboxSend::Outcome(DeliveryOutcome::Delivered {
+                    http_status: 200,
+                    bytes_sent: 0,
+                }));
+            }
+            if let Some(outcome) = splunk_indexer_ack(
+                &job.dispatch,
+                dest,
+                org_secrets,
+                &egress,
+                env.ack.as_ref(),
+                now,
+            )
+            .await
+            {
+                return outcome;
+            }
+            dispatch_to_destination(
+                &self.signing_key,
+                &self.mail_ledger,
+                org_secrets,
+                &job.dedup_key,
+                &job.dispatch,
+                dest,
+                &egress,
+                now,
+            )
+            .await
+            .map(OutboxSend::Outcome)
+        })
+        .await
+        .map_err(|_| expired())?;
+        if let Some(generation) = circuit_generation {
+            let circuit_outcome = match &outcome {
+                Ok(OutboxSend::Outcome(DeliveryOutcome::Delivered { .. })) if !superseded => {
+                    CircuitOutcome::Delivered
+                }
+                Ok(OutboxSend::Outcome(DeliveryOutcome::RetryableFailure { .. }))
+                | Err(DispatchError::Transient(_)) => CircuitOutcome::Retry,
+                _ => CircuitOutcome::Release,
+            };
+            self.record_shared_circuit(
+                ctx,
+                &dest.destination_id,
+                claimed,
+                generation,
+                circuit_outcome,
+            )?;
+        }
+        let now = Timestamp::now();
+        let outcome = match outcome {
+            Ok(OutboxSend::AwaitingAck(ack)) => {
+                let PendingAck::AwaitingAck { expires_at, .. } = &ack;
+                let next = now
+                    .as_millisecond()
+                    .saturating_add(
+                        i64::try_from(tuning()?.outbox.splunk_ack_poll_interval_ms)
+                            .unwrap_or(i64::MAX),
+                    )
+                    .min(expires_at.as_millisecond());
+                env.ack = Some(ack);
+                self.lock_engine()?
+                    .release_probe(org_id, &dest.destination_id);
+                self.defer_claimed(ctx, org_id, claimed, &env, &job, next, now)?;
+                summary.deferred = summary.deferred.saturating_add(1);
+                return Ok(());
+            }
+            Ok(OutboxSend::Outcome(outcome)) => Ok(outcome),
+            Err(err) => Err(err),
+        };
         match outcome {
             Ok(DeliveryOutcome::Delivered {
                 http_status,
                 bytes_sent,
             }) => {
-                journal_complete_delivery(
-                    &self.journal,
-                    ctx,
-                    Some(claimed),
-                    job.attempts,
-                    http_status,
-                    bytes_sent,
-                    now,
-                )?;
-                self.lock_engine()?
-                    .record_success(org_id, &job, &dest.destination_id, now)?;
-                if let Err(err) = self
-                    .store
-                    .record_delivery_success(org_id, &dest.destination_id)
-                {
-                    tracing::error!(code = %err.code, "could not persist the delivery counters");
+                if self.store.postgres().is_some() {
+                    self.settle_shared(
+                        ctx,
+                        claimed,
+                        &job.destination_id,
+                        &job.route_fingerprint,
+                        now,
+                        OutboxFinalState::Delivered(&job.dispatch.revisions()),
+                    )?;
+                } else {
+                    self.store.record_local_revisions(org_id, &job)?;
+                    journal_complete_delivery(
+                        self.journal.as_ref(),
+                        ctx,
+                        Some(claimed),
+                        job.attempts,
+                        http_status,
+                        bytes_sent,
+                        now,
+                    )?;
+                    if let Err(err) =
+                        self.store
+                            .record_delivery_success(org_id, &dest.destination_id, now)
+                    {
+                        tracing::error!(code = %err.code, "could not persist the delivery counters");
+                    }
+                }
+                if self.store.postgres().is_none() {
+                    self.lock_engine()?
+                        .record_success(org_id, &job, &dest.destination_id, now)?;
                 }
                 summary.delivered = summary.delivered.saturating_add(1);
             }
@@ -307,141 +425,12 @@ impl OutboxWorker {
         }
         Ok(())
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
-    fn retry_or_dlq(
-        &self,
-        ctx: &SingleCtx,
-        org_id: &OrgId,
-        claimed: &JobRecord,
-        env: &StoredJobEnvelope,
-        job: &StoredOutboxJob,
-        dest_id: &str,
-        reason: String,
-        retry_after_secs: Option<u64>,
-        now: Timestamp,
-        summary: &mut OutboxDrainSummary,
-    ) -> Result<(), CodedError> {
-        if job.attempts >= tuning()?.retry.max_attempts {
-            return self.fail_to_dlq(
-                ctx,
-                org_id,
-                claimed,
-                job,
-                dest_id,
-                503,
-                CODE_STORE_IO,
-                reason,
-                now,
-                summary,
-            );
-        }
-        let hinted_ms = retry_after_secs.unwrap_or(0).saturating_mul(1_000);
-        let policy = tuning()?;
-        let delay_ms =
-            policy.clamp_delay_ms(hinted_ms.max(policy.backoff_ms(job.attempts, jitter_unit())));
-        let next_ms = now.as_millisecond().saturating_add(delay_ms);
-        let next_job_id =
-            self.reschedule_claimed(ctx, org_id, claimed, env, job.attempts, next_ms, now)?;
-        self.store.record_last_error(org_id, dest_id, &reason)?;
-        self.lock_engine()?
-            .record_retry(org_id, job, dest_id, next_job_id, reason, now, summary)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn defer_claimed(
-        &self,
-        ctx: &SingleCtx,
-        org_id: &OrgId,
-        claimed: &JobRecord,
-        env: &StoredJobEnvelope,
-        job: &StoredOutboxJob,
-        next_ms: i64,
-        now: Timestamp,
-    ) -> Result<(), CodedError> {
-        let next_job_id =
-            self.reschedule_claimed(ctx, org_id, claimed, env, env.attempt_count, next_ms, now)?;
-        self.lock_engine()?
-            .record_deferral(org_id, job, next_job_id, env.attempt_count);
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn reschedule_claimed(
-        &self,
-        ctx: &SingleCtx,
-        org_id: &OrgId,
-        claimed: &JobRecord,
-        env: &StoredJobEnvelope,
-        attempts: u32,
-        next_not_before_ms: i64,
-        now: Timestamp,
-    ) -> Result<String, CodedError> {
-        let mut updated_env = env.clone();
-        updated_env.attempt_count = attempts;
-        updated_env.settled_claims = if self.store.is_persistent() {
-            claimed.attempts
-        } else {
-            0
-        };
-        let payload_json = serde_json::to_string(&updated_env)
-            .map_err(|e| CodedError::new(CODE_STORE_IO, e.to_string(), "Encode retry payload."))?;
-        if self.store.is_persistent() {
-            self.store
-                .reschedule_job(org_id, &claimed.id, next_not_before_ms, &payload_json)?;
-            return Ok(claimed.id.clone());
-        }
-        let retry_req = JobEnqueueRequest {
-            kind: claimed.kind.clone(),
-            idempotency_key: format!(
-                "{}:{}:{}:retry:{attempts}",
-                env.destination_id, env.dedup_key, claimed.id
-            ),
-            payload_json,
-            not_before_ms: next_not_before_ms,
-        };
-        let retry_id = match self.journal.enqueue(ctx, &retry_req)? {
-            JobEnqueueOutcome::Enqueued(r) | JobEnqueueOutcome::AlreadyExists(r) => r.id,
-        };
-        journal_complete_delivery(&self.journal, ctx, Some(claimed), attempts, 429, 0, now)?;
-        Ok(retry_id)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn fail_to_dlq(
-        &self,
-        ctx: &SingleCtx,
-        org_id: &OrgId,
-        claimed: &JobRecord,
-        job: &StoredOutboxJob,
-        dest_id: &str,
-        status_code: u16,
-        err_code: &str,
-        reason: String,
-        now: Timestamp,
-        summary: &mut OutboxDrainSummary,
-    ) -> Result<(), CodedError> {
-        let entry = DeadLetterEntry {
-            item_id: job.item_id.clone(),
-            destination_id: dest_id.to_owned(),
-            dedup_key: job.dedup_key.clone(),
-            reason,
-            dead_lettered_at_secs: now.as_second(),
-            stored_job: job.clone(),
-            route_fingerprint: job.route_fingerprint.clone(),
-        };
-        self.store.save_dead_letter(org_id, &entry)?;
-        self.store
-            .record_last_error(org_id, dest_id, &entry.reason)?;
-        journal_fail_delivery(
-            &self.journal,
-            ctx,
-            Some(claimed),
-            err_code,
-            &entry.reason,
-            now,
-        )?;
-        self.lock_engine()?
-            .record_dlq(org_id, job, dest_id, status_code, entry, now, summary)
-    }
+fn invalid_delivery_settings() -> CodedError {
+    CodedError::new(
+        CODE_STORE_IO,
+        "The stored delivery settings are invalid.",
+        "Inspect the settings for this organisation.",
+    )
 }

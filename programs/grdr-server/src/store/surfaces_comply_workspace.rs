@@ -31,6 +31,7 @@ pub(crate) fn format_framework_title(framework_id: &str, raw_title: &str) -> Str
 
 pub(crate) fn assemble_workspace_response(
     guard: &StoreData,
+    evidence: &StoreData,
     signing_key: &SigningKeypair,
     tenant_id: &str,
     lake_result: Result<Option<&LakeManifest>, ()>,
@@ -86,7 +87,7 @@ pub(crate) fn assemble_workspace_response(
 
     let evidence_items = match (
         &registry_res,
-        evaluate_live_evidence_with_lake(guard, signing_key, tenant_id, lake_result, now),
+        evaluate_live_evidence_with_lake(evidence, signing_key, tenant_id, lake_result, now),
     ) {
         (Ok(registry), Ok(items)) => items
             .into_iter()
@@ -175,13 +176,13 @@ pub(crate) fn assemble_workspace_response(
                     name: cn.name.clone(),
                     kind: cn.kind.clone(),
                     stability: cn.stability.clone(),
-                    circuit_state: cn.circuit_state.clone(),
-                    queued_items: cn.queued_items,
-                    delivered_items: cn.delivered_items,
+                    circuit_state: "closed".into(),
+                    queued_items: 0,
+                    delivered_items: 0,
                     capture_ceiling: cn.capture_ceiling.clone(),
                     assurance_label: cn.assurance_label.clone(),
-                    last_delivery_at: cn.last_delivery_at.clone(),
-                    summary: cn.summary.clone(),
+                    last_delivery_at: None,
+                    summary: String::new(),
                 })
                 .collect()
         })
