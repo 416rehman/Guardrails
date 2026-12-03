@@ -47,6 +47,7 @@ enum JwsAlgorithm {
 struct ExternalJwsHeader {
     alg: String,
     kid: Option<String>,
+    typ: Option<String>,
     #[serde(default)]
     crit: Vec<String>,
     b64: Option<bool>,
@@ -103,11 +104,16 @@ impl ExternalJwkSet {
             .collect()
     }
 
-    pub fn verify<T: DeserializeOwned>(&self, token: &str) -> Result<T, IdentityError> {
+    pub fn verify_oidc_token<T: DeserializeOwned>(&self, token: &str) -> Result<T, IdentityError> {
         let parts = split_jws(token)?;
         let header: ExternalJwsHeader =
             serde_json::from_slice(&parts.header).map_err(|_| invalid_signature())?;
-        if !header.crit.is_empty() || header.b64 == Some(false) {
+        if !header.crit.is_empty()
+            || header.b64 == Some(false)
+            || header.typ.as_deref().is_some_and(|typ| {
+                !typ.eq_ignore_ascii_case("JWT") && !typ.eq_ignore_ascii_case("application/jwt")
+            })
+        {
             return Err(invalid_signature());
         }
         let algorithm = JwsAlgorithm::parse(&header.alg).ok_or_else(invalid_signature)?;

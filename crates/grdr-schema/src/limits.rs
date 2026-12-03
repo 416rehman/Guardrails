@@ -297,6 +297,7 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             max_device_codes: req_usize(sections, f, "max_device_codes")?,
             max_ssf_events: req_usize(sections, f, "max_ssf_events")?,
             max_leases: req_usize(sections, f, "max_leases")?,
+            max_workload_issuers: req_usize(sections, f, "max_workload_issuers")?,
             jwks_cache_secs: req_u32(sections, f, "jwks_cache_secs")?,
         },
         ingest: ServerIngestLimits {

@@ -146,11 +146,11 @@ pub fn validate_protected_resource_uri(raw: &str) -> Result<Url, IdentityError> 
             "RFC 8707 resource host is forbidden".to_string(),
         ));
     }
-    let valid_scheme = url.scheme() == "https"
-        || (url.scheme() == "http" && matches!(host, Host::Ipv4(ip) if ip == Ipv4Addr::LOCALHOST));
+    let valid_scheme =
+        url.scheme() == "https" || (url.scheme() == "http" && is_loopback_host(&host));
     if !valid_scheme {
         return Err(IdentityError::InvalidHttpEndpoint(
-            "RFC 8707 resource must use https (or http://127.0.0.1 for local loopback)".to_string(),
+            "RFC 8707 resource must use https (or http on local loopback)".to_string(),
         ));
     }
     Ok(url)

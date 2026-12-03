@@ -60,13 +60,14 @@ pub struct WorkloadOidcEnrolRequest {
 
 impl WorkloadOidcClaims {
     fn matches_audience(&self, expected: &str) -> bool {
-        match &self.aud {
+        let audience_matches = match &self.aud {
             WorkloadAudience::Single(aud) => aud == expected,
             WorkloadAudience::Multiple(aud) => {
                 aud.iter().any(|item| item == expected)
                     && (aud.len() == 1 || self.azp.as_deref() == Some(expected))
             }
-        }
+        };
+        audience_matches && self.azp.as_deref().is_none_or(|azp| azp == expected)
     }
 }
 
@@ -93,7 +94,7 @@ pub async fn enrol_workload_oidc(
     };
     let keys = anchor.keys(&req.claim.issuer, ttl).await?;
     let oidc_claims: WorkloadOidcClaims = keys
-        .verify(req.id_token_jwt.trim())
+        .verify_oidc_token(req.id_token_jwt.trim())
         .map_err(|_| api_denied("OIDC JWT verification failed"))?;
 
     let mut rt = st.runtime.write().await;
@@ -131,6 +132,7 @@ pub async fn enrol_workload_oidc(
             || oidc_claims.jti.trim().is_empty()
             || oidc_claims.iat > now_sec.saturating_add(max_skew)
             || oidc_claims.exp <= now_sec
+            || req.claim.expires_at.as_second() > oidc_claims.exp
             || oidc_claims.exp.saturating_sub(oidc_claims.iat) > MAX_FEDERATION_TOKEN_TTL_SECS
         {
             return Err(api_denied(
@@ -152,11 +154,15 @@ pub async fn enrol_workload_oidc(
         spiffe
     };
 
-    let enrol_replay_key = format!("{}:{}:{}", ctx.tenant_id, oidc_claims.iss, oidc_claims.jti);
-    if rt.oidc_enrol_jti_replay.is_revoked(&enrol_replay_key) {
+    let mut replay = rt.oidc_enrol_jti_replay.clone();
+    replay.prune_expired(now_sec);
+    let replay_identity = serde_json::to_vec(&(&ctx.tenant_id, &oidc_claims.iss, &oidc_claims.jti))
+        .map_err(|_| super::runtime::api_internal("invalid workload replay key"))?;
+    let enrol_replay_key = grdr_crypto::sha256_hex(&replay_identity);
+    if replay.is_revoked(&enrol_replay_key) {
         return Err(api_denied("OIDC enrollment jti replay rejected"));
     }
-    rt.oidc_enrol_jti_replay
+    replay
         .revoke(enrol_replay_key, oidc_claims.exp, now_sec)
         .map_err(|e| api_denied(&e.to_string()))?;
 
@@ -181,7 +187,14 @@ pub async fn enrol_workload_oidc(
     rt.tenant_mut(&ctx.tenant_id)
         .enrolled_devices
         .insert(dev.device_id.clone(), dev.clone());
-    st.persist_runtime(&rt)?;
+    let previous_replay = std::mem::replace(&mut rt.oidc_enrol_jti_replay, replay);
+    if let Err(err) = st.persist_runtime(&rt) {
+        rt.tenant_mut(&ctx.tenant_id)
+            .enrolled_devices
+            .remove(&dev.device_id);
+        rt.oidc_enrol_jti_replay = previous_replay;
+        return Err(err);
+    }
     Ok(Json(EnrolmentDecisionResponse {
         device: dev,
         cert: Some(cert),
@@ -204,10 +217,19 @@ fn verify_oidc_workload_subject_binding(
         ));
     }
     let repo_ok = match claim.source {
-        FederatedWorkloadSource::GitHubActionsOidc | FederatedWorkloadSource::GitLabOidc => {
-            claims.repository.as_deref() == Some(cluster_or_repo)
-                || claims.project_path.as_deref() == Some(cluster_or_repo)
-                || claims.sub.split(':').any(|seg| seg == cluster_or_repo)
+        FederatedWorkloadSource::GitHubActionsOidc => {
+            claims
+                .repository
+                .as_deref()
+                .or_else(|| claims.sub.strip_prefix("repo:")?.split(':').next())
+                == Some(cluster_or_repo)
+        }
+        FederatedWorkloadSource::GitLabOidc => {
+            claims
+                .project_path
+                .as_deref()
+                .or_else(|| claims.sub.strip_prefix("project_path:")?.split(':').next())
+                == Some(cluster_or_repo)
         }
         FederatedWorkloadSource::KubernetesOidc
         | FederatedWorkloadSource::SpireFederation
@@ -215,7 +237,7 @@ fn verify_oidc_workload_subject_binding(
         | FederatedWorkloadSource::GcpWif => claims
             .sub
             .split([':', '/'])
-            .any(|seg| seg == cluster_or_repo || seg == wl_ref),
+            .any(|seg| seg == cluster_or_repo),
     };
     if !repo_ok {
         return Err(api_denied(

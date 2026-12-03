@@ -23,6 +23,7 @@ pub fn resolve_public_url(
         if !(parsed.scheme() == "https"
             || (parsed.scheme() == "http" && loopback && profile == ProfileKind::Embedded))
             || parsed.host().is_none()
+            || parsed.port() == Some(0)
             || !parsed.username().is_empty()
             || parsed.password().is_some()
             || parsed.path() != "/"
@@ -89,6 +90,7 @@ mod tests {
             "https://example.internal/a/..",
             "https://example.internal/?query",
             "https://example.internal/#fragment",
+            "https://example.internal:0",
         ] {
             assert!(resolve_public_url(Some(invalid), ProfileKind::Embedded, loopback).is_err());
         }

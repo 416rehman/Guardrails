@@ -291,6 +291,7 @@ pub struct ServerFederationLimits {
     pub max_device_codes: usize,
     pub max_ssf_events: usize,
     pub max_leases: usize,
+    pub max_workload_issuers: usize,
     pub jwks_cache_secs: u32,
 }
 

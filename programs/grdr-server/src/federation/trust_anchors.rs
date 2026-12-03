@@ -11,6 +11,7 @@ use grdr_egress::{EgressPolicy, HttpRequest};
 use grdr_identity::http_security::validate_exact_endpoint_url;
 use grdr_identity::jwt_keys::{ExternalJwkSet, OkpEd25519Jwk};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::sync::Mutex;
 
 use crate::auth::AuthContext;
@@ -56,8 +57,8 @@ enum TrustAnchorKind {
 #[derive(Debug, Deserialize)]
 pub struct RegisterTrustAnchorRequest {
     kind: TrustAnchorKind,
-    jwk: Option<serde_json::Value>,
-    jwks: Option<ExternalJwkSet>,
+    jwk: Option<Value>,
+    jwks: Option<Value>,
     issuer_url: Option<String>,
     hardware_vendor: Option<String>,
     tenant_id: Option<String>,
@@ -120,12 +121,9 @@ impl WorkloadTrustAnchor {
                         "OIDC discovery issuer does not match registered issuer",
                     ));
                 }
-                validate_exact_endpoint_url(&discovery.jwks_uri, false)
+                let jwks = serde_json::from_slice(&fetch_document(&discovery.jwks_uri).await?)
                     .map_err(|_| lookup_failed())?;
-                let keys: ExternalJwkSet =
-                    serde_json::from_slice(&fetch_document(&discovery.jwks_uri).await?)
-                        .map_err(|_| lookup_failed())?;
-                keys.validate().map_err(|_| lookup_failed())?;
+                let keys = public_jwks(jwks).map_err(|_| lookup_failed())?;
                 let keys = Arc::new(keys);
                 let expires = Instant::now().checked_add(ttl).ok_or_else(lookup_failed)?;
                 *cache = Some(CachedKeys {
@@ -190,6 +188,27 @@ fn issuer_url(input: Option<&str>) -> Result<String, FedError> {
     Ok(issuer.to_owned())
 }
 
+fn is_public_jwk(key: &Value) -> bool {
+    const PRIVATE_FIELDS: [&str; 8] = ["d", "p", "q", "dp", "dq", "qi", "oth", "k"];
+    key.as_object()
+        .is_some_and(|fields| !PRIVATE_FIELDS.iter().any(|name| fields.contains_key(*name)))
+}
+
+fn public_jwks(jwks: Value) -> Result<ExternalJwkSet, FedError> {
+    if !jwks
+        .get("keys")
+        .and_then(Value::as_array)
+        .is_some_and(|keys| keys.iter().all(is_public_jwk))
+    {
+        return Err(api_bad_request("a JWKS must contain only public keys"));
+    }
+    let keys: ExternalJwkSet =
+        serde_json::from_value(jwks).map_err(|_| api_bad_request("invalid signing JWKS"))?;
+    keys.validate()
+        .map_err(|e| api_bad_request(&e.to_string()))?;
+    Ok(keys)
+}
+
 pub async fn register_trust_anchor(
     State(st): State<FederationState>,
     auth: Option<Extension<AuthContext>>,
@@ -214,16 +233,12 @@ pub async fn register_trust_anchor(
         }
         let imported = match (req.jwks, req.jwk) {
             (Some(keys), None) => Some(keys),
-            (None, Some(key)) => Some(
-                serde_json::from_value(serde_json::json!({"keys": [key]}))
-                    .map_err(|_| api_bad_request("invalid signing JWK"))?,
-            ),
+            (None, Some(key)) => Some(serde_json::json!({"keys": [key]})),
             (None, None) => None,
             (Some(_), Some(_)) => return Err(api_bad_request("provide either a JWK or a JWKS")),
         };
-        let (source, kid) = if let Some(keys) = imported {
-            keys.validate()
-                .map_err(|e| api_bad_request(&e.to_string()))?;
+        let (source, kid) = if let Some(jwks) = imported {
+            let keys = public_jwks(jwks)?;
             let kid = keys.key_ids().into_iter().next();
             (WorkloadKeySource::Imported(keys), kid)
         } else {
@@ -234,7 +249,13 @@ pub async fn register_trust_anchor(
             cache: Arc::default(),
         };
         let mut rt = st.runtime.write().await;
+        let max_workload_issuers = rt.limits.federation.max_workload_issuers;
         change_tenant(&st, &mut rt, &ctx.tenant_id, |tenant| {
+            if tenant.workload_trust_anchors.len() >= max_workload_issuers
+                && !tenant.workload_trust_anchors.contains_key(&issuer)
+            {
+                return Err(api_denied("organisation workload issuer capacity reached"));
+            }
             tenant.workload_trust_anchors.insert(issuer, anchor);
             Ok(())
         })?;
@@ -258,6 +279,7 @@ fn register_ed25519_anchor(
 ) -> Result<String, FedError> {
     let jwk: OkpEd25519Jwk = req
         .jwk
+        .filter(is_public_jwk)
         .and_then(|key| serde_json::from_value(key).ok())
         .ok_or_else(|| api_bad_request("this trust anchor requires one Ed25519 JWK"))?;
     jwk.public_key_bytes()

@@ -107,6 +107,7 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
         || federation.max_device_codes == 0
         || federation.max_ssf_events == 0
         || federation.max_leases == 0
+        || federation.max_workload_issuers == 0
         || federation.jwks_cache_secs == 0
     {
         return Err(bound_err("server.federation", "invalid federation limits"));

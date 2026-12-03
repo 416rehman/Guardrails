@@ -34,6 +34,17 @@ impl Vector {
     }
 }
 
+#[test]
+fn imported_jwks_requires_public_signing_keys() {
+    let vectors: Vec<Vector> =
+        serde_json::from_str(include_str!("workload_jws_test_vectors.json")).expect("test vectors");
+    let public = vectors.first().expect("public RSA key").key.clone();
+    assert!(public_jwks(json!({"keys": [&public]})).is_ok());
+    let mut private = public;
+    private["d"] = json!("test-private-parameter");
+    assert!(public_jwks(json!({"keys": [private]})).is_err());
+}
+
 #[tokio::test]
 async fn oidc_discovery_uses_cached_keys_until_rotation_refresh() {
     let vectors: Vec<Vector> =
@@ -88,7 +99,8 @@ async fn oidc_discovery_uses_cached_keys_until_rotation_refresh() {
         .expect("initial keys");
     for test in vectors.iter().take(2) {
         assert_eq!(
-            keys.verify::<Value>(&test.jwt()).expect("old signature")["iss"],
+            keys.verify_oidc_token::<Value>(&test.jwt())
+                .expect("old signature")["iss"],
             ISSUER
         );
     }
@@ -112,12 +124,13 @@ async fn oidc_discovery_uses_cached_keys_until_rotation_refresh() {
         .expect("rotated keys");
     for test in vectors.iter().skip(2) {
         assert_eq!(
-            keys.verify::<Value>(&test.jwt()).expect("new signature")["sub"],
+            keys.verify_oidc_token::<Value>(&test.jwt())
+                .expect("new signature")["sub"],
             "test-workload"
         );
     }
     for test in vectors.iter().take(2) {
-        assert!(keys.verify::<Value>(&test.jwt()).is_err());
+        assert!(keys.verify_oidc_token::<Value>(&test.jwt()).is_err());
     }
     assert_eq!(requests.load(Ordering::Relaxed), 2);
     server.abort();

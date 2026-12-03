@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use grdr_crypto::AeadKey;
 use grdr_identity::locator::{is_reparse_or_symlink, open_regular_nofollow};
-use grdr_identity::standards_adapters::TokenStatusList;
+use grdr_identity::standards_adapters::{MAX_STATUS_LIST_BYTES, TokenStatusList};
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_CORRUPT, CODE_STORE_IO};
 use jiff::Timestamp;
@@ -247,7 +247,25 @@ fn apply_snapshot(
     mut snap: PersistedFederationSnapshot,
 ) -> Result<(), CodedError> {
     let now_sec = Timestamp::now().as_second();
-    for tenant in snap.tenants.values_mut() {
+    for (tenant_id, tenant) in &mut snap.tenants {
+        let mut status_indices = std::collections::BTreeSet::new();
+        let mut lease_jtis = std::collections::BTreeSet::new();
+        tenant.leases.retain(|lease| lease.expires_at > now_sec);
+        if tenant_id != &tenant.tenant_id
+            || tenant.leases.iter().any(|lease| {
+                &lease.tenant_id != tenant_id
+                    || lease.status_index == 0
+                    || lease.status_index / 8 >= MAX_STATUS_LIST_BYTES
+                    || !status_indices.insert(lease.status_index)
+                    || !lease_jtis.insert(lease.jti.as_str())
+            })
+        {
+            return Err(CodedError::new(
+                CODE_STORE_CORRUPT,
+                "Federation snapshot contains inconsistent organisation leases.",
+                "Restore valid federation snapshot.",
+            ));
+        }
         let mut status_list = if tenant.status_list_bytes.is_empty() {
             TokenStatusList::with_capacity_bits(4096)
         } else {
@@ -263,7 +281,6 @@ fn apply_snapshot(
             std::collections::BTreeSet::from([super::runtime::tenant_trust_domain(
                 &tenant.tenant_id,
             )]);
-        tenant.leases.retain(|lease| lease.expires_at > now_sec);
         for lease in &tenant.leases {
             if lease.revoked {
                 let _ = rt.jti_deny_list.revoke(

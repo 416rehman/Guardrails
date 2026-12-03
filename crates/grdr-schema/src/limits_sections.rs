@@ -320,6 +320,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "max_device_codes",
             "max_ssf_events",
             "max_leases",
+            "max_workload_issuers",
             "jwks_cache_secs",
         ],
     ),

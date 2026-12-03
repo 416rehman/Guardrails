@@ -33,7 +33,7 @@ In Console **Settings**, organisation administrators can register and remove wor
 
 Deployments upgrading from an earlier beta must register external issuers again. Previously stored signing keys were not associated with individual issuers.
 
-The defaults for device authorisation, signing-key cache lifetime and snapshot size live in `contracts/limits.toml`. To override them at startup, pass a copy of that contract with the desired values via `--federation-limits-file` or `GRDR_FEDERATION_LIMITS_FILE`.
+The defaults for device authorisation, signing-key cache lifetime, workload issuers per organisation, and snapshot size live in `contracts/limits.toml`. To override them at startup, pass a copy of that contract with the desired values via `--federation-limits-file` or `GRDR_FEDERATION_LIMITS_FILE`.
 
 ## What it does
 

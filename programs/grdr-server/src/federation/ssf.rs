@@ -218,7 +218,7 @@ pub async fn post_ssf_event(
             .ok_or_else(|| api_denied("SET issuer is not registered for this organisation"))?;
         let tok: SecurityEventToken = verify_jwt_with_jwks(jwt, Some("secevent+jwt"), keys)
             .map_err(|_| api_denied("SET signature verification failed"))?;
-        if tok.aud != tenant.ssf_stream.audience(&issuer_url) && tok.aud != issuer_url {
+        if tok.aud != tenant.ssf_stream.audience(&issuer_url) {
             return Err(api_denied("SET audience mismatch"));
         }
         if tok.jti.trim().is_empty() || tok.events.is_empty() {

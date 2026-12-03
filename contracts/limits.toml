@@ -205,6 +205,7 @@ device_poll_interval_secs = 5
 max_device_codes = 4096
 max_ssf_events = 4096
 max_leases = 8192
+max_workload_issuers = 64
 jwks_cache_secs = 300
 
 [server.enrolment]

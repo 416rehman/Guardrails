@@ -49,6 +49,7 @@ pub async fn handle_token_exchange(
         .map_err(|e| api_unauthorized(&e.to_string()))?;
     if rt.jti_deny_list.is_revoked(&subject_claims.jti)
         || subject_claims.iss != rt.issuer_url
+        || subject_claims.aud != rt.issuer_url
         || subject_claims.iat > now_sec.saturating_add(rt.limits.max_skew_secs)
     {
         return Err(api_denied("subject token revoked or untrusted"));
@@ -64,6 +65,8 @@ pub async fn handle_token_exchange(
         }
     }
 
+    let tenant_id = resolve_tenant_for_spiffe(&rt, &subject_claims.spiffe_id)
+        .ok_or_else(|| api_denied("subject SPIFFE domain has no active tenant"))?;
     let actor_subject = match req.actor_token.as_deref() {
         Some(actor_jwt) => {
             let actor_claims: GrdrAccessClaims = rt
@@ -72,19 +75,34 @@ pub async fn handle_token_exchange(
                 .map_err(|e| api_unauthorized(&format!("invalid actor_token: {e}")))?;
             if rt.jti_deny_list.is_revoked(&actor_claims.jti)
                 || actor_claims.iss != rt.issuer_url
+                || actor_claims.aud != rt.issuer_url
                 || actor_claims.iat > now_sec.saturating_add(rt.limits.max_skew_secs)
                 || actor_claims.exp <= now_sec
                 || actor_claims.exp.saturating_sub(actor_claims.iat) > MAX_ACCESS_TOKEN_TTL_SECS
+                || !rt.tenant(&tenant_id).is_some_and(|tenant| {
+                    tenant.leases.iter().any(|lease| {
+                        lease.jti == actor_claims.jti
+                            && !lease.revoked
+                            && lease.expires_at > now_sec
+                    })
+                })
             {
                 return Err(api_denied("actor_token revoked, expired, or untrusted"));
+            }
+            if actor_claims.cnf.as_ref().is_some_and(|cnf| {
+                !verified_dpop
+                    .as_ref()
+                    .is_some_and(|proof| constant_time_eq(proof.jkt.as_bytes(), cnf.jkt.as_bytes()))
+            }) {
+                return Err(api_unauthorized(
+                    "DPoP proof matching actor cnf.jkt is required",
+                ));
             }
             actor_claims.spiffe_id
         }
         None => subject_claims.spiffe_id.clone(),
     };
 
-    let tenant_id = resolve_tenant_for_spiffe(&rt, &subject_claims.spiffe_id)
-        .ok_or_else(|| api_denied("subject SPIFFE domain has no active tenant"))?;
     let (parent_ceiling, trusted_domains, sponsor_id, session_id, device_id) = {
         let tenant = rt
             .tenant(&tenant_id)
@@ -93,7 +111,9 @@ pub async fn handle_token_exchange(
             .instances
             .get(&subject_claims.agi_id)
             .ok_or_else(|| api_denied("authoritative agent instance not registered"))?;
-        if inst.lifecycle != AgentLifecycle::Active {
+        if inst.lifecycle != AgentLifecycle::Active
+            || inst.spiffe_id.as_str() != subject_claims.spiffe_id
+        {
             return Err(api_denied("agent instance lifecycle is not Active"));
         }
         let sponsor = inst
@@ -110,19 +130,16 @@ pub async fn handle_token_exchange(
             .leases
             .iter()
             .rev()
-            .find(|l| !l.revoked && l.jti == subject_claims.jti);
-        let ses = auth_lease
-            .map(|l| l.session_id.clone())
-            .unwrap_or_else(|| format!("ses_{}", Uuid::now_v7().simple()));
-        let dev = auth_lease
-            .map(|l| l.device_id.clone())
-            .unwrap_or_else(|| "dev_bound".to_string());
+            .find(|lease| {
+                !lease.revoked && lease.expires_at > now_sec && lease.jti == subject_claims.jti
+            })
+            .ok_or_else(|| api_denied("subject token has no active lease"))?;
         (
             ceiling,
             tenant.trusted_spiffe_domains.clone(),
             sponsor.sponsor_id.clone(),
-            ses,
-            dev,
+            auth_lease.session_id.clone(),
+            auth_lease.device_id.clone(),
         )
     };
 

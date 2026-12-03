@@ -7,6 +7,7 @@ import { connectPost } from "@grdr/api";
 import { Banner, Button, Card, Dialog, FileInput, Heading, HStack, Text, TextInput, VStack } from "@grdr/ui";
 
 const identityService = "/grdr.api.identity.v1alpha1.IdentityService";
+const privateKeyFields = ["d", "p", "q", "dp", "dq", "qi", "oth", "k"];
 
 interface WorkloadIssuer {
   issuer_url: string;
@@ -31,6 +32,12 @@ async function applyChange(change: Change) {
     }
     if (typeof jwks !== "object" || jwks === null || !("keys" in jwks) || !Array.isArray(jwks.keys)) {
       throw new Error("The file must contain a JSON Web Key Set.");
+    }
+    if (jwks.keys.some((key: unknown) =>
+      typeof key !== "object" || key === null || Array.isArray(key) ||
+      privateKeyFields.some((field) => field in key),
+    )) {
+      throw new Error("Choose a JWKS file containing public keys only.");
     }
   }
   await connectPost(identityService + "/RegisterTrustAnchor", {
