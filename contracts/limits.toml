@@ -195,6 +195,19 @@ max_s3_response_bytes = 65536
 max_cert_pem_bytes = 2097152
 max_drill_marker_bytes = 65536
 
+[server.federation]
+allowed_oidc_scopes = "broker:lease identity:read mcp:invoke openid profile"
+default_oidc_scopes = "broker:lease identity:read"
+ssf_events_requested = "https://schemas.openid.net/secevent/caep/event-type/session-revoked https://schemas.openid.net/secevent/caep/event-type/credential-change https://schemas.openid.net/secevent/caep/event-type/assurance-level-change https://schemas.openid.net/secevent/risc/event-type/account-disabled"
+max_snapshot_bytes = 33554432
+device_expires_secs = 600
+device_poll_interval_secs = 5
+max_device_codes = 4096
+max_ssf_events = 4096
+max_leases = 8192
+max_workload_issuers = 64
+jwks_cache_secs = 300
+
 [server.enrolment]
 default_rate_per_hour = 6000
 vdi_pool_rate_per_hour = 60000

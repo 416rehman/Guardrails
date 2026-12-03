@@ -12,6 +12,7 @@ pub mod cred_helpers;
 pub mod http_security;
 pub mod issuer;
 pub mod issuer_helpers;
+mod jwt_external;
 pub mod jwt_keys;
 pub mod keystore;
 pub mod locator;

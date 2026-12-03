@@ -24,6 +24,7 @@ services:
       - "/opt/grdr/operator-web"
     environment:
       RUST_LOG: info
+      GRDR_PUBLIC_URL: "http://127.0.0.1:8787"
       GRDR_API_TOKEN: ${GRDR_API_TOKEN:?set GRDR_API_TOKEN before starting QA compose}
       GRDR_OPERATOR_TOKEN: ${GRDR_OPERATOR_TOKEN:?set GRDR_OPERATOR_TOKEN before starting QA compose}
     healthcheck:

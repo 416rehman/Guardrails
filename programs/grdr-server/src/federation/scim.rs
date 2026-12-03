@@ -176,7 +176,7 @@ pub async fn patch_scim_user(
     let now = Timestamp::now();
     let mut rt = st.runtime.write().await;
     let issuer_url = rt.issuer_url.clone();
-    let max_ssf_events = rt.limits.max_ssf_events;
+    let max_ssf_events = rt.limits.federation.max_ssf_events;
     let mut tenant = rt.tenant_mut(&ctx.tenant_id).clone();
 
     let (user_name, existing_id) = {
@@ -251,7 +251,7 @@ pub async fn delete_scim_user(
     let now = Timestamp::now();
     let mut rt = st.runtime.write().await;
     let issuer_url = rt.issuer_url.clone();
-    let max_ssf_events = rt.limits.max_ssf_events;
+    let max_ssf_events = rt.limits.federation.max_ssf_events;
     let mut tenant = rt.tenant_mut(&ctx.tenant_id).clone();
     let removed = tenant
         .scim_users
@@ -322,7 +322,7 @@ fn cascade_sponsor_deprovision(
         };
         let event = build_security_event_token(
             issuer_url,
-            &tenant.ssf_stream.audience,
+            tenant.ssf_stream.audience(issuer_url),
             &format!("set_{}", Uuid::now_v7().simple()),
             SecurityEventKind::CaepSessionRevoked,
             &subject,
