@@ -7,25 +7,27 @@
 //! loader takes only bytes whose digest a signed manifest names, read from a file that cannot have
 //! been replaced by an unprivileged user.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use grdr_crypto::{constant_time_eq, sha256_hex, verify_bytes};
 use serde::{Deserialize, Serialize};
 
 use crate::SensorError;
-use crate::fs_safe::current_euid;
-use crate::kernel_object::{kernel_error, kernel_failure};
+use crate::fs_safe::{current_euid, kernel_error, kernel_failure};
 
 pub const MANIFEST_SCHEMA: &str = "grdr.kernel-object.v1";
 pub const MANIFEST_SIGNATURE_DOMAIN: &str = "grdr.kernel-object.manifest.v1";
 const SEQUENCE_FILE: &str = "kernel-object.sequence";
+const SEQUENCE_STAGING_FILE: &str = "kernel-object.sequence.new";
 const SEQUENCE_FILE_MAX_BYTES: u64 = 32;
+const MANIFEST_MAX_BYTES: u64 = 64 * 1024;
+const SIGNATURE_MAX_BYTES: u64 = 4 * 1024;
 const MANIFEST_SUFFIX: &str = "manifest.json";
 const SIGNATURE_SUFFIX: &str = "manifest.sig";
 const FORBIDDEN_MODE_BITS: u32 = 0o022;
@@ -96,8 +98,8 @@ pub fn read_verified_object(
     trust: &ObjectTrust,
     object_max_bytes: u64,
 ) -> Result<VerifiedObject, SensorError> {
-    let manifest_bytes = read_trusted_file(&manifest_path(object_path), object_max_bytes)?;
-    let signature = read_trusted_file(&signature_path(object_path), object_max_bytes)?;
+    let manifest_bytes = read_trusted_file(&manifest_path(object_path), MANIFEST_MAX_BYTES)?;
+    let signature = read_trusted_file(&signature_path(object_path), SIGNATURE_MAX_BYTES)?;
     let signature = std::str::from_utf8(&signature)
         .map_err(|err| kernel_error(&signature_path(object_path).display().to_string(), err))?;
     verify_bytes(
@@ -130,26 +132,84 @@ pub fn check_sequence_floor(floor_dir: &Path, sequence: u64) -> Result<(), Senso
     Ok(())
 }
 
-/// Raises the floor to `sequence`. The file is replaced whole, so a crash leaves the old floor.
+/// Raises the floor to `sequence`. The file is replaced whole via openat/renameat on the
+/// verified directory fd, so a symlink race or crash cannot weaken or corrupt the floor.
 pub fn record_sequence_floor(floor_dir: &Path, sequence: u64) -> Result<(), SensorError> {
     if sequence <= read_sequence_floor(floor_dir)? {
         return Ok(());
     }
     let path = floor_dir.join(SEQUENCE_FILE);
     let display = path.display().to_string();
-    let staging = floor_dir.join(format!("{SEQUENCE_FILE}.new"));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&staging)
+    verify_ancestors_trusted(&path)?;
+    let dir_fd = open_no_symlinks(
+        floor_dir,
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+    )
+    .map_err(|err| kernel_error(&display, err))?;
+    let dir_file = File::from(dir_fd);
+    let dir_meta = dir_file
+        .metadata()
         .map_err(|err| kernel_error(&display, err))?;
-    file.write_all(sequence.to_string().as_bytes())
-        .and_then(|()| file.sync_all())
-        .map_err(|err| kernel_error(&display, err))?;
-    std::fs::rename(&staging, &path).map_err(|err| kernel_error(&display, err))
+    verify_owner_and_mode(
+        dir_meta.uid(),
+        dir_meta.mode(),
+        &floor_dir.display().to_string(),
+    )?;
+    let staging_name =
+        CString::new(SEQUENCE_STAGING_FILE).map_err(|err| kernel_error(&display, err))?;
+    let target_name = CString::new(SEQUENCE_FILE).map_err(|err| kernel_error(&display, err))?;
+    replace_file_at(
+        dir_file.as_raw_fd(),
+        &staging_name,
+        &target_name,
+        sequence.to_string().as_bytes(),
+    )
+    .and_then(|()| dir_file.sync_all())
+    .map_err(|err| kernel_error(&display, err))
+}
+
+#[allow(
+    unsafe_code,
+    reason = "atomic O_CREAT|O_EXCL|O_NOFOLLOW staging and renameat pinned to verified dir_fd"
+)]
+fn replace_file_at(
+    dir_fd: libc::c_int,
+    staging: &CStr,
+    target: &CStr,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    // SAFETY: `dir_fd` is an open directory fd and `staging` is NUL-terminated.
+    let _ = unsafe { libc::unlinkat(dir_fd, staging.as_ptr(), 0) };
+    // SAFETY: `dir_fd` is an open directory fd, `staging` is NUL-terminated, and mode fits u32.
+    let raw_fd = unsafe {
+        libc::openat(
+            dir_fd,
+            staging.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600 as libc::mode_t,
+        )
+    };
+    if raw_fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `openat` returned a newly allocated exclusive fd owned here.
+    let mut file = unsafe { File::from_raw_fd(raw_fd) };
+    let write_res = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(err) = write_res {
+        // SAFETY: remove incomplete staging file under `dir_fd`.
+        let _ = unsafe { libc::unlinkat(dir_fd, staging.as_ptr(), 0) };
+        return Err(err);
+    }
+    // SAFETY: `dir_fd` is an open directory fd and both C strings are valid and NUL-terminated.
+    let renamed = unsafe { libc::renameat(dir_fd, staging.as_ptr(), dir_fd, target.as_ptr()) };
+    if renamed != 0 {
+        let err = std::io::Error::last_os_error();
+        // SAFETY: remove orphaned staging file after failed rename.
+        let _ = unsafe { libc::unlinkat(dir_fd, staging.as_ptr(), 0) };
+        return Err(err);
+    }
+    Ok(())
 }
 
 fn read_sequence_floor(floor_dir: &Path) -> Result<u64, SensorError> {
@@ -235,7 +295,14 @@ fn verify_ancestors_trusted(path: &Path) -> Result<(), SensorError> {
             continue;
         }
         let display = ancestor.display().to_string();
-        let meta = std::fs::metadata(ancestor).map_err(|err| kernel_error(&display, err))?;
+        let meta =
+            std::fs::symlink_metadata(ancestor).map_err(|err| kernel_error(&display, err))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(kernel_failure(
+                &display,
+                "symlink or non-directory ancestor",
+            ));
+        }
         verify_owner_and_mode(meta.uid(), meta.mode(), &display)?;
     }
     Ok(())
@@ -379,7 +446,8 @@ mod tests {
     fn dangling_symlink_at_sequence_floor_fails_closed_instead_of_returning_zero() {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 
-        let dir = std::env::temp_dir().join(format!("grdr-seq-floor-test-{}", std::process::id()));
+        let base = std::fs::canonicalize(std::env::temp_dir()).expect("canonical temp dir");
+        let dir = base.join(format!("grdr-seq-floor-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::DirBuilder::new()
             .recursive(true)

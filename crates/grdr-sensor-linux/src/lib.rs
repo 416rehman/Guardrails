@@ -24,14 +24,14 @@ pub mod fanotify_pending;
 pub mod fanotify_sys;
 mod fs_safe;
 pub mod kernel_abi;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "kernel-loader"))]
 pub mod kernel_attach;
 pub mod kernel_btf;
 #[cfg(target_os = "linux")]
 pub mod kernel_clock;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "kernel-loader"))]
 pub mod kernel_maps;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "kernel-loader"))]
 pub mod kernel_object;
 #[cfg(target_os = "linux")]
 pub mod kernel_trust;

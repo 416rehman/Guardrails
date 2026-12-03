@@ -202,6 +202,7 @@ spec:
             path: {{ .Values.daemonset.criSocketPath | quote }}
             type: Socket
         {{- end }}
+        # Use persistent storage here when kernel-object.sequence anti-rollback must survive Pod recreation.
         - name: state
           emptyDir: {}
         - name: run

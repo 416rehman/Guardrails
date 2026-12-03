@@ -22,7 +22,7 @@ grdr-model = { path = "../crates/grdr-model" }
 grdr-proxy = { path = "../programs/grdr-proxy" }
 grdr-schema = { path = "../crates/grdr-schema" }
 grdr-schema-lint = { path = "../crates/grdr-schema-lint" }
-grdr-sensor-linux = { path = "../crates/grdr-sensor-linux" }
+grdr-sensor-linux = { path = "../crates/grdr-sensor-linux", default-features = false }
 grdr-update = { path = "../crates/grdr-update" }
 grdr-wire = { path = "../crates/grdr-wire" }
 jiff = { version = "1.0", features = ["serde"] }

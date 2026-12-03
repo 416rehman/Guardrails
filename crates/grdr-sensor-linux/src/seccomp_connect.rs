@@ -109,6 +109,7 @@ pub fn parse_sockaddr(bytes: &[u8]) -> Option<ConnectTarget> {
     let family = u16::from_ne_bytes(bytes.get(..2)?.try_into().ok()?);
     match family {
         AF_INET => {
+            let _padding = bytes.get(8..16)?;
             let octets: [u8; 4] = bytes.get(4..8)?.try_into().ok()?;
             Some(ConnectTarget::Inet(SocketAddr::new(
                 IpAddr::V4(Ipv4Addr::from(octets)),
@@ -238,6 +239,10 @@ mod tests {
         assert_eq!(allowed(&inet(18081, [127, 0, 0, 1])), Err(libc::EPERM));
         assert_eq!(allowed(&inet(18080, [93, 184, 216, 34])), Err(libc::EPERM));
         assert_eq!(allowed(&inet(18080, [0, 0, 0, 0])), Err(libc::EPERM));
+        assert_eq!(
+            allowed(inet(18080, [127, 0, 0, 1]).get(..8).expect("prefix")),
+            Err(libc::EINVAL)
+        );
     }
 
     #[test]

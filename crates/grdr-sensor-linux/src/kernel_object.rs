@@ -13,9 +13,13 @@ use aya::{
     maps::{Array, MapData},
 };
 
+pub(crate) use crate::fs_safe::{kernel_error, kernel_failure};
+
 use crate::SensorError;
 use crate::bpffs::{BpffsLoaderConfig, ensure_bpffs_pin_dir};
-use crate::fs_safe::open_nofollow_bounded_bytes;
+use crate::fs_safe::{
+    current_euid, open_nofollow_bounded_bytes, verify_non_symlink_dir, verify_unix_owner_and_mode,
+};
 use crate::kernel_abi::{
     BpfProgramFamily, EnforcementMode, HookConfigMapValue, KernelLayout, LAYOUT_FIELD_COUNT,
     LAYOUT_FIELD_SOURCES,
@@ -65,25 +69,6 @@ pub struct KernelObject {
     pub(crate) btf: Btf,
     pub(crate) btf_blob: Vec<u8>,
     pub(crate) pin_root: PathBuf,
-}
-
-pub(crate) fn kernel_failure(path: &str, detail: impl std::fmt::Display) -> SensorError {
-    SensorError::KernelProbe {
-        path: path.to_string(),
-        detail: detail.to_string(),
-    }
-}
-
-/// Keeps the whole cause chain: `aya` reports the failing syscall and hides the errno in `source`.
-pub(crate) fn kernel_error(path: &str, err: impl std::error::Error) -> SensorError {
-    let mut detail = err.to_string();
-    let mut cause = err.source();
-    while let Some(inner) = cause {
-        detail.push_str(": ");
-        detail.push_str(&inner.to_string());
-        cause = inner.source();
-    }
-    kernel_failure(path, detail)
 }
 
 impl KernelObjectConfig {
@@ -180,6 +165,10 @@ fn prepare_pin_dirs(pin_root: &Path) -> Result<PathBuf, SensorError> {
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(err) => return Err(kernel_error(&dir.display().to_string(), err)),
         }
+        let _ = verify_non_symlink_dir(&dir, "bpffs pin subdir")?;
+        let meta = fs::symlink_metadata(&dir)
+            .map_err(|err| kernel_error(&dir.display().to_string(), err))?;
+        verify_unix_owner_and_mode(&meta, current_euid(), 0o077, &dir, "bpffs pin subdir")?;
     }
     Ok(pin_root.join(MAPS_SUBDIR))
 }

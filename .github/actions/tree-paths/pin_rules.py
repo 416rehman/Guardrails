@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 """The workflow test is WorkflowTest in test_pinned_toolchain.py, with its reader workflow_reader.py and its rules
 pin_rules.py. It reads the working-tree copies of the files in WORKFLOWS and ACTION_FILES, and PIN_ACTION_FILE, and
 each of its rules is a text match. For a workflow or action in a form GitHub runs, whose working-tree copy is the
@@ -100,6 +103,16 @@ REFUSED_VARIABLES = {
     "ACTIONS_ALLOW_UNSECURE_COMMANDS": "GitHub Actions docs, Workflow commands: turns set-env and add-path back on",
 }
 ENV_WRITES = {}
+BPF_NIGHTLY_LINES = {
+    (
+        "kernel-object.yml",
+        'rustup toolchain install "$RUST_NIGHTLY_TOOLCHAIN" --profile minimal --component rust-src',
+    ): "installs the dated nightly toolchain for the bpfel-unknown-none kernel object build",
+    (
+        "kernel-object.yml",
+        'PATH="$RUNNER_TEMP/bpf-linker/bin:$PATH" cargo +"$RUST_NIGHTLY_TOOLCHAIN" build --release --locked --manifest-path bpf/grdr-sensor-linux-bpf/Cargo.toml --features kernel-programs --bin "$OBJECT_NAME" --target bpfel-unknown-none -Z build-std=core',
+    ): "builds bpf/grdr-sensor-linux-bpf with the dated nightly toolchain for bpfel-unknown-none",
+}
 STATUS_CONDITIONS = {
     ("dast.yml", "baseline", "actions/upload-artifact"): "uploads the scan reports and the server log after a failed scan; runs no cargo",
     ("lab.yml", "cell", "actions/upload-artifact"): "uploads lab evidence after a failed cell; runs no cargo",
@@ -196,13 +209,30 @@ def job_problems(name, job_id, job, steps, allowed_lines):
     return problems + checkout_problems(job_id, steps, actions, allowed_lines)
 
 
+def _line_index_at(lines, pos):
+    offset = 0
+    for idx, line in enumerate(lines):
+        next_offset = offset + len(line) + 1
+        if pos < next_offset:
+            return idx
+        offset = next_offset
+    return max(0, len(lines) - 1)
+
+
 def text_problems(text, allowed_lines, name):
-    problems = [f"{name}: gives a rustup proxy a +toolchain argument: {found[0]!r}" for found in PLUS_TOOLCHAIN.finditer(text)]
+    lines = text.split("\n")
+    problems = []
+    for found in PLUS_TOOLCHAIN.finditer(text):
+        start_line = _line_index_at(lines, found.start())
+        end_line = _line_index_at(lines, max(found.start(), found.end() - 1))
+        if start_line == end_line and (name, lines[start_line].strip()) in BPF_NIGHTLY_LINES:
+            continue
+        problems.append(f"{name}: gives a rustup proxy a +toolchain argument: {found[0]!r}")
     problems += [f"{name}: sets {found[0]!r}" for found in VARIABLE_ASSIGNMENT.finditer(text)]
-    for number, line in enumerate(text.split("\n"), 1):
+    for number, line in enumerate(lines, 1):
         if number in allowed_lines or (name, line.strip()) in ENV_WRITES:
             continue
-        if RUSTUP.search(line):
+        if RUSTUP.search(line) and (name, line.strip()) not in BPF_NIGHTLY_LINES:
             problems.append(f"{name} line {number}: names rustup outside the pin")
         if ENV_FILE_WRITE.search(line):
             problems.append(f"{name} line {number}: writes GITHUB_ENV or GITHUB_PATH outside the pin")

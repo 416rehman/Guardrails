@@ -4,6 +4,7 @@
 #![no_std]
 #![no_main]
 #![feature(core_intrinsics)]
+#![deny(clippy::arithmetic_side_effects)]
 #![allow(
     internal_features,
     reason = "the bpf target has no atomic types; the intrinsic is the one way to an atomic add"

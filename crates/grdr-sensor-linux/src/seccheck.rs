@@ -557,7 +557,8 @@ mod tests {
     fn accept_batch_caps_total_connection_attempts_for_empty_peers() {
         use std::os::unix::net::UnixStream;
 
-        let dir = std::env::temp_dir().join(format!("grdr-seccheck-bound-{}", std::process::id()));
+        let base = std::fs::canonicalize(std::env::temp_dir()).expect("canonical temp dir");
+        let dir = base.join(format!("grdr-seccheck-bound-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let sock = dir.join("seccheck.sock");
         let receiver = SeccheckSocketServer::bind(&sock, SeccheckLimits::from_embedded_limits())

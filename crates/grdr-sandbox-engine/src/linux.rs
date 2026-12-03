@@ -218,6 +218,12 @@ pub fn execute_linux_with_options(
 
     let notify_skipped = used_systemd_scope && notify_install.take().is_some();
     if notify_skipped {
+        if options.network_fence == NetworkFencePolicy::Strict {
+            return Err(SandboxError::ContainmentSetup(
+                "strict network fence refuses dropping seccomp notify under systemd-run scope"
+                    .into(),
+            ));
+        }
         warnings.push(NOTIFY_SKIPPED_REASON.into());
     }
     if notify_install.is_some() {

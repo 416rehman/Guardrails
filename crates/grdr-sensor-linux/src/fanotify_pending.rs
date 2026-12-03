@@ -61,7 +61,9 @@ impl PendingEvents {
                 continue;
             };
             let decision = decision_from_answer(answer, fail_mode, stats);
-            respond(fan_fd, event.fd, decision);
+            if !respond(fan_fd, event.fd, decision) {
+                stats.response_errors = stats.response_errors.saturating_add(1);
+            }
             answered = answered.saturating_add(1);
         }
         self.items = still_waiting;
@@ -71,7 +73,7 @@ impl PendingEvents {
     /// Fails every held event, for shutdown: an unanswered permission event blocks its opener.
     pub(crate) fn fail_all(&mut self, fan_fd: i32, fail_mode: FanotifyFailMode) {
         for event in self.items.drain(..) {
-            respond(
+            let _ = respond(
                 fan_fd,
                 event.fd,
                 FanotifyDecision::TimeoutFallback(fail_mode),
@@ -80,7 +82,8 @@ impl PendingEvents {
     }
 }
 
-pub(crate) fn respond(fan_fd: i32, event_fd: i32, decision: FanotifyDecision) {
-    write_fanotify_response(fan_fd, event_fd, decision.to_response_code());
+pub(crate) fn respond(fan_fd: i32, event_fd: i32, decision: FanotifyDecision) -> bool {
+    let ok = write_fanotify_response(fan_fd, event_fd, decision.to_response_code());
     close_event_fd(event_fd);
+    ok
 }

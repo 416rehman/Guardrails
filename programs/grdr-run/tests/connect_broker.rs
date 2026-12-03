@@ -285,3 +285,39 @@ fn a_sendto_naming_an_address_is_sent_by_the_broker_only_to_an_allowed_one_and_n
         .expect("the supervisor finished with the tree");
     assert!(stats.denied >= 1, "the broker refused the second send");
 }
+
+#[test]
+fn wrap_agent_protected_launch_never_silently_drops_connect_supervisor() {
+    let root = private_root().expect("private test root");
+    let proxy = TcpListener::bind("127.0.0.1:0").expect("proxy listener");
+    let port = proxy.local_addr().expect("proxy address").port();
+    let mut req = request(&root, port, "/bin/true", Vec::new());
+    req.strategy = ContainmentStrategy::WrapAgent;
+    req.tool_call_id = None;
+    let env_map = BTreeMap::from([(
+        "PATH".to_string(),
+        std::env::var("PATH").unwrap_or_default(),
+    )]);
+    let (_cmd, plan) = build_launch_plan(&req, &env_map).expect("wrap agent plan");
+    let env: Vec<(String, String)> = env_map.into_iter().collect();
+    match execute_prepared_launch_supervised(&req, &plan, &env) {
+        Ok((report, Some(outcome))) => {
+            assert!(
+                report
+                    .enforced_mechanisms
+                    .contains(&EnforcedMechanism::SeccompUnotifyBroker),
+                "WrapAgent Protected launch must enforce SeccompUnotifyBroker"
+            );
+            assert!(
+                outcome.failure.is_none(),
+                "connect supervisor failure: {:?}",
+                outcome.failure
+            );
+        }
+        Ok((_, None)) => panic!("Protected WrapAgent launch with proxy must have a supervisor"),
+        Err(err) if !require_kernel_tests() => {
+            eprintln!("skipped: WrapAgent supervisor unavailable on this host: {err}");
+        }
+        Err(err) => panic!("WrapAgent supervised launch failed: {err}"),
+    }
+}

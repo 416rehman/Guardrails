@@ -210,12 +210,36 @@ pub(crate) fn verify_unix_stream_peer_owner(
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn kernel_failure(path: &str, detail: impl std::fmt::Display) -> SensorError {
+    SensorError::KernelProbe {
+        path: path.to_string(),
+        detail: detail.to_string(),
+    }
+}
+
+/// Preserves the full error source chain without requiring the optional `kernel-loader` feature.
+#[cfg(target_os = "linux")]
+pub(crate) fn kernel_error(path: &str, err: impl std::error::Error) -> SensorError {
+    let mut detail = err.to_string();
+    let mut cause = err.source();
+    while let Some(inner) = cause {
+        detail.push_str(": ");
+        detail.push_str(&inner.to_string());
+        cause = inner.source();
+    }
+    kernel_failure(path, detail)
+}
+
 #[cfg(all(unix, not(target_os = "linux")))]
 pub(crate) fn verify_unix_stream_peer_owner(
     _stream: &std::os::unix::net::UnixStream,
-    _context: &str,
+    context: &str,
 ) -> Result<(), SensorError> {
-    Ok(())
+    Err(SensorError::KernelProbe {
+        path: context.to_string(),
+        detail: "SO_PEERCRED peer owner verification is only supported on Linux".into(),
+    })
 }
 
 #[cfg(unix)]

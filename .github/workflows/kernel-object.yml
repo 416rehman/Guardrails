@@ -48,8 +48,10 @@ jobs:
         include:
           - arch: x86_64
             runner: ubuntu-26.04
+            bpf_linker_sha256: "0e9b2b30f68898177f1cb6f0ecbfa909a82479473a49a0ef66529fd088e3e410"
           - arch: aarch64
             runner: ubuntu-26.04-arm
+            bpf_linker_sha256: "248e25f5c6a7242b054bd8f705470abb7a5a79b2b7c07df347c5d7049b783452"
     steps:
       - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
@@ -58,7 +60,7 @@ jobs:
         with:
           persist-credentials: false
       - id: toolchain
-        uses: ./.github/actions/tree-paths
+        uses: $/.github/actions/tree-paths
       - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
         shell: bash
         env:
@@ -67,25 +69,37 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install the nightly toolchain and bpf-linker
         shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          BPF_LINKER_SHA256: ${{ matrix.bpf_linker_sha256 }}
         run: |
+          command -v zstd >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends zstd)
+          archive="$RUNNER_TEMP/bpf-linker.tar.zst"
+          url="https://github.com/aya-rs/bpf-linker/releases/download/v${BPF_LINKER_VERSION}/bpf-linker-${ARCH}-unknown-linux-musl.tar.zst"
+          curl -fsSL --proto '=https' --tlsv1.2 "$url" -o "$archive"
+          printf '%s  %s\n' "$BPF_LINKER_SHA256" "$archive" | sha256sum -c -
+          unpack="$RUNNER_TEMP/bpf-linker-unpack"
+          rm -rf "$unpack" "$RUNNER_TEMP/bpf-linker/bin"
+          mkdir -p "$unpack" "$RUNNER_TEMP/bpf-linker/bin"
+          tar --zstd -xf "$archive" -C "$unpack"
+          bin="$(find "$unpack" -type f -name bpf-linker | head -n 1)"
+          test -n "$bin"
+          install -m 0755 "$bin" "$RUNNER_TEMP/bpf-linker/bin/bpf-linker"
+          "$RUNNER_TEMP/bpf-linker/bin/bpf-linker" --version
           rustup toolchain install "$RUST_NIGHTLY_TOOLCHAIN" --profile minimal --component rust-src
-          cargo install bpf-linker --version "$BPF_LINKER_VERSION" --locked
       - name: Build the kernel object
         shell: bash
         env:
           RUSTFLAGS: "-C target-cpu=v3 -C link-arg=--btf"
-        run: >-
-          cargo +"$RUST_NIGHTLY_TOOLCHAIN" build --release --locked
-          --manifest-path bpf/grdr-sensor-linux-bpf/Cargo.toml
-          --features kernel-programs --bin "$OBJECT_NAME"
-          --target bpfel-unknown-none -Z build-std=core
+        run: |
+          PATH="$RUNNER_TEMP/bpf-linker/bin:$PATH" cargo +"$RUST_NIGHTLY_TOOLCHAIN" build --release --locked --manifest-path bpf/grdr-sensor-linux-bpf/Cargo.toml --features kernel-programs --bin "$OBJECT_NAME" --target bpfel-unknown-none -Z build-std=core
       - name: Mount bpffs and write the object path
         shell: bash
         run: |
           mountpoint -q /sys/fs/bpf || sudo mount -t bpf bpf /sys/fs/bpf
           object="$PWD/bpf/grdr-sensor-linux-bpf/target/bpfel-unknown-none/release/$OBJECT_NAME"
           test -s "$object"
-          echo "GRDR_KERNEL_OBJECT=$object" >> "$GITHUB_ENV"
+          printf '%s\n' "$object" > "$RUNNER_TEMP/kernel-object"
       - name: Build the privileged test binary
         shell: bash
         run: cargo test --locked -p grdr-sensor-linux --test kernel_programs --no-run --message-format=json | python3 -I -c "import json,sys; print('\n'.join(m['executable'] for m in map(json.loads, sys.stdin) if m.get('executable')))" > "$RUNNER_TEMP/kernel-test-binary"
@@ -94,8 +108,9 @@ jobs:
         env:
           GRDR_REQUIRE_KERNEL_TESTS: "1"
         run: |
+          object=$(<"$RUNNER_TEMP/kernel-object")
           test_binary=$(tail -n 1 "$RUNNER_TEMP/kernel-test-binary")
-          sudo --preserve-env=GRDR_KERNEL_OBJECT,GRDR_REQUIRE_KERNEL_TESTS "$test_binary" --test-threads=1
+          GRDR_KERNEL_OBJECT="$object" sudo --preserve-env=GRDR_KERNEL_OBJECT,GRDR_REQUIRE_KERNEL_TESTS "$test_binary" --test-threads=1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kernel-object-${{ matrix.arch }}

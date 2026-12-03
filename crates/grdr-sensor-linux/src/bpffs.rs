@@ -42,10 +42,10 @@ impl Default for BpffsLoaderConfig {
 }
 
 pub fn ensure_bpffs_pin_dir(config: &BpffsLoaderConfig) -> Result<(), SensorError> {
-    if config.pin_root.as_os_str().is_empty() {
+    if config.pin_root.as_os_str().is_empty() || !config.pin_root.is_absolute() {
         return Err(SensorError::KernelProbe {
-            path: String::new(),
-            detail: "bpffs pin_root cannot be empty".into(),
+            path: config.pin_root.display().to_string(),
+            detail: "bpffs pin_root must be a non-empty absolute path".into(),
         });
     }
     if config
@@ -113,7 +113,32 @@ pub fn pin_target_path(config: &BpffsLoaderConfig, name: &str) -> Result<PathBuf
 }
 
 fn verify_dir_permissions_private(dir: &Path) -> Result<(), SensorError> {
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
+    {
+        use std::fs::File;
+        let fd = crate::kernel_trust::open_no_symlinks(
+            dir,
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+        .map_err(|err| SensorError::KernelProbe {
+            path: dir.display().to_string(),
+            detail: format!("open bpffs pin dir failed: {err}"),
+        })?;
+        let meta = File::from(fd)
+            .metadata()
+            .map_err(|err| SensorError::KernelProbe {
+                path: dir.display().to_string(),
+                detail: format!("stat bpffs pin dir failed: {err}"),
+            })?;
+        crate::fs_safe::verify_unix_owner_and_mode(
+            &meta,
+            crate::fs_safe::current_euid(),
+            0o077,
+            dir,
+            "bpffs pin dir",
+        )?;
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
     {
         let meta = fs::symlink_metadata(dir).map_err(|err| SensorError::KernelProbe {
             path: dir.display().to_string(),
@@ -134,24 +159,26 @@ fn verify_dir_permissions_private(dir: &Path) -> Result<(), SensorError> {
 #[cfg(target_os = "linux")]
 #[allow(
     unsafe_code,
-    reason = "verify /sys/fs/bpf parent uses bpffs magic via statfs"
+    reason = "verify opened /sys/fs/bpf directory fd uses bpffs magic via fstatfs"
 )]
 pub(crate) fn verify_bpffs_filesystem(path: &Path) -> Result<(), SensorError> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    let c_path =
-        CString::new(path.as_os_str().as_bytes()).map_err(|_| SensorError::KernelProbe {
-            path: path.display().to_string(),
-            detail: "bpffs path contains NUL".into(),
-        })?;
-    // SAFETY: libc::statfs is POD zero-initialized and overwritten by statfs().
+    use std::os::fd::AsRawFd;
+    let fd = crate::kernel_trust::open_no_symlinks(
+        path,
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+    )
+    .map_err(|err| SensorError::KernelProbe {
+        path: path.display().to_string(),
+        detail: format!("open bpffs dir failed: {err}"),
+    })?;
+    // SAFETY: libc::statfs is POD zero-initialized and overwritten by fstatfs().
     let mut st: libc::statfs = unsafe { core::mem::zeroed() };
-    // SAFETY: c_path is NUL-terminated and st is a writable stack struct.
-    let rc = unsafe { libc::statfs(c_path.as_ptr(), &raw mut st) };
+    // SAFETY: fd is an open directory descriptor and st is a writable stack struct.
+    let rc = unsafe { libc::fstatfs(fd.as_raw_fd(), &raw mut st) };
     if rc != 0 {
         return Err(SensorError::KernelProbe {
             path: path.display().to_string(),
-            detail: format!("statfs failed: {}", std::io::Error::last_os_error()),
+            detail: format!("fstatfs failed: {}", std::io::Error::last_os_error()),
         });
     }
     if (st.f_type as u64) != u64::try_from(crate::bpf_uapi::BPF_FS_MAGIC).unwrap_or(0) {
@@ -164,8 +191,11 @@ pub(crate) fn verify_bpffs_filesystem(path: &Path) -> Result<(), SensorError> {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn verify_bpffs_filesystem(_path: &Path) -> Result<(), SensorError> {
-    Ok(())
+pub(crate) fn verify_bpffs_filesystem(path: &Path) -> Result<(), SensorError> {
+    Err(SensorError::KernelProbe {
+        path: path.display().to_string(),
+        detail: "bpffs verification requires Linux".into(),
+    })
 }
 
 #[cfg(test)]
@@ -195,6 +225,14 @@ mod tests {
         };
         assert!(matches!(
             ensure_bpffs_pin_dir(&trav),
+            Err(SensorError::KernelProbe { .. })
+        ));
+        let rel = BpffsLoaderConfig {
+            pin_root: PathBuf::from("relative/bpffs"),
+            allow_existing_grdr_pin: false,
+        };
+        assert!(matches!(
+            ensure_bpffs_pin_dir(&rel),
             Err(SensorError::KernelProbe { .. })
         ));
 

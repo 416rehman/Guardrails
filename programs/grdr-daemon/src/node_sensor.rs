@@ -355,7 +355,12 @@ impl KernelNode {
         }
         if let Some(dns) = &settings.dns {
             let backoff = Duration::from_millis(u64::from(limits.dns_failure_backoff_ms));
-            let started = start_dns_front(dns, &maps, limits.dns_workers as usize, backoff);
+            let started = start_dns_front(
+                dns,
+                &maps,
+                limits.dns_workers.try_into().unwrap_or(1),
+                backoff,
+            );
             let (front, report) =
                 front_outcome(DNS_SOURCE, started, SensorReasonCode::DnsFrontFailed, None);
             fronts.extend(front);
@@ -395,7 +400,9 @@ impl KernelNode {
             next_store_sync,
             watched_store_inodes,
             marked_cgroups: BTreeSet::new(),
-            drain_max: sensor_limit_usize(|l| l.ring_drain_frames_max as usize),
+            drain_max: sensor_limit_usize(|l| {
+                l.ring_drain_frames_max.try_into().unwrap_or(usize::MAX)
+            }),
             last_ring_drops,
             ring_drop_fault: None,
             _fronts: fronts,

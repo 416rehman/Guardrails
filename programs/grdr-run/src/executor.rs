@@ -267,6 +267,7 @@ pub fn execute_prepared_launch_supervised(
         && !options.allowed_tcp_ports.is_empty();
     let supervisor = if wanted {
         let supervisor = ConnectSupervisor::start(proxy_only_policy(&options.allowed_tcp_ports))?;
+        options.cgroup_scope = CgroupScopePolicy::DirectCgroupOnly;
         options.seccomp_notify = Some(supervisor.request());
         Some(supervisor)
     } else {
@@ -278,7 +279,22 @@ pub fn execute_prepared_launch_supervised(
         .as_ref()
         .and_then(|outcome| outcome.failure.as_ref())
     {
+        if wanted {
+            return Err(RunError::SpawnFailed(format!(
+                "connect supervisor failed: {failure}"
+            )));
+        }
         tracing::warn!(error = %failure, "connect supervisor stopped with an error");
     }
-    report.map(|report| (report, outcome))
+    let report = report?;
+    if wanted
+        && !report
+            .enforced_mechanisms
+            .contains(&grdr_sandbox_engine::policy::EnforcedMechanism::SeccompUnotifyBroker)
+    {
+        return Err(RunError::SpawnFailed(
+            "connect supervisor requested but SeccompUnotifyBroker was not enforced".into(),
+        ));
+    }
+    Ok((report, outcome))
 }

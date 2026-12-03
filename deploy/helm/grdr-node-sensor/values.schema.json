@@ -116,7 +116,10 @@
           "required": ["path", "manifestPublicKey"],
           "properties": {
             "path": { "type": "string" },
-            "manifestPublicKey": { "type": "string" }
+            "manifestPublicKey": {
+              "type": "string",
+              "pattern": "^(?:|[A-Za-z0-9+/]+=*)$"
+            }
           }
         },
         "fanotifyPaths": { "type": "array", "items": { "type": "string" } },

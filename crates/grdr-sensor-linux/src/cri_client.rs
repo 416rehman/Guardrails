@@ -66,12 +66,18 @@ fn exchange_bounds() -> Result<ExchangeBounds, SensorError> {
     let limits = linux_sensor()?;
     Ok(ExchangeBounds {
         timeout: Duration::from_millis(u64::from(limits.cri_request_timeout_ms)),
-        message_max_bytes: limits.cri_message_max_bytes as usize,
-        containers_max: limits.cri_containers_max as usize,
+        message_max_bytes: usize::try_from(limits.cri_message_max_bytes).map_err(cri_failure)?,
+        containers_max: usize::try_from(limits.cri_containers_max).map_err(cri_failure)?,
     })
 }
 
 fn is_safe_unix_socket(path: &Path) -> Result<bool, SensorError> {
+    if !path.is_absolute() {
+        return Err(cri_failure(format!(
+            "CRI socket path `{}` must be absolute",
+            path.display()
+        )));
+    }
     let Some(parent) = path.parent() else {
         return Ok(false);
     };
@@ -104,13 +110,18 @@ fn is_safe_unix_socket(path: &Path) -> Result<bool, SensorError> {
             )));
         }
         let euid = current_euid();
-        let parent_meta = std::fs::symlink_metadata(parent).map_err(|err| {
-            cri_failure(format!(
-                "stat CRI socket parent `{}`: {err}",
-                parent.display()
-            ))
-        })?;
-        verify_unix_owner_and_mode(&parent_meta, euid, 0o022, parent, "CRI socket parent")?;
+        for anc in parent.ancestors() {
+            if anc.as_os_str().is_empty() {
+                continue;
+            }
+            let anc_meta = std::fs::symlink_metadata(anc).map_err(|err| {
+                cri_failure(format!(
+                    "stat CRI socket ancestor `{}`: {err}",
+                    anc.display()
+                ))
+            })?;
+            verify_unix_owner_and_mode(&anc_meta, euid, 0o022, anc, "CRI socket ancestor")?;
+        }
         verify_unix_owner_and_mode(&meta, euid, 0o002, path, "CRI socket")?;
     }
     Ok(true)

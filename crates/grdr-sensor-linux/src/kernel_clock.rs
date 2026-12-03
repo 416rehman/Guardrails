@@ -6,7 +6,7 @@
 //! DNS or policy expiry off by the time the host spent asleep.
 
 use crate::SensorError;
-use crate::kernel_object::kernel_failure;
+use crate::fs_safe::kernel_failure;
 
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
 

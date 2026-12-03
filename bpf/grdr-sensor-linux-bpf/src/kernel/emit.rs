@@ -175,9 +175,9 @@ pub fn exec(subject: &Subject, verdict: RingEventVerdict, event: &ExecEvent) -> 
         .position(|byte| *byte == 0)
         .unwrap_or(MAX_COMM_LEN);
     publish::<EXEC_FRAME_LEN>(RingbufChannel::Exec, |buf| {
-        buf.get_mut(EXEC_STRINGS_OFFSET..EXEC_STRINGS_OFFSET + MAX_COMM_LEN)?
-            .copy_from_slice(&comm);
         let name_offset = EXEC_STRINGS_OFFSET.checked_add(comm_len)?;
+        buf.get_mut(EXEC_STRINGS_OFFSET..name_offset)?
+            .copy_from_slice(comm.get(..comm_len)?);
         let filename_len = read_string(buf, name_offset, event.filename_src, MAX_PATH_LEN);
         let argv_offset = name_offset.checked_add(filename_len)?;
         let argv_len = read_argv(buf, argv_offset, event.argv_src, event.argv_len);

@@ -39,6 +39,7 @@ codegen-units = 1
 unsafe_code = "deny"
 
 [lints.clippy]
+arithmetic_side_effects = "deny"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"

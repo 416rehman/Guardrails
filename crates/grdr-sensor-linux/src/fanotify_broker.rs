@@ -59,6 +59,15 @@ pub struct FanotifyBrokerStats {
     pub denied: u64,
     pub timeouts: u64,
     pub parse_errors: u64,
+    pub response_errors: u64,
+}
+
+struct WatchdogWorkerGuard;
+
+impl Drop for WatchdogWorkerGuard {
+    fn drop(&mut self) {
+        ACTIVE_WATCHDOG_WORKERS.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 pub fn max_fanotify_hold_timeout_ms() -> u64 {
@@ -101,6 +110,12 @@ impl FanotifyBrokerConfig {
 }
 
 pub fn validate_mark_path_non_symlink(path: &Path) -> Result<(), SensorError> {
+    if !path.is_absolute() {
+        return Err(SensorError::KernelProbe {
+            path: path.display().to_string(),
+            detail: "fanotify mark path must be absolute".into(),
+        });
+    }
     verify_ancestor_chain_non_symlink(path, true, "fanotify mark")?;
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -229,8 +244,8 @@ where
     let spawned = std::thread::Builder::new()
         .name("grdr-fan-decision".into())
         .spawn(move || {
+            let _guard = WatchdogWorkerGuard;
             let _ = tx.send(decide());
-            ACTIVE_WATCHDOG_WORKERS.fetch_sub(1, Ordering::AcqRel);
         });
     if spawned.is_err() {
         ACTIVE_WATCHDOG_WORKERS.fetch_sub(1, Ordering::AcqRel);
@@ -339,5 +354,6 @@ mod tests {
         let d_allow = evaluate_fanotify_with_watchdog(&parsed[0], &cfg, &mut stats, |_| Some(true));
         assert_eq!(d_allow.to_response_code(), FAN_ALLOW_MASK);
         assert_eq!(stats.allowed, 1);
+        assert!(validate_mark_path_non_symlink(Path::new("rel/workspace")).is_err());
     }
 }
