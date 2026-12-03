@@ -243,6 +243,7 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
 
     let mut receipts = Vec::new();
     let mut late_receipt = None;
+    let mut unsigned_receipt = None;
     let mut attempts = Vec::new();
     let now = jiff::Timestamp::now();
     for (id, declared) in [
@@ -283,6 +284,8 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
             }
             if id == "late" {
                 late_receipt = Some(receipt_to_proto(&receipt));
+            } else if id == "unsigned" {
+                unsigned_receipt = Some(receipt_to_proto(&receipt));
             } else {
                 receipts.push(receipt_to_proto(&receipt));
             }
@@ -295,7 +298,15 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(ingested.accepted, 8);
+    assert_eq!(ingested.accepted, 7);
+
+    let (status, _, _) = rpc_post_raw(
+        &app,
+        "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch",
+        &json!({ "deviceId": "dev-trace-origin", "receipts": [unsigned_receipt.unwrap()] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 
     let lookup = GetSessionRequest {
         id: "sess-trace-origin".into(),
