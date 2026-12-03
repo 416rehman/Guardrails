@@ -3,7 +3,7 @@
 // OS-portable pooled NVMe build runner and fast touched-crate verifier.
 
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +14,8 @@ const NUM_RUST_SLOTS = 3;
 const NUM_PRIO_SLOTS = 2;
 const NUM_PNPM_SLOTS = 3;
 const MIN_FREE_GB = 10;
+const CRATE_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
+const STALE_LOCK_MS = 5000;
 
 export function resolveBuildRoot(env = process.env) {
   if (env.GRDR_BUILD_ROOT && env.GRDR_BUILD_ROOT.trim()) return resolve(env.GRDR_BUILD_ROOT.trim());
@@ -57,6 +59,20 @@ function isPidAlive(pid) {
   }
 }
 
+export function normalizeSubprocessStatus(res) {
+  return res.status ?? (res.error || res.signal ? 1 : 0);
+}
+
+function readSlotPid(lockPath, ownerPath) {
+  for (const path of [lockPath, ownerPath]) {
+    try {
+      const first = readFileSync(path, "utf8").split(/\r?\n/)[0].trim();
+      if (/^\d+$/.test(first)) return Number.parseInt(first, 10);
+    } catch {}
+  }
+  return -1;
+}
+
 export function acquireSlot(slotsDir, prefix, count) {
   mkdirSync(slotsDir, { recursive: true });
   for (;;) {
@@ -76,13 +92,13 @@ export function acquireSlot(slotsDir, prefix, count) {
           if (err?.code !== "EEXIST") throw err;
           let reclaimed = false;
           try {
-            let ownerPid = -1;
-            try {
-              const first = readFileSync(ownerPath, "utf8").split(/\r?\n/)[0].trim();
-              if (/^\d+$/.test(first)) ownerPid = Number.parseInt(first, 10);
-            } catch {}
-            if (Date.now() - statSync(lockPath).mtimeMs > 5000 && !isPidAlive(ownerPid)) {
-              unlinkSync(lockPath);
+            const ownerPid = readSlotPid(lockPath, ownerPath);
+            if (Date.now() - statSync(lockPath).mtimeMs > STALE_LOCK_MS && !isPidAlive(ownerPid)) {
+              const stalePath = `${lockPath}.stale.${process.pid}.${Date.now()}`;
+              renameSync(lockPath, stalePath);
+              try {
+                unlinkSync(stalePath);
+              } catch {}
               reclaimed = true;
             }
           } catch {}
@@ -154,7 +170,7 @@ function runSubprocess(args, { cwd, env, timeoutMs = 1_200_000 }) {
     timeout: timeoutMs,
     shell: false,
   });
-  return res.status ?? (res.error ? 1 : 0);
+  return normalizeSubprocessStatus(res);
 }
 
 export function runWithPool(cwd, batches, { prio = false, kind = "rust", env = process.env } = {}) {
@@ -185,28 +201,41 @@ export function runWithPool(cwd, batches, { prio = false, kind = "rust", env = p
   }
 }
 
-export function verifyWorktree({ cwd, base = "origin/latest-main", prio = false, env = process.env }) {
+export function buildRustVerifyBatches(touchedCrates) {
+  if (!Array.isArray(touchedCrates) || touchedCrates.length === 0) {
+    throw new Error("GRDR-DEV-0003 touchedCrates must be a non-empty array");
+  }
+  const pFlags = [];
+  for (const crate of touchedCrates) {
+    if (typeof crate !== "string" || !CRATE_NAME_RE.test(crate)) {
+      throw new Error(`GRDR-DEV-0004 invalid crate name: ${String(crate)}`);
+    }
+    pFlags.push("-p", crate);
+  }
+  return [
+    ["cargo", "clean", "--locked", "--workspace"],
+    ["cargo", "clippy", "--locked", ...pFlags, "--all-targets", "--", "-D", "warnings"],
+    ["cargo", "test", "--locked", ...pFlags],
+  ];
+}
+
+export function verifyWorktree({ cwd = process.cwd(), base = "origin/latest-main", prio = false, env = process.env } = {}) {
+  if (typeof cwd !== "string" || !cwd.trim()) {
+    throw new Error("GRDR-DEV-0005 verifyWorktree requires a non-empty cwd string");
+  }
   const root = resolve(cwd);
   const { files, diffLines } = discoverRepoChanges(root, base);
   const plan = classifyLane(files, { cwd: root, diffLines });
   if (plan.changedRustFiles.length > 0) {
     const rc = runWithPool(
       root,
-      [["rustfmt", "--edition", "2024", "--check", "--config", "skip_children=true", ...plan.changedRustFiles]],
+      [["rustfmt", "--edition", "2024", "--check", "--config", "skip_children=true", "--", ...plan.changedRustFiles]],
       { kind: "light", env },
     );
     if (rc !== 0) return rc;
   }
   if (plan.touchedCrates.length > 0) {
-    const pFlags = plan.touchedCrates.flatMap((c) => ["-p", c]);
-    const rc = runWithPool(
-      root,
-      [
-        ["cargo", "clippy", "--locked", ...pFlags, "--all-targets", "--", "-D", "warnings"],
-        ["cargo", "test", "--locked", ...pFlags],
-      ],
-      { prio, kind: "rust", env },
-    );
+    const rc = runWithPool(root, buildRustVerifyBatches(plan.touchedCrates), { prio, kind: "rust", env });
     if (rc !== 0) return rc;
   }
   if (plan.needsCargoDeny) {
