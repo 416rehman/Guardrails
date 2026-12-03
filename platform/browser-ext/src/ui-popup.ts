@@ -262,6 +262,7 @@ async function init(): Promise<void> {
     root.replaceChildren();
     const alert = document.createElement("section");
     alert.className = "ext-degraded-alert";
+    alert.role = "alert";
     alert.appendChild(createTextEl("div", "ext-item-title", "GRDR-EXT-0304: Policy state unavailable"));
     alert.appendChild(
       createBidiEl(
