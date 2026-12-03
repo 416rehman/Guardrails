@@ -6,8 +6,9 @@ use grdr_crypto::constant_time_eq;
 use grdr_identity::attest::SponsorState;
 use grdr_identity::broker_types::Ceiling;
 use grdr_identity::ceiling_ref::{CeilingProbe, verify_no_widening};
-use grdr_identity::jwt_keys::MAX_ACCESS_TOKEN_TTL_SECS;
+use grdr_identity::jwt_keys::{MAX_ACCESS_TOKEN_TTL_SECS, decode_unverified_claims};
 use grdr_identity::spiffe::{AgentLifecycle, SpiffeId};
+use grdr_identity::standards_adapters::IdJagClaims;
 use grdr_identity::token_exchange::{
     DpopCnfClaim, GrdrAccessClaims, TokenExchangeRequest, TokenExchangeService,
 };
@@ -159,7 +160,7 @@ pub async fn handle_token_exchange(
         .key_ring
         .sign_jwt("at+jwt", &new_claims)
         .map_err(|e| api_bad_request(&e.to_string()))?;
-    let max_leases = rt.limits.max_leases;
+    let max_leases = rt.limits.federation.max_leases;
     let tenant = rt.tenant_mut(&tenant_id);
     record_tenant_lease(
         tenant,
@@ -170,6 +171,7 @@ pub async fn handle_token_exchange(
         &device_id,
         &sponsor_id,
         new_claims.exp,
+        now_sec,
     )?;
     st.persist_runtime(&rt)?;
 
@@ -203,22 +205,8 @@ pub async fn handle_id_jag_grant(
     let verified_dpop = check_dpop_unrecorded(&rt, dpop_hdr, "POST", "/oauth2/token", None, now)?;
     let expected_aud = rt.issuer_url.clone();
 
-    let mut candidate_claims = None;
-    for tenant in rt.tenants.values() {
-        if let Ok(claims) = rt.id_jag_replay.validate_unconsumed(
-            &tenant.trusted_idp_keys,
-            &tenant.trusted_federated_issuers,
-            assertion,
-            &expected_aud,
-            resource,
-            now,
-        ) {
-            candidate_claims = Some(claims);
-            break;
-        }
-    }
-    let probe_claims = candidate_claims
-        .ok_or_else(|| api_denied("ID-JAG assertion signature or issuer untrusted"))?;
+    let probe_claims: IdJagClaims =
+        decode_unverified_claims(assertion).map_err(|_| api_denied("invalid ID-JAG assertion"))?;
     let spiffe_str = probe_claims
         .spiffe_id
         .as_deref()
@@ -245,11 +233,15 @@ pub async fn handle_id_jag_grant(
                 "ID-JAG SPIFFE trust domain not trusted by tenant",
             ));
         }
+        let keys = tenant
+            .trusted_idp_keys_by_issuer
+            .get(&probe_claims.iss)
+            .ok_or_else(|| api_denied("ID-JAG issuer is not registered for this organisation"))?;
         let verified = rt
             .id_jag_replay
             .validate_unconsumed(
-                &tenant.trusted_idp_keys,
-                &tenant.trusted_federated_issuers,
+                keys,
+                std::slice::from_ref(&probe_claims.iss),
                 assertion,
                 &expected_aud,
                 resource,
@@ -298,7 +290,7 @@ pub async fn handle_id_jag_grant(
         .key_ring
         .sign_jwt("at+jwt", &access)
         .map_err(|e| api_bad_request(&e.to_string()))?;
-    let max_leases = rt.limits.max_leases;
+    let max_leases = rt.limits.federation.max_leases;
     let session_id = format!("ses_{}", Uuid::now_v7().simple());
     {
         let tenant = rt.tenant_mut(&resolved_tenant);
@@ -311,6 +303,7 @@ pub async fn handle_id_jag_grant(
             "dev_local",
             &access.sub,
             access.exp,
+            now_sec,
         )?;
     }
     rt.id_jag_replay
@@ -360,15 +353,10 @@ fn run_ceiling_probe(
 fn resolve_tenant_for_spiffe(rt: &FederationRuntime, spiffe_raw: &str) -> Option<String> {
     let parsed = SpiffeId::parse(spiffe_raw).ok()?;
     let dom = parsed.trust_domain();
-    for tid in rt.tenants.keys() {
-        if tenant_trust_domain(tid) == dom {
-            return Some(tid.clone());
-        }
-    }
-    for (tid, tenant) in &rt.tenants {
-        if dom != "local" && tenant.trusted_spiffe_domains.contains(dom) {
-            return Some(tid.clone());
-        }
-    }
-    None
+    let mut matches = rt
+        .tenants
+        .keys()
+        .filter(|tid| tenant_trust_domain(tid) == dom);
+    let tenant = matches.next()?;
+    matches.next().is_none().then(|| tenant.clone())
 }

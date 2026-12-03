@@ -25,6 +25,7 @@ import {
   VStack,
 } from "@grdr/ui";
 import { consoleQueryKeys } from "../queries";
+import { WorkloadTrustSection } from "./WorkloadTrustSection";
 
 type SettingsPhase =
   | { kind: "idle" }
@@ -58,7 +59,13 @@ function readServerCaptureLevel(retention: RetentionStateSummary | undefined): s
     : "metadata-and-signals";
 }
 
-export function SettingsPrivacyPage({ onChanged }: { onChanged?: () => Promise<void> }) {
+export function SettingsPrivacyPage({
+  onChanged,
+  streamVersion,
+}: {
+  onChanged?: () => Promise<void>;
+  streamVersion: number;
+}) {
   const wsQuery = useQuery<ComplianceWorkspaceResponse>({
     queryKey: consoleQueryKeys.complianceWorkspace(),
     queryFn: () => api.getComplianceWorkspace(),
@@ -414,6 +421,8 @@ export function SettingsPrivacyPage({ onChanged }: { onChanged?: () => Promise<v
           </VStack>
         </Card>
       </div>
+
+      <WorkloadTrustSection key={streamVersion} streamVersion={streamVersion} />
 
       <Dialog
         isOpen={policyDialog.kind === "confirming"}

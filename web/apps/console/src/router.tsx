@@ -264,8 +264,8 @@ function ComplianceRouteView() {
 }
 
 function SettingsRouteView() {
-  const { invalidateAll } = useConsoleWorkspace();
-  return <SettingsPrivacyPage onChanged={invalidateAll} />;
+  const { invalidateAll, streamVersion } = useConsoleWorkspace();
+  return <SettingsPrivacyPage onChanged={invalidateAll} streamVersion={streamVersion} />;
 }
 
 function ProviderRouteView() {

@@ -15,6 +15,7 @@ export interface ConsoleWorkspaceContextValue {
   snapshot: ConsoleSnapshot;
   loadPhase: ConsoleLoadPhase;
   streamState: StreamState;
+  streamVersion: number;
   invalidateAll: () => Promise<void>;
   theme: GrdrThemeMode;
   onToggleTheme: () => void;

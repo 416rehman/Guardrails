@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 
 use axum::Json;
 use axum::extract::{Extension, State};
-use grdr_identity::jwt_keys::{MAX_FEDERATION_TOKEN_TTL_SECS, verify_jwt_with_jwks};
+use grdr_identity::jwt_keys::{
+    MAX_FEDERATION_TOKEN_TTL_SECS, decode_unverified_claims, verify_jwt_with_jwks,
+};
 use grdr_identity::standards_adapters::{
     SecurityEventKind, SecurityEventToken, SetSubjectIdentifier, build_security_event_token,
 };
@@ -31,6 +33,25 @@ pub struct SsfConfigurationResponse {
     pub status_endpoint: String,
     pub poll_endpoint: String,
     pub events_endpoint: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SsfStreamResponse {
+    stream_id: String,
+    audience: String,
+    delivery_method: String,
+    events_requested: Vec<String>,
+}
+
+impl SsfStreamResponse {
+    fn from_state(state: &SsfStreamState, issuer_url: &str) -> Self {
+        Self {
+            stream_id: state.stream_id.clone(),
+            audience: state.audience(issuer_url).to_owned(),
+            delivery_method: state.delivery_method.clone(),
+            events_requested: state.events_requested.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -97,19 +118,23 @@ pub async fn get_ssf_configuration(
 pub async fn get_ssf_streams(
     State(st): State<FederationState>,
     auth: Option<Extension<AuthContext>>,
-) -> Result<Json<SsfStreamState>, FedError> {
+) -> Result<Json<SsfStreamResponse>, FedError> {
     st.ensure_healthy()?;
     let ctx = require_console_scope(auth.as_deref(), "identity:read")?;
     let mut rt = st.runtime.write().await;
+    let issuer_url = rt.issuer_url.clone();
     let tenant = rt.tenant_mut(&ctx.tenant_id);
-    Ok(Json(tenant.ssf_stream.clone()))
+    Ok(Json(SsfStreamResponse::from_state(
+        &tenant.ssf_stream,
+        &issuer_url,
+    )))
 }
 
 pub async fn post_ssf_streams(
     State(st): State<FederationState>,
     auth: Option<Extension<AuthContext>>,
     Json(req): Json<SsfStreamUpdateRequest>,
-) -> Result<Json<SsfStreamState>, FedError> {
+) -> Result<Json<SsfStreamResponse>, FedError> {
     st.ensure_healthy()?;
     let ctx = require_console_scope(auth.as_deref(), "identity:write")?;
     let mut rt = st.runtime.write().await;
@@ -119,15 +144,19 @@ pub async fn post_ssf_streams(
             if aud.trim().is_empty() {
                 return Err(api_bad_request("SSF audience cannot be empty"));
             }
-            tenant.ssf_stream.audience = aud.trim().to_owned();
+            tenant.ssf_stream.audience_override = Some(aud.trim().to_owned());
         }
         if let Some(ev) = req.events_requested {
             tenant.ssf_stream.events_requested = ev;
         }
     }
     st.persist_runtime(&rt)?;
-    let stream = rt.tenant_mut(&ctx.tenant_id).ssf_stream.clone();
-    Ok(Json(stream))
+    let issuer_url = rt.issuer_url.clone();
+    let tenant = rt.tenant_mut(&ctx.tenant_id);
+    Ok(Json(SsfStreamResponse::from_state(
+        &tenant.ssf_stream,
+        &issuer_url,
+    )))
 }
 
 pub async fn post_ssf_poll(
@@ -176,26 +205,20 @@ pub async fn post_ssf_event(
     let mut rt = st.runtime.write().await;
     let issuer_url = rt.issuer_url.clone();
     let max_skew = rt.limits.max_skew_secs;
-    let max_ssf_events = rt.limits.max_ssf_events;
+    let max_ssf_events = rt.limits.federation.max_ssf_events;
 
     let set_tok: SecurityEventToken = {
         let tenant = rt.tenant_mut(&ctx.tenant_id);
-        let tok: SecurityEventToken = verify_jwt_with_jwks(
-            req.set.trim(),
-            Some("secevent+jwt"),
-            &tenant.trusted_ssf_keys,
-        )
-        .map_err(|e| api_denied(&format!("SET signature verification failed: {e}")))?;
-        let iss = tok.iss.trim();
-        if iss.is_empty()
-            || !tenant
-                .trusted_federated_issuers
-                .iter()
-                .any(|allowed| allowed == iss)
-        {
-            return Err(api_denied("SET issuer is not trusted"));
-        }
-        if tok.aud != tenant.ssf_stream.audience && tok.aud != issuer_url {
+        let jwt = req.set.trim();
+        let probe: SecurityEventToken =
+            decode_unverified_claims(jwt).map_err(|_| api_denied("invalid SET claims"))?;
+        let keys = tenant
+            .trusted_ssf_keys_by_issuer
+            .get(&probe.iss)
+            .ok_or_else(|| api_denied("SET issuer is not registered for this organisation"))?;
+        let tok: SecurityEventToken = verify_jwt_with_jwks(jwt, Some("secevent+jwt"), keys)
+            .map_err(|_| api_denied("SET signature verification failed"))?;
+        if tok.aud != tenant.ssf_stream.audience(&issuer_url) && tok.aud != issuer_url {
             return Err(api_denied("SET audience mismatch"));
         }
         if tok.jti.trim().is_empty() || tok.events.is_empty() {
@@ -371,7 +394,7 @@ fn emit_outbound_caep_revocation(
     };
     let ev = build_security_event_token(
         issuer_url,
-        &tenant.ssf_stream.audience,
+        tenant.ssf_stream.audience(issuer_url),
         &jti,
         SecurityEventKind::CaepSessionRevoked,
         &subject,

@@ -17,6 +17,7 @@ mod fleet_reply;
 #[cfg(test)]
 mod fleet_reply_tests;
 mod principals;
+mod public_url;
 mod routes;
 mod rpc;
 mod step_up;
@@ -50,6 +51,14 @@ use crate::store::{AppState, StorageBackend};
 struct Args {
     #[arg(long, env = "GRDR_SERVER_BIND")]
     bind: String,
+
+    /// Externally visible origin of the Console and token service.
+    #[arg(long, env = "GRDR_PUBLIC_URL")]
+    public_url: Option<String>,
+
+    /// Optional runtime limits contract for federation.
+    #[arg(long, env = "GRDR_FEDERATION_LIMITS_FILE")]
+    federation_limits_file: Option<PathBuf>,
 
     #[arg(long, env = "GRDR_OPERATOR_BIND")]
     operator_bind: String,
@@ -189,6 +198,36 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let serving = if args.provision_outbox_secret.is_some() {
+        None
+    } else {
+        let console_listener = match TcpListener::bind(&args.bind).await {
+            Ok(l) => l,
+            Err(err) => {
+                error!(bind = %args.bind, error = %err, "Failed binding console listener");
+                return ExitCode::FAILURE;
+            }
+        };
+        let listener_address = match console_listener.local_addr() {
+            Ok(addr) => addr,
+            Err(err) => {
+                error!(error = %err, "Failed reading Console listener address");
+                return ExitCode::FAILURE;
+            }
+        };
+        let public_url = match public_url::resolve_public_url(
+            args.public_url.as_deref(),
+            profile,
+            listener_address,
+        ) {
+            Ok(url) => url,
+            Err(err) => {
+                error!(code = %err.code, message = %err.message, "Invalid federation public URL");
+                return ExitCode::FAILURE;
+            }
+        };
+        Some((console_listener, public_url))
+    };
     let backend = match StorageBackend::from_profile_flags(
         profile,
         args.memory,
@@ -219,13 +258,23 @@ async fn main() -> ExitCode {
             .pinned_spec(),
         "Fleet trust anchor: enrol an endpoint with --deployment-id and this --pinned-key"
     );
-    if let Err(err) = crate::federation::FederationState::try_new(state.clone()) {
-        error!(code = %err.code, message = %err.message, "Failed initializing federation state");
-        return ExitCode::FAILURE;
-    }
     if let Some(target) = args.provision_outbox_secret.as_deref() {
         return provision_outbox_secret_from_stdin(&state, target).await;
     }
+    let Some((console_listener, public_url)) = serving else {
+        return ExitCode::FAILURE;
+    };
+    let federation = match federation::FederationState::try_new(
+        state.clone(),
+        public_url,
+        args.federation_limits_file.as_deref(),
+    ) {
+        Ok(federation) => federation,
+        Err(err) => {
+            error!(code = %err.code, message = %err.message, "Failed initializing federation state");
+            return ExitCode::FAILURE;
+        }
+    };
     if let Err(err) = state.start_outbox_delivery().await {
         error!(code = %err.code, message = %err.message, "Failed starting outbox delivery worker");
         return ExitCode::FAILURE;
@@ -270,10 +319,11 @@ async fn main() -> ExitCode {
         step_up_public_keys: principals.step_up_public_keys,
     };
 
-    let console_router = routes::build_console_router_with_security(
+    let console_router = routes::build_console_router_with_federation(
         state.clone(),
         args.web_dir.clone(),
         security.clone(),
+        federation,
     );
     let operator_router = routes::build_operator_router_with_security(
         state.clone(),
@@ -281,13 +331,6 @@ async fn main() -> ExitCode {
         security,
     );
 
-    let console_listener = match TcpListener::bind(&args.bind).await {
-        Ok(l) => l,
-        Err(err) => {
-            error!(bind = %args.bind, error = %err, "Failed binding console listener");
-            return ExitCode::FAILURE;
-        }
-    };
     let operator_listener = match TcpListener::bind(&args.operator_bind).await {
         Ok(l) => l,
         Err(err) => {

@@ -7,9 +7,12 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64_URL;
 use grdr_crypto::{SigningKeypair, verify_ed25519_raw};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::IdentityError;
+
+pub use crate::jwt_external::ExternalJwkSet;
 
 pub const MAX_ACCESS_TOKEN_TTL_SECS: i64 = 900;
 pub const MAX_FEDERATION_TOKEN_TTL_SECS: i64 = 300;
@@ -65,6 +68,13 @@ pub struct ProtectedResourceMetadata {
 pub struct TokenKeyRing {
     active: Arc<SigningKeypair>,
     previous: Vec<Arc<SigningKeypair>>,
+}
+
+pub(crate) struct CompactJws<'a> {
+    pub header: Vec<u8>,
+    pub payload: Vec<u8>,
+    pub signing_input: &'a str,
+    pub signature: Vec<u8>,
 }
 
 impl OkpEd25519Jwk {
@@ -252,12 +262,6 @@ pub fn verify_jwt_with_jwks<T: for<'de> Deserialize<'de>>(
 }
 
 #[must_use]
-pub fn default_issuer_origin() -> String {
-    let brand = grdr_schema::brand::brand_identity();
-    format!("https://auth.{}", brand.domain)
-}
-
-#[must_use]
 pub fn keypair_to_jwk(kp: &SigningKeypair) -> OkpEd25519Jwk {
     OkpEd25519Jwk {
         kty: "OKP".to_string(),
@@ -286,6 +290,28 @@ pub fn sign_jwt_with_key<T: Serialize>(
 pub fn split_jwt_raw(
     token: &str,
 ) -> Result<(JwtHeaderFields, Vec<u8>, String, [u8; 64]), IdentityError> {
+    let parts = split_jws(token)?;
+    let sig_arr: [u8; 64] = parts
+        .signature
+        .try_into()
+        .map_err(|_| IdentityError::IssuerError("EdDSA signature must be 64 bytes".to_string()))?;
+    let header = serde_json::from_slice(&parts.header)
+        .map_err(|e| IdentityError::IssuerError(format!("parse JWT header: {e}")))?;
+    Ok((
+        header,
+        parts.payload,
+        parts.signing_input.to_owned(),
+        sig_arr,
+    ))
+}
+
+/// Reads claims for key selection before the caller verifies the signature.
+pub fn decode_unverified_claims<T: DeserializeOwned>(token: &str) -> Result<T, IdentityError> {
+    serde_json::from_slice(&split_jws(token)?.payload)
+        .map_err(|_| IdentityError::IssuerError("invalid JWT claims".into()))
+}
+
+pub(crate) fn split_jws(token: &str) -> Result<CompactJws<'_>, IdentityError> {
     if token.len() > MAX_JWT_BYTES {
         return Err(IdentityError::IssuerError(
             "JWT exceeds max token size".to_string(),
@@ -317,12 +343,15 @@ pub fn split_jwt_raw(
         .decode(s_b64)
         .map_err(|_| IdentityError::IssuerError("invalid base64url JWT signature".to_string()))?;
 
-    let sig_arr: [u8; 64] = s_raw
-        .try_into()
-        .map_err(|_| IdentityError::IssuerError("EdDSA signature must be 64 bytes".to_string()))?;
-    let header: JwtHeaderFields = serde_json::from_slice(&h_raw)
-        .map_err(|e| IdentityError::IssuerError(format!("parse JWT header: {e}")))?;
-    Ok((header, p_raw, format!("{h_b64}.{p_b64}"), sig_arr))
+    let (signing_input, _) = token
+        .rsplit_once('.')
+        .ok_or_else(|| IdentityError::IssuerError("missing JWS signature".into()))?;
+    Ok(CompactJws {
+        header: h_raw,
+        payload: p_raw,
+        signing_input,
+        signature: s_raw,
+    })
 }
 
 #[must_use]

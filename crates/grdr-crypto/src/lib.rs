@@ -16,6 +16,8 @@ use subtle::ConstantTimeEq as _;
 use zeroize::{Zeroize, Zeroizing};
 
 mod aead;
+mod asymmetric;
+pub use asymmetric::{EcdsaCurve, RsaPadding, verify_ecdsa_jws, verify_rsa_sha256};
 pub mod approver;
 #[cfg(feature = "test-keys")]
 pub mod approver_test_keys;

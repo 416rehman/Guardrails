@@ -16,8 +16,7 @@ use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, ServerSecurityConfig
 use crate::federation::FederationState;
 
 use super::{
-    BrandInfo, MCP_PATH, PROTECTED_RESOURCE_METADATA_PATH, canonical_mcp_origins,
-    resolve_request_origin,
+    MCP_PATH, PROTECTED_RESOURCE_METADATA_PATH, canonical_mcp_origins, resolve_request_origin,
 };
 
 const AGENT_PRINCIPAL_PREFIX: &str = "agent:";
@@ -28,11 +27,14 @@ pub struct McpAuthState {
     pub federation: FederationState,
 }
 
+#[derive(Clone)]
+pub(super) struct McpOrigin(pub String);
+
 pub(super) fn canonical_resources(
     security: Option<&ServerSecurityConfig>,
-    brand: &BrandInfo,
+    public_url: &str,
 ) -> Vec<String> {
-    canonical_mcp_origins(security, brand)
+    canonical_mcp_origins(security, public_url)
         .into_iter()
         .map(|origin| format!("{origin}{MCP_PATH}"))
         .collect()
@@ -49,12 +51,12 @@ pub(super) async fn require_mcp_bearer(
     mut request: Request<Body>,
     next: Next,
 ) -> Response {
-    let brand = BrandInfo::embedded();
-    let origin = resolve_request_origin(request.headers(), Some(&state.security), &brand);
+    let public_url = state.federation.issuer_url().await;
+    let origin = resolve_request_origin(request.headers(), Some(&state.security), &public_url);
     let Some(token) = bearer_token(request.headers()) else {
         return unauthorized_challenge(&origin, "A bearer access token is required.");
     };
-    let resources = canonical_resources(Some(&state.security), &brand);
+    let resources = canonical_resources(Some(&state.security), &public_url);
     let verified = match state
         .federation
         .verify_resource_token(token, &resources)
@@ -63,6 +65,7 @@ pub(super) async fn require_mcp_bearer(
         Ok(verified) => verified,
         Err(err) => return unauthorized_challenge(&origin, err.message()),
     };
+    request.extensions_mut().insert(McpOrigin(origin));
     request.extensions_mut().insert(AuthContext {
         principal_id: format!("{AGENT_PRINCIPAL_PREFIX}{}", verified.subject),
         tenant_id: verified.tenant_id,

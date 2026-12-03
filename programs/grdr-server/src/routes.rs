@@ -47,6 +47,7 @@ pub fn build_router_with_security(
     build_console_router_with_security(state, web_dir, security)
 }
 
+#[cfg(test)]
 pub fn build_console_router_with_security(
     state: AppState,
     web_dir: Option<PathBuf>,
