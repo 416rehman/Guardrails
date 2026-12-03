@@ -98,6 +98,251 @@ licence = "MIT OR Apache-2.0"
 registry_check = "present in the crates.io index at the recorded checksum, not yanked"
 
 [[admission]]
+issue = 140
+crates = ["aya", "aya-obj", "object", "crc32fast", "assert_matches", "h2"]
+consumers = [
+  { crate = "grdr-sensor-linux", kind = "normal", issue = 140 },
+]
+resolver = "cargo 1.99.1, resolver 3, default features"
+checked = [
+  "cargo-deny check licenses advisories bans sources with security/deny.toml, run on the merged tree on 2026-11-29: exit 0",
+  "crates.io API, version, owner_user and owner_team endpoints, read on 2026-11-29: every checksum below equals the lockfile entry and no row is yanked",
+  "OSV querybatch, crates.io ecosystem, on 2026-11-29: no id for any row",
+  "h2 0.4.21 from main: crates.io version checksum matches Cargo.lock, version is unyanked, and cargo-deny passed on 2026-12-03",
+]
+# aya loads, attaches and pins the kernel object through bpf(2) and reads its maps; aya-obj and
+# object parse the ELF object and its BTF, crc32fast checksums its sections and assert_matches is
+# a dependency of aya. h2 is the HTTP/2 client of the CRI gRPC call and was already in the lockfile
+# through another consumer; this row records its first direct use. Only crc32fast has a build
+# script, which runs `$RUSTC --version` and prints cfg lines. No build script or `unsafe` block of
+# this closure is audited line by line: the counts below come from a line scan of each src/.
+build_scripts = ["crc32fast"]
+closure = [
+  { name = "assert_matches", version = "1.5.0", licence = "MIT OR Apache-2.0", checksum = "9b34d609dfbaf33d6889b2b7106d3ca345eacad44200913df5ba02bfd31d2ba9" },
+  { name = "aya", version = "0.16.0", licence = "MIT OR Apache-2.0", checksum = "3c193744eaa31250fd29ceb101a85219ae3cc26ea595a2cdb848df5a866cf19e" },
+  { name = "aya-obj", version = "0.6.0", licence = "MIT OR Apache-2.0", checksum = "66254e485eda05c8ab20b83fb55ea4bde22a8436981f435e35cffa5e6aa6196d" },
+  { name = "crc32fast", version = "1.5.6", licence = "MIT OR Apache-2.0", checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945", not_before = "2026-11-27T11:18:29Z" },
+  { name = "h2", version = "0.4.21", licence = "MIT", checksum = "b634322c4924093fe6a6e05ecbe5717cd3c6014934455f4ae8e5cf14ba3264a8" },
+  { name = "object", version = "0.40.0", licence = "Apache-2.0 OR MIT", checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c" },
+]
+
+[[admission.justification]]
+crate = "aya"
+purpose = "grdr-sensor-linux loads, attaches and pins the kernel object and reads its maps through aya instead of a hand-written bpf(2) loader"
+why_not_std = "std has no bpf(2) interface, and a hand-written loader repeats the verifier-facing work aya already does and tests"
+maintainers = ["alessandrod", "github:aya-rs:owners"]
+maintainer_risk = "a team and one named person own it; it loads programs into the kernel, so grdr-sensor-linux admits only an object whose manifest signature verifies before aya sees a byte of it (kernel_trust.rs)"
+unsafe = "202 `unsafe` blocks, 10 `unsafe fn` and 12 `unsafe impl` in src/, mostly bpf(2) and ioctl calls and map views over kernel memory; not audited line by line"
+build_script = "none"
+proc_macro = "none"
+licence = "MIT OR Apache-2.0"
+registry_check = "present in the crates.io index at the recorded checksum, not yanked"
+
+[[admission.justification]]
+crate = "aya-obj"
+purpose = "aya parses the ELF object and relocates it with this crate; the sensor reads the same sections for its map capacities"
+why_not_std = "std parses no ELF or BTF"
+maintainers = ["dave-tucker", "github:aya-rs:owners"]
+maintainer_risk = "a team and one named person own it; it parses the object after the signature check, never an unsigned file"
+unsafe = "2701 `unsafe` blocks and 1050 `unsafe fn` in src/, nearly all in the generated kernel UAPI bindings; not audited line by line"
+build_script = "none"
+proc_macro = "none"
+licence = "MIT OR Apache-2.0"
+registry_check = "present in the crates.io index at the recorded checksum, not yanked"
+
+[[admission.justification]]
+crate = "object"
+purpose = "aya-obj reads the ELF sections of the kernel object"
+why_not_std = "std parses no object file format"
+maintainers = ["fitzgen", "philipc"]
+unsafe = "10 `unsafe` blocks, 9 `unsafe impl` and 1 `unsafe trait` in src/, for byte-pod casts; not audited line by line"
+build_script = "none"
+proc_macro = "none"
+licence = "Apache-2.0 OR MIT"
+registry_check = "present in the crates.io index at the recorded checksum, not yanked"
+
+[[admission.justification]]
+crate = "crc32fast"
+purpose = "object and aya-obj checksum the sections they read"
+why_not_std = "std has no CRC32"
+maintainers = ["srijs"]
+maintainer_risk = "one owner account; 1.5.6 was published by crates.io trusted publishing from the srijs/rust-crc32fast repository, and the crate only checksums bytes the sensor already holds"
+unsafe = "4 `unsafe` blocks and 18 `unsafe fn` in src/, for the SIMD paths; not audited line by line"
+build_script = "build.rs, 35 lines: runs `$RUSTC --version` and prints cfg lines for the intrinsics the compiler offers"
+proc_macro = "none"
+licence = "MIT OR Apache-2.0"
+registry_check = "present in the crates.io index at the recorded checksum, not yanked"
+
+[[admission.justification]]
+crate = "assert_matches"
+purpose = "aya declares it as a dependency; it supplies the assert_matches! macro and nothing else"
+why_not_std = "std has no assert_matches!, and aya brings the crate whether or not this repository uses it"
+maintainers = ["murarth"]
+maintainer_risk = "one owner account and no release since 2021-02-05; it holds macro_rules only, so it adds no code that runs at run time"
+unsafe = "none: the crate holds one source file with no `unsafe`"
+build_script = "none"
+proc_macro = "none"
+licence = "MIT OR Apache-2.0"
+registry_check = "present in the crates.io index at the recorded checksum, not yanked"
+
+[[admission.justification]]
+crate = "h2"
+purpose = "grdr-sensor-linux speaks HTTP/2 to the CRI runtime socket for ListContainers, replacing a hand-written frame and HPACK client"
+why_not_std = "std has no HTTP/2, and the hand-written parser it replaces read bytes from an untrusted peer"
+maintainers = ["carllerche", "olix0r", "seanmonstar"]
+unsafe = "1 `unsafe` block in src/ (`str::from_utf8_unchecked` over a validated header name, src/hpack/header.rs:283)"
+build_script = "none"
+proc_macro = "none"
+licence = "MIT"
+registry_check = "present in the crates.io index at the recorded checksum, not yanked"
+
+[[admission]]
+issue = 140
+crates = ["aya-ebpf", "aya-ebpf-bindings", "aya-ebpf-cty", "aya-ebpf-macros", "aya-build", "which"]
+consumers = [
+  { crate = "grdr-sensor-linux-bpf", kind = "normal", only = ["aya-ebpf"], issue = 140 },
+]
+resolver = "cargo 1.99.1, resolver 3, feature kernel-programs; the object crate is outside the root workspace and has its own Cargo.lock"
+checked = [
+  "cargo-deny covers the root workspace only, so the lockfile of the object crate was compared with the crates.io index by the same check as the rows below",
+  "crates.io API, version, owner_user and owner_team endpoints, read on 2026-11-29: every checksum below equals the lockfile entry and no row is yanked",
+  "OSV querybatch, crates.io ecosystem, on 2026-11-29: no id for any row",
+]
+# The object crate compiles for the bpf target with nightly and bpf-linker and is never linked
+# into a shipped binary. aya-ebpf, aya-ebpf-bindings and aya-ebpf-cty have a build script that
+# calls aya-build to emit a cfg for the bpf target architecture; aya-build drives cargo and finds
+# tools with `which`, and runs only at build time. The shared crates of this lockfile
+# (serde, cargo_metadata, camino, semver and their closure) are admitted above.
+build_scripts = ["aya-ebpf", "aya-ebpf-bindings", "aya-ebpf-cty"]
+proc_macros = ["aya-ebpf-macros"]
+closure = [
+  { name = "aya-build", version = "0.2.1", licence = "MIT OR Apache-2.0", checksum = "a356366c974ffb737700f9691962d7aabe52b3843702e381773afef5a0f51c9f" },
+  { name = "aya-ebpf", version = "0.3.0", licence = "MIT OR Apache-2.0", checksum = "7998c4bcc24fb07447fe3018679f7ee1402ac9f27771753bb8890fc17ed967f4" },
+  { name = "aya-ebpf-bindings", version = "0.3.0", licence = "MIT OR Apache-2.0", checksum = "1f524fa99b4f6a4304d6f69a8f2591a716bfe3d82ca6b21e56561c262b6777a4" },
+  { name = "aya-ebpf-cty", version = "0.4.0", licence = "MIT OR Apache-2.0", checksum = "8b5264d5e8093e23c4ec11bfddf9c5d29adb70bd22d0af684af65dd25616d517" },
+  { name = "aya-ebpf-macros", version = "0.4.0", licence = "MIT OR Apache-2.0", checksum = "4d4de6938af16fd321f0f9a9fa2a0ba6777bd2665b7b09d3ab68a40c1e592631" },
+  { name = "which", version = "8.0.6", licence = "MIT", checksum = "bae2f2b2b816647a1cab1acc91f5bd20812d53cb344382635ec2181940c8034f" },
+]
+
+[[admission.justification]]
+crate = "aya-ebpf"
+purpose = "the kernel programs of the Linux sensor are written in Rust with aya-ebpf, never in C"
+why_not_std = "a program for the bpf target cannot link std; aya-ebpf provides the helper bindings and the map types"
+maintainers = ["alessandrod", "github:aya-rs:owners"]
+maintainer_risk = "a team and one named person own it; the object it builds is signed by the release key and verified before it loads"
+unsafe = "211 `unsafe` blocks, 38 `unsafe fn` and 3 `unsafe impl` in src/, wrapping kernel helpers; not audited line by line"
+build_script = "build.rs, 8 lines: emits a cfg for the compiler version and, through aya-build, for the bpf target architecture"
+proc_macro = "none in this crate; it re-exports aya-ebpf-macros"
+licence = "MIT OR Apache-2.0"
+registry_check = "present in the crates.io index at the recorded checksum, not yanked"
+
+[[admission.justification]]
+crate = "aya-ebpf-bindings"
+purpose = "the kernel helper and UAPI bindings aya-ebpf wraps"
+why_not_std = "the bindings are generated from kernel UAPI headers, which std does not carry"
+maintainers = ["alessandrod", "github:aya-rs:owners"]
+unsafe = "461 `unsafe` blocks and 3950 `unsafe fn` in src/, generated bindings; not audited line by line"
+build_script = "build.rs, 3 lines: calls aya-build to emit the bpf target architecture cfg"
+proc_macro = "none"
+licence = "MIT OR Apache-2.0"
+registry_check = "present in the crates.io index at the recorded checksum, not yanked"
+
+[[admission.justification]]
+crate = "aya-ebpf-cty"
+purpose = "the C type aliases aya-ebpf-bindings uses on the bpf target"
+why_not_std = "core::ffi follows the compiler's own target, while these bindings need the C aliases of the architecture the program is for (`c_char` differs by `bpf_target_arch`)"
+maintainers = ["alessandrod", "github:aya-rs:owners"]
+unsafe = "none: one source file with no `unsafe`"
+build_script = "build.rs, 5 lines: prints a check-cfg line and calls aya-build for the bpf target architecture cfg"
+proc_macro = "none"
+licence = "MIT OR Apache-2.0"
+registry_check = "present in the crates.io index at the recorded checksum, not yanked"
+
+[[admission.justification]]
+crate = "aya-ebpf-macros"
+purpose = "the attribute macros that mark each function as a tracepoint, LSM or cgroup program and each static as a map"
+why_not_std = "the program sections and map definitions come from these attributes, and std has no facility that generates them"
+maintainers = ["alessandrod", "github:aya-rs:owners"]
+unsafe = "16 `unsafe` blocks in src/; not audited line by line"
+build_script = "none"
+proc_macro = "the crate is itself a proc macro and is not audited line by line"
+licence = "MIT OR Apache-2.0"
+registry_check = "present in the crates.io index at the recorded checksum, not yanked"
+
+[[admission.justification]]
+crate = "aya-build"
+purpose = "build helper that aya-ebpf and its bindings call from build.rs to emit the bpf target architecture cfg"
+why_not_std = "cargo has no such cfg; the three build scripts above are its only callers here"
+maintainers = ["github:aya-rs:owners", "tamird"]
+maintainer_risk = "a team and one named person own it; it runs at build time only and no shipped binary links it"
+unsafe = "none: one source file with no `unsafe`"
+build_script = "none"
+proc_macro = "none"
+licence = "MIT OR Apache-2.0"
+registry_check = "present in the crates.io index at the recorded checksum, not yanked"
+
+[[admission.justification]]
+crate = "which"
+purpose = "aya-build finds the cargo and rustc it drives with `which`"
+why_not_std = "std exposes no function that searches PATH for an executable"
+maintainers = ["Xaeroxe", "harryfei"]
+maintainer_risk = "two owner accounts; the crate reads the process environment and the file system at build time only"
+unsafe = "2 `unsafe` blocks in src/; not audited line by line"
+build_script = "none"
+proc_macro = "none"
+licence = "MIT"
+registry_check = "present in the crates.io index at the recorded checksum, not yanked"
+
+[[admission]]
+issue = 140
+crates = ["flate2"]
+consumers = [
+  { crate = "grdr-sensor-linux", kind = "normal", issue = 140 },
+]
+resolver = "cargo 1.99.1, resolver 3, flate2 rust_backend with default features disabled"
+checked = [
+  "cargo-deny check with security/deny.toml: exit 0",
+  "crates.io version, owner and download endpoints on 2026-12-03: archive SHA-256 matches each lockfile checksum and each version is unyanked",
+]
+build_scripts = []
+proc_macros = []
+closure = [
+  { name = "adler2", version = "2.0.1", licence = "0BSD OR MIT OR Apache-2.0", checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa" },
+  { name = "flate2", version = "1.1.11", licence = "MIT OR Apache-2.0", checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4" },
+  { name = "miniz_oxide", version = "0.9.1", licence = "MIT OR Zlib OR Apache-2.0", checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c" },
+  { name = "simd-adler32", version = "0.3.10", licence = "MIT", checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea" },
+]
+
+[[admission.justification]]
+crate = "flate2"
+purpose = "reads the gzip member exposed by /proc/config.gz, with bounded input and output"
+why_not_std = "std::io provides bounded reads and has no gzip decoder"
+maintainers = ["rust-lang-owner"]
+unsafe = "three source files declare unsafe items or blocks across feature configurations, as counted from the archive"
+registry_check = "archive SHA-256 matches the registered checksum, version is unyanked"
+
+[[admission.justification]]
+crate = "miniz_oxide"
+purpose = "decodes DEFLATE for flate2 through its Rust backend"
+maintainers = ["oyvindln", "Frommi"]
+unsafe = "none found by source scan"
+registry_check = "archive SHA-256 matches the registered checksum, version is unyanked"
+
+[[admission.justification]]
+crate = "adler2"
+purpose = "Adler-32 implementation used by miniz_oxide"
+maintainers = ["oyvindln"]
+unsafe = "none found by source scan"
+registry_check = "archive SHA-256 matches the registered checksum, version is unyanked"
+
+[[admission.justification]]
+crate = "simd-adler32"
+purpose = "SIMD Adler-32 implementation enabled by miniz_oxide"
+maintainers = ["mcountryman"]
+unsafe = "six source files declare unsafe items or blocks across architecture configurations, as counted from the archive"
+registry_check = "archive SHA-256 matches the registered checksum, version is unyanked"
+
+[[admission]]
 issue = 389
 crates = ["sigstore-verify"]
 consumers = [{ crate = "grdr", kind = "normal", issue = 154 }]

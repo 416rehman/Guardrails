@@ -1,0 +1,22 @@
+format: grdr.seccomp-sockets.v1
+pack_id: grdr.lists.seccomp-sockets
+# The sockets a launched tree may create when the launch owns a listener. `socket(2)` is refused
+# unless an entry here matches its domain, its type (the flag bits are ignored) and its protocol.
+# An entry with no `type` allows every type of that domain; an entry with no `protocols` allows
+# every protocol of that type. Datagram, raw, SCTP, RDS, TIPC and VSOCK sockets are absent on
+# purpose: each can address a host that no `connect` call names.
+#   domain:    unix, inet, inet6, netlink
+#   type:      stream, seqpacket
+#   protocols: numbers; 0 is the default protocol of the type, 6 is TCP and 262 is MPTCP
+sockets:
+  - domain: unix
+    type: stream
+  - domain: unix
+    type: seqpacket
+  - domain: inet
+    type: stream
+    protocols: [0, 6, 262]
+  - domain: inet6
+    type: stream
+    protocols: [0, 6, 262]
+  - domain: netlink

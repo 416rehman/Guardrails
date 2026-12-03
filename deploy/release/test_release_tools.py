@@ -303,7 +303,7 @@ class ReleaseToolsTests(unittest.TestCase):
             rt.ROOT / "security" / "fuzz-targets.toml",
             rt.ROOT / ".clusterfuzzlite" / "build.sh",
         )
-        self.assertEqual(len(names), 10)
+        self.assertEqual(len(names), 15)
         st.verify_containerfile_hardening(rt.ROOT / "deploy" / "docker" / "Containerfile.server")
         st.verify_containerfile_hardening(rt.ROOT / "deploy" / "release" / "fips" / "Containerfile.server-fips")
 

@@ -22,7 +22,7 @@ use grdr_model::AssuranceLevel;
 #[cfg(target_os = "macos")]
 use crate::SandboxReport;
 #[cfg(target_os = "macos")]
-use crate::policy::build_filtered_env;
+use crate::env_policy::build_filtered_env;
 use crate::policy::{EnforcedMechanism, OsContainmentSpec, SandboxExecutionReport};
 use crate::{ContainmentMode, SandboxError};
 

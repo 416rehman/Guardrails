@@ -26,6 +26,9 @@ server:
   caConfigMap: ""
   enrollExistingSecret: ""
   sslInsecureSkipVerify: false
+  # Operator-pinned keys passed as `--pinned-key <purpose>[,<purpose>]:<key_id>=<base64>`.
+  # Enrolled nodes loading a kernel object must include their fleet `checkin-reply` key here.
+  pinnedKeys: []
 
 daemonset:
   enabled: true
@@ -35,6 +38,25 @@ daemonset:
   allowPtrace: false
   allowSysAdminFallback: false
   pinBpfMaps: false
+  # The signed kernel object in the image and the release key that verifies its manifest. The
+  # chart pins the key in the daemon's trusted-key store as `grdr-kernel-object-manifest`, trusted
+  # for the kernel object and for nothing else. With an empty path the node runs without the
+  # kernel sensor. Mount durable storage at /var/lib/grdr/state if Pod restarts must
+  # preserve the kernel-object.sequence anti-rollback floor across container lifecycles.
+  kernelObject:
+    path: ""
+    manifestPublicKey: ""
+  # Directories the node holds open-permission events on, for sessions only. Needs
+  # allowSysAdminFallback (fanotify permission classes need CAP_SYS_ADMIN) and hostPID (fanotify
+  # reports host pids); the chart fails to render without both.
+  fanotifyPaths: []
+  # Fronts one cgroup (the cgroup directory path seen by the daemon) with the DNS interposer, so
+  # its answers label the addresses its processes connect to. Empty listen leaves it off.
+  dnsInterposer:
+    listen: ""
+    upstream: ""
+    cgroup: ""
+  clusterName: ""
   mountKernelFs: true
   priorityClassName: "system-node-critical"
   updateStrategy:

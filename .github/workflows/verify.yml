@@ -400,6 +400,7 @@ jobs:
         run: |
           python3 -I .github/actions/install-tool/install_tool.py buf --check-release
           python3 -I .github/actions/install-tool/install_tool.py protoc-gen-connect-openapi --check-release
+          python3 -I .github/actions/install-tool/install_tool.py bpf-linker --check-release
       - name: Installer, signature, proxy-name and no-build-fetch tests
         run: |
           for python in python3 python; do

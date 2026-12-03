@@ -5,147 +5,29 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use crate::kernel_btf::KernelBtf;
+use crate::limits::linux_sensor;
+use crate::probe_parse::{
+    detect_cgroup_mode, detect_ci, detect_runtime, find_kernel_config_flag, parse_lockdown,
+    parse_seccomp, parse_sysctl_i32, read_sysctls, recommended_trampoline_cap,
+};
+pub use crate::probe_profile::{
+    BpfLsmSupport, BpfTokenSupport, BtfSupport, CgroupMode, CiEnvironment, CiMarkerSpec,
+    DEFAULT_TRAMPOLINE_CAP, ExtendedProbeSignals, FanotifySupport, HostProfile, HostTier,
+    HostTierInputs, KernelSysctls, KprobeOverrideMethod, KprobeOverrideSupport, LandlockSupport,
+    LockdownState, ProbeAttempt, RuntimeEnvironment, SeccompKernelState, SignedBpfSupport,
+    SysProbeReader, TRAMPOLINE_CAP_AARCH64_7_3, TRAMPOLINE_CAP_PRE_7_3, TrampolineBudget,
+    TrampolineCountSource, UsernsSupport, classify_host_tier,
+};
+use crate::probe_syscalls::{
+    count_bpf_progs_os, probe_bpf_lsm_os, probe_bpf_token_os, probe_cgroup_sock_load_os,
+    probe_fmodret_load_os, probe_kprobe_load_os, probe_userns_support,
+};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProbeAttempt {
-    Executed,
-    Skipped,
-    NotSupported,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BpfLsmSupport {
-    Active,
-    AbsentFromLsm,
-    Unavailable,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LockdownState {
-    None,
-    Integrity,
-    Confidentiality,
-    Unknown,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BtfSupport {
-    Present { size_bytes: u64 },
-    Missing,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LandlockSupport {
-    Supported { abi: u32 },
-    Unsupported { errno: i32 },
-    Unavailable,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FanotifySupport {
-    PreContent,
-    ContentPerm,
-    NotifyOnly,
-    Unsupported { errno: i32 },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CgroupMode {
-    UnifiedV2,
-    Hybrid,
-    LegacyV1,
-    Unavailable,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SeccompKernelState {
-    Disabled,
-    Strict,
-    Filter,
-    Unavailable,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RuntimeEnvironment {
-    BareMetalOrVm,
-    Wsl2,
-    Docker,
-    Containerd,
-    CriO,
-    KubernetesPod,
-    GVisor,
-    Kata,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CiEnvironment {
-    None,
-    Ephemeral { provider: String },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HostTier {
-    T1FullEnforce,
-    T2MixedEnforce,
-    T3DegradedObserve,
-    T4Sidecar,
-    T5RestrictedHost,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CiMarkerSpec {
-    pub env_key: String,
-    pub provider_id: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KernelSysctls {
-    pub unprivileged_bpf_disabled: Option<i32>,
-    pub perf_event_paranoid: Option<i32>,
-    pub max_user_namespaces: Option<i32>,
-    pub config_bpf_lsm: Option<bool>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HostProfile {
-    pub active_lsms: Vec<String>,
-    pub bpf_lsm: BpfLsmSupport,
-    pub bpf_lsm_load_probe: ProbeAttempt,
-    pub lockdown: LockdownState,
-    pub btf: BtfSupport,
-    pub landlock: LandlockSupport,
-    pub fanotify: FanotifySupport,
-    pub cgroup: CgroupMode,
-    pub seccomp: SeccompKernelState,
-    pub sysctls: KernelSysctls,
-    pub runtime: RuntimeEnvironment,
-    pub ci: CiEnvironment,
-    pub tier: HostTier,
-}
-
-pub trait SysProbeReader {
-    fn read_text(&self, path: &str) -> Option<String>;
-    fn file_size(&self, path: &str) -> Option<u64>;
-    fn path_exists(&self, path: &str) -> bool;
-    fn env_var(&self, key: &str) -> Option<String>;
-    fn probe_bpf_lsm_load(&self) -> ProbeAttempt;
-    fn probe_landlock(&self) -> LandlockSupport;
-    fn probe_fanotify(&self) -> FanotifySupport;
-}
+const LSM_PROBE_HOOK_SYMBOL: &str = "bpf_lsm_bprm_check_security";
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RealLinuxSysProbe;
@@ -153,17 +35,41 @@ pub struct RealLinuxSysProbe;
 #[derive(Debug, Clone, Default)]
 pub struct SyntheticSysProbe {
     pub files: BTreeMap<String, String>,
+    pub raw_files: BTreeMap<String, Vec<u8>>,
     pub file_sizes: BTreeMap<String, u64>,
     pub paths: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub bpf_lsm_load_result: Option<ProbeAttempt>,
     pub landlock_result: Option<LandlockSupport>,
     pub fanotify_result: Option<FanotifySupport>,
+    pub kprobe_override_result: Option<KprobeOverrideSupport>,
+    pub userns_result: Option<UsernsSupport>,
+    pub bpf_token_result: Option<BpfTokenSupport>,
+    pub signed_bpf_result: Option<SignedBpfSupport>,
+    pub trampoline_budget_result: Option<TrampolineBudget>,
+}
+
+fn max_vmlinux_btf_bytes() -> usize {
+    linux_sensor()
+        .ok()
+        .and_then(|limits| usize::try_from(limits.kernel_btf_max_bytes).ok())
+        .unwrap_or(0)
 }
 
 impl SysProbeReader for RealLinuxSysProbe {
     fn read_text(&self, path: &str) -> Option<String> {
         fs::read_to_string(path).ok()
+    }
+
+    fn read_bytes(&self, path: &str, max_bytes: usize) -> Option<Vec<u8>> {
+        let mut file = fs::File::open(path).ok()?;
+        let cap = u64::try_from(max_bytes).ok()?.saturating_add(1);
+        let mut out = Vec::new();
+        file.by_ref().take(cap).read_to_end(&mut out).ok()?;
+        if out.len() > max_bytes {
+            return None;
+        }
+        Some(out)
     }
 
     fn file_size(&self, path: &str) -> Option<u64> {
@@ -179,7 +85,27 @@ impl SysProbeReader for RealLinuxSysProbe {
     }
 
     fn probe_bpf_lsm_load(&self) -> ProbeAttempt {
-        ProbeAttempt::NotSupported
+        let lsm_ok = self
+            .read_text("/sys/kernel/security/lsm")
+            .is_some_and(|raw| raw.split(',').any(|s| s.trim() == "bpf"));
+        let lockdown = parse_lockdown(self.read_text("/sys/kernel/security/lockdown").as_deref());
+        if !lsm_ok || matches!(lockdown, LockdownState::Confidentiality) {
+            return ProbeAttempt::Skipped;
+        }
+        let Some(btf) = self.read_bytes("/sys/kernel/btf/vmlinux", max_vmlinux_btf_bytes()) else {
+            return ProbeAttempt::NotSupported;
+        };
+        let Some(btf_id) = lsm_probe_hook_id(&btf) else {
+            return ProbeAttempt::NotSupported;
+        };
+        probe_bpf_lsm_os(btf_id)
+    }
+
+    fn probe_bpf_lsm_load_with_btf_id(&self, btf_id: Option<u32>) -> ProbeAttempt {
+        let Some(id) = btf_id else {
+            return ProbeAttempt::NotSupported;
+        };
+        probe_bpf_lsm_os(id)
     }
 
     fn probe_landlock(&self) -> LandlockSupport {
@@ -189,11 +115,75 @@ impl SysProbeReader for RealLinuxSysProbe {
     fn probe_fanotify(&self) -> FanotifySupport {
         probe_fanotify_os()
     }
+
+    fn probe_kprobe_override(&self) -> KprobeOverrideSupport {
+        if find_kernel_config_flag(self, "CONFIG_FUNCTION_ERROR_INJECTION") == Some(true)
+            || self.path_exists("/sys/kernel/debug/error_injection/list")
+        {
+            return KprobeOverrideSupport::Supported {
+                method: KprobeOverrideMethod::FunctionErrorInjection,
+            };
+        }
+        probe_kprobe_load_os()
+    }
+
+    fn probe_userns(&self) -> UsernsSupport {
+        probe_userns_support(self)
+    }
+
+    fn probe_bpf_token(&self) -> BpfTokenSupport {
+        let delegated_mount = self
+            .read_text("/proc/self/mountinfo")
+            .is_some_and(|m| m.contains("delegate_cmds="));
+        probe_bpf_token_os(delegated_mount)
+    }
+
+    fn probe_signed_bpf(&self) -> SignedBpfSupport {
+        if find_kernel_config_flag(self, "CONFIG_BPF_SYSCALL_SIG") == Some(true)
+            || self.path_exists("/sys/module/bpf/parameters/sig_enforce")
+        {
+            if parse_sysctl_i32(self, "/sys/module/bpf/parameters/sig_enforce") == Some(1) {
+                return SignedBpfSupport::Enforced;
+            }
+            return SignedBpfSupport::SupportedOptional;
+        }
+        SignedBpfSupport::Unavailable
+    }
+
+    fn probe_trampoline_budget(&self, cap: u16) -> TrampolineBudget {
+        if let Some(used) = count_debugfs_trampolines(self) {
+            return TrampolineBudget {
+                used,
+                cap,
+                headroom: cap.saturating_sub(used),
+                source: TrampolineCountSource::Debugfs,
+            };
+        }
+        if let Some(used) = count_bpf_progs_os() {
+            return TrampolineBudget {
+                used,
+                cap,
+                headroom: cap.saturating_sub(used),
+                source: TrampolineCountSource::BpfProgEnumeration,
+            };
+        }
+        TrampolineBudget {
+            used: 0,
+            cap,
+            headroom: cap,
+            source: TrampolineCountSource::DefaultBaseline,
+        }
+    }
 }
 
 impl SysProbeReader for SyntheticSysProbe {
     fn read_text(&self, path: &str) -> Option<String> {
         self.files.get(path).cloned()
+    }
+
+    fn read_bytes(&self, path: &str, max_bytes: usize) -> Option<Vec<u8>> {
+        let raw = self.raw_files.get(path)?;
+        (raw.len() <= max_bytes).then(|| raw.clone())
     }
 
     fn file_size(&self, path: &str) -> Option<u64> {
@@ -202,6 +192,7 @@ impl SysProbeReader for SyntheticSysProbe {
 
     fn path_exists(&self, path: &str) -> bool {
         self.files.contains_key(path)
+            || self.raw_files.contains_key(path)
             || self.file_sizes.contains_key(path)
             || self.paths.iter().any(|p| p == path)
     }
@@ -223,6 +214,36 @@ impl SysProbeReader for SyntheticSysProbe {
         self.fanotify_result
             .unwrap_or(FanotifySupport::Unsupported { errno: 38 })
     }
+
+    fn probe_kprobe_override(&self) -> KprobeOverrideSupport {
+        self.kprobe_override_result
+            .unwrap_or(KprobeOverrideSupport::Unavailable)
+    }
+
+    fn probe_userns(&self) -> UsernsSupport {
+        self.userns_result
+            .clone()
+            .unwrap_or(UsernsSupport::Unavailable)
+    }
+
+    fn probe_bpf_token(&self) -> BpfTokenSupport {
+        self.bpf_token_result
+            .unwrap_or(BpfTokenSupport::Unsupported { errno: 38 })
+    }
+
+    fn probe_signed_bpf(&self) -> SignedBpfSupport {
+        self.signed_bpf_result
+            .unwrap_or(SignedBpfSupport::Unavailable)
+    }
+
+    fn probe_trampoline_budget(&self, cap: u16) -> TrampolineBudget {
+        self.trampoline_budget_result.unwrap_or(TrampolineBudget {
+            used: 0,
+            cap,
+            headroom: cap,
+            source: TrampolineCountSource::DefaultBaseline,
+        })
+    }
 }
 
 pub fn probe_host_capabilities(
@@ -240,22 +261,32 @@ pub fn probe_host_capabilities(
         })
         .unwrap_or_default();
 
-    let lockdown = parse_lockdown(reader.read_text("/sys/kernel/security/lockdown").as_deref());
-    let (bpf_lsm, bpf_lsm_load_probe) = if active_lsms.is_empty() {
-        (BpfLsmSupport::Unavailable, ProbeAttempt::Skipped)
-    } else if !active_lsms.iter().any(|lsm| lsm == "bpf") {
-        // Avoid EBADF/EINVAL probe calls when bpf is absent from /sys/kernel/security/lsm.
-        (BpfLsmSupport::AbsentFromLsm, ProbeAttempt::Skipped)
-    } else if matches!(lockdown, LockdownState::Confidentiality) {
-        (BpfLsmSupport::Unavailable, ProbeAttempt::Skipped)
-    } else {
-        (BpfLsmSupport::Active, reader.probe_bpf_lsm_load())
-    };
-
     let btf = match reader.file_size("/sys/kernel/btf/vmlinux") {
         Some(size_bytes) if size_bytes > 0 => BtfSupport::Present { size_bytes },
         _ => BtfSupport::Missing,
     };
+    let btf_lsm_func_id = if matches!(btf, BtfSupport::Present { .. }) {
+        reader
+            .read_bytes("/sys/kernel/btf/vmlinux", max_vmlinux_btf_bytes())
+            .and_then(|raw| lsm_probe_hook_id(&raw))
+    } else {
+        None
+    };
+
+    let lockdown = parse_lockdown(reader.read_text("/sys/kernel/security/lockdown").as_deref());
+    let (bpf_lsm, bpf_lsm_load_probe) = if active_lsms.is_empty() {
+        (BpfLsmSupport::Unavailable, ProbeAttempt::Skipped)
+    } else if !active_lsms.iter().any(|lsm| lsm == "bpf") {
+        (BpfLsmSupport::AbsentFromLsm, ProbeAttempt::Skipped)
+    } else if matches!(lockdown, LockdownState::Confidentiality) {
+        (BpfLsmSupport::Unavailable, ProbeAttempt::Skipped)
+    } else {
+        (
+            BpfLsmSupport::Active,
+            reader.probe_bpf_lsm_load_with_btf_id(btf_lsm_func_id),
+        )
+    };
+
     let landlock = reader.probe_landlock();
     let fanotify = reader.probe_fanotify();
     let cgroup = detect_cgroup_mode(reader);
@@ -263,8 +294,26 @@ pub fn probe_host_capabilities(
     let sysctls = read_sysctls(reader);
     let runtime = detect_runtime(reader);
     let ci = detect_ci(reader, ci_markers);
+    let cap = recommended_trampoline_cap(reader.read_text("/proc/sys/kernel/osrelease").as_deref());
+    let extended = ExtendedProbeSignals {
+        kprobe_override: reader.probe_kprobe_override(),
+        userns: reader.probe_userns(),
+        bpf_token: reader.probe_bpf_token(),
+        signed_bpf: reader.probe_signed_bpf(),
+        trampoline_budget: reader.probe_trampoline_budget(cap),
+        btf_lsm_func_id,
+    };
 
-    let tier = classify_host_tier(bpf_lsm, lockdown, btf, landlock, fanotify, cgroup, runtime);
+    let tier = classify_host_tier(HostTierInputs {
+        bpf_lsm,
+        bpf_lsm_load_probe,
+        lockdown,
+        btf,
+        landlock,
+        fanotify,
+        cgroup,
+        runtime,
+    });
 
     HostProfile {
         active_lsms,
@@ -280,208 +329,29 @@ pub fn probe_host_capabilities(
         runtime,
         ci,
         tier,
+        extended,
     }
 }
 
-pub fn classify_host_tier(
-    bpf_lsm: BpfLsmSupport,
-    lockdown: LockdownState,
-    btf: BtfSupport,
-    landlock: LandlockSupport,
-    fanotify: FanotifySupport,
-    cgroup: CgroupMode,
-    runtime: RuntimeEnvironment,
-) -> HostTier {
-    if matches!(
-        runtime,
-        RuntimeEnvironment::GVisor | RuntimeEnvironment::Kata
-    ) {
-        return HostTier::T4Sidecar;
-    }
-    let has_btf = matches!(btf, BtfSupport::Present { .. });
-    let has_landlock = matches!(landlock, LandlockSupport::Supported { .. });
-    let has_cgroup_v2 = matches!(cgroup, CgroupMode::UnifiedV2 | CgroupMode::Hybrid);
-
-    if matches!(lockdown, LockdownState::Confidentiality) {
-        if has_landlock {
-            return HostTier::T3DegradedObserve;
-        }
-        return HostTier::T5RestrictedHost;
-    }
-    if matches!(bpf_lsm, BpfLsmSupport::Active) && has_btf && has_cgroup_v2 {
-        return HostTier::T1FullEnforce;
-    }
-    if has_btf
-        && (has_landlock
-            || matches!(
-                fanotify,
-                FanotifySupport::PreContent | FanotifySupport::ContentPerm
-            ))
-    {
-        return HostTier::T2MixedEnforce;
-    }
-    if has_btf || has_landlock {
-        return HostTier::T3DegradedObserve;
-    }
-    HostTier::T5RestrictedHost
+fn lsm_probe_hook_id(btf_bytes: &[u8]) -> Option<u32> {
+    KernelBtf::parse(btf_bytes)
+        .ok()?
+        .function_id(LSM_PROBE_HOOK_SYMBOL)
+        .ok()?
 }
 
-fn parse_lockdown(raw: Option<&str>) -> LockdownState {
-    let Some(text) = raw else {
-        return LockdownState::Unknown;
-    };
-    if text.contains("[confidentiality]") {
-        LockdownState::Confidentiality
-    } else if text.contains("[integrity]") {
-        LockdownState::Integrity
-    } else if text.contains("[none]") {
-        LockdownState::None
-    } else {
-        LockdownState::Unknown
-    }
+pub fn probe_fmodret_prog_load(attach_btf_id: u32) -> ProbeAttempt {
+    probe_fmodret_load_os(attach_btf_id)
 }
 
-fn detect_cgroup_mode(reader: &dyn SysProbeReader) -> CgroupMode {
-    if reader.path_exists("/sys/fs/cgroup/cgroup.controllers") {
-        if reader.path_exists("/sys/fs/cgroup/memory") {
-            return CgroupMode::Hybrid;
-        }
-        return CgroupMode::UnifiedV2;
-    }
-    if reader.path_exists("/proc/self/cgroup") {
-        return CgroupMode::LegacyV1;
-    }
-    CgroupMode::Unavailable
+pub fn probe_cgroup_sock_prog_load() -> ProbeAttempt {
+    probe_cgroup_sock_load_os()
 }
 
-fn parse_seccomp(status_raw: Option<&str>) -> SeccompKernelState {
-    let Some(raw) = status_raw else {
-        return SeccompKernelState::Unavailable;
-    };
-    for line in raw.lines() {
-        if let Some(rest) = line.strip_prefix("Seccomp:") {
-            return match rest.trim() {
-                "0" => SeccompKernelState::Disabled,
-                "1" => SeccompKernelState::Strict,
-                "2" => SeccompKernelState::Filter,
-                _ => SeccompKernelState::Unavailable,
-            };
-        }
-    }
-    SeccompKernelState::Unavailable
-}
-
-fn find_kernel_config_bpf_lsm(reader: &dyn SysProbeReader) -> Option<bool> {
-    let mut candidates = Vec::new();
-    if let Some(rel) = reader.read_text("/proc/sys/kernel/osrelease") {
-        let trimmed = rel.trim();
-        if !trimmed.is_empty()
-            && !trimmed.contains('/')
-            && !trimmed.contains("..")
-            && !trimmed.contains('\0')
-        {
-            candidates.push(format!("/boot/config-{trimmed}"));
-        }
-    }
-    candidates.push("/boot/config".into());
-    candidates.push("/proc/config".into());
-
-    for path in candidates {
-        if let Some(cfg) = reader.read_text(&path) {
-            for line in cfg.lines() {
-                if line == "CONFIG_BPF_LSM=y" {
-                    return Some(true);
-                }
-                if line == "CONFIG_BPF_LSM=n" || line == "# CONFIG_BPF_LSM is not set" {
-                    return Some(false);
-                }
-            }
-        }
-    }
-    None
-}
-
-fn read_sysctls(reader: &dyn SysProbeReader) -> KernelSysctls {
-    KernelSysctls {
-        unprivileged_bpf_disabled: parse_sysctl_i32(
-            reader,
-            "/proc/sys/kernel/unprivileged_bpf_disabled",
-        ),
-        perf_event_paranoid: parse_sysctl_i32(reader, "/proc/sys/kernel/perf_event_paranoid"),
-        max_user_namespaces: parse_sysctl_i32(reader, "/proc/sys/user/max_user_namespaces"),
-        config_bpf_lsm: find_kernel_config_bpf_lsm(reader),
-    }
-}
-
-fn parse_sysctl_i32(reader: &dyn SysProbeReader, path: &str) -> Option<i32> {
-    reader
-        .read_text(path)
-        .and_then(|s| s.trim().parse::<i32>().ok())
-}
-
-fn has_icase_marker(reader: &dyn SysProbeReader, path: &str, needles: &[&str]) -> bool {
-    reader.read_text(path).is_some_and(|v| {
-        let lower = v.to_ascii_lowercase();
-        needles.iter().any(|n| lower.contains(n))
-    })
-}
-
-fn detect_runtime(reader: &dyn SysProbeReader) -> RuntimeEnvironment {
-    if reader.path_exists("/proc/sys/fs/binfmt_misc/WSLInterop")
-        || has_icase_marker(
-            reader,
-            "/proc/sys/kernel/osrelease",
-            &["microsoft-standard-wsl2", "wsl2"],
-        )
-        || has_icase_marker(reader, "/proc/version", &["microsoft-standard-wsl2"])
-    {
-        return RuntimeEnvironment::Wsl2;
-    }
-    if reader.path_exists("/.gvisor")
-        || has_icase_marker(reader, "/proc/self/mountinfo", &["gvisor", "runsc"])
-    {
-        return RuntimeEnvironment::GVisor;
-    }
-    if has_icase_marker(reader, "/proc/cmdline", &["kata"]) {
-        return RuntimeEnvironment::Kata;
-    }
-    if reader
-        .env_var("KUBERNETES_SERVICE_HOST")
-        .is_some_and(|v| !v.trim().is_empty())
-    {
-        return RuntimeEnvironment::KubernetesPod;
-    }
-    if reader.path_exists("/var/run/crio/crio.sock") || reader.path_exists("/run/crio/crio.sock") {
-        return RuntimeEnvironment::CriO;
-    }
-    if reader.path_exists("/var/run/containerd/containerd.sock")
-        || reader.path_exists("/run/containerd/containerd.sock")
-    {
-        return RuntimeEnvironment::Containerd;
-    }
-    if reader.path_exists("/.dockerenv") || reader.path_exists("/run/.containerenv") {
-        return RuntimeEnvironment::Docker;
-    }
-    RuntimeEnvironment::BareMetalOrVm
-}
-
-fn detect_ci(reader: &dyn SysProbeReader, markers: &[CiMarkerSpec]) -> CiEnvironment {
-    for marker in markers {
-        if reader
-            .env_var(&marker.env_key)
-            .is_some_and(|val| val == "true" || !val.trim().is_empty())
-        {
-            return CiEnvironment::Ephemeral {
-                provider: marker.provider_id.clone(),
-            };
-        }
-    }
-    if reader.env_var("CI").is_some_and(|v| v == "true") {
-        return CiEnvironment::Ephemeral {
-            provider: "generic-ci".into(),
-        };
-    }
-    CiEnvironment::None
+fn count_debugfs_trampolines(reader: &dyn SysProbeReader) -> Option<u16> {
+    let raw = reader.read_text("/sys/kernel/debug/bpf_trampolines")?;
+    let count = raw.lines().filter(|l| !l.trim().is_empty()).count();
+    Some(u16::try_from(count).unwrap_or(u16::MAX))
 }
 
 #[cfg(target_os = "linux")]
@@ -559,6 +429,70 @@ fn probe_fanotify_os() -> FanotifySupport {
 mod tests {
     use super::*;
 
+    fn build_synthetic_btf(func_name: &str) -> Vec<u8> {
+        let mut strings = vec![0u8];
+        let name_off = u32::try_from(strings.len()).unwrap();
+        strings.extend_from_slice(func_name.as_bytes());
+        strings.push(0);
+
+        let mut types = Vec::new();
+        types.extend_from_slice(&name_off.to_le_bytes());
+        let info: u32 = 12 << 24;
+        types.extend_from_slice(&info.to_le_bytes());
+        types.extend_from_slice(&0u32.to_le_bytes());
+
+        let mut out = Vec::new();
+        out.extend_from_slice(&0xeb9fu16.to_le_bytes());
+        out.push(1);
+        out.push(0);
+        out.extend_from_slice(&24u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&u32::try_from(types.len()).unwrap().to_le_bytes());
+        out.extend_from_slice(&u32::try_from(types.len()).unwrap().to_le_bytes());
+        out.extend_from_slice(&u32::try_from(strings.len()).unwrap().to_le_bytes());
+        out.extend_from_slice(&types);
+        out.extend_from_slice(&strings);
+        out
+    }
+
+    #[test]
+    fn reads_flags_from_compressed_proc_config() {
+        use std::io::Write;
+
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gzip.write_all(b"CONFIG_BPF_KPROBE_OVERRIDE=y\n# CONFIG_FPROBE is not set\n")
+            .expect("write kernel config fixture");
+        let mut sys = SyntheticSysProbe::default();
+        sys.raw_files.insert(
+            "/proc/config.gz".into(),
+            gzip.finish().expect("finish kernel config fixture"),
+        );
+
+        assert_eq!(
+            find_kernel_config_flag(&sys, "CONFIG_BPF_KPROBE_OVERRIDE"),
+            Some(true)
+        );
+        assert_eq!(find_kernel_config_flag(&sys, "CONFIG_FPROBE"), Some(false));
+    }
+
+    #[test]
+    fn runtime_sockets_do_not_identify_the_calling_process_as_a_container() {
+        let mut sys = SyntheticSysProbe {
+            paths: vec![
+                "/run/containerd/containerd.sock".into(),
+                "/run/crio/crio.sock".into(),
+            ],
+            ..SyntheticSysProbe::default()
+        };
+        assert_eq!(detect_runtime(&sys), RuntimeEnvironment::BareMetalOrVm);
+
+        sys.files.insert(
+            "/proc/self/cgroup".into(),
+            "0::/kubepods.slice/cri-containerd-example.scope".into(),
+        );
+        assert_eq!(detect_runtime(&sys), RuntimeEnvironment::Containerd);
+    }
+
     #[test]
     fn skips_bpf_lsm_probe_when_bpf_absent_from_lsm_list() {
         let mut sys = SyntheticSysProbe::default();
@@ -586,20 +520,25 @@ mod tests {
         let profile = probe_host_capabilities(&sys, &[]);
         assert_eq!(profile.bpf_lsm, BpfLsmSupport::AbsentFromLsm);
         assert_eq!(profile.bpf_lsm_load_probe, ProbeAttempt::Skipped);
-        assert_eq!(profile.tier, HostTier::T2MixedEnforce);
+        assert_eq!(profile.tier, HostTier::T3DegradedObserve);
         assert_eq!(profile.seccomp, SeccompKernelState::Filter);
         assert_eq!(profile.lockdown, LockdownState::None);
+        assert_eq!(max_vmlinux_btf_bytes(), 268_435_456);
     }
 
     #[test]
-    fn detects_t1_wsl2_and_ci_markers() {
+    fn detects_t1_wsl2_btf_func_id_and_ci_markers() {
         let mut sys = SyntheticSysProbe::default();
         sys.files.insert(
             "/sys/kernel/security/lsm".into(),
             "capability,bpf,landlock".into(),
         );
-        sys.file_sizes
-            .insert("/sys/kernel/btf/vmlinux".into(), 5_000_000);
+        let btf = build_synthetic_btf("bpf_lsm_bprm_check_security");
+        sys.file_sizes.insert(
+            "/sys/kernel/btf/vmlinux".into(),
+            u64::try_from(btf.len()).unwrap(),
+        );
+        sys.raw_files.insert("/sys/kernel/btf/vmlinux".into(), btf);
         sys.files.insert(
             "/sys/fs/cgroup/cgroup.controllers".into(),
             "cpu memory".into(),
@@ -617,6 +556,8 @@ mod tests {
             "/boot/config-6.6.36-microsoft-standard-WSL2".into(),
             "CONFIG_BPF_LSM=y\n".into(),
         );
+        sys.files
+            .insert("/proc/sys/kernel/ftrace_enabled".into(), "1\n".into());
         sys.env.insert("TEST_CI_FLAG".into(), "true".into());
         sys.bpf_lsm_load_result = Some(ProbeAttempt::Executed);
         sys.landlock_result = Some(LandlockSupport::Supported { abi: 5 });
@@ -628,7 +569,9 @@ mod tests {
         let profile = probe_host_capabilities(&sys, &markers);
         assert_eq!(profile.bpf_lsm, BpfLsmSupport::Active);
         assert_eq!(profile.bpf_lsm_load_probe, ProbeAttempt::Executed);
+        assert_eq!(profile.extended.btf_lsm_func_id, Some(1));
         assert_eq!(profile.sysctls.config_bpf_lsm, Some(true));
+        assert_eq!(profile.sysctls.ftrace_enabled, Some(1));
         assert_eq!(profile.runtime, RuntimeEnvironment::Wsl2);
         assert_eq!(
             profile.ci,
@@ -648,18 +591,14 @@ mod tests {
         assert_eq!(locked_profile.tier, HostTier::T3DegradedObserve);
         assert_eq!(locked_profile.bpf_lsm_load_probe, ProbeAttempt::Skipped);
 
-        let mut osrel_wsl = SyntheticSysProbe::default();
-        osrel_wsl.files.insert(
-            "/proc/sys/kernel/osrelease".into(),
-            "6.6.36-microsoft-standard-WSL2".into(),
-        );
-        osrel_wsl.files.insert(
-            "/proc/self/mountinfo".into(),
-            "25 1 0:20 / /mnt/c rw - 9p drvfs rw".into(),
-        );
+        let mut failed_lsm_load = sys;
+        failed_lsm_load.bpf_lsm_load_result = Some(ProbeAttempt::NotSupported);
+        let failed_profile = probe_host_capabilities(&failed_lsm_load, &markers);
+        assert_eq!(failed_profile.bpf_lsm, BpfLsmSupport::Active);
         assert_eq!(
-            probe_host_capabilities(&osrel_wsl, &[]).runtime,
-            RuntimeEnvironment::Wsl2
+            failed_profile.bpf_lsm_load_probe,
+            ProbeAttempt::NotSupported
         );
+        assert_eq!(failed_profile.tier, HostTier::T3DegradedObserve);
     }
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use crate::wire::WireDecodeError;
+use super::wire::WireDecodeError;
 
 pub fn copy_bounded(dst: &mut [u8], src: &[u8]) -> (usize, bool) {
     let len = src.len().min(dst.len());

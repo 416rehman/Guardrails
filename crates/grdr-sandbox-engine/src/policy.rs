@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ContainmentMode, SandboxError, SandboxReport, is_sensitive_env_key};
+use crate::{ContainmentMode, SandboxError, SandboxReport};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -37,13 +37,57 @@ pub enum EnforcedMechanism {
     WorkdirScoped,
     NoNewPrivs,
     LandlockRuleset,
+    LandlockNetPort,
+    LandlockUnixScope,
     SeccompBpfFilter,
+    SeccompUnotifyBroker,
     CgroupV2Limits,
+    SystemdTransientScope,
     BubblewrapNamespace,
+    UnixProxyBridge,
     WindowsJobObject,
     WindowsRestrictedToken,
     WindowsMitigationPolicy,
     MacOsSeatbelt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NetworkFencePolicy {
+    #[default]
+    BestEffort,
+    Strict,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CgroupScopePolicy {
+    DirectCgroupOnly,
+    #[default]
+    AllowSystemdTransient,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LandlockScopePolicy {
+    FilesystemAndNetOnly,
+    #[default]
+    FullAbi6Scope,
+}
+
+/// A launch that owns a seccomp listener. The launcher installs the notify filter in the child
+/// just before exec and sends the listener descriptor over `socket_fd`, one end of a socketpair
+/// the caller made; the caller reads the other end and answers the notifications.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeccompNotifyRequest {
+    pub socket_fd: i32,
+    pub syscalls: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LinuxExecutionOptions {
+    pub seccomp_notify: Option<SeccompNotifyRequest>,
+    pub allowed_tcp_ports: Vec<u16>,
+    pub network_fence: NetworkFencePolicy,
+    pub cgroup_scope: CgroupScopePolicy,
+    pub landlock_scope: LandlockScopePolicy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,52 +122,6 @@ pub struct SandboxExecutionReport {
     pub sandbox_report: SandboxReport,
     pub enforced_mechanisms: Vec<EnforcedMechanism>,
     pub warnings: Vec<String>,
-}
-
-pub fn build_filtered_env(
-    spec: &OsContainmentSpec,
-    inherited_env: &[(String, String)],
-) -> (Vec<(String, String)>, Vec<String>) {
-    let mut env_out: Vec<(String, String)> = Vec::new();
-    let mut stripped_env_vars: Vec<String> = Vec::new();
-
-    if spec.mode != ContainmentMode::ObserveOnly && spec.strip_secret_env {
-        for (key, val) in inherited_env {
-            let explicitly_allowed = spec
-                .extra_allow_env
-                .iter()
-                .any(|allowed| allowed.eq_ignore_ascii_case(key));
-            if is_sensitive_env_key(key) && !explicitly_allowed {
-                stripped_env_vars.push(key.clone());
-            } else {
-                env_out.push((key.clone(), val.clone()));
-            }
-        }
-        stripped_env_vars.sort();
-    } else {
-        env_out.extend(inherited_env.iter().cloned());
-    }
-
-    upsert_env(&mut env_out, "GRDR_SESSION_ID", &spec.session_id);
-    upsert_env(&mut env_out, "GRDR_AGENT_NAME", &spec.agent_name);
-    if spec.mode != ContainmentMode::ObserveOnly {
-        upsert_env(&mut env_out, "GRDR_CONTAINED", "1");
-    }
-    for (k, v) in &spec.extra_env {
-        upsert_env(&mut env_out, k, v);
-    }
-
-    (env_out, stripped_env_vars)
-}
-
-fn upsert_env(env: &mut Vec<(String, String)>, key: &str, value: &str) {
-    for (k, v) in env.iter_mut() {
-        if k.eq_ignore_ascii_case(key) {
-            *v = value.to_string();
-            return;
-        }
-    }
-    env.push((key.to_string(), value.to_string()));
 }
 
 pub fn normalize_lexical_or_canon(path: &Path) -> PathBuf {
@@ -192,9 +190,12 @@ pub fn check_deny_paths_against_allowed(
 ) -> Result<(), SandboxError> {
     for deny in deny_paths {
         let raw = deny.to_string_lossy();
-        if raw.trim().is_empty() || raw.contains('\0') {
+        if raw.trim().is_empty()
+            || raw.contains('\0')
+            || deny.components().any(|c| matches!(c, Component::ParentDir))
+        {
             return Err(SandboxError::InvalidPolicy(format!(
-                "{context}: deny_paths contains empty or NUL path"
+                "{context}: deny_paths contains empty, NUL, or `..` traversal path"
             )));
         }
         for allowed in allowed_paths {
@@ -208,4 +209,64 @@ pub fn check_deny_paths_against_allowed(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::env_policy::build_filtered_env;
+
+    #[test]
+    fn rejects_traversal_in_deny_paths_and_strips_unsafe_ambient_vars() {
+        let allowed = vec![Path::new("/workspace")];
+        assert!(
+            check_deny_paths_against_allowed(
+                &[PathBuf::from("/workspace/../etc/shadow")],
+                &allowed,
+                "test"
+            )
+            .is_err()
+        );
+        let spec = OsContainmentSpec {
+            session_id: "s1".into(),
+            agent_name: "agent".into(),
+            mode: ContainmentMode::WorkspaceContained,
+            workdir: None,
+            writable_paths: Vec::new(),
+            read_only_paths: Vec::new(),
+            deny_paths: Vec::new(),
+            extra_allow_env: Vec::new(),
+            strip_secret_env: true,
+            extra_env: vec![("HTTPS_PROXY".into(), "http://127.0.0.1:8080".into())],
+            memory_limit_bytes: 0,
+            active_process_limit: 0,
+            privilege: PrivilegePolicy::DropAll,
+            linux_namespace: LinuxNamespaceMode::Direct,
+            cgroup_dir: None,
+            seccomp_denied_syscalls: Vec::new(),
+            max_seccomp_rules: 64,
+            unshare_network: true,
+            macos_seatbelt_sbpl: None,
+            windows_sandbox_sid: None,
+            windows_token: WindowsTokenMode::Restricted,
+        };
+        let inherited = vec![
+            ("NO_PROXY".into(), "*".into()),
+            ("all_proxy".into(), "socks5://evil:1080".into()),
+            ("LD_PRELOAD".into(), "/tmp/pwn.so".into()),
+            ("BASH_ENV".into(), "/tmp/rc".into()),
+            ("PATH".into(), "/usr/bin".into()),
+        ];
+        let (env_out, stripped) = build_filtered_env(&spec, &inherited);
+        assert!(stripped.iter().any(|k| k == "NO_PROXY"));
+        assert!(stripped.iter().any(|k| k == "all_proxy"));
+        assert!(stripped.iter().any(|k| k == "LD_PRELOAD"));
+        assert!(stripped.iter().any(|k| k == "BASH_ENV"));
+        assert!(
+            env_out
+                .iter()
+                .any(|(k, v)| k == "HTTPS_PROXY" && v == "http://127.0.0.1:8080")
+        );
+        assert!(env_out.iter().any(|(k, _)| k == "PATH"));
+    }
 }

@@ -50,6 +50,14 @@ spec:
           args:
             - "--profile"
             - "protected"
+            {{- range .Values.server.pinnedKeys }}
+            - "--pinned-key"
+            - {{ . | quote }}
+            {{- end }}
+            {{- if .Values.daemonset.kernelObject.path }}
+            - "--pinned-key"
+            - {{ printf "kernel-object:grdr-kernel-object-manifest=%s" (required "daemonset.kernelObject.manifestPublicKey is required with a kernel object" .Values.daemonset.kernelObject.manifestPublicKey) | quote }}
+            {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -61,6 +69,9 @@ spec:
                 - BPF
                 - PERFMON
                 - SYS_RESOURCE
+                {{- if .Values.daemonset.kernelObject.path }}
+                - NET_ADMIN
+                {{- end }}
                 {{- if .Values.daemonset.allowPtrace }}
                 - SYS_PTRACE
                 {{- end }}
@@ -68,6 +79,40 @@ spec:
                 - SYS_ADMIN
                 {{- end }}
           env:
+            {{- if .Values.daemonset.kernelObject.path }}
+            - name: GRDR_KERNEL_OBJECT
+              value: {{ .Values.daemonset.kernelObject.path | quote }}
+            {{- end }}
+            {{- if .Values.daemonset.fanotifyPaths }}
+            {{- if not .Values.daemonset.allowSysAdminFallback }}
+            {{- fail "daemonset.fanotifyPaths needs daemonset.allowSysAdminFallback: fanotify permission events need CAP_SYS_ADMIN" }}
+            {{- end }}
+            {{- if not .Values.daemonset.hostPID }}
+            {{- fail "daemonset.fanotifyPaths needs daemonset.hostPID: fanotify reports pids of the host namespace, which the lineage table is keyed by" }}
+            {{- end }}
+            - name: GRDR_FANOTIFY_PATHS
+              value: {{ join ":" .Values.daemonset.fanotifyPaths | quote }}
+            {{- end }}
+            {{- if .Values.daemonset.dnsInterposer.listen }}
+            - name: GRDR_DNS_LISTEN
+              value: {{ .Values.daemonset.dnsInterposer.listen | quote }}
+            - name: GRDR_DNS_UPSTREAM
+              value: {{ required "daemonset.dnsInterposer.upstream is required with a listen address" .Values.daemonset.dnsInterposer.upstream | quote }}
+            - name: GRDR_POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: GRDR_DNS_CGROUP
+              value: {{ required "daemonset.dnsInterposer.cgroup is required with a listen address" .Values.daemonset.dnsInterposer.cgroup | quote }}
+            {{- end }}
+            {{- if .Values.daemonset.mountCriSocket }}
+            - name: GRDR_CRI_SOCKET
+              value: {{ .Values.daemonset.criSocketPath | quote }}
+            {{- end }}
+            {{- if .Values.daemonset.clusterName }}
+            - name: GRDR_CLUSTER_NAME
+              value: {{ .Values.daemonset.clusterName | quote }}
+            {{- end }}
             {{- if .Values.server.endpoint }}
             - name: GRDR_SERVER_URL
               value: {{ .Values.server.endpoint | quote }}
@@ -97,14 +142,14 @@ spec:
             - name: sys-kernel-security
               mountPath: /sys/kernel/security
               readOnly: true
-            {{- if .Values.daemonset.pinBpfMaps }}
-            - name: sys-fs-bpf
-              mountPath: /sys/fs/bpf/grdr
-            {{- else }}
+            - name: sys-fs-cgroup
+              mountPath: /sys/fs/cgroup
+              readOnly: true
             - name: sys-fs-bpf
               mountPath: /sys/fs/bpf
+              {{- if not .Values.daemonset.pinBpfMaps }}
               readOnly: true
-            {{- end }}
+              {{- end }}
             {{- end }}
             {{- if .Values.daemonset.hostPID }}
             - name: host-proc
@@ -113,7 +158,7 @@ spec:
             {{- end }}
             {{- if .Values.daemonset.mountCriSocket }}
             - name: cri-socket
-              mountPath: /run/containerd/containerd.sock
+              mountPath: {{ .Values.daemonset.criSocketPath | quote }}
               readOnly: true
             {{- end }}
             - name: state
@@ -138,17 +183,14 @@ spec:
           hostPath:
             path: /sys/kernel/security
             type: Directory
-        {{- if .Values.daemonset.pinBpfMaps }}
-        - name: sys-fs-bpf
+        - name: sys-fs-cgroup
           hostPath:
-            path: /sys/fs/bpf/grdr
-            type: DirectoryOrCreate
-        {{- else }}
+            path: /sys/fs/cgroup
+            type: Directory
         - name: sys-fs-bpf
           hostPath:
             path: /sys/fs/bpf
             type: Directory
-        {{- end }}
         {{- end }}
         {{- if .Values.daemonset.hostPID }}
         - name: host-proc
@@ -159,9 +201,10 @@ spec:
         {{- if .Values.daemonset.mountCriSocket }}
         - name: cri-socket
           hostPath:
-            path: {{ .Values.daemonset.criSocketPath }}
+            path: {{ .Values.daemonset.criSocketPath | quote }}
             type: Socket
         {{- end }}
+        # Use persistent storage here when kernel-object.sequence anti-rollback must survive Pod recreation.
         - name: state
           emptyDir: {}
         - name: run

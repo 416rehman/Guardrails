@@ -65,7 +65,10 @@ grdr-update = { version = "0.1.0", path = "crates/grdr-update" }
 grdr-wasm = { version = "0.1.0", path = "crates/grdr-wasm" }
 grdr-windows-wire = { version = "0.1.0", path = "crates/grdr-windows-wire" }
 grdr-wire = { version = "0.1.0", path = "crates/grdr-wire" }
+bytes = "1"
+h2 = "0.4"
 hex = "0.4"
+http = "1"
 idna = "1.1"
 ipnet = "2.12"
 jiff = { version = "1.0", features = ["serde"] }
