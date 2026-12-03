@@ -3,10 +3,10 @@
 
 use aya_ebpf::{macros::lsm, programs::LsmContext};
 use grdr_sensor_linux_bpf::{
-    BpfProgramFamily, BrokerSocketMapKey, IpcEdgeKind, LayoutField, RingEventKind, UringOpClass,
+    BpfProgramFamily, BrokerSocketMapKey, IpcEdgeKind, RingEventKind, UringOpClass,
     abi::wire::IpcOpKind,
     frame_writer::IpcFixed,
-    net_maps::{evaluate_ipc_edge, evaluate_uring_guard},
+    net_maps::{evaluate_escaped_suspect, evaluate_ipc_edge, evaluate_uring_guard},
 };
 
 use crate::emit::{self, IpcEvent};
@@ -42,35 +42,25 @@ pub fn lsm_unix_stream_connect(ctx: LsmContext) -> i32 {
     if ctx.arg::<i32>(3) != 0 {
         return ctx.arg::<i32>(3);
     }
-    let peer: usize = ctx.arg(1);
-    let Some(layout) = layout() else { return 0 };
-    let Some(id) = layout
-        .follow(peer, LayoutField::SockSocket)
-        .and_then(|socket| layout.follow(socket, LayoutField::SocketFile))
-        .and_then(|file| layout.file_inode(file))
-        .and_then(|inode| layout.inode_id(inode))
-    else {
-        return 0;
-    };
-    // SAFETY: the value is copied out immediately; a concurrent update only yields a stale kind.
-    let Some(broker_kind) = unsafe {
-        BROKER_SOCKETS.get(&BrokerSocketMapKey {
-            dev: id.dev,
-            ino: id.ino,
-        })
-    }
-    .copied() else {
-        return 0;
-    };
-    let kind = match broker_kind {
-        BROKER_KIND_SYSTEMD => IpcEdgeKind::SystemdRun,
-        BROKER_KIND_DOCKER => IpcEdgeKind::DockerSocket,
-        BROKER_KIND_UNIX => IpcEdgeKind::UnixSocketBroker,
-        _ => return 0,
-    };
     let subject = Subject::current();
     let lineage = current_lineage(&subject);
     let policy = MapPolicy::for_family(BpfProgramFamily::IpcEdge);
+    let peer: usize = ctx.arg(1);
+    let Some((socket_inode, kind)) = broker_socket_of_peer(peer) else {
+        let Some(outcome) = evaluate_escaped_suspect(policy.mode(), lineage.as_ref()) else {
+            return 0;
+        };
+        emit::ipc(
+            &subject,
+            outcome.verdict,
+            &IpcEvent {
+                kind: RingEventKind::TaskPtrace,
+                fixed: edge_fixed(0),
+                detail_src: 0,
+            },
+        );
+        return MapPolicy::lsm_return(&outcome);
+    };
     let outcome = evaluate_ipc_edge(
         policy.mode(),
         lineage.as_ref(),
@@ -78,6 +68,7 @@ pub fn lsm_unix_stream_connect(ctx: LsmContext) -> i32 {
         0,
         0,
         kind == IpcEdgeKind::UnixSocketBroker,
+        session_overflowed(subject.cgroup_id),
     );
     if is_reportable(lineage.is_some(), &outcome) {
         emit::ipc(
@@ -85,12 +76,35 @@ pub fn lsm_unix_stream_connect(ctx: LsmContext) -> i32 {
             outcome.verdict,
             &IpcEvent {
                 kind: RingEventKind::TaskPtrace,
-                fixed: edge_fixed(id.ino),
+                fixed: edge_fixed(socket_inode),
                 detail_src: 0,
             },
         );
     }
     MapPolicy::lsm_return(&outcome)
+}
+
+#[inline(always)]
+fn broker_socket_of_peer(peer: usize) -> Option<(u64, IpcEdgeKind)> {
+    let layout = layout()?;
+    let dentry = layout.unix_sock_dentry(peer)?;
+    let inode = layout.dentry_inode(dentry)?;
+    let id = layout.inode_id(inode)?;
+    // SAFETY: the value is copied out immediately; a concurrent update only yields a stale kind.
+    let broker_kind = unsafe {
+        BROKER_SOCKETS.get(&BrokerSocketMapKey {
+            dev: id.dev,
+            ino: id.ino,
+        })
+    }
+    .copied()?;
+    let kind = match broker_kind {
+        BROKER_KIND_SYSTEMD => IpcEdgeKind::SystemdRun,
+        BROKER_KIND_DOCKER => IpcEdgeKind::DockerSocket,
+        BROKER_KIND_UNIX => IpcEdgeKind::UnixSocketBroker,
+        _ => return None,
+    };
+    Some((id.ino, kind))
 }
 
 #[inline(always)]

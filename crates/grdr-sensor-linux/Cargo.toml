@@ -16,6 +16,7 @@ grdr-model = { workspace = true }
 grdr-ports = { workspace = true }
 grdr-schema = { workspace = true }
 bytes = { workspace = true }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 h2 = { workspace = true }
 http = { workspace = true }
 jiff = { workspace = true }

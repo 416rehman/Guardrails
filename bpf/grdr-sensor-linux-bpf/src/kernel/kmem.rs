@@ -76,6 +76,12 @@ impl Layout {
     }
 
     #[inline(always)]
+    pub fn unix_sock_dentry(self, sock: usize) -> Option<usize> {
+        let path = self.field_addr(sock, LayoutField::UnixSockPath)?;
+        self.follow(path, LayoutField::PathDentry)
+    }
+
+    #[inline(always)]
     pub fn dentry_inode(self, dentry: usize) -> Option<usize> {
         self.follow(dentry, LayoutField::DentryInode)
     }

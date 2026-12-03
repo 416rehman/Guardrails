@@ -336,6 +336,10 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
             u64::from(ep.linux_sensor.kernel_btf_max_bytes),
         ),
         (
+            "endpoint.linux_sensor.kernel_config_max_bytes",
+            u64::from(ep.linux_sensor.kernel_config_max_bytes),
+        ),
+        (
             "endpoint.linux_sensor.fanotify_poll_ms",
             u64::from(ep.linux_sensor.fanotify_poll_ms),
         ),

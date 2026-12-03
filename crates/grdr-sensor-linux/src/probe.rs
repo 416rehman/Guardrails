@@ -9,7 +9,7 @@ use std::io::Read;
 use std::path::Path;
 
 use crate::kernel_btf::KernelBtf;
-use crate::limits::embedded;
+use crate::limits::linux_sensor;
 use crate::probe_parse::{
     detect_cgroup_mode, detect_ci, detect_runtime, find_kernel_config_flag, parse_lockdown,
     parse_seccomp, parse_sysctl_i32, read_sysctls, recommended_trampoline_cap,
@@ -17,10 +17,10 @@ use crate::probe_parse::{
 pub use crate::probe_profile::{
     BpfLsmSupport, BpfTokenSupport, BtfSupport, CgroupMode, CiEnvironment, CiMarkerSpec,
     DEFAULT_TRAMPOLINE_CAP, ExtendedProbeSignals, FanotifySupport, HostProfile, HostTier,
-    KernelSysctls, KprobeOverrideMethod, KprobeOverrideSupport, LandlockSupport, LockdownState,
-    ProbeAttempt, RuntimeEnvironment, SeccompKernelState, SignedBpfSupport, SysProbeReader,
-    TRAMPOLINE_CAP_AARCH64_7_3, TRAMPOLINE_CAP_PRE_7_3, TrampolineBudget, TrampolineCountSource,
-    UsernsSupport, classify_host_tier,
+    HostTierInputs, KernelSysctls, KprobeOverrideMethod, KprobeOverrideSupport, LandlockSupport,
+    LockdownState, ProbeAttempt, RuntimeEnvironment, SeccompKernelState, SignedBpfSupport,
+    SysProbeReader, TRAMPOLINE_CAP_AARCH64_7_3, TRAMPOLINE_CAP_PRE_7_3, TrampolineBudget,
+    TrampolineCountSource, UsernsSupport, classify_host_tier,
 };
 use crate::probe_syscalls::{
     count_bpf_progs_os, probe_bpf_lsm_os, probe_bpf_token_os, probe_cgroup_sock_load_os,
@@ -49,13 +49,10 @@ pub struct SyntheticSysProbe {
     pub trampoline_budget_result: Option<TrampolineBudget>,
 }
 
-const BYTES_PER_MIB: usize = 1024 * 1024;
-
 fn max_vmlinux_btf_bytes() -> usize {
-    embedded()
+    linux_sensor()
         .ok()
-        .and_then(|limits| usize::try_from(limits.packs.max_pack_bundle_mb).ok())
-        .and_then(|mb| mb.checked_mul(BYTES_PER_MIB))
+        .and_then(|limits| usize::try_from(limits.kernel_btf_max_bytes).ok())
         .unwrap_or(0)
 }
 
@@ -307,7 +304,16 @@ pub fn probe_host_capabilities(
         btf_lsm_func_id,
     };
 
-    let tier = classify_host_tier(bpf_lsm, lockdown, btf, landlock, fanotify, cgroup, runtime);
+    let tier = classify_host_tier(HostTierInputs {
+        bpf_lsm,
+        bpf_lsm_load_probe,
+        lockdown,
+        btf,
+        landlock,
+        fanotify,
+        cgroup,
+        runtime,
+    });
 
     HostProfile {
         active_lsms,
@@ -450,6 +456,42 @@ mod tests {
     }
 
     #[test]
+    fn reads_flags_from_compressed_proc_config() -> std::io::Result<()> {
+        use std::io::Write;
+
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gzip.write_all(b"CONFIG_BPF_KPROBE_OVERRIDE=y\n# CONFIG_FPROBE is not set\n")?;
+        let mut sys = SyntheticSysProbe::default();
+        sys.raw_files
+            .insert("/proc/config.gz".into(), gzip.finish()?);
+
+        assert_eq!(
+            find_kernel_config_flag(&sys, "CONFIG_BPF_KPROBE_OVERRIDE"),
+            Some(true)
+        );
+        assert_eq!(find_kernel_config_flag(&sys, "CONFIG_FPROBE"), Some(false));
+        Ok(())
+    }
+
+    #[test]
+    fn runtime_sockets_do_not_identify_the_calling_process_as_a_container() {
+        let mut sys = SyntheticSysProbe {
+            paths: vec![
+                "/run/containerd/containerd.sock".into(),
+                "/run/crio/crio.sock".into(),
+            ],
+            ..SyntheticSysProbe::default()
+        };
+        assert_eq!(detect_runtime(&sys), RuntimeEnvironment::BareMetalOrVm);
+
+        sys.files.insert(
+            "/proc/self/cgroup".into(),
+            "0::/kubepods.slice/cri-containerd-example.scope".into(),
+        );
+        assert_eq!(detect_runtime(&sys), RuntimeEnvironment::Containerd);
+    }
+
+    #[test]
     fn skips_bpf_lsm_probe_when_bpf_absent_from_lsm_list() {
         let mut sys = SyntheticSysProbe::default();
         sys.files.insert(
@@ -476,9 +518,10 @@ mod tests {
         let profile = probe_host_capabilities(&sys, &[]);
         assert_eq!(profile.bpf_lsm, BpfLsmSupport::AbsentFromLsm);
         assert_eq!(profile.bpf_lsm_load_probe, ProbeAttempt::Skipped);
-        assert_eq!(profile.tier, HostTier::T2MixedEnforce);
+        assert_eq!(profile.tier, HostTier::T3DegradedObserve);
         assert_eq!(profile.seccomp, SeccompKernelState::Filter);
         assert_eq!(profile.lockdown, LockdownState::None);
+        assert_eq!(max_vmlinux_btf_bytes(), 268_435_456);
     }
 
     #[test]
@@ -545,5 +588,15 @@ mod tests {
         assert_eq!(locked_profile.lockdown, LockdownState::Confidentiality);
         assert_eq!(locked_profile.tier, HostTier::T3DegradedObserve);
         assert_eq!(locked_profile.bpf_lsm_load_probe, ProbeAttempt::Skipped);
+
+        let mut failed_lsm_load = sys;
+        failed_lsm_load.bpf_lsm_load_result = Some(ProbeAttempt::NotSupported);
+        let failed_profile = probe_host_capabilities(&failed_lsm_load, &markers);
+        assert_eq!(failed_profile.bpf_lsm, BpfLsmSupport::Active);
+        assert_eq!(
+            failed_profile.bpf_lsm_load_probe,
+            ProbeAttempt::NotSupported
+        );
+        assert_eq!(failed_profile.tier, HostTier::T3DegradedObserve);
     }
 }

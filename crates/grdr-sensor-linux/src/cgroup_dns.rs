@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 use crate::SensorError;
 pub use crate::cgroup_dns_map::{
-    CanonicalIpKey, DnsAnswerRecord, DnsCorrelationEntry, DnsCorrelationMap, DnsSink,
-    MAX_DNS_LABEL_HOPS, ParsedDnsPacket, normalise_name, parse_dns_response,
+    CanonicalIpKey, DnsAnswerRecord, DnsBpfDelta, DnsCorrelationEntry, DnsCorrelationMap, DnsSink,
+    MAX_DNS_LABEL_HOPS, ParsedDnsPacket, ParsedDnsQuery, normalise_name, parse_dns_query,
+    parse_dns_response,
 };
 use crate::dns_peer_limit::PeerLimiter;
 use crate::kernel_abi::{
@@ -201,6 +202,16 @@ impl DnsInterposerListener {
         self.with_table(|table| table.sync_to_bpf_map(sink))?
     }
 
+    /// Flushes pending insertions and evictions to `sink` while holding the table lock so
+    /// concurrent workers cannot reorder updates to the same key.
+    pub fn sync_pending_to_bpf_map(&self, sink: &mut impl DnsSink) -> Result<usize, SensorError> {
+        let mut table = self
+            .table
+            .lock()
+            .map_err(|_| dns_error("dns-table", "lock poisoned"))?;
+        table.sync_pending_to_bpf_map(sink)
+    }
+
     pub fn record_response_packet(
         &self,
         pkt: &[u8],
@@ -208,20 +219,28 @@ impl DnsInterposerListener {
         now_ns: u64,
     ) -> Result<Vec<DnsAnswerRecord>, SensorError> {
         let parsed = parse_dns_response(pkt)?;
-        self.insert_parsed_answers(&parsed, cgroup_id, now_ns);
+        self.insert_and_sync(&parsed, cgroup_id, now_ns, |_| Ok(()))?;
         Ok(parsed.answers)
     }
 
-    fn insert_parsed_answers(&self, parsed: &ParsedDnsPacket, cgroup_id: u64, now_ns: u64) {
-        let Ok(mut table) = self.table.lock() else {
-            return;
-        };
+    fn insert_and_sync(
+        &self,
+        parsed: &ParsedDnsPacket,
+        cgroup_id: u64,
+        now_ns: u64,
+        sync_pending: impl FnOnce(&mut DnsCorrelationMap) -> Result<(), SensorError>,
+    ) -> Result<(), SensorError> {
+        let mut table = self
+            .table
+            .lock()
+            .map_err(|_| dns_error("dns-table", "lock poisoned"))?;
         for rec in parsed.answers_in_bailiwick() {
             let ttl_secs = rec.ttl_secs.min(self.ttl_max_secs);
             let ttl_ns = u64::from(ttl_secs).saturating_mul(1_000_000_000);
             let exp = now_ns.saturating_add(ttl_ns);
             table.insert(rec.ip, &parsed.query_name, cgroup_id, exp);
         }
+        sync_pending(&mut table)
     }
 
     fn admits(&self, peer: IpAddr) -> bool {
@@ -270,7 +289,7 @@ impl DnsInterposerListener {
             .trim()
             .trim_end_matches('.')
             .to_ascii_lowercase();
-        if !want_qname.is_empty() && got_qname != want_qname {
+        if want_qname.is_empty() || got_qname != want_qname {
             return Err(SensorError::KernelProbe {
                 path: "dns-packet".into(),
                 detail: "DNS response question name mismatch".into(),
@@ -284,6 +303,18 @@ impl DnsInterposerListener {
     /// no DNS message; `UpstreamFailed` when the upstream, which has its own timeout, did not
     /// answer a query rightly; `Err` only when this host failed.
     pub fn forward_once(&self, cgroup_id: u64, now_ns: u64) -> Result<RelayOutcome, SensorError> {
+        self.forward_once_with_sync(cgroup_id, now_ns, |_| Ok(()))
+    }
+
+    /// Relays one query and runs `sync_pending` while holding the table lock before sending the
+    /// UDP reply to the client, so `dns_map` is populated in serialized order before the client
+    /// can observe the resolved IP and call `connect()`.
+    pub fn forward_once_with_sync(
+        &self,
+        cgroup_id: u64,
+        now_ns: u64,
+        sync_pending: impl FnOnce(&mut DnsCorrelationMap) -> Result<(), SensorError>,
+    ) -> Result<RelayOutcome, SensorError> {
         let mut req = vec![0u8; self.message_max_bytes];
         let (len, peer) = match self.socket.recv_from(&mut req) {
             Ok(received) => received,
@@ -301,7 +332,7 @@ impl DnsInterposerListener {
             return Ok(RelayOutcome::Dropped);
         }
         let query_slice = req.get(..len).unwrap_or(&[]);
-        let Ok(query_meta) = parse_dns_response(query_slice) else {
+        let Ok(query_meta) = parse_dns_query(query_slice) else {
             return Ok(RelayOutcome::Dropped);
         };
         let bind_addr: SocketAddr = match self.upstream {
@@ -331,7 +362,7 @@ impl DnsInterposerListener {
                 UpstreamFailure::MismatchedAnswer,
             ));
         };
-        self.insert_parsed_answers(&parsed, cgroup_id, now_ns);
+        self.insert_and_sync(&parsed, cgroup_id, now_ns, sync_pending)?;
         self.socket
             .send_to(resp_slice, peer)
             .map_err(|err| dns_error("dns-reply", err))?;
@@ -344,6 +375,15 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use super::*;
+
+    fn sample_dns_query() -> Vec<u8> {
+        let mut pkt = vec![
+            0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        pkt.extend_from_slice(b"\x03api\x09anthropic\x03com\x00");
+        pkt.extend_from_slice(&[0x00, 0x01, 0x00, 0x01]);
+        pkt
+    }
 
     fn sample_dns_response() -> Vec<u8> {
         let mut pkt = vec![
@@ -470,7 +510,14 @@ mod tests {
                 &sample_dns_response(),
                 listener.local_addr().expect("address"),
             )
-            .expect("send");
+            .expect("send response as query");
+        assert_eq!(
+            listener.forward_once(7, 0).expect("relay"),
+            RelayOutcome::Dropped
+        );
+        client
+            .send_to(&sample_dns_query(), listener.local_addr().expect("address"))
+            .expect("send valid query");
         assert_eq!(
             listener.forward_once(7, 0).expect("relay"),
             RelayOutcome::UpstreamFailed(UpstreamFailure::NoAnswer)
@@ -498,5 +545,66 @@ mod tests {
         assert_eq!(key.cgroup_id, 7);
         assert_eq!(key.domain_hash, fnv1a_64(b"api.anthropic.com"));
         assert_eq!(value.verdict_flags, NET_POLICY_FLAG_ALLOW);
+    }
+
+    struct RecordingDnsSink(Vec<(crate::kernel_abi::DnsMapKey, crate::kernel_abi::DnsMapValue)>);
+
+    impl DnsSink for RecordingDnsSink {
+        fn record_dns(
+            &mut self,
+            key: crate::kernel_abi::DnsMapKey,
+            value: crate::kernel_abi::DnsMapValue,
+        ) -> Result<(), SensorError> {
+            self.0.push((key, value));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn forward_once_with_sync_commits_bpf_delta_before_replying_to_client() {
+        let upstream = UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0))).expect("upstream");
+        let upstream_addr = upstream.local_addr().expect("upstream addr");
+        let responder = std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            let (_, src) = upstream.recv_from(&mut buf).expect("recv query");
+            upstream
+                .send_to(&sample_dns_response(), src)
+                .expect("send response");
+        });
+
+        let listener =
+            DnsInterposerListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)), upstream_addr)
+                .expect("listener");
+        let client = UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0))).expect("client");
+        client.set_nonblocking(true).expect("nonblocking");
+        client
+            .send_to(&sample_dns_query(), listener.local_addr().expect("addr"))
+            .expect("send query");
+
+        let mut sink = RecordingDnsSink(Vec::new());
+        let outcome = listener
+            .forward_once_with_sync(7, 1_000, |table| {
+                let mut probe = [0u8; 512];
+                assert_eq!(
+                    client.recv_from(&mut probe).unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock,
+                    "client must not receive DNS reply before dns_map sync completes"
+                );
+                table.sync_pending_to_bpf_map(&mut sink)?;
+                Ok(())
+            })
+            .expect("relay with sync");
+        assert_eq!(outcome, RelayOutcome::Relayed(1));
+        assert_eq!(sink.0.len(), 1);
+        assert_eq!(sink.0[0].0.cgroup_id, 7);
+
+        client.set_nonblocking(false).expect("blocking");
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+        let mut reply = [0u8; 512];
+        let (rlen, _) = client.recv_from(&mut reply).expect("recv relayed reply");
+        assert_eq!(&reply[..rlen], sample_dns_response().as_slice());
+        responder.join().expect("upstream responder");
     }
 }

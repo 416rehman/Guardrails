@@ -93,6 +93,7 @@ pub struct EndpointLinuxSensorLimits {
     pub ring_drain_frames_max: u32,
     pub kernel_object_max_bytes: u32,
     pub kernel_btf_max_bytes: u32,
+    pub kernel_config_max_bytes: u32,
     pub fanotify_poll_ms: u32,
     pub dns_workers: u32,
     pub dns_peer_queries_per_s: u32,

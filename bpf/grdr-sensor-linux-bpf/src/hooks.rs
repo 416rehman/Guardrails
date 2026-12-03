@@ -409,6 +409,20 @@ mod tests {
         assert_eq!(inode_tamper.decision, HookDecision::TamperDeny);
         assert_eq!(inode_tamper.reason, HookAuditReason::SelfProtectControlPath);
 
+        let protected_read = policy.evaluate_file_open_with_inode(
+            Some(&managed),
+            90,
+            (8, 999_001),
+            b"/tmp/hardlink_alias",
+            false,
+            10,
+        );
+        assert_eq!(protected_read.verdict, RingEventVerdict::Denied);
+        assert_eq!(
+            protected_read.reason,
+            HookAuditReason::SelfProtectControlPath
+        );
+
         assert_eq!(
             policy
                 .evaluate_file_open(None, 90, b"/workspace/unmanaged.txt", false, 10)

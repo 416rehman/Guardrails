@@ -7,7 +7,13 @@ pub const DNS_FAMILY_V4: u8 = 4;
 pub const DNS_FAMILY_V6: u8 = 6;
 pub const NET_POLICY_FLAG_ALLOW: u8 = 1 << 0;
 pub const NET_POLICY_FLAG_PROXY_ONLY: u8 = 1 << 1;
-pub const LAYOUT_FIELD_COUNT: usize = 38;
+pub const PROTECTED_INODE_FLAG_WRITE_PROTECT: u32 = 1 << 0;
+pub const PROTECTED_INODE_FLAG_WATCH_READ: u32 = 1 << 1;
+pub const OPEN_ACCESS_MODE_MASK: u32 = 0o3;
+pub const OPEN_FLAG_RDONLY: u32 = 0o0;
+pub const OPEN_FLAG_WRONLY: u32 = 0o1;
+pub const OPEN_FLAG_RDWR: u32 = 0o2;
+pub const LAYOUT_FIELD_COUNT: usize = 37;
 pub const FNV1A_64_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 pub const FNV1A_64_PRIME: u64 = 0x0100_0000_01b3;
 
@@ -77,32 +83,31 @@ pub enum LayoutField {
     DentryName = 9,
     BinprmFile = 10,
     BinprmFilename = 11,
-    SockSocket = 12,
-    SocketFile = 13,
-    PathDentry = 14,
-    QstrName = 15,
-    CredUid = 16,
-    TaskMm = 17,
-    TaskNsproxy = 18,
-    TaskCred = 19,
-    MmArgStart = 20,
-    MmArgEnd = 21,
-    NsproxyMntNs = 22,
-    NsproxyNetNs = 23,
-    NsproxyPidNsForChildren = 24,
-    MntNamespaceNs = 25,
-    NetNs = 26,
-    PidNamespaceNs = 27,
-    UserNamespaceNs = 28,
-    NsCommonInum = 29,
-    CredUserNs = 30,
-    TaskSignal = 31,
-    SignalLive = 32,
-    SocketType = 33,
-    TaskCgroups = 34,
-    CssSetDflCgrp = 35,
-    CgroupKn = 36,
-    KernfsNodeId = 37,
+    UnixSockPath = 12,
+    PathDentry = 13,
+    QstrName = 14,
+    CredUid = 15,
+    TaskMm = 16,
+    TaskNsproxy = 17,
+    TaskCred = 18,
+    MmArgStart = 19,
+    MmArgEnd = 20,
+    NsproxyMntNs = 21,
+    NsproxyNetNs = 22,
+    NsproxyPidNsForChildren = 23,
+    MntNamespaceNs = 24,
+    NetNs = 25,
+    PidNamespaceNs = 26,
+    UserNamespaceNs = 27,
+    NsCommonInum = 28,
+    CredUserNs = 29,
+    TaskSignal = 30,
+    SignalLive = 31,
+    SocketType = 32,
+    TaskCgroups = 33,
+    CssSetDflCgrp = 34,
+    CgroupKn = 35,
+    KernfsNodeId = 36,
 }
 
 /// The struct and member names of each [`LayoutField`], in index order.
@@ -119,8 +124,7 @@ pub const LAYOUT_FIELD_SOURCES: [(&str, &str); LAYOUT_FIELD_COUNT] = [
     ("dentry", "d_name"),
     ("linux_binprm", "file"),
     ("linux_binprm", "filename"),
-    ("sock", "sk_socket"),
-    ("socket", "file"),
+    ("unix_sock", "path"),
     ("path", "dentry"),
     ("qstr", "name"),
     ("cred", "uid"),
@@ -152,7 +156,6 @@ pub const LAYOUT_FIELD_SOURCES: [(&str, &str); LAYOUT_FIELD_COUNT] = [
 pub struct KernelLayout {
     pub ready: u32,
     pub offsets: [u32; LAYOUT_FIELD_COUNT],
-    pub _pad: u32,
 }
 
 /// `state` and `isolation` stay integers because the map holds any bit pattern; read them through
@@ -262,7 +265,7 @@ pub struct HookConfigMapValue {
     pub _pad: u32,
 }
 
-const _: () = assert!(core::mem::size_of::<KernelLayout>() == 160);
+const _: () = assert!(core::mem::size_of::<KernelLayout>() == 152);
 const _: () = assert!(core::mem::size_of::<LineageSlot>() == 56);
 const _: () = assert!(core::mem::size_of::<ExpectationMapKey>() == 24);
 const _: () = assert!(core::mem::size_of::<ExpectationMapValue>() == 16);
@@ -348,16 +351,11 @@ impl KernelLayout {
         Self {
             ready: 0,
             offsets: [0; LAYOUT_FIELD_COUNT],
-            _pad: 0,
         }
     }
 
     pub const fn from_offsets(offsets: [u32; LAYOUT_FIELD_COUNT]) -> Self {
-        Self {
-            ready: 1,
-            offsets,
-            _pad: 0,
-        }
+        Self { ready: 1, offsets }
     }
 
     pub const fn is_ready(&self) -> bool {
@@ -384,10 +382,11 @@ impl DnsMapKey {
     }
 
     pub const fn from_v6(cgroup_id: u64, addr: [u8; 16]) -> Self {
+        let (family, ip) = canonicalize_v6_ip(addr);
         Self {
             cgroup_id,
-            ip: addr,
-            family: DNS_FAMILY_V6,
+            ip,
+            family,
             _pad: [0; 7],
         }
     }
@@ -395,6 +394,11 @@ impl DnsMapKey {
 
 impl NetScopePolicyKey {
     pub const fn new(cgroup_id: u64, family: u8, proto: u8, port_be: u16, ip: [u8; 16]) -> Self {
+        let (family, ip) = if family == DNS_FAMILY_V6 {
+            canonicalize_v6_ip(ip)
+        } else {
+            (family, ip)
+        };
         Self {
             cgroup_id,
             family,
@@ -414,6 +418,20 @@ impl ExpectationMapKey {
             kind: kind as u16,
             _pad: [0; 6],
         }
+    }
+}
+
+pub const fn is_ipv4_mapped_v6(ip: [u8; 16]) -> bool {
+    matches!(ip, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, _, _, _, _])
+}
+
+/// Canonicalizes an IPv6 address into `(family, ip)` so dual-stack IPv4-mapped addresses
+/// (`::ffff:a.b.c.d`) hit the same `DNS_FAMILY_V4` rules as IPv4 sockets.
+pub const fn canonicalize_v6_ip(ip: [u8; 16]) -> (u8, [u8; 16]) {
+    if is_ipv4_mapped_v6(ip) {
+        (DNS_FAMILY_V4, ip)
+    } else {
+        (DNS_FAMILY_V6, ip)
     }
 }
 
@@ -496,5 +514,18 @@ mod tests {
         let key = DnsMapKey::from_v4(5, [10, 0, 0, 7]);
         assert_eq!(key.ip[10..], [0xff, 0xff, 10, 0, 0, 7]);
         assert_eq!(key.family, DNS_FAMILY_V4);
+        let mapped = DnsMapKey::from_v6(5, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 10, 0, 0, 7]);
+        assert_eq!(mapped, key);
+        let v6 = DnsMapKey::from_v6(
+            5,
+            [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+        );
+        assert_eq!(v6.family, DNS_FAMILY_V6);
+        let scope_mapped = NetScopePolicyKey::new(5, DNS_FAMILY_V6, 6, 80u16.to_be(), mapped.ip);
+        assert_eq!(scope_mapped.family, DNS_FAMILY_V4);
+        assert_eq!(
+            LAYOUT_FIELD_SOURCES[LayoutField::UnixSockPath as usize],
+            ("unix_sock", "path")
+        );
     }
 }

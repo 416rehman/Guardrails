@@ -26,6 +26,10 @@ pub(crate) enum SensorReasonCode {
     #[cfg(target_os = "linux")]
     KernelProgramsSkipped,
     #[cfg(target_os = "linux")]
+    BpfLsmInactive,
+    #[cfg(target_os = "linux")]
+    RingBufferDrops,
+    #[cfg(target_os = "linux")]
     SelfProtectionUnavailable,
     #[cfg(target_os = "linux")]
     FanotifyFailed,
@@ -35,6 +39,8 @@ pub(crate) enum SensorReasonCode {
     DnsFrontFailed,
     #[cfg(target_os = "linux")]
     CriListingFailed,
+    #[cfg(target_os = "linux")]
+    SessionCgroupMarkFailed,
     #[cfg(target_os = "macos")]
     EndpointSecurityNotAttached,
     #[cfg(target_os = "windows")]
@@ -83,6 +89,10 @@ impl SensorReasonCode {
             #[cfg(target_os = "linux")]
             Self::KernelProgramsSkipped => "kernel_programs_skipped",
             #[cfg(target_os = "linux")]
+            Self::BpfLsmInactive => "bpf_lsm_inactive",
+            #[cfg(target_os = "linux")]
+            Self::RingBufferDrops => "ring_buffer_drops",
+            #[cfg(target_os = "linux")]
             Self::SelfProtectionUnavailable => "self_protection_unavailable",
             #[cfg(target_os = "linux")]
             Self::FanotifyFailed => "fanotify_failed",
@@ -92,6 +102,8 @@ impl SensorReasonCode {
             Self::DnsFrontFailed => "dns_front_failed",
             #[cfg(target_os = "linux")]
             Self::CriListingFailed => "cri_listing_failed",
+            #[cfg(target_os = "linux")]
+            Self::SessionCgroupMarkFailed => "session_cgroup_mark_failed",
             #[cfg(target_os = "macos")]
             Self::EndpointSecurityNotAttached => "endpoint_security_not_attached",
             #[cfg(target_os = "windows")]

@@ -31,6 +31,8 @@ concurrency:
 env:
   # bpf-linker 0.13 links the aya-ebpf 0.3 programs; both versions are pinned by the object crate.
   BPF_LINKER_VERSION: "0.13.0"
+  # Pinned dated nightly for reproducible builds and bpf-linker 0.13 LLVM ABI compatibility.
+  RUST_NIGHTLY_TOOLCHAIN: "nightly-2026-11-22"
   OBJECT_NAME: grdr-sensor-linux-kernel
 
 jobs:
@@ -66,14 +68,14 @@ jobs:
       - name: Install the nightly toolchain and bpf-linker
         shell: bash
         run: |
-          rustup toolchain install nightly --profile minimal --component rust-src
+          rustup toolchain install "$RUST_NIGHTLY_TOOLCHAIN" --profile minimal --component rust-src
           cargo install bpf-linker --version "$BPF_LINKER_VERSION" --locked
       - name: Build the kernel object
         shell: bash
         env:
           RUSTFLAGS: "-C target-cpu=v3 -C link-arg=--btf"
         run: >-
-          cargo +nightly build --release --locked
+          cargo +"$RUST_NIGHTLY_TOOLCHAIN" build --release --locked
           --manifest-path bpf/grdr-sensor-linux-bpf/Cargo.toml
           --features kernel-programs --bin "$OBJECT_NAME"
           --target bpfel-unknown-none -Z build-std=core

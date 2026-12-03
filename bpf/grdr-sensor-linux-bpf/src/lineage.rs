@@ -272,6 +272,11 @@ pub fn derive_child(
     }
 }
 
+pub const fn detect_cgroup_escape(parent: &ProcLineageEntry, current_cgroup_id: u64) -> bool {
+    matches!(parent.state, LineageState::ContainedSandbox)
+        && left_recorded_cgroup(parent.cgroup_id, current_cgroup_id)
+}
+
 pub const fn detect_namespace_escape(
     parent: &ProcLineageEntry,
     child_cgroup_id: u64,
@@ -280,7 +285,7 @@ pub const fn detect_namespace_escape(
     if !matches!(parent.state, LineageState::ContainedSandbox) {
         return false;
     }
-    left_recorded_cgroup(parent.cgroup_id, child_cgroup_id)
+    detect_cgroup_escape(parent, child_cgroup_id)
         || left_recorded_ns(parent.ns.mnt_ns_inum, child_ns.mnt_ns_inum)
         || left_recorded_ns(parent.ns.pid_ns_inum, child_ns.pid_ns_inum)
         || left_recorded_ns(parent.ns.net_ns_inum, child_ns.net_ns_inum)
@@ -472,5 +477,19 @@ mod tests {
             after_second_exec,
             Some(e) if e.state == LineageState::EscapedSuspect
         ));
+    }
+
+    #[test]
+    fn cgroup_escape_triggers_only_when_contained_sandbox_leaves_recorded_cgroup() {
+        let mut entry = sandbox_entry(0);
+        assert!(!detect_cgroup_escape(&entry, 900));
+        assert!(detect_cgroup_escape(&entry, 901));
+
+        entry.cgroup_id = 0;
+        assert!(!detect_cgroup_escape(&entry, 901));
+
+        entry.cgroup_id = 900;
+        entry.state = LineageState::TrackedAgent;
+        assert!(!detect_cgroup_escape(&entry, 901));
     }
 }

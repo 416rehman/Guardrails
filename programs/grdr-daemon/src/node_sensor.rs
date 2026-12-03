@@ -20,7 +20,7 @@ use grdr_sensor_linux::catalogue::HarnessCatalogue;
 use grdr_sensor_linux::cgroup_lookup::cgroup_id_of_container;
 use grdr_sensor_linux::cri::CriLimits;
 use grdr_sensor_linux::cri_client::CriClient;
-use grdr_sensor_linux::kernel_abi::NetScopePolicyValue;
+use grdr_sensor_linux::kernel_abi::{NetScopePolicyValue, RING_CHANNEL_COUNT};
 use grdr_sensor_linux::kernel_maps::{KernelRings, PolicyMaps};
 use grdr_sensor_linux::kernel_object::{KernelObject, KernelObjectConfig};
 use grdr_sensor_linux::kernel_trust::ObjectTrust;
@@ -32,6 +32,10 @@ use crate::catalogue_guard::build_linux_harness_catalogue;
 use crate::node_fronts::{
     FanotifyFrontSettings, FrontThread, SessionLookup, start_dns_front, start_fanotify_front,
 };
+use crate::node_sensor_sync::{
+    bpf_lsm_active, check_ring_drop_delta, kernel_coverage, protected_tgid,
+    reconcile_session_cgroups, sync_watched_agent_stores, unexpected_skipped_programs,
+};
 use crate::node_settings::{KERNEL_OBJECT_KEY_ID, NodeSensorSettings};
 use crate::sensor_health::{SensorCoverage, SensorReason, SensorReasonCode, SensorReport};
 use crate::sensor_loop::OsSensorSetup;
@@ -40,11 +44,13 @@ use crate::state::DaemonState;
 const PIN_ROOT: &str = "/sys/fs/bpf/grdr";
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 const EBPF_SOURCE: &str = "linux-ebpf";
+const RING_DROPS_SOURCE: &str = "linux-ebpf-rings";
 const PROCFS_SOURCE: &str = "linux-procfs";
 const SELF_PROTECTION_SOURCE: &str = "linux-self-protection";
 const FANOTIFY_SOURCE: &str = "linux-fanotify";
 const DNS_SOURCE: &str = "linux-dns";
 const CRI_SOURCE: &str = "linux-cri";
+const STORE_SYNC_INTERVAL: Duration = Duration::from_secs(30);
 
 /// What `PlatformSensor` polls on Linux.
 pub(crate) enum LinuxOsSensor {
@@ -73,14 +79,19 @@ struct KernelIdentity<'a> {
 pub(crate) struct KernelNode {
     sensor: LinuxSensor<KernelRings>,
     maps: Arc<Mutex<PolicyMaps>>,
+    state: DaemonState,
     cri: Option<CriClient>,
     cri_every: Duration,
     next_cri: Instant,
     cri_fault: Option<SensorReason>,
+    next_store_sync: Instant,
+    watched_store_inodes: BTreeSet<(u64, u64)>,
     marked_cgroups: BTreeSet<u64>,
     drain_max: usize,
+    last_ring_drops: [u64; RING_CHANNEL_COUNT],
+    ring_drop_fault: Option<SensorReason>,
     _fronts: Vec<FrontThread>,
-    _object: KernelObject,
+    object: KernelObject,
 }
 
 /// Builds the Linux sensor and its startup coverage. A kernel object that is configured but
@@ -116,17 +127,6 @@ pub(crate) fn linux_setup(
                 polled_source: PROCFS_SOURCE,
             }
         }
-    }
-}
-
-fn kernel_coverage(skipped: &[String]) -> SensorCoverage {
-    if skipped.is_empty() {
-        SensorCoverage::Full
-    } else {
-        SensorCoverage::Reduced(SensorReason::with_detail(
-            SensorReasonCode::KernelProgramsSkipped,
-            &skipped.join(", "),
-        ))
     }
 }
 
@@ -243,11 +243,22 @@ impl LinuxOsSensor {
     pub(crate) fn runtime_reports(&self) -> Vec<SensorReport> {
         match self {
             Self::Proc(_) => Vec::new(),
-            Self::Kernel(node) => node
-                .cri_fault
-                .iter()
-                .map(|fault| SensorReport::new(CRI_SOURCE, SensorCoverage::Reduced(fault.clone())))
-                .collect(),
+            Self::Kernel(node) => {
+                let mut reports = Vec::new();
+                if let Some(fault) = &node.cri_fault {
+                    reports.push(SensorReport::new(
+                        CRI_SOURCE,
+                        SensorCoverage::Reduced(fault.clone()),
+                    ));
+                }
+                if let Some(fault) = &node.ring_drop_fault {
+                    reports.push(SensorReport::new(
+                        RING_DROPS_SOURCE,
+                        SensorCoverage::Reduced(fault.clone()),
+                    ));
+                }
+                reports
+            }
         }
     }
 }
@@ -293,10 +304,7 @@ impl KernelNode {
         let attached = object
             .attach_all(Some(Path::new(CGROUP_ROOT)))
             .map_err(|err| err.to_string())?;
-        let skipped: Vec<String> = attached
-            .skipped()
-            .map(|(program, reason)| format!("{program}: {reason:?}"))
-            .collect();
+        let skipped = unexpected_skipped_programs(&attached);
         let (maps, rings) = match take_maps_and_rings(&mut object) {
             Ok(taken) => taken,
             Err(detail) => {
@@ -307,7 +315,10 @@ impl KernelNode {
             }
         };
         let initial_pid_namespace = protected_tgid != 0;
-        let mut reports = vec![SensorReport::new(EBPF_SOURCE, kernel_coverage(&skipped))];
+        let mut reports = vec![SensorReport::new(
+            EBPF_SOURCE,
+            kernel_coverage(&skipped, bpf_lsm_active()),
+        )];
         if !initial_pid_namespace {
             reports.push(SensorReport::new(
                 SELF_PROTECTION_SOURCE,
@@ -350,15 +361,24 @@ impl KernelNode {
             fronts.extend(front);
             reports.push(report);
         }
+        let mut sensor = LinuxSensor::new(
+            rings,
+            identity.catalogue,
+            None,
+            identity.device_id,
+            identity.device_name,
+        )
+        .with_proc_root(PathBuf::from("/proc"));
+        let mut watched_store_inodes = BTreeSet::new();
+        sync_watched_agent_stores(&maps, &mut sensor, &mut watched_store_inodes);
+        let last_ring_drops = object.ring_drop_counts().unwrap_or([0; RING_CHANNEL_COUNT]);
+        let next_store_sync = Instant::now()
+            .checked_add(STORE_SYNC_INTERVAL)
+            .unwrap_or_else(Instant::now);
         let node = Self {
-            sensor: LinuxSensor::new(
-                rings,
-                identity.catalogue,
-                None,
-                identity.device_id,
-                identity.device_name,
-            ),
+            sensor,
             maps,
+            state: state.clone(),
             cri: settings.cri_socket.clone().map(|path| {
                 CriClient::new(
                     path,
@@ -372,10 +392,14 @@ impl KernelNode {
             cri_every: Duration::from_secs(u64::from(sensor_limit(|l| l.cri_poll_interval_s))),
             next_cri: Instant::now(),
             cri_fault: None,
+            next_store_sync,
+            watched_store_inodes,
             marked_cgroups: BTreeSet::new(),
             drain_max: sensor_limit_usize(|l| l.ring_drain_frames_max as usize),
+            last_ring_drops,
+            ring_drop_fault: None,
             _fronts: fronts,
-            _object: object,
+            object,
         };
         Ok((node, reports))
     }
@@ -387,21 +411,58 @@ impl KernelNode {
             return Ok(Vec::new());
         }
         self.mark_agent_workloads();
+        self.refresh_watched_stores();
         let mut attempts = Vec::new();
+        let mut poll_err = None;
         while attempts.len() < self.drain_max {
-            match self.sensor.poll_events(max_events) {
+            let batch_size = max_events.min(self.drain_max.saturating_sub(attempts.len()));
+            match self.sensor.poll_events(batch_size) {
                 Ok(round) => {
-                    let drained = round.len() < max_events;
+                    let drained = round.len() < batch_size;
                     attempts.extend(round);
                     if drained {
                         break;
                     }
                 }
-                Err(err) if attempts.is_empty() => return Err(err),
+                Err(err) if attempts.is_empty() => {
+                    poll_err = Some(err);
+                    break;
+                }
                 Err(_) => break,
             }
         }
+        let findings = self.sensor.drain_findings();
+        self.state.record_sensor_findings(&findings);
+        self.sample_ring_drops();
+        if let Some(err) = poll_err {
+            return Err(err);
+        }
         Ok(attempts)
+    }
+
+    fn refresh_watched_stores(&mut self) {
+        if Instant::now() < self.next_store_sync {
+            return;
+        }
+        self.next_store_sync = Instant::now()
+            .checked_add(STORE_SYNC_INTERVAL)
+            .unwrap_or_else(Instant::now);
+        sync_watched_agent_stores(&self.maps, &mut self.sensor, &mut self.watched_store_inodes);
+    }
+
+    fn sample_ring_drops(&mut self) {
+        match self.object.ring_drop_counts() {
+            Ok(counts) => {
+                self.ring_drop_fault = check_ring_drop_delta(&mut self.last_ring_drops, counts);
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "reading eBPF ring drop counters failed");
+                self.ring_drop_fault = Some(SensorReason::with_detail(
+                    SensorReasonCode::RingBufferDrops,
+                    &format!("ring_drops unreadable: {err}"),
+                ));
+            }
+        }
     }
 
     fn mark_agent_workloads(&mut self) {
@@ -422,33 +483,34 @@ impl KernelNode {
             }
         };
         let scan_max = sensor_limit_usize(|l| l.cgroup_scan_entries_max as usize);
-        let Ok(mut maps) = self.maps.lock() else {
-            return;
-        };
+        let mut live_cgroups = BTreeSet::new();
         for identity in identities
             .iter()
             .filter(|identity| !identity.agent_session_id.is_empty())
         {
-            let Ok(Some(cgroup_id)) =
+            if let Ok(Some(cgroup_id)) =
                 cgroup_id_of_container(Path::new(CGROUP_ROOT), &identity.container_id, scan_max)
-            else {
-                continue;
-            };
-            if !self.marked_cgroups.insert(cgroup_id) {
-                continue;
-            }
-            let marker = NetScopePolicyValue {
-                verdict_flags: 0,
-                audit_only: 1,
-                _pad: [0; 2],
-                reserved: 0,
-                expires_ns: 0,
-            };
-            if let Err(err) = maps.mark_session_cgroup(cgroup_id, marker) {
-                tracing::warn!(error = %err, "marking the session cgroup failed");
-                self.marked_cgroups.remove(&cgroup_id);
+            {
+                live_cgroups.insert(cgroup_id);
             }
         }
+        let Ok(mut maps) = self.maps.lock() else {
+            return;
+        };
+        let marker = NetScopePolicyValue {
+            verdict_flags: 0,
+            audit_only: 1,
+            _pad: [0; 2],
+            reserved: 0,
+            expires_ns: 0,
+        };
+        self.cri_fault = reconcile_session_cgroups(
+            &mut self.marked_cgroups,
+            &live_cgroups,
+            &mut *maps,
+            PolicyMaps::unmark_session_cgroup,
+            |maps, cgroup_id| maps.mark_session_cgroup(cgroup_id, marker),
+        );
     }
 }
 
@@ -469,31 +531,15 @@ fn take_maps_and_rings(
     Ok((Arc::new(Mutex::new(maps)), rings))
 }
 
-/// The tgid the kernel programs protect: this daemon, when it can see the initial PID namespace.
-/// Zero means it cannot, so neither self-protection nor pid lookups work.
-fn protected_tgid() -> u32 {
-    let in_initial_namespace = std::fs::read_to_string("/proc/self/status").is_ok_and(|status| {
-        status
-            .lines()
-            .find_map(|line| line.strip_prefix("NSpid:"))
-            .is_some_and(|ids| ids.split_whitespace().count() == 1)
-    });
-    if in_initial_namespace {
-        std::process::id()
-    } else {
-        0
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn skipped_programs_reduce_the_coverage_and_name_themselves() {
-        assert_eq!(kernel_coverage(&[]), SensorCoverage::Full);
+        assert_eq!(kernel_coverage(&[], true), SensorCoverage::Full);
         let SensorCoverage::Reduced(reason) =
-            kernel_coverage(&["lsm_file_open: HookAbsentFromKernel".to_string()])
+            kernel_coverage(&["lsm_file_open: HookAbsentFromKernel".to_string()], true)
         else {
             panic!("a skipped program must reduce coverage");
         };

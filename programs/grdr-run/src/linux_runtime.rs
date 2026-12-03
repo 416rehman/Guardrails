@@ -25,10 +25,7 @@ pub fn compute_linux_assurance_level(
     }
     let has_full_network_fence = !plan.unshare_network_except_proxy || plan.bwrap_path.is_some();
     if strategy == ContainmentStrategy::WrapAgent
-        && matches!(
-            plan.host_tier,
-            HostTier::T1FullEnforce | HostTier::T2MixedEnforce
-        )
+        && matches!(plan.host_tier, HostTier::T1FullEnforce)
         && has_full_network_fence
     {
         return AssuranceLevel::Al3Contained;
@@ -239,4 +236,54 @@ fn read_bounded_port_file(path: &Path) -> Result<Option<u16>, RunError> {
         )));
     }
     Ok(Some(parsed))
+}
+
+#[cfg(test)]
+mod tests {
+    use grdr_sensor_linux::slot_broker::SlotRung;
+
+    use super::*;
+
+    fn sample_plan(host_tier: HostTier) -> LinuxContainmentPlan {
+        LinuxContainmentPlan {
+            strategy: ContainmentStrategy::WrapAgent,
+            landlock_rw_paths: vec!["/work".into()],
+            landlock_deny_paths: Vec::new(),
+            seccomp_denied_syscalls: vec!["ptrace"],
+            cgroup_memory_bytes: 0,
+            cgroup_pids_max: 0,
+            unshare_network_except_proxy: true,
+            host_tier,
+            primary_rung: SlotRung::BpfLsmEnforce,
+            landlock_abi: Some(5),
+            enforcement_possible: true,
+            allowed_proxy_port: Some(18080),
+            bwrap_path: Some("/usr/bin/bwrap".into()),
+        }
+    }
+
+    #[test]
+    fn only_t1_full_enforce_elevates_linux_assurance_to_al3() {
+        assert_eq!(
+            compute_linux_assurance_level(
+                ContainmentStrategy::WrapAgent,
+                &sample_plan(HostTier::T1FullEnforce)
+            ),
+            AssuranceLevel::Al3Contained
+        );
+        assert_eq!(
+            compute_linux_assurance_level(
+                ContainmentStrategy::WrapAgent,
+                &sample_plan(HostTier::T2MixedEnforce)
+            ),
+            AssuranceLevel::Al2Guided
+        );
+        assert_eq!(
+            compute_linux_assurance_level(
+                ContainmentStrategy::WrapAgent,
+                &sample_plan(HostTier::T3DegradedObserve)
+            ),
+            AssuranceLevel::Al2Guided
+        );
+    }
 }

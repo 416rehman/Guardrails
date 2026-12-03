@@ -13,7 +13,7 @@ use grdr_sensor_linux_bpf::{
 
 use crate::emit::{self, IpcEvent};
 use crate::kmem::layout;
-use crate::policy::{MapPolicy, Subject, current_lineage, is_reportable};
+use crate::policy::{MapPolicy, Subject, current_lineage, is_reportable, session_overflowed};
 
 #[lsm(hook = "ptrace_access_check")]
 #[inline(always)]
@@ -72,6 +72,7 @@ pub fn lsm_task_kill(ctx: LsmContext) -> i32 {
         target,
         protected,
         false,
+        session_overflowed(subject.cgroup_id),
     );
     finish(
         &subject,

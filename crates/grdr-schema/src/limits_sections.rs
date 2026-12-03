@@ -123,6 +123,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "ring_drain_frames_max",
             "kernel_object_max_bytes",
             "kernel_btf_max_bytes",
+            "kernel_config_max_bytes",
             "fanotify_poll_ms",
             "dns_workers",
             "dns_peer_queries_per_s",

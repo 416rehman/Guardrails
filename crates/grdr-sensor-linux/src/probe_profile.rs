@@ -221,6 +221,18 @@ pub struct HostProfile {
     pub extended: ExtendedProbeSignals,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostTierInputs {
+    pub bpf_lsm: BpfLsmSupport,
+    pub bpf_lsm_load_probe: ProbeAttempt,
+    pub lockdown: LockdownState,
+    pub btf: BtfSupport,
+    pub landlock: LandlockSupport,
+    pub fanotify: FanotifySupport,
+    pub cgroup: CgroupMode,
+    pub runtime: RuntimeEnvironment,
+}
+
 pub trait SysProbeReader {
     fn read_text(&self, path: &str) -> Option<String>;
     fn read_bytes(&self, _path: &str, _max_bytes: usize) -> Option<Vec<u8>> {
@@ -281,44 +293,35 @@ impl Default for ExtendedProbeSignals {
     }
 }
 
-pub fn classify_host_tier(
-    bpf_lsm: BpfLsmSupport,
-    lockdown: LockdownState,
-    btf: BtfSupport,
-    landlock: LandlockSupport,
-    fanotify: FanotifySupport,
-    cgroup: CgroupMode,
-    runtime: RuntimeEnvironment,
-) -> HostTier {
+pub fn classify_host_tier(inputs: HostTierInputs) -> HostTier {
     if matches!(
-        runtime,
+        inputs.runtime,
         RuntimeEnvironment::GVisor | RuntimeEnvironment::Kata
     ) {
         return HostTier::T4Sidecar;
     }
-    let has_btf = matches!(btf, BtfSupport::Present { .. });
-    let has_landlock = matches!(landlock, LandlockSupport::Supported { .. });
-    let has_cgroup_v2 = matches!(cgroup, CgroupMode::UnifiedV2 | CgroupMode::Hybrid);
+    let has_btf = matches!(inputs.btf, BtfSupport::Present { .. });
+    let has_landlock = matches!(inputs.landlock, LandlockSupport::Supported { .. });
+    let has_cgroup_v2 = matches!(inputs.cgroup, CgroupMode::UnifiedV2 | CgroupMode::Hybrid);
+    let has_fanotify_perm = matches!(
+        inputs.fanotify,
+        FanotifySupport::PreContent | FanotifySupport::ContentPerm
+    );
 
-    if matches!(lockdown, LockdownState::Confidentiality) {
-        if has_landlock {
+    if matches!(inputs.lockdown, LockdownState::Confidentiality) {
+        if has_landlock || has_fanotify_perm {
             return HostTier::T3DegradedObserve;
         }
         return HostTier::T5RestrictedHost;
     }
-    if matches!(bpf_lsm, BpfLsmSupport::Active) && has_btf && has_cgroup_v2 {
+    if matches!(inputs.bpf_lsm, BpfLsmSupport::Active)
+        && matches!(inputs.bpf_lsm_load_probe, ProbeAttempt::Executed)
+        && has_btf
+        && has_cgroup_v2
+    {
         return HostTier::T1FullEnforce;
     }
-    if has_btf
-        && (has_landlock
-            || matches!(
-                fanotify,
-                FanotifySupport::PreContent | FanotifySupport::ContentPerm
-            ))
-    {
-        return HostTier::T2MixedEnforce;
-    }
-    if has_btf || has_landlock {
+    if has_btf || has_landlock || has_fanotify_perm {
         return HostTier::T3DegradedObserve;
     }
     HostTier::T5RestrictedHost

@@ -380,9 +380,16 @@ impl SeccheckSocketServer {
 
     #[cfg(unix)]
     pub fn accept_batch(&self, max_events: usize) -> Result<Vec<ActionAttempt>, SensorError> {
+        if max_events == 0 {
+            return Ok(Vec::new());
+        }
         let mut out = Vec::new();
         let timeout = seccheck_read_timeout();
-        while out.len() < max_events {
+        let max_attempts = max_events.max(1);
+        for _ in 0..max_attempts {
+            if out.len() >= max_events {
+                break;
+            }
             let (stream, _) = match self.listener.accept() {
                 Ok(pair) => pair,
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -543,5 +550,31 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn accept_batch_caps_total_connection_attempts_for_empty_peers() {
+        use std::os::unix::net::UnixStream;
+
+        let dir = std::env::temp_dir().join(format!("grdr-seccheck-bound-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sock = dir.join("seccheck.sock");
+        let receiver = SeccheckSocketServer::bind(&sock, SeccheckLimits::from_embedded_limits())
+            .expect("bind");
+
+        for _ in 0..8 {
+            let stream = UnixStream::connect(&sock).expect("connect empty peer");
+            drop(stream);
+        }
+
+        let first = receiver.accept_batch(3).expect("bounded first batch");
+        assert!(first.is_empty());
+        assert!(
+            receiver.listener.accept().is_ok(),
+            "connections beyond max_attempts must remain queued rather than spinning accept_batch"
+        );
+        assert!(receiver.accept_batch(0).expect("zero cap").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

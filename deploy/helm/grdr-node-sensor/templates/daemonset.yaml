@@ -48,6 +48,10 @@ spec:
           args:
             - "--profile"
             - "protected"
+            {{- range .Values.server.pinnedKeys }}
+            - "--pinned-key"
+            - {{ . | quote }}
+            {{- end }}
             {{- if .Values.daemonset.kernelObject.path }}
             - "--pinned-key"
             - {{ printf "kernel-object:grdr-kernel-object-manifest=%s" (required "daemonset.kernelObject.manifestPublicKey is required with a kernel object" .Values.daemonset.kernelObject.manifestPublicKey) | quote }}
@@ -63,6 +67,9 @@ spec:
                 - BPF
                 - PERFMON
                 - SYS_RESOURCE
+                {{- if .Values.daemonset.kernelObject.path }}
+                - NET_ADMIN
+                {{- end }}
                 {{- if .Values.daemonset.allowPtrace }}
                 - SYS_PTRACE
                 {{- end }}
@@ -133,14 +140,14 @@ spec:
             - name: sys-kernel-security
               mountPath: /sys/kernel/security
               readOnly: true
-            {{- if .Values.daemonset.pinBpfMaps }}
-            - name: sys-fs-bpf
-              mountPath: /sys/fs/bpf/grdr
-            {{- else }}
+            - name: sys-fs-cgroup
+              mountPath: /sys/fs/cgroup
+              readOnly: true
             - name: sys-fs-bpf
               mountPath: /sys/fs/bpf
+              {{- if not .Values.daemonset.pinBpfMaps }}
               readOnly: true
-            {{- end }}
+              {{- end }}
             {{- end }}
             {{- if .Values.daemonset.hostPID }}
             - name: host-proc
@@ -149,7 +156,7 @@ spec:
             {{- end }}
             {{- if .Values.daemonset.mountCriSocket }}
             - name: cri-socket
-              mountPath: /run/containerd/containerd.sock
+              mountPath: {{ .Values.daemonset.criSocketPath | quote }}
               readOnly: true
             {{- end }}
             - name: state
@@ -174,17 +181,14 @@ spec:
           hostPath:
             path: /sys/kernel/security
             type: Directory
-        {{- if .Values.daemonset.pinBpfMaps }}
-        - name: sys-fs-bpf
+        - name: sys-fs-cgroup
           hostPath:
-            path: /sys/fs/bpf/grdr
-            type: DirectoryOrCreate
-        {{- else }}
+            path: /sys/fs/cgroup
+            type: Directory
         - name: sys-fs-bpf
           hostPath:
             path: /sys/fs/bpf
             type: Directory
-        {{- end }}
         {{- end }}
         {{- if .Values.daemonset.hostPID }}
         - name: host-proc
@@ -195,7 +199,7 @@ spec:
         {{- if .Values.daemonset.mountCriSocket }}
         - name: cri-socket
           hostPath:
-            path: {{ .Values.daemonset.criSocketPath }}
+            path: {{ .Values.daemonset.criSocketPath | quote }}
             type: Socket
         {{- end }}
         - name: state

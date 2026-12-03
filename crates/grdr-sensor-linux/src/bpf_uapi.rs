@@ -10,6 +10,8 @@ use core::mem::offset_of;
 
 pub const BPF_PROG_LOAD: i64 = 5;
 pub const BPF_PROG_GET_NEXT_ID: i64 = 11;
+#[cfg(target_os = "linux")]
+pub(crate) const BPF_RAW_TRACEPOINT_OPEN: i64 = 17;
 pub const BPF_TOKEN_CREATE: i64 = 36;
 
 pub const BPF_PROG_TYPE_KPROBE: u32 = 2;
@@ -23,7 +25,17 @@ pub const BPF_LSM_MAC: u32 = 27;
 pub const BPF_FS_MAGIC: i64 = 0xCAFE_4A11;
 
 const BPF_MOV64_IMM: u8 = 0xb7;
+#[cfg(target_os = "linux")]
+const BPF_LOAD_MEM_DW: u8 = 0x79;
 const BPF_EXIT: u8 = 0x95;
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+pub(crate) struct BpfRawTracepointAttr {
+    pub name: u64,
+    pub prog_fd: u32,
+    pub pad: u32,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
@@ -104,5 +116,19 @@ impl BpfRawInsn {
 
     pub const fn noop_exit(ret_val: i32) -> [Self; 2] {
         [Self::new(BPF_MOV64_IMM, ret_val), Self::new(BPF_EXIT, 0)]
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) const fn bprm_verdict_passthrough() -> [Self; 2] {
+        // The bprm pointer occupies the first slot and the previous verdict occupies the second.
+        [
+            Self {
+                code: BPF_LOAD_MEM_DW,
+                dst_src: 0x10,
+                off: 8,
+                imm: 0,
+            },
+            Self::new(BPF_EXIT, 0),
+        ]
     }
 }

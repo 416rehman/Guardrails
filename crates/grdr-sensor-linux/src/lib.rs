@@ -4,11 +4,13 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 pub mod a3_store_watch;
+mod a3_store_watchlist;
 pub mod bpf_uapi;
 pub mod bpffs;
 pub mod catalogue;
 pub mod cgroup_dns;
 pub mod cgroup_dns_map;
+pub mod cgroup_dns_wire;
 pub mod cgroup_lookup;
 pub mod cri;
 pub mod cri_client;
@@ -298,6 +300,26 @@ impl<S: LinuxEventSource> LinuxSensor<S> {
         self.decoder.stats()
     }
 
+    pub fn register_watched_store_inode(&mut self, dev: u64, ino: u64, path: String) {
+        self.a3_tracker.register_watched_inode(dev, ino, path);
+    }
+
+    pub fn sync_watched_store_inodes(
+        &mut self,
+        entries: impl IntoIterator<Item = (u64, u64, String)>,
+    ) {
+        self.a3_tracker.sync_watched_inodes(entries);
+    }
+
+    pub fn with_proc_root(mut self, proc_root: PathBuf) -> Self {
+        self.a3_tracker = self.a3_tracker.with_proc_root(proc_root);
+        self
+    }
+
+    pub fn prune_dead_agent_pids(&mut self) {
+        self.a3_tracker.prune_dead_agent_pids(&self.catalogue);
+    }
+
     pub fn drain_findings(&mut self) -> Vec<Finding> {
         self.a3_tracker.take_findings()
     }
@@ -377,7 +399,7 @@ pub fn parse_proc_status(raw: &str) -> (String, u32, u32) {
     (comm, ppid, uid)
 }
 
-fn read_pid_snapshot(
+pub(crate) fn read_pid_snapshot(
     proc_root: &Path,
     pid: u32,
     max_proc_bytes: u64,

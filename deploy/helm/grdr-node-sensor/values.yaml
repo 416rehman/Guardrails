@@ -26,6 +26,9 @@ server:
   caConfigMap: ""
   enrollExistingSecret: ""
   sslInsecureSkipVerify: false
+  # Operator-pinned keys passed as `--pinned-key <purpose>[,<purpose>]:<key_id>=<base64>`.
+  # Enrolled nodes loading a kernel object must include their fleet `checkin-reply` key here.
+  pinnedKeys: []
 
 daemonset:
   enabled: true

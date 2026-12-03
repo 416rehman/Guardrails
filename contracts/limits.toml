@@ -294,6 +294,7 @@ cgroup_scan_entries_max = 65536
 ring_drain_frames_max = 4096
 kernel_object_max_bytes = 33554432
 kernel_btf_max_bytes = 268435456
+kernel_config_max_bytes = 4194304
 fanotify_poll_ms = 100
 dns_workers = 4
 dns_peer_queries_per_s = 100

@@ -29,6 +29,10 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use grdr_crypto::SigningKeypair;
+    use grdr_model::ActionClass;
+    use grdr_ports::SensorPort;
+    use grdr_sensor_linux::LinuxSensor;
+    use grdr_sensor_linux::catalogue::HarnessCatalogue;
     use grdr_sensor_linux::cgroup_dns::{update_cgroup_domain_policy, update_cgroup_net_policy};
     use grdr_sensor_linux::cgroup_dns_map::DnsSink;
     use grdr_sensor_linux::ebpf_decoder::LinuxEventSource;
@@ -36,8 +40,9 @@ mod tests {
     use grdr_sensor_linux::fanotify_broker::{FanotifyBrokerConfig, FanotifyFailMode};
     use grdr_sensor_linux::fanotify_sys::FanotifyBroker;
     use grdr_sensor_linux::kernel_abi::{
-        BpfProgramFamily, DnsMapKey, DnsMapValue, EnforcementMode, LineageSlot,
-        NET_POLICY_FLAG_PROXY_ONLY, NetScopePolicyValue, RingEventKind, RingEventVerdict, fnv1a_64,
+        BROKER_KIND_DOCKER, BROKER_KIND_UNIX, BpfProgramFamily, DnsMapKey, DnsMapValue,
+        EnforcementMode, LineageSlot, NET_POLICY_FLAG_PROXY_ONLY, NetScopePolicyValue,
+        ProtectedInodeKey, RingEventKind, RingEventVerdict, fnv1a_64, kernel_dev,
     };
     use grdr_sensor_linux::kernel_attach::{AttachReport, ProgramState, SkipReason};
     use grdr_sensor_linux::kernel_maps::{KernelRings, PolicyMaps};
@@ -299,10 +304,14 @@ mod tests {
     }
 
     fn assert_only_absent_hooks_skipped(report: &AttachReport) {
+        let lsm_active = lsm_enforcement_available();
         let mut wrong_signature = Vec::new();
         for (program, reason) in report.skipped() {
             if reason == SkipReason::HookSignatureDiffers {
                 wrong_signature.push(program);
+                continue;
+            }
+            if !lsm_active && program.starts_with("lsm_") && reason == SkipReason::BpfLsmInactive {
                 continue;
             }
             assert_eq!(
@@ -327,7 +336,16 @@ mod tests {
             "exactly one variant of the bpf hook fits a kernel that has the hook"
         );
         let attached: Vec<&str> = report.attached().collect();
+        if !lsm_active {
+            assert!(
+                attached.iter().all(|program| !program.starts_with("lsm_")),
+                "no BPF LSM program may attach while bpf is absent from active LSMs: {attached:?}"
+            );
+        }
         for expected in EXPECTED_PROGRAMS {
+            if expected.starts_with("lsm_") && !lsm_active {
+                continue;
+            }
             assert!(
                 attached.contains(&expected),
                 "{expected} not attached: {attached:?}"
@@ -955,7 +973,7 @@ mod tests {
         let mut rings = object.take_rings().expect("rings");
         let meta = fs::metadata(&protected).expect("stat");
         maps.protect_inode(
-            grdr_sensor_linux::kernel_abi::ProtectedInodeKey {
+            ProtectedInodeKey {
                 dev: kernel_dev(meta.dev()),
                 ino: meta.ino(),
             },
@@ -978,10 +996,159 @@ mod tests {
         assert_eq!(fs::read(&protected).expect("read"), b"keep");
     }
 
-    /// The kernel `dev_t` encoding, `(major << 20) | minor`, of a glibc `st_dev`.
-    fn kernel_dev(st_dev: u64) -> u64 {
-        let major = ((st_dev >> 8) & 0xfff) | ((st_dev >> 32) & !0xfff);
-        let minor = (st_dev & 0xff) | ((st_dev >> 12) & !0xff);
-        (major << 20) | minor
+    #[test]
+    fn unix_broker_socket_connect_denies_docker_and_allows_plain_unix() {
+        use std::os::unix::net::UnixListener;
+
+        let _guard = KERNEL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(sandbox) = Sandbox::acquire("broker") else {
+            return;
+        };
+        if !lsm_enforcement_available() {
+            eprintln!("skipped: the running kernel does not list bpf among its active LSMs");
+            return;
+        }
+        let docker_sock = sandbox.work_dir.join("docker.sock");
+        let plain_sock = sandbox.work_dir.join("plain.sock");
+        let _docker_listener = UnixListener::bind(&docker_sock).expect("bind docker broker socket");
+        let _plain_listener = UnixListener::bind(&plain_sock).expect("bind plain unix socket");
+
+        let config = sandbox.config(&[(BpfProgramFamily::IpcEdge, EnforcementMode::Enforce)]);
+        let mut object = KernelObject::load(&config).expect("load");
+        object.attach_all(None).expect("attach");
+        let mut maps = object.policy_maps().expect("policy maps");
+        let mut rings = object.take_rings().expect("rings");
+
+        let docker_meta = fs::metadata(&docker_sock).expect("stat docker.sock");
+        maps.register_broker_socket(
+            ProtectedInodeKey {
+                dev: kernel_dev(docker_meta.dev()),
+                ino: docker_meta.ino(),
+            },
+            BROKER_KIND_DOCKER,
+        )
+        .expect("register docker broker socket");
+        let plain_meta = fs::metadata(&plain_sock).expect("stat plain.sock");
+        maps.register_broker_socket(
+            ProtectedInodeKey {
+                dev: kernel_dev(plain_meta.dev()),
+                ino: plain_meta.ino(),
+            },
+            BROKER_KIND_UNIX,
+        )
+        .expect("register plain unix socket");
+
+        let connect_unix = |sock: &Path| {
+            format!(
+                "python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect(sys.argv[1]); s.close()' {}",
+                sock.display()
+            )
+        };
+        assert!(
+            !run_in_cgroup(
+                &connect_unix(&docker_sock),
+                &sandbox.cgroup_dir,
+                &mut rings,
+                Some(Tracking {
+                    maps: &mut maps,
+                    cgroup_id: sandbox.cgroup_id(),
+                }),
+            ),
+            "connecting to a registered Docker broker socket must be denied"
+        );
+        let frames = drain_frames(&mut rings);
+        assert!(
+            frames.iter().any(|ev| {
+                ev.header.kind == RingEventKind::TaskPtrace
+                    && ev.header.verdict == RingEventVerdict::Denied
+                    && matches!(ev.payload, DecodedPayload::Ipc { op: 6, .. })
+            }),
+            "denied broker connect must emit an IPC denied ring event: {frames:?}"
+        );
+        assert!(
+            run_in_cgroup(
+                &connect_unix(&plain_sock),
+                &sandbox.cgroup_dir,
+                &mut rings,
+                Some(Tracking {
+                    maps: &mut maps,
+                    cgroup_id: sandbox.cgroup_id(),
+                }),
+            ),
+            "connecting to an ordinary UNIX socket must remain allowed"
+        );
+    }
+
+    #[test]
+    fn non_agent_read_of_watched_claude_json_raises_a3_finding_with_wall_time() {
+        let _guard = KERNEL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(sandbox) = Sandbox::acquire("a3store") else {
+            return;
+        };
+        if !lsm_enforcement_available() {
+            eprintln!("skipped: the running kernel does not list bpf among its active LSMs");
+            return;
+        }
+        let home = sandbox.work_dir.join("home");
+        fs::create_dir_all(&home).expect("create fake home");
+        let store = home.join(".claude.json");
+        fs::write(&store, br#"{"oauth":"placeholder"}"#).expect("write .claude.json");
+
+        let config = sandbox.config(&[(BpfProgramFamily::LsmFile, EnforcementMode::Observe)]);
+        let mut object = KernelObject::load(&config).expect("load");
+        object.attach_all(None).expect("attach");
+        let mut maps = object.policy_maps().expect("policy maps");
+        let rings = object.take_rings().expect("rings");
+
+        let meta = fs::metadata(&store).expect("stat .claude.json");
+        let dev = kernel_dev(meta.dev());
+        let ino = meta.ino();
+        maps.watch_store_inode(ProtectedInodeKey { dev, ino })
+            .expect("watch .claude.json inode");
+
+        let mut sensor =
+            LinuxSensor::new(rings, HarnessCatalogue::empty(), None, "dev-1", "node-1");
+        sensor.register_watched_store_inode(dev, ino, store.to_string_lossy().into_owned());
+
+        let status = Command::new("/bin/cat")
+            .arg(&store)
+            .stdout(Stdio::null())
+            .status()
+            .expect("run cat");
+        assert!(status.success());
+
+        let attempts = sensor.poll_events(1024).expect("poll sensor");
+        let findings = sensor.drain_findings();
+        let finding = findings
+            .iter()
+            .find(|f| f.rule_id.as_deref() == Some("grdr.det.core.r32.non-agent-store-read"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected A3 finding for non-agent read of .claude.json; attempts={}",
+                    attempts.len()
+                )
+            });
+        assert!(
+            finding.target.ends_with("/.claude.json"),
+            "finding target should hold full path: {}",
+            finding.target
+        );
+        assert!(
+            finding.detected_at.as_second() > 1_700_000_000,
+            "finding timestamp must be wall time, got {}",
+            finding.detected_at
+        );
+        assert!(
+            attempts
+                .iter()
+                .all(|a| a.timestamp.as_second() > 1_700_000_000),
+            "decoded action attempts must carry Unix wall timestamps"
+        );
+        assert!(
+            attempts
+                .iter()
+                .any(|a| a.action_class == ActionClass::FileRead),
+            "read attempt should be recorded as FileRead"
+        );
     }
 }

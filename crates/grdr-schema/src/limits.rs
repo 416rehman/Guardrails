@@ -169,6 +169,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             ring_drain_frames_max: req_u32(sections, ls, "ring_drain_frames_max")?,
             kernel_object_max_bytes: req_u32(sections, ls, "kernel_object_max_bytes")?,
             kernel_btf_max_bytes: req_u32(sections, ls, "kernel_btf_max_bytes")?,
+            kernel_config_max_bytes: req_u32(sections, ls, "kernel_config_max_bytes")?,
             fanotify_poll_ms: req_u32(sections, ls, "fanotify_poll_ms")?,
             dns_workers: req_u32(sections, ls, "dns_workers")?,
             dns_peer_queries_per_s: req_u32(sections, ls, "dns_peer_queries_per_s")?,

@@ -135,6 +135,9 @@ impl LinuxUnixProxyBridge {
             .name("grdr-net-bridge".into())
             .spawn(move || run_bridge_accept_loop(listener, target_addr, stop_flag))
             .map_err(|err| {
+                if let Ok(mut known) = BRIDGE_SOCKETS.lock() {
+                    known.remove(&identity);
+                }
                 let _ = fs::remove_file(&socket_path);
                 let _ = fs::remove_dir_all(&socket_dir);
                 SandboxError::ContainmentSetup(format!("spawn proxy bridge thread: {err}"))

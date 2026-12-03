@@ -3,6 +3,9 @@
 
 #![deny(clippy::arithmetic_side_effects)]
 
+#[cfg(target_os = "linux")]
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
 use crate::probe_parse::parse_sysctl_i32;
 use crate::probe_profile::{
     BpfTokenSupport, KprobeOverrideSupport, ProbeAttempt, SysProbeReader, UsernsSupport,
@@ -12,7 +15,8 @@ use crate::probe_profile::{
 use crate::bpf_uapi::{
     BPF_CGROUP_INET4_CONNECT, BPF_LSM_MAC, BPF_MODIFY_RETURN, BPF_PROG_GET_NEXT_ID, BPF_PROG_LOAD,
     BPF_PROG_TYPE_CGROUP_SOCK_ADDR, BPF_PROG_TYPE_KPROBE, BPF_PROG_TYPE_LSM, BPF_PROG_TYPE_TRACING,
-    BPF_TOKEN_CREATE, BpfGetIdAttr, BpfProgLoadAttr, BpfRawInsn, BpfTokenCreateAttr,
+    BPF_RAW_TRACEPOINT_OPEN, BPF_TOKEN_CREATE, BpfGetIdAttr, BpfProgLoadAttr, BpfRawInsn,
+    BpfRawTracepointAttr, BpfTokenCreateAttr,
 };
 #[cfg(target_os = "linux")]
 use crate::probe_profile::{KprobeOverrideMethod, ProbeAttempt as SyscallProbeAttempt};
@@ -118,8 +122,12 @@ fn trial_bpf_prog_load(
     prog_type: u32,
     expected_attach_type: u32,
     attach_btf_id: u32,
-) -> Result<(), i32> {
-    let insns = BpfRawInsn::noop_exit(0);
+) -> Result<OwnedFd, i32> {
+    let insns = if prog_type == BPF_PROG_TYPE_LSM {
+        BpfRawInsn::bprm_verdict_passthrough()
+    } else {
+        BpfRawInsn::noop_exit(0)
+    };
     // SAFETY: zeroed POD attr initialized with fixed 2-insn trial program and static NUL license.
     let mut attr: BpfProgLoadAttr = unsafe { core::mem::zeroed() };
     attr.prog_type = prog_type;
@@ -137,27 +145,51 @@ fn trial_bpf_prog_load(
             core::mem::size_of::<BpfProgLoadAttr>() as libc::c_long,
         )
     };
-    if fd >= 0 {
-        if let Ok(c_fd) = libc::c_int::try_from(fd) {
-            // SAFETY: c_fd was returned directly by BPF_PROG_LOAD immediately above.
-            unsafe {
-                libc::close(c_fd);
-            }
-        }
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error()
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error()
             .raw_os_error()
-            .unwrap_or(libc::EPERM))
+            .unwrap_or(libc::EPERM));
     }
+    let fd = libc::c_int::try_from(fd).map_err(|_| libc::EOVERFLOW)?;
+    // SAFETY: BPF_PROG_LOAD returned a new owned descriptor.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 #[cfg(target_os = "linux")]
+#[allow(
+    unsafe_code,
+    reason = "attach and immediately drop a verdict-preserving LSM probe"
+)]
 pub(crate) fn probe_bpf_lsm_os(attach_btf_id: u32) -> ProbeAttempt {
-    match trial_bpf_prog_load(BPF_PROG_TYPE_LSM, BPF_LSM_MAC, attach_btf_id) {
-        Ok(()) => ProbeAttempt::Executed,
-        Err(_) => ProbeAttempt::NotSupported,
+    let Ok(program) = trial_bpf_prog_load(BPF_PROG_TYPE_LSM, BPF_LSM_MAC, attach_btf_id) else {
+        return ProbeAttempt::NotSupported;
+    };
+    let Ok(prog_fd) = u32::try_from(program.as_raw_fd()) else {
+        return ProbeAttempt::NotSupported;
+    };
+    let mut attr = BpfRawTracepointAttr {
+        name: 0,
+        prog_fd,
+        pad: 0,
+    };
+    // SAFETY: attr contains a live LSM program fd. A null name uses its BTF attach point.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_bpf,
+            BPF_RAW_TRACEPOINT_OPEN,
+            &raw mut attr,
+            core::mem::size_of::<BpfRawTracepointAttr>(),
+        )
+    };
+    let Ok(link_fd) = libc::c_int::try_from(fd) else {
+        return ProbeAttempt::NotSupported;
+    };
+    if link_fd < 0 {
+        return ProbeAttempt::NotSupported;
     }
+    // SAFETY: BPF_RAW_TRACEPOINT_OPEN returned a new owned descriptor.
+    drop(unsafe { OwnedFd::from_raw_fd(link_fd) });
+    ProbeAttempt::Executed
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -171,7 +203,7 @@ pub(crate) fn probe_fmodret_load_os(attach_btf_id: u32) -> SyscallProbeAttempt {
         return SyscallProbeAttempt::Skipped;
     }
     match trial_bpf_prog_load(BPF_PROG_TYPE_TRACING, BPF_MODIFY_RETURN, attach_btf_id) {
-        Ok(()) => SyscallProbeAttempt::Executed,
+        Ok(_) => SyscallProbeAttempt::Executed,
         Err(_) => SyscallProbeAttempt::NotSupported,
     }
 }
@@ -184,7 +216,7 @@ pub(crate) fn probe_fmodret_load_os(_attach_btf_id: u32) -> ProbeAttempt {
 #[cfg(target_os = "linux")]
 pub(crate) fn probe_cgroup_sock_load_os() -> SyscallProbeAttempt {
     match trial_bpf_prog_load(BPF_PROG_TYPE_CGROUP_SOCK_ADDR, BPF_CGROUP_INET4_CONNECT, 0) {
-        Ok(()) => SyscallProbeAttempt::Executed,
+        Ok(_) => SyscallProbeAttempt::Executed,
         Err(_) => SyscallProbeAttempt::NotSupported,
     }
 }
@@ -197,7 +229,7 @@ pub(crate) fn probe_cgroup_sock_load_os() -> ProbeAttempt {
 #[cfg(target_os = "linux")]
 pub(crate) fn probe_kprobe_load_os() -> KprobeOverrideSupport {
     match trial_bpf_prog_load(BPF_PROG_TYPE_KPROBE, 0, 0) {
-        Ok(()) => KprobeOverrideSupport::Supported {
+        Ok(_) => KprobeOverrideSupport::Supported {
             method: KprobeOverrideMethod::TrialKprobeLoad,
         },
         Err(errno) => KprobeOverrideSupport::Unsupported { errno },

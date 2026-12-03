@@ -52,7 +52,10 @@ pub enum DecodedPayload {
     FileOp {
         op: u8,
         flags: u32,
+        mode: u32,
         cgroup_id: u64,
+        dev: u64,
+        ino: u64,
         path: String,
         target_path: String,
     },
@@ -173,7 +176,10 @@ fn file_op(payload: &FileOpPayload) -> DecodedPayload {
     DecodedPayload::FileOp {
         op: payload.op as u8,
         flags: payload.flags,
+        mode: payload.mode,
         cgroup_id: payload.cgroup_id,
+        dev: payload.dev,
+        ino: payload.ino,
         path: lossy(payload.path_bytes()),
         target_path: lossy(payload.target_path_bytes()),
     }
@@ -289,12 +295,22 @@ mod tests {
 
     #[test]
     fn file_frame_round_trips_through_the_shared_codec() {
-        let payload = FileOpPayload::from_paths(FileOpKind::Open, 0, 0, 5, b"/etc/hosts", b"").0;
+        let mut payload =
+            FileOpPayload::from_paths(FileOpKind::Open, 1, 0o600, 5, b"/etc/hosts", b"").0;
+        payload.dev = 8;
+        payload.ino = 77;
         let frame = encode(RingEventKind::FileOpen, &RingEventRecord::FileOp(payload));
         let event = decode_raw_frame(&frame).expect("decode");
         assert!(matches!(
             event.payload,
-            DecodedPayload::FileOp { ref path, .. } if path == "/etc/hosts"
+            DecodedPayload::FileOp {
+                flags: 1,
+                mode: 0o600,
+                dev: 8,
+                ino: 77,
+                ref path,
+                ..
+            } if path == "/etc/hosts"
         ));
     }
 

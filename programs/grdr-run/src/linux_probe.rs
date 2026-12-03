@@ -232,7 +232,7 @@ impl LinuxProbeSnapshot {
             sysctls: KernelSysctls::default(),
             runtime: RuntimeEnvironment::BareMetalOrVm,
             ci: CiEnvironment::None,
-            tier: HostTier::T2MixedEnforce,
+            tier: HostTier::T3DegradedObserve,
             extended: ExtendedProbeSignals {
                 userns: UsernsSupport::Available {
                     bwrap_path: Some("/usr/bin/bwrap".into()),

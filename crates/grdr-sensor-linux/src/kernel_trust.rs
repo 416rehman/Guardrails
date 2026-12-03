@@ -154,14 +154,22 @@ pub fn record_sequence_floor(floor_dir: &Path, sequence: u64) -> Result<(), Sens
 
 fn read_sequence_floor(floor_dir: &Path) -> Result<u64, SensorError> {
     let path = floor_dir.join(SEQUENCE_FILE);
-    if !path.exists() {
-        return Ok(0);
-    }
-    let bytes = read_trusted_file(&path, SEQUENCE_FILE_MAX_BYTES)?;
+    let display = path.display().to_string();
+    verify_ancestors_trusted(&path)?;
+    read_sequence_floor_at(&path, &display)
+}
+
+fn read_sequence_floor_at(path: &Path, display: &str) -> Result<u64, SensorError> {
+    let file = match open_no_symlinks(path, libc::O_RDONLY | libc::O_CLOEXEC) {
+        Ok(fd) => File::from(fd),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(err) => return Err(kernel_error(display, err)),
+    };
+    let bytes = read_opened_trusted_file(file, display, SEQUENCE_FILE_MAX_BYTES)?;
     std::str::from_utf8(&bytes)
         .ok()
         .and_then(|text| text.trim().parse().ok())
-        .ok_or_else(|| kernel_failure(&path.display().to_string(), "not a sequence number"))
+        .ok_or_else(|| kernel_failure(display, "not a sequence number"))
 }
 
 fn check_manifest(manifest: &ObjectManifest, object: &[u8]) -> Result<(), SensorError> {
@@ -194,22 +202,30 @@ fn check_manifest(manifest: &ObjectManifest, object: &[u8]) -> Result<(), Sensor
 fn read_trusted_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>, SensorError> {
     let display = path.display().to_string();
     verify_ancestors_trusted(path)?;
-    let mut file = open_without_symlinks(path)?;
-    let meta = file.metadata().map_err(|err| kernel_error(&display, err))?;
+    let file = open_without_symlinks(path)?;
+    read_opened_trusted_file(file, &display, max_bytes)
+}
+
+fn read_opened_trusted_file(
+    mut file: File,
+    display: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, SensorError> {
+    let meta = file.metadata().map_err(|err| kernel_error(display, err))?;
     if !meta.is_file() {
-        return Err(kernel_failure(&display, "not a regular file"));
+        return Err(kernel_failure(display, "not a regular file"));
     }
-    verify_owner_and_mode(meta.uid(), meta.mode(), &display)?;
+    verify_owner_and_mode(meta.uid(), meta.mode(), display)?;
     if meta.len() > max_bytes {
         return Err(kernel_failure(
-            &display,
+            display,
             format!("{} bytes exceeds the limit of {max_bytes}", meta.len()),
         ));
     }
     let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
     Read::take(&mut file, max_bytes)
         .read_to_end(&mut bytes)
-        .map_err(|err| kernel_error(&display, err))?;
+        .map_err(|err| kernel_error(display, err))?;
     Ok(bytes)
 }
 
@@ -357,5 +373,42 @@ mod tests {
             signature_path(object),
             Path::new("/usr/lib/grdr/kernel.o.manifest.sig")
         );
+    }
+
+    #[test]
+    fn dangling_symlink_at_sequence_floor_fails_closed_instead_of_returning_zero() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+
+        let dir = std::env::temp_dir().join(format!("grdr-seq-floor-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .expect("create private test dir");
+
+        let seq_path = dir.join(SEQUENCE_FILE);
+        let display = seq_path.display().to_string();
+        assert_eq!(
+            read_sequence_floor_at(&seq_path, &display).expect("missing file is 0"),
+            0
+        );
+
+        symlink("/nonexistent/grdr-rollback-target", &seq_path).expect("create dangling symlink");
+        assert!(
+            read_sequence_floor_at(&seq_path, &display).is_err(),
+            "dangling symlink at sequence floor must fail closed, not reset to 0"
+        );
+        std::fs::remove_file(&seq_path).expect("remove dangling symlink");
+
+        std::fs::write(&seq_path, b"42").expect("write sequence floor");
+        std::fs::set_permissions(&seq_path, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod 0600");
+        assert_eq!(
+            read_sequence_floor_at(&seq_path, &display).expect("valid sequence"),
+            42
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

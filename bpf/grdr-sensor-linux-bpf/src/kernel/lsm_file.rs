@@ -3,7 +3,8 @@
 
 use aya_ebpf::{macros::lsm, programs::LsmContext};
 use grdr_sensor_linux_bpf::{
-    BpfProgramFamily, LayoutField, PolicyView, RingEventKind,
+    BpfProgramFamily, LayoutField, OPEN_ACCESS_MODE_MASK, OPEN_FLAG_RDONLY, OPEN_FLAG_RDWR,
+    OPEN_FLAG_WRONLY, PolicyView, RingEventKind,
     abi::wire::FileOpKind,
     evaluate::{FileTarget as PolicyTarget, evaluate_file_open},
 };
@@ -12,6 +13,7 @@ use crate::emit::{self, FileEvent};
 use crate::kmem::{InodeId, Layout, layout};
 use crate::policy::{MapPolicy, Subject, current_lineage, is_reportable};
 
+const FMODE_READ: u32 = 0x1;
 const FMODE_WRITE: u32 = 0x2;
 
 struct FileTarget {
@@ -23,7 +25,21 @@ struct FileAccess {
     kind: RingEventKind,
     op: FileOpKind,
     write_intent: bool,
+    flags: u32,
     mode: u32,
+}
+
+#[inline(always)]
+const fn open_flags_from_fmode(f_mode: u32) -> u32 {
+    if (f_mode & FMODE_WRITE) != 0 {
+        if (f_mode & FMODE_READ) != 0 {
+            OPEN_FLAG_RDWR
+        } else {
+            OPEN_FLAG_WRONLY
+        }
+    } else {
+        OPEN_FLAG_RDONLY
+    }
 }
 
 #[lsm(hook = "file_open")]
@@ -50,6 +66,7 @@ pub fn lsm_file_open(ctx: LsmContext) -> i32 {
             kind: RingEventKind::FileOpen,
             op: FileOpKind::Open,
             write_intent: mode & FMODE_WRITE != 0,
+            flags: open_flags_from_fmode(mode),
             mode,
         },
     )
@@ -71,6 +88,7 @@ pub fn lsm_inode_create(ctx: LsmContext) -> i32 {
             kind: RingEventKind::FileOpen,
             op: FileOpKind::Open,
             write_intent: true,
+            flags: OPEN_FLAG_WRONLY,
             mode,
         },
     )
@@ -82,17 +100,7 @@ pub fn lsm_inode_unlink(ctx: LsmContext) -> i32 {
     if ctx.arg::<i32>(2) != 0 {
         return ctx.arg::<i32>(2);
     }
-    let dentry: usize = ctx.arg(1);
-    let Some(layout) = layout() else { return 0 };
-    decide(
-        target_of_dentry(layout, dentry),
-        &FileAccess {
-            kind: RingEventKind::FileUnlink,
-            op: FileOpKind::Unlink,
-            write_intent: true,
-            mode: 0,
-        },
-    )
+    decide_dir_entry_remove(ctx.arg(0), ctx.arg(1))
 }
 
 #[lsm(hook = "inode_rename")]
@@ -106,6 +114,7 @@ pub fn lsm_inode_rename(ctx: LsmContext) -> i32 {
         kind: RingEventKind::FileRename,
         op: FileOpKind::Rename,
         write_intent: true,
+        flags: OPEN_FLAG_WRONLY,
         mode: 0,
     };
     // The entry a rename replaces and both parent directories are judged first, because renaming
@@ -140,16 +149,27 @@ pub fn lsm_inode_rmdir(ctx: LsmContext) -> i32 {
     if ctx.arg::<i32>(2) != 0 {
         return ctx.arg::<i32>(2);
     }
+    decide_dir_entry_remove(ctx.arg(0), ctx.arg(1))
+}
+
+#[inline(always)]
+fn decide_dir_entry_remove(dir: usize, dentry: usize) -> i32 {
     let Some(layout) = layout() else { return 0 };
-    decide(
-        target_of_dentry(layout, ctx.arg(1)),
-        &FileAccess {
-            kind: RingEventKind::FileUnlink,
-            op: FileOpKind::Unlink,
-            write_intent: true,
-            mode: 0,
-        },
-    )
+    let access = FileAccess {
+        kind: RingEventKind::FileUnlink,
+        op: FileOpKind::Unlink,
+        write_intent: true,
+        flags: OPEN_FLAG_WRONLY,
+        mode: 0,
+    };
+    let policy = MapPolicy::for_family(BpfProgramFamily::LsmFile);
+    let parent = target_of_inode(layout, dir, 0);
+    if let Some(target) = &parent
+        && policy.is_protected_target(target.id.dev, target.id.ino, 0)
+    {
+        return decide(parent, &access);
+    }
+    decide(target_of_dentry(layout, dentry), &access)
 }
 
 #[lsm(hook = "path_truncate")]
@@ -169,6 +189,7 @@ pub fn lsm_path_truncate(ctx: LsmContext) -> i32 {
             kind: RingEventKind::FileOpen,
             op: FileOpKind::Open,
             write_intent: true,
+            flags: OPEN_FLAG_WRONLY,
             mode: 0,
         },
     )
@@ -206,7 +227,10 @@ fn decide(target: Option<FileTarget>, access: &FileAccess) -> i32 {
         access.write_intent,
         subject.now_ns,
     );
-    if is_reportable(lineage.is_some(), &outcome) {
+    let watch_read = access.op == FileOpKind::Open
+        && (access.flags & OPEN_ACCESS_MODE_MASK) != OPEN_FLAG_WRONLY
+        && policy.is_read_watched_inode(target.id.dev, target.id.ino);
+    if is_reportable(lineage.is_some(), &outcome) || watch_read {
         emit::file(
             &subject,
             outcome.verdict,
@@ -215,6 +239,7 @@ fn decide(target: Option<FileTarget>, access: &FileAccess) -> i32 {
                 op: access.op,
                 id: target.id,
                 name_src: target.name_src,
+                flags: access.flags,
                 mode: access.mode,
             },
         );

@@ -18,8 +18,10 @@ pub use abi::maps::{
     DomainPolicyKey, EnforcementMode, ExpectationMapKey, ExpectationMapValue, HookConfigMapValue,
     IsolationScope, KernelLayout, LAYOUT_FIELD_COUNT, LAYOUT_FIELD_SOURCES, LayoutField,
     LineageSlot, LineageState, NET_POLICY_FLAG_ALLOW, NET_POLICY_FLAG_PROXY_ONLY,
-    NetScopePolicyKey, NetScopePolicyValue, ProtectedInodeKey, TaskNsIds, fnv1a_64,
-    inode_expectation_hash,
+    NetScopePolicyKey, NetScopePolicyValue, OPEN_ACCESS_MODE_MASK, OPEN_FLAG_RDONLY,
+    OPEN_FLAG_RDWR, OPEN_FLAG_WRONLY, PROTECTED_INODE_FLAG_WATCH_READ,
+    PROTECTED_INODE_FLAG_WRITE_PROTECT, ProtectedInodeKey, TaskNsIds, canonicalize_v6_ip, fnv1a_64,
+    inode_expectation_hash, is_ipv4_mapped_v6,
 };
 pub use abi::wire::{
     ExecvePayload, FILE_FLAG_TRUNCATED, FileOpKind, FileOpPayload, HealthPayload, IpcOpKind,
@@ -46,8 +48,9 @@ pub use lineage::{
     ProcLineageEntry,
 };
 pub use net_maps::{
-    EgressLookup, IpcEdgeKind, UringOpClass, evaluate_cgroup_connect, evaluate_ipc_edge,
-    evaluate_uring_guard,
+    EgressLookup, IpcEdgeKind, PacketBytes, ParsedPacketDest, UringOpClass,
+    evaluate_cgroup_connect, evaluate_cgroup_egress, evaluate_cgroup_egress_unparseable,
+    evaluate_escaped_suspect, evaluate_ipc_edge, evaluate_uring_guard, parse_ip_destination,
 };
 
 pub const BPF_DUAL_LICENSE: &[u8] = b"Dual BSD/GPL\0";

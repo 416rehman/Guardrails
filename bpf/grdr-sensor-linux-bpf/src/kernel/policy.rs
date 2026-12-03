@@ -7,8 +7,10 @@ use aya_ebpf::helpers::{
 };
 use grdr_sensor_linux_bpf::{
     BpfProgramFamily, EnforcementMode, ExpectationMapKey, ExpectationVerdict, HookEvalOutcome,
-    IsolationScope, LineageSlot, LineageState, PolicyView, ProcLineageEntry, ProtectedInodeKey,
-    RingEventKind, RingEventVerdict, RingTaskIds, TaskNsIds, lineage::detect_namespace_escape,
+    IsolationScope, LineageSlot, LineageState, PROTECTED_INODE_FLAG_WATCH_READ,
+    PROTECTED_INODE_FLAG_WRITE_PROTECT, PolicyView, ProcLineageEntry, ProtectedInodeKey,
+    RingEventKind, RingEventVerdict, RingTaskIds, TaskNsIds,
+    lineage::{detect_cgroup_escape, detect_namespace_escape},
 };
 
 use crate::kmem::layout;
@@ -65,6 +67,22 @@ impl MapPolicy {
     }
 
     #[inline(always)]
+    pub fn is_read_watched_inode(&self, dev: u64, ino: u64) -> bool {
+        (self.protected_inode_flags(dev, ino) & PROTECTED_INODE_FLAG_WATCH_READ) != 0
+    }
+
+    #[inline(always)]
+    fn protected_inode_flags(&self, dev: u64, ino: u64) -> u32 {
+        if ino == 0 {
+            return 0;
+        }
+        // SAFETY: the class bitmask is copied out immediately; a concurrent update only yields a stale mask.
+        unsafe { PROTECTED_INODES.get(&ProtectedInodeKey { dev, ino }) }
+            .copied()
+            .unwrap_or(0)
+    }
+
+    #[inline(always)]
     pub fn lsm_return(outcome: &HookEvalOutcome) -> i32 {
         if outcome.verdict == RingEventVerdict::Denied {
             -EPERM
@@ -93,10 +111,7 @@ impl PolicyView for MapPolicy {
 
     #[inline(always)]
     fn is_protected_target(&self, dev: u64, ino: u64, _path_hash: u64) -> bool {
-        ino != 0
-            && PROTECTED_INODES
-                .get_ptr(&ProtectedInodeKey { dev, ino })
-                .is_some()
+        (self.protected_inode_flags(dev, ino) & PROTECTED_INODE_FLAG_WRITE_PROTECT) != 0
     }
 
     #[inline(always)]
@@ -151,17 +166,35 @@ pub fn flag_session_overflow(cgroup_id: u64, now_ns: u64) {
 
 #[inline(always)]
 /// The lineage of the running task. A sandboxed task that left its namespaces or cgroup since the
-/// entry was recorded is marked an escape here, so unshare and setns need no hook of their own.
+/// entry was recorded, or whose task/namespace structs cannot be read, is marked an escape here
+/// so unshare, setns, and read failures never fail open.
 pub fn current_lineage(subject: &Subject) -> Option<ProcLineageEntry> {
     let mut entry = lineage_of(subject.task.tgid)?;
     if entry.state != LineageState::ContainedSandbox {
         return Some(entry);
     }
-    let layout = layout()?;
     // SAFETY: the helper takes no arguments and returns the running task.
-    let task = usize::try_from(unsafe { bpf_get_current_task() }).ok()?;
-    let ns = layout.task_ns_ids(task)?;
-    if detect_namespace_escape(&entry, subject.cgroup_id, ns) {
+    let task = usize::try_from(unsafe { bpf_get_current_task() }).ok();
+    let ns = layout()
+        .zip(task)
+        .and_then(|(layout, task)| layout.task_ns_ids(task));
+    let escaped = match ns {
+        Some(ns) => detect_namespace_escape(&entry, subject.cgroup_id, ns),
+        None => true,
+    };
+    if escaped {
+        entry.state = LineageState::EscapedSuspect;
+        let _ = PROC_LINEAGE.insert(&entry.tgid, &LineageSlot::from_entry(&entry), 0);
+    }
+    Some(entry)
+}
+
+#[inline(always)]
+/// Lineage lookup with cgroup-escape detection for program types (such as `cgroup_sock_addr`)
+/// that cannot call `bpf_probe_read_kernel` to read task namespace structs.
+pub fn current_cgroup_lineage(subject: &Subject) -> Option<ProcLineageEntry> {
+    let mut entry = lineage_of(subject.task.tgid)?;
+    if detect_cgroup_escape(&entry, subject.cgroup_id) {
         entry.state = LineageState::EscapedSuspect;
         let _ = PROC_LINEAGE.insert(&entry.tgid, &LineageSlot::from_entry(&entry), 0);
     }

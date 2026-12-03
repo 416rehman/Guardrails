@@ -201,52 +201,37 @@ impl FanotifyBroker {
 #[cfg(target_os = "linux")]
 #[allow(
     unsafe_code,
-    reason = "open the target O_NOFOLLOW and pass the descriptor directly to fanotify_mark"
+    reason = "pass an openat2-verified descriptor directly to fanotify_mark"
 )]
 fn mark_path_fd_atomic(
     fan_fd: i32,
     mark_mask: u64,
     path: &std::path::Path,
 ) -> Result<(), SensorError> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    let c_path =
-        CString::new(path.as_os_str().as_bytes()).map_err(|_| SensorError::KernelProbe {
-            path: path.display().to_string(),
-            detail: "fanotify mark path contains NUL".into(),
-        })?;
-    // SAFETY: O_NOFOLLOW opens the target inode without following a final symlink. fanotify_mark
-    // rejects O_PATH descriptors with EBADF, so the open is O_RDONLY, and O_NONBLOCK keeps a FIFO
-    // target from blocking the open.
-    let obj_fd = unsafe {
-        libc::open(
-            c_path.as_ptr(),
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
-        )
-    };
-    if obj_fd < 0 {
-        return Err(SensorError::KernelProbe {
-            path: path.display().to_string(),
-            detail: format!(
-                "open fanotify mark target failed: {}",
-                std::io::Error::last_os_error()
-            ),
-        });
-    }
+    use std::os::fd::AsRawFd;
+
+    // fanotify_mark rejects O_PATH descriptors with EBADF, so open O_RDONLY with O_NONBLOCK to
+    // keep a FIFO target from blocking and RESOLVE_NO_SYMLINKS|RESOLVE_NO_MAGICLINKS across the
+    // full path via openat2.
+    let obj_fd = crate::kernel_trust::open_no_symlinks(
+        path,
+        libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK,
+    )
+    .map_err(|err| SensorError::KernelProbe {
+        path: path.display().to_string(),
+        detail: format!("open fanotify mark target failed: {err}"),
+    })?;
     // SAFETY: fan_fd and obj_fd are open descriptors; null pathname marks obj_fd object directly.
     let rc = unsafe {
         libc::fanotify_mark(
             fan_fd,
             libc::FAN_MARK_ADD,
             mark_mask as _,
-            obj_fd,
+            obj_fd.as_raw_fd(),
             core::ptr::null(),
         )
     };
-    // SAFETY: obj_fd is no longer needed once marked.
-    unsafe {
-        libc::close(obj_fd);
-    }
+    drop(obj_fd);
     if rc != 0 {
         return Err(SensorError::KernelProbe {
             path: path.display().to_string(),

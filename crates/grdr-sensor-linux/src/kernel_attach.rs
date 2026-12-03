@@ -29,14 +29,18 @@ const LSM_KERNEL_SYMBOL_PREFIX: &str = "bpf_lsm_";
 const KERNEL_FLAG_VARIANT_SUFFIX: &str = "_kernel_flag";
 const BPF_HOOK: &str = "bpf";
 const CGROUP2_SUPER_MAGIC: u64 = 0x6367_7270;
+const SECURITY_LSM_PATH: &str = "/sys/kernel/security/lsm";
 
 struct AttachContext<'a> {
     btf: &'a aya::Btf,
     btf_blob: &'a [u8],
+    bpf_lsm_active: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkipReason {
+    /// `bpf` is absent from `/sys/kernel/security/lsm`, so `BPF_PROG_TYPE_LSM` loads are refused.
+    BpfLsmInactive,
     HookAbsentFromKernel,
     /// The kernel hook takes a different number of parameters than this program was written for.
     HookSignatureDiffers,
@@ -134,10 +138,12 @@ impl KernelObject {
             .programs()
             .map(|(name, _)| name.to_string())
             .collect();
+        let bpf_lsm_active = is_bpf_lsm_active();
         for name in names {
             let attach_context = AttachContext {
                 btf: &self.btf,
                 btf_blob: &self.btf_blob,
+                bpf_lsm_active,
             };
             let Some(program) = self.ebpf.program_mut(&name) else {
                 continue;
@@ -216,6 +222,9 @@ fn attach_program(
             attach_raw_tracepoint(raw, tracepoint, pin, name)
         }
         Program::Lsm(lsm) => {
+            if !attach_context.bpf_lsm_active {
+                return Ok(ProgramState::Skipped(SkipReason::BpfLsmInactive));
+            }
             let (hook, expected_params) = lsm_target(name);
             let kernel_btf = KernelBtf::parse(attach_context.btf_blob)?;
             let symbol = format!("{LSM_KERNEL_SYMBOL_PREFIX}{hook}");
@@ -340,4 +349,25 @@ fn open_cgroup_dir(cgroup_dir: &Path) -> Result<fs::File, SensorError> {
         ));
     }
     Ok(dir)
+}
+
+pub fn lsm_list_has_bpf(contents: &str) -> bool {
+    contents.split(',').any(|entry| entry.trim() == "bpf")
+}
+
+pub fn is_bpf_lsm_active() -> bool {
+    fs::read_to_string(SECURITY_LSM_PATH).is_ok_and(|contents| lsm_list_has_bpf(&contents))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lsm_list_detects_active_bpf_entry() {
+        assert!(lsm_list_has_bpf("lockdown,capability,landlock,bpf"));
+        assert!(lsm_list_has_bpf("bpf\n"));
+        assert!(!lsm_list_has_bpf("lockdown,capability,landlock,apparmor"));
+        assert!(!lsm_list_has_bpf("capability,bpf_other"));
+    }
 }

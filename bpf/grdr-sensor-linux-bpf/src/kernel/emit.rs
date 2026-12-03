@@ -43,6 +43,7 @@ pub struct FileEvent {
     pub op: FileOpKind,
     pub id: InodeId,
     pub name_src: usize,
+    pub flags: u32,
     pub mode: u32,
 }
 
@@ -232,7 +233,7 @@ pub fn file(subject: &Subject, verdict: RingEventVerdict, event: &FileEvent) -> 
             buf,
             &FileFixed {
                 op: event.op,
-                flags: 0,
+                flags: event.flags,
                 mode: event.mode,
                 cgroup_id: subject.cgroup_id,
                 dev: event.id.dev,

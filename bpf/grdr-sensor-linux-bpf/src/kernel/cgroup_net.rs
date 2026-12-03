@@ -8,15 +8,22 @@ use aya_ebpf::{
     programs::{SkBuffContext, SockAddrContext},
 };
 use grdr_sensor_linux_bpf::{
-    BpfProgramFamily, DNS_FAMILY_V4, DNS_FAMILY_V6, DnsMapKey, DnsMapValue, DomainPolicyKey,
-    HookEvalOutcome, NetScopePolicyKey, NetScopePolicyValue, RingEventKind, RingEventVerdict,
+    BpfProgramFamily, DNS_FAMILY_V4, DnsMapKey, DnsMapValue, DomainPolicyKey, HookEvalOutcome,
+    NetScopePolicyKey, NetScopePolicyValue, PacketBytes, ProcLineageEntry, RingEventKind,
+    RingEventVerdict,
     abi::wire::NetOpKind,
-    net_maps::{EgressLookup, evaluate_cgroup_connect, evaluate_cgroup_egress},
+    canonicalize_v6_ip,
+    net_maps::{
+        EgressLookup, evaluate_cgroup_connect, evaluate_cgroup_egress,
+        evaluate_cgroup_egress_unparseable, parse_ip_destination,
+    },
 };
 
 use crate::emit::{self, NetEvent};
 use crate::maps::{DNS_MAP, DOMAIN_POLICY, NET_SCOPE_POLICY, SESSION_CGROUPS};
-use crate::policy::{MapPolicy, Subject, lineage_of};
+use crate::policy::{
+    MapPolicy, Subject, current_cgroup_lineage, current_lineage, is_reportable, session_overflowed,
+};
 
 pub const IPPROTO_TCP: u8 = 6;
 pub const IPPROTO_UDP: u8 = 17;
@@ -24,9 +31,6 @@ const AF_INET: u16 = 2;
 const AF_INET6: u16 = 10;
 const VERDICT_ALLOW: i32 = 1;
 const VERDICT_DENY: i32 = 0;
-const IPV4_MIN_HEADER: usize = 20;
-const IPV6_HEADER: usize = 40;
-const L4_DEST_PORT_OFFSET: usize = 2;
 
 #[derive(Clone, Copy)]
 pub struct Destination {
@@ -40,6 +44,75 @@ pub struct ConnectDecision {
     subject: Subject,
     managed: bool,
     pub outcome: HookEvalOutcome,
+}
+
+/// The map entries one connection can match, copied out so the evaluation sees one snapshot. A DNS
+/// entry counts only for the cgroup that resolved the name, and only through that cgroup domain rule.
+struct EgressRecords {
+    dns: Option<DnsMapValue>,
+    domain_rule: Option<NetScopePolicyValue>,
+    scope_rule: Option<NetScopePolicyValue>,
+}
+
+struct SkbReader<'a>(&'a SkBuffContext);
+
+impl EgressRecords {
+    #[inline(always)]
+    fn read(cgroup_id: u64, dest: &Destination) -> Self {
+        // SAFETY: the values are copied out immediately; a concurrent update only yields a stale rule.
+        let scope_rule = unsafe { NET_SCOPE_POLICY.get(&scope_key(cgroup_id, dest)) }.copied();
+        let dns = unsafe { DNS_MAP.get(&dns_key(cgroup_id, dest)) }.copied();
+        let domain_rule = dns.and_then(|entry| {
+            let key = DomainPolicyKey {
+                cgroup_id,
+                domain_hash: entry.domain_hash,
+            };
+            unsafe { DOMAIN_POLICY.get(&key) }.copied()
+        });
+        Self {
+            dns,
+            domain_rule,
+            scope_rule,
+        }
+    }
+
+    #[inline(always)]
+    fn lookup(&self) -> EgressLookup<'_> {
+        EgressLookup {
+            dns: self.dns.as_ref(),
+            domain_rule: self.domain_rule.as_ref(),
+            scope_rule: self.scope_rule.as_ref(),
+        }
+    }
+}
+
+impl PacketBytes for SkbReader<'_> {
+    #[inline(always)]
+    fn load_u8(&self, offset: usize) -> Option<u8> {
+        self.0.load(offset).ok()
+    }
+
+    #[inline(always)]
+    fn load_u16_be(&self, offset: usize) -> Option<u16> {
+        let raw: [u8; 2] = self.0.load(offset).ok()?;
+        Some(u16::from_be_bytes(raw))
+    }
+
+    #[inline(always)]
+    fn load_port_be(&self, offset: usize) -> Option<u16> {
+        let raw: [u8; 2] = self.0.load(offset).ok()?;
+        Some(u16::from_ne_bytes(raw))
+    }
+
+    #[inline(always)]
+    fn load_v4(&self, offset: usize) -> Option<[u8; 4]> {
+        self.0.load(offset).ok()
+    }
+
+    #[inline(always)]
+    fn load_v6(&self, offset: usize) -> Option<[u8; 16]> {
+        self.0.load(offset).ok()
+    }
 }
 
 #[cgroup_sock_addr(connect4)]
@@ -69,7 +142,7 @@ pub fn cgroup_sendmsg6(ctx: SockAddrContext) -> i32 {
 #[cgroup_skb(egress)]
 #[inline(always)]
 pub fn cgroup_skb_egress(ctx: SkBuffContext) -> i32 {
-    egress_backstop(&ctx).unwrap_or(VERDICT_ALLOW)
+    egress_backstop(&ctx)
 }
 
 #[inline(always)]
@@ -95,11 +168,12 @@ fn sock_addr_v6(ctx: &SockAddrContext) -> i32 {
         let sa = &*ctx.sock_addr;
         (sa.user_ip6, sa.user_port, sa.protocol)
     };
+    let (family, ip) = canonicalize_v6_ip(ipv6_bytes(words));
     let dest = Destination {
-        family: DNS_FAMILY_V6,
+        family,
         protocol: protocol_byte(protocol),
         port_be: port_be(port),
-        ip: ipv6_bytes(words),
+        ip,
     };
     connect_verdict(&dest)
 }
@@ -119,7 +193,9 @@ fn ipv6_bytes(words: [u32; 4]) -> [u8; 16] {
 
 #[inline(always)]
 fn connect_verdict(dest: &Destination) -> i32 {
-    let decision = evaluate_connect(dest);
+    let subject = Subject::current();
+    let lineage = current_cgroup_lineage(&subject);
+    let decision = evaluate_connect(BpfProgramFamily::CgroupSock, subject, lineage, dest);
     report_connect(
         &decision,
         dest,
@@ -140,16 +216,20 @@ fn port_be(user_port: u32) -> u16 {
 }
 
 #[inline(always)]
-pub fn evaluate_connect(dest: &Destination) -> ConnectDecision {
-    let subject = Subject::current();
-    let lineage = lineage_of(subject.task.tgid);
-    let policy = MapPolicy::for_family(BpfProgramFamily::CgroupSock);
+pub fn evaluate_connect(
+    family: BpfProgramFamily,
+    subject: Subject,
+    lineage: Option<ProcLineageEntry>,
+    dest: &Destination,
+) -> ConnectDecision {
+    let policy = MapPolicy::for_family(family);
     let records = EgressRecords::read(subject.cgroup_id, dest);
     let outcome = evaluate_cgroup_connect(
         policy.mode(),
         lineage.as_ref(),
         &records.lookup(),
         false,
+        session_overflowed(subject.cgroup_id),
         subject.now_ns,
     );
     ConnectDecision {
@@ -166,7 +246,7 @@ pub fn report_connect(
     op: NetOpKind,
     kind: RingEventKind,
 ) {
-    if decision.managed {
+    if is_reportable(decision.managed, &decision.outcome) {
         emit_net(&decision.subject, decision.outcome.verdict, dest, op, kind);
     }
 }
@@ -174,7 +254,7 @@ pub fn report_connect(
 #[inline(always)]
 pub fn observe_bind(dest: &Destination) {
     let subject = Subject::current();
-    if lineage_of(subject.task.tgid).is_some() {
+    if current_lineage(&subject).is_some() {
         emit_net(
             &subject,
             RingEventVerdict::Observed,
@@ -186,14 +266,25 @@ pub fn observe_bind(dest: &Destination) {
 }
 
 #[inline(always)]
-fn egress_backstop(ctx: &SkBuffContext) -> Option<i32> {
+fn egress_backstop(ctx: &SkBuffContext) -> i32 {
     // SAFETY: the context pointer is the live sk_buff the kernel handed to this program.
     let cgroup_id = unsafe { bpf_skb_cgroup_id(ctx.as_ptr().cast()) };
     // SAFETY: the marker is copied out immediately; a concurrent update only yields a stale value.
-    let marker = unsafe { SESSION_CGROUPS.get(&cgroup_id) }.copied()?;
-    let dest = parse_destination(ctx)?;
-    let records = EgressRecords::read(cgroup_id, &dest);
+    let Some(marker) = (unsafe { SESSION_CGROUPS.get(&cgroup_id) }).copied() else {
+        return VERDICT_ALLOW;
+    };
     let policy = MapPolicy::for_family(BpfProgramFamily::CgroupSock);
+    let Some(parsed) = parse_ip_destination(&SkbReader(ctx)) else {
+        let outcome = evaluate_cgroup_egress_unparseable(policy.mode());
+        return verdict_code(&outcome);
+    };
+    let dest = Destination {
+        family: parsed.family,
+        protocol: parsed.protocol,
+        port_be: parsed.port_be,
+        ip: parsed.ip,
+    };
+    let records = EgressRecords::read(cgroup_id, &dest);
     let outcome = evaluate_cgroup_egress(
         policy.mode(),
         Some(&marker),
@@ -201,48 +292,7 @@ fn egress_backstop(ctx: &SkBuffContext) -> Option<i32> {
         // SAFETY: the helper takes no arguments.
         unsafe { bpf_ktime_get_ns() },
     );
-    Some(verdict_code(&outcome))
-}
-
-#[inline(always)]
-fn parse_destination(ctx: &SkBuffContext) -> Option<Destination> {
-    let first: u8 = ctx.load(0).ok()?;
-    match first >> 4 {
-        4 => {
-            let header_len = usize::from(first & 0x0f).checked_mul(4)?;
-            if header_len < IPV4_MIN_HEADER {
-                return None;
-            }
-            let protocol: u8 = ctx.load(9).ok()?;
-            let addr: [u8; 4] = ctx.load(16).ok()?;
-            Some(Destination {
-                family: DNS_FAMILY_V4,
-                protocol,
-                port_be: l4_destination_port(ctx, protocol, header_len)?,
-                ip: DnsMapKey::from_v4(0, addr).ip,
-            })
-        }
-        6 => {
-            let protocol: u8 = ctx.load(6).ok()?;
-            let ip: [u8; 16] = ctx.load(24).ok()?;
-            Some(Destination {
-                family: DNS_FAMILY_V6,
-                protocol,
-                port_be: l4_destination_port(ctx, protocol, IPV6_HEADER)?,
-                ip,
-            })
-        }
-        _ => None,
-    }
-}
-
-#[inline(always)]
-fn l4_destination_port(ctx: &SkBuffContext, protocol: u8, l4_offset: usize) -> Option<u16> {
-    if protocol != IPPROTO_TCP && protocol != IPPROTO_UDP {
-        return Some(0);
-    }
-    let raw: [u8; 2] = ctx.load(l4_offset.checked_add(L4_DEST_PORT_OFFSET)?).ok()?;
-    Some(u16::from_ne_bytes(raw))
+    verdict_code(&outcome)
 }
 
 #[inline(always)]
@@ -257,44 +307,6 @@ fn dns_key(cgroup_id: u64, dest: &Destination) -> DnsMapKey {
         ip: dest.ip,
         family: dest.family,
         _pad: [0; 7],
-    }
-}
-
-/// The map entries one connection can match, copied out so the evaluation sees one snapshot. A DNS
-/// entry counts only for the cgroup that resolved the name, and only through that cgroup domain rule.
-struct EgressRecords {
-    dns: Option<DnsMapValue>,
-    domain_rule: Option<NetScopePolicyValue>,
-    scope_rule: Option<NetScopePolicyValue>,
-}
-
-impl EgressRecords {
-    #[inline(always)]
-    fn read(cgroup_id: u64, dest: &Destination) -> Self {
-        // SAFETY: the values are copied out immediately; a concurrent update only yields a stale rule.
-        let scope_rule = unsafe { NET_SCOPE_POLICY.get(&scope_key(cgroup_id, dest)) }.copied();
-        let dns = unsafe { DNS_MAP.get(&dns_key(cgroup_id, dest)) }.copied();
-        let domain_rule = dns.and_then(|entry| {
-            let key = DomainPolicyKey {
-                cgroup_id,
-                domain_hash: entry.domain_hash,
-            };
-            unsafe { DOMAIN_POLICY.get(&key) }.copied()
-        });
-        Self {
-            dns,
-            domain_rule,
-            scope_rule,
-        }
-    }
-
-    #[inline(always)]
-    fn lookup(&self) -> EgressLookup<'_> {
-        EgressLookup {
-            dns: self.dns.as_ref(),
-            domain_rule: self.domain_rule.as_ref(),
-            scope_rule: self.scope_rule.as_ref(),
-        }
     }
 }
 

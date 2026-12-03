@@ -119,28 +119,52 @@ impl Drop for FrontThread {
     }
 }
 
+fn decide_fanotify_open(
+    event: &FanotifyMetaEvent,
+    owner: OpenOwner,
+    decide: impl FnOnce(&DecideRequestFrame) -> Result<i32, String>,
+) -> Option<bool> {
+    let Some(target) = event
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+    else {
+        return Some(false);
+    };
+    let session_id = match owner {
+        OpenOwner::Session(id) => id,
+        OpenOwner::Unresolvable | OpenOwner::Outside => UNATTRIBUTED_SESSION.to_string(),
+    };
+    let frame = DecideRequestFrame {
+        request_id: uuid::Uuid::now_v7().to_string(),
+        control_point: WireControlPoint::Sensor as i32,
+        action_class: WireActionClass::FileRead as i32,
+        session_id,
+        target: target.to_string(),
+        summary: "fanotify open permission".to_string(),
+        ..DecideRequestFrame::default()
+    };
+    match decide(&frame) {
+        Ok(verdict) => Some(verdict == WireVerdict::Allow as i32),
+        Err(err) => {
+            tracing::warn!(error = %err, "fanotify open decision failed; failing closed");
+            Some(false)
+        }
+    }
+}
+
 fn open_decider(
     lookup: SessionLookup,
     state: DaemonState,
 ) -> impl Fn(&FanotifyMetaEvent) -> Option<bool> + Send + Sync + 'static {
     move |event| {
-        let session_id = match lookup.owner_of(event.pid) {
-            OpenOwner::Session(id) => id,
-            OpenOwner::Unresolvable | OpenOwner::Outside => UNATTRIBUTED_SESSION.to_string(),
-        };
-        let frame = DecideRequestFrame {
-            request_id: uuid::Uuid::now_v7().to_string(),
-            control_point: WireControlPoint::Sensor as i32,
-            action_class: WireActionClass::FileRead as i32,
-            session_id,
-            target: event.path.clone().unwrap_or_default(),
-            summary: "fanotify open permission".to_string(),
-            ..DecideRequestFrame::default()
-        };
-        state
-            .decide_request(&frame, Some(&default_principal()))
-            .ok()
-            .map(|verdict| verdict.verdict == WireVerdict::Allow as i32)
+        let owner = lookup.owner_of(event.pid);
+        decide_fanotify_open(event, owner, |frame| {
+            state
+                .decide_request(frame, Some(&default_principal()))
+                .map(|verdict| verdict.verdict)
+        })
     }
 }
 
@@ -208,20 +232,28 @@ fn relay_until_stopped(
     stop: &AtomicBool,
 ) {
     while !stop.load(Ordering::SeqCst) {
-        let relayed = monotonic_ns().and_then(|now_ns| listener.forward_once(cgroup_id, now_ns));
+        let relayed = monotonic_ns().and_then(|now_ns| {
+            listener.forward_once_with_sync(cgroup_id, now_ns, |table| {
+                if !table.has_pending_delta() {
+                    return Ok(());
+                }
+                let mut guard =
+                    maps.lock()
+                        .map_err(|_| grdr_sensor_linux::SensorError::KernelProbe {
+                            path: "dns_map".into(),
+                            detail: "policy maps lock poisoned".into(),
+                        })?;
+                table.sync_pending_to_bpf_map(&mut *guard)?;
+                Ok(())
+            })
+        });
         match relayed {
-            Ok(RelayOutcome::Idle | RelayOutcome::Dropped) => {}
+            Ok(RelayOutcome::Idle | RelayOutcome::Dropped | RelayOutcome::Relayed(_)) => {}
             Ok(RelayOutcome::UpstreamFailed(why)) => {
                 tracing::warn!(?why, "DNS upstream did not answer a query");
             }
-            Ok(RelayOutcome::Relayed(_)) => {
-                let Ok(mut maps) = maps.lock() else { return };
-                if let Err(err) = listener.sync_to_bpf_map(&mut *maps) {
-                    tracing::warn!(error = %err, "dns_map update failed");
-                }
-            }
             Err(err) => {
-                tracing::warn!(error = %err, "DNS interposer relay failed");
+                tracing::warn!(error = %err, "DNS interposer relay or dns_map sync failed");
                 std::thread::sleep(failure_backoff);
             }
         }
@@ -266,5 +298,63 @@ mod tests {
                 "pid {pid} in the initial namespace {initial}"
             );
         }
+    }
+
+    #[test]
+    fn fanotify_open_decider_fails_closed_when_path_is_missing_empty_or_decide_errors() {
+        let missing = FanotifyMetaEvent {
+            mask: 0,
+            pid: 42,
+            fd: 3,
+            path: None,
+            has_perm_flag: true,
+        };
+        assert_eq!(
+            decide_fanotify_open(&missing, OpenOwner::Session("s1".into()), |_| {
+                panic!("decide must not be called with missing path")
+            }),
+            Some(false)
+        );
+
+        let blank = FanotifyMetaEvent {
+            mask: 0,
+            pid: 42,
+            fd: 3,
+            path: Some("   ".into()),
+            has_perm_flag: true,
+        };
+        assert_eq!(
+            decide_fanotify_open(&blank, OpenOwner::Session("s1".into()), |_| {
+                panic!("decide must not be called with blank path")
+            }),
+            Some(false)
+        );
+
+        let present = FanotifyMetaEvent {
+            mask: 0,
+            pid: 42,
+            fd: 3,
+            path: Some("/home/dev/.claude.json".into()),
+            has_perm_flag: true,
+        };
+        assert_eq!(
+            decide_fanotify_open(&present, OpenOwner::Session("s1".into()), |_| {
+                Err("engine unreachable".into())
+            }),
+            Some(false)
+        );
+        assert_eq!(
+            decide_fanotify_open(&present, OpenOwner::Session("s1".into()), |_| {
+                Ok(WireVerdict::Deny as i32)
+            }),
+            Some(false)
+        );
+        assert_eq!(
+            decide_fanotify_open(&present, OpenOwner::Session("s1".into()), |frame| {
+                assert_eq!(frame.target, "/home/dev/.claude.json");
+                Ok(WireVerdict::Allow as i32)
+            }),
+            Some(true)
+        );
     }
 }

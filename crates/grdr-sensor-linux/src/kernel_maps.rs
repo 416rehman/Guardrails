@@ -18,7 +18,7 @@ use crate::ebpf_decoder::LinuxEventSource;
 use crate::kernel_abi::{
     DnsMapKey, DnsMapValue, DomainPolicyKey, ExpectationMapKey, ExpectationMapValue,
     HookConfigMapValue, KernelLayout, LineageSlot, NetScopePolicyKey, NetScopePolicyValue,
-    ProtectedInodeKey, RING_CHANNEL_COUNT,
+    PROTECTED_INODE_FLAG_WATCH_READ, ProtectedInodeKey, RING_CHANNEL_COUNT,
 };
 use crate::kernel_object::{KernelObject, RING_MAPS, kernel_error, kernel_failure};
 
@@ -151,9 +151,43 @@ impl PolicyMaps {
         key: ProtectedInodeKey,
         class_bits: u32,
     ) -> Result<(), SensorError> {
+        let existing = match self.protected_inodes.get(&key, 0) {
+            Ok(bits) => bits,
+            Err(MapError::KeyNotFound) => 0,
+            Err(err) => return Err(kernel_error("protected_inodes", err)),
+        };
+        let merged = existing | class_bits;
         self.protected_inodes
-            .insert(&key, &class_bits, 0)
+            .insert(&key, &merged, 0)
             .map_err(|err| kernel_error("protected_inodes", err))
+    }
+
+    pub fn watch_store_inode(&mut self, key: ProtectedInodeKey) -> Result<(), SensorError> {
+        self.protect_inode(key, PROTECTED_INODE_FLAG_WATCH_READ)
+    }
+
+    /// Clears `PROTECTED_INODE_FLAG_WATCH_READ` on a stale watched inode, deleting the map entry
+    /// when no other protection flags remain and preserving `PROTECTED_INODE_FLAG_WRITE_PROTECT`.
+    pub fn unwatch_store_inode(&mut self, key: ProtectedInodeKey) -> Result<(), SensorError> {
+        let existing = match self.protected_inodes.get(&key, 0) {
+            Ok(bits) => bits,
+            Err(MapError::KeyNotFound) => return Ok(()),
+            Err(err) => return Err(kernel_error("protected_inodes", err)),
+        };
+        let remaining = existing & !PROTECTED_INODE_FLAG_WATCH_READ;
+        if remaining == existing {
+            return Ok(());
+        }
+        if remaining == 0 {
+            match self.protected_inodes.remove(&key) {
+                Ok(()) | Err(MapError::KeyNotFound) => Ok(()),
+                Err(err) => Err(kernel_error("protected_inodes", err)),
+            }
+        } else {
+            self.protected_inodes
+                .insert(&key, &remaining, 0)
+                .map_err(|err| kernel_error("protected_inodes", err))
+        }
     }
 
     pub fn mark_session_cgroup(
@@ -164,6 +198,13 @@ impl PolicyMaps {
         self.session_cgroups
             .insert(&cgroup_id, &value, 0)
             .map_err(|err| kernel_error("session_cgroups", err))
+    }
+
+    pub fn unmark_session_cgroup(&mut self, cgroup_id: u64) -> Result<(), SensorError> {
+        match self.session_cgroups.remove(&cgroup_id) {
+            Ok(()) | Err(MapError::KeyNotFound) => Ok(()),
+            Err(err) => Err(kernel_error("session_cgroups", err)),
+        }
     }
 
     pub fn install_expectation(
@@ -239,6 +280,13 @@ impl DnsSink for PolicyMaps {
         self.dns
             .insert(&key, &value, 0)
             .map_err(|err| kernel_error("dns_map", err))
+    }
+
+    fn remove_dns(&mut self, key: DnsMapKey) -> Result<(), SensorError> {
+        match self.dns.remove(&key) {
+            Ok(()) | Err(MapError::KeyNotFound) => Ok(()),
+            Err(err) => Err(kernel_error("dns_map", err)),
+        }
     }
 }
 

@@ -3,11 +3,18 @@
 
 #![deny(clippy::arithmetic_side_effects)]
 
+use std::io::Read;
+
+use flate2::read::GzDecoder;
+
+use crate::limits::linux_sensor;
 use crate::probe_profile::{
     CgroupMode, CiEnvironment, CiMarkerSpec, DEFAULT_TRAMPOLINE_CAP, KernelSysctls, LockdownState,
     RuntimeEnvironment, SeccompKernelState, SysProbeReader, TRAMPOLINE_CAP_AARCH64_7_3,
     TRAMPOLINE_CAP_PRE_7_3,
 };
+
+const PROC_CONFIG_GZ: &str = "/proc/config.gz";
 
 pub(crate) fn parse_lockdown(raw: Option<&str>) -> LockdownState {
     let Some(text) = raw else {
@@ -91,12 +98,18 @@ pub(crate) fn find_kernel_config_flag(reader: &dyn SysProbeReader, flag: &str) -
     }
     candidates.push("/boot/config".into());
     candidates.push("/proc/config".into());
+    candidates.push(PROC_CONFIG_GZ.into());
 
     let y_marker = format!("{flag}=y");
     let n_marker = format!("{flag}=n");
     let unset_marker = format!("# {flag} is not set");
     for path in candidates {
-        if let Some(cfg) = reader.read_text(&path) {
+        let config = if path == PROC_CONFIG_GZ {
+            read_compressed_kernel_config(reader)
+        } else {
+            reader.read_text(&path)
+        };
+        if let Some(cfg) = config {
             for line in cfg.lines() {
                 if line == y_marker {
                     return Some(true);
@@ -108,6 +121,18 @@ pub(crate) fn find_kernel_config_flag(reader: &dyn SysProbeReader, flag: &str) -
         }
     }
     None
+}
+
+fn read_compressed_kernel_config(reader: &dyn SysProbeReader) -> Option<String> {
+    let limit = linux_sensor().ok()?.kernel_config_max_bytes;
+    let max_bytes = usize::try_from(limit).ok()?;
+    let compressed = reader.read_bytes(PROC_CONFIG_GZ, max_bytes)?;
+    let mut config = String::new();
+    GzDecoder::new(compressed.as_slice())
+        .take(u64::from(limit).saturating_add(1))
+        .read_to_string(&mut config)
+        .ok()?;
+    (config.len() <= max_bytes).then_some(config)
 }
 
 pub(crate) fn parse_sysctl_i32(reader: &dyn SysProbeReader, path: &str) -> Option<i32> {
@@ -168,12 +193,10 @@ pub(crate) fn detect_runtime(reader: &dyn SysProbeReader) -> RuntimeEnvironment 
     {
         return RuntimeEnvironment::KubernetesPod;
     }
-    if reader.path_exists("/var/run/crio/crio.sock") || reader.path_exists("/run/crio/crio.sock") {
+    if has_icase_marker(reader, "/proc/self/cgroup", &["/crio-"]) {
         return RuntimeEnvironment::CriO;
     }
-    if reader.path_exists("/var/run/containerd/containerd.sock")
-        || reader.path_exists("/run/containerd/containerd.sock")
-    {
+    if has_icase_marker(reader, "/proc/self/cgroup", &["/cri-containerd-"]) {
         return RuntimeEnvironment::Containerd;
     }
     if reader.path_exists("/.dockerenv") || reader.path_exists("/run/.containerenv") {

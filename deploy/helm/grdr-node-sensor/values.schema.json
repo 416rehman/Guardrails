@@ -68,7 +68,14 @@
         "endpoint": { "type": "string" },
         "caConfigMap": { "type": "string" },
         "enrollExistingSecret": { "type": "string" },
-        "sslInsecureSkipVerify": { "type": "boolean", "const": false }
+        "sslInsecureSkipVerify": { "type": "boolean", "const": false },
+        "pinnedKeys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9,-]+:[A-Za-z0-9._-]+=[A-Za-z0-9+/]+=*$"
+          }
+        }
       }
     },
     "daemonset": {
@@ -94,7 +101,11 @@
       "properties": {
         "enabled": { "type": "boolean" },
         "hostPID": { "type": "boolean" },
-        "criSocketPath": { "type": "string" },
+        "criSocketPath": {
+          "type": "string",
+          "pattern": "^/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$",
+          "not": { "pattern": "(?:^|/)\\.\\.(?:/|$)" }
+        },
         "mountCriSocket": { "type": "boolean" },
         "allowPtrace": { "type": "boolean" },
         "allowSysAdminFallback": { "type": "boolean" },

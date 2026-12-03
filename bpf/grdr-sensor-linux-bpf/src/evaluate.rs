@@ -157,7 +157,8 @@ pub fn evaluate_file_open(
         ino,
         path_hash,
     } = target;
-    if write_intent && view.is_protected_target(dev, ino, path_hash) {
+    let managed_read = lineage.is_some_and(ProcLineageEntry::is_managed);
+    if (write_intent || managed_read) && view.is_protected_target(dev, ino, path_hash) {
         return apply_mode(
             view.mode(),
             HookDecision::TamperDeny,
