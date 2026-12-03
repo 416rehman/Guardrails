@@ -108,6 +108,7 @@ checked = [
   "cargo-deny check licenses advisories bans sources with security/deny.toml, run on the merged tree on 2026-11-29: exit 0",
   "crates.io API, version, owner_user and owner_team endpoints, read on 2026-11-29: every checksum below equals the lockfile entry and no row is yanked",
   "OSV querybatch, crates.io ecosystem, on 2026-11-29: no id for any row",
+  "h2 0.4.21 from main: crates.io version checksum matches Cargo.lock, version is unyanked, and cargo-deny passed on 2026-12-03",
 ]
 # aya loads, attaches and pins the kernel object through bpf(2) and reads its maps; aya-obj and
 # object parse the ELF object and its BTF, crc32fast checksums its sections and assert_matches is
@@ -121,7 +122,7 @@ closure = [
   { name = "aya", version = "0.16.0", licence = "MIT OR Apache-2.0", checksum = "3c193744eaa31250fd29ceb101a85219ae3cc26ea595a2cdb848df5a866cf19e" },
   { name = "aya-obj", version = "0.6.0", licence = "MIT OR Apache-2.0", checksum = "66254e485eda05c8ab20b83fb55ea4bde22a8436981f435e35cffa5e6aa6196d" },
   { name = "crc32fast", version = "1.5.6", licence = "MIT OR Apache-2.0", checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945", not_before = "2026-11-27T11:18:29Z" },
-  { name = "h2", version = "0.4.20", licence = "MIT", checksum = "7d29020232d6aa3fb1daca64c1127cf662cf97f254ae16c18c05b8ab635fc118" },
+  { name = "h2", version = "0.4.21", licence = "MIT", checksum = "b634322c4924093fe6a6e05ecbe5717cd3c6014934455f4ae8e5cf14ba3264a8" },
   { name = "object", version = "0.40.0", licence = "Apache-2.0 OR MIT", checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c" },
 ]
 
