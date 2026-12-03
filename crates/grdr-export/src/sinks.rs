@@ -20,6 +20,8 @@ use crate::signatures::{
     AwsSigV4Credentials, WebhookSigningKey, sign_aws_sigv4_put, sign_standard_webhook,
 };
 
+const SPLUNK_CHANNEL: &str = "x-splunk-request-channel";
+const SPLUNK_ACK_PATH: &str = "/services/collector/ack";
 const POST: &str = "POST";
 const PUT: &str = "PUT";
 
@@ -37,7 +39,12 @@ pub struct HttpExportConfig {
     pub extra_headers: BTreeMap<String, String>,
 }
 
-/// A sent request and the answer, kept together so the outcome can report the bytes sent.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SplunkSubmission {
+    AwaitingAck { ack_id: u64, bytes_sent: usize },
+    Outcome(DeliveryOutcome),
+}
+
 struct Exchange {
     bytes_sent: usize,
     resp: HttpResponse,
@@ -110,12 +117,100 @@ pub async fn deliver_splunk_hec(
     envelopes: &[StreamExportEnvelope],
 ) -> Result<DeliveryOutcome, ExportError> {
     let payload = format_splunk_hec_payload(envelopes, index)?;
+    let authed = splunk_config(cfg, hec_token, None);
+    deliver_http_post(&authed, "application/json", payload.into_bytes()).await
+}
+
+pub async fn submit_splunk_hec_ack(
+    cfg: &HttpExportConfig,
+    hec_token: &str,
+    index: &str,
+    channel: &str,
+    envelopes: &[StreamExportEnvelope],
+) -> Result<SplunkSubmission, ExportError> {
+    let payload = format_splunk_hec_payload(envelopes, index)?;
+    let ex = post(
+        &splunk_config(cfg, hec_token, Some(channel)),
+        "application/json",
+        payload.into_bytes(),
+    )
+    .await?;
+    if !(200..300).contains(&ex.resp.http_status) {
+        return Ok(SplunkSubmission::Outcome(DeliveryOutcome::from_http(
+            &ex.resp,
+            ex.bytes_sent,
+        )));
+    }
+    let body: serde_json::Value = serde_json::from_slice(&ex.resp.body).map_err(|_| {
+        ExportError::Transient("Splunk HEC returned an invalid acknowledgement response".into())
+    })?;
+    let ack_id = body
+        .get("ackId")
+        .and_then(|id| id.as_u64().or_else(|| id.as_str()?.parse().ok()))
+        .filter(|_| body.get("code").and_then(serde_json::Value::as_i64) == Some(0))
+        .ok_or_else(|| {
+            ExportError::Transient("Splunk HEC did not accept the batch for acknowledgement".into())
+        })?;
+    Ok(SplunkSubmission::AwaitingAck {
+        ack_id,
+        bytes_sent: ex.bytes_sent,
+    })
+}
+
+pub async fn poll_splunk_hec_ack(
+    cfg: &HttpExportConfig,
+    hec_token: &str,
+    channel: &str,
+    ack_id: u64,
+) -> Result<bool, ExportError> {
+    let mut url = url::Url::parse(&cfg.endpoint_url)
+        .map_err(|_| ExportError::SinkUnavailable("Invalid Splunk HEC endpoint".into()))?;
+    url.set_path(SPLUNK_ACK_PATH);
+    url.set_query(None);
+    url.set_fragment(None);
+    let mut authed = splunk_config(cfg, hec_token, Some(channel));
+    authed.endpoint_url = url.into();
+    let payload = serde_json::json!({ "acks": [ack_id] });
+    let ex = post(
+        &authed,
+        "application/json",
+        payload.to_string().into_bytes(),
+    )
+    .await?;
+    if !(200..300).contains(&ex.resp.http_status) {
+        return Err(ExportError::Transient(
+            "Splunk HEC acknowledgement poll was unsuccessful".into(),
+        ));
+    }
+    let body: serde_json::Value = serde_json::from_slice(&ex.resp.body).map_err(|_| {
+        ExportError::Transient("Splunk HEC returned an invalid acknowledgement response".into())
+    })?;
+    Ok(body
+        .get("acks")
+        .and_then(|acks| acks.get(ack_id.to_string()))
+        .and_then(serde_json::Value::as_bool)
+        == Some(true))
+}
+
+fn splunk_config(
+    cfg: &HttpExportConfig,
+    hec_token: &str,
+    channel: Option<&str>,
+) -> HttpExportConfig {
     let mut authed = cfg.clone();
     strip_auth_headers(&mut authed.extra_headers);
     authed
         .extra_headers
-        .insert("authorization".to_owned(), format!("Splunk {hec_token}"));
-    deliver_http_post(&authed, "application/json", payload.into_bytes()).await
+        .retain(|key, _| !key.eq_ignore_ascii_case(SPLUNK_CHANNEL));
+    authed
+        .extra_headers
+        .insert("authorization".into(), format!("Splunk {hec_token}"));
+    if let Some(channel) = channel {
+        authed
+            .extra_headers
+            .insert(SPLUNK_CHANNEL.into(), channel.into());
+    }
+    authed
 }
 
 pub async fn deliver_otlp_http(

@@ -356,7 +356,8 @@
       "properties": {
         "bootstrapExistingSecret": { "type": "string" },
         "tlsExistingSecret": { "type": "string" },
-        "privateCAConfigMap": { "type": "string" }
+        "privateCAConfigMap": { "type": "string" },
+        "outboxExistingSecret": { "type": "string" }
       }
     },
     "podDisruptionBudget": {

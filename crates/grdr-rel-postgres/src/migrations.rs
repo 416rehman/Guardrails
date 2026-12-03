@@ -311,6 +311,12 @@ CREATE INDEX IF NOT EXISTS idx_device_last_seen
     ON device (organisation_id, last_seen DESC, device_id ASC);
 "#,
     },
+    PostgresMigration {
+        version: 4,
+        name: "0004_expand_jobs_and_outbox",
+        phase: MigrationPhase::Expand,
+        sql: include_str!("outbox.sql"),
+    },
 ];
 
 pub(crate) const OFFLINE_SCHEMA_SQL: &str = r#"

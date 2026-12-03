@@ -14,22 +14,133 @@ use grdr_comply::{
 };
 use grdr_crypto::sha256_hex;
 use grdr_integrations::{GrcEvidenceInput, GrcTarget, build_grc_evidence_push};
-use grdr_model::error::CODE_INVALID_INPUT;
+use grdr_model::error::{CODE_INVALID_INPUT, CODE_POLICY_DENIED};
 use grdr_model::{AssuranceLevel, CodedError, Verdict};
+use grdr_ports::SingleCtx;
 use grdr_proto::api::surfaces::{ExportComplianceArtifactResponse, PushGrcEvidenceResponse};
 
 use self::outbox::OutboxWorker;
 use self::outbox::dispatch::OutboxDispatchPayload;
 use self::outbox::egress::DESTINATIONS_FILE_ACTOR;
-use crate::auth::AuthContext;
+use crate::auth::{AuthContext, AuthPlane, DEFAULT_TENANT};
 
-use super::AppState;
 use super::surfaces_comply_helpers::{comply_to_coded, evaluate_live_evidence_with_lake};
 use super::surfaces_comply_seed::ensure_compliance_seeded;
 use super::surfaces_holds::push_compliance_audit;
+use super::surfaces_respond_hunts::record_belongs_to_org;
 use super::surfaces_types::DisclosureRecord;
+use super::{AppState, StorageBackend, StoreData};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OutboxMode {
+    Disabled,
+    Ephemeral,
+    Embedded,
+    Shared,
+}
+
+impl OutboxMode {
+    pub(crate) fn status(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::Ephemeral => "ephemeral",
+            Self::Embedded => "embedded",
+            Self::Shared => "shared",
+        }
+    }
+}
+
+pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) -> StoreData {
+    let org = ctx.organisation_id().as_str();
+    let owns_unassigned = local && org == DEFAULT_TENANT;
+    let owns = |session: &str, device: &str| {
+        if data
+            .respond
+            .device_orgs
+            .get(device)
+            .is_some_and(|owner| owner != org)
+        {
+            return false;
+        }
+        record_belongs_to_org(
+            org,
+            session,
+            device,
+            &data.respond.session_orgs,
+            &data.respond.device_orgs,
+        ) || (owns_unassigned
+            && !data.respond.session_orgs.contains_key(session)
+            && !data.respond.device_orgs.contains_key(device))
+    };
+    let mut scoped = StoreData::default();
+    if owns_unassigned {
+        scoped.packs.clone_from(&data.packs);
+    }
+    scoped.devices.extend(
+        data.devices
+            .iter()
+            .filter(|d| {
+                data.respond
+                    .device_orgs
+                    .get(&d.id)
+                    .map_or(owns_unassigned, |owner| owner == org)
+            })
+            .cloned(),
+    );
+    scoped.attempts.extend(
+        data.attempts
+            .iter()
+            .filter(|r| owns(&r.session_id, &r.device_id))
+            .cloned(),
+    );
+    scoped.receipts.extend(
+        data.receipts
+            .iter()
+            .filter(|r| owns(&r.session_id, &r.device_id))
+            .cloned(),
+    );
+    scoped.approvals.extend(
+        data.approvals
+            .iter()
+            .filter(|r| owns(&r.session_id, &r.device_id))
+            .cloned(),
+    );
+    scoped.grants.extend(
+        data.grants
+            .iter()
+            .filter(|r| owns(&r.session_id, &r.device_id))
+            .cloned(),
+    );
+    scoped.findings.extend(
+        data.findings
+            .iter()
+            .filter(|r| owns(&r.session_id, &r.device_id))
+            .cloned(),
+    );
+    scoped
+}
 
 impl AppState {
+    pub(crate) fn outbox_mode(&self) -> OutboxMode {
+        match self.backend {
+            StorageBackend::Memory if self.ephemeral_outbox => OutboxMode::Ephemeral,
+            StorageBackend::Memory => OutboxMode::Disabled,
+            StorageBackend::Disk(_) => OutboxMode::Embedded,
+            StorageBackend::Ha { .. } | StorageBackend::Distributed { .. } => OutboxMode::Shared,
+        }
+    }
+
+    pub(crate) async fn apply_shared_outbox_config(&self) -> Result<(), CodedError> {
+        if self.outbox_mode() != OutboxMode::Shared {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "Applying shared delivery settings requires HA or Distributed storage.",
+                "Select the shared server storage profile.",
+            ));
+        }
+        OutboxWorker::apply_shared_declaration(self).await
+    }
+
     pub async fn provision_outbox_secret(
         &self,
         org_and_key: &str,
@@ -51,10 +162,19 @@ impl AppState {
     /// Starts the delivery worker, first bringing the destinations file's egress settings into
     /// force, each change audited before it is saved.
     pub async fn start_outbox_delivery(&self) -> Result<(), CodedError> {
+        if self.outbox_mode() == OutboxMode::Disabled {
+            tracing::warn!(
+                "Delivery worker disabled with memory storage. Pass --ephemeral-outbox to acknowledge that queued deliveries are lost on restart."
+            );
+            return Ok(());
+        }
         let worker = OutboxWorker::for_app_state(self)?;
-        self.apply_egress_settings(&worker, worker.declared_egress(), DESTINATIONS_FILE_ACTOR)
-            .await?;
-        worker.ensure_background_loop(self);
+        if self.outbox_mode() != OutboxMode::Shared {
+            self.apply_egress_settings(&worker, worker.declared_egress(), DESTINATIONS_FILE_ACTOR)
+                .await?;
+        }
+        tracing::info!(public_key = %worker.signing_key.public_key_b64(), "Outbox webhook verification key");
+        worker.ensure_background_loop();
         Ok(())
     }
 
@@ -63,11 +183,17 @@ impl AppState {
         format: &str,
         auth: &AuthContext,
     ) -> Result<ExportComplianceArtifactResponse, CodedError> {
+        if auth.plane != AuthPlane::Console {
+            return Err(console_export_required());
+        }
         let now = Timestamp::now();
         let format_norm = format.trim().to_ascii_lowercase();
         let loaded = load_embedded_compliance_pack().map_err(comply_to_coded)?;
         let registry = &loaded.registry;
+        let org_id = self::outbox::bootstrap::resolve_org_id(&auth.tenant_id)?;
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let lake_result = match &self.storage {
+            _ if !local || org_id.as_str() != DEFAULT_TENANT => Ok(None),
             Some(s) => match s.lake_manifest() {
                 Ok(manifest) => Ok(manifest),
                 Err(_) => Err(()),
@@ -78,8 +204,9 @@ impl AppState {
         let (items, mut guard) = {
             let mut g = self.inner.write().await;
             ensure_compliance_seeded(&mut g, now);
+            let scoped = tenant_evidence(&g, &SingleCtx::new(org_id), local);
             let evaluated = evaluate_live_evidence_with_lake(
-                &g,
+                &scoped,
                 &self.signing_key,
                 &auth.tenant_id,
                 lake_result.as_ref().map(Option::as_ref).map_err(|_| ()),
@@ -195,6 +322,16 @@ impl AppState {
         target_raw: &str,
         auth: &AuthContext,
     ) -> Result<PushGrcEvidenceResponse, CodedError> {
+        if auth.plane != AuthPlane::Console {
+            return Err(console_export_required());
+        }
+        if self.outbox_mode() == OutboxMode::Disabled {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "The delivery worker is disabled with memory storage.",
+                "Pass --ephemeral-outbox to acknowledge that deliveries are lost on restart, or use persistent storage.",
+            ));
+        }
         let now = Timestamp::now();
         let target_norm = target_raw.trim().to_ascii_lowercase();
         let target = match target_norm.as_str() {
@@ -209,7 +346,11 @@ impl AppState {
             }
         };
 
+        let org_id = self::outbox::bootstrap::resolve_org_id(&auth.tenant_id)?;
+        let ctx = SingleCtx::new(org_id.clone());
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let lake_result = match &self.storage {
+            _ if !local || org_id.as_str() != DEFAULT_TENANT => Ok(None),
             Some(s) => match s.lake_manifest() {
                 Ok(manifest) => Ok(manifest),
                 Err(_) => Err(()),
@@ -218,8 +359,9 @@ impl AppState {
         };
         let mut guard = self.inner.write().await;
         ensure_compliance_seeded(&mut guard, now);
+        let evidence = tenant_evidence(&guard, &ctx, local);
         let evaluated = evaluate_live_evidence_with_lake(
-            &guard,
+            &evidence,
             &self.signing_key,
             &auth.tenant_id,
             lake_result.as_ref().map(Option::as_ref).map_err(|_| ()),
@@ -235,21 +377,21 @@ impl AppState {
         let evidence_digest = sha256_hex(&evidence_bytes);
 
         let blocked_count = u64::try_from(
-            guard
+            evidence
                 .receipts
                 .iter()
                 .filter(|r| matches!(r.verdict, Verdict::Deny))
                 .count(),
         )
         .unwrap_or(0);
-        let assurance_level = guard
+        let assurance_level = evidence
             .devices
             .iter()
             .flat_map(|d| d.agents.iter())
             .map(|a| a.assurance_level)
             .min()
             .unwrap_or(AssuranceLevel::Al0Inventoried);
-        let finding_count = u64::try_from(guard.findings.len()).unwrap_or(0);
+        let finding_count = u64::try_from(evidence.findings.len()).unwrap_or(0);
         let envelope = build_grc_evidence_push(
             target,
             &GrcEvidenceInput {
@@ -279,7 +421,6 @@ impl AppState {
             )
         })?;
 
-        let org_id = self::outbox::bootstrap::resolve_org_id(&auth.tenant_id)?;
         let preview = serde_json::to_string_pretty(&envelope).map_err(|e| {
             CodedError::new(
                 CODE_INVALID_INPUT,
@@ -289,6 +430,17 @@ impl AppState {
         })?;
         let envelope_id = envelope.dedup_key.clone();
         let worker = OutboxWorker::for_app_state(self)?;
+        push_compliance_audit(
+            &mut guard,
+            now,
+            "compliance.grc.requested",
+            auth.principal_id.clone(),
+            format!("GRC evidence delivery requested for envelope {envelope_id}"),
+            target_norm.clone(),
+        );
+        self.persist_store(&guard)?;
+        drop(guard);
+
         let _job_id = worker.enqueue_dispatch(
             &target_norm,
             &envelope_id,
@@ -296,48 +448,23 @@ impl AppState {
             OutboxDispatchPayload::GrcEnvelope(envelope),
         )?;
 
-        if let Some(ref mut comp) = guard.surfaces.compliance
-            && let Some(conn) = comp.connectors.iter_mut().find(|c| c.id == target_norm)
-        {
-            conn.queued_items = conn.queued_items.saturating_add(1);
-        }
-        drop(guard);
-
-        let configured = worker.has_configured_destination(&org_id, &target_norm);
         let snap = worker.snapshot_destination(&org_id, &target_norm);
-        let (audit_action, summary) = if configured {
-            (
-                "compliance.grc.queued",
-                format!(
-                    "Signed GRC evidence envelope {envelope_id} queued for delivery to {target_norm}"
-                ),
+        let summary = if snap.configured && !snap.paused {
+            format!(
+                "Signed GRC evidence envelope {envelope_id} queued for delivery to {target_norm}"
             )
         } else {
-            (
-                "compliance.grc.queued",
-                format!(
-                    "Signed GRC evidence envelope {envelope_id} durably queued for {target_norm} (awaiting a configured destination)"
-                ),
+            format!(
+                "Signed GRC evidence envelope {envelope_id} queued for {target_norm} (awaiting a configured destination)"
             )
         };
         let outbox_state = "queued".to_owned();
 
-        let mut guard = self.inner.write().await;
         let circuit_state = match snap.circuit_state {
             grdr_integrations::outbox::CircuitState::Closed { .. } => "closed".to_owned(),
             grdr_integrations::outbox::CircuitState::Open { .. } => "open".to_owned(),
             grdr_integrations::outbox::CircuitState::HalfOpen { .. } => "half_open".to_owned(),
         };
-        push_compliance_audit(
-            &mut guard,
-            now,
-            audit_action,
-            auth.principal_id.clone(),
-            summary.clone(),
-            target_norm.clone(),
-        );
-        self.persist_store(&guard)?;
-
         Ok(PushGrcEvidenceResponse {
             target: target_norm,
             envelope_id,
@@ -347,4 +474,12 @@ impl AppState {
             payload_preview: preview,
         })
     }
+}
+
+fn console_export_required() -> CodedError {
+    CodedError::new(
+        CODE_POLICY_DENIED,
+        "Exporting evidence requires the organisation Console.",
+        "Use an organisation Console credential with export access.",
+    )
 }

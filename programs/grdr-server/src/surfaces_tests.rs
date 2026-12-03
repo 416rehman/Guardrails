@@ -179,7 +179,8 @@ async fn post_raw_json<Req: Serialize>(
 
 #[tokio::test]
 async fn surfaces_and_operator_rpcs_exercise_live_domains() {
-    let state = AppState::init(StorageBackend::Memory, true).expect("init store");
+    let mut state = AppState::init(StorageBackend::Memory, true).expect("init store");
+    state.ephemeral_outbox = true;
     let sec = test_security();
     let console_app = routes::build_console_router_with_security(state.clone(), None, sec.clone());
     let operator_app = routes::build_operator_router_with_security(state.clone(), None, sec);
@@ -929,7 +930,8 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
     assert!(tok1.chars().all(|c| c.is_ascii_hexdigit()));
 
     // 2. Empty unseeded store reports real `not-met` compliance evidence and AL0 assurance
-    let empty_state = AppState::init(StorageBackend::Memory, false).expect("init empty");
+    let mut empty_state = AppState::init(StorageBackend::Memory, false).expect("init empty");
+    empty_state.ephemeral_outbox = true;
     let sec = test_security();
     let empty_console =
         routes::build_console_router_with_security(empty_state.clone(), None, sec.clone());

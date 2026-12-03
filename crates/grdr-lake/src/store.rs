@@ -21,6 +21,7 @@ use crate::crypto::{SessionKeyLookup, ensure_session_key, seal_content_fields};
 use crate::erasure::{
     ErasureRequest, erase_session_records, place_hold_record, release_hold_record,
 };
+use crate::export_scan::{ExportScanPage, ExportScanRange, ExportScanSource};
 use crate::fence::check_and_advance_fence;
 use crate::flush::{FlushContext, flush_org_batches, json_io_err};
 use crate::manifest_verify::{
@@ -63,6 +64,23 @@ impl<B: BlobPort + std::fmt::Debug> std::fmt::Debug for LakeStore<B> {
 }
 
 impl<B: BlobPort> LakeStore<B> {
+    /// Pages through committed metadata for a single organisation. A cursor disambiguates
+    /// sequences reused by different devices, epochs or lanes.
+    pub fn scan_export_range(
+        &self,
+        ctx: &SingleCtx,
+        range: &ExportScanRange,
+    ) -> Result<ExportScanPage, CodedError> {
+        let conn = self.lock_cat()?;
+        ExportScanSource {
+            conn: &conn,
+            blobs: &self.blobs,
+            org_kek: &self.org_kek,
+            bounds: &self.bounds,
+        }
+        .scan(ctx, range)
+    }
+
     pub fn open(catalogue_path: &Path, blobs: B, org_kek: AeadKey) -> Result<Self, CodedError> {
         if let Some(parent) = catalogue_path.parent()
             && !parent.as_os_str().is_empty()

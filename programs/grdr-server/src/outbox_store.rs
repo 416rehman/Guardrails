@@ -2,12 +2,15 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::fs;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
+use grdr_crypto::{AeadKey, SigningKeypair};
 use grdr_egress::OrgEgressSettings;
+use grdr_jobs::SqliteJobJournal;
 use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
-use grdr_ports::{JobState, OrgId};
+use grdr_ports::{OrgId, SingleCtx};
+use grdr_rel_postgres::{OutboxMetadata, OutboxMetadataKind, PostgresRelationalStore};
 use rusqlite::{Connection, params};
 
 use super::bootstrap::resolve_org_id;
@@ -15,46 +18,33 @@ use super::dispatch::{DeadLetterEntry, OutboxDestinationSpec, StoredJobEnvelope,
 use super::tuning::tuning;
 use crate::store::StorageBackend;
 
-const OUTBOX_SCHEMA_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS outbox_destination (
-    organisation_id TEXT NOT NULL,
-    destination_id TEXT NOT NULL,
-    spec_json TEXT NOT NULL,
-    PRIMARY KEY (organisation_id, destination_id)
-);
+#[path = "outbox_store_scope.rs"]
+mod scope;
+#[path = "outbox_store_shared.rs"]
+mod shared;
+#[path = "outbox_store_stats.rs"]
+mod stats;
 
-CREATE TABLE IF NOT EXISTS outbox_dlq (
-    organisation_id TEXT NOT NULL,
-    item_id TEXT NOT NULL,
-    entry_json TEXT NOT NULL,
-    dead_lettered_at_secs INTEGER NOT NULL,
-    PRIMARY KEY (organisation_id, item_id)
-);
+const OUTBOX_SCHEMA_SQL: &str = include_str!("outbox_sqlite.sql");
 
-CREATE TABLE IF NOT EXISTS outbox_org_egress (
-    organisation_id TEXT NOT NULL PRIMARY KEY,
-    settings_json TEXT NOT NULL
-);
+struct LocalOutbox {
+    conn: Mutex<Connection>,
+    journal: Arc<SqliteJobJournal>,
+}
 
-CREATE TABLE IF NOT EXISTS outbox_delivery_stats (
-    organisation_id TEXT NOT NULL,
-    destination_id TEXT NOT NULL,
-    delivered_count INTEGER NOT NULL DEFAULT 0,
-    last_error TEXT,
-    PRIMARY KEY (organisation_id, destination_id)
-);
-"#;
-
-pub(crate) type DeliveryStatRow = (OrgId, String, u64, Option<String>);
+enum OutboxStorage {
+    Ephemeral(LocalOutbox),
+    Embedded(LocalOutbox),
+    Shared(Box<shared::SharedOutbox>),
+}
 
 pub struct OutboxStore {
-    conn: Mutex<Connection>,
-    is_persistent: bool,
+    storage: OutboxStorage,
     #[cfg(test)]
     pub(crate) fail_dead_letter_writes: std::sync::atomic::AtomicBool,
 }
 
-fn sql_err(err: impl std::fmt::Display) -> CodedError {
+pub(super) fn sql_err(err: impl std::fmt::Display) -> CodedError {
     CodedError::new(
         CODE_STORE_IO,
         format!("Outbox SQLite store error: {err}"),
@@ -63,12 +53,16 @@ fn sql_err(err: impl std::fmt::Display) -> CodedError {
 }
 
 impl OutboxStore {
-    pub fn open_for_backend(backend: &StorageBackend) -> Result<Self, CodedError> {
-        let (conn, is_persistent) = match backend {
-            StorageBackend::Memory => (Connection::open_in_memory().map_err(sql_err)?, false),
-            StorageBackend::Disk(dir)
-            | StorageBackend::Ha { state_dir: dir, .. }
-            | StorageBackend::Distributed { state_dir: dir, .. } => {
+    pub fn open_for_backend(
+        backend: &StorageBackend,
+        journal: Arc<SqliteJobJournal>,
+    ) -> Result<Self, CodedError> {
+        let (conn, storage): (_, fn(LocalOutbox) -> OutboxStorage) = match backend {
+            StorageBackend::Memory => (
+                Connection::open_in_memory().map_err(sql_err)?,
+                OutboxStorage::Ephemeral,
+            ),
+            StorageBackend::Disk(dir) => {
                 fs::create_dir_all(dir).map_err(sql_err)?;
                 let path = dir.join("outbox-jobs.sqlite3");
                 let conn = Connection::open(&path).map_err(sql_err)?;
@@ -79,25 +73,88 @@ impl OutboxStore {
                     tuning()?.outbox.store_busy_timeout_ms
                 ))
                 .map_err(sql_err)?;
-                (conn, true)
+                (conn, OutboxStorage::Embedded)
+            }
+            StorageBackend::Ha { .. } | StorageBackend::Distributed { .. } => {
+                return Err(super::bootstrap::missing_postgres());
             }
         };
         conn.execute_batch(OUTBOX_SCHEMA_SQL).map_err(sql_err)?;
+        if matches!(backend, StorageBackend::Disk(_)) {
+            scope::check_existing_organisation(&conn)?;
+        }
         Ok(Self {
-            conn: Mutex::new(conn),
-            is_persistent,
+            storage: storage(LocalOutbox {
+                conn: Mutex::new(conn),
+                journal,
+            }),
             #[cfg(test)]
             fail_dead_letter_writes: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
-    #[must_use]
-    pub fn is_persistent(&self) -> bool {
-        self.is_persistent
+    pub fn shared(
+        postgres: Arc<PostgresRelationalStore>,
+        key: AeadKey,
+    ) -> Result<Self, CodedError> {
+        Ok(Self {
+            storage: OutboxStorage::Shared(Box::new(shared::SharedOutbox::open(postgres, key)?)),
+            #[cfg(test)]
+            fail_dead_letter_writes: std::sync::atomic::AtomicBool::new(false),
+        })
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, CodedError> {
-        self.conn
+    pub(super) fn shared_signer(&self) -> Option<&SigningKeypair> {
+        match &self.storage {
+            OutboxStorage::Shared(shared) => Some(&shared.signer),
+            OutboxStorage::Ephemeral(_) | OutboxStorage::Embedded(_) => None,
+        }
+    }
+
+    pub(super) fn postgres(&self) -> Option<&PostgresRelationalStore> {
+        match &self.storage {
+            OutboxStorage::Shared(shared) => Some(&shared.postgres),
+            OutboxStorage::Ephemeral(_) | OutboxStorage::Embedded(_) => None,
+        }
+    }
+
+    pub(super) fn bind_organisation(&self, org: &OrgId) -> Result<(), CodedError> {
+        if matches!(self.storage, OutboxStorage::Embedded(_)) {
+            let conn = self.lock()?;
+            scope::bind_local_organisation(&conn, org)?;
+        }
+        Ok(())
+    }
+
+    fn shared_pairs<T: serde::de::DeserializeOwned>(
+        pg: &PostgresRelationalStore,
+        kind: OutboxMetadataKind,
+    ) -> Result<Vec<(OrgId, T)>, CodedError> {
+        let mut rows = Vec::new();
+        for org in pg.outbox_organisations()? {
+            let ctx = SingleCtx::new(org.clone());
+            for json in pg.outbox_metadata(&ctx, kind)? {
+                match serde_json::from_str(&json) {
+                    Ok(value) => rows.push((org.clone(), value)),
+                    Err(_) => tracing::error!(
+                        organisation = %org,
+                        "An outbox metadata row could not be read and was left in place for repair"
+                    ),
+                }
+            }
+        }
+        Ok(rows)
+    }
+
+    pub(super) fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, CodedError> {
+        let local = match &self.storage {
+            OutboxStorage::Ephemeral(local) | OutboxStorage::Embedded(local) => local,
+            OutboxStorage::Shared(_) => {
+                return Err(sql_err("SQLite operation requested for a shared outbox"));
+            }
+        };
+        local
+            .conn
             .lock()
             .map_err(|_| sql_err("outbox SQLite mutex poisoned"))
     }
@@ -107,7 +164,11 @@ impl OutboxStore {
         org_id: &OrgId,
         spec: &OutboxDestinationSpec,
     ) -> Result<(), CodedError> {
+        if let OutboxStorage::Shared(shared) = &self.storage {
+            return shared.save_destination(&SingleCtx::new(org_id.clone()), spec);
+        }
         let json = serde_json::to_string(spec).map_err(sql_err)?;
+        self.bind_organisation(org_id)?;
         let conn = self.lock()?;
         conn.execute(
             "INSERT INTO outbox_destination (organisation_id, destination_id, spec_json)
@@ -120,6 +181,9 @@ impl OutboxStore {
     }
 
     pub fn load_destinations(&self) -> Result<Vec<(OrgId, OutboxDestinationSpec)>, CodedError> {
+        if let OutboxStorage::Shared(shared) = &self.storage {
+            return shared.load_destinations();
+        }
         let conn = self.lock()?;
         let mut stmt = conn
             .prepare("SELECT organisation_id, spec_json FROM outbox_destination")
@@ -149,6 +213,13 @@ impl OutboxStore {
         settings: &OrgEgressSettings,
     ) -> Result<(), CodedError> {
         let json = serde_json::to_string(settings).map_err(sql_err)?;
+        if let Some(pg) = self.postgres() {
+            return pg.save_outbox_metadata(
+                &SingleCtx::new(org_id.clone()),
+                OutboxMetadata::OrganisationEgress { json: &json },
+            );
+        }
+        self.bind_organisation(org_id)?;
         self.lock()?
             .execute(
                 "INSERT INTO outbox_org_egress (organisation_id, settings_json) VALUES (?1, ?2)
@@ -160,6 +231,9 @@ impl OutboxStore {
     }
 
     pub fn load_org_egress(&self) -> Result<Vec<(OrgId, OrgEgressSettings)>, CodedError> {
+        if let Some(pg) = self.postgres() {
+            return Self::shared_pairs(pg, OutboxMetadataKind::OrganisationEgress);
+        }
         let conn = self.lock()?;
         let mut stmt = conn
             .prepare("SELECT organisation_id, settings_json FROM outbox_org_egress")
@@ -182,7 +256,7 @@ impl OutboxStore {
     }
 
     pub fn load_pending_jobs(&self) -> Result<Vec<(OrgId, StoredOutboxJob)>, CodedError> {
-        if !self.is_persistent {
+        if !matches!(self.storage, OutboxStorage::Embedded(_)) {
             return Ok(Vec::new());
         }
         let conn = self.lock()?;
@@ -296,11 +370,28 @@ impl OutboxStore {
         Ok(())
     }
 
-    pub fn remove_dead_letter(
+    #[cfg(test)]
+    pub fn dead_letter_for_replay(
         &self,
         org_id: &OrgId,
         item_id: &str,
     ) -> Result<Option<DeadLetterEntry>, CodedError> {
+        if let Some(pg) = self.postgres() {
+            return pg
+                .outbox_dead_letter(&SingleCtx::new(org_id.clone()), item_id)?
+                .map(|json| {
+                    let entry = self.decode_shared_dead_letter(org_id, &json)?;
+                    if entry.item_id != item_id {
+                        return Err(CodedError::new(
+                            CODE_STORE_IO,
+                            "The dead letter does not match its stored identifier.",
+                            "Check the outbox relational store.",
+                        ));
+                    }
+                    Ok(entry)
+                })
+                .transpose();
+        }
         use rusqlite::OptionalExtension as _;
         let conn = self.lock()?;
         let existing: Option<String> = conn
@@ -314,111 +405,49 @@ impl OutboxStore {
         let Some(entry_json) = existing else {
             return Ok(None);
         };
-        conn.execute(
-            "DELETE FROM outbox_dlq WHERE organisation_id = ?1 AND item_id = ?2",
-            params![org_id.as_str(), item_id],
-        )
-        .map_err(sql_err)?;
-        let entry: DeadLetterEntry = serde_json::from_str(&entry_json).map_err(sql_err)?;
-        Ok(Some(entry))
+        serde_json::from_str(&entry_json).map(Some).map_err(sql_err)
     }
 
-    pub fn prune_dead_letters(&self, cutoff_secs: i64) -> Result<(), CodedError> {
+    pub fn remove_local_dead_letter(
+        &self,
+        org_id: &OrgId,
+        item_id: &str,
+    ) -> Result<(), CodedError> {
+        self.lock()?
+            .execute(
+                "DELETE FROM outbox_dlq WHERE organisation_id = ?1 AND item_id = ?2",
+                params![org_id.as_str(), item_id],
+            )
+            .map_err(sql_err)?;
+        Ok(())
+    }
+
+    pub fn compact_finished_jobs(&self, now: jiff::Timestamp) -> Result<(), CodedError> {
+        if let OutboxStorage::Ephemeral(local) | OutboxStorage::Embedded(local) = &self.storage {
+            local.journal.compact_finished(
+                super::OUTBOX_JOB_KIND,
+                now.as_millisecond(),
+                tuning()?.queue_limits().dedup_ttl_ms,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn prune_dead_letters(
+        &self,
+        now: jiff::Timestamp,
+        retention_secs: i64,
+    ) -> Result<(), CodedError> {
+        if let Some(pg) = self.postgres() {
+            for org in pg.outbox_organisations()? {
+                pg.prune_outbox(&SingleCtx::new(org), retention_secs)?;
+            }
+            return Ok(());
+        }
         let conn = self.lock()?;
         conn.execute(
             "DELETE FROM outbox_dlq WHERE dead_lettered_at_secs < ?1",
-            params![cutoff_secs],
-        )
-        .map_err(sql_err)?;
-        Ok(())
-    }
-
-    pub fn record_delivery_success(&self, org_id: &OrgId, dest_id: &str) -> Result<(), CodedError> {
-        let conn = self.lock()?;
-        conn.execute(
-            "INSERT INTO outbox_delivery_stats (organisation_id, destination_id, delivered_count, last_error)
-             VALUES (?1, ?2, 1, NULL)
-             ON CONFLICT(organisation_id, destination_id) DO UPDATE SET
-               delivered_count = delivered_count + 1,
-               last_error = NULL",
-            params![org_id.as_str(), dest_id],
-        )
-        .map_err(sql_err)?;
-        Ok(())
-    }
-
-    pub fn record_last_error(
-        &self,
-        org_id: &OrgId,
-        dest_id: &str,
-        err: &str,
-    ) -> Result<(), CodedError> {
-        let conn = self.lock()?;
-        conn.execute(
-            "INSERT INTO outbox_delivery_stats (organisation_id, destination_id, delivered_count, last_error)
-             VALUES (?1, ?2, 0, ?3)
-             ON CONFLICT(organisation_id, destination_id) DO UPDATE SET last_error = excluded.last_error",
-            params![org_id.as_str(), dest_id, err],
-        )
-        .map_err(sql_err)?;
-        Ok(())
-    }
-
-    pub fn load_delivery_stats(&self) -> Result<Vec<DeliveryStatRow>, CodedError> {
-        let conn = self.lock()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT organisation_id, destination_id, delivered_count, last_error
-                 FROM outbox_delivery_stats",
-            )
-            .map_err(sql_err)?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                ))
-            })
-            .map_err(sql_err)?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (org_raw, dest_id, count_i64, last_error) = row.map_err(sql_err)?;
-            let org_id = resolve_org_id(&org_raw)?;
-            let count = u64::try_from(count_i64.max(0)).unwrap_or(0);
-            out.push((org_id, dest_id, count, last_error));
-        }
-        Ok(out)
-    }
-
-    pub fn reschedule_job(
-        &self,
-        org_id: &OrgId,
-        job_id: &str,
-        next_not_before_ms: i64,
-        updated_payload_json: &str,
-    ) -> Result<(), CodedError> {
-        if !self.is_persistent {
-            return Ok(());
-        }
-        let queued_json = serde_json::to_string(&JobState::Queued).map_err(sql_err)?;
-        let conn = self.lock()?;
-        conn.execute(
-            "UPDATE job
-             SET status_tag = 'queued',
-                 state_json = ?1,
-                 not_before_ms = ?2,
-                 lease_expires_at_ms = NULL,
-                 payload_json = ?3
-             WHERE organisation_id = ?4 AND id = ?5",
-            params![
-                queued_json,
-                next_not_before_ms,
-                updated_payload_json,
-                org_id.as_str(),
-                job_id
-            ],
+            params![now.as_second().saturating_sub(retention_secs)],
         )
         .map_err(sql_err)?;
         Ok(())

@@ -292,6 +292,7 @@ function checkContainersAndCompose(errors) {
     GRDR_POSTGRES_PASSWORD: "verify-placeholder-pass",
     GRDR_PUBLIC_URL: "https://app.example.invalid",
     GRDR_POSTGRES_DSN: "postgresql://grdr@postgres:5432/grdr?sslmode=verify-full",
+    GRDR_OUTBOX_KEY_FILE: "/run/verify/grdr-outbox-key",
     GRDR_CA_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt",
     GRDR_PG_TLS_CERT_FILE: "/etc/ssl/certs/pg-server.crt",
     GRDR_PG_TLS_KEY_FILE: "/etc/ssl/certs/pg-server.key",

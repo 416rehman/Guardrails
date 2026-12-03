@@ -8,7 +8,11 @@ mod bus_pg_offline;
 mod bus_pg_wire;
 pub mod config;
 pub mod dialect;
+mod jobs;
+mod jobs_lease;
 pub mod migrations;
+mod outbox;
+mod outbox_metadata;
 pub mod pool;
 mod repos;
 mod repos_core;
@@ -30,6 +34,12 @@ pub use dialect::{
     PostgresSqlRegistry, PostgresStatementId, rls_session_statements, rls_write_statements,
 };
 pub use migrations::{MigrationPhase, POSTGRES_MIGRATIONS, PostgresMigration};
+pub use outbox::{
+    OUTBOX_JOB_KIND, OutboxEnqueue, OutboxFinalState, OutboxRecordRevision, OutboxSettlement,
+};
+pub use outbox_metadata::{
+    OutboxCircuitRow, OutboxDestinationStatus, OutboxMetadata, OutboxMetadataKind,
+};
 pub use pool::{PgConnectionPool, PgPoolStats};
 pub use store::PostgresRelationalStore;
 pub use tls::tls_server_end_point_binding;
@@ -84,7 +94,10 @@ mod tests {
         let store = PostgresRelationalStore::open_offline().unwrap();
         grdr_ports_testkit::assert_relational_store_contract(&store).unwrap();
         grdr_ports_testkit::assert_kv_conditional_write_race(&store).unwrap();
-        assert_eq!(store.applied_migrations().unwrap().len(), 3);
+        assert_eq!(
+            store.applied_migrations().unwrap().len(),
+            POSTGRES_MIGRATIONS.len()
+        );
     }
 
     #[test]

@@ -526,6 +526,7 @@ async fn wasm_runtime_extender_sdk_cassettes_and_fault_suite_pass() {
         OutboxLimits {
             max_items: 64,
             max_cursors: 64,
+            dedup_ttl_ms: 60_000,
         },
     )
     .await;
