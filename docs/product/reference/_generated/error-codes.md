@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (498 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (505 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -35,6 +35,8 @@ Generated automatically from `contracts/codes/registry.toml` (498 registered cod
 | `GRDR-AGENTS-0004` | `grdr-agents` | `crates/grdr-agents/src/catalogue.rs` |
 | `GRDR-AGENTS-0005` | `grdr-agents` | `crates/grdr-agents/src/blocks_catalogue.rs` |
 | `GRDR-AGENTS-0006` | `grdr-agents` | `crates/grdr-agents/src/mdm_render.rs` |
+| `GRDR-AGENTS-0007` | `grdr-agents` | `crates/grdr-agents/src/hook_dialects.rs` |
+| `GRDR-AGENTS-0008` | `grdr-agents` | `crates/grdr-agents/src/hook_dialects.rs` |
 | `GRDR-AI-0001` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
 | `GRDR-AI-0002` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
 | `GRDR-AI-0003` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
@@ -160,6 +162,10 @@ Generated automatically from `contracts/codes/registry.toml` (498 registered cod
 | `GRDR-DETECT-0006` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
 | `GRDR-DISC-0001` | `grdr-core` | `crates/grdr-core/src/discover.rs` |
 | `GRDR-DISC-0002` | `grdr-core` | `crates/grdr-core/src/discover.rs` |
+| `GRDR-DISC-0100` | `grdr-agents` | `crates/grdr-agents/examples/discovery_recall/main.rs` |
+| `GRDR-DISC-0101` | `grdr-agents` | `crates/grdr-agents/examples/discovery_recall/cells.rs` |
+| `GRDR-DISC-0102` | `grdr-agents` | `crates/grdr-agents/examples/discovery_recall/replay.rs` |
+| `GRDR-DISC-0103` | `grdr-agents` | `crates/grdr-agents/examples/discovery_recall/main.rs` |
 | `GRDR-DLP-0001` | `grdr-ports` | `crates/grdr-ports/src/dlp.rs` |
 | `GRDR-DLP-0002` | `grdr-ports` | `crates/grdr-ports/src/dlp.rs` |
 | `GRDR-DLP-0003` | `grdr-ports` | `crates/grdr-ports/src/dlp.rs` |
@@ -200,6 +206,7 @@ Generated automatically from `contracts/codes/registry.toml` (498 registered cod
 | `GRDR-HOOK-0002` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0003` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0004` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
+| `GRDR-HOOK-0005` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-ID-0001` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0002` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0003` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |

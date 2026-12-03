@@ -212,7 +212,7 @@ routes:
   autonomy_flags: [--yolo]
 hook:
   supported: true
-  dialect: novabot
+  dialect: claude-code
   config_rel: .novabot/hooks.json
   config_format: json
   root_key: hooks
@@ -407,6 +407,62 @@ hook:
 }
 
 #[test]
+fn hook_install_refuses_agents_with_no_hook_format_and_status_reports_it() {
+    let root = std::env::temp_dir().join(format!("grdr-no-format-{}", uuid::Uuid::now_v7()));
+    let state_dir = root.join(".local/state/grdr");
+    for agent_name in ["roo-code", "pi", "amazon-q"] {
+        let target = HookTargetKind::from_name(agent_name).unwrap();
+        let err = install_hook_in_state_dir(
+            target.clone(),
+            &root,
+            &state_dir,
+            "grdr-hook",
+            true,
+            &TestFs,
+        )
+        .unwrap_err();
+        assert!(err.starts_with("GRDR-AGENTS-0008:"), "{err}");
+        assert!(err.contains(agent_name), "{err}");
+        let st = grdr_agents::hook_status(target, &root, "grdr-hook", &TestFs).unwrap();
+        assert_eq!(st.state, HookInstallState::NoHookFormat);
+        assert_eq!(st.health, HookHealthState::NoHookFormat);
+    }
+    assert!(!root.exists(), "a refused install must write nothing");
+}
+
+#[test]
+fn hook_install_reports_a_timeout_rounded_to_the_agents_unit() {
+    let root = std::env::temp_dir().join(format!("grdr-timeout-{}", uuid::Uuid::now_v7()));
+    let state_dir = root.join(".local/state/grdr");
+    let dry = install_hook_in_state_dir(
+        HookTargetKind::ClaudeCode,
+        &root,
+        &state_dir,
+        "grdr-hook",
+        true,
+        &TestFs,
+    )
+    .unwrap();
+    let rounding = dry
+        .timeout_rounding
+        .expect("claude-code takes whole seconds");
+    assert_eq!(rounding.declared_ms, 250);
+    assert_eq!(rounding.written_ms, 1000);
+    assert!(dry.preview_json.contains("\"timeout\": 1"));
+    let cursor = install_hook_in_state_dir(
+        HookTargetKind::Cursor,
+        &root,
+        &state_dir,
+        "grdr-hook",
+        true,
+        &TestFs,
+    )
+    .unwrap();
+    assert!(cursor.preview_json.contains("--agent cursor"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn multi_harness_hook_install_supports_codex_copilot_and_windsurf() {
     let root = std::env::temp_dir().join(format!("grdr-multi-hook-{}", uuid::Uuid::now_v7()));
     let state_dir = root.join(".local/state/grdr");
@@ -415,10 +471,7 @@ fn multi_harness_hook_install_supports_codex_copilot_and_windsurf() {
         "copilot",
         "windsurf",
         "cline",
-        "roo-code",
         "opencode",
-        "pi",
-        "amazon-q",
         "kiro",
         "antigravity",
     ] {
@@ -634,7 +687,7 @@ routes:
   config_paths: [.customhook/config.json]
 hook:
   supported: true
-  dialect: custom-hook-agent
+  dialect: claude-code
   config_rel: .customhook/config.json
   root_key: lifecycleHooks
   entry_style: matcher-hooks

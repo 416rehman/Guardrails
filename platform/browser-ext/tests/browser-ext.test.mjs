@@ -8,6 +8,7 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { renderBrowserMdmArtifact, STATIC_MDM_OUTPUTS } from "../mdm/render-mdm.mjs";
+import { buildTargetManifest } from "../scripts/build.mjs";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const EXT_ROOT = resolve(TEST_DIR, "..");
@@ -89,12 +90,14 @@ test("chrome, edge, and firefox MV3 manifests stay explicit without <all_urls> a
     assert.ok(manifest.content_security_policy.extension_pages.includes("'wasm-unsafe-eval'"));
     assert.equal(manifest.content_scripts[0].run_at, "document_start");
     assert.equal(manifest.content_scripts[0].world, "ISOLATED");
-    assert.equal(manifest.content_scripts[0].match_about_blank, true);
-    assert.equal(manifest.content_scripts[0].match_origin_as_fallback, true);
-    assert.equal(manifest.content_scripts[1].run_at, "document_start");
-    assert.equal(manifest.content_scripts[1].world, "MAIN");
-    assert.equal(manifest.content_scripts[1].match_about_blank, true);
-    assert.equal(manifest.content_scripts[1].match_origin_as_fallback, true);
+    assert.equal(manifest.content_scripts.length, 1);
+    assert.deepEqual(manifest.content_scripts[0].js, ["content/bridge.js"]);
+    const matches = manifest.content_scripts[0].matches;
+    for (const excluded of ["https://github.com/*", "https://*.google.com/*", "https://accounts.google.com/*"]) {
+      assert.equal(matches.includes(excluded), false);
+    }
+    assert.ok(matches.includes("https://github.com/copilot/*"));
+    assert.ok(matches.includes("https://gemini.google.com/*"));
     assert.ok(existsSync(resolve(base, "wasm/grdr_browser_wasm.wasm")));
     assert.ok(existsSync(resolve(base, "ui/tokens.css")));
     assert.ok(existsSync(resolve(base, "ui/assets/guardrails-mark.png")));
@@ -103,11 +106,73 @@ test("chrome, edge, and firefox MV3 manifests stay explicit without <all_urls> a
 
     if (target === "firefox") {
       assert.equal(manifest.browser_specific_settings.gecko.id, "adr@guardrails.dev");
+      assert.deepEqual(manifest.browser_specific_settings.gecko.data_collection_permissions.required,
+        ["browsingActivity", "websiteActivity", "websiteContent"]);
+      assert.equal(manifest.permissions.includes("identity.email"), false);
       assert.deepEqual(manifest.background.scripts, ["background/service-worker.js"]);
     } else {
       assert.equal(manifest.background.service_worker, "background/service-worker.js");
+      assert.ok(manifest.permissions.includes("identity.email"));
     }
   }
+});
+
+test("build rejects direct and wildcard matches for header-only hosts", () => {
+  for (const match of ["https://accounts.google.com/*", "https://*.google.com/*", "https://login.live.com/*"]) {
+    const invalid = structuredClone(aiDestinations);
+    invalid.destinations[0].contentScriptMatches.push(match);
+    assert.throws(() => buildTargetManifest("chrome", invalid, tenantProviders), /GRDR-EXT-0911/);
+  }
+});
+
+test("work-only profiles with unavailable or unverified accounts expose only presence", async () => {
+  const profileSources = [
+    undefined,
+    async () => ({ email: "", id: "" }),
+    async () => ({ email: "maria@personal.example", id: "private" }),
+    async () => { throw new Error("Identity provider unavailable"); },
+  ];
+  for (const getProfileUserInfo of profileSources) {
+    const rules = { dynamic: [{ id: 1 }], session: [{ id: 2 }] };
+    const controller = new ExtensionRuntimeController({
+      identity: { getProfileUserInfo },
+      storage: { managed: { get: async () => ({ profileScope: "work-only", organizationDomain: "work.example" }) } },
+      declarativeNetRequest: {
+        getDynamicRules: async () => rules.dynamic,
+        updateDynamicRules: async () => { rules.dynamic = []; },
+        getSessionRules: async () => rules.session,
+        updateSessionRules: async (update) => {
+          assert.deepEqual(update, { removeRuleIds: [2] });
+          rules.session = [];
+        },
+      },
+    });
+    await controller.initialize();
+    assert.deepEqual(controller.getSnapshot(), { coverage: "excluded" });
+    assert.deepEqual(rules, { dynamic: [], session: [] });
+  }
+});
+
+test("the GitHub Copilot page hook observes Copilot POSTs and skips PR comments", async () => {
+  const requests = [];
+  const win = {
+    location: { href: "https://github.com/copilot" },
+    navigator: {},
+    addEventListener() {},
+    fetch: async () => "sent",
+  };
+  installPageHooks(win, {}, {
+    async requestDecision(request) {
+      requests.push(request.url);
+      return { verdict: "allow" };
+    },
+    emitTelemetry() {},
+  });
+  const init = { method: "POST", body: "text" };
+  assert.equal(await win.fetch("/owner/project/pull/1/comments", init), "sent");
+  assert.deepEqual(requests, []);
+  assert.equal(await win.fetch("/github/chat/threads/1", init), "sent");
+  assert.deepEqual(requests, ["https://github.com/github/chat/threads/1"]);
 });
 
 test("Wasm policy engine instantiates with zero imports and detects secrets, failsafe files, and degraded lock", async () => {
@@ -930,7 +995,7 @@ test("Native protocol framing bounds, timeout degradation, DNR CRLF guard, MDM v
   const controllerA = new ExtensionRuntimeController(fakeApi);
   const wasmBytes = readFileSync(resolve(DIST_ROOT, "chrome/wasm/grdr_browser_wasm.wasm"));
   await controllerA.initialize(wasmBytes);
-  registerRuntimeMessageListener(fakeApi, controllerA, Promise.resolve());
+  registerRuntimeMessageListener(fakeApi, controllerA);
   assert.equal(await controllerA.setAppModeOverride("chatgpt", "watch"), false);
   const degDecision = await controllerA.inspectAction({
     requestId: "sw-deg-1",

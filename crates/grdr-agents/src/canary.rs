@@ -31,6 +31,7 @@ pub enum HookHealthState {
     HookDark,
     Tampered,
     CanaryFailed,
+    NoHookFormat,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -444,6 +445,17 @@ fn validate_hook_canary_prereqs(
             });
         }
     };
+    if status.state == HookInstallState::NoHookFormat {
+        return Err(HookCanaryReport {
+            agent_id: manifest.id.clone(),
+            health: HookHealthState::NoHookFormat,
+            canary: CanaryStatus::Missed,
+            detail: format!(
+                "agent `{}` has no hook format, so its hook calls cannot be answered",
+                manifest.id
+            ),
+        });
+    }
     if status.state == HookInstallState::NotConfigured || !status.installed {
         return Err(HookCanaryReport {
             agent_id: manifest.id.clone(),

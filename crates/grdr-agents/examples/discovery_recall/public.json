@@ -1,0 +1,39 @@
+{
+  "runs_per_cell": 1,
+  "cells": [
+    {"label":"agent","packaging":"native-binary","visibility":"connect-sni","connection":"reused","turns":3,"requested_tool":"exec","unrelated_tool":"none","tool_delay_ms":0},
+    {"label":"agent","packaging":"native-binary","visibility":"connect-only-no-flow-timing","connection":"fresh","turns":3,"requested_tool":"exec","unrelated_tool":"none","tool_delay_ms":0},
+    {"label":"agent","packaging":"native-binary","visibility":"connect-only-no-flow-timing","connection":"reused","turns":3,"requested_tool":"file","unrelated_tool":"none","tool_delay_ms":0},
+    {"label":"agent","packaging":"native-binary","visibility":"explicit-listener","connection":"fresh","turns":2,"requested_tool":"in-process","unrelated_tool":"none","tool_delay_ms":0},
+    {"label":"agent","packaging":"native-binary","visibility":"connect-sni","connection":"fresh","turns":2,"requested_tool":"in-process","unrelated_tool":"none","tool_delay_ms":0},
+    {"label":"agent","packaging":"native-binary","visibility":"net-indirect","connection":"fresh","turns":2,"requested_tool":"exec","unrelated_tool":"none","tool_delay_ms":0},
+    {"label":"agent","packaging":"native-binary","visibility":"sdk-or-hooks","connection":"reused","turns":3,"requested_tool":"file","unrelated_tool":"none","tool_delay_ms":0},
+    {"label":"llm-client","packaging":"native-binary","visibility":"connect-sni","connection":"reused","turns":4,"requested_tool":"none","unrelated_tool":"none","tool_delay_ms":0},
+    {"label":"llm-client","packaging":"native-binary","visibility":"connect-only-no-flow-timing","connection":"fresh","turns":1,"requested_tool":"none","unrelated_tool":"none","tool_delay_ms":0},
+
+    {"label":"agent","packaging":"renamed-binary","visibility":"connect-sni","connection":"reused","turns":2,"requested_tool":"file","unrelated_tool":"none","tool_delay_ms":0},
+    {"label":"agent","packaging":"renamed-binary","visibility":"connect-sni","connection":"fresh","turns":1,"requested_tool":"file","unrelated_tool":"none","tool_delay_ms":2400},
+    {"label":"agent","packaging":"renamed-binary","visibility":"connect-only-no-flow-timing","connection":"fresh","turns":2,"requested_tool":"exec","unrelated_tool":"none","tool_delay_ms":0},
+    {"label":"agent","packaging":"renamed-binary","visibility":"explicit-listener","connection":"reused","turns":3,"requested_tool":"in-process","unrelated_tool":"none","tool_delay_ms":0},
+    {"label":"agent","packaging":"renamed-binary","visibility":"sdk-or-hooks","connection":"fresh","turns":4,"requested_tool":"file","unrelated_tool":"none","tool_delay_ms":0},
+    {"label":"agent","packaging":"renamed-binary","visibility":"net-indirect","connection":"reused","turns":3,"requested_tool":"file","unrelated_tool":"none","tool_delay_ms":0},
+    {"label":"llm-client","packaging":"renamed-binary","visibility":"connect-sni","connection":"reused","turns":3,"requested_tool":"none","unrelated_tool":"exec","tool_delay_ms":0},
+
+    {"label":"agent","packaging":"python-script","visibility":"connect-sni","connection":"reused","turns":3,"requested_tool":"exec","unrelated_tool":"none","tool_delay_ms":20,"dependency":{"manifest":"requirements","package":"langgraph"}},
+    {"label":"agent","packaging":"python-script","visibility":"connect-only-no-flow-timing","connection":"fresh","turns":2,"requested_tool":"exec","unrelated_tool":"none","tool_delay_ms":0},
+    {"label":"agent","packaging":"python-script","visibility":"explicit-listener","connection":"reused","turns":3,"requested_tool":"in-process","unrelated_tool":"none","tool_delay_ms":0},
+    {"label":"agent","packaging":"python-script","visibility":"sdk-or-hooks","connection":"reused","turns":2,"requested_tool":"file","unrelated_tool":"none","tool_delay_ms":0},
+    {"label":"agent","packaging":"python-script","visibility":"connect-sni","connection":"reused","turns":3,"requested_tool":"in-process","unrelated_tool":"none","tool_delay_ms":0},
+    {"label":"agent","packaging":"python-script","visibility":"net-indirect","connection":"fresh","turns":1,"requested_tool":"file","unrelated_tool":"none","tool_delay_ms":0},
+    {"label":"llm-client","packaging":"python-script","visibility":"connect-sni","connection":"fresh","turns":3,"requested_tool":"none","unrelated_tool":"none","tool_delay_ms":0,"dependency":{"manifest":"requirements","package":"mcp"}},
+    {"label":"llm-client","packaging":"python-script","visibility":"explicit-listener","connection":"reused","turns":4,"requested_tool":"none","unrelated_tool":"file","tool_delay_ms":0,"dependency":{"manifest":"requirements","package":"openai"}},
+
+    {"label":"agent","packaging":"node-script","visibility":"connect-sni","connection":"reused","turns":3,"requested_tool":"file","unrelated_tool":"none","tool_delay_ms":10,"dependency":{"manifest":"package-json","package":"@langchain/langgraph"}},
+    {"label":"agent","packaging":"node-script","visibility":"connect-only-no-flow-timing","connection":"fresh","turns":2,"requested_tool":"exec","unrelated_tool":"none","tool_delay_ms":0},
+    {"label":"agent","packaging":"node-script","visibility":"connect-only-no-flow-timing","connection":"reused","turns":2,"requested_tool":"in-process","unrelated_tool":"none","tool_delay_ms":0},
+    {"label":"agent","packaging":"node-script","visibility":"explicit-listener","connection":"fresh","turns":2,"requested_tool":"in-process","unrelated_tool":"none","tool_delay_ms":0},
+    {"label":"agent","packaging":"node-script","visibility":"sdk-or-hooks","connection":"reused","turns":2,"requested_tool":"file","unrelated_tool":"none","tool_delay_ms":0},
+    {"label":"agent","packaging":"node-script","visibility":"net-indirect","connection":"fresh","turns":1,"requested_tool":"exec","unrelated_tool":"none","tool_delay_ms":0},
+    {"label":"llm-client","packaging":"node-script","visibility":"sdk-or-hooks","connection":"reused","turns":3,"requested_tool":"none","unrelated_tool":"none","tool_delay_ms":0}
+  ]
+}

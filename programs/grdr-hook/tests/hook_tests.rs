@@ -118,7 +118,7 @@ fn run_fail_closed_check() -> Result<(), Box<dyn Error>> {
         br#"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"\uD83D"}}"#,
     ] {
         let mut child = Command::new(exe)
-            .arg("--state-dir")
+            .args(["--agent", "claude", "--state-dir"])
             .arg(&state_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -137,6 +137,16 @@ fn run_fail_closed_check() -> Result<(), Box<dyn Error>> {
         if !stdout.contains("deny") {
             return Err(format!("dialect output must deny: {stdout}").into());
         }
+    }
+
+    let undecided = run_hook_with_stdin(exe, &["--state-dir"], &state_dir, b"{not-json")?;
+    if undecided.status.code() != Some(2) || !undecided.stdout.is_empty() {
+        return Err(format!(
+            "auto-detection without a format must fail closed with no stdout: {:?} {}",
+            undecided.status.code(),
+            String::from_utf8_lossy(&undecided.stdout)
+        )
+        .into());
     }
 
     let mut missing_floor = Command::new(exe)
@@ -163,6 +173,66 @@ fn run_fail_closed_check() -> Result<(), Box<dyn Error>> {
 
     let _ = fs::remove_dir_all(&state_dir);
     Ok(())
+}
+
+fn run_hook_with_stdin(
+    exe: &str,
+    args: &[&str],
+    state_dir: &std::path::Path,
+    stdin_bytes: &[u8],
+) -> Result<std::process::Output, Box<dyn Error>> {
+    let mut child = Command::new(exe)
+        .args(args)
+        .arg(state_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(stdin_bytes);
+    }
+    Ok(child.wait_with_output()?)
+}
+
+#[test]
+fn hook_with_unknown_agent_never_answers_in_another_format_and_records_health() {
+    let exe = env!("CARGO_BIN_EXE_grdr-hook");
+    let state_dir = temp_state_dir("no-format").expect("temp dir");
+    let claude_payload =
+        br#"{"hook_event_name":"PreToolUse","session_id":"s-1","tool_name":"Bash","tool_input":{"command":"id"}}"#;
+    for agent in ["foo", "roo-code"] {
+        let out = run_hook_with_stdin(
+            exe,
+            &["--agent", agent, "--state-dir"],
+            &state_dir,
+            claude_payload,
+        )
+        .expect("run grdr-hook");
+        assert_eq!(out.status.code(), Some(2), "unknown agent must fail closed");
+        assert!(
+            out.stdout.is_empty(),
+            "no format may be guessed: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("GRDR-HOOK-0005"), "{stderr}");
+    }
+    let spool =
+        fs::read_to_string(state_dir.join("hook-offline-spool.jsonl")).expect("health record");
+    let records: Vec<&str> = spool
+        .lines()
+        .filter(|l| l.contains("\"verdict\":\"hook-no-format\""))
+        .collect();
+    assert_eq!(records.len(), 2, "{spool}");
+    assert!(
+        records.iter().any(|l| l.contains("\"agent\":\"foo\"")),
+        "{spool}"
+    );
+    assert!(
+        records.iter().any(|l| l.contains("\"agent\":\"roo-code\"")),
+        "{spool}"
+    );
+    let _ = fs::remove_dir_all(&state_dir);
 }
 
 fn write_test_floor(
@@ -997,28 +1067,17 @@ fn hook_brand_paths_dynamic_dialects_retry_token_modify_native_messaging_and_com
         "system state dir must come from brand.toml, got {sys_str}"
     );
 
-    let custom_yaml = r#"
-schema: grdr.hook-dialects/v1alpha1
-default_dialect: acme-bot
-dialects:
-  - id: acme-bot
-    agent_id: acme-bot
-    aliases: [acme, bot99]
-    session_keys: [acme_sess]
-    event_hints: [AcmePreTool]
-    tool_hints: [acme_exec]
-    response_format: decision-reason
-    modify_field: rewrittenInput
-    default_event: AcmePreTool
-"#;
-    let reg = DialectRegistry::from_yaml_str(custom_yaml);
-    let acme = reg.resolve("bot99").expect("custom yaml dialect resolves");
-    assert_eq!(acme.id, "acme-bot");
-    assert_eq!(acme.response_format, ResponseEnvelope::DecisionReason);
-    let inferred = reg
-        .infer("AcmePreTool", "", "")
-        .expect("infers by event hint");
-    assert_eq!(inferred.id, "acme-bot");
+    let reg = DialectRegistry::embedded();
+    let gemini = reg.resolve("antigravity").expect("alias resolves");
+    assert_eq!(gemini.id, "gemini");
+    assert_eq!(gemini.response_format, ResponseEnvelope::DecisionReason);
+    assert!(reg.resolve("roo-code").is_none(), "no format declared");
+    assert!(reg.resolve("auto").is_none());
+    assert!(reg.infer("NoSuchEvent", "no_such_tool", "").is_none());
+    assert_eq!(
+        reg.infer("BeforeTool", "", "").map(|d| d.id),
+        Some("gemini")
+    );
 
     for alias in [
         "claude", "cursor", "codex", "copilot", "gemini", "opencode", "windsurf",

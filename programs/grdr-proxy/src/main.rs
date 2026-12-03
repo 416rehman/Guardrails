@@ -4,13 +4,15 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::io;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Parser;
 use tokio::net::TcpListener;
+use tokio::task::JoinSet;
 use tracing_subscriber::EnvFilter;
 use url::Url;
 
@@ -25,7 +27,7 @@ use grdr_proxy::router::{ProxyGatewayState, build_proxy_router};
 use grdr_proxy::tls_ca::TlsInterceptionMode;
 use grdr_proxy::tunnel::{UpstreamProxyConfig, run_tunnel_listener};
 use grdr_proxy::web_bot_auth::WebBotAuthSigner;
-use grdr_proxy::{DEFAULT_DECIDE_TIMEOUT_MS, IpcProxyDecisionClient};
+use grdr_proxy::{CODE_PROXY_TRANSPORT, DEFAULT_DECIDE_TIMEOUT_MS, IpcProxyDecisionClient};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -77,6 +79,11 @@ struct Cli {
     gateway_secret_env: Option<String>,
 }
 
+struct LoopbackListeners {
+    port: u16,
+    sockets: [TcpListener; 2],
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
@@ -90,23 +97,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         Profile::User
     };
-    let http_addr = SocketAddr::from((IpAddr::V4(Ipv4Addr::LOCALHOST), cli.http_port));
-    let tunnel_addr = SocketAddr::from((IpAddr::V4(Ipv4Addr::LOCALHOST), cli.tunnel_port));
-    let http_listener = TcpListener::bind(http_addr).await?;
-    let actual_http_port = http_listener.local_addr()?.port();
-    if actual_http_port == 0 {
-        return Err("GRDR-PROXY-0005: loopback HTTP listener bound to port 0".into());
-    }
-    let tunnel_listener = TcpListener::bind(tunnel_addr).await?;
-    let actual_tunnel_port = tunnel_listener.local_addr()?.port();
-    if actual_tunnel_port == 0 {
-        return Err("GRDR-PROXY-0005: loopback tunnel listener bound to port 0".into());
-    }
+    let http = bind_loopback_listeners("HTTP", cli.http_port).await?;
+    let tunnel = bind_loopback_listeners("tunnel", cli.tunnel_port).await?;
 
     let env_map: BTreeMap<String, String> = std::env::vars().collect();
     let upstream_chain = UpstreamProxyConfig::try_from_env_map(&env_map)?;
     if let Some(ref chain) = upstream_chain {
-        chain.reject_self_ports(&[actual_http_port, actual_tunnel_port])?;
+        chain.reject_self_ports(&[http.port, tunnel.port])?;
     }
     let egress_cfg = EgressGuardConfig::default();
 
@@ -136,8 +133,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let poll_client = client.clone();
     let state = Arc::new(
-        ProxyGatewayState::new_with_profile(profile, client, actual_http_port, egress_cfg)?
-            .with_tunnel_port(Some(actual_tunnel_port))
+        ProxyGatewayState::new_with_profile(profile, client, http.port, egress_cfg)?
+            .with_tunnel_port(Some(tunnel.port))
             .with_upstream_chain(upstream_chain.clone())
             .with_otlp_shipper(otlp_shipper)
             .with_web_bot_signer(signer)
@@ -181,17 +178,60 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let router = build_proxy_router(Arc::clone(&state));
-    let http_task = tokio::spawn(async move {
-        if let Err(err) = axum::serve(http_listener, router).await {
-            tracing::error!(error = %err, "proxy HTTP listener stopped with error");
-        }
-    });
-    let tunnel_task = tokio::spawn(async move {
-        if let Err(err) = run_tunnel_listener(tunnel_listener, state, upstream_chain).await {
-            tracing::error!(error = %err, "proxy tunnel listener stopped with error");
-        }
-    });
+    let mut listener_tasks = JoinSet::new();
+    for socket in http.sockets {
+        let router = router.clone();
+        listener_tasks.spawn(async move {
+            if let Err(err) = axum::serve(socket, router).await {
+                tracing::error!(error = %err, "proxy HTTP listener stopped with error");
+            }
+        });
+    }
+    for socket in tunnel.sockets {
+        let state = Arc::clone(&state);
+        let upstream_chain = upstream_chain.clone();
+        listener_tasks.spawn(async move {
+            if let Err(err) = run_tunnel_listener(socket, state, upstream_chain).await {
+                tracing::error!(error = %err, "proxy tunnel listener stopped with error");
+            }
+        });
+    }
 
-    tokio::try_join!(http_task, tunnel_task)?;
+    while let Some(result) = listener_tasks.join_next().await {
+        result?;
+    }
     Ok(())
+}
+
+async fn bind_loopback_listeners(listener: &str, port: u16) -> io::Result<LoopbackListeners> {
+    let ipv4_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let ipv4 = bind_listener(listener, ipv4_addr).await?;
+    let port = ipv4
+        .local_addr()
+        .map_err(|err| {
+            io::Error::new(
+                err.kind(),
+                format!("{CODE_PROXY_TRANSPORT}: could not read {listener} listener address on {ipv4_addr}: {err}"),
+            )
+        })?
+        .port();
+    if port == 0 {
+        return Err(io::Error::other(format!(
+            "{CODE_PROXY_TRANSPORT}: loopback {listener} listener bound to port 0"
+        )));
+    }
+    let ipv6 = bind_listener(listener, SocketAddr::from((Ipv6Addr::LOCALHOST, port))).await?;
+    Ok(LoopbackListeners {
+        port,
+        sockets: [ipv4, ipv6],
+    })
+}
+
+async fn bind_listener(listener: &str, addr: SocketAddr) -> io::Result<TcpListener> {
+    TcpListener::bind(addr).await.map_err(|err| {
+        io::Error::new(
+            err.kind(),
+            format!("{CODE_PROXY_TRANSPORT}: could not bind {listener} listener on {addr}: {err}"),
+        )
+    })
 }

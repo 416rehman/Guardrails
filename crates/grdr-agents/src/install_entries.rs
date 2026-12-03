@@ -6,9 +6,11 @@
 use std::path::{Path, PathBuf};
 
 use grdr_ports::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::catalogue::{AgentCatalogue, AgentFlagMode, AgentManifest, HookEntryStyle, TimeoutUnit};
+use crate::hook_dialects::{HookDialectTable, HookFormatState};
 use crate::json_edit::insert_array_entries_preserving_spans;
 use crate::parse::json_value_contains_hook_command;
 
@@ -18,6 +20,13 @@ pub(crate) const MAX_CONFIG_BYTES: u64 = 1_048_576;
 pub(crate) enum MergeOutcome {
     Added,
     AlreadyPresent,
+}
+
+/// A declared hook timeout the agent's config unit cannot hold exactly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookTimeoutRounding {
+    pub declared_ms: u32,
+    pub written_ms: u32,
 }
 
 pub(crate) fn validate_hook_command(cmd: &str) -> Result<(), String> {
@@ -76,6 +85,20 @@ pub(crate) fn resolve_hook_manifest<'a>(
         )
     })?;
     Ok(manifest)
+}
+
+pub(crate) fn require_hook_format(manifest: &AgentManifest) -> Result<(), String> {
+    embedded_hook_formats()?
+        .require_format(manifest)
+        .map(|_| ())
+}
+
+pub(crate) fn hook_format_state(manifest: &AgentManifest) -> Result<HookFormatState, String> {
+    Ok(embedded_hook_formats()?.format_state(manifest))
+}
+
+fn embedded_hook_formats() -> Result<&'static HookDialectTable, String> {
+    HookDialectTable::embedded().map_err(|e| format!("{}: {}", e.code, e.message))
 }
 
 pub(crate) fn compute_hook_preview(
@@ -221,7 +244,7 @@ pub(crate) fn remove_grdr_entries(
 
 pub(crate) fn format_hook_command(manifest: &AgentManifest, hook_command: &str) -> String {
     match manifest.hook.agent_flag {
-        AgentFlagMode::Append => format!("{hook_command} --agent {}", manifest.id),
+        AgentFlagMode::Append => format!("{hook_command} --agent {}", manifest.hook.dialect),
         AgentFlagMode::Omit => hook_command.to_owned(),
     }
 }
@@ -232,10 +255,7 @@ pub(crate) fn build_entry_for_manifest(manifest: &AgentManifest, hook_command: &
         HookEntryStyle::CommandItem => json!({ "command": command }),
         HookEntryStyle::MatcherHooks | HookEntryStyle::TomlHook | HookEntryStyle::None => {
             let matcher = manifest.hook.matcher.as_deref().unwrap_or(".*");
-            let timeout = match manifest.hook.timeout_unit {
-                TimeoutUnit::Seconds => manifest.hook.timeout_ms.div_ceil(1000).max(1),
-                TimeoutUnit::Milliseconds => manifest.hook.timeout_ms,
-            };
+            let timeout = written_timeout(manifest);
             let mut inner = Map::new();
             if let Some(name) = &manifest.hook.entry_name {
                 inner.insert("name".into(), json!(name));
@@ -249,4 +269,25 @@ pub(crate) fn build_entry_for_manifest(manifest: &AgentManifest, hook_command: &
             })
         }
     }
+}
+
+fn written_timeout(manifest: &AgentManifest) -> u32 {
+    match manifest.hook.timeout_unit {
+        TimeoutUnit::Seconds => manifest.hook.timeout_ms.div_ceil(1000).max(1),
+        TimeoutUnit::Milliseconds => manifest.hook.timeout_ms,
+    }
+}
+
+pub(crate) fn timeout_rounding(manifest: &AgentManifest) -> Option<HookTimeoutRounding> {
+    if manifest.hook.entry_style == HookEntryStyle::CommandItem {
+        return None;
+    }
+    let written_ms = match manifest.hook.timeout_unit {
+        TimeoutUnit::Seconds => written_timeout(manifest).saturating_mul(1000),
+        TimeoutUnit::Milliseconds => return None,
+    };
+    (written_ms != manifest.hook.timeout_ms).then_some(HookTimeoutRounding {
+        declared_ms: manifest.hook.timeout_ms,
+        written_ms,
+    })
 }
