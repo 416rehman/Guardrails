@@ -300,7 +300,9 @@ impl EmbeddedStorage {
             &data.approvals,
         )?;
         put_kv_json(&self.relational, &self.org_ctx, "grants", &data.grants)?;
-        put_kv_json(&self.relational, &self.org_ctx, AUDIT_KEY, &data.audit)?;
+        if !data.audit.is_empty() {
+            self.merge_audit(&data.audit)?;
+        }
         put_kv_json(&self.relational, &self.org_ctx, "attempts", &data.attempts)?;
         let receipts: Vec<_> = data
             .receipts

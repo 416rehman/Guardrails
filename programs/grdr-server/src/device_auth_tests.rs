@@ -715,8 +715,11 @@ async fn ingest_rejects_entire_batch_for_invalid_receipt_or_foreign_grant() {
     let b = TestEndpoint::named(&state, "b");
     a.enrol(&app, &state, "a").await;
     b.enrol(&app, &state, "b").await;
-    state.inner.write().await.grants =
-        vec![grant(&a.id, "a"), grant(&b.id, "b"), grant("*", "all")];
+    let mut grants = vec![grant(&a.id, "a"), grant(&b.id, "b"), grant("*", "all")];
+    for grant in &mut grants {
+        state.signing_key.sign_grant(grant).unwrap();
+    }
+    state.inner.write().await.grants = grants;
 
     let mut good = receipt(&a.id, Some("a"));
     a.key.sign_receipt(&mut good).unwrap();
@@ -763,10 +766,27 @@ async fn ingest_rejects_entire_batch_for_invalid_receipt_or_foreign_grant() {
         let (status, result) = post(&app, ingest()).await;
         assert_eq!(status, StatusCode::OK, "{result}");
     }
+    let mut changed = good.clone();
+    changed.reason = "Different evidence".into();
+    a.key.sign_receipt(&mut changed).unwrap();
+    let (status, result) = post(
+        &app,
+        a.request(
+            INGEST_PATH,
+            &json!({"deviceId": a.id, "receipts": [changed]}),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{result}");
     let guard = state.inner.read().await;
     assert_eq!(guard.receipts.len(), 1);
     assert_eq!(guard.receipts[0].signature_verified, Some(true));
     assert_eq!(guard.grants[0].remaining_uses, Some(0));
+    assert_eq!(
+        grdr_model::verify_grant(&guard.grants[0], &state.trusted_keys()),
+        grdr_model::SignatureStatus::Verified
+    );
     assert_eq!(guard.grants[1].remaining_uses, Some(1));
     assert_eq!(guard.grants[2].remaining_uses, Some(1));
     drop(guard);

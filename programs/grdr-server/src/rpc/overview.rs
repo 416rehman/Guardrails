@@ -117,7 +117,8 @@ pub async fn export_audit_jsonl(State(state): State<AppState>, request: Request<
             require_tenant_console(&auth)?;
             let incidents = state.incidents().await;
             let guard = state.inner.read().await;
-            let payload = build_audit_jsonl(&guard, &incidents);
+            let audit = state.audit_snapshot(&guard)?;
+            let payload = build_audit_jsonl(&guard, &incidents, &audit);
             Ok((
                 ExportAuditJsonlResponse {
                     filename: "guardrails-audit.jsonl".into(),

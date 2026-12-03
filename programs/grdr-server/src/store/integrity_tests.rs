@@ -42,6 +42,36 @@ impl Drop for StateDir {
     }
 }
 
+#[tokio::test]
+async fn endpoint_audit_survives_another_writer_persisting_an_older_snapshot() {
+    let dir = StateDir::new();
+    let writer = dir.open();
+    writer
+        .audit_endpoint("device.revoked", "admin", "dev-a", "Credential revoked")
+        .await
+        .unwrap();
+    let other = dir.open();
+    writer
+        .audit_endpoint(
+            "device.checkin_denied",
+            "device",
+            "dev-a",
+            "Request refused",
+        )
+        .await
+        .unwrap();
+    let stale = other.inner.read().await;
+    other.persist_store(&stale).unwrap();
+    let audit = other.audit_snapshot(&stale).unwrap();
+    assert_eq!(audit.len(), 2);
+    assert!(audit.iter().any(|event| event.kind == "device.revoked"));
+    assert!(
+        audit
+            .iter()
+            .any(|event| event.kind == "device.checkin_denied")
+    );
+}
+
 async fn checkin(app: &Router, endpoint: &TestEndpoint) -> DeviceCheckinResponse {
     let request = endpoint.request(CHECKIN_PATH, &endpoint.report("store-test"), None);
     let (status, body) = post(app, request).await;

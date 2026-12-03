@@ -159,6 +159,7 @@ pub(crate) fn process_checkin_command(
         verifier,
         seen_digests,
         &directive,
+        default_server_url,
     )?;
     Ok(LiveCheckInOutcome {
         server_url: reply.server_url,
@@ -214,6 +215,7 @@ pub(crate) fn execute_live_checkin(
     verifier: Option<&mut ResponseVerifier>,
     seen_digests: &mut VecDeque<String>,
     directive: &CheckInDirective,
+    default_server_url: Option<&str>,
 ) -> Result<LiveCheckInReply, UplinkError> {
     let LiveEnv {
         network_mode,
@@ -241,7 +243,8 @@ pub(crate) fn execute_live_checkin(
         tls_pins,
         now_mono_ms,
     )?;
-    let (headers, body, req_headers) = post_checkin(pool, &client, env, directive, verifier)?;
+    let (headers, body, req_headers) =
+        post_checkin(pool, &client, env, directive, verifier, default_server_url)?;
     let checkin_sig_b64 = extract_checkin_sig_b64(&headers, &body);
     let proof = extract_signed_response_headers(&headers)?;
     verifier.verify_response(
@@ -285,6 +288,7 @@ fn post_checkin(
     env: LiveEnv<'_>,
     directive: &CheckInDirective,
     verifier: &mut ResponseVerifier,
+    default_server_url: Option<&str>,
 ) -> Result<(reqwest::header::HeaderMap, Vec<u8>, Rfc9421RequestHeaders), UplinkError> {
     let target = append_rpc_path(&directive.server_url, CHECKIN_PATH)?;
     let request = build_bound_request_headers(
@@ -307,6 +311,7 @@ fn post_checkin(
     }
     if status == reqwest::StatusCode::NOT_FOUND
         && let (Some(signer), Some(token)) = (env.signer, &env.outbound_auth.enroll_token)
+        && enrolment_destination_matches(default_server_url, &target)
     {
         let proof = extract_signed_response_headers(&headers)?;
         verifier.verify_response(
@@ -347,6 +352,13 @@ fn post_checkin(
     Err(UplinkError::Transport {
         detail: format!("fleet endpoint returned HTTP {}", status.as_u16()),
     })
+}
+
+fn enrolment_destination_matches(configured_url: Option<&str>, checkin_url: &str) -> bool {
+    checkin_url.starts_with("https://")
+        && configured_url.is_some_and(|origin| {
+            append_rpc_path(origin, CHECKIN_PATH).is_ok_and(|url| url == checkin_url)
+        })
 }
 
 fn enrolment_required(body: &[u8]) -> bool {
@@ -446,15 +458,26 @@ pub(crate) fn execute_live_flush_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lanes::QueuedRecord;
     use grdr_crypto::SigningKeypair;
-    use grdr_model::DecisionReceipt;
-    use grdr_model::{ActionClass, ControlPoint, Verdict};
+    use grdr_model::{ActionClass, ControlPoint, DecisionReceipt, Verdict};
     use jiff::Timestamp;
     use reqwest::header::HeaderMap;
 
     use crate::auth::{RequestKind, TransportKeyCertificate};
+    use crate::lanes::QueuedRecord;
 
+    #[test]
+    fn enrolment_requires_the_configured_https_destination() {
+        let origin = "https://fleet.example";
+        let checkin = append_rpc_path(origin, CHECKIN_PATH).unwrap();
+        let other = append_rpc_path("https://other.example", CHECKIN_PATH).unwrap();
+        let http_origin = "http://fleet.example";
+        let http = append_rpc_path(http_origin, CHECKIN_PATH).unwrap();
+        assert!(enrolment_destination_matches(Some(origin), &checkin));
+        assert!(!enrolment_destination_matches(Some(origin), &other));
+        assert!(!enrolment_destination_matches(Some(http_origin), &http));
+        assert!(!enrolment_destination_matches(None, &checkin));
+    }
     #[test]
     fn fleet_target_matches_the_uri_sent_by_the_http_client() {
         assert_eq!(

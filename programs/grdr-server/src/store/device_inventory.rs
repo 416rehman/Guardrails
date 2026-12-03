@@ -4,7 +4,7 @@
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{
     AuditEntry, CheckinRefusal, CodedError, Device, DeviceCheckinRequest, DeviceCheckinResponse,
-    Grant, SignatureStatus, verify_pack,
+    Grant, SignatureStatus, verify_grant, verify_pack,
 };
 use jiff::Timestamp;
 use uuid::Uuid;
@@ -170,7 +170,11 @@ impl AppState {
                 guard
                     .grants
                     .iter()
-                    .filter(|g| g.is_active(now) && grant_applies_to(g, &device_id))
+                    .filter(|g| {
+                        g.is_active(now)
+                            && grant_applies_to(g, &device_id)
+                            && verify_grant(g, &trusted_keys) == SignatureStatus::Verified
+                    })
                     .cloned()
                     .collect(),
                 guard.kill_switch.clone(),

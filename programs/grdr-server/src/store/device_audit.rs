@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::HashSet;
+
 use grdr_model::{AuditEntry, CodedError};
 use grdr_proto::common::CollectionKind;
 use jiff::Timestamp;
@@ -18,7 +20,14 @@ fn device_denial(kind: &str) -> bool {
 }
 
 fn add_entries(audit: &mut Vec<AuditEntry>, entries: &[AuditEntry]) {
-    audit.splice(..0, entries.iter().cloned());
+    let mut ids: HashSet<_> = audit.iter().map(|entry| entry.id.clone()).collect();
+    audit.extend(
+        entries
+            .iter()
+            .filter(|entry| ids.insert(entry.id.clone()))
+            .cloned(),
+    );
+    audit.sort_unstable_by(|a, b| (b.timestamp, &b.id).cmp(&(a.timestamp, &a.id)));
     let mut denials = 0usize;
     audit.retain(|entry| {
         if device_denial(&entry.kind) {
@@ -31,25 +40,34 @@ fn add_entries(audit: &mut Vec<AuditEntry>, entries: &[AuditEntry]) {
     audit.truncate(MAX_RETAINED_EVENTS);
 }
 
+fn decode_audit(raw: Option<&str>) -> Result<Vec<AuditEntry>, CodedError> {
+    raw.map(serde_json::from_str)
+        .transpose()
+        .map(Option::unwrap_or_default)
+        .map_err(|_| audit_error())
+}
+
+fn audit_error() -> CodedError {
+    CodedError::new(
+        grdr_model::error::CODE_STORE_IO,
+        "Could not encode or decode the administrative audit log.",
+        "Inspect the relational store.",
+    )
+}
+
 impl EmbeddedStorage {
-    fn append_endpoint_audit(&self, entries: &[AuditEntry]) -> Result<Vec<AuditEntry>, CodedError> {
-        let audit_error = || {
-            CodedError::new(
-                grdr_model::error::CODE_STORE_IO,
-                "Could not update the administrative audit log.",
-                "Inspect the relational store.",
-            )
-        };
+    pub(super) fn merge_audit(
+        &self,
+        entries: &[AuditEntry],
+    ) -> Result<Vec<AuditEntry>, CodedError> {
         loop {
             let previous = self.kv_get(KV_NAMESPACE_STATE, AUDIT_KEY)?;
-            let mut audit = previous
-                .as_deref()
-                .map(serde_json::from_str)
-                .transpose()
-                .map_err(|_| audit_error())?
-                .unwrap_or_default();
+            let mut audit = decode_audit(previous.as_deref())?;
             add_entries(&mut audit, entries);
             let encoded = serde_json::to_string(&audit).map_err(|_| audit_error())?;
+            if previous.as_deref() == Some(encoded.as_str()) {
+                return Ok(audit);
+            }
             if self.kv_put_if_unchanged(
                 KV_NAMESPACE_STATE,
                 AUDIT_KEY,
@@ -63,6 +81,15 @@ impl EmbeddedStorage {
 }
 
 impl AppState {
+    pub(crate) fn audit_snapshot(&self, data: &StoreData) -> Result<Vec<AuditEntry>, CodedError> {
+        match &self.storage {
+            Some(storage) => {
+                decode_audit(storage.kv_get(KV_NAMESPACE_STATE, AUDIT_KEY)?.as_deref())
+            }
+            None => Ok(data.audit.clone()),
+        }
+    }
+
     pub(crate) async fn audit_endpoint(
         &self,
         kind: &str,
@@ -93,7 +120,7 @@ impl AppState {
             return Ok(());
         }
         if let Some(storage) = &self.storage {
-            data.audit = storage.append_endpoint_audit(entries)?;
+            data.audit = storage.merge_audit(entries)?;
         } else {
             add_entries(&mut data.audit, entries);
         }

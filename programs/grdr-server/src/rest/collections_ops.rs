@@ -155,7 +155,13 @@ pub async fn list_audit_events(
     if let Err(err) = require_tenant_console(&auth) {
         return api_error_json_response(&err.into());
     }
-    let rows = state.inner.read().await.audit.clone();
+    let rows = {
+        let data = state.inner.read().await;
+        match state.audit_snapshot(&data) {
+            Ok(rows) => rows,
+            Err(err) => return api_error_json_response(&err.into()),
+        }
+    };
     match page_collection_ctx(
         &state,
         &auth,

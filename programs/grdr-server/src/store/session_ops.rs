@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::HashMap;
+
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -11,7 +13,7 @@ use grdr_model::{
     ActionAttempt, ApprovalRequest, ApprovalState, BatchEventsInput, BatchEventsResponse,
     CodedError, DecideInput, DecisionReceipt, Incident, SessionDetailResponse, SessionSummary,
     SignatureStatus, SigningKeypairExt as _, TrustedKeyInfo, Verdict, summarize_session_turns,
-    summarize_sessions, verify_receipt,
+    summarize_sessions, verify_grant, verify_receipt,
 };
 
 use super::AppState;
@@ -117,28 +119,61 @@ impl AppState {
             {
                 return Err(forbidden("Ingest device ID does not match the credential."));
             }
-            for receipt in &mut batch.receipts {
+            let mut known_receipts: HashMap<_, _> = guard
+                .receipts
+                .iter()
+                .map(|receipt| (receipt.receipt_id.as_str(), receipt))
+                .collect();
+            let mut new_receipts = Vec::new();
+            let mut updated_grants = HashMap::new();
+            let grant_keys = self.trusted_keys();
+            for receipt in &batch.receipts {
                 if verify_receipt(receipt, std::slice::from_ref(&key)) != SignatureStatus::Verified
                 {
                     return Err(invalid_proof());
                 }
-                if guard.receipts.iter().any(|stored| {
-                    stored.receipt_id == receipt.receipt_id && stored.device_id != device_id
-                }) {
-                    return Err(forbidden("Receipt ID belongs to another device."));
-                }
-                if let Some(id) = &receipt.grant_id
-                    && !guard
-                        .grants
-                        .iter()
-                        .any(|grant| grant.grant_id == *id && grant_applies_to(grant, device_id))
-                {
+                if let Some(previous) = known_receipts.insert(&receipt.receipt_id, receipt) {
+                    if previous.signature == receipt.signature && previous.device_id == device_id {
+                        continue;
+                    }
                     return Err(forbidden(
-                        "Receipt grant is unavailable to the authenticated device.",
+                        "Receipt ID is already assigned to different evidence.",
                     ));
                 }
+                if let Some(id) = &receipt.grant_id {
+                    let (position, original) = guard
+                        .grants
+                        .iter()
+                        .enumerate()
+                        .find(|(_, grant)| {
+                            grant.grant_id == *id && grant_applies_to(grant, device_id)
+                        })
+                        .filter(|(_, grant)| {
+                            verify_grant(grant, &grant_keys) == SignatureStatus::Verified
+                        })
+                        .ok_or_else(|| {
+                            forbidden("Receipt grant is unavailable to the authenticated device.")
+                        })?;
+                    let grant = updated_grants
+                        .entry(position)
+                        .or_insert_with(|| original.clone());
+                    let remaining = grant.remaining_uses;
+                    grant.consume_use();
+                    if grant.remaining_uses != remaining {
+                        self.signing_key.sign_grant(grant).map_err(|_| {
+                            CodedError::new(
+                                CODE_STORE_IO,
+                                "Could not sign the updated grant.",
+                                "Retry ingest.",
+                            )
+                        })?;
+                    }
+                }
+                let mut receipt = receipt.clone();
                 receipt.signature_verified = Some(true);
+                new_receipts.push(receipt);
             }
+            let mut received_receipts = std::mem::replace(&mut batch.receipts, new_receipts);
             if !batch.receipts.is_empty()
                 && let Some(storage) = &self.storage
             {
@@ -152,23 +187,13 @@ impl AppState {
                 .unwrap_or_else(|| batch.device_id.clone());
 
             super::session_evidence::resolve_batch_provenance(&mut guard, &mut batch, &key);
+            for (position, grant) in guard.grants.iter_mut().enumerate() {
+                if let Some(updated) = updated_grants.remove(&position) {
+                    *grant = updated;
+                }
+            }
             for receipt in &batch.receipts {
-                if guard
-                    .receipts
-                    .iter()
-                    .any(|existing| existing.receipt_id == receipt.receipt_id)
-                {
-                    continue;
-                }
                 bump_rule_counters(&mut guard.packs, receipt);
-                if let Some(grant_id) = receipt.grant_id.as_deref()
-                    && let Some(grant) = guard
-                        .grants
-                        .iter_mut()
-                        .find(|g| g.grant_id == grant_id && grant_applies_to(g, device_id))
-                {
-                    grant.consume_use();
-                }
                 if receipt.verdict == Verdict::StepUp {
                     let (rule_title, required_grade) =
                         find_rule_metadata(&guard.packs, receipt.rule_id.as_deref());
@@ -206,6 +231,10 @@ impl AppState {
             trim_retained(&mut guard);
             self.persist_store(&guard)?;
             if let Some(storage) = &self.storage {
+                for receipt in &mut received_receipts {
+                    receipt.signature_verified = Some(true);
+                }
+                batch.receipts = received_receipts;
                 storage.append_and_commit_batch(&batch)?;
             }
         }
