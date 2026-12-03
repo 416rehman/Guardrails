@@ -146,11 +146,11 @@ pub fn validate_protected_resource_uri(raw: &str) -> Result<Url, IdentityError> 
             "RFC 8707 resource host is forbidden".to_string(),
         ));
     }
-    let valid_scheme = url.scheme() == "https"
-        || (url.scheme() == "http" && matches!(host, Host::Ipv4(ip) if ip == Ipv4Addr::LOCALHOST));
+    let valid_scheme =
+        url.scheme() == "https" || (url.scheme() == "http" && is_loopback_host(&host));
     if !valid_scheme {
         return Err(IdentityError::InvalidHttpEndpoint(
-            "RFC 8707 resource must use https (or http://127.0.0.1 for local loopback)".to_string(),
+            "RFC 8707 resource must use https (or http on local loopback)".to_string(),
         ));
     }
     Ok(url)
@@ -160,13 +160,49 @@ pub(crate) fn is_forbidden_ip_addr(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_forbidden_ipv4(v4),
         IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_forbidden_ipv4(mapped);
+            if v6.is_loopback() {
+                return false;
             }
-            let first = *v6.segments().first().unwrap_or(&0);
-            let is_link_local = (first & 0xffc0) == 0xfe80;
-            let is_ula = (first & 0xfe00) == 0xfc00;
-            v6.is_unspecified() || is_link_local || is_ula || v6.is_multicast()
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return !mapped.is_loopback() && is_forbidden_ipv4(mapped);
+            }
+            if let Some(compat) = v6.to_ipv4()
+                && is_forbidden_ipv4(compat)
+            {
+                return true;
+            }
+            let [s0, s1, s2, s3, s4, s5, _, _] = v6.segments();
+            let ipv4_compat_96 = s0 == 0 && s1 == 0 && s2 == 0 && s3 == 0 && s4 == 0 && s5 == 0;
+            let ipv4_translated =
+                s0 == 0 && s1 == 0 && s2 == 0 && s3 == 0 && s4 == 0xffff && s5 == 0;
+            let nat64_well_known =
+                s0 == 0x0064 && s1 == 0xff9b && s2 == 0 && s3 == 0 && s4 == 0 && s5 == 0;
+            let nat64_local = s0 == 0x0064 && s1 == 0xff9b && s2 == 0x0001;
+            let discard_net = s0 == 0x0100 && s1 == 0 && s2 == 0 && s3 == 0;
+            let teredo = s0 == 0x2001 && s1 == 0x0000;
+            let orchid_v2 = s0 == 0x2001 && (s1 & 0xfff0) == 0x0020;
+            let benchmark_v6 = s0 == 0x2001 && s1 == 0x0002;
+            let doc_net = s0 == 0x2001 && s1 == 0x0db8;
+            let six_to_four = s0 == 0x2002;
+            let unique_local = (s0 & 0xfe00) == 0xfc00;
+            let link_local = (s0 & 0xffc0) == 0xfe80;
+            let site_local = (s0 & 0xffc0) == 0xfec0;
+
+            v6.is_unspecified()
+                || v6.is_multicast()
+                || ipv4_compat_96
+                || ipv4_translated
+                || nat64_well_known
+                || nat64_local
+                || discard_net
+                || teredo
+                || orchid_v2
+                || benchmark_v6
+                || doc_net
+                || six_to_four
+                || unique_local
+                || link_local
+                || site_local
         }
     }
 }
@@ -232,9 +268,29 @@ fn is_loopback_ip(ip: IpAddr) -> bool {
 }
 
 fn is_forbidden_ipv4(ip: Ipv4Addr) -> bool {
-    let [a, b, ..] = ip.octets();
-    let is_cgnat = a == 100 && (b & 0b1100_0000) == 64;
-    ip.is_unspecified() || ip.is_link_local() || is_cgnat || ip.is_multicast() || ip.is_broadcast()
+    let [a, b, c, _] = ip.octets();
+    let zero_net = a == 0;
+    let cgnat = a == 100 && (b & 0b1100_0000) == 64;
+    let ietf_proto = a == 192 && b == 0 && c == 0;
+    let test_net_1 = a == 192 && b == 0 && c == 2;
+    let benchmark_net = a == 198 && (b == 18 || b == 19);
+    let test_net_2 = a == 198 && b == 51 && c == 100;
+    let test_net_3 = a == 203 && b == 0 && c == 113;
+    let reserved_or_broadcast = a >= 240;
+
+    zero_net
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+        || cgnat
+        || ietf_proto
+        || test_net_1
+        || benchmark_net
+        || test_net_2
+        || test_net_3
+        || reserved_or_broadcast
 }
 
 fn is_loopback_host(host: &Host<&str>) -> bool {
@@ -252,12 +308,17 @@ fn is_forbidden_metadata_or_unspecified_host(host: &Host<&str>) -> bool {
         Host::Ipv4(ip) => is_forbidden_ipv4(*ip),
         Host::Ipv6(ip) => is_forbidden_ip_addr(IpAddr::V6(*ip)),
         Host::Domain(d) => {
-            let trimmed = d.trim_end_matches('.');
+            let trimmed = d.trim_end_matches('.').to_ascii_lowercase();
             trimmed.is_empty()
-                || trimmed.eq_ignore_ascii_case("metadata.google.internal")
-                || trimmed.eq_ignore_ascii_case("metadata")
-                || trimmed.eq_ignore_ascii_case("instance-data")
-                || trimmed.eq_ignore_ascii_case("metadata.azure.internal")
+                || trimmed == "metadata"
+                || trimmed == "instance-data"
+                || trimmed == "metadata.google.internal"
+                || trimmed == "metadata.azure.internal"
+                || trimmed.ends_with(".internal")
+                || trimmed.ends_with(".local")
+                || trimmed.ends_with(".arpa")
+                || trimmed.ends_with(".localdomain")
+                || trimmed.ends_with(".localhost")
         }
     }
 }

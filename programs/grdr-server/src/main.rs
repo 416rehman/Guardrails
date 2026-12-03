@@ -18,6 +18,7 @@ mod fleet_reply;
 #[cfg(test)]
 mod fleet_reply_tests;
 mod principals;
+mod public_url;
 mod routes;
 mod rpc;
 mod step_up;
@@ -54,6 +55,14 @@ const CODE_STARTUP_AUTH: &str = "GRDR-AUTH-0002";
 struct Args {
     #[arg(long, env = "GRDR_SERVER_BIND")]
     bind: String,
+
+    /// Externally visible origin of the Console and token service.
+    #[arg(long, env = "GRDR_PUBLIC_URL")]
+    public_url: Option<String>,
+
+    /// Optional runtime limits contract for federation.
+    #[arg(long, env = "GRDR_FEDERATION_LIMITS_FILE")]
+    federation_limits_file: Option<PathBuf>,
 
     #[arg(long, env = "GRDR_OPERATOR_BIND")]
     operator_bind: String,
@@ -208,10 +217,6 @@ async fn main() -> ExitCode {
             .pinned_spec(),
         "Fleet trust anchor: enrol an endpoint with --deployment-id and this --pinned-key"
     );
-    if let Err(err) = crate::federation::FederationState::try_new(state.clone()) {
-        error!(code = %err.code, message = %err.message, "Failed initializing federation state");
-        return ExitCode::FAILURE;
-    }
     if let Some(target) = args.provision_outbox_secret.as_deref() {
         return provision_outbox_secret_from_stdin(&state, target).await;
     }
@@ -325,6 +330,28 @@ async fn main() -> ExitCode {
             "Step-up approvals require step_up_public_key for each approver in --principals-file."
         );
     }
+    let public_url = match public_url::resolve_public_url(
+        args.public_url.as_deref(),
+        profile,
+        console_address,
+    ) {
+        Ok(url) => url,
+        Err(err) => {
+            error!(code = %err.code, message = %err.message, "Invalid federation public URL");
+            return ExitCode::FAILURE;
+        }
+    };
+    let federation = match federation::FederationState::try_new(
+        state.clone(),
+        public_url,
+        args.federation_limits_file.as_deref(),
+    ) {
+        Ok(federation) => federation,
+        Err(err) => {
+            error!(code = %err.code, message = %err.message, "Failed initializing federation state");
+            return ExitCode::FAILURE;
+        }
+    };
     if let Err(err) = state.start_outbox_delivery().await {
         error!(code = %err.code, message = %err.message, "Failed starting outbox delivery worker");
         return ExitCode::FAILURE;
@@ -356,10 +383,11 @@ async fn main() -> ExitCode {
         security.console_launch = Some(Arc::new(launch));
         Some(link)
     };
-    let console_router = routes::build_console_router_with_security(
+    let console_router = routes::build_console_router_with_federation(
         state.clone(),
         args.web_dir.clone(),
         security.clone(),
+        federation,
     );
     let operator_router = routes::build_operator_router_with_security(
         state.clone(),

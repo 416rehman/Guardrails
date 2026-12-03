@@ -24,7 +24,7 @@ export GRDR_ENROLL_TOKEN=<enrolment token>
 docker compose -f deploy/compose/embedded.yml up --build
 ```
 
-The `ha` file also needs `GRDR_POSTGRES_DSN` (with `sslmode=verify-full`), `GRDR_POSTGRES_PASSWORD`, and the files named by `GRDR_CA_CERT_FILE`, `GRDR_PG_TLS_CERT_FILE` and `GRDR_PG_TLS_KEY_FILE`.
+The `ha` file needs `GRDR_PUBLIC_URL` set to the shared HTTPS Console origin exposed by your reverse proxy. It also needs `GRDR_POSTGRES_DSN` (with `sslmode=verify-full`), `GRDR_POSTGRES_PASSWORD`, and the files named by `GRDR_CA_CERT_FILE`, `GRDR_PG_TLS_CERT_FILE` and `GRDR_PG_TLS_KEY_FILE`.
 
 ## Related
 

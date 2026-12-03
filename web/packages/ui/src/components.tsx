@@ -10,6 +10,7 @@ import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { Dialog } from "@astryxdesign/core/Dialog";
 import { Divider } from "@astryxdesign/core/Divider";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
+import { FileInput } from "@astryxdesign/core/FileInput";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { Kbd } from "@astryxdesign/core/Kbd";
 import { Pagination } from "@astryxdesign/core/Pagination";
@@ -161,6 +162,7 @@ export {
   Dialog,
   Divider,
   EmptyState,
+  FileInput,
   Heading,
   HStack,
   IconButton,

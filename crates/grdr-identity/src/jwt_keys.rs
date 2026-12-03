@@ -7,14 +7,22 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64_URL;
 use grdr_crypto::{SigningKeypair, verify_ed25519_raw};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::IdentityError;
+use crate::jwt_external::public_jwk_fields;
+
+pub use crate::jwt_external::ExternalJwkSet;
 
 pub const MAX_ACCESS_TOKEN_TTL_SECS: i64 = 900;
 pub const MAX_FEDERATION_TOKEN_TTL_SECS: i64 = 300;
 pub const MAX_ACT_CHAIN_DEPTH: u32 = 4;
 const MAX_JWT_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_JWK_METADATA_BYTES: usize = 256;
+pub(crate) const MAX_KEY_OPS_LEN: usize = 8;
+pub(crate) const ED25519_X_B64_LEN: usize = 43;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OkpEd25519Jwk {
@@ -67,24 +75,89 @@ pub struct TokenKeyRing {
     previous: Vec<Arc<SigningKeypair>>,
 }
 
+pub(crate) struct CompactJws<'a> {
+    pub header: Vec<u8>,
+    pub payload: Vec<u8>,
+    pub signing_input: &'a str,
+    pub signature: Vec<u8>,
+}
+
 impl OkpEd25519Jwk {
+    pub fn from_public_json(key: &Value) -> Result<Self, IdentityError> {
+        let fields = public_jwk_fields(key)?;
+        if ["n", "e", "y"].iter().any(|bad| fields.contains_key(*bad)) {
+            return Err(IdentityError::IssuerError(
+                "Ed25519 JWK contains incompatible key parameters".into(),
+            ));
+        }
+        match fields.get("key_ops") {
+            None | Some(Value::Null) => {}
+            Some(Value::Array(ops))
+                if !ops.is_empty()
+                    && ops.len() <= MAX_KEY_OPS_LEN
+                    && ops.iter().all(|op| op.as_str() == Some("verify")) => {}
+            Some(_) => {
+                return Err(IdentityError::IssuerError(
+                    "Ed25519 JWK key_ops must allow verify only".into(),
+                ));
+            }
+        }
+        let field = |name: &str, max_len: usize| -> Result<String, IdentityError> {
+            let value = fields
+                .get(name)
+                .and_then(Value::as_str)
+                .ok_or_else(|| IdentityError::IssuerError("invalid Ed25519 JWK field".into()))?;
+            if value.len() > max_len {
+                return Err(IdentityError::IssuerError(
+                    "Ed25519 JWK field exceeds max length".into(),
+                ));
+            }
+            Ok(value.to_owned())
+        };
+        let kid = field("kid", MAX_JWK_METADATA_BYTES)?;
+        validate_jwk_kid(&kid)?;
+        let jwk = Self {
+            kty: field("kty", 32)?,
+            crv: field("crv", 32)?,
+            alg: field("alg", 32)?,
+            key_use: field("use", 32)?,
+            kid,
+            x: field("x", ED25519_X_B64_LEN)?,
+        };
+        let _ = jwk.public_key_bytes()?;
+        Ok(jwk)
+    }
+
     pub fn public_key_bytes(&self) -> Result<[u8; 32], IdentityError> {
         if self.kty != "OKP"
             || self.crv != "Ed25519"
             || self.alg != "EdDSA"
             || self.key_use != "sig"
-            || self.x.trim().is_empty()
         {
             return Err(IdentityError::IssuerError(
                 "JWK must be OKP Ed25519 with alg=EdDSA and use=sig".to_string(),
             ));
         }
+        validate_jwk_kid(&self.kid)?;
+        if self.x.len() != ED25519_X_B64_LEN
+            || self
+                .x
+                .bytes()
+                .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+        {
+            return Err(IdentityError::IssuerError(
+                "invalid JWK x coordinate encoding".to_string(),
+            ));
+        }
         let raw_pk = B64_URL
-            .decode(self.x.trim())
+            .decode(&self.x)
             .map_err(|_| IdentityError::IssuerError("invalid JWK x coordinate".to_string()))?;
-        raw_pk
-            .try_into()
-            .map_err(|_| IdentityError::IssuerError("Ed25519 public key must be 32 bytes".into()))
+        let arr: [u8; 32] = raw_pk.try_into().map_err(|_| {
+            IdentityError::IssuerError("Ed25519 public key must be 32 bytes".into())
+        })?;
+        grdr_crypto::validate_ed25519_public_key(&arr)
+            .map_err(|_| IdentityError::IssuerError("invalid Ed25519 public key".into()))?;
+        Ok(arr)
     }
 
     pub fn thumbprint_sha256_b64(&self) -> Result<String, IdentityError> {
@@ -97,6 +170,19 @@ impl OkpEd25519Jwk {
         let digest = grdr_crypto::sha256_digest(canonical.as_bytes());
         Ok(B64_URL.encode(digest))
     }
+}
+
+pub(crate) fn validate_jwk_kid(kid: &str) -> Result<(), IdentityError> {
+    if kid.is_empty()
+        || kid.len() > MAX_JWK_METADATA_BYTES
+        || kid != kid.trim()
+        || kid.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return Err(IdentityError::IssuerError(
+            "JWK key ID must be non-empty, <= 256 bytes, trimmed, and control-free".into(),
+        ));
+    }
+    Ok(())
 }
 
 impl TokenKeyRing {
@@ -252,12 +338,6 @@ pub fn verify_jwt_with_jwks<T: for<'de> Deserialize<'de>>(
 }
 
 #[must_use]
-pub fn default_issuer_origin() -> String {
-    let brand = grdr_schema::brand::brand_identity();
-    format!("https://auth.{}", brand.domain)
-}
-
-#[must_use]
 pub fn keypair_to_jwk(kp: &SigningKeypair) -> OkpEd25519Jwk {
     OkpEd25519Jwk {
         kty: "OKP".to_string(),
@@ -286,6 +366,28 @@ pub fn sign_jwt_with_key<T: Serialize>(
 pub fn split_jwt_raw(
     token: &str,
 ) -> Result<(JwtHeaderFields, Vec<u8>, String, [u8; 64]), IdentityError> {
+    let parts = split_jws(token)?;
+    let sig_arr: [u8; 64] = parts
+        .signature
+        .try_into()
+        .map_err(|_| IdentityError::IssuerError("EdDSA signature must be 64 bytes".to_string()))?;
+    let header = serde_json::from_slice(&parts.header)
+        .map_err(|e| IdentityError::IssuerError(format!("parse JWT header: {e}")))?;
+    Ok((
+        header,
+        parts.payload,
+        parts.signing_input.to_owned(),
+        sig_arr,
+    ))
+}
+
+/// Reads claims for key selection before the caller verifies the signature.
+pub fn decode_unverified_claims<T: DeserializeOwned>(token: &str) -> Result<T, IdentityError> {
+    serde_json::from_slice(&split_jws(token)?.payload)
+        .map_err(|_| IdentityError::IssuerError("invalid JWT claims".into()))
+}
+
+pub(crate) fn split_jws(token: &str) -> Result<CompactJws<'_>, IdentityError> {
     if token.len() > MAX_JWT_BYTES {
         return Err(IdentityError::IssuerError(
             "JWT exceeds max token size".to_string(),
@@ -317,12 +419,15 @@ pub fn split_jwt_raw(
         .decode(s_b64)
         .map_err(|_| IdentityError::IssuerError("invalid base64url JWT signature".to_string()))?;
 
-    let sig_arr: [u8; 64] = s_raw
-        .try_into()
-        .map_err(|_| IdentityError::IssuerError("EdDSA signature must be 64 bytes".to_string()))?;
-    let header: JwtHeaderFields = serde_json::from_slice(&h_raw)
-        .map_err(|e| IdentityError::IssuerError(format!("parse JWT header: {e}")))?;
-    Ok((header, p_raw, format!("{h_b64}.{p_b64}"), sig_arr))
+    let (signing_input, _) = token
+        .rsplit_once('.')
+        .ok_or_else(|| IdentityError::IssuerError("missing JWS signature".into()))?;
+    Ok(CompactJws {
+        header: h_raw,
+        payload: p_raw,
+        signing_input,
+        signature: s_raw,
+    })
 }
 
 #[must_use]
