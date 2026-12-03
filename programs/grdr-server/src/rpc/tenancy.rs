@@ -115,7 +115,7 @@ pub async fn update_privacy_config(
                         user_risk_scoring: req.user_risk_scoring,
                         actor: Some(auth.principal_id.clone()),
                     },
-                    auth.confirmation.is_step_up(),
+                    &auth,
                 )
                 .await?;
             state.bump_revision(CollectionKind::PrivacyConfig);

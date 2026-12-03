@@ -1,4 +1,6 @@
-const TOKEN_STORAGE_KEY = "grdr_api_token";
+import browserSession from "../../../../contracts/interface/browser-session.json";
+
+const TOKEN_STORAGE_KEY = browserSession.consoleTokenStorageKey;
 const STEP_UP_STORAGE_KEY = "grdr_step_up_token";
 
 export const CONNECT_PATHS = {
