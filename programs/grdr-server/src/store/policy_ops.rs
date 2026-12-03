@@ -5,15 +5,75 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use grdr_core::policy;
-use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND};
+use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_STORE_IO};
 use grdr_model::{
-    ApprovalGrade, AuditEntry, CodedError, CreateRuleInput, Mode, PolicyRule, ReplaySummary,
-    SigningKeypairExt as _, UpdateRuleInput, UpdateRuleModeInput, slugify_id,
+    ApprovalGrade, AuditEntry, CodedError, CreateRuleInput, Mode, PolicyPack, PolicyRule,
+    ReplaySummary, SignatureStatus, SigningKeypairExt as _, UpdateRuleInput, UpdateRuleModeInput,
+    slugify_id, verify_pack,
 };
+use grdr_review::{ReviewRequirement, diff_policy_packs};
 
-use super::AppState;
+use super::{AppState, StoreData};
 
 impl AppState {
+    pub(crate) fn sign_published_pack(&self, pack: &mut PolicyPack) -> Result<(), CodedError> {
+        if verify_pack(pack, &self.trusted_keys()) == SignatureStatus::Verified {
+            return Ok(());
+        }
+        self.signing_key.sign_pack(pack).map_err(|_| {
+            CodedError::new(
+                CODE_STORE_IO,
+                "Could not sign the published policy pack.",
+                "Check the server signing key and retry.",
+            )
+        })
+    }
+
+    fn publish_rule_edit(
+        &self,
+        data: &mut StoreData,
+        mut candidate: Vec<PolicyPack>,
+        audit: AuditEntry,
+    ) -> Result<(), CodedError> {
+        for (before, after) in data.packs.iter().zip(&mut candidate) {
+            if before == after {
+                continue;
+            }
+            let review = diff_policy_packs(before, after).map_err(|_| {
+                CodedError::new(
+                    CODE_INVALID_INPUT,
+                    "The policy pack could not be reviewed.",
+                    "Check the pack for duplicate rules.",
+                )
+            })?;
+            match review.requirement {
+                ReviewRequirement::AutoApply => self.sign_published_pack(after)?,
+                ReviewRequirement::StepUpApproval { .. } => {
+                    return Err(CodedError::new(
+                        CODE_CONFLICT,
+                        "This policy edit requires approval.",
+                        "Submit a PolicyChange for review and approval.",
+                    ));
+                }
+                ReviewRequirement::Denied => {
+                    return Err(CodedError::new(
+                        CODE_CONFLICT,
+                        "This policy edit changes a locked floor rule.",
+                        "Keep locked floor rules in place.",
+                    ));
+                }
+            }
+        }
+        let previous = std::mem::replace(&mut data.packs, candidate);
+        data.audit.insert(0, audit);
+        if let Err(err) = self.persist_store(data) {
+            data.packs = previous;
+            data.audit.remove(0);
+            return Err(err);
+        }
+        Ok(())
+    }
+
     pub async fn create_rule(&self, input: CreateRuleInput) -> Result<PolicyRule, CodedError> {
         if input.title.trim().is_empty() {
             return Err(CodedError::new(
@@ -59,7 +119,8 @@ impl AppState {
 
         {
             let mut guard = self.inner.write().await;
-            let Some(pack) = guard.packs.iter_mut().find(|p| p.id == pack_id) else {
+            let mut candidate = guard.packs.clone();
+            let Some(pack) = candidate.iter_mut().find(|p| p.id == pack_id) else {
                 return Err(CodedError::new(
                     CODE_NOT_FOUND,
                     format!("Policy pack `{pack_id}` was not found."),
@@ -67,9 +128,9 @@ impl AppState {
                 ));
             };
             pack.rules.push(rule.clone());
-            let _ = self.signing_key.sign_pack(pack);
-            guard.audit.insert(
-                0,
+            self.publish_rule_edit(
+                &mut guard,
+                candidate,
                 AuditEntry {
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
@@ -82,8 +143,7 @@ impl AppState {
                     ),
                     target: rule.id.clone(),
                 },
-            );
-            self.persist_store(&guard)?;
+            )?;
         }
 
         self.emit_live(
@@ -102,8 +162,9 @@ impl AppState {
         let now = Timestamp::now();
         let updated = {
             let mut guard = self.inner.write().await;
+            let mut candidate = guard.packs.clone();
             let mut found_rule = None;
-            for pack in &mut guard.packs {
+            for pack in &mut candidate {
                 if let Some(rule) = pack.rules.iter_mut().find(|r| r.id == rule_id) {
                     if rule.locked && input.mode < rule.mode {
                         return Err(CodedError::new(
@@ -120,7 +181,6 @@ impl AppState {
                     rule.mode = input.mode;
                     rule.enabled = input.mode != Mode::Off;
                     found_rule = Some((rule.clone(), old_mode));
-                    let _ = self.signing_key.sign_pack(pack);
                     break;
                 }
             }
@@ -131,8 +191,9 @@ impl AppState {
                     "Verify the rule id on Protect.",
                 ));
             };
-            guard.audit.insert(
-                0,
+            self.publish_rule_edit(
+                &mut guard,
+                candidate,
                 AuditEntry {
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
@@ -151,8 +212,7 @@ impl AppState {
                     ),
                     target: rule.id.clone(),
                 },
-            );
-            self.persist_store(&guard)?;
+            )?;
             rule
         };
 
@@ -182,8 +242,9 @@ impl AppState {
         let now = Timestamp::now();
         let updated = {
             let mut guard = self.inner.write().await;
+            let mut candidate = guard.packs.clone();
             let mut found = None;
-            for pack in &mut guard.packs {
+            for pack in &mut candidate {
                 if let Some(rule) = pack.rules.iter_mut().find(|r| r.id == rule_id) {
                     if rule.locked {
                         return Err(CodedError::new(
@@ -233,7 +294,6 @@ impl AppState {
                         rule.cedar = Some(rendered);
                     }
                     let cloned = rule.clone();
-                    let _ = self.signing_key.sign_pack(pack);
                     found = Some(cloned);
                     break;
                 }
@@ -245,8 +305,9 @@ impl AppState {
                     "Verify the rule id on Protect.",
                 ));
             };
-            guard.audit.insert(
-                0,
+            self.publish_rule_edit(
+                &mut guard,
+                candidate,
                 AuditEntry {
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
@@ -255,8 +316,7 @@ impl AppState {
                     summary: format!("Updated rule `{}`", rule.title),
                     target: rule.id.clone(),
                 },
-            );
-            self.persist_store(&guard)?;
+            )?;
             rule
         };
 
@@ -272,8 +332,9 @@ impl AppState {
         let now = Timestamp::now();
         let removed = {
             let mut guard = self.inner.write().await;
+            let mut candidate = guard.packs.clone();
             let mut deleted = None;
-            for pack in &mut guard.packs {
+            for pack in &mut candidate {
                 if let Some(idx) = pack.rules.iter().position(|r| r.id == rule_id) {
                     if let Some(rule) = pack.rules.get(idx)
                         && rule.locked
@@ -285,7 +346,6 @@ impl AppState {
                         ));
                     }
                     let rule = pack.rules.remove(idx);
-                    let _ = self.signing_key.sign_pack(pack);
                     deleted = Some(rule);
                     break;
                 }
@@ -297,8 +357,9 @@ impl AppState {
                     "Verify the rule id on Protect.",
                 ));
             };
-            guard.audit.insert(
-                0,
+            self.publish_rule_edit(
+                &mut guard,
+                candidate,
                 AuditEntry {
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
@@ -307,8 +368,7 @@ impl AppState {
                     summary: format!("Deleted rule `{}`", rule.title),
                     target: rule.id.clone(),
                 },
-            );
-            self.persist_store(&guard)?;
+            )?;
             rule
         };
 

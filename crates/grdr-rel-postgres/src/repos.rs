@@ -7,7 +7,7 @@ use rusqlite::types::Value;
 use grdr_model::{CodedError, PolicyPack};
 use grdr_ports::{
     EntityKind, EntitySearchHit, MigrationRecord, PolicyRepo, ProfileKind, RelationalStorePort,
-    SingleCtx, TenantCtx, TenantUserRecord, UserRepo,
+    SingleCtx, StoredPolicyPack, TenantCtx, TenantUserRecord, UserRepo,
 };
 
 use crate::dialect::{PostgresSqlRegistry, PostgresStatementId};
@@ -22,6 +22,41 @@ use crate::wire_repos::{
 };
 
 impl PolicyRepo for PostgresRelationalStore {
+    fn delete_pack_if_unchanged(
+        &self,
+        ctx: &SingleCtx,
+        stored: &StoredPolicyPack,
+    ) -> Result<bool, CodedError> {
+        let rls = self.rls_guard_sql_for_write(ctx)?;
+        let org = ctx.organisation_id().as_str();
+        let parent_key = format!("pack:{}", stored.row_id);
+        if matches!(self.backend, StoreBackend::WireTcp) {
+            let stmts = [WireStatement {
+                sql: PostgresSqlRegistry::sql_for(PostgresStatementId::DeletePolicyPack),
+                params: vec![
+                    Some(org.into()),
+                    Some(stored.row_id.clone()),
+                    Some(stored.payload_json.clone()),
+                    Some(parent_key),
+                ],
+            }];
+            let result = self.execute_wire_statements(&rls, &stmts)?;
+            return Ok(result.first().is_some_and(|rows| !rows.is_empty()));
+        }
+        let mut conn = self.lock_offline()?;
+        let tx = conn.transaction().map_err(pg_sql_err)?;
+        let removed = tx.execute(
+            "DELETE FROM policy_pack WHERE organisation_id = ?1 AND pack_id = ?2 AND payload_json = ?3",
+            rusqlite::params![org, stored.row_id, stored.payload_json],
+        ).map_err(pg_sql_err)?;
+        if removed == 0 {
+            return Ok(false);
+        }
+        delete_search_parent(&tx, org, &parent_key)?;
+        tx.commit().map_err(pg_sql_err)?;
+        Ok(true)
+    }
+
     fn upsert_pack(&self, ctx: &SingleCtx, pack: &PolicyPack) -> Result<(), CodedError> {
         let rls = self.rls_guard_sql_for_write(ctx)?;
         let payload = encode_json(pack)?;
@@ -118,7 +153,7 @@ impl PolicyRepo for PostgresRelationalStore {
         raw.map(|s| decode_json(&s)).transpose()
     }
 
-    fn list_packs(&self, ctx: &TenantCtx) -> Result<Vec<PolicyPack>, CodedError> {
+    fn list_pack_rows(&self, ctx: &TenantCtx) -> Result<Vec<StoredPolicyPack>, CodedError> {
         let rls = self.rls_guard_sql_for_read(ctx)?;
         if matches!(self.backend, StoreBackend::WireTcp) {
             return wire_list_json(
@@ -132,7 +167,8 @@ impl PolicyRepo for PostgresRelationalStore {
         let conn = self.lock_offline()?;
         let placeholders = in_placeholders(ctx.organisation_ids().len(), 1);
         let sql = format!(
-            "SELECT payload_json FROM policy_pack WHERE organisation_id IN ({placeholders}) ORDER BY pack_id ASC"
+            "SELECT json_object('row_id', pack_id, 'payload_json', payload_json)
+             FROM policy_pack WHERE organisation_id IN ({placeholders}) ORDER BY pack_id ASC"
         );
         let mut params = Vec::new();
         append_org_params(ctx, &mut params);

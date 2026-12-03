@@ -115,44 +115,41 @@ pub fn load_pem_certs_strict(
     path: &Path,
     max_cert_pem_bytes: u64,
 ) -> Result<Vec<CertificateDer<'static>>, String> {
+    let entries = load_pem_cert_entries(path, max_cert_pem_bytes)?;
+    if entries.is_empty() {
+        return Err("No PEM CERTIFICATE blocks present.".into());
+    }
+    entries.into_iter().collect()
+}
+
+pub(super) fn load_pem_cert_entries(
+    path: &Path,
+    max_cert_pem_bytes: u64,
+) -> Result<Vec<Result<CertificateDer<'static>, String>>, String> {
     let raw = fs_safe::read_bounded_utf8(path, max_cert_pem_bytes)
         .map_err(|e| format!("Failed reading PEM `{}`: {e}", path.display()))?;
     let mut out = Vec::new();
-    let mut in_block = false;
-    let mut b64 = String::new();
+    let mut block = None::<String>;
     for raw_line in raw.lines() {
         let line = raw_line.trim();
         if line == "-----BEGIN CERTIFICATE-----" {
-            if in_block {
-                return Err("Nested BEGIN CERTIFICATE block.".into());
+            if block.replace(String::new()).is_some() {
+                out.push(Err("Nested BEGIN CERTIFICATE block.".into()));
             }
-            in_block = true;
-            b64.clear();
-            continue;
-        }
-        if line == "-----END CERTIFICATE-----" {
-            if !in_block {
-                return Err("Unexpected END CERTIFICATE marker.".into());
-            }
-            in_block = false;
-            let der = B64_STD
-                .decode(b64.as_bytes())
-                .map_err(|e| format!("Invalid Base64 in PEM certificate: {e}"))?;
-            out.push(CertificateDer::from(der));
-            continue;
-        }
-        if in_block {
+        } else if line == "-----END CERTIFICATE-----" {
+            out.push(match block.take() {
+                Some(b64) => B64_STD
+                    .decode(b64.as_bytes())
+                    .map(CertificateDer::from)
+                    .map_err(|e| format!("Invalid Base64 in PEM certificate: {e}")),
+                None => Err("Unexpected END CERTIFICATE marker.".into()),
+            });
+        } else if let Some(b64) = &mut block {
             b64.push_str(line);
         }
     }
-    if in_block {
-        return Err("Unclosed PEM CERTIFICATE block.".into());
-    }
-    if raw.contains("-----END CERTIFICATE-----") && out.is_empty() {
-        return Err("Orphan -----END CERTIFICATE----- marker.".into());
-    }
-    if out.is_empty() {
-        return Err("No PEM CERTIFICATE blocks present.".into());
+    if block.is_some() {
+        out.push(Err("Unclosed PEM CERTIFICATE block.".into()));
     }
     Ok(out)
 }

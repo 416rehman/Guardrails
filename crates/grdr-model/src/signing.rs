@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Domain-separated Ed25519 signing and verification helpers for policy packs, grants, receipts, and floor tables.
 
-use grdr_crypto::{CryptoError, SigningKeypair, verify_bytes};
+use grdr_crypto::{CryptoError, DSSE_SIGNATURE_DOMAIN, SigningKeypair, dsse_pae, verify_bytes};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -12,7 +12,7 @@ use crate::{
     TrustedKeyInfo, Verdict,
 };
 
-const DOMAIN_PACK: &str = "policy_pack";
+const PACK_PAYLOAD_TYPE: &str = "application/vnd.grdr.policy-pack+json";
 const DOMAIN_GRANT: &str = "grant";
 const DOMAIN_RECEIPT: &str = "decision_receipt";
 const DOMAIN_FLOOR: &str = "compiled_floor_table";
@@ -126,9 +126,9 @@ impl SigningKeypairExt for SigningKeypair {
     }
 
     fn sign_pack(&self, pack: &mut PolicyPack) -> Result<(), CryptoError> {
-        let payload = canonical_pack_bytes(pack)?;
+        let payload = pack_signature_payload(pack)?;
         pack.key_id = Some(self.key_id().to_owned());
-        pack.signature = Some(self.sign_bytes(DOMAIN_PACK, &payload));
+        pack.signature = Some(self.sign_bytes(DSSE_SIGNATURE_DOMAIN, &payload));
         Ok(())
     }
 
@@ -170,8 +170,8 @@ pub fn verify_pack(pack: &PolicyPack, keys: &[TrustedKeyInfo]) -> SignatureStatu
         pack.signature.as_deref(),
         keys,
         KeyPurpose::PolicyBundle,
-        DOMAIN_PACK,
-        || canonical_pack_bytes(pack),
+        DSSE_SIGNATURE_DOMAIN,
+        || pack_signature_payload(pack),
     )
 }
 
@@ -248,6 +248,10 @@ where
 
 fn serialize_canonical<T: Serialize>(value: &T) -> Result<Vec<u8>, CryptoError> {
     serde_json::to_vec(value).map_err(|e| CryptoError::Serialization(e.to_string()))
+}
+
+fn pack_signature_payload(pack: &PolicyPack) -> Result<Vec<u8>, CryptoError> {
+    canonical_pack_bytes(pack).map(|payload| dsse_pae(PACK_PAYLOAD_TYPE, &payload))
 }
 
 fn canonical_pack_bytes(pack: &PolicyPack) -> Result<Vec<u8>, CryptoError> {

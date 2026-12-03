@@ -690,3 +690,28 @@ aliases = ["win", "win32", "windows-x86_64"]
 simple_icon = "windows-grid"
 lucide = "layout-grid"
 tone = "accent"
+
+[[icon]]
+key = "provenance.unverified"
+lucide = "circle-question-mark"
+mirror = false
+
+[[icon]]
+key = "provenance.claimed"
+lucide = "quote"
+mirror = false
+
+[[icon]]
+key = "provenance.observed"
+lucide = "radar"
+mirror = false
+
+[[icon]]
+key = "provenance.mediated"
+lucide = "shield-check"
+mirror = false
+
+[[icon]]
+key = "provenance.reconciled"
+lucide = "git-merge"
+mirror = false

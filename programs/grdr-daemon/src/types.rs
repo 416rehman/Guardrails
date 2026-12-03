@@ -24,6 +24,13 @@ use crate::sensor_health::SensorReport;
 use crate::supervisor::{RestartSpec, SupervisedChild};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecisionOrigin {
+    Interactive,
+    BuiltInSensor,
+    ExternalSensor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DaemonLifecycle {
     Healthy,
     Degraded,

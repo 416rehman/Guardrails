@@ -125,6 +125,7 @@ pub enum Evidence {
         expected_scm_pids: Vec<u32>,
     },
     WindowsAppContainerDisallowed,
+    AgentLineageDisallowed,
     MissingPeerToken {
         detail: String,
     },
@@ -286,11 +287,63 @@ impl Refusal {
             Evidence::WindowsIntegrityTooLow { .. } => "windows integrity level below minimum",
             Evidence::WindowsServerPidMismatch { .. } => "windows pipe PID disagrees with SCM",
             Evidence::WindowsAppContainerDisallowed => "AppContainer client rejected by policy",
+            Evidence::AgentLineageDisallowed => "agent lineage rejected by policy",
             Evidence::MissingPeerToken { .. } => "kernel peer token proof unavailable",
             Evidence::ProtocolVersionMismatch { .. } => "wire protocol version mismatch",
             Evidence::ChannelMismatch { .. } => "endpoint service mismatch",
             Evidence::FrameError { .. } => "wire frame decode or framing failure",
             Evidence::ProfileRejected { .. } => "endpoint profile policy mismatch",
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn from_handshake_error(
+        profile: Profile,
+        minimum_integrity_rid: u32,
+        requested_service: i32,
+        code: &str,
+        message: &str,
+    ) -> Self {
+        use crate::codes;
+
+        match code {
+            codes::CODE_WIRE_PEER_PRIVILEGE_TOO_LOW => match message {
+                "agent lineage rejected by policy" => {
+                    Self::PrivilegeTooLow(Evidence::AgentLineageDisallowed)
+                }
+                "AppContainer client rejected by policy" => {
+                    Self::PrivilegeTooLow(Evidence::WindowsAppContainerDisallowed)
+                }
+                _ => Self::PrivilegeTooLow(Evidence::WindowsIntegrityTooLow {
+                    actual_rid: 0,
+                    minimum_rid: minimum_integrity_rid,
+                }),
+            },
+            codes::CODE_WIRE_PEER_PROTOCOL_REJECTED if message == "endpoint service mismatch" => {
+                Self::ProtocolRejected(Evidence::ChannelMismatch {
+                    expected: EndpointServiceKind::Unspecified,
+                    found: requested_service,
+                })
+            }
+            codes::CODE_WIRE_PEER_PROFILE_MISMATCH => {
+                Self::PolicyProfileMismatch(Evidence::ProfileRejected {
+                    profile,
+                    detail: message.to_string(),
+                })
+            }
+            codes::CODE_WIRE_PEER_FOREIGN_UID => Self::ForeignPeerUid(Evidence::UidMismatch {
+                expected_uids: Vec::new(),
+                actual_uid: u32::MAX,
+            }),
+            codes::CODE_WIRE_PEER_PID_REUSE => Self::PidReuseSuspected(Evidence::StartTimeMissing),
+            codes::CODE_WIRE_PEER_UNAUTHENTICATED => {
+                Self::UnauthenticatedPeer(Evidence::MissingPeerToken {
+                    detail: message.to_string(),
+                })
+            }
+            _ => Self::ProtocolRejected(Evidence::FrameError {
+                detail: format!("{code}: {message}"),
+            }),
         }
     }
 }

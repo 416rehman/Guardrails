@@ -82,6 +82,7 @@ function renderOptions(
   header.appendChild(brand);
 
   const actions = el("div", "ext-row-gap");
+  actions.appendChild(el("span", "ext-muted", `v${snapshot.extensionVersion}`));
   const connected = snapshot.nativeStatus.kind === "connected";
   actions.appendChild(
     el(
@@ -265,6 +266,7 @@ async function init(): Promise<void> {
   } catch (err) {
     root.replaceChildren();
     const alert = el("section", "ext-degraded-alert");
+    alert.role = "alert";
     alert.appendChild(el("div", "ext-item-title", "GRDR-EXT-0304: Policy state unavailable"));
     alert.appendChild(
       createBidiEl(

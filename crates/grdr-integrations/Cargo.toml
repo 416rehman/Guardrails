@@ -15,6 +15,7 @@ base64 = { workspace = true }
 grdr-core = { workspace = true }
 grdr-crypto = { workspace = true }
 grdr-egress = { workspace = true }
+grdr-export = { workspace = true }
 grdr-model = { workspace = true }
 grdr-ports = { workspace = true }
 grdr-schema = { workspace = true }

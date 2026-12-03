@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
@@ -9,37 +8,34 @@ use std::sync::Mutex;
 use jiff::Timestamp;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use uuid::Uuid;
 
 use grdr_blob::FilesystemBlobStore;
 use grdr_bus_log::SqliteLogBus;
 use grdr_bus_nats::{NatsConfig, NatsJetStreamBus};
-use grdr_core::detect;
 use grdr_crypto::load_or_create_keypair;
 use grdr_jobs::SqliteJobJournal;
 use grdr_lake::LakeStore;
 use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
-use grdr_model::eval::add_seconds;
-use grdr_model::{
-    ActionAttempt, ApprovalGrade, ApprovalRequest, ApprovalState, CodedError, DecisionReceipt,
-    PolicyPack, Verdict, summarize_sessions,
-};
+use grdr_model::{CodedError, summarize_sessions};
 use grdr_ports::{
-    BusAppendMessage, ErasureReceipt, EventsPort, FencingToken, JobPort, LakeManifest,
-    LeaseAcquireOutcome, LeaseState, OrgId, SingleCtx, TenantCtx, TenantUserRecord,
+    ErasureReceipt, EventsPort, FencingToken, JobPort, LakeManifest, LeaseAcquireOutcome,
+    LeaseState, OrgId, SingleCtx, TenantCtx, TenantUserRecord,
 };
 #[cfg(test)]
 use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
 use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
 use grdr_rel_sqlite::SqliteRelationalStore;
 
+use super::StoreData;
 use super::adapters::{ServerBus, ServerRelational};
-use super::lake_ops::append_event_to_lake;
 use super::users::DirectoryUserRecord;
-use super::{MAX_RETAINED_EVENTS, StoreData};
+
+#[path = "lake_ops.rs"]
+mod lake_ops;
 
 const EMBEDDED_ORG_ID: &str = "org-embedded";
-const KV_NAMESPACE_STATE: &str = "server_state";
+pub(super) const KV_NAMESPACE_STATE: &str = "server_state";
+pub(super) const KV_KEY_RECEIPTS: &str = "receipts";
 const EVENTS_STREAM: &str = "events";
 const STORE_CONSUMER_GROUP: &str = "store";
 const STORE_LEASE_NAME: &str = "embedded-store";
@@ -47,8 +43,8 @@ const STORE_HOLDER_NAME: &str = "grdr-server";
 const LEASE_TTL_MS: i64 = 60_000;
 
 pub(crate) struct EmbeddedStorage {
-    org_ctx: SingleCtx,
-    relational: ServerRelational,
+    pub(super) org_ctx: SingleCtx,
+    pub(super) relational: ServerRelational,
     bus: ServerBus,
     jobs: SqliteJobJournal,
     lake: LakeStore<FilesystemBlobStore>,
@@ -188,17 +184,10 @@ impl EmbeddedStorage {
         &self.jobs
     }
 
-    pub(crate) fn load_store_data(&self) -> Result<StoreData, CodedError> {
+    pub(super) fn load_auxiliary_state(&self) -> Result<StoreData, CodedError> {
         let read_ctx = TenantCtx::Single(self.org_ctx.clone());
-        let initialized = self
-            .relational
-            .get_kv(&read_ctx, KV_NAMESPACE_STATE, "initialized")?;
-        if initialized.is_none() {
-            return Ok(StoreData::default());
-        }
 
         let mut data = StoreData {
-            packs: self.relational.list_packs(&read_ctx)?,
             devices: self.relational.list_devices(&read_ctx)?,
             findings: self.relational.list_findings(&read_ctx)?,
             user_directory: self
@@ -247,9 +236,6 @@ impl EmbeddedStorage {
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "attempts")? {
             data.attempts = v;
         }
-        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "receipts")? {
-            data.receipts = v;
-        }
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "surfaces")? {
             data.surfaces = v;
         }
@@ -257,7 +243,7 @@ impl EmbeddedStorage {
     }
 
     pub(crate) fn persist_store_data(&self, data: &StoreData) -> Result<(), CodedError> {
-        for pack in &data.packs {
+        for pack in data.packs.iter().filter(|pack| pack.signature.is_some()) {
             self.relational.upsert_pack(&self.org_ctx, pack)?;
         }
         for dev in &data.devices {
@@ -324,74 +310,13 @@ impl EmbeddedStorage {
         put_kv_json(&self.relational, &self.org_ctx, "grants", &data.grants)?;
         put_kv_json(&self.relational, &self.org_ctx, "audit", &data.audit)?;
         put_kv_json(&self.relational, &self.org_ctx, "attempts", &data.attempts)?;
-        put_kv_json(&self.relational, &self.org_ctx, "receipts", &data.receipts)?;
+        let receipts: Vec<_> = data
+            .receipts
+            .iter()
+            .filter(|r| r.signature.is_some())
+            .collect();
+        put_kv_json(&self.relational, &self.org_ctx, KV_KEY_RECEIPTS, &receipts)?;
         put_kv_json(&self.relational, &self.org_ctx, "surfaces", &data.surfaces)?;
-        self.relational
-            .put_kv(&self.org_ctx, KV_NAMESPACE_STATE, "initialized", "true")?;
-        Ok(())
-    }
-
-    pub(crate) fn append_and_commit_event(
-        &self,
-        device_id: &str,
-        payload_bytes: &[u8],
-    ) -> Result<(), CodedError> {
-        let now_ms = Timestamp::now().as_millisecond();
-        let mut headers = BTreeMap::new();
-        headers.insert("device_id".into(), device_id.into());
-        let range = self.bus.append(
-            &self.org_ctx,
-            EVENTS_STREAM,
-            0,
-            &[BusAppendMessage {
-                key: device_id.into(),
-                headers,
-                payload: payload_bytes.to_vec(),
-            }],
-            now_ms,
-        )?;
-        let mut fence = self.bus_fence.lock().map_err(|_| {
-            CodedError::new(
-                CODE_STORE_IO,
-                "Embedded bus fence mutex poisoned.",
-                "Restart server.",
-            )
-        })?;
-        if matches!(
-            self.jobs.inspect_lease(STORE_LEASE_NAME, now_ms)?.state,
-            LeaseState::Vacant | LeaseState::Expired { .. }
-        ) && let LeaseAcquireOutcome::Acquired(rec) =
-            self.jobs
-                .acquire_lease(STORE_LEASE_NAME, STORE_HOLDER_NAME, now_ms, LEASE_TTL_MS)?
-            && let LeaseState::Held { fence: renewed, .. } = rec.state
-        {
-            self.bus.subscribe(
-                STORE_CONSUMER_GROUP,
-                EVENTS_STREAM,
-                0,
-                STORE_HOLDER_NAME,
-                renewed,
-                now_ms.saturating_add(LEASE_TTL_MS),
-            )?;
-            *fence = renewed;
-        }
-        self.bus.commit(
-            STORE_CONSUMER_GROUP,
-            EVENTS_STREAM,
-            0,
-            range.last_offset,
-            None,
-            *fence,
-        )?;
-        let _ = append_event_to_lake(
-            &self.lake,
-            &self.org_ctx,
-            *fence,
-            range.last_offset,
-            device_id,
-            payload_bytes,
-            now_ms,
-        )?;
         Ok(())
     }
 
@@ -473,108 +398,4 @@ fn put_kv_json<T: Serialize>(
         )
     })?;
     store.put_kv(ctx, KV_NAMESPACE_STATE, key, &json)
-}
-
-pub(crate) fn record_attempt_and_receipt(
-    guard: &mut StoreData,
-    attempt: ActionAttempt,
-    receipt: DecisionReceipt,
-    now: Timestamp,
-) {
-    bump_rule_counters(&mut guard.packs, &receipt);
-
-    if receipt.verdict == Verdict::StepUp {
-        let (rule_title, required_grade) =
-            find_rule_metadata(&guard.packs, receipt.rule_id.as_deref());
-        guard.approvals.insert(
-            0,
-            ApprovalRequest {
-                id: format!("apr_{}", Uuid::now_v7().simple()),
-                receipt_id: receipt.receipt_id.clone(),
-                session_id: attempt.session_id.clone(),
-                device_id: attempt.device_id.clone(),
-                device_name: attempt.device_name.clone(),
-                agent_name: attempt.agent_name.clone(),
-                action_class: attempt.action_class,
-                target: attempt.target.clone(),
-                rule_id: receipt
-                    .rule_id
-                    .clone()
-                    .unwrap_or_else(|| "essentials.credential-stores".into()),
-                rule_title,
-                required_grade,
-                reason: receipt.reason.clone(),
-                requested_at: now,
-                state: ApprovalState::Pending {
-                    expires_at: add_seconds(now, 1800),
-                },
-            },
-        );
-    }
-
-    if let Some(finding) = detect::finding_from_receipt(&receipt, &attempt.device_name) {
-        guard.findings.insert(0, finding);
-    }
-
-    guard.attempts.push(attempt);
-    guard.receipts.push(receipt);
-    trim_retained(guard);
-}
-
-pub(crate) fn trim_retained(guard: &mut StoreData) {
-    if guard.attempts.len() > MAX_RETAINED_EVENTS {
-        let drop_count = guard.attempts.len().saturating_sub(MAX_RETAINED_EVENTS);
-        guard.attempts.drain(..drop_count);
-    }
-    if guard.receipts.len() > MAX_RETAINED_EVENTS {
-        let drop_count = guard.receipts.len().saturating_sub(MAX_RETAINED_EVENTS);
-        guard.receipts.drain(..drop_count);
-    }
-    if guard.audit.len() > MAX_RETAINED_EVENTS {
-        guard.audit.truncate(MAX_RETAINED_EVENTS);
-    }
-}
-
-pub(crate) fn bump_rule_counters(packs: &mut [PolicyPack], receipt: &DecisionReceipt) {
-    let Some(rule_id) = &receipt.rule_id else {
-        return;
-    };
-    for pack in packs {
-        if let Some(rule) = pack.rules.iter_mut().find(|r| &r.id == rule_id) {
-            rule.hits = rule.hits.saturating_add(1);
-            if receipt.verdict == Verdict::StepUp {
-                rule.would_ask_hits = rule.would_ask_hits.saturating_add(1);
-            } else if receipt.verdict == Verdict::Deny {
-                rule.would_block_hits = rule.would_block_hits.saturating_add(1);
-            }
-        }
-    }
-}
-
-pub(crate) fn find_rule_metadata(
-    packs: &[PolicyPack],
-    rule_id: Option<&str>,
-) -> (String, ApprovalGrade) {
-    let Some(target) = rule_id else {
-        return ("Policy approval required".into(), ApprovalGrade::G1);
-    };
-    packs
-        .iter()
-        .flat_map(|p| p.rules.iter())
-        .find(|r| r.id == target)
-        .map(|r| (r.title.clone(), r.min_grade))
-        .unwrap_or_else(|| (target.into(), ApprovalGrade::G1))
-}
-
-pub(crate) fn expire_pending_approvals(approvals: &mut [ApprovalRequest], now: Timestamp) -> bool {
-    let mut changed = false;
-    for approval in approvals {
-        if let ApprovalState::Pending { expires_at } = approval.state
-            && expires_at <= now
-        {
-            approval.state = ApprovalState::Expired { expired_at: now };
-            changed = true;
-        }
-    }
-    changed
 }

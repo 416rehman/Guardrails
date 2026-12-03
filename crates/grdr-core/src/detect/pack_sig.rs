@@ -66,6 +66,21 @@ pub fn verify_pack_signature_json(
     trust_roots_toml: &str,
     expected_pack_id: &str,
 ) -> Result<VerifiedSignedPack, DetectError> {
+    verify_pack_manifest(sig_json, trust_roots_toml, Some(expected_pack_id))
+}
+
+/// Verifies the manifest and its declared pack identity against the embedded project trust roots.
+pub fn verify_project_pack_signature_json(
+    sig_json: &str,
+) -> Result<VerifiedSignedPack, DetectError> {
+    verify_pack_manifest(sig_json, EMBEDDED_TRUST_ROOTS_TOML, None)
+}
+
+fn verify_pack_manifest(
+    sig_json: &str,
+    trust_roots_toml: &str,
+    expected_pack_id: Option<&str>,
+) -> Result<VerifiedSignedPack, DetectError> {
     if u64::try_from(sig_json.len()).unwrap_or(u64::MAX) > MAX_SIG_JSON_BYTES {
         return Err(DetectError::ResponseBreaker(
             "pack signature JSON exceeds byte bound".into(),
@@ -80,7 +95,9 @@ pub fn verify_pack_signature_json(
             "invalid pack signature format or domain".into(),
         ));
     }
-    if sig.pack_id != expected_pack_id || sig.version.is_empty() {
+    if let Some(expected_pack_id) = expected_pack_id
+        && sig.pack_id != expected_pack_id
+    {
         return Err(DetectError::ResponseBreaker(format!(
             "pack signature pack_id `{}` != expected `{expected_pack_id}`",
             sig.pack_id
@@ -155,6 +172,26 @@ pub fn verify_pack_signature_json(
     })
 }
 
+/// Checks the bytes and length of a member of a verified pack manifest.
+pub fn verify_pack_file(
+    path: &str,
+    bytes: &[u8],
+    expected_sha: &str,
+    expected_len: u64,
+) -> Result<(), DetectError> {
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) != expected_len {
+        return Err(DetectError::ResponseBreaker(format!(
+            "signed file length mismatch for `{path}`"
+        )));
+    }
+    if sha256_hex(bytes) != expected_sha {
+        return Err(DetectError::ResponseBreaker(format!(
+            "signed file SHA-256 mismatch for `{path}`"
+        )));
+    }
+    Ok(())
+}
+
 /// Loads and cryptographically verifies a signed detection pack directory on disk against `trust-roots.toml`.
 pub fn load_signed_detection_pack_from_dir(
     pack_dir: &Path,
@@ -193,18 +230,7 @@ pub fn load_signed_detection_pack_from_dir(
             safe_pack_child_path(pack_dir, rel_path).map_err(DetectError::ResponseBreaker)?;
         let bytes = read_bounded_regular_bytes(&full, per_file_cap)
             .map_err(DetectError::ResponseBreaker)?;
-        let actual_len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        if actual_len != *expected_len {
-            return Err(DetectError::ResponseBreaker(format!(
-                "signed file length mismatch for `{rel_path}`"
-            )));
-        }
-        let actual_sha = sha256_hex(&bytes);
-        if actual_sha != *expected_sha {
-            return Err(DetectError::ResponseBreaker(format!(
-                "signed file SHA-256 mismatch for `{rel_path}`"
-            )));
-        }
+        verify_pack_file(rel_path, &bytes, expected_sha, *expected_len)?;
         if rel_path.starts_with("rules/") && rel_path.ends_with(".yaml") {
             let text = String::from_utf8(bytes).map_err(|_| {
                 DetectError::InvalidRule(format!("signed rule `{rel_path}` is not UTF-8"))

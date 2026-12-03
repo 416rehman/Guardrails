@@ -22,7 +22,6 @@ use grdr_sensor_linux::kernel_clock::monotonic_ns;
 use grdr_sensor_linux::kernel_maps::PolicyMaps;
 use grdr_wire::messages::{DecideRequestFrame, WireActionClass, WireControlPoint, WireVerdict};
 
-use crate::dir_guard::default_principal;
 use crate::node_settings::{DNS_CGROUP_ENV, DnsFrontSettings};
 use crate::state::DaemonState;
 
@@ -162,7 +161,7 @@ fn open_decider(
         let owner = lookup.owner_of(event.pid);
         decide_fanotify_open(event, owner, |frame| {
             state
-                .decide_request(frame, Some(&default_principal()))
+                .decide_sensor_request(frame)
                 .map(|verdict| verdict.verdict)
         })
     }

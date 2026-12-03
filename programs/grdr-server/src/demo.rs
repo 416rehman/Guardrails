@@ -7,15 +7,14 @@ use grdr_core::{detect, policy};
 use grdr_model::eval::add_seconds;
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, AuditEntry,
-    ControlPoint, Device, Finding, Grant, KillSwitchState, PolicyPack, ProvenanceSource,
-    SecondaryAction, SpanKind, Verdict,
+    ControlPoint, Device, Finding, Grant, KillSwitchState, ProvenanceSource, SecondaryAction,
+    SpanKind, Verdict,
 };
 
 use crate::demo_devices::{demo_devices, demo_user_directory};
 use crate::store::users::DirectoryUserRecord;
 
 pub struct SeedSnapshot {
-    pub packs: Vec<PolicyPack>,
     pub user_directory: Vec<DirectoryUserRecord>,
     pub devices: Vec<Device>,
     pub attempts: Vec<ActionAttempt>,
@@ -301,7 +300,6 @@ pub fn build_demo_seed(now: Timestamp) -> SeedSnapshot {
     }];
 
     SeedSnapshot {
-        packs,
         user_directory,
         devices,
         attempts,

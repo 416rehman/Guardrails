@@ -97,7 +97,10 @@ async fn internal_destinations_need_an_allowed_range_for_siem_and_chat_alike() {
             destination(
                 "chat",
                 format!("http://{addr}/chat"),
-                OutboxSinkKind::Notification(NotificationChannelKind::Slack),
+                OutboxSinkKind::Notification {
+                    channel: NotificationChannelKind::Slack,
+                    signing: None,
+                },
             ),
         )
         .expect("chat");

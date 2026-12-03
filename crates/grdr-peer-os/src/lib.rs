@@ -7,13 +7,17 @@ pub mod fs_open;
 pub mod lineage;
 pub mod lineage_probe;
 pub mod local_fs;
+#[cfg(target_os = "macos")]
+mod macos_tcp_peer;
 mod parent_chain;
 pub mod path_check;
 mod scm_probe;
+pub mod tcp_peer;
 #[cfg(target_os = "linux")]
 mod unix_adopt;
 pub mod unix_path;
 pub mod unix_peer;
+mod unix_peer_hold;
 #[cfg(windows)]
 mod win_acl;
 #[cfg(windows)]
@@ -33,6 +37,8 @@ mod win_tcb_signer;
 mod win_tcb_sys;
 #[cfg(windows)]
 mod win_tcb_trust;
+#[cfg(windows)]
+mod win_tcp_peer;
 #[cfg(windows)]
 mod win_token;
 #[cfg(windows)]

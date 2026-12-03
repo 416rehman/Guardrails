@@ -11,8 +11,8 @@ use grdr_core::policy::{
 };
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, DecisionReceipt, Finding, Grant,
-    IdentityMode, InstallProfile, KillSwitchState, Mode, PolicyPack, SignatureStatus,
-    TrustedKeyInfo, Verdict, verify_grant, verify_pack,
+    IdentityMode, InstallProfile, KillSwitchState, Mode, PolicyPack, ProvenanceSource,
+    SignatureStatus, TrustedKeyInfo, Verdict, verify_grant, verify_pack,
 };
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{
@@ -162,6 +162,7 @@ pub(crate) fn build_attempt(
         target: resolved_target,
         summary,
         timestamp: now,
+        provenance: ProvenanceSource::from_verified_source(control_point),
         ..ActionAttempt::default()
     })
 }

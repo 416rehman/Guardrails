@@ -37,6 +37,7 @@ import {
   ChevronRight,
   Circle,
   CircleOff,
+  CircleQuestionMark,
   Clock,
   Code2,
   Cpu,
@@ -47,6 +48,7 @@ import {
   FileText,
   GitBranch,
   GitFork,
+  GitMerge,
   Globe,
   Hand,
   HardDrive,
@@ -67,6 +69,8 @@ import {
   Plug,
   Plus,
   PlusCircle,
+  Quote,
+  Radar,
   Radio,
   Redo2,
   RefreshCw,
@@ -189,6 +193,7 @@ export type GrdrIconName =
   | "chevron-right"
   | "circle"
   | "circle-off"
+  | "circle-question-mark"
   | "clock"
   | "code"
   | "cpu"
@@ -199,6 +204,7 @@ export type GrdrIconName =
   | "file-text"
   | "git-branch"
   | "git-fork"
+  | "git-merge"
   | "globe"
   | "hand"
   | "hard-drive"
@@ -219,6 +225,8 @@ export type GrdrIconName =
   | "plug"
   | "plus"
   | "plus-circle"
+  | "quote"
+  | "radar"
   | "radio"
   | "redo"
   | "refresh"
@@ -307,6 +315,8 @@ export function GrdrIcon({
       return <Circle {...props} />;
     case "circle-off":
       return <CircleOff {...props} />;
+    case "circle-question-mark":
+      return <CircleQuestionMark {...props} />;
     case "clock":
       return <Clock {...props} />;
     case "code":
@@ -327,6 +337,8 @@ export function GrdrIcon({
       return <GitBranch {...props} />;
     case "git-fork":
       return <GitFork {...props} />;
+    case "git-merge":
+      return <GitMerge {...props} />;
     case "globe":
       return <Globe {...props} />;
     case "hand":
@@ -367,6 +379,10 @@ export function GrdrIcon({
       return <Plus {...props} />;
     case "plus-circle":
       return <PlusCircle {...props} />;
+    case "quote":
+      return <Quote {...props} />;
+    case "radar":
+      return <Radar {...props} />;
     case "radio":
       return <Radio {...props} />;
     case "redo":

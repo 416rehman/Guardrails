@@ -438,6 +438,9 @@ pub(crate) fn apply_store_erasure_cascade(
             rcp.target = REDACTED_SUBJECT_LABEL.to_owned();
             rcp.reason = REDACTED_SUBJECT_LABEL.to_owned();
             rcp.next_step = REDACTED_SUBJECT_LABEL.to_owned();
+            rcp.signature = None;
+            rcp.key_id = None;
+            rcp.signature_verified = None;
             scrubbed = scrubbed.saturating_add(1);
         }
     }

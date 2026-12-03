@@ -138,7 +138,6 @@ pub fn resolve_endpoint(
         });
     }
 
-    let suffix = service_socket_suffix(service);
     if matches!(platform, PlatformKind::Windows) {
         let pipe = resolve_windows_pipe_name(service, profile, overrides)?;
         validate_windows_pipe_name(&pipe)?;
@@ -151,6 +150,7 @@ pub fn resolve_endpoint(
         });
     }
 
+    let suffix = format!("{}.sock", service_endpoint_slug(service));
     let unix_path = match (profile, platform) {
         (Profile::Protected, PlatformKind::Linux) => PathBuf::from("/run/guardrails").join(suffix),
         (Profile::Protected, PlatformKind::MacOs) => {
@@ -168,7 +168,7 @@ pub fn resolve_endpoint(
                 }));
             }
         }
-        (Profile::Protected, PlatformKind::Windows) => unreachable_windows_unix_branch(suffix)?,
+        (Profile::Protected, PlatformKind::Windows) => unreachable_windows_unix_branch(&suffix)?,
     };
     validate_unix_endpoint_path(&unix_path, platform)?;
     Ok(ResolvedEndpoint {
@@ -188,24 +188,14 @@ fn unreachable_windows_unix_branch(suffix: &str) -> Result<PathBuf, Refusal> {
     }))
 }
 
-const fn service_socket_suffix(service: EndpointServiceKind) -> &'static str {
-    match service {
-        EndpointServiceKind::Decide => "decide.sock",
-        EndpointServiceKind::Local => "local.sock",
-        EndpointServiceKind::ProviderEngine => "provider-engine.sock",
-        EndpointServiceKind::ProviderUplink => "provider-uplink.sock",
-        EndpointServiceKind::ProviderUpdater => "provider-updater.sock",
-        EndpointServiceKind::Unspecified => "grdr.sock",
-    }
-}
-
-const fn service_pipe_slug(service: EndpointServiceKind) -> &'static str {
+const fn service_endpoint_slug(service: EndpointServiceKind) -> &'static str {
     match service {
         EndpointServiceKind::Decide => "decide",
         EndpointServiceKind::Local => "local",
         EndpointServiceKind::ProviderEngine => "provider-engine",
         EndpointServiceKind::ProviderUplink => "provider-uplink",
         EndpointServiceKind::ProviderUpdater => "provider-updater",
+        EndpointServiceKind::SensorIngest => "sensor-ingest",
         EndpointServiceKind::Unspecified => "grdr",
     }
 }
@@ -215,7 +205,7 @@ fn resolve_windows_pipe_name(
     profile: Profile,
     overrides: &EndpointOverrides,
 ) -> Result<String, Refusal> {
-    let slug = service_pipe_slug(service);
+    let slug = service_endpoint_slug(service);
     match profile {
         Profile::Protected => Ok(format!("{WINDOWS_PIPE_PREFIX}grdr-protected-{slug}")),
         Profile::User | Profile::Inherited => {

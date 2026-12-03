@@ -11,7 +11,6 @@ use grdr_os_clock::{Clock, SystemClock};
 use grdr_ports::SensorPort;
 use grdr_wire::messages::{DecideRequestFrame, WireActionClass, WireControlPoint};
 
-use crate::dir_guard::default_principal;
 use crate::sensor_health::{SensorCoverage, SensorReason, SensorReasonCode, SensorReport};
 use crate::state::DaemonState;
 
@@ -187,11 +186,10 @@ pub(crate) fn poll_and_dispatch_sensors(state: &DaemonState, sensor: &mut Platfo
         let mono_ms = SystemClock::new()
             .boot_uptime()
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        let principal = default_principal();
         for attempt in attempts {
             sensor.hook_seq = sensor.hook_seq.saturating_add(1);
             let req = decide_frame(&attempt, sensor.hook_seq, mono_ms);
-            if let Err(err) = state.decide_request(&req, Some(&principal)) {
+            if let Err(err) = state.decide_sensor_request(&req) {
                 tracing::warn!(error = %err, "sensor event decide dispatch failed");
                 first_dispatch_error.get_or_insert_with(|| {
                     SensorReason::with_detail(SensorReasonCode::DispatchFailed, &err)

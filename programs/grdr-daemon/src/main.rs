@@ -25,6 +25,7 @@ mod node_sensor;
 mod node_sensor_sync;
 #[cfg(target_os = "linux")]
 mod node_settings;
+mod peer_lineage;
 mod peer_transport;
 mod pinned_keys;
 mod receipt_audit;
@@ -32,12 +33,15 @@ mod rule_ops;
 mod runtime_loops;
 mod self_test;
 mod sensor_health;
+mod sensor_ingest;
 mod sensor_loop;
 mod state;
 mod state_health;
 mod status_projection;
 mod supervisor;
 mod types;
+#[cfg(unix)]
+mod unix_endpoint;
 mod uplink;
 mod uplink_config;
 
@@ -53,17 +57,17 @@ use grdr_os_clock::SystemClock;
 use grdr_os_service::unix_control::{
     install_signal_handlers, send_systemd_notify, shutdown_requested, take_reload_requested,
 };
-use grdr_os_service::win_scm::{ScmState, register_scm_handler, report_scm_state};
+use grdr_os_service::win_scm::{ScmState, report_scm_state};
 use grdr_wire::messages::EndpointServiceKind;
 use grdr_wire::peer_auth::Profile;
 use thiserror::Error;
 
-use crate::brand::brand_identity;
+use crate::brand::{BrandIdentity, brand_identity, default_data_dir};
 use crate::child_loop::{
     build_engine_args, build_updater_args, build_uplink_args, kill_slot, supervise_children,
 };
 use crate::engine_snapshot::initialize_engine_child;
-use crate::ipc_server::{ListenerConfig, bind_endpoint, serve_bound_until};
+use crate::ipc_server::{join_listeners, start_listeners};
 use crate::runtime_loops::{
     ProxyProcessSlot, ProxyRestartSpec, SchedulerCadence, discover_trusted_sibling,
 };
@@ -105,6 +109,8 @@ struct Args {
     #[arg(long)]
     local_endpoint: Option<String>,
     #[arg(long)]
+    sensor_ingest_endpoint: Option<String>,
+    #[arg(long)]
     engine_bin: Option<PathBuf>,
     #[arg(long)]
     uplink_bin: Option<PathBuf>,
@@ -116,7 +122,9 @@ struct Args {
     infer_bin: Option<PathBuf>,
     #[arg(long)]
     server: Option<String>,
-    #[arg(long)]
+    /// Connect to the Windows Service Control Manager.
+    #[cfg(windows)]
+    #[arg(long, conflicts_with = "self_test")]
     service: bool,
     #[arg(long)]
     isolated: bool,
@@ -140,7 +148,7 @@ fn main() -> ExitCode {
     let res = if args.self_test {
         run_self_test(&args)
     } else {
-        run_daemon(&args)
+        launch_daemon(args)
     };
     match res {
         Ok(()) => ExitCode::SUCCESS,
@@ -170,6 +178,7 @@ fn run_self_test(args: &Args) -> Result<(), DaemonError> {
 fn has_protected_override(args: &Args) -> bool {
     args.decide_endpoint.is_some()
         || args.local_endpoint.is_some()
+        || args.sensor_ingest_endpoint.is_some()
         || args.engine_bin.is_some()
         || args.uplink_bin.is_some()
         || args.updater_bin.is_some()
@@ -178,20 +187,24 @@ fn has_protected_override(args: &Args) -> bool {
         || args.server.is_some()
 }
 
-fn run_daemon(args: &Args) -> Result<(), DaemonError> {
+fn launch_daemon(args: Args) -> Result<(), DaemonError> {
     let brand = brand_identity().map_err(DaemonError::InitFailed)?;
+    #[cfg(windows)]
+    if args.service {
+        return grdr_os_service::win_scm::dispatch_service(
+            brand.windows_daemon_service,
+            move || {
+                run_daemon(&args, &brand)
+                    .map_err(|err| grdr_os_service::ServiceError::NotifyFailed(err.to_string()))
+            },
+        )
+        .map_err(|err| DaemonError::InitFailed(err.to_string()));
+    }
+    run_daemon(&args, &brand)
+}
+
+fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     install_signal_handlers().map_err(|e| DaemonError::InitFailed(e.to_string()))?;
-    let scm_name = if args.service || args.profile == CliProfile::Protected {
-        brand.windows_daemon_service
-    } else {
-        brand.short_name
-    };
-    if let Err(err) = register_scm_handler(scm_name) {
-        tracing::debug!(error = %err, "SCM handler registration skipped");
-    }
-    if let Err(err) = report_scm_state(ScmState::StartPending, 0) {
-        tracing::debug!(error = %err, "SCM start-pending report skipped");
-    }
 
     let (install_profile, profile) = match args.profile {
         CliProfile::Protected => (InstallProfile::Protected, Profile::Protected),
@@ -208,13 +221,15 @@ fn run_daemon(args: &Args) -> Result<(), DaemonError> {
     let data_dir = args
         .data_dir
         .clone()
-        .unwrap_or_else(|| default_data_dir(profile, &brand));
+        .unwrap_or_else(|| default_data_dir(profile, brand));
     let state_dir = args
         .state_dir
         .clone()
         .unwrap_or_else(|| data_dir.join("state"));
     let state = DaemonState::initialize(data_dir.clone(), state_dir.clone(), install_profile)
         .map_err(DaemonError::InitFailed)?;
+    report_scm_state(ScmState::StartPending, 0)
+        .map_err(|err| DaemonError::InitFailed(err.to_string()))?;
     let uplink_settings = resolve_effective_uplink_settings(
         &data_dir,
         profile,
@@ -355,43 +370,38 @@ fn run_daemon(args: &Args) -> Result<(), DaemonError> {
             local_endpoint: args.local_endpoint.clone(),
             state_dir: state_dir.clone(),
         });
-        proxy_slot.start_or_supervise(now_wall().as_second());
     }
-
-    let decide_bound = bind_endpoint(&ListenerConfig {
-        service: EndpointServiceKind::Decide,
-        profile,
-        endpoint_override: args.decide_endpoint.clone(),
-    })
-    .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
-    let local_bound = bind_endpoint(&ListenerConfig {
-        service: EndpointServiceKind::Local,
-        profile,
-        endpoint_override: args.local_endpoint.clone(),
-    })
-    .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
 
     let stop = Arc::new(AtomicBool::new(false));
-    let d_state = state.clone();
-    let d_stop = Arc::clone(&stop);
-    let decide_thread =
-        std::thread::spawn(move || serve_bound_until(decide_bound, d_state, d_stop));
-    let l_state = state.clone();
-    let l_stop = Arc::clone(&stop);
-    let local_thread = std::thread::spawn(move || serve_bound_until(local_bound, l_state, l_stop));
+    let listeners = start_listeners(
+        profile,
+        &[
+            (EndpointServiceKind::Decide, args.decide_endpoint.as_deref()),
+            (EndpointServiceKind::Local, args.local_endpoint.as_deref()),
+            (
+                EndpointServiceKind::SensorIngest,
+                args.sensor_ingest_endpoint.as_deref(),
+            ),
+        ],
+        &state,
+        &stop,
+    )?;
 
-    notify_systemd_msg("READY=1\n")?;
-    if let Err(err) = report_scm_state(ScmState::Running, 0) {
-        tracing::debug!(error = %err, "SCM running report skipped");
-    }
+    proxy_slot.start_or_supervise(now_wall().as_second());
+
+    let mut loop_err = notify_systemd_msg("READY=1\n")
+        .and_then(|()| {
+            report_scm_state(ScmState::Running, 0)
+                .map_err(|err| DaemonError::RuntimeFailed(err.to_string()))
+        })
+        .err();
 
     let clock = SystemClock::new();
     let mut sensor = PlatformSensor::initialize(&device_id, &hostname, &state);
     let mut scheduler = SchedulerCadence::new(&device_id);
     let mut hb_seq = 1u64;
-    let mut loop_err: Option<DaemonError> = None;
-    while !shutdown_requested() && !stop.load(Ordering::SeqCst) {
-        if decide_thread.is_finished() || local_thread.is_finished() {
+    while loop_err.is_none() && !shutdown_requested() && !stop.load(Ordering::SeqCst) {
+        if listeners.iter().any(std::thread::JoinHandle::is_finished) {
             stop.store(true, Ordering::SeqCst);
             loop_err = Some(DaemonError::RuntimeFailed(
                 "IPC listener thread exited unexpectedly".to_string(),
@@ -424,28 +434,18 @@ fn run_daemon(args: &Args) -> Result<(), DaemonError> {
     }
 
     stop.store(true, Ordering::SeqCst);
-    if let Err(err) = report_scm_state(ScmState::StopPending, 0) {
-        tracing::debug!(error = %err, "SCM stop-pending report skipped");
-    }
+    let stopping = report_scm_state(ScmState::StopPending, 0)
+        .map_err(|err| DaemonError::RuntimeFailed(err.to_string()));
     proxy_slot.kill_and_wait();
     kill_slot(&state.engine);
     kill_slot(&state.uplink_child);
     kill_slot(&state.updater_child);
-    let d_res = decide_thread
-        .join()
-        .map_err(|_| DaemonError::RuntimeFailed("decide listener panicked".to_string()))?;
-    let l_res = local_thread
-        .join()
-        .map_err(|_| DaemonError::RuntimeFailed("local listener panicked".to_string()))?;
-    d_res.map_err(|e| DaemonError::RuntimeFailed(e.to_string()))?;
-    l_res.map_err(|e| DaemonError::RuntimeFailed(e.to_string()))?;
-    if let Err(err) = report_scm_state(ScmState::Stopped, 0) {
-        tracing::debug!(error = %err, "SCM stopped report skipped");
-    }
+    let listener_result = join_listeners(listeners);
     if let Some(err) = loop_err {
         return Err(err);
     }
-    Ok(())
+    listener_result?;
+    stopping
 }
 
 fn notify_systemd_msg(msg: &str) -> Result<(), DaemonError> {
@@ -456,56 +456,6 @@ fn notify_systemd_msg(msg: &str) -> Result<(), DaemonError> {
             .map_err(|e| DaemonError::RuntimeFailed(format!("systemd notify: {e}")))?;
     }
     Ok(())
-}
-
-fn default_data_dir(profile: Profile, brand: &crate::brand::BrandIdentity) -> PathBuf {
-    if profile != Profile::Protected
-        && let Ok(d) = std::env::var("GRDR_STATE_DIR")
-        && !d.trim().is_empty()
-    {
-        return PathBuf::from(d);
-    }
-    #[cfg(windows)]
-    {
-        if profile != Profile::Protected
-            && let Ok(local) = std::env::var("LOCALAPPDATA")
-            && !local.trim().is_empty()
-        {
-            return PathBuf::from(local)
-                .join(brand.windows_data_dir)
-                .join("data");
-        }
-        if profile != Profile::Protected
-            && let Ok(program_data) = std::env::var("ProgramData")
-            && !program_data.trim().is_empty()
-        {
-            return PathBuf::from(program_data)
-                .join(brand.windows_data_dir)
-                .join("data");
-        }
-        if profile == Profile::Protected {
-            PathBuf::from(format!(r"C:\ProgramData\{}", brand.windows_data_dir))
-        } else {
-            PathBuf::from(format!(r"C:\ProgramData\{}\data", brand.windows_data_dir))
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        if profile != Profile::Protected
-            && let Ok(home) = std::env::var("HOME")
-            && !home.trim().is_empty()
-        {
-            return PathBuf::from(home)
-                .join(".local/state")
-                .join(brand.namespace)
-                .join("data");
-        }
-        if cfg!(target_os = "macos") {
-            PathBuf::from(format!("/Library/Application Support/{}", brand.namespace))
-        } else {
-            PathBuf::from(format!("/var/lib/{}", brand.namespace))
-        }
-    }
 }
 
 #[cfg(test)]

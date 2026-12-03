@@ -4,12 +4,14 @@
 use std::collections::BTreeMap;
 
 use grdr_egress::{DeliveryOutcome, EgressPolicy, HttpRequest, send};
+use grdr_export::signatures::{WebhookSigningKey, WebhookSigningScheme, sign_standard_webhook};
 use grdr_model::{ApprovalGrade, FindingClass};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::IntegrationError;
+use crate::manifest::SecretRef;
 use crate::notifications_ops::safe_console_url;
 pub use crate::notifications_ops::{
     apply_ticket_sync, generate_soar_artifacts, verify_chat_callback_action,
@@ -27,6 +29,27 @@ pub enum NotificationChannelKind {
     PagerDuty,
     Alertmanager,
     SignedWebhook,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotificationSigningKeyRef {
+    pub scheme: WebhookSigningScheme,
+    pub secret_ref: SecretRef,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviousNotificationSigningKey {
+    pub key: NotificationSigningKeyRef,
+    pub expires_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotificationSigningKeys {
+    pub primary: NotificationSigningKeyRef,
+    pub previous: Option<PreviousNotificationSigningKey>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -282,11 +305,12 @@ pub fn build_alertmanager_payload(alert: &NotificationAlert, brand_product_name:
 }
 
 /// Where one notification goes and when a quiet-hours deferral is checked again.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct NotificationRoute<'a> {
     pub channel: NotificationChannelKind,
     pub endpoint_url: &'a str,
     pub routing_key: Option<&'a str>,
+    pub webhook_signing_keys: &'a [WebhookSigningKey<'a>],
     pub quiet_hours_recheck_secs: u64,
 }
 
@@ -304,9 +328,11 @@ pub async fn dispatch_notification(
         channel,
         endpoint_url,
         routing_key,
+        webhook_signing_keys,
         quiet_hours_recheck_secs,
     } = route;
-    let secs_in_day = Timestamp::now().as_second().rem_euclid(86_400);
+    let now_secs = Timestamp::now().as_second();
+    let secs_in_day = now_secs.rem_euclid(86_400);
     let hour_utc = u8::try_from(secs_in_day / 3_600).unwrap_or(0);
     match evaluate_paging_route(alert, channel, quiet, hour_utc) {
         PagingDecision::SendNow => {}
@@ -352,11 +378,18 @@ pub async fn dispatch_notification(
     };
     let body = serde_json::to_vec(&payload)
         .map_err(|e| IntegrationError::MalformedPayload(e.to_string()))?;
+    let headers = if channel == NotificationChannelKind::SignedWebhook {
+        sign_standard_webhook(&alert.alert_id, now_secs, &body, webhook_signing_keys)
+            .map_err(|_| IntegrationError::WebhookSigning("valid signing keys are required"))?
+            .into_http_headers()
+    } else {
+        BTreeMap::new()
+    };
     let req = HttpRequest {
         method: "POST".to_owned(),
         url: endpoint_url.to_owned(),
         content_type: "application/json".to_owned(),
-        headers: BTreeMap::new(),
+        headers,
         body,
     };
     let bytes_sent = req.body.len();
