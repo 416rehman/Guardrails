@@ -8,6 +8,7 @@ import plistlib
 import re
 import shutil
 import subprocess
+import tomllib
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -48,12 +49,14 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn("local", launchd_daemon["Sockets"])
 
         win_svc = json.loads((ROOT / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
+        brand = tomllib.loads((ROOT / "contracts/interface/brand/brand.toml").read_text("utf-8"))
+        service_name = brand["os_identity"]["windows_daemon_service"]
         self.assertEqual(win_svc["data_dir"], r"C:\ProgramData\Guardrails\data")
         self.assertEqual(win_svc["pipes"]["decide"], r"\\.\pipe\grdr-protected-decide")
         self.assertEqual(win_svc["pipes"]["local"], r"\\.\pipe\grdr-protected-local")
-        daemon_entry = next(s for s in win_svc["services"] if s["name"] == "grdr-daemon")
-        self.assertEqual(daemon_entry["args"], ["--profile", "protected"])
-        self.assertEqual(daemon_entry["account"], r"NT SERVICE\grdr-daemon")
+        daemon_entry = next(s for s in win_svc["services"] if s["name"] == service_name)
+        self.assertEqual(daemon_entry["args"], ["--service", "--profile", "protected"])
+        self.assertEqual(daemon_entry["account"], rf"NT SERVICE\{service_name}")
         self.assertEqual(daemon_entry["sid_type"], "restricted")
         for worker in win_svc["child_workers"]:
             self.assertNotIn("--sandboxed", worker["args"])
@@ -87,7 +90,6 @@ class DeployManifestTests(unittest.TestCase):
         wxs_text = (ROOT / "deploy/packaging/wix/Package.wxs").read_text("utf-8")
         self.assertNotIn("LocalSystem", wxs_text)
         self.assertIn("ServerRdsh", wxs_text)
-        self.assertIn(r"NT SERVICE\grdr-daemon", wxs_text)
         self.assertIn('Id="StateDir"', wxs_text)
 
         wxs_tree = ET.parse(ROOT / "deploy/packaging/wix/Package.wxs")
@@ -95,10 +97,24 @@ class DeployManifestTests(unittest.TestCase):
         svc_installs = wxs_tree.findall(".//w:ServiceInstall", ns)
         self.assertEqual(
             [el.attrib["Name"] for el in svc_installs],
-            ["grdr-daemon", "grdr-engine", "grdr-uplink", "grdr-proxy"],
+            ["$(var.DaemonServiceName)", "grdr-engine", "grdr-uplink", "grdr-proxy"],
         )
-        self.assertEqual(svc_installs[0].attrib["Arguments"], "--profile protected")
-        self.assertEqual(svc_installs[0].attrib["Account"], r"NT SERVICE\grdr-daemon")
+        daemon = svc_installs[0]
+        self.assertEqual(daemon.attrib["Arguments"], '--service --profile protected --data-dir "[DataDir]."')
+        self.assertEqual(daemon.attrib["Account"], r"NT SERVICE\$(var.DaemonServiceName)")
+        control = wxs_tree.find(".//w:ServiceControl[@Id='GrdrDaemonCtrl']", ns)
+        self.assertEqual(control.attrib["Name"], daemon.attrib["Name"])
+        ns["util"] = "http://wixtoolset.org/schemas/v4/wxs/util"
+        recovery = daemon.find("util:ServiceConfig", ns)
+        self.assertEqual(
+            [recovery.attrib[f"{attempt}FailureActionType"] for attempt in ("First", "Second", "Third")],
+            ["restart", "restart", "none"],
+        )
+        folder_permissions = wxs_tree.findall(".//w:CreateFolder/w:Permission", ns)
+        for permission in folder_permissions:
+            self.assertNotEqual(permission.get("Domain"), "NT SERVICE")
+            self.assertFalse(permission.attrib["User"].startswith("NT SERVICE\\"))
+        self.assertTrue(wxs_tree.findall(".//w:CreateFolder/util:PermissionEx[@Domain='NT SERVICE']", ns))
 
         wxs_sources = {el.attrib["Source"] for el in wxs_tree.findall(".//w:File", ns)}
         for exe in (

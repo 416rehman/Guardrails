@@ -383,6 +383,27 @@ fn daemon_rejects_protected_cli_overrides_at_startup() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn daemon_service_flag_requires_scm_before_initializing_state()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = test_root_dir(std::process::id().saturating_add(660_000));
+    let data_dir = root.join("data");
+    let output = Command::new(env!("CARGO_BIN_EXE_grdr-daemon"))
+        .args(["--service", "--profile", "protected", "--data-dir"])
+        .arg(&data_dir)
+        .args(["--pinned-key", "bad_format"])
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.success() || !stderr.contains("StartServiceCtrlDispatcherW failed") {
+        return Err(format!("expected the dispatcher to reject a console launch: {stderr}").into());
+    }
+    if data_dir.exists() {
+        return Err("console launch created service state".into());
+    }
+    Ok(())
+}
+
 #[test]
 fn daemon_protected_accepts_packaging_flags_and_status_reports_hostname_discovery() {
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
@@ -392,8 +413,6 @@ fn daemon_protected_accepts_packaging_flags_and_status_reports_hostname_discover
     let data_dir = root.join("data");
     let state_dir = root.join("state");
 
-    // Legacy `--bind` shim is deleted, while packaging flags `--profile protected --data-dir
-    // --state-dir --service` parse without hitting CLI override rejection.
     let legacy_bind_out = Command::new(&daemon_exe)
         .args(["--bind", "127.0.0.1:8788"])
         .output();
@@ -407,7 +426,7 @@ fn daemon_protected_accepts_packaging_flags_and_status_reports_hostname_discover
         .arg(&data_dir)
         .args(["--state-dir"])
         .arg(&state_dir)
-        .args(["--service", "--pinned-key", "bad_format"])
+        .args(["--pinned-key", "bad_format"])
         .output();
     assert!(pkg_out.is_ok(), "{pkg_out:?}");
     if let Ok(output) = pkg_out {
