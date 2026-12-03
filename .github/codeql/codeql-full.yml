@@ -1,0 +1,4 @@
+name: "Guardrails Full CodeQL Config"
+
+queries:
+  - uses: security-extended

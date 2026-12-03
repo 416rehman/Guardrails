@@ -1,11 +1,21 @@
-# Risk-based evaluator selection (ADR-0043). Higher matching tier wins; never lowered.
-# Three lanes:
-#   fast_track (0 evaluators) : green CI decides for dependency/tool pins, docs, tests, small fixes.
-#   medium     (1 evaluator)  : eval-review on standard tier for normal code/hooks/kits.
-#   high / trust_core (2)     : eval-review + eval-security on 2 distinct models/providers, max 2 rounds.
+# Risk classification and batched audit routing (ADR-0043). Higher matching tier wins; never lowered.
+# Per-MR shipping uses deterministic local + CI gates (0 synchronous per-MR LLM judges).
+# Asynchronous wave audits (`scripts/dev/batch-audit.mjs`) batch merged commits by bucket:
+#   trust-core-security : trust_core + high paths (max_commits threshold = 10)
+#   architecture-review : medium non-UI paths (wave threshold = 20 commits)
+#   ui-visual-sweep     : medium UI paths (wave threshold = 20 commits)
+#   none                : fast_track (docs, locks, pins, tests-only, trivial non-security fixes)
 # Every `paths` glob is a git :(glob,icase) pathspec from the root, with zero brace `{...}` globs,
 # so ASCII case does not matter; `**/` matches zero or more folders, and a folder line `x/**` also
 # matches `x` itself.
+
+[batch_audit]
+mode = "batched_wave"
+per_mr_evaluators = []
+batch_size_commits = 20
+trust_core_batch_max_commits = 10
+max_rounds = 1
+severity_floor = "blocker_or_major"
 
 [limits]
 max_rounds = 2
