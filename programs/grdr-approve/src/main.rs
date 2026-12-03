@@ -12,13 +12,15 @@ use grdr_strings::BRAND_SHORT_NAME;
 #[cfg(feature = "dev")]
 use grdr_ui_model::ApprovalChoice;
 use grdr_ui_model::{detect_locale, locale_from_tag};
+use grdr_wire::approval::RELOAD_TARGET;
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::peer_auth::Profile;
 
 use grdr_approve::decision::{ApproveReport, DecisionEnv, execute_approval_decision};
 use grdr_approve::error::ApproveError;
 use grdr_approve::ipc::{
-    default_data_dir, detect_active_profile, fetch_daemon_context, find_receipt_in_user_snapshot,
+    default_data_dir, detect_active_profile, fetch_approval_target, fetch_daemon_context,
+    find_receipt_in_user_snapshot,
 };
 use grdr_approve::mode_change::{DaemonMode, bound_target, resolve_mode_change};
 use grdr_approve::os_presence::enrol_platform_approver;
@@ -181,7 +183,13 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
     };
 
     let data_dir = default_data_dir(profile, cli.data_dir.as_deref());
-    let matched_receipt = if let Some(ref wanted) = cli.receipt {
+    let maintenance = matches!(
+        cli.kind,
+        ApprovalKind::ConfirmReload | ApprovalKind::ConfirmRevokeGrant
+    );
+    let matched_receipt = if maintenance {
+        None
+    } else if let Some(ref wanted) = cli.receipt {
         let from_ipc = context.as_ref().and_then(|ctx| {
             ctx.receipts
                 .iter()
@@ -218,6 +226,11 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
     let (rule_id, agent_name, session_id, canonical_call, target_pattern, why, action_class_str) =
         if let Some(ref rcpt) = matched_receipt {
             validate_receipt_immutable(cli, rcpt)?;
+            let target = if is_preview {
+                rcpt.target.clone()
+            } else {
+                fetch_approval_target(profile, cli.local_endpoint.as_deref(), rcpt)?
+            };
             (
                 rcpt.rule_id.clone().ok_or_else(|| {
                     ApproveError::DeniedOrInvalid(format!(
@@ -227,7 +240,7 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
                 })?,
                 rcpt.agent_name.clone(),
                 rcpt.session_id.clone(),
-                rcpt.target.clone(),
+                target,
                 rcpt.target.clone(),
                 rcpt.reason.clone(),
                 action_class_label(rcpt.action_class).to_owned(),
@@ -281,6 +294,12 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
         deployment_fingerprint: cli.fingerprint.clone(),
     })?;
 
+    if !is_preview && matched_receipt.is_some() && prompt.control_chars_stripped {
+        return Err(ApproveError::DeniedOrInvalid(
+            "Approval target contains unprintable characters".to_owned(),
+        ));
+    }
+
     #[cfg(feature = "dev")]
     if let Some(report) = dev_preview(cli, &prompt)? {
         return Ok(report);
@@ -295,15 +314,14 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
             UiModeArg::JsonPreview => SurfaceMode::Auto,
         },
     };
-    let daemon_device_id = matched_receipt
-        .as_ref()
-        .or_else(|| context.as_ref().and_then(|ctx| ctx.receipts.last()))
-        .map(|r| r.device_id.as_str());
+    let daemon_device_id = context.as_ref().map(|ctx| ctx.device_id.as_str());
     let env = DecisionEnv {
         profile,
-        data_dir: &data_dir,
         local_endpoint: cli.local_endpoint.as_deref(),
         daemon_device_id,
+        daemon_receipt_digest: matched_receipt
+            .as_ref()
+            .map(|receipt| receipt.receipt_digest.as_str()),
     };
     execute_approval_decision(&env, &surface, &prompt, action_class)
 }
@@ -384,6 +402,35 @@ fn validate_receipt_immutable(
 type RequestFields = (String, String, String, String, String, String, String);
 
 fn explicit_request_fields(cli: &Cli) -> Result<RequestFields, ApproveError> {
+    let maintenance = match cli.kind {
+        ApprovalKind::ConfirmRevokeGrant => {
+            let id = cli
+                .target_pattern
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| {
+                    ApproveError::DeniedOrInvalid(
+                        "Specify the grant ID with --target-pattern".to_owned(),
+                    )
+                })?;
+            Some((format!("Revoke grant {id}"), id.to_owned()))
+        }
+        ApprovalKind::ConfirmReload => {
+            Some(("Reload local policy".to_owned(), RELOAD_TARGET.to_owned()))
+        }
+        _ => None,
+    };
+    if let Some((call, target)) = maintenance {
+        return Ok((
+            String::new(),
+            BRAND_SHORT_NAME.to_owned(),
+            String::new(),
+            call,
+            target,
+            String::new(),
+            action_class_label(ActionClass::ConfigChange).to_owned(),
+        ));
+    }
     validate_explicit_inputs(cli)?;
     let incomplete =
         || ApproveError::DeniedOrInvalid("incomplete explicit approval inputs".to_owned());
@@ -441,6 +488,7 @@ fn validate_explicit_inputs(cli: &Cli) -> Result<(), ApproveError> {
         ApprovalKind::ConfirmJoinTeam => {
             cli.server_url.is_none() || cli.fingerprint.is_none() || cli.why.is_none()
         }
+        ApprovalKind::ConfirmRevokeGrant | ApprovalKind::ConfirmReload => false,
     };
     if missing {
         return Err(ApproveError::DeniedOrInvalid(

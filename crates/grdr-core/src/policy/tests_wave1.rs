@@ -84,6 +84,53 @@ mod suite {
     }
 
     #[test]
+    fn g2_and_g3_requests_block_without_an_eligible_device_approval_channel() {
+        let now = ts(1_700_000_000);
+        for minimum in [ApprovalGrade::G2, ApprovalGrade::G3] {
+            for (profile, available) in [
+                (InstallProfile::User, ApprovalGrade::G0),
+                (InstallProfile::Protected, ApprovalGrade::G1),
+            ] {
+                let mut pack = essentials_pack();
+                let rule = pack
+                    .rules
+                    .iter_mut()
+                    .find(|rule| rule.id == "essentials.credential-stores")
+                    .expect("credential rule");
+                rule.min_grade = minimum;
+                rule.cedar = None;
+                let bundle = test_bundle(vec![pack], profile, available);
+                let mut engine = Engine::load(bundle, TEST_SNAP_KEY, now).expect("engine");
+                let mut entropy = DeterministicEntropy::from_seed_bytes(b"device-grade");
+                let evaluated = engine
+                    .step(
+                        EngineInput::Evaluate {
+                            attempt: attempt(
+                                "grade",
+                                ActionClass::FileRead,
+                                ControlPoint::Hook,
+                                "/home/dev/.ssh/id_rsa",
+                            ),
+                            options: Box::new(RequestBuildOptions::default()),
+                            host_deadline_ms: None,
+                        },
+                        &mut entropy,
+                        now,
+                    )
+                    .expect("evaluate");
+                let EngineOutput::Evaluated { receipt, .. } = evaluated else {
+                    panic!("expected policy evaluation");
+                };
+                assert_eq!(receipt.verdict, Verdict::Deny);
+                assert_eq!(
+                    receipt.rule_id.as_deref(),
+                    Some("essentials.credential-stores")
+                );
+            }
+        }
+    }
+
+    #[test]
     fn engine_lifecycle_cache_streak_epoch_and_snapshot_restore() {
         let now = ts(1_700_000_000);
         let packs = vec![essentials_pack()];

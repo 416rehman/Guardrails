@@ -381,6 +381,23 @@ pub enum ChangePolarity {
 }
 
 impl Grant {
+    /// Returns the issuer's role claim. Verify the grant signature before trusting the claim.
+    pub fn approver_kind(&self) -> Option<&str> {
+        let role = self.note.trim().strip_prefix("approver:")?.trim_start();
+        let role = role
+            .split(|c: char| c.is_ascii_whitespace() || matches!(c, ',' | ';' | '['))
+            .next()?;
+        (!role.is_empty()).then_some(role)
+    }
+
+    pub fn has_exception_approver(&self) -> bool {
+        self.approver_kind().is_some_and(|role| {
+            ["sponsor", "admin", "quorum"]
+                .iter()
+                .any(|eligible| role.eq_ignore_ascii_case(eligible))
+        })
+    }
+
     pub fn is_active(&self, now: Timestamp) -> bool {
         let uses_ok = match self.scope {
             GrantScope::Once => self.remaining_uses.is_some_and(|uses| uses > 0),
@@ -401,17 +418,30 @@ impl Grant {
     }
 
     pub fn matches(&self, attempt: &ActionAttempt, now: Timestamp) -> bool {
+        self.matches_with_normalized_target(attempt, &attempt.target, now)
+    }
+
+    pub fn matches_with_normalized_target(
+        &self,
+        attempt: &ActionAttempt,
+        normalized_target: &str,
+        now: Timestamp,
+    ) -> bool {
         let session_ok = !matches!(self.scope, GrantScope::Once | GrantScope::Session)
             || self.session_id == attempt.session_id;
         self.is_active(now)
             && self.action_class == attempt.action_class
             && (self.device_id == "*" || self.device_id == attempt.device_id)
             && session_ok
-            && crate::eval::target_pattern_matches(
-                self.action_class,
-                &self.target_pattern,
-                &attempt.target,
-            )
+            && if self.target_pattern.starts_with("sha256:") {
+                self.target_pattern == crate::receipt_target_fingerprint(&attempt.target)
+            } else {
+                crate::eval::target_pattern_matches(
+                    self.action_class,
+                    &self.target_pattern,
+                    normalized_target,
+                )
+            }
     }
 }
 
