@@ -74,6 +74,23 @@ function decodePathname(pathname) {
   }
 }
 
+function readRegularFile(file) {
+  let descriptor;
+  try {
+    descriptor = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  } catch (error) {
+    if (MISSING_PATH_CODES.has(error.code) || error.code === 'EISDIR') return undefined;
+    throw error;
+  }
+
+  try {
+    if (fs.fstatSync(descriptor).isFile()) return fs.readFileSync(descriptor, 'utf8');
+  } finally {
+    fs.closeSync(descriptor);
+  }
+  return undefined;
+}
+
 function loadManifest(root) {
   const manifest = realRepoPath(root, path.join(root, MANIFEST));
   if (!manifest) throw new Error('Missing README folder list: ' + MANIFEST);
@@ -124,12 +141,13 @@ export function checkReadmes(root) {
   for (const readme of [...readmes].sort()) {
     const file = path.join(root, readme);
     const realFile = realRepoPath(root, file);
-    if (!realFile || !fs.statSync(realFile).isFile()) {
+    const contents = realFile && readRegularFile(realFile);
+    if (contents === undefined) {
       errors.push('Missing README: ' + readme);
       continue;
     }
 
-    for (const { target, pathname } of relativeDestinations(fs.readFileSync(realFile, 'utf8'))) {
+    for (const { target, pathname } of relativeDestinations(contents)) {
       const decoded = decodePathname(pathname);
       const message = 'Broken Markdown link in ' + readme + ': (' + target + ')';
       if (

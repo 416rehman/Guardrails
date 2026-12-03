@@ -32,7 +32,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: toolchain
-        uses: ./.github/actions/tree-paths
+        uses: $/.github/actions/tree-paths
         with:
           install: "true"
       - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
