@@ -18,3 +18,4 @@ The extension version in the update manifest and the install links is the `versi
 ```bash
 node platform/browser-ext/mdm/render-mdm.mjs --format chrome_enterprise --origin https://mirror.corp.internal:8443 --org org_corp
 ```
+To cover work profiles only, pass `--profile-scope work-only --organization-domain your-company.example` when rendering a policy. Use the exact browser account email domain for your organisation. Profiles with an unverifiable account stay outside coverage.

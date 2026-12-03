@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import type { BrowserMode, ExtensionStateSnapshot } from "./types.js";
+import type { BrowserMode, ExtensionSnapshot } from "./types.js";
+import { renderDisclosure } from "./ui-disclosure.js";
+import { isWatchedPage } from "./site-scope.js";
 import {
   applyBidiRoot,
   createBidiEl,
@@ -17,7 +19,7 @@ import {
   verdictLabel,
 } from "./ui-i18n.js";
 
-async function loadSnapshot(): Promise<{ snapshot: ExtensionStateSnapshot; activeHost: string }> {
+async function loadSnapshot(): Promise<{ snapshot: ExtensionSnapshot; activeHost: string }> {
   const ext = getExtRuntime();
   const params = new URLSearchParams(window.location.search);
   const preview = params.get("preview");
@@ -29,19 +31,20 @@ async function loadSnapshot(): Promise<{ snapshot: ExtensionStateSnapshot; activ
     };
   }
 
+  const snapshot = unwrapSnapshotResponse(await ext.runtime.sendMessage({ type: "ext:get_snapshot" }));
   let activeHost = "browser";
+  if (snapshot.coverage !== "active") return { snapshot, activeHost };
   try {
     const tabs = await ext.tabs?.query({ active: true, currentWindow: true });
     const rawUrl = tabs?.[0]?.url;
-    if (rawUrl) {
+    if (rawUrl && isWatchedPage(rawUrl)) {
       activeHost = new URL(rawUrl).hostname;
     }
   } catch {
     activeHost = "browser";
   }
 
-  const raw = await ext.runtime.sendMessage({ type: "ext:get_snapshot" });
-  return { snapshot: unwrapSnapshotResponse(raw), activeHost };
+  return { snapshot, activeHost };
 }
 
 function createTextEl<K extends keyof HTMLElementTagNameMap>(
@@ -57,12 +60,16 @@ function createTextEl<K extends keyof HTMLElementTagNameMap>(
 
 function renderPopup(
   root: HTMLElement,
-  snapshot: ExtensionStateSnapshot,
+  snapshot: ExtensionSnapshot,
   activeHost: string,
   onSetMode: (appId: string, mode: BrowserMode) => Promise<void>,
   onReconnect: () => Promise<void>,
 ): void {
   root.replaceChildren();
+  if (snapshot.coverage !== "active") {
+    root.appendChild(renderDisclosure(snapshot.coverage));
+    return;
+  }
 
   const header = document.createElement("header");
   header.className = "ext-header";
@@ -108,9 +115,7 @@ function renderPopup(
     root.appendChild(notice);
   }
 
-  const activeDest =
-    snapshot.destinations.find((d) => matchesDestinationHost(activeHost, d)) ??
-    snapshot.destinations[0];
+  const activeDest = snapshot.destinations.find((d) => matchesDestinationHost(activeHost, d));
 
   const siteCard = document.createElement("section");
   siteCard.className = "ext-card";
@@ -161,6 +166,7 @@ function renderPopup(
     }
   }
   root.appendChild(siteCard);
+  root.appendChild(renderDisclosure(snapshot.coverage));
 
   const statsGrid = document.createElement("section");
   statsGrid.className = "ext-stats-3";
@@ -249,7 +255,7 @@ async function init(): Promise<void> {
   const root = document.getElementById("app");
   if (!root) return;
 
-  let state: { snapshot: ExtensionStateSnapshot; activeHost: string };
+  let state: { snapshot: ExtensionSnapshot; activeHost: string };
   try {
     state = await loadSnapshot();
   } catch (err) {
@@ -264,7 +270,7 @@ async function init(): Promise<void> {
         err instanceof Error ? err.message : "Background service worker failed responding.",
       ),
     );
-    root.appendChild(alert);
+    root.append(alert, renderDisclosure());
     return;
   }
   const ext = getExtRuntime();
@@ -278,7 +284,7 @@ async function init(): Promise<void> {
         mode,
       });
       state.snapshot = unwrapSnapshotResponse(raw);
-    } else {
+    } else if (state.snapshot.coverage === "active") {
       state.snapshot = {
         ...state.snapshot,
         destinations: state.snapshot.destinations.map((d) =>

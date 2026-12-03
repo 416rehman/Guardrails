@@ -11,6 +11,7 @@ import type {
   AiDestinationsCatalog,
   BrowserMode,
   BrowserVerdict,
+  ExtensionSnapshot,
   ExtensionStateSnapshot,
   ManagedExtensionConfig,
   TenantProvidersCatalog,
@@ -20,7 +21,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 
 interface RuntimeApi {
   runtime?: {
-    sendMessage: (msg: unknown) => Promise<ExtensionStateSnapshot | { ok: boolean; snapshot: ExtensionStateSnapshot }>;
+    sendMessage: (msg: unknown) => Promise<ExtensionSnapshot | { ok: boolean; snapshot: ExtensionSnapshot }>;
     openOptionsPage?: () => Promise<void>;
     getURL?: (path: string) => string;
   };
@@ -191,12 +192,13 @@ export function renderModeRadiogroup(
 }
 
 export function unwrapSnapshotResponse(
-  res: ExtensionStateSnapshot | { ok: boolean; snapshot: ExtensionStateSnapshot },
-): ExtensionStateSnapshot {
-  if ("snapshot" in res && res.snapshot) {
-    return res.snapshot;
+  res: ExtensionSnapshot | { ok: boolean; snapshot: ExtensionSnapshot },
+): ExtensionSnapshot {
+  const snapshot = res && "snapshot" in res ? res.snapshot : res;
+  if (!snapshot || !["active", "excluded", "pending"].includes(snapshot.coverage)) {
+    throw new Error("GRDR-EXT-0304 Policy state unavailable");
   }
-  return res as ExtensionStateSnapshot;
+  return snapshot;
 }
 
 export function createPreviewSnapshot(previewMode: string | null): ExtensionStateSnapshot {
@@ -205,6 +207,8 @@ export function createPreviewSnapshot(previewMode: string | null): ExtensionStat
   const degraded = previewMode === "degraded";
   const now = Date.now();
   const managedConfig: ManagedExtensionConfig = {
+    profileScope: "all",
+    organizationDomain: "",
     organizationId: "org-corp-prod",
     serverOrigin: "https://guardrails.internal:8443",
     failClosedOnDegraded: degraded,
@@ -221,6 +225,7 @@ export function createPreviewSnapshot(previewMode: string | null): ExtensionStat
   const compiledDnr = compileTenantDnrRules(tenantCatalog, managedConfig);
 
   return {
+    coverage: "active",
     extensionVersion: extMeta.version,
     browserTarget: "chrome",
     nativeStatus: degraded
