@@ -194,7 +194,7 @@ fn open_failure_error(pid: u32, code: Option<u32>, in_snapshot: bool, err: PeerE
 /// Another process can hold an exited process's handle open, so `OpenProcess` still succeeds;
 /// a set exit code (or a pid missing from the snapshot) shows the process is gone.
 #[cfg(windows)]
-fn held_process_exited(exit_code: u32) -> bool {
+pub(crate) fn held_process_exited(exit_code: u32) -> bool {
     u32::try_from(STILL_ACTIVE).ok() != Some(exit_code)
 }
 
@@ -416,7 +416,7 @@ pub(crate) fn read_process_id(proc_raw: HANDLE) -> Result<u32, PeerError> {
     unsafe_code,
     reason = "Win32 GetExitCodeProcess on held process handle"
 )]
-fn read_process_exit_code(proc_raw: HANDLE) -> Result<u32, PeerError> {
+pub(crate) fn read_process_exit_code(proc_raw: HANDLE) -> Result<u32, PeerError> {
     let mut exit_code = 0u32;
     // SAFETY: `proc_raw` is a valid open process handle and `exit_code` is stack-local.
     let ok = unsafe { GetExitCodeProcess(proc_raw, &raw mut exit_code) };

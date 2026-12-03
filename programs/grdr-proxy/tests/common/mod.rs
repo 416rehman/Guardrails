@@ -285,9 +285,14 @@ pub async fn connect_reply(
 pub async fn this_process_as_peer() -> TestResult<grdr_proxy::cred_inject::PeerProcess> {
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
     let addr = listener.local_addr()?;
-    let (_client, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
+    let (client, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
+    let _client = client?;
     let (server_side, _) = accepted?;
-    Ok(grdr_proxy::cred_inject::resolve_tcp_loopback_provenance(&server_side).process())
+    Ok(
+        grdr_proxy::cred_inject::resolve_tcp_loopback_provenance(&server_side)
+            .await
+            .process(),
+    )
 }
 
 pub fn gzip_of_zeros(count: usize) -> Vec<u8> {
