@@ -3,8 +3,8 @@
 // OS-portable pooled NVMe build runner and fast touched-crate verifier.
 
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -18,7 +18,7 @@ const MIN_FREE_GB = 10;
 export function resolveBuildRoot(env = process.env) {
   if (env.GRDR_BUILD_ROOT && env.GRDR_BUILD_ROOT.trim()) return resolve(env.GRDR_BUILD_ROOT.trim());
   if (process.platform === "win32" && existsSync("F:/")) return "F:/guardrails-build";
-  return resolve(tmpdir(), "grdr-build");
+  return resolve(homedir(), ".cache", "guardrails-build");
 }
 
 export function resolveKachePath(env = process.env) {
@@ -72,9 +72,16 @@ export function acquireSlot(slotsDir, prefix, count) {
           if (err?.code !== "EEXIST") throw err;
           let reclaimed = false;
           try {
-            const first = readFileSync(lockPath, "utf8").split(/\r?\n/)[0].trim();
+            const rfd = openSync(lockPath, "r");
+            let first = "";
+            let ageMs = 0;
+            try {
+              first = readFileSync(rfd, "utf8").split(/\r?\n/)[0].trim();
+              ageMs = Date.now() - fstatSync(rfd).mtimeMs;
+            } finally {
+              closeSync(rfd);
+            }
             const ownerPid = /^\d+$/.test(first) ? Number.parseInt(first, 10) : -1;
-            const ageMs = Date.now() - statSync(lockPath).mtimeMs;
             if (ageMs > 5000 && !isPidAlive(ownerPid)) {
               unlinkSync(lockPath);
               reclaimed = true;

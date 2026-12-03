@@ -4,7 +4,7 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -17,12 +17,12 @@ const D62_FORBIDDEN_RE =
 const CONVENTIONAL_SUBJECT_RE =
   /^(feat|fix|chore|docs|refactor|test|ci|build|perf|style)(\([a-z0-9._-]+\))?:\s+\S/;
 const AI_TRAILER_RE = /(?:^|\n)Co-Authored-By\s*:|\bGenerated with\b|\u{1F916}/iu;
-const COMMITTED_SHOT_RE = /^(?:web|desktop)\/screenshots\/|\/__screenshots__\//i;
+const COMMITTED_SHOT_RE = /^(?:(?:web|desktop)\/screenshots\/|.*\/__screenshots__\/)/i;
 
 export function resolveShipStateDir(env = process.env) {
   if (env.GRDR_SHIP_STATE_DIR && env.GRDR_SHIP_STATE_DIR.trim()) return resolve(env.GRDR_SHIP_STATE_DIR.trim());
   if (process.platform === "win32" && existsSync("F:/")) return "F:/guardrails-state";
-  return resolve(tmpdir(), "grdr-ship-state");
+  return resolve(homedir(), ".cache", "guardrails-state");
 }
 
 function loadBranchRegex(repoRoot) {

@@ -31,13 +31,13 @@ export function resolveWorktreeRoot(repoRoot, env = process.env) {
 
 export function resolveGitDir(wtDir) {
   const dotGit = resolve(wtDir, ".git");
-  if (existsSync(dotGit) && statSync(dotGit).isFile()) {
+  try {
     const m = readFileSync(dotGit, "utf8").match(/^gitdir:\s*(.+)$/m);
     if (m) {
       const target = m[1].trim();
       return isAbsolute(target) ? target : resolve(wtDir, target);
     }
-  }
+  } catch {}
   return dotGit;
 }
 
