@@ -22,6 +22,8 @@ The server. Developers extending Guardrails with a new connector use its SDK hel
 
 ## Use it
 
+Signed webhook notifications can be verified using the same Standard Webhooks headers as exports. The [delivery destination guide](../../docs/extending/adding-an-integration-destination.md) covers choosing a key and rotating it.
+
 ```sh
 cargo test -p grdr-integrations --locked
 ```
