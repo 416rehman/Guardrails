@@ -179,8 +179,8 @@
     {
       "path": "docs/extending/adding-an-integration-destination.md",
       "title": "Adding a delivery destination",
-      "sha256": "d1df7bb1edf4510bf88c3c56190c0aa7c9c0cb6fa52f68f24e8a7fcbd5cd95d9",
-      "bytes": 4172
+      "sha256": "3b1f00c728a50f7d49dd0414f245200843a1eec4d7c1aa01e82990208dffe1e5",
+      "bytes": 5342
     },
     {
       "path": "docs/extending/README.md",
@@ -209,8 +209,8 @@
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "5c04d24ecd46f8851b99dec67730a3f54216ab5254a841848371c2c4e2360863",
-      "bytes": 38544
+      "sha256": "e9dcefcd8210f288aa53b251ef1ea0a7ca42a9ee18fe039603c4bb1a4d719501",
+      "bytes": 38628
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",
