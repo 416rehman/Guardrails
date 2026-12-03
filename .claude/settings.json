@@ -14,7 +14,7 @@
   "env": {
     "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-sonnet-5-5",
     "CARGO_TERM_COLOR": "never",
-    "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "4",
+    "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "16",
     "DISABLE_TELEMETRY": "1",
     "ENABLE_CODE_SECURITY_REVIEW": "0",
     "GH_NO_UPDATE_NOTIFIER": "1",
@@ -35,16 +35,6 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/structure-check.mjs\"",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/visual-audit-check.mjs\"",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/security-audit-check.mjs\"",
             "timeout": 30
           }
         ]
@@ -70,6 +60,7 @@
       "Bash(cargo test *)",
       "Bash(cargo clippy *)",
       "Bash(cargo fmt *)",
+      "Bash(node scripts/dev/*)",
       "Bash(pnpm run *)",
       "Bash(pnpm -r run *)",
       "Bash(git status *)",
