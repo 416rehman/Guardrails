@@ -87,3 +87,61 @@ test("classifyPrAction merges green PRs, updates behind PRs, queues failing/conf
     "wait",
   );
 });
+
+test("classifyPrAction deduplicates statusCheckRollup runs by latest timestamp", () => {
+  assert.equal(
+    classifyPrAction({
+      state: "OPEN",
+      isDraft: false,
+      mergeable: "MERGEABLE",
+      mergeStateStatus: "CLEAN",
+      statusCheckRollup: [
+        {
+          workflowName: "verify",
+          name: "fmt, clippy and tests (ubuntu-26.04)",
+          status: "COMPLETED",
+          conclusion: "CANCELLED",
+          startedAt: "2026-12-03T06:00:00Z",
+          completedAt: "2026-12-03T06:01:00Z",
+        },
+        {
+          workflowName: "verify",
+          name: "fmt, clippy and tests (ubuntu-26.04)",
+          status: "COMPLETED",
+          conclusion: "SUCCESS",
+          startedAt: "2026-12-03T06:05:00Z",
+          completedAt: "2026-12-03T06:15:00Z",
+        },
+      ],
+    }).action,
+    "merge",
+  );
+
+  assert.equal(
+    classifyPrAction({
+      state: "OPEN",
+      isDraft: false,
+      mergeable: "MERGEABLE",
+      mergeStateStatus: "BLOCKED",
+      statusCheckRollup: [
+        {
+          workflowName: "verify",
+          name: "fmt, clippy and tests (windows-2025)",
+          status: "COMPLETED",
+          conclusion: "CANCELLED",
+          startedAt: "2026-12-03T06:00:00Z",
+          completedAt: "2026-12-03T06:01:00Z",
+        },
+        {
+          workflowName: "verify",
+          name: "fmt, clippy and tests (windows-2025)",
+          status: "IN_PROGRESS",
+          conclusion: "",
+          startedAt: "2026-12-03T06:05:00Z",
+          completedAt: "0001-01-01T00:00:00Z",
+        },
+      ],
+    }).action,
+    "wait",
+  );
+});

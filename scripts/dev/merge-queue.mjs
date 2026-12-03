@@ -13,6 +13,28 @@ import { fetchLatestMain, pruneWorktree } from "./worktree.mjs";
 
 const execFileAsync = promisify(execFile);
 
+function checkTimestampMs(check) {
+  const completedAt = typeof check?.completedAt === "string" ? check.completedAt.trim() : "";
+  const raw = completedAt && !completedAt.startsWith("0001-01-01")
+    ? completedAt
+    : (typeof check?.startedAt === "string" ? check.startedAt.trim() : "");
+  const ms = raw ? Date.parse(raw) : 0;
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function latestChecksByKey(checks) {
+  const byKey = new Map();
+  for (const check of checks) {
+    const key = `${check?.workflowName || ""}::${check?.name || check?.context || "unknown"}`;
+    const ts = checkTimestampMs(check);
+    const prev = byKey.get(key);
+    if (!prev || ts >= prev.ts) {
+      byKey.set(key, { check, ts });
+    }
+  }
+  return Array.from(byKey.values(), (entry) => entry.check);
+}
+
 export function classifyPrAction(prSnapshot) {
   if (!prSnapshot || prSnapshot.state !== "OPEN" || prSnapshot.isDraft) {
     return { action: "skip", reason: prSnapshot?.isDraft ? "draft" : "not-open" };
@@ -20,7 +42,7 @@ export function classifyPrAction(prSnapshot) {
   if (prSnapshot.mergeable === "CONFLICTING" || prSnapshot.mergeStateStatus === "DIRTY") {
     return { action: "queue-fix", reason: "conflicting", failing: [] };
   }
-  const checks = Array.isArray(prSnapshot.statusCheckRollup) ? prSnapshot.statusCheckRollup : [];
+  const checks = latestChecksByKey(Array.isArray(prSnapshot.statusCheckRollup) ? prSnapshot.statusCheckRollup : []);
   const pending = [];
   const failing = [];
   let passing = 0;
