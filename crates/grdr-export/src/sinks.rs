@@ -17,8 +17,7 @@ use crate::codecs::{
     parse_otlp_partial_success, validate_chronicle_url,
 };
 use crate::signatures::{
-    AwsSigV4Credentials, sign_aws_sigv4_put, sign_standard_webhook_ed25519,
-    sign_standard_webhook_hmac,
+    AwsSigV4Credentials, WebhookSigningKey, sign_aws_sigv4_put, sign_standard_webhook,
 };
 
 const POST: &str = "POST";
@@ -60,22 +59,12 @@ pub async fn deliver_webhook_ed25519(
     keypair: &SigningKeypair,
     now_secs: i64,
 ) -> Result<DeliveryOutcome, ExportError> {
-    let hdr = sign_standard_webhook_ed25519(dedup_key, now_secs, body_json, keypair)?;
-    let mut signed_cfg = cfg.clone();
-    signed_cfg
-        .extra_headers
-        .insert("webhook-id".to_owned(), hdr.webhook_id);
-    signed_cfg.extra_headers.insert(
-        "webhook-timestamp".to_owned(),
-        hdr.webhook_timestamp.to_string(),
-    );
-    signed_cfg
-        .extra_headers
-        .insert("webhook-signature".to_owned(), hdr.webhook_signature);
-    deliver_http_post(
-        &signed_cfg,
-        "application/json",
-        body_json.as_bytes().to_vec(),
+    deliver_webhook(
+        cfg,
+        dedup_key,
+        body_json,
+        WebhookSigningKey::Ed25519(keypair),
+        now_secs,
     )
     .await
 }
@@ -87,24 +76,31 @@ pub async fn deliver_webhook_hmac(
     secret_key: &[u8],
     now_secs: i64,
 ) -> Result<DeliveryOutcome, ExportError> {
-    let hdr = sign_standard_webhook_hmac(dedup_key, now_secs, body_json, secret_key)?;
+    deliver_webhook(
+        cfg,
+        dedup_key,
+        body_json,
+        WebhookSigningKey::HmacSha256(secret_key),
+        now_secs,
+    )
+    .await
+}
+
+async fn deliver_webhook(
+    cfg: &HttpExportConfig,
+    dedup_key: &str,
+    body_json: &str,
+    key: WebhookSigningKey<'_>,
+    now_secs: i64,
+) -> Result<DeliveryOutcome, ExportError> {
+    let body = body_json.as_bytes();
+    let headers = sign_standard_webhook(dedup_key, now_secs, body, &[key])?.into_http_headers();
     let mut signed_cfg = cfg.clone();
     signed_cfg
         .extra_headers
-        .insert("webhook-id".to_owned(), hdr.webhook_id);
-    signed_cfg.extra_headers.insert(
-        "webhook-timestamp".to_owned(),
-        hdr.webhook_timestamp.to_string(),
-    );
-    signed_cfg
-        .extra_headers
-        .insert("webhook-signature".to_owned(), hdr.webhook_signature);
-    deliver_http_post(
-        &signed_cfg,
-        "application/json",
-        body_json.as_bytes().to_vec(),
-    )
-    .await
+        .retain(|name, _| !headers.keys().any(|key| name.eq_ignore_ascii_case(key)));
+    signed_cfg.extra_headers.extend(headers);
+    deliver_http_post(&signed_cfg, "application/json", body.to_vec()).await
 }
 
 pub async fn deliver_splunk_hec(

@@ -23,7 +23,9 @@
       "type": "object",
       "additionalProperties": {
         "type": "array",
-        "items": { "type": "string" }
+        "items": {
+          "type": "string"
+        }
       }
     },
     "appModes": {
@@ -32,6 +34,15 @@
         "type": "string",
         "enum": ["off", "watch", "ask", "block"]
       }
+    },
+    "profileScope": {
+      "type": "string",
+      "enum": ["all", "work-only"],
+      "title": "Browser profiles covered by Guardrails"
+    },
+    "organizationDomain": {
+      "type": "string",
+      "title": "Exact browser account email domain for work-only coverage"
     }
   }
 }

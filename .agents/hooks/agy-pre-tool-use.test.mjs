@@ -10,7 +10,6 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { checkEngineeringContent, evaluateHookCommand } from "../../.claude/hooks/docs-check.mjs";
-import { recordSecurityAudit } from "../../.claude/hooks/security-audit-check.mjs";
 import { handleHookPayload } from "./agy-pre-tool-use.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -295,11 +294,12 @@ test("enforces grdr-structure S1-S6, interface, commit, and pnpm-only rules via 
   assert.match(rustDeny.reason, /S6/);
 });
 
-test("enforces security-audit judge gate on non-UI git commit and gh pr create via Antigravity PreToolUse", (t) => {
+test("allows deterministic commits without synchronous per-MR judge stamps while refusing committed screenshots", (t) => {
   const dir = initTempRepo("feat/issue-79-test");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, "crates/grdr-crypto/src"), { recursive: true });
   mkdirSync(join(dir, "security"), { recursive: true });
+  mkdirSync(join(dir, "web/screenshots"), { recursive: true });
   writeFileSync(
     join(dir, "security/trust-core.paths"),
     readFileSync(join(HERE, "..", "..", "security/trust-core.paths"), "utf8"),
@@ -308,17 +308,6 @@ test("enforces security-audit judge gate on non-UI git commit and gh pr create v
   writeFileSync(join(dir, "crates/grdr-crypto/src/lib.rs"), "pub fn seal() {}\n", "utf8");
   spawnSync("git", ["add", "security/trust-core.paths", "crates/grdr-crypto/src/lib.rs"], { cwd: dir });
 
-  const deniedCommit = handleHookPayload(
-    JSON.stringify({
-      toolCall: { name: "run_command", args: { CommandLine: 'git commit -m "feat(crypto): seal"' } },
-      cwd: dir,
-    }),
-  );
-  assert.equal(deniedCommit.decision, "deny");
-  assert.match(deniedCommit.reason, /security-audit:/);
-  assert.match(deniedCommit.reason, /Trust-core paths touched/);
-
-  recordSecurityAudit({ cwd: dir, reviewer: "agy-judge", summary: "Verified" });
   const allowedCommit = handleHookPayload(
     JSON.stringify({
       toolCall: { name: "run_command", args: { CommandLine: 'git commit -m "feat(crypto): seal"' } },
@@ -327,27 +316,6 @@ test("enforces security-audit judge gate on non-UI git commit and gh pr create v
   );
   assert.equal(allowedCommit.decision, "allow", allowedCommit.reason);
 
-  spawnSync("git", ["commit", "-m", "feat(crypto): seal"], { cwd: dir });
-  writeFileSync(join(dir, "crates/grdr-crypto/src/lib.rs"), "pub fn seal() -> u8 { 1 }\n", "utf8");
-  spawnSync("git", ["add", "crates/grdr-crypto/src/lib.rs"], { cwd: dir });
-  spawnSync("git", ["commit", "-m", "feat(crypto): update seal"], { cwd: dir });
-
-  const deniedPr = handleHookPayload(
-    JSON.stringify({
-      toolCall: {
-        name: "run_command",
-        args: {
-          CommandLine:
-            'gh pr create --base main --head feat/issue-79-test --title "feat(crypto): seal" --body "Closes #79 per D-62"',
-        },
-      },
-      cwd: dir,
-    }),
-  );
-  assert.equal(deniedPr.decision, "deny");
-  assert.match(deniedPr.reason, /security-audit:/);
-
-  recordSecurityAudit({ cwd: dir, reviewer: "agy-judge", summary: "Re-verified after commit" });
   const allowedPr = handleHookPayload(
     JSON.stringify({
       toolCall: {
@@ -361,6 +329,17 @@ test("enforces security-audit judge gate on non-UI git commit and gh pr create v
     }),
   );
   assert.equal(allowedPr.decision, "allow", allowedPr.reason);
+
+  writeFileSync(join(dir, "web/screenshots/shot.png"), "png", "utf8");
+  spawnSync("git", ["add", "web/screenshots/shot.png"], { cwd: dir });
+  const deniedScreenshotCommit = handleHookPayload(
+    JSON.stringify({
+      toolCall: { name: "run_command", args: { CommandLine: 'git commit -m "chore(ui): add shot"' } },
+      cwd: dir,
+    }),
+  );
+  assert.equal(deniedScreenshotCommit.decision, "deny");
+  assert.match(deniedScreenshotCommit.reason, /screenshots must not be committed/);
 
   const badCli = spawnSync(process.execPath, [HOOK_SCRIPT], { input: "{malformed", encoding: "utf8" });
   assert.equal(badCli.status, 0);
