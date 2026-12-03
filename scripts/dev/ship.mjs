@@ -18,6 +18,9 @@ const CONVENTIONAL_SUBJECT_RE =
   /^(feat|fix|chore|docs|refactor|test|ci|build|perf|style)(\([a-z0-9._-]+\))?:\s+\S/;
 const AI_TRAILER_RE = /(?:^|\n)Co-Authored-By\s*:|\bGenerated with\b|\u{1F916}/iu;
 const COMMITTED_SHOT_RE = /^(?:(?:web|desktop)\/screenshots\/|.*\/__screenshots__\/)/i;
+const WORK_BRANCH_RE =
+  /^(?:(feat|fix|chore|docs|refactor)\/([a-z0-9][a-z0-9._-]{1,78})|issue\/([1-9][0-9]*)-([a-z0-9]+(?:-[a-z0-9]+)*))$/;
+const ISSUE_LINK_RE = /(?:Closes|Fixes|Resolves|Refs?)\s+#([1-9]\d*)\b/gi;
 
 export function resolveShipStateDir(env = process.env) {
   if (env.GRDR_SHIP_STATE_DIR && env.GRDR_SHIP_STATE_DIR.trim()) return resolve(env.GRDR_SHIP_STATE_DIR.trim());
@@ -25,10 +28,12 @@ export function resolveShipStateDir(env = process.env) {
   return resolve(homedir(), ".cache", "guardrails-state");
 }
 
-function loadBranchRegex(repoRoot) {
-  const rulesPath = resolve(repoRoot, ".claude/hooks/branch-rules.json");
-  const raw = JSON.parse(readFileSync(rulesPath, "utf8"));
-  return new RegExp(raw.work_branch);
+function hasIssueLink(bodyText, issue) {
+  const target = Number(issue);
+  for (const m of String(bodyText || "").matchAll(ISSUE_LINK_RE)) {
+    if (Number.parseInt(m[1], 10) === target) return true;
+  }
+  return false;
 }
 
 export function validateShipInputs({
@@ -43,8 +48,8 @@ export function validateShipInputs({
   if (!branch || branch === "main" || branch === "master" || branch === "HEAD") {
     errors.push(`ship: invalid target branch "${String(branch)}"`);
   } else {
-    const branchRe = loadBranchRegex(repoRoot);
-    if (!branchRe.test(branch)) {
+    readFileSync(resolve(repoRoot, ".claude/hooks/branch-rules.json"), "utf8");
+    if (!WORK_BRANCH_RE.test(branch)) {
       errors.push(`ship: branch "${branch}" does not match .claude/hooks/branch-rules.json`);
     }
   }
@@ -59,7 +64,7 @@ export function validateShipInputs({
   if (D62_FORBIDDEN_RE.test(subject) || D62_FORBIDDEN_RE.test(bodyText || "")) {
     errors.push("ship: forbidden D-62 security disclosure phrasing found in commit or PR body");
   }
-  if (issue && !new RegExp(`(?:Closes|Fixes|Resolves|Refs?)\\s+#${issue}\\b`, "i").test(bodyText || "")) {
+  if (issue && !hasIssueLink(bodyText, issue)) {
     errors.push(`ship: PR body must link issue #${issue} (for example, Closes #${issue})`);
   }
   for (const finding of checkPrBodyAlignment(bodyText)) {

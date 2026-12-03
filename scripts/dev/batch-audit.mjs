@@ -213,8 +213,7 @@ function findCodexBinary() {
         const codexJs = join(dirname(candidate), "node_modules", "@openai", "codex", "bin", "codex.js");
         if (existsSync(codexJs)) return { bin: process.execPath, prefixArgs: [codexJs] };
       }
-      const cmdBin = lines.find((l) => /\.(?:cmd|bat)$/i.test(l));
-      if (cmdBin) return { bin: cmdBin, prefixArgs: [] };
+      return null;
     }
     return { bin: lines[0], prefixArgs: [] };
   } catch {
@@ -224,12 +223,11 @@ function findCodexBinary() {
 
 function spawnCodexStdin(codex, args, promptText, cwd, env, timeoutMs = 900_000) {
   return new Promise((resolvePromise, rejectPromise) => {
-    const isCmdWrapper = process.platform === "win32" && /\.(?:cmd|bat)$/i.test(codex.bin);
     const child = spawn(codex.bin, [...codex.prefixArgs, ...args], {
       cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
-      shell: isCmdWrapper,
+      shell: false,
     });
     let stderr = "";
     const timer = setTimeout(() => {

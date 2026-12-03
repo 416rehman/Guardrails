@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { classifyLane, discoverRepoChanges } from "./risk-lane.mjs";
@@ -126,13 +126,31 @@ export function classifyCommandKind(cmdArgs) {
   return "rust";
 }
 
+function resolvePnpmArgs(restArgs) {
+  if (process.platform !== "win32") return ["pnpm", ...restArgs];
+  const probe = spawnSync("where", ["pnpm"], { encoding: "utf8" });
+  if (probe.status === 0 && probe.stdout) {
+    const lines = probe.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const exe = lines.find((l) => /\.exe$/i.test(l));
+    if (exe) return [exe, ...restArgs];
+    for (const candidate of lines) {
+      const pnpmCjs = join(dirname(candidate), "node_modules", "pnpm", "bin", "pnpm.cjs");
+      if (existsSync(pnpmCjs)) return [process.execPath, pnpmCjs, ...restArgs];
+    }
+  }
+  return ["pnpm", ...restArgs];
+}
+
 function runSubprocess(args, { cwd, env, timeoutMs = 1_200_000 }) {
-  const res = spawnSync(args[0], args.slice(1), {
+  const execArgs = process.platform === "win32" && /^pnpm(?:\.cmd)?$/i.test(basename(args[0]))
+    ? resolvePnpmArgs(args.slice(1))
+    : args;
+  const res = spawnSync(execArgs[0], execArgs.slice(1), {
     cwd,
     env,
     stdio: "inherit",
     timeout: timeoutMs,
-    shell: process.platform === "win32" && /\.(?:cmd|bat)$/i.test(args[0]),
+    shell: false,
   });
   return res.status ?? (res.error ? 1 : 0);
 }
@@ -198,12 +216,11 @@ export function verifyWorktree({ cwd, base = "origin/latest-main", prio = false,
     if (rc !== 0) return rc;
   }
   if (plan.needsWeb) {
-    const pnpmBin = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
     const rc = runWithPool(
       root,
       [
-        [pnpmBin, "--dir", "web", "run", "typecheck"],
-        [pnpmBin, "--dir", "web", "run", "test"],
+        ["pnpm", "--dir", "web", "run", "typecheck"],
+        ["pnpm", "--dir", "web", "run", "test"],
       ],
       { kind: "pnpm", env },
     );
