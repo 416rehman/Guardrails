@@ -444,7 +444,7 @@ impl AppState {
             now,
         )
         .map_err(comply_to_coded)?;
-        ops::validate_live_incident_and_finding_refs(&guard, &rec)?;
+        ops::validate_live_incident_and_finding_refs(self.org_id().as_str(), &guard, &rec)?;
         guard.audit.insert(
             0,
             AuditEntry {

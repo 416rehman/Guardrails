@@ -32,6 +32,7 @@ use crate::aip::collections::{
     ARTIFACT_SORT, AgentInventoryRow, DEVICE_DEFAULT_ORDER, DEVICE_FILTERS, DEVICE_SORT,
     MCP_DEFAULT_ORDER, MCP_FILTERS, MCP_SORT, McpInventoryRow,
 };
+use crate::auth::DEVICE_CHECKIN;
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
 use crate::fleet_reply::{request_binding, sign_checkin_response};
 use crate::rpc::{
@@ -86,7 +87,7 @@ pub async fn device_checkin(State(state): State<AppState>, request: Request<Body
 
 async fn run_device_checkin(state: AppState, request: Request<Body>) -> Response {
     run_rpc_ctx(
-        "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
+        DEVICE_CHECKIN,
         state,
         request,
         |state, _auth, req: DeviceCheckinRequest| async move {

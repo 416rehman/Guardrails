@@ -18,8 +18,8 @@ use axum::{Extension, Router, middleware};
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::auth::{
-    self, AuthLayerState, ServerSecurityConfig, require_console_auth,
-    require_dedicated_operator_auth, require_device_or_console_auth,
+    self, AuthLayerState, DEVICE_CHECKIN, DEVICE_INGEST, ServerSecurityConfig,
+    require_console_auth, require_dedicated_operator_auth, require_device_or_console_auth,
 };
 use crate::rpc;
 use crate::store::AppState;
@@ -81,14 +81,8 @@ pub fn build_console_router_with_federation(
     );
 
     let device_routes = Router::new()
-        .route(
-            "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
-            post(rpc::inventory::device_checkin),
-        )
-        .route(
-            "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch",
-            post(rpc::verdict::ingest_batch),
-        )
+        .route(DEVICE_CHECKIN, post(rpc::inventory::device_checkin))
+        .route(DEVICE_INGEST, post(rpc::verdict::ingest_batch))
         .layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_device_or_console_auth,
@@ -387,10 +381,11 @@ pub fn build_console_router_with_federation(
     } else {
         api
     };
-    attach_static_dir(api, web_dir).layer(middleware::from_fn_with_state(
+    let api = api.layer(middleware::from_fn_with_state(
         tenant_state,
         auth::admit_console_route,
-    ))
+    ));
+    attach_static_dir(api, web_dir)
 }
 
 pub fn build_operator_router_with_security(

@@ -27,7 +27,10 @@ pub(crate) use tenant::admit_console_route;
 pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
 pub const CONSOLE_ADMIN_ID: &str = "console-admin";
 pub const OPERATOR_ADMIN_ID: &str = "operator-admin";
-const ENROLL_HEADER: &str = "x-guardrails-enroll-token";
+pub(crate) const ENROLL_HEADER: &str = "x-guardrails-enroll-token";
+pub(crate) const DEVICE_CHECKIN: &str =
+    "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin";
+pub(crate) const DEVICE_INGEST: &str = "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch";
 pub(crate) const LIVE_EVENTS: &str = "/grdr.api.overview.v1alpha1.OverviewService/LiveEvents";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -336,30 +339,19 @@ pub async fn require_device_or_console_auth(
     next: Next,
 ) -> Response {
     let security = &auth_state.security;
-    let is_checkin =
-        request.uri().path() == "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin";
-    let enroll_token = security.enroll_token.as_deref();
-
-    if let Some(expected) = enroll_token
-        && matches_enroll_or_bearer(request.headers(), expected)
-        && !is_operator_credential(security, expected)
-    {
-        let scopes = if is_checkin {
-            vec!["device:checkin".into(), "ingest:write".into()]
-        } else {
-            vec!["ingest:write".into()]
-        };
-        let ctx = AuthContext {
-            principal_id: "device-enroller".into(),
-            tenant_id: auth_state.app.org_id().as_str().into(),
-            plane: AuthPlane::Console,
-            scopes,
-            confirmation: ConfirmAssertion::None,
-        };
+    let is_checkin = request.uri().path() == DEVICE_CHECKIN;
+    if let Some(ctx) = crate::auth_principals::resolve_enrolment_principal(
+        security,
+        request.headers(),
+        auth_state.app.org_id(),
+        request.uri().path(),
+    ) {
         return run_console_request(&auth_state.app, ctx, request, next).await;
     }
 
-    if let Some(token) = bearer_token(request.headers()) {
+    if !request.headers().contains_key(ENROLL_HEADER)
+        && let Some(token) = bearer_token(request.headers())
+    {
         if is_operator_credential(security, token) {
             let req_id = extract_request_id(request.headers());
             return unauthorized_response(
@@ -390,7 +382,7 @@ pub async fn require_device_or_console_auth(
     unauthorized_response(&req_id, message, next_step)
 }
 
-fn is_operator_credential(security: &ServerSecurityConfig, token: &str) -> bool {
+pub(crate) fn is_operator_credential(security: &ServerSecurityConfig, token: &str) -> bool {
     security
         .operator_token
         .as_deref()
@@ -484,15 +476,6 @@ pub(crate) fn valid_bearer_token(token: &str) -> bool {
         && unpadded.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/')
         })
-}
-
-fn matches_enroll_or_bearer(headers: &HeaderMap, expected: &str) -> bool {
-    if let Some(raw) = headers.get(ENROLL_HEADER).and_then(|v| v.to_str().ok())
-        && constant_time_eq(raw.trim(), expected)
-    {
-        return true;
-    }
-    bearer_token(headers).is_some_and(|token| constant_time_eq(token, expected))
 }
 
 fn extract_query_param(query: &str, key: &str) -> Option<String> {

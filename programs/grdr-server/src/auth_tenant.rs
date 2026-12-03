@@ -11,7 +11,7 @@ use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
 use crate::store::AppState;
 use crate::store::organisation::OrganisationState;
 
-use super::LIVE_EVENTS;
+use super::{DEVICE_INGEST, LIVE_EVENTS};
 
 pub(crate) async fn admit_console_route(
     State(app): State<AppState>,
@@ -48,11 +48,17 @@ fn suspended_route(request: &Request) -> bool {
         return method.idempotency == grdr_proto::common::IdempotencyLevel::NoSideEffects
             || matches!(
                 path,
-                "/grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket"
-                    | "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch"
+                "/grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket" | DEVICE_INGEST
             );
     }
-    request.method() == Method::GET && (path.starts_with("/v1/") || path == LIVE_EVENTS)
+    match *request.method() {
+        Method::GET => {
+            path.starts_with("/v1/")
+                || matches!(path, LIVE_EVENTS | crate::console_launch::LAUNCH_PATH)
+        }
+        Method::POST => matches!(path, "/v1/ingest" | crate::console_launch::LAUNCH_PATH),
+        _ => false,
+    }
 }
 
 pub(super) fn is_policy_proposal(request: &Request) -> bool {

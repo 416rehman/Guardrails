@@ -52,24 +52,12 @@ impl FilesystemBlobStore {
 
     fn org_root(&self, org: &OrgId) -> Result<PathBuf, CodedError> {
         let dir = self.org_dir(org);
-        fs::create_dir_all(&dir).map_err(|e| blob_io(&dir, &e))?;
-        Self::checked_org_dir(dir)
+        create_unaliased_dir(&dir)?;
+        Ok(dir)
     }
 
     fn org_dir(&self, org: &OrgId) -> PathBuf {
         self.root_dir.join(format!("org={}", org.as_str()))
-    }
-
-    fn checked_org_dir(dir: PathBuf) -> Result<PathBuf, CodedError> {
-        let canonical = fs::canonicalize(&dir).map_err(|e| blob_io(&dir, &e))?;
-        if canonical != dir {
-            return Err(CodedError::new(
-                CODE_BLOB_INVALID_PATH,
-                "Organisation blob directory resolves to a different path.",
-                "Use a separate directory for each organisation's blobs.",
-            ));
-        }
-        Ok(canonical)
     }
 
     fn resolve_object_path(
@@ -79,21 +67,14 @@ impl FilesystemBlobStore {
     ) -> Result<(PathBuf, PathBuf), CodedError> {
         let org_root = self.org_root(path.organisation_id())?;
         let mut target = org_root.clone();
-        for seg in path.relative().segments() {
+        let mut segments = path.relative().segments().peekable();
+        while let Some(seg) = segments.next() {
             target.push(seg);
-        }
-        if let Some(parent) = target.parent() {
-            if create_parents {
-                fs::create_dir_all(parent).map_err(|e| blob_io(parent, &e))?;
-            }
-            if parent.exists() {
-                let canon_parent = fs::canonicalize(parent).map_err(|e| blob_io(parent, &e))?;
-                if !canon_parent.starts_with(&org_root) {
-                    return Err(CodedError::new(
-                        CODE_BLOB_INVALID_PATH,
-                        "Blob parent directory escapes tenant scope.",
-                        "Remove symlinks inside blob directory.",
-                    ));
+            if segments.peek().is_some() {
+                if create_parents {
+                    create_unaliased_dir(&target)?;
+                } else if target.exists() {
+                    check_unaliased_dir(&target)?;
                 }
             }
         }
@@ -112,7 +93,7 @@ impl FilesystemBlobStore {
 
     fn write_atomic(&self, org_root: &Path, target: &Path, bytes: &[u8]) -> Result<(), CodedError> {
         let tmp_dir = org_root.join(INTERNAL_TMP_DIR);
-        fs::create_dir_all(&tmp_dir).map_err(|e| blob_io(&tmp_dir, &e))?;
+        create_unaliased_dir(&tmp_dir)?;
         let tmp_path = tmp_dir.join(format!("blob-{}.tmp", Uuid::now_v7().simple()));
         let mut file = OpenOptions::new()
             .create_new(true)
@@ -137,7 +118,7 @@ impl FilesystemBlobStore {
         }
         let existing = fs::read(target).map_err(|e| blob_io(target, &e))?;
         let ver_dir = org_root.join(INTERNAL_VERSIONS_DIR);
-        fs::create_dir_all(&ver_dir).map_err(|e| blob_io(&ver_dir, &e))?;
+        create_unaliased_dir(&ver_dir)?;
         let ver_name = format!(
             "{}__{}.ver",
             path.relative().as_str().replace('/', "__"),
@@ -284,8 +265,7 @@ impl BlobPort for FilesystemBlobStore {
             if !org_dir.is_dir() {
                 continue;
             }
-            let canon_org = Self::checked_org_dir(org_dir)?;
-            walk_org_dir(&canon_org, &canon_org, org, prefix.as_str(), &mut out)?;
+            walk_org_dir(&org_dir, &org_dir, org, prefix.as_str(), &mut out)?;
         }
         out.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(out)
@@ -303,6 +283,27 @@ impl BlobPort for FilesystemBlobStore {
     }
 }
 
+fn create_unaliased_dir(path: &Path) -> Result<(), CodedError> {
+    if let Err(error) = fs::create_dir(path)
+        && error.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err(blob_io(path, &error));
+    }
+    check_unaliased_dir(path)
+}
+
+fn check_unaliased_dir(path: &Path) -> Result<(), CodedError> {
+    let canonical = fs::canonicalize(path).map_err(|error| blob_io(path, &error))?;
+    if canonical != path || !canonical.is_dir() {
+        return Err(CodedError::new(
+            CODE_BLOB_INVALID_PATH,
+            "Blob directory resolves to a different path or is not a directory.",
+            "Store blobs in separate organisation directories without aliases.",
+        ));
+    }
+    Ok(())
+}
+
 fn walk_org_dir(
     org_root: &Path,
     current: &Path,
@@ -310,6 +311,7 @@ fn walk_org_dir(
     prefix: &str,
     out: &mut Vec<BlobMetadata>,
 ) -> Result<(), CodedError> {
+    check_unaliased_dir(current)?;
     let entries = fs::read_dir(current).map_err(|e| blob_io(current, &e))?;
     for entry_res in entries {
         let entry = entry_res.map_err(|e| blob_io(current, &e))?;

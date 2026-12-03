@@ -174,6 +174,7 @@ async fn compliance_honesty_lag_not_evaluable_and_works_council_drill_down() {
             target: ".env".into(),
             detected_at: now,
         });
+        state.persist_store(&mut g).unwrap();
     }
     let live_incidents = state.incidents().await;
     let open_inc = live_incidents

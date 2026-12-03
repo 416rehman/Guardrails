@@ -17,6 +17,7 @@ use grdr_proto::api::verdict::{
 };
 use grdr_proto::common::CollectionKind;
 
+use crate::auth::DEVICE_INGEST;
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
 use crate::rpc::run_rpc_ctx;
 use crate::store::AppState;
@@ -96,21 +97,10 @@ pub async fn evaluate_browser(State(state): State<AppState>, request: Request<Bo
 
 pub async fn ingest_batch(State(state): State<AppState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
-        "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch",
+        DEVICE_INGEST,
         state,
         request,
         |state, auth, req: IngestBatchRequest| async move {
-            let record = state.organisation_directory.get(state.org_id())?;
-            if !record.is_some_and(|org| match org.state {
-                crate::store::organisation::OrganisationState::Active => true,
-                crate::store::organisation::OrganisationState::Suspended => req.attempts.is_empty(),
-                _ => false,
-            }) {
-                return Err(crate::rpc::permission_denied_err(
-                    "This organisation is currently refusing this telemetry batch.",
-                    "Retain the batch on the endpoint until intake resumes.",
-                ));
-            }
             let mut attempts = Vec::with_capacity(req.attempts.len());
             for a in req.attempts {
                 attempts.push(proto_to_attempt(a).map_err(|msg| {

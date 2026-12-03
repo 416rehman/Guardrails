@@ -27,7 +27,7 @@ use crate::auth_principals::parse_confirm_assertion;
 #[path = "console_launch_tests.rs"]
 mod tests;
 
-const LAUNCH_PATH: &str = "/_grdr/console/launch";
+pub(crate) const LAUNCH_PATH: &str = "/_grdr/console/launch";
 pub(crate) const LAUNCH_PRINCIPAL_ID: &str = "console-launch";
 const FETCH_SITE: &str = "sec-fetch-site";
 const CODE_LAUNCH_DENIED: &str = "GRDR-AUTH-0001";

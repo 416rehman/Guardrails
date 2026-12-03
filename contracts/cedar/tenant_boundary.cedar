@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 forbid (
     principal,
     action in [Grdr::Console::Action::"tenant.read", Grdr::Console::Action::"tenant.propose", Grdr::Console::Action::"tenant.change", Grdr::Console::Action::"tenant.approve"],

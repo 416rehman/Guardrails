@@ -12,8 +12,11 @@ use grdr_ports::OrgId;
 use tokio::sync::Mutex;
 use tower::ServiceExt as _;
 
-use crate::auth::{AuthPlane, ServerSecurityConfig, bearer_token, live_ticket};
-use crate::auth_principals::resolve_console_principal;
+use crate::auth::{
+    AuthPlane, DEVICE_CHECKIN, DEVICE_INGEST, ENROLL_HEADER, ServerSecurityConfig, bearer_token,
+    live_ticket,
+};
+use crate::auth_principals::{resolve_console_principal, resolve_enrolment_principal};
 use crate::connect_codec::extract_request_id;
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
 use crate::federation::FederationState;
@@ -57,11 +60,17 @@ pub(crate) fn build_tenant_listener(
 
 async fn dispatch(State(listener): State<Arc<TenantListener>>, request: Request) -> Response {
     let default_org = listener.primary.org_id();
-    let id = bearer_token(request.headers())
-        .and_then(|token| {
-            resolve_console_principal(&listener.security, token, request.headers(), default_org)
-        })
-        .map(|ctx| ctx.tenant_id);
+    let headers = request.headers();
+    let path = request.uri().path();
+    let credential =
+        if matches!(path, DEVICE_CHECKIN | DEVICE_INGEST) && headers.contains_key(ENROLL_HEADER) {
+            resolve_enrolment_principal(&listener.security, headers, default_org, path)
+        } else {
+            bearer_token(headers).and_then(|token| {
+                resolve_console_principal(&listener.security, token, headers, default_org)
+            })
+        };
+    let id = credential.map(|ctx| ctx.tenant_id);
     let router = match id {
         Some(id) if id != default_org.as_str() => listener.for_credential(id).await,
         _ => {

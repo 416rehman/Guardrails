@@ -21,6 +21,7 @@ use super::decision_state::{
     trim_retained,
 };
 use super::integrity::{receipt_signature_error, server_keys};
+use super::organisation::OrganisationState;
 use super::users;
 
 const GRANT_ANY_DEVICE: &str = "*";
@@ -273,6 +274,18 @@ impl AppState {
 
         {
             let mut guard = self.inner.write().await;
+            let organisation = self.organisation_directory.get(self.org_id())?;
+            if !organisation.is_some_and(|org| match org.state {
+                OrganisationState::Active => true,
+                OrganisationState::Suspended => batch.attempts.is_empty(),
+                _ => false,
+            }) {
+                return Err(CodedError::new(
+                    grdr_model::error::CODE_POLICY_DENIED,
+                    "This organisation is currently refusing this telemetry batch.",
+                    "Retain the batch on the endpoint until intake resumes.",
+                ));
+            }
             let device_key = guard
                 .devices
                 .iter()
@@ -379,7 +392,7 @@ impl AppState {
     pub async fn incidents(&self) -> Vec<Incident> {
         let guard = self.inner.read().await;
         let states = session::replay_session_states(&guard.attempts, &guard.receipts);
-        detect::correlate_incidents(&guard.findings, &states)
+        detect::correlate_incidents(self.org_id().as_str(), &guard.findings, &states)
     }
 
     pub async fn list_approvals(&self) -> Vec<ApprovalRequest> {

@@ -13,8 +13,9 @@ use crate::connect_codec::extract_request_id;
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
 
 use crate::auth::{
-    AuthContext, AuthLayerState, AuthPlane, CONSOLE_ADMIN_ID, ConfirmAssertion, OPERATOR_ADMIN_ID,
-    PrincipalIdentity, ServerSecurityConfig, constant_time_eq,
+    AuthContext, AuthLayerState, AuthPlane, CONSOLE_ADMIN_ID, ConfirmAssertion, DEVICE_CHECKIN,
+    DEVICE_INGEST, ENROLL_HEADER, OPERATOR_ADMIN_ID, PrincipalIdentity, ServerSecurityConfig,
+    bearer_token, constant_time_eq, is_operator_credential, single_header, valid_bearer_token,
 };
 
 impl ServerSecurityConfig {
@@ -91,6 +92,62 @@ pub(crate) fn resolve_operator_principal(
             scopes: id.scopes.clone(),
             confirmation: parse_confirm_assertion(headers, id.assurance),
         })
+}
+
+pub(crate) fn resolve_enrolment_principal(
+    security: &ServerSecurityConfig,
+    headers: &HeaderMap,
+    bootstrap_org: &grdr_ports::OrgId,
+    path: &str,
+) -> Option<AuthContext> {
+    if !matches!(path, DEVICE_CHECKIN | DEVICE_INGEST) {
+        return None;
+    }
+    let scope = grdr_proto::common::find_method(path)?.scope;
+    let has_enrolment_header = headers.contains_key(ENROLL_HEADER);
+    let token = if has_enrolment_header {
+        single_header(headers, ENROLL_HEADER)?.trim()
+    } else {
+        bearer_token(headers)?
+    };
+    if !valid_bearer_token(token) || is_operator_credential(security, token) {
+        return None;
+    }
+    let (principal_id, tenant_id) = if security
+        .enroll_token
+        .as_deref()
+        .is_some_and(|expected| constant_time_eq(expected, token))
+    {
+        ("device-enroller", bootstrap_org.as_str())
+    } else if has_enrolment_header {
+        let principal = security.principal_for_token(token, AuthPlane::Console)?;
+        if !principal.scopes.iter().any(|declared| declared == scope) {
+            return None;
+        }
+        (
+            principal.principal_id.as_str(),
+            principal.tenant_id.as_str(),
+        )
+    } else {
+        return None;
+    };
+    if has_enrolment_header && headers.contains_key(header::AUTHORIZATION) {
+        let bearer = bearer_token(headers)?;
+        if !constant_time_eq(bearer, token)
+            && (is_operator_credential(security, bearer)
+                || !resolve_console_principal(security, bearer, headers, bootstrap_org)
+                    .is_some_and(|principal| principal.tenant_id == tenant_id))
+        {
+            return None;
+        }
+    }
+    Some(AuthContext {
+        principal_id: principal_id.into(),
+        tenant_id: tenant_id.into(),
+        plane: AuthPlane::Console,
+        scopes: vec![scope.into()],
+        confirmation: ConfirmAssertion::None,
+    })
 }
 
 pub(crate) fn parse_confirm_assertion(

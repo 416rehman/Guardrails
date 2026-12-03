@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use grdr_core::policy;
 use grdr_crypto::{SigningKeypair, load_or_create_keypair};
-use grdr_model::{CodedError, error::CODE_STORE_IO};
+use grdr_model::{CodedError, KeyPurpose, SigningKeypairExt as _, error::CODE_STORE_IO};
 use grdr_ports::ProfileKind;
 use jiff::Timestamp;
 use tokio::sync::{RwLock, broadcast};
@@ -199,6 +199,13 @@ impl AppState {
         let fleet_replies = Arc::new(FleetReplySigner::new(load_or_create_deployment_id(
             identity_dir,
         )?));
+        tracing::info!(
+            organisation = %org,
+            deployment_id = %fleet_replies.deployment_id(),
+            fleet_key_id = %signing_key.key_id(),
+            pinned_key = %signing_key.public_info_for(&KeyPurpose::fleet_delegable()).pinned_spec(),
+            "Fleet trust anchor: enrol an endpoint with --deployment-id and this --pinned-key"
+        );
         Ok(Self {
             organisation: Arc::new(organisation),
             organisation_directory,

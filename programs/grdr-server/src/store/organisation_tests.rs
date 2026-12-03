@@ -18,7 +18,10 @@ use tower::ServiceExt as _;
 use super::organisation::{Organisation, OrganisationDirectory, OwnerOfRecord};
 use super::users::DirectoryUserRecord;
 use super::{AppState, StorageBackend};
-use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
+use crate::auth::{
+    AuthPlane, ConfirmAssertion, DEVICE_CHECKIN, DEVICE_INGEST, ENROLL_HEADER, PrincipalIdentity,
+    ServerSecurityConfig,
+};
 
 const PEOPLE: &str = "/grdr.api.tenancy.v1alpha1.UserService/ListUsers";
 const PERSON: &str = "/grdr.api.tenancy.v1alpha1.UserService/GetUser";
@@ -27,6 +30,7 @@ const ISSUE_TICKET: &str = "/grdr.api.overview.v1alpha1.OverviewService/IssueLiv
 const MUTATION: &str = "/grdr.api.tenancy.v1alpha1.UserService/UpdatePrivacyConfig";
 const FINDINGS: &str = "/grdr.api.response.v1alpha1.ResponseService/ListFindings";
 const UPDATE_FINDING: &str = "/grdr.api.response.v1alpha1.ResponseService/UpdateFinding";
+const DEVICES: &str = "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices";
 pub(crate) const FIXTURE_ID: &str = "org-default";
 
 pub(crate) fn tenant(name: &str, account: &str) -> AppState {
@@ -57,16 +61,30 @@ fn principal(app: &AppState, account: &str) -> PrincipalIdentity {
 }
 
 async fn post(router: &Router, path: &str, token: &str, body: Value) -> (StatusCode, Value) {
+    post_with_headers(
+        router,
+        path,
+        [("authorization", format!("Bearer {token}"))],
+        body,
+    )
+    .await
+}
+
+async fn post_with_headers<const N: usize>(
+    router: &Router,
+    path: &str,
+    headers: [(&str, String); N],
+    body: Value,
+) -> (StatusCode, Value) {
+    let mut request = Request::post(path)
+        .header("content-type", "application/json")
+        .header("x-grdr-confirm", "confirmed");
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
     let response = router
         .clone()
-        .oneshot(
-            Request::post(path)
-                .header("content-type", "application/json")
-                .header("x-grdr-confirm", "confirmed")
-                .header("authorization", format!("Bearer {token}"))
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
+        .oneshot(request.body(Body::from(body.to_string())).unwrap())
         .await
         .unwrap();
     let status = response.status();
@@ -75,6 +93,68 @@ async fn post(router: &Router, path: &str, token: &str, body: Value) -> (StatusC
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     )
+}
+
+#[tokio::test]
+async fn enrolment_header_requires_explicit_device_scope_and_matching_organisation() {
+    let app = tenant("A", "acc_a");
+    let mut security = ServerSecurityConfig {
+        api_token: Some("admin".into()),
+        operator_token: Some("operator".into()),
+        enroll_token: Some("bootstrap".into()),
+        ..Default::default()
+    };
+    security.principal_token_hashes.insert(
+        grdr_crypto::sha256_hex(b"enrolment"),
+        PrincipalIdentity {
+            scopes: vec!["device:checkin".into()],
+            ..principal(&app, "device-a")
+        },
+    );
+    let router = crate::routes::build_console_router_with_security(app, None, security);
+    let checkin = json!({"deviceId": "device-a", "hostname": "endpoint-a"});
+    for token in ["admin", "operator", "unknown"] {
+        let (status, _) = post_with_headers(
+            &router,
+            DEVICE_CHECKIN,
+            [(ENROLL_HEADER, token.into())],
+            checkin.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{token}");
+    }
+    let (status, _) = post_with_headers(
+        &router,
+        DEVICE_CHECKIN,
+        [
+            (ENROLL_HEADER, "enrolment".into()),
+            ("authorization", "Bearer operator".into()),
+        ],
+        checkin.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    for path in [DEVICE_INGEST, DEVICES] {
+        let (status, _) = post_with_headers(
+            &router,
+            path,
+            [(ENROLL_HEADER, "enrolment".into())],
+            json!({"deviceId": "device-a"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+    }
+    let (status, body) = post_with_headers(
+        &router,
+        DEVICE_CHECKIN,
+        [
+            (ENROLL_HEADER, "enrolment".into()),
+            ("authorization", "Bearer admin".into()),
+        ],
+        checkin,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 #[tokio::test]
@@ -202,7 +282,7 @@ async fn organisation_credentials_scope_resources_exports_and_live_events() {
 }
 
 #[tokio::test]
-async fn operator_lifecycle_is_separate_and_suspension_admits_only_reads() {
+async fn operator_lifecycle_is_separate_and_suspension_restricts_work() {
     let app = tenant("A", "acc_a");
     let security = ServerSecurityConfig {
         api_token: Some("console".into()),
@@ -239,6 +319,10 @@ async fn operator_lifecycle_is_separate_and_suspension_admits_only_reads() {
         post(&console, MUTATION, "console", json!({})).await.0,
         StatusCode::FORBIDDEN
     );
+    for route in [DEVICE_INGEST, "/v1/ingest"] {
+        let (status, body) = post(&console, route, "console", json!({"deviceId": "dev_a"})).await;
+        assert_eq!(status, StatusCode::OK, "{route}: {body}");
+    }
     let record = app
         .organisation_directory
         .get(app.org_id())
@@ -308,8 +392,42 @@ async fn postgres_listener_routes_authenticated_principals_to_distinct_organisat
             assurance: ConfirmAssertion::None,
         },
     );
+    security.principal_token_hashes.insert(
+        grdr_crypto::sha256_hex(b"enrolment-b"),
+        PrincipalIdentity {
+            tenant_id: b.to_string(),
+            principal_id: "device-enroller-b".into(),
+            plane: AuthPlane::Console,
+            scopes: vec!["device:checkin".into(), "ingest:write".into()],
+            assurance: ConfirmAssertion::None,
+        },
+    );
     let federation = crate::federation::FederationState::from_app(state.clone());
     let console = crate::routes::build_tenant_listener(state, None, security, federation);
+    let (status, _) = post_with_headers(
+        &console,
+        DEVICE_CHECKIN,
+        [
+            (ENROLL_HEADER, "enrolment-b".into()),
+            ("authorization", "Bearer a".into()),
+        ],
+        json!({"deviceId": "dev_b", "hostname": "endpoint-b"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = post_with_headers(
+        &console,
+        DEVICE_CHECKIN,
+        [(ENROLL_HEADER, "enrolment-b".into())],
+        json!({"deviceId": "dev_b", "hostname": "endpoint-b"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for (token, visible) in [("a", false), ("b", true)] {
+        let (status, devices) = post(&console, DEVICES, token, json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{devices}");
+        assert_eq!(devices.to_string().contains("dev_b"), visible);
+    }
     let (status, people) = post(&console, PEOPLE, "b", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{people}");
     assert!(people.to_string().contains("usr_b"));
