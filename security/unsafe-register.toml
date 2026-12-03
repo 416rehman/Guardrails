@@ -772,7 +772,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-sensor-linux"
 file = "crates/grdr-sensor-linux/src/probe.rs"
 symbol = "probe_landlock_os"
-lines = "487-514"
+lines = "357-384"
 invariant = "Passes zeroed integer args with LANDLOCK_CREATE_RULESET_VERSION flag so Linux kernel reads only ABI version without mutating memory or allocating descriptors."
 owner = "sensor-linux"
 verification = ["cargo test -p grdr-sensor-linux"]
@@ -781,26 +781,260 @@ verification = ["cargo test -p grdr-sensor-linux"]
 crate = "grdr-sensor-linux"
 file = "crates/grdr-sensor-linux/src/probe.rs"
 symbol = "probe_fanotify_os"
-lines = "521-551"
+lines = "391-421"
 invariant = "Invokes fanotify_init with plain integer flags and O_CLOEXEC/O_RDONLY, immediately closing any valid fd before returning."
 owner = "sensor-linux"
 verification = ["cargo test -p grdr-sensor-linux"]
 
 [[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/probe_syscalls.rs"
+symbol = "install_userns_unshare_pre_exec"
+lines = "98-114"
+invariant = "Runs async-signal-safe unshare(CLONE_NEWUSER) inside a freshly forked short-lived child process before exec."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/probe_syscalls.rs"
+symbol = "trial_bpf_prog_load"
+lines = "116-156"
+invariant = "Passes a stack BpfProgLoadAttr with a static NUL-terminated license and a two-instruction trial program. Owns the returned fd through OwnedFd."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/probe_syscalls.rs"
+symbol = "probe_bpf_lsm_os"
+lines = "158-193"
+invariant = "Attaches only the bprm_check_security probe, which returns the prior BPF LSM verdict. Holds the program fd across the syscall and closes the link before returning."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/probe_syscalls.rs"
+symbol = "probe_bpf_token_os"
+lines = "244-280"
+invariant = "Issues BPF_TOKEN_CREATE against bpffs_fd = u32::MAX using stack POD attr to check UAPI availability without mutating bpffs."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/probe_syscalls.rs"
+symbol = "count_bpf_progs_os"
+lines = "287-321"
+invariant = "Enumerates active kernel BPF program IDs synchronously via zeroed stack BpfGetIdAttr without opening program descriptors."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/bpffs.rs"
+symbol = "verify_bpffs_filesystem"
+lines = "159-191"
+invariant = "Opens verified non-symlink directory via open_no_symlinks and invokes fstatfs on owned descriptor into zeroed POD libc::statfs to verify BPF_FS_MAGIC."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/fanotify_sys.rs"
+symbol = "FanotifyBroker::open"
+lines = "40-79"
+invariant = "Initializes fanotify_init with FAN_CLOEXEC|FAN_NONBLOCK and atomically marks verified non-symlink objects, closing fan_fd immediately on error."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/fanotify_sys.rs"
+symbol = "FanotifyBroker::read_event_batch"
+lines = "123-147"
+invariant = "Reads bounded fanotify metadata into initialized stack buffer and distinguishes EAGAIN from fatal read errors."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/fanotify_sys.rs"
+symbol = "mark_path_fd_atomic"
+lines = "201-242"
+invariant = "Opens the mark target O_RDONLY|O_CLOEXEC|O_NONBLOCK via kernel_trust::open_no_symlinks (openat2 with RESOLVE_NO_SYMLINKS|RESOLVE_NO_MAGICLINKS; fanotify_mark refuses O_PATH descriptors), marks by descriptor with a null path, and closes obj_fd immediately."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/fanotify_sys.rs"
+symbol = "close_fanotify_events"
+lines = "244-258"
+invariant = "Closes already-parsed owned fanotify event descriptors before propagating batch parse error."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/fanotify_sys.rs"
+symbol = "write_fanotify_response"
+lines = "263-278"
+invariant = "Writes exact stack POD fanotify_response struct back to owned fan_fd."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/fanotify_sys.rs"
+symbol = "fd_readable_now"
+lines = "320-331"
+invariant = "Polls single initialized stack pollfd with zero timeout before non-blocking drain reads."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/fanotify_sys.rs"
+symbol = "drain_and_deny_pending_events"
+lines = "333-370"
+invariant = "Polls readability and loops non-blocking read draining pending permission events, issues FAN_DENY, and unconditionally closes every drained fd even after write errors."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/fanotify_sys.rs"
+symbol = "FanotifyBroker::drop"
+lines = "374-387"
+invariant = "Drains pending events fail-closed and closes owned fanotify descriptor when non-negative."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/fs_safe.rs"
+symbol = "current_euid"
+lines = "163-168"
+invariant = "Calls POSIX geteuid() taking no pointers and returning current effective user id."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/fs_safe.rs"
+symbol = "verify_unix_stream_peer_owner"
+lines = "170-211"
+invariant = "Queries getsockopt(SO_PEERCRED) on owned UnixStream fd into stack POD libc::ucred checking exact socklen_t and UID match."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/seccomp_fd.rs"
+symbol = "send_fd_scm_rights"
+lines = "26-88"
+invariant = "Populates cmsghdr-aligned AlignedCmsgBuf control buffer of CMSG_SPACE(sizeof(c_int)) bytes and sends SCM_RIGHTS synchronously via sendmsg."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/seccomp_fd.rs"
+symbol = "recv_fd_scm_rights"
+lines = "98-159"
+invariant = "Receives SCM_RIGHTS into aligned buffer with MSG_CMSG_CLOEXEC, closes all received fds on MSG_CTRUNC, and closes excess trailing fds."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/seccomp_fd.rs"
+symbol = "collect_scm_rights_fds"
+lines = "164-198"
+invariant = "Caller guarantees msg points to initialized msghdr populated by recvmsg; iterates validated cmsg headers collecting SCM_RIGHTS descriptors."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/seccomp_fd.rs"
+symbol = "push_cmsg_fds"
+lines = "203-226"
+invariant = "Caller guarantees non-null SOL_SOCKET/SCM_RIGHTS cmsghdr payload holds at least count*fd_size initialized bytes before copy_nonoverlapping."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/seccomp_fd.rs"
+symbol = "close_all_fds"
+lines = "228-242"
+invariant = "Closes exclusively owned non-negative received SCM_RIGHTS descriptors on cleanup or MSG_CTRUNC error."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/seccomp_fd.rs"
+symbol = "inspect_target_fd_with_pidfd"
+lines = "257-338"
+invariant = "Validates notification cookie before and after pidfd_open + pidfd_getfd and closes both temporary descriptors on all paths."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/seccomp_fd.rs"
+symbol = "notif_id_valid"
+lines = "353-362"
+invariant = "Issues SECCOMP_IOCTL_NOTIF_ID_VALID ioctl with stack u64 notification cookie."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/seccomp_broker.rs"
+symbol = "try_send_deny_eperm"
+lines = "182-198"
+invariant = "Sends stack SeccompNotifResp fail-closed -EPERM denial to active notify_fd on supervisor validation/dispatch errors."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/seccomp_broker.rs"
+symbol = "step_seccomp_unotify"
+lines = "200-301"
+invariant = "Receives 80-byte SeccompNotif, checks ABI arch/non-x32 and TOCTOU cookies failing closed via -EPERM on errors before SECCOMP_IOCTL_NOTIF_ADDFD/SEND."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
 crate = "grdr-sandbox-engine"
-file = "crates/grdr-sandbox-engine/src/linux_sys.rs"
-symbol = "SeccompPipeGuard::drop"
-lines = "83-91"
-invariant = "Closes exclusively owned Linux pipe read descriptor when valid (>= 0)."
+file = "crates/grdr-sandbox-engine/src/linux_landlock.rs"
+symbol = "probe_landlock_abi"
+lines = "122-135"
+invariant = "Passes zeroed integer args with LANDLOCK_CREATE_RULESET_VERSION flag to query ABI version read-only."
 owner = "sandbox"
 verification = ["cargo test -p grdr-sandbox-engine"]
 
 [[entry]]
 crate = "grdr-sandbox-engine"
-file = "crates/grdr-sandbox-engine/src/linux_sys.rs"
-symbol = "probe_landlock_abi"
-lines = "94-111"
-invariant = "Passes zeroed integer args with LANDLOCK_CREATE_RULESET_VERSION flag to query ABI version read-only."
+file = "crates/grdr-sandbox-engine/src/linux_landlock.rs"
+symbol = "apply_landlock_pre_exec"
+lines = "181-292"
+invariant = "Selects ABI-sized Landlock ruleset attr (V3/V5/V6), creates ruleset fd, invokes populate_landlock_rules, enforces restrict_self, and closes ruleset fd unconditionally."
+owner = "sandbox"
+verification = ["cargo test -p grdr-sandbox-engine"]
+
+[[entry]]
+crate = "grdr-sandbox-engine"
+file = "crates/grdr-sandbox-engine/src/linux_landlock.rs"
+symbol = "populate_landlock_rules"
+lines = "294-380"
+invariant = "Uses O_PATH|O_CLOEXEC (plus O_NOFOLLOW for user paths), inspects fstat(fd) S_IFDIR to mask non-directories to file-only rights, adds path and net_port rules, and closes every fd on all paths."
 owner = "sandbox"
 verification = ["cargo test -p grdr-sandbox-engine"]
 
@@ -808,7 +1042,7 @@ verification = ["cargo test -p grdr-sandbox-engine"]
 crate = "grdr-sandbox-engine"
 file = "crates/grdr-sandbox-engine/src/linux_sys.rs"
 symbol = "create_bwrap_seccomp_pipe"
-lines = "240-292"
+lines = "42-94"
 invariant = "Allocates pipe2 with O_CLOEXEC via stack [c_int; 2], writes bounded seccomp BPF bytes to write end, closes write end (and read end on error), and wraps read end in SeccompPipeGuard."
 owner = "sandbox"
 verification = ["cargo test -p grdr-sandbox-engine"]
@@ -817,7 +1051,7 @@ verification = ["cargo test -p grdr-sandbox-engine"]
 crate = "grdr-sandbox-engine"
 file = "crates/grdr-sandbox-engine/src/linux_sys.rs"
 symbol = "install_linux_pre_exec"
-lines = "309-347"
+lines = "111-181"
 invariant = "Pre-allocates CStrings and sock_filter buffers pre-fork and registers pre_exec trampoline calling run_child_pre_exec."
 owner = "sandbox"
 verification = ["cargo test -p grdr-sandbox-engine"]
@@ -826,7 +1060,7 @@ verification = ["cargo test -p grdr-sandbox-engine"]
 crate = "grdr-sandbox-engine"
 file = "crates/grdr-sandbox-engine/src/linux_sys.rs"
 symbol = "run_child_pre_exec"
-lines = "349-410"
+lines = "183-248"
 invariant = "Runs async-signal-safe fcntl FD_CLOEXEC clear, PR_SET_NO_NEW_PRIVS, Landlock enforcement, and PR_SET_SECCOMP filter inside forked pre_exec child without nested unsafe blocks."
 owner = "sandbox"
 verification = ["cargo test -p grdr-sandbox-engine"]
@@ -834,9 +1068,18 @@ verification = ["cargo test -p grdr-sandbox-engine"]
 [[entry]]
 crate = "grdr-sandbox-engine"
 file = "crates/grdr-sandbox-engine/src/linux_sys.rs"
-symbol = "apply_landlock_pre_exec"
-lines = "426-543"
-invariant = "Uses O_PATH|O_CLOEXEC (plus O_NOFOLLOW for user paths), inspects fstat(fd) S_IFDIR to mask non-directories to file-only Landlock rights, and closes every fd on all paths."
+symbol = "current_euid"
+lines = "269-277"
+invariant = "Calls POSIX geteuid() taking no pointers and returning current effective user id."
+owner = "sandbox"
+verification = ["cargo test -p grdr-sandbox-engine"]
+
+[[entry]]
+crate = "grdr-sandbox-engine"
+file = "crates/grdr-sandbox-engine/src/linux_sys.rs"
+symbol = "path_writable_os"
+lines = "279-292"
+invariant = "Passes stack NUL-terminated CString pointer and W_OK constant synchronously to POSIX access()."
 owner = "sandbox"
 verification = ["cargo test -p grdr-sandbox-engine"]
 
@@ -2371,6 +2614,78 @@ owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
 
 [[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/kernel_attach.rs"
+symbol = "open_cgroup_dir"
+lines = "325-352"
+invariant = "fstatfs runs on a descriptor this function just opened with O_NOFOLLOW | O_DIRECTORY and writes only into a zero-initialised stack statfs; a non-cgroup2 filesystem is rejected before any program attaches."
+owner = "linux"
+verification = ["cargo test -p grdr-sensor-linux --test kernel_programs"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/kernel_maps.rs"
+symbol = "<top-level>"
+lines = "30-35"
+invariant = "unsafe impl aya::Pod is applied only to repr(C) map entry types made of integers and byte arrays with no padding bytes; their sizes are asserted at compile time in kernel_abi.rs and checked by aya against each loaded map."
+owner = "linux"
+verification = ["cargo test -p grdr-sensor-linux", "cargo test -p grdr-sensor-linux --test kernel_programs"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/kernel_maps.rs"
+symbol = "KernelRings::wait_readable"
+lines = "295-318"
+invariant = "poll(2) receives a live Vec of initialised pollfd structs whose length is the nfds argument, and the descriptors are borrowed from ring buffers this struct owns for the whole call."
+owner = "linux"
+verification = ["cargo test -p grdr-sensor-linux --test kernel_programs"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/fanotify_sys.rs"
+symbol = "poll_readable"
+lines = "294-318"
+invariant = "Polls one initialised stack pollfd with a count of one and maps EINTR to not ready."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/fanotify_sys.rs"
+symbol = "close_event_fd"
+lines = "280-292"
+invariant = "Closes a non-negative event descriptor the kernel handed over, once, after its answer was written."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/kernel_trust.rs"
+symbol = "replace_file_at"
+lines = "171-213"
+invariant = "Creates staging file under verified dir_fd via openat(O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC, 0600), wraps returned fd once in File, syncs, atomically replaces via renameat, and cleans up staging with unlinkat on error."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/kernel_trust.rs"
+symbol = "open_no_symlinks"
+lines = "329-358"
+invariant = "Calls openat2 with a NUL-terminated path and a live open_how of the size passed, refusing symlinks and magic links on the whole path, then takes ownership of the returned descriptor exactly once."
+owner = "sensor-linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sandbox-engine"
+file = "crates/grdr-sandbox-engine/src/linux_sys.rs"
+symbol = "SeccompPipeGuard::drop"
+lines = "31-39"
+invariant = "Closes exclusively owned Linux pipe read descriptor when valid (>= 0)."
+owner = "sandbox"
+verification = ["cargo test -p grdr-sandbox-engine"]
+
+[[entry]]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_peer.rs"
 symbol = "windows_pid_is_elevated_admin"
@@ -2549,6 +2864,114 @@ lines = "9-112"
 invariant = "Rejects fd < 3, sets FD_CLOEXEC, validates S_IFSOCK, AF_UNIX, SOCK_STREAM, and SO_ACCEPTCONN before transferring ownership to UnixListener via from_raw_fd."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-sandbox-engine"
+file = "crates/grdr-sandbox-engine/src/linux_notify.rs"
+symbol = "new_listener"
+lines = "26-46"
+invariant = "Passes one live stack sock_fprog and constant arguments to seccomp(2); the returned descriptor is range checked before use."
+owner = "sandbox"
+verification = ["cargo test -p grdr-sandbox-engine", "cargo test -p grdr-run --test connect_broker"]
+
+[[entry]]
+crate = "grdr-sandbox-engine"
+file = "crates/grdr-sandbox-engine/src/linux_notify.rs"
+symbol = "send_listener"
+lines = "48-99"
+invariant = "Builds msghdr, iovec and an aligned control buffer on the stack in the forked child, fills one SCM_RIGHTS header for one c_int and calls sendmsg, which reads only those stack buffers."
+owner = "sandbox"
+verification = ["cargo test -p grdr-run --test connect_broker"]
+
+[[entry]]
+crate = "grdr-sandbox-engine"
+file = "crates/grdr-sandbox-engine/src/linux_notify.rs"
+symbol = "install_in_child"
+lines = "103-133"
+invariant = "Closes only the listener descriptor this function received from seccomp(2) and still owns, after the supervisor has its own copy."
+owner = "sandbox"
+verification = ["cargo test -p grdr-run --test connect_broker"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/kernel_clock.rs"
+symbol = "monotonic_ns"
+lines = "13-38"
+invariant = "clock_gettime(2) writes a timespec on this stack with CLOCK_MONOTONIC, which every Linux kernel supports."
+owner = "linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/seccomp_connect_sys.rs"
+symbol = "wait_listener"
+lines = "47-72"
+invariant = "poll(2) receives one initialised pollfd that lives for the call and one timeout."
+owner = "linux"
+verification = ["cargo test -p grdr-run --test connect_broker"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/seccomp_tree.rs"
+symbol = "pidfd_open"
+lines = "76-89"
+invariant = "pidfd_open takes a pid and flags only; the returned descriptor is range checked and wrapped in OwnedFd at once."
+owner = "linux"
+verification = ["cargo test -p grdr-sensor-linux"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/seccomp_tree.rs"
+symbol = "duplicate_target_fd"
+lines = "101-135"
+invariant = "pidfd_getfd takes integers only; the returned descriptor is range checked and wrapped in OwnedFd at once, and the notification cookie is checked again afterwards."
+owner = "linux"
+verification = ["cargo test -p grdr-run --test connect_broker"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/seccomp_connect_sys.rs"
+symbol = "emulate_connect"
+lines = "74-105"
+invariant = "connect(2) reads len initialised bytes of a sockaddr the supervisor built from the checked address, on a descriptor this function owns."
+owner = "linux"
+verification = ["cargo test -p grdr-run --test connect_broker"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/seccomp_connect_sys.rs"
+symbol = "serve_connect_notifications"
+lines = "215-250"
+invariant = "Wraps the descriptor recvmsg just returned in OwnedFd once, so it is closed exactly once when the supervisor ends."
+owner = "linux"
+verification = ["cargo test -p grdr-run --test connect_broker"]
+
+[[entry]]
+crate = "grdr-sandbox-engine"
+file = "crates/grdr-sandbox-engine/src/linux_sys.rs"
+symbol = "set_process_not_dumpable"
+lines = "253-267"
+invariant = "prctl(PR_SET_DUMPABLE) takes the constant 0 and three unused zero arguments and no pointers."
+owner = "sandbox"
+verification = ["cargo test -p grdr-sandbox-engine", "cargo test -p grdr-run --test connect_broker"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/seccomp_connect_sys.rs"
+symbol = "emulate_sendto"
+lines = "107-142"
+invariant = "sendto(2) reads the copied payload and the supervisor-built address, both live slices of the lengths passed, on a descriptor this function owns."
+owner = "linux"
+verification = ["cargo test -p grdr-run --test connect_broker"]
+
+[[entry]]
+crate = "grdr-sensor-linux"
+file = "crates/grdr-sensor-linux/src/seccomp_tree.rs"
+symbol = "probe_supervisor_prerequisites"
+lines = "199-253"
+invariant = "A trial pidfd_open and pidfd_getfd on this process; each returned descriptor is range checked and wrapped in OwnedFd at once."
+owner = "linux"
+verification = ["cargo test -p grdr-sensor-linux"]
 
 [[entry]]
 crate = "grdr-peer-os"

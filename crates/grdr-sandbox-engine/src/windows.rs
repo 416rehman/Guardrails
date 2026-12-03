@@ -18,9 +18,10 @@ use grdr_model::AssuranceLevel;
 
 use crate::SandboxError;
 #[cfg(windows)]
+use crate::env_policy::build_filtered_env;
+#[cfg(windows)]
 use crate::policy::{
-    EnforcedMechanism, PrivilegePolicy, WindowsTokenMode, build_filtered_env,
-    check_deny_paths_against_allowed,
+    EnforcedMechanism, PrivilegePolicy, WindowsTokenMode, check_deny_paths_against_allowed,
 };
 use crate::policy::{OsContainmentSpec, SandboxExecutionReport};
 #[cfg(windows)]

@@ -1,0 +1,132 @@
+format: grdr.seccomp-syscalls.v1
+pack_id: grdr.lists.seccomp-syscalls
+# Syscalls the launcher filter acts on. `action` is what the filter returns for a match:
+#   eperm  - fail with EPERM
+#   enosys - fail with ENOSYS, so libraries fall back (clone3 -> clone)
+#   notify - hand the call to the supervisor (SECCOMP_RET_USER_NOTIF), only when the launch owns a
+#            listener descriptor
+#   argument - the filter of a launch that owns a listener decides by the call's arguments: socket
+#            allows only the sockets of seccomp-sockets.yaml, sendto goes to the supervisor when it names an
+#            address, sendmsg and sendmmsg refuse MSG_FASTOPEN. Never part of a denylist.
+# `default_denied` puts the syscall in the denied set of every contained launch.
+syscalls:
+  - name: ptrace
+    x86_64: 101
+    aarch64: 117
+    action: eperm
+    default_denied: true
+  - name: process_vm_readv
+    x86_64: 310
+    aarch64: 270
+    action: eperm
+    default_denied: true
+  - name: process_vm_writev
+    x86_64: 311
+    aarch64: 271
+    action: eperm
+    default_denied: true
+  - name: kexec_load
+    x86_64: 246
+    aarch64: 104
+    action: eperm
+    default_denied: true
+  - name: init_module
+    x86_64: 175
+    aarch64: 105
+    action: eperm
+    default_denied: true
+  - name: finit_module
+    x86_64: 313
+    aarch64: 273
+    action: eperm
+    default_denied: true
+  - name: mount
+    x86_64: 165
+    aarch64: 40
+    action: eperm
+    default_denied: true
+  - name: umount2
+    x86_64: 166
+    aarch64: 39
+    action: eperm
+    default_denied: true
+  - name: io_uring_setup
+    x86_64: 425
+    aarch64: 425
+    action: eperm
+    default_denied: true
+  - name: io_uring_enter
+    x86_64: 426
+    aarch64: 426
+    action: eperm
+    default_denied: true
+  - name: io_uring_register
+    x86_64: 427
+    aarch64: 427
+    action: eperm
+    default_denied: true
+  - name: bpf
+    x86_64: 321
+    aarch64: 280
+    action: eperm
+    default_denied: true
+  - name: unshare
+    x86_64: 272
+    aarch64: 97
+    action: eperm
+    default_denied: true
+  - name: setns
+    x86_64: 308
+    aarch64: 268
+    action: eperm
+    default_denied: true
+  - name: pivot_root
+    x86_64: 155
+    aarch64: 41
+    action: eperm
+    default_denied: true
+  - name: clone3
+    x86_64: 435
+    aarch64: 435
+    action: enosys
+    default_denied: true
+  - name: keyctl
+    x86_64: 250
+    aarch64: 219
+    action: eperm
+    default_denied: true
+  - name: pidfd_getfd
+    x86_64: 438
+    aarch64: 438
+    action: eperm
+    default_denied: true
+  - name: socket
+    x86_64: 41
+    aarch64: 198
+    action: argument
+    default_denied: false
+  - name: sendto
+    x86_64: 44
+    aarch64: 206
+    action: argument
+    default_denied: false
+  - name: sendmsg
+    x86_64: 46
+    aarch64: 211
+    action: argument
+    default_denied: false
+  - name: sendmmsg
+    x86_64: 307
+    aarch64: 269
+    action: argument
+    default_denied: false
+  - name: connect
+    x86_64: 42
+    aarch64: 203
+    action: notify
+    default_denied: false
+  - name: bind
+    x86_64: 49
+    aarch64: 200
+    action: notify
+    default_denied: false
