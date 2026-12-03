@@ -133,6 +133,24 @@ impl FindingRepo for MemoryRelationalStore {
 }
 
 impl PolicyRepo for MemoryRelationalStore {
+    fn delete_pack_if_unchanged(
+        &self,
+        ctx: &SingleCtx,
+        stored: &grdr_ports::StoredPolicyPack,
+    ) -> Result<bool, CodedError> {
+        let mut guard = lock_rel(&self.inner)?;
+        let key = (ctx.organisation_id().as_str().into(), stored.row_id.clone());
+        if !guard
+            .packs
+            .get(&key)
+            .is_some_and(|pack| stored.decode().is_ok_and(|expected| *pack == expected))
+        {
+            return Ok(false);
+        }
+        guard.packs.remove(&key);
+        Ok(true)
+    }
+
     fn upsert_pack(&self, ctx: &SingleCtx, pack: &PolicyPack) -> Result<(), CodedError> {
         let mut g = lock_rel(&self.inner)?;
         g.packs.insert(
@@ -152,14 +170,17 @@ impl PolicyRepo for MemoryRelationalStore {
         Ok(None)
     }
 
-    fn list_packs(&self, ctx: &TenantCtx) -> Result<Vec<PolicyPack>, CodedError> {
+    fn list_pack_rows(
+        &self,
+        ctx: &TenantCtx,
+    ) -> Result<Vec<grdr_ports::StoredPolicyPack>, CodedError> {
         let g = lock_rel(&self.inner)?;
         let orgs = org_set(ctx);
-        Ok(g.packs
+        g.packs
             .iter()
             .filter(|((org, _), _)| orgs.contains(&org.as_str()))
-            .map(|(_, p)| p.clone())
-            .collect())
+            .map(|(_, pack)| grdr_ports::StoredPolicyPack::from_pack(pack))
+            .collect()
     }
 }
 
