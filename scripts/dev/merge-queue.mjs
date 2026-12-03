@@ -25,7 +25,7 @@ function checkTimestampMs(check) {
 function latestChecksByKey(checks) {
   const byKey = new Map();
   for (const check of checks) {
-    const key = `${check?.workflowName || ""}::${check?.name || check?.context || "unknown"}`;
+    const key = JSON.stringify([check.workflowName || "", check.name || check.context || ""]);
     const ts = checkTimestampMs(check);
     const prev = byKey.get(key);
     if (!prev || ts >= prev.ts) {

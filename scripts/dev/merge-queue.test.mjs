@@ -88,7 +88,7 @@ test("classifyPrAction merges green PRs, updates behind PRs, queues failing/conf
   );
 });
 
-test("classifyPrAction deduplicates statusCheckRollup runs by latest timestamp", () => {
+test("classifyPrAction uses the latest run regardless of rollup order", () => {
   assert.equal(
     classifyPrAction({
       state: "OPEN",
@@ -100,17 +100,17 @@ test("classifyPrAction deduplicates statusCheckRollup runs by latest timestamp",
           workflowName: "verify",
           name: "fmt, clippy and tests (ubuntu-26.04)",
           status: "COMPLETED",
-          conclusion: "CANCELLED",
-          startedAt: "2026-12-03T06:00:00Z",
-          completedAt: "2026-12-03T06:01:00Z",
+          conclusion: "SUCCESS",
+          startedAt: "2026-12-03T06:05:00Z",
+          completedAt: "2026-12-03T06:15:00Z",
         },
         {
           workflowName: "verify",
           name: "fmt, clippy and tests (ubuntu-26.04)",
           status: "COMPLETED",
-          conclusion: "SUCCESS",
-          startedAt: "2026-12-03T06:05:00Z",
-          completedAt: "2026-12-03T06:15:00Z",
+          conclusion: "CANCELLED",
+          startedAt: "2026-12-03T06:00:00Z",
+          completedAt: "2026-12-03T06:01:00Z",
         },
       ],
     }).action,
@@ -144,4 +144,28 @@ test("classifyPrAction deduplicates statusCheckRollup runs by latest timestamp",
     }).action,
     "wait",
   );
+});
+
+test("classifyPrAction retains failures from distinct workflow and check names", () => {
+  const result = classifyPrAction({
+    state: "OPEN",
+    mergeable: "MERGEABLE",
+    statusCheckRollup: [
+      {
+        workflowName: "build::windows",
+        name: "tests",
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+        completedAt: "2026-12-03T06:01:00Z",
+      },
+      {
+        workflowName: "build",
+        name: "windows::tests",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        completedAt: "2026-12-03T06:15:00Z",
+      },
+    ],
+  });
+  assert.deepEqual(result, { action: "queue-fix", reason: "checks-failed", failing: ["tests"] });
 });
