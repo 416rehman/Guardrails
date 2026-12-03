@@ -28,13 +28,6 @@ use crate::fs_safe::{
     read_bounded_regular,
 };
 
-const DESIGNATED_TRUSTED_ROOT_PATHS: &[&str] = &[
-    "trusted_root.json",
-    "sigstore/trusted_root.json",
-    "meta/trusted_root.json",
-    "meta/sigstore-trusted-root.json",
-];
-
 #[derive(Debug, Clone, Default)]
 pub struct VerifyArtefactTufInputs<'a> {
     pub tuf_root: Option<&'a Path>,
@@ -239,19 +232,6 @@ pub fn verify_tuf_targets_chain(
     Ok(VerifiedTufChain {
         targets: targets_meta,
         pending_watermarks,
-    })
-}
-
-pub fn trusted_root_is_pinned_by_targets(
-    targets: &SignedMetadata<TargetsMetadata>,
-    trusted_root_sha256: &str,
-) -> bool {
-    DESIGNATED_TRUSTED_ROOT_PATHS.iter().any(|path| {
-        targets
-            .signed
-            .targets
-            .get(*path)
-            .is_some_and(|d| constant_time_eq(d.sha256.as_bytes(), trusted_root_sha256.as_bytes()))
     })
 }
 
@@ -492,6 +472,7 @@ pub fn read_json_meta<T: for<'de> Deserialize<'de>>(
 
 #[path = "verify_artefact_watermarks.rs"]
 mod watermarks;
+pub use watermarks::trusted_root_is_pinned_by_targets;
 use watermarks::{check_watermarks, load_watermarks, persist_watermarks};
 
 #[cfg(test)]

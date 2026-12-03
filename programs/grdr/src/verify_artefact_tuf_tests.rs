@@ -301,3 +301,105 @@ fn deployment_root_requires_out_of_band_fingerprint_pin() {
         "{err}"
     );
 }
+
+#[test]
+fn watermark_empty_fingerprint_and_non_targets_trusted_root_pin_fail_closed() {
+    use grdr_update::{PackKind, SignerClass, TargetDescriptor};
+
+    let key = SigningKeypair::generate().unwrap();
+    let root = pinned_root(&key, &key, &key, 1, 86_400);
+    let c = chain(&key, 1);
+    let mut bad_wm = recorded(&root, 1);
+    bad_wm.root_fingerprint.clear();
+    let err = check_watermarks(&bad_wm, &root, &c.timestamp, &c.snapshot, &c.targets).unwrap_err();
+    assert!(matches!(err, UpdateError::MixAndMatchDetected(_)), "{err}");
+
+    let tr_bytes = br#"{"trustedRoot":true}"#;
+    let tr_sha = canonical_sha256(tr_bytes);
+    let tr_len = u64::try_from(tr_bytes.len()).unwrap();
+    let expires = Timestamp::from_second(Timestamp::now().as_second() + 86_400).unwrap();
+    let make_targets = |outer_role: TufRole,
+                        entry_role: TufRole,
+                        pack_kind: PackKind,
+                        signer_class: SignerClass,
+                        length: u64| {
+        sign_metadata(
+            TargetsMetadata {
+                role: outer_role,
+                version: 1,
+                expires,
+                targets: BTreeMap::from([(
+                    "meta/sigstore-trusted-root.json".to_owned(),
+                    TargetDescriptor {
+                        role: entry_role,
+                        pack_kind,
+                        signer_class,
+                        version: "1.0.0".into(),
+                        generation: 1,
+                        sha256: tr_sha.clone(),
+                        length,
+                    },
+                )]),
+            },
+            &[&key],
+        )
+        .unwrap()
+    };
+
+    let valid = make_targets(
+        TufRole::Targets,
+        TufRole::Targets,
+        PackKind::SchemaPolicy,
+        SignerClass::ProjectContent,
+        tr_len,
+    );
+    assert!(trusted_root_is_pinned_by_targets(&valid, &tr_sha, tr_len));
+
+    let delegated = make_targets(
+        TufRole::Rollout,
+        TufRole::Rollout,
+        PackKind::Rollout,
+        SignerClass::ProjectContent,
+        tr_len,
+    );
+    assert!(!trusted_root_is_pinned_by_targets(
+        &delegated, &tr_sha, tr_len
+    ));
+
+    let wrong_len = make_targets(
+        TufRole::Targets,
+        TufRole::Targets,
+        PackKind::SchemaPolicy,
+        SignerClass::ProjectContent,
+        tr_len.saturating_add(1),
+    );
+    assert!(!trusted_root_is_pinned_by_targets(
+        &wrong_len, &tr_sha, tr_len
+    ));
+
+    let wrong_signer_class = make_targets(
+        TufRole::Targets,
+        TufRole::Targets,
+        PackKind::SchemaPolicy,
+        SignerClass::Deployment,
+        tr_len,
+    );
+    assert!(!trusted_root_is_pinned_by_targets(
+        &wrong_signer_class,
+        &tr_sha,
+        tr_len
+    ));
+
+    let wrong_pack_kind = make_targets(
+        TufRole::Targets,
+        TufRole::Targets,
+        PackKind::Binary,
+        SignerClass::ProjectBinaries,
+        tr_len,
+    );
+    assert!(!trusted_root_is_pinned_by_targets(
+        &wrong_pack_kind,
+        &tr_sha,
+        tr_len
+    ));
+}

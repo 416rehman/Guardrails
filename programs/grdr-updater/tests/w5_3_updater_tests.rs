@@ -939,13 +939,67 @@ fn dual_root_verifier_rotate_root_resets_persisted_journal_versions() {
         .unwrap();
 
     // Rotate root v1 -> v2 with new online key; persisted role counters must reset so v1 succeeds.
+    let compat_dsse_v5 = sign_dsse_envelope(
+        COMPAT_MATRIX_DSSE_PAYLOAD_TYPE,
+        &serde_json::to_vec(&SignedCompatMatrixPayload {
+            version: 5,
+            expires: exp,
+            matrix: matrix.clone(),
+        })
+        .unwrap(),
+        &[&online_v1],
+    )
+    .unwrap();
+    let _ = grdr_updater::compat_config::resolve_worker_compat_matrix(
+        Some(&base),
+        Some(&root_v1),
+        Some(&compat_dsse_v5),
+        now,
+    )
+    .unwrap();
+    assert!(base.join("compat-matrix.dsse.json").exists());
+
     let root_v2 = sign_metadata(mk_root(2, &online_v2), &[&root_k]).unwrap();
     verifier
-        .rotate_root(TufRootKind::Project, root_v2, now)
+        .rotate_root(TufRootKind::Project, root_v2.clone(), now)
         .unwrap();
+    assert!(
+        !base.join("compat-matrix.dsse.json").exists(),
+        "rotating TufRole::Targets keys must clear stale pre-rotation compat-matrix.dsse.json"
+    );
+    let _ = grdr_updater::compat_config::resolve_worker_compat_matrix(
+        Some(&base),
+        Some(&root_v2),
+        None,
+        now,
+    )
+    .unwrap();
+    let compat_dsse_v1_k2 = sign_dsse_envelope(
+        COMPAT_MATRIX_DSSE_PAYLOAD_TYPE,
+        &serde_json::to_vec(&SignedCompatMatrixPayload {
+            version: 1,
+            expires: exp,
+            matrix: matrix.clone(),
+        })
+        .unwrap(),
+        &[&online_v2],
+    )
+    .unwrap();
+    let _ = grdr_updater::compat_config::resolve_worker_compat_matrix(
+        Some(&base),
+        Some(&root_v2),
+        Some(&compat_dsse_v1_k2),
+        now,
+    )
+    .unwrap();
 
+    assert!(
+        DualRootVerifier::open_or_init(&base, &journal_signer, root_v1, None, &clock).is_err(),
+        "reopening with pre-rotation root v1 must refuse root version downgrade"
+    );
     let mut reloaded =
-        DualRootVerifier::open_or_init(&base, &journal_signer, root_v1, None, &clock).unwrap();
+        DualRootVerifier::open_or_init(&base, &journal_signer, root_v2.clone(), None, &clock)
+            .unwrap();
     let (ts1, snap1, tgt1, dsse1) = mk_chain(1, &online_v2);
     reloaded
         .verify_bundle(
@@ -971,5 +1025,48 @@ fn dual_root_verifier_rotate_root_resets_persisted_journal_versions() {
             "TUF 5.3.11 recovery bundle at version 1 must succeed after persisted root rotation",
         );
 
+    // Timestamp-only rotation retains compat-matrix.dsse.json on disk.
+    let mut ts_only_meta = mk_root(3, &online_v2);
+    ts_only_meta.keys.insert(
+        online_v1.key_id().to_owned(),
+        TrustedKeyInfo {
+            key_id: online_v1.key_id().to_owned(),
+            public_key_b64: online_v1.public_key_b64(),
+            purposes: Vec::new(),
+        },
+    );
+    ts_only_meta.roles.insert(
+        TufRole::Timestamp,
+        RootKeyRole {
+            key_ids: vec![online_v1.key_id().to_owned()],
+            threshold: 1,
+        },
+    );
+    let root_v3 = sign_metadata(ts_only_meta, &[&root_k]).unwrap();
+    reloaded
+        .rotate_root(TufRootKind::Project, root_v3, now)
+        .unwrap();
+    assert!(base.join("compat-matrix.dsse.json").exists());
+
+    let bad_dir = std::env::temp_dir().join(format!(
+        "grdr-updater-bad-init-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    std::fs::create_dir_all(&bad_dir).unwrap();
+    let mut forged_root = sign_metadata(mk_root(1, &online_v1), &[&online_v1]).unwrap();
+    forged_root.signatures[0].keyid = root_k.key_id().to_owned();
+    assert!(
+        DualRootVerifier::open_or_init(&bad_dir, &journal_signer, forged_root, None, &clock)
+            .is_err()
+    );
+    assert!(
+        !bad_dir.join("tuf-state.journal.json").exists(),
+        "invalid initial root must fail before persisting tuf-state.journal.json"
+    );
+    let valid_init = sign_metadata(mk_root(1, &online_v1), &[&root_k]).unwrap();
+    assert!(
+        DualRootVerifier::open_or_init(&bad_dir, &journal_signer, valid_init, None, &clock).is_ok()
+    );
+    let _ = std::fs::remove_dir_all(&bad_dir);
     let _ = std::fs::remove_dir_all(&base);
 }

@@ -71,7 +71,8 @@ pub use tuf_types::{
     SignatureAlgorithm, SignedMetadata, SignerClass, SnapshotMetadata, SnapshotTargetRef,
     TargetDescriptor, TargetsMetadata, TimestampMetadata, TrustVerificationResult, TufRole,
     TufRootKind, TufSignature, UpdateFreshness, YankReason, YankRecord, canonical_sha256,
-    decode_base64, decode_ed25519_pubkey, encode_base64, sign_metadata, verify_root_self,
+    decode_base64, decode_ed25519_pubkey, encode_base64, enforce_root_separation, sign_metadata,
+    verify_root_self,
 };
 pub use updater_limits::updater_limits;
 

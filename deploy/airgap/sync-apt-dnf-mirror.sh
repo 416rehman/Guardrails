@@ -64,17 +64,12 @@ dearmor_to_keyring() {
 extract_inrelease_body() {
   local inrel="$1"
   local out_body="$2"
-  awk '
-    BEGIN { in_msg = 0; seen_blank = 0 }
-    /^-----BEGIN PGP SIGNED MESSAGE-----/ { in_msg = 1; next }
-    in_msg == 1 && seen_blank == 0 && /^\r?$/ { seen_blank = 1; next }
-    in_msg == 1 && /^-----BEGIN PGP SIGNATURE-----/ { exit }
-    in_msg == 1 && seen_blank == 1 {
-      sub(/\r$/, "")
-      sub(/^- /, "")
-      print
-    }
-  ' "$inrel" > "$out_body"
+  local keyring="$3"
+  local gpg_home="$TEMP_WORK/inrel-gnupg"
+  mkdir -p "$gpg_home"
+  chmod 700 "$gpg_home"
+  gpg --homedir "$gpg_home" --batch --yes --no-default-keyring --keyring "$keyring" \
+    --trust-model always --output "$out_body" --decrypt "$inrel" 2>/dev/null
 }
 
 parse_apt_packages_debs() {
@@ -276,7 +271,7 @@ if [ -d "$SRC_DIR/apt" ]; then
     body_out="$TEMP_WORK/apt-release-body.txt"
     if [ "$meta_name" = "InRelease" ]; then
       gpgv --keyring "$TEMP_WORK/apt-trusted.gpg" "$meta_file"
-      extract_inrelease_body "$meta_file" "$body_out"
+      extract_inrelease_body "$meta_file" "$body_out" "$TEMP_WORK/apt-trusted.gpg"
     else
       if [ ! -f "${meta_file}.gpg" ] || [ -L "${meta_file}.gpg" ]; then
         echo "GRDR-MIRROR-0005: missing or symlink ${meta_file}.gpg" >&2
@@ -476,23 +471,25 @@ fi
 mkdir -p "$DOCROOT"
 if [ -d "$STAGE_DIR/apt" ]; then
   TARGET_APT="${DOCROOT%/}/apt"
-  PREV_APT="${DOCROOT%/}.apt.prev.$$"
-  if [ -L "$TARGET_APT" ] || [ -L "$PREV_APT" ]; then
+  PREV_APT="$(mktemp -d "${DOCROOT%/}.apt.prev.XXXXXX")"
+  if [ -L "$TARGET_APT" ]; then
+    rm -rf "$PREV_APT"
     echo "GRDR-MIRROR-0013: refusing symlink APT target directory: $TARGET_APT" >&2
     exit 1
   fi
-  [ -d "$TARGET_APT" ] && mv "$TARGET_APT" "$PREV_APT"
+  [ -d "$TARGET_APT" ] && mv "$TARGET_APT" "$PREV_APT/old"
   mv "$STAGE_DIR/apt" "$TARGET_APT"
   rm -rf "$PREV_APT"
 fi
 if [ -d "$STAGE_DIR/rpm" ]; then
   TARGET_RPM="${DOCROOT%/}/rpm"
-  PREV_RPM="${DOCROOT%/}.rpm.prev.$$"
-  if [ -L "$TARGET_RPM" ] || [ -L "$PREV_RPM" ]; then
+  PREV_RPM="$(mktemp -d "${DOCROOT%/}.rpm.prev.XXXXXX")"
+  if [ -L "$TARGET_RPM" ]; then
+    rm -rf "$PREV_RPM"
     echo "GRDR-MIRROR-0013: refusing symlink RPM target directory: $TARGET_RPM" >&2
     exit 1
   fi
-  [ -d "$TARGET_RPM" ] && mv "$TARGET_RPM" "$PREV_RPM"
+  [ -d "$TARGET_RPM" ] && mv "$TARGET_RPM" "$PREV_RPM/old"
   mv "$STAGE_DIR/rpm" "$TARGET_RPM"
   rm -rf "$PREV_RPM"
 fi

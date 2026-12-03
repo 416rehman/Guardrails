@@ -100,6 +100,16 @@ pub fn resolve_worker_compat_matrix(
     load_support_toml_compat_matrix()
 }
 
+pub(crate) fn clear_persisted_compat_matrix(state_root: &Path) -> Result<(), UpdaterError> {
+    let persisted = state_root.join(COMPAT_MATRIX_STATE_FILE);
+    if !path_exists_nofollow(&persisted)? {
+        return Ok(());
+    }
+    std::fs::remove_file(&persisted).map_err(|e| UpdaterError::Io {
+        detail: format!("failed to remove rotated compat-matrix.dsse.json: {e}"),
+    })
+}
+
 fn load_persisted_compat_payload(
     state_root: Option<&Path>,
     project_root: Option<&SignedMetadata<RootMetadata>>,

@@ -390,7 +390,7 @@ pub(crate) fn verify_snapshot_link<T: Serialize>(
     Ok(())
 }
 
-pub(crate) fn enforce_root_separation(
+pub fn enforce_root_separation(
     root_kind: TufRootKind,
     targets_role: TufRole,
     descriptor: &TargetDescriptor,

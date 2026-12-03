@@ -113,6 +113,17 @@ impl VerifyArtefactCliArgs {
 }
 
 pub fn handle_verify_artefact_args(args: VerifyArtefactCliArgs) -> ExitCode {
+    if args.tuf_state_dir.is_some()
+        && crate::caller::gate(
+            crate::caller::Effect::Mutate,
+            &crate::caller::detect_caller(),
+        ) == crate::caller::Gate::Refuse
+    {
+        eprintln!(
+            "`grdr verify-artefact --tuf-state-dir` mutates persisted watermarks, so an agent cannot run it. Ask a person to run it."
+        );
+        return crate::caller::Contract::load().map_or(ExitCode::FAILURE, |c| c.refused_exit());
+    }
     let json = args.json;
     match run_verify_artefact(&args) {
         Ok((report, identity)) => {
@@ -217,8 +228,9 @@ pub fn verify_artefact_offline(
             }
         }
         None => {
+            let trusted_root_len = u64::try_from(trusted_root_raw.len()).unwrap_or(u64::MAX);
             let pinned_by_tuf = verified_targets.is_some_and(|targets| {
-                trusted_root_is_pinned_by_targets(targets, &trusted_root_sha256)
+                trusted_root_is_pinned_by_targets(targets, &trusted_root_sha256, trusted_root_len)
             });
             if !pinned_by_tuf {
                 return Err(UpdateError::UnauthorizedRoot(format!(

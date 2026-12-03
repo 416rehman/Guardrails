@@ -5,6 +5,32 @@
 use super::*;
 
 pub(super) const WATERMARK_FILE: &str = "verify-artefact-watermarks.json";
+const DESIGNATED_TRUSTED_ROOT_PATHS: &[&str] = &[
+    "trusted_root.json",
+    "sigstore/trusted_root.json",
+    "meta/trusted_root.json",
+    "meta/sigstore-trusted-root.json",
+];
+
+pub fn trusted_root_is_pinned_by_targets(
+    targets: &SignedMetadata<TargetsMetadata>,
+    trusted_root_sha256: &str,
+    trusted_root_len: u64,
+) -> bool {
+    if targets.signed.role != TufRole::Targets {
+        return false;
+    }
+    DESIGNATED_TRUSTED_ROOT_PATHS.iter().any(|path| {
+        targets.signed.targets.get(*path).is_some_and(|d| {
+            d.role == TufRole::Targets
+                && d.signer_class == grdr_update::SignerClass::ProjectContent
+                && grdr_update::enforce_root_separation(TufRootKind::Project, TufRole::Targets, d)
+                    .is_ok()
+                && d.length == trusted_root_len
+                && constant_time_eq(d.sha256.as_bytes(), trusted_root_sha256.as_bytes())
+        })
+    })
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(super) struct ArtefactTufWatermarks {
@@ -59,7 +85,6 @@ pub(super) fn check_watermarks(
 ) -> Result<(), UpdateError> {
     let root_version = root.metadata.signed.version;
     if root_version == wm.root_version
-        && !wm.root_fingerprint.is_empty()
         && !constant_time_eq(wm.root_fingerprint.as_bytes(), root.fingerprint.as_bytes())
     {
         return Err(UpdateError::MixAndMatchDetected(format!(

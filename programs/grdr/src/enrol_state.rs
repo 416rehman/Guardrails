@@ -9,7 +9,7 @@ use grdr_crypto::verify_bytes;
 use grdr_model::InstallProfile;
 use grdr_update::canonical_sha256;
 use jiff::Timestamp;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::egress::{parse_endpoint_host_port, unwrap_embedded_ipv4};
@@ -53,6 +53,17 @@ pub struct ConsumedEnrolMaterial {
 pub struct EnrolmentRootPins {
     pub project_root_fingerprint: Option<String>,
     pub deployment_root_fingerprint: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SignedEnrolVoucherPayload<'a> {
+    server: &'a str,
+    server_org_id: &'a str,
+    token: &'a str,
+    project_root_fingerprint: Option<&'a str>,
+    deployment_root_fingerprint: Option<&'a str>,
+    readers: &'a [String],
+    locked_rules: &'a [String],
 }
 
 pub fn validate_server_origin(server: &str) -> Result<(), EnrolCliError> {
@@ -203,19 +214,26 @@ fn parse_enrol_payload(
             doc.deployment_root_fingerprint,
             "deployment_root_fingerprint",
         )?;
+        let voucher_readers = normalize_voucher_list(doc.readers, "readers")?;
+        let voucher_locked_rules = normalize_voucher_list(doc.locked_rules, "locked_rules")?;
         match (
             doc.verifier_ed25519_b64.as_deref(),
             doc.signature_b64.as_deref(),
         ) {
             (Some(pk), Some(sig)) => {
-                let proj_pin = project_root_fingerprint.as_deref().unwrap_or("");
-                let dep_pin = deployment_root_fingerprint.as_deref().unwrap_or("");
-                let msg = if proj_pin.is_empty() && dep_pin.is_empty() {
-                    format!("{server_trimmed}|{org_trimmed}|{token_trimmed}")
-                } else {
-                    format!("{server_trimmed}|{org_trimmed}|{token_trimmed}|{proj_pin}|{dep_pin}")
+                let payload = SignedEnrolVoucherPayload {
+                    server: server_trimmed,
+                    server_org_id: org_trimmed,
+                    token: token_trimmed,
+                    project_root_fingerprint: project_root_fingerprint.as_deref(),
+                    deployment_root_fingerprint: deployment_root_fingerprint.as_deref(),
+                    readers: &voucher_readers,
+                    locked_rules: &voucher_locked_rules,
                 };
-                verify_bytes(pk, ENROL_VOUCHER_DOMAIN, msg.as_bytes(), sig).map_err(|e| {
+                let msg = serde_json::to_vec(&payload).map_err(|e| {
+                    EnrolCliError::Invalid(format!("failed to encode enrolment voucher: {e}"))
+                })?;
+                verify_bytes(pk, ENROL_VOUCHER_DOMAIN, &msg, sig).map_err(|e| {
                     EnrolCliError::Invalid(format!(
                         "enrolment voucher signature verification failed: {e}"
                     ))
@@ -234,15 +252,15 @@ fn parse_enrol_payload(
         } else {
             derive_org_id(server_trimmed, token_trimmed)
         };
-        let readers = if !doc.readers.is_empty() {
-            doc.readers
+        let readers = if !voucher_readers.is_empty() {
+            voucher_readers
         } else if !cli_readers.is_empty() {
             cli_readers.to_vec()
         } else {
             vec!["local-operator".into()]
         };
-        let locked_rules = if !doc.locked_rules.is_empty() {
-            doc.locked_rules
+        let locked_rules = if !voucher_locked_rules.is_empty() {
+            voucher_locked_rules
         } else {
             default_locked_rules
         };
@@ -272,6 +290,20 @@ fn parse_enrol_payload(
         project_root_fingerprint: None,
         deployment_root_fingerprint: None,
     })
+}
+
+fn normalize_voucher_list(items: Vec<String>, label: &str) -> Result<Vec<String>, EnrolCliError> {
+    let mut out = Vec::with_capacity(items.len());
+    for raw in items {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+            return Err(EnrolCliError::Invalid(format!(
+                "enrolment voucher `{label}` entries must be non-empty without control characters"
+            )));
+        }
+        out.push(trimmed.to_owned());
+    }
+    Ok(out)
 }
 
 fn validate_opt_pin(raw: Option<String>, label: &str) -> Result<Option<String>, EnrolCliError> {
@@ -459,16 +491,53 @@ mod tests {
         .to_string();
         assert!(parse_enrol_payload(&bad_token, server, &[], Vec::new()).is_err());
 
-        let msg = format!("{server}|org-trimmed|valid-token-1234");
-        let sig = kp.sign_bytes(ENROL_VOUCHER_DOMAIN, msg.as_bytes());
+        let readers = vec!["ops-reader".to_owned()];
+        let locked_rules = vec!["GRDR-R-001".to_owned()];
+        let msg = serde_json::to_vec(&SignedEnrolVoucherPayload {
+            server,
+            server_org_id: "org-trimmed",
+            token: "valid-token-1234",
+            project_root_fingerprint: None,
+            deployment_root_fingerprint: None,
+            readers: &readers,
+            locked_rules: &locked_rules,
+        })
+        .unwrap();
+        let sig = kp.sign_bytes(ENROL_VOUCHER_DOMAIN, &msg);
         let padded_ok = serde_json::json!({
             "token": "  valid-token-1234  ",
             "server_org_id": "  org-trimmed  ",
+            "readers": [" ops-reader "],
+            "locked_rules": [" GRDR-R-001 "],
             "verifier_ed25519_b64": kp.public_key_b64(),
             "signature_b64": sig,
         })
         .to_string();
         let consumed = parse_enrol_payload(&padded_ok, server, &[], Vec::new()).unwrap();
         assert_eq!(consumed.server_org_id, "org-trimmed");
+        assert_eq!(consumed.readers, readers);
+        assert_eq!(consumed.locked_rules, locked_rules);
+
+        let tampered_readers = serde_json::json!({
+            "token": "valid-token-1234",
+            "server_org_id": "org-trimmed",
+            "readers": ["evil-reader"],
+            "locked_rules": ["GRDR-R-001"],
+            "verifier_ed25519_b64": kp.public_key_b64(),
+            "signature_b64": sig,
+        })
+        .to_string();
+        assert!(parse_enrol_payload(&tampered_readers, server, &[], Vec::new()).is_err());
+
+        let tampered_locked = serde_json::json!({
+            "token": "valid-token-1234",
+            "server_org_id": "org-trimmed",
+            "readers": ["ops-reader"],
+            "locked_rules": ["GRDR-R-999"],
+            "verifier_ed25519_b64": kp.public_key_b64(),
+            "signature_b64": sig,
+        })
+        .to_string();
+        assert!(parse_enrol_payload(&tampered_locked, server, &[], Vec::new()).is_err());
     }
 }

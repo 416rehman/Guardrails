@@ -350,6 +350,14 @@ pub(crate) enum Command {
     },
 }
 
+fn effective_effect(command: &Command, contract: &Contract) -> Effect {
+    if matches!(command, Command::VerifyArtefact(args) if args.tuf_state_dir.is_some()) {
+        return Effect::Mutate;
+    }
+    let (name, verb) = cli_dispatch::contract_key(command);
+    contract.effect_of(name, verb)
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let contract = match Contract::load() {
@@ -359,8 +367,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (name, verb) = cli_dispatch::contract_key(&cli.command);
-    let effect = contract.effect_of(name, verb);
+    let (name, _) = cli_dispatch::contract_key(&cli.command);
+    let effect = effective_effect(&cli.command, &contract);
     let caller = match effect {
         Effect::Read => Caller::Person,
         Effect::Propose | Effect::Mutate => detect_caller(),
@@ -390,5 +398,41 @@ mod tests {
                 sub.get_name()
             );
         }
+    }
+
+    #[test]
+    fn verify_artefact_with_tuf_state_dir_is_mutating_for_agent_gate() {
+        let contract = Contract::load().unwrap();
+        let read_cmd = Cli::try_parse_from([
+            "grdr",
+            "verify-artefact",
+            "--artefact",
+            "a.bin",
+            "--bundle",
+            "a.sigstore.json",
+            "--trusted-root",
+            "tr.json",
+        ])
+        .unwrap();
+        assert_eq!(effective_effect(&read_cmd.command, &contract), Effect::Read);
+
+        let state_cmd = Cli::try_parse_from([
+            "grdr",
+            "verify-artefact",
+            "--artefact",
+            "a.bin",
+            "--bundle",
+            "a.sigstore.json",
+            "--trusted-root",
+            "tr.json",
+            "--tuf-state-dir",
+            "/tmp/tuf-state",
+        ])
+        .unwrap();
+        assert_eq!(
+            effective_effect(&state_cmd.command, &contract),
+            Effect::Mutate
+        );
+        assert_eq!(gate(Effect::Mutate, &Caller::Agent), Gate::Refuse);
     }
 }

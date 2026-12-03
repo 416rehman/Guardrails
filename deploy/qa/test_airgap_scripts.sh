@@ -159,6 +159,22 @@ if bash "$REPO_ROOT/deploy/airgap/sync-apt-dnf-mirror.sh" "$MIRROR_SRC" "$MISSIN
 fi
 rm -f "$MIRROR_SRC/apt/SHA256SUMS"
 
+# Clearsigned InRelease sync (verified via gpgv + gpg --decrypt extraction) and tamper rejection
+INREL_DOCROOT="$WORK_ROOT/inrelease-mirror"
+gpg --batch --yes --clearsign -o "$MIRROR_SRC/apt/dists/bookworm/InRelease" "$MIRROR_SRC/apt/dists/bookworm/Release"
+rm -f "$MIRROR_SRC/apt/dists/bookworm/Release" "$MIRROR_SRC/apt/dists/bookworm/Release.gpg"
+bash "$REPO_ROOT/deploy/airgap/sync-apt-dnf-mirror.sh" "$MIRROR_SRC" "$INREL_DOCROOT" "$WORK_ROOT/trusted.asc" >/dev/null
+[ -f "$INREL_DOCROOT/apt/dists/bookworm/InRelease" ]
+[ -f "$INREL_DOCROOT/apt/pool/main/g/grdr/grdr_0.1.0_amd64.deb" ]
+
+cp "$MIRROR_SRC/apt/dists/bookworm/InRelease" "$WORK_ROOT/InRelease.ok"
+sed 's/bookworm/tampered-suite/' "$WORK_ROOT/InRelease.ok" > "$MIRROR_SRC/apt/dists/bookworm/InRelease"
+if bash "$REPO_ROOT/deploy/airgap/sync-apt-dnf-mirror.sh" "$MIRROR_SRC" "$INREL_DOCROOT" "$WORK_ROOT/trusted.asc" 2>/dev/null; then
+  echo "FAIL: sync-apt-dnf-mirror accepted tampered InRelease" >&2
+  exit 1
+fi
+mv "$WORK_ROOT/InRelease.ok" "$MIRROR_SRC/apt/dists/bookworm/InRelease"
+
 # Single-line minified repomd.xml XML parse verification
 MIN_XML="$WORK_ROOT/repomd.xml"
 printf '%s' '<repomd xmlns="http://linux.duke.edu/metadata/repo"><data type="primary"><checksum type="sha256">aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</checksum><location href="repodata/primary.xml.gz"/></data></repomd>' > "$MIN_XML"

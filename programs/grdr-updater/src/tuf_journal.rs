@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use grdr_crypto::{SigningKeypair, verify_bytes};
+use grdr_model::api::TrustedKeyInfo;
 use grdr_update::{
     FreshnessStatement, RootMetadata, SignedMetadata, SnapshotMetadata, TufRole, TufRootKind,
     canonical_sha256,
@@ -72,27 +73,40 @@ pub(crate) fn load_or_init_tuf_state(
                     .to_string(),
             });
         }
-        if let (Some(cli_dep), Some(loaded_dep)) = (
+        match (
             cli_deployment_root.as_ref(),
             loaded.deployment_root.as_ref(),
-        ) && cli_dep.signed.version != loaded_dep.signed.version
-        {
-            return Err(UpdaterError::StaleOrRollback {
-                detail: format!(
-                    "CLI deployment root version {} mismatches persisted {}",
-                    cli_dep.signed.version, loaded_dep.signed.version
-                ),
-            });
-        }
-        if let (Some(cli_dep), Some(loaded_dep)) = (
-            cli_deployment_root.as_ref(),
-            loaded.deployment_root.as_ref(),
-        ) && cli_dep.signed != loaded_dep.signed
-        {
-            return Err(UpdaterError::TufVerification {
-                detail: "CLI deployment root differs from the persisted root at the same version"
-                    .to_string(),
-            });
+        ) {
+            (Some(cli_dep), Some(loaded_dep)) => {
+                if cli_dep.signed.version != loaded_dep.signed.version {
+                    return Err(UpdaterError::StaleOrRollback {
+                        detail: format!(
+                            "CLI deployment root version {} mismatches persisted {}",
+                            cli_dep.signed.version, loaded_dep.signed.version
+                        ),
+                    });
+                }
+                if cli_dep.signed != loaded_dep.signed {
+                    return Err(UpdaterError::TufVerification {
+                        detail:
+                            "CLI deployment root differs from the persisted root at the same version"
+                                .to_string(),
+                    });
+                }
+            }
+            (Some(_), None) => {
+                return Err(UpdaterError::TufVerification {
+                    detail:
+                        "CLI deployment root supplied but persisted TUF journal has no deployment root"
+                            .to_string(),
+                });
+            }
+            (None, Some(_)) => {
+                return Err(UpdaterError::StaleOrRollback {
+                    detail: "persisted TUF journal requires pinned deployment root".to_string(),
+                });
+            }
+            (None, None) => {}
         }
         return Ok(loaded);
     }
@@ -106,6 +120,26 @@ pub(crate) fn load_or_init_tuf_state(
     };
     persist_tuf_journal(state_root, signer, &state)?;
     Ok(state)
+}
+
+pub(crate) fn persist_rotated_tuf_journal(
+    state_root: &Path,
+    signer: &SigningKeypair,
+    state: &mut TufJournalState,
+    kind: TufRootKind,
+    next_root: SignedMetadata<RootMetadata>,
+    reset: &BTreeSet<TufRole>,
+) -> Result<(), UpdaterError> {
+    match kind {
+        TufRootKind::Project => state.project_root = next_root,
+        TufRootKind::Deployment => state.deployment_root = Some(next_root),
+    }
+    reset_persisted_versions(state, kind, reset);
+    persist_tuf_journal(state_root, signer, state)?;
+    if kind == TufRootKind::Project && reset.contains(&TufRole::Targets) {
+        crate::compat_config::clear_persisted_compat_matrix(state_root)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn persist_tuf_journal(
@@ -201,6 +235,18 @@ pub(crate) fn check_persisted_versions(
     Ok(())
 }
 
+pub(crate) fn persist_bundle_versions(
+    state_root: &Path,
+    signer: &SigningKeypair,
+    state: &mut TufJournalState,
+    kind: TufRootKind,
+    versions: (u64, u64, u64, Option<u64>),
+) -> Result<(), UpdaterError> {
+    let (ts_ver, snap_ver, tgt_ver, bin_ver) = versions;
+    record_persisted_versions(state, kind, ts_ver, snap_ver, tgt_ver, bin_ver);
+    persist_tuf_journal(state_root, signer, state)
+}
+
 pub(crate) fn record_persisted_versions(
     state: &mut TufJournalState,
     kind: TufRootKind,
@@ -240,6 +286,47 @@ pub(crate) fn reset_persisted_versions(
     }
 }
 
+pub(crate) fn trusted_keys_for_root_role(
+    root: &RootMetadata,
+    role: TufRole,
+) -> Result<(Vec<TrustedKeyInfo>, u32), UpdaterError> {
+    let role_def = root
+        .roles
+        .get(&role)
+        .ok_or_else(|| UpdaterError::TufVerification {
+            detail: format!("missing role {:?} in TUF root", role),
+        })?;
+    let mut seen_kids = BTreeSet::new();
+    let mut seen_pks = BTreeSet::new();
+    let mut keys = Vec::new();
+    for key_id in &role_def.key_ids {
+        if !seen_kids.insert(key_id.as_str()) {
+            return Err(UpdaterError::TufVerification {
+                detail: format!("duplicate key_id '{key_id}' in role {role:?}"),
+            });
+        }
+        if let Some(info) = root.keys.get(key_id) {
+            let raw_pk = decode_ed25519_pubkey_b64_strict(&info.public_key_b64)?;
+            if !seen_pks.insert(raw_pk) {
+                return Err(UpdaterError::TufVerification {
+                    detail: format!("duplicate Ed25519 public key in role {role:?}"),
+                });
+            }
+            keys.push(info.clone());
+        }
+    }
+    let key_count = u32::try_from(keys.len()).unwrap_or(u32::MAX);
+    if role_def.threshold == 0 || key_count < role_def.threshold {
+        return Err(UpdaterError::TufVerification {
+            detail: format!(
+                "role {role:?} unique key count {key_count} below threshold {}",
+                role_def.threshold
+            ),
+        });
+    }
+    Ok((keys, role_def.threshold))
+}
+
 pub(crate) fn root_kind_key(kind: TufRootKind) -> &'static str {
     match kind {
         TufRootKind::Project => "project",
@@ -277,7 +364,7 @@ pub(crate) fn verify_freshness_statement_strict(
     let mut seen_pks = BTreeSet::new();
     let mut valid = 0u32;
     for sig in &stmt.signatures {
-        if !seen_kids.insert(sig.keyid.as_str()) {
+        if seen_kids.contains(sig.keyid.as_str()) {
             continue;
         }
         if !role_def.key_ids.iter().any(|k| k == &sig.keyid) {
@@ -286,11 +373,15 @@ pub(crate) fn verify_freshness_statement_strict(
         let Some(info) = deployment_root.keys.get(&sig.keyid) else {
             continue;
         };
-        let raw_pk = decode_ed25519_pubkey_b64_strict(&info.public_key_b64)?;
-        if !seen_pks.insert(raw_pk) {
+        let Ok(raw_pk) = decode_ed25519_pubkey_b64_strict(&info.public_key_b64) else {
+            continue;
+        };
+        if seen_pks.contains(&raw_pk) {
             continue;
         }
         if verify_bytes(&info.public_key_b64, TUF_SIG_DOMAIN, &canonical, &sig.sig).is_ok() {
+            seen_kids.insert(sig.keyid.as_str());
+            seen_pks.insert(raw_pk);
             valid = valid.saturating_add(1);
         }
     }
@@ -375,6 +466,123 @@ mod tests {
             err.to_string().contains("differs from the persisted root"),
             "{err}"
         );
+
+        let dep_role = RootKeyRole {
+            key_ids: vec![key.key_id().to_owned()],
+            threshold: 1,
+        };
+        let dep_root = sign_metadata(
+            RootMetadata {
+                root_kind: TufRootKind::Deployment,
+                version: 1,
+                expires: Timestamp::from_second(
+                    Timestamp::now().as_second().saturating_add(86_400),
+                )
+                .unwrap(),
+                keys: BTreeMap::from([(key.key_id().to_owned(), key.public_info())]),
+                roles: BTreeMap::from([
+                    (TufRole::Root, dep_role.clone()),
+                    (TufRole::Fleet, dep_role),
+                ]),
+            },
+            &[&key],
+        )
+        .unwrap();
+        let err_added_dep = {
+            let no_dep_dir = std::env::temp_dir().join(format!(
+                "grdr-journal-nodep-{}",
+                uuid::Uuid::now_v7().simple()
+            ));
+            std::fs::create_dir_all(&no_dep_dir).unwrap();
+            let same_proj = project_root(&key, 1, 86_400);
+            load_or_init_tuf_state(&no_dep_dir, &signer, same_proj.clone(), None).unwrap();
+            let err =
+                load_or_init_tuf_state(&no_dep_dir, &signer, same_proj, Some(dep_root.clone()))
+                    .unwrap_err();
+            let _ = std::fs::remove_dir_all(&no_dep_dir);
+            err
+        };
+        assert!(
+            err_added_dep.to_string().contains("no deployment root"),
+            "{err_added_dep}"
+        );
+
+        let dep_dir = std::env::temp_dir().join(format!(
+            "grdr-journal-dep-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        std::fs::create_dir_all(&dep_dir).unwrap();
+        let pinned_proj = project_root(&key, 1, 86_400);
+        load_or_init_tuf_state(
+            &dep_dir,
+            &signer,
+            pinned_proj.clone(),
+            Some(dep_root.clone()),
+        )
+        .unwrap();
+        let err_dropped_dep =
+            load_or_init_tuf_state(&dep_dir, &signer, pinned_proj, None).unwrap_err();
+        assert!(
+            err_dropped_dep
+                .to_string()
+                .contains("requires pinned deployment root"),
+            "{err_dropped_dep}"
+        );
+        let _ = std::fs::remove_dir_all(&dep_dir);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn freshness_ignores_prepended_invalid_signature_and_malformed_extra_key() {
+        let now = Timestamp::from_second(1_760_000_000).unwrap();
+        let exp = Timestamp::from_second(now.as_second().saturating_add(86_400)).unwrap();
+        let fleet_ok = SigningKeypair::generate().unwrap();
+        let fleet_bad = SigningKeypair::generate().unwrap();
+        let bad_key_info = grdr_model::api::TrustedKeyInfo {
+            key_id: fleet_bad.key_id().to_owned(),
+            public_key_b64: "not!valid!b64".to_owned(),
+            purposes: Vec::new(),
+        };
+        let dep_root = RootMetadata {
+            root_kind: TufRootKind::Deployment,
+            version: 1,
+            expires: exp,
+            keys: BTreeMap::from([
+                (fleet_ok.key_id().to_owned(), fleet_ok.public_info()),
+                (fleet_bad.key_id().to_owned(), bad_key_info),
+            ]),
+            roles: BTreeMap::from([(
+                TufRole::Fleet,
+                RootKeyRole {
+                    key_ids: vec![fleet_bad.key_id().to_owned(), fleet_ok.key_id().to_owned()],
+                    threshold: 1,
+                },
+            )]),
+        };
+        let snap = SnapshotMetadata {
+            version: 1,
+            expires: exp,
+            meta: BTreeMap::new(),
+        };
+        let snap_bytes = serde_json::to_vec(&snap).unwrap();
+        let stmt = FreshnessStatement {
+            deployment_id: "dep-1".to_owned(),
+            issued_at: now,
+            expires: exp,
+            project_root_version: 1,
+            project_snapshot_version: 1,
+            project_snapshot_sha256: canonical_sha256(&snap_bytes),
+            imported_at: now,
+        };
+        let mut signed = sign_metadata(stmt, &[&fleet_ok]).unwrap();
+        let valid_sig = signed.signatures[0].clone();
+        let mut bogus_same_kid = valid_sig.clone();
+        bogus_same_kid.sig = "AAAA".to_owned();
+        let bogus_malformed_kid = grdr_update::TufSignature {
+            keyid: fleet_bad.key_id().to_owned(),
+            sig: "BBBB".to_owned(),
+        };
+        signed.signatures = vec![bogus_malformed_kid, bogus_same_kid, valid_sig];
+        verify_freshness_statement_strict(&dep_root, &signed, &snap, 1, now).unwrap();
     }
 }

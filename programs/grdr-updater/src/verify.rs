@@ -4,7 +4,6 @@
 //! Dual-root TUF + DSSE verification, signed artifact typestate witness, CDN lag
 //! gating, and compatibility range verification (`D-22`, `D-36`, `D-37`, `D-71`).
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use grdr_compat::{CompatMatrix, ProtocolCapability, SemVer};
@@ -17,14 +16,14 @@ use grdr_update::{
     UpdateTrust, canonical_sha256, roles_to_reset,
 };
 
-use crate::dsse_guard::{decode_ed25519_pubkey_b64_strict, verify_dsse_envelope_strict};
+use crate::dsse_guard::verify_dsse_envelope_strict;
 use crate::error::UpdaterError;
 use crate::p7_delta::{
     SignedPackCompatHeader, enforce_p7_json_purity, max_bytes_for_pack, validate_safe_target_path,
 };
 use crate::tuf_journal::{
-    TufJournalState, check_persisted_versions, load_or_init_tuf_state, persist_tuf_journal,
-    record_persisted_versions, reset_persisted_versions, verify_freshness_statement_strict,
+    TufJournalState, check_persisted_versions, load_or_init_tuf_state, persist_bundle_versions,
+    persist_rotated_tuf_journal, trusted_keys_for_root_role, verify_freshness_statement_strict,
 };
 
 pub use crate::p7_delta::{ComponentVersionCheck, check_bundle_compatibility};
@@ -107,6 +106,8 @@ impl DualRootVerifier {
         let now = clock.now_wall().map_err(|e| UpdaterError::ClockFailed {
             detail: e.to_string(),
         })?;
+        // Validate caller-supplied roots before creating or updating the signed TUF journal.
+        let _ = Self::with_timestamp(project_root.clone(), deployment_root.clone(), now)?;
         let state = load_or_init_tuf_state(state_root, signer, project_root, deployment_root)?;
         let mut verifier = Self::with_timestamp(
             state.project_root.clone(),
@@ -198,12 +199,14 @@ impl DualRootVerifier {
             TufRootKind::Deployment => self.deployment_root = Some(next_meta),
         }
         if let Some(pers) = &mut self.persistence {
-            match kind {
-                TufRootKind::Project => pers.state.project_root = next_root,
-                TufRootKind::Deployment => pers.state.deployment_root = Some(next_root),
-            }
-            reset_persisted_versions(&mut pers.state, kind, &reset);
-            persist_tuf_journal(&pers.state_root, &pers.signer, &pers.state)?;
+            persist_rotated_tuf_journal(
+                &pers.state_root,
+                &pers.signer,
+                &mut pers.state,
+                kind,
+                next_root,
+                &reset,
+            )?;
         }
         Ok(())
     }
@@ -390,15 +393,18 @@ impl DualRootVerifier {
         }
 
         if let Some(pers) = &mut self.persistence {
-            record_persisted_versions(
+            persist_bundle_versions(
+                &pers.state_root,
+                &pers.signer,
                 &mut pers.state,
                 bundle.root_kind,
-                bundle.timestamp.signed.version,
-                bundle.snapshot.signed.version,
-                bundle.targets.signed.version,
-                bundle.binaries_targets.as_ref().map(|b| b.signed.version),
-            );
-            persist_tuf_journal(&pers.state_root, &pers.signer, &pers.state)?;
+                (
+                    bundle.timestamp.signed.version,
+                    bundle.snapshot.signed.version,
+                    bundle.targets.signed.version,
+                    bundle.binaries_targets.as_ref().map(|b| b.signed.version),
+                ),
+            )?;
         }
 
         Ok(VerifiedUpdateArtifact {
@@ -456,41 +462,7 @@ impl DualRootVerifier {
                     })?
             }
         };
-        let role_def = root
-            .roles
-            .get(&role)
-            .ok_or_else(|| UpdaterError::TufVerification {
-                detail: format!("missing role {:?} in TUF root", role),
-            })?;
-        let mut seen_kids = BTreeSet::new();
-        let mut seen_pks = BTreeSet::new();
-        let mut keys = Vec::new();
-        for key_id in &role_def.key_ids {
-            if !seen_kids.insert(key_id.as_str()) {
-                return Err(UpdaterError::TufVerification {
-                    detail: format!("duplicate key_id '{key_id}' in role {role:?}"),
-                });
-            }
-            if let Some(info) = root.keys.get(key_id) {
-                let raw_pk = decode_ed25519_pubkey_b64_strict(&info.public_key_b64)?;
-                if !seen_pks.insert(raw_pk) {
-                    return Err(UpdaterError::TufVerification {
-                        detail: format!("duplicate Ed25519 public key in role {role:?}"),
-                    });
-                }
-                keys.push(info.clone());
-            }
-        }
-        let key_count = u32::try_from(keys.len()).unwrap_or(u32::MAX);
-        if role_def.threshold == 0 || key_count < role_def.threshold {
-            return Err(UpdaterError::TufVerification {
-                detail: format!(
-                    "role {role:?} unique key count {key_count} below threshold {}",
-                    role_def.threshold
-                ),
-            });
-        }
-        Ok((keys, role_def.threshold))
+        trusted_keys_for_root_role(root, role)
     }
 }
 
