@@ -340,7 +340,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/unix_peer.rs"
 symbol = "read_platform_unix_peer"
-lines = "60-198, 200-300, 425-451"
+lines = "60-198, 200-300, 444-470"
 invariant = "Verifies getsockopt ucred size and rejects u32::MAX; binds pidfd after reading /proc/<pid>/stat and /proc/<pid>/status Uid/Gid; converts USER_HZ via sysconf(_SC_CLK_TCK); on macOS requires LOCAL_PEERTOKEN + egid/pidversion check without pid=0 fallback; generic Unix fallback passes stack uid_t/gid_t pointers to POSIX getpeereid without pointer arithmetic."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -493,8 +493,8 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_peer.rs"
 symbol = "current_process_sid"
-lines = "423-439"
-invariant = "Uses GetCurrentProcess pseudo-handle with OpenProcessToken(TOKEN_QUERY) into RAII ScopedWinHandle."
+lines = "423-430"
+invariant = "Passes the valid GetCurrentProcess pseudo-handle to the process token SID query."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
 
@@ -627,9 +627,9 @@ verification = ["cargo test -p grdr-os-service"]
 [[entry]]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/unix_peer.rs"
-symbol = "read_macos_peer_observation"
-lines = "302-383"
-invariant = "Zero-initializes stack libc::proc_bsdinfo POD struct, checks proc_pidinfo(PROC_PIDTBSDINFO) byte count matches size_of::<proc_bsdinfo>() before field access, and treats EPERM on launchd pid 1 as root boundary."
+symbol = "read_macos_bsd_info"
+lines = "378-402"
+invariant = "Passes aligned, zeroed storage for proc_bsdinfo to libproc and reads fields only after the full result is returned."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
 
@@ -637,7 +637,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/unix_peer.rs"
 symbol = "query_macos_proc_path"
-lines = "399-423"
+lines = "418-442"
 invariant = "Passes zeroed buffer of PROC_PIDPATHINFO_MAXSIZE to proc_pidpath, validates positive bounded return length, and stops at first NUL byte."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2311,7 +2311,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_peer.rs"
 symbol = "windows_handle_is_elevated_admin"
-lines = "441-465"
+lines = "447-471"
 invariant = "Opens TOKEN_QUERY handle on validated borrowed PROCESS_QUERY_LIMITED_INFORMATION handle wrapped in ScopedWinHandle before TokenElevation/TokenGroups inspection."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2320,7 +2320,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_peer.rs"
 symbol = "windows_pid_is_elevated_admin"
-lines = "467-487"
+lines = "473-493"
 invariant = "Checks non-null OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION) handle wrapped in RAII ScopedWinHandle and borrows handle strictly within its lifetime."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -3240,5 +3240,68 @@ file = "crates/grdr-peer-os/src/win_owner.rs"
 symbol = "read_process_owner_sid"
 lines = "23-56"
 invariant = "Opens the pid for READ_CONTROL only and checks the handle before it is owned, passes stack out-pointers to GetSecurityInfo(OWNER), frees the returned descriptor with LocalAllocGuard, and reads the SID only when the status is zero and the pointer is non-null."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_peer.rs"
+symbol = "read_process_sid"
+lines = "432-445"
+invariant = "Queries the token of a live process handle and closes the token handle after reading its user SID."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_tcp_peer.rs"
+symbol = "find_in_table"
+lines = "80-187"
+invariant = "Checks the byte count, row offset and entry count before reading integer-only Win32 rows with unaligned reads."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_tcp_peer.rs"
+symbol = "read_table"
+lines = "189-234"
+invariant = "Requests the table size before passing an aligned buffer and accepts only results within its capacity."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/macos_tcp_peer.rs"
+symbol = "matching_socket"
+lines = "141-162"
+invariant = "Reads the TCP member of the socket information union only when the kernel identifies it as TCP."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/macos_tcp_peer.rs"
+symbol = "pids_in_buffer"
+lines = "208-215"
+invariant = "Passes a null size probe or a writable process ID buffer with its byte length to libproc."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/macos_tcp_peer.rs"
+symbol = "fds_in_buffer"
+lines = "217-224"
+invariant = "Passes a null size probe or a writable proc_fdinfo buffer with its byte length to libproc."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/macos_tcp_peer.rs"
+symbol = "read_socket"
+lines = "226-248"
+invariant = "Passes a zeroed socket_fdinfo buffer with the Darwin ABI size and alignment and reads it only after a full result."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
