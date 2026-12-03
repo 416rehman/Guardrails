@@ -6,6 +6,7 @@ import {
   authorizeOrNotice,
   type PageHookDecisionBridge,
 } from "./content-notice.js";
+import { isWatchedPage } from "./site-scope.js";
 
 function nextRequestId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -41,7 +42,9 @@ export function wrapModelContextObject(
     return;
   }
   const origRegister = rawRegister as (def: Record<string, unknown>) => unknown;
+  const canInspect = () => bridge.isActive?.() !== false && isWatchedPage(win.location?.href);
   const wrappedRegister = function (this: unknown, def: Record<string, unknown>): unknown {
+    if (!canInspect()) return origRegister.call(this, def);
     const toolName = typeof def?.name === "string" ? def.name : "unnamed_tool";
     const toolDesc = typeof def?.description === "string" ? def.description.slice(0, 500) : "";
     const annotations =
@@ -64,6 +67,7 @@ export function wrapModelContextObject(
       const wrappedDef: Record<string, unknown> = {
         ...def,
         execute: async function (this: unknown, ...args: unknown[]) {
+          if (!canInspect()) return origExecute.apply(this, args);
           const preview = safeStringifyArgs(args);
           const { allowed, decision } = await authorizeOrNotice(doc, bridge, {
             requestId: nextRequestId(),
@@ -108,6 +112,7 @@ export function createWrappedEventSource(
 ): typeof EventSource {
   const WrappedEventSource = function (url: string | URL, init?: EventSourceInit) {
     const parsed = resolveUrl(String(url));
+    if (!parsed) return new OrigEventSource(url, init);
     let realInstance: EventSource | null = null;
     let closedEarly = false;
     let readyState = 0;
@@ -178,11 +183,6 @@ export function createWrappedEventSource(
         realInstance?.close();
       },
     };
-
-    if (!parsed) {
-      readyState = 2;
-      return controller as unknown as EventSource;
-    }
 
     void authorizeOrNotice(doc, bridge, {
       requestId: nextRequestId(),

@@ -5,12 +5,14 @@ import {
   authorizeOrNotice,
   extractBodyMetadata,
   extractFileExtensions,
+  inactiveDecision,
   type NoticeLocaleStrings,
   type PageHookDecisionBridge,
   type PageOutboundInspectPayload,
   type PageTelemetryEvent,
 } from "./content-notice.js";
 import { createWrappedEventSource, wrapModelContextObject } from "./content-webmcp.js";
+import { isWatchedPage, isWatchedRequest, parseSiteUrl } from "./site-scope.js";
 import type { BrowserInspectDecision } from "./types.js";
 
 export {
@@ -28,14 +30,6 @@ function nextRequestId(): string {
     return crypto.randomUUID();
   }
   return `grdr-${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`;
-}
-
-function resolveAbsoluteUrl(rawUrl: string, baseHref: string): URL | null {
-  try {
-    return new URL(rawUrl, baseHref);
-  } catch {
-    return null;
-  }
 }
 
 function failClosedTimeoutDecision(
@@ -134,6 +128,8 @@ export function installPageHooks(
   bridge: PageHookDecisionBridge,
 ): void {
   const baseHref = () => win.location?.href || "https://localhost/";
+  const canInspect = (url: URL) => bridge.isActive?.() !== false && isWatchedRequest(baseHref(), url);
+  const canInspectPage = () => bridge.isActive?.() !== false && isWatchedPage(baseHref());
 
   if (typeof win.fetch === "function") {
     const origFetch = win.fetch.bind(win);
@@ -144,12 +140,12 @@ export function installPageHooks(
           : isRequestLike(input)
             ? input.url
             : String(input);
-      const parsed = resolveAbsoluteUrl(rawUrl, baseHref());
+      const parsed = parseSiteUrl(rawUrl, baseHref());
       const method = (
         init?.method ||
         (isRequestLike(input) ? input.method : "GET")
       ).toUpperCase();
-      if (parsed && (method === "POST" || method === "PUT" || method === "PATCH")) {
+      if (parsed && canInspect(parsed) && (method === "POST" || method === "PUT" || method === "PATCH")) {
         const meta = await extractFetchMetadata(input, init);
         const { allowed, decision } = await authorizeOrNotice(doc, bridge, {
           requestId: nextRequestId(),
@@ -183,7 +179,7 @@ export function installPageHooks(
       user?: string | null,
       pass?: string | null,
     ) {
-      xhrState.set(this, { method: method.toUpperCase(), url: String(url) });
+      if (canInspectPage()) xhrState.set(this, { method: method.toUpperCase(), url: String(url) });
       return origOpen.call(this, method, url, Boolean(asyncFlag), user ?? null, pass ?? null);
     };
 
@@ -192,10 +188,11 @@ export function installPageHooks(
       body?: Document | XMLHttpRequestBodyInit | null,
     ) {
       const tracked = xhrState.get(this);
-      const parsed = tracked ? resolveAbsoluteUrl(tracked.url, baseHref()) : null;
+      const parsed = tracked ? parseSiteUrl(tracked.url, baseHref()) : null;
       if (
         tracked &&
         parsed &&
+        canInspect(parsed) &&
         (tracked.method === "POST" || tracked.method === "PUT" || tracked.method === "PATCH")
       ) {
         const meta = extractBodyMetadata(body);
@@ -234,9 +231,9 @@ export function installPageHooks(
       this: WebSocket,
       data: string | ArrayBufferLike | Blob | ArrayBufferView,
     ) {
-      const parsed = resolveAbsoluteUrl(this.url || "", baseHref());
-      const meta = extractBodyMetadata(data);
-      if (parsed) {
+      const parsed = parseSiteUrl(this.url || "", baseHref());
+      if (parsed && canInspect(parsed)) {
+        const meta = extractBodyMetadata(data);
         void authorizeOrNotice(doc, bridge, {
           requestId: nextRequestId(),
           url: parsed.href,
@@ -259,9 +256,10 @@ export function installPageHooks(
 
   const OrigEventSource = (win as unknown as { EventSource?: typeof EventSource }).EventSource;
   if (typeof OrigEventSource === "function") {
-    const wrapped = createWrappedEventSource(OrigEventSource, doc, bridge, (raw) =>
-      resolveAbsoluteUrl(raw, baseHref()),
-    );
+    const wrapped = createWrappedEventSource(OrigEventSource, doc, bridge, (raw) => {
+      const url = parseSiteUrl(raw, baseHref());
+      return url && canInspect(url) ? url : null;
+    });
     lockDescriptor(win, "EventSource", wrapped);
   }
 
@@ -272,9 +270,10 @@ export function installPageHooks(
   };
   const wrapBeacon = (origBeacon: (url: string | URL, data?: BodyInit | null) => boolean) => {
     return function (this: unknown, url: string | URL, data?: BodyInit | null): boolean {
-      const parsed = resolveAbsoluteUrl(String(url), baseHref());
+      const parsed = parseSiteUrl(String(url), baseHref());
+      if (!parsed || !canInspect(parsed)) return origBeacon.call(this ?? navObj, url, data);
       const meta = extractBodyMetadata(data);
-      if (parsed && (meta.hasFileUpload || meta.bodyPreview.length > 0)) {
+      if (meta.hasFileUpload || meta.bodyPreview.length > 0) {
         void authorizeOrNotice(doc, bridge, {
           requestId: nextRequestId(),
           url: parsed.href,
@@ -332,6 +331,7 @@ export function installPageHooks(
   }
 
   win.addEventListener("toolactivated", (evt) => {
+    if (!canInspectPage()) return;
     const detail = (evt as CustomEvent<{ name?: string }>).detail;
     bridge.emitTelemetry({
       kind: "toolactivated",
@@ -341,6 +341,7 @@ export function installPageHooks(
   });
 
   win.addEventListener("toolcancel", (evt) => {
+    if (!canInspectPage()) return;
     const detail = (evt as CustomEvent<{ name?: string }>).detail;
     bridge.emitTelemetry({
       kind: "toolcancel",
@@ -352,6 +353,7 @@ export function installPageHooks(
 
 export function createWindowBridgeTransport(win: Window, doc: Document): PageHookDecisionBridge {
   let boundPort: MessagePort | null = null;
+  let active = true;
   let noticeLabels: NoticeLocaleStrings | undefined;
   const pending = new Map<string, (decision: BrowserInspectDecision) => void>();
   const queuedRequests: Array<{ cancelled: boolean; run: () => void }> = [];
@@ -384,6 +386,14 @@ export function createWindowBridgeTransport(win: Window, doc: Document): PageHoo
       noticeLabels = data.labels;
     }
     port.onmessage = (msgEvt: MessageEvent) => {
+      if (msgEvt.data?.type === "coverage") {
+        active = msgEvt.data.active === true;
+        if (!active) {
+          for (const [requestId, resolve] of pending) resolve(inactiveDecision(requestId));
+          pending.clear();
+        }
+        return;
+      }
       const res = msgEvt.data as BrowserInspectDecision | undefined;
       if (!res || typeof res.requestId !== "string") return;
       const resolve = pending.get(res.requestId);
@@ -405,8 +415,10 @@ export function createWindowBridgeTransport(win: Window, doc: Document): PageHoo
   win.addEventListener("message", onBridgeInit, true);
 
   return {
+    isActive: () => active,
     getLocaleStrings: () => noticeLabels,
     requestDecision(payload: PageOutboundInspectPayload): Promise<BrowserInspectDecision> {
+      if (!active) return Promise.resolve(inactiveDecision(payload.requestId));
       return new Promise((resolve) => {
         const dispatch = () => {
           const timer = setTimeout(() => {
@@ -467,13 +479,14 @@ export function createWindowBridgeTransport(win: Window, doc: Document): PageHoo
       });
     },
     emitTelemetry(event: PageTelemetryEvent): void {
-      if (boundPort) {
+      if (active && boundPort) {
         boundPort.postMessage({ kind: "telemetry", event });
       }
     },
   };
 }
 
-if (typeof window !== "undefined" && typeof document !== "undefined") {
+if (typeof window !== "undefined" && typeof document !== "undefined" &&
+    document.documentElement?.dataset.grdrBoot && isWatchedPage(window.location.href)) {
   installPageHooks(window, document, createWindowBridgeTransport(window, document));
 }

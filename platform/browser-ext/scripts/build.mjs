@@ -15,6 +15,7 @@ const EXT_ROOT = resolve(SCRIPT_DIR, "..");
 const REPO_ROOT = resolve(EXT_ROOT, "../..");
 const DIST_ROOT = resolve(EXT_ROOT, "dist");
 const PACKAGE_VERSION = JSON.parse(readFileSync(resolve(EXT_ROOT, "package.json"), "utf8")).version;
+const disclosure = JSON.parse(readFileSync(resolve(EXT_ROOT, "data/disclosure.json"), "utf8"));
 
 async function loadLucideModeIcons() {
   const req = createRequire(import.meta.url);
@@ -54,14 +55,33 @@ function uniqueSorted(values) {
   return [...new Set(values)].sort();
 }
 
+function matchHost(pattern) {
+  const host = /^https:\/\/(\*\.)?([a-z0-9.-]+)\/[\w./-]*\*?$/.exec(pattern);
+  if (!host) throw new Error(`GRDR-EXT-0910 Invalid catalogue match ${pattern}`);
+  return { wildcard: Boolean(host[1]), domain: host[2] };
+}
+
+function getContentMatches(destinations, tenants) {
+  const headerOnlyHosts = tenants.providers.flatMap((provider) => provider.headerOnlyHosts ?? []);
+  const matches = uniqueSorted(destinations.destinations.flatMap((dest) => dest.contentScriptMatches));
+  for (const pattern of matches) {
+    const { wildcard, domain } = matchHost(pattern);
+    if (headerOnlyHosts.some((host) => host === domain || (wildcard && host.endsWith(`.${domain}`)))) {
+      throw new Error(`GRDR-EXT-0911 Header-only host in content-script match ${pattern}`);
+    }
+  }
+  return matches;
+}
+
 export function buildTargetManifest(target, destinationsCatalog, tenantCatalog) {
-  const aiContentMatches = uniqueSorted(
-    destinationsCatalog.destinations.flatMap((d) => d.hostPermissions),
-  );
+  const aiContentMatches = getContentMatches(destinationsCatalog, tenantCatalog);
   const hostPermissions = uniqueSorted([
     ...aiContentMatches,
-    ...tenantCatalog.providers.flatMap((p) => p.hostPermissions),
-  ]);
+    ...tenantCatalog.providers.flatMap((p) => p.headerMatches),
+  ].map((pattern) => {
+    const { wildcard, domain } = matchHost(pattern);
+    return `https://${wildcard ? "*." : ""}${domain}/*`;
+  }));
 
   const base = {
     manifest_version: 3,
@@ -86,7 +106,10 @@ export function buildTargetManifest(target, destinationsCatalog, tenantCatalog) 
       page: "ui/options.html",
       open_in_tab: true,
     },
-    permissions: ["declarativeNetRequest", "nativeMessaging", "storage", "tabs"],
+    permissions: [
+      "declarativeNetRequest", "nativeMessaging", "scripting", "storage",
+      ...(target === "firefox" ? [] : ["identity", "identity.email"]),
+    ],
     host_permissions: hostPermissions,
     storage: {
       managed_schema: "managed_schema.json",
@@ -96,19 +119,7 @@ export function buildTargetManifest(target, destinationsCatalog, tenantCatalog) 
         matches: aiContentMatches,
         js: ["content/bridge.js"],
         run_at: "document_start",
-        all_frames: true,
-        match_about_blank: true,
-        match_origin_as_fallback: true,
         world: "ISOLATED",
-      },
-      {
-        matches: aiContentMatches,
-        js: ["content/page-hook.js"],
-        run_at: "document_start",
-        all_frames: true,
-        match_about_blank: true,
-        match_origin_as_fallback: true,
-        world: "MAIN",
       },
     ],
     content_security_policy: {
@@ -126,8 +137,12 @@ export function buildTargetManifest(target, destinationsCatalog, tenantCatalog) 
       browser_specific_settings: {
         gecko: {
           id: "adr@guardrails.dev",
-          strict_min_version: "128.0",
+          strict_min_version: "140.0",
+          data_collection_permissions: {
+            required: uniqueSorted(disclosure.sent.flatMap((entry) => entry.firefox)),
+          },
         },
+        gecko_android: { strict_min_version: "142.0" },
       },
     };
   }
@@ -162,6 +177,10 @@ export async function buildAll() {
   const markPng = resolve(REPO_ROOT, "contracts/interface/brand/guardrails-mark.png");
 
   const virtualPlugin = createVirtualAssetsPlugin({
+    "grdr-disclosure": JSON.stringify({
+      ...disclosure,
+      watchedMatches: getContentMatches(destinations, tenantProviders),
+    }),
     "grdr-lucide-modes": JSON.stringify(await loadLucideModeIcons()),
     "grdr-tokens": readFileSync(resolve(REPO_ROOT, "contracts/interface/tokens.json"), "utf8"),
     "grdr-ext-meta": JSON.stringify({ version: PACKAGE_VERSION }),
@@ -200,7 +219,7 @@ export async function buildAll() {
     mkdirSync(resolve(outDir, "wasm"), { recursive: true });
 
     await esbuild.build({
-      entryPoints: [resolve(EXT_ROOT, "src/service-worker.ts")],
+      entryPoints: [resolve(EXT_ROOT, "src/background.ts")],
       outfile: resolve(outDir, "background/service-worker.js"),
       bundle: true,
       format: "esm",
