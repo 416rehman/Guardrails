@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64_URL;
+use grdr_egress::{EgressPolicy, HttpRequest, send};
 use rustls::SignatureScheme;
 use serde::Deserialize;
 
 use crate::IntegrationError;
-use crate::transport::{HttpRequestSpec, HttpTransportPolicy, execute_pinned_http};
 
 const MAX_MODULUS_BYTES: usize = 1024;
 const MAX_EXPONENT_BYTES: usize = 8;
@@ -89,7 +89,7 @@ impl JwksCache {
     pub async fn keys_for(
         &self,
         kid: &str,
-        transport: &HttpTransportPolicy,
+        policy: &EgressPolicy,
         now_secs: i64,
     ) -> Result<BTreeMap<String, Vec<u8>>, IntegrationError> {
         let mut state = self.state.lock().await;
@@ -121,7 +121,7 @@ impl JwksCache {
                 Some((keys.clone(), *fetched_at_secs))
             }
         };
-        match fetch_jwks(&self.url, transport, self.max_keys).await {
+        match fetch_jwks(&self.url, policy, self.max_keys).await {
             Ok(keys) => {
                 *state = CacheState::Loaded {
                     keys: keys.clone(),
@@ -150,18 +150,9 @@ impl JwksCache {
 /// The `kid` a compact JWT names in its header, without checking anything else about it.
 #[must_use]
 pub fn jwt_key_id(raw_token: &str) -> Option<String> {
-    #[derive(Deserialize)]
-    struct Header {
-        kid: Option<String>,
-    }
-    let token = raw_token.trim();
-    let token = token
-        .get(..7)
-        .filter(|prefix| prefix.eq_ignore_ascii_case("bearer "))
-        .and_then(|_| token.get(7..))
-        .unwrap_or(token);
+    let token = crate::vpa_auth::strip_bearer(raw_token);
     let header_b64 = token.split('.').next()?;
-    let header: Header = serde_json::from_slice(&B64_URL.decode(header_b64).ok()?).ok()?;
+    let header = crate::vpa_auth::parse_jwt_header(header_b64).ok()?;
     header
         .kid
         .map(|k| k.trim().to_owned())
@@ -196,17 +187,17 @@ pub(crate) fn verify_rs256(
 
 async fn fetch_jwks(
     url: &str,
-    transport: &HttpTransportPolicy,
+    policy: &EgressPolicy,
     max_keys: usize,
 ) -> Result<BTreeMap<String, Vec<u8>>, IntegrationError> {
-    let req = HttpRequestSpec {
+    let req = HttpRequest {
         method: "GET".to_owned(),
         url: url.to_owned(),
         content_type: String::new(),
         headers: BTreeMap::new(),
         body: Vec::new(),
     };
-    let resp = execute_pinned_http(&req, transport).await?;
+    let resp = send(&req, policy).await?;
     if !(200..300).contains(&resp.http_status) {
         return Err(IntegrationError::OutboxState(format!(
             "JWKS endpoint returned HTTP {}",
@@ -303,6 +294,7 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+    use crate::test_support::{loopback_policy, strict_policy};
     use crate::vpa_auth::{CopilotEnvPolicy, verify_copilot_bearer_jwt};
 
     // RS256 test vector: a throwaway 2048-bit key, its JWK parts, and tokens signed with it.
@@ -441,10 +433,7 @@ mod tests {
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
-        let transport = HttpTransportPolicy {
-            allow_private_ranges: true,
-            ..HttpTransportPolicy::default()
-        };
+        let transport = loopback_policy();
         let cache = JwksCache::new(format!("http://{addr}/keys"), 3_600, 300, MAX_KEYS);
 
         let keys = cache
@@ -499,10 +488,7 @@ mod tests {
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
-        let transport = HttpTransportPolicy {
-            allow_private_ranges: true,
-            ..HttpTransportPolicy::default()
-        };
+        let transport = loopback_policy();
         let cache = JwksCache::new(format!("http://{addr}/keys"), 3_600, 300, MAX_KEYS);
         assert!(cache.keys_for(KID, &transport, NOW_SECS).await.is_err());
         assert!(cache.keys_for(KID, &transport, NOW_SECS + 5).await.is_err());
@@ -523,7 +509,7 @@ mod tests {
     #[tokio::test]
     async fn the_jwks_url_goes_through_the_ssrf_guard() {
         let cache = JwksCache::new("http://127.0.0.1:9/keys", 3_600, 300, MAX_KEYS);
-        let strict = HttpTransportPolicy::default();
+        let strict = strict_policy();
         assert!(cache.keys_for(KID, &strict, NOW_SECS).await.is_err());
     }
 }

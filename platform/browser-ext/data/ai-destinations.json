@@ -22,82 +22,82 @@
       "name": "ChatGPT",
       "category": "consumer_ai",
       "hosts": ["chatgpt.com", "chat.openai.com"],
-      "hostPermissions": ["https://chatgpt.com/*", "https://chat.openai.com/*"],
       "uploadPathHints": ["/backend-api/files", "/backend-api/conversation", "/backend-anon/"],
       "anonymousPathHints": ["/backend-anon/"],
       "defaultMode": "ask",
       "blockFileUploads": true,
       "blockSecretPayloads": true,
-      "tenantProviderId": "openai_chatgpt"
+      "tenantProviderId": "openai_chatgpt",
+      "contentScriptMatches": ["https://chatgpt.com/*", "https://chat.openai.com/*"]
     },
     {
       "id": "claude-web",
       "name": "Claude Web",
       "category": "consumer_ai",
       "hosts": ["claude.ai", "api.anthropic.com", "claude.com", "anthropic.com"],
-      "hostPermissions": [
-        "https://claude.ai/*",
-        "https://api.anthropic.com/*",
-        "https://claude.com/*",
-        "https://anthropic.com/*"
-      ],
       "uploadPathHints": ["/api/organizations/", "/upload", "/v1/messages", "/completion"],
       "anonymousPathHints": [],
       "defaultMode": "ask",
       "blockFileUploads": true,
       "blockSecretPayloads": true,
-      "tenantProviderId": "anthropic"
+      "tenantProviderId": "anthropic",
+      "contentScriptMatches": ["https://claude.ai/*"],
+      "requestMatches": ["https://claude.ai/*", "https://api.anthropic.com/*"]
     },
     {
       "id": "gemini",
       "name": "Google Gemini",
       "category": "consumer_ai",
       "hosts": ["gemini.google.com", "aistudio.google.com", "generativelanguage.googleapis.com"],
-      "hostPermissions": [
-        "https://gemini.google.com/*",
-        "https://aistudio.google.com/*",
-        "https://generativelanguage.googleapis.com/*"
-      ],
       "uploadPathHints": ["/upload", "/_/BardChatUi", "/v1beta/"],
       "anonymousPathHints": [],
       "defaultMode": "watch",
       "blockFileUploads": false,
       "blockSecretPayloads": true,
-      "tenantProviderId": "google_workspace"
+      "tenantProviderId": "google_workspace",
+      "contentScriptMatches": [
+        "https://gemini.google.com/*",
+        "https://aistudio.google.com/*",
+        "https://generativelanguage.googleapis.com/*"
+      ]
     },
     {
       "id": "perplexity",
       "name": "Perplexity",
       "category": "ai_search",
       "hosts": ["perplexity.ai", "www.perplexity.ai"],
-      "hostPermissions": ["https://perplexity.ai/*", "https://www.perplexity.ai/*"],
       "uploadPathHints": ["/rest/uploads", "/rest/sse/perplexity_ask"],
       "anonymousPathHints": [],
       "defaultMode": "block",
       "blockFileUploads": true,
       "blockSecretPayloads": true,
-      "tenantProviderId": null
+      "tenantProviderId": null,
+      "contentScriptMatches": ["https://perplexity.ai/*", "https://www.perplexity.ai/*"]
     },
     {
       "id": "m365-copilot",
       "name": "Microsoft 365 Copilot",
       "category": "enterprise_ai",
-      "hosts": [
-        "copilot.microsoft.com",
-        "m365.cloud.microsoft",
-        "copilot.cloud.microsoft"
-      ],
-      "hostPermissions": [
-        "https://copilot.microsoft.com/*",
-        "https://m365.cloud.microsoft/*",
-        "https://copilot.cloud.microsoft/*"
-      ],
+      "hosts": ["copilot.microsoft.com", "m365.cloud.microsoft", "copilot.cloud.microsoft"],
       "uploadPathHints": ["/c/api/", "/conversations", "/attachments"],
       "anonymousPathHints": [],
       "defaultMode": "watch",
       "blockFileUploads": false,
       "blockSecretPayloads": true,
-      "tenantProviderId": "entra_id"
+      "tenantProviderId": "entra_id",
+      "contentScriptMatches": [
+        "https://copilot.microsoft.com/*",
+        "https://m365.cloud.microsoft/chat",
+        "https://m365.cloud.microsoft/chat/*",
+        "https://copilot.cloud.microsoft/*"
+      ],
+      "requestMatches": [
+        "https://copilot.microsoft.com/*",
+        "https://m365.cloud.microsoft/chat",
+        "https://m365.cloud.microsoft/chat/*",
+        "https://copilot.cloud.microsoft/*",
+        "https://m365.cloud.microsoft/c/api/*"
+      ]
     },
     {
       "id": "github-copilot",
@@ -105,17 +105,22 @@
       "category": "coding_ai",
       "hosts": ["github.com", "api.github.com"],
       "wildcardHosts": ["*.githubcopilot.com"],
-      "hostPermissions": [
-        "https://github.com/*",
-        "https://api.github.com/*",
-        "https://*.githubcopilot.com/*"
-      ],
-      "uploadPathHints": ["/github/chat/threads", "/agents", "/copilot_internal"],
+      "uploadPathHints": ["/github/chat/threads", "/copilot_internal"],
       "anonymousPathHints": [],
       "defaultMode": "watch",
       "blockFileUploads": false,
       "blockSecretPayloads": true,
-      "tenantProviderId": "github_enterprise"
+      "tenantProviderId": "github_enterprise",
+      "contentScriptMatches": ["https://github.com/copilot", "https://github.com/copilot/*"],
+      "requestMatches": [
+        "https://github.com/copilot",
+        "https://github.com/copilot/*",
+        "https://github.com/github/chat/threads",
+        "https://github.com/github/chat/threads/*",
+        "https://github.com/copilot_internal/*",
+        "https://api.github.com/copilot_internal/*",
+        "https://*.githubcopilot.com/*"
+      ]
     }
   ]
 }

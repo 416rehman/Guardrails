@@ -34,6 +34,8 @@ Other options: `--event`, `--session-id`, `--socket` (the daemon endpoint), `--s
 
 It does not run Cedar policies itself. Without a daemon and a floor file it can only apply what the fast path knows.
 
+The build embeds `endpoint.latency_ms.watchdog_margin` from `contracts/limits.toml`. That margin gives the hook time to return a Verdict after re-hosted providers stop and gives the agent time to receive it before the shim's overall deadline.
+
 ## Related
 
 - [`grdr-daemon`](../grdr-daemon/): the service it asks.

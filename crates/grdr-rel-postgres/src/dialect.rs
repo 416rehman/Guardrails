@@ -24,6 +24,8 @@ pub enum PostgresStatementId {
     GetUser,
     ListUsers,
     PutKv,
+    PutKvIfAbsent,
+    PutKvIfUnchanged,
     GetKv,
     ListKv,
     DeleteKv,
@@ -53,6 +55,8 @@ impl PostgresSqlRegistry {
         PostgresStatementId::GetUser,
         PostgresStatementId::ListUsers,
         PostgresStatementId::PutKv,
+        PostgresStatementId::PutKvIfAbsent,
+        PostgresStatementId::PutKvIfUnchanged,
         PostgresStatementId::GetKv,
         PostgresStatementId::ListKv,
         PostgresStatementId::DeleteKv,
@@ -152,6 +156,18 @@ impl PostgresSqlRegistry {
                  ON CONFLICT (organisation_id, namespace, entry_key) DO UPDATE SET
                    value_json = EXCLUDED.value_json,
                    updated_at = EXCLUDED.updated_at"
+            }
+            PostgresStatementId::PutKvIfAbsent => {
+                "INSERT INTO tenant_kv (organisation_id, namespace, entry_key, value_json, updated_at)
+                 VALUES ($1, $2, $3, $4::jsonb, NOW())
+                 ON CONFLICT (organisation_id, namespace, entry_key) DO NOTHING
+                 RETURNING 1"
+            }
+            PostgresStatementId::PutKvIfUnchanged => {
+                "UPDATE tenant_kv SET value_json = $4::jsonb, updated_at = NOW()
+                 WHERE organisation_id = $1 AND namespace = $2 AND entry_key = $3
+                   AND value_json::text = $5
+                 RETURNING 1"
             }
             PostgresStatementId::GetKv => {
                 "SELECT value_json::text FROM tenant_kv WHERE namespace = $1 AND entry_key = $2 AND organisation_id = ANY($3::text[]) LIMIT 1"

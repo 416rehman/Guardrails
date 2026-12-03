@@ -33,7 +33,6 @@ fn webhook(url: String, paused: bool) -> OutboxDestinationSpec {
     OutboxDestinationSpec {
         destination_id: "hook".to_owned(),
         endpoint_url: url,
-        allow_private_ranges: true,
         host_constraints: Vec::new(),
         sink_kind: OutboxSinkKind::WebhookEd25519,
         paused,
@@ -130,7 +129,7 @@ async fn a_full_destination_queue_refuses_new_work_and_never_stops_other_organis
     let healthy = OrgId::new("org_b_healthy").expect("org");
     for org in [&full, &healthy] {
         worker
-            .register_destination(org, webhook(url.clone(), false))
+            .register_local_destination(org, webhook(url.clone(), false))
             .expect("register");
     }
     let route = webhook(url, false).route_fingerprint();
@@ -170,7 +169,7 @@ async fn an_item_that_keeps_failing_locally_is_dead_lettered_after_the_policy_ma
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
     let org = OrgId::new("org_local_fail").expect("org");
     worker
-        .register_destination(&org, webhook(url.clone(), false))
+        .register_local_destination(&org, webhook(url.clone(), false))
         .expect("register");
     let job_id = journal_only_job(
         &worker,
@@ -232,7 +231,7 @@ async fn a_local_failure_releases_the_half_open_probe() {
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
     let org = OrgId::new("org_probe_release").expect("org");
     worker
-        .register_destination(&org, webhook("http://127.0.0.1:9/hook".to_owned(), false))
+        .register_local_destination(&org, webhook("http://127.0.0.1:9/hook".to_owned(), false))
         .expect("register");
     let route = webhook("http://127.0.0.1:9/hook".to_owned(), false).route_fingerprint();
     let job_id = journal_only_job(&worker, &org, "probe-a", route.clone());
@@ -375,7 +374,7 @@ async fn a_failed_dead_letter_write_neither_loses_the_item_nor_leaks_its_slot() 
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
     let org = OrgId::new("org_store_failure").expect("org");
     worker
-        .register_destination(&org, spec.clone())
+        .register_local_destination(&org, spec.clone())
         .expect("register");
     worker
         .enqueue_dispatch("hook", "evidence-1", org.as_str(), empty_batch())

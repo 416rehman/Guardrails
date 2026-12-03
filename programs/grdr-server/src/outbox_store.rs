@@ -4,6 +4,7 @@
 use std::fs;
 use std::sync::Mutex;
 
+use grdr_egress::OrgEgressSettings;
 use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
 use grdr_ports::{JobState, OrgId};
@@ -28,6 +29,11 @@ CREATE TABLE IF NOT EXISTS outbox_dlq (
     entry_json TEXT NOT NULL,
     dead_lettered_at_secs INTEGER NOT NULL,
     PRIMARY KEY (organisation_id, item_id)
+);
+
+CREATE TABLE IF NOT EXISTS outbox_org_egress (
+    organisation_id TEXT NOT NULL PRIMARY KEY,
+    settings_json TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS outbox_delivery_stats (
@@ -157,6 +163,44 @@ impl OutboxStore {
             match serde_json::from_str::<OutboxDestinationSpec>(&spec_json) {
                 Ok(spec) => out.push((org_id, spec)),
                 Err(err) => quarantine("destination", &org_raw, &err),
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn save_org_egress(
+        &self,
+        org_id: &OrgId,
+        settings: &OrgEgressSettings,
+    ) -> Result<(), CodedError> {
+        let json = serde_json::to_string(settings).map_err(sql_err)?;
+        self.lock()?
+            .execute(
+                "INSERT INTO outbox_org_egress (organisation_id, settings_json) VALUES (?1, ?2)
+                 ON CONFLICT(organisation_id) DO UPDATE SET settings_json = excluded.settings_json",
+                params![org_id.as_str(), json],
+            )
+            .map_err(sql_err)?;
+        Ok(())
+    }
+
+    pub fn load_org_egress(&self) -> Result<Vec<(OrgId, OrgEgressSettings)>, CodedError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare("SELECT organisation_id, settings_json FROM outbox_org_egress")
+            .map_err(sql_err)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(sql_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (org_raw, settings_json) = row.map_err(sql_err)?;
+            let org_id = resolve_org_id(&org_raw)?;
+            match serde_json::from_str::<OrgEgressSettings>(&settings_json) {
+                Ok(settings) => out.push((org_id, settings)),
+                Err(err) => quarantine("organisation egress settings", &org_raw, &err),
             }
         }
         Ok(out)

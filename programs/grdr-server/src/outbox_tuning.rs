@@ -12,11 +12,8 @@ use grdr_schema::limits::{
     RetryPolicy, ServerIntegrationsLimits, ServerOutboxLimits, load_embedded_limits,
 };
 
-const MAX_BACKOFF_EXPONENT: u32 = 30;
 const SECS_PER_DAY: i64 = 86_400;
 const MS_PER_SECOND_INT: u64 = 1_000;
-const MAX_BACKOFF_SECS: f64 = 86_400.0;
-const MS_PER_SECOND: f64 = 1_000.0;
 
 /// Outbox timing and retry numbers, read once from `contracts/limits.toml`.
 #[derive(Debug, Clone, PartialEq)]
@@ -64,15 +61,18 @@ impl OutboxTuning {
     }
 
     /// Delay before retry number `attempts`, growing by the policy multiplier and spread by its
-    /// jitter. `jitter_unit` is a number in `0.0..=1.0`.
+    /// jitter, never above the policy's `max_backoff_ms`. `jitter_unit` is a number in
+    /// `0.0..=1.0`.
     pub(crate) fn backoff_ms(&self, attempts: u32, jitter_unit: f64) -> u64 {
-        let initial = f64::from(u32::try_from(self.retry.initial_backoff_ms).unwrap_or(u32::MAX));
-        let exponent =
-            i32::try_from(attempts.saturating_sub(1).min(MAX_BACKOFF_EXPONENT)).unwrap_or(i32::MAX);
-        let grown = initial * self.retry.multiplier.powi(exponent);
+        let ceiling = Duration::from_millis(self.retry.max_backoff_ms);
+        let initial = Duration::from_millis(self.retry.initial_backoff_ms).as_secs_f64();
+        let exponent = i32::try_from(attempts.saturating_sub(1)).unwrap_or(i32::MAX);
+        let grown = (initial * self.retry.multiplier.powi(exponent)).min(ceiling.as_secs_f64());
         let spread = 1.0 + self.retry.jitter * (2.0 * jitter_unit.clamp(0.0, 1.0) - 1.0);
-        let secs = (grown * spread / MS_PER_SECOND).clamp(0.0, MAX_BACKOFF_SECS);
-        u64::try_from(Duration::from_secs_f64(secs).as_millis()).unwrap_or(u64::MAX)
+        let delay = Duration::try_from_secs_f64(grown * spread)
+            .unwrap_or(ceiling)
+            .min(ceiling);
+        u64::try_from(delay.as_millis()).unwrap_or(self.retry.max_backoff_ms)
     }
 
     pub(crate) fn dead_letter_retention_secs(&self) -> i64 {

@@ -3,6 +3,7 @@
 
 mod aip;
 mod auth;
+mod auth_principals;
 mod chat;
 mod connect_codec;
 mod connect_error;
@@ -14,9 +15,14 @@ mod exports;
 #[deny(clippy::arithmetic_side_effects)]
 mod federation;
 mod feed;
+mod fleet_reply;
+#[cfg(test)]
+mod fleet_reply_tests;
 mod pollers;
+mod principals;
 mod routes;
 mod rpc;
+mod step_up;
 mod store;
 #[cfg(test)]
 mod surfaces_tests;
@@ -28,6 +34,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
+use grdr_model::{KeyPurpose, SigningKeypairExt as _};
 use grdr_ports::ProfileKind;
 use tokio::net::TcpListener;
 use tracing::{error, info};
@@ -45,10 +52,10 @@ use crate::store::{AppState, StorageBackend};
     about = "Guardrails ADR API server and isolated Operator Plane host"
 )]
 struct Args {
-    #[arg(long, env = "GRDR_SERVER_BIND", default_value = "127.0.0.1:8787")]
+    #[arg(long, env = "GRDR_SERVER_BIND")]
     bind: String,
 
-    #[arg(long, env = "GRDR_OPERATOR_BIND", default_value = "127.0.0.1:8788")]
+    #[arg(long, env = "GRDR_OPERATOR_BIND")]
     operator_bind: String,
 
     #[arg(long, env = "GRDR_DATA_DIR")]
@@ -73,6 +80,10 @@ struct Args {
     #[arg(long, default_value_t = false)]
     memory: bool,
 
+    /// JSON file of configured principals (token digests, planes, scopes, GitOps approval keys).
+    #[arg(long, env = "GRDR_PRINCIPALS_FILE")]
+    principals_file: Option<PathBuf>,
+
     #[arg(long, env = "GRDR_WEB_DIR")]
     web_dir: Option<PathBuf>,
 
@@ -91,9 +102,6 @@ struct Args {
     /// The console's https address, the base of the links in chat and paging alerts.
     #[arg(long, env = "GRDR_CONSOLE_URL")]
     console_url: Option<String>,
-
-    #[arg(long, env = "GRDR_STEP_UP_TOKEN")]
-    step_up_token: Option<String>,
 
     #[arg(long, env = "GRDR_ENROLL_TOKEN")]
     enroll_token: Option<String>,
@@ -210,6 +218,15 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    info!(
+        deployment_id = %state.fleet_replies.deployment_id(),
+        fleet_key_id = %state.signing_key.key_id(),
+        pinned_key = %state
+            .signing_key
+            .public_info_for(&KeyPurpose::fleet_delegable())
+            .pinned_spec(),
+        "Fleet trust anchor: enrol an endpoint with --deployment-id and this --pinned-key"
+    );
     if let Err(err) = crate::federation::FederationState::try_new(state.clone()) {
         error!(code = %err.code, message = %err.message, "Failed initializing federation state");
         return ExitCode::FAILURE;
@@ -227,7 +244,7 @@ async fn main() -> ExitCode {
         error!(code = %err.code, message = %err.message, "Failed starting the event feed");
         return ExitCode::FAILURE;
     }
-    if let Err(err) = state.start_outbox_delivery() {
+    if let Err(err) = state.start_outbox_delivery().await {
         error!(code = %err.code, message = %err.message, "Failed starting outbox delivery worker");
         return ExitCode::FAILURE;
     }
@@ -267,34 +284,29 @@ async fn main() -> ExitCode {
         error!("Console --api-token and Operator --operator-token must be distinct (D-70)");
         return ExitCode::FAILURE;
     }
-    let step_up_token = match args.step_up_token.filter(|t| !t.trim().is_empty()) {
-        Some(tok)
-            if tok.trim() == "verified"
-                || constant_time_eq(tok.trim(), &api_token)
-                || constant_time_eq(tok.trim(), &operator_token) =>
-        {
-            error!("--step-up-token must be an independent non-placeholder secret");
+    let principals = match args
+        .principals_file
+        .as_deref()
+        .map(principals::load_principals)
+    {
+        Some(Ok(loaded)) => loaded,
+        Some(Err(err)) => {
+            error!(error = %err.message, "Failed loading the principals file");
             return ExitCode::FAILURE;
         }
-        Some(tok) => tok,
-        None => match generate_random_bearer_token() {
-            Some(tok) => tok,
-            None => {
-                error!("OS entropy failure generating step-up credential");
-                return ExitCode::FAILURE;
-            }
-        },
+        None => principals::LoadedPrincipals::default(),
     };
 
     let security = ServerSecurityConfig {
         api_token: Some(api_token),
         operator_token: Some(operator_token),
-        step_up_token: Some(step_up_token),
         enroll_token: args.enroll_token.filter(|t| !t.trim().is_empty()),
         cors_origins: args.cors_origins,
         operator_cors_origins: args.operator_cors_origins,
         max_body_bytes: args.max_body_bytes.max(16 * 1024),
         principal_tokens: BTreeMap::new(),
+        principal_token_hashes: principals.by_token_sha256,
+        step_up_public_keys: principals.step_up_public_keys,
     };
 
     let console_router = routes::build_console_router_with_security(

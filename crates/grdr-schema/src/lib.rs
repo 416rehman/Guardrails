@@ -6,14 +6,22 @@ pub mod brand;
 pub mod capture;
 pub mod cedar;
 pub mod codes;
+pub mod json_scan;
 pub mod limits;
+mod limits_checkin;
+mod limits_cli;
+mod limits_egress;
 mod limits_parse;
 mod limits_proxy_mitm;
+mod limits_rest;
 mod limits_sections;
 mod limits_types;
 mod limits_validate;
+mod limits_validate_endpoint;
 mod limits_validate_outbox;
+mod limits_validate_windows;
 pub mod registry;
+pub mod special_actions;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -22,10 +30,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub use brand::{
-    AuditLane, BrandDisplayStrings, BrandIdentity, CommitmentClass, ContentKind, DataClass,
-    FiveWayCommitments, brand_identity, is_valid_brand_domain, is_valid_brand_identity,
-    is_valid_brand_namespace, load_embedded_brand_display, parse_brand_display_toml,
-    parse_brand_identity_toml, schema_base_uri,
+    AuditLane, BrandDisplayStrings, BrandIdentity, BrandWindowsIdentity, CommitmentClass,
+    ContentKind, DataClass, FiveWayCommitments, brand_identity, is_valid_brand_domain,
+    is_valid_brand_identity, is_valid_brand_namespace, load_embedded_brand_display,
+    load_embedded_brand_windows, parse_brand_display_toml, parse_brand_identity_toml,
+    parse_brand_windows_toml, schema_base_uri,
 };
 
 pub const DRAFT_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";

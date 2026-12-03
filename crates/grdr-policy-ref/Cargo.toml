@@ -17,6 +17,7 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+grdr-model = { workspace = true, features = ["testkit"] }
 grdr-core = { workspace = true }
 
 [lints]

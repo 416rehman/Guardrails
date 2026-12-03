@@ -9,10 +9,10 @@ use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
 use grdr_model::eval::add_seconds;
 use grdr_model::{
     ActionAttempt, ApprovalRequest, ApprovalState, AuditEntry, BatchEventsInput,
-    BatchEventsResponse, CodedError, DecideInput, DecisionReceipt, Device, DeviceCheckinRequest,
-    DeviceCheckinResponse, Incident, SessionDetailResponse, SessionSummary, SignatureStatus,
-    SigningKeypairExt as _, TrustedKeyInfo, Verdict, slugify_id, summarize_session_turns,
-    summarize_sessions, verify_receipt,
+    BatchEventsResponse, CheckinRefusal, CodedError, DecideInput, DecisionReceipt, Device,
+    DeviceCheckinRequest, DeviceCheckinResponse, Grant, Incident, KeyPurpose,
+    SessionDetailResponse, SessionSummary, SignatureStatus, SigningKeypairExt as _, TrustedKeyInfo,
+    Verdict, slugify_id, summarize_session_turns, summarize_sessions, verify_receipt,
 };
 
 use super::AppState;
@@ -21,6 +21,23 @@ use super::retention::{
     trim_retained,
 };
 use super::users;
+
+const GRANT_ANY_DEVICE: &str = "*";
+const ERROR_CODE_PREFIX: &str = "GRDR-";
+const ERROR_CODE_MAX_LEN: usize = 32;
+
+/// A device receives only the grants that name it or every device.
+fn grant_applies_to(grant: &Grant, device_id: &str) -> bool {
+    grant.device_id == GRANT_ANY_DEVICE || grant.device_id == device_id
+}
+
+fn is_error_code(code: &str) -> bool {
+    code.starts_with(ERROR_CODE_PREFIX)
+        && code.len() <= ERROR_CODE_MAX_LEN
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
+}
 
 impl AppState {
     pub async fn checkin_device(
@@ -35,7 +52,21 @@ impl AppState {
             ));
         }
 
+        if let Some(refusal) = &req.last_refusal
+            && !is_error_code(&refusal.code)
+        {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "Check-in refusal code is not a GRDR error code.",
+                "Report the GRDR-<AREA>-<NNNN> code of the refusal.",
+            ));
+        }
+
         let now = Timestamp::now();
+        let last_refusal = req.last_refusal.map(|refusal| CheckinRefusal {
+            refused_at: refusal.refused_at.min(now),
+            ..refusal
+        });
         let device_id = req
             .device_id
             .filter(|id| !id.trim().is_empty())
@@ -56,11 +87,40 @@ impl AppState {
             user_id: req.user_id,
             user_display: req.user_display,
             last_seen: now,
-            public_key: req.device_public_key,
+            public_key: req
+                .device_public_key
+                .map(|key| TrustedKeyInfo::device_key(key.key_id, key.public_key_b64)),
+            last_refusal,
         };
 
         let (packs, grants, kill_switch) = {
             let mut guard = self.inner.write().await;
+            let code_before = guard
+                .devices
+                .iter()
+                .find(|d| d.id == device_id)
+                .and_then(|d| d.last_refusal.as_ref().map(|r| r.code.clone()));
+            let code_now = device.last_refusal.as_ref().map(|r| r.code.as_str());
+            if code_now.is_some() && code_now != code_before.as_deref() {
+                guard.audit.insert(
+                    0,
+                    AuditEntry {
+                        id: format!("aud_{}", Uuid::now_v7().simple()),
+                        timestamp: now,
+                        kind: "device.checkin_refused".into(),
+                        actor: device.hostname.clone(),
+                        summary: format!(
+                            "Endpoint {} refused a check-in reply ({})",
+                            device.hostname,
+                            device
+                                .last_refusal
+                                .as_ref()
+                                .map_or("unknown", |r| r.code.as_str())
+                        ),
+                        target: device.id.clone(),
+                    },
+                );
+            }
             if let Some(existing) = guard.devices.iter_mut().find(|d| d.id == device_id) {
                 *existing = device.clone();
             } else {
@@ -81,13 +141,14 @@ impl AppState {
                     },
                 );
             }
+            trim_retained(&mut guard);
             self.persist_store(&guard)?;
             (
                 guard.packs.clone(),
                 guard
                     .grants
                     .iter()
-                    .filter(|g| g.is_active(now))
+                    .filter(|g| g.is_active(now) && grant_applies_to(g, &device_id))
                     .cloned()
                     .collect(),
                 guard.kill_switch.clone(),
@@ -372,6 +433,9 @@ impl AppState {
     }
 
     pub fn trusted_keys(&self) -> Vec<TrustedKeyInfo> {
-        vec![self.signing_key.public_info()]
+        vec![
+            self.signing_key
+                .public_info_for(&KeyPurpose::fleet_delegable()),
+        ]
     }
 }

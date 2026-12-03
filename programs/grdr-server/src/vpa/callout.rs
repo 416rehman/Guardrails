@@ -21,6 +21,7 @@ pub(super) async fn tighten(
         max_timeout_ms: limits.callout_max_timeout_ms,
         max_response_bytes: limits.callout_max_response_bytes,
     };
+    let egress = ctx.worker.egress_policy_for_org(&ctx.org, Vec::new())?;
     let mut verdict = local;
     for callout in &ctx.instance.spec.callouts {
         let credential = match &callout.credential {
@@ -37,6 +38,7 @@ pub(super) async fn tighten(
             &json!({ "input": content }),
             verdict,
             callout.content_grant,
+            &egress,
             bounds,
         )
         .await

@@ -9,6 +9,7 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::get;
+use grdr_egress::OrgEgressSettings;
 use grdr_integrations::manifest::SecretRef;
 use jiff::Timestamp;
 use tokio::net::TcpListener;
@@ -77,14 +78,30 @@ fn source(kind: PollerKind, endpoint_url: String) -> PollerSourceSpec {
             store: "keystore".to_owned(),
         }),
         cursor_param: "after_id".to_owned(),
-        allow_private_ranges: true,
         host_constraints: Vec::new(),
         interval_secs: 60,
         paused: false,
     }
 }
 
-fn provision_key(state: &AppState) {
+async fn allow_loopback(state: &AppState) {
+    state
+        .apply_egress_declaration(
+            vec![(
+                CONSOLE_TENANT_ID,
+                OrgEgressSettings {
+                    allowed_internal_ranges: vec!["127.0.0.0/8".to_owned()],
+                    ..OrgEgressSettings::default()
+                },
+            )],
+            "test",
+        )
+        .await
+        .expect("egress");
+}
+
+async fn provision_key(state: &AppState) {
+    allow_loopback(state).await;
     let worker = OutboxWorker::for_app_state(state).expect("worker");
     let org = resolve_org_id(CONSOLE_TENANT_ID).expect("org");
     worker
@@ -104,7 +121,7 @@ async fn compliance_source_records_activity_and_resumes_after_a_restart() {
         .with_state(seen.clone());
     let addr = serve(app).await;
     let state = AppState::init(StorageBackend::Memory, false).expect("state");
-    provision_key(&state);
+    provision_key(&state).await;
     let spec = source(
         PollerKind::AnthropicCompliance,
         format!("http://{addr}/v1/compliance/activities"),
@@ -183,7 +200,7 @@ async fn repeated_failures_open_the_circuit_until_the_cooldown_ends() {
     );
     let addr = serve(app).await;
     let state = AppState::init(StorageBackend::Memory, false).expect("state");
-    provision_key(&state);
+    provision_key(&state).await;
     let spec = source(
         PollerKind::AnthropicCompliance,
         format!("http://{addr}/v1/compliance/activities"),
@@ -229,6 +246,7 @@ async fn registry_source_audits_only_new_server_versions() {
     );
     let addr = serve(app).await;
     let state = AppState::init(StorageBackend::Memory, false).expect("state");
+    allow_loopback(&state).await;
     let spec = source(PollerKind::McpRegistry, format!("http://{addr}"));
     let mut poller = Poller::new(&state, vec![spec]).expect("poller");
     let now = Timestamp::now();
@@ -306,7 +324,7 @@ async fn polled_activity_never_uses_grants_or_joins_endpoint_sessions_and_raises
     );
     let addr = serve(app).await;
     let state = AppState::init(StorageBackend::Memory, false).expect("state");
-    provision_key(&state);
+    provision_key(&state).await;
     state.inner.write().await.grants.push(once_grant());
     let spec = source(
         PollerKind::AnthropicCompliance,
@@ -348,7 +366,7 @@ async fn a_crash_between_recording_and_saving_the_cursor_adds_nothing_twice() {
         .with_state(seen.clone());
     let addr = serve(app).await;
     let state = AppState::init(StorageBackend::Memory, false).expect("state");
-    provision_key(&state);
+    provision_key(&state).await;
     let spec = source(
         PollerKind::AnthropicCompliance,
         format!("http://{addr}/v1/compliance/activities"),

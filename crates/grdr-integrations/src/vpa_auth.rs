@@ -10,7 +10,9 @@ use grdr_crypto::{
     constant_time_eq, domain_hmac_sha256, encode_lower_hex, hmac_sha256, verify_ed25519_raw,
 };
 use grdr_model::{OnFailure, TrustedKeyInfo};
+use grdr_schema::json_scan::{JsonBounds, parse_json_bytes};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use zeroize::Zeroize;
 
 use crate::IntegrationError;
@@ -20,6 +22,12 @@ pub(crate) const REPLAY_TOLERANCE_SECS: i64 = 300;
 const MAX_REPLAY_ENTRIES: usize = 10_000;
 const CLOCK_SKEW_TOLERANCE_SECS: i64 = 60;
 const MIN_KEY_BYTES: usize = 16;
+const MAX_JWT_HEADER_B64_BYTES: usize = 8_192;
+const JWT_HEADER_JSON_BOUNDS: JsonBounds = JsonBounds {
+    max_bytes: 4_096,
+    max_depth: 4,
+    max_items: 32,
+};
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopilotEnvPolicy {
@@ -41,11 +49,9 @@ pub struct VpaReplayAndEnvTracker {
     seen_replay_tokens: Mutex<BTreeMap<String, i64>>,
 }
 
-#[derive(Deserialize)]
-struct JwtHeader {
-    alg: String,
-    #[serde(default)]
-    kid: Option<String>,
+pub(crate) struct JwtHeader {
+    pub(crate) alg: Option<String>,
+    pub(crate) kid: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -231,18 +237,59 @@ pub(crate) fn verify_standard_webhooks_hmac(
     ))
 }
 
+pub(crate) fn strip_bearer(raw_token: &str) -> &str {
+    let token = raw_token.trim();
+    token
+        .get(..7)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("bearer "))
+        .and_then(|_| token.get(7..))
+        .unwrap_or(token)
+        .trim()
+}
+
+pub(crate) fn parse_jwt_header(header_b64: &str) -> Result<JwtHeader, IntegrationError> {
+    if header_b64.is_empty() || header_b64.len() > MAX_JWT_HEADER_B64_BYTES {
+        return Err(IntegrationError::EgressDenied(
+            "JWT header segment empty or exceeds size cap".to_owned(),
+        ));
+    }
+    let header_bytes = B64_URL
+        .decode(header_b64)
+        .map_err(|_| IntegrationError::EgressDenied("invalid JWT header base64url".to_owned()))?;
+    let Value::Object(obj) = parse_json_bytes(&header_bytes, JWT_HEADER_JSON_BOUNDS)
+        .map_err(|_| IntegrationError::EgressDenied("invalid JWT header JSON".to_owned()))?
+    else {
+        return Err(IntegrationError::EgressDenied(
+            "JWT header JSON must be an object".to_owned(),
+        ));
+    };
+    let alg = match obj.get("alg") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        _ => {
+            return Err(IntegrationError::EgressDenied(
+                "invalid JWT header `alg` field".to_owned(),
+            ));
+        }
+    };
+    let kid = match obj.get("kid") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        _ => {
+            return Err(IntegrationError::EgressDenied(
+                "invalid JWT header `kid` field".to_owned(),
+            ));
+        }
+    };
+    Ok(JwtHeader { alg, kid })
+}
+
 pub(crate) fn verify_copilot_bearer_jwt(
     raw_token: &str,
     policy: &CopilotEnvPolicy,
     now_secs: i64,
 ) -> Result<(), IntegrationError> {
-    let token = raw_token.trim();
-    let token = token
-        .get(..7)
-        .filter(|prefix| prefix.eq_ignore_ascii_case("bearer "))
-        .and_then(|_| token.get(7..))
-        .unwrap_or(token)
-        .trim();
+    let token = strip_bearer(raw_token);
     if token.is_empty() || token.bytes().any(|b| b.is_ascii_control() || b == b' ') {
         return Err(IntegrationError::EgressDenied(
             "Copilot bearer JWT is missing or malformed".to_owned(),
@@ -261,12 +308,13 @@ pub(crate) fn verify_copilot_bearer_jwt(
             "Copilot bearer JWT contains empty segment".to_owned(),
         ));
     }
-    let header_bytes = B64_URL
-        .decode(header_b64)
-        .map_err(|_| IntegrationError::EgressDenied("invalid JWT header base64url".to_owned()))?;
-    let header: JwtHeader = serde_json::from_slice(&header_bytes)
-        .map_err(|_| IntegrationError::EgressDenied("invalid JWT header JSON".to_owned()))?;
-    if header.alg.eq_ignore_ascii_case("none") {
+    let header = parse_jwt_header(header_b64)?;
+    let alg = header
+        .alg
+        .as_deref()
+        .filter(|a| !a.is_empty())
+        .ok_or_else(|| IntegrationError::EgressDenied("JWT header missing `alg`".to_owned()))?;
+    if alg.eq_ignore_ascii_case("none") {
         return Err(IntegrationError::EgressDenied(
             "unsigned JWT algorithm `none` rejected".to_owned(),
         ));
@@ -282,7 +330,7 @@ pub(crate) fn verify_copilot_bearer_jwt(
     })?;
     let signing_input = format!("{header_b64}.{claims_b64}");
 
-    match header.alg.as_str() {
+    match alg {
         "EdDSA" => {
             let pk_vec = policy.trusted_jwt_ed25519_keys.get(kid).ok_or_else(|| {
                 IntegrationError::EgressDenied(format!("untrusted EdDSA JWT key `{kid}`"))

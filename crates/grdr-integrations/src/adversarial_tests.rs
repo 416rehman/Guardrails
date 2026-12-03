@@ -10,6 +10,7 @@ use axum::routing::post;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64_URL;
 use grdr_crypto::{SigningKeypair, hmac_sha256, sha256_hex};
+use grdr_egress::HttpRequest;
 use grdr_model::{
     ActionClass, ApprovalGrade, FindingClass, Mode, OnFailure, PolicyPack, PolicyRule, RuleMatch,
     SigningKeypairExt,
@@ -19,6 +20,7 @@ use jiff::Timestamp;
 use serde_json::json;
 use tokio::net::TcpListener;
 
+use crate::test_support::{loopback_policy, strict_policy};
 use crate::*;
 
 fn make_leb_u32(mut v: usize) -> Vec<u8> {
@@ -67,14 +69,14 @@ fn ssrf_ipv6_transition_and_imds_targets_are_rejected() {
     ];
     for url in blocked_urls {
         assert!(
-            validate_egress_url(url, &[], false).is_err(),
+            grdr_egress::validate_url(url, &strict_policy()).is_err(),
             "expected SSRF guard to deny {url}"
         );
     }
     let ip_v4: std::net::SocketAddr = "100.100.100.200:443".parse().expect("ip");
-    assert!(validate_ip_addrs(&[ip_v4], false).is_err());
+    assert!(grdr_egress::check_resolved(&[ip_v4], &strict_policy()).is_err());
     let ip_v6_nat64: std::net::SocketAddr = "[64:ff9b::169.254.169.254]:443".parse().expect("v6");
-    assert!(validate_ip_addrs(&[ip_v6_nat64], false).is_err());
+    assert!(grdr_egress::check_resolved(&[ip_v6_nat64], &strict_policy()).is_err());
 }
 
 #[tokio::test]
@@ -125,7 +127,6 @@ async fn mailer_rejects_plaintext_auth_crlf_and_html_injection() {
             host: "127.0.0.1".to_owned(),
             port: 2525,
             ehlo_domain: "grdr.local".to_owned(),
-            allow_private_ranges: false,
             tls: SmtpTlsMode::None {
                 allow_plaintext: true,
             },
@@ -141,6 +142,7 @@ async fn mailer_rejects_plaintext_auth_crlf_and_html_injection() {
         secrets: BTreeMap::from([("smtp_pass".to_owned(), "p".to_owned())]),
         ledger: Arc::new(AddressSuppressionLedger::default()),
         custom_tls_config: None,
+        egress: strict_policy(),
     };
     let msg = MailMessage {
         message_id: "m1".to_owned(),
@@ -158,7 +160,6 @@ async fn mailer_rejects_plaintext_auth_crlf_and_html_injection() {
             host: "127.0.0.1".to_owned(),
             port: 2525,
             ehlo_domain: "grdr.local".to_owned(),
-            allow_private_ranges: false,
             tls: SmtpTlsMode::None {
                 allow_plaintext: true,
             },
@@ -168,6 +169,7 @@ async fn mailer_rejects_plaintext_auth_crlf_and_html_injection() {
         secrets: BTreeMap::new(),
         ledger: Arc::new(AddressSuppressionLedger::default()),
         custom_tls_config: None,
+        egress: strict_policy(),
     };
     assert!(ssrf_mailer.send_mail(&msg).await.is_err());
     assert!(ssrf_mailer.send_mail(&bad_from).await.is_err());
@@ -325,12 +327,9 @@ async fn wasm_adversarial_import_lifecycle_and_host_intersection_work() {
     });
 
     // Disjoint host constraints between transport_policy and manifest fail closed.
-    let disjoint_policy = HttpTransportPolicy {
-        allow_private_ranges: true,
-        host_constraints: vec!["other.example.com".to_owned()],
-        ..HttpTransportPolicy::default()
-    };
-    let req = HttpRequestSpec {
+    let disjoint_policy =
+        loopback_policy().with_host_constraints(vec!["other.example.com".to_owned()]);
+    let req = HttpRequest {
         method: "POST".to_owned(),
         url: format!("http://{addr}/hook"),
         content_type: "application/json".to_owned(),
@@ -624,17 +623,14 @@ async fn wasm_component_section10_nested_and_empty_allowed_hosts_enforced() {
         BTreeMap::new(),
         SigningKeypair::generate().expect("kp"),
     );
-    let req = HttpRequestSpec {
+    let req = HttpRequest {
         method: "POST".to_owned(),
         url: "https://hooks.slack.com/services/T1".to_owned(),
         content_type: "application/json".to_owned(),
         headers: BTreeMap::new(),
         body: b"{}".to_vec(),
     };
-    let permissive = HttpTransportPolicy {
-        allow_private_ranges: true,
-        ..HttpTransportPolicy::default()
-    };
+    let permissive = loopback_policy();
     assert!(rt_empty.host_send(&req, None, &permissive).await.is_err());
 
     // Clearing non-empty allowed_hosts to empty is treated as manifest widening -> PausedWideningGrant.
@@ -651,4 +647,70 @@ async fn wasm_component_section10_nested_and_empty_allowed_hosts_enforced() {
         rt_narrow.upgrade_manifest(cleared),
         ComponentLifecycle::PausedWideningGrant
     );
+}
+
+#[test]
+fn chat_callback_json_enforces_bounds_and_rejects_duplicate_keys_and_excess_depth() {
+    let limits = grdr_schema::limits::load_embedded_limits().expect("embedded limits");
+    let max_bytes = limits.server.rest.max_body_bytes;
+    let too_deep = limits.server.rest.json_max_depth.saturating_add(4);
+
+    assert!(chat_callback_json(br#"{"alert_id":"al-1"}"#).is_some());
+    assert!(chat_callback_json(b"payload=%7B%22alert_id%22%3A%22al-1%22%7D").is_some());
+
+    assert!(chat_callback_json(br#"{"alert_id":"a","alert_id":"b"}"#).is_none());
+    let dup_form = format!(
+        "payload={}",
+        url::form_urlencoded::byte_serialize(br#"{"alert_id":"a","alert_id":"b"}"#)
+            .collect::<String>()
+    );
+    assert!(chat_callback_json(dup_form.as_bytes()).is_none());
+
+    let deep = format!(
+        r#"{{"a":{}{}}}"#,
+        "[".repeat(too_deep),
+        "]".repeat(too_deep)
+    );
+    assert!(chat_callback_json(deep.as_bytes()).is_none());
+    let deep_form = format!(
+        "payload={}",
+        url::form_urlencoded::byte_serialize(deep.as_bytes()).collect::<String>()
+    );
+    assert!(chat_callback_json(deep_form.as_bytes()).is_none());
+
+    let mut oversized_json = Vec::with_capacity(max_bytes.saturating_add(64));
+    oversized_json.extend_from_slice(br#"{"pad":""#);
+    oversized_json.resize(max_bytes.saturating_add(16), b'x');
+    oversized_json.extend_from_slice(br#""}"#);
+    assert!(chat_callback_json(&oversized_json).is_none());
+
+    let mut oversized_form = Vec::with_capacity(max_bytes.saturating_add(64));
+    oversized_form.extend_from_slice(b"extra=");
+    oversized_form.resize(max_bytes.saturating_add(16), b'a');
+    oversized_form.extend_from_slice(b"&payload=%7B%22alert_id%22%3A%22al-1%22%7D");
+    assert!(chat_callback_json(&oversized_form).is_none());
+}
+
+#[test]
+fn jwt_key_id_trims_bearer_whitespace_and_enforces_header_bounds() {
+    let valid_hdr = B64_URL.encode(br#"{"alg":"RS256","kid":"kid-1"}"#);
+    assert_eq!(
+        jwt_key_id(&format!("Bearer   {valid_hdr}.e30.sig")),
+        Some("kid-1".to_owned())
+    );
+    assert_eq!(
+        jwt_key_id(&format!("  bearer  {valid_hdr}.e30.sig  ")),
+        Some("kid-1".to_owned())
+    );
+
+    let dup_hdr = B64_URL.encode(br#"{"alg":"RS256","kid":"k1","kid":"k2"}"#);
+    assert_eq!(jwt_key_id(&format!("Bearer {dup_hdr}.e30.sig")), None);
+
+    let deep_hdr = B64_URL.encode(br#"{"alg":"RS256","kid":"k1","x":[[[[[1]]]]]}"#);
+    assert_eq!(jwt_key_id(&format!("Bearer {deep_hdr}.e30.sig")), None);
+
+    let huge_pad = "a".repeat(7_000);
+    let huge_hdr = B64_URL.encode(format!(r#"{{"alg":"RS256","kid":"k1","p":"{huge_pad}"}}"#));
+    assert!(huge_hdr.len() > 8_192);
+    assert_eq!(jwt_key_id(&format!("Bearer {huge_hdr}.e30.sig")), None);
 }

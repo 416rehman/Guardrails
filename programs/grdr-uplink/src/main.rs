@@ -6,7 +6,6 @@
 
 //! Unprivileged Guardrails fleet uplink binary (`grdr-uplink`).
 
-use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -224,20 +223,8 @@ fn run_cli(cli: Cli) -> Result<(), String> {
             };
             let pinned_anchor = match deployment_id {
                 Some(dep_id) => {
-                    let mut keys = BTreeMap::new();
-                    for item in pinned_keys {
-                        let (kid, pk) = item
-                            .split_once('=')
-                            .or_else(|| item.split_once(':'))
-                            .ok_or_else(|| {
-                                "invalid --pinned-key format (expected id=b64)".to_string()
-                            })?;
-                        keys.insert(kid.to_string(), pk.to_string());
-                    }
-                    let anchor = FleetTrustAnchor {
-                        deployment_id: dep_id,
-                        fleet_public_keys: keys,
-                    };
+                    let anchor = FleetTrustAnchor::from_pinned_specs(dep_id, &pinned_keys)
+                        .map_err(|e| e.to_string())?;
                     anchor.validate().map_err(|e| e.to_string())?;
                     Some(anchor)
                 }

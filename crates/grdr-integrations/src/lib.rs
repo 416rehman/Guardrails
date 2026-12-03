@@ -4,7 +4,6 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 pub mod compile_targets;
-pub mod egress;
 pub mod enrichment;
 #[cfg(test)]
 pub mod extender_sdk;
@@ -20,7 +19,6 @@ pub mod outbox;
 pub(crate) mod plugin_creds;
 pub mod pollers;
 pub mod saas;
-pub mod transport;
 pub mod vpa;
 pub(crate) mod vpa_auth;
 pub mod vpa_callout;
@@ -38,10 +36,11 @@ mod outbox_probe_tests;
 #[cfg(test)]
 mod sdk_tests;
 #[cfg(test)]
+mod test_support;
+#[cfg(test)]
 mod tests;
 
 pub use compile_targets::{CompileTargetKind, CompileTargetOutput, compile_down_to_target};
-pub use egress::{is_valid_dns_suffix, validate_egress_url};
 pub use enrichment::{AssetThreatContext, EnrichedFinding, enrich_finding_context};
 #[cfg(test)]
 pub use extender_sdk::{
@@ -71,16 +70,16 @@ pub use manifest::{
     SecretRef, StabilityClass, SupportTier, VendorApiCompat, validate_manifest,
 };
 pub use notifications::{
-    ChatButtonPolicy, NotificationAlert, NotificationChannelKind, PagingDecision, QuietHoursPolicy,
-    SoarGeneratedArtifacts, SyncOrigin, TicketLinkRecord, TicketVendor, apply_ticket_sync,
-    build_alertmanager_payload, build_pagerduty_event_payload, build_slack_or_mattermost_payload,
-    build_teams_card_payload, chat_callback_json, dispatch_notification, escape_inert_slack_text,
-    escape_inert_teams_text, evaluate_paging_route, generate_soar_artifacts,
-    verify_chat_callback_action, verify_chat_callback_signature,
+    ChatButtonPolicy, NotificationAlert, NotificationChannelKind, NotificationRoute,
+    PagingDecision, QuietHoursPolicy, SoarGeneratedArtifacts, SyncOrigin, TicketLinkRecord,
+    TicketVendor, apply_ticket_sync, build_alertmanager_payload, build_pagerduty_event_payload,
+    build_slack_or_mattermost_payload, build_teams_card_payload, chat_callback_json,
+    dispatch_notification, escape_inert_slack_text, escape_inert_teams_text, evaluate_paging_route,
+    generate_soar_artifacts, verify_chat_callback_action, verify_chat_callback_signature,
 };
 pub use outbox::{
-    CircuitBreakerConfig, CircuitState, DeliveryOutcome, ExportCursor, ExportEnvelope,
-    ExportStream, OutboxItem, OutboxItemState, OutboxLimits, OutboxQueue,
+    CircuitBreakerConfig, CircuitState, ExportCursor, ExportEnvelope, ExportStream, OutboxItem,
+    OutboxItemState, OutboxLimits, OutboxQueue,
 };
 pub use pollers::{
     CompliancePage, CompliancePollRequest, McpRegistryEntry, McpRegistryPage, TimeWindowSlice,
@@ -94,16 +93,11 @@ pub use saas::{
     parse_anthropic_compliance_page, parse_anthropic_compliance_page_with_limits,
     parse_openai_compliance_page, parse_openai_compliance_page_with_limits, sanitize_inert_text,
 };
-pub use transport::{
-    DEFAULT_HTTP_TIMEOUT_MS, HttpRequestSpec, HttpResponseData, HttpTransportPolicy,
-    MAX_HTTP_RESPONSE_BYTES, PinnedHttpTarget, build_pinned_client, execute_pinned_http,
-    resolve_pinned_url, validate_ip_addrs,
-};
 pub use vpa::{
     AnthropicHookRequest, CalloutDecision, CopilotEnvPolicy, CopilotStudioRequest,
     VerdictProviderAdapter, VpaEvalResult, VpaReplayAndEnvTracker, apply_restrict_only_callout,
     evaluate_stateless_only, handle_anthropic_inference_hook, handle_copilot_studio_webhook,
-    verify_copilot_bearer,
+    verify_anthropic_hook_signature, verify_copilot_bearer,
 };
 pub use vpa_callout::{
     CalloutBounds, CalloutOutcome, CalloutProvider, call_restrict_only_provider,
@@ -142,4 +136,18 @@ pub enum IntegrationError {
     OutboxState(String),
     #[error("GRDR-INT-0010: transient transport failure: {0}")]
     Transient(String),
+}
+
+impl From<grdr_egress::EgressError> for IntegrationError {
+    fn from(err: grdr_egress::EgressError) -> Self {
+        use grdr_egress::EgressError;
+        match err {
+            EgressError::Transient(_) => Self::Transient(err.to_string()),
+            EgressError::Denied(_) => Self::EgressDenied(err.to_string()),
+            EgressError::ResponseRejected(_) => Self::MalformedPayload(err.to_string()),
+            EgressError::InvalidRequest(_) | EgressError::Settings(_) => {
+                Self::InvalidManifest(err.to_string())
+            }
+        }
+    }
 }

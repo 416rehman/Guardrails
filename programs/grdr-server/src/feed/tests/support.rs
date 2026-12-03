@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::routing::post;
+use grdr_egress::OrgEgressSettings;
 use grdr_integrations::notifications::{NotificationChannelKind, QuietHoursPolicy};
 use grdr_integrations::outbox::{ExportStream, OutboxLimits};
 use grdr_model::{
@@ -60,7 +61,6 @@ pub(super) fn destination(
     OutboxDestinationSpec {
         destination_id: id.to_owned(),
         endpoint_url: format!("http://{addr}/hook"),
-        allow_private_ranges: true,
         host_constraints: Vec::new(),
         sink_kind,
         paused: false,
@@ -194,6 +194,19 @@ pub(super) fn slack_destination(
 
 pub(super) async fn started_state() -> (AppState, Arc<OutboxWorker>, OrgId) {
     let state = AppState::init(StorageBackend::Memory, false).expect("state");
+    state
+        .apply_egress_declaration(
+            vec![(
+                CONSOLE_TENANT_ID,
+                OrgEgressSettings {
+                    allowed_internal_ranges: vec!["127.0.0.0/8".to_owned()],
+                    ..OrgEgressSettings::default()
+                },
+            )],
+            "test",
+        )
+        .await
+        .expect("egress");
     state
         .feed
         .set_console_base_url(CONSOLE_URL)

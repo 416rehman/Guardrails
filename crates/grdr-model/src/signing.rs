@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ActionClass, ApprovalGrade, CompiledFloorRule, CompiledFloorTable, ControlPoint,
-    DecisionReceipt, Grant, GrantScope, Mode, PolicyPack, RuleMatch, SignatureStatus,
+    DecisionReceipt, Grant, GrantScope, KeyPurpose, Mode, PolicyPack, RuleMatch, SignatureStatus,
     TrustedKeyInfo, Verdict,
 };
 
@@ -100,7 +100,10 @@ struct CanonicalFloorTable<'a> {
 }
 
 pub trait SigningKeypairExt {
+    /// The key for every purpose but `KernelObject`; for test fixtures.
+    #[cfg(any(test, feature = "testkit"))]
     fn public_info(&self) -> TrustedKeyInfo;
+    fn public_info_for(&self, purposes: &[KeyPurpose]) -> TrustedKeyInfo;
     fn sign_pack(&self, pack: &mut PolicyPack) -> Result<(), CryptoError>;
     fn sign_grant(&self, grant: &mut Grant) -> Result<(), CryptoError>;
     fn sign_receipt(&self, receipt: &mut DecisionReceipt) -> Result<(), CryptoError>;
@@ -113,11 +116,13 @@ pub trait SigningKeypairExt {
 }
 
 impl SigningKeypairExt for SigningKeypair {
+    #[cfg(any(test, feature = "testkit"))]
     fn public_info(&self) -> TrustedKeyInfo {
-        TrustedKeyInfo {
-            key_id: self.key_id().to_owned(),
-            public_key_b64: self.public_key_b64(),
-        }
+        self.public_info_for(&KeyPurpose::general())
+    }
+
+    fn public_info_for(&self, purposes: &[KeyPurpose]) -> TrustedKeyInfo {
+        TrustedKeyInfo::new(self.key_id(), self.public_key_b64(), purposes)
     }
 
     fn sign_pack(&self, pack: &mut PolicyPack) -> Result<(), CryptoError> {
@@ -164,6 +169,7 @@ pub fn verify_pack(pack: &PolicyPack, keys: &[TrustedKeyInfo]) -> SignatureStatu
         pack.key_id.as_deref(),
         pack.signature.as_deref(),
         keys,
+        KeyPurpose::PolicyBundle,
         DOMAIN_PACK,
         || canonical_pack_bytes(pack),
     )
@@ -175,6 +181,7 @@ pub fn verify_grant(grant: &Grant, keys: &[TrustedKeyInfo]) -> SignatureStatus {
         grant.key_id.as_deref(),
         grant.signature.as_deref(),
         keys,
+        KeyPurpose::Grant,
         DOMAIN_GRANT,
         || canonical_grant_bytes(grant),
     )
@@ -195,6 +202,7 @@ pub fn verify_receipt_with_context(
         receipt.key_id.as_deref(),
         receipt.signature.as_deref(),
         keys,
+        KeyPurpose::Receipt,
         DOMAIN_RECEIPT,
         || canonical_receipt_payload(receipt, ctx),
     )
@@ -206,6 +214,7 @@ pub fn verify_floor_table(table: &CompiledFloorTable, keys: &[TrustedKeyInfo]) -
         table.key_id.as_deref(),
         table.signature.as_deref(),
         keys,
+        KeyPurpose::PolicyBundle,
         DOMAIN_FLOOR,
         || canonical_floor_bytes(table),
     )
@@ -215,6 +224,7 @@ fn verify_with_metadata<F>(
     key_id: Option<&str>,
     signature: Option<&str>,
     keys: &[TrustedKeyInfo],
+    purpose: KeyPurpose,
     domain: &str,
     build_payload: F,
 ) -> SignatureStatus
@@ -224,7 +234,7 @@ where
     let (Some(kid), Some(sig)) = (key_id, signature) else {
         return SignatureStatus::Unsigned;
     };
-    let Some(trusted) = keys.iter().find(|k| k.key_id == kid) else {
+    let Some(trusted) = keys.iter().find(|k| k.key_id == kid && k.allows(purpose)) else {
         return SignatureStatus::Invalid;
     };
     let Ok(payload) = build_payload() else {
@@ -362,6 +372,66 @@ mod tests {
         // Mutating rule mode must invalidate the signature.
         pack.rules[0].mode = Mode::Off;
         assert_eq!(verify_pack(&pack, &keys), SignatureStatus::Invalid);
+    }
+
+    fn sample_grant() -> Grant {
+        Grant {
+            grant_id: "g-1".into(),
+            rule_id: "r-1".into(),
+            session_id: "s-1".into(),
+            device_id: "dev-1".into(),
+            action_class: ActionClass::Exec,
+            target_pattern: "git status".into(),
+            scope: GrantScope::Once,
+            grade: ApprovalGrade::G1,
+            granted_at: Timestamp::from_second(1_700_000_000).unwrap(),
+            expires_at: None,
+            remaining_uses: Some(1),
+            note: String::new(),
+            key_id: None,
+            signature: None,
+        }
+    }
+
+    #[test]
+    fn a_key_is_trusted_only_for_the_purposes_it_was_given() {
+        let kp = SigningKeypair::generate().unwrap();
+        let mut pack = essentials_pack();
+        kp.sign_pack(&mut pack).unwrap();
+        let mut grant = sample_grant();
+        kp.sign_grant(&mut grant).unwrap();
+        let mut floor = CompiledFloorTable {
+            version: 1,
+            compiled_at: Timestamp::from_second(1_700_000_000).unwrap(),
+            rules: Vec::new(),
+            key_id: None,
+            signature: None,
+        };
+        kp.sign_floor_table(&mut floor).unwrap();
+
+        let kernel_only = [kp.public_info_for(&[KeyPurpose::KernelObject])];
+        assert_eq!(verify_pack(&pack, &kernel_only), SignatureStatus::Invalid);
+        assert_eq!(verify_grant(&grant, &kernel_only), SignatureStatus::Invalid);
+        assert_eq!(
+            verify_floor_table(&floor, &kernel_only),
+            SignatureStatus::Invalid
+        );
+
+        let grant_only = [kp.public_info_for(&[KeyPurpose::Grant])];
+        assert_eq!(verify_grant(&grant, &grant_only), SignatureStatus::Verified);
+        assert_eq!(verify_pack(&pack, &grant_only), SignatureStatus::Invalid);
+
+        let none = [kp.public_info_for(&[])];
+        assert_eq!(verify_pack(&pack, &none), SignatureStatus::Invalid);
+        assert_eq!(verify_grant(&grant, &none), SignatureStatus::Invalid);
+
+        let general = [kp.public_info()];
+        assert_eq!(verify_pack(&pack, &general), SignatureStatus::Verified);
+        assert_eq!(verify_grant(&grant, &general), SignatureStatus::Verified);
+        assert_eq!(
+            verify_floor_table(&floor, &general),
+            SignatureStatus::Verified
+        );
     }
 
     #[test]

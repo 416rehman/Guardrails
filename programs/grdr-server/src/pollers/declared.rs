@@ -39,8 +39,6 @@ pub struct PollerSourceSpec {
     #[serde(default = "default_cursor_param")]
     pub cursor_param: String,
     #[serde(default)]
-    pub allow_private_ranges: bool,
-    #[serde(default)]
     pub host_constraints: Vec<String>,
     pub interval_secs: u64,
     #[serde(default)]

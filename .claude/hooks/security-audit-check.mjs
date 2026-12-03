@@ -6,6 +6,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSyn
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  DEFAULT_BASE_REFS,
   SECURITY_AUDIT_RECORD_REL,
   gitOptionalBuffer,
   gitOptionalLine,
@@ -21,6 +22,7 @@ import {
   resolveSecurityAuditRecordPath,
 } from "./security-audit-git.mjs";
 import { globSpecToMatcher, isSafeRepoRelative, normalizeRepoRelPath } from "./security-audit-glob.mjs";
+import { scopeStagedToMerge } from "./merge-scope.mjs";
 import { parseToolCommandPlan } from "./security-audit-scan.mjs";
 
 export { SECURITY_AUDIT_RECORD_REL, resolveSecurityAuditRecordPath };
@@ -52,9 +54,10 @@ function discoverBranchState(rootDir) {
   if (!isGitRepository(rootDir)) {
     return { ok: true, files: [], deletedFiles: new Set() };
   }
-  const base = resolveGitRef(["origin/main", "main"], rootDir);
+  const base = resolveGitRef(DEFAULT_BASE_REFS, rootDir);
   const hasHead = Boolean(gitOptionalLine(["rev-parse", "--verify", "--quiet", "HEAD"], rootDir));
-  const staged = parseRequiredNameStatusZ(["diff", "--no-ext-diff", "--cached", "--name-status", "-z"], rootDir);
+  const stagedAll = parseRequiredNameStatusZ(["diff", "--no-ext-diff", "--cached", "--name-status", "-z"], rootDir);
+  const staged = scopeStagedToMerge(stagedAll, rootDir);
   const unstaged = parseRequiredNameStatusZ(["diff", "--no-ext-diff", "--name-status", "-z"], rootDir);
   const untracked = gitRequiredLinesZ(["ls-files", "--others", "--exclude-standard", "-z"], rootDir);
   const branchDiff =
@@ -107,7 +110,7 @@ export function loadTrustCoreMatchers(cwd = process.cwd(), ctx, headRef) {
     const refBuf = gitOptionalBuffer(["cat-file", "blob", `${headRef}:${TRUST_CORE_PATHS_REL}`], rootDir, ctx);
     if (refBuf) rawLines.push(...refBuf.toString("utf8").split(/\r?\n/));
   }
-  const baseRef = resolveGitRef(["origin/main", "main"], rootDir, ctx);
+  const baseRef = resolveGitRef(DEFAULT_BASE_REFS, rootDir, ctx);
   if (baseRef && baseRef !== "HEAD" && baseRef !== headRef) {
     const baseBuf = gitOptionalBuffer(["cat-file", "blob", `${baseRef}:${TRUST_CORE_PATHS_REL}`], rootDir, ctx);
     if (baseBuf) rawLines.push(...baseBuf.toString("utf8").split(/\r?\n/));
@@ -350,7 +353,8 @@ function evaluateCommitAction(action) {
   }
   const rootDir = resolveRepoRoot(action.targetCwd, ctx);
   const useDisk = action.chainedAdd || action.hasAll || action.hasPathspecOrPartial;
-  const staged = parseRequiredNameStatusZ(["diff", "--no-ext-diff", "--cached", "--name-status", "-z"], rootDir, ctx);
+  const stagedAll = parseRequiredNameStatusZ(["diff", "--no-ext-diff", "--cached", "--name-status", "-z"], rootDir, ctx);
+  const staged = scopeStagedToMerge(stagedAll, rootDir, ctx);
   if (!staged.ok) return [`security-audit: failed reading staged git diff (${staged.error}).`];
 
   const files = [...staged.files];
@@ -388,7 +392,7 @@ function evaluatePrCreateAction(action) {
     return [`security-audit: cannot inspect git repository at "${printableText(action.targetCwd, 80)}" for gh pr create.`];
   }
   const rootDir = resolveRepoRoot(action.targetCwd);
-  const baseCandidates = action.baseOpt ? [`origin/${action.baseOpt}`, action.baseOpt] : ["origin/main", "main"];
+  const baseCandidates = action.baseOpt ? [`origin/${action.baseOpt}`, action.baseOpt] : [...DEFAULT_BASE_REFS];
   const base = resolveGitRef(baseCandidates, rootDir);
   if (!base) return [`security-audit: cannot resolve PR base ref (${baseCandidates.map((r) => printableText(r, 40)).join(" or ")}).`];
   const cleanHead = action.headOpt ? action.headOpt.replace(/^[^:]+:/, "") : undefined;

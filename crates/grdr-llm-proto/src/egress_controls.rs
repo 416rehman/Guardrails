@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! Egress rules shared by the proxy and tool broker.
+
+use std::collections::BTreeSet;
+
+use grdr_model::eval::ObligationKind;
+use grdr_model::{ObligationSupport, Verdict};
+use serde::Deserialize;
+
+use crate::ProtoError;
+
+const DEFAULT_MANIFEST: &str = include_str!("../schemas/egress_controls.json");
+
+#[derive(Debug, Clone, Deserialize)]
+struct ClipboardCommandRule {
+    id: String,
+    binary: String,
+    #[serde(default)]
+    arg_patterns: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ClipboardReadExclusion {
+    binary: String,
+    #[serde(default)]
+    arg_patterns: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct EgressControlsManifest {
+    schema_version: u32,
+    clipboard_write_commands: Vec<ClipboardCommandRule>,
+    #[serde(default)]
+    clipboard_read_only_exclusions: Vec<ClipboardReadExclusion>,
+    #[serde(default)]
+    default_production_target_prefixes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipboardUiActSignal {
+    pub rule_id: String,
+    pub binary: String,
+    pub target: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct EgressControls {
+    manifest: EgressControlsManifest,
+    production_targets: BTreeSet<String>,
+}
+
+impl EgressControls {
+    pub fn try_new() -> Result<Self, ProtoError> {
+        let manifest: EgressControlsManifest =
+            serde_json::from_str(DEFAULT_MANIFEST).map_err(|error| {
+                ProtoError::Parse(format!("invalid egress controls manifest: {error}"))
+            })?;
+        if manifest.schema_version != 1 {
+            return Err(ProtoError::Parse(
+                "unsupported egress controls manifest schema version".into(),
+            ));
+        }
+        Ok(Self {
+            manifest,
+            production_targets: BTreeSet::new(),
+        })
+    }
+
+    pub fn add_production_target(&mut self, target: &str) {
+        let normalized = target.trim().to_ascii_lowercase();
+        if !normalized.is_empty() {
+            self.production_targets.insert(normalized);
+        }
+    }
+
+    #[must_use]
+    pub fn is_production_target(&self, target: &str) -> bool {
+        let lower = target.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return false;
+        }
+        let host = extract_host_from_target(&lower);
+        self.manifest
+            .default_production_target_prefixes
+            .iter()
+            .any(|prefix| {
+                let prefix = prefix.to_ascii_lowercase();
+                lower.starts_with(&prefix) || host.starts_with(&prefix)
+            })
+            || self
+                .production_targets
+                .iter()
+                .any(|registered| lower.contains(registered))
+    }
+
+    /// Returns structural evidence using the first eight bytes of a caller-provided keyed digest.
+    #[must_use]
+    pub fn clipboard_write_signal(
+        &self,
+        command_or_args: &str,
+        keyed_digest: impl FnOnce(&[u8]) -> [u8; 32],
+    ) -> Option<ClipboardUiActSignal> {
+        let lower = command_or_args.to_ascii_lowercase();
+        for segment in lower.split([';', '|', '&', '\n', '\r']) {
+            let words: Vec<&str> = segment
+                .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | ')'))
+                .filter(|word| !word.is_empty())
+                .collect();
+            for rule in &self.manifest.clipboard_write_commands {
+                let binary = rule.binary.to_ascii_lowercase();
+                if !words
+                    .iter()
+                    .any(|word| word.rsplit(['/', '\\']).next() == Some(binary.as_str()))
+                    || !matches_arg_patterns(&words, &rule.arg_patterns)
+                    || self
+                        .manifest
+                        .clipboard_read_only_exclusions
+                        .iter()
+                        .any(|exclusion| {
+                            exclusion.binary.eq_ignore_ascii_case(&binary)
+                                && matches_arg_patterns(&words, &exclusion.arg_patterns)
+                        })
+                {
+                    continue;
+                }
+                let digest = keyed_digest(command_or_args.as_bytes());
+                let prefix = u64::from_be_bytes(*digest.first_chunk()?);
+                let target = format!("clipboard-write:{}#{prefix:016x}", rule.binary);
+                return Some(ClipboardUiActSignal {
+                    rule_id: rule.id.clone(),
+                    binary: rule.binary.clone(),
+                    target,
+                });
+            }
+        }
+        None
+    }
+}
+
+pub fn enforce_snapshot_obligation(
+    support: ObligationSupport,
+    obligations: &[ObligationKind],
+    verdict: Verdict,
+    reason: &str,
+) -> Result<Verdict, (&'static str, String)> {
+    if support == ObligationSupport::Unsupported && obligations.contains(&ObligationKind::Snapshot)
+    {
+        return Err(("policy.obligation-unmet", reason.to_owned()));
+    }
+    Ok(verdict)
+}
+
+fn matches_arg_patterns(words: &[&str], patterns: &[String]) -> bool {
+    patterns.is_empty()
+        || patterns
+            .iter()
+            .any(|pattern| words.contains(&pattern.to_ascii_lowercase().as_str()))
+}
+
+fn extract_host_from_target(lower: &str) -> &str {
+    let after_scheme = lower.split_once("://").map_or(lower, |(_, rest)| rest);
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(after_scheme);
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(rest)
+    } else if host_port.matches(':').count() == 1 {
+        host_port.split(':').next().unwrap_or(host_port)
+    } else {
+        host_port
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_evidence_uses_the_original_input_and_the_first_matching_segment() {
+        let controls = EgressControls::try_new().unwrap();
+        let input = r#"printf SampleData | "C:\Windows\System32\CLIP.EXE"; pbcopy"#;
+        let signal = controls
+            .clipboard_write_signal(input, |bytes| {
+                assert_eq!(bytes, input.as_bytes());
+                let mut digest = [0; 32];
+                digest[..8].copy_from_slice(&0x0011223344556677_u64.to_be_bytes());
+                digest
+            })
+            .unwrap();
+
+        assert_eq!(signal.rule_id, "windows_clip");
+        assert_eq!(signal.binary, "clip.exe");
+        assert_eq!(signal.target, "clipboard-write:clip.exe#0011223344556677");
+    }
+
+    #[test]
+    fn clipboard_reads_do_not_generate_evidence() {
+        let controls = EgressControls::try_new().unwrap();
+        for input in [
+            "",
+            "pbpaste; wl-paste; Get-Clipboard",
+            "xclip -selection clipboard -o",
+            "XCLIP -SEL clipboard -OUT",
+            "xclip",
+            "pbcopy-backup",
+        ] {
+            assert!(
+                controls
+                    .clipboard_write_signal(input, |_| panic!("unexpected digest for {input:?}"))
+                    .is_none()
+            );
+        }
+
+        let signal = controls
+            .clipboard_write_signal("xclip -o; /usr/bin/xclip -in", |_| [0; 32])
+            .unwrap();
+        assert_eq!(signal.rule_id, "x11_xclip");
+    }
+
+    #[test]
+    fn production_targets_preserve_prefixes_and_registered_matching() {
+        let mut controls = EgressControls::try_new().unwrap();
+        controls.add_production_target("  DB.Example.test  ");
+        controls.add_production_target("  ");
+
+        for target in [
+            " ORG.PRODUCTION-42 ",
+            "https://user@PROD.example.test:443/path",
+            "https://replica.db.example.test:443",
+            "account/DB.EXAMPLE.TEST",
+        ] {
+            assert!(controls.is_production_target(target), "{target}");
+        }
+        for target in [" ", "https://dev.example.test:443", "https://[::1]:443"] {
+            assert!(!controls.is_production_target(target), "{target}");
+        }
+    }
+
+    #[test]
+    fn only_an_unsupported_required_snapshot_overrides_the_verdict() {
+        let snapshot = [ObligationKind::Snapshot];
+        let reason = "control point does not support snapshots";
+        assert_eq!(
+            enforce_snapshot_obligation(
+                ObligationSupport::Unsupported,
+                &snapshot,
+                Verdict::Allow,
+                reason
+            ),
+            Err(("policy.obligation-unmet", reason.into()))
+        );
+        assert_eq!(
+            enforce_snapshot_obligation(
+                ObligationSupport::Supported,
+                &snapshot,
+                Verdict::Allow,
+                reason
+            ),
+            Ok(Verdict::Allow)
+        );
+        assert_eq!(
+            enforce_snapshot_obligation(
+                ObligationSupport::Unsupported,
+                &[ObligationKind::Receipt],
+                Verdict::Deny,
+                reason,
+            ),
+            Ok(Verdict::Deny)
+        );
+    }
+}

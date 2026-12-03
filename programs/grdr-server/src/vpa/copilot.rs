@@ -5,49 +5,68 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use grdr_integrations::transport::HttpTransportPolicy;
 use grdr_integrations::{
     CopilotEnvPolicy, CopilotStudioRequest, handle_copilot_studio_webhook, jwt_key_id,
 };
 use grdr_model::Verdict;
 use jiff::Timestamp;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Context, Refusal, VpaVendor, callout, internal, rejection};
+use crate::rest::json_scan::{JsonBounds, parse_json_bytes};
 use crate::store::AppState;
 
 const UNKNOWN_ENVIRONMENT: &str = "unknown";
 const MAX_ENVIRONMENT_ID_CHARS: usize = 128;
 
-#[derive(Deserialize)]
 struct Analysis {
-    #[serde(default, rename = "toolDefinition")]
-    tool_definition: ToolDefinition,
-    #[serde(default, rename = "inputValues")]
+    tool_name: String,
     input_values: Value,
-    #[serde(default, rename = "conversationMetadata")]
-    metadata: Metadata,
-}
-
-#[derive(Default, Deserialize)]
-struct ToolDefinition {
-    #[serde(default)]
-    name: String,
-}
-
-#[derive(Default, Deserialize)]
-struct Metadata {
-    #[serde(default, rename = "environmentId")]
     environment_id: Option<String>,
-    #[serde(default)]
-    user: Option<User>,
+    user_id: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct User {
-    #[serde(default)]
-    id: Option<String>,
+fn parse_analysis(raw: &str, bounds: JsonBounds) -> Option<Analysis> {
+    let Value::Object(obj) = parse_json_bytes(raw.as_bytes(), bounds).ok()? else {
+        return None;
+    };
+    let tool_name = match obj.get("toolDefinition") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::Object(td)) => match td.get("name") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(name)) => name.clone(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let input_values = obj.get("inputValues").cloned().unwrap_or(Value::Null);
+    let (environment_id, user_id) = match obj.get("conversationMetadata") {
+        None | Some(Value::Null) => (None, None),
+        Some(Value::Object(meta)) => {
+            let env_id = match meta.get("environmentId") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(id)) => Some(id.clone()),
+                _ => return None,
+            };
+            let uid = match meta.get("user") {
+                None | Some(Value::Null) => None,
+                Some(Value::Object(user)) => match user.get("id") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(id)) => Some(id.clone()),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            (env_id, uid)
+        }
+        _ => return None,
+    };
+    Some(Analysis {
+        tool_name,
+        input_values,
+        environment_id,
+        user_id,
+    })
 }
 
 /// An environment id is a short run of letters, digits and hyphens; anything else is not one.
@@ -74,7 +93,6 @@ async fn policy_for(
         allowed_issuers,
         allowed_audiences,
         allowed_appids,
-        allow_private_ranges,
         ..
     } = &ctx.instance.spec.vendor
     else {
@@ -83,10 +101,10 @@ async fn policy_for(
     let (Some(kid), Some(cache)) = (jwt_key_id(token), ctx.instance.jwks.as_ref()) else {
         return Err(Refusal(StatusCode::UNAUTHORIZED));
     };
-    let transport = HttpTransportPolicy {
-        allow_private_ranges: *allow_private_ranges,
-        ..HttpTransportPolicy::default()
-    };
+    let transport = ctx
+        .worker
+        .egress_policy_for_org(&ctx.org, Vec::new())
+        .map_err(internal)?;
     let rs256_keys = cache
         .keys_for(&kid, &transport, Timestamp::now().as_second())
         .await
@@ -160,11 +178,14 @@ pub(super) async fn analyze(
         Ok(policy) => policy,
         Err(refusal) => return refusal.into_response(),
     };
-    let Ok(call) = serde_json::from_str::<Analysis>(&body) else {
+    let now = Timestamp::now();
+    if let Err(err) = grdr_integrations::verify_copilot_bearer(token, &policy, now.as_second()) {
+        return rejection(&err).into_response();
+    }
+    let Some(call) = parse_analysis(&body, JsonBounds::request(&state.limits.server.rest)) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     let environment_id = call
-        .metadata
         .environment_id
         .unwrap_or_else(|| UNKNOWN_ENVIRONMENT.to_owned());
     if !is_environment_id(&environment_id) {
@@ -175,19 +196,18 @@ pub(super) async fn analyze(
         instance_id: instance_id.clone(),
         environment_id,
         bearer_jwt: token.to_owned(),
-        user_id: call.metadata.user.and_then(|u| u.id),
-        tool_definition_name: call.tool_definition.name.clone(),
+        user_id: call.user_id,
+        tool_definition_name: call.tool_name.clone(),
         input_values: input_values.clone(),
     };
     let packs = state.inner.read().await.packs.clone();
-    let mut answer =
-        match handle_copilot_studio_webhook(&request, &policy, &packs, Timestamp::now()) {
-            Ok(answer) => answer,
-            Err(err) => return rejection(&err).into_response(),
-        };
+    let mut answer = match handle_copilot_studio_webhook(&request, &policy, &packs, now) {
+        Ok(answer) => answer,
+        Err(err) => return rejection(&err).into_response(),
+    };
     let allowed = answer.get("blockAction").and_then(Value::as_bool) == Some(false);
     if allowed && !policy.shadow_mode {
-        let content = format!("{}: {input_values}", call.tool_definition.name);
+        let content = format!("{}: {input_values}", call.tool_name);
         match callout::tighten(&ctx, &content, Verdict::Allow).await {
             Ok(Verdict::Allow) => {}
             Ok(_) => {

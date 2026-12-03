@@ -99,6 +99,7 @@ What does not:
   - The daemon refuses unsigned replies ("refusing unsigned check-in response") and verifies under `grdr.checkin.v1\0`, which nothing on the server signs.
   - The daemon also passes the uplink's payload hash as the signature.
   - A second copy of the verifier sits in the uplink. (#407)
+  - Status after #407: the server signs every reply with a certified response key; the uplink and the daemon share one verifier in `grdr-wire`; the signature has its own uplink event field; a refused reply is stored with its code in daemon status and reported on the next check-in (design 22 section 4.4).
 - **No push channel.** `fleet.proto` defines Wait, Subscribe and PendingCommands; the server serves none (run: 404). Urgent changes wait for a check-in. (#209)
 - **No confirmation.**
   - The check-in request carries no applied revision or acknowledgement, so the server cannot know a device applied anything (#359 for policy, #411 for containment).
@@ -205,7 +206,7 @@ Severity:
 
 | # | Severity | Perspective | Finding | Issue |
 |---|---|---|---|---|
-| 1 | Critical | All | The server never signs check-in replies, so the daemon refuses every reply; the daemon passes a hash as the signature, and there are two verifiers | #407 |
+| 1 | Critical | All | The server never signs check-in replies, so the daemon refuses every reply; the daemon passes a hash as the signature, and there are two verifiers (fixed by #407) | #407 |
 | 2 | Critical | Enterprise, MSP, air-gapped | Packaged installs never start the uplink: the protected profile refuses the server address and the uplink binary, and nothing else provides them | #408 |
 | 3 | Critical | All | Telemetry ingest has no sequence numbers or gap detection; `PushBatch` is defined but not served | #409 |
 | 4 | Critical | All, standalone | The endpoint spool never drains; a standalone machine fills it and starts dropping records | #410 |
@@ -254,7 +255,7 @@ Each finding issue carries an "Axiomatic design" section with its functional req
 | Uplink launch arguments only on the command line | `programs/grdr-daemon/src/main.rs` | The enrolment record | #408 |
 
 **Duplicated sources of truth**
-- Check-in verification: `grdr-daemon/src/uplink.rs` and `grdr-uplink/src/worker_verify.rs` (#407).
+- Check-in verification: `grdr-daemon/src/uplink.rs` and `grdr-uplink/src/worker_verify.rs` (#407, now one verifier in `grdr-wire`).
 - Heartbeat interval: `schedule.rs` and `contracts/limits.toml` (#418, #412).
 - Ingest contracts: `VerdictService/IngestBatch` and `IngestService/PushBatch` (#409).
 - Uplink launch: the daemon's child spec and a separate WiX service (#408).

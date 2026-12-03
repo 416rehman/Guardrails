@@ -179,6 +179,26 @@ pub fn evaluate_stateless_only(
     ))
 }
 
+/// Checks the Standard Webhooks signature and replay window for an Anthropic inference hook call
+/// without parsing the body or recording the webhook id, so handlers authenticate before parsing.
+pub fn verify_anthropic_hook_signature(
+    webhook_id: &str,
+    webhook_timestamp_secs: i64,
+    webhook_signature: &str,
+    raw_body: &str,
+    hmac_secret: &[u8],
+    now_secs: i64,
+) -> Result<(), IntegrationError> {
+    verify_standard_webhooks_hmac(
+        webhook_id,
+        webhook_timestamp_secs,
+        webhook_signature,
+        raw_body,
+        hmac_secret,
+        now_secs,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn handle_anthropic_inference_hook(
     req: &AnthropicHookRequest,

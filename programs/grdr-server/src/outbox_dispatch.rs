@@ -102,7 +102,6 @@ impl OutboxSinkKind {
 pub struct OutboxDestinationSpec {
     pub destination_id: String,
     pub endpoint_url: String,
-    pub allow_private_ranges: bool,
     pub host_constraints: Vec<String>,
     pub sink_kind: OutboxSinkKind,
     pub paused: bool,

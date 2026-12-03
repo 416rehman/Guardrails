@@ -12,6 +12,7 @@ export const DEFAULT_NATIVE_HOST_NAME = "grdr.browser";
 export const DEFAULT_ORG_ID = "org-corp-prod";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
+const PACKAGE_VERSION = JSON.parse(readFileSync(resolve(SCRIPT_DIR, "../package.json"), "utf8")).version;
 const DESTINATIONS_CATALOG = JSON.parse(
   readFileSync(resolve(SCRIPT_DIR, "../data/ai-destinations.json"), "utf8"),
 );
@@ -53,6 +54,8 @@ function getCopilotAllowHosts() {
 function buildManagedStoragePayload(opts, normalizedOrigin) {
   return {
     organizationId: opts.orgId || DEFAULT_ORG_ID,
+    profileScope: opts.profileScope,
+    organizationDomain: opts.organizationDomain,
     serverOrigin: normalizedOrigin,
     failClosedOnDegraded: Boolean(opts.failClosedOnDegraded),
     blockAnonymousSessions: opts.blockAnonymousSessions !== false,
@@ -75,7 +78,7 @@ export function renderBrowserMdmArtifact(format, options = {}) {
   const chromeId = String(options.chromeExtensionId || DEFAULT_CHROME_EXTENSION_ID).trim();
   const edgeId = String(options.edgeExtensionId || DEFAULT_EDGE_EXTENSION_ID).trim();
   const firefoxId = String(options.firefoxExtensionId || DEFAULT_FIREFOX_EXTENSION_ID).trim();
-  const version = String(options.extensionVersion || "0.1.0").trim();
+  const version = String(options.extensionVersion || PACKAGE_VERSION).trim();
   const crxUpdateUrl = `${mirrorOrigin}/extensions/chrome-update.xml`;
   const crxDownloadUrl = `${mirrorOrigin}/extensions/guardrails-chrome-${version}.crx`;
   const firefoxXpiUrl = `${mirrorOrigin}/extensions/guardrails-firefox-${version}.xpi`;
@@ -391,8 +394,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const formatIdx = args.indexOf("--format");
   const originIdx = args.indexOf("--origin");
   const orgIdx = args.indexOf("--org");
+  const scopeIdx = args.indexOf("--profile-scope");
+  const domainIdx = args.indexOf("--organization-domain");
   const format = formatIdx >= 0 ? args[formatIdx + 1] : "chrome_enterprise";
   const mirrorOrigin = originIdx >= 0 ? args[originIdx + 1] : "https://guardrails.internal:8443";
   const orgId = orgIdx >= 0 ? args[orgIdx + 1] : DEFAULT_ORG_ID;
-  process.stdout.write(`${renderBrowserMdmArtifact(format, { mirrorOrigin, orgId })}\n`);
+  const profileScope = scopeIdx >= 0 ? args[scopeIdx + 1] : undefined;
+  const organizationDomain = domainIdx >= 0 ? args[domainIdx + 1] : undefined;
+  process.stdout.write(`${renderBrowserMdmArtifact(format, { mirrorOrigin, orgId, profileScope, organizationDomain })}\n`);
 }

@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use grdr_egress::{EgressPolicy, HttpRequest, send};
 use grdr_model::{ActionAttempt, AssuranceLevel, ProvenanceSource};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -14,7 +15,6 @@ use crate::saas::{
     RateBudgetTracker, parse_anthropic_compliance_page, parse_openai_compliance_page,
     sanitize_inert_text,
 };
-use crate::transport::{HttpRequestSpec, HttpTransportPolicy, execute_pinned_http};
 
 const MAX_PAGE_ENTRIES: usize = 2048;
 
@@ -88,7 +88,7 @@ pub fn parse_mcp_registry_page(raw_json: &str) -> Result<McpRegistryPage, Integr
 
 pub async fn poll_mcp_registry_all(
     base_url: &str,
-    policy: &HttpTransportPolicy,
+    policy: &EgressPolicy,
     max_pages: usize,
 ) -> Result<Vec<McpRegistryEntry>, IntegrationError> {
     let mut all = Vec::new();
@@ -104,14 +104,14 @@ pub async fn poll_mcp_registry_all(
             }
             None => format!("{}/v0.1/servers", base_url.trim_end_matches('/')),
         };
-        let req = HttpRequestSpec {
+        let req = HttpRequest {
             method: "GET".to_owned(),
             url,
             content_type: String::new(),
             headers: BTreeMap::new(),
             body: Vec::new(),
         };
-        let resp = execute_pinned_http(&req, policy).await?;
+        let resp = send(&req, policy).await?;
         if !(200..300).contains(&resp.http_status) {
             return Err(IntegrationError::OutboxState(format!(
                 "MCP registry returned HTTP {}",
@@ -259,7 +259,7 @@ struct PageCursor {
 
 pub async fn poll_anthropic_compliance_live(
     request: &CompliancePollRequest<'_>,
-    policy: &HttpTransportPolicy,
+    policy: &EgressPolicy,
     budget: &mut RateBudgetTracker,
     now: Timestamp,
 ) -> Result<CompliancePage, IntegrationError> {
@@ -276,7 +276,7 @@ pub async fn poll_anthropic_compliance_live(
 
 pub async fn poll_openai_compliance_live(
     request: &CompliancePollRequest<'_>,
-    policy: &HttpTransportPolicy,
+    policy: &EgressPolicy,
     budget: &mut RateBudgetTracker,
     now: Timestamp,
 ) -> Result<CompliancePage, IntegrationError> {
@@ -309,19 +309,19 @@ async fn fetch_compliance_page(
     request: &CompliancePollRequest<'_>,
     headers: BTreeMap<String, String>,
     vendor: &str,
-    policy: &HttpTransportPolicy,
+    policy: &EgressPolicy,
     budget: &mut RateBudgetTracker,
     now: Timestamp,
 ) -> Result<Vec<u8>, IntegrationError> {
     budget.try_acquire(1, now)?;
-    let req = HttpRequestSpec {
+    let req = HttpRequest {
         method: "GET".to_owned(),
         url: with_cursor(request.endpoint_url, request.cursor_param, request.after_id)?,
         content_type: String::new(),
         headers,
         body: Vec::new(),
     };
-    let resp = execute_pinned_http(&req, policy).await?;
+    let resp = send(&req, policy).await?;
     if !(200..300).contains(&resp.http_status) {
         return Err(IntegrationError::OutboxState(format!(
             "{vendor} Compliance API returned HTTP {}",

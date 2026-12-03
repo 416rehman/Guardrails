@@ -303,8 +303,8 @@ fn build_project_root_metadata(
     expires: Timestamp,
 ) -> Result<SignedMetadata<RootMetadata>, AirgapCliError> {
     let mut keys = BTreeMap::new();
-    keys.insert(signer_a.key_id().to_owned(), signer_a.public_info());
-    keys.insert(signer_b.key_id().to_owned(), signer_b.public_info());
+    keys.insert(signer_a.key_id().to_owned(), signer_a.public_info_for(&[]));
+    keys.insert(signer_b.key_id().to_owned(), signer_b.public_info_for(&[]));
     let mut roles = BTreeMap::new();
     for role in [TufRole::Root, TufRole::Binaries, TufRole::Content] {
         roles.insert(

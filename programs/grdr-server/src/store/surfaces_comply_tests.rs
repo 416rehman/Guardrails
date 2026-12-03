@@ -266,6 +266,7 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
             user_display: Some("Eva".into()),
             last_seen: now,
             public_key: None,
+            last_refusal: None,
         });
         g.attempts.push(ActionAttempt {
             id: "att-eva-1".into(),
@@ -876,6 +877,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
             user_display: Some("Bob".into()),
             last_seen: now,
             public_key: None,
+            last_refusal: None,
         });
         g.attempts.push(ActionAttempt {
             id: "att-bob-1".into(),

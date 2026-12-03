@@ -28,7 +28,7 @@ Layers 0 to 3, wiring only, minus every content parser (ARCH-004). Same-layer ed
 Reads: none yet. Writes: none yet (first content #377). Logs: LogSafe only.
 
 ## Limits
-Bounds in contracts/limits.toml: none yet (contracts/limits.toml arrives with #279).
+`contracts/limits.toml` defines the shim's `endpoint.latency_ms.shim_hang_max` ceiling and its `endpoint.latency_ms.watchdog_margin`. The shim uses that margin between the provider cutoff, the watchdog, and the ceiling.
 
 ## Do not
 - Parse a hook payload here; `grdr-agents` does (ARCH-004).

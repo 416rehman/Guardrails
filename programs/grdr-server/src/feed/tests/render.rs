@@ -138,7 +138,6 @@ fn findings_and_ask_escalations_become_mail_in_the_recipients_language() {
             tls: SmtpTlsMode::StartTls,
             auth: SmtpAuthMode::None,
             dkim_signing_enabled: false,
-            allow_private_ranges: false,
         },
     };
     let mail_for = |locale: &str| {

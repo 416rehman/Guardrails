@@ -6,9 +6,16 @@ mod airgap_bundle;
 mod airgap_verify;
 mod audit;
 mod brand;
+mod caller;
 mod check;
+mod cli_commands;
+mod cli_contract;
+mod cli_inspect;
+mod cli_ops;
+mod cli_term;
 mod comply;
 mod comply_evidence;
+mod dispatch_hooks;
 mod doctor;
 mod egress;
 mod enrol;
@@ -38,6 +45,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use grdr_agents::discover_local_agents;
 use grdr_model::InstallProfile;
 use grdr_wire::peer_auth::Profile;
+
+use crate::caller::{Caller, Contract, Effect, Gate, detect_caller, gate};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum ProfileArg {
@@ -94,6 +103,16 @@ enum AuditCommand {
 
 #[derive(Debug, Subcommand)]
 enum PolicyCommand {
+    /// List bundled baseline policy rules and modes.
+    List {
+        #[command(flatten)]
+        output: cli_inspect::OutputFlags,
+    },
+    /// Compile and validate baseline Essentials policy packs.
+    Check {
+        #[command(flatten)]
+        output: cli_inspect::OutputFlags,
+    },
     /// Apply or propose a policy change (`exit 3` proposal from agent lineage).
     Apply {
         #[arg(long)]
@@ -293,11 +312,148 @@ enum Command {
         #[command(subcommand)]
         action: server_cmd::ServerCommand,
     },
+    /// Guided initial read-only discovery and setup guidance.
+    Init(cli_commands::InitArgs),
+    /// Explain why an action attempt was allowed, held, or blocked.
+    Why(cli_inspect::WhyArgs),
+    /// Inspect or narrow enforcement modes on rules.
+    Mode {
+        #[command(subcommand)]
+        action: cli_commands::ModeCommand,
+    },
+    /// List pending approvals or open the native confirmation surface.
+    Approvals {
+        #[command(subcommand)]
+        action: cli_ops::ApprovalsCommand,
+    },
+    /// Inspect approval prompt budget and toast coalescing limits.
+    Prompts {
+        #[command(subcommand)]
+        action: cli_ops::PromptsCommand,
+    },
+    /// Inspect or pause endpoint protection status.
+    Protection {
+        #[command(subcommand)]
+        action: cli_commands::ProtectionCommand,
+    },
+    /// List or inspect recorded local agent sessions.
+    Sessions {
+        #[command(subcommand)]
+        action: cli_inspect::SessionsCommand,
+    },
+    /// Inspect local privacy capture scope and telemetry disclosures.
+    Privacy {
+        #[command(subcommand)]
+        action: cli_commands::PrivacyCommand,
+    },
+    /// Launch or inspect the local console route.
+    Console {
+        #[command(subcommand)]
+        action: cli_ops::ConsoleCommand,
+    },
+}
+
+/// The name and verb the contract table lists this command under.
+fn contract_key(command: &Command) -> (&'static str, Option<&'static str>) {
+    match command {
+        Command::Scan { .. } => ("scan", None),
+        Command::Status { .. } => ("status", None),
+        Command::Check { .. } => ("check", None),
+        Command::Hook { action } => (
+            "hook",
+            Some(match action {
+                HookCommand::Status { .. } => "status",
+                HookCommand::Install { .. } => "install",
+                HookCommand::Uninstall { .. } => "uninstall",
+            }),
+        ),
+        Command::Audit { .. } => ("audit", Some("verify")),
+        Command::InstallHook { .. } => ("install-hook", None),
+        Command::UninstallHook { .. } => ("uninstall-hook", None),
+        Command::McpProxy { .. } => ("mcp-proxy", None),
+        Command::Run { .. } => ("run", None),
+        Command::Doctor { .. } => ("doctor", None),
+        Command::Egress(_) => ("egress", None),
+        Command::SupportBundle(_) => ("support-bundle", None),
+        Command::Comply { .. } => ("comply", None),
+        Command::Airgap { .. } => ("airgap", None),
+        Command::Join(_) => ("join", None),
+        Command::Leave(_) => ("leave", None),
+        Command::Protect(_) => ("protect", None),
+        Command::Server { .. } => ("server", None),
+        Command::Policy { action } => (
+            "policy",
+            Some(match action {
+                PolicyCommand::List { .. } => "list",
+                PolicyCommand::Check { .. } => "check",
+                PolicyCommand::Apply { .. } => "apply",
+            }),
+        ),
+        Command::Init(_) => ("init", None),
+        Command::Why(_) => ("why", None),
+        Command::Mode { action } => (
+            "mode",
+            Some(match action {
+                cli_commands::ModeCommand::Get { .. } => "get",
+                cli_commands::ModeCommand::Set { .. } => "set",
+            }),
+        ),
+        Command::Approvals { action } => (
+            "approvals",
+            Some(match action {
+                cli_ops::ApprovalsCommand::List { .. } => "list",
+                cli_ops::ApprovalsCommand::Approve { .. } => "approve",
+            }),
+        ),
+        Command::Prompts { .. } => ("prompts", Some("budget")),
+        Command::Protection { action } => (
+            "protection",
+            Some(match action {
+                cli_commands::ProtectionCommand::Status { .. } => "status",
+                cli_commands::ProtectionCommand::Pause { .. } => "pause",
+                cli_commands::ProtectionCommand::LowerProfile { .. } => "lower-profile",
+            }),
+        ),
+        Command::Sessions { action } => (
+            "sessions",
+            Some(match action {
+                cli_inspect::SessionsCommand::List { .. } => "list",
+                cli_inspect::SessionsCommand::Show { .. } => "show",
+                cli_inspect::SessionsCommand::Timeline { .. } => "timeline",
+            }),
+        ),
+        Command::Privacy { .. } => ("privacy", Some("get")),
+        Command::Console { .. } => ("console", Some("open")),
+        Command::Exceptions { .. } => ("exceptions", Some("request")),
+    }
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match cli.command {
+    let contract = match Contract::load() {
+        Ok(contract) => contract,
+        Err(err) => {
+            eprintln!("The CLI command table is unreadable: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (name, verb) = contract_key(&cli.command);
+    let effect = contract.effect_of(name, verb);
+    let caller = match effect {
+        Effect::Read => Caller::Person,
+        Effect::Propose | Effect::Mutate => detect_caller(),
+    };
+    if gate(effect, &caller) == Gate::Refuse {
+        eprintln!(
+            "`grdr {name}` changes state, so an agent cannot run it. Ask a person to run it, or file a proposal where the command allows one."
+        );
+        return contract.refused_exit();
+    }
+    dispatch(cli.command)
+}
+
+fn dispatch(command: Command) -> ExitCode {
+    match command {
         Command::Scan { json, profile } => run_scan(json, profile),
         Command::Status {
             json,
@@ -336,28 +492,7 @@ fn main() -> ExitCode {
                 eff,
             )
         }
-        Command::Hook { action } => match action {
-            HookCommand::Status { agent, json } => hook::run_hook_status(&agent, json),
-            HookCommand::Install {
-                agent,
-                command,
-                apply,
-            } => {
-                if apply
-                    && let Some(code) =
-                        check::refuse_mutating_command_from_agent("hook install --apply")
-                {
-                    return code;
-                }
-                hook::run_install_hook(&agent, &command, apply)
-            }
-            HookCommand::Uninstall { agent } => {
-                if let Some(code) = check::refuse_mutating_command_from_agent("hook uninstall") {
-                    return code;
-                }
-                hook::run_uninstall_hook(&agent)
-            }
-        },
+        Command::Hook { action } => dispatch_hooks::hook(action),
         Command::Audit { action } => match action {
             AuditCommand::Verify { json, path } => audit::run_audit_verify(json, path),
         },
@@ -365,21 +500,8 @@ fn main() -> ExitCode {
             agent,
             command,
             apply,
-        } => {
-            if apply
-                && let Some(code) =
-                    check::refuse_mutating_command_from_agent("install-hook --apply")
-            {
-                return code;
-            }
-            hook::run_install_hook(&agent, &command, apply)
-        }
-        Command::UninstallHook { agent } => {
-            if let Some(code) = check::refuse_mutating_command_from_agent("uninstall-hook") {
-                return code;
-            }
-            hook::run_uninstall_hook(&agent)
-        }
+        } => dispatch_hooks::install_hook(&agent, &command, apply),
+        Command::UninstallHook { agent } => dispatch_hooks::uninstall_hook(&agent),
         Command::McpProxy {
             server_name,
             agent,
@@ -416,20 +538,8 @@ fn main() -> ExitCode {
             &allow_env,
             &command,
         ),
-        Command::Policy { action } => match action {
-            PolicyCommand::Apply {
-                target,
-                reason,
-                json,
-            } => check::handle_proposal_command("policy apply", &target, &reason, json),
-        },
-        Command::Exceptions { action } => match action {
-            ExceptionsCommand::Request {
-                target,
-                reason,
-                json,
-            } => check::handle_proposal_command("exceptions request", &target, &reason, json),
-        },
+        Command::Policy { action } => dispatch_hooks::policy(action),
+        Command::Exceptions { action } => dispatch_hooks::exceptions(action),
         Command::Doctor {
             json,
             profile,
@@ -450,6 +560,15 @@ fn main() -> ExitCode {
         Command::Leave(args) => enrol::handle_leave_args(args),
         Command::Protect(args) => enrol::handle_protect_args(args),
         Command::Server { action } => server_cmd::handle_server_command(action),
+        Command::Init(args) => cli_commands::handle_init(args),
+        Command::Why(args) => cli_inspect::handle_why(args),
+        Command::Mode { action } => cli_commands::handle_mode(action),
+        Command::Approvals { action } => cli_ops::handle_approvals(action),
+        Command::Prompts { action } => cli_ops::handle_prompts(action),
+        Command::Protection { action } => cli_commands::handle_protection(action),
+        Command::Sessions { action } => cli_inspect::handle_sessions(action),
+        Command::Privacy { action } => cli_commands::handle_privacy(action),
+        Command::Console { action } => cli_ops::handle_console(action),
     }
 }
 
@@ -507,5 +626,24 @@ const fn to_wire_profile(profile: ProfileArg) -> Profile {
     match profile {
         ProfileArg::User => Profile::User,
         ProfileArg::Protected => Profile::Protected,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory as _;
+
+    use super::*;
+
+    #[test]
+    fn every_command_the_cli_accepts_is_in_the_contract_table() {
+        let contract = Contract::load().unwrap();
+        for sub in Cli::command().get_subcommands() {
+            assert!(
+                contract.has_command(sub.get_name()),
+                "`{}` is missing from contracts/interface/cli.toml",
+                sub.get_name()
+            );
+        }
     }
 }

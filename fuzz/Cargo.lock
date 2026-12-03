@@ -924,6 +924,7 @@ dependencies = [
  "grdr-core",
  "grdr-crypto",
  "grdr-model",
+ "grdr-peer-os",
  "grdr-ports",
  "grdr-schema",
  "jiff 1.0.3",
@@ -1030,26 +1031,39 @@ dependencies = [
 ]
 
 [[package]]
-name = "grdr-export"
+name = "grdr-egress"
 version = "0.1.0"
 dependencies = [
- "base64",
- "grdr-crypto",
- "grdr-model",
- "grdr-ports",
  "grdr-schema",
+ "grdr-wire",
  "idna",
  "ipnet",
- "jiff 1.0.3",
  "reqwest",
  "rustls",
  "rustls-pki-types",
  "rustls-platform-verifier",
  "serde",
- "serde_json",
  "thiserror",
  "tokio",
  "tokio-rustls",
+ "url",
+]
+
+[[package]]
+name = "grdr-export"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "grdr-crypto",
+ "grdr-egress",
+ "grdr-model",
+ "grdr-ports",
+ "grdr-schema",
+ "jiff 1.0.3",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
  "url",
  "uuid",
  "zeroize",
@@ -1193,6 +1207,7 @@ version = "0.1.0"
 dependencies = [
  "grdr-model",
  "grdr-ports",
+ "grdr-schema",
  "grdr-wire",
  "jiff 1.0.3",
  "libc",
@@ -1284,6 +1299,7 @@ name = "grdr-sandbox-engine"
 version = "0.1.0"
 dependencies = [
  "grdr-model",
+ "grdr-sensor-windows",
  "libc",
  "serde",
  "thiserror",
@@ -1314,6 +1330,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-sensor-windows"
+version = "0.1.0"
+dependencies = [
+ "grdr-fastpath",
+ "grdr-model",
+ "grdr-os-service",
+ "grdr-ports",
+ "grdr-schema",
+ "grdr-windows-wire",
+ "jiff 1.0.3",
+ "serde",
+ "subtle",
+ "thiserror",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
 name = "grdr-strings"
 version = "0.1.0"
 dependencies = [
@@ -1336,12 +1370,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-windows-wire"
+version = "0.1.0"
+
+[[package]]
 name = "grdr-wire"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "grdr-crypto",
  "grdr-fastpath",
  "grdr-model",
+ "grdr-proto",
  "grdr-schema",
  "jiff 1.0.3",
  "prost",
@@ -2213,9 +2253,9 @@ checksum = "5be167a7af36ee22fe3115051bc51f6e6c7054c9348e28deb4f49bd6f705a315"
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.18"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"
@@ -2820,9 +2860,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.2"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b0e5c7d67bc53f435386b2130fdc900488c5703770f6d8a4633060e34288a27"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",

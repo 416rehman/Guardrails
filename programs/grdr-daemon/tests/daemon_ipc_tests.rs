@@ -25,7 +25,7 @@ use grdr_store_local::daemon_codecs::{
 use grdr_wire::frame::{IPC_WIRE_VERSION, WireFrame, WirePayload};
 use grdr_wire::messages::{
     ChannelProfileKind, DecideRequestFrame, EndpointServiceKind, HelloFrame, LocalCommandKind,
-    LocalRequestFrame, WireActionClass, WireControlPoint, WireVerdict,
+    LocalRequestFrame, SetRuleModeFrame, WireActionClass, WireControlPoint, WireVerdict,
 };
 use grdr_wire::peer_auth::{ClientIdentityPolicy, OsPeerClaims, Profile, open};
 use jiff::Timestamp;
@@ -110,6 +110,27 @@ fn daemon_rejects_protected_cli_overrides_at_startup() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn daemon_service_flag_requires_scm_before_initializing_state()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = test_root_dir(std::process::id().saturating_add(660_000));
+    let data_dir = root.join("data");
+    let output = Command::new(env!("CARGO_BIN_EXE_grdr-daemon"))
+        .args(["--service", "--profile", "protected", "--data-dir"])
+        .arg(&data_dir)
+        .args(["--pinned-key", "bad_format"])
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.success() || !stderr.contains("StartServiceCtrlDispatcherW failed") {
+        return Err(format!("expected the dispatcher to reject a console launch: {stderr}").into());
+    }
+    if data_dir.exists() {
+        return Err("console launch created service state".into());
+    }
+    Ok(())
+}
+
 #[test]
 fn daemon_protected_accepts_packaging_flags_and_status_reports_hostname_discovery() {
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
@@ -119,8 +140,6 @@ fn daemon_protected_accepts_packaging_flags_and_status_reports_hostname_discover
     let data_dir = root.join("data");
     let state_dir = root.join("state");
 
-    // Legacy `--bind` shim is deleted, while packaging flags `--profile protected --data-dir
-    // --state-dir --service` parse without hitting CLI override rejection.
     let legacy_bind_out = Command::new(&daemon_exe)
         .args(["--bind", "127.0.0.1:8788"])
         .output();
@@ -134,7 +153,7 @@ fn daemon_protected_accepts_packaging_flags_and_status_reports_hostname_discover
         .arg(&data_dir)
         .args(["--state-dir"])
         .arg(&state_dir)
-        .args(["--service", "--pinned-key", "bad_format"])
+        .args(["--pinned-key", "bad_format"])
         .output();
     assert!(pkg_out.is_ok(), "{pkg_out:?}");
     if let Ok(output) = pkg_out {
@@ -253,7 +272,7 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
 
     let deployment_key = SigningKeypair::generate().expect("generate deployment key");
     let deployment_pin = format!(
-        "{}={}",
+        "checkin-reply,org-intel:{}={}",
         deployment_key.key_id(),
         deployment_key.public_key_b64()
     );
@@ -641,6 +660,7 @@ fn run_daemon_restart_grant_replay_check() -> Result<(), Box<dyn Error>> {
     ))?;
     let issued = ch1.recv_frame()?;
     if !caller_privileged_per_daemon {
+        note_unprivileged_test_caller("restart grant replay");
         if !matches!(
             issued.payload,
             Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004"
@@ -913,6 +933,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         return Err("expected LocalResponse for Evaluate".into());
     };
     if under_agent {
+        note_unprivileged_test_caller("privileged local commands");
         if eval_resp.ok || eval_resp.error_code != "GRDR-DAEM-0004" {
             return Err(format!(
                 "expected fail-closed GRDR-DAEM-0004 on Local::Evaluate from agent ancestry, got {eval_resp:?}"
@@ -957,10 +978,11 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             .ok_or("floor.pub missing key_id:pubkey format")?;
         let verified = verify_receipt(
             first_rcp,
-            &[grdr_model::TrustedKeyInfo {
-                key_id: pub_kid.to_string(),
-                public_key_b64: pub_b64.to_string(),
-            }],
+            &[grdr_model::TrustedKeyInfo::new(
+                pub_kid,
+                pub_b64,
+                &[grdr_model::KeyPurpose::Receipt],
+            )],
         );
         if first_rcp.key_id.as_deref() != Some(pub_kid)
             || verified != grdr_model::SignatureStatus::Verified
@@ -982,7 +1004,9 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             scope: GrantScope::Once,
             grade: ApprovalGrade::G1,
             granted_at: now_ts,
-            expires_at: None,
+            expires_at: now_ts
+                .checked_add(jiff::SignedDuration::from_secs(300))
+                .ok(),
             remaining_uses: Some(1),
             note: "unsigned".to_string(),
             key_id: None,
@@ -1128,7 +1152,9 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             scope: GrantScope::Once,
             grade: ApprovalGrade::G2,
             granted_at: now_ts,
-            expires_at: None,
+            expires_at: now_ts
+                .checked_add(jiff::SignedDuration::from_secs(300))
+                .ok(),
             remaining_uses: Some(1),
             note: "attempt unsigned grant".to_string(),
             key_id: None,
@@ -1180,9 +1206,12 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             12,
             WirePayload::LocalRequest(LocalRequestFrame {
                 request_id: "local-narrow-1".to_string(),
-                kind: LocalCommandKind::Reload as i32,
-                argument: "essentials.secret-exfil-egress=block".to_string(),
-                payload: Vec::new(),
+                kind: LocalCommandKind::SetRuleMode as i32,
+                argument: String::new(),
+                payload: SetRuleModeFrame::request_payload(
+                    "essentials.secret-exfil-egress",
+                    "block",
+                ),
                 limit: 0,
             }),
         ))?;
@@ -1231,9 +1260,12 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             14,
             WirePayload::LocalRequest(LocalRequestFrame {
                 request_id: "local-widen-locked".to_string(),
-                kind: LocalCommandKind::Reload as i32,
-                argument: "essentials.agent-control-files=watch".to_string(),
-                payload: Vec::new(),
+                kind: LocalCommandKind::SetRuleMode as i32,
+                argument: String::new(),
+                payload: SetRuleModeFrame::request_payload(
+                    "essentials.agent-control-files",
+                    "watch",
+                ),
                 limit: 0,
             }),
         ))?;
@@ -1250,9 +1282,12 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             15,
             WirePayload::LocalRequest(LocalRequestFrame {
                 request_id: "local-widen-nogrant".to_string(),
-                kind: LocalCommandKind::Reload as i32,
-                argument: "essentials.secret-exfil-egress=watch".to_string(),
-                payload: Vec::new(),
+                kind: LocalCommandKind::SetRuleMode as i32,
+                argument: String::new(),
+                payload: SetRuleModeFrame::request_payload(
+                    "essentials.secret-exfil-egress",
+                    "watch",
+                ),
                 limit: 0,
             }),
         ))?;
@@ -1272,11 +1307,16 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             session_id: "cli".to_string(),
             device_id: grant.device_id.clone(),
             action_class: ActionClass::ConfigChange,
-            target_pattern: "essentials.secret-exfil-egress".to_string(),
+            target_pattern: SetRuleModeFrame::approval_target(
+                "essentials.secret-exfil-egress",
+                "watch",
+            ),
             scope: GrantScope::Once,
             grade: ApprovalGrade::G2,
             granted_at: now_ts,
-            expires_at: None,
+            expires_at: now_ts
+                .checked_add(jiff::SignedDuration::from_secs(300))
+                .ok(),
             remaining_uses: Some(1),
             note: "live config change step-up".to_string(),
             key_id: None,
@@ -1307,9 +1347,12 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             17,
             WirePayload::LocalRequest(LocalRequestFrame {
                 request_id: "local-widen-with-grant".to_string(),
-                kind: LocalCommandKind::Reload as i32,
-                argument: "essentials.secret-exfil-egress=watch".to_string(),
-                payload: Vec::new(),
+                kind: LocalCommandKind::SetRuleMode as i32,
+                argument: String::new(),
+                payload: SetRuleModeFrame::request_payload(
+                    "essentials.secret-exfil-egress",
+                    "watch",
+                ),
                 limit: 0,
             }),
         ))?;
@@ -1559,6 +1602,15 @@ fn stage_trusted_test_bin(
         std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o700))?;
     }
     Ok(dst)
+}
+
+fn note_unprivileged_test_caller(skipped: &str) {
+    eprintln!(
+        "precondition not met, {skipped} not exercised: the daemon classes this test process as \
+         agent lineage (an agent ancestor, or an ancestor that exited so the chain never reaches \
+         an OS root), so only the GRDR-DAEM-0004 refusal path is asserted. Run the tests from a \
+         shell that is not started by an agent to cover the privileged path."
+    );
 }
 
 /// Whether the daemon treats this test process as a privileged caller (its own lineage rule).

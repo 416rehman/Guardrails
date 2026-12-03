@@ -11,7 +11,7 @@ use jiff::Timestamp;
 use tokio::net::TcpListener;
 
 use super::OutboxWorker;
-use super::bootstrap::parse_declared_destinations;
+use super::bootstrap::parse_declared_outbox;
 use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind};
 use crate::store::{AppState, StorageBackend};
 
@@ -19,7 +19,6 @@ fn bulk_destination(addr: std::net::SocketAddr) -> OutboxDestinationSpec {
     OutboxDestinationSpec {
         destination_id: "siem".to_owned(),
         endpoint_url: format!("http://{addr}/_bulk"),
-        allow_private_ranges: true,
         host_constraints: Vec::new(),
         sink_kind: OutboxSinkKind::ElasticBulk {
             index: "guardrails".to_owned(),
@@ -54,7 +53,7 @@ async fn refused_connection_is_retried_and_never_dead_lettered_on_first_failure(
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
     let org = OrgId::new("org_retry").expect("org");
     worker
-        .register_destination(&org, bulk_destination(addr))
+        .register_local_destination(&org, bulk_destination(addr))
         .expect("register");
     worker
         .enqueue_dispatch(
@@ -86,12 +85,11 @@ async fn quiet_hours_deferral_does_not_burn_attempts_or_trip_the_breaker() {
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
     let org = OrgId::new("org_quiet").expect("org");
     worker
-        .register_destination(
+        .register_local_destination(
             &org,
             OutboxDestinationSpec {
                 destination_id: "slack".to_owned(),
                 endpoint_url: "https://hooks.example.test/slack".to_owned(),
-                allow_private_ranges: false,
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::Notification {
                     channel: NotificationChannelKind::Slack,
@@ -141,22 +139,41 @@ async fn quiet_hours_deferral_does_not_burn_attempts_or_trip_the_breaker() {
 
 #[test]
 fn declared_destinations_parse_every_sink_kind_and_require_an_organisation() {
-    let text = r#"[
-        {"organisation_id": "org_a", "destination_id": "siem", "endpoint_url": "https://hec.siem.invalid/event",
-         "allow_private_ranges": false, "host_constraints": ["siem.invalid"],
-         "sink_kind": {"kind": "splunk_hec", "secret_ref": {"key": "tok", "store": "keystore"}, "index": "main"},
-         "paused": false},
-        {"organisation_id": "org_a", "destination_id": "grc", "endpoint_url": "https://grc.invalid/hook",
-         "allow_private_ranges": true, "host_constraints": [], "sink_kind": {"kind": "webhook_ed25519"}, "paused": true}
-    ]"#;
-    let parsed = parse_declared_destinations(text).expect("parse");
-    assert_eq!(parsed.len(), 2);
-    assert!(!parsed[0].1.allow_private_ranges);
-    assert!(parsed[1].1.allow_private_ranges && parsed[1].1.paused);
+    let text = r#"{
+        "organisations": [
+            {"organisation_id": "org_a", "egress": {"allowed_internal_ranges": ["10.20.0.0/16"], "request_timeout_ms": 15000}}
+        ],
+        "destinations": [
+            {"organisation_id": "org_a", "destination_id": "siem", "endpoint_url": "https://hec.siem.invalid/event",
+             "host_constraints": ["siem.invalid"],
+             "sink_kind": {"kind": "splunk_hec", "secret_ref": {"key": "tok", "store": "keystore"}, "index": "main"},
+             "paused": false},
+            {"organisation_id": "org_a", "destination_id": "grc", "endpoint_url": "https://grc.invalid/hook",
+             "host_constraints": [], "sink_kind": {"kind": "webhook_ed25519"}, "paused": true}
+        ]
+    }"#;
+    let parsed = parse_declared_outbox(text).expect("parse");
+    assert_eq!(parsed.destinations.len(), 2);
+    assert!(parsed.destinations[1].1.paused);
+    assert_eq!(
+        parsed.organisations[0].1.allowed_internal_ranges,
+        vec!["10.20.0.0/16".to_owned()]
+    );
 
-    let missing_org = r#"[{"destination_id": "x", "endpoint_url": "https://x.invalid",
-        "allow_private_ranges": false, "host_constraints": [], "sink_kind": {"kind": "elastic_bulk"}, "paused": false}]"#;
-    assert!(parse_declared_destinations(missing_org).is_err());
+    let missing_org = r#"{"destinations": [{"destination_id": "x", "endpoint_url": "https://x.invalid",
+        "host_constraints": [], "sink_kind": {"kind": "elastic_bulk"}, "paused": false}]}"#;
+    assert!(parse_declared_outbox(missing_org).is_err());
     let blank_org = missing_org.replace("[{", "[{\"organisation_id\": \"\", ");
-    assert!(parse_declared_destinations(&blank_org).is_err());
+    assert!(parse_declared_outbox(&blank_org).is_err());
+    for bad_egress in [
+        r#"{"allowed_internal_ranges": ["8.8.8.0/24"]}"#,
+        r#"{"allowed_internal_ranges": ["0.0.0.0/0"]}"#,
+        r#"{"request_timeout_ms": 1}"#,
+        r#"{"allow_private_ranges": true}"#,
+    ] {
+        let text = format!(
+            r#"{{"organisations": [{{"organisation_id": "org_a", "egress": {bad_egress}}}]}}"#
+        );
+        assert!(parse_declared_outbox(&text).is_err(), "{bad_egress}");
+    }
 }

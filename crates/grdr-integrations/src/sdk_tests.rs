@@ -19,6 +19,7 @@ use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
+use crate::test_support::loopback_policy;
 use crate::*;
 
 #[tokio::test]
@@ -96,7 +97,6 @@ async fn mailer_smtp_port_sends_without_mx_and_blocks_bounces() {
             host: "127.0.0.1".to_owned(),
             port: addr.port(),
             ehlo_domain: "grdr.local".to_owned(),
-            allow_private_ranges: true,
             tls: SmtpTlsMode::None {
                 allow_plaintext: true,
             },
@@ -106,6 +106,7 @@ async fn mailer_smtp_port_sends_without_mx_and_blocks_bounces() {
         secrets: BTreeMap::new(),
         ledger: Arc::clone(&ledger),
         custom_tls_config: None,
+        egress: loopback_policy(),
     };
     let msg = MailMessage {
         message_id: "msg-1".to_owned(),
@@ -269,10 +270,7 @@ async fn importers_live_pollers_and_compile_targets_work() {
         let _ = axum::serve(listener, app).await;
     });
 
-    let policy = HttpTransportPolicy {
-        allow_private_ranges: true,
-        ..HttpTransportPolicy::default()
-    };
+    let policy = loopback_policy();
     let servers = poll_mcp_registry_all(&format!("http://{addr}"), &policy, 2)
         .await
         .expect("mcp poll");

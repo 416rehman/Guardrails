@@ -2,35 +2,29 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use grdr_crypto::{encode_lower_hex, fill_random};
-use rustls::ClientConfig;
-use rustls_pki_types::ServerName;
-use rustls_platform_verifier::BuilderVerifierExt;
+use grdr_egress::{connect_tcp, connect_tls, pin_host_port, plaintext_permitted};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::TcpStream;
-use tokio_rustls::TlsConnector;
 use zeroize::Zeroize;
 
 use crate::IntegrationError;
-use crate::mailer::{MailMessage, SmtpAuthMode, SmtpSmartHostConfig, SmtpTlsMode};
-use crate::transport::validate_ip_addrs;
+use crate::mailer::{
+    MailMessage, SmtpAuthMode, SmtpSmartHostConfig, SmtpSmartHostMailer, SmtpTlsMode,
+};
 
 const MAX_SMTP_LINE_BYTES: u64 = 4096;
-const SMTP_IO_TIMEOUT_MS: u64 = 10_000;
 const MAX_SMTP_CONTINUATION_LINES: usize = 32;
 
 pub(crate) async fn deliver_smtp_wire(
-    config: &SmtpSmartHostConfig,
-    secrets: &BTreeMap<String, String>,
-    custom_tls_config: &Option<Arc<ClientConfig>>,
+    mailer: &SmtpSmartHostMailer,
     msg: &MailMessage,
 ) -> Result<u16, IntegrationError> {
+    let config = &mailer.config;
+    let secrets = &mailer.secrets;
     validate_smtp_token(&config.ehlo_domain, "ehlo_domain")?;
     validate_smtp_token(&msg.message_id, "message_id")?;
     validate_header_addr(&msg.from_addr)?;
@@ -57,28 +51,14 @@ pub(crate) async fn deliver_smtp_wire(
     }
 
     let mime_payload = build_mime_message(msg)?;
-    let timeout = Duration::from_millis(SMTP_IO_TIMEOUT_MS);
-    let resolved: Vec<SocketAddr> = tokio::time::timeout(
-        timeout,
-        tokio::net::lookup_host((config.host.as_str(), config.port)),
-    )
-    .await
-    .map_err(|_| IntegrationError::Transient("SMTP DNS lookup timed out".to_owned()))?
-    .map_err(|e| IntegrationError::Transient(format!("SMTP DNS lookup failed: {e}")))?
-    .collect();
-    validate_ip_addrs(&resolved, config.allow_private_ranges)?;
-    let addr = *resolved
-        .first()
-        .ok_or_else(|| IntegrationError::EgressDenied("SMTP resolved zero addrs".to_owned()))?;
-
-    let tcp = tokio::time::timeout(timeout, TcpStream::connect(addr))
-        .await
-        .map_err(|_| IntegrationError::Transient("SMTP TCP connect timed out".to_owned()))?
-        .map_err(|e| IntegrationError::Transient(format!("SMTP TCP connect failed: {e}")))?;
+    let timeout = mailer.egress.smtp_timeout();
+    let target = pin_host_port(&config.host, config.port, &mailer.egress, timeout).await?;
+    let tcp = connect_tcp(&target, timeout).await?;
+    let tls_config = mailer.custom_tls_config.clone();
 
     match config.tls {
         SmtpTlsMode::ImplicitTls => {
-            let mut tls = upgrade_tls(config, custom_tls_config, tcp, timeout).await?;
+            let mut tls = connect_tls(&target, tcp, tls_config, timeout).await?;
             run_smtp_session(
                 &mut tls,
                 config,
@@ -105,12 +85,18 @@ pub(crate) async fn deliver_smtp_wire(
                 send_smtp_cmd(&mut reader, "STARTTLS\r\n", timeout).await?;
                 read_smtp_reply(&mut reader, 220, timeout).await?;
             }
-            let mut tls = upgrade_tls(config, custom_tls_config, plain_tcp, timeout).await?;
+            let mut tls = connect_tls(&target, plain_tcp, tls_config, timeout).await?;
             run_smtp_session(&mut tls, config, secrets, msg, &mime_payload, true, timeout).await
         }
         SmtpTlsMode::None {
             allow_plaintext: true,
         } => {
+            if !plaintext_permitted(&target.addrs, &mailer.egress) {
+                return Err(IntegrationError::EgressDenied(
+                    "SMTP without TLS is only allowed inside the organisation's allowed internal ranges"
+                        .to_owned(),
+                ));
+            }
             let mut plain = tcp;
             run_smtp_session(
                 &mut plain,
@@ -129,26 +115,6 @@ pub(crate) async fn deliver_smtp_wire(
             "SMTP plaintext disallowed".to_owned(),
         )),
     }
-}
-
-async fn upgrade_tls(
-    config: &SmtpSmartHostConfig,
-    custom_tls_config: &Option<Arc<ClientConfig>>,
-    stream: TcpStream,
-    timeout: Duration,
-) -> Result<tokio_rustls::client::TlsStream<TcpStream>, IntegrationError> {
-    let cfg = match custom_tls_config {
-        Some(c) => Arc::clone(c),
-        None => default_smtp_tls_config()?,
-    };
-    let connector = TlsConnector::from(cfg);
-    let server_name = ServerName::try_from(config.host.clone()).map_err(|e| {
-        IntegrationError::InvalidManifest(format!("invalid SMTP TLS hostname: {e}"))
-    })?;
-    tokio::time::timeout(timeout, connector.connect(server_name, stream))
-        .await
-        .map_err(|_| IntegrationError::Transient("SMTP TLS handshake timed out".to_owned()))?
-        .map_err(|e| IntegrationError::Transient(format!("SMTP TLS handshake failed: {e}")))
 }
 
 async fn run_smtp_session<S>(
@@ -397,15 +363,4 @@ fn validate_header_addr(addr: &str) -> Result<(), IntegrationError> {
         )));
     }
     Ok(())
-}
-
-fn default_smtp_tls_config() -> Result<Arc<ClientConfig>, IntegrationError> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let cfg = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| IntegrationError::OutboxState(format!("TLS init failed: {e}")))?
-        .with_platform_verifier()
-        .map_err(|e| IntegrationError::OutboxState(format!("TLS verifier failed: {e}")))?
-        .with_no_client_auth();
-    Ok(Arc::new(cfg))
 }

@@ -3,8 +3,8 @@
 
 use std::collections::BTreeSet;
 
+use grdr_egress::EgressPolicy;
 use grdr_integrations::saas::RateBudgetTracker;
-use grdr_integrations::transport::HttpTransportPolicy;
 use grdr_integrations::{
     CompliancePage, CompliancePollRequest, IntegrationError, poll_anthropic_compliance_live,
     poll_mcp_registry_all, poll_openai_compliance_live,
@@ -62,11 +62,9 @@ pub(super) async fn poll_source(
     spec: &PollerSourceSpec,
     budget: &mut RateBudgetTracker,
 ) -> Result<PollSummary, CodedError> {
-    let policy = HttpTransportPolicy {
-        allow_private_ranges: spec.allow_private_ranges,
-        host_constraints: spec.host_constraints.clone(),
-        ..HttpTransportPolicy::default()
-    };
+    let policy = ctx
+        .worker
+        .egress_policy_for_org(org, spec.host_constraints.clone())?;
     match spec.kind {
         PollerKind::AnthropicCompliance | PollerKind::OpenAiCompliance => {
             poll_compliance(ctx, org, spec, &policy, budget).await
@@ -79,7 +77,7 @@ async fn poll_compliance(
     ctx: &PollContext<'_>,
     org: &OrgId,
     spec: &PollerSourceSpec,
-    policy: &HttpTransportPolicy,
+    policy: &EgressPolicy,
     budget: &mut RateBudgetTracker,
 ) -> Result<PollSummary, CodedError> {
     let credential = resolve_credential(ctx.worker, org, spec).await?;
@@ -128,7 +126,7 @@ async fn poll_compliance(
 async fn fetch_pages(
     ctx: &PollContext<'_>,
     spec: &PollerSourceSpec,
-    policy: &HttpTransportPolicy,
+    policy: &EgressPolicy,
     budget: &mut RateBudgetTracker,
     credential: &str,
     start_after: Option<&str>,
@@ -200,7 +198,7 @@ async fn poll_registry(
     ctx: &PollContext<'_>,
     org: &OrgId,
     spec: &PollerSourceSpec,
-    policy: &HttpTransportPolicy,
+    policy: &EgressPolicy,
 ) -> Result<PollSummary, CodedError> {
     let max_pages = usize::try_from(ctx.limits.poller_max_pages).unwrap_or(usize::MAX);
     let entries = poll_mcp_registry_all(&spec.endpoint_url, policy, max_pages)

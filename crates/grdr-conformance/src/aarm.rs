@@ -399,14 +399,22 @@ fn check_r5_offline_signed_receipt_verify(
             scenario_id: "AARM-R5".into(),
             detail: e.to_string(),
         })?;
-    if verify_receipt(&receipt, &[kp.public_info()]) != SignatureStatus::Verified {
+    if verify_receipt(
+        &receipt,
+        &[kp.public_info_for(&[grdr_model::KeyPurpose::Receipt])],
+    ) != SignatureStatus::Verified
+    {
         return Err(ConformanceError::ScenarioFailed {
             scenario_id: "AARM-R5".into(),
             detail: "offline receipt verification failed".into(),
         });
     }
     receipt.verdict = Verdict::Allow;
-    if verify_receipt(&receipt, &[kp.public_info()]) != SignatureStatus::Invalid {
+    if verify_receipt(
+        &receipt,
+        &[kp.public_info_for(&[grdr_model::KeyPurpose::Receipt])],
+    ) != SignatureStatus::Invalid
+    {
         return Err(ConformanceError::ScenarioFailed {
             scenario_id: "AARM-R5".into(),
             detail: "tampered receipt verified unexpectedly".into(),

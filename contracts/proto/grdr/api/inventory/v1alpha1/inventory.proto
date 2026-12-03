@@ -168,6 +168,8 @@ message DeviceCheckinRequest {
   optional string user_display = 12 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.sealable) = true];
   // Endpoint Ed25519 signing public key metadata.
   optional grdr.common.v1alpha1.TrustedKeyInfo device_public_key = 13 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Last check-in reply the device refused, sent until a later reply is accepted.
+  optional grdr.common.v1alpha1.CheckinRefusal last_refusal = 14 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
 }
 
 // Response for DeviceCheckin.

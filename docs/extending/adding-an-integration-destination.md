@@ -14,21 +14,32 @@ A destination with no `feed` receives only explicit pushes. Each sink carries on
 
 ## Declare it
 
-Create a JSON file and point `GRDR_OUTBOX_DESTINATIONS_FILE` at it. The server refuses the file unless it is a regular file (not a symlink) owned by the server user or root, writable by no one else, and no larger than `server.outbox.max_destinations_file_bytes` in `contracts/limits.toml`. On Windows the owner must be Administrators, SYSTEM or the service account, and ordinary users must have no write entry. Each entry names the organisation, the destination id, the endpoint, the sink kind and its options:
+Create a JSON file and point `GRDR_OUTBOX_DESTINATIONS_FILE` at it. The server refuses the file unless it is a regular file (not a symlink) owned by the server user or root, writable by no one else, and no larger than `server.outbox.max_destinations_file_bytes` in `contracts/limits.toml`. On Windows the owner must be Administrators, SYSTEM or the service account, and ordinary users must have no write entry. Each destination names the organisation, the destination id, the endpoint, the sink kind and its options:
 
 ```json
-[
-  {
-    "organisation_id": "org_acme",
-    "destination_id": "ciso-assistant",
-    "endpoint_url": "https://grc.acme.example/api/evidence",
-    "allow_private_ranges": false,
-    "host_constraints": ["acme.example"],
-    "sink_kind": {"kind": "webhook_ed25519"},
-    "paused": false
-  }
-]
+{
+  "organisations": [
+    {
+      "organisation_id": "org_acme",
+      "egress": {"allowed_internal_ranges": ["10.20.0.0/16"], "request_timeout_ms": 15000}
+    }
+  ],
+  "destinations": [
+    {
+      "organisation_id": "org_acme",
+      "destination_id": "ciso-assistant",
+      "endpoint_url": "https://grc.acme.example/api/evidence",
+      "host_constraints": ["acme.example"],
+      "sink_kind": {"kind": "webhook_ed25519"},
+      "paused": false
+    }
+  ]
+}
 ```
+
+## Reach an on-site destination
+
+Every destination, whether a SIEM sink, a chat or paging channel, a webhook or the mail relay, follows the same outbound rules. By default only public addresses are reached; loopback, private, link-local and other internal ranges are refused, and cloud metadata addresses are refused always. An administrator allows the internal ranges that on-site destinations live in (an air-gapped site delivers only to internal hosts) under the organisation's `egress.allowed_internal_ranges`. Plain `http`, syslog without TLS and SMTP without TLS are accepted only when every address of the destination is inside an allowed range. `request_timeout_ms` (HTTP and syslog) and `smtp_timeout_ms` override the `[egress.delivery]` defaults of `contracts/limits.toml` within its `min_timeout_ms..=max_timeout_ms` bounds. The server checks the settings when it reads the file and records every change in the audit log before applying it. The file is the only source of these settings: an organisation left out of it goes back to the defaults at the next start, so deleting a range from the file revokes it.
 
 The webhook is signed with the server's Ed25519 key (Standard Webhooks `v1a`); the receiver verifies it with the published public key.
 

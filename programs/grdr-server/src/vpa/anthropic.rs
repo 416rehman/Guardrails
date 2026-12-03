@@ -5,46 +5,74 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use grdr_integrations::{AnthropicHookRequest, handle_anthropic_inference_hook};
+use grdr_integrations::{
+    AnthropicHookRequest, handle_anthropic_inference_hook, verify_anthropic_hook_signature,
+};
 use grdr_model::Verdict;
 use jiff::Timestamp;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Context, VpaVendor, callout, internal, rejection};
+use crate::rest::json_scan::{JsonBounds, parse_json_bytes};
 use crate::store::AppState;
 use crate::store::outbox::tuning::tuning;
 
 const DENY_REASON: &str = "Blocked by an outside guardrail service";
 const COMMAND_KEYS: [&str; 4] = ["command", "file_path", "path", "url"];
 
-#[derive(Deserialize)]
 struct Frame {
-    #[serde(default)]
-    actor: Option<Actor>,
-    #[serde(default)]
+    actor_email: Option<String>,
     tool_call: Option<ToolCall>,
-    #[serde(default)]
     messages: Vec<Message>,
 }
 
-#[derive(Deserialize)]
-struct Actor {
-    #[serde(default)]
-    email_address: Option<String>,
-}
-
-#[derive(Deserialize)]
 struct ToolCall {
     name: String,
-    #[serde(default)]
     input: Value,
 }
 
-#[derive(Deserialize)]
 struct Message {
-    #[serde(default)]
     content: Value,
+}
+
+fn parse_frame(raw: &str, bounds: JsonBounds) -> Option<Frame> {
+    let Value::Object(obj) = parse_json_bytes(raw.as_bytes(), bounds).ok()? else {
+        return None;
+    };
+    let actor_email = match obj.get("actor") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(actor)) => match actor.get("email_address") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(email)) => Some(email.clone()),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let tool_call = match obj.get("tool_call") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(call)) => Some(ToolCall {
+            name: call.get("name")?.as_str()?.to_owned(),
+            input: call.get("input").cloned().unwrap_or(Value::Null),
+        }),
+        _ => return None,
+    };
+    let messages = match obj.get("messages") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_object().map(|msg| Message {
+                    content: msg.get("content").cloned().unwrap_or(Value::Null),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?,
+        _ => return None,
+    };
+    Some(Frame {
+        actor_email,
+        tool_call,
+        messages,
+    })
 }
 
 /// What the check looks at: the tool call if the frame has one, else the newest message.
@@ -90,9 +118,6 @@ pub(super) async fn inference_hook(
     ) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let Ok(frame) = serde_json::from_str::<Frame>(&body) else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
     let spec = &ctx.instance.spec;
     let secrets = match ctx
         .worker
@@ -109,13 +134,27 @@ pub(super) async fn inference_hook(
         tracing::error!(instance = %instance_id, "vendor hook secrets are not provisioned");
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    let now = Timestamp::now();
+    if let Err(err) = verify_anthropic_hook_signature(
+        webhook_id,
+        timestamp,
+        signature,
+        &body,
+        hmac_secret.as_bytes(),
+        now.as_second(),
+    ) {
+        return rejection(&err).into_response();
+    }
+    let Some(frame) = parse_frame(&body, JsonBounds::request(&state.limits.server.rest)) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     let (tool_name, target, is_prompt) = subject(&frame);
     let request = AnthropicHookRequest {
         instance_id: instance_id.clone(),
         webhook_id: webhook_id.to_owned(),
         webhook_timestamp_secs: timestamp,
         webhook_signature: signature.to_owned(),
-        actor_email: frame.actor.and_then(|a| a.email_address),
+        actor_email: frame.actor_email,
         tool_name,
         target_or_prompt: target.clone(),
         is_prompt,
@@ -131,7 +170,7 @@ pub(super) async fn inference_hook(
         spec.shadow_mode,
         spec.vendor_on_failure,
         &ctx.instance.tracker,
-        Timestamp::now(),
+        now,
     ) {
         Ok(verdict) => verdict,
         Err(err) => return rejection(&err).into_response(),

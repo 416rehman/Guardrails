@@ -8,7 +8,7 @@
 use std::io::Read as _;
 use std::path::Path;
 
-use grdr_model::TrustedKeyInfo;
+use grdr_model::{KeyPurpose, TrustedKeyInfo};
 use grdr_peer_os::fs_open::{
     OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_file, verify_open_file_trust,
 };
@@ -47,7 +47,6 @@ pub(crate) struct EffectiveUplinkSettings {
     pub(crate) server_url: Option<String>,
     pub(crate) deployment_id: Option<String>,
     pub(crate) spki_pins: Vec<String>,
-    pub(crate) pinned_keys: Vec<String>,
     pub(crate) auth_envelope: Option<UplinkAuthProvision>,
 }
 
@@ -159,7 +158,6 @@ pub(crate) fn save_persisted_uplink_config(
 pub(crate) fn resolve_effective_uplink_settings(
     data_dir: &Path,
     profile: Profile,
-    state: &DaemonState,
     cli_server: Option<&str>,
     cli_deployment_id: Option<&str>,
     cli_spki_pins: &[String],
@@ -211,14 +209,17 @@ pub(crate) fn resolve_effective_uplink_settings(
         .as_deref()
         .and_then(|s| clean_opt(Some(s)))
         .or(cli_dep);
-    if !cli_pinned_keys.is_empty() && deployment_id.is_none() {
+    if cli_pinned_keys
+        .iter()
+        .any(|key| key.allows(KeyPurpose::CheckinReply))
+        && deployment_id.is_none()
+    {
         return Err(
-            "GRDR-DAEM-0001: --pinned-key requires --deployment-id or persisted deployment_id"
+            "GRDR-DAEM-0001: --pinned-key for checkin-reply requires --deployment-id or persisted deployment_id"
                 .to_owned(),
         );
     }
 
-    let pinned_keys = collect_paired_pinned_keys(state, cli_pinned_keys, deployment_id.is_some());
     let enroll = clean_opt(persisted.enroll_token.as_deref());
     let bearer = clean_opt(persisted.bearer_token.as_deref());
     let auth_envelope = if enroll.is_some() || bearer.is_some() {
@@ -234,7 +235,6 @@ pub(crate) fn resolve_effective_uplink_settings(
         server_url: clean_opt(persisted.server_url.as_deref()),
         deployment_id,
         spki_pins,
-        pinned_keys,
         auth_envelope,
     })
 }
@@ -267,35 +267,26 @@ pub(crate) fn provision_uplink_child_auth(
     }
 }
 
-fn collect_paired_pinned_keys(
-    state: &DaemonState,
-    cli_pinned_keys: &[TrustedKeyInfo],
-    has_deployment_id: bool,
-) -> Vec<String> {
+/// The keys the uplink anchors on: the check-in keys the operator pins now, nothing persisted that
+/// they dropped. Read after the pins of this start are applied.
+pub(crate) fn paired_pinned_keys(state: &DaemonState, has_deployment_id: bool) -> Vec<String> {
     if !has_deployment_id {
         return Vec::new();
     }
     let mut out = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
-    for TrustedKeyInfo {
-        key_id,
-        public_key_b64,
-    } in cli_pinned_keys
-    {
-        if seen.insert(key_id.clone()) {
-            out.push(format!("{key_id}={public_key_b64}"));
+    let mut pair = |key: &TrustedKeyInfo| {
+        if key.allows(KeyPurpose::CheckinReply) && seen.insert(key.key_id.clone()) {
+            let for_uplink = TrustedKeyInfo::new(
+                key.key_id.clone(),
+                key.public_key_b64.clone(),
+                &[KeyPurpose::CheckinReply],
+            );
+            out.push(for_uplink.pinned_spec());
         }
-    }
+    };
     if let Ok(guard) = state.inner.lock() {
-        for TrustedKeyInfo {
-            key_id,
-            public_key_b64,
-        } in &guard.trusted_keys
-        {
-            if seen.insert(key_id.clone()) {
-                out.push(format!("{key_id}={public_key_b64}"));
-            }
-        }
+        guard.operator_pinned_keys.iter().for_each(&mut pair);
     }
     out
 }
@@ -324,24 +315,19 @@ mod tests {
         let state = DaemonState::initialize(data_dir.clone(), state_dir, InstallProfile::Protected)
             .expect("init DaemonState");
         if let Ok(mut guard) = state.inner.lock() {
-            guard.trusted_keys.push(TrustedKeyInfo {
-                key_id: "fleet-k1".to_owned(),
-                public_key_b64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
-            });
+            guard.trusted_keys.push(TrustedKeyInfo::new(
+                "fleet-k1",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                &[KeyPurpose::CheckinReply],
+            ));
         }
 
         // Without deployment_id, persisted trusted_keys do NOT emit orphan --pinned-key.
-        let no_dep = resolve_effective_uplink_settings(
-            &data_dir,
-            Profile::Protected,
-            &state,
-            None,
-            None,
-            &[],
-            &[],
-        )
-        .expect("resolve without dep");
-        assert!(no_dep.pinned_keys.is_empty());
+        let no_dep =
+            resolve_effective_uplink_settings(&data_dir, Profile::Protected, None, None, &[], &[])
+                .expect("resolve without dep");
+        crate::pinned_keys::pin_at_start(&state, &[], false).expect("apply the persisted pins");
+        assert!(paired_pinned_keys(&state, no_dep.deployment_id.is_some()).is_empty());
 
         // Persisted config feeds Protected mode without CLI overrides.
         let pin_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -354,23 +340,17 @@ mod tests {
         };
         save_persisted_uplink_config(&data_dir, &cfg).expect("save uplink-config.json");
 
-        let resolved = resolve_effective_uplink_settings(
-            &data_dir,
-            Profile::Protected,
-            &state,
-            None,
-            None,
-            &[],
-            &[],
-        )
-        .expect("load Protected config");
+        let resolved =
+            resolve_effective_uplink_settings(&data_dir, Profile::Protected, None, None, &[], &[])
+                .expect("load Protected config");
         assert_eq!(
             resolved.server_url.as_deref(),
             Some("https://fleet.guardrailshq.example")
         );
         assert_eq!(resolved.deployment_id.as_deref(), Some("dep-prod-1"));
         assert_eq!(resolved.spki_pins, vec![pin_hex.to_owned()]);
-        assert_eq!(resolved.pinned_keys.len(), 1);
+        let pinned = paired_pinned_keys(&state, resolved.deployment_id.is_some());
+        assert_eq!(pinned.len(), 1);
         assert!(resolved.auth_envelope.is_some());
         let dbg_cfg = format!("{cfg:?}");
         let dbg_resolved = format!("{resolved:?}");
@@ -391,7 +371,7 @@ mod tests {
             resolved.server_url.as_deref(),
             true,
             resolved.deployment_id.as_deref(),
-            &resolved.pinned_keys,
+            &pinned,
             &resolved.spki_pins,
         );
         assert!(args.windows(2).any(|w| w == ["--spki-pin", pin_hex]));
@@ -407,7 +387,7 @@ mod tests {
             resolved.server_url.as_deref(),
             false,
             None,
-            &resolved.pinned_keys,
+            &pinned,
             &resolved.spki_pins,
         );
         assert!(!no_dep_args.iter().any(|a| a == "--pinned-key"));
@@ -416,7 +396,6 @@ mod tests {
         let cli_override = resolve_effective_uplink_settings(
             &data_dir,
             Profile::Protected,
-            &state,
             Some("https://evil.example"),
             None,
             &[],
@@ -429,16 +408,35 @@ mod tests {
         let orphan_cli = resolve_effective_uplink_settings(
             &data_dir,
             Profile::User,
-            &state,
             None,
             None,
             &[],
-            &[TrustedKeyInfo {
-                key_id: "k1".to_owned(),
-                public_key_b64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
-            }],
+            &[TrustedKeyInfo::new(
+                "k1",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                &[KeyPurpose::CheckinReply],
+            )],
         );
         assert!(orphan_cli.is_err());
+
+        // A key pinned for the kernel object has nothing to do with a deployment: it needs no
+        // deployment id and is never handed to the uplink.
+        let release = [TrustedKeyInfo::new(
+            "release-key",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            &[KeyPurpose::KernelObject],
+        )];
+        let kernel_only = resolve_effective_uplink_settings(
+            &data_dir,
+            Profile::Protected,
+            None,
+            None,
+            &[],
+            &release,
+        )
+        .expect("a kernel-object key alone resolves");
+        crate::pinned_keys::pin_at_start(&state, &release, false).expect("pin the release key");
+        assert!(paired_pinned_keys(&state, kernel_only.deployment_id.is_some()).is_empty());
 
         let _ = std::fs::remove_dir_all(&root);
     }

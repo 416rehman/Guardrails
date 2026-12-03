@@ -29,7 +29,7 @@ For containers and Kubernetes see [`deploy/`](../../deploy/).
 
 - Serves the typed API that the Console calls (overview, inventory, verdicts, policy, sessions, response, tenancy and surfaces) and a separate Operator API on its own port.
 - Storage profiles: `embedded` (SQLite and local files), `ha` (PostgreSQL 18 and an object store) and `distributed` (PostgreSQL, NATS JetStream (a message-queue system) and an object store). See [Server profiles](../../docs/product/operate/server-profiles.md).
-- Sends exports and notifications through a durable outbox.
+- Sends subscribed Findings, Ask escalations, decisions, and audit records through a durable local outbox. See [Configure an integration destination](../../docs/extending/adding-an-integration-destination.md).
 - Identity federation endpoints: OpenID Connect (OIDC) signing keys, OAuth 2.0 token exchange, SCIM v2 (the standard for provisioning users and agents from an identity provider) and Shared Signals events.
 - Enrolls devices with an enrolment token.
 - Console and Operator tokens must be different. On a loopback address a missing token is generated at start-up; on any other address the server refuses to start without one.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test as baseTest, expect, type APIRequestContext, type Page } from "@playwright/test";
@@ -131,14 +134,12 @@ export async function rpcPost(
   body: Record<string, unknown> = {},
 ): Promise<Record<string, unknown>> {
   const token = process.env.GRDR_E2E_CONSOLE_TOKEN?.trim() ?? "";
-  const stepUp = process.env.GRDR_E2E_STEP_UP_TOKEN?.trim() ?? "";
   const resp = await request.post(`${getBaseUrl()}${methodPath}`, {
     headers: {
       "Content-Type": "application/json",
       "Connect-Protocol-Version": "1",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       "X-Grdr-Confirm": "confirmed",
-      ...(stepUp ? { "X-Grdr-Step-Up": stepUp } : {}),
     },
     data: body,
   });

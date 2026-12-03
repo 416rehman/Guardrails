@@ -2,10 +2,12 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 use grdr_crypto::{constant_time_eq, encode_lower_hex, hmac_sha256, sha256_hex};
 use grdr_model::ApprovalGrade;
+use grdr_schema::json_scan::{JsonBounds, parse_json_bytes};
+use grdr_schema::limits::load_embedded_limits;
 use serde_json::{Value, json};
 use url::Url;
 
@@ -18,6 +20,11 @@ const CALLBACK_REPLAY_WINDOW_SECS: i64 = 300;
 const MAX_CALLBACK_REPLAY_ENTRIES: usize = 10_000;
 
 static CALLBACK_REPLAY_SEEN: OnceLock<Mutex<BTreeMap<String, i64>>> = OnceLock::new();
+static CALLBACK_JSON_BOUNDS: LazyLock<Option<JsonBounds>> = LazyLock::new(|| {
+    load_embedded_limits()
+        .ok()
+        .map(|limits| JsonBounds::request(&limits.server.rest))
+});
 
 pub(crate) fn safe_console_url(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
@@ -58,16 +65,23 @@ fn json_binds_alert(val: &Value, expected_alert_id: &str) -> bool {
 /// which is how Slack and Slack-compatible services send button presses.
 #[must_use]
 pub fn chat_callback_json(raw_body: &[u8]) -> Option<Value> {
-    if let Ok(val) = serde_json::from_slice::<Value>(raw_body) {
+    let bounds = (*CALLBACK_JSON_BOUNDS)?;
+    if raw_body.len() > bounds.max_bytes {
+        return None;
+    }
+    if let Ok(val) = parse_json_bytes(raw_body, bounds) {
         return Some(val);
     }
     url::form_urlencoded::parse(raw_body)
         .find(|(k, _)| k == "payload")
-        .and_then(|(_, v)| serde_json::from_str::<Value>(v.as_ref()).ok())
+        .and_then(|(_, v)| parse_json_bytes(v.as_bytes(), bounds).ok())
 }
 
 fn callback_body_binds_alert(raw_body: &[u8], expected_alert_id: &str) -> bool {
-    if expected_alert_id.is_empty() {
+    let Some(bounds) = *CALLBACK_JSON_BOUNDS else {
+        return false;
+    };
+    if expected_alert_id.is_empty() || raw_body.len() > bounds.max_bytes {
         return false;
     }
     if let Some(val) = chat_callback_json(raw_body) {

@@ -129,7 +129,6 @@ pub(super) async fn callback(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let now = Timestamp::now();
-    // Nothing is looked up until the vendor's signature and the time window hold.
     if verify_chat_callback_signature(
         timestamp,
         now.as_second(),

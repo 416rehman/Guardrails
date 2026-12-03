@@ -18,7 +18,7 @@ use grdr_model::{ActionAttempt, ActionClass, ControlPoint, ProvenanceSource, Ver
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_strings::sanitize_untrusted_text;
 
-use crate::egress_controls::{ClipboardUiActSignal, ProxyRuntimeControls};
+use crate::egress_controls::ProxyRuntimeControls;
 use crate::honeytoken::{DecoyScanInput, find_decoy_off_runtime};
 use crate::router::{MAX_PROXY_BODY_BYTES, ProxyGatewayState};
 use crate::sr39::{RouteUpstream, SessionRegistration};
@@ -62,7 +62,7 @@ pub(crate) async fn enforce_mcp_runtime_controls<C: ProxyDecisionClient + 'stati
         &state.mitm_body_budget,
     )
     .await?;
-    let ui_signal: Option<ClipboardUiActSignal> = {
+    let ui_signal = {
         let mut ctrl = state.controls.lock().await;
         if let Some(decoy_id) = decoy_hit {
             ctrl.record_finding(
@@ -75,7 +75,7 @@ pub(crate) async fn enforce_mcp_runtime_controls<C: ProxyDecisionClient + 'stati
                 "GRDR-PROXY-0003: decoy honeytoken `{decoy_id}` detected at McpRelay"
             )));
         }
-        ctrl.detect_clipboard_write(body_str)
+        ctrl.clipboard_write(body_str)
     };
     if let Some(sig) = ui_signal {
         let now = SystemClock::new()

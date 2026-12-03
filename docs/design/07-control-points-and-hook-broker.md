@@ -189,6 +189,8 @@ Native telemetry and transcripts are claims (P3). They are a second claim source
 
 `grdr-hook` is a static Rust binary with no interpreter, no shell form and no network code. Registrations invoke it by absolute path in exec form: `grdr-hook --agent <adapter> --event <native event>`. Install locations: Protected under the root- or SYSTEM-owned program directory (`C:\Program Files\...`, never `ProgramData`); User under the per-user data directory. Agents with in-process plugins (opencode, Cline) get a small JavaScript plugin that spawns the same binary, so there is one trust path.
 
+**Hook format table.** Each agent's answer format (its response envelope, rewrite field, default event and detection hints) is a declaration in `packs/catalogue/hook-dialects.yaml`, read through the same strict loader as the agent catalogue: an unknown field or response format is a load error, and the table names no default format. The shim's build compiles the table into static data, so the shim parses no YAML at run time. `--agent` takes the hook format the agent's catalogue entry names; `auto` detects it from the payload's event, tool and session-key hints. A name the table does not declare, or a payload detection cannot place, is never answered in another agent's format: the shim writes nothing to stdout, exits 2 with the reason on stderr, and spools a `hook-no-format` health record naming the requested id.
+
 **Per invocation:**
 
 1. Read stdin up to 1 MiB. The bytes are not interpreted on this path; a longer payload is forwarded with `truncated` set and the engine treats it as `unresolved` (D-10).
@@ -198,7 +200,7 @@ Native telemetry and transcripts are claims (P3). They are a second claim source
 5. Encode the verdict in the agent's dialect (stdout JSON and exit code) and exit.
 6. Table path: verify the fail-safe table, scan the payload for the fields the table needs, evaluate, encode the result, append a record to the offline spool, exit.
 
-A watchdog thread ends the process at 1,950 ms if anything above stalls: with the dialect's deny output when the handler was registered with `--strict` (below), otherwise with exit code 0 and a Degraded message. The allow case is reported by the sensor as `hook-timeout-open` (section 9).
+The watchdog fires one `endpoint.latency_ms.watchdog_margin` before `endpoint.latency_ms.shim_hang_max`, both from `contracts/limits.toml`. Re-hosted providers stop one margin before the watchdog so the shim can return a Verdict. If work stalls, the watchdog ends the process with the dialect's deny output when the handler was registered with `--strict` (below), otherwise with exit code 0 and a Degraded message. The allow case is reported by the sensor as `hook-timeout-open` (section 9).
 
 **Field scanner.** The shim's dependency closure holds no general parser (03, ARCH-004). The table path uses a bounded scanner in `grdr-fastpath`: it finds the key paths the dialect table names (event, tool name, command string, file path, MCP server and tool; depth at most 4), unescapes those string values into a fixed buffer, skips everything else by bracket and string-escape counting, builds no tree and allocates nothing. No shell or path canonicalisation happens here (D-10 normalisers run in the engine). Input that is not well-formed JSON within those bounds is `malformed` and a pre-action event is denied (D-10). A well-formed payload that lacks a named key matches nothing and is spooled as `table-field-missing`, so a changed payload shape never denies. The scanner is fuzzed differentially against a full JSON parser.
 
@@ -251,7 +253,7 @@ sequenceDiagram
 
 Ringed delivery of templates requires the server's rings (D-37) and 11's update mechanics.
 
-Health states per agent instance: `not-installed`, `awaiting-owner` (a fragment was rendered for another owner and is not yet in the effective source), `configured`, `effective`, `configured-not-effective`, `shadowed` (a higher-ranked source wins), `foreign-locked` (a managed-only lock set by another owner excludes us), `unknown-version`. Each session also carries a canary state (`pending`, `passed`, `missed`; section 11): the instance is `effective` while its latest session with a tool call passed and `configured-not-effective` once one missed.
+Health states per agent instance: `not-installed`, `awaiting-owner` (a fragment was rendered for another owner and is not yet in the effective source), `configured`, `effective`, `configured-not-effective`, `shadowed` (a higher-ranked source wins), `foreign-locked` (a managed-only lock set by another owner excludes us), `unknown-version`, `no-hook-format` (the catalogue entry names a hook format the table does not declare: `grdr hook install` refuses it, and `grdr hook status` and `grdr doctor` report the agent as not protected by hooks). Each session also carries a canary state (`pending`, `passed`, `missed`; section 11): the instance is `effective` while its latest session with a tool call passed and `configured-not-effective` once one missed.
 
 Installer steps, per agent:
 
@@ -535,7 +537,7 @@ Essentials blocks the agent from writing any agent's or our own control files. A
 - Endpoint squatting is covered by owner verification in both profiles; in User the residual risk is stated as `tamper: user`.
 - Hook payloads are untrusted content. The core forwards bytes; only the sandboxed engine parses them. The shim's field extraction is bounded and fuzzed.
 - The fail-safe table and adapter contracts are signed data and cannot introduce a command, URL or environment variable to execute, contact or set; literal patterns appear only as typed match fields (P7). The retry token is opaque, single-purpose and useless without a grant.
-- Agent sessions cannot widen: `grdr hook` mutating verbs and provider registration refuse callers whose lineage is an agent session (D-31).
+- Agent sessions cannot widen: `grdr hook` mutating verbs and provider registration refuse callers whose lineage is an agent session (D-31). The parent-chain walk ends at an ancestor that has exited (on Windows the recorded parent pid outlives its process and may name a newer one) instead of failing, and records how it ended; a chain that stops short of an OS root counts as agent lineage, because the missing ancestor may be an agent that launched the caller through a short-lived intermediary.
 - Providers receive metadata by default; the offline spool holds metadata only and redacts on write. Nothing here raises the capture level (D-51). Reason messages returned to the agent never include policy source or exception state (D-38).
 - A MODIFY provider could widen an action; mandatory re-evaluation by the built-in engine and the receipt of both digests are the controls, and no model-backed provider may hold `may_modify` (P2).
 

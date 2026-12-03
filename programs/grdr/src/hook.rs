@@ -79,6 +79,7 @@ pub fn run_hook_status(agent: &str, json: bool) -> ExitCode {
         let state_label = match report.state {
             HookInstallState::Effective => "effective",
             HookInstallState::NotConfigured => "not-configured",
+            HookInstallState::NoHookFormat => "no hook format",
         };
         println!(
             "Hook status for `{}`: {} (installed={}, config={})",
@@ -87,6 +88,12 @@ pub fn run_hook_status(agent: &str, json: bool) -> ExitCode {
             report.installed,
             report.config_path.display()
         );
+        if report.state == HookInstallState::NoHookFormat {
+            println!(
+                "Guardrails has no hook format for `{}`, so it cannot answer this agent's hook calls. The agent is not protected by hooks.",
+                report.agent
+            );
+        }
     }
 
     if report.installed {
@@ -101,16 +108,22 @@ pub fn run_install_hook(agent: &str, command: &str, apply: bool) -> ExitCode {
         Ok(t) => t,
         Err(err) => {
             eprintln!("{err}");
-            return ExitCode::FAILURE;
+            return ExitCode::from(2);
         }
     };
     let Some(home) = detect_home_dir() else {
         eprintln!("GRDR-CLI-0001: HOME or USERPROFILE environment variable is not set.");
-        return ExitCode::FAILURE;
+        return ExitCode::from(2);
     };
 
     match install_hook(target, &home, command, !apply, &grdr_peer_os::OsLocalFs) {
         Ok(report) => {
+            if let Some(rounding) = report.timeout_rounding {
+                println!(
+                    "Note: `{}` takes hook timeouts in whole seconds, so the declared {} ms timeout is written as {} ms.",
+                    report.agent, rounding.declared_ms, rounding.written_ms
+                );
+            }
             match report.outcome {
                 InstallOutcome::DryRunPreview => {
                     println!(
@@ -148,12 +161,12 @@ pub fn run_uninstall_hook(agent: &str) -> ExitCode {
         Ok(t) => t,
         Err(err) => {
             eprintln!("{err}");
-            return ExitCode::FAILURE;
+            return ExitCode::from(2);
         }
     };
     let Some(home) = detect_home_dir() else {
         eprintln!("GRDR-CLI-0001: HOME or USERPROFILE environment variable is not set.");
-        return ExitCode::FAILURE;
+        return ExitCode::from(2);
     };
 
     let fs = grdr_peer_os::OsLocalFs;
@@ -259,5 +272,25 @@ mod tests {
         uninstall_hook_in_state_dir(HookTargetKind::ClaudeCode, &home, &state_dir, None, &fs)
             .unwrap();
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn hook_status_reports_no_hook_format_for_an_agent_without_one() {
+        let home = std::env::temp_dir().join(format!("grdr-hook-nf-{}", uuid::Uuid::now_v7()));
+        let target = HookTargetKind::from_name("roo-code").unwrap();
+        let report =
+            grdr_agents::hook_status(target, &home, "grdr-hook", &grdr_peer_os::OsLocalFs).unwrap();
+        let env = HookStatusEnvelope {
+            api_version: CLI_API_VERSION,
+            kind: HOOK_STATUS_TYPE,
+            data: HookStatusPayload {
+                agent: report.agent,
+                state: report.state,
+                installed: report.installed,
+            },
+        };
+        let json: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&env).unwrap()).unwrap();
+        assert_eq!(json["data"]["state"], "no-hook-format");
     }
 }

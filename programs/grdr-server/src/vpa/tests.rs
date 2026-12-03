@@ -13,6 +13,7 @@ use axum::routing::{get, post};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use grdr_crypto::hmac_sha256;
+use grdr_egress::OrgEgressSettings;
 use grdr_integrations::CalloutProvider;
 use grdr_integrations::manifest::SecretRef;
 use grdr_model::OnFailure;
@@ -68,8 +69,21 @@ fn spec(vendor: VpaVendor, callouts: Vec<CalloutSpec>) -> VpaInstanceSpec {
     }
 }
 
-fn state_with(spec: VpaInstanceSpec) -> AppState {
+async fn state_with(spec: VpaInstanceSpec) -> AppState {
     let state = AppState::init(StorageBackend::Memory, false).expect("state");
+    state
+        .apply_egress_declaration(
+            vec![(
+                CONSOLE_TENANT_ID,
+                OrgEgressSettings {
+                    allowed_internal_ranges: vec!["127.0.0.0/8".to_owned()],
+                    ..OrgEgressSettings::default()
+                },
+            )],
+            "test",
+        )
+        .await
+        .expect("egress");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
     let org = resolve_org_id(CONSOLE_TENANT_ID).expect("org");
     worker
@@ -149,7 +163,6 @@ fn provider(addr: SocketAddr, on_failure: OnFailure) -> CalloutSpec {
             endpoint_url: format!("http://{addr}/check"),
             timeout_ms: 500,
             on_failure,
-            allow_private_ranges: true,
             host_constraints: Vec::new(),
             decision_pointer: "/result".to_owned(),
             deny_values: BTreeSet::from(["BLOCK".to_owned()]),
@@ -167,7 +180,7 @@ fn dead_provider(on_failure: OnFailure) -> CalloutSpec {
 
 #[tokio::test]
 async fn a_signed_hook_call_is_checked_against_policy_and_a_replay_is_refused() {
-    let state = state_with(spec(anthropic(), Vec::new()));
+    let state = state_with(spec(anthropic(), Vec::new())).await;
     let now = Timestamp::now().as_second();
     let deny = tool_frame("cat ~/.aws/credentials");
     let (status, answer) = hook(&state, "msg-1", now, &sign("msg-1", now, &deny), &deny).await;
@@ -189,7 +202,7 @@ async fn a_signed_hook_call_is_checked_against_policy_and_a_replay_is_refused() 
 
 #[tokio::test]
 async fn a_hook_call_with_a_bad_signature_or_stale_time_is_refused_without_detail() {
-    let state = state_with(spec(anthropic(), Vec::new()));
+    let state = state_with(spec(anthropic(), Vec::new())).await;
     let now = Timestamp::now().as_second();
     let frame = tool_frame("ls");
     let (status, answer) = hook(&state, "msg-1", now, "v1,AAAA", &frame).await;
@@ -218,7 +231,7 @@ async fn an_outside_guardrail_service_can_tighten_an_allow_but_not_loosen_a_deny
         }),
     ))
     .await;
-    let state = state_with(spec(anthropic(), vec![provider(addr, OnFailure::Closed)]));
+    let state = state_with(spec(anthropic(), vec![provider(addr, OnFailure::Closed)])).await;
     let now = Timestamp::now().as_second();
     let frame = tool_frame("ls");
     let (_, answer) = hook(&state, "msg-1", now, &sign("msg-1", now, &frame), &frame).await;
@@ -237,8 +250,8 @@ async fn an_outside_guardrail_service_can_tighten_an_allow_but_not_loosen_a_deny
 
 #[tokio::test]
 async fn a_dead_guardrail_service_resolves_by_its_declared_failure_mode() {
-    let closed = state_with(spec(anthropic(), vec![dead_provider(OnFailure::Closed)]));
-    let open = state_with(spec(anthropic(), vec![dead_provider(OnFailure::Open)]));
+    let closed = state_with(spec(anthropic(), vec![dead_provider(OnFailure::Closed)])).await;
+    let open = state_with(spec(anthropic(), vec![dead_provider(OnFailure::Open)])).await;
     let now = Timestamp::now().as_second();
     let frame = tool_frame("ls");
     let (_, answer) = hook(&closed, "msg-1", now, &sign("msg-1", now, &frame), &frame).await;
@@ -257,7 +270,6 @@ fn copilot_vendor(jwks_url: String) -> VpaVendor {
         jwks_url,
         jwks_ttl_secs: 3_600,
         jwks_min_refetch_secs: 300,
-        allow_private_ranges: true,
     }
 }
 
@@ -294,7 +306,8 @@ async fn a_copilot_studio_call_with_an_entra_rs256_token_is_checked_and_the_toke
     let state = state_with(spec(
         copilot_vendor(format!("http://{addr}/keys")),
         Vec::new(),
-    ));
+    ))
+    .await;
 
     let (status, answer) = copilot_call(&state, "validate", Some(TOKEN), "{}").await;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -373,11 +386,142 @@ async fn an_entra_access_token_that_carries_a_uti_and_no_jti_is_accepted_for_its
     let state = state_with(spec(
         copilot_vendor(format!("http://{addr}/keys")),
         Vec::new(),
-    ));
+    ))
+    .await;
     let body = r#"{"toolDefinition":{"name":"files"},"inputValues":{"path":"notes.txt"},"conversationMetadata":{"environmentId":"env-1","user":{"id":"u1"}}}"#;
     let (status, answer) =
         copilot_call(&state, "analyze-tool-execution", Some(TOKEN_UTI), body).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let (status, _) = copilot_call(&state, "analyze-tool-execution", Some(TOKEN_UTI), body).await;
     assert_eq!(status, StatusCode::OK, "the uti is not a single-use id");
+}
+
+#[tokio::test]
+async fn unauthenticated_malformed_vpa_requests_return_unauthorized_before_parsing() {
+    let anth_state = state_with(spec(anthropic(), Vec::new())).await;
+    let now = Timestamp::now().as_second();
+    for (id, ts, sig, body) in [
+        ("bad-1", now, "v1,AAAA", "{not-json"),
+        ("bad-2", now, "v1,AAAA", r#"{"a":1,"a":2}"#),
+        (
+            "bad-3",
+            now - 3_600,
+            &sign("bad-3", now - 3_600, "{bad"),
+            "{bad",
+        ),
+    ] {
+        let (status, answer) = hook(&anth_state, id, ts, sig, body).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(answer.is_empty());
+    }
+
+    let jwks = format!(
+        r#"{{"keys":[{{"kty":"RSA","use":"sig","alg":"RS256","kid":"{KID}","n":"{KEY_N}","e":"{KEY_E}"}}]}}"#
+    );
+    let addr = serve(Router::new().route(
+        "/keys",
+        get(move || {
+            let jwks = jwks.clone();
+            async move { jwks }
+        }),
+    ))
+    .await;
+    let copilot_state = state_with(spec(
+        copilot_vendor(format!("http://{addr}/keys")),
+        Vec::new(),
+    ))
+    .await;
+    let mut bad_sig_token = TOKEN.to_owned();
+    let replacement = if bad_sig_token.ends_with('A') {
+        'B'
+    } else {
+        'A'
+    };
+    bad_sig_token.pop();
+    bad_sig_token.push(replacement);
+
+    let (status, answer) = copilot_call(
+        &copilot_state,
+        "analyze-tool-execution",
+        Some(&bad_sig_token),
+        "{not-json",
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(answer.is_empty());
+
+    let bad_env = r#"{"toolDefinition":{"name":"files"},"inputValues":{},"conversationMetadata":{"environmentId":"bad env;!"}}"#;
+    let (status, answer) = copilot_call(
+        &copilot_state,
+        "analyze-tool-execution",
+        Some(&bad_sig_token),
+        bad_env,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(answer.is_empty());
+}
+
+#[tokio::test]
+async fn authenticated_malformed_or_bounded_vpa_payloads_return_bad_request() {
+    let anth_state = state_with(spec(anthropic(), Vec::new())).await;
+    let now = Timestamp::now().as_second();
+    let too_deep = anth_state
+        .limits
+        .server
+        .rest
+        .json_max_depth
+        .saturating_add(4);
+    let deep_nested = format!("{}{}", "[".repeat(too_deep), "]".repeat(too_deep));
+    let anth_deep = format!(r#"{{"tool_call":{{"name":"Bash","input":{deep_nested}}}}}"#);
+
+    let anth_cases = [
+        "{not-json",
+        r#"{"actor":{"email_address":123}}"#,
+        r#"{"tool_call":{"name":42,"input":{}}}"#,
+        r#"{"messages":[1]}"#,
+        r#"{"actor":{"email_address":"a@b.test"},"actor":{"email_address":"c@d.test"}}"#,
+        anth_deep.as_str(),
+    ];
+    for (idx, payload) in anth_cases.iter().enumerate() {
+        let id = format!("malformed-{idx}");
+        let (status, _) = hook(&anth_state, &id, now, &sign(&id, now, payload), payload).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "anthropic case {idx}");
+    }
+
+    let jwks = format!(
+        r#"{{"keys":[{{"kty":"RSA","use":"sig","alg":"RS256","kid":"{KID}","n":"{KEY_N}","e":"{KEY_E}"}}]}}"#
+    );
+    let addr = serve(Router::new().route(
+        "/keys",
+        get(move || {
+            let jwks = jwks.clone();
+            async move { jwks }
+        }),
+    ))
+    .await;
+    let copilot_state = state_with(spec(
+        copilot_vendor(format!("http://{addr}/keys")),
+        Vec::new(),
+    ))
+    .await;
+    let copilot_deep =
+        format!(r#"{{"toolDefinition":{{"name":"files"}},"inputValues":{deep_nested}}}"#);
+    let copilot_cases = [
+        "{not-json",
+        r#"{"toolDefinition":{"name":99}}"#,
+        r#"{"conversationMetadata":{"user":{"id":5}}}"#,
+        r#"{"toolDefinition":{"name":"a"},"toolDefinition":{"name":"b"}}"#,
+        copilot_deep.as_str(),
+    ];
+    for (idx, payload) in copilot_cases.iter().enumerate() {
+        let (status, _) = copilot_call(
+            &copilot_state,
+            "analyze-tool-execution",
+            Some(TOKEN),
+            payload,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "copilot case {idx}");
+    }
 }

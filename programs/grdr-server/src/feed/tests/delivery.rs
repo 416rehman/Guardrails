@@ -73,7 +73,7 @@ async fn history_before_startup_is_not_sent_to_a_new_destination() {
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
     let org = resolve_org_id(CONSOLE_TENANT_ID).expect("org");
     worker
-        .register_destination(&org, webhook(addr, &[ExportStream::Finding]))
+        .register_local_destination(&org, webhook(addr, &[ExportStream::Finding]))
         .expect("register");
     {
         let mut guard = state.inner.write().await;

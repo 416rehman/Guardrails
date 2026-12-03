@@ -31,7 +31,7 @@ mod views;
 
 pub use caps::{
     AppliedTransform, CryptoEntropy, DeterministicEntropy, Entropy, Obligation,
-    default_control_point_caps,
+    default_control_point_caps, prompt_budget_limits,
 };
 pub use compile_down::{
     ClaudeCodeManagedSettings, CodexRequirements, CompileDownSkip, CompileDownSkipReason,

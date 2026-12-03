@@ -85,6 +85,9 @@ pub enum UplinkError {
 
     #[error("[GRDR-UPLINK-0014] herd simulator invariant failed: {detail}")]
     HerdSimAssertion { detail: String },
+
+    #[error("[GRDR-UPLINK-0015] --pinned-key refused: {detail}")]
+    PinnedKeyRefused { detail: String },
 }
 
 impl UplinkError {
@@ -107,6 +110,7 @@ impl UplinkError {
             Self::Io { .. } => "GRDR-UPLINK-0012",
             Self::Transport { .. } => "GRDR-UPLINK-0013",
             Self::HerdSimAssertion { .. } => "GRDR-UPLINK-0014",
+            Self::PinnedKeyRefused { .. } => "GRDR-UPLINK-0015",
         }
     }
 
@@ -133,7 +137,8 @@ impl UplinkError {
             | Self::StagingError { .. }
             | Self::Io { .. }
             | Self::Transport { .. }
-            | Self::HerdSimAssertion { .. } => None,
+            | Self::HerdSimAssertion { .. }
+            | Self::PinnedKeyRefused { .. } => None,
         }
     }
 }

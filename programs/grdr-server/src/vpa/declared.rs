@@ -31,8 +31,6 @@ pub enum VpaVendor {
         jwks_url: String,
         jwks_ttl_secs: i64,
         jwks_min_refetch_secs: i64,
-        #[serde(default)]
-        allow_private_ranges: bool,
     },
 }
 

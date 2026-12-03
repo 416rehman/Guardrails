@@ -61,6 +61,7 @@ pub(crate) fn handle_stage_artifact_command(
             checkin_blob: Vec::new(),
             staged_manifest_path: String::new(),
             degraded_reason: String::new(),
+            ..UplinkEventFrame::default()
         };
     }
 
@@ -73,6 +74,7 @@ pub(crate) fn handle_stage_artifact_command(
             checkin_blob: Vec::new(),
             staged_manifest_path: staged.path.display().to_string(),
             degraded_reason: String::new(),
+            ..UplinkEventFrame::default()
         },
         Ok(staged) => degraded_event(
             &cmd.command_id,

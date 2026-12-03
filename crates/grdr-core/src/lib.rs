@@ -10,4 +10,7 @@ pub mod discover;
 pub mod policy;
 pub mod session;
 
-pub use policy::{Engine, EngineInput, EngineOutput, EngineSnapshot, InterestSet, VerifiedBundle};
+pub use policy::{
+    Engine, EngineInput, EngineOutput, EngineSnapshot, InterestSet, VerifiedBundle,
+    prompt_budget_limits,
+};

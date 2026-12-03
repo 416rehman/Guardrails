@@ -160,9 +160,23 @@ fn os_sensor_setup(device_id: &str, device_name: &str) -> OsSensorSetup {
 
 #[cfg(target_os = "windows")]
 fn os_sensor_setup(device_id: &str, device_name: &str) -> OsSensorSetup {
-    use grdr_sensor_windows::EtwSessionState;
+    use grdr_sensor_windows::{EtwSessionState, WindowsSensorError};
 
-    let mut source = grdr_sensor_windows::LiveWindowsEtwSource::with_default_descriptor();
+    let start_failed = |err: WindowsSensorError| OsSensorSetup {
+        sensor: None,
+        reports: vec![SensorReport::new(
+            "windows-etw",
+            SensorCoverage::Unavailable(SensorReason::with_detail(
+                SensorReasonCode::EtwStartFailed,
+                &err.to_string(),
+            )),
+        )],
+        polled_source: "windows-etw",
+    };
+    let mut source = match grdr_sensor_windows::LiveWindowsEtwSource::with_default_descriptor() {
+        Ok(source) => source,
+        Err(err) => return start_failed(err),
+    };
     let coverage = match source.start_session() {
         Ok(status) if status.session_state == EtwSessionState::Running => {
             if status.failed_providers == 0 {
@@ -189,12 +203,12 @@ fn os_sensor_setup(device_id: &str, device_name: &str) -> OsSensorSetup {
             &err.to_string(),
         )),
     };
+    let sensor = match grdr_sensor_windows::WindowsSensor::new(source, device_id, device_name) {
+        Ok(sensor) => sensor,
+        Err(err) => return start_failed(err),
+    };
     OsSensorSetup {
-        sensor: Some(grdr_sensor_windows::WindowsSensor::new(
-            source,
-            device_id,
-            device_name,
-        )),
+        sensor: Some(sensor),
         reports: vec![SensorReport::new("windows-etw", coverage)],
         polled_source: "windows-etw",
     }

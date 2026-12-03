@@ -19,7 +19,8 @@ use grdr_uplink::auth::{
 };
 use grdr_uplink::dialer::NetworkMode;
 use grdr_uplink::lanes::Lane;
-use grdr_uplink::worker::{UplinkWorkerConfig, UplinkWorkerState, verify_checkin_response_pinned};
+use grdr_uplink::worker::{UplinkWorkerConfig, UplinkWorkerState};
+use grdr_wire::checkin_reply::verify_checkin_reply;
 use grdr_wire::frame::{IPC_WIRE_VERSION, WireFrame, WirePayload};
 use grdr_wire::generate_nonce;
 use grdr_wire::messages::{
@@ -560,6 +561,7 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
         user_id: None,
         user_display: None,
         device_public_key: None,
+        last_refusal: None,
     };
     let wrap_checkin_directive = |req: &DeviceCheckinRequest,
                                   hdr: &serde_json::Value,
@@ -825,14 +827,15 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
         return Err("oversized stage_artifact seq_hint must fail closed".into());
     }
 
-    if verify_checkin_response_pinned(&[], b"{}", "sig").is_ok() {
+    if verify_checkin_reply(&[], b"{}", "sig", &r_cert).is_ok() {
         return Err("empty pinned keys must fail".into());
     }
-    let dup_key = grdr_model::TrustedKeyInfo {
-        key_id: "k-dup".to_string(),
-        public_key_b64: fleet_kp.public_key_b64(),
-    };
-    if verify_checkin_response_pinned(&[dup_key.clone(), dup_key], b"{}", "sig").is_ok() {
+    let dup_key = grdr_model::TrustedKeyInfo::new(
+        "k-dup",
+        fleet_kp.public_key_b64(),
+        &[grdr_model::KeyPurpose::CheckinReply],
+    );
+    if verify_checkin_reply(&[dup_key.clone(), dup_key], b"{}", "sig", &r_cert).is_ok() {
         return Err("duplicate key_id in pinned keys must fail closed".into());
     }
     let _ = std::fs::remove_dir_all(&stage_dir);
@@ -905,6 +908,7 @@ fn run_daemon_schema_and_live_dialer_test() -> Result<(), Box<dyn Error>> {
         user_id: None,
         user_display: None,
         device_public_key: None,
+        last_refusal: None,
     })?;
 
     let ev = st.handle_command(

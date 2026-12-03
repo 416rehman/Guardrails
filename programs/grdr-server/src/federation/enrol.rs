@@ -187,10 +187,11 @@ pub async fn admit_deployment_key(
         user_id: None,
         user_display: None,
         last_seen: now,
-        public_key: Some(grdr_model::TrustedKeyInfo {
-            key_id: dev_key_id,
-            public_key_b64: req.public_key_b64.clone(),
-        }),
+        public_key: Some(grdr_model::TrustedKeyInfo::device_key(
+            dev_key_id,
+            req.public_key_b64.clone(),
+        )),
+        last_refusal: None,
     });
     store_guard.bind_device_owner(&req.device_id, req.owner_user_id.as_deref(), now);
     st.app

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_egress::parse_egress;
+pub use crate::limits_egress::{EgressDeliveryLimits, EgressLimits};
 use crate::limits_parse::{
     SectionMap, parse_broker, parse_schema_version, parse_sections, req_f64, req_u16, req_u32,
     req_u64, req_usize,
@@ -27,19 +29,23 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
         retry: parse_retry(&sections)?,
         server: parse_server(&sections)?,
         broker: parse_broker(&sections)?,
+        egress: parse_egress(&sections)?,
+        cli: crate::limits_cli::parse_cli(&sections)?,
     };
     validate_limits(&cfg)?;
     Ok(cfg)
 }
 
 fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsError> {
-    let (m, d, l, i, p, ls, sb) = (
+    let (m, d, l, i, p, ls, ms, ws, sb) = (
         "endpoint.memory_mb",
         "endpoint.disk_mb",
         "endpoint.latency_ms",
         "endpoint.ipc",
         "endpoint.prompts",
         "endpoint.linux_sensor",
+        "endpoint.macos_sensor",
+        "endpoint.windows_sensor",
         "endpoint.sandbox",
     );
     Ok(EndpointLimits {
@@ -71,6 +77,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             hook_windows_p50: req_u32(sections, l, "hook_windows_p50")?,
             hook_windows_p99: req_u32(sections, l, "hook_windows_p99")?,
             shim_hang_max: req_u32(sections, l, "shim_hang_max")?,
+            watchdog_margin: req_u32(sections, l, "watchdog_margin")?,
             policy_1000_p99: req_u32(sections, l, "policy_1000_p99")?,
             fastpath_cached_us: req_u32(sections, l, "fastpath_cached_us")?,
             fastpath_uncached_us: req_u32(sections, l, "fastpath_uncached_us")?,
@@ -87,6 +94,48 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             median_per_dev_day: req_u32(sections, p, "median_per_dev_day")?,
             p95_per_dev_day: req_u32(sections, p, "p95_per_dev_day")?,
             max_opaque_pct: req_f64(sections, p, "max_opaque_pct")?,
+            arm_default_ms: req_u64(sections, p, "arm_default_ms")?,
+            arm_irreversible_ms: req_u64(sections, p, "arm_irreversible_ms")?,
+            user_widening_timelock_s: req_u64(sections, p, "user_widening_timelock_s")?,
+            block_toast_cooldown_s: req_u64(sections, p, "block_toast_cooldown_s")?,
+            step_up_timeout_s: req_u64(sections, p, "step_up_timeout_s")?,
+            dialog_call_preview_max_chars: req_u64(sections, p, "dialog_call_preview_max_chars")?,
+            dialog_short_max_chars: req_u64(sections, p, "dialog_short_max_chars")?,
+            dialog_medium_max_chars: req_u64(sections, p, "dialog_medium_max_chars")?,
+            dialog_long_max_chars: req_u64(sections, p, "dialog_long_max_chars")?,
+            dialog_reference_chars: req_u64(sections, p, "dialog_reference_chars")?,
+            once_grant_ttl_s: req_u64(sections, p, "once_grant_ttl_s")?,
+        },
+        ui: EndpointUiLimits {
+            tray_poll_min_s: req_u64(sections, "endpoint.ui", "tray_poll_min_s")?,
+            tray_poll_max_s: req_u64(sections, "endpoint.ui", "tray_poll_max_s")?,
+            desktop_poll_connected_ms: req_u64(
+                sections,
+                "endpoint.ui",
+                "desktop_poll_connected_ms",
+            )?,
+            desktop_poll_max_backoff_ms: req_u64(
+                sections,
+                "endpoint.ui",
+                "desktop_poll_max_backoff_ms",
+            )?,
+            tray_snooze_short_min: req_u64(sections, "endpoint.ui", "tray_snooze_short_min")?,
+            tray_snooze_medium_min: req_u64(sections, "endpoint.ui", "tray_snooze_medium_min")?,
+            tray_snooze_long_min: req_u64(sections, "endpoint.ui", "tray_snooze_long_min")?,
+            tray_max_pending_menu_items: req_u64(
+                sections,
+                "endpoint.ui",
+                "tray_max_pending_menu_items",
+            )?,
+            tray_host_timer_ms: req_u64(sections, "endpoint.ui", "tray_host_timer_ms")?,
+            tray_menu_wrap_px: req_u64(sections, "endpoint.ui", "tray_menu_wrap_px")?,
+            desktop_receipt_fetch_limit: req_u64(
+                sections,
+                "endpoint.ui",
+                "desktop_receipt_fetch_limit",
+            )?,
+            desktop_cluster_cap: req_u64(sections, "endpoint.ui", "desktop_cluster_cap")?,
+            desktop_chip_max_chars: req_u64(sections, "endpoint.ui", "desktop_chip_max_chars")?,
         },
         linux_sensor: EndpointLinuxSensorLimits {
             catalogue_file_max_bytes: req_u64(sections, ls, "catalogue_file_max_bytes")?,
@@ -95,6 +144,54 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             cri_annotations_max: req_usize(sections, ls, "cri_annotations_max")?,
             trampoline_cap: req_u16(sections, ls, "trampoline_cap")?,
             trampoline_slots_enforce: req_u16(sections, ls, "trampoline_slots_enforce")?,
+        },
+        macos_sensor: EndpointMacOsSensorLimits {
+            max_queued_events: req_usize(sections, ms, "max_queued_events")?,
+            max_callback_batch: req_usize(sections, ms, "max_callback_batch")?,
+            fsevents_latency_ms: req_u64(sections, ms, "fsevents_latency_ms")?,
+            max_pending_handoff_paths: req_usize(sections, ms, "max_pending_handoff_paths")?,
+        },
+        windows_sensor: EndpointWindowsSensorLimits {
+            etw_buffer_size_kb: req_u32(sections, ws, "etw_buffer_size_kb")?,
+            etw_min_buffers: req_u32(sections, ws, "etw_min_buffers")?,
+            etw_max_buffers: req_u32(sections, ws, "etw_max_buffers")?,
+            etw_flush_timer_secs: req_u32(sections, ws, "etw_flush_timer_secs")?,
+            etw_channel_cap: req_usize(sections, ws, "etw_channel_cap")?,
+            etw_agent_keys_max: req_usize(sections, ws, "etw_agent_keys_max")?,
+            etw_member_handles_max: req_usize(sections, ws, "etw_member_handles_max")?,
+            etw_delivery_horizon_s: req_u64(sections, ws, "etw_delivery_horizon_s")?,
+            amsi_client_timeout_ms: req_u32(sections, ws, "amsi_client_timeout_ms")?,
+            amsi_server_io_timeout_ms: req_u32(sections, ws, "amsi_server_io_timeout_ms")?,
+            amsi_server_max_clients: req_u32(sections, ws, "amsi_server_max_clients")?,
+            amsi_fault_trip_count: req_u32(sections, ws, "amsi_fault_trip_count")?,
+            amsi_fault_window_s: req_u64(sections, ws, "amsi_fault_window_s")?,
+            driver_reply_deadline_ms: req_u32(sections, ws, "driver_reply_deadline_ms")?,
+            driver_reply_deadline_max_ms: req_u32(sections, ws, "driver_reply_deadline_max_ms")?,
+            max_buffered_findings: req_usize(sections, ws, "max_buffered_findings")?,
+            wfp_sublayer_weight: req_u16(sections, ws, "wfp_sublayer_weight")?,
+            wfp_weight_block_all: req_u64(sections, ws, "wfp_weight_block_all")?,
+            wfp_weight_allow_proxy: req_u64(sections, ws, "wfp_weight_allow_proxy")?,
+            wfp_weight_block_console_loopback: req_u64(
+                sections,
+                ws,
+                "wfp_weight_block_console_loopback",
+            )?,
+            wsl_enroll_token_ttl_s: req_u64(sections, ws, "wsl_enroll_token_ttl_s")?,
+            wsl_max_pending_tokens: req_usize(sections, ws, "wsl_max_pending_tokens")?,
+            wsl_guest_io_timeout_ms: req_u32(sections, ws, "wsl_guest_io_timeout_ms")?,
+            wsl_guest_max_connections: req_usize(sections, ws, "wsl_guest_max_connections")?,
+            wsl_guest_max_connections_per_vm: req_usize(
+                sections,
+                ws,
+                "wsl_guest_max_connections_per_vm",
+            )?,
+            wsl_pipe_poll_ms: req_u32(sections, ws, "wsl_pipe_poll_ms")?,
+            eventlog_xml_queue_max: req_usize(sections, ws, "eventlog_xml_queue_max")?,
+            ai_payload_max_chars: req_usize(sections, ws, "ai_payload_max_chars")?,
+            odr_output_max_bytes: req_usize(sections, ws, "odr_output_max_bytes")?,
+            odr_timeout_ms: req_u32(sections, ws, "odr_timeout_ms")?,
+            odr_dollar_accounts_max: req_usize(sections, ws, "odr_dollar_accounts_max")?,
+            process_snapshot_max: req_usize(sections, ws, "process_snapshot_max")?,
         },
         sandbox: EndpointSandboxLimits {
             floor_pubkey_max_bytes: req_usize(sections, sb, "floor_pubkey_max_bytes")?,
@@ -137,6 +234,14 @@ fn parse_uplink(sections: &SectionMap<'_>) -> Result<UplinkLimits, LimitsError> 
             destructive_cmds_per_10m_max: req_u32(sections, s, "destructive_cmds_per_10m_max")?,
             offline_renewal_days: req_u32(sections, s, "offline_renewal_days")?,
             fleet_response_key_hours: req_u32(sections, s, "fleet_response_key_hours")?,
+            fleet_response_signature_ttl_s: req_u64(sections, s, "fleet_response_signature_ttl_s")?,
+            fleet_response_signature_max_ttl_s: req_u64(
+                sections,
+                s,
+                "fleet_response_signature_max_ttl_s",
+            )?,
+            checkin_reply_max_skew_s: req_u64(sections, s, "checkin_reply_max_skew_s")?,
+            checkin_key_id_max_chars: req_u32(sections, s, "checkin_key_id_max_chars")?,
         },
     })
 }
@@ -257,6 +362,8 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             rto_events_hours: req_u32(sections, o, "rto_events_hours")?,
             rollback_circuit_breaker_pct: req_u32(sections, o, "rollback_circuit_breaker_pct")?,
         },
+        rest: crate::limits_rest::parse_rest(sections)?,
+        mcp: crate::limits_rest::parse_mcp(sections)?,
         outbox: ServerOutboxLimits {
             max_destinations_file_bytes: req_u64(sections, ob, "max_destinations_file_bytes")?,
             secret_recheck_secs: req_u64(sections, ob, "secret_recheck_secs")?,
@@ -302,6 +409,7 @@ mod tests {
         let cfg = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
         assert_eq!(cfg.schema, LIMITS_SCHEMA_V1ALPHA1);
         assert_eq!(cfg.endpoint.memory_mb.daemon, 40);
+        assert_eq!(cfg.endpoint.latency_ms.watchdog_margin, 50);
         assert_eq!(cfg.endpoint.ipc.max_frame_bytes, 1_048_576);
         assert_eq!(cfg.packs.max_pack_bundle_mb, 32);
         assert_eq!(cfg.uplink.schedule.max_batch_bytes, 262_144);
@@ -310,13 +418,63 @@ mod tests {
         assert_eq!(cfg.server.preflight.tcp_probe_timeout_ms, 1_500);
         assert_eq!(cfg.server.preflight.max_pg_wire_frame_bytes, 65_536);
         assert_eq!(cfg.server.operator.rollback_circuit_breaker_pct, 15);
+        assert_eq!(cfg.server.rest.rate_limit_default_per_min, 120);
+        assert_eq!(cfg.server.mcp.read_limit_per_min, 60);
+        assert_eq!(cfg.server.mcp.propose_limit_per_hour, 10);
+        assert_eq!(cfg.server.mcp.propose_window_secs, 3600);
         assert_eq!(
             cfg.endpoint.linux_sensor.catalogue_file_max_bytes,
             1_048_576
         );
         assert_eq!(cfg.endpoint.linux_sensor.trampoline_cap, 36);
+        assert_eq!(cfg.endpoint.windows_sensor.etw_agent_keys_max, 4096);
+        assert_eq!(cfg.endpoint.windows_sensor.driver_reply_deadline_ms, 50);
         assert_eq!(cfg.endpoint.sandbox.floor_pubkey_max_bytes, 512);
         assert_eq!(cfg.endpoint.sandbox.default_cgroup_pids_max, 256);
+    }
+
+    #[test]
+    fn watchdog_margin_reserves_time_for_providers() {
+        let mut cfg = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        let half_shim_budget = cfg.endpoint.latency_ms.shim_hang_max.div_ceil(2);
+        for margin in [0, half_shim_budget, u32::MAX] {
+            cfg.endpoint.latency_ms.watchdog_margin = margin;
+            assert!(matches!(
+                validate_limits(&cfg),
+                Err(LimitsError::InvalidBound { key, .. })
+                    if key == "endpoint.latency_ms.watchdog_margin"
+            ));
+        }
+    }
+
+    #[test]
+    fn macos_sensor_limits_are_required_and_positive() {
+        let cfg = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        let macos = cfg.endpoint.macos_sensor;
+        assert_eq!(macos.max_queued_events, 8_192);
+        assert_eq!(macos.max_callback_batch, 4_096);
+        assert_eq!(macos.fsevents_latency_ms, 50);
+        assert_eq!(macos.max_pending_handoff_paths, 256);
+
+        for (key, default) in [
+            ("max_queued_events", 8192),
+            ("max_callback_batch", 4096),
+            ("fsevents_latency_ms", 50),
+            ("max_pending_handoff_paths", 256),
+        ] {
+            let line = format!("{key} = {default}");
+            let expected_key = format!("endpoint.macos_sensor.{key}");
+            let missing = EMBEDDED_LIMITS_TOML.replace(&line, "");
+            assert!(matches!(
+                parse_limits_toml(&missing),
+                Err(LimitsError::MissingKey { key }) if key == expected_key
+            ));
+            let zero = EMBEDDED_LIMITS_TOML.replace(&line, &format!("{key} = 0"));
+            assert!(matches!(
+                parse_limits_toml(&zero),
+                Err(LimitsError::InvalidBound { key, .. }) if key == expected_key
+            ));
+        }
     }
 
     #[test]
@@ -363,6 +521,26 @@ mod tests {
         assert!(matches!(
             parse_limits_toml(&inverted),
             Err(LimitsError::InvalidBound { .. })
+        ));
+    }
+
+    #[test]
+    fn server_rest_limits_load_and_reject_out_of_range_values() {
+        let cfg = load_embedded_limits().expect("embedded limits parse");
+        assert_eq!(cfg.server.rest.rate_limit_window_secs, 60);
+        assert_eq!(cfg.server.rest.idempotency_ttl_secs, 86_400);
+        assert_eq!(cfg.server.rest.policy_changes_per_tenant, 1_000);
+
+        let zero_window = EMBEDDED_LIMITS_TOML
+            .replace("rate_limit_window_secs = 60", "rate_limit_window_secs = 0");
+        assert!(matches!(
+            parse_limits_toml(&zero_window),
+            Err(LimitsError::InvalidBound { .. })
+        ));
+        let missing = EMBEDDED_LIMITS_TOML.replace("webhook_timeout_ms = 5000", "");
+        assert!(matches!(
+            parse_limits_toml(&missing),
+            Err(LimitsError::MissingKey { .. })
         ));
     }
 
