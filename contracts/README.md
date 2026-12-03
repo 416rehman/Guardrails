@@ -10,6 +10,7 @@ Contributors changing behaviour, integrators reading the API, and operators who 
 
 | Path | What it holds |
 | --- | --- |
+| [`abi/`](abi/) | Checked-in C headers and JSON descriptions of the C interfaces |
 | [`proto/`](proto/) | Protobuf definitions of every message and service |
 | [`cedar/`](cedar/) | The Cedar schemas that policies are written against |
 | [`interface/`](interface/) | Words, icons, colours, routes, shortcuts and brand for every screen |
