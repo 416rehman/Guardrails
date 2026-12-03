@@ -36,6 +36,8 @@ More commands (run each with `--help`):
 
 When `SSL_CERT_FILE` points to the system CA bundle, `server preflight` warns about individual certificates it skips. The bundle must supply at least one usable root CA. Certificates supplied through `--cert-file` are checked strictly. With `--strict`, warnings also cause a nonzero exit.
 
+`grdr airgap build` checks each pack's `signature.json` against the project trust roots and verifies every file named in that signature. The bundle carries the verified files. A missing, changed, or unlisted file stops the build and the error names the pack and file. The shipped `packs/` directory also contains source material listed in `airgap-source-only.txt`. Release bundles omit those unsigned source directories and the pack signatures used during the build.
+
 ## What works today
 
 The commands above exist and have tests. `scan`, `doctor`, `check`, `hook` and `audit verify` work on a single machine with no server.

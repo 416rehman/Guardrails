@@ -47,7 +47,7 @@ use grdr_core::session::taint::{
     TypedReturnValue,
 };
 use grdr_crypto::sha256_hex;
-use grdr_model::{ActionAttempt, ActionClass, ControlPoint, Mode};
+use grdr_model::{ActionAttempt, ActionClass, ControlPoint, Mode, ProvenanceSource};
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -123,7 +123,7 @@ fn sigma_engine_loads_all_official_rules_evaluates_modifiers_correlations_and_l0
     fields.insert("hook.matched", "false");
     fields.insert("effect.mismatch", "true");
     fields.insert("label.late", "true");
-    let ev = EventView {
+    let mut ev = EventView {
         event_id: "ev-1",
         session_id: "sess-1",
         root_session_id: "root-1",
@@ -136,10 +136,18 @@ fn sigma_engine_loads_all_official_rules_evaluates_modifiers_correlations_and_l0
         category: "process",
         service: "sensor",
         target: "curl http://evil.test",
-        provenance_grade: 2,
+        provenance_grade: ProvenanceSource::Unverified.evidence_grade(),
         fields,
         list_fields: BTreeMap::new(),
     };
+    engine.on_event(&ev, &mut out);
+    assert!(!out.findings.iter().any(|finding| {
+        matches!(
+            finding.rule_id.as_deref(),
+            Some("grdr.det.core.r33.hook-dark" | "grdr.det.core.r34.effect-mismatch")
+        )
+    }));
+    ev.provenance_grade = ProvenanceSource::Observed.evidence_grade();
     engine.on_event(&ev, &mut out);
     assert!(
         out.findings

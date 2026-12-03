@@ -6,13 +6,13 @@ mod browser;
 mod connect;
 mod connect_mdm;
 pub(crate) mod kv;
-mod lake_ops;
 mod overview;
 mod persistence;
 mod policy_ops;
 pub mod profile;
 mod query_ir;
 mod response_ops;
+mod session_evidence;
 mod session_ops;
 mod surfaces_comply;
 mod surfaces_comply_helpers;
@@ -389,7 +389,11 @@ impl AppState {
         };
 
         let mut data = match &storage {
-            Some(store) => store.load_store_data()?,
+            Some(store) => {
+                let mut stored = store.load_store_data()?;
+                session_evidence::resolve_stored_provenance(&mut stored);
+                stored
+            }
             None => StoreData::default(),
         };
         if let Some(respond) =
