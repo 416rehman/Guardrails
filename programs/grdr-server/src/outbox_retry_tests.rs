@@ -88,7 +88,10 @@ async fn quiet_hours_deferral_does_not_burn_attempts_or_trip_the_breaker() {
                 destination_id: "slack".to_owned(),
                 endpoint_url: "https://hooks.example.test/slack".to_owned(),
                 host_constraints: Vec::new(),
-                sink_kind: OutboxSinkKind::Notification(NotificationChannelKind::Slack),
+                sink_kind: OutboxSinkKind::Notification {
+                    channel: NotificationChannelKind::Slack,
+                    signing: None,
+                },
                 paused: false,
             },
         )

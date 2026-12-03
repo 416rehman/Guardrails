@@ -71,7 +71,7 @@ pub struct EphemeralMitmCa {
     leaf_cache: Mutex<LeafCacheState>,
 }
 
-type PinningKey = (String, String, u32, u32);
+type PinningKey = (String, String, PeerProcess);
 
 /// Outcome of reporting a client's refusal of the interception leaf.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -336,14 +336,13 @@ impl PinningFailureCache {
 }
 
 fn pinning_key(host: &str, program: &str, peer: PeerProcess) -> Option<PinningKey> {
-    let PeerProcess::Attributed { uid, pid } = peer else {
+    let PeerProcess::Attributed { .. } = peer else {
         return None;
     };
     Some((
         host.trim().to_ascii_lowercase(),
         program.trim().to_ascii_lowercase(),
-        uid,
-        pid,
+        peer,
     ))
 }
 
@@ -565,14 +564,22 @@ mod tests {
         assert!(g2 > g1);
     }
 
-    const PEER_A: PeerProcess = PeerProcess::Attributed {
-        uid: 1000,
+    const PEER_A_KEY: grdr_peer_os::ProcessKey = grdr_peer_os::ProcessKey {
         pid: 4_001,
+        started_at_ticks: 1,
     };
-    const PEER_B: PeerProcess = PeerProcess::Attributed {
-        uid: 1000,
+    const PEER_A: PeerProcess = attributed(PEER_A_KEY);
+    const PEER_B: PeerProcess = attributed(grdr_peer_os::ProcessKey {
         pid: 4_002,
-    };
+        ..PEER_A_KEY
+    });
+
+    const fn attributed(process: grdr_peer_os::ProcessKey) -> PeerProcess {
+        PeerProcess::Attributed {
+            principal: grdr_peer_os::tcp_peer::LoopbackPrincipal::UnixUid(1000),
+            process,
+        }
+    }
 
     #[test]
     fn pinning_failure_cache_dedups_and_bounds_eviction() {
@@ -616,6 +623,11 @@ mod tests {
             !cache.is_degraded("api.anthropic.com", "claude-code", PEER_B, t0 + 1),
             "a second process of the same session must stay inspected"
         );
+        let reused_pid = attributed(grdr_peer_os::ProcessKey {
+            started_at_ticks: 2,
+            ..PEER_A_KEY
+        });
+        assert!(!cache.is_degraded("api.anthropic.com", "claude-code", reused_pid, t0 + 1));
         assert_eq!(
             cache.record_failure(
                 "api.anthropic.com",

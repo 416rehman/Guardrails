@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-// Antigravity (Gemini) PreToolUse hook enforcing branch/PR rules (docs-check.mjs),
-// Guardrails Studio UI rules (design-check.mjs), visual audit gate (visual-audit-check.mjs),
-// security audit gate (security-audit-check.mjs), and structure/workflow rules (structure-check.mjs).
+// Antigravity (Gemini) PreToolUse hook enforcing deterministic branch/PR hygiene (docs-check.mjs),
+// Guardrails Studio UI rules (design-check.mjs), structure rules (structure-check.mjs),
+// and banning committed screenshots; judge reviews run asynchronously in batches via scripts/dev/batch-audit.mjs.
+import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { evaluateDesignToolPayload } from "../../.claude/hooks/design-check.mjs";
 import { evaluateEngineeringPayload, evaluateHookCommand } from "../../.claude/hooks/docs-check.mjs";
-import { evaluateSecurityAuditToolPayload } from "../../.claude/hooks/security-audit-check.mjs";
 import { printableText } from "../../.claude/hooks/security-audit-git.mjs";
 import { evaluateStructurePayload } from "../../.claude/hooks/structure-check.mjs";
-import { evaluateVisualAuditToolPayload } from "../../.claude/hooks/visual-audit-check.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..");
+const COMMITTED_SCREENSHOT_RE = /^(?:web|desktop)\/screenshots\/|\/__screenshots__\//i;
 
 function resolvePayloadCwd(payload) {
   if (typeof payload?.cwd === "string" && payload.cwd.trim()) {
@@ -35,6 +35,27 @@ function canonicalPath(targetPath) {
     out = resolve(targetPath);
   }
   return process.platform === "win32" ? out.toLowerCase() : out;
+}
+
+function checkNoCommittedScreenshots(command, cwd) {
+  if (!/\bgit(?:\s+-C\s+\S+)?\s+commit\b/.test(command)) return [];
+  let lines = [];
+  try {
+    lines = execFileSync("git", ["diff", "--cached", "--name-only", "--diff-filter=d"], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .split(/\r?\n/)
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+  const bad = lines.filter((f) => COMMITTED_SCREENSHOT_RE.test(f.replace(/\\/g, "/")));
+  if (bad.length === 0) return [];
+  return [
+    `visual-audit: screenshots must not be committed to the repository (${bad.join(", ")}). Keep them gitignored and attach them to PRs instead.`,
+  ];
 }
 
 export function handleHookPayload(rawText) {
@@ -75,8 +96,7 @@ export function handleHookPayload(rawText) {
     ...evaluateHookCommand(command, cwd),
     ...evaluateEngineeringPayload(payload, cwd),
     ...evaluateDesignToolPayload(payload, cwd),
-    ...evaluateVisualAuditToolPayload(payload, cwd),
-    ...evaluateSecurityAuditToolPayload(payload, cwd),
+    ...checkNoCommittedScreenshots(command, cwd),
     ...evaluateStructurePayload(payload, cwd),
   ];
   if (found.length > 0) {

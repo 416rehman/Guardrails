@@ -291,7 +291,7 @@ async fn evaluate_normalized_gateway_request<C: ProxyDecisionClient + 'static>(
             req.target = format!("production-target:{}", req.target);
         }
         let probe = req.command_hint.as_deref().unwrap_or(&joined_texts);
-        if let Some(ui_sig) = ctrl.detect_clipboard_write(probe) {
+        if let Some(ui_sig) = ctrl.clipboard_write(probe) {
             clipboard_cmd = Some(ui_sig.target);
         }
     }

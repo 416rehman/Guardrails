@@ -32,9 +32,27 @@ export interface PageTelemetryEvent {
 }
 
 export interface PageHookDecisionBridge {
+  isActive?: () => boolean;
   requestDecision: (payload: PageOutboundInspectPayload) => Promise<BrowserInspectDecision>;
   emitTelemetry: (event: PageTelemetryEvent) => void;
   getLocaleStrings?: () => NoticeLocaleStrings | undefined;
+}
+
+export function inactiveDecision(requestId: string): BrowserInspectDecision {
+  return {
+    requestId,
+    verdict: "allow",
+    ruleId: "browser.profile.excluded",
+    reason: "Browser profile outside managed coverage.",
+    modeApplied: "off",
+    appId: null,
+    appName: "browser",
+    source: "wasm_floor",
+    hostDegraded: false,
+    secretHits: [],
+    sensitiveExtensions: [],
+    flags: 0,
+  };
 }
 
 export interface NoticeLocaleStrings {
