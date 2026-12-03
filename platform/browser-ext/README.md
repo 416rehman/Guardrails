@@ -16,6 +16,15 @@ IT teams who deploy it to managed browsers (Chrome, Edge and Firefox), and contr
 - Has a popup and an options page, with texts in English and Arabic (`_locales/`).
 - Reads its settings from the browser's managed storage: schema in `manifests/managed_schema.json` (organisation id, server origin, fail-closed behaviour and more).
 
+## Keep personal browser profiles private
+
+The popup and options page explain which AI pages Guardrails can inspect, what it shares with local Guardrails software, and what stays private.
+The Firefox package declares this data in the browser's permissions screen. The manifest requires Firefox 140 or later on desktop and sets an Android compatibility floor of 142, where Firefox supports that declaration.
+
+Set the managed policy `profileScope` to `work-only` and set `organizationDomain` to the exact email domain of your organisation's browser accounts. The extension checks the browser's signed-in profile account and compares the domain locally. Profiles with no matching account, including browsers that cannot provide account information, show that Guardrails is installed with protection off. They apply no tenant restrictions and collect no browsing activity. Guardrails does not store or send the profile account email or ID.
+
+`all` is the default when no profile scope is configured. The Google Workspace header is restricted to Google sign-in, Gemini and AI Studio in covered profiles. On GitHub, both page inspection and tenant rules are scoped to Copilot. Page inspection starts after the extension verifies coverage on a listed top-level page.
+
 ## What is here
 
 | Path | What it holds |

@@ -144,6 +144,10 @@ GRDR-DETECT-0005 = { owner = "grdr-core", file = "crates/grdr-core/src/detect/ty
 GRDR-DETECT-0006 = { owner = "grdr-core", file = "crates/grdr-core/src/detect/types.rs" }
 GRDR-DISC-0001 = { owner = "grdr-core", file = "crates/grdr-core/src/discover.rs" }
 GRDR-DISC-0002 = { owner = "grdr-core", file = "crates/grdr-core/src/discover.rs" }
+GRDR-DISC-0100 = { owner = "grdr-agents", file = "crates/grdr-agents/examples/discovery_recall/main.rs" }
+GRDR-DISC-0101 = { owner = "grdr-agents", file = "crates/grdr-agents/examples/discovery_recall/cells.rs" }
+GRDR-DISC-0102 = { owner = "grdr-agents", file = "crates/grdr-agents/examples/discovery_recall/replay.rs" }
+GRDR-DISC-0103 = { owner = "grdr-agents", file = "crates/grdr-agents/examples/discovery_recall/main.rs" }
 GRDR-DLP-0001 = { owner = "grdr-ports", file = "crates/grdr-ports/src/dlp.rs" }
 GRDR-DLP-0002 = { owner = "grdr-ports", file = "crates/grdr-ports/src/dlp.rs" }
 GRDR-DLP-0003 = { owner = "grdr-ports", file = "crates/grdr-ports/src/dlp.rs" }
