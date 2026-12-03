@@ -1,0 +1,40 @@
+{
+  "inspected": [
+    {
+      "dataClass": "content",
+      "message": "privacyInspectedContent"
+    },
+    {
+      "dataClass": "identifier",
+      "message": "privacyInspectedIdentity"
+    }
+  ],
+  "sent": [
+    {
+      "dataClass": "structural",
+      "message": "privacySentActivity",
+      "firefox": [
+        "browsingActivity",
+        "websiteActivity",
+        "websiteContent"
+      ]
+    },
+    {
+      "dataClass": "derived",
+      "message": "privacySentMatches",
+      "firefox": [
+        "websiteActivity"
+      ]
+    }
+  ],
+  "neverCollected": [
+    {
+      "dataClass": "content",
+      "message": "privacyNeverBrowserData"
+    },
+    {
+      "dataClass": "identifier",
+      "message": "privacyNeverIdentity"
+    }
+  ]
+}

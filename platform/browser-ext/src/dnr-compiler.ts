@@ -17,8 +17,8 @@ export interface DnrRule {
     requestHeaders?: DnrHeaderModification[];
   };
   condition: {
-    requestDomains?: string[];
     urlFilter?: string;
+    isUrlFilterCaseSensitive?: boolean;
     resourceTypes: string[];
   };
 }
@@ -42,6 +42,13 @@ const DEFAULT_RESOURCE_TYPES = [
   "ping",
   "other",
 ];
+
+function headerFilters(match: string): string[] {
+  const urlFilter = match.replace(/^https:\/\/\*\./, "||");
+  return urlFilter.endsWith("*")
+    ? [`${urlFilter.startsWith("||") ? "" : "|"}${urlFilter.slice(0, -1)}`]
+    : [`|${urlFilter}|`, `|${urlFilter}?`];
+}
 
 function hasControlOrSeparator(value: string, separator: string): boolean {
   if (/[\x00-\x1f\x7f\r\n]/.test(value)) {
@@ -107,31 +114,24 @@ export function compileTenantDnrRules(
       emittedHeaders.add(normalizedHeaderKey);
 
       const singleValue = tokens.join(provider.multiValueSeparator);
-      rules.push({
-        id: nextRuleId,
-        priority: 10,
-        action: {
-          type: "modifyHeaders",
-          requestHeaders: [
-            {
-              header: provider.headerName,
-              operation: "set",
-              value: singleValue,
-            },
-          ],
-        },
-        condition: {
-          requestDomains: provider.requestDomains,
-          resourceTypes: DEFAULT_RESOURCE_TYPES,
-        },
-      });
-      nextRuleId += 1;
+      for (const urlFilter of provider.headerMatches.flatMap(headerFilters)) {
+        rules.push({
+          id: nextRuleId,
+          priority: 10,
+          action: {
+            type: "modifyHeaders",
+            requestHeaders: [{ header: provider.headerName, operation: "set", value: singleValue }],
+          },
+          condition: { urlFilter, isUrlFilterCaseSensitive: true, resourceTypes: DEFAULT_RESOURCE_TYPES },
+        });
+        nextRuleId += 1;
+      }
 
       activeHeaders.push({
         providerId: provider.id,
         headerName: provider.headerName,
         value: singleValue,
-        domains: provider.requestDomains,
+        domains: [...new Set(provider.headerMatches.map((match) => match.split("/")[2] ?? ""))],
       });
     }
 
