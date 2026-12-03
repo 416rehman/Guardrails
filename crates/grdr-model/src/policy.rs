@@ -418,6 +418,15 @@ impl Grant {
     }
 
     pub fn matches(&self, attempt: &ActionAttempt, now: Timestamp) -> bool {
+        self.matches_with_normalized_target(attempt, &attempt.target, now)
+    }
+
+    pub fn matches_with_normalized_target(
+        &self,
+        attempt: &ActionAttempt,
+        normalized_target: &str,
+        now: Timestamp,
+    ) -> bool {
         let session_ok = !matches!(self.scope, GrantScope::Once | GrantScope::Session)
             || self.session_id == attempt.session_id;
         self.is_active(now)
@@ -430,7 +439,7 @@ impl Grant {
                 crate::eval::target_pattern_matches(
                     self.action_class,
                     &self.target_pattern,
-                    &attempt.target,
+                    normalized_target,
                 )
             }
     }

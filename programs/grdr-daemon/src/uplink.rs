@@ -348,7 +348,10 @@ fn apply_validated_checkin_response(
     data.grants
         .retain(|grant| data.local_grant_owners.contains_key(&grant.grant_id));
     data.grants.extend(resp.grants);
-    data.kill_switch = resp.kill_switch;
+    if data.kill_switch != resp.kill_switch {
+        crate::approval_ops::invalidate_kill_switch_approvals(data);
+        data.kill_switch = resp.kill_switch;
+    }
     Ok(())
 }
 

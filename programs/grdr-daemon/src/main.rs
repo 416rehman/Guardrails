@@ -11,6 +11,7 @@ mod approver_roster;
 mod brand;
 mod catalogue_guard;
 mod child_loop;
+mod decision_outcome;
 mod dir_guard;
 mod engine_snapshot;
 mod floor_compiler;

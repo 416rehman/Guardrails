@@ -353,35 +353,34 @@ fn collect_matching_grants(
     eligible_grant_ids: Option<&BTreeSet<String>>,
     now: Timestamp,
 ) -> (BTreeSet<String>, BTreeMap<String, String>) {
-    let match_attempt = if matches!(
+    let normalized_target = if matches!(
         attempt.action_class,
         ActionClass::FileRead
             | ActionClass::FileWrite
             | ActionClass::FileDelete
             | ActionClass::ConfigChange
     ) {
-        attempt.clone()
+        String::new()
     } else {
-        let (norm_target, _) = normalize_attempt_target(attempt.action_class, &attempt.target);
-        let mut cloned = attempt.clone();
-        if !norm_target.is_empty() {
-            cloned.target = norm_target;
-        }
-        cloned
+        normalize_attempt_target(attempt.action_class, &attempt.target).0
+    };
+    let match_target = if normalized_target.is_empty() {
+        &attempt.target
+    } else {
+        &normalized_target
     };
 
     let mut granted_rule_ids = BTreeSet::new();
     let mut lifted = BTreeMap::new();
     for rule_meta in active_rules {
-        let liftable = !rule_meta.is_final && matches!(rule_meta.mode, Mode::Ask | Mode::Block);
-        if !liftable {
+        if !matches!(rule_meta.mode, Mode::Ask | Mode::Block) {
             continue;
         }
         if let Some(grant) = grants.iter().find(|g| {
             g.rule_id == rule_meta.rule_id
                 && eligible_grant_ids.is_none_or(|ids| ids.contains(&g.grant_id))
                 && grant_satisfies_rule(rule_meta, g)
-                && g.matches(&match_attempt, now)
+                && g.matches_with_normalized_target(attempt, match_target, now)
         }) {
             granted_rule_ids.insert(rule_meta.rule_id.clone());
             lifted.insert(rule_meta.rule_id.clone(), grant.grant_id.clone());

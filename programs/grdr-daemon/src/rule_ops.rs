@@ -18,10 +18,9 @@ use jiff::Timestamp;
 use prost::Message as _;
 
 use crate::dir_guard::scrub_p8_text;
-use crate::grant_ops::{consume_grant, grant_issued_in_future, valid_grant_issuer};
+use crate::grant_ops::{consume_grant, grant_issued_in_future, minimum_grade, valid_grant_issuer};
 use crate::local_dispatch::{local_err, local_ok};
-use crate::state::FleetEnrollment;
-use crate::state::{DaemonData, DaemonState};
+use crate::state::{CallerPrincipal, DaemonData, DaemonState, FleetEnrollment};
 
 const MAX_RULE_ID_LEN: usize = 128;
 
@@ -65,6 +64,7 @@ pub(crate) fn apply_rule_mode_mutation(
     rule_id: &str,
     next_mode: Mode,
     now: Timestamp,
+    caller: Option<&CallerPrincipal>,
 ) -> Result<(), String> {
     let essentials = essentials_pack();
     if !guard.packs.iter().any(|p| p.id == essentials.id) {
@@ -94,6 +94,7 @@ pub(crate) fn apply_rule_mode_mutation(
             &SetRuleModeFrame::approval_target(rule_id, mode_wire_str(next_mode)),
             rule_id,
             now,
+            caller,
         );
         let Some(grant_id) = matching_grant else {
             return Err(format!(
@@ -103,6 +104,7 @@ pub(crate) fn apply_rule_mode_mutation(
         if !consume_grant(&mut guard.grants, &mut guard.revoked_grant_ids, &grant_id) {
             return Err("GRDR-DAEM-0004: failed consuming ConfigChange Once grant".to_owned());
         }
+        guard.local_grant_owners.remove(&grant_id);
     }
 
     let Some(pack) = guard.packs.get_mut(pack_idx) else {
@@ -124,7 +126,9 @@ fn find_active_config_change_grant(
     approved_target: &str,
     rule_id: &str,
     now: Timestamp,
+    caller: Option<&CallerPrincipal>,
 ) -> Option<String> {
+    let required_grade = minimum_grade(guard, rule_id)?.max(ApprovalGrade::G2);
     for grant in &guard.grants {
         if guard.revoked_grant_ids.iter().any(|r| r == &grant.grant_id) {
             continue;
@@ -143,7 +147,11 @@ fn find_active_config_change_grant(
         }
         if grant.rule_id == rule_id
             && grant.target_pattern.trim() == approved_target
-            && grant.grade >= ApprovalGrade::G2
+            && grant.grade >= required_grade
+            && guard
+                .local_grant_owners
+                .get(&grant.grant_id)
+                .is_none_or(|owner| caller == Some(owner))
             && valid_grant_issuer(guard, grant)
         {
             return Some(grant.grant_id.clone());
@@ -174,6 +182,7 @@ pub(crate) fn handle_set_rule_mode(
     req: &LocalRequestFrame,
     state: &DaemonState,
     privileged_caller: bool,
+    caller: &CallerPrincipal,
 ) -> LocalResponseFrame {
     if !privileged_caller {
         return local_err(
@@ -189,7 +198,7 @@ pub(crate) fn handle_set_rule_mode(
         Ok(parsed) => parsed,
         Err(err) => return local_err(req, "GRDR-DAEM-0004", &scrub_p8_text(&err)),
     };
-    if let Err(err) = state.set_rule_mode(rule_id, next_mode) {
+    if let Err(err) = state.set_rule_mode(rule_id, next_mode, Some(caller)) {
         let code = if err.contains("GRDR-DAEM-0004") {
             "GRDR-DAEM-0004"
         } else {
@@ -219,34 +228,35 @@ pub(crate) fn handle_set_rule_mode(
 pub(crate) fn handle_local_reload(
     req: &LocalRequestFrame,
     state: &DaemonState,
-    caller: &crate::state::CallerPrincipal,
+    caller: &CallerPrincipal,
+    privileged_caller: bool,
 ) -> LocalResponseFrame {
-    use grdr_wire::approval::StatementPurpose;
-
-    let approved = crate::receipt_audit::now_wall_checked().and_then(|now| {
-        let mut guard = state
-            .inner
-            .lock()
-            .map_err(|_| "GRDR-DAEM-0002: state lock poisoned".to_owned())?;
-        crate::approval_ops::accept_command_proof(
-            &mut guard,
-            &req.argument,
-            &[StatementPurpose::JoinTeam, StatementPurpose::Reload],
-            caller,
-            now,
-        )
-    });
-    match approved {
-        Ok(statement) if statement.purpose == StatementPurpose::JoinTeam => {
-            return local_ok(
+    if !req.argument.is_empty() {
+        let approved = crate::receipt_audit::now_wall_checked().and_then(|now| {
+            let mut guard = state
+                .inner
+                .lock()
+                .map_err(|_| "GRDR-DAEM-0002: state lock poisoned".to_owned())?;
+            crate::approval_ops::accept_command_proof(
+                &mut guard,
+                &req.argument,
+                grdr_wire::approval::StatementPurpose::JoinTeam,
+                caller,
+                now,
+            )
+        });
+        return match approved {
+            Ok(_) => local_ok(
                 req,
                 "join-team-confirmed",
                 Vec::new(),
                 Some(state.health_summary()),
-            );
-        }
-        Ok(_) => {}
-        Err(err) => return local_err(req, "GRDR-DAEM-0004", &scrub_p8_text(&err)),
+            ),
+            Err(err) => local_err(req, "GRDR-DAEM-0004", &scrub_p8_text(&err)),
+        };
+    }
+    if !privileged_caller {
+        return local_err(req, "GRDR-DAEM-0004", "reload requires a privileged caller");
     }
     if let Err(err) = state.recompile_floor(None) {
         return local_err(req, "GRDR-DAEM-0006", &scrub_p8_text(&err));
@@ -602,7 +612,7 @@ mod tests {
 
         assert!(
             state
-                .set_rule_mode("essentials.secret-exfil-egress", Mode::Block)
+                .set_rule_mode("essentials.secret-exfil-egress", Mode::Block, None)
                 .is_ok()
         );
         let widen_reused = dispatch_local_command(
@@ -693,27 +703,12 @@ mod tests {
             DaemonState::initialize(dir.join("data"), dir.join("state"), InstallProfile::User)
                 .expect("DaemonState init");
         let caller = crate::dir_guard::default_principal();
-        let note = {
-            use crate::approval_ops::{RELOAD_RULE, RELOAD_TARGET, tests::*};
-            let mut guard = state.inner.lock().expect("lock");
-            guard.fleet = fleet;
-            let pair = install_approver(&mut guard, ApprovalGrade::G1);
-            let now = Timestamp::now();
-            let statement = command_statement(
-                &guard,
-                grdr_wire::approval::StatementPurpose::Reload,
-                RELOAD_RULE,
-                RELOAD_TARGET,
-                ApprovalGrade::G0,
-                now,
-            );
-            signed_note(&mut guard, &statement, &pair, &caller, now)
-        };
+        state.inner.lock().expect("lock").fleet = fleet;
         let response = dispatch_local_command(
             &LocalRequestFrame {
                 request_id: "reload-fleet".to_owned(),
                 kind: LocalCommandKind::Reload as i32,
-                argument: serde_json::to_string(&note).expect("reload note"),
+                argument: String::new(),
                 payload: Vec::new(),
                 limit: 0,
             },
@@ -799,7 +794,7 @@ mod tests {
             return;
         };
         let rule = "essentials.secret-exfil-egress";
-        assert!(state.set_rule_mode(rule, Mode::Block).is_ok());
+        assert!(state.set_rule_mode(rule, Mode::Block, None).is_ok());
         let (device_id, signing_key) = match state.inner.lock() {
             Ok(mut g) => {
                 let key = grdr_crypto::SigningKeypair::generate().expect("approver key");
@@ -857,7 +852,7 @@ mod tests {
             return;
         };
         let rule = "essentials.secret-exfil-egress";
-        assert!(state.set_rule_mode(rule, Mode::Block).is_ok());
+        assert!(state.set_rule_mode(rule, Mode::Block, None).is_ok());
         let (device_id, signing_key) = match state.inner.lock() {
             Ok(mut g) => {
                 let key = grdr_crypto::SigningKeypair::generate().expect("approver key");

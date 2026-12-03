@@ -76,8 +76,10 @@ pub struct EngineResultFrame {
     pub authored_records: Vec<EngineAuthoredRecord>,
     #[prost(uint64, tag = "9")]
     pub session_step: u64,
-    #[prost(string, tag = "10")]
-    pub consumed_grant_id: String,
+    #[prost(string, repeated, tag = "10")]
+    pub consumed_grant_ids: Vec<String>,
+    #[prost(uint64, tag = "11")]
+    pub epoch: u64,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

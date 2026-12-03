@@ -43,7 +43,12 @@ pub(crate) fn validate_and_insert_grant(
     caller: Option<&CallerPrincipal>,
 ) -> Result<(), String> {
     let gid = grant.grant_id.as_str();
-    if gid.is_empty() || gid.len() > 128 || gid.bytes().any(|b| b.is_ascii_whitespace()) {
+    if gid.is_empty()
+        || gid.len() > 128
+        || gid
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
         return Err("GRDR-DAEM-0004: invalid grant_id".to_string());
     }
     if grant.rule_id.trim().is_empty() {
@@ -102,6 +107,7 @@ pub(crate) fn validate_and_insert_grant(
     if grant.device_id != guard.device_id {
         return Err("GRDR-DAEM-0004: grant device_id mismatch".to_string());
     }
+    prune_expired_grants(guard, now);
     if guard.revoked_grant_ids.iter().any(|r| r == gid)
         || guard.grants.iter().any(|entry| entry.grant_id == gid)
     {
@@ -127,6 +133,17 @@ pub(crate) fn validate_and_insert_grant(
     }
     guard.grants.push(grant);
     Ok(())
+}
+
+fn prune_expired_grants(guard: &mut DaemonData, now: Timestamp) {
+    guard.grants.retain(|grant| {
+        if grant.expires_at.is_none_or(|expiry| expiry > now) && grant.remaining_uses != Some(0) {
+            return true;
+        }
+        guard.local_grant_owners.remove(&grant.grant_id);
+        record_revoked_grant_id(&mut guard.revoked_grant_ids, &grant.grant_id);
+        false
+    });
 }
 
 fn local_grant_allowed(guard: &DaemonData, grant: &Grant) -> bool {
@@ -213,14 +230,11 @@ pub(crate) fn apply_local_kill_switch(
     if matches!(
         guard.kill_switch,
         KillSwitchState::Frozen {
-            scope: KillScope::Organisation,
+            scope: KillScope::Session | KillScope::Organisation,
             ..
         } | KillSwitchState::Killed { .. }
     ) {
-        return Err(
-            "GRDR-DAEM-0004: organisation and permanent kill switches require fleet control"
-                .to_owned(),
-        );
+        return Err("GRDR-DAEM-0004: this kill switch requires fleet control".to_owned());
     }
     guard.kill_switch = if active {
         KillSwitchState::Frozen {
@@ -290,18 +304,20 @@ pub(crate) fn verify_matching_active_grant(
     if guard.forced_deny_rule_ids.contains(rule_id) {
         return None;
     }
-    let min_grade = minimum_grade(guard, rule_id)?;
     if grant.rule_id != rule_id
-        || grant.grade < min_grade
-        || !valid_grant_issuer(guard, grant)
-        || policy_rules(guard)
+        || minimum_grade(guard, rule_id).is_none_or(|grade| grant.grade < grade)
+        || !policy_rules(guard)
             .filter(|rule| rule.enabled && rule.id == rule_id)
-            .any(|rule| {
-                rule.mode == Mode::Block
-                    && (rule.locked
-                        || grant.grade < ApprovalGrade::G1
-                        || !grant.has_exception_approver())
+            .all(|rule| match rule.mode {
+                Mode::Ask => true,
+                Mode::Block => {
+                    !rule.locked
+                        && grant.grade >= ApprovalGrade::G1
+                        && grant.has_exception_approver()
+                }
+                Mode::Off | Mode::Watch => false,
             })
+        || !valid_grant_issuer(guard, grant)
     {
         return None;
     }

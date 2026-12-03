@@ -22,11 +22,9 @@ use crate::grant_ops::{
 };
 use crate::local_dispatch::{local_err, local_ok};
 use crate::receipt_audit::now_wall_checked;
-use crate::state::{CallerPrincipal, DaemonData, DaemonState};
+use crate::state::{CallerPrincipal, DaemonData, DaemonState, FleetEnrollment};
 
 pub(crate) const MAX_APPROVAL_BYTES: usize = 8 * 1024;
-pub(crate) const RELOAD_RULE: &str = "system.reload";
-pub(crate) const RELOAD_TARGET: &str = "policy";
 const MAX_PENDING_APPROVALS: usize = 256;
 pub(crate) const INVALID_APPROVAL: &str = "GRDR-DAEM-0004: invalid or unavailable step-up approval";
 
@@ -47,14 +45,12 @@ impl DaemonState {
                 .inner
                 .lock()
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
-            let statement = accept_command_proof(
-                &mut guard,
-                note,
-                &[StatementPurpose::KillSwitch],
-                caller,
-                now,
-            )?;
+            let statement =
+                accept_command_proof(&mut guard, note, StatementPurpose::KillSwitch, caller, now)?;
             let active = statement.target_pattern == FREEZE_TARGET;
+            if statement.grade < minimum_kill_switch_grade(&guard, active) {
+                return Err(INVALID_APPROVAL.to_owned());
+            }
             let prior = guard.kill_switch.clone();
             apply_local_kill_switch(&mut guard, active, "", now)?;
             match self.prepare_engine_bundle_from_data(&mut guard) {
@@ -97,25 +93,18 @@ impl DaemonState {
         self.push_bundle_to_engine_slot(bundle)
     }
 
-    pub fn revoke_grant(&self, note: &str, caller: &CallerPrincipal) -> Result<(), String> {
+    pub fn revoke_grant(&self, grant_id: &str) -> Result<(), String> {
         let bundle = {
             let mut guard = self
                 .inner
                 .lock()
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
-            let statement = accept_command_proof(
-                &mut guard,
-                note,
-                &[StatementPurpose::RevokeGrant],
-                caller,
-                now_wall_checked()?,
-            )?;
             let prior_grants = guard.grants.clone();
             let prior_revocations = guard.revoked_grant_ids.clone();
-            revoke_grant_entry(&mut guard, &statement.target_pattern)?;
+            revoke_grant_entry(&mut guard, grant_id)?;
             match self.prepare_engine_bundle_from_data(&mut guard) {
                 Ok(bundle) => {
-                    guard.local_grant_owners.remove(&statement.target_pattern);
+                    guard.local_grant_owners.remove(grant_id.trim());
                     bundle
                 }
                 Err(err) => {
@@ -132,10 +121,22 @@ impl DaemonState {
 pub(crate) fn approval_action_digest(req: &DecideRequestFrame) -> String {
     let mut hasher = grdr_crypto::Sha256Hasher::new();
     hasher.update(b"grdr.approval-action.v1\0");
-    for field in [&req.target, &req.command_line, &req.cwd, &req.sha256] {
+    hasher.update(&req.action_class.to_be_bytes());
+    hasher.update(&req.control_point.to_be_bytes());
+    for field in [
+        req.session_id.as_bytes(),
+        req.agent.as_bytes(),
+        req.tool_name.as_bytes(),
+        req.target.as_bytes(),
+        req.summary.as_bytes(),
+        req.command_line.as_bytes(),
+        req.cwd.as_bytes(),
+        req.sha256.as_bytes(),
+        &req.raw_payload,
+    ] {
         let len = u64::try_from(field.len()).unwrap_or(u64::MAX);
         hasher.update(&len.to_be_bytes());
-        hasher.update(field.as_bytes());
+        hasher.update(field);
     }
     hasher.finalize_hex()
 }
@@ -181,6 +182,7 @@ pub(crate) fn prepare_approval(
     let mut statement: ApprovalStatement =
         serde_json::from_slice(payload).map_err(|_| INVALID_APPROVAL.to_owned())?;
     if guard.approvers.is_empty()
+        || (caller.uid.is_none() && caller.windows_sid.is_none())
         || statement.device_id != guard.device_id
         || statement.request_id.is_empty()
         || statement.action_digest.is_empty()
@@ -239,9 +241,8 @@ pub(crate) fn prepare_approval(
                     statement.target_pattern.as_str(),
                     FREEZE_TARGET | RESUME_TARGET
                 )
-                || (statement.target_pattern == RESUME_TARGET
-                    && guard.install_profile == InstallProfile::Protected
-                    && statement.grade < ApprovalGrade::G2)
+                || statement.grade
+                    < minimum_kill_switch_grade(guard, statement.target_pattern == FREEZE_TARGET)
             {
                 return Err(INVALID_APPROVAL.to_owned());
             }
@@ -256,21 +257,6 @@ pub(crate) fn prepare_approval(
             }
             None
         }
-        StatementPurpose::RevokeGrant => {
-            if !guard.grants.iter().any(|grant| {
-                grant.grant_id == statement.target_pattern && grant.rule_id == statement.rule_id
-            }) {
-                return Err(INVALID_APPROVAL.to_owned());
-            }
-            None
-        }
-        StatementPurpose::Reload => {
-            if statement.rule_id != RELOAD_RULE || statement.target_pattern != RELOAD_TARGET {
-                return Err(INVALID_APPROVAL.to_owned());
-            }
-            None
-        }
-        StatementPurpose::WidenRule => return Err(INVALID_APPROVAL.to_owned()),
     };
     let monotonic_now = Instant::now();
     guard.pending_approvals.retain(|entry| {
@@ -291,6 +277,7 @@ pub(crate) fn prepare_approval(
     let delay = if statement.purpose == StatementPurpose::KillSwitch
         && statement.target_pattern == RESUME_TARGET
         && guard.install_profile == InstallProfile::User
+        && guard.fleet == FleetEnrollment::Unenrolled
     {
         limits.user_widening_timelock_s
     } else {
@@ -318,6 +305,19 @@ pub(crate) fn prepare_approval(
     Ok(reply)
 }
 
+fn minimum_kill_switch_grade(guard: &DaemonData, freeze: bool) -> ApprovalGrade {
+    if !freeze
+        && (guard.install_profile == InstallProfile::Protected
+            || guard.fleet == FleetEnrollment::Enrolled)
+    {
+        ApprovalGrade::G2
+    } else if guard.install_profile == InstallProfile::Protected {
+        ApprovalGrade::G1
+    } else {
+        ApprovalGrade::G0
+    }
+}
+
 pub(crate) fn accept_grant_proof(
     guard: &mut DaemonData,
     grant: &Grant,
@@ -329,7 +329,7 @@ pub(crate) fn accept_grant_proof(
     accept_proof(
         guard,
         &note,
-        &[StatementPurpose::Grant],
+        StatementPurpose::Grant,
         caller,
         now,
         Some(&statement),
@@ -361,18 +361,18 @@ pub(crate) fn verify_enrolled_grant(
 pub(crate) fn accept_command_proof(
     guard: &mut DaemonData,
     raw: &str,
-    purposes: &[StatementPurpose],
+    purpose: StatementPurpose,
     caller: &CallerPrincipal,
     now: Timestamp,
 ) -> Result<ApprovalStatement, String> {
     let note = parse_note(raw)?;
-    accept_proof(guard, &note, purposes, caller, now, None)
+    accept_proof(guard, &note, purpose, caller, now, None)
 }
 
 fn accept_proof(
     guard: &mut DaemonData,
     note: &StepUpNote,
-    purposes: &[StatementPurpose],
+    purpose: StatementPurpose,
     caller: &CallerPrincipal,
     now: Timestamp,
     grant_statement: Option<&ApprovalStatement>,
@@ -388,7 +388,7 @@ fn accept_proof(
         .position(|entry| {
             let statement = &entry.statement;
             &entry.caller == caller
-                && purposes.contains(&statement.purpose)
+                && statement.purpose == purpose
                 && note.daemon_challenge == statement.daemon_challenge
                 && note.receipt_id == statement.receipt_id
                 && note.action_digest == statement.action_digest
@@ -416,7 +416,7 @@ fn accept_proof(
     Ok(guard.pending_approvals.swap_remove(entry).statement)
 }
 
-fn invalidate_kill_switch_approvals(guard: &mut DaemonData) {
+pub(crate) fn invalidate_kill_switch_approvals(guard: &mut DaemonData) {
     guard
         .pending_approvals
         .retain(|approval| approval.statement.purpose != StatementPurpose::KillSwitch);
@@ -612,7 +612,6 @@ pub(crate) mod tests {
                 ),
                 (LocalCommandKind::SetKillSwitch, "freeze", Vec::new()),
                 (LocalCommandKind::SetKillSwitch, "off", Vec::new()),
-                (LocalCommandKind::Reload, "", Vec::new()),
             ] {
                 let response = dispatch_local_command(
                     &LocalRequestFrame {
@@ -632,7 +631,6 @@ pub(crate) mod tests {
             let guard = state.inner.lock().expect("lock");
             assert!(guard.grants.is_empty());
             assert!(matches!(guard.kill_switch, KillSwitchState::Frozen { .. }));
-            assert!(!root.join("data").join("daemon-signing.key").exists());
             drop(guard);
             drop(state);
             let _ = std::fs::remove_dir_all(root);
@@ -775,6 +773,16 @@ pub(crate) mod tests {
         future_grant.granted_at = later;
         assert!(validate_and_insert_grant(&mut guard, future_grant, now, Some(&caller)).is_err());
 
+        assert!(
+            accept_command_proof(
+                &mut guard,
+                &grant.note,
+                StatementPurpose::JoinTeam,
+                &caller,
+                now
+            )
+            .is_err()
+        );
         validate_and_insert_grant(&mut guard, grant.clone(), now, Some(&caller))
             .expect("verified grant");
         let issued = guard.grants.first().expect("issued grant").clone();
@@ -829,33 +837,17 @@ pub(crate) mod tests {
             )
             .is_none()
         );
+        changed_action = req.clone();
+        changed_action.tool_name = "another-tool".to_owned();
+        assert!(
+            crate::grant_ops::eligible_grant_ids(&guard, &changed_action, origin, Some(&caller))
+                .is_empty()
+        );
         assert!(validate_and_insert_grant(&mut guard, issued, now, Some(&caller)).is_err());
 
-        let revoke = command_statement(
-            &guard,
-            StatementPurpose::RevokeGrant,
-            &grant.rule_id,
-            &grant.grant_id,
-            grant.grade,
-            now,
-        );
-        let revoke = signed_note(&mut guard, &revoke, &pair, &caller, now);
-        let argument = serde_json::to_string(&revoke).expect("revoke note");
-        assert!(
-            accept_command_proof(
-                &mut guard,
-                &argument,
-                &[StatementPurpose::Reload],
-                &caller,
-                now
-            )
-            .is_err()
-        );
         drop(guard);
-        state
-            .revoke_grant(&argument, &caller)
-            .expect("verified revoke");
-        assert!(state.revoke_grant(&argument, &caller).is_err());
+        state.revoke_grant(&grant.grant_id).expect("revoke grant");
+        assert!(state.revoke_grant(&grant.grant_id).is_err());
         let mut guard = state.inner.lock().expect("lock");
         assert!(validate_and_insert_grant(&mut guard, grant, now, Some(&caller)).is_err());
         drop(guard);
@@ -902,6 +894,10 @@ pub(crate) mod tests {
                 ApprovalGrade::G0,
                 now,
             );
+            guard.fleet = FleetEnrollment::Enrolled;
+            let payload = serde_json::to_vec(&release).expect("release request");
+            assert!(prepare_approval(&mut guard, &payload, &caller, now).is_err());
+            guard.fleet = FleetEnrollment::Unenrolled;
             let release = signed_note(&mut guard, &release, &pair, &caller, now);
             (freeze, release)
         };
@@ -973,6 +969,7 @@ pub(crate) mod tests {
                 },
                 &state,
                 &caller,
+                false,
             )
         };
         let mut changed = note.clone();

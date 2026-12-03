@@ -41,9 +41,6 @@ pub enum StatementPurpose {
     Grant,
     KillSwitch,
     JoinTeam,
-    WidenRule,
-    RevokeGrant,
-    Reload,
 }
 
 /// Field order is part of the signed payload.

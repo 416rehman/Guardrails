@@ -182,7 +182,7 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
     }
 
     // 2. Tainted session survives clean session LRU churn, essentials_pack stays retained,
-    // command_line overrides generic target, grant consumption reports consumed_grant_id,
+    // command_line overrides generic target, grant consumption reports the grant IDs,
     // and invalid Cedar or epoch regression aborts before swap.
     let mut child = ChildGuard(
         Command::new(exe)
@@ -301,7 +301,7 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
     }
 
     // Load custom pack at epoch 2 + one-time Grant; verify essentials_pack stays retained AND grant consumes.
-    let custom_pack = PolicyPack {
+    let mut custom_pack = PolicyPack {
         id: "pack-custom".to_string(),
         name: "Custom".to_string(),
         description: "Custom ask rule".to_string(),
@@ -336,7 +336,7 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
         session_id: "sess-grant".to_string(),
         device_id: "dev-taint".to_string(),
         action_class: ActionClass::Exec,
-        target_pattern: "curl https://example.com".to_string(),
+        target_pattern: grdr_model::receipt_target_fingerprint("curl  https://example.com"),
         scope: GrantScope::Once,
         grade: ApprovalGrade::G1,
         granted_at: Timestamp::UNIX_EPOCH,
@@ -346,13 +346,24 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
         key_id: None,
         signature: None,
     };
+    let mut second_rule = custom_pack.rules.first().ok_or("missing rule")?.clone();
+    second_rule.id = "custom.ask-example".to_owned();
+    custom_pack.rules.push(second_rule.clone());
+    let second_grant = Grant {
+        grant_id: "gr-example-once".to_owned(),
+        rule_id: second_rule.id,
+        ..grant.clone()
+    };
     chan.send_frame(WireFrame::with_payload(
         1,
         11,
         WirePayload::BundleLoad(BundleLoadFrame {
             epoch: 2,
             pack_blobs: vec![serde_json::to_vec(&custom_pack)?],
-            grant_blobs: vec![serde_json::to_vec(&grant)?],
+            grant_blobs: vec![
+                serde_json::to_vec(&grant)?,
+                serde_json::to_vec(&second_grant)?,
+            ],
             kill_switch_active: false,
             kill_switch_reason: String::new(),
             device_max_grade: 0,
@@ -368,7 +379,7 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
         session_id: "sess-grant".to_owned(),
         target: "Bash".to_owned(),
         summary: "Bash".to_owned(),
-        command_line: "curl https://example.com".to_owned(),
+        command_line: "curl  https://example.com".to_owned(),
         received_mono_ms: 40,
         epoch: 2,
         tool_name: "Bash".to_owned(),
@@ -382,7 +393,7 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
     ))?;
     let excluded_res = recv_engine_result(&mut chan)?;
     if excluded_res.verdict == WireVerdict::Allow as i32
-        || !excluded_res.consumed_grant_id.is_empty()
+        || !excluded_res.consumed_grant_ids.is_empty()
     {
         return Err(format!("engine used an ineligible grant: {excluded_res:?}").into());
     }
@@ -390,16 +401,25 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
     forward.request_id = "req-curl-grant".to_owned();
     forward.attempt_id = "att-curl-grant".to_owned();
     forward.eligible_grant_ids.push(grant.grant_id.clone());
+    forward.eligible_grant_ids.push(second_grant.grant_id);
     chan.send_frame(WireFrame::with_payload(
         1,
         13,
         WirePayload::EngineForward(forward),
     ))?;
     let grant_res = recv_engine_result(&mut chan)?;
-    if grant_res.verdict != WireVerdict::Allow as i32
-        || grant_res.consumed_grant_id != "gr-curl-once"
+    let consumed = grant_res
+        .consumed_grant_ids
+        .iter()
+        .map(String::as_str)
+        .collect::<std::collections::BTreeSet<_>>();
+    if grant_res.epoch != 2
+        || grant_res.verdict != WireVerdict::Allow as i32
+        || consumed != std::collections::BTreeSet::from(["gr-curl-once", "gr-example-once"])
     {
-        return Err(format!("expected consumed grant gr-curl-once, got {grant_res:?}").into());
+        return Err(
+            format!("expected both matching grants to be consumed, got {grant_res:?}").into(),
+        );
     }
 
     // Verify essentials_pack was NOT displaced by pack-custom.

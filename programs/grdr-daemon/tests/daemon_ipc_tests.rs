@@ -1134,10 +1134,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             return Err("daemon receipt failed canonical signature verification".into());
         }
 
-        if data_dir.join("daemon-signing.key").exists() {
-            return Err("daemon wrote a grant signing key file".into());
-        }
-        let keypair = load_or_create_keypair(&data_dir.join("device-identity.key"))?;
+        let keypair = load_or_create_keypair(&data_dir.join("daemon-signing.key"))?;
         let derived_device_id = first_rcp.device_id.clone();
         let now_ts = SystemClock::new().now_wall()?;
         let unsigned_grant = Grant {

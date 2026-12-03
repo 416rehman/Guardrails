@@ -224,7 +224,6 @@ fn dispatch_with_access(
         LocalCommandKind::ListReceipts
         | LocalCommandKind::PrepareApproval
         | LocalCommandKind::IssueGrant
-        | LocalCommandKind::RevokeGrant
         | LocalCommandKind::SetKillSwitch
         | LocalCommandKind::Reload => access != LocalAccess::ReadOnly,
         _ => privileged_caller,
@@ -244,12 +243,14 @@ fn dispatch_with_access(
         LocalCommandKind::SetKillSwitch => handle_kill_switch(req, state, caller),
         LocalCommandKind::IssueGrant => handle_issue_grant(req, state, caller),
         LocalCommandKind::PrepareApproval => handle_prepare_approval(req, state, caller),
-        LocalCommandKind::RevokeGrant => handle_revoke_grant(req, state, caller),
-        LocalCommandKind::Reload => crate::rule_ops::handle_local_reload(req, state, caller),
+        LocalCommandKind::RevokeGrant => handle_revoke_grant(req, state),
+        LocalCommandKind::Reload => {
+            crate::rule_ops::handle_local_reload(req, state, caller, privileged_caller)
+        }
         LocalCommandKind::QueryHistory => handle_query_history(req, state),
         LocalCommandKind::QuerySpool => handle_query_spool(req, state),
         LocalCommandKind::SetRuleMode => {
-            crate::rule_ops::handle_set_rule_mode(req, state, privileged_caller)
+            crate::rule_ops::handle_set_rule_mode(req, state, privileged_caller, caller)
         }
         LocalCommandKind::Unspecified => {
             local_err(req, "GRDR-DAEM-0004", "unspecified local command kind")
@@ -385,12 +386,8 @@ fn handle_list_receipts(
     }
 }
 
-fn handle_revoke_grant(
-    req: &LocalRequestFrame,
-    state: &DaemonState,
-    caller: &CallerPrincipal,
-) -> LocalResponseFrame {
-    match state.revoke_grant(&req.argument, caller) {
+fn handle_revoke_grant(req: &LocalRequestFrame, state: &DaemonState) -> LocalResponseFrame {
+    match state.revoke_grant(&req.argument) {
         Ok(()) => local_ok(
             req,
             "grant-revoked",

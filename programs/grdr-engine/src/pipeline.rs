@@ -377,12 +377,13 @@ impl StatelessEngine {
             )
             .map_err(|err| EngineError::ProtocolError(format!("policy step failed: {err}")))?;
 
-        let (mut unsigned_receipt, obligations) = match output {
+        let (mut unsigned_receipt, obligations, consumed_grant_ids) = match output {
             EngineOutput::Evaluated {
                 receipt,
                 obligations,
+                consumed_grant_ids,
                 ..
-            } => (*receipt, obligations),
+            } => (*receipt, obligations, consumed_grant_ids),
             other => {
                 return Err(EngineError::ProtocolError(format!(
                     "unexpected engine output variant: {other:?}"
@@ -472,7 +473,12 @@ impl StatelessEngine {
             obligations: obligation_texts,
             authored_records,
             session_step,
-            consumed_grant_id: unsigned_receipt.grant_id.unwrap_or_default(),
+            consumed_grant_ids: if unsigned_receipt.verdict == Verdict::Allow {
+                consumed_grant_ids
+            } else {
+                Vec::new()
+            },
+            epoch: self.epoch,
         })
     }
 

@@ -18,19 +18,20 @@ use grdr_store_local::recorder::FlightRecorderDb;
 use grdr_store_local::spool::{SegmentedSpool, SpoolPolicy};
 use grdr_wire::messages::{
     BundleLoadFrame, DecideRequestFrame, DecideVerdictFrame, EngineForwardFrame, EngineResultFrame,
-    WireControlPoint, WireVerdict,
+    WireControlPoint,
 };
 use jiff::Timestamp;
 
 use crate::brand::platform_hostname;
 use crate::catalogue_guard::discover_installed_agents;
+use crate::decision_outcome::resolve_outcome;
 use crate::dir_guard::{default_principal, derive_device_id, ensure_dir_secure};
 use crate::floor_compiler::CompiledFloorCache;
 use crate::grant_ops::{consume_grant, eligible_grant_ids};
 use crate::ladder_codec::{load_ladder_state, load_prior_floor_rules};
 use crate::receipt_audit::{
     build_bundle_frame, kill_switch_block_reason, now_wall_checked, persist_snapshot,
-    record_decision_audit, resolve_outcome,
+    record_decision_audit,
 };
 use crate::sensor_ingest::SensorIngestLimiter;
 pub use crate::types::{
@@ -59,7 +60,7 @@ impl DaemonState {
         let engine_state_dir = crate::engine_snapshot::engine_state_dir(&state_dir);
         ensure_dir_secure(&engine_state_dir, false)?;
 
-        let signing_key = load_or_create_keypair(&data_dir.join("device-identity.key"))
+        let signing_key = load_or_create_keypair(&data_dir.join("daemon-signing.key"))
             .map_err(|e| format!("load daemon keypair: {e}"))?;
         let local_store =
             LocalStore::open(data_dir.join("snapshot-store")).map_err(|e| e.to_string())?;
@@ -222,11 +223,18 @@ impl DaemonState {
     }
 
     pub fn push_bundle_to_engine_slot(&self, bundle: BundleLoadFrame) -> Result<(), String> {
+        let mut slot = self
+            .engine
+            .lock()
+            .map_err(|_| "engine slot lock poisoned".to_string())?;
         let (data_dir, state_dir, signing_key, device_id, epoch) = {
             let guard = self
                 .inner
                 .lock()
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
+            if guard.epoch != bundle.epoch {
+                return Ok(());
+            }
             (
                 guard.data_dir.clone(),
                 guard.state_dir.clone(),
@@ -235,10 +243,6 @@ impl DaemonState {
                 guard.epoch,
             )
         };
-        let mut slot = self
-            .engine
-            .lock()
-            .map_err(|_| "engine slot lock poisoned".to_string())?;
         match slot.child.as_mut() {
             Some(child) => {
                 child.send_bundle(bundle).map_err(|e| e.to_string())?;
@@ -337,11 +341,19 @@ impl DaemonState {
                 .inner
                 .lock()
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
+            if guard.epoch != epoch
+                || engine_outcome
+                    .as_ref()
+                    .is_ok_and(|result| result.epoch != epoch)
+            {
+                return Err("GRDR-DAEM-0002: policy changed during evaluation".to_owned());
+            }
+            let decision_time = now_wall_checked()?;
             let live_ks = kill_switch_block_reason(
                 &guard.kill_switch,
                 &req.session_id,
                 &guard.device_id,
-                now,
+                decision_time,
             )
             .or(pre_kill_reason);
             let out = resolve_outcome(
@@ -349,26 +361,26 @@ impl DaemonState {
                 req,
                 live_ks,
                 engine_outcome,
-                now,
+                decision_time,
                 origin,
                 caller,
             );
-            if origin != DecisionOrigin::ExternalSensor
-                && let Some(gid) = out.consumed_grant_id.clone()
-            {
+            let mut consumed = false;
+            for gid in &out.consumed_grant_ids {
                 let g = &mut *guard;
-                if out.verdict == WireVerdict::Allow
-                    && consume_grant(&mut g.grants, &mut g.revoked_grant_ids, &gid)
-                {
-                    if g.revoked_grant_ids.contains(&gid) {
-                        g.local_grant_owners.remove(&gid);
+                if consume_grant(&mut g.grants, &mut g.revoked_grant_ids, gid) {
+                    if g.revoked_grant_ids.contains(gid) {
+                        g.local_grant_owners.remove(gid);
                     }
-                    persist_snapshot(&mut guard)?;
-                    updated_bundle = Some(build_bundle_frame(&guard)?);
+                    consumed = true;
                 }
             }
+            if consumed {
+                persist_snapshot(&mut guard)?;
+                updated_bundle = Some(build_bundle_frame(&guard)?);
+            }
             let principal = caller.cloned().unwrap_or_else(default_principal);
-            record_decision_audit(&mut guard, &attempt_id, req, out, now, principal)?
+            record_decision_audit(&mut guard, &attempt_id, req, out, decision_time, principal)?
         };
         if let Some(bundle) = updated_bundle {
             self.push_bundle_to_engine_slot(bundle)?;
@@ -435,14 +447,19 @@ impl DaemonState {
             })
     }
 
-    pub fn set_rule_mode(&self, rule_id: &str, next_mode: grdr_model::Mode) -> Result<(), String> {
+    pub fn set_rule_mode(
+        &self,
+        rule_id: &str,
+        next_mode: grdr_model::Mode,
+        caller: Option<&CallerPrincipal>,
+    ) -> Result<(), String> {
         let now = now_wall_checked()?;
         let bundle = {
             let mut guard = self
                 .inner
                 .lock()
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
-            crate::rule_ops::apply_rule_mode_mutation(&mut guard, rule_id, next_mode, now)?;
+            crate::rule_ops::apply_rule_mode_mutation(&mut guard, rule_id, next_mode, now, caller)?;
             self.prepare_engine_bundle_from_data(&mut guard)?
         };
         self.push_bundle_to_engine_slot(bundle)

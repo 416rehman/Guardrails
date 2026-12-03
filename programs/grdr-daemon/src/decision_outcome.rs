@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use std::collections::BTreeSet;
+
+use grdr_fastpath::FastVerdict;
+use grdr_wire::messages::{
+    DecideRequestFrame, EngineAuthoredRecord, EngineResultFrame, WireVerdict,
+};
+use jiff::Timestamp;
+
+use crate::approval_ops::available_step_up;
+use crate::dir_guard::scrub_p8_text;
+use crate::grant_ops::verify_matching_active_grant;
+use crate::state::{CallerPrincipal, DaemonData, DaemonLifecycle};
+use crate::types::DecisionOrigin;
+
+pub(crate) struct EngineOutcome {
+    pub(crate) verdict: WireVerdict,
+    pub(crate) rule_id: String,
+    pub(crate) reason: String,
+    pub(crate) labels: Vec<String>,
+    pub(crate) floor_fallback: bool,
+    pub(crate) degraded_reason: String,
+    pub(crate) consumed_grant_ids: Vec<String>,
+    pub(crate) authored_records: Vec<EngineAuthoredRecord>,
+}
+
+pub(crate) fn resolve_outcome(
+    guard: &mut DaemonData,
+    req: &DecideRequestFrame,
+    kill_reason: Option<String>,
+    engine_outcome: Result<EngineResultFrame, String>,
+    now: Timestamp,
+    origin: DecisionOrigin,
+    caller: Option<&CallerPrincipal>,
+) -> EngineOutcome {
+    if let Some(reason) = kill_reason {
+        return EngineOutcome {
+            verdict: WireVerdict::Block,
+            rule_id: "system.kill-switch".to_string(),
+            reason,
+            labels: Vec::new(),
+            floor_fallback: false,
+            degraded_reason: "kill-switch".to_string(),
+            consumed_grant_ids: Vec::new(),
+            authored_records: Vec::new(),
+        };
+    }
+    match engine_outcome {
+        Ok(res) => {
+            guard.lifecycle = DaemonLifecycle::Healthy;
+            guard.degraded_reason.clear();
+            let mut approved_rules = BTreeSet::new();
+            let verified_grants = res
+                .consumed_grant_ids
+                .iter()
+                .enumerate()
+                .all(|(index, id)| {
+                    let Some(grant) = guard.grants.iter().find(|grant| grant.grant_id == *id)
+                    else {
+                        return false;
+                    };
+                    let rule = grant.rule_id.as_str();
+                    (index != 0 || rule == res.rule_id)
+                        && approved_rules.insert(rule)
+                        && verify_matching_active_grant(guard, id, req, rule, now, origin, caller)
+                            .is_some()
+                });
+            let mut verdict = match WireVerdict::try_from(res.verdict) {
+                Ok(WireVerdict::Unspecified) | Err(_) => WireVerdict::Block,
+                Ok(valid) => valid,
+            };
+            let mut rule_id = res.rule_id;
+            if verdict == WireVerdict::Ask {
+                verdict = available_step_up(guard, &rule_id);
+            }
+            let mut reason = scrub_p8_text(&res.reason);
+            if !verified_grants {
+                verdict = WireVerdict::Block;
+                rule_id = "system.invalid-grant-claim".to_string();
+                reason = "rejected unverified or mismatched engine grant claim".to_string();
+                approved_rules.clear();
+            }
+            let (floor_v, floor_rule_id, floor_msg) = guard.floor.evaluate_with_approvals(
+                req.action_class,
+                &req.agent,
+                &req.target,
+                &req.command_line,
+                &approved_rules,
+            );
+            match floor_v {
+                FastVerdict::Deny => {
+                    verdict = WireVerdict::Block;
+                    rule_id = floor_rule_id;
+                    reason = format!("floor non-weakening override ({floor_msg})");
+                }
+                FastVerdict::StepUp if verdict != WireVerdict::Block => {
+                    verdict = available_step_up(guard, &floor_rule_id);
+                    rule_id = floor_rule_id;
+                    reason = format!("floor non-weakening override ({floor_msg})");
+                }
+                FastVerdict::StepUp | FastVerdict::Allow => {}
+            }
+            EngineOutcome {
+                verdict,
+                rule_id,
+                reason,
+                labels: res.labels,
+                floor_fallback: false,
+                degraded_reason: String::new(),
+                consumed_grant_ids: if verdict == WireVerdict::Allow {
+                    res.consumed_grant_ids
+                } else {
+                    Vec::new()
+                },
+                authored_records: res.authored_records,
+            }
+        }
+        Err(err_reason) => {
+            let (fast_v, rule_id, msg) = guard.floor.evaluate_overload_fallback(
+                req.action_class,
+                &req.agent,
+                &req.target,
+                &req.command_line,
+            );
+            let verdict = match fast_v {
+                FastVerdict::Allow => WireVerdict::Allow,
+                FastVerdict::StepUp => available_step_up(guard, &rule_id),
+                FastVerdict::Deny => WireVerdict::Block,
+            };
+            guard.degraded_reason = "overload".to_string();
+            guard.lifecycle = DaemonLifecycle::Degraded;
+            EngineOutcome {
+                verdict,
+                rule_id,
+                reason: format!("{msg} ({})", scrub_p8_text(&err_reason)),
+                labels: Vec::new(),
+                floor_fallback: true,
+                degraded_reason: "overload".to_string(),
+                consumed_grant_ids: Vec::new(),
+                authored_records: Vec::new(),
+            }
+        }
+    }
+}
