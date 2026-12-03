@@ -54,9 +54,10 @@ pub fn current_process_rss_bytes() -> u64 {
     }
 }
 
-/// Probe OS resident set size for a live child process handle/PID (`None` if unsupported or unreadable).
+/// Return the child's resident set size in bytes, or `None` if unavailable.
+/// On macOS this may reap an exited child. Its exit status remains available through `Child::wait`.
 #[must_use]
-pub fn child_process_rss_bytes(child: &std::process::Child) -> Option<u64> {
+pub fn child_process_rss_bytes(child: &mut std::process::Child) -> Option<u64> {
     #[cfg(windows)]
     {
         use std::os::windows::io::AsRawHandle as _;
@@ -67,7 +68,16 @@ pub fn child_process_rss_bytes(child: &std::process::Child) -> Option<u64> {
     {
         linux_proc_vm_rss_path(&format!("/proc/{}/status", child.id()))
     }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_child_rss_bytes(child)
+    }
+    #[cfg(not(any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos"
+    )))]
     {
         let _ = child;
         None
@@ -132,6 +142,33 @@ fn linux_proc_vm_rss_path(path: &str) -> Option<u64> {
         }
     }
     None
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code, reason = "Reads resident bytes via macOS libproc")]
+fn macos_child_rss_bytes(child: &mut std::process::Child) -> Option<u64> {
+    // The OS can reuse a reaped child's PID.
+    if child.try_wait().ok()?.is_some() {
+        return None;
+    }
+    let pid = libc::pid_t::try_from(child.id()).ok()?;
+    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_taskinfo>()).ok()?;
+    let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
+    // SAFETY: `info` is a writable, aligned buffer of `size` bytes for PROC_PIDTASKINFO.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTASKINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if written != size {
+        return None;
+    }
+    // SAFETY: A full PROC_PIDTASKINFO reply initializes the entire buffer.
+    Some(unsafe { info.assume_init() }.pti_resident_size)
 }
 
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
