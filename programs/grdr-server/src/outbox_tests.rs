@@ -273,6 +273,7 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
                 sink_kind: OutboxSinkKind::Notification {
                     channel: NotificationChannelKind::Slack,
                     routing_key_secret: None,
+                    signing: None,
                 },
                 paused: false,
                 feed: Default::default(),
@@ -461,4 +462,87 @@ async fn outbox_memory_multi_retry_and_org_scoped_sync_work() {
     {
         assert_ne!(conn.queued_items, 99);
     }
+}
+
+#[test]
+fn signed_webhook_destination_requires_a_primary_secret_on_registration_and_update() {
+    use grdr_export::signatures::WebhookSigningScheme;
+    use grdr_integrations::CODE_WEBHOOK_SIGNING;
+    use grdr_integrations::notifications::{NotificationSigningKeyRef, NotificationSigningKeys};
+
+    let state = AppState::init(StorageBackend::Memory, true).expect("state");
+    let worker = OutboxWorker::for_app_state(&state).expect("worker");
+    let org = OrgId::new("org-a").expect("organisation");
+    let mut destination = OutboxDestinationSpec {
+        destination_id: "paging".to_owned(),
+        endpoint_url: "https://example.com/notification".to_owned(),
+        host_constraints: Vec::new(),
+        sink_kind: OutboxSinkKind::Notification {
+            channel: NotificationChannelKind::SignedWebhook,
+            routing_key_secret: None,
+            signing: None,
+        },
+        paused: false,
+        feed: Default::default(),
+    };
+    let missing_key = worker
+        .register_destination(&org, destination.clone())
+        .expect_err("key required");
+    assert_eq!(missing_key.code, CODE_WEBHOOK_SIGNING);
+    assert!(!worker.has_configured_destination(&org, "paging"));
+
+    let invalid = destination.clone();
+    let signing = NotificationSigningKeys {
+        primary: NotificationSigningKeyRef {
+            scheme: WebhookSigningScheme::V1aEd25519,
+            secret_ref: SecretRef {
+                key: "paging".to_owned(),
+                store: "keystore".to_owned(),
+            },
+        },
+        previous: None,
+    };
+    destination.sink_kind = OutboxSinkKind::Notification {
+        channel: NotificationChannelKind::SignedWebhook,
+        routing_key_secret: None,
+        signing: Some(signing.clone()),
+    };
+    let encoded = serde_json::to_string(&destination).expect("encode manifest");
+    let decoded: OutboxDestinationSpec = serde_json::from_str(&encoded).expect("decode manifest");
+    worker
+        .register_destination(&org, decoded)
+        .expect("register");
+    let update_error = worker
+        .register_destination(&org, invalid)
+        .expect_err("key stays required");
+    assert_eq!(update_error.code, CODE_WEBHOOK_SIGNING);
+    assert_eq!(
+        worker
+            .lock_engine()
+            .expect("engine")
+            .orgs
+            .get(&org)
+            .expect("organisation")
+            .destinations
+            .get("paging"),
+        Some(&destination)
+    );
+
+    let mut rotated = destination.clone();
+    rotated.sink_kind = OutboxSinkKind::Notification {
+        channel: NotificationChannelKind::SignedWebhook,
+        routing_key_secret: None,
+        signing: Some(NotificationSigningKeys {
+            primary: NotificationSigningKeyRef {
+                secret_ref: SecretRef {
+                    key: "paging_next".to_owned(),
+                    store: "keystore".to_owned(),
+                },
+                ..signing.primary
+            },
+            previous: None,
+        }),
+    };
+    assert_eq!(rotated.route_fingerprint(), destination.route_fingerprint());
+    worker.register_destination(&org, rotated).expect("rotate");
 }

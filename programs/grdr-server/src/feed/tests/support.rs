@@ -182,6 +182,7 @@ pub(super) fn slack_destination(
         OutboxSinkKind::Notification {
             channel: NotificationChannelKind::Slack,
             routing_key_secret: None,
+            signing: None,
         },
         FeedSubscription {
             streams: BTreeSet::from([ExportStream::Finding, ExportStream::Approval]),

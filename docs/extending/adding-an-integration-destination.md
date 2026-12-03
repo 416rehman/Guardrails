@@ -43,6 +43,27 @@ Every destination, whether a SIEM sink, a chat or paging channel, a webhook or t
 
 The webhook is signed with the server's Ed25519 key (Standard Webhooks `v1a`); the receiver verifies it with the published public key.
 
+## Sign notifications
+
+For a Signed webhook notification channel, set the destination's `sink_kind` to:
+
+```json
+{
+  "kind": "notification",
+  "channel": "signed_webhook",
+  "signing": {
+    "primary": {
+      "scheme": "v1a_ed25519",
+      "secret_ref": {"store": "keystore", "key": "paging_current"}
+    }
+  }
+}
+```
+
+Provision a base64-encoded 32-byte Ed25519 seed for `v1a_ed25519` and give the receiver the corresponding public key. For `v1_hmac_sha256`, provision a Standard Webhooks `whsec_` secret and configure the receiver with the same value. Keep signing material in the secret store.
+
+To rotate a key, provision the new secret first, make it `signing.primary`, and put the old reference under `signing.previous.key` with an RFC 3339 `signing.previous.expires_at`. During that overlap, `webhook-signature` includes both signatures. Receivers verify the exact request body with `webhook-id`, `webhook-timestamp` and `webhook-signature`. Remove the previous reference after the overlap.
+
 ## Provide a secret (only for kinds that need one)
 
 Kinds such as `splunk_hec` name a `secret_ref`. Store its value in the OS keystore:
@@ -51,7 +72,7 @@ Kinds such as `splunk_hec` name a `secret_ref`. Store its value in the OS keysto
 printf '%s' "$HEC_TOKEN" | grdr-server --provision-outbox-secret org_acme:hec-token
 ```
 
-`store: "env"` reads an environment variable of that name and is for bootstrap only. Until the secret exists, the item waits (no attempt is burned) and the destination shows the missing secret as its last error. On Linux the keystore is the kernel keyring: it is lost at reboot, and a container's default seccomp profile (or the Helm `RuntimeDefault` profile) can block it, which the server reports at error level at startup. Use `env` refs in that case.
+`store: "env"` reads `GRDR_OUTBOX_SECRET_<ORG_DIGEST>_<KEY>` for bootstrap. `ORG_DIGEST` is the first 32 uppercase hexadecimal characters of the SHA-256 of the UTF-8 organisation ID. `KEY` is the reference key and uses ASCII letters, digits and underscores. Until the secret exists, the item waits (no attempt is burned) and the destination shows the missing secret as its last error. On Linux the keystore is the kernel keyring: it is lost at reboot, and a container's default seccomp profile (or the Helm `RuntimeDefault` profile) can block it, which the server reports at error level at startup. Use `env` refs in that case.
 
 ## Test it
 

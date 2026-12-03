@@ -4,10 +4,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use grdr_crypto::SigningKeypair;
 use grdr_egress::{DeliveryOutcome, EgressPolicy};
 use grdr_export::replay::deliver_syslog_rfc5425;
-use grdr_export::signatures::AwsSigV4Credentials;
+use grdr_export::signatures::{AwsSigV4Credentials, WebhookSigningKey, WebhookSigningScheme};
 use grdr_export::sinks::{
     HttpExportConfig, OtlpWireFormat, deliver_chronicle_udm, deliver_elastic_bulk,
     deliver_otlp_http, deliver_s3_sigv4_put, deliver_splunk_hec, deliver_webhook_ed25519,
@@ -16,8 +18,11 @@ use grdr_export::{ExportError, compress_ndjson_zstd_frame};
 use grdr_integrations::IntegrationError;
 use grdr_integrations::mailer::{AddressSuppressionLedger, SmtpAuthMode, SmtpSmartHostMailer};
 use grdr_integrations::manifest::SecretRef;
-use grdr_integrations::notifications::{NotificationRoute, dispatch_notification};
+use grdr_integrations::notifications::{
+    NotificationRoute, NotificationSigningKeyRef, NotificationSigningKeys, dispatch_notification,
+};
 use jiff::Timestamp;
+use zeroize::Zeroizing;
 
 use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind};
 use super::tuning::tuning;
@@ -31,6 +36,41 @@ pub enum DispatchError {
     Transient(String),
     Permanent(String),
     SecretUnresolved(String),
+}
+
+enum NotificationSigningKey {
+    Ed25519(Box<SigningKeypair>),
+    HmacSha256(Zeroizing<Vec<u8>>),
+}
+
+impl NotificationSigningKey {
+    fn resolve(
+        key: &NotificationSigningKeyRef,
+        org_secrets: &BTreeMap<String, String>,
+    ) -> Result<Self, DispatchError> {
+        let value = require_secret(org_secrets, &key.secret_ref)?;
+        let invalid = || IntegrationError::WebhookSigning("signing key has an invalid format");
+        match key.scheme {
+            WebhookSigningScheme::V1aEd25519 => SigningKeypair::from_seed_b64(value)
+                .map(|key| Self::Ed25519(Box::new(key)))
+                .map_err(|_| invalid().into()),
+            WebhookSigningScheme::V1HmacSha256 => {
+                let secret = value
+                    .strip_prefix("whsec_")
+                    .and_then(|encoded| STANDARD.decode(encoded).ok())
+                    .filter(|bytes| !bytes.is_empty())
+                    .ok_or_else(invalid)?;
+                Ok(Self::HmacSha256(Zeroizing::new(secret)))
+            }
+        }
+    }
+
+    fn as_webhook_key(&self) -> WebhookSigningKey<'_> {
+        match self {
+            Self::Ed25519(key) => WebhookSigningKey::Ed25519(key),
+            Self::HmacSha256(secret) => WebhookSigningKey::HmacSha256(secret),
+        }
+    }
 }
 
 impl From<ExportError> for DispatchError {
@@ -79,6 +119,26 @@ fn require_secret<'a>(
             secret_ref.key
         ))
     })
+}
+
+fn resolve_notification_keys(
+    signing: Option<&NotificationSigningKeys>,
+    org_secrets: &BTreeMap<String, String>,
+    now: Timestamp,
+) -> Result<Vec<NotificationSigningKey>, DispatchError> {
+    let Some(signing) = signing else {
+        return Ok(Vec::new());
+    };
+    std::iter::once(&signing.primary)
+        .chain(
+            signing
+                .previous
+                .iter()
+                .filter(|prior| now <= prior.expires_at)
+                .map(|prior| &prior.key),
+        )
+        .map(|key| NotificationSigningKey::resolve(key, org_secrets))
+        .collect()
 }
 
 fn filter_smtp_secrets(
@@ -191,16 +251,23 @@ pub async fn dispatch_to_destination(
             OutboxSinkKind::Notification {
                 channel,
                 routing_key_secret,
+                signing,
             },
         ) => {
             let routing_key = routing_key_secret
                 .as_ref()
                 .map(|secret_ref| require_secret(org_secrets, secret_ref))
                 .transpose()?;
+            let keys = resolve_notification_keys(signing.as_ref(), org_secrets, Timestamp::now())?;
+            let webhook_signing_keys = keys
+                .iter()
+                .map(NotificationSigningKey::as_webhook_key)
+                .collect::<Vec<_>>();
             let route = NotificationRoute {
                 channel: *channel,
                 endpoint_url: &dest.endpoint_url,
                 routing_key: routing_key.map(String::as_str),
+                webhook_signing_keys: &webhook_signing_keys,
                 quiet_hours_recheck_secs: tuning()?.outbox.quiet_hours_recheck_secs,
             };
             dispatch_notification(route, alert, buttons, quiet, brand_name, egress)
@@ -259,5 +326,72 @@ pub async fn dispatch_to_destination(
         _ => Err(DispatchError::Permanent(
             "mismatched outbox payload and sink kind".to_owned(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use grdr_integrations::notifications::PreviousNotificationSigningKey;
+
+    use super::*;
+
+    #[test]
+    fn rotation_uses_only_active_signing_references() {
+        let timestamp = Timestamp::UNIX_EPOCH;
+        let signing = NotificationSigningKeys {
+            primary: NotificationSigningKeyRef {
+                scheme: WebhookSigningScheme::V1HmacSha256,
+                secret_ref: SecretRef {
+                    key: "current".to_owned(),
+                    store: "keystore".to_owned(),
+                },
+            },
+            previous: Some(PreviousNotificationSigningKey {
+                key: NotificationSigningKeyRef {
+                    scheme: WebhookSigningScheme::V1aEd25519,
+                    secret_ref: SecretRef {
+                        key: "previous".to_owned(),
+                        store: "keystore".to_owned(),
+                    },
+                },
+                expires_at: timestamp,
+            }),
+        };
+        let mut secrets = BTreeMap::from([(
+            "current".to_owned(),
+            format!("whsec_{}", STANDARD.encode(b"current test key")),
+        )]);
+        assert!(matches!(
+            resolve_notification_keys(Some(&signing), &secrets, timestamp),
+            Err(DispatchError::SecretUnresolved(_))
+        ));
+        secrets.insert(
+            "previous".to_owned(),
+            SigningKeypair::from_seed([7; 32]).seed_b64(),
+        );
+        let resolved =
+            resolve_notification_keys(Some(&signing), &secrets, timestamp).expect("overlap");
+        assert!(matches!(
+            resolved.as_slice(),
+            [
+                NotificationSigningKey::HmacSha256(_),
+                NotificationSigningKey::Ed25519(_),
+            ]
+        ));
+
+        secrets.remove("previous");
+        let later = Timestamp::from_second(1).expect("past overlap");
+        let resolved = resolve_notification_keys(Some(&signing), &secrets, later)
+            .expect("no previous key needed");
+        assert!(matches!(
+            resolved.as_slice(),
+            [NotificationSigningKey::HmacSha256(_)]
+        ));
+
+        secrets.insert("current".to_owned(), "invalid material".to_owned());
+        assert!(matches!(
+            resolve_notification_keys(Some(&signing), &secrets, later),
+            Err(DispatchError::Permanent(_))
+        ));
     }
 }

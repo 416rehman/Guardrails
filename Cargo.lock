@@ -1402,6 +1402,7 @@ dependencies = [
  "grdr-core",
  "grdr-crypto",
  "grdr-egress",
+ "grdr-export",
  "grdr-model",
  "grdr-ports",
  "grdr-schema",

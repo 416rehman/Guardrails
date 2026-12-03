@@ -94,6 +94,7 @@ async fn quiet_hours_deferral_does_not_burn_attempts_or_trip_the_breaker() {
                 sink_kind: OutboxSinkKind::Notification {
                     channel: NotificationChannelKind::Slack,
                     routing_key_secret: None,
+                    signing: None,
                 },
                 paused: false,
                 feed: Default::default(),

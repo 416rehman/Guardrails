@@ -321,6 +321,7 @@ fn a_sink_that_cannot_carry_a_stream_is_rejected_at_registration() {
         OutboxSinkKind::Notification {
             channel: NotificationChannelKind::Slack,
             routing_key_secret: None,
+            signing: None,
         },
         subscription(&[ExportStream::Finding]),
     );

@@ -38,6 +38,7 @@ fn destination(id: &str, url: String, sink_kind: OutboxSinkKind) -> OutboxDestin
         host_constraints: Vec::new(),
         sink_kind,
         paused: false,
+        feed: Default::default(),
     }
 }
 
@@ -55,7 +56,6 @@ fn chat_alert() -> OutboxDispatchPayload {
             author_principal_id: "author".to_owned(),
             created_at: Timestamp::UNIX_EPOCH,
         },
-        routing_key: None,
         buttons: ChatButtonPolicy {
             buttons_enabled: false,
         },
@@ -97,7 +97,11 @@ async fn internal_destinations_need_an_allowed_range_for_siem_and_chat_alike() {
             destination(
                 "chat",
                 format!("http://{addr}/chat"),
-                OutboxSinkKind::Notification(NotificationChannelKind::Slack),
+                OutboxSinkKind::Notification {
+                    channel: NotificationChannelKind::Slack,
+                    routing_key_secret: None,
+                    signing: None,
+                },
             ),
         )
         .expect("chat");
