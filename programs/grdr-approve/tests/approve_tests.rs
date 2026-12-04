@@ -697,3 +697,1247 @@ fn a_dialog_showing_ask_to_watch_refuses_a_target_for_another_mode() {
     assert!(outcome.is_err());
     assert!(!surface.presented.get());
 }
+
+struct ProtectedStepUpSurface<'a> {
+    presented: std::cell::Cell<bool>,
+    collected: std::cell::Cell<bool>,
+    key: &'a grdr_crypto::approver_test_keys::TestApproverKey,
+    credential_id: String,
+}
+
+impl ApprovalSurface for ProtectedStepUpSurface<'_> {
+    fn present_prompt(
+        &self,
+        prompt: &grdr_approve::prompt::CanonicalApprovalPrompt,
+    ) -> Result<ApprovalChoice, grdr_approve::error::ApproveError> {
+        if prompt.install_profile != InstallProfile::Protected {
+            return Err(grdr_approve::error::ApproveError::StepUpFailed(
+                "expected Protected prompt".to_owned(),
+            ));
+        }
+        self.presented.set(true);
+        Ok(ApprovalChoice::AllowOnce)
+    }
+
+    fn collect_evidence(
+        &self,
+        request: &EvidenceRequest<'_>,
+    ) -> Result<StepUpEvidence, grdr_approve::error::ApproveError> {
+        if request.install_profile != InstallProfile::Protected
+            || !matches!(
+                request.grade,
+                RequiredGrade::G1UserPresence | RequiredGrade::G2StepUp
+            )
+        {
+            return Err(grdr_approve::error::ApproveError::StepUpFailed(
+                "expected Protected step-up evidence request".to_owned(),
+            ));
+        }
+        self.collected.set(true);
+        let challenge = request
+            .statement
+            .challenge()
+            .map_err(|e| grdr_approve::error::ApproveError::StepUpFailed(e.to_string()))?;
+        let signature_b64 = self
+            .key
+            .sign_b64(&challenge)
+            .map_err(|e| grdr_approve::error::ApproveError::StepUpFailed(e.to_string()))?;
+        Ok(StepUpEvidence::Signed(StepUpProof {
+            method: VerificationMethod::WindowsHello,
+            algorithm: ProofAlgorithm::EcdsaP256Sha256,
+            credential_id: self.credential_id.clone(),
+            signature_b64,
+        }))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PrepareTamper {
+    None,
+    AcquireDenied,
+    AcquireIpcErr,
+    InvalidJson,
+    EmptyChallenge,
+    WhitespaceChallenge,
+    ControlCharChallenge,
+    WhitespaceReceipt,
+    TamperedDeviceId,
+    TamperedTargetPattern,
+    TamperedGrade,
+    TamperedScope,
+    TamperedActionDigest,
+    TamperedRequestId,
+    TamperedPurpose,
+    ExpiredStatement,
+    SubmitDenied,
+}
+
+struct VerifyingProtectedDaemonClient {
+    tamper: PrepareTamper,
+    expected_profile: Profile,
+    enrolled: grdr_wire::approval::EnrolledApprover,
+    challenge_seq: std::sync::atomic::AtomicU64,
+    prepare_calls: std::sync::atomic::AtomicUsize,
+    submit_calls: std::sync::atomic::AtomicUsize,
+    pending: std::sync::Mutex<Option<ApprovalStatement>>,
+}
+
+impl VerifyingProtectedDaemonClient {
+    fn new(
+        tamper: PrepareTamper,
+        expected_profile: Profile,
+        key: &grdr_crypto::approver_test_keys::TestApproverKey,
+        max_grade: ApprovalGrade,
+    ) -> Self {
+        Self {
+            tamper,
+            expected_profile,
+            enrolled: grdr_wire::approval::EnrolledApprover {
+                credential_id: "protected-key-1".to_owned(),
+                algorithm: ProofAlgorithm::EcdsaP256Sha256,
+                public_key: key.public_key(),
+                max_grade,
+            },
+            challenge_seq: std::sync::atomic::AtomicU64::new(1),
+            prepare_calls: std::sync::atomic::AtomicUsize::new(0),
+            submit_calls: std::sync::atomic::AtomicUsize::new(0),
+            pending: std::sync::Mutex::new(None),
+        }
+    }
+}
+
+impl grdr_approve::ipc::LocalDaemonClient for VerifyingProtectedDaemonClient {
+    fn send_command(
+        &self,
+        profile: Profile,
+        endpoint_override: Option<&str>,
+        kind: grdr_wire::messages::LocalCommandKind,
+        argument: String,
+        payload: Vec<u8>,
+        _limit: u32,
+    ) -> Result<grdr_wire::messages::LocalResponseFrame, grdr_approve::error::ApproveError> {
+        use grdr_approve::error::ApproveError;
+        use grdr_wire::messages::{LocalCommandKind, LocalResponseFrame};
+
+        if profile != self.expected_profile {
+            return Err(ApproveError::DaemonIpc("unexpected profile".to_owned()));
+        }
+        if self.expected_profile == Profile::Protected && endpoint_override.is_some() {
+            return Err(ApproveError::DeniedOrInvalid(
+                "Protected profile prohibits local endpoint overrides".to_owned(),
+            ));
+        }
+
+        match kind {
+            LocalCommandKind::PrepareApproval => {
+                self.prepare_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                match self.tamper {
+                    PrepareTamper::AcquireIpcErr => {
+                        return Err(ApproveError::DaemonIpc(
+                            "daemon pipe unavailable".to_owned(),
+                        ));
+                    }
+                    PrepareTamper::AcquireDenied => {
+                        return Ok(LocalResponseFrame {
+                            request_id: "prep-err".to_owned(),
+                            ok: false,
+                            error_code: "GRDR-DAEM-0004".to_owned(),
+                            message: "approval challenge denied".to_owned(),
+                            payload: Vec::new(),
+                            health: None,
+                        });
+                    }
+                    PrepareTamper::InvalidJson => {
+                        return Ok(LocalResponseFrame {
+                            request_id: "prep-bad-json".to_owned(),
+                            ok: true,
+                            error_code: String::new(),
+                            message: String::new(),
+                            payload: b"{not-json".to_vec(),
+                            health: None,
+                        });
+                    }
+                    _ => {}
+                }
+
+                let mut stmt: ApprovalStatement = serde_json::from_slice(&payload)
+                    .map_err(|e| ApproveError::DaemonIpc(e.to_string()))?;
+                let seq = self
+                    .challenge_seq
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                stmt.daemon_challenge = match self.tamper {
+                    PrepareTamper::EmptyChallenge => String::new(),
+                    PrepareTamper::WhitespaceChallenge => "   ".to_owned(),
+                    PrepareTamper::ControlCharChallenge => format!("chal\n{seq}"),
+                    _ => format!("live-chal-{seq:04}"),
+                };
+                if stmt.receipt_id.is_empty() {
+                    stmt.receipt_id = match self.tamper {
+                        PrepareTamper::WhitespaceReceipt => " \t ".to_owned(),
+                        _ => stmt.daemon_challenge.clone(),
+                    };
+                }
+                match self.tamper {
+                    PrepareTamper::TamperedDeviceId => stmt.device_id = "dev-evil".to_owned(),
+                    PrepareTamper::TamperedTargetPattern => {
+                        stmt.target_pattern = "/etc/shadow".to_owned()
+                    }
+                    PrepareTamper::TamperedGrade => stmt.grade = ApprovalGrade::G0,
+                    PrepareTamper::TamperedScope => stmt.scope = GrantScope::Session,
+                    PrepareTamper::TamperedActionDigest => {
+                        stmt.action_digest = "tampered-digest".to_owned()
+                    }
+                    PrepareTamper::TamperedRequestId => stmt.request_id = "tampered-req".to_owned(),
+                    PrepareTamper::TamperedPurpose => stmt.purpose = StatementPurpose::KillSwitch,
+                    PrepareTamper::ExpiredStatement => {
+                        let expired = jiff::Timestamp::now()
+                            .checked_sub(jiff::SignedDuration::from_secs(5))
+                            .map_err(|e| ApproveError::DaemonIpc(e.to_string()))?;
+                        stmt.expires_at = Some(expired);
+                    }
+                    _ => {}
+                }
+                *self
+                    .pending
+                    .lock()
+                    .map_err(|_| ApproveError::DaemonIpc("mock lock poisoned".to_owned()))? =
+                    Some(stmt.clone());
+                let resp_bytes = serde_json::to_vec(&stmt)
+                    .map_err(|e| ApproveError::DaemonIpc(e.to_string()))?;
+                Ok(LocalResponseFrame {
+                    request_id: "prep-ok".to_owned(),
+                    ok: true,
+                    error_code: String::new(),
+                    message: "approval-prepared".to_owned(),
+                    payload: resp_bytes,
+                    health: None,
+                })
+            }
+            LocalCommandKind::IssueGrant => {
+                self.submit_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if matches!(self.tamper, PrepareTamper::SubmitDenied) {
+                    return Ok(LocalResponseFrame {
+                        request_id: "sub-err".to_owned(),
+                        ok: false,
+                        error_code: "GRDR-DAEM-0004".to_owned(),
+                        message: "challenge expired or invalid".to_owned(),
+                        payload: Vec::new(),
+                        health: None,
+                    });
+                }
+                let grant = grdr_store_local::daemon_codecs::decode_grant_json(&payload)
+                    .map_err(|e| ApproveError::DaemonIpc(e.to_string()))?;
+                let note: StepUpNote = serde_json::from_str(&grant.note)
+                    .map_err(|e| ApproveError::DaemonIpc(e.to_string()))?;
+                let expected = self
+                    .pending
+                    .lock()
+                    .map_err(|_| ApproveError::DaemonIpc("mock lock poisoned".to_owned()))?
+                    .take()
+                    .ok_or_else(|| {
+                        ApproveError::DaemonIpc("single-use challenge must exist".to_owned())
+                    })?;
+                let rebuilt = ApprovalStatement::for_grant(&grant, &note);
+                if rebuilt != expected {
+                    return Err(ApproveError::DaemonIpc(
+                        "grant statement mismatch".to_owned(),
+                    ));
+                }
+                let now = jiff::Timestamp::now();
+                if grant.expires_at.is_some_and(|exp| exp <= now)
+                    || expected.expires_at.is_some_and(|exp| exp <= now)
+                    || now.as_second().saturating_sub(grant.granted_at.as_second()) > 180
+                    || grant.granted_at.as_second().saturating_sub(now.as_second()) > 60
+                {
+                    return Err(ApproveError::DaemonIpc(
+                        "grant or approval challenge expired".to_owned(),
+                    ));
+                }
+                let proof = note
+                    .proof
+                    .as_ref()
+                    .ok_or_else(|| ApproveError::DaemonIpc("missing signed proof".to_owned()))?;
+                grdr_wire::approval::verify_proof(
+                    &expected,
+                    proof,
+                    std::slice::from_ref(&self.enrolled),
+                )
+                .map_err(|e| ApproveError::DaemonIpc(e.to_string()))?;
+                Ok(LocalResponseFrame {
+                    request_id: "grant-ok".to_owned(),
+                    ok: true,
+                    error_code: String::new(),
+                    message: format!("grant-issued:{}", grant.grant_id),
+                    payload: Vec::new(),
+                    health: None,
+                })
+            }
+            LocalCommandKind::RevokeGrant
+            | LocalCommandKind::Reload
+            | LocalCommandKind::SetKillSwitch => {
+                self.submit_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if matches!(self.tamper, PrepareTamper::SubmitDenied) {
+                    return Ok(LocalResponseFrame {
+                        request_id: "cmd-err".to_owned(),
+                        ok: false,
+                        error_code: "GRDR-DAEM-0004".to_owned(),
+                        message: "challenge expired or invalid".to_owned(),
+                        payload: Vec::new(),
+                        health: None,
+                    });
+                }
+                let note: StepUpNote = serde_json::from_str(&argument)
+                    .map_err(|e| ApproveError::DaemonIpc(e.to_string()))?;
+                let expected = self
+                    .pending
+                    .lock()
+                    .map_err(|_| ApproveError::DaemonIpc("mock lock poisoned".to_owned()))?
+                    .take()
+                    .ok_or_else(|| {
+                        ApproveError::DaemonIpc("single-use challenge must exist".to_owned())
+                    })?;
+                if note.daemon_challenge != expected.daemon_challenge
+                    || note.receipt_id != expected.receipt_id
+                    || note.statement.as_ref() != Some(&expected)
+                {
+                    return Err(ApproveError::DaemonIpc(
+                        "command challenge or statement mismatch".to_owned(),
+                    ));
+                }
+                let now = jiff::Timestamp::now();
+                if expected.expires_at.is_some_and(|exp| exp <= now) {
+                    return Err(ApproveError::DaemonIpc(
+                        "command challenge expired".to_owned(),
+                    ));
+                }
+                let proof = note
+                    .proof
+                    .as_ref()
+                    .ok_or_else(|| ApproveError::DaemonIpc("missing signed proof".to_owned()))?;
+                grdr_wire::approval::verify_proof(
+                    &expected,
+                    proof,
+                    std::slice::from_ref(&self.enrolled),
+                )
+                .map_err(|e| ApproveError::DaemonIpc(e.to_string()))?;
+                Ok(LocalResponseFrame {
+                    request_id: "cmd-ok".to_owned(),
+                    ok: true,
+                    error_code: String::new(),
+                    message: "command-verified".to_owned(),
+                    payload: Vec::new(),
+                    health: None,
+                })
+            }
+            other => Err(ApproveError::DaemonIpc(format!(
+                "unexpected command {other:?}"
+            ))),
+        }
+    }
+}
+
+fn protected_prompt_for(
+    kind: ApprovalKind,
+) -> Option<grdr_approve::prompt::CanonicalApprovalPrompt> {
+    use grdr_approve::prompt::ModeArg;
+    let (rule_id, target_pattern, mode_change, server_url, fp) = match kind {
+        ApprovalKind::ConfirmRevokeGrant => (
+            String::new(),
+            "apr-0196a3bc400070008000000000000010".to_owned(),
+            None,
+            None,
+            None,
+        ),
+        ApprovalKind::ConfirmReload => (
+            String::new(),
+            grdr_wire::approval::RELOAD_TARGET.to_owned(),
+            None,
+            None,
+            None,
+        ),
+        ApprovalKind::ConfirmJoinTeam => (
+            rule_id_for_class(SpecialActionClass::JoinTeam)?.to_owned(),
+            "https://team.example".to_owned(),
+            None,
+            Some("https://team.example".to_owned()),
+            Some("sha256:fp-team".to_owned()),
+        ),
+        ApprovalKind::ConfirmWidening => (
+            "essentials.cred-store.read".to_owned(),
+            grdr_wire::messages::SetRuleModeFrame::approval_target(
+                "essentials.cred-store.read",
+                "watch",
+            ),
+            Some((ModeArg::Ask, ModeArg::Watch)),
+            None,
+            None,
+        ),
+        _ => (
+            "essentials.cred-store.read".to_owned(),
+            "~/.ssh/id_ed25519".to_owned(),
+            None,
+            None,
+            None,
+        ),
+    };
+    build_prompt(&PromptInput {
+        locale: Locale::EnUs,
+        kind,
+        install_profile: InstallProfile::Protected,
+        managed_org: None,
+        request_id: String::new(),
+        agent_name: "Guardrails".to_owned(),
+        session_id: "sess-protected".to_owned(),
+        action_class: "config.change".to_owned(),
+        rule_id,
+        rule_title: Some("Protected setting".to_owned()),
+        canonical_call: target_pattern.clone(),
+        target_pattern,
+        why: "Operator confirmed".to_owned(),
+        grade: RequiredGrade::G1UserPresence,
+        mode_change,
+        server_url,
+        deployment_fingerprint: fp,
+    })
+    .ok()
+}
+
+#[test]
+fn protected_approvals_request_live_challenge_and_complete_step_up_instead_of_unavailable() {
+    let protected_env = grdr_approve::decision::DecisionEnv {
+        profile: Profile::Protected,
+        local_endpoint: None,
+        daemon_device_id: Some("dev-protected-1"),
+    };
+
+    let key = grdr_crypto::approver_test_keys::TestApproverKey::generate_ecdsa().unwrap();
+    let mut freeze_input = device_input(
+        ApprovalKind::ConfirmWidening,
+        rule_id_for_class(SpecialActionClass::KillSwitch).unwrap(),
+    );
+    freeze_input.install_profile = InstallProfile::Protected;
+    freeze_input.target_pattern = "freeze".to_owned();
+    freeze_input.canonical_call = "freeze".to_owned();
+    freeze_input.grade = RequiredGrade::G1UserPresence;
+    let freeze_prompt = build_prompt(&freeze_input).unwrap();
+
+    for (prompt, expected_status) in [
+        (
+            protected_prompt_for(ApprovalKind::ApproveAction).expect("approve action prompt"),
+            grdr_approve::prompt::DecisionStatus::Approved,
+        ),
+        (
+            protected_prompt_for(ApprovalKind::ConfirmRevokeGrant).expect("revoke prompt"),
+            grdr_approve::prompt::DecisionStatus::Approved,
+        ),
+        (
+            protected_prompt_for(ApprovalKind::ConfirmReload).expect("reload prompt"),
+            grdr_approve::prompt::DecisionStatus::Approved,
+        ),
+        (
+            freeze_prompt,
+            grdr_approve::prompt::DecisionStatus::ProposalSubmitted,
+        ),
+        (
+            protected_prompt_for(ApprovalKind::ConfirmWidening).expect("widening prompt"),
+            grdr_approve::prompt::DecisionStatus::ProposalSubmitted,
+        ),
+        (
+            protected_prompt_for(ApprovalKind::ConfirmJoinTeam).expect("join prompt"),
+            grdr_approve::prompt::DecisionStatus::ProposalSubmitted,
+        ),
+    ] {
+        let client = VerifyingProtectedDaemonClient::new(
+            PrepareTamper::None,
+            Profile::Protected,
+            &key,
+            ApprovalGrade::G2,
+        );
+        let surface = ProtectedStepUpSurface {
+            presented: std::cell::Cell::new(false),
+            collected: std::cell::Cell::new(false),
+            key: &key,
+            credential_id: "protected-key-1".to_owned(),
+        };
+        let report = grdr_approve::decision::execute_approval_decision_with_client(
+            &protected_env,
+            &surface,
+            &client,
+            &prompt,
+            ActionClass::ConfigChange,
+        )
+        .expect("Protected approval must succeed via live daemon challenge");
+        assert!(surface.presented.get());
+        assert!(surface.collected.get());
+        assert_eq!(
+            client
+                .prepare_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(
+            client
+                .submit_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(report.status, expected_status);
+        assert!(report.grant_id.is_some());
+    }
+}
+
+#[test]
+fn protected_challenge_failure_mismatch_and_expiry_fail_closed() {
+    let protected_env = grdr_approve::decision::DecisionEnv {
+        profile: Profile::Protected,
+        local_endpoint: None,
+        daemon_device_id: Some("dev-protected-2"),
+    };
+    let key = grdr_crypto::approver_test_keys::TestApproverKey::generate_ecdsa().unwrap();
+
+    for tamper in [
+        PrepareTamper::AcquireDenied,
+        PrepareTamper::AcquireIpcErr,
+        PrepareTamper::InvalidJson,
+        PrepareTamper::EmptyChallenge,
+        PrepareTamper::WhitespaceChallenge,
+        PrepareTamper::ControlCharChallenge,
+        PrepareTamper::WhitespaceReceipt,
+        PrepareTamper::TamperedDeviceId,
+        PrepareTamper::TamperedTargetPattern,
+        PrepareTamper::TamperedGrade,
+        PrepareTamper::TamperedScope,
+        PrepareTamper::TamperedActionDigest,
+        PrepareTamper::TamperedRequestId,
+        PrepareTamper::TamperedPurpose,
+        PrepareTamper::ExpiredStatement,
+    ] {
+        let prompt = protected_prompt_for(ApprovalKind::ConfirmWidening).expect("widening prompt");
+        let client = VerifyingProtectedDaemonClient::new(
+            tamper,
+            Profile::Protected,
+            &key,
+            ApprovalGrade::G2,
+        );
+        let surface = ProtectedStepUpSurface {
+            presented: std::cell::Cell::new(false),
+            collected: std::cell::Cell::new(false),
+            key: &key,
+            credential_id: "protected-key-1".to_owned(),
+        };
+        let err = grdr_approve::decision::execute_approval_decision_with_client(
+            &protected_env,
+            &surface,
+            &client,
+            &prompt,
+            ActionClass::ConfigChange,
+        )
+        .expect_err("tampered or unavailable challenge must fail closed");
+        assert!(!matches!(
+            err,
+            grdr_approve::error::ApproveError::Unavailable(_)
+        ));
+        assert!(!surface.collected.get());
+        assert_eq!(
+            client
+                .submit_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+    }
+
+    let submit_denied_client = VerifyingProtectedDaemonClient::new(
+        PrepareTamper::SubmitDenied,
+        Profile::Protected,
+        &key,
+        ApprovalGrade::G2,
+    );
+    let submit_denied_surface = ProtectedStepUpSurface {
+        presented: std::cell::Cell::new(false),
+        collected: std::cell::Cell::new(false),
+        key: &key,
+        credential_id: "protected-key-1".to_owned(),
+    };
+    let submit_err = grdr_approve::decision::execute_approval_decision_with_client(
+        &protected_env,
+        &submit_denied_surface,
+        &submit_denied_client,
+        &protected_prompt_for(ApprovalKind::ConfirmRevokeGrant).expect("revoke prompt"),
+        ActionClass::ConfigChange,
+    )
+    .expect_err("daemon rejection of expired/replayed challenge must fail closed");
+    assert!(matches!(
+        submit_err,
+        grdr_approve::error::ApproveError::DaemonIpc(_)
+    ));
+
+    let mut mismatched_prompt = device_prompt(ApprovalKind::ConfirmRevokeGrant).unwrap();
+    mismatched_prompt.install_profile = InstallProfile::User;
+    let client = VerifyingProtectedDaemonClient::new(
+        PrepareTamper::None,
+        Profile::Protected,
+        &key,
+        ApprovalGrade::G2,
+    );
+    let surface = ProtectedStepUpSurface {
+        presented: std::cell::Cell::new(false),
+        collected: std::cell::Cell::new(false),
+        key: &key,
+        credential_id: "protected-key-1".to_owned(),
+    };
+    assert!(
+        grdr_approve::decision::execute_approval_decision_with_client(
+            &protected_env,
+            &surface,
+            &client,
+            &mismatched_prompt,
+            ActionClass::ConfigChange,
+        )
+        .is_err()
+    );
+    assert!(!surface.presented.get());
+
+    let mut g0_prompt =
+        protected_prompt_for(ApprovalKind::ConfirmRevokeGrant).expect("revoke prompt");
+    g0_prompt.required_grade = RequiredGrade::G0Click;
+    assert!(
+        grdr_approve::decision::execute_approval_decision_with_client(
+            &protected_env,
+            &surface,
+            &client,
+            &g0_prompt,
+            ActionClass::ConfigChange,
+        )
+        .is_err()
+    );
+    assert!(!surface.presented.get());
+
+    let mut pre_challenged = ApprovalStatement {
+        purpose: StatementPurpose::Reload,
+        device_id: "dev-protected-2".to_owned(),
+        request_id: "req-pre".to_owned(),
+        receipt_id: String::new(),
+        daemon_challenge: "caller-supplied".to_owned(),
+        rule_id: String::new(),
+        session_id: String::new(),
+        action_class: ActionClass::ConfigChange,
+        target_pattern: grdr_wire::approval::RELOAD_TARGET.to_owned(),
+        scope: GrantScope::Once,
+        grade: ApprovalGrade::G1,
+        issued_at_unix_ms: 1_700_000_000_000,
+        action_digest: "digest-pre".to_owned(),
+        summary: "Reload".to_owned(),
+        expires_at: None,
+        remaining_uses: None,
+    };
+    assert!(
+        grdr_approve::grant_flow::prepare_statement_with(
+            &client,
+            Profile::Protected,
+            None,
+            &pre_challenged,
+        )
+        .is_err()
+    );
+
+    pre_challenged.receipt_id = "rcpt-expired".to_owned();
+    pre_challenged.daemon_challenge = "chal-expired".to_owned();
+    pre_challenged.expires_at = Some(
+        jiff::Timestamp::now()
+            .checked_sub(jiff::SignedDuration::from_secs(5))
+            .unwrap(),
+    );
+    assert!(
+        collect_evidence(&EvidenceRequest {
+            grade: RequiredGrade::G1UserPresence,
+            install_profile: InstallProfile::Protected,
+            statement: &pre_challenged,
+            timeout_ms: 10,
+        })
+        .is_err()
+    );
+    assert!(
+        grdr_approve::grant_flow::ensure_statement_unexpired(
+            &pre_challenged,
+            std::time::Instant::now(),
+            120,
+        )
+        .is_err()
+    );
+
+    pre_challenged.expires_at = None;
+    let expired_instant = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(
+        grdr_approve::grant_flow::ensure_statement_unexpired(&pre_challenged, expired_instant, 1)
+            .is_err()
+    );
+
+    pre_challenged.daemon_challenge = "chal\twhitespace".to_owned();
+    assert!(
+        collect_evidence(&EvidenceRequest {
+            grade: RequiredGrade::G1UserPresence,
+            install_profile: InstallProfile::Protected,
+            statement: &pre_challenged,
+            timeout_ms: 10,
+        })
+        .is_err()
+    );
+
+    let endpoint_override_env = grdr_approve::decision::DecisionEnv {
+        profile: Profile::Protected,
+        local_endpoint: Some("evil-override"),
+        daemon_device_id: Some("dev-protected-2"),
+    };
+    let override_surface = ProtectedStepUpSurface {
+        presented: std::cell::Cell::new(false),
+        collected: std::cell::Cell::new(false),
+        key: &key,
+        credential_id: "protected-key-1".to_owned(),
+    };
+    let override_client = VerifyingProtectedDaemonClient::new(
+        PrepareTamper::None,
+        Profile::Protected,
+        &key,
+        ApprovalGrade::G2,
+    );
+    let override_err = grdr_approve::decision::execute_approval_decision_with_client(
+        &endpoint_override_env,
+        &override_surface,
+        &override_client,
+        &protected_prompt_for(ApprovalKind::ConfirmWidening).expect("widening prompt"),
+        ActionClass::ConfigChange,
+    )
+    .expect_err("Protected decision must reject local endpoint override before prompt");
+    assert!(matches!(
+        override_err,
+        grdr_approve::error::ApproveError::DeniedOrInvalid(_)
+    ));
+    assert!(!override_surface.presented.get());
+    assert!(!override_surface.collected.get());
+    assert_eq!(
+        override_client
+            .prepare_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    assert_eq!(
+        override_client
+            .submit_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+
+    let user_daemon_env = grdr_approve::decision::DecisionEnv {
+        profile: Profile::User,
+        local_endpoint: None,
+        daemon_device_id: Some("dev-user-mismatch"),
+    };
+    let user_mismatch_surface = ProtectedStepUpSurface {
+        presented: std::cell::Cell::new(false),
+        collected: std::cell::Cell::new(false),
+        key: &key,
+        credential_id: "protected-key-1".to_owned(),
+    };
+    let mismatch_err = grdr_approve::decision::execute_approval_decision_with_client(
+        &user_daemon_env,
+        &user_mismatch_surface,
+        &override_client,
+        &protected_prompt_for(ApprovalKind::ConfirmWidening).expect("widening prompt"),
+        ActionClass::ConfigChange,
+    )
+    .expect_err("User daemon profile must reject Protected prompt symmetrically");
+    assert!(matches!(
+        mismatch_err,
+        grdr_approve::error::ApproveError::StepUpFailed(_)
+    ));
+    assert!(!user_mismatch_surface.presented.get());
+
+    let mut command_pre_expired = ApprovalStatement {
+        purpose: StatementPurpose::Reload,
+        device_id: "dev-protected-2".to_owned(),
+        request_id: "req-cmd-expired".to_owned(),
+        receipt_id: String::new(),
+        daemon_challenge: String::new(),
+        rule_id: String::new(),
+        session_id: String::new(),
+        action_class: ActionClass::ConfigChange,
+        target_pattern: grdr_wire::approval::RELOAD_TARGET.to_owned(),
+        scope: GrantScope::Once,
+        grade: ApprovalGrade::G1,
+        issued_at_unix_ms: 1_700_000_000_000,
+        action_digest: "digest-cmd-expired".to_owned(),
+        summary: "Reload".to_owned(),
+        expires_at: Some(
+            jiff::Timestamp::now()
+                .checked_sub(jiff::SignedDuration::from_secs(5))
+                .unwrap(),
+        ),
+        remaining_uses: None,
+    };
+    let cmd_expired_err = grdr_approve::grant_flow::prepare_statement_with(
+        &override_client,
+        Profile::Protected,
+        None,
+        &command_pre_expired,
+    )
+    .expect_err("already-expired prepared command statement must fail closed");
+    assert!(matches!(
+        cmd_expired_err,
+        grdr_approve::error::ApproveError::StepUpFailed(_)
+    ));
+
+    command_pre_expired.receipt_id = "rcpt-replay".to_owned();
+    command_pre_expired.daemon_challenge = "chal-replay".to_owned();
+    command_pre_expired.expires_at = None;
+    let dummy_proof = StepUpProof {
+        method: VerificationMethod::WindowsHello,
+        algorithm: ProofAlgorithm::EcdsaP256Sha256,
+        credential_id: "protected-key-1".to_owned(),
+        signature_b64: "AAAA".to_owned(),
+    };
+    let bad_seal_note = StepUpNote {
+        summary: "Grant".to_owned(),
+        action_digest: "digest".to_owned(),
+        receipt_id: "rcpt\tbad".to_owned(),
+        daemon_challenge: "chal-ok".to_owned(),
+        statement: None,
+        proof: Some(dummy_proof.clone()),
+    };
+    let sample_grant = grdr_approve::grant_flow::build_grant(
+        "dev-protected-2".to_owned(),
+        &grdr_approve::grant_flow::ApprovalSpec {
+            request_id: "req-bad-seal".to_owned(),
+            receipt_id: "rcpt-ok".to_owned(),
+            daemon_challenge: "chal-ok".to_owned(),
+            rule_id: "essentials.cred-store.read".to_owned(),
+            session_id: "sess".to_owned(),
+            action_class: ActionClass::ConfigChange,
+            target_pattern: "target".to_owned(),
+            scope: GrantScope::Once,
+            grade: ApprovalGrade::G1,
+            action_digest: "digest".to_owned(),
+            summary: "Grant".to_owned(),
+        },
+    )
+    .unwrap();
+    assert!(grdr_approve::grant_flow::seal_grant(sample_grant.clone(), &bad_seal_note).is_err());
+
+    let mut short_grant = sample_grant;
+    short_grant.expires_at = Some(
+        jiff::Timestamp::now()
+            .checked_add(jiff::SignedDuration::from_secs(1))
+            .unwrap(),
+    );
+    let unproven_short = StepUpNote {
+        summary: "Grant".to_owned(),
+        action_digest: "digest".to_owned(),
+        receipt_id: "rcpt-short".to_owned(),
+        daemon_challenge: String::new(),
+        statement: None,
+        proof: None,
+    };
+    let short_stmt = ApprovalStatement::for_grant(&short_grant, &unproven_short);
+    let prepared_short = grdr_approve::grant_flow::prepare_statement_with(
+        &client,
+        Profile::Protected,
+        None,
+        &short_stmt,
+    )
+    .unwrap();
+    let prepared_short_at = std::time::Instant::now();
+    std::thread::sleep(std::time::Duration::from_millis(1_150));
+    let post_collect_err = grdr_approve::grant_flow::ensure_statement_unexpired(
+        &prepared_short,
+        prepared_short_at,
+        120,
+    )
+    .expect_err("grant statement expiring during step-up collection must fail closed");
+    assert!(matches!(
+        post_collect_err,
+        grdr_approve::error::ApproveError::StepUpFailed(_)
+    ));
+
+    let replay_client = VerifyingProtectedDaemonClient::new(
+        PrepareTamper::None,
+        Profile::Protected,
+        &key,
+        ApprovalGrade::G2,
+    );
+    let mut replay_spec = grdr_approve::grant_flow::ApprovalSpec {
+        request_id: "req-replay-1".to_owned(),
+        receipt_id: String::new(),
+        daemon_challenge: String::new(),
+        rule_id: "essentials.cred-store.read".to_owned(),
+        session_id: "sess".to_owned(),
+        action_class: ActionClass::ConfigChange,
+        target_pattern: "target".to_owned(),
+        scope: GrantScope::Once,
+        grade: ApprovalGrade::G1,
+        action_digest: "digest".to_owned(),
+        summary: "Grant".to_owned(),
+    };
+    let replay_grant =
+        grdr_approve::grant_flow::build_grant("dev-protected-2".to_owned(), &replay_spec).unwrap();
+    let replay_unproven = grdr_approve::grant_flow::step_up_note(&replay_spec, None, None);
+    let replay_stmt = ApprovalStatement::for_grant(&replay_grant, &replay_unproven);
+    let prepared_replay = grdr_approve::grant_flow::prepare_statement_with(
+        &replay_client,
+        Profile::Protected,
+        None,
+        &replay_stmt,
+    )
+    .unwrap();
+    replay_spec
+        .receipt_id
+        .clone_from(&prepared_replay.receipt_id);
+    replay_spec
+        .daemon_challenge
+        .clone_from(&prepared_replay.daemon_challenge);
+    let replay_sig = key.sign_b64(&prepared_replay.challenge().unwrap()).unwrap();
+    let replay_evidence = StepUpEvidence::Signed(StepUpProof {
+        method: VerificationMethod::WindowsHello,
+        algorithm: ProofAlgorithm::EcdsaP256Sha256,
+        credential_id: "protected-key-1".to_owned(),
+        signature_b64: replay_sig,
+    });
+    let replay_note =
+        grdr_approve::grant_flow::step_up_note(&replay_spec, None, Some(&replay_evidence));
+    let sealed_replay = grdr_approve::grant_flow::seal_grant(replay_grant, &replay_note).unwrap();
+    grdr_approve::grant_flow::submit_grant_with(
+        &replay_client,
+        Profile::Protected,
+        None,
+        &sealed_replay,
+    )
+    .expect("first submission must consume single-use challenge");
+    let replay_err = grdr_approve::grant_flow::submit_grant_with(
+        &replay_client,
+        Profile::Protected,
+        None,
+        &sealed_replay,
+    )
+    .expect_err("replaying consumed daemon challenge must fail closed");
+    assert!(matches!(
+        replay_err,
+        grdr_approve::error::ApproveError::DaemonIpc(_)
+    ));
+}
+
+#[test]
+fn protected_endpoint_override_still_fails_closed() {
+    let err = grdr_approve::ipc::resolve_local_endpoint(Profile::Protected, Some("evil-override"))
+        .expect_err("Protected profile must reject endpoint override");
+    assert!(err.to_string().contains("GRDR-APRV-0001"));
+}
+
+fn handle_live_ipc_step<L: grdr_ipc_os::proto_io::ProtoTransportIo>(
+    step: usize,
+    stored_stmt: &mut Option<ApprovalStatement>,
+    enrolled: &grdr_wire::approval::EnrolledApprover,
+    chan: &mut grdr_wire::peer_auth::AuthenticatedChannel<grdr_ipc_os::proto_io::ProtoIpcStream<L>>,
+) -> Result<(), String> {
+    use grdr_wire::frame::{WireFrame, WirePayload};
+    use grdr_wire::messages::{LocalCommandKind, LocalResponseFrame};
+
+    let frame = chan.recv_frame().map_err(|e| e.to_string())?;
+    let Some(WirePayload::LocalRequest(req)) = frame.payload else {
+        return Err("expected LocalRequest".into());
+    };
+    let kind = LocalCommandKind::try_from(req.kind).map_err(|e| e.to_string())?;
+    let resp = if step == 0 {
+        if kind != LocalCommandKind::PrepareApproval {
+            return Err(format!("expected PrepareApproval, got {kind:?}"));
+        }
+        let mut stmt: ApprovalStatement =
+            serde_json::from_slice(&req.payload).map_err(|e| e.to_string())?;
+        stmt.daemon_challenge = "live-ipc-chal-1".to_owned();
+        stmt.receipt_id = "live-ipc-rcp-1".to_owned();
+        *stored_stmt = Some(stmt.clone());
+        LocalResponseFrame {
+            request_id: req.request_id,
+            ok: true,
+            error_code: String::new(),
+            message: "approval-prepared".to_owned(),
+            payload: serde_json::to_vec(&stmt).map_err(|e| e.to_string())?,
+            health: None,
+        }
+    } else {
+        if kind != LocalCommandKind::RevokeGrant {
+            return Err(format!("expected RevokeGrant, got {kind:?}"));
+        }
+        let note: StepUpNote = serde_json::from_str(&req.argument).map_err(|e| e.to_string())?;
+        let expected = stored_stmt.take().ok_or("missing prepared challenge")?;
+        let proof = note.proof.as_ref().ok_or("missing proof")?;
+        grdr_wire::approval::verify_proof(&expected, proof, std::slice::from_ref(enrolled))
+            .map_err(|e| e.to_string())?;
+        LocalResponseFrame {
+            request_id: req.request_id,
+            ok: true,
+            error_code: String::new(),
+            message: "grant-revoked".to_owned(),
+            payload: Vec::new(),
+            health: None,
+        }
+    };
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        2,
+        WirePayload::LocalResponse(resp),
+    ))
+    .map_err(|e| e.to_string())
+}
+
+#[test]
+fn live_os_ipc_prepare_approval_and_submit_round_trip() {
+    use grdr_wire::messages::{EndpointServiceKind, HandoverStage};
+    use grdr_wire::peer_auth::{OsPeerClaims, ServerIdentityPolicy};
+
+    let key = grdr_crypto::approver_test_keys::TestApproverKey::generate_ecdsa().unwrap();
+    let enrolled = grdr_wire::approval::EnrolledApprover {
+        credential_id: "ipc-approver-1".to_owned(),
+        algorithm: ProofAlgorithm::EcdsaP256Sha256,
+        public_key: key.public_key(),
+        max_grade: ApprovalGrade::G1,
+    };
+    static IPC_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = IPC_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
+    #[cfg(windows)]
+    let (endpoint, server_handle) = {
+        use grdr_ipc_os::proto_io::ProtoIpcStream;
+        use grdr_ipc_os::windows_pipe_server::{WindowsNamedPipeAcceptor, WindowsServerPipeStream};
+        use grdr_wire::peer_auth::{Evidence, Refusal, accept_deferred_windows};
+
+        let pipe_name = format!(r"\\.\pipe\grdr-user-aprv-dec-{}-{seq}", std::process::id());
+        let mut acceptor = WindowsNamedPipeAcceptor::bind(
+            &pipe_name,
+            "D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)",
+        )
+        .unwrap();
+        let handle = std::thread::spawn(move || -> Result<(), String> {
+            let mut stored_stmt: Option<ApprovalStatement> = None;
+            for step in 0..2 {
+                let link = acceptor
+                    .accept(std::time::Duration::from_secs(5))
+                    .map_err(|e| e.to_string())?;
+                let connected_at = link.connected_at_100ns();
+                let (pre_claims, proc_hold) =
+                    grdr_peer_os::win_peer::read_windows_pipe_client_pre(link.borrowed_handle())
+                        .map_err(|e| e.to_string())?;
+                let policy = ServerIdentityPolicy {
+                    profile: Profile::User,
+                    allowed_client_uids: vec![],
+                    allowed_windows_sids: vec![pre_claims.peer_sid.clone()],
+                    minimum_integrity_rid: 0x2000,
+                    reject_app_container: true,
+                    require_start_time_before_connect: true,
+                    require_open_as_self_pipe_check: true,
+                    require_kernel_peer_token: false,
+                };
+                let pending =
+                    accept_deferred_windows(ProtoIpcStream::new(link), connected_at, &policy)
+                        .map_err(|e| e.to_string())?;
+                let pid = pre_claims.pid;
+                let sid = pre_claims.peer_sid;
+                let (mut chan, _) = pending
+                    .first_frame_with_claims(
+                        EndpointServiceKind::Local,
+                        "sha256:test",
+                        1,
+                        HandoverStage::Normal,
+                        1_048_576,
+                        Some(move |s: &mut ProtoIpcStream<WindowsServerPipeStream>| {
+                            let verified =
+                                grdr_peer_os::win_peer::verify_windows_pipe_client_post_read(
+                                    s.get_ref().borrowed_handle(),
+                                    &proc_hold,
+                                    pid,
+                                    &sid,
+                                )
+                                .map_err(|err| {
+                                    Refusal::UnauthenticatedPeer(Evidence::MissingPeerToken {
+                                        detail: err.to_string(),
+                                    })
+                                })?;
+                            Ok(OsPeerClaims::Windows(verified))
+                        }),
+                    )
+                    .map_err(|e| e.to_string())?;
+                handle_live_ipc_step(step, &mut stored_stmt, &enrolled, &mut chan)?;
+            }
+            Ok(())
+        });
+        (pipe_name, handle)
+    };
+
+    #[cfg(unix)]
+    let (endpoint, server_handle) = {
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+
+        use grdr_ipc_os::LocalEndpointAddress;
+        use grdr_ipc_os::proto_io::ProtoIpcStream;
+        use grdr_ipc_os::transport::{Acceptor, FixedTimestampSource, IpcDeadline};
+        use grdr_ipc_os::unix_domain::UnixDomainAcceptor;
+        use grdr_os_clock::{Clock, SystemClock};
+        use grdr_wire::endpoint::{PlatformKind, validate_unix_endpoint_path};
+        use grdr_wire::peer_auth::accept;
+
+        struct UnixSocketDirGuard(std::path::PathBuf);
+
+        impl Drop for UnixSocketDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let platform = if cfg!(target_os = "macos") {
+            PlatformKind::MacOs
+        } else {
+            PlatformKind::Linux
+        };
+        let dir_name = format!(".ga-dec-{}-{seq}", std::process::id());
+        let (sock_dir, sock_path) = ["XDG_RUNTIME_DIR", "HOME"]
+            .into_iter()
+            .find_map(|key| {
+                let raw = std::env::var_os(key)?;
+                if raw.is_empty() {
+                    return None;
+                }
+                let candidate = std::path::PathBuf::from(raw);
+                if !candidate.is_absolute() {
+                    return None;
+                }
+                let base = std::fs::canonicalize(&candidate).ok()?;
+                grdr_peer_os::fs_open::check_no_ancestor_symlinks(&base).ok()?;
+                let dir = base.join(&dir_name);
+                let sock = dir.join("l.sock");
+                validate_unix_endpoint_path(&sock, platform).ok()?;
+                Some((dir, sock))
+            })
+            .expect("private non-/tmp Unix runtime dir within sun_path limit");
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&sock_dir)
+            .unwrap();
+        std::fs::set_permissions(&sock_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        grdr_peer_os::fs_open::check_no_ancestor_symlinks(&sock_dir).unwrap();
+        let addr_str = sock_path.to_string_lossy().into_owned();
+        let acceptor = UnixDomainAcceptor::bind_with_mode(
+            LocalEndpointAddress::UnixSocket { path: sock_path },
+            0o600,
+        )
+        .unwrap();
+        let handle = std::thread::spawn(move || -> Result<(), String> {
+            let _dir_guard = UnixSocketDirGuard(sock_dir);
+            let mut acceptor = acceptor;
+            let clock = SystemClock::new();
+            let mut stored_stmt: Option<ApprovalStatement> = None;
+            for step in 0..2 {
+                let now = clock.now_wall().map_err(|e| e.to_string())?;
+                let ts = FixedTimestampSource::new(now);
+                let link = acceptor
+                    .accept(IpcDeadline::from_millis_capped(5_000, 5_000), &ts)
+                    .map_err(|e| e.to_string())?;
+                let (uid, _) = grdr_peer_os::unix_peer::current_effective_ids()
+                    .ok_or_else(|| "uid unavailable".to_string())?;
+                let stamp = grdr_peer_os::unix_peer::UnixConnectStamp {
+                    boot_uptime_ms: clock
+                        .boot_uptime()
+                        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+                    wall_unix_us: clock
+                        .now_wall()
+                        .ok()
+                        .and_then(|t| u64::try_from(t.as_microsecond()).ok())
+                        .unwrap_or(0),
+                };
+                let hold =
+                    grdr_peer_os::unix_peer::read_unix_socket_peer(link.borrowed_fd(), stamp)
+                        .map_err(|e| e.to_string())?;
+                let policy = ServerIdentityPolicy {
+                    profile: Profile::User,
+                    allowed_client_uids: vec![uid, 0],
+                    allowed_windows_sids: vec![],
+                    minimum_integrity_rid: 0,
+                    reject_app_container: false,
+                    require_start_time_before_connect: true,
+                    require_open_as_self_pipe_check: false,
+                    require_kernel_peer_token: true,
+                };
+                let pending = accept(
+                    ProtoIpcStream::new(link),
+                    &OsPeerClaims::Unix(hold.claims.clone()),
+                    stamp.for_platform(),
+                    &policy,
+                )
+                .map_err(|e| e.to_string())?;
+                let (mut chan, _) = pending
+                    .first_frame(
+                        EndpointServiceKind::Local,
+                        "sha256:test",
+                        1,
+                        HandoverStage::Normal,
+                        1_048_576,
+                    )
+                    .map_err(|e| e.to_string())?;
+                handle_live_ipc_step(step, &mut stored_stmt, &enrolled, &mut chan)?;
+            }
+            Ok(())
+        });
+        (addr_str, handle)
+    };
+
+    struct LiveIpcSurface {
+        key: grdr_crypto::approver_test_keys::TestApproverKey,
+    }
+    impl ApprovalSurface for LiveIpcSurface {
+        fn present_prompt(
+            &self,
+            _prompt: &grdr_approve::prompt::CanonicalApprovalPrompt,
+        ) -> Result<ApprovalChoice, grdr_approve::error::ApproveError> {
+            Ok(ApprovalChoice::AllowOnce)
+        }
+        fn collect_evidence(
+            &self,
+            request: &EvidenceRequest<'_>,
+        ) -> Result<StepUpEvidence, grdr_approve::error::ApproveError> {
+            let sig =
+                self.key
+                    .sign_b64(&request.statement.challenge().map_err(|e| {
+                        grdr_approve::error::ApproveError::StepUpFailed(e.to_string())
+                    })?)
+                    .map_err(|e| grdr_approve::error::ApproveError::StepUpFailed(e.to_string()))?;
+            Ok(StepUpEvidence::Signed(StepUpProof {
+                method: VerificationMethod::WindowsHello,
+                algorithm: ProofAlgorithm::EcdsaP256Sha256,
+                credential_id: "ipc-approver-1".to_owned(),
+                signature_b64: sig,
+            }))
+        }
+    }
+
+    let prompt = device_prompt(ApprovalKind::ConfirmRevokeGrant).unwrap();
+    let env = grdr_approve::decision::DecisionEnv {
+        profile: Profile::User,
+        local_endpoint: Some(&endpoint),
+        daemon_device_id: Some("dev-ipc-1"),
+    };
+    let report = grdr_approve::decision::execute_approval_decision(
+        &env,
+        &LiveIpcSurface { key },
+        &prompt,
+        ActionClass::ConfigChange,
+    )
+    .expect("live OS IPC approval flow must succeed");
+    server_handle.join().unwrap().unwrap();
+    assert_eq!(
+        report.status,
+        grdr_approve::prompt::DecisionStatus::Approved
+    );
+    assert_eq!(report.daemon_message.as_deref(), Some("grant-revoked"));
+}

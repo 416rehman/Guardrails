@@ -16,9 +16,11 @@ use serde::Serialize;
 use crate::assertion::{ApprovalStatement, StatementPurpose};
 use crate::error::ApproveError;
 use crate::grant_flow::{
-    ApprovalSpec, build_grant, command_statement, prepare_statement, resolve_device_id, seal_grant,
-    step_up_note, submit_grant, submit_note_command,
+    ApprovalSpec, build_grant, command_statement, ensure_statement_unexpired,
+    prepare_statement_with, resolve_device_id, seal_grant, step_up_note, submit_grant_with,
+    submit_note_command_with,
 };
+use crate::ipc::{LiveDaemonClient, LocalDaemonClient};
 use crate::mode_change::bound_target;
 use crate::os_presence::{EvidenceRequest, StepUpEvidence};
 use crate::os_surface::{ApprovalSurface, TimeLockOutcome};
@@ -85,10 +87,10 @@ fn route_for(prompt: &CanonicalApprovalPrompt) -> Route {
     }
 }
 
-fn step_up_timeout_ms() -> Result<u64, ApproveError> {
+fn step_up_timeout_secs() -> Result<u64, ApproveError> {
     let limits = embedded_limits()
         .map_err(|e| ApproveError::StepUpFailed(format!("embedded limits unavailable: {e}")))?;
-    Ok(limits.step_up_timeout_s.saturating_mul(MILLIS_PER_SECOND))
+    Ok(limits.step_up_timeout_s)
 }
 
 fn fresh_request_id() -> String {
@@ -148,6 +150,33 @@ pub fn execute_approval_decision(
     prompt: &CanonicalApprovalPrompt,
     action_class: ActionClass,
 ) -> Result<ApproveReport, ApproveError> {
+    execute_approval_decision_with_client(env, surface, &LiveDaemonClient, prompt, action_class)
+}
+
+pub fn execute_approval_decision_with_client(
+    env: &DecisionEnv<'_>,
+    surface: &dyn ApprovalSurface,
+    client: &dyn LocalDaemonClient,
+    prompt: &CanonicalApprovalPrompt,
+    action_class: ActionClass,
+) -> Result<ApproveReport, ApproveError> {
+    if env.profile == Profile::Protected && env.local_endpoint.is_some() {
+        return Err(ApproveError::DeniedOrInvalid(
+            "Protected profile prohibits local endpoint overrides".to_owned(),
+        ));
+    }
+    let daemon_protected = env.profile == Profile::Protected;
+    let prompt_protected = prompt.install_profile == InstallProfile::Protected;
+    if daemon_protected != prompt_protected {
+        return Err(ApproveError::StepUpFailed(
+            "approval prompt install profile does not match daemon profile".to_owned(),
+        ));
+    }
+    if daemon_protected && prompt.required_grade == RequiredGrade::G0Click {
+        return Err(ApproveError::StepUpFailed(
+            "Protected profile forbids click-only G0 authorization".to_owned(),
+        ));
+    }
     let route = route_for(prompt);
     if matches!(route, Route::Command(StatementPurpose::JoinTeam, _))
         && env.profile == Profile::User
@@ -186,7 +215,13 @@ pub fn execute_approval_decision(
     let device_id = resolve_device_id(env.daemon_device_id)?;
     let mut spec = spec_for(prompt, route, scope, action_class, target_pattern);
     spec.receipt_id.clear();
-    let timeout_ms = step_up_timeout_ms()?;
+    let timeout_s = step_up_timeout_secs()?;
+    let timeout_ms = timeout_s.saturating_mul(MILLIS_PER_SECOND);
+    let challenge_ttl_s = if is_kill_switch {
+        timeout_s.saturating_add(prompt.widening_time_lock_seconds.unwrap_or(0))
+    } else {
+        timeout_s
+    };
     let collect = |statement: &ApprovalStatement| -> Result<StepUpEvidence, ApproveError> {
         surface.collect_evidence(&EvidenceRequest {
             grade: prompt.required_grade,
@@ -199,33 +234,42 @@ pub fn execute_approval_decision(
     let (grant_id, message) = match route {
         Route::Command(purpose, command) => {
             let statement = command_statement(purpose, device_id, &spec)?;
-            let statement = prepare_statement(env.profile, env.local_endpoint, &statement)?;
+            let prepared_at = Instant::now();
+            let statement =
+                prepare_statement_with(client, env.profile, env.local_endpoint, &statement)?;
             if is_kill_switch && !wait_out_time_lock(surface, prompt)? {
                 return Ok(ApproveReport::denied(
                     prompt,
                     "Cancelled during the time lock",
                 ));
             }
+            ensure_statement_unexpired(&statement, prepared_at, challenge_ttl_s)?;
             let evidence = collect(&statement)?;
+            ensure_statement_unexpired(&statement, prepared_at, challenge_ttl_s)?;
             spec.receipt_id.clone_from(&statement.receipt_id);
             spec.daemon_challenge
                 .clone_from(&statement.daemon_challenge);
             let note = step_up_note(&spec, Some(&statement), Some(&evidence));
-            let response = submit_note_command(env.profile, env.local_endpoint, command, &note)?;
+            let response =
+                submit_note_command_with(client, env.profile, env.local_endpoint, command, &note)?;
             (Some(spec.request_id.clone()), response.message)
         }
         Route::Grant => {
             let grant = build_grant(device_id, &spec)?;
             let unproven = step_up_note(&spec, None, None);
             let statement = ApprovalStatement::for_grant(&grant, &unproven);
-            let statement = prepare_statement(env.profile, env.local_endpoint, &statement)?;
+            let prepared_at = Instant::now();
+            let statement =
+                prepare_statement_with(client, env.profile, env.local_endpoint, &statement)?;
+            ensure_statement_unexpired(&statement, prepared_at, challenge_ttl_s)?;
             spec.receipt_id.clone_from(&statement.receipt_id);
             spec.daemon_challenge
                 .clone_from(&statement.daemon_challenge);
             let evidence = collect(&statement)?;
+            ensure_statement_unexpired(&statement, prepared_at, challenge_ttl_s)?;
             let note = step_up_note(&spec, None, Some(&evidence));
             let sealed = seal_grant(grant, &note)?;
-            let resp = submit_grant(env.profile, env.local_endpoint, &sealed)?;
+            let resp = submit_grant_with(client, env.profile, env.local_endpoint, &sealed)?;
             (Some(spec.request_id.clone()), resp.message)
         }
     };
