@@ -14,7 +14,7 @@ use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::http::HeaderMap;
 use axum::routing::{any, post};
-use grdr_core::policy::default_control_point_caps;
+use grdr_core::policy::control_point_caps_without_hold;
 use grdr_model::ControlPoint;
 use grdr_schema::limits::load_embedded_limits;
 use grdr_wire::peer_auth::Profile;
@@ -121,7 +121,7 @@ impl<C: ProxyDecisionClient> ProxyGatewayState<C> {
         let gateway_manifest = embedded_gateway_manifest()?.clone();
         let gateway_assurance = GatewayAssuranceTracker::new(&gateway_manifest);
         let controls =
-            ProxyRuntimeControls::try_new(default_control_point_caps(ControlPoint::Proxy, None))?;
+            ProxyRuntimeControls::try_new(control_point_caps_without_hold(ControlPoint::Proxy))?;
         Ok(Self {
             profile,
             decision_client,

@@ -142,6 +142,29 @@ impl ConsoleLaunch {
         Zeroizing::new(format!("{}{LAUNCH_PATH}#{token}", self.origin))
     }
 
+    pub(crate) fn prepare_for_server(
+        address: SocketAddr,
+        limits: &ServerRestLimits,
+        web_dir: Option<&std::path::Path>,
+        bff: Option<Arc<Bff>>,
+    ) -> Option<(Arc<Self>, Zeroizing<String>)> {
+        let overview = if web_dir.is_some_and(crate::routes::has_web_index) {
+            None
+        } else {
+            tracing::info!(
+                "Set --web-dir to the built Console to open the web app. The launch link opens the Console API."
+            );
+            Some(format!(
+                "{}?encoding=json",
+                crate::routes::CONSOLE_OVERVIEW_PATH
+            ))
+        };
+        let bff = bff?;
+        let (launch, token) = Self::new(address, limits, overview, bff)?;
+        let link = launch.link(&token);
+        Some((Arc::new(launch), link))
+    }
+
     pub fn router(self: Arc<Self>) -> Router {
         Router::new()
             .route(LAUNCH_PATH, get(launch_page).post(exchange_launch))

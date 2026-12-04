@@ -6,13 +6,14 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { actionGitContext, resolveCommandPlan } from "./command-cwd.mjs";
 import { filterToMergeScope, resolveMergeScope } from "./merge-scope.mjs";
-import { DEFAULT_BASE_REFS, resolveGitRef, resolveRepoRoot } from "./security-audit-git.mjs";
+import { findCommittedScreenshots, formatCommittedScreenshotsError } from "./screenshot-ban.mjs";
+import { gitContextArgs, resolveFreshestBaseRef, resolveGitRef, resolveRepoRoot } from "./security-audit-git.mjs";
 
 const WEB_UI_CHANGE_RE = /^(?:web\/(?:packages|apps)\/|contracts\/interface\/brand\/)/;
 const DESKTOP_UI_CHANGE_RE = /^(?:desktop\/grdr-desktop\/src\/|crates\/grdr-ui-model\/)/;
 const DOCUMENTATION_RE = /\.md$/;
-const COMMITTED_SCREENSHOT_RE = /^(?:web|desktop)\/screenshots\/|\/__screenshots__\//i;
 export const AUDIT_RECORD_REL = ".git/grdr-visual-audit.json";
 
 export function resolveAuditRecordPath(cwd = process.cwd()) {
@@ -77,11 +78,9 @@ export function recordVisualAudit({
 
 export function evaluateVisualAuditFiles(changedFiles, cwd = process.cwd()) {
   const normalized = changedFiles.map((f) => f.replace(/\\/g, "/"));
-  const committedShots = normalized.filter((f) => COMMITTED_SCREENSHOT_RE.test(f));
+  const committedShots = findCommittedScreenshots(normalized);
   if (committedShots.length > 0) {
-    return [
-      `visual-audit: screenshots must not be committed to the repository (${committedShots.join(", ")}). Keep them gitignored locally and attach them to GitHub issues or PRs instead.`,
-    ];
+    return [formatCommittedScreenshotsError(committedShots)];
   }
   const rendered = normalized.filter((f) => !DOCUMENTATION_RE.test(f));
   const needsWeb = rendered.some((f) => WEB_UI_CHANGE_RE.test(f));
@@ -138,22 +137,34 @@ export function evaluateVisualAuditFiles(changedFiles, cwd = process.cwd()) {
   return findings;
 }
 
-export function evaluateVisualAuditToolPayload(payload, cwd = process.cwd()) {
+export function evaluateVisualAuditToolPayload(payload, cwd = process.cwd(), options = {}) {
   const command = payload?.tool_input?.command ?? payload?.toolCall?.args?.CommandLine ?? "";
   if (typeof command !== "string" || !command) return [];
 
-  if (/\bgit(?:\s+-C\s+\S+)?\s+commit\b/.test(command)) {
-    const staged = gitLines(["diff", "--cached", "--name-only", "--diff-filter=d"], cwd);
-    const scope = resolveMergeScope(resolveRepoRoot(cwd));
-    if (!scope.ok) return [`visual-audit: GRDR-HOOK-0001 cannot compare the merge with MERGE_HEAD (${scope.error}).`];
-    return evaluateVisualAuditFiles(filterToMergeScope(staged, scope), cwd);
+  const plan = options.commandPlan ?? resolveCommandPlan(command, cwd, payload);
+  const found = options.commandPlan ? [] : [...plan.errors];
+  for (const act of plan.actions) {
+    if (act.type === "commit") {
+      const ctx = actionGitContext(act);
+      const rootDir = resolveRepoRoot(act.gitDiscoveryCwd ?? act.targetCwd, ctx);
+      const staged = gitLines([...gitContextArgs(ctx?.gitDir, ctx?.workTree), "diff", "--cached", "--name-only", "--diff-filter=d"], rootDir);
+      const scope = resolveMergeScope(rootDir, ctx);
+      if (!scope.ok) found.push(`visual-audit: GRDR-HOOK-0001 cannot compare the merge with MERGE_HEAD (${scope.error}).`);
+      else found.push(...evaluateVisualAuditFiles(filterToMergeScope(staged, scope), rootDir));
+    } else if (act.type === "pr_create") {
+      const rootDir = resolveRepoRoot(act.targetCwd);
+      const base = resolveFreshestBaseRef(rootDir, undefined, act.baseOpt);
+      if (!base) {
+        found.push(`visual-audit: cannot resolve PR base ref (${act.baseOpt || "origin/main or main"}).`);
+        continue;
+      }
+      const cleanHead = act.headOpt ? act.headOpt.replace(/^[^:]+:/, "") : undefined;
+      const headRef = resolveGitRef(cleanHead ? [cleanHead, `origin/${cleanHead}`] : ["HEAD"], rootDir) ?? "HEAD";
+      const diff = gitLines(["diff", "--name-only", "--diff-filter=d", `${base}...${headRef}`], rootDir);
+      found.push(...evaluateVisualAuditFiles(diff, rootDir));
+    }
   }
-  if (/\bgh\s+pr\s+create\b/.test(command)) {
-    const base = resolveGitRef(DEFAULT_BASE_REFS, cwd) ?? "main";
-    const diff = gitLines(["diff", "--name-only", "--diff-filter=d", `${base}...HEAD`], cwd);
-    return evaluateVisualAuditFiles(diff, cwd);
-  }
-  return [];
+  return found;
 }
 
 function isMainModule() {

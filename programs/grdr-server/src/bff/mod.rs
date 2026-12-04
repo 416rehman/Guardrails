@@ -73,6 +73,7 @@ pub(crate) struct Bff {
     oidc: Option<Arc<oidc::Rp>>,
     saml: Option<Arc<saml::Service>>,
     bootstrap_enabled: bool,
+    configured_origin: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,6 +143,7 @@ impl Bff {
             oidc: None,
             saml: None,
             bootstrap_enabled: false,
+            configured_origin: true,
         })
     }
 

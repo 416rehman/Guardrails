@@ -258,43 +258,66 @@ async fn invalid_realm_origin_and_csrf_are_denied_before_the_console_handler() {
 
 #[test]
 fn the_operator_hostname_cannot_be_the_console_public_hostname() {
+    let boot_with_url = |url: Option<&str>| {
+        let mut settings = grdr_server_config::BootSettings::load(
+            None,
+            &|_| None,
+            &crate::boot_config::verify_boot_file_trust,
+        )
+        .unwrap();
+        if let Some(url) = url {
+            settings.set("server.public_url", url).unwrap();
+        }
+        settings.resolve().unwrap()
+    };
     let app = app();
     let console = realm(&app, AuthPlane::Console, SHOP);
     let operator = realm(&app, AuthPlane::Operator, OPERATOR);
-    let addr = "127.0.0.1:8787".parse().unwrap();
+    let addr: std::net::SocketAddr = "127.0.0.1:8787".parse().unwrap();
+    let op_addr: std::net::SocketAddr = "127.0.0.1:44444".parse().unwrap();
     let configured = format!("https://{OPERATOR}:8443");
     let mut listeners = super::config::Listeners {
         console: None,
         operator: Some(operator),
     };
     assert!(
-        super::config::console_public_url(
-            &listeners,
-            Some(&configured),
-            grdr_ports::ProfileKind::Embedded,
-            addr
-        )
-        .is_err()
+        super::config::console_public_url(&listeners, &boot_with_url(Some(&configured)), addr)
+            .is_err()
     );
     listeners.console = Some(console);
     assert_eq!(
-        super::config::console_public_url(
-            &listeners,
-            None,
-            grdr_ports::ProfileKind::Embedded,
-            addr
-        )
-        .unwrap(),
+        super::config::console_public_url(&listeners, &boot_with_url(None), addr).unwrap(),
         format!("https://{SHOP}")
     );
     assert!(
         super::config::console_public_url(
             &listeners,
-            Some("https://different.example.test"),
-            grdr_ports::ProfileKind::Embedded,
+            &boot_with_url(Some("https://different.example.test")),
             addr
         )
         .is_err()
+    );
+    let local_listeners = super::config::load(
+        &app,
+        None,
+        grdr_ports::ProfileKind::Embedded,
+        addr,
+        op_addr,
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        super::config::console_public_url(
+            &local_listeners,
+            &boot_with_url(Some("https://console.example.invalid")),
+            addr
+        )
+        .unwrap(),
+        "https://console.example.invalid"
+    );
+    assert_eq!(
+        super::config::console_public_url(&local_listeners, &boot_with_url(None), addr).unwrap(),
+        "http://127.0.0.1:8787"
     );
 }
 

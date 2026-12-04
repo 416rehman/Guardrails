@@ -10,15 +10,19 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use grdr_crypto::AeadKey;
 use grdr_ports::ProfileKind;
+use grdr_server_config::BootConfig;
 use serde::Deserialize;
 use url::{Host, Url};
 use zeroize::Zeroizing;
 
 use crate::auth::AuthPlane;
-use crate::public_url::resolve_public_url;
 use crate::store::AppState;
 
 use super::{Account, Bff, Error, bootstrap, oidc, saml};
+
+pub(crate) struct ParsedConfig {
+    inner: Config,
+}
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,16 +49,18 @@ pub(crate) struct Listeners {
 
 pub(crate) fn console_public_url(
     listeners: &Listeners,
-    configured: Option<&str>,
-    profile: ProfileKind,
+    boot: &BootConfig,
     listen: SocketAddr,
 ) -> Result<String, grdr_model::CodedError> {
-    let browser_origin = listeners.console.as_ref().map(|bff| bff.origin());
-    let origin = resolve_public_url(
-        configured.or(browser_origin.map(Url::as_str)),
-        profile,
-        listen,
-    )?;
+    let browser_origin = listeners
+        .console
+        .as_deref()
+        .filter(|bff| bff.configured_origin)
+        .map(Bff::origin);
+    let origin = match (boot.configured_public_url(), browser_origin) {
+        (Some(_), _) | (None, None) => boot.public_origin(listen)?,
+        (None, Some(browser)) => browser.origin().ascii_serialization(),
+    };
     let url = Url::parse(&origin).map_err(|_| origin_conflict())?;
     if browser_origin.is_some_and(|browser| browser.origin() != url.origin())
         || listeners
@@ -71,10 +77,22 @@ fn origin_conflict() -> grdr_model::CodedError {
     grdr_model::CodedError::new(
         grdr_model::error::CODE_INVALID_INPUT,
         "The public URL must match the Console browser origin and use a different hostname from the Operator Plane.",
-        "Configure distinct Console and Operator hostnames, and use the Console origin for --public-url.",
+        "Configure distinct Console and Operator hostnames, and use the Console origin for server.public_url or --public-url.",
     )
 }
 
+pub(crate) fn read(file: Option<&Path>) -> Result<ParsedConfig, Error> {
+    let inner = match file {
+        Some(file) => {
+            let bytes = std::fs::read(file).map_err(|_| Error::Invalid)?;
+            serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?
+        }
+        None => Config::default(),
+    };
+    Ok(ParsedConfig { inner })
+}
+
+#[cfg(test)]
 pub(crate) fn load(
     state: &AppState,
     file: Option<&Path>,
@@ -83,32 +101,58 @@ pub(crate) fn load(
     operator_address: SocketAddr,
     local_launch: bool,
 ) -> Result<Listeners, Error> {
-    let Config { console, operator } = match file {
-        Some(file) => {
-            let bytes = std::fs::read(file).map_err(|_| Error::Invalid)?;
-            serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?
-        }
-        None => Config::default(),
-    };
-    let console = if local_launch && console.is_none() {
-        Url::parse(&format!("http://{console_address}"))
-            .ok()
-            .map(Realm::local)
-    } else {
-        console
-    };
-    if let (Some(console), Some(operator)) = (&console, &operator)
-        && !distinct(console, operator)
-    {
-        return Err(Error::Invalid);
+    read(file)?.build(
+        state,
+        profile,
+        console_address,
+        operator_address,
+        local_launch,
+    )
+}
+
+impl ParsedConfig {
+    pub(crate) fn console_origin(&self) -> Option<&Url> {
+        self.inner.console.as_ref().map(|realm| &realm.origin)
     }
-    let console = console
-        .map(|realm| realm.build(state, AuthPlane::Console, profile, console_address))
-        .transpose()?;
-    let operator = operator
-        .map(|realm| realm.build(state, AuthPlane::Operator, profile, operator_address))
-        .transpose()?;
-    Ok(Listeners { console, operator })
+
+    pub(crate) fn build(
+        self,
+        state: &AppState,
+        profile: ProfileKind,
+        console_address: SocketAddr,
+        operator_address: SocketAddr,
+        local_launch: bool,
+    ) -> Result<Listeners, Error> {
+        let Config { console, operator } = self.inner;
+        let console_configured = console.is_some();
+        let console = if local_launch && console.is_none() {
+            Url::parse(&format!("http://{console_address}"))
+                .ok()
+                .map(Realm::local)
+        } else {
+            console
+        };
+        if let (Some(console), Some(operator)) = (&console, &operator)
+            && !distinct(console, operator)
+        {
+            return Err(Error::Invalid);
+        }
+        let console = console
+            .map(|realm| {
+                realm.build(
+                    state,
+                    AuthPlane::Console,
+                    profile,
+                    console_address,
+                    console_configured,
+                )
+            })
+            .transpose()?;
+        let operator = operator
+            .map(|realm| realm.build(state, AuthPlane::Operator, profile, operator_address, true))
+            .transpose()?;
+        Ok(Listeners { console, operator })
+    }
 }
 
 impl Realm {
@@ -128,6 +172,7 @@ impl Realm {
         plane: AuthPlane,
         profile: ProfileKind,
         listen: SocketAddr,
+        configured_origin: bool,
     ) -> Result<Arc<Bff>, Error> {
         if !valid_origin(&self.origin, profile, listen)
             || (self.bootstrap && plane != AuthPlane::Operator)
@@ -136,6 +181,7 @@ impl Realm {
             return Err(Error::Invalid);
         }
         let mut bff = Bff::new(app.clone(), plane, self.origin)?;
+        bff.configured_origin = configured_origin;
         if let Some(env) = self.session_key_env {
             let secret = Zeroizing::new(std::env::var(env).map_err(|_| Error::Invalid)?);
             let bytes = Zeroizing::new(

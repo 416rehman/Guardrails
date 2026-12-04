@@ -42,6 +42,7 @@ grdr-rel-postgres = { workspace = true }
 grdr-rel-sqlite = { workspace = true }
 grdr-review = { workspace = true }
 grdr-schema = { workspace = true }
+grdr-server-config = { workspace = true }
 grdr-strings = { workspace = true }
 grdr-wire = { workspace = true }
 jiff = { workspace = true }

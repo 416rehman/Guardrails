@@ -1025,7 +1025,7 @@ async fn mcp_broker_enforces_honeytokens_clipboard_ui_act_production_and_cow_sna
     );
 
     let other_ctrl = grdr_mcp::egress_controls::McpRuntimeControls::try_new(
-        grdr_core::policy::default_control_point_caps(grdr_model::ControlPoint::McpBroker, None),
+        grdr_core::policy::control_point_caps_without_hold(grdr_model::ControlPoint::McpBroker),
     )
     .unwrap();
     let sig_a = svc
@@ -1045,7 +1045,7 @@ async fn mcp_broker_enforces_honeytokens_clipboard_ui_act_production_and_cow_sna
 fn mcp_honeytoken_is_detected_whatever_surrounds_or_encodes_it() {
     const DECOY: &str = "grdr-decoy/Zm9v+YmFy==.tail";
     let mut controls = grdr_mcp::egress_controls::McpRuntimeControls::try_new(
-        grdr_core::policy::default_control_point_caps(grdr_model::ControlPoint::McpBroker, None),
+        grdr_core::policy::control_point_caps_without_hold(grdr_model::ControlPoint::McpBroker),
     )
     .unwrap();
     controls
@@ -1083,7 +1083,7 @@ fn mcp_honeytoken_is_detected_whatever_surrounds_or_encodes_it() {
 fn mcp_honeytoken_is_detected_inside_urls_and_percent_encoding() {
     const DECOY: &str = "AIzaSy-decoy/Zm9v+YmFy==";
     let mut controls = grdr_mcp::egress_controls::McpRuntimeControls::try_new(
-        grdr_core::policy::default_control_point_caps(grdr_model::ControlPoint::McpBroker, None),
+        grdr_core::policy::control_point_caps_without_hold(grdr_model::ControlPoint::McpBroker),
     )
     .unwrap();
     controls

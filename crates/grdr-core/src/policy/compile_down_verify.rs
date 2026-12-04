@@ -5,7 +5,7 @@
 use grdr_model::{ActionAttempt, ActionClass, IdentityMode, KillSwitchState, PolicyPack, Verdict};
 use jiff::Timestamp;
 
-use super::caps::{DeterministicEntropy, default_control_point_caps};
+use super::caps::{DeterministicEntropy, control_point_caps_without_hold};
 use super::compile_down::{
     ClaudeCodeManagedSettings, CodexRequirements, format_claude_mcp_pattern,
 };
@@ -100,7 +100,7 @@ pub fn verify_compile_down_subset(
                 device_max_grade: grdr_model::ApprovalGrade::G3,
                 timelock_enabled: false,
                 observer: opts.observer,
-                caps: default_control_point_caps(attempt.control_point, None),
+                caps: control_point_caps_without_hold(attempt.control_point),
                 modify_attempts: 0,
             };
             let mut entropy = DeterministicEntropy::from_seed_bytes(attempt.id.as_bytes());

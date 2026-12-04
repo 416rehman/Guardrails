@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (514 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (517 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -102,6 +102,8 @@ Generated automatically from `contracts/codes/registry.toml` (514 registered cod
 | `GRDR-CFG-0007` | `grdr-ports` | `crates/grdr-ports/src/dist.rs` |
 | `GRDR-CFG-0020` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-CFG-0021` | `grdr` | `programs/grdr/src/egress.rs` |
+| `GRDR-CFG-0030` | `grdr-server-config` | `crates/grdr-server-config/src/lib.rs` |
+| `GRDR-CFG-0031` | `grdr-server-config` | `crates/grdr-server-config/src/lib.rs` |
 | `GRDR-CLI-0001` | `grdr` | `programs/grdr/src/hook.rs` |
 | `GRDR-CLI-0002` | `grdr` | `programs/grdr/src/mcp_proxy.rs` |
 | `GRDR-CLI-0003` | `grdr` | `programs/grdr/src/runner.rs` |
@@ -354,6 +356,7 @@ Generated automatically from `contracts/codes/registry.toml` (514 registered cod
 | `GRDR-POL-0008` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POL-0009` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POL-0010` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
+| `GRDR-POL-0011` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POLICY-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-POLICY-0002` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-POLREF-0001` | `grdr-policy-ref` | `crates/grdr-policy-ref/src/lib.rs` |

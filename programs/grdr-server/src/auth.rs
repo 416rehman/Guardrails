@@ -9,6 +9,7 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use grdr_crypto::{AeadKey, sha256_hex};
+use grdr_server_config::valid_bearer_token;
 use tower_http::cors::CorsLayer;
 
 use crate::connect_codec::extract_request_id;
@@ -389,14 +390,6 @@ pub(crate) fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'
     let mut values = all.iter();
     let value = values.next()?.to_str().ok()?;
     values.next().is_none().then_some(value)
-}
-
-pub(crate) fn valid_bearer_token(token: &str) -> bool {
-    let unpadded = token.trim_end_matches('=');
-    !unpadded.is_empty()
-        && unpadded.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/')
-        })
 }
 
 fn matches_enroll_or_bearer(headers: &HeaderMap, expected: &str) -> bool {

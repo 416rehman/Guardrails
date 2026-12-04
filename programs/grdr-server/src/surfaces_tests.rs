@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use grdr_server_config::BootSettings;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tower::ServiceExt as _;
@@ -791,7 +792,23 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
 #[tokio::test]
 async fn security_planes_fail_closed_and_block_downgrades() {
     let state = AppState::init(StorageBackend::Memory, true).expect("init store");
-    let sec = test_security();
+    let boot = BootSettings::load(None, &|_| None, &crate::boot_config::verify_boot_file_trust)
+        .unwrap()
+        .resolve()
+        .unwrap();
+    let tokens = boot
+        .resolve_tokens(
+            Some(CONSOLE_TOK.into()),
+            Some(OP_TOK.into()),
+            None,
+            &crate::boot_config::verify_boot_file_trust,
+        )
+        .unwrap();
+    let sec = ServerSecurityConfig {
+        api_token: tokens.api.map(|token| token.to_string()),
+        operator_token: tokens.operator.map(|token| token.to_string()),
+        ..test_security()
+    };
     let console_app = routes::build_console_router_with_security(state.clone(), None, sec.clone());
     let operator_app = routes::build_operator_router_with_security(state.clone(), None, sec);
 
@@ -849,6 +866,27 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         .await
         .unwrap();
     assert_eq!(op_on_console.status(), StatusCode::NOT_FOUND);
+
+    let (status, _) = post_raw_json(
+        &operator_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/ListReviewQueue",
+        Some(OP_TOK),
+        false,
+        &ListReviewQueueRequest::default(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, denied) = post_raw_json(
+        &console_app,
+        "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
+        Some(TENANT_B_TOK),
+        false,
+        &serde_json::json!({ "org_id": "org-default", "local_agi_id": "agi_cross" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(denied.contains("another tenant trust domain"));
 
     // 3. Mutating RunUpgradePreflight rejects GET -> 405 Method Not Allowed
     let preflight_get = operator_app

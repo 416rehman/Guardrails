@@ -34,6 +34,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn distributed_server_storage_requires_nats_tls_even_on_loopback() {
+        let config = NatsConfig::parse_url("nats://127.0.0.1:4222").unwrap();
+        assert!(config.validate().is_ok());
+        assert_eq!(
+            config.validate_for_server().unwrap_err().code,
+            CODE_NATS_CONFIG
+        );
+        let config = NatsConfig::parse_url("tls://127.0.0.1:4222").unwrap();
+        assert!(config.validate_for_server().is_ok());
+    }
+
+    #[test]
     fn nats_jetstream_embedded_passes_bus_port_contract() {
         let bus = NatsJetStreamBus::open_embedded().unwrap();
         grdr_ports_testkit::assert_bus_port_contract(&bus).unwrap();

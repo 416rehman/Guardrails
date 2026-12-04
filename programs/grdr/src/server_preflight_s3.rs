@@ -3,8 +3,9 @@
 
 use reqwest::blocking::Client;
 
+use crate::server_preflight::PreflightOptions;
 use crate::server_preflight::probe_types::{
-    PreflightThresholds, ProbeOutcomeKind, RawProbeResult, S3AddressingStyle, TlsTrust,
+    PreflightThresholds, ProbeOutcomeKind, RawProbeResult, S3AddressingStyle,
 };
 use crate::server_preflight::s3_auth::{
     LifecycleAssessment, ObjectLockAssessment, S3Credentials, assess_lifecycle_xml,
@@ -17,13 +18,13 @@ use crate::server_preflight::s3_http::{
 
 pub fn probe_s3_object_store(
     endpoint: &str,
-    lake_bucket: Option<&str>,
-    backup_bucket: Option<&str>,
-    style: S3AddressingStyle,
-    trust: TlsTrust<'_>,
+    opts: &PreflightOptions<'_>,
     thresholds: &PreflightThresholds,
     now_unix_s: i64,
 ) -> Vec<RawProbeResult> {
+    let lake_bucket = opts.object_store_bucket;
+    let backup_bucket = opts.backup_bucket;
+    let style = opts.object_store_addressing;
     let mut out = Vec::new();
     if let Err(msg) = validate_s3_endpoint_url(endpoint) {
         out.push(s3_res(
@@ -35,7 +36,7 @@ pub fn probe_s3_object_store(
         ));
         return out;
     }
-    let creds = match S3Credentials::from_env() {
+    let creds = match S3Credentials::from_env_with_region(opts.object_store_region) {
         Ok(c) => c,
         Err(msg) => {
             out.push(s3_res(
@@ -48,7 +49,7 @@ pub fn probe_s3_object_store(
             return out;
         }
     };
-    let client = match build_s3_client(trust, thresholds) {
+    let client = match build_s3_client(opts.tls_trust(), thresholds) {
         Ok(c) => c,
         Err(detail) => {
             out.push(s3_res(

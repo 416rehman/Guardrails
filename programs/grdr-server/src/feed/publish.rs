@@ -53,7 +53,7 @@ impl EventFeed {
             return Err(CodedError::new(
                 CODE_INVALID_INPUT,
                 "The console URL must be an https address.",
-                "Set --console-url or GRDR_CONSOLE_URL to the console's https address.",
+                "Set server.public_url, --public-url, --console-url, or GRDR_CONSOLE_URL to an https address.",
             ));
         }
         self.console_base_url

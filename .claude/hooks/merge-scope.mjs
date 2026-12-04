@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Narrows a merge commit's staged paths to those the branch itself changes when it merges in the base branch.
-import { DEFAULT_BASE_REFS, gitOptionalLine, gitRequiredLinesZ, resolveGitRef } from "./security-audit-git.mjs";
+import { gitOptionalLine, gitRequiredLinesZ, resolveFreshestBaseRef } from "./security-audit-git.mjs";
 import { normalizeRepoRelPath } from "./security-audit-glob.mjs";
 
 const OBJECT_ID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -21,7 +21,7 @@ function resolveCommit(rev, rootDir, ctx) {
 function resolveBaseMergeHead(rootDir, ctx) {
   const mergeHead = resolveCommit("MERGE_HEAD", rootDir, ctx);
   if (!mergeHead) return undefined;
-  const base = resolveGitRef(DEFAULT_BASE_REFS, rootDir, ctx);
+  const base = resolveFreshestBaseRef(rootDir, ctx);
   if (!base || resolveCommit(base, rootDir, ctx) !== mergeHead) return undefined;
   const forkPoint = gitOptionalLine(["merge-base", "HEAD", mergeHead], rootDir, ctx);
   return OBJECT_ID_RE.test(forkPoint) && forkPoint !== mergeHead ? mergeHead : undefined;

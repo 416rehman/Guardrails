@@ -58,6 +58,7 @@ grdr-schema-lint = { version = "0.1.0", path = "crates/grdr-schema-lint" }
 grdr-sensor-linux = { version = "0.1.0", path = "crates/grdr-sensor-linux" }
 grdr-sensor-macos = { version = "0.1.0", path = "crates/grdr-sensor-macos" }
 grdr-sensor-windows = { version = "0.1.0", path = "crates/grdr-sensor-windows" }
+grdr-server-config = { version = "0.1.0", path = "crates/grdr-server-config" }
 grdr-store-local = { version = "0.1.0", path = "crates/grdr-store-local" }
 grdr-strings = { version = "0.1.0", path = "crates/grdr-strings" }
 grdr-ui-model = { version = "0.1.0", path = "crates/grdr-ui-model" }
@@ -86,6 +87,7 @@ subtle = "2.6"
 thiserror = "2.0"
 tokio = { version = "1.43", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
+toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }
 tower = "0.5"
 tower-http = { version = "0.7", features = ["cors", "fs"] }
 tracing = "0.1"
@@ -111,3 +113,40 @@ string_slice = "deny"
 get_unwrap = "deny"
 panic_in_result_fn = "deny"
 exit = "deny"
+
+# Optimize hot crypto and lake serialization/storage paths in test builds while
+# keeping debug assertions, overflow checks, and rapid cold builds across the workspace.
+[profile.test.package]
+aead = { opt-level = 2 }
+aws-lc-rs = { opt-level = 2 }
+aws-lc-sys = { opt-level = 2 }
+base64 = { opt-level = 2 }
+block-buffer = { opt-level = 2 }
+chacha20 = { opt-level = 2 }
+chacha20poly1305 = { opt-level = 2 }
+cipher = { opt-level = 2 }
+crypto-common = { opt-level = 2 }
+curve25519-dalek = { opt-level = 2 }
+digest = { opt-level = 2 }
+ed25519 = { opt-level = 2 }
+ed25519-dalek = { opt-level = 2 }
+foldhash = { opt-level = 2 }
+grdr-crypto = { opt-level = 2 }
+grdr-lake = { opt-level = 2 }
+indexmap = { opt-level = 2 }
+inout = { opt-level = 2 }
+itoa = { opt-level = 2 }
+jiff = { opt-level = 2 }
+jiff-core = { opt-level = 2 }
+libsqlite3-sys = { opt-level = 2 }
+memchr = { opt-level = 2 }
+poly1305 = { opt-level = 2 }
+rusqlite = { opt-level = 2 }
+serde = { opt-level = 2 }
+serde_core = { opt-level = 2 }
+serde_json = { opt-level = 2 }
+sha2 = { opt-level = 2 }
+subtle = { opt-level = 2 }
+universal-hash = { opt-level = 2 }
+zeroize = { opt-level = 2 }
+zmij = { opt-level = 2 }

@@ -1,0 +1,10 @@
+# Restart grdr-server after changing this file.
+
+[server]
+data_dir = "/var/lib/grdr-server"
+
+[server.api]
+web_dir = "/usr/share/grdr/web"
+
+[server.operator]
+web_dir = "/usr/share/grdr/operator-web"

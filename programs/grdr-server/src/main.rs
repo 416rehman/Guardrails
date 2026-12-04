@@ -5,6 +5,7 @@ mod aip;
 mod auth;
 mod auth_principals;
 mod bff;
+mod boot_config;
 mod chat;
 mod connect_codec;
 mod connect_error;
@@ -20,9 +21,9 @@ mod feed;
 mod fleet_reply;
 #[cfg(test)]
 mod fleet_reply_tests;
+mod listeners;
 mod pollers;
 mod principals;
-mod public_url;
 mod routes;
 mod rpc;
 mod startup;
@@ -41,14 +42,12 @@ use std::sync::Arc;
 use clap::Parser;
 use grdr_model::{KeyPurpose, SigningKeypairExt as _};
 use grdr_ports::ProfileKind;
-use tokio::net::TcpListener;
+use grdr_server_config::{BootReferences, CODE_BOOT_CONFIG_INVALID};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
-use zeroize::Zeroizing;
 
-use crate::auth::{
-    AuthPlane, DEFAULT_MAX_BODY_BYTES, ServerSecurityConfig, constant_time_eq, valid_bearer_token,
-};
+use crate::auth::{AuthPlane, DEFAULT_MAX_BODY_BYTES, ServerSecurityConfig};
+use crate::boot_config::BootFlags;
 use crate::store::{AppState, StorageBackend};
 
 const CODE_STARTUP_AUTH: &str = "GRDR-AUTH-0002";
@@ -58,44 +57,25 @@ const CODE_STARTUP_AUTH: &str = "GRDR-AUTH-0002";
     name = "grdr-server",
     about = "Guardrails ADR API server and isolated Operator Plane host"
 )]
+// grdr:allow-s4 clap parses independent CLI flags
 struct Args {
-    // grdr:allow-s4 clap parses independent CLI flags
-    #[arg(long, env = "GRDR_SERVER_BIND")]
-    bind: String,
-
-    /// Externally visible origin of the Console and token service.
-    #[arg(long, env = "GRDR_PUBLIC_URL")]
-    public_url: Option<String>,
+    #[command(flatten)]
+    boot: BootFlags,
 
     /// Optional runtime limits contract for federation.
     #[arg(long, env = "GRDR_FEDERATION_LIMITS_FILE")]
     federation_limits_file: Option<PathBuf>,
 
-    #[arg(long, env = "GRDR_OPERATOR_BIND")]
-    operator_bind: String,
-
-    #[arg(long, env = "GRDR_DATA_DIR")]
-    data_dir: Option<PathBuf>,
-
-    #[arg(long, env = "GRDR_SERVER_PROFILE", default_value = "embedded")]
-    profile: String,
-
-    #[arg(long, env = "GRDR_POSTGRES_DSN")]
+    #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
     postgres_dsn: Option<String>,
 
     /// Apply PostgreSQL migrations in a separate process using the schema owner DSN.
-    #[arg(long, requires = "postgres_dsn")]
+    #[arg(long)]
     migrate_postgres: bool,
 
     /// Apply the destinations file to the shared delivery queue and exit.
     #[arg(long, conflicts_with_all = ["migrate_postgres", "memory", "provision_outbox_secret"])]
     apply_outbox_config: bool,
-
-    #[arg(long, env = "GRDR_NATS_URL")]
-    nats_url: Option<String>,
-
-    #[arg(long, env = "GRDR_OBJECT_STORE_DIR")]
-    object_store_dir: Option<PathBuf>,
 
     /// Store one outbox SecretRef value (read from stdin) in the OS keystore, then exit.
     #[arg(long, value_name = "ORG:KEY")]
@@ -111,16 +91,6 @@ struct Args {
     /// Acknowledge that memory storage drops queued deliveries on restart.
     #[arg(long)]
     ephemeral_outbox: bool,
-
-    /// JSON file of configured principals (token digests, planes, scopes, GitOps approval keys).
-    #[arg(long, env = "GRDR_PRINCIPALS_FILE")]
-    principals_file: Option<PathBuf>,
-
-    #[arg(long, env = "GRDR_WEB_DIR")]
-    web_dir: Option<PathBuf>,
-
-    #[arg(long, env = "GRDR_OPERATOR_WEB_DIR")]
-    operator_web_dir: Option<PathBuf>,
 
     #[arg(long, default_value_t = false)]
     demo_seed: bool,
@@ -148,44 +118,19 @@ struct Args {
     max_body_bytes: usize,
 }
 
-async fn provision_outbox_secret_from_stdin(state: &AppState, target: &str) -> ExitCode {
-    let value = match std::io::read_to_string(std::io::stdin()).map(Zeroizing::new) {
-        Ok(text) => Zeroizing::new(text.trim_end_matches(['\r', '\n']).to_owned()),
-        Err(err) => {
-            error!(error = %err, "Failed reading the secret from stdin");
-            return ExitCode::FAILURE;
-        }
-    };
-    match state.provision_outbox_secret(target, &value).await {
-        Ok(()) => {
-            info!("Outbox secret stored in the OS keystore");
-            ExitCode::SUCCESS
-        }
-        Err(err) => {
-            error!(code = %err.code, message = %err.message, "Failed storing the outbox secret");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-fn credentials_are_distinct(security: &ServerSecurityConfig) -> bool {
-    let api = security.api_token.as_deref();
-    let operator = security.operator_token.as_deref();
-    let enroll = security.enroll_token.as_deref();
-    let configured = |token: &str| {
+fn token_overlaps_principal(security: &ServerSecurityConfig) -> bool {
+    [
+        &security.api_token,
+        &security.operator_token,
+        &security.enroll_token,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|token| {
         security
             .principal_token_hashes
             .contains_key(&grdr_crypto::sha256_hex(token.as_bytes()))
-    };
-    let match_token =
-        |a: Option<&str>, b: Option<&str>| a.zip(b).is_some_and(|(a, b)| constant_time_eq(a, b));
-    ![api, operator, enroll]
-        .into_iter()
-        .flatten()
-        .any(configured)
-        && !match_token(api, operator)
-        && !match_token(api, enroll)
-        && !match_token(operator, enroll)
+    })
 }
 
 #[tokio::main]
@@ -198,35 +143,86 @@ async fn main() -> ExitCode {
         .init();
 
     let args = Args::parse();
-    if let Err(code) = startup::init_fips_crypto_policy() {
-        return code;
-    }
-    if args.migrate_postgres {
-        return startup::run_postgres_migrations(args.postgres_dsn.as_deref());
-    }
-    if args.bind.trim() == args.operator_bind.trim() && !args.bind.ends_with(":0") {
-        error!(
-            bind = %args.bind,
-            operator_bind = %args.operator_bind,
-            "Console --bind and --operator-bind listeners must be distinct (D-70)"
-        );
+    if !startup::verify_startup_crypto() {
         return ExitCode::FAILURE;
     }
-
-    let profile = match ProfileKind::parse(&args.profile) {
-        Ok(p) => p,
+    let env = |name: &str| std::env::var(name).ok();
+    let mut settings = match args.boot.load(&env) {
+        Ok(settings) => settings,
         Err(err) => {
-            error!(error = %err, "Invalid --profile flag");
+            error!(code = %err.code, message = %err.message, "Invalid boot configuration");
             return ExitCode::FAILURE;
         }
     };
+    if args.migrate_postgres {
+        let boot = match settings.resolve() {
+            Ok(boot) => boot,
+            Err(err) => {
+                error!(code = %err.code, message = %err.message, "Invalid boot configuration");
+                return ExitCode::FAILURE;
+            }
+        };
+        return startup::run_postgres_migrations(&boot, args.postgres_dsn);
+    }
+    let browser_cfg = match bff::config::read(args.browser_auth_file.as_deref()) {
+        Ok(cfg) => cfg,
+        Err(_) => {
+            error!(
+                code = CODE_STARTUP_AUTH,
+                "Invalid or unavailable browser sign-in configuration"
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    if !settings.has_public_url()
+        && let Some(origin) = browser_cfg.console_origin()
+        && let Err(err) = settings.set("server.public_url", origin.as_str())
+    {
+        error!(code = %err.code, message = %err.message, "Invalid boot configuration");
+        return ExitCode::FAILURE;
+    }
+    let mut boot = match settings.resolve() {
+        Ok(boot) => boot,
+        Err(err) => {
+            error!(code = %err.code, message = %err.message, "Invalid boot configuration");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Err(err) = boot.validate_server_support() {
+        error!(code = %err.code, message = %err.message, "Unsupported boot configuration");
+        return ExitCode::FAILURE;
+    }
+    let BootReferences {
+        database_dsn,
+        bus_credentials,
+        tokens,
+        ca_pem,
+    } = match boot.resolve_references(
+        args.postgres_dsn,
+        args.api_token,
+        args.operator_token,
+        args.enroll_token,
+        &crate::boot_config::verify_boot_file_trust,
+    ) {
+        Ok(references) => references,
+        Err(err) => {
+            error!(code = %err.code, message = %err.message, "Invalid boot configuration reference");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if let Err(err) = boot.validate_storage(database_dsn.is_some()) {
+        error!(code = %err.code, message = %err.message, "Invalid boot storage configuration");
+        return ExitCode::FAILURE;
+    }
+    let profile = boot.profile;
     let backend = match StorageBackend::from_profile_flags(
         profile,
         args.memory,
-        args.data_dir,
-        args.postgres_dsn,
-        args.nats_url,
-        args.object_store_dir,
+        boot.data_dir.take(),
+        database_dsn.map(|secret| secret.to_string()),
+        boot.bus_url.take(),
+        boot.object_store.dir.take(),
     ) {
         Ok(b) => b,
         Err(err) => {
@@ -234,7 +230,13 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut state = match AppState::init_with_profile(profile, backend, args.demo_seed) {
+    let mut state = match AppState::init_with_boot_trust(
+        profile,
+        backend,
+        args.demo_seed,
+        ca_pem.as_deref(),
+        bus_credentials.as_deref().map(String::as_str),
+    ) {
         Ok(s) => s,
         Err(err) => {
             error!(code = %err.code, message = %err.message, "Failed initializing server state");
@@ -242,6 +244,7 @@ async fn main() -> ExitCode {
         }
     };
     state.ephemeral_outbox = args.ephemeral_outbox;
+    state.outbox_key_file = boot.outbox_key_file.clone();
     if args.apply_outbox_config {
         return match state.apply_shared_outbox_config().await {
             Ok(()) => ExitCode::SUCCESS,
@@ -261,9 +264,17 @@ async fn main() -> ExitCode {
         "Fleet trust anchor: enrol an endpoint with --deployment-id and this --pinned-key"
     );
     if let Some(target) = args.provision_outbox_secret.as_deref() {
-        return provision_outbox_secret_from_stdin(&state, target).await;
+        return startup::provision_outbox_secret_from_stdin(&state, target).await;
     }
-    let principals = match args
+    let bound = match listeners::bind(&boot).await {
+        Ok(bound) => bound,
+        Err(failure) => {
+            error!(code = CODE_BOOT_CONFIG_INVALID, key = failure.key, addr = %failure.addr, error = %failure.error, "Failed binding a listener");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let principals = match boot
         .principals_file
         .as_deref()
         .map(principals::load_principals)
@@ -277,11 +288,11 @@ async fn main() -> ExitCode {
     };
 
     let mut security = ServerSecurityConfig {
-        api_token: args.api_token.filter(|t| !t.trim().is_empty()),
-        operator_token: args.operator_token.filter(|t| !t.trim().is_empty()),
+        api_token: tokens.api.map(|secret| secret.to_string()),
+        operator_token: tokens.operator.map(|secret| secret.to_string()),
         bff: None,
         console_launch: None,
-        enroll_token: args.enroll_token.filter(|t| !t.trim().is_empty()),
+        enroll_token: tokens.enrolment.map(|secret| secret.to_string()),
         cors_origins: args.cors_origins,
         operator_cors_origins: args.operator_cors_origins,
         max_body_bytes: args.max_body_bytes.max(16 * 1024),
@@ -290,22 +301,7 @@ async fn main() -> ExitCode {
         step_up_public_keys: principals.step_up_public_keys,
     };
 
-    if ![
-        &security.api_token,
-        &security.operator_token,
-        &security.enroll_token,
-    ]
-    .into_iter()
-    .flatten()
-    .all(|token| valid_bearer_token(token))
-    {
-        error!(
-            code = CODE_STARTUP_AUTH,
-            "Use valid bearer token characters in --api-token, --operator-token and --enroll-token"
-        );
-        return ExitCode::FAILURE;
-    }
-    if !credentials_are_distinct(&security) {
+    if token_overlaps_principal(&security) {
         error!(
             code = CODE_STARTUP_AUTH,
             "Console, Operator and enrollment credentials must be distinct from each other and from configured principal credentials"
@@ -313,24 +309,9 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let console_listener = match TcpListener::bind(&args.bind).await {
-        Ok(l) => l,
-        Err(err) => {
-            error!(bind = %args.bind, error = %err, "Failed binding console listener");
-            return ExitCode::FAILURE;
-        }
-    };
-    let operator_listener = match TcpListener::bind(&args.operator_bind).await {
-        Ok(l) => l,
-        Err(err) => {
-            error!(operator_bind = %args.operator_bind, error = %err, "Failed binding operator plane listener");
-            return ExitCode::FAILURE;
-        }
-    };
-    let (Ok(console_address), Ok(operator_address)) = (
-        console_listener.local_addr(),
-        operator_listener.local_addr(),
-    ) else {
+    let (Ok(console_address), Ok(operator_address)) =
+        (bound.console.local_addr(), bound.operator.local_addr())
+    else {
         error!(
             code = CODE_STARTUP_AUTH,
             "Failed resolving the bound listener addresses"
@@ -349,9 +330,8 @@ async fn main() -> ExitCode {
             .values()
             .any(|id| id.plane == AuthPlane::Operator);
     let allows_launch = profile == ProfileKind::Embedded && console_address.ip().is_loopback();
-    let browser = match bff::config::load(
+    let browser = match browser_cfg.build(
         &state,
-        args.browser_auth_file.as_deref(),
         profile,
         console_address,
         operator_address,
@@ -399,21 +379,16 @@ async fn main() -> ExitCode {
             "Step-up approvals require step_up_public_key for each approver in --principals-file."
         );
     }
-    let public_url = match bff::config::console_public_url(
-        &browser,
-        args.public_url.as_deref(),
-        profile,
-        console_address,
-    ) {
-        Ok(url) => url,
+    let public_origin = match bff::config::console_public_url(&browser, &boot, console_address) {
+        Ok(origin) => origin,
         Err(err) => {
-            error!(code = %err.code, message = %err.message, "Invalid federation public URL");
+            error!(code = %err.code, message = %err.message, "Invalid Console origin");
             return ExitCode::FAILURE;
         }
     };
     let federation = match federation::FederationState::try_new(
         state.clone(),
-        public_url,
+        public_origin,
         args.federation_limits_file.as_deref(),
     ) {
         Ok(federation) => federation,
@@ -422,51 +397,37 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if let Err(code) = startup::start_background_services(&state, args.console_url.as_deref()).await
-    {
+    let feed_console_url = args
+        .console_url
+        .as_deref()
+        .or_else(|| boot.public_url_https());
+    if let Err(code) = startup::start_background_services(&state, feed_console_url).await {
         return code;
     }
 
     let launch_link = if has_console_credential || console_sign_in {
         None
-    } else {
-        let overview = if args.web_dir.as_deref().is_some_and(routes::has_web_index) {
-            None
-        } else {
-            info!(
-                "Set --web-dir to the built Console to open the web app. The launch link opens the Console API."
-            );
-            Some(format!("{}?encoding=json", routes::CONSOLE_OVERVIEW_PATH))
-        };
-        let Some(bff) = browser.console.clone() else {
-            error!(
-                code = CODE_STARTUP_AUTH,
-                "The local Console requires a browser session origin"
-            );
-            return ExitCode::FAILURE;
-        };
-        let Some((launch, token)) = console_launch::ConsoleLaunch::new(
-            console_address,
-            &state.limits.server.rest,
-            overview,
-            bff,
-        ) else {
-            error!(
-                code = CODE_STARTUP_AUTH,
-                "Failed generating the Console launch link"
-            );
-            return ExitCode::FAILURE;
-        };
-        let link = launch.link(&token);
-        security.console_launch = Some(Arc::new(launch));
+    } else if let Some((launch, link)) = console_launch::ConsoleLaunch::prepare_for_server(
+        console_address,
+        &state.limits.server.rest,
+        boot.api.web_dir.as_deref(),
+        browser.console.clone(),
+    ) {
+        security.console_launch = Some(launch);
         Some(link)
+    } else {
+        error!(
+            code = CODE_STARTUP_AUTH,
+            "Failed generating the Console launch link"
+        );
+        return ExitCode::FAILURE;
     };
     for bff in browser.console.iter().chain(browser.operator.iter()) {
         bff.start_expiry_worker();
     }
     let console_router = routes::build_console_router_with_federation(
         state.clone(),
-        args.web_dir.clone(),
+        boot.api.web_dir.clone(),
         ServerSecurityConfig {
             bff: browser.console,
             ..security.clone()
@@ -491,18 +452,19 @@ async fn main() -> ExitCode {
     security.bff = browser.operator;
     let operator_router = routes::build_operator_router_with_security(
         state.clone(),
-        args.operator_web_dir.clone(),
+        boot.operator.web_dir.clone(),
         security,
     );
 
     info!(
         bind = %console_address,
         operator_bind = %operator_address,
+        management_bind = ?boot.management_listen,
         profile = %profile.as_str(),
         storage = %state.backend.storage_mode().label(),
         outbox = state.outbox_mode().status(),
-        web_dir = ?args.web_dir,
-        operator_web_dir = ?args.operator_web_dir,
+        web_dir = ?boot.api.web_dir,
+        operator_web_dir = ?boot.operator.web_dir,
         demo_seed = args.demo_seed,
         "Guardrails ADR Console and isolated Operator Plane listeners ready"
     );
@@ -522,13 +484,14 @@ async fn main() -> ExitCode {
 
     if let Err(err) = tokio::try_join!(
         axum::serve(
-            console_listener,
+            bound.console,
             console_router.into_make_service_with_connect_info::<SocketAddr>()
         ),
         axum::serve(
-            operator_listener,
+            bound.operator,
             operator_router.into_make_service_with_connect_info::<SocketAddr>()
         ),
+        listeners::serve_management(bound.management),
     ) {
         error!(error = %err, "Server terminated unexpectedly");
         return ExitCode::FAILURE;

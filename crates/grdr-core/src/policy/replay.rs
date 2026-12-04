@@ -165,10 +165,7 @@ pub fn replay_pack_4bucket(
             ),
         });
     }
-    let limits = cached_limits().ok_or_else(|| PolicyError::ValidationFailed {
-        rule_id: rule.id.clone(),
-        detail: "embedded policy limits unavailable".into(),
-    })?;
+    let limits = cached_limits()?;
     let candidate_set = compile_single_rule_for_replay(rule, candidate_mode)?;
     let rendered;
     let source = match rule.cedar.as_deref().filter(|s| !s.trim().is_empty()) {
