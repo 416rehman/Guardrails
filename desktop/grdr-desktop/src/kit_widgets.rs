@@ -136,7 +136,7 @@ pub fn quoted_box(raw: &str, surface: ChipSurface, t: &StudioTheme) -> El {
             text(safe)
                 .font(t.mono)
                 .color(t.c.ink_primary)
-                .wrap()
+                .wrap_anywhere()
                 .w_full(),
         )
 }
@@ -176,7 +176,7 @@ pub fn metric_strip(metrics: &[(&str, &str, &str)], t: &StudioTheme) -> El {
                 .gap(space::xs())
                 .child(text(value).font(t.metric_num).color(t.c.ink_primary))
                 .child(text(label).font(t.caption).color(t.c.ink_secondary))
-                .child(text(note).font(t.caption).color(t.c.ink_muted)),
+                .child(text(note).font(t.caption).color(t.c.ink_muted).wrap()),
         );
     }
     strip

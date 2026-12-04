@@ -198,7 +198,13 @@ impl Device {
             3_600,
         )
         .expect("transport cert");
-        let signer = EphemeralTransportSigner::new(transport_key, cert).expect("signer");
+        let signer = EphemeralTransportSigner::new_verified_against_device(
+            transport_key,
+            cert,
+            &device_key.public_key_b64(),
+            now_s,
+        )
+        .expect("signer");
         let stage_dir =
             std::env::temp_dir().join(format!("grdr-server-e2e-{}", uuid::Uuid::now_v7().simple()));
         let worker = UplinkWorkerState::with_config(

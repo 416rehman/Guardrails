@@ -12,6 +12,7 @@ pub(crate) const UPDATER_SECTION: &str = "updater";
 
 pub(crate) const UPDATER_KEYS: &[&str] = &[
     "dsse_max_payload_bytes",
+    "dsse_max_signatures",
     "self_hosted_min_delay_hours",
     "self_hosted_jitter_hours",
     "ddsketch_max_buckets",
@@ -20,11 +21,15 @@ pub(crate) const UPDATER_KEYS: &[&str] = &[
     "max_cohort_journal_bytes",
     "max_failed_config_history",
     "max_compat_matrix_bytes",
+    "max_tuf_clock_skew_s",
+    "cdn_lag_warn_s",
+    "max_cdn_lag_s",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdaterLimits {
     pub dsse_max_payload_bytes: usize,
+    pub dsse_max_signatures: usize,
     pub self_hosted_min_delay_hours: u64,
     pub self_hosted_jitter_hours: u64,
     pub ddsketch_max_buckets: usize,
@@ -33,12 +38,16 @@ pub struct UpdaterLimits {
     pub max_cohort_journal_bytes: u64,
     pub max_failed_config_history: usize,
     pub max_compat_matrix_bytes: u64,
+    pub max_tuf_clock_skew_s: u64,
+    pub cdn_lag_warn_s: u64,
+    pub max_cdn_lag_s: u64,
 }
 
 pub(crate) fn parse_updater(sections: &SectionMap<'_>) -> Result<UpdaterLimits, LimitsError> {
     let s = UPDATER_SECTION;
     Ok(UpdaterLimits {
         dsse_max_payload_bytes: req_usize(sections, s, "dsse_max_payload_bytes")?,
+        dsse_max_signatures: req_usize(sections, s, "dsse_max_signatures")?,
         self_hosted_min_delay_hours: req_u64(sections, s, "self_hosted_min_delay_hours")?,
         self_hosted_jitter_hours: req_u64(sections, s, "self_hosted_jitter_hours")?,
         ddsketch_max_buckets: req_usize(sections, s, "ddsketch_max_buckets")?,
@@ -47,6 +56,9 @@ pub(crate) fn parse_updater(sections: &SectionMap<'_>) -> Result<UpdaterLimits, 
         max_cohort_journal_bytes: req_u64(sections, s, "max_cohort_journal_bytes")?,
         max_failed_config_history: req_usize(sections, s, "max_failed_config_history")?,
         max_compat_matrix_bytes: req_u64(sections, s, "max_compat_matrix_bytes")?,
+        max_tuf_clock_skew_s: req_u64(sections, s, "max_tuf_clock_skew_s")?,
+        cdn_lag_warn_s: req_u64(sections, s, "cdn_lag_warn_s")?,
+        max_cdn_lag_s: req_u64(sections, s, "max_cdn_lag_s")?,
     })
 }
 
@@ -55,6 +67,10 @@ pub(crate) fn validate_updater(l: &UpdaterLimits) -> Result<(), LimitsError> {
         (
             "updater.dsse_max_payload_bytes",
             u64::try_from(l.dsse_max_payload_bytes).unwrap_or(u64::MAX),
+        ),
+        (
+            "updater.dsse_max_signatures",
+            u64::try_from(l.dsse_max_signatures).unwrap_or(u64::MAX),
         ),
         (
             "updater.ddsketch_max_buckets",
@@ -71,6 +87,9 @@ pub(crate) fn validate_updater(l: &UpdaterLimits) -> Result<(), LimitsError> {
             u64::try_from(l.max_failed_config_history).unwrap_or(u64::MAX),
         ),
         ("updater.max_compat_matrix_bytes", l.max_compat_matrix_bytes),
+        ("updater.max_tuf_clock_skew_s", l.max_tuf_clock_skew_s),
+        ("updater.cdn_lag_warn_s", l.cdn_lag_warn_s),
+        ("updater.max_cdn_lag_s", l.max_cdn_lag_s),
     ];
     for (key, value) in positive {
         if value == 0 {

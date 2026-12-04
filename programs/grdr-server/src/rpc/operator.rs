@@ -30,11 +30,9 @@ pub async fn get_deployment_health(
         state,
         request,
         |state, _req: GetDeploymentHealthRequest| async move {
-            let mut health = super::overview::deployment_health(&state);
-            health.storage_mode = None;
             Ok((
                 GetDeploymentHealthResponse {
-                    health: Some(health),
+                    health: Some(super::overview::deployment_health(&state)),
                 },
                 None,
             ))

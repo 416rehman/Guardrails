@@ -124,6 +124,11 @@ pub fn resolve_sibling_binary(name: &str, profile: InstallProfile) -> Result<Pat
     Ok(candidate)
 }
 
+pub fn resolve_approver_binary(profile: InstallProfile) -> Result<PathBuf, String> {
+    let binary = format!("{}-approve", grdr_schema::brand_identity().namespace);
+    resolve_sibling_binary(&binary, profile)
+}
+
 #[must_use]
 pub fn detect_agent_caller() -> bool {
     grdr_agents::lineage::caller_in_agent_lineage()
@@ -196,8 +201,7 @@ pub fn send_local_command(
     #[cfg(unix)]
     let (pre_facts, expectation) = match &addr {
         LocalEndpointAddress::UnixSocket { path } => {
-            let uid = grdr_peer_os::unix_peer::current_effective_ids()
-                .map(|ids| ids.0)
+            let (uid, gid) = grdr_peer_os::unix_peer::current_effective_ids()
                 .ok_or_else(|| "unable to resolve uid".to_owned())?;
             let exp = PathExpectation {
                 profile,
@@ -206,12 +210,19 @@ pub fn send_local_command(
                 } else {
                     vec![uid, 0]
                 },
-                trusted_group_gids: Vec::new(),
+                trusted_group_gids: if profile == Profile::Protected {
+                    vec![0]
+                } else {
+                    vec![0, gid]
+                },
                 allow_world_writable_socket_leaf: false,
             };
             let facts = grdr_peer_os::unix_peer::inspect_unix_path_live(path)
                 .map_err(|e| format!("inspect Unix endpoint before connect: {e}"))?;
-            check_path(&facts, &exp)
+            let mut pre_check = facts.clone();
+            grdr_peer_os::unix_peer::refresh_unix_path_post_connect(&mut pre_check, path)
+                .map_err(|e| format!("inspect Unix endpoint before connect: {e}"))?;
+            check_path(&pre_check, &exp)
                 .map_err(|e| format!("unsafe Unix endpoint before connect: {e}"))?;
             (Some(facts), Some(exp))
         }

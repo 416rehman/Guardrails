@@ -11,9 +11,14 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use grdr_model::{CodedError, Device, Finding, SessionSummary};
-use grdr_ports::{DeviceRepo, EntityKind, FindingRepo, SessionSummaryRepo, SingleCtx, TenantCtx};
+use grdr_ports::{
+    DeviceRepo, DialectMigration, EntityKind, FindingRepo, SchemaApply, SchemaReport,
+    SessionSummaryRepo, SingleCtx, TenantCtx,
+};
 
-use crate::schema::{CODE_REL_CODEC, CODE_REL_IO, configure_and_migrate};
+use crate::schema::{
+    CODE_REL_CODEC, CODE_REL_IO, SQLITE_MIGRATIONS, open_migrated, reject_symlink_path,
+};
 
 #[derive(Debug)]
 pub struct SqliteRelationalStore {
@@ -21,7 +26,18 @@ pub struct SqliteRelationalStore {
 }
 
 impl SqliteRelationalStore {
+    /// Opens the database and applies pending expand and backfill migrations.
     pub fn open(path: &Path) -> Result<Self, CodedError> {
+        Self::open_with(path, SQLITE_MIGRATIONS, SchemaApply::Additive).map(|(store, _)| store)
+    }
+
+    /// Opens the database and applies `apply` with `catalogue` under SQLite's exclusive lock.
+    pub fn open_with(
+        path: &Path,
+        catalogue: &[DialectMigration],
+        apply: SchemaApply,
+    ) -> Result<(Self, SchemaReport), CodedError> {
+        reject_symlink_path(path)?;
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -43,10 +59,13 @@ impl SqliteRelationalStore {
                 "Verify SQLite file path and permissions.",
             )
         })?;
-        configure_and_migrate(&mut conn)?;
-        Ok(Self {
-            conn: Mutex::new(conn),
-        })
+        let report = open_migrated(&mut conn, catalogue, apply)?;
+        Ok((
+            Self {
+                conn: Mutex::new(conn),
+            },
+            report,
+        ))
     }
 
     pub fn open_in_memory() -> Result<Self, CodedError> {
@@ -57,7 +76,7 @@ impl SqliteRelationalStore {
                 "Check SQLite runtime availability.",
             )
         })?;
-        configure_and_migrate(&mut conn)?;
+        open_migrated(&mut conn, SQLITE_MIGRATIONS, SchemaApply::Additive)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })

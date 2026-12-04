@@ -59,6 +59,9 @@ arm_irreversible_ms = 2000
 user_widening_timelock_s = 600
 block_toast_cooldown_s = 600
 step_up_timeout_s = 120
+local_approval_queue_max = 128
+local_approval_sessions_max = 4096
+local_approval_ttl_s = 600
 dialog_call_preview_max_chars = 512
 dialog_short_max_chars = 96
 dialog_medium_max_chars = 200
@@ -166,6 +169,10 @@ segment_max_bytes = 67108864
 [server.relational]
 transaction_life_ms = 5000
 set_transaction_life_ms = 1000
+migration_lock_wait_ms = 120000
+migration_lock_poll_ms = 250
+sqlite_busy_timeout_ms = 5000
+schema_health_interval_ms = 5000
 
 [server.tenancy]
 confirm_interval_s = 300
@@ -194,6 +201,7 @@ pg_wire_timeout_ms = 1500
 probe_http_timeout_s = 3
 max_pg_wire_frame_bytes = 65536
 max_pg_frames = 64
+max_pg_query_rows = 4096
 max_ca_chain_depth = 8
 max_s3_response_bytes = 65536
 max_cert_pem_bytes = 2097152
@@ -449,6 +457,7 @@ max_freshness_vouch_hours = 720
 
 [updater]
 dsse_max_payload_bytes = 67108864
+dsse_max_signatures = 32
 self_hosted_min_delay_hours = 48
 self_hosted_jitter_hours = 24
 ddsketch_max_buckets = 512
@@ -457,6 +466,9 @@ max_tuf_journal_bytes = 2097152
 max_cohort_journal_bytes = 1048576
 max_failed_config_history = 32
 max_compat_matrix_bytes = 1048576
+max_tuf_clock_skew_s = 300
+cdn_lag_warn_s = 60
+max_cdn_lag_s = 86400
 
 # Every outgoing delivery (SIEM exports, chat, paging, webhooks, mail). Organisations may
 # override the timeouts within min_timeout_ms..=max_timeout_ms and allow internal ranges.

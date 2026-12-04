@@ -615,6 +615,7 @@ fn run_verifier_tests() -> TestResult {
         DualRootVerifier::with_timestamp(dsse_bounded_proj.root, None, now)?.with_dsse_limits(
             grdr_update::DsseLimits {
                 max_payload_bytes: 16,
+                max_signatures: 32,
             },
         );
     check(

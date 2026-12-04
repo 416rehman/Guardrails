@@ -555,3 +555,176 @@ fn release_manifest_binding_accepts_schema_compliant_manifest_and_rejects_oidc_d
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn tuf_freshness_verifies_with_deployment_id_and_rejects_mismatched_or_invalid_ids() {
+    use grdr_update::{FreshnessStatement, PackKind, SignerClass, TargetDescriptor};
+
+    let dir = std::env::temp_dir().join(format!(
+        "grdr-artefact-freshness-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let proj_key = SigningKeypair::generate().unwrap();
+    let dep_key = SigningKeypair::generate().unwrap();
+    let root = pinned_root(&proj_key, &proj_key, &proj_key, 1, 86_400);
+
+    let now = Timestamp::now();
+    let past = Timestamp::from_second(now.as_second().saturating_sub(600)).unwrap();
+    let future = Timestamp::from_second(now.as_second().saturating_add(86_400)).unwrap();
+
+    let dep_root_meta = sign_metadata(
+        RootMetadata {
+            root_kind: TufRootKind::Deployment,
+            version: 1,
+            expires: future,
+            keys: BTreeMap::from([(dep_key.key_id().to_owned(), dep_key.public_info())]),
+            roles: BTreeMap::from([
+                (
+                    TufRole::Root,
+                    RootKeyRole {
+                        key_ids: vec![dep_key.key_id().to_owned()],
+                        threshold: 1,
+                    },
+                ),
+                (
+                    TufRole::Fleet,
+                    RootKeyRole {
+                        key_ids: vec![dep_key.key_id().to_owned()],
+                        threshold: 1,
+                    },
+                ),
+            ]),
+        },
+        &[&dep_key],
+    )
+    .unwrap();
+    let dep_fp = root_fingerprint(&dep_root_meta.signed).unwrap();
+
+    let artefact_bytes = b"verified-release-archive";
+    let artefact_sha = canonical_sha256(artefact_bytes);
+    let artefact_len = u64::try_from(artefact_bytes.len()).unwrap();
+    let targets = sign_metadata(
+        TargetsMetadata {
+            role: TufRole::Targets,
+            version: 1,
+            expires: future,
+            targets: BTreeMap::from([(
+                "bundle.tar.gz".to_owned(),
+                TargetDescriptor {
+                    role: TufRole::Targets,
+                    pack_kind: PackKind::SchemaPolicy,
+                    signer_class: SignerClass::ProjectContent,
+                    version: "1.0.0".to_owned(),
+                    generation: 1,
+                    sha256: artefact_sha.clone(),
+                    length: artefact_len,
+                },
+            )]),
+        },
+        &[&proj_key],
+    )
+    .unwrap();
+    let targets_bytes = serde_json::to_vec(&targets).unwrap();
+    let canonical_targets = grdr_update::tuf_types::canonical_json(&targets.signed).unwrap();
+    let snap = sign_metadata(
+        SnapshotMetadata {
+            version: 1,
+            expires: past,
+            meta: BTreeMap::from([(
+                TufRole::Targets,
+                SnapshotTargetRef {
+                    version: 1,
+                    sha256: canonical_sha256(&canonical_targets),
+                    length: u64::try_from(canonical_targets.len()).unwrap(),
+                },
+            )]),
+        },
+        &[&proj_key],
+    )
+    .unwrap();
+    let snap_bytes = serde_json::to_vec(&snap).unwrap();
+    let canonical_snap = grdr_update::tuf_types::canonical_json(&snap.signed).unwrap();
+    let ts = sign_metadata(
+        TimestampMetadata {
+            version: 1,
+            expires: past,
+            snapshot: SnapshotTargetRef {
+                version: 1,
+                sha256: canonical_sha256(&canonical_snap),
+                length: u64::try_from(canonical_snap.len()).unwrap(),
+            },
+        },
+        &[&proj_key],
+    )
+    .unwrap();
+    let freshness = sign_metadata(
+        FreshnessStatement {
+            deployment_id: "dep-airgap-1".to_owned(),
+            issued_at: now,
+            expires: future,
+            project_root_version: 1,
+            project_snapshot_version: 1,
+            project_snapshot_sha256: canonical_sha256(&canonical_snap),
+            imported_at: now,
+        },
+        &[&dep_key],
+    )
+    .unwrap();
+
+    let ts_path = dir.join("timestamp.json");
+    let snap_path = dir.join("snapshot.json");
+    let targets_path = dir.join("targets.json");
+    let dep_root_path = dir.join("deployment-root.json");
+    let fresh_path = dir.join("freshness.json");
+    std::fs::write(&ts_path, serde_json::to_vec(&ts).unwrap()).unwrap();
+    std::fs::write(&snap_path, &snap_bytes).unwrap();
+    std::fs::write(&targets_path, &targets_bytes).unwrap();
+    std::fs::write(&dep_root_path, serde_json::to_vec(&dep_root_meta).unwrap()).unwrap();
+    std::fs::write(&fresh_path, serde_json::to_vec(&freshness).unwrap()).unwrap();
+
+    let base_inputs = |dep_id: Option<&'static str>| VerifyArtefactTufInputs {
+        tuf_timestamp: Some(&ts_path),
+        tuf_snapshot: Some(&snap_path),
+        tuf_targets: Some(&targets_path),
+        deployment_root: Some(&dep_root_path),
+        expected_deployment_root_fingerprint: Some(&dep_fp),
+        tuf_freshness: Some(&fresh_path),
+        deployment_id: dep_id,
+        ..VerifyArtefactTufInputs::default()
+    };
+
+    verify_tuf_targets_chain(
+        &targets_path,
+        &root,
+        &base_inputs(Some("dep-airgap-1")),
+        artefact_bytes,
+        &artefact_sha,
+        now,
+    )
+    .expect("matching --deployment-id satisfies --tuf-freshness across expired online roles");
+
+    for bad_id in [
+        None,
+        Some("dep-other"),
+        Some(" dep-airgap-1"),
+        Some("dep airgap"),
+    ] {
+        assert!(
+            verify_tuf_targets_chain(
+                &targets_path,
+                &root,
+                &base_inputs(bad_id),
+                artefact_bytes,
+                &artefact_sha,
+                now,
+            )
+            .is_err(),
+            "deployment_id {bad_id:?} must fail closed"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -18,8 +18,9 @@ use grdr_sandbox_engine::{ContainmentMode, SandboxSpec, prepare_contained_comman
 use grdr_store_local::fs_hardening::redact_path_label;
 use jiff::Timestamp;
 
+use crate::DaemonError;
 use crate::state::{ChildSlot, DaemonState, now_wall};
-use crate::supervisor::{RestartSpec, SupervisedChild, SupervisorError};
+use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild, SupervisorError};
 
 const SAFE_ENV_ALLOWLIST: &[&str] = &[
     "PATH",
@@ -270,12 +271,24 @@ fn supervise_auxiliary_slot(
     }
 }
 
-pub(crate) fn kill_slot(slot_mutex: &Arc<Mutex<ChildSlot>>) {
-    if let Ok(mut guard) = slot_mutex.lock()
-        && let Some(mut child) = guard.child.take()
-    {
-        child.kill_and_wait();
+fn kill_slot_inner(slot_mutex: &Arc<Mutex<ChildSlot>>, clear_spec: bool) {
+    if let Ok(mut guard) = slot_mutex.lock() {
+        if clear_spec {
+            guard.spec = None;
+            guard.retry_not_before_s = 0;
+        }
+        if let Some(mut child) = guard.child.take() {
+            child.kill_and_wait();
+        }
     }
+}
+
+pub(crate) fn kill_slot(slot_mutex: &Arc<Mutex<ChildSlot>>) {
+    kill_slot_inner(slot_mutex, false);
+}
+
+pub(crate) fn retire_slot(slot_mutex: &Arc<Mutex<ChildSlot>>) {
+    kill_slot_inner(slot_mutex, true);
 }
 
 pub(crate) fn build_engine_args(
@@ -300,11 +313,13 @@ pub(crate) fn build_engine_args(
     args
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_uplink_args(
     state_dir: &Path,
     device_id: &str,
     server: Option<&str>,
     isolated: bool,
+    protected: bool,
     deployment_id: Option<&str>,
     pinned_keys: &[String],
     spki_pins: &[String],
@@ -319,6 +334,9 @@ pub(crate) fn build_uplink_args(
     ];
     if isolated {
         args.push("--isolated".to_string());
+    }
+    if protected {
+        args.push("--protected".to_string());
     }
     if let Some(srv) = server {
         args.push("--server".to_string());
@@ -341,7 +359,11 @@ pub(crate) fn build_uplink_args(
     args
 }
 
-pub(crate) fn build_updater_args(state_dir: &Path, data_dir: &Path) -> Vec<String> {
+pub(crate) fn build_updater_args(
+    state_dir: &Path,
+    data_dir: &Path,
+    deployment_id: Option<&str>,
+) -> Result<Vec<String>, DaemonError> {
     let updater_root = state_dir.join("updater-slots");
     let mut args = vec![
         "daemon-worker".to_string(),
@@ -355,5 +377,192 @@ pub(crate) fn build_updater_args(state_dir: &Path, data_dir: &Path) -> Vec<Strin
         args.push("--project-root-json".to_string());
         args.push(proj_root.display().to_string());
     }
-    args
+    let dep_root = data_dir.join("deployment-root.json");
+    if dep_root.is_file() {
+        args.push("--deployment-root-json".to_string());
+        args.push(dep_root.display().to_string());
+    }
+    if let Some(dep_id) = deployment_id {
+        if !grdr_model::enrolment::is_valid_deployment_id(dep_id) {
+            return Err(DaemonError::InitFailed(
+                "deployment_id must be non-empty without whitespace or control characters"
+                    .to_string(),
+            ));
+        }
+        args.push("--deployment-id".to_string());
+        args.push(dep_id.to_string());
+    }
+    Ok(args)
+}
+
+pub(crate) fn build_updater_spec(
+    updater_bin: &Path,
+    state_dir: &Path,
+    data_dir: &Path,
+    deployment_id: Option<&str>,
+    is_protected: bool,
+) -> Result<RestartSpec, DaemonError> {
+    Ok(RestartSpec {
+        role: ChildRole::Updater,
+        bin_path: updater_bin.to_path_buf(),
+        extra_args: build_updater_args(state_dir, data_dir, deployment_id)?,
+        work_dir: state_dir.to_path_buf(),
+        ladder_path: data_dir.join("updater-ladder.bin"),
+        protected_profile: is_protected,
+    })
+}
+
+pub(crate) fn reconcile_updater_child(
+    state: &DaemonState,
+    state_dir: &Path,
+    data_dir: &Path,
+    updater_bin: Option<&Path>,
+    is_protected: bool,
+    deployment_id: Option<&str>,
+    now: Timestamp,
+) {
+    let Some(bin_path) = updater_bin else {
+        retire_slot(&state.updater_child);
+        return;
+    };
+    let new_spec =
+        match build_updater_spec(bin_path, state_dir, data_dir, deployment_id, is_protected) {
+            Ok(spec) => spec,
+            Err(err) => {
+                tracing::warn!(error = %err, "refusing invalid deployment_id on updater reconcile");
+                retire_slot(&state.updater_child);
+                return;
+            }
+        };
+    let updated_spec = {
+        let Ok(mut slot) = state.updater_child.lock() else {
+            return;
+        };
+        if slot
+            .spec
+            .as_ref()
+            .is_some_and(|existing| existing.extra_args == new_spec.extra_args)
+        {
+            return;
+        }
+        if let Some(mut old) = slot.child.take() {
+            old.kill_and_wait();
+        }
+        slot.spec = Some(new_spec.clone());
+        slot.retry_not_before_s = 0;
+        new_spec
+    };
+    if let Ok(child) = SupervisedChild::spawn(&updated_spec, now)
+        && let Ok(mut slot) = state.updater_child.lock()
+    {
+        slot.last_ladder_rung = child.ladder.rung();
+        slot.child = Some(child);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_updater_args_passes_bootstrap_seeds_and_deployment_id() {
+        let base = std::env::temp_dir().join(format!(
+            "grdr-daemon-args-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let state_dir = base.join("state");
+        let data_dir = base.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(data_dir.join("project-root.json"), b"{}").unwrap();
+        std::fs::write(data_dir.join("deployment-root.json"), b"{}").unwrap();
+
+        let args = build_updater_args(&state_dir, &data_dir, Some("dep-prod-1")).unwrap();
+        assert!(args.windows(2).any(|w| w
+            == [
+                "--project-root-json",
+                &data_dir.join("project-root.json").display().to_string()
+            ]));
+        assert!(args.windows(2).any(|w| w
+            == [
+                "--deployment-root-json",
+                &data_dir.join("deployment-root.json").display().to_string()
+            ]));
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--deployment-id", "dep-prod-1"])
+        );
+        for bad in ["", "   ", " dep-1", "dep 1", "dep\t1"] {
+            assert!(
+                build_updater_args(&state_dir, &data_dir, Some(bad)).is_err(),
+                "invalid deployment_id `{bad}` must fail closed instead of being ignored"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reconcile_updater_child_retires_slot_on_invalid_deployment_id_and_rearms() {
+        let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-daemon-reconcile-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let data_dir = base.join("data");
+        let state_dir = base.join("state");
+        let state = DaemonState::initialize(
+            data_dir.clone(),
+            state_dir.clone(),
+            grdr_model::InstallProfile::Protected,
+        )
+        .expect("init DaemonState");
+        let fake_bin = base.join("grdr-updater-missing");
+        let now = jiff::Timestamp::now();
+        {
+            let mut slot = state.updater_child.lock().expect("slot lock");
+            slot.spec = Some(
+                build_updater_spec(&fake_bin, &state_dir, &data_dir, Some("dep-initial"), true)
+                    .expect("initial spec"),
+            );
+        }
+
+        reconcile_updater_child(
+            &state,
+            &state_dir,
+            &data_dir,
+            Some(&fake_bin),
+            true,
+            Some("dep invalid"),
+            now,
+        );
+        {
+            let slot = state.updater_child.lock().expect("slot lock");
+            assert!(
+                slot.spec.is_none(),
+                "invalid deployment_id must clear updater slot.spec to prevent stale respawn"
+            );
+            assert!(slot.child.is_none());
+        }
+
+        reconcile_updater_child(
+            &state,
+            &state_dir,
+            &data_dir,
+            Some(&fake_bin),
+            true,
+            Some("dep-recovered"),
+            now,
+        );
+        {
+            let slot = state.updater_child.lock().expect("slot lock");
+            let spec = slot.spec.as_ref().expect("valid recovery must re-arm spec");
+            assert!(
+                spec.extra_args
+                    .windows(2)
+                    .any(|w| w == ["--deployment-id", "dep-recovered"]),
+                "recovered spec must carry new deployment_id"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

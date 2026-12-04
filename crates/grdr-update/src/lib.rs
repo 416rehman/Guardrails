@@ -4,6 +4,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 mod airgap_bundle_verify;
+mod airgap_journal;
 pub mod ceremony;
 pub mod ceremony_phases;
 pub mod dsse;
@@ -25,7 +26,6 @@ mod updater_limits;
 #[cfg(test)]
 mod tests;
 
-pub use airgap_bundle_verify::AIRGAP_MANIFEST_PAYLOAD_TYPE;
 pub use ceremony::{
     CeremonyParticipant, CeremonyTranscript, FreshnessVouchRequest, MirrorConvergenceReport,
     MirrorExportKind, MirrorExportPlan, RootCeremonyBundle, evaluate_mirror_convergence,
@@ -36,8 +36,9 @@ pub use ceremony_phases::{
     RootDraft, combine_draft, contribute, draft_deployment_root, draft_project_root, sign_draft,
 };
 pub use dsse::{
-    DsseEnvelope, DsseLimits, DsseSignature, DsseTargetStatement, dsse_pae, sign_dsse_envelope,
-    verify_dsse_envelope, verify_dsse_envelope_with_limits,
+    DsseEnvelope, DsseLimits, DsseSignature, DsseTargetStatement, airgap_manifest_payload_type,
+    dsse_pae, sign_dsse_envelope, validate_dsse_payload_type_for_pack, verify_dsse_envelope,
+    verify_dsse_envelope_with_limits,
 };
 pub use fips_pq::{
     DualSignedPayload, FailClosedPqBackend, FipsKatCheck, FipsMode, FipsSbomProperty,
@@ -60,11 +61,14 @@ pub use rollout_sketch::{
     LatencyDdSketch, RollbackDirective, RollbackTargetKind, RolloutGatePolicy,
 };
 pub use slots::{
-    AirgapArtifact, AirgapBundleEntry, AirgapBundleManifest, AirgapVerificationOutcome,
-    BundleApprovalState, RolloutHaltEntry, SlotState, UpdateSlot, verify_airgap_bundle,
+    AIRGAP_STATE_JOURNAL_DOMAIN, AirgapArtifact, AirgapBundleEntry, AirgapBundleEpoch,
+    AirgapBundleManifest, AirgapBundlePayload, AirgapStateJournal, AirgapTufChain,
+    AirgapVerificationOutcome, BundleApprovalState, BundleSemVer, RolloutHaltEntry,
+    SignedAirgapStateJournal, SlotState, UpdateSlot, parse_bundle_semver, root_fingerprint,
+    verify_airgap_bundle,
 };
 pub use tuf::UpdateTrust;
-pub use tuf_artifact::TargetArtifact;
+pub use tuf_artifact::{TargetArtifact, TargetSubject};
 pub use tuf_rotation::roles_to_reset;
 pub use tuf_types::{
     FreshnessEvaluation, FreshnessStatement, PackKind, RootKeyRole, RootMetadata,
@@ -72,7 +76,7 @@ pub use tuf_types::{
     TargetDescriptor, TargetsMetadata, TimestampMetadata, TrustVerificationResult, TufRole,
     TufRootKind, TufSignature, UpdateFreshness, YankReason, YankRecord, canonical_sha256,
     decode_base64, decode_ed25519_pubkey, encode_base64, enforce_root_separation, sign_metadata,
-    verify_root_self,
+    validate_deployment_id, verify_root_self,
 };
 pub use updater_limits::updater_limits;
 

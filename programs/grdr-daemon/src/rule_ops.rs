@@ -107,6 +107,7 @@ pub(crate) fn apply_rule_mode_mutation(
         guard.local_grant_owners.remove(&grant_id);
     }
 
+    let previous_packs = guard.packs.clone();
     let Some(pack) = guard.packs.get_mut(pack_idx) else {
         return Err("GRDR-DAEM-0004: rule pack disappeared".to_owned());
     };
@@ -118,6 +119,7 @@ pub(crate) fn apply_rule_mode_mutation(
         .signing_key
         .sign_pack(pack)
         .map_err(|err| format!("GRDR-DAEM-0002: failed signing updated policy pack: {err}"))?;
+    crate::approval_mutations::invalidate_approvals_for_rule_changes(guard, &previous_packs, now);
     Ok(())
 }
 

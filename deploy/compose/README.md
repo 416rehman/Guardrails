@@ -24,10 +24,22 @@ export GRDR_ENROLL_TOKEN=<enrolment token>
 docker compose -f deploy/compose/embedded.yml up --build
 ```
 
-The `ha` file needs `GRDR_PUBLIC_URL` set to the shared HTTPS Console origin exposed by your reverse proxy. It also needs `GRDR_POSTGRES_DSN` (with `sslmode=verify-full`), `GRDR_POSTGRES_PASSWORD`, and the files named by `GRDR_CA_CERT_FILE`, `GRDR_PG_TLS_CERT_FILE` and `GRDR_PG_TLS_KEY_FILE`.
-Set `GRDR_OUTBOX_KEY_FILE` to a root-owned 32-byte key file readable by the server container's
-group `65532`. Both replicas mount this file. Run database migrations separately with the schema
-owner DSN before starting replicas with the serving DSN.
+Set `GRDR_PUBLIC_URL` to the shared HTTPS Console origin exposed by your reverse proxy. The `ha` file also needs `GRDR_POSTGRES_PASSWORD`, `GRDR_OUTBOX_KEY_FILE` (a root-owned 32-byte key file readable by group `65532`), and the files named by `GRDR_CA_CERT_FILE`, `GRDR_PG_TLS_CERT_FILE` and `GRDR_PG_TLS_KEY_FILE`. Use `sslmode=verify-full` in both `GRDR_SCHEMA_POSTGRES_DSN` (the migration owner) and `GRDR_POSTGRES_DSN` (the application role).
+
+For a fresh local database, bring up the `postgres` service first and provision the application login. As the migration owner, grant it default table and sequence privileges before running `docker compose -f deploy/compose/ha.yml up --build`. The `grdr-schema` service completes before the replicas start. The migration ledger accepts changes only from the owner, and `grdr_delivery_key` / `grdr_job_fence` revoke write privileges on creation.
+
+The two DSNs must select the same host, database and default schema. The schema service checks both connections before applying changes. Earlier Compose files mounted the named volume outside the active PostgreSQL 18 data directory. Before replacing an existing PostgreSQL container from one of those files, take a logical backup from that container. Restore it to the PostgreSQL service using the corrected mount at `/var/lib/postgresql` before starting the schema service and replicas.
+
+For a runtime login named `grdr_runtime`, the migration owner can configure the grants as follows.
+
+```sql
+GRANT CONNECT ON DATABASE grdr TO grdr_runtime;
+GRANT USAGE ON SCHEMA public TO grdr_runtime;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO grdr_runtime;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+    GRANT USAGE, SELECT ON SEQUENCES TO grdr_runtime;
+```
 
 ## Related
 

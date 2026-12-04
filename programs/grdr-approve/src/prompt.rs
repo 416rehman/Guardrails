@@ -34,6 +34,7 @@ pub enum RequiredGrade {
     G0Click,
     G1UserPresence,
     G2StepUp,
+    G3OutOfBand,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
@@ -131,7 +132,7 @@ pub struct PromptInput {
     pub kind: ApprovalKind,
     pub install_profile: InstallProfile,
     pub managed_org: Option<String>,
-    /// The daemon's receipt id; empty when the request did not start from a daemon receipt.
+    /// The local approval request ID for a queued action.
     pub request_id: String,
     pub agent_name: String,
     pub session_id: String,
@@ -536,6 +537,7 @@ pub fn to_model_grade(grade: RequiredGrade) -> ApprovalGrade {
         RequiredGrade::G0Click => ApprovalGrade::G0,
         RequiredGrade::G1UserPresence => ApprovalGrade::G1,
         RequiredGrade::G2StepUp => ApprovalGrade::G2,
+        RequiredGrade::G3OutOfBand => ApprovalGrade::G3,
     }
 }
 

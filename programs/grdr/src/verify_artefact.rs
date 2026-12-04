@@ -59,6 +59,8 @@ pub struct VerifyArtefactCliArgs {
     #[arg(long)]
     pub tuf_freshness: Option<PathBuf>,
     #[arg(long)]
+    pub deployment_id: Option<String>,
+    #[arg(long)]
     pub tuf_state_dir: Option<PathBuf>,
     #[arg(long)]
     pub platform_sig: Option<PathBuf>,
@@ -168,6 +170,7 @@ fn run_verify_artefact(
         deployment_root: args.deployment_root.as_deref(),
         expected_deployment_root_fingerprint: args.expected_deployment_root_fingerprint.as_deref(),
         tuf_freshness: args.tuf_freshness.as_deref(),
+        deployment_id: args.deployment_id.as_deref(),
         tuf_state_dir: args.tuf_state_dir.as_deref(),
         release_manifest_dsse: args.release_manifest_dsse.as_deref(),
     };

@@ -183,6 +183,19 @@ pub fn load_optional_cli(path: &Path) -> Result<Option<CliSpec>, GenError> {
                 })?
             },
             read_verbs: opt_str_array(row, "read_verbs"),
+            json_responses: row
+                .get("json_responses")
+                .and_then(TomlValue::as_table)
+                .into_iter()
+                .flatten()
+                .map(|(name, value)| {
+                    let kind = value.as_str().ok_or_else(|| GenError::Validation {
+                        file: file.clone(),
+                        detail: format!("expected a response type for {name}"),
+                    })?;
+                    Ok((name.clone(), kind.to_owned()))
+                })
+                .collect::<Result<_, GenError>>()?,
         });
     }
     Ok(Some(CliSpec {

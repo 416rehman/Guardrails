@@ -48,6 +48,21 @@ impl UplinkLauncher {
         })
     }
 
+    pub(crate) fn effective_deployment_id(&self) -> Result<Option<&str>, String> {
+        let raw = match &self.applied {
+            Some(FleetLink::Enrolled(fleet)) => fleet.trust.deployment_id.as_deref(),
+            _ => self.overrides.deployment_id.as_deref(),
+        };
+        if let Some(id) = raw
+            && !grdr_model::enrolment::is_valid_deployment_id(id)
+        {
+            return Err(format!(
+                "{CODE_ENROLMENT}: deployment_id must be non-empty without whitespace or control characters"
+            ));
+        }
+        Ok(raw)
+    }
+
     pub(crate) fn start(
         &mut self,
         state: &DaemonState,
@@ -65,7 +80,7 @@ impl UplinkLauncher {
                         .overrides
                         .deployment_id
                         .as_ref()
-                        .is_none_or(|id| id.trim().is_empty()))
+                        .is_none_or(|id| !grdr_model::enrolment::is_valid_deployment_id(id)))
         {
             return Err(format!(
                 "{CODE_ENROLMENT}: --pinned-key for checkin-reply requires a deployment id and is only allowed in the user profile"
@@ -174,6 +189,7 @@ fn uplink_spec(
             &paths.device_id,
             Some(&link.server_url),
             isolated,
+            protected,
             link.trust.deployment_id.as_deref(),
             pinned_keys,
             &link.trust.spki_pins,
@@ -377,6 +393,7 @@ mod tests {
         assert!(spec.protected_profile);
         let args = &spec.extra_args;
         let pair = |flag: &str, value: &str| args.windows(2).any(|w| w == [flag, value]);
+        assert!(args.iter().any(|a| a == "--protected"), "{args:?}");
         assert!(pair("--server", SERVER), "{args:?}");
         assert!(pair("--deployment-id", "dep-prod-1"), "{args:?}");
         assert!(pair("--spki-pin", PIN), "{args:?}");
@@ -420,5 +437,37 @@ mod tests {
             },
         );
         assert!(refused.is_err());
+    }
+
+    #[test]
+    fn invalid_deployment_id_overrides_fail_closed_at_launch() {
+        for bad in ["", "   ", " dep-1 ", "dep 1"] {
+            let protected = UplinkLauncher::new(
+                None,
+                Profile::Protected,
+                false,
+                UplinkOverrides {
+                    deployment_id: Some(bad.to_owned()),
+                    ..UplinkOverrides::default()
+                },
+            );
+            assert!(protected.is_err(), "protected must refuse `{bad:?}`");
+
+            let daemon = TestDaemon::new();
+            let mut user = UplinkLauncher::new(
+                None,
+                Profile::User,
+                false,
+                UplinkOverrides {
+                    deployment_id: Some(bad.to_owned()),
+                    ..UplinkOverrides::default()
+                },
+            )
+            .expect("user constructs before start");
+            assert!(
+                user.start(&daemon.state, &[]).is_err(),
+                "user start must fail closed for `{bad:?}`"
+            );
+        }
     }
 }

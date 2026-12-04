@@ -11,7 +11,7 @@ use grdr_model::{ActionClass, ApprovalGrade, GrantScope, Mode, PolicyRule};
 use jiff::Timestamp;
 use serde::Serialize;
 
-use crate::state::DaemonData;
+use crate::state::{CallerPrincipal, DaemonData};
 
 #[derive(Debug, Serialize)]
 pub(crate) struct StatusGrantEntry {
@@ -42,6 +42,7 @@ pub(crate) struct StatusRuleEntry {
 pub(crate) fn collect_status_grants(
     guard: &DaemonData,
     privileged_caller: bool,
+    caller: &CallerPrincipal,
     now: Timestamp,
 ) -> Vec<StatusGrantEntry> {
     if !privileged_caller {
@@ -51,7 +52,8 @@ pub(crate) fn collect_status_grants(
         .grants
         .iter()
         .filter(|g| {
-            !guard.revoked_grant_ids.iter().any(|r| r == &g.grant_id)
+            crate::approvals::grant_visible(guard, &g.grant_id, caller)
+                && !guard.revoked_grant_ids.iter().any(|r| r == &g.grant_id)
                 && g.expires_at.is_none_or(|exp| exp > now)
                 && (!matches!(g.scope, GrantScope::Once) || g.remaining_uses.is_some_and(|u| u > 0))
         })

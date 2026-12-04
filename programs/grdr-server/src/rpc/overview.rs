@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::time::Duration;
 
@@ -16,7 +17,7 @@ use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::BroadcastStream;
 
 use grdr_model::proto_conv::{
-    health_to_proto, key_to_proto, live_event_to_proto, overview_to_proto,
+    health_to_proto, key_to_proto, live_event_to_proto, overview_to_proto, server_health_to_proto,
 };
 use grdr_model::{HealthResponse, ServerHealth};
 use grdr_proto::api::overview::{
@@ -24,8 +25,9 @@ use grdr_proto::api::overview::{
     GetHealthRequest, GetHealthResponse, GetOverviewRequest, IssueLiveTicketRequest,
     IssueLiveTicketResponse, ListKeysRequest, ListKeysResponse,
 };
-use grdr_proto::common::CollectionKind;
+use grdr_proto::common::{CollectionKind, ErrorClass};
 
+use crate::connect_error::{ApiError, ApiErrorInner, CODE_API_INTERNAL, ConnectCode};
 use crate::exports::{build_audit_jsonl, build_ocsf_events};
 use crate::rpc::{revision_for, run_rpc, run_rpc_ctx};
 use crate::store::AppState;
@@ -36,7 +38,20 @@ pub async fn get_health(State(state): State<AppState>, request: Request<Body>) -
         "/grdr.api.overview.v1alpha1.OverviewService/GetHealth",
         state,
         request,
-        |state, _req: GetHealthRequest| async move { Ok((deployment_health(&state), None)) },
+        |state, _req: GetHealthRequest| async move {
+            let storage_mode = state.storage_mode().await.map_err(|_| {
+                ApiError::new(ApiErrorInner {
+                    code: ConnectCode::Internal,
+                    grdr_code: CODE_API_INTERNAL.into(),
+                    reason: "SCHEMA_UNAVAILABLE".into(),
+                    class: ErrorClass::Internal,
+                    message: "The relational schema could not be verified.".into(),
+                    fix: "Check database availability and run server preflight.".into(),
+                    metadata: BTreeMap::new(),
+                })
+            })?;
+            Ok((health_response_proto(storage_mode), None))
+        },
     )
     .await;
     response.headers_mut().insert(
@@ -46,11 +61,20 @@ pub async fn get_health(State(state): State<AppState>, request: Request<Body>) -
     response
 }
 
-pub(super) fn deployment_health(state: &AppState) -> GetHealthResponse {
+pub(super) fn deployment_health(_state: &AppState) -> GetHealthResponse {
+    GetHealthResponse {
+        status: server_health_to_proto(ServerHealth::Healthy),
+        version: env!("CARGO_PKG_VERSION").into(),
+        storage_mode: None,
+        timestamp: Timestamp::now().to_string(),
+    }
+}
+
+fn health_response_proto(storage_mode: grdr_model::StorageMode) -> GetHealthResponse {
     health_to_proto(&HealthResponse {
         status: ServerHealth::Healthy,
         version: env!("CARGO_PKG_VERSION").into(),
-        storage_mode: state.backend.storage_mode(),
+        storage_mode,
         timestamp: Timestamp::now(),
     })
 }

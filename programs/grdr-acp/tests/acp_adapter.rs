@@ -782,6 +782,10 @@ fn serve_one_decide_ipc(
         1,
         1,
         WirePayload::DecideVerdict(DecideVerdictFrame {
+            retry_token: None,
+            approval_request_id: None,
+            required_grade: None,
+            binding_code: None,
             request_id: dreq.request_id,
             verdict: WireVerdict::Allow as i32,
             receipt_id: "rcp-ipc-1".into(),
@@ -880,6 +884,10 @@ fn serve_one_decide_ipc(
         1,
         1,
         WirePayload::DecideVerdict(DecideVerdictFrame {
+            retry_token: None,
+            approval_request_id: None,
+            required_grade: None,
+            binding_code: None,
             request_id: dreq.request_id,
             verdict: WireVerdict::Allow as i32,
             receipt_id: "rcp-ipc-1".into(),

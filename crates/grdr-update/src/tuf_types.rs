@@ -247,22 +247,48 @@ pub(crate) fn collect_role_keys(
 ) -> Result<(Vec<TrustedKeyInfo>, u32), UpdateError> {
     let Some(role_def) = root.roles.get(&role) else {
         return Err(UpdateError::UnauthorizedRoot(format!(
-            "role {role:?} missing from root"
+            "role {role:?} is not authorized by {:?} root",
+            root.root_kind
         )));
     };
+    if role_def.threshold == 0 {
+        return Err(UpdateError::InvalidSignature(
+            "TUF role threshold must be >= 1".into(),
+        ));
+    }
+
     let mut seen_kids = BTreeSet::new();
     let mut seen_pks: BTreeSet<[u8; 32]> = BTreeSet::new();
     let mut keys = Vec::with_capacity(role_def.key_ids.len());
     for kid in &role_def.key_ids {
         if !seen_kids.insert(kid.as_str()) {
+            return Err(UpdateError::UnauthorizedRoot(format!(
+                "role {role:?} lists duplicate keyid `{kid}`"
+            )));
+        }
+        let Some(info) = root.keys.get(kid) else {
             continue;
+        };
+        if info.key_id != *kid {
+            return Err(UpdateError::UnauthorizedRoot(format!(
+                "role {role:?} keyid `{kid}` mismatches key entry `{}`",
+                info.key_id
+            )));
         }
-        if let Some(info) = root.keys.get(kid) {
-            let pk_bytes = decode_ed25519_pubkey(&info.public_key_b64)?;
-            if seen_pks.insert(pk_bytes) {
-                keys.push(info.clone());
-            }
+        let pk_bytes = decode_ed25519_pubkey(&info.public_key_b64)?;
+        if !seen_pks.insert(pk_bytes) {
+            return Err(UpdateError::UnauthorizedRoot(format!(
+                "role {role:?} registers duplicate public key under keyid `{kid}`"
+            )));
         }
+        keys.push(info.clone());
+    }
+    let count = u32::try_from(keys.len()).unwrap_or(u32::MAX);
+    if count < role_def.threshold {
+        return Err(UpdateError::InvalidSignature(format!(
+            "role {role:?} unique keys {count} < threshold {}",
+            role_def.threshold
+        )));
     }
     Ok((keys, role_def.threshold))
 }
@@ -273,7 +299,7 @@ pub fn verify_root_self(
 ) -> Result<(), UpdateError> {
     if root.signed.version < 1 {
         return Err(UpdateError::MalformedMetadata(
-            "root metadata version must be >= 1".into(),
+            "root version must be >= 1".into(),
         ));
     }
     if root.signed.expires <= now {
@@ -290,26 +316,18 @@ pub(crate) fn verify_role_signatures<T: Serialize>(
     role: TufRole,
     meta: &SignedMetadata<T>,
 ) -> Result<(), UpdateError> {
-    let Some(role_def) = root.roles.get(&role) else {
-        return Err(UpdateError::UnauthorizedRoot(format!(
-            "role {role:?} is not authorized by {:?} root",
-            root.root_kind
-        )));
-    };
-    if role_def.threshold == 0 {
-        return Err(UpdateError::InvalidSignature(
-            "TUF role threshold must be >= 1".into(),
-        ));
-    }
-
+    let (_keys, threshold) = collect_role_keys(root, role)?;
+    let role_def = root
+        .roles
+        .get(&role)
+        .ok_or_else(|| UpdateError::UnauthorizedRoot(format!("role {role:?} missing")))?;
     let raw = canonical_json(&meta.signed)?;
     let mut verified_kids = BTreeSet::new();
     let mut verified_pubkeys: BTreeSet<[u8; 32]> = BTreeSet::new();
     for entry in &meta.signatures {
-        if verified_kids.contains(&entry.keyid) {
-            continue;
-        }
-        if !role_def.key_ids.iter().any(|k| k == &entry.keyid) {
+        if verified_kids.contains(&entry.keyid)
+            || !role_def.key_ids.iter().any(|k| k == &entry.keyid)
+        {
             continue;
         }
         let Some(key_info) = root.keys.get(&entry.keyid) else {
@@ -326,19 +344,29 @@ pub(crate) fn verify_role_signatures<T: Serialize>(
             verified_pubkeys.insert(pk_bytes);
         }
     }
-
     let count = u32::try_from(verified_pubkeys.len()).unwrap_or(u32::MAX);
-    if count < role_def.threshold {
+    if count < threshold {
         return Err(UpdateError::InvalidSignature(format!(
-            "role {role:?} verified {count} signatures, required threshold {}",
-            role_def.threshold
+            "role {role:?} verified {count} signatures, required threshold {threshold}"
         )));
     }
     Ok(())
 }
 
 pub fn decode_ed25519_pubkey(public_key_b64: &str) -> Result<[u8; 32], UpdateError> {
-    let raw = decode_base64(public_key_b64)?;
+    if public_key_b64.len() != 44
+        || public_key_b64.bytes().any(|b| b.is_ascii_whitespace())
+        || !public_key_b64.ends_with('=')
+        || public_key_b64.ends_with("==")
+    {
+        return Err(UpdateError::InvalidSignature(
+            "Ed25519 public_key_b64 must be canonical 44-char single-'=' base64 without whitespace"
+                .into(),
+        ));
+    }
+    let raw = B64.decode(public_key_b64).map_err(|e| {
+        UpdateError::InvalidSignature(format!("invalid Ed25519 public_key_b64: {e}"))
+    })?;
     raw.try_into().map_err(|_| {
         UpdateError::InvalidSignature("TUF root public key must decode to 32 bytes".into())
     })
@@ -484,3 +512,17 @@ pub fn enforce_root_separation(
     }
     Ok(())
 }
+
+/// Validates a non-empty `deployment_id` containing no whitespace or control characters.
+pub fn validate_deployment_id(deployment_id: &str) -> Result<(), UpdateError> {
+    if !grdr_model::enrolment::is_valid_deployment_id(deployment_id) {
+        return Err(UpdateError::MalformedMetadata(
+            "deployment_id must be non-empty without whitespace or control characters".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "tuf_types_tests.rs"]
+mod tests;

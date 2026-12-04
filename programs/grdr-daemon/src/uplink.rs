@@ -84,6 +84,7 @@ pub fn apply_checkin_reply(
             .lock()
             .map_err(|_| "daemon state lock poisoned".to_string())?;
         let pinned = guard.trusted_keys.clone();
+        let backup = crate::state::RuleStateBackup::capture(&guard);
         let res = apply_verified_checkin(
             &mut guard,
             response_json,
@@ -94,11 +95,19 @@ pub fn apply_checkin_reply(
         );
         match res {
             Ok(()) => {
-                guard.last_refusal = None;
-                guard.uplink = UplinkState::Connected {
-                    server_url: server_url.to_string(),
-                };
-                Ok(state.prepare_engine_bundle_from_data(&mut guard)?)
+                if let Err(err) = state.prepare_engine_bundle_from_data(&mut guard) {
+                    backup.restore(&mut guard);
+                    guard.uplink = UplinkState::Degraded {
+                        reason: err.clone(),
+                    };
+                    Err(err)
+                } else {
+                    guard.last_refusal = None;
+                    guard.uplink = UplinkState::Connected {
+                        server_url: server_url.to_string(),
+                    };
+                    Ok(())
+                }
             }
             Err(rejected) => {
                 guard.last_refusal = Some(CheckinRefusal {
@@ -113,9 +122,9 @@ pub fn apply_checkin_reply(
         }
     };
     match outcome {
-        Ok(bundle) => {
+        Ok(()) => {
             crate::engine_snapshot::sync_engine_trust_keys(state)?;
-            state.push_bundle_to_engine_slot(bundle)
+            state.push_bundle_to_engine_slot()
         }
         Err(reason) => Err(reason),
     }
@@ -306,8 +315,17 @@ fn apply_validated_checkin_response(
             ));
         }
     }
-    if resp.grants.len()
-        > crate::grant_ops::MAX_ACTIVE_GRANTS.saturating_sub(data.local_grant_owners.len())
+    let retained_local_grants = data
+        .grants
+        .iter()
+        .filter(|grant| {
+            data.local_grant_owners.contains_key(&grant.grant_id)
+                || grant
+                    .grant_id
+                    .starts_with(grdr_model::Grant::LOCAL_APPROVAL_PREFIX)
+        })
+        .count();
+    if resp.grants.len() > crate::grant_ops::MAX_ACTIVE_GRANTS.saturating_sub(retained_local_grants)
     {
         return Err(CheckinRejected::local(
             "check-in exceeds the active grant limit",
@@ -351,10 +369,19 @@ fn apply_validated_checkin_response(
         data.trusted_keys = adopted;
     }
     if !resp.packs.is_empty() {
-        data.packs = resp.packs;
+        let previous_packs = std::mem::replace(&mut data.packs, resp.packs);
+        crate::approval_mutations::invalidate_approvals_for_rule_changes(
+            data,
+            &previous_packs,
+            now,
+        );
     }
-    data.grants
-        .retain(|grant| data.local_grant_owners.contains_key(&grant.grant_id));
+    data.grants.retain(|grant| {
+        data.local_grant_owners.contains_key(&grant.grant_id)
+            || grant
+                .grant_id
+                .starts_with(grdr_model::Grant::LOCAL_APPROVAL_PREFIX)
+    });
     data.grants.extend(resp.grants);
     if data.kill_switch != resp.kill_switch {
         crate::approval_ops::invalidate_kill_switch_approvals(data);

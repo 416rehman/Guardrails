@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use grdr_crypto::SigningKeypair;
 use grdr_model::{
     ActionClass, ControlPoint, DecisionReceipt, KillSwitchState, Mode, SigningKeypairExt, Verdict,
+    sanitize_log_fragment,
 };
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_store_local::checkpoint::{
@@ -42,8 +43,15 @@ pub(crate) fn persist_snapshot(guard: &mut DaemonData) -> Result<(), String> {
             .grants
             .iter()
             .filter(|grant| !guard.local_grant_owners.contains_key(&grant.grant_id))
+            .filter(|grant| {
+                !grant
+                    .grant_id
+                    .starts_with(grdr_model::Grant::LOCAL_APPROVAL_PREFIX)
+            })
             .cloned()
             .collect(),
+        approvals: guard.approvals.clone(),
+        approval_streaks: guard.approval_streaks.clone(),
         revoked_grant_ids: guard.revoked_grant_ids.iter().cloned().collect(),
         trusted_keys: guard
             .trusted_keys
@@ -236,9 +244,9 @@ pub(crate) fn build_signed_receipt(
     let mut receipt = DecisionReceipt {
         receipt_id: receipt_id.to_string(),
         attempt_id: attempt_id.to_string(),
-        session_id: req.session_id.clone(),
+        session_id: sanitize_log_fragment(&scrub_p8_text(&req.session_id), 256),
         device_id: device_id.to_string(),
-        agent_name: req.agent.clone(),
+        agent_name: sanitize_log_fragment(&scrub_p8_text(&req.agent), 128),
         action_class,
         control_point: WireControlPoint::from_wire_i32(req.control_point)
             .and_then(WireControlPoint::to_model)
@@ -269,6 +277,7 @@ pub(crate) fn now_wall_checked() -> Result<Timestamp, String> {
         .map_err(|e| format!("system wall clock unavailable: {e}"))
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn record_decision_audit(
     guard: &mut DaemonData,
     attempt_id: &str,
@@ -277,9 +286,23 @@ pub(crate) fn record_decision_audit(
     now: Timestamp,
     principal: CallerPrincipal,
 ) -> Result<DecideVerdictFrame, String> {
+    let receipt_id = format!("rcp-{}", uuid::Uuid::now_v7().simple());
+    record_decision_audit_with_id(guard, attempt_id, receipt_id, req, out, now, principal)
+}
+
+pub(crate) fn record_decision_audit_with_id(
+    guard: &mut DaemonData,
+    attempt_id: &str,
+    receipt_id: String,
+    req: &DecideRequestFrame,
+    out: EngineOutcome,
+    now: Timestamp,
+    principal: CallerPrincipal,
+) -> Result<DecideVerdictFrame, String> {
     if out.authored_records.len() > MAX_ENGINE_AUTHORED_RECORDS {
         return Err("GRDR-DAEM-0002: engine authored record count exceeded cap".to_string());
     }
+    let mut auxiliary_records = Vec::new();
     let mut mapped_records = Vec::with_capacity(out.authored_records.len());
     for rec in &out.authored_records {
         if rec.record_type == "unsigned_receipt" {
@@ -294,14 +317,7 @@ pub(crate) fn record_decision_audit(
             rec.record_type.as_str(),
             "engine_snapshot" | "compiled_down" | "detection_finding"
         ) {
-            crate::engine_snapshot::persist_auxiliary_authored_record(
-                &guard.data_dir,
-                &guard.state_dir,
-                &guard.signing_key,
-                &guard.device_id,
-                guard.epoch,
-                rec,
-            )?;
+            auxiliary_records.push(rec);
         }
         let lane = match rec.lane.as_str() {
             "decision" => SpoolLane::Decision,
@@ -324,7 +340,6 @@ pub(crate) fn record_decision_audit(
         mapped_records.push((lane, payload));
     }
 
-    let receipt_id = format!("rcp-{}", uuid::Uuid::now_v7().simple());
     let redacted_reason = scrub_p8_text(&out.reason);
     let signed = build_signed_receipt(
         &guard.signing_key,
@@ -338,6 +353,20 @@ pub(crate) fn record_decision_audit(
         out.consumed_grant_ids.first().cloned(),
         now,
     )?;
+    guard
+        .local_store
+        .append_receipt_wal(&signed)
+        .map_err(|e| format!("append receipt WAL: {e}"))?;
+    for rec in auxiliary_records {
+        crate::engine_snapshot::persist_auxiliary_authored_record(
+            &guard.data_dir,
+            &guard.state_dir,
+            &guard.signing_key,
+            &guard.device_id,
+            guard.epoch,
+            rec,
+        )?;
+    }
     let receipt_bytes = encode_receipt_json(&signed).map_err(|e| e.to_string())?;
     let must_fsync = out.verdict != WireVerdict::Allow;
     let sp_out = guard
@@ -374,20 +403,10 @@ pub(crate) fn record_decision_audit(
 
     persist_checkpoint(guard, now, recorder_seq)?;
     guard.receipts_total = guard.receipts_total.saturating_add(1);
-    guard.recent_receipts.push(signed.clone());
-    let target = grdr_wire::messages::decision_target(
-        signed.action_class,
-        &req.target,
-        &req.command_line,
-        &req.summary,
-    );
+    guard.recent_receipts.push(signed);
     guard.receipt_owners.push(crate::types::ReceiptOwner {
         receipt_id: receipt_id.clone(),
         principal,
-        approval_target: (out.verdict == WireVerdict::Ask
-            && !target.trim().is_empty()
-            && target.len() <= crate::approval_ops::MAX_APPROVAL_BYTES)
-            .then(|| target.to_owned()),
     });
     if guard.recent_receipts.len() > MAX_RECENT_RECEIPTS {
         let _ = guard.recent_receipts.remove(0);
@@ -395,12 +414,12 @@ pub(crate) fn record_decision_audit(
     if guard.receipt_owners.len() > MAX_RECENT_RECEIPTS {
         let _ = guard.receipt_owners.remove(0);
     }
-    guard
-        .local_store
-        .append_receipt_wal(&signed)
-        .map_err(|e| format!("append receipt WAL: {e}"))?;
 
     Ok(DecideVerdictFrame {
+        retry_token: None,
+        approval_request_id: None,
+        required_grade: None,
+        binding_code: None,
         request_id: req.request_id.clone(),
         verdict: out.verdict as i32,
         receipt_id,
@@ -515,6 +534,9 @@ mod tests {
             &dangerous_exec,
             None,
             Ok(EngineResultFrame {
+                retry_token: None,
+                required_grade: None,
+                approval_context: None,
                 request_id: "req-forged".to_string(),
                 attempt_id: "att-forged".to_string(),
                 verdict: WireVerdict::Allow as i32,
@@ -541,6 +563,9 @@ mod tests {
             &dangerous_exec,
             None,
             Ok(EngineResultFrame {
+                retry_token: None,
+                required_grade: None,
+                approval_context: None,
                 request_id: "req-mismatched".to_string(),
                 attempt_id: "att-mismatched".to_string(),
                 verdict: WireVerdict::Allow as i32,
@@ -604,6 +629,9 @@ mod tests {
             .is_none()
         );
         let result = EngineResultFrame {
+            retry_token: None,
+            required_grade: None,
+            approval_context: None,
             request_id: "req-ok".to_string(),
             attempt_id: "att-ok".to_string(),
             verdict: WireVerdict::Allow as i32,
@@ -762,6 +790,9 @@ mod tests {
                 &read_req,
                 None,
                 Ok(EngineResultFrame {
+                    retry_token: None,
+                    required_grade: None,
+                    approval_context: None,
                     request_id: "req-consume-once".to_string(),
                     attempt_id: "att-consume-once".to_string(),
                     verdict: WireVerdict::Allow as i32,

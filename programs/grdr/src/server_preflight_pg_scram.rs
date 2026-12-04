@@ -6,6 +6,7 @@ use std::io::{Read, Write};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use grdr_crypto::{constant_time_eq, fill_random, hmac_sha256, pbkdf2_hmac_sha256, sha256_digest};
+use grdr_rel_postgres::wire_codec::{decode_data_row, encode_query_message};
 use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
@@ -32,14 +33,14 @@ pub(super) enum PgStartupAuthState {
     Ready,
 }
 
-pub(crate) fn query_pg_epoch_over_io_with_binding<IO: Read + Write>(
+pub(super) fn authenticate_pg<IO: Read + Write>(
     io: &mut IO,
     user: &str,
     database: &str,
     password: Option<&str>,
     peer_cert_binding: Option<&[u8]>,
     thresholds: &PreflightThresholds,
-) -> Result<i64, String> {
+) -> Result<(), String> {
     send_startup_packet(io, user, database)?;
     let max_frames = thresholds.max_pg_frames;
     let max_frame_bytes = thresholds.max_pg_wire_frame_bytes;
@@ -67,30 +68,65 @@ pub(crate) fn query_pg_epoch_over_io_with_binding<IO: Read + Write>(
     if !matches!(auth_state, PgStartupAuthState::Ready) {
         return Err("PostgreSQL startup did not complete authentication cleanly.".into());
     }
+    Ok(())
+}
 
-    send_tagged_packet(
-        io,
-        b'Q',
-        &[b"SELECT FLOOR(EXTRACT(EPOCH FROM NOW()))::bigint\0"],
-    )?;
-    let mut epoch_val: Option<i64> = None;
-    let mut query_ready = false;
-    for _ in 0..max_frames {
-        let (tag, payload) = read_pg_backend_msg(io, max_frame_bytes)?;
+pub(super) fn query_pg_rows<IO: Read + Write>(
+    io: &mut IO,
+    sql: &str,
+    thresholds: &PreflightThresholds,
+) -> Result<Vec<Vec<Option<String>>>, String> {
+    let packet = encode_query_message(sql).map_err(|err| err.message)?;
+    io.write_all(&packet)
+        .and_then(|()| io.flush())
+        .map_err(|err| format!("Could not send PostgreSQL preflight query: {err}"))?;
+    let mut rows = Vec::new();
+    let mut control_frames = 0usize;
+    let max_total = thresholds
+        .max_pg_frames
+        .saturating_add(thresholds.max_pg_query_rows);
+    for _ in 0..max_total {
+        let (tag, payload) = read_pg_backend_msg(io, thresholds.max_pg_wire_frame_bytes)?;
         match tag {
-            b'D' => epoch_val = parse_first_datarow_i64(&payload),
-            b'Z' => {
-                query_ready = true;
-                break;
+            b'D' => {
+                if rows.len() >= thresholds.max_pg_query_rows {
+                    return Err(format!(
+                        "PostgreSQL preflight query exceeded {} rows.",
+                        thresholds.max_pg_query_rows
+                    ));
+                }
+                rows.push(decode_data_row(&payload).map_err(|err| err.message)?);
             }
-            b'E' => return Err("PostgreSQL rejected clock skew NOW() query over TLS.".into()),
-            _ => {}
+            b'Z' if payload == b"I" => return Ok(rows),
+            b'Z' => return Err("PostgreSQL preflight query left a transaction open.".into()),
+            b'E' => return Err("PostgreSQL rejected the preflight query.".into()),
+            _ => {
+                control_frames = control_frames.saturating_add(1);
+                if control_frames > thresholds.max_pg_frames {
+                    return Err(
+                        "PostgreSQL preflight query exceeded the control frame limit.".into(),
+                    );
+                }
+            }
         }
     }
-    if !query_ready {
-        return Err("PostgreSQL NOW() query did not reach ReadyForQuery.".into());
-    }
-    epoch_val.ok_or_else(|| "PostgreSQL NOW() query returned no DataRow over TLS.".to_string())
+    Err("PostgreSQL preflight query did not reach ReadyForQuery.".into())
+}
+
+pub(super) fn query_pg_epoch<IO: Read + Write>(
+    io: &mut IO,
+    thresholds: &PreflightThresholds,
+) -> Result<i64, String> {
+    query_pg_rows(
+        io,
+        "SELECT FLOOR(EXTRACT(EPOCH FROM NOW()))::bigint",
+        thresholds,
+    )?
+    .first()
+    .and_then(|row| row.first())
+    .and_then(|value| value.as_deref())
+    .and_then(|value| value.trim().parse().ok())
+    .ok_or_else(|| "PostgreSQL NOW() query returned no valid epoch over TLS.".into())
 }
 
 fn select_scram_mechanism(
@@ -326,17 +362,6 @@ fn read_be_i32(buf: &[u8], offset: usize) -> Result<i32, String> {
     Ok(i32::from_be_bytes(arr))
 }
 
-fn parse_first_datarow_i64(payload: &[u8]) -> Option<i64> {
-    let cols = i16::from_be_bytes([*payload.first()?, *payload.get(1)?]);
-    if cols < 1 {
-        return None;
-    }
-    let col_len = read_be_i32(payload, 2).ok()?;
-    let col_usize = usize::try_from(col_len).ok()?;
-    let cell = payload.get(6..6usize.saturating_add(col_usize))?;
-    std::str::from_utf8(cell).ok()?.trim().parse::<i64>().ok()
-}
-
 fn normalize_scram_password(password: &str) -> Result<Zeroizing<String>, String> {
     if password.is_empty() {
         return Err("SCRAM password cannot be empty.".into());
@@ -434,14 +459,15 @@ pub(crate) fn query_pg_epoch_over_io<IO: std::io::Read + std::io::Write>(
     password: Option<&str>,
     thresholds: &PreflightThresholds,
 ) -> Result<i64, String> {
-    query_pg_epoch_over_io_with_binding(io, user, database, password, None, thresholds)
+    authenticate_pg(io, user, database, password, None, thresholds)?;
+    query_pg_epoch(io, thresholds)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         B64_STD, build_scram_final, normalize_scram_password, query_pg_epoch_over_io,
-        verify_scram_server_final,
+        query_pg_rows, verify_scram_server_final,
     };
     use crate::server_preflight::probe_types::load_preflight_thresholds;
     use base64::Engine as _;
@@ -598,5 +624,43 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn query_pg_rows_supports_many_rows_and_bounds_control_frames() {
+        let thresholds = load_preflight_thresholds().unwrap();
+        let make_row = || {
+            let body = vec![0u8, 1, 0, 0, 0, 1, b'1'];
+            pg_frame(b'D', &body)
+        };
+
+        let mut many_rows_frames = Vec::new();
+        for _ in 0..80 {
+            many_rows_frames.push(make_row());
+        }
+        many_rows_frames.push(pg_frame(b'C', b"SELECT 80\0"));
+        many_rows_frames.push(pg_frame(b'Z', b"I"));
+        let mut ok_io = ScriptedPgIo::new(many_rows_frames);
+        let rows = query_pg_rows(&mut ok_io, "SELECT 1", &thresholds).unwrap();
+        assert_eq!(rows.len(), 80);
+
+        let mut too_many_ctrl = Vec::new();
+        for _ in 0..=thresholds.max_pg_frames {
+            too_many_ctrl.push(pg_frame(b'N', b"Snotice\0\0"));
+        }
+        too_many_ctrl.push(pg_frame(b'Z', b"I"));
+        let mut bad_ctrl_io = ScriptedPgIo::new(too_many_ctrl);
+        assert!(query_pg_rows(&mut bad_ctrl_io, "SELECT 1", &thresholds).is_err());
+
+        let mut capped = thresholds.clone();
+        capped.max_pg_query_rows = 3;
+        let mut too_many_rows = ScriptedPgIo::new(vec![
+            make_row(),
+            make_row(),
+            make_row(),
+            make_row(),
+            pg_frame(b'Z', b"I"),
+        ]);
+        assert!(query_pg_rows(&mut too_many_rows, "SELECT 1", &capped).is_err());
     }
 }

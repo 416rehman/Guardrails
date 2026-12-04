@@ -208,7 +208,7 @@ fn native_shell_validates_snooze_routes_quit_and_menu_labels() {
         shell
             .launch_action(
                 &TrayAction::OpenApprovalPrompt {
-                    receipt_id: "--inject-flag".to_owned(),
+                    request_id: "--inject-flag".to_owned(),
                 },
                 RenderTier::Full
             )

@@ -8,11 +8,12 @@ use grdr_model::SigningKeypairExt as _;
 use jiff::Timestamp;
 
 use crate::{
-    AirgapArtifact, AirgapBundleEntry, AirgapBundleManifest, BundleApprovalState,
-    FreshnessStatement, PackKind, RolloutHaltEntry, RootKeyRole, RootMetadata, SignedMetadata,
-    SignerClass, SlotState, SnapshotMetadata, SnapshotTargetRef, TargetArtifact, TargetDescriptor,
-    TargetsMetadata, TimestampMetadata, TufRole, TufRootKind, UpdateError, UpdateFreshness,
-    UpdateSlot, UpdateTrust, canonical_sha256, sign_dsse_envelope, sign_metadata,
+    AirgapArtifact, AirgapBundleEntry, AirgapBundleManifest, AirgapBundlePayload,
+    AirgapStateJournal, AirgapTufChain, BundleApprovalState, FreshnessStatement, PackKind,
+    RolloutHaltEntry, RootKeyRole, RootMetadata, SignedMetadata, SignerClass, SlotState,
+    SnapshotMetadata, SnapshotTargetRef, TargetArtifact, TargetDescriptor, TargetsMetadata,
+    TimestampMetadata, TufRole, TufRootKind, UpdateError, UpdateFreshness, UpdateSlot, UpdateTrust,
+    airgap_manifest_payload_type, canonical_sha256, sign_dsse_envelope, sign_metadata,
     verify_airgap_bundle,
 };
 
@@ -96,6 +97,24 @@ fn build_project_chain_with_keys(
     version: u64,
     binary_bytes: &[u8],
 ) -> ProjectChain {
+    build_project_chain_with_expiries(
+        release_signer,
+        rebuilder,
+        expires,
+        expires,
+        version,
+        binary_bytes,
+    )
+}
+
+fn build_project_chain_with_expiries(
+    release_signer: &SigningKeypair,
+    rebuilder: &SigningKeypair,
+    online_expires: Timestamp,
+    targets_expires: Timestamp,
+    version: u64,
+    binary_bytes: &[u8],
+) -> ProjectChain {
     let mut bin_targets = BTreeMap::new();
     bin_targets.insert(
         "binaries/linux/x86_64/grdr-daemon/1.0.0".into(),
@@ -113,7 +132,7 @@ fn build_project_chain_with_keys(
         TargetsMetadata {
             role: TufRole::Binaries,
             version,
-            expires,
+            expires: targets_expires,
             targets: bin_targets,
         },
         &[release_signer, rebuilder],
@@ -137,7 +156,7 @@ fn build_project_chain_with_keys(
         TargetsMetadata {
             role: TufRole::Targets,
             version,
-            expires,
+            expires: targets_expires,
             targets: content_targets,
         },
         &[release_signer],
@@ -167,7 +186,7 @@ fn build_project_chain_with_keys(
     let snapshot = sign_metadata(
         SnapshotMetadata {
             version,
-            expires,
+            expires: online_expires,
             meta: snap_meta,
         },
         &[release_signer],
@@ -178,7 +197,7 @@ fn build_project_chain_with_keys(
     let timestamp = sign_metadata(
         TimestampMetadata {
             version,
-            expires,
+            expires: online_expires,
             snapshot: SnapshotTargetRef {
                 version,
                 sha256: canonical_sha256(&snap_bytes),
@@ -190,6 +209,73 @@ fn build_project_chain_with_keys(
     .expect("sign timestamp");
 
     (timestamp, snapshot, targets, binaries)
+}
+
+type AirgapTufTriple = (
+    SignedMetadata<TimestampMetadata>,
+    SignedMetadata<SnapshotMetadata>,
+    SignedMetadata<TargetsMetadata>,
+);
+
+fn build_airgap_tuf_triple(
+    signer: &SigningKeypair,
+    expires: Timestamp,
+    version: u64,
+    manifest_bytes: &[u8],
+) -> AirgapTufTriple {
+    let targets = sign_metadata(
+        TargetsMetadata {
+            role: TufRole::Targets,
+            version,
+            expires,
+            targets: BTreeMap::from([(
+                "meta/airgap-manifest.json".into(),
+                TargetDescriptor {
+                    role: TufRole::Targets,
+                    pack_kind: PackKind::SchemaPolicy,
+                    signer_class: SignerClass::ProjectContent,
+                    version: "1.0.0".into(),
+                    generation: version,
+                    sha256: canonical_sha256(manifest_bytes),
+                    length: u64::try_from(manifest_bytes.len()).expect("len"),
+                },
+            )]),
+        },
+        &[signer],
+    )
+    .expect("sign airgap targets");
+    let tgt_raw = serde_json::to_vec(&targets.signed).expect("tgt json");
+    let snapshot = sign_metadata(
+        SnapshotMetadata {
+            version,
+            expires,
+            meta: BTreeMap::from([(
+                TufRole::Targets,
+                SnapshotTargetRef {
+                    version,
+                    sha256: canonical_sha256(&tgt_raw),
+                    length: u64::try_from(tgt_raw.len()).expect("len"),
+                },
+            )]),
+        },
+        &[signer],
+    )
+    .expect("sign airgap snap");
+    let snap_raw = serde_json::to_vec(&snapshot.signed).expect("snap json");
+    let timestamp = sign_metadata(
+        TimestampMetadata {
+            version,
+            expires,
+            snapshot: SnapshotTargetRef {
+                version,
+                sha256: canonical_sha256(&snap_raw),
+                length: u64::try_from(snap_raw.len()).expect("len"),
+            },
+        },
+        &[signer],
+    )
+    .expect("sign airgap ts");
+    (timestamp, snapshot, targets)
 }
 
 fn build_deployment_root(expires: Timestamp) -> (SigningKeypair, SignedMetadata<RootMetadata>) {
@@ -265,7 +351,7 @@ fn dual_root_separates_binaries_from_deployment_policy() {
     assert!(res.enforcement_active);
 
     let partial_dsse = sign_dsse_envelope(
-        "application/vnd.grdr.pack-manifest+json",
+        "application/vnd.grdr.binary-manifest+json",
         binary_payload,
         &[&release_signer],
     )
@@ -287,7 +373,7 @@ fn dual_root_separates_binaries_from_deployment_policy() {
     ));
 
     let dsse = sign_dsse_envelope(
-        "application/vnd.grdr.pack-manifest+json",
+        "application/vnd.grdr.binary-manifest+json",
         binary_payload,
         &[&release_signer, &rebuilder],
     )
@@ -393,6 +479,7 @@ fn dual_root_separates_binaries_from_deployment_policy() {
 fn rejects_rollback_freeze_and_mix_and_match_and_continues_enforcement_when_stale() {
     let now = ts(1_760_000_000);
     let expires = ts(now.as_second().saturating_add(3600));
+    let long_target_expires = ts(now.as_second().saturating_add(86_400 * 90));
     let release_signer = SigningKeypair::generate().expect("release");
     let rebuilder = SigningKeypair::generate().expect("rebuilder");
     let proj_root = build_project_root(
@@ -402,13 +489,54 @@ fn rejects_rollback_freeze_and_mix_and_match_and_continues_enforcement_when_stal
         ts(now.as_second().saturating_add(86_400 * 365)),
     );
     let (proj_ts_v2, proj_snap_v2, proj_targets_v2, proj_bins_v2) =
-        build_project_chain_with_keys(&release_signer, &rebuilder, expires, 2, b"bin-v2");
+        build_project_chain_with_expiries(
+            &release_signer,
+            &rebuilder,
+            expires,
+            long_target_expires,
+            2,
+            b"bin-v2",
+        );
     let (fleet, dep_root) = build_deployment_root(ts(now.as_second().saturating_add(86_400 * 30)));
 
-    let mut trust = UpdateTrust::new(proj_root, now)
+    let mut trust = UpdateTrust::new(proj_root.clone(), now)
         .expect("trust")
-        .with_deployment_root(dep_root, now)
+        .with_deployment_root(dep_root.clone(), now)
         .expect("dep");
+
+    let snap_bytes = serde_json::to_vec(&proj_snap_v2.signed).expect("snap json");
+    let stmt_pre_id = sign_metadata(
+        FreshnessStatement {
+            deployment_id: "dep-airgap-1".into(),
+            project_root_version: 1,
+            project_snapshot_version: 2,
+            project_snapshot_sha256: canonical_sha256(&snap_bytes),
+            imported_at: now,
+            issued_at: ts(now.as_second().saturating_add(7200)),
+            expires: ts(now.as_second().saturating_add(86_400)),
+        },
+        &[&fleet],
+    )
+    .expect("sign freshness");
+    assert!(
+        trust
+            .verify_project_chain(
+                &proj_ts_v2,
+                &proj_snap_v2,
+                &proj_targets_v2,
+                Some(&proj_bins_v2),
+                Some(&stmt_pre_id),
+                ts(now.as_second().saturating_add(7200)),
+            )
+            .is_err(),
+        "FreshnessStatement must fail closed without a pinned deployment_id"
+    );
+    assert!(
+        trust.clone().with_deployment_id("dep 1").is_err(),
+        "deployment_id with internal whitespace must be rejected"
+    );
+
+    trust = trust.with_deployment_id("dep-airgap-1").expect("dep id");
 
     trust
         .verify_project_chain(
@@ -502,6 +630,55 @@ fn rejects_rollback_freeze_and_mix_and_match_and_continues_enforcement_when_stal
         .expect("freshness vouched");
     assert_eq!(vouched.freshness, UpdateFreshness::Current);
     assert!(vouched.enforcement_active);
+
+    // Mismatched deployment_id in FreshnessStatement must be refused.
+    let wrong_dep_stmt = sign_metadata(
+        FreshnessStatement {
+            deployment_id: "dep-other-site".into(),
+            project_root_version: 1,
+            project_snapshot_version: 2,
+            project_snapshot_sha256: canonical_sha256(&snap_bytes),
+            imported_at: now,
+            issued_at: after_expiry,
+            expires: ts(after_expiry.as_second().saturating_add(86_400)),
+        },
+        &[&fleet],
+    )
+    .expect("wrong dep freshness");
+    assert!(
+        trust
+            .verify_project_chain(
+                &proj_ts_v2,
+                &proj_snap_v2,
+                &proj_targets_v2,
+                Some(&proj_bins_v2),
+                Some(&wrong_dep_stmt),
+                after_expiry,
+            )
+            .is_err()
+    );
+
+    // Expired Targets/Binaries cannot be extended by a FreshnessStatement.
+    let (_, _, expired_targets, _) = build_project_chain_with_expiries(
+        &release_signer,
+        &rebuilder,
+        expires,
+        expires,
+        2,
+        b"bin-v2",
+    );
+    let expired_targets_eval = trust
+        .evaluate_freshness(
+            &proj_ts_v2.signed,
+            &proj_snap_v2.signed,
+            &expired_targets.signed,
+            Some(&proj_bins_v2.signed),
+            Some(&stmt),
+            after_expiry,
+        )
+        .expect("eval expired targets");
+    assert!(!expired_targets_eval.install_permitted);
+    assert_eq!(expired_targets_eval.freshness, UpdateFreshness::Expired);
 
     let past_project_root_expiry = ts(now.as_second().saturating_add(86_400 * 400));
     let root_eval = trust
@@ -605,36 +782,71 @@ fn root_rotation_requires_old_and_new_threshold_and_ab_slots_verify() {
         halted_releases: Vec::new(),
     };
     let manifest_bytes = serde_json::to_vec(&manifest).expect("manifest json");
-    let envelope = sign_dsse_envelope(
-        "application/vnd.grdr.airgap-manifest+json",
+    let airgap_payload_type = airgap_manifest_payload_type().expect("dist payload type");
+    let (ag_ts, ag_snap, ag_tgt) = build_airgap_tuf_triple(
+        &next_release,
+        ts(now.as_second().saturating_add(86_400)),
+        1,
         &manifest_bytes,
-        &[&next_release],
+    );
+    let chain = AirgapTufChain {
+        timestamp: &ag_ts,
+        snapshot: &ag_snap,
+        targets: &ag_tgt,
+        binaries: None,
+        freshness: None,
+    };
+    let mut journal = AirgapStateJournal::default();
+    let content_only_env =
+        sign_dsse_envelope(&airgap_payload_type, &manifest_bytes, &[&next_release])
+            .expect("content-only dsse");
+    let envelope = sign_dsse_envelope(
+        &airgap_payload_type,
+        &manifest_bytes,
+        &[&next_release, &next_rebuilder],
     )
-    .expect("airgap dsse");
+    .expect("airgap 2-of-2 binaries dsse");
     let artifacts = vec![AirgapArtifact {
         path: "packs/essentials.grdrpack".into(),
         bytes: pack_bytes.to_vec(),
     }];
-
-    assert!(matches!(
-        verify_airgap_bundle(
-            &trust,
-            &envelope,
-            &artifacts,
-            &BundleApprovalState::AwaitingTermsAcceptance,
-            &[],
-            now
-        ),
-        Err(UpdateError::TermsNotAccepted)
-    ));
-
     let accepted = BundleApprovalState::TermsAccepted {
         operator_id: "opa_admin".into(),
         accepted_at: now,
     };
-    let ok = verify_airgap_bundle(&trust, &envelope, &artifacts, &accepted, &[], now)
-        .expect("airgap verified");
-    assert_eq!(ok.verified_entries, 1);
+
+    // Bundle signed only by TufRole::Content (1-of-1) must be refused under 2-of-2 Binaries.
+    assert!(matches!(
+        verify_airgap_bundle(
+            &mut trust,
+            &chain,
+            &AirgapBundlePayload {
+                envelope: &content_only_env,
+                artifacts: &artifacts,
+            },
+            &accepted,
+            &[],
+            &mut journal,
+            now
+        ),
+        Err(UpdateError::InvalidSignature(_))
+    ));
+
+    assert!(matches!(
+        verify_airgap_bundle(
+            &mut trust,
+            &chain,
+            &AirgapBundlePayload {
+                envelope: &envelope,
+                artifacts: &artifacts,
+            },
+            &BundleApprovalState::AwaitingTermsAcceptance,
+            &[],
+            &mut journal,
+            now
+        ),
+        Err(UpdateError::TermsNotAccepted)
+    ));
 
     let halt = vec![RolloutHaltEntry {
         pack_id: "pack-essentials".into(),
@@ -642,8 +854,77 @@ fn root_rotation_requires_old_and_new_threshold_and_ab_slots_verify() {
         reason: "regression in ring 1".into(),
     }];
     assert!(matches!(
-        verify_airgap_bundle(&trust, &envelope, &artifacts, &accepted, &halt, now),
+        verify_airgap_bundle(
+            &mut trust,
+            &chain,
+            &AirgapBundlePayload {
+                envelope: &envelope,
+                artifacts: &artifacts,
+            },
+            &accepted,
+            &halt,
+            &mut journal,
+            now
+        ),
         Err(UpdateError::HaltedRelease(_))
+    ));
+
+    let ok = verify_airgap_bundle(
+        &mut trust,
+        &chain,
+        &AirgapBundlePayload {
+            envelope: &envelope,
+            artifacts: &artifacts,
+        },
+        &accepted,
+        &[],
+        &mut journal,
+        now,
+    )
+    .expect("airgap verified");
+    assert_eq!(ok.verified_entries, 1);
+    assert_eq!(journal.role_versions.get(&TufRole::Targets), Some(&1));
+
+    // Older bundle epoch must fail against the persisted journal watermark.
+    let old_manifest = AirgapBundleManifest {
+        bundle_id: "bndl-1".into(),
+        bundle_version: "2026.10.0".into(),
+        created_at: ts(now.as_second().saturating_sub(100)),
+        ..manifest
+    };
+    let old_bytes = serde_json::to_vec(&old_manifest).expect("old json");
+    let (old_ts, old_snap, old_tgt) = build_airgap_tuf_triple(
+        &next_release,
+        ts(now.as_second().saturating_add(86_400)),
+        2,
+        &old_bytes,
+    );
+    let old_env = sign_dsse_envelope(
+        &airgap_payload_type,
+        &old_bytes,
+        &[&next_release, &next_rebuilder],
+    )
+    .expect("old env");
+    assert!(matches!(
+        verify_airgap_bundle(
+            &mut trust,
+            &AirgapTufChain {
+                timestamp: &old_ts,
+                snapshot: &old_snap,
+                targets: &old_tgt,
+                binaries: None,
+                freshness: None,
+            },
+            &AirgapBundlePayload {
+                envelope: &old_env,
+                artifacts: &artifacts,
+            },
+            &accepted,
+            &[],
+            &mut journal,
+            now,
+        ),
+        Err(UpdateError::RollbackDetected { .. })
     ));
 }
 
@@ -737,7 +1018,7 @@ fn rejects_role_confusion_dsse_mismatch_snapshot_len_airgap_traversal_and_stagin
 
     // Reject unrelated DSSE envelope signed by the same valid threshold signers.
     let unrelated_dsse = sign_dsse_envelope(
-        "application/vnd.grdr.pack-manifest+json",
+        "application/vnd.grdr.binary-manifest+json",
         b"completely-different-artifact",
         &[&release_signer, &rebuilder],
     )
@@ -887,9 +1168,12 @@ fn rejects_role_confusion_dsse_mismatch_snapshot_len_airgap_traversal_and_stagin
         }],
         halted_releases: Vec::new(),
     };
+    let smuggled_bytes = serde_json::to_vec(&smuggled_bin_manifest).expect("json");
+    let (smug_ts, smug_snap, smug_tgt) =
+        build_airgap_tuf_triple(&release_signer, expires, 1, &smuggled_bytes);
     let single_content_env = sign_dsse_envelope(
         "application/vnd.grdr.airgap-manifest+json",
-        &serde_json::to_vec(&smuggled_bin_manifest).expect("json"),
+        &smuggled_bytes,
         &[&release_signer],
     )
     .expect("single content env");
@@ -897,16 +1181,27 @@ fn rejects_role_confusion_dsse_mismatch_snapshot_len_airgap_traversal_and_stagin
         operator_id: "op_1".into(),
         accepted_at: now,
     };
+    let mut smug_journal = AirgapStateJournal::default();
     assert!(
         verify_airgap_bundle(
-            &trust,
-            &single_content_env,
-            &[AirgapArtifact {
-                path: "binaries/linux-amd64/grdr".into(),
-                bytes: bin_bytes.to_vec(),
-            }],
+            &mut trust,
+            &AirgapTufChain {
+                timestamp: &smug_ts,
+                snapshot: &smug_snap,
+                targets: &smug_tgt,
+                binaries: None,
+                freshness: None,
+            },
+            &AirgapBundlePayload {
+                envelope: &single_content_env,
+                artifacts: &[AirgapArtifact {
+                    path: "binaries/linux-amd64/grdr".into(),
+                    bytes: bin_bytes.to_vec(),
+                }],
+            },
             &accepted,
             &[],
+            &mut smug_journal,
             now,
         )
         .is_err()
@@ -969,6 +1264,45 @@ fn rejects_role_confusion_dsse_mismatch_snapshot_len_airgap_traversal_and_stagin
         &[&release_signer],
     )
     .expect("del snap");
+    let policy_dsse = sign_dsse_envelope(
+        "application/vnd.grdr.pack-manifest+json",
+        b"{}",
+        &[&release_signer],
+    )
+    .expect("policy dsse");
+    assert!(matches!(
+        del_trust.verify_target_artifact(
+            TufRootKind::Project,
+            &del_snap_v2,
+            &del_v2,
+            None,
+            &TargetArtifact {
+                path: "packs/policy/base.json",
+                bytes: b"{}",
+                dsse: None,
+            },
+            now,
+        ),
+        Err(UpdateError::InvalidSignature(_))
+    ));
+    let wrong_type_dsse =
+        sign_dsse_envelope("application/vnd.wrong+json", b"{}", &[&release_signer])
+            .expect("wrong type");
+    assert!(matches!(
+        del_trust.verify_target_artifact(
+            TufRootKind::Project,
+            &del_snap_v2,
+            &del_v2,
+            None,
+            &TargetArtifact {
+                path: "packs/policy/base.json",
+                bytes: b"{}",
+                dsse: Some(&wrong_type_dsse),
+            },
+            now,
+        ),
+        Err(UpdateError::MalformedMetadata(_))
+    ));
     del_trust
         .verify_target_artifact(
             TufRootKind::Project,
@@ -978,7 +1312,7 @@ fn rejects_role_confusion_dsse_mismatch_snapshot_len_airgap_traversal_and_stagin
             &TargetArtifact {
                 path: "packs/policy/base.json",
                 bytes: b"{}",
-                dsse: None,
+                dsse: Some(&policy_dsse),
             },
             now,
         )
@@ -1019,7 +1353,7 @@ fn rejects_role_confusion_dsse_mismatch_snapshot_len_airgap_traversal_and_stagin
             &TargetArtifact {
                 path: "packs/policy/base.json",
                 bytes: b"{}",
-                dsse: None,
+                dsse: Some(&policy_dsse),
             },
             now,
         ),
@@ -1034,7 +1368,7 @@ fn rejects_role_confusion_dsse_mismatch_snapshot_len_airgap_traversal_and_stagin
             &TargetArtifact {
                 path: "packs/policy/base.json",
                 bytes: b"{}",
-                dsse: None,
+                dsse: Some(&policy_dsse),
             },
             ts(expires.as_second().saturating_add(1)),
         ),
@@ -1056,26 +1390,40 @@ fn rejects_role_confusion_dsse_mismatch_snapshot_len_airgap_traversal_and_stagin
         }],
         halted_releases: Vec::new(),
     };
+    let traversal_bytes = serde_json::to_vec(&traversal_manifest).expect("json");
+    let (trav_ts, trav_snap, trav_tgt) =
+        build_airgap_tuf_triple(&release_signer, expires, 2, &traversal_bytes);
     let traversal_env = sign_dsse_envelope(
         "application/vnd.grdr.airgap-manifest+json",
-        &serde_json::to_vec(&traversal_manifest).expect("json"),
-        &[&release_signer],
+        &traversal_bytes,
+        &[&release_signer, &rebuilder],
     )
     .expect("env");
     let accepted = BundleApprovalState::TermsAccepted {
         operator_id: "op_1".into(),
         accepted_at: now,
     };
+    let mut trav_journal = AirgapStateJournal::default();
     assert!(matches!(
         verify_airgap_bundle(
-            &trust,
-            &traversal_env,
-            &[AirgapArtifact {
-                path: "../etc/passwd".into(),
-                bytes: pack_bytes.to_vec(),
-            }],
+            &mut trust,
+            &AirgapTufChain {
+                timestamp: &trav_ts,
+                snapshot: &trav_snap,
+                targets: &trav_tgt,
+                binaries: None,
+                freshness: None,
+            },
+            &AirgapBundlePayload {
+                envelope: &traversal_env,
+                artifacts: &[AirgapArtifact {
+                    path: "../etc/passwd".into(),
+                    bytes: pack_bytes.to_vec(),
+                }],
+            },
             &accepted,
             &[],
+            &mut trav_journal,
             now,
         ),
         Err(UpdateError::MalformedMetadata(_))
@@ -1306,4 +1654,161 @@ fn root_rotation_keeping_the_signing_keys_keeps_the_rollback_watermarks() {
         trust.verify_project_chain(&ts_v3, &snap_v3, &targets_v3, Some(&bins_v3), None, now),
         Err(UpdateError::RollbackDetected { .. })
     ));
+}
+
+#[test]
+fn multi_hop_root_rotation_steps_through_expired_intermediate_and_enforces_final_expiry() {
+    let now = ts(1_760_000_000);
+    let valid_exp = ts(now.as_second().saturating_add(86_400 * 365));
+    let expired_exp = ts(now.as_second().saturating_sub(60));
+    let k1_a = SigningKeypair::generate().expect("k1a");
+    let k1_b = SigningKeypair::generate().expect("k1b");
+    let k2_a = SigningKeypair::generate().expect("k2a");
+    let k2_b = SigningKeypair::generate().expect("k2b");
+    let k3_a = SigningKeypair::generate().expect("k3a");
+    let k3_b = SigningKeypair::generate().expect("k3b");
+
+    let r1 = build_project_root(&k1_a, &k1_b, 1, valid_exp);
+    let mut trust = UpdateTrust::new(r1, now).expect("v1");
+    let (ts9, snap9, tgt9, bin9) =
+        build_project_chain_with_keys(&k1_a, &k1_b, valid_exp, 9, b"bin-v9");
+    trust
+        .verify_project_chain(&ts9, &snap9, &tgt9, Some(&bin9), None, now)
+        .expect("v9 verified");
+
+    let r2_expired = sign_metadata(
+        build_project_root(&k2_a, &k2_b, 2, expired_exp).signed,
+        &[&k1_a, &k1_b, &k2_a, &k2_b],
+    )
+    .expect("r2");
+    let r3_valid = sign_metadata(
+        build_project_root(&k3_a, &k3_b, 3, valid_exp).signed,
+        &[&k2_a, &k2_b, &k3_a, &k3_b],
+    )
+    .expect("r3");
+
+    // Skipping v1 -> v3 must fail.
+    assert!(matches!(
+        trust
+            .clone()
+            .rotate_root(TufRootKind::Project, r3_valid.clone(), now),
+        Err(UpdateError::MalformedMetadata(_))
+    ));
+
+    // Single-step rotate_root rejects an expired next_root even if intermediate in a chain.
+    let mut rejected = trust.clone();
+    assert!(matches!(
+        rejected.rotate_root(TufRootKind::Project, r2_expired.clone(), now),
+        Err(UpdateError::MetadataExpired { .. })
+    ));
+    assert_eq!(rejected.project_root_version(), 1);
+
+    // Transactional rotate_root_chain fails if final root is expired.
+    assert!(matches!(
+        trust.rotate_root_chain(TufRootKind::Project, std::slice::from_ref(&r2_expired), now),
+        Err(UpdateError::MetadataExpired { .. })
+    ));
+    assert_eq!(trust.project_root_version(), 1);
+
+    // Full 1 -> 2 (expired) -> 3 (valid) rotation succeeds and resets counters per TUF 5.3.11.
+    trust
+        .rotate_root_chain(
+            TufRootKind::Project,
+            &[r2_expired.clone(), r3_valid.clone()],
+            now,
+        )
+        .expect("1 -> 2 -> 3 rotation succeeds");
+    assert_eq!(trust.project_root_version(), 3);
+    let (ts1_r3, snap1_r3, tgt1_r3, bin1_r3) =
+        build_project_chain_with_keys(&k3_a, &k3_b, valid_exp, 1, b"bin-v1-r3");
+    trust
+        .verify_project_chain(&ts1_r3, &snap1_r3, &tgt1_r3, Some(&bin1_r3), None, now)
+        .expect("post-rotation version 1 accepted after TUF 5.3.11 reset");
+
+    // Recovering from an expired pinned root via a valid successor chain works too.
+    let r1_expired = sign_metadata(
+        RootMetadata {
+            expires: expired_exp,
+            ..build_project_root(&k1_a, &k1_b, 1, expired_exp).signed
+        },
+        &[&k1_a, &k1_b],
+    )
+    .expect("expired r1");
+    let recovered =
+        UpdateTrust::recover_expired_project_root(r1_expired, &[r2_expired, r3_valid], now)
+            .expect("expired pin recovers through v2->v3");
+    assert_eq!(recovered.project_root_version(), 3);
+}
+
+#[test]
+fn rollout_scope_deployment_rejects_empty_and_whitespace_deployment_ids() {
+    for bad in [
+        "", "   ", " dep-1", "dep-1 ", "dep 1", "dep\t1", "dep\x001", "dep\x1b1", "dep\x7f1",
+    ] {
+        assert!(
+            crate::validate_deployment_id(bad).is_err(),
+            "validate_deployment_id `{bad:?}` must fail closed"
+        );
+        assert!(
+            crate::RolloutCoordinator::new_for_scope(
+                crate::RolloutScope::Deployment {
+                    deployment_id: bad.to_owned(),
+                },
+                "rel-1",
+                1,
+                1,
+                crate::default_canary_rings(),
+                crate::RolloutGatePolicy::default(),
+            )
+            .is_err(),
+            "deployment_id `{bad:?}` must fail closed"
+        );
+    }
+
+    let dep_k = SigningKeypair::generate().expect("dep key");
+    let now = Timestamp::from_second(1_760_000_000).expect("now");
+    let exp = Timestamp::from_second(now.as_second() + 86_400).expect("exp");
+    let dep_root = RootMetadata {
+        root_kind: TufRootKind::Deployment,
+        version: 1,
+        expires: exp,
+        keys: BTreeMap::from([(dep_k.key_id().to_owned(), dep_k.public_info())]),
+        roles: BTreeMap::from([
+            (
+                TufRole::Root,
+                RootKeyRole {
+                    key_ids: vec![dep_k.key_id().to_owned()],
+                    threshold: 1,
+                },
+            ),
+            (
+                TufRole::Fleet,
+                RootKeyRole {
+                    key_ids: vec![dep_k.key_id().to_owned()],
+                    threshold: 1,
+                },
+            ),
+        ]),
+    };
+    let snap = SnapshotMetadata {
+        version: 1,
+        expires: exp,
+        meta: BTreeMap::new(),
+    };
+    for bad in ["", " dep-1", "dep 1", "dep\x001", "dep\x1b1"] {
+        let req = crate::FreshnessVouchRequest {
+            deployment_root: &dep_root,
+            fleet_signers: &[&dep_k],
+            deployment_id: bad,
+            project_root_version: 1,
+            project_snapshot: &snap,
+            imported_at: now,
+            issued_at: now,
+            expires: exp,
+        };
+        assert!(
+            crate::issue_freshness_vouch(&req).is_err(),
+            "issue_freshness_vouch `{bad:?}` must fail closed"
+        );
+    }
 }

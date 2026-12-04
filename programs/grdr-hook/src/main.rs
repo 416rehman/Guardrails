@@ -58,10 +58,7 @@ struct Args {
 type HeldVerdict = (Box<ScannedHookInput>, Box<HookVerdictOutcome>);
 
 enum WorkerResult {
-    Evaluated {
-        input: Box<ScannedHookInput>,
-        outcome: HookVerdictOutcome,
-    },
+    Evaluated(HeldVerdict),
     InputRejected {
         dialect: Option<HookDialect>,
         message: String,
@@ -219,10 +216,7 @@ fn main() -> ExitCode {
                     &mut outcome,
                     &mut publish,
                 );
-                WorkerResult::Evaluated {
-                    input: Box::new(input),
-                    outcome,
-                }
+                WorkerResult::Evaluated((Box::new(input), Box::new(outcome)))
             }
             Err(InvocationError::NoHookFormat) => WorkerResult::NoHookFormat,
             Err(InvocationError::Rejected(message)) => WorkerResult::InputRejected {
@@ -236,10 +230,8 @@ fn main() -> ExitCode {
     });
 
     match wait_for_worker(&rx, watchdog_deadline) {
-        WatchdogWait::Done(WorkerResult::Evaluated { input, outcome }) => {
-            finish_evaluated(cli_native_msg, protected, &state_dir, &input, &outcome)
-        }
-        WatchdogWait::TimedOutHolding((input, outcome)) => {
+        WatchdogWait::Done(WorkerResult::Evaluated((input, outcome)))
+        | WatchdogWait::TimedOutHolding((input, outcome)) => {
             finish_evaluated(cli_native_msg, protected, &state_dir, &input, &outcome)
         }
         WatchdogWait::Done(WorkerResult::NoHookFormat) => fail_no_hook_format(
@@ -343,6 +335,9 @@ fn emit_evaluated(
         &outcome.rule_id,
         DecisionRenderExtras {
             retry_token: outcome.retry_token.as_deref(),
+            approval_request_id: outcome.approval_request_id.as_deref(),
+            required_grade: outcome.required_grade.as_deref(),
+            binding_code: outcome.binding_code.as_deref(),
             modified_target: outcome.modified_target.as_deref(),
         },
     ) {
