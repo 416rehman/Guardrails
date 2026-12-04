@@ -3,10 +3,14 @@
 //! Regression coverage for signed packs in staged and assembled air-gap bundles.
 
 use super::*;
+use grdr_comply::load_compliance_pack_from_dir;
+use grdr_core::detect::engine::SigmaDetectionEngine;
+use grdr_core::detect::l0::load_l0_vars_from_packs_dir;
 use grdr_core::detect::pack_sig::{
     load_signed_detection_pack_from_dir, verify_project_pack_signature_json,
 };
-use grdr_core::policy::load_cedar_policy_pack_from_dir;
+use grdr_core::detect::types::{DeploymentScope, HostProfile};
+use grdr_core::policy::{load_cedar_policy_pack_from_dir, load_signed_cedar_policy_pack_from_dir};
 use grdr_update::{AirgapBundleManifest, canonical_sha256};
 use std::collections::BTreeMap;
 use std::fs;
@@ -150,14 +154,87 @@ fn builds_exact_shipped_pack_contents_and_verifies_after_terms_acceptance() {
     })
     .unwrap();
     assert_eq!(ok.verified_entries, summary.entries_count);
+    let trust_roots = packs_dir.join("trust-roots.toml");
     load_signed_detection_pack_from_dir(
         &extract_dir.join("packs/detections"),
-        &packs_dir.join("trust-roots.toml"),
+        &trust_roots,
         "grdr.det.core",
         grdr_model::Mode::Watch,
     )
     .unwrap();
+    let expand_vars = load_l0_vars_from_packs_dir(&packs_dir).unwrap();
+    let host = HostProfile {
+        device_id: "dev".into(),
+        device_name: "dev".into(),
+        organisation_id: "org".into(),
+        scope: DeploymentScope::Any,
+        provenance_grade: 3,
+        expand_vars,
+        model_audit_passed: false,
+        remediate_approvers: BTreeMap::new(),
+    };
+    let (_engine, report) = SigmaDetectionEngine::load_signed_pack(
+        &extract_dir.join("packs/detections"),
+        &trust_roots,
+        "grdr.det.core",
+        grdr_model::Mode::Watch,
+        &host,
+    )
+    .unwrap();
+    assert!(report.loaded_rules.len() >= 46);
+    assert!(report.skipped_rules.is_empty());
+
     load_cedar_policy_pack_from_dir(&extract_dir.join("packs/essentials")).unwrap();
+    let essentials = load_signed_cedar_policy_pack_from_dir(
+        &extract_dir.join("packs/essentials"),
+        &trust_roots,
+        "grdr.essentials",
+    )
+    .unwrap();
+    assert_eq!(essentials.id, "grdr.essentials");
+
+    load_compliance_pack_from_dir(&extract_dir.join("packs/compliance"), Some(&trust_roots))
+        .unwrap();
+    load_compliance_pack_from_dir(&extract_dir.join("packs/compliance"), None).unwrap();
+
+    fs::remove_file(extract_dir.join("packs/detections/signature.json")).unwrap();
+    assert!(
+        load_signed_detection_pack_from_dir(
+            &extract_dir.join("packs/detections"),
+            &trust_roots,
+            "grdr.det.core",
+            grdr_model::Mode::Watch,
+        )
+        .is_err()
+    );
+    assert!(
+        SigmaDetectionEngine::load_signed_pack(
+            &extract_dir.join("packs/detections"),
+            &trust_roots,
+            "grdr.det.core",
+            grdr_model::Mode::Watch,
+            &host,
+        )
+        .is_err()
+    );
+
+    fs::remove_file(extract_dir.join("packs/essentials/signature.json")).unwrap();
+    assert!(load_cedar_policy_pack_from_dir(&extract_dir.join("packs/essentials")).is_err());
+    assert!(
+        load_signed_cedar_policy_pack_from_dir(
+            &extract_dir.join("packs/essentials"),
+            &trust_roots,
+            "grdr.essentials",
+        )
+        .is_err()
+    );
+
+    fs::remove_file(extract_dir.join("packs/compliance/signature.json")).unwrap();
+    assert!(
+        load_compliance_pack_from_dir(&extract_dir.join("packs/compliance"), Some(&trust_roots))
+            .is_err()
+    );
+    assert!(load_compliance_pack_from_dir(&extract_dir.join("packs/compliance"), None).is_err());
 }
 
 fn copy_detections(base: &Path) -> PathBuf {
@@ -280,4 +357,41 @@ fn refuses_an_unsigned_pack_directory() {
     fs::create_dir(packs.join("base")).unwrap();
     fs::write(packs.join("base/pack.toml"), b"id = \"local\"\n").unwrap();
     assert_pack_refused(&base.0, &packs, "base", "signature.json", "signature.json");
+}
+
+#[test]
+fn refuses_signed_pack_missing_signature_when_source_inventory_present() {
+    let base = TestDir::new();
+    let packs = copy_detections(&base.0);
+    fs::copy(
+        shipped_packs().join("airgap-source-only.txt"),
+        packs.join("airgap-source-only.txt"),
+    )
+    .unwrap();
+    fs::remove_file(packs.join("detections/signature.json")).unwrap();
+    assert_pack_refused(
+        &base.0,
+        &packs,
+        "detections",
+        "signature.json",
+        "signature.json",
+    );
+}
+
+#[test]
+fn reads_shipped_signed_packs_within_embedded_limits() {
+    let packs_dir = shipped_packs();
+    let limits = grdr_schema::limits::load_embedded_limits().unwrap();
+    let files = crate::airgap_pack::read_verified_pack_files(&packs_dir).unwrap();
+    assert!(files.len() <= limits.airgap.max_pack_files);
+    for expected in [
+        "packs/detections/signature.json",
+        "packs/essentials/signature.json",
+        "packs/compliance/signature.json",
+    ] {
+        assert!(
+            files.iter().any(|file| file.entry.path == expected),
+            "missing {expected}"
+        );
+    }
 }
