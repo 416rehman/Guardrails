@@ -6,6 +6,7 @@ use grdr_model::InstallProfile;
 
 use crate::assertion::{ApprovalStatement, ApproverEnrolment, StepUpProof};
 use crate::error::ApproveError;
+use crate::grant_flow::is_valid_challenge_token;
 use crate::prompt::RequiredGrade;
 
 /// What the person's approval produced. `Click` is a G0 click and proves nothing the daemon can
@@ -69,13 +70,15 @@ pub fn collect_evidence(request: &EvidenceRequest<'_>) -> Result<StepUpEvidence,
 
 /// A proof the daemon can trust names a receipt the daemon holds and a challenge it issued.
 fn require_daemon_binding(statement: &ApprovalStatement) -> Result<(), ApproveError> {
-    if statement.receipt_id.trim().is_empty() || statement.daemon_challenge.trim().is_empty() {
+    if !is_valid_challenge_token(&statement.receipt_id)
+        || !is_valid_challenge_token(&statement.daemon_challenge)
+    {
         return Err(ApproveError::StepUpFailed(
             "no proof without a daemon challenge: the statement names no daemon receipt or challenge"
                 .to_owned(),
         ));
     }
-    Ok(())
+    crate::grant_flow::ensure_statement_not_expired(statement)
 }
 
 #[cfg(windows)]
