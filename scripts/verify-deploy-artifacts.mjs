@@ -211,7 +211,7 @@ risks = {r["id"] for r in tomls["docs/plan/risks.toml"]["risk"]}
 assert len(risks) == 30, f"expected 30 risks, got {len(risks)}"
 
 schema = json.loads(Path("deploy/release/release-manifest.schema.json").read_text("utf-8"))
-for req in ["bundle_version", "commit", "channel", "components", "artefacts", "compat", "wire_major", "schema_rev", "trusted_root"]:
+for req in ["bundle_version", "commit", "channel", "components", "artefacts", "compat", "wire_major", "schema_rev", "trusted_root", "oidc"]:
     assert req in schema["required"], f"missing {req} in release-manifest.schema.json"
 
 for chart in ["grdr-server", "grdr-node-sensor"]:

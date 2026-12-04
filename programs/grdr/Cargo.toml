@@ -11,6 +11,8 @@ surface = "internal"
 renders = "person"
 
 [features]
+default = []
+fips = ["grdr-crypto/fips"]
 # Lets a test fix who the caller is. Only the test build of this package turns it on (the
 # dev-dependency below); no workflow, release or install command does.
 test-caller-override = []

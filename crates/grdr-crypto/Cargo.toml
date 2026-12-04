@@ -23,6 +23,8 @@ thiserror = { workspace = true }
 zeroize = { workspace = true }
 
 [features]
+default = []
+fips = []
 # Throwaway approver keys for other crates' tests; never part of a release build.
 test-keys = []
 

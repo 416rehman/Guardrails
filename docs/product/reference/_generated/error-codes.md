@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (515 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (517 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -144,6 +144,8 @@ Generated automatically from `contracts/codes/registry.toml` (515 registered cod
 | `GRDR-CRYPTO-0006` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
 | `GRDR-CRYPTO-0007` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
 | `GRDR-CRYPTO-0008` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
+| `GRDR-CRYPTO-0009` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
+| `GRDR-CRYPTO-0010` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
 | `GRDR-DAEM-0001` | `grdr-daemon` | `programs/grdr-daemon/src/main.rs` |
 | `GRDR-DAEM-0002` | `grdr-daemon` | `programs/grdr-daemon/src/main.rs` |
 | `GRDR-DAEM-0003` | `grdr-daemon` | `programs/grdr-daemon/src/ipc_server.rs` |

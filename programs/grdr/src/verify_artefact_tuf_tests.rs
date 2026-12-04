@@ -403,3 +403,155 @@ fn watermark_empty_fingerprint_and_non_targets_trusted_root_pin_fail_closed() {
         tr_len
     ));
 }
+
+#[test]
+fn release_manifest_binding_accepts_schema_compliant_manifest_and_rejects_oidc_drift() {
+    use grdr_update::sign_dsse_envelope;
+
+    let root_key = SigningKeypair::generate().unwrap();
+    let online_key = SigningKeypair::generate().unwrap();
+    let targets_key = SigningKeypair::generate().unwrap();
+    let binaries_key = SigningKeypair::generate().unwrap();
+    let role = |key: &SigningKeypair| RootKeyRole {
+        key_ids: vec![key.key_id().to_owned()],
+        threshold: 1,
+    };
+    let expires =
+        Timestamp::from_second(Timestamp::now().as_second().saturating_add(86_400)).unwrap();
+    let keys = [&root_key, &online_key, &targets_key, &binaries_key]
+        .iter()
+        .map(|key| (key.key_id().to_owned(), key.public_info()))
+        .collect();
+    let metadata = sign_metadata(
+        RootMetadata {
+            root_kind: TufRootKind::Project,
+            version: 1,
+            expires,
+            keys,
+            roles: BTreeMap::from([
+                (TufRole::Root, role(&root_key)),
+                (TufRole::Timestamp, role(&online_key)),
+                (TufRole::Snapshot, role(&online_key)),
+                (TufRole::Targets, role(&targets_key)),
+                (TufRole::Binaries, role(&binaries_key)),
+            ]),
+        },
+        &[&root_key],
+    )
+    .unwrap();
+    let root = PinnedTufRoot {
+        fingerprint: root_fingerprint(&metadata.signed).unwrap(),
+        file_sha256: canonical_sha256(&serde_json::to_vec(&metadata).unwrap()),
+        metadata,
+    };
+
+    let identity = ReleaseIdentity {
+        issuer: "https://token.actions.githubusercontent.com".into(),
+        repository: "416rehman/Guardrails".into(),
+        workflow_path: ".github/workflows/release.yml".into(),
+        source_ref: "refs/heads/main".into(),
+    };
+    let trusted_root_sha256 = "ab".repeat(32);
+    let artefact_sha256 = "cd".repeat(32);
+    let dir = std::env::temp_dir().join(format!("grdr-va-mf-{}", uuid::Uuid::now_v7().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let now = Timestamp::now();
+
+    let sign_and_check = |manifest: &serde_json::Value, name: &str| {
+        let manifest_bytes = serde_json::to_vec(manifest).unwrap();
+        let manifest_path = dir.join(format!("{name}.json"));
+        let dsse_path = dir.join(format!("{name}.dsse.json"));
+        std::fs::write(&manifest_path, &manifest_bytes).unwrap();
+        let env = sign_dsse_envelope(
+            RELEASE_MANIFEST_PAYLOAD_TYPE,
+            &manifest_bytes,
+            &[&binaries_key],
+        )
+        .unwrap();
+        std::fs::write(&dsse_path, serde_json::to_vec(&env).unwrap()).unwrap();
+        verify_release_manifest_binding(&ManifestBinding {
+            manifest_path: &manifest_path,
+            manifest_dsse_path: Some(&dsse_path),
+            root: Some(&root),
+            verified_targets: None,
+            trusted_root_sha256: &trusted_root_sha256,
+            identity: &identity,
+            artefact_sha256: &artefact_sha256,
+            now,
+        })
+    };
+
+    let base_manifest = serde_json::json!({
+        "schema_version": "grdr.release-manifest.v1",
+        "bundle_version": "0.1.0",
+        "commit": "1".repeat(40),
+        "released_at": "2026-12-03T00:00:00Z",
+        "channel": "broad",
+        "avoid": false,
+        "platform_signed": false,
+        "wire_major": 1,
+        "schema_rev": 1,
+        "fips_module": null,
+        "fips_status": "unvalidated-pending-sp-24-2",
+        "trusted_root": {
+            "tuf_root_version": root.metadata.signed.version,
+            "tuf_root_sha256": root.file_sha256,
+            "sigstore_trusted_root_sha256": trusted_root_sha256,
+        },
+        "oidc": {
+            "issuer": identity.issuer,
+            "repository": identity.repository,
+            "workflow_path": identity.workflow_path,
+            "source_ref": identity.source_ref,
+        },
+        "compat": {
+            "contracts": {},
+            "min_upgrade_from": "0.0.0",
+            "required_stops": [],
+            "postgresql_major": 18,
+            "kubernetes_min": "1.35",
+            "helm_min": "3.19.0",
+        },
+        "components": {
+            "grdr-bundle": {
+                "version": "0.1.0",
+                "sha256": artefact_sha256,
+                "signed": true,
+            }
+        },
+        "artefacts": [{
+            "name": "grdr-0.1.0-x86_64-unknown-linux-musl.tar.gz",
+            "kind": "binary-tarball",
+            "os": "linux",
+            "arch": "x86_64",
+            "uri": "https://github.com/416rehman/Guardrails/releases/download/grdr-v0.1.0/grdr-0.1.0-x86_64-unknown-linux-musl.tar.gz",
+            "sha256": artefact_sha256,
+            "size_bytes": 1234,
+            "platform_signature_present": false,
+        }]
+    });
+    sign_and_check(&base_manifest, "valid").expect("schema-compliant manifest passes");
+
+    let mut missing_oidc = base_manifest.clone();
+    missing_oidc.as_object_mut().unwrap().remove("oidc");
+    let err = sign_and_check(&missing_oidc, "missing-oidc")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("missing required oidc"), "{err}");
+
+    for (field, bad_val) in [
+        ("issuer", "https://issuer.invalid"),
+        ("repository", "other/Guardrails"),
+        ("workflow_path", ".github/workflows/other.yml"),
+        ("source_ref", "refs/heads/other"),
+    ] {
+        let mut drifted = base_manifest.clone();
+        drifted["oidc"][field] = serde_json::json!(bad_val);
+        let err = sign_and_check(&drifted, &format!("drift-{field}"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("mismatch"), "{field}: {err}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
