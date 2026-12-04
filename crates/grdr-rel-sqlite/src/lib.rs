@@ -7,8 +7,11 @@ mod repos_policy_user;
 mod schema;
 mod store;
 
-pub use schema::{CODE_REL_CODEC, CODE_REL_IO, CODE_REL_MIGRATION};
+pub use schema::{CODE_REL_CODEC, CODE_REL_IO, CODE_REL_MIGRATION, SQLITE_MIGRATIONS};
 pub use store::SqliteRelationalStore;
+
+#[cfg(test)]
+mod schema_tests;
 
 #[cfg(test)]
 mod tests {

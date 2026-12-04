@@ -322,7 +322,8 @@
           "required": ["existingSecret", "urlKey"],
           "properties": {
             "existingSecret": { "type": "string" },
-            "urlKey": { "type": "string", "minLength": 1 }
+            "urlKey": { "type": "string", "minLength": 1 },
+            "migrationUrlKey": { "type": "string" }
           }
         },
         "objectStore": {

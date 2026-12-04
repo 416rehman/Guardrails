@@ -84,6 +84,12 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if and (ne .Values.profile "embedded") (not (trim .Values.storage.database.existingSecret)) -}}
 {{- fail "storage.database.existingSecret must be set for ha and distributed profiles" -}}
 {{- end -}}
+{{- if ne .Values.profile "embedded" -}}
+{{- $migrationKey := trim .Values.storage.database.migrationUrlKey -}}
+{{- if or (not $migrationKey) (eq $migrationKey (trim .Values.storage.database.urlKey)) -}}
+{{- fail "storage.database.migrationUrlKey must name a separate Secret key for the migration role" -}}
+{{- end -}}
+{{- end -}}
 {{- $natsUrl := trim .Values.storage.nats.url -}}
 {{- if eq .Values.profile "distributed" -}}
 {{- if not (regexMatch "^tls://([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:]+\\]):[0-9]{1,5}$" $natsUrl) -}}

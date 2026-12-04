@@ -7,14 +7,14 @@ use rune::{El, col, el, icon, row, spacer, text};
 
 use crate::kit::{
     ChipSurface, DesktopApp, agent_glyph, agent_glyph_from_list, assurance_pill, entity_link,
-    ledger_header, meaning_glyph, metric_strip, os_glyph, primary_button, quoted_chip,
+    ledger_header, meaning_glyph, metric_strip, os_glyph, primary_button, quoted_box, quoted_chip,
     secondary_button, status_pill, status_pill_with_icon,
 };
 use crate::theme::{StudioTheme, space};
 use crate::viz::{CoverageView, attention_card, coverage_visual, velocity_sparkline};
 
 #[must_use]
-pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
+pub fn render(app: &DesktopApp, t: &StudioTheme, compact: bool) -> El {
     let vm = &app.vm.home;
     let locale = app.vm.preferences.locale;
     let scanning = vm.agent_scan == AgentScanState::Scanning;
@@ -79,11 +79,13 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
 
     let hero_copy = col()
         .grow(1.0)
+        .min_w(0.0)
         .gap(space::md())
         .child(
             text(headline)
                 .font(t.display_headline)
-                .color(t.c.ink_primary),
+                .color(t.c.ink_primary)
+                .wrap(),
         )
         .child(
             text(&vm.summary_line)
@@ -155,37 +157,27 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         })
         .collect();
 
-    let hero = col()
-        .w_full()
-        .gap(space::md())
-        .child(
-            row()
-                .w_full()
-                .gap(space::lg())
-                .center_y()
-                .child(hero_copy)
-                .child(coverage_visual(
-                    vm.boundary_pct,
-                    boundary_count,
-                    total_agents,
-                    coverage_view,
-                    t,
-                )),
-        )
-        .child(metric_strip(
-            &[
-                (&agents_str, "Agents on device", "Local discovery"),
-                (&pending_display, "Waiting approvals", pending_note),
-                (&rules_display, "Policy rules", rules_note),
-                (&calls_str, "Recorded actions", &calls_note),
-            ],
-            t,
-        ))
-        .child(velocity_sparkline(
-            &velocity_rows,
-            !offline && !sensors_reduced,
-            t,
-        ));
+    let coverage = coverage_visual(
+        vm.boundary_pct,
+        boundary_count,
+        total_agents,
+        coverage_view,
+        t,
+    );
+    let metrics: &[(&str, &str, &str)] = &[
+        (&agents_str, "Agents on device", "Local discovery"),
+        (&pending_display, "Waiting approvals", pending_note),
+        (&rules_display, "Policy rules", rules_note),
+        (&calls_str, "Recorded actions", &calls_note),
+    ];
+    let metrics = if compact {
+        col()
+            .w_full()
+            .children(metrics.chunks(2).map(|pair| metric_strip(pair, t)))
+    } else {
+        metric_strip(metrics, t)
+    };
+    let velocity = velocity_sparkline(&velocity_rows, !offline && !sensors_reduced, t);
 
     let mut approvals_col = col().w_full().gap(space::sm()).child(ledger_header(
         "Waiting on you",
@@ -199,43 +191,61 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         } else {
             say(locale, MessageKey::HomeWaitingNone, &[])
         };
-        approvals_col = approvals_col.child(text(empty_copy).font(t.body).color(t.c.ink_secondary));
+        approvals_col = approvals_col.child(
+            text(empty_copy)
+                .font(t.body)
+                .color(t.c.ink_secondary)
+                .wrap(),
+        );
     } else {
         for (idx, apr) in vm.pending_approvals.iter().enumerate() {
             let req_id = apr.id.clone();
-            let why_ref = apr.id.clone();
+            let why_ref = apr.receipt_id.clone();
             let agent_key = format!("home-apr-agent-{idx}");
             let device_key = format!("home-apr-device-{idx}");
             let why_key = format!("home-why-btn-{idx}");
             let review_key = format!("review-apr-{idx}");
-            let card_row = row()
+            let rule_title = text(&apr.rule_title)
+                .font(t.body_strong)
+                .color(t.c.ink_primary)
+                .wrap_anywhere();
+            let heading = if compact {
+                col().items_start()
+            } else {
+                row().center_y()
+            }
+            .w_full()
+            .gap(space::sm())
+            .child(status_pill_with_icon(
+                "ASK",
+                Some(meaning_glyph("mode.ask")),
+                t.c.ask_bg,
+                t.c.ask,
+                t,
+            ))
+            .child(if compact {
+                rule_title.w_full()
+            } else {
+                rule_title.grow(1.0).min_w(0.0)
+            });
+            let target = if compact {
+                quoted_box(&apr.target_quoted, ChipSurface::OnRecessed, t)
+            } else {
+                row().child(quoted_chip(&apr.target_quoted, ChipSurface::OnRecessed, t))
+            };
+            let card = if compact { col() } else { row().center_y() }
                 .w_full()
                 .padding(space::md())
-                .center_y()
                 .gap(space::md())
                 .child(
                     col()
                         .grow(1.0)
+                        .min_w(0.0)
                         .gap(space::sm())
+                        .child(heading)
                         .child(
                             row()
-                                .gap(space::sm())
-                                .center_y()
-                                .child(status_pill_with_icon(
-                                    "ASK",
-                                    Some(meaning_glyph("mode.ask")),
-                                    t.c.ask_bg,
-                                    t.c.ask,
-                                    t,
-                                ))
-                                .child(
-                                    text(&apr.rule_title)
-                                        .font(t.body_strong)
-                                        .color(t.c.ink_primary),
-                                ),
-                        )
-                        .child(
-                            row()
+                                .flex_wrap()
                                 .gap(space::xs())
                                 .center_y()
                                 .child(entity_link(
@@ -245,29 +255,39 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                                     t,
                                     |s| s.dispatch(Intent::Navigate(Screen::MyActivity)),
                                 ))
-                                .child(text("on").font(t.caption).color(t.c.ink_muted))
+                                .children(
+                                    (!compact)
+                                        .then(|| text("on").font(t.caption).color(t.c.ink_muted)),
+                                )
                                 .child(entity_link(
                                     &device_key,
                                     os_glyph(vm.device_os),
                                     &format!("{} ({})", apr.device_name, vm.device_os.label()),
                                     t,
                                     |s| s.dispatch(Intent::Navigate(Screen::Settings)),
-                                ))
-                                .child(
-                                    text(format!("· {}", apr.approver_label))
-                                        .font(t.caption)
-                                        .color(t.c.ink_secondary),
-                                ),
+                                )),
                         )
-                        .child(row().child(quoted_chip(
-                            &apr.target_quoted,
-                            ChipSurface::OnRecessed,
-                            t,
-                        ))),
+                        .child(target)
+                        .child(
+                            text(apr.expires_at.map_or_else(
+                                || apr.required_grade.clone(),
+                                |expiry| {
+                                    format!(
+                                        "{}. {}.",
+                                        apr.required_grade,
+                                        grdr_ui_model::approval_expiry_label(locale, expiry)
+                                    )
+                                },
+                            ))
+                            .font(t.caption)
+                            .color(t.c.ink_secondary)
+                            .wrap(),
+                        ),
                 )
                 .child(
                     row()
                         .gap(space::sm())
+                        .flex_wrap()
                         .center_y()
                         .child(secondary_button(&why_key, "Why?", t, move |s| {
                             s.dispatch(Intent::InspectReceipt {
@@ -283,7 +303,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                 );
 
             approvals_col =
-                approvals_col.child(attention_card(apr.id.as_str(), 12.0, t, card_row).w_full());
+                approvals_col.child(attention_card(apr.id.as_str(), 12.0, t, card).w_full());
         }
     }
 
@@ -302,7 +322,12 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         } else {
             "No coding agents detected on this endpoint yet.".to_owned()
         };
-        agents_col = agents_col.child(text(empty_text).font(t.body).color(t.c.ink_secondary));
+        agents_col = agents_col.child(
+            text(empty_text)
+                .font(t.body)
+                .color(t.c.ink_secondary)
+                .wrap(),
+        );
     }
     for (idx, agent) in vm.agents.iter().enumerate() {
         let is_boundary = agent.control_mode == ControlMode::Boundary;
@@ -311,6 +336,7 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
         agents_col = agents_col.child(
             row()
                 .w_full()
+                .flex_wrap()
                 .pt(space::xs())
                 .pb(space::xs())
                 .center_y()
@@ -324,7 +350,8 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                         .child(
                             text(&agent.hook_health)
                                 .font(t.caption)
-                                .color(t.c.ink_secondary),
+                                .color(t.c.ink_secondary)
+                                .wrap(),
                         ),
                 )
                 .child(spacer())
@@ -367,30 +394,44 @@ pub fn render(app: &DesktopApp, t: &StudioTheme) -> El {
                         .child(
                             text(&tile.headline)
                                 .font(t.body_strong)
-                                .color(t.c.ink_primary),
+                                .color(t.c.ink_primary)
+                                .wrap(),
                         )
                         .child(
                             text(&tile.comparison)
                                 .font(t.caption)
-                                .color(t.c.ink_secondary),
+                                .color(t.c.ink_secondary)
+                                .wrap(),
                         ),
                 )
                 .child(status_pill(&tile.metric, t.c.recessed, t.c.ink_primary, t)),
         );
     }
 
-    col()
-        .key("screen-home")
-        .w_full()
-        .gap(space::md())
-        .child(hero)
-        .child(approvals_col)
-        .child(
-            row()
-                .w_full()
-                .gap(space::lg())
-                .items_stretch()
-                .child(agents_col)
-                .child(signals_col),
-        )
+    let home = col().key("screen-home").w_full().gap(space::md());
+    if compact {
+        home.children([
+            hero_copy,
+            approvals_col,
+            coverage,
+            metrics,
+            velocity,
+            agents_col,
+            signals_col,
+        ])
+    } else {
+        let hero = row()
+            .w_full()
+            .gap(space::lg())
+            .center_y()
+            .child(hero_copy)
+            .child(coverage);
+        let status = row()
+            .w_full()
+            .gap(space::lg())
+            .items_stretch()
+            .child(agents_col)
+            .child(signals_col);
+        home.children([hero, metrics, velocity, approvals_col, status])
+    }
 }

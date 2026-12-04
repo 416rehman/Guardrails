@@ -86,6 +86,9 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "user_widening_timelock_s",
             "block_toast_cooldown_s",
             "step_up_timeout_s",
+            "local_approval_queue_max",
+            "local_approval_sessions_max",
+            "local_approval_ttl_s",
             "dialog_call_preview_max_chars",
             "dialog_short_max_chars",
             "dialog_medium_max_chars",
@@ -288,7 +291,14 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ),
     (
         "server.relational",
-        &["transaction_life_ms", "set_transaction_life_ms"],
+        &[
+            "transaction_life_ms",
+            "set_transaction_life_ms",
+            "migration_lock_wait_ms",
+            "migration_lock_poll_ms",
+            "sqlite_busy_timeout_ms",
+            "schema_health_interval_ms",
+        ],
     ),
     (
         "server.tenancy",
@@ -322,6 +332,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "probe_http_timeout_s",
             "max_pg_wire_frame_bytes",
             "max_pg_frames",
+            "max_pg_query_rows",
             "max_ca_chain_depth",
             "max_s3_response_bytes",
             "max_cert_pem_bytes",

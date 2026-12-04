@@ -634,9 +634,11 @@
       "kind": "noun",
       "verbs": [
         "list",
-        "approve"
+        "show",
+        "approve",
+        "deny"
       ],
-      "desc": "List pending approvals or open the native confirmation surface",
+      "desc": "List, show, approve, or deny local approval requests",
       "flags": [
         "--json",
         "--plain",
@@ -646,8 +648,15 @@
       "agent_callable": false,
       "effect": "mutate",
       "read_verbs": [
-        "list"
-      ]
+        "list",
+        "show"
+      ],
+      "json_responses": {
+        "approvals.approve": "LocalApproval",
+        "approvals.deny": "LocalApproval",
+        "approvals.list": "LocalApproval[]",
+        "approvals.show": "LocalApproval"
+      }
     },
     {
       "name": "exceptions",

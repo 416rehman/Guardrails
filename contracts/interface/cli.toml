@@ -338,12 +338,13 @@ read_verbs = ["budget"]
 [[command]]
 name = "approvals"
 kind = "noun"
-verbs = ["list", "approve"]
-desc = "List pending approvals or open the native confirmation surface"
+verbs = ["list", "show", "approve", "deny"]
+desc = "List, show, approve, or deny local approval requests"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = false
 effect = "mutate"
-read_verbs = ["list"]
+read_verbs = ["list", "show"]
+json_responses = { "approvals.list" = "LocalApproval[]", "approvals.show" = "LocalApproval", "approvals.approve" = "LocalApproval", "approvals.deny" = "LocalApproval" }
 
 [[command]]
 name = "exceptions"

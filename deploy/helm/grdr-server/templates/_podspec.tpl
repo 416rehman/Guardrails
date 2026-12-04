@@ -13,8 +13,8 @@ securityContext:
   fsGroup: {{ .Values.security.fsGroup }}
   seccompProfile:
     type: RuntimeDefault
-{{- if .Values.preflight.enabled }}
 initContainers:
+{{- if .Values.preflight.enabled }}
   - name: preflight
     image: {{ include "grdr-server.image" . }}
     imagePullPolicy: {{ .Values.image.pullPolicy }}
@@ -79,6 +79,53 @@ initContainers:
         readOnly: true
       {{- end }}
 {{- end }}
+  - name: schema
+    image: {{ include "grdr-server.image" . }}
+    imagePullPolicy: {{ .Values.image.pullPolicy }}
+    command:
+      - "/usr/local/bin/grdr"
+      - "server"
+      - "migrate"
+      - "--schema"
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      runAsNonRoot: true
+      runAsUser: {{ .Values.security.runAsUser }}
+      capabilities:
+        drop: ["ALL"]
+    {{- with .Values.preflight.resources }}
+    resources:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    {{- if ne .Values.profile "embedded" }}
+    env:
+      - name: GRDR_POSTGRES_DSN
+        valueFrom:
+          secretKeyRef:
+            name: {{ trim .Values.storage.database.existingSecret }}
+            key: {{ .Values.storage.database.urlKey }}
+      - name: GRDR_SCHEMA_POSTGRES_DSN
+        valueFrom:
+          secretKeyRef:
+            name: {{ trim .Values.storage.database.existingSecret }}
+            key: {{ trim .Values.storage.database.migrationUrlKey }}
+    {{- end }}
+    volumeMounts:
+      - name: boot-config
+        mountPath: /etc/grdr/server.toml
+        subPath: server.toml
+        readOnly: true
+      - name: data
+        mountPath: /var/lib/grdr
+      - name: tmp
+        mountPath: /tmp
+      {{- if (trim .Values.secrets.privateCAConfigMap) }}
+      - name: private-ca
+        mountPath: /etc/grdr/certs/ca.crt
+        subPath: ca.crt
+        readOnly: true
+      {{- end }}
 containers:
   - name: grdr-server
     image: {{ include "grdr-server.image" . }}

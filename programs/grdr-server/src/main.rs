@@ -43,7 +43,7 @@ use std::sync::Arc;
 use clap::Parser;
 use grdr_model::{KeyPurpose, SigningKeypairExt as _};
 use grdr_ports::ProfileKind;
-use grdr_server_config::{BootReferences, CODE_BOOT_CONFIG_INVALID, ServerTlsConfig};
+use grdr_server_config::{BootReferences, CODE_BOOT_CONFIG_INVALID};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
@@ -53,7 +53,7 @@ use crate::store::{AppState, StorageBackend};
 use crate::tls_listener::Transport;
 
 const CODE_STARTUP_AUTH: &str = "GRDR-AUTH-0002";
-const CODE_BOOT_TRANSPORT: &str = "GRDR-BOOT-0001";
+pub(crate) const CODE_BOOT_TRANSPORT: &str = "GRDR-BOOT-0001";
 
 #[derive(Parser)]
 #[command(
@@ -72,12 +72,12 @@ struct Args {
     #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
     postgres_dsn: Option<SecretToken>,
 
-    /// Apply PostgreSQL migrations in a separate process using the schema owner DSN.
-    #[arg(long)]
-    migrate_postgres: bool,
+    /// Read a separate PostgreSQL migration DSN from stdin at boot.
+    #[arg(long, conflicts_with_all = ["apply_outbox_config", "memory", "provision_outbox_secret"])]
+    postgres_migration_dsn_stdin: bool,
 
     /// Apply the destinations file to the shared delivery queue and exit.
-    #[arg(long, conflicts_with_all = ["migrate_postgres", "memory", "provision_outbox_secret"])]
+    #[arg(long, conflicts_with_all = ["postgres_migration_dsn_stdin", "memory", "provision_outbox_secret"])]
     apply_outbox_config: bool,
 
     /// Store one outbox SecretRef value (read from stdin) in the OS keystore, then exit.
@@ -132,16 +132,6 @@ fn token_overlaps_principal(security: &ServerSecurityConfig) -> bool {
     })
 }
 
-fn split_tls_files(cfg: &ServerTlsConfig) -> (Option<PathBuf>, Option<PathBuf>) {
-    match cfg {
-        ServerTlsConfig::Disabled => (None, None),
-        ServerTlsConfig::KeyPair {
-            cert_file,
-            key_file,
-        } => (Some(cert_file.clone()), Some(key_file.clone())),
-    }
-}
-
 #[tokio::main]
 async fn main() -> ExitCode {
     tracing_subscriber::fmt()
@@ -163,12 +153,6 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if args.migrate_postgres {
-        return startup::run_postgres_migrations(
-            &boot,
-            args.postgres_dsn.map(SecretToken::expose_for_boot),
-        );
-    }
     if let Err(err) = boot.validate_server_support() {
         error!(code = %err.code, message = %err.message, "Unsupported boot configuration");
         return ExitCode::FAILURE;
@@ -211,6 +195,17 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if args.postgres_migration_dsn_stdin
+        && let Err(err) = backend.migrate_postgres_from_stdin(ca_pem.as_deref())
+    {
+        error!(
+            code = %err.code,
+            message = %err.message,
+            next_step = %err.next_step,
+            "Failed migrating the relational schema"
+        );
+        return ExitCode::FAILURE;
+    }
     let mut state = match AppState::init_with_boot_trust(
         profile,
         backend,
@@ -220,7 +215,12 @@ async fn main() -> ExitCode {
     ) {
         Ok(s) => s,
         Err(err) => {
-            error!(code = %err.code, message = %err.message, "Failed initializing server state");
+            error!(
+                code = %err.code,
+                message = %err.message,
+                next_step = %err.next_step,
+                "Failed initializing server state"
+            );
             return ExitCode::FAILURE;
         }
     };
@@ -284,6 +284,18 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    let storage_mode = match state.storage_mode().await {
+        Ok(mode) => mode,
+        Err(err) => {
+            error!(
+                code = %err.code,
+                message = %err.message,
+                next_step = %err.next_step,
+                "Could not verify the relational schema"
+            );
+            return ExitCode::FAILURE;
+        }
+    };
     let (Ok(console_address), Ok(operator_address)) =
         (bound.console.local_addr(), bound.operator.local_addr())
     else {
@@ -294,69 +306,16 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
 
-    let console_name = match boot.console_tls_name() {
-        Ok(name) => name,
-        Err(err) => {
-            error!(code = %err.code, message = %err.message, "Invalid Console TLS hostname");
-            return ExitCode::FAILURE;
-        }
-    };
-    let operator_name = match boot.operator_tls_name() {
-        Ok(name) => name,
-        Err(err) => {
-            error!(code = %err.code, message = %err.message, "Invalid Operator TLS hostname");
-            return ExitCode::FAILURE;
-        }
-    };
-    let (console_cert, console_key) = split_tls_files(&boot.tls.server);
-    let (operator_cert, operator_key) = split_tls_files(&boot.tls.operator);
-    let console_transport = match Transport::configure(
+    let (console_transport, operator_transport) = match startup::configure_transports(
+        &boot,
         console_address,
-        console_cert,
-        console_key,
-        None,
-        console_name.clone(),
-        operator_name.clone(),
-        fips_report.startup_mode,
-    ) {
-        Ok(transport) => transport,
-        Err(err) => {
-            error!(code = CODE_BOOT_TRANSPORT, error = %err, "Invalid Console listener transport configuration");
-            return ExitCode::FAILURE;
-        }
-    };
-    let operator_transport = match Transport::configure(
         operator_address,
-        operator_cert,
-        operator_key,
-        boot.tls.operator_client_ca_file.as_deref(),
-        operator_name,
-        console_name,
-        fips_report.startup_mode,
+        &fips_report,
+        &tls_policy,
     ) {
-        Ok(transport) => transport,
-        Err(err) => {
-            error!(code = CODE_BOOT_TRANSPORT, error = %err, "Invalid Operator listener transport configuration");
-            return ExitCode::FAILURE;
-        }
+        Ok(transports) => transports,
+        Err(code) => return code,
     };
-    info!(
-        fips_profile = fips_report.profile.as_str(),
-        fips_state = fips_report.state.as_str(),
-        tls_suites = tls_policy.allowed_cipher_suites.len(),
-        tls_kx_groups = tls_policy.allowed_kx_groups.len(),
-        console_tls = if console_transport.is_tls() {
-            "https"
-        } else {
-            "loopback-http"
-        },
-        operator_tls = if operator_transport.is_tls() {
-            "https"
-        } else {
-            "loopback-http"
-        },
-        "Cryptographic self-test and FIPS TLS listeners initialized"
-    );
 
     let has_console_credential = security.api_token.is_some()
         || security
@@ -465,13 +424,14 @@ async fn main() -> ExitCode {
         boot.operator.web_dir.clone(),
         security,
     );
+    state.monitor_storage_schema();
 
     info!(
         bind = %console_address,
         operator_bind = %operator_address,
         management_bind = ?boot.management_listen,
         profile = %profile.as_str(),
-        storage = %state.backend.storage_mode().label(),
+        storage = %storage_mode.label(),
         outbox = state.outbox_mode().status(),
         web_dir = ?boot.api.web_dir,
         operator_web_dir = ?boot.operator.web_dir,
@@ -489,7 +449,7 @@ async fn main() -> ExitCode {
     if let Err(err) = tokio::try_join!(
         console_transport.serve(bound.console, console_router, "console"),
         operator_transport.serve(bound.operator, operator_router, "operator"),
-        listeners::serve_management(bound.management),
+        listeners::serve_management(bound.management, state.clone()),
     ) {
         error!(error = %err, "Server terminated unexpectedly");
         return ExitCode::FAILURE;

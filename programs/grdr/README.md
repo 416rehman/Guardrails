@@ -54,3 +54,7 @@ The commands above exist and have tests. `scan`, `doctor`, `check`, `hook` and `
 - [`grdr-hook`](../grdr-hook/): the program the installed hook runs.
 - [`grdr-daemon`](../grdr-daemon/): the background service.
 - [`grdr-agents`](../../crates/grdr-agents/), [`grdr-comply`](../../crates/grdr-comply/): the crates behind most commands.
+
+## Local approvals
+
+Use `grdr approvals list` to find requests waiting on this device. Use `grdr approvals show <id>` to see the state and required grade, `grdr approvals approve <id>` to open the native prompt, or `grdr approvals deny <id>` to decline. Each command supports `--json`.

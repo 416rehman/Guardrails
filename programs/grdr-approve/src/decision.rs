@@ -42,7 +42,6 @@ pub struct DecisionEnv<'a> {
     pub profile: Profile,
     pub local_endpoint: Option<&'a str>,
     pub daemon_device_id: Option<&'a str>,
-    pub daemon_receipt_digest: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,13 +185,7 @@ pub fn execute_approval_decision(
     }
     let device_id = resolve_device_id(env.daemon_device_id)?;
     let mut spec = spec_for(prompt, route, scope, action_class, target_pattern);
-    if route == Route::Grant
-        && let Some(digest) = env.daemon_receipt_digest
-    {
-        spec.action_digest = digest.to_owned();
-    } else {
-        spec.receipt_id.clear();
-    }
+    spec.receipt_id.clear();
     let timeout_ms = step_up_timeout_ms()?;
     let collect = |statement: &ApprovalStatement| -> Result<StepUpEvidence, ApproveError> {
         surface.collect_evidence(&EvidenceRequest {

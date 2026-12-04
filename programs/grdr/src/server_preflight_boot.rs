@@ -206,7 +206,11 @@ pub fn run_preflight_command(args: &PreflightArgs) -> ExitCode {
     run_preflight(&opts, args.json, args.strict)
 }
 
-fn verify_boot_file_trust(file: &File, _path: &Path, kind: BootFileKind) -> Result<(), CodedError> {
+pub(crate) fn verify_boot_file_trust(
+    file: &File,
+    _path: &Path,
+    kind: BootFileKind,
+) -> Result<(), CodedError> {
     let secret = kind == BootFileKind::Secret;
     grdr_peer_os::fs_open::verify_open_boot_file_trust(file, secret).map_err(|err| {
         let next_step = match kind {

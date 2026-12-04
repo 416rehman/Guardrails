@@ -24,12 +24,11 @@ lease expires. Per-destination cursors track acknowledged stream sequences.
 cargo test -p grdr-rel-postgres --locked
 ```
 
-The default tests use a local stand-in server. To check outbox fencing, tenant isolation and receipt
-retention, migrate a disposable PostgreSQL database using its owner role. Point
-`GRDR_TEST_POSTGRES_DSN` at the database using a restricted serving role and run
-`cargo test -p grdr-rel-postgres --locked --test outbox_live -- --ignored`.
-To check your own database before starting a server, run `grdr server preflight` (see
-[`programs/grdr`](../../programs/grdr/)).
+The startup migration step creates and upgrades the Guardrails tables before the server listens. Use an owner role for migrations and a separate runtime role with read access to the migration ledger. Set both roles to the same default schema and connect with `sslmode=verify-full`. Replicas sharing a database wait for the same migration lock.
+
+Run `grdr server preflight` to see the database's migration status. Preview pending changes with `grdr server migrate --schema --dry-run`.
+
+The default tests run without a live database. To run the migration integration test against a disposable empty database, set `GRDR_TEST_PG_DSN` to its owner DSN and `GRDR_TEST_PG_RUNTIME_DSN` to a login named `grdr_runtime` with database connect and schema usage, then run `cargo test --locked -p grdr-rel-postgres --test live_schema_tests -- --ignored`. To check outbox fencing, tenant isolation and receipt retention, point `GRDR_TEST_POSTGRES_DSN` at a migrated disposable database using the restricted serving role and run `cargo test --locked -p grdr-rel-postgres --test outbox_live -- --ignored`.
 
 ## Limits
 

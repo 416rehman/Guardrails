@@ -80,6 +80,12 @@ pub struct EngineResultFrame {
     pub consumed_grant_ids: Vec<String>,
     #[prost(uint64, tag = "11")]
     pub epoch: u64,
+    #[prost(string, optional, tag = "12")]
+    pub retry_token: Option<String>,
+    #[prost(string, optional, tag = "13")]
+    pub required_grade: Option<String>,
+    #[prost(string, optional, tag = "14")]
+    pub approval_context: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

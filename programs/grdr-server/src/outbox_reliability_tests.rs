@@ -395,10 +395,10 @@ fn migrate_postgres_parses_without_bind_or_dsn_flags_and_reads_boot_file() {
         "grdr-server",
         "--config",
         cfg_file.to_str().unwrap(),
-        "--migrate-postgres",
+        "--postgres-migration-dsn-stdin",
     ])
     .unwrap();
-    assert!(args.migrate_postgres);
+    assert!(args.postgres_migration_dsn_stdin);
     let boot = args.boot.resolve(&|_| None).unwrap();
     let config = crate::startup::prepare_postgres_migration_config(
         &boot,
@@ -407,6 +407,7 @@ fn migrate_postgres_parses_without_bind_or_dsn_flags_and_reads_boot_file() {
     )
     .unwrap();
     assert_eq!(config.ssl_mode, PostgresSslMode::VerifyFull);
+    assert!(config.ca_cert_pem.is_some());
 
     let err = crate::startup::prepare_postgres_migration_config(
         &boot,

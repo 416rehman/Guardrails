@@ -65,7 +65,6 @@ pub(super) fn check_postgres(
     opts: &PreflightOptions<'_>,
     probe_network: bool,
     thresholds: &PreflightThresholds,
-    now_s: i64,
     checks: &mut Vec<PreflightCheck>,
 ) {
     let Some(dsn) = opts.postgres_dsn else {
@@ -101,15 +100,7 @@ pub(super) fn check_postgres(
                     ErrCodeSlot::PgTcp,
                     thresholds,
                 )));
-                push_raw(
-                    pg_tls_probes::probe_postgres_wire_and_clock(
-                        &cfg,
-                        opts.pg_clock_probe,
-                        thresholds,
-                        now_s,
-                    ),
-                    checks,
-                );
+                pg_tls_probes::probe_postgres(&cfg, opts.pg_clock_probe, thresholds, checks);
             }
         }
         Err(err) => checks.push(mk_check(

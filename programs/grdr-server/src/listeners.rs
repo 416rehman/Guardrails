@@ -4,9 +4,13 @@
 use std::io;
 
 use axum::Router;
+use axum::extract::State;
+use axum::http::StatusCode;
 use axum::routing::get;
 use grdr_server_config::BootConfig;
 use tokio::net::TcpListener;
+
+use crate::store::AppState;
 
 pub struct BoundListeners {
     pub console: TcpListener,
@@ -35,17 +39,18 @@ pub async fn bind(boot: &BootConfig) -> Result<BoundListeners, BindFailure> {
     })
 }
 
-pub async fn serve_management(listener: Option<TcpListener>) -> io::Result<()> {
+pub async fn serve_management(listener: Option<TcpListener>, state: AppState) -> io::Result<()> {
     match listener {
-        Some(listener) => axum::serve(listener, management_router()).await,
+        Some(listener) => axum::serve(listener, management_router(state)).await,
         None => std::future::pending().await,
     }
 }
 
-fn management_router() -> Router {
+fn management_router(state: AppState) -> Router {
     Router::new()
         .route("/livez", get(status_ok))
-        .route("/readyz", get(status_ok))
+        .route("/readyz", get(readyz_status))
+        .with_state(state)
 }
 
 async fn bind_one(key: &'static str, addr: &str) -> Result<TcpListener, BindFailure> {
@@ -58,6 +63,13 @@ async fn bind_one(key: &'static str, addr: &str) -> Result<TcpListener, BindFail
 
 async fn status_ok() -> &'static str {
     "ok"
+}
+
+async fn readyz_status(State(state): State<AppState>) -> (StatusCode, &'static str) {
+    match state.storage_mode().await {
+        Ok(_) => (StatusCode::OK, "ok"),
+        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    }
 }
 
 #[cfg(test)]
@@ -200,6 +212,8 @@ mod tests {
 
     #[tokio::test]
     async fn management_probes_report_status_only() {
+        let state = AppState::init(crate::store::StorageBackend::Memory, false).unwrap();
+        let router = management_router(state.clone());
         for (path, status) in [
             ("/livez", StatusCode::OK),
             ("/readyz", StatusCode::OK),
@@ -212,11 +226,34 @@ mod tests {
                 StatusCode::NOT_FOUND,
             ),
         ] {
-            let response = management_router()
+            let response = router
+                .clone()
                 .oneshot(Request::get(path).body(Body::empty()).unwrap())
                 .await
                 .unwrap();
             assert_eq!(response.status(), status, "{path}");
         }
+
+        *state.schema_health.write().await = Err(grdr_model::CodedError::new(
+            grdr_model::error::CODE_STORE_IO,
+            "simulated db outage",
+            "Check database connectivity.",
+        ));
+        let liveness = router
+            .clone()
+            .oneshot(Request::get("/livez").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(liveness.status(), StatusCode::OK);
+
+        let readiness = router
+            .oneshot(Request::get("/readyz").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(readiness.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(readiness.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"unavailable");
     }
 }

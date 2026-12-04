@@ -30,7 +30,7 @@ pub use crate::shell_os::{
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum TrayAction {
     StatusBanner,
-    OpenApprovalPrompt { receipt_id: String },
+    OpenApprovalPrompt { request_id: String },
     OpenMainUi { route: String },
     OpenActivity,
     OpenPrivacy,
@@ -242,11 +242,11 @@ impl TrayShell for NativeOsTrayShell {
 
     fn launch_action(&mut self, action: &TrayAction, tier: RenderTier) -> Result<(), TrayError> {
         match action {
-            TrayAction::OpenApprovalPrompt { receipt_id } => {
-                validate_cli_identifier("receipt", receipt_id)?;
+            TrayAction::OpenApprovalPrompt { request_id } => {
+                validate_cli_identifier("approval request", request_id)?;
                 let bin = resolve_sibling_binary("grdr-approve", self.profile)?;
                 let mut cmd = Command::new(bin);
-                cmd.args(["--locale", detect_locale().code(), "--receipt", receipt_id]);
+                cmd.args(["--locale", detect_locale().code(), "--request", request_id]);
                 spawn_checked(&mut cmd, "grdr-approve")
             }
             TrayAction::OpenMainUi { route } => {
@@ -434,7 +434,7 @@ pub fn build_tray_menu(
             ),
             !agent_caller,
             TrayAction::OpenApprovalPrompt {
-                receipt_id: item.id.clone(),
+                request_id: item.id.clone(),
             },
         ));
     }

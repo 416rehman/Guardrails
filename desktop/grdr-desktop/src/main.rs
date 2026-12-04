@@ -6,6 +6,7 @@ mod app_state;
 mod icons;
 mod ipc_client;
 mod ipc_decode;
+mod ipc_snapshot;
 mod ipc_transport;
 mod kit;
 mod kit_widgets;
@@ -21,6 +22,9 @@ use kit::DesktopApp;
 pub type SceneSpec = (&'static str, fn(&mut DesktopApp));
 use crate::theme::space;
 use rune::{AppSpec, Cx, El, Tx, Waker, col, el, row, text};
+
+const MIN_WINDOW_SIZE: (f32, f32) = (390.0, 640.0);
+const WIDE_LAYOUT_WIDTH: f32 = 960.0;
 
 fn parse_route_arg<I>(args: I) -> Option<Screen>
 where
@@ -93,7 +97,7 @@ fn active_status_detail(vm: &AppVm) -> Option<&str> {
     }
 }
 
-fn view_state_banner(vm: &AppVm, t: &theme::StudioTheme) -> Option<El> {
+fn view_state_banner(vm: &AppVm, t: &theme::StudioTheme, compact: bool) -> Option<El> {
     let state = active_view_state(vm);
     let summary = state.banner_summary()?;
     let detail = active_status_detail(vm).filter(|d| !d.trim().is_empty());
@@ -108,31 +112,36 @@ fn view_state_banner(vm: &AppVm, t: &theme::StudioTheme) -> Option<El> {
         ViewState::Stale | ViewState::Degraded | ViewState::ReadOnlyAgent => t.c.ask,
         ViewState::Unreachable | ViewState::Unavailable | ViewState::Error => t.c.block,
     };
-    let mut bar = row()
+    let mut bar = if compact { col() } else { row().center_y() }
         .key("view-state-banner")
         .w_full()
         .px(space::md())
         .pt(space::sm())
         .pb(space::sm())
         .radius(8.0)
-        .center_y()
         .gap(space::sm())
         .fill(t.c.recessed)
         .border(1.0, t.c.border_subtle)
-        .child(el().size(7.0, 7.0).radius(4.0).fill(dot_color))
         .child(
-            text(banner_text)
-                .font(t.caption)
-                .color(t.c.ink_primary)
-                .wrap()
-                .grow(1.0),
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(space::sm())
+                .center_y()
+                .child(el().size(7.0, 7.0).radius(4.0).fill(dot_color))
+                .child(
+                    text(banner_text)
+                        .font(t.caption)
+                        .color(t.c.ink_primary)
+                        .wrap(),
+                ),
         );
 
     if state.is_attention() && vm.screen != Screen::Settings {
         let diagnostics = kit::secondary_button("banner-diag-btn", "Run diagnostics", t, |s| {
             s.dispatch(Intent::TriggerDiagnostics);
         });
-        let mut actions = row().gap(space::sm()).child(diagnostics);
+        let mut actions = row().flex_wrap().gap(space::sm()).child(diagnostics);
         if state == ViewState::ReadOnlyAgent {
             actions = actions.child(kit::secondary_button(
                 "banner-web-btn",
@@ -150,11 +159,16 @@ fn view_state_banner(vm: &AppVm, t: &theme::StudioTheme) -> Option<El> {
     Some(bar)
 }
 
-fn view(app: &DesktopApp, _cx: &mut Cx<DesktopApp>) -> El {
+fn view(app: &DesktopApp, cx: &mut Cx<DesktopApp>) -> El {
+    let compact = cx
+        .layout_with("desktop-shell", |[_, _, width, _]| {
+            width < WIDE_LAYOUT_WIDTH
+        })
+        .unwrap_or(false);
     let t = theme::build_theme_with_contrast(app.vm.preferences.theme, app.vm.preferences.contrast);
     let page = match app.vm.screen {
         Screen::FirstRun => screens::first_run::render(app, &t),
-        Screen::Home => screens::home::render(app, &t),
+        Screen::Home => screens::home::render(app, &t, compact),
         Screen::MyActivity => screens::activity::render(app, &t),
         Screen::Rules => screens::rules::render(app, &t),
         Screen::Privacy => screens::privacy::render(app, &t),
@@ -162,17 +176,14 @@ fn view(app: &DesktopApp, _cx: &mut Cx<DesktopApp>) -> El {
     };
 
     let is_home = app.vm.screen == Screen::Home;
+    let padding = if compact { space::sm() } else { space::lg() };
     let mut content = col()
         .key("content-area")
         .w_full()
-        .h_full()
-        .pt(space::lg())
-        .pb(space::lg())
-        .pl(space::lg())
-        .pr(space::lg())
+        .padding(padding)
         .gap(space::md());
 
-    if let Some(banner) = view_state_banner(&app.vm, &t) {
+    if let Some(banner) = view_state_banner(&app.vm, &t, compact) {
         content = content.child(banner);
     }
 
@@ -199,8 +210,13 @@ fn view(app: &DesktopApp, _cx: &mut Cx<DesktopApp>) -> El {
 
     content = content.child(page);
 
-    let mut stage = el().key("stage-area").grow(1.0).h_full().fill(t.c.canvas);
-    if is_home {
+    let mut stage = el()
+        .key("stage-area")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .fill(t.c.canvas);
+    if is_home && !compact {
         let wave_img = if matches!(app.vm.preferences.theme, ThemeChoice::Dark) {
             &app.hero_wave_dark
         } else {
@@ -237,7 +253,18 @@ fn view(app: &DesktopApp, _cx: &mut Cx<DesktopApp>) -> El {
             );
         stage = stage.child(wave_backdrop);
     }
-    stage = stage.child(content);
+    let content = if is_home || compact {
+        col()
+            .key("page-scroll")
+            .w_full()
+            .h_full()
+            .scroll(rune::ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(content)
+    } else {
+        content.h_full()
+    };
 
     rune_kit::root(
         row()
@@ -245,8 +272,8 @@ fn view(app: &DesktopApp, _cx: &mut Cx<DesktopApp>) -> El {
             .w_full()
             .h_full()
             .fill(t.c.canvas)
-            .child(kit::sidebar_rail(app, &t))
-            .child(stage),
+            .child(kit::sidebar_rail(app, &t, compact))
+            .child(stage.child(content)),
         std::iter::empty(),
     )
 }
@@ -260,9 +287,6 @@ fn dev_scenes() -> &'static [SceneSpec] {
 fn dev_scenes() -> &'static [SceneSpec] {
     &[]
 }
-
-/// The smallest window the layout holds without clipping.
-const MIN_WINDOW_SIZE: (f32, f32) = (960.0, 640.0);
 
 fn main() {
     #[cfg(windows)]
@@ -344,6 +368,28 @@ mod tests {
         rt.pointer_up(sx, sy);
         rt.frame(0.016);
         assert!(rt.state.sidebar_collapsed);
+    }
+
+    #[test]
+    fn waiting_approval_controls_fit_at_compact_and_desktop_widths() {
+        for (width, height) in [(390.0, 844.0), (1280.0, 820.0)] {
+            let mut app = DesktopApp::new(AppVm::demo());
+            app.vm.screen = Screen::Home;
+            let mut rt = Runtime::new(app, view, (width, height), Env::new(false, 1.0));
+            rt.frame(0.0);
+            rt.frame(0.016);
+            for key in ["hero-review-btn", "home-why-btn-0", "review-apr-0"] {
+                let (x, y) = rt.find(key).expect("approval control missing");
+                assert!(
+                    x > 0.0 && x < width && y > 0.0 && y < height,
+                    "{key} at {width}px"
+                );
+            }
+            assert_eq!(
+                rt.find("toggle-sidebar").is_none(),
+                width < WIDE_LAYOUT_WIDTH
+            );
+        }
     }
 
     #[test]

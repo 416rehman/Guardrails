@@ -13,21 +13,22 @@ use grdr_ipc_os::proto_io::ProtoIpcStream;
 use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, SystemConnector};
 use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, ENROLMENT_RECORD_FILE};
 use grdr_model::{
-    ActionClass, ApprovalGrade, Grant, GrantScope, InstallProfile, SigningKeypairExt,
-    verify_receipt,
+    ActionClass, ApprovalGrade, ApprovalState, Grant, GrantScope, InstallProfile, KillSwitchState,
+    LocalApproval, Mode, PolicyPack, PolicyRule, RuleMatch, SigningKeypairExt, verify_receipt,
 };
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_os_service::pipe_dacl::{
     NamedPipeAccessRight, PipeMandatoryLabel, PipeSecurityProfile, build_named_pipe_dacl,
 };
-use grdr_store_local::LocalStore;
 use grdr_store_local::daemon_codecs::{
     decode_history_entries_json, decode_receipt_list_json, encode_grant_json,
 };
+use grdr_store_local::{LocalStore, PersistedDaemonSnapshot, SNAPSHOT_SCHEMA_VERSION};
 use grdr_wire::frame::{IPC_WIRE_VERSION, WireFrame, WirePayload};
 use grdr_wire::messages::{
-    ChannelProfileKind, DecideRequestFrame, EndpointServiceKind, HelloFrame, LocalCommandKind,
-    LocalRequestFrame, SetRuleModeFrame, WireActionClass, WireControlPoint, WireVerdict,
+    AnswerApprovalFrame, ApprovalAnswer, ChannelProfileKind, DecideRequestFrame,
+    EndpointServiceKind, HelloFrame, LocalCommandKind, LocalRequestFrame, SetRuleModeFrame,
+    WireActionClass, WireControlPoint, WireVerdict,
 };
 use grdr_wire::peer_auth::{ClientIdentityPolicy, Evidence, OsPeerClaims, Profile, Refusal, open};
 use jiff::Timestamp;
@@ -66,6 +67,201 @@ fn daemon_self_test_non_destructive_and_cross_crate_dacl_contract() {
 fn daemon_serves_peer_authenticated_decide_local_grants_killswitch_and_audit() {
     let res = run_live_daemon_ipc_e2e();
     assert!(res.is_ok(), "{res:?}");
+}
+
+#[test]
+fn pending_approval_is_removed_after_a_live_deny() {
+    let result = run_live_approval_deny();
+    assert!(result.is_ok(), "{result:?}");
+}
+
+fn run_live_approval_deny() -> Result<(), Box<dyn Error>> {
+    let pid = std::process::id().saturating_add(557_000);
+    let root = test_root_dir(pid);
+    let data_dir = root.join("data");
+    let state_dir = root.join("state");
+    let target = "/work/approval-review.txt";
+    let store = LocalStore::open(data_dir.join("snapshot-store"))?;
+    store.save_snapshot(&PersistedDaemonSnapshot {
+        schema_version: SNAPSHOT_SCHEMA_VERSION,
+        device_id: "test-device-approval".into(),
+        hostname: "local-workstation".into(),
+        packs: vec![PolicyPack {
+            id: "local.approvals".into(),
+            name: "File review".into(),
+            description: String::new(),
+            version: "1".into(),
+            channel: "local".into(),
+            rules: vec![PolicyRule {
+                id: "local.review-on-read".into(),
+                title: "Review this file".into(),
+                description: String::new(),
+                mode: Mode::Ask,
+                min_grade: ApprovalGrade::G0,
+                enabled: true,
+                locked: false,
+                matcher: RuleMatch {
+                    action_classes: vec![ActionClass::FileRead],
+                    target_prefixes: vec![target.into()],
+                    target_contains: vec![],
+                    agents: vec![],
+                },
+                hits: 0,
+                would_ask_hits: 0,
+                would_block_hits: 0,
+                reason_template: "Read needs approval".into(),
+                cedar: None,
+            }],
+            key_id: None,
+            signature: None,
+        }],
+        grants: vec![],
+        approvals: vec![],
+        approval_streaks: Default::default(),
+        revoked_grant_ids: vec![],
+        trusted_keys: vec![],
+        operator_pins: vec![],
+        kill_switch: KillSwitchState::Inactive,
+        attempts: vec![],
+        receipts: vec![],
+        pending_attempts: vec![],
+        pending_receipts: vec![],
+        last_checkin_server_s: None,
+    })?;
+    let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, pid);
+    let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
+    let daemon = ChildGuard(
+        Command::new(&daemon_exe)
+            .args(["--profile", "user", "--data-dir"])
+            .arg(&data_dir)
+            .arg("--state-dir")
+            .arg(&state_dir)
+            .args([
+                "--decide-endpoint",
+                &decide_ep,
+                "--local-endpoint",
+                &local_ep,
+            ])
+            .args(["--sensor-ingest-endpoint", &ingest_ep])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
+    let local_addr = endpoint_to_addr(&local_ep);
+    let mut local_status = connect_and_open(&local_addr, EndpointServiceKind::Local)?;
+    let can_answer = daemon_reports_privileged_caller(&mut local_status, 1)?;
+    drop(local_status);
+    let mut decide = connect_and_open(&endpoint_to_addr(&decide_ep), EndpointServiceKind::Decide)?;
+    decide.send_frame(WireFrame::with_payload(
+        1,
+        1,
+        WirePayload::DecideRequest(DecideRequestFrame {
+            request_id: "read-for-approval".into(),
+            session_id: "approval-session".into(),
+            agent: "test-agent".into(),
+            target: target.into(),
+            control_point: WireControlPoint::Hook as i32,
+            action_class: WireActionClass::FileRead as i32,
+            ..DecideRequestFrame::default()
+        }),
+    ))?;
+    if !matches!(
+        decide.recv_frame()?.payload,
+        Some(WirePayload::DecideAck(_))
+    ) {
+        return Err("expected DecideAck".into());
+    }
+    let Some(WirePayload::DecideVerdict(verdict)) = decide.recv_frame()?.payload else {
+        return Err("expected DecideVerdict".into());
+    };
+    let Some(id) = verdict.approval_request_id else {
+        return Err("missing approval reference from StepUp".into());
+    };
+    if !matches!(WireVerdict::try_from(verdict.verdict), Ok(WireVerdict::Ask))
+        || verdict.required_grade.as_deref() != Some("G0")
+        || !verdict
+            .retry_token
+            .as_deref()
+            .is_some_and(grdr_wire::approval_frames::is_retry_token)
+        || verdict.binding_code.as_ref().map(String::len) != Some(6)
+    {
+        return Err("StepUp reply did not carry complete approval metadata".into());
+    }
+    decide.send_frame(WireFrame::with_payload(
+        1,
+        0,
+        WirePayload::LocalRequest(LocalRequestFrame {
+            kind: LocalCommandKind::AnswerApproval as i32,
+            payload: AnswerApprovalFrame::request_payload(id.clone(), ApprovalAnswer::Deny),
+            ..LocalRequestFrame::default()
+        }),
+    ))?;
+    if !matches!(
+        decide.recv_frame()?.payload,
+        Some(WirePayload::Error(error)) if error.code == "GRDR-DAEM-0004"
+    ) {
+        return Err("the Decide channel must reject approval commands".into());
+    }
+    drop(decide);
+    if !can_answer {
+        note_unprivileged_test_caller("live approval queue mutation and CLI");
+        drop(daemon);
+        std::fs::remove_dir_all(root)?;
+        return Ok(());
+    }
+    let local = |kind, payload| -> Result<_, Box<dyn Error>> {
+        let mut channel = connect_and_open(&local_addr, EndpointServiceKind::Local)?;
+        channel.send_frame(WireFrame::with_payload(
+            1,
+            1,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                kind: kind as i32,
+                payload,
+                ..LocalRequestFrame::default()
+            }),
+        ))?;
+        match channel.recv_frame()?.payload {
+            Some(WirePayload::LocalResponse(response)) if response.ok => Ok(response.payload),
+            response => Err(format!("local approval command failed: {response:?}").into()),
+        }
+    };
+    let waiting = || -> Result<Vec<LocalApproval>, Box<dyn Error>> {
+        let data = local(LocalCommandKind::ListApprovals, vec![])?;
+        if let Some(grdr) = daemon_exe
+            .parent()
+            .map(|bin| bin.join(format!("grdr{}", std::env::consts::EXE_SUFFIX)))
+            .filter(|bin| bin.is_file())
+        {
+            let output = Command::new(grdr)
+                .args(["approvals", "list", "--json"])
+                .env("GRDR_LOCAL_ENDPOINT", &local_ep)
+                .env("GRDR_TEST_CALLER", "person")
+                .output()?;
+            let envelope: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+            let expected: serde_json::Value = serde_json::from_slice(&data)?;
+            if !output.status.success()
+                || envelope.get("type").and_then(serde_json::Value::as_str)
+                    != Some("approvals.list")
+                || envelope.get("data") != Some(&expected)
+            {
+                return Err(format!("CLI list differs from daemon queue: {envelope}").into());
+            }
+        }
+        Ok(serde_json::from_slice(&data)?)
+    };
+    let before = waiting()?;
+    if before.len() != 1 || before.first().is_none_or(|entry| entry.request.id != id) {
+        return Err("waiting list must contain the daemon's StepUp request".into());
+    }
+    let answer = AnswerApprovalFrame::request_payload(id, ApprovalAnswer::Deny);
+    let denied: LocalApproval =
+        serde_json::from_slice(&local(LocalCommandKind::AnswerApproval, answer)?)?;
+    if !matches!(denied.request.state, ApprovalState::Denied { .. }) || !waiting()?.is_empty() {
+        return Err("denial did not clear the waiting list".into());
+    }
+    drop(daemon);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
 }
 
 #[test]
@@ -1994,15 +2190,29 @@ fn open_service_channel(
 fn test_root_dir(pid: u32) -> PathBuf {
     #[cfg(unix)]
     {
-        if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR")
-            && !xdg.is_empty()
-        {
-            return PathBuf::from(xdg).join(format!("grdr-it-{pid}"));
-        }
-        if let Some(home) = std::env::var_os("HOME")
-            && !home.is_empty()
-        {
-            return PathBuf::from(home).join(format!(".grdr-it-{pid}"));
+        let platform = if cfg!(target_os = "macos") {
+            grdr_wire::endpoint::PlatformKind::MacOs
+        } else {
+            grdr_wire::endpoint::PlatformKind::Linux
+        };
+        for key in ["XDG_RUNTIME_DIR", "HOME"] {
+            if let Some(raw) = std::env::var_os(key)
+                && !raw.is_empty()
+            {
+                let candidate = PathBuf::from(raw);
+                if candidate.is_absolute()
+                    && let Ok(canon) = std::fs::canonicalize(&candidate)
+                    && grdr_peer_os::fs_open::check_no_ancestor_symlinks(&canon).is_ok()
+                {
+                    let dir = canon.join(format!(".grdr-it-{pid}"));
+                    let sample_sock = dir.join(format!("s-{pid}.sock"));
+                    if grdr_wire::endpoint::validate_unix_endpoint_path(&sample_sock, platform)
+                        .is_ok()
+                    {
+                        return dir;
+                    }
+                }
+            }
         }
     }
     #[cfg(windows)]

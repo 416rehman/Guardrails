@@ -1,37 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use serde::{Deserialize, Serialize};
+use grdr_ports::{
+    DEVICE_LAST_SEEN_INDEX_SQL, DialectMigration, SQLITE_CORE_TABLES_SQL, STEP_CORE_TABLES,
+    STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH, STEP_JOBS_AND_OUTBOX,
+};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MigrationPhase {
-    Expand,
-    Backfill,
-    Contract,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PostgresMigration {
-    pub version: u32,
-    pub name: &'static str,
-    pub phase: MigrationPhase,
-    pub sql: &'static str,
-}
-
-pub const POSTGRES_MIGRATIONS: &[PostgresMigration] = &[
-    PostgresMigration {
-        version: 1,
-        name: "0001_expand_core_tables_and_rls",
-        phase: MigrationPhase::Expand,
-        sql: r#"
-CREATE TABLE IF NOT EXISTS schema_migrations (
-    version INTEGER PRIMARY KEY,
-    name TEXT NOT NULL,
-    phase TEXT NOT NULL,
-    applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
+const CORE_TABLES_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS delegation_snapshot (
     snapshot_id TEXT NOT NULL,
     organisation_id TEXT NOT NULL,
@@ -256,13 +231,9 @@ CREATE POLICY tenant_kv_tenant_update_rls ON tenant_kv FOR UPDATE
 DROP POLICY IF EXISTS tenant_kv_tenant_delete_rls ON tenant_kv;
 CREATE POLICY tenant_kv_tenant_delete_rls ON tenant_kv FOR DELETE
     USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
-"#,
-    },
-    PostgresMigration {
-        version: 2,
-        name: "0002_expand_entity_search_index",
-        phase: MigrationPhase::Expand,
-        sql: r#"
+"#;
+
+const ENTITY_SEARCH_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS entity_search_index (
     organisation_id TEXT NOT NULL,
     entity_kind TEXT NOT NULL,
@@ -300,99 +271,12 @@ CREATE POLICY entity_search_tenant_update_rls ON entity_search_index FOR UPDATE
 DROP POLICY IF EXISTS entity_search_tenant_delete_rls ON entity_search_index;
 CREATE POLICY entity_search_tenant_delete_rls ON entity_search_index FOR DELETE
     USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
-"#,
-    },
-    PostgresMigration {
-        version: 3,
-        name: "0003_contract_active_device_index",
-        phase: MigrationPhase::Contract,
-        sql: r#"
-CREATE INDEX IF NOT EXISTS idx_device_last_seen
-    ON device (organisation_id, last_seen DESC, device_id ASC);
-"#,
-    },
-    PostgresMigration {
-        version: 4,
-        name: "0004_expand_jobs_and_outbox",
-        phase: MigrationPhase::Expand,
-        sql: include_str!("outbox.sql"),
-    },
-];
+"#;
 
-pub(crate) const OFFLINE_SCHEMA_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS schema_migrations (
-    version INTEGER PRIMARY KEY,
-    name TEXT NOT NULL,
-    phase TEXT NOT NULL,
-    applied_at TEXT NOT NULL
-);
+const OFFLINE_JOBS_AND_OUTBOX_SQL: &str =
+    "SELECT 1; -- Jobs and outbox live in outbox-jobs.sqlite3 for embedded installs";
 
-CREATE TABLE IF NOT EXISTS device (
-    organisation_id TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    hostname TEXT NOT NULL,
-    os TEXT NOT NULL,
-    arch TEXT NOT NULL,
-    online INTEGER NOT NULL,
-    last_seen TEXT NOT NULL,
-    payload_json TEXT NOT NULL,
-    PRIMARY KEY (organisation_id, device_id)
-);
-
-CREATE TABLE IF NOT EXISTS session_summary (
-    organisation_id TEXT NOT NULL,
-    session_id TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    agent_name TEXT NOT NULL,
-    user_id TEXT,
-    started_at TEXT NOT NULL,
-    last_activity TEXT NOT NULL,
-    payload_json TEXT NOT NULL,
-    PRIMARY KEY (organisation_id, session_id)
-);
-
-CREATE TABLE IF NOT EXISTS finding (
-    organisation_id TEXT NOT NULL,
-    finding_id TEXT NOT NULL,
-    session_id TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    severity TEXT NOT NULL,
-    lifecycle TEXT NOT NULL,
-    detected_at TEXT NOT NULL,
-    payload_json TEXT NOT NULL,
-    PRIMARY KEY (organisation_id, finding_id)
-);
-
-CREATE TABLE IF NOT EXISTS policy_pack (
-    organisation_id TEXT NOT NULL,
-    pack_id TEXT NOT NULL,
-    name TEXT NOT NULL,
-    version TEXT NOT NULL,
-    channel TEXT NOT NULL,
-    payload_json TEXT NOT NULL,
-    PRIMARY KEY (organisation_id, pack_id)
-);
-
-CREATE TABLE IF NOT EXISTS user_profile (
-    organisation_id TEXT NOT NULL,
-    user_id TEXT NOT NULL,
-    display_name TEXT NOT NULL,
-    email TEXT NOT NULL,
-    department TEXT NOT NULL,
-    pseudonym_id TEXT NOT NULL,
-    payload_json TEXT NOT NULL,
-    PRIMARY KEY (organisation_id, user_id)
-);
-
-CREATE TABLE IF NOT EXISTS tenant_kv (
-    organisation_id TEXT NOT NULL,
-    namespace TEXT NOT NULL,
-    entry_key TEXT NOT NULL,
-    value_json TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (organisation_id, namespace, entry_key)
-);
-
+const OFFLINE_ENTITY_SEARCH_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS entity_search_index (
     organisation_id TEXT NOT NULL,
     entity_kind TEXT NOT NULL,
@@ -403,3 +287,41 @@ CREATE TABLE IF NOT EXISTS entity_search_index (
     PRIMARY KEY (organisation_id, entity_kind, entity_id)
 );
 "#;
+
+pub const POSTGRES_MIGRATIONS: &[DialectMigration] = &[
+    DialectMigration {
+        step: &STEP_CORE_TABLES,
+        sql: CORE_TABLES_SQL,
+    },
+    DialectMigration {
+        step: &STEP_ENTITY_SEARCH,
+        sql: ENTITY_SEARCH_SQL,
+    },
+    DialectMigration {
+        step: &STEP_DEVICE_LAST_SEEN_INDEX,
+        sql: DEVICE_LAST_SEEN_INDEX_SQL,
+    },
+    DialectMigration {
+        step: &STEP_JOBS_AND_OUTBOX,
+        sql: include_str!("outbox.sql"),
+    },
+];
+
+pub(crate) const OFFLINE_MIGRATIONS: &[DialectMigration] = &[
+    DialectMigration {
+        step: &STEP_CORE_TABLES,
+        sql: SQLITE_CORE_TABLES_SQL,
+    },
+    DialectMigration {
+        step: &STEP_ENTITY_SEARCH,
+        sql: OFFLINE_ENTITY_SEARCH_SQL,
+    },
+    DialectMigration {
+        step: &STEP_DEVICE_LAST_SEEN_INDEX,
+        sql: DEVICE_LAST_SEEN_INDEX_SQL,
+    },
+    DialectMigration {
+        step: &STEP_JOBS_AND_OUTBOX,
+        sql: OFFLINE_JOBS_AND_OUTBOX_SQL,
+    },
+];

@@ -1,19 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::io::Read as _;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use axum::Router;
 use grdr_crypto::{FipsSelfTestReport, FipsStartupMode, FipsTlsPolicy};
+#[cfg(test)]
 use grdr_model::CodedError;
-use grdr_rel_postgres::{CODE_PG_CONFIG, PostgresConfig, PostgresRelationalStore, PostgresSslMode};
-use grdr_server_config::BootConfig;
+#[cfg(test)]
+use grdr_rel_postgres::{CODE_PG_CONFIG, PostgresConfig};
+use grdr_server_config::{BootConfig, ServerTlsConfig};
 use tower_http::services::{ServeDir, ServeFile};
 use tracing::{error, info};
 use zeroize::Zeroizing;
 
+use crate::CODE_BOOT_TRANSPORT;
 use crate::store::AppState;
+use crate::tls_listener::Transport;
 
 pub(crate) fn attach_static_dir(router: Router, web_dir: Option<PathBuf>) -> Router {
     if let Some(dir) = web_dir.filter(|dir| has_web_index(dir)) {
@@ -53,6 +59,7 @@ pub(crate) fn verify_startup_crypto() -> Option<(FipsSelfTestReport, FipsTlsPoli
     Some((fips_report, tls_policy))
 }
 
+#[cfg(test)]
 pub(crate) fn prepare_postgres_migration_config(
     boot: &BootConfig,
     override_dsn: Option<Zeroizing<String>>,
@@ -63,44 +70,132 @@ pub(crate) fn prepare_postgres_migration_config(
         CodedError::new(
             CODE_PG_CONFIG,
             "A PostgreSQL DSN is required for migrations.",
-            "Set GRDR_POSTGRES_DSN, --postgres-dsn, or storage.database.dsn_file for the schema owner.",
+            "Set GRDR_POSTGRES_DSN, --postgres-dsn, or storage.database.dsn_file.",
         )
     })?;
-    let config =
-        PostgresConfig::parse_dsn(dsn.as_str())?.with_default_ca_cert_pem(ca_pem.as_deref());
-    if config.ssl_mode != PostgresSslMode::VerifyFull {
-        return Err(CodedError::new(
-            CODE_PG_CONFIG,
-            "PostgreSQL migrations require verified TLS.",
-            "Use sslmode=verify-full in the schema owner DSN.",
-        ));
-    }
-    Ok(config)
+    Ok(PostgresConfig::parse_verified_dsn(dsn.as_str())?
+        .with_default_ca_cert_pem(ca_pem.as_deref()))
 }
 
-pub(crate) fn run_postgres_migrations(
-    boot: &BootConfig,
-    override_dsn: Option<Zeroizing<String>>,
-) -> ExitCode {
-    let result = prepare_postgres_migration_config(boot, override_dsn)
-        .and_then(|config| PostgresRelationalStore::connect(config)?.run_migrations());
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            error!(code = %err.code, message = %err.message, "PostgreSQL migration failed");
-            ExitCode::FAILURE
-        }
+fn split_tls_files(cfg: &ServerTlsConfig) -> (Option<PathBuf>, Option<PathBuf>) {
+    match cfg {
+        ServerTlsConfig::Disabled => (None, None),
+        ServerTlsConfig::KeyPair {
+            cert_file,
+            key_file,
+        } => (Some(cert_file.clone()), Some(key_file.clone())),
     }
+}
+
+pub(crate) fn configure_transports(
+    boot: &BootConfig,
+    console_address: SocketAddr,
+    operator_address: SocketAddr,
+    fips_report: &FipsSelfTestReport,
+    tls_policy: &FipsTlsPolicy,
+) -> Result<(Transport, Transport), ExitCode> {
+    let console_name = match boot.console_tls_name() {
+        Ok(name) => name,
+        Err(err) => {
+            error!(code = %err.code, message = %err.message, "Invalid Console TLS hostname");
+            return Err(ExitCode::FAILURE);
+        }
+    };
+    let operator_name = match boot.operator_tls_name() {
+        Ok(name) => name,
+        Err(err) => {
+            error!(code = %err.code, message = %err.message, "Invalid Operator TLS hostname");
+            return Err(ExitCode::FAILURE);
+        }
+    };
+    let (console_cert, console_key) = split_tls_files(&boot.tls.server);
+    let (operator_cert, operator_key) = split_tls_files(&boot.tls.operator);
+    let console_transport = match Transport::configure(
+        console_address,
+        console_cert,
+        console_key,
+        None,
+        console_name.clone(),
+        operator_name.clone(),
+        fips_report.startup_mode,
+    ) {
+        Ok(transport) => transport,
+        Err(err) => {
+            error!(code = CODE_BOOT_TRANSPORT, error = %err, "Invalid Console listener transport configuration");
+            return Err(ExitCode::FAILURE);
+        }
+    };
+    let operator_transport = match Transport::configure(
+        operator_address,
+        operator_cert,
+        operator_key,
+        boot.tls.operator_client_ca_file.as_deref(),
+        operator_name,
+        console_name,
+        fips_report.startup_mode,
+    ) {
+        Ok(transport) => transport,
+        Err(err) => {
+            error!(code = CODE_BOOT_TRANSPORT, error = %err, "Invalid Operator listener transport configuration");
+            return Err(ExitCode::FAILURE);
+        }
+    };
+    info!(
+        fips_profile = fips_report.profile.as_str(),
+        fips_state = fips_report.state.as_str(),
+        tls_suites = tls_policy.allowed_cipher_suites.len(),
+        tls_kx_groups = tls_policy.allowed_kx_groups.len(),
+        console_tls = if console_transport.is_tls() {
+            "https"
+        } else {
+            "loopback-http"
+        },
+        operator_tls = if operator_transport.is_tls() {
+            "https"
+        } else {
+            "loopback-http"
+        },
+        "Cryptographic self-test and FIPS TLS listeners initialized"
+    );
+    Ok((console_transport, operator_transport))
+}
+
+pub(crate) fn read_bounded_stdin(reader: impl std::io::Read) -> Result<Zeroizing<String>, String> {
+    let max_bytes = grdr_schema::limits::load_embedded_limits()
+        .map_err(|err| format!("failed loading limits: {err}"))?
+        .server
+        .operator
+        .boot_file_max_bytes;
+    let cap = usize::try_from(max_bytes)
+        .unwrap_or(usize::MAX)
+        .saturating_add(1);
+    let mut raw = Zeroizing::new(Vec::with_capacity(cap));
+    reader
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|err| format!("failed reading stdin: {err}"))?;
+    if u64::try_from(raw.len()).is_ok_and(|len| len > max_bytes) {
+        return Err(format!("stdin input exceeds {max_bytes} bytes"));
+    }
+    if std::str::from_utf8(&raw).is_err() {
+        return Err("stdin input is not valid UTF-8".to_owned());
+    }
+    let text = String::from_utf8(std::mem::take(&mut *raw))
+        .map_err(|_| "stdin input is not valid UTF-8".to_owned())?;
+    Ok(Zeroizing::new(text))
 }
 
 pub(crate) async fn provision_outbox_secret_from_stdin(state: &AppState, target: &str) -> ExitCode {
-    let value = match std::io::read_to_string(std::io::stdin()).map(Zeroizing::new) {
-        Ok(text) => Zeroizing::new(text.trim_end_matches(['\r', '\n']).to_owned()),
+    let mut value = match read_bounded_stdin(std::io::stdin()) {
+        Ok(text) => text,
         Err(err) => {
             error!(error = %err, "Failed reading the secret from stdin");
             return ExitCode::FAILURE;
         }
     };
+    while value.ends_with(['\r', '\n']) {
+        value.pop();
+    }
     match state.provision_outbox_secret(target, &value).await {
         Ok(()) => {
             info!("Outbox secret stored in the OS keystore");

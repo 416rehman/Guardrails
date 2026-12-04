@@ -239,6 +239,9 @@ pub struct EndpointPromptLimits {
     pub user_widening_timelock_s: u64,
     pub block_toast_cooldown_s: u64,
     pub step_up_timeout_s: u64,
+    pub local_approval_queue_max: usize,
+    pub local_approval_sessions_max: usize,
+    pub local_approval_ttl_s: u64,
     pub dialog_call_preview_max_chars: u64,
     pub dialog_short_max_chars: u64,
     pub dialog_medium_max_chars: u64,
@@ -434,6 +437,10 @@ pub struct ServerLakeLimits {
 pub struct ServerRelationalLimits {
     pub transaction_life_ms: u64,
     pub set_transaction_life_ms: u64,
+    pub migration_lock_wait_ms: u64,
+    pub migration_lock_poll_ms: u64,
+    pub sqlite_busy_timeout_ms: u64,
+    pub schema_health_interval_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -466,6 +473,7 @@ pub struct ServerPreflightLimits {
     pub probe_http_timeout_s: u64,
     pub max_pg_wire_frame_bytes: usize,
     pub max_pg_frames: usize,
+    pub max_pg_query_rows: usize,
     pub max_ca_chain_depth: usize,
     pub max_s3_response_bytes: usize,
     pub max_cert_pem_bytes: usize,

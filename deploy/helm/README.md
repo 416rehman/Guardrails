@@ -39,16 +39,15 @@ helm template grdr deploy/helm/grdr-server \
   --set storage.database.existingSecret=<secret>
 ```
 
-Get the image digest from the release manifest for the version you install. Create the Secrets in the cluster first. Put separate `api-token` and `enroll-token` values in the Console credentials Secret, and a distinct `operator-token` in the Operator credentials Secret.
+Get the image digest from the release manifest for the version you install. Create the Secrets in the cluster first. Put separate `api-token` and `enroll-token` values in the Console credentials Secret, and a distinct `operator-token` in the Operator credentials Secret. Put the application DSN in the database Secret's `database-url` key and the migration owner DSN in its `migration-url` key. Give the application role read access to the migration ledger and the privileges required for the application tables.
 
 The chart can use each Ingress TLS Secret as its HTTPS backend identity when a separate backend Secret is omitted. For an enabled Ingress, set `ingress.proxyTlsExistingSecret` or `operator.ingress.proxyTlsExistingSecret` to a Secret containing `ca.crt` for the corresponding backend identity. The backend certificate must cover that Ingress hostname. The chart configures ingress-nginx to verify the backend name and CA over TLS 1.3. With another controller, configure equivalent backend verification or use the chart's Services with your own routes.
 
 For Operator client authentication, set `operator.clientCA.existingSecret` to a Secret containing `ca.crt`. With an Operator Ingress, add a client certificate and key (`tls.crt` and `tls.key`) issued by that CA to `operator.ingress.proxyTlsExistingSecret`. The controller authenticates each client and applies the source allow-list. It presents its own certificate to the Operator listener. Add the controller's namespace to `operator.ingress.allowNamespaces`. For direct Operator Service access, keep the Ingress disabled and use port forwarding with your own client certificate.
 
-For HA and Distributed, create the outbox Secret with a data entry named `key` containing a
-random 32-byte key. The chart uses `<release>-outbox` by default. Set
-`secrets.outboxExistingSecret` to use a different Secret. Apply database migrations with the
-schema owner before installing the chart with the serving database credentials.
+Both DSNs must use the same host, database and default schema. The init container verifies the target before applying migrations.
+
+For HA and Distributed, create the outbox Secret with a data entry named `key` containing a random 32-byte key. The chart uses `<release>-outbox` by default. Set `secrets.outboxExistingSecret` to use a different Secret. The `schema` init container applies additive migrations before replicas start. Give the runtime role read access to `schema_migrations`, `USAGE` and `SELECT` on sequences (`grdr_job_fence`), and `SELECT, INSERT` on `grdr_delivery_key`.
 
 To check every chart and the cases that must fail, run `node scripts/verify-deploy-artifacts.mjs`.
 

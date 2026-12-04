@@ -10,6 +10,7 @@ mod audit;
 mod brand;
 mod caller;
 mod check;
+mod cli_approvals;
 mod cli_commands;
 mod cli_contract;
 mod cli_dispatch;
@@ -329,10 +330,10 @@ pub(crate) enum Command {
         #[command(subcommand)]
         action: cli_commands::ModeCommand,
     },
-    /// List pending approvals or open the native confirmation surface.
+    /// List, show, approve, or deny local approval requests.
     Approvals {
         #[command(subcommand)]
-        action: cli_ops::ApprovalsCommand,
+        action: cli_approvals::ApprovalsCommand,
     },
     /// Inspect approval prompt budget and toast coalescing limits.
     Prompts {

@@ -134,6 +134,14 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
             ep.prompts.step_up_timeout_s,
         ),
         (
+            "endpoint.prompts.local_approval_ttl_s",
+            ep.prompts.local_approval_ttl_s,
+        ),
+        (
+            "endpoint.prompts.local_approval_queue_max",
+            u64::try_from(ep.prompts.local_approval_queue_max).unwrap_or(u64::MAX),
+        ),
+        (
             "endpoint.prompts.dialog_call_preview_max_chars",
             ep.prompts.dialog_call_preview_max_chars,
         ),
@@ -197,6 +205,11 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
     ] {
         ensure_positive_u64(k, v)?;
     }
+    ensure_le(
+        "endpoint.prompts.local_approval_queue_max",
+        u64::try_from(ep.prompts.local_approval_queue_max).unwrap_or(u64::MAX),
+        u64::try_from(ep.prompts.local_approval_sessions_max).unwrap_or(u64::MAX),
+    )?;
     ensure_le(
         "endpoint.prompts.arm_default_ms",
         ep.prompts.arm_default_ms,

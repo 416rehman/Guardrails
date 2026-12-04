@@ -65,6 +65,7 @@ pub struct LiveSyncInput {
     pub agents: Vec<LiveAgentInput>,
     pub agent_scan: AgentScanState,
     pub receipts: Vec<LiveReceiptInput>,
+    pub approvals: Vec<grdr_model::LocalApproval>,
     pub grants: Vec<LiveGrantInput>,
     pub rules: Vec<RuleRowVm>,
     pub conditions: Vec<LiveConditionInput>,
@@ -295,14 +296,34 @@ pub fn hydrate_from_live(app: &mut AppVm, input: LiveSyncInput) {
         })
         .collect();
 
-    let (sessions, review_clusters, pending_approvals, velocity_days, ask_total, blocked_total) =
-        project_receipts(
-            locale,
-            &input.device_name,
-            &input.receipts,
-            input.cluster_cap,
-            &input.rules,
-        );
+    let (sessions, review_clusters, velocity_days, ask_total, blocked_total) = project_receipts(
+        locale,
+        &input.device_name,
+        &input.receipts,
+        input.cluster_cap,
+        &input.rules,
+    );
+    let pending_approvals = input
+        .approvals
+        .into_iter()
+        .filter_map(|approval| {
+            let request = approval.request;
+            let grdr_model::ApprovalState::Pending { expires_at } = request.state else {
+                return None;
+            };
+            Some(crate::PendingApprovalVm {
+                id: sanitize_untrusted_text(&request.id),
+                receipt_id: sanitize_untrusted_text(&request.receipt_id),
+                rule_id: sanitize_untrusted_text(&request.rule_id),
+                rule_title: sanitize_untrusted_text(&request.rule_title),
+                agent_name: sanitize_untrusted_text(&request.agent_name),
+                device_name: sanitize_untrusted_text(&request.device_name),
+                target_quoted: sanitize_untrusted_text(&request.target),
+                required_grade: crate::approval_grade_label(locale, request.required_grade),
+                expires_at: Some(expires_at),
+            })
+        })
+        .collect();
     let window = u64::try_from(input.receipts.len()).unwrap_or(u64::MAX);
     let calls_total = input.receipts_total.max(window);
     let boundary_pct = compute_boundary_pct(&agents);
