@@ -125,9 +125,17 @@ impl StoreData {
 }
 
 impl OrganisationDirectory {
+    #[cfg(test)]
     pub(crate) fn open_postgres(dsn: &str) -> Result<Self, CodedError> {
+        Self::open_postgres_with_ca(dsn, None)
+    }
+
+    pub(crate) fn open_postgres_with_ca(
+        dsn: &str,
+        ca_pem: Option<&str>,
+    ) -> Result<Self, CodedError> {
         Ok(Self::Postgres(PostgresOrganisationDirectory::connect(
-            PostgresConfig::parse_dsn(dsn)?,
+            PostgresConfig::parse_verified_dsn(dsn)?.with_default_ca_cert_pem(ca_pem),
         )?))
     }
 

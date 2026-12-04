@@ -8,12 +8,18 @@ mod bus_pg_offline;
 mod bus_pg_wire;
 pub mod config;
 pub mod dialect;
+mod jobs;
+mod jobs_lease;
 pub mod migrations;
 mod organisations;
+mod outbox;
+mod outbox_metadata;
 pub mod pool;
 mod repos;
 mod repos_core;
 mod repos_kv;
+mod schema_credentials;
+mod schema_pg;
 mod scram;
 mod store;
 mod tls;
@@ -30,9 +36,16 @@ pub use config::{
 pub use dialect::{
     PostgresSqlRegistry, PostgresStatementId, rls_session_statements, rls_write_statements,
 };
-pub use migrations::{MigrationPhase, POSTGRES_MIGRATIONS, PostgresMigration};
+pub use migrations::POSTGRES_MIGRATIONS;
 pub use organisations::PostgresOrganisationDirectory;
+pub use outbox::{
+    OUTBOX_JOB_KIND, OutboxEnqueue, OutboxFinalState, OutboxRecordRevision, OutboxSettlement,
+};
+pub use outbox_metadata::{
+    OutboxCircuitRow, OutboxDestinationStatus, OutboxMetadata, OutboxMetadataKind,
+};
 pub use pool::{PgConnectionPool, PgPoolStats};
+pub use schema_pg::{inspect_postgres_runtime_schema, inspect_postgres_schema};
 pub use store::PostgresRelationalStore;
 pub use tls::tls_server_end_point_binding;
 pub use wire::{PostgresWireState, TransactionStatus, WireConnParams};
@@ -89,6 +102,29 @@ mod tests {
         assert_eq!(
             store.applied_migrations().unwrap().len(),
             POSTGRES_MIGRATIONS.len()
+        );
+    }
+
+    #[test]
+    fn server_storage_requires_full_tls_verification() {
+        for mode in ["disable", "prefer", "require", "verify-ca"] {
+            let dsn = format!("postgres://grdr@localhost:5432/grdr?sslmode={mode}");
+            let config = PostgresConfig::parse_dsn(&dsn).unwrap();
+            assert_eq!(
+                config.validate_for_server().unwrap_err().code,
+                CODE_PG_CONFIG
+            );
+        }
+        let dsn = "postgres://grdr@localhost:5432/grdr?sslmode=verify-full";
+        let config = PostgresConfig::parse_dsn(dsn).unwrap();
+        assert!(config.validate_for_server().is_ok());
+        assert_eq!(
+            config
+                .with_ca_cert_pem("DSN roots")
+                .with_default_ca_cert_pem(Some("deployment roots"))
+                .ca_cert_pem
+                .as_deref(),
+            Some("DSN roots")
         );
     }
 
@@ -183,16 +219,14 @@ mod tests {
                 .iter()
                 .any(|m| m.sql.contains("WITH CHECK"))
         );
-        assert!(
-            POSTGRES_MIGRATIONS
-                .iter()
-                .any(|m| m.phase == MigrationPhase::Expand)
-        );
-        assert!(
-            POSTGRES_MIGRATIONS
-                .iter()
-                .any(|m| m.phase == MigrationPhase::Contract)
-        );
+        let steps: Vec<grdr_ports::MigrationStep> =
+            POSTGRES_MIGRATIONS.iter().map(|m| *m.step).collect();
+        assert_eq!(steps, grdr_ports::RELATIONAL_SCHEMA_STEPS);
+        let offline: Vec<grdr_ports::MigrationStep> = migrations::OFFLINE_MIGRATIONS
+            .iter()
+            .map(|m| *m.step)
+            .collect();
+        assert_eq!(offline, grdr_ports::RELATIONAL_SCHEMA_STEPS);
     }
 
     #[test]
@@ -446,8 +480,21 @@ mod tests {
         let _ = srv.join();
     }
 
+    fn send_row(sock: &mut TcpStream, vals: &[&str]) {
+        let mut body = Vec::new();
+        body.extend_from_slice(&(vals.len() as u16).to_be_bytes());
+        for v in vals {
+            body.extend_from_slice(&(v.len() as i32).to_be_bytes());
+            body.extend_from_slice(v.as_bytes());
+        }
+        sock.write_all(b"D").unwrap();
+        sock.write_all(&(4usize.saturating_add(body.len()) as u32).to_be_bytes())
+            .unwrap();
+        sock.write_all(&body).unwrap();
+    }
+
     #[test]
-    fn postgres_run_migrations_skips_already_applied_versions() {
+    fn postgres_apply_schema_locks_and_skips_already_applied_versions() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let srv = thread::spawn(move || {
@@ -458,35 +505,156 @@ mod tests {
             let mut rest = vec![0u8; len.saturating_sub(4)];
             sock.read_exact(&mut rest).unwrap();
             send_auth_ok(&mut sock);
-
+            let mut seen = Vec::new();
             loop {
                 let (tag, body) = read_pg_frame(&mut sock);
                 match tag {
                     b'Q' => {
-                        let sql = String::from_utf8_lossy(&body);
-                        if sql.contains("SELECT version::text FROM schema_migrations") {
-                            send_single_row(&mut sock, "1");
-                            send_single_row(&mut sock, "2");
-                            send_single_row(&mut sock, "3");
-                            send_cmd_complete(&mut sock, b"SELECT 3\0");
-                        } else if sql.contains("CREATE TABLE") {
-                            send_cmd_complete(&mut sock, b"CREATE TABLE\0");
-                        } else {
-                            send_cmd_complete(&mut sock, b"SELECT 1\0");
+                        let sql = String::from_utf8_lossy(&body).into_owned();
+                        if sql.contains("FROM schema_migrations") {
+                            for step in grdr_ports::RELATIONAL_SCHEMA_STEPS {
+                                send_row(
+                                    &mut sock,
+                                    &[
+                                        &step.version.to_string(),
+                                        step.name,
+                                        step.phase.as_str(),
+                                        step.release,
+                                        "0",
+                                        "t",
+                                    ],
+                                );
+                            }
+                        } else if sql.contains("FROM pg_attribute") {
+                            send_row(&mut sock, &["false"]);
+                        } else if sql.contains("pg_try_advisory_lock")
+                            || sql.contains("to_regclass")
+                        {
+                            send_row(&mut sock, &["true"]);
                         }
+                        send_cmd_complete(&mut sock, b"SELECT\0");
+                        seen.push(sql);
                     }
                     b'X' => break,
                     other => panic!("unexpected frame tag {other}"),
                 }
             }
+            seen
         });
         let cfg = PostgresConfig::parse_dsn(&format!(
             "postgres://grdr@{addr}/guardrails?sslmode=disable"
         ))
         .unwrap();
         let store = PostgresRelationalStore::connect(cfg).unwrap();
-        store.run_migrations().unwrap();
+        let report = store
+            .apply_schema(grdr_ports::SchemaApply::Additive)
+            .unwrap();
+        assert!(report.applied_now.is_empty());
+        assert_eq!(report.status.database_version, 4);
         drop(store);
-        srv.join().unwrap();
+        let seen = srv.join().unwrap();
+        assert!(seen.iter().any(|q| q.contains("pg_try_advisory_lock")));
+        assert!(!seen.iter().any(|q| q.contains("BEGIN;")));
+    }
+
+    #[test]
+    fn postgres_outbox_sql_and_runtime_checks_harden_key_and_fence() {
+        let outbox = POSTGRES_MIGRATIONS[3].sql;
+        assert!(outbox.contains("CREATE SEQUENCE IF NOT EXISTS grdr_job_fence"));
+        assert!(outbox.contains("grdr_delivery_key"));
+        assert!(outbox.contains("DROP POLICY IF EXISTS tenant_write"));
+        assert!(outbox.contains("privilege_type NOT IN ('SELECT', 'INSERT')"));
+        assert!(outbox.contains("privilege_type NOT IN ('USAGE', 'SELECT')"));
+
+        let runtime_sql = schema_pg::runtime_role_sql_for_test();
+        assert!(runtime_sql.contains("'outbox_schedule'"));
+        assert!(runtime_sql.contains("relname = 'grdr_delivery_key'"));
+        assert!(runtime_sql.contains("relname = 'grdr_job_fence'"));
+        assert!(runtime_sql.contains("pg_database AS db"));
+        assert!(runtime_sql.contains("db.datdba"));
+        assert!(runtime_sql.contains("has_database_privilege(reachable.oid, db.oid, 'CREATE')"));
+        assert!(runtime_sql.contains("pg_namespace AS ns"));
+        assert!(runtime_sql.contains("ns.nspowner"));
+        assert!(runtime_sql.contains("has_schema_privilege(reachable.oid, ns.oid, 'CREATE')"));
+        assert!(runtime_sql.contains("current_schemas(false)"));
+        assert!(runtime_sql.contains("relkind IN ('r', 'p', 'S', 'v', 'm', 'f')"));
+        assert!(runtime_sql.contains("FROM pg_class AS tbl"));
+        assert!(runtime_sql.contains("AND tbl.relkind IN ('r', 'p')"));
+        assert!(runtime_sql.contains("'TRUNCATE, TRIGGER, REFERENCES'"));
+        assert!(!runtime_sql.contains("AND tenant.relrowsecurity"));
+        assert!(!runtime_sql.contains("to_regclass('schema_migrations')"));
+        assert!(
+            schema_pg::ledger_sql_for_test()
+                .contains("relnamespace = to_regnamespace(current_schema())")
+        );
+
+        let pin_sql = pool::pin_search_path_sql_for_test();
+        assert!(pin_sql.contains("pg_catalog.set_config"));
+        assert!(pin_sql.contains("pg_catalog.current_schemas(false)"));
+        assert!(pin_sql.contains(", pg_catalog, pg_temp"));
+    }
+
+    #[test]
+    fn inspect_postgres_runtime_schema_enforces_role_and_empty_ledger_behavior() {
+        let current_rows = || -> Vec<Vec<Option<String>>> {
+            POSTGRES_MIGRATIONS
+                .iter()
+                .map(|m| {
+                    let s = m.step;
+                    vec![
+                        Some(s.version.to_string()),
+                        Some(s.name.to_string()),
+                        Some(s.phase.as_str().to_string()),
+                        Some(s.release.to_string()),
+                        Some(s.requires.to_string()),
+                        Some("2026-01-01T00:00:00Z".into()),
+                        Some("f".into()),
+                    ]
+                })
+                .collect()
+        };
+
+        let status = inspect_postgres_runtime_schema(|sql| {
+            if sql.contains("to_regclass('schema_migrations')") {
+                Ok(vec![vec![Some("true".into())]])
+            } else if sql.contains("FROM schema_migrations") {
+                Ok(current_rows())
+            } else if sql.contains("pg_roles AS reachable") {
+                Ok(vec![vec![Some("true".into())]])
+            } else {
+                panic!("unexpected query: {sql}");
+            }
+        })
+        .unwrap();
+        assert_eq!(status.database_version, 4);
+
+        let err = inspect_postgres_runtime_schema(|sql| {
+            if sql.contains("to_regclass('schema_migrations')") {
+                Ok(vec![vec![Some("true".into())]])
+            } else if sql.contains("FROM schema_migrations") {
+                Ok(current_rows())
+            } else if sql.contains("pg_roles AS reachable") {
+                Ok(vec![vec![Some("false".into())]])
+            } else {
+                panic!("unexpected query: {sql}");
+            }
+        })
+        .unwrap_err();
+        assert_eq!(err.code, CODE_PG_RLS);
+
+        let mut checked_role_before_expand = false;
+        let empty = inspect_postgres_runtime_schema(|sql| {
+            if sql.contains("to_regclass('schema_migrations')") {
+                Ok(vec![vec![Some("false".into())]])
+            } else if sql.contains("pg_roles AS reachable") {
+                checked_role_before_expand = true;
+                Ok(vec![vec![Some("false".into())]])
+            } else {
+                panic!("unexpected query on empty ledger: {sql}");
+            }
+        })
+        .unwrap();
+        assert!(!checked_role_before_expand);
+        assert_eq!(empty.pending.len(), 4);
     }
 }

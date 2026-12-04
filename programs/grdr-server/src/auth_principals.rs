@@ -15,8 +15,9 @@ use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
 use crate::auth::{
     AuthContext, AuthLayerState, AuthPlane, CONSOLE_ADMIN_ID, ConfirmAssertion, DEVICE_CHECKIN,
     DEVICE_INGEST, ENROLL_HEADER, OPERATOR_ADMIN_ID, PrincipalIdentity, ServerSecurityConfig,
-    bearer_token, constant_time_eq, is_operator_credential, single_header, valid_bearer_token,
+    bearer_token, constant_time_eq, is_operator_credential, single_header,
 };
+use grdr_server_config::valid_bearer_token;
 
 impl ServerSecurityConfig {
     pub(crate) fn principal_for_token(

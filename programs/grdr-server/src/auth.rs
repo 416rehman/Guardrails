@@ -7,13 +7,13 @@ use std::sync::Arc;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, header};
 use axum::middleware::Next;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use grdr_crypto::{AeadKey, sha256_hex};
+use grdr_server_config::valid_bearer_token;
 use tower_http::cors::CorsLayer;
 
 use crate::connect_codec::extract_request_id;
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
-use crate::console_launch::LAUNCH_PRINCIPAL_ID;
 use crate::store::AppState;
 
 use crate::auth_principals::{
@@ -69,6 +69,7 @@ pub struct AuthContext {
 pub struct ServerSecurityConfig {
     pub api_token: Option<String>,
     pub operator_token: Option<String>,
+    pub bff: Option<Arc<crate::bff::Bff>>,
     pub console_launch: Option<Arc<crate::console_launch::ConsoleLaunch>>,
     pub enroll_token: Option<String>,
     pub cors_origins: Vec<String>,
@@ -122,6 +123,7 @@ impl Default for ServerSecurityConfig {
         Self {
             api_token: None,
             operator_token: None,
+            bff: None,
             console_launch: None,
             enroll_token: None,
             cors_origins: Vec::new(),
@@ -192,25 +194,29 @@ pub async fn require_console_auth(
     mut request: Request,
     next: Next,
 ) -> Response {
+    if let Some(bff) = auth_state.security.bff.as_deref() {
+        match bff.auth(&mut request, AuthPlane::Console).await {
+            Ok(Some(ctx)) => {
+                if matches!(
+                    request.uri().path(),
+                    "/grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket"
+                        | "/grdr.api.overview.v1alpha1.OverviewService/LiveEvents"
+                ) {
+                    return crate::bff::Error::Forbidden.into_response();
+                }
+                return crate::bff::private_response(
+                    run_console_request(&auth_state.app, ctx, request, next).await,
+                );
+            }
+            Ok(None) => {}
+            Err(error) => return error.into_response(),
+        }
+    }
     let security = &auth_state.security;
     if let Some(ticket) = live_ticket(&request)
         && let Some(ctx) = auth_state.app.consume_live_ticket(&ticket)
         && ctx.plane == AuthPlane::Console
     {
-        if ctx.principal_id == LAUNCH_PRINCIPAL_ID {
-            let Some(deadline) = security
-                .console_launch
-                .as_deref()
-                .and_then(|launch| launch.live_deadline(&request))
-            else {
-                return unauthorized_response(
-                    &extract_request_id(request.headers()),
-                    "The local Console session is expired or the request is from another origin.",
-                    "Open the Console on the origin shown by the server.",
-                );
-            };
-            request.extensions_mut().insert(deadline);
-        }
         return run_console_request(&auth_state.app, ctx, request, next).await;
     }
 
@@ -222,18 +228,6 @@ pub async fn require_console_auth(
             "Open the launch link from server startup or provide your configured console bearer token.",
         );
     };
-
-    if let Some(launch) = security.console_launch.as_deref()
-        && let Some(ctx) = launch.authenticate(&request, token)
-        && let Some(deadline) = launch.live_deadline(&request)
-    {
-        request.extensions_mut().insert(deadline);
-        let mut response = run_console_request(&auth_state.app, ctx, request, next).await;
-        response
-            .headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        return response;
-    }
 
     if is_operator_credential(security, token) {
         let req_id = extract_request_id(request.headers());
@@ -264,9 +258,21 @@ pub async fn require_console_auth(
 
 pub async fn require_dedicated_operator_auth(
     State(auth_state): State<AuthLayerState>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
+    if let Some(bff) = auth_state.security.bff.as_deref() {
+        match bff.auth(&mut request, AuthPlane::Operator).await {
+            Ok(Some(ctx)) => {
+                let extensions = request.extensions_mut();
+                extensions.insert(ctx);
+                extensions.insert(crate::bff::OperatorBrowser);
+                return crate::bff::private_response(next.run(request).await);
+            }
+            Ok(None) => {}
+            Err(error) => return error.into_response(),
+        }
+    }
     let ctx = match operator_context(&auth_state.security, &request) {
         Ok(ctx) => ctx,
         Err(response) => return *response,
@@ -280,13 +286,29 @@ pub async fn require_dedicated_operator_auth(
 }
 
 pub async fn require_organisation_operator_auth(
-    State(security): State<ServerSecurityConfig>,
+    State(auth_state): State<AuthLayerState>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    let ctx = match operator_context(&security, &request) {
+    if let Some(bff) = auth_state.security.bff.as_deref() {
+        match bff.auth(&mut request, AuthPlane::Operator).await {
+            Ok(Some(ctx)) => {
+                let extensions = request.extensions_mut();
+                extensions.insert(ctx);
+                extensions.insert(crate::bff::OperatorBrowser);
+                return crate::bff::private_response(next.run(request).await);
+            }
+            Ok(None) => {}
+            Err(error) => return error.into_response(),
+        }
+    }
+    let ctx = match operator_context(&auth_state.security, &request) {
         Ok(ctx) => ctx,
         Err(response) => return *response,
+    };
+    let (ctx, mut request) = match with_step_up_proof(&auth_state, ctx, request).await {
+        Ok(proved) => proved,
+        Err(refusal) => return *refusal,
     };
     request.extensions_mut().insert(ctx);
     next.run(request).await
@@ -469,14 +491,6 @@ pub(crate) fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'
     let mut values = all.iter();
     let value = values.next()?.to_str().ok()?;
     values.next().is_none().then_some(value)
-}
-
-pub(crate) fn valid_bearer_token(token: &str) -> bool {
-    let unpadded = token.trim_end_matches('=');
-    !unpadded.is_empty()
-        && unpadded.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/')
-        })
 }
 
 fn extract_query_param(query: &str, key: &str) -> Option<String> {

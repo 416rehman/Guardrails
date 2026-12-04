@@ -69,33 +69,11 @@ impl HookBrandConfig {
     }
 
     #[must_use]
-    pub fn protected_state_dir(&self) -> PathBuf {
-        #[cfg(windows)]
-        {
-            if let Some(pd) = std::env::var_os("ProgramData")
-                && let Some(text) = pd.to_str()
-                && !text.trim().is_empty()
-            {
-                return PathBuf::from(text)
-                    .join(&self.windows_data_dir)
-                    .join("state");
-            }
-            PathBuf::from("C:\\ProgramData")
-                .join(&self.windows_data_dir)
-                .join("state")
-        }
-        #[cfg(not(windows))]
-        {
-            PathBuf::from(format!("/var/lib/{}/state", self.namespace))
-        }
-    }
-
-    #[must_use]
     pub fn protected_run_dirs(&self) -> Vec<PathBuf> {
         vec![
             PathBuf::from(format!("/run/{}", self.namespace)),
             PathBuf::from(format!("/Library/Application Support/{}", self.namespace)),
-            self.protected_state_dir(),
+            grdr_wire::data_dirs::state_dir(grdr_wire::peer_auth::Profile::Protected),
         ]
     }
 
@@ -106,26 +84,6 @@ impl HookBrandConfig {
             self.short_name.clone(),
             format!("{}Handover", self.short_name),
         ]
-    }
-
-    #[must_use]
-    pub fn user_state_candidate_xdg(&self, xdg: &str) -> PathBuf {
-        PathBuf::from(xdg).join(&self.namespace)
-    }
-
-    #[must_use]
-    pub fn user_state_candidate_home(&self, home: &str) -> PathBuf {
-        PathBuf::from(home)
-            .join(".local")
-            .join("state")
-            .join(&self.namespace)
-    }
-
-    #[must_use]
-    pub fn user_state_candidate_local_appdata(&self, local_appdata: &str) -> PathBuf {
-        PathBuf::from(local_appdata)
-            .join(&self.windows_data_dir)
-            .join("state")
     }
 }
 

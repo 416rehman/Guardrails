@@ -12,13 +12,16 @@ use jiff::Timestamp;
 use tokio::sync::{RwLock, broadcast};
 
 use crate::aip::revision::RevisionTable;
+use crate::chat::ChatCallbacks;
 use crate::demo;
+use crate::feed::EventFeed;
 use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
+use crate::vpa::VpaHooks;
 
 use super::organisation::{Organisation, OrganisationDirectory};
 use super::persistence::EmbeddedStorage;
 use super::{
-    AppState, StorageBackend, StoreData, browser, connect_mdm, kv, session_evidence,
+    AppState, StorageBackend, StoreData, browser, connect_mdm, kv, policy_ops, session_evidence,
     surfaces_respond_store, validate_backend_endpoints,
 };
 
@@ -38,6 +41,26 @@ impl AppState {
         profile: ProfileKind,
         backend: StorageBackend,
         demo_seed: bool,
+        organisation_name: Option<String>,
+        operator_postgres_dsn: Option<&str>,
+    ) -> Result<Self, CodedError> {
+        Self::init_with_boot_trust_and_org(
+            profile,
+            backend,
+            demo_seed,
+            None,
+            None,
+            organisation_name,
+            operator_postgres_dsn,
+        )
+    }
+
+    pub fn init_with_boot_trust_and_org(
+        profile: ProfileKind,
+        backend: StorageBackend,
+        demo_seed: bool,
+        ca_pem: Option<&str>,
+        bus_credentials: Option<&str>,
         organisation_name: Option<String>,
         operator_postgres_dsn: Option<&str>,
     ) -> Result<Self, CodedError> {
@@ -68,18 +91,50 @@ impl AppState {
                     "The PostgreSQL organisation directory requires an operator database role.",
                     "Set --operator-postgres-dsn to the directory-only role connection string.",
                 ))?;
-                    OrganisationDirectory::open_postgres(dsn)?
+                    OrganisationDirectory::open_postgres_with_ca(dsn, ca_pem)?
                 }
             };
         let organisation = directory.bootstrap(organisation_name)?;
-        Self::open_organisation(backend, organisation, Arc::new(directory), demo_seed)
+        Self::open_organisation_with_boot_trust(
+            backend,
+            organisation,
+            Arc::new(directory),
+            demo_seed,
+            ca_pem,
+            bus_credentials,
+        )
     }
 
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "Retained for single-arg test fixture construction"
+        )
+    )]
     pub(crate) fn open_organisation(
         backend: StorageBackend,
         organisation: Organisation,
         organisation_directory: Arc<OrganisationDirectory>,
         demo_seed: bool,
+    ) -> Result<Self, CodedError> {
+        Self::open_organisation_with_boot_trust(
+            backend,
+            organisation,
+            organisation_directory,
+            demo_seed,
+            None,
+            None,
+        )
+    }
+
+    pub(crate) fn open_organisation_with_boot_trust(
+        backend: StorageBackend,
+        organisation: Organisation,
+        organisation_directory: Arc<OrganisationDirectory>,
+        demo_seed: bool,
+        ca_pem: Option<&str>,
+        bus_credentials: Option<&str>,
     ) -> Result<Self, CodedError> {
         let org = &organisation.id;
         let now = Timestamp::now();
@@ -124,6 +179,7 @@ impl AppState {
                 object_store_dir,
                 postgres_dsn,
                 org,
+                ca_pem,
             )?)),
             StorageBackend::Distributed {
                 postgres_dsn,
@@ -136,9 +192,16 @@ impl AppState {
                 postgres_dsn,
                 nats_url,
                 org,
+                ca_pem,
+                bus_credentials,
             )?)),
         };
 
+        let schema_version = storage
+            .as_deref()
+            .map(EmbeddedStorage::schema_version)
+            .transpose()?
+            .unwrap_or_default();
         let mut data = match &storage {
             Some(store) => {
                 let mut stored = store.restore_store_data(&signing_key, now)?;
@@ -148,6 +211,8 @@ impl AppState {
             None => StoreData::default(),
         };
         let essentials = policy::essentials_pack();
+        let mut signed_essentials = essentials.clone();
+        policy_ops::sign_policy_pack(&signing_key, &mut signed_essentials)?;
         if !data.packs.iter().any(|pack| pack.id == essentials.id) {
             data.packs.insert(0, essentials);
         }
@@ -214,12 +279,21 @@ impl AppState {
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,
+            schema_health: Arc::new(RwLock::new(Ok(schema_version))),
             backend,
+            ephemeral_outbox: false,
+            outbox_key_file: None,
+            boot_ca_pem: ca_pem.map(ToString::to_string),
+            boot_bus_credentials: bus_credentials
+                .map(|secret| Arc::new(zeroize::Zeroizing::new(secret.to_string()))),
             signing_key,
             fleet_replies,
             page_key,
             revisions: Arc::new(RevisionTable::new()),
             live_tickets: Arc::new(Mutex::new(BTreeMap::new())),
+            feed: Arc::new(EventFeed::new()),
+            vpa: Arc::new(VpaHooks::new(signed_essentials)),
+            chat: Arc::new(ChatCallbacks::default()),
         })
     }
 }

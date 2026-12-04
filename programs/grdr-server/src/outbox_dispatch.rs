@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use grdr_crypto::sha256_hex;
 use grdr_export::codecs::StreamExportEnvelope;
-use grdr_export::redaction::{RedactionPolicy, redact_untrusted_text};
 use grdr_integrations::grc::GrcPushEnvelope;
 use grdr_integrations::mailer::{MailMessage, SmtpSmartHostConfig};
 use grdr_integrations::manifest::SecretRef;
@@ -13,16 +12,16 @@ use grdr_integrations::notifications::{
     ChatButtonPolicy, NotificationAlert, NotificationChannelKind, NotificationSigningKeys,
     QuietHoursPolicy,
 };
-use grdr_integrations::outbox::{CircuitState, OutboxLimits, OutboxQueue};
-use grdr_jobs::SqliteJobJournal;
+use grdr_integrations::outbox::{CircuitState, ExportStream, OutboxLimits, OutboxQueue};
 use grdr_model::CodedError;
+use grdr_model::error::CODE_POLICY_DENIED;
 use grdr_ports::{JobPort, JobRecord, JobState, OrgId, SingleCtx};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::tuning::tuning;
-use crate::store::AppState;
+use crate::feed::{FEED_STREAMS, FeedSubscription};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -31,24 +30,74 @@ pub enum OutboxSinkKind {
     SplunkHec {
         secret_ref: SecretRef,
         index: String,
+        #[serde(default, alias = "useACK")]
+        use_ack: bool,
     },
     OtlpHttpJson,
     OtlpHttpProtobuf,
     ChronicleUdm {
         secret_ref: SecretRef,
     },
-    ElasticBulk,
+    ElasticBulk {
+        index: String,
+    },
     SyslogRfc5425 {
         port: u16,
         use_tls: bool,
     },
     Notification {
         channel: NotificationChannelKind,
+        routing_key_secret: Option<SecretRef>,
         signing: Option<NotificationSigningKeys>,
     },
     SmtpSmartHost {
         config: SmtpSmartHostConfig,
     },
+    /// An S3-compatible bucket. `endpoint_url` is the bucket address; each batch is one object.
+    ObjectStorage {
+        access_key_id: SecretRef,
+        secret_access_key: SecretRef,
+        region: String,
+    },
+}
+
+impl OutboxSinkKind {
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::WebhookEd25519 => "webhook_ed25519",
+            Self::SplunkHec { .. } => "splunk_hec",
+            Self::OtlpHttpJson => "otlp_http_json",
+            Self::OtlpHttpProtobuf => "otlp_http_protobuf",
+            Self::ChronicleUdm { .. } => "chronicle_udm",
+            Self::ElasticBulk { .. } => "elastic_bulk",
+            Self::SyslogRfc5425 { .. } => "syslog_rfc5425",
+            Self::Notification { .. } => "notification",
+            Self::SmtpSmartHost { .. } => "smtp_smart_host",
+            Self::ObjectStorage { .. } => "object_storage",
+        }
+    }
+
+    /// Whether the sink can carry records of this stream. Bulk and UDM sinks map decision
+    /// receipts only; alert sinks take findings and Ask escalations; mail has no feed producer.
+    pub fn accepts_stream(&self, stream: ExportStream) -> bool {
+        match self {
+            Self::ChronicleUdm { .. } | Self::ElasticBulk { .. } => {
+                stream == ExportStream::Decision
+            }
+            Self::Notification { .. } => {
+                matches!(stream, ExportStream::Finding | ExportStream::Approval)
+            }
+            Self::SmtpSmartHost { .. } => {
+                matches!(stream, ExportStream::Finding | ExportStream::Approval)
+            }
+            Self::WebhookEd25519
+            | Self::SplunkHec { .. }
+            | Self::OtlpHttpJson
+            | Self::OtlpHttpProtobuf
+            | Self::SyslogRfc5425 { .. }
+            | Self::ObjectStorage { .. } => FEED_STREAMS.contains(&stream),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +107,8 @@ pub struct OutboxDestinationSpec {
     pub host_constraints: Vec<String>,
     pub sink_kind: OutboxSinkKind,
     pub paused: bool,
+    #[serde(default)]
+    pub feed: FeedSubscription,
 }
 
 impl OutboxDestinationSpec {
@@ -67,6 +118,13 @@ impl OutboxDestinationSpec {
     #[must_use]
     pub fn route_fingerprint(&self) -> String {
         let sink = match &self.sink_kind {
+            OutboxSinkKind::Notification {
+                channel,
+                routing_key_secret: Some(secret),
+                ..
+            } => {
+                json!({ "kind": "notification", "channel": channel, "routing_key_secret": secret })
+            }
             OutboxSinkKind::Notification { channel, .. } => {
                 json!({ "kind": "notification", "channel": channel })
             }
@@ -99,13 +157,16 @@ pub enum OutboxDispatchPayload {
     },
     Notification {
         alert: NotificationAlert,
-        routing_key: Option<String>,
         buttons: ChatButtonPolicy,
         quiet: QuietHoursPolicy,
         brand_name: String,
     },
     EmailMessage {
         message: MailMessage,
+    },
+    ObjectBatch {
+        object_key: String,
+        ndjson: String,
     },
 }
 
@@ -121,6 +182,8 @@ pub struct StoredJobEnvelope {
     pub route_fingerprint: String,
     pub dispatch: OutboxDispatchPayload,
     pub attempt_count: u32,
+    #[serde(default)]
+    pub ack: Option<super::deliver::PendingAck>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,8 +228,54 @@ pub struct DestinationRuntimeSnapshot {
     pub circuit_state: CircuitState,
     pub queued_count: usize,
     pub delivered_count: u64,
+    pub last_delivery_at: Option<Timestamp>,
     pub dead_letter_count: usize,
     pub last_error: Option<String>,
+}
+
+impl OutboxDispatchPayload {
+    pub fn check_organisation(&self, org: &OrgId) -> Result<(), CodedError> {
+        let matches = match self {
+            Self::GrcEnvelope(env) => env.organization_id == org.as_str(),
+            Self::ExportEnvelopes { envelopes } => {
+                envelopes.iter().all(|env| env.organisation == org.as_str())
+            }
+            _ => true,
+        };
+        if !matches {
+            return Err(CodedError::new(
+                CODE_POLICY_DENIED,
+                "The delivery contains a record from another organisation.",
+                "Queue records within their own organisation.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn revisions(&self) -> Vec<grdr_rel_postgres::OutboxRecordRevision> {
+        match self {
+            Self::ExportEnvelopes { envelopes } => {
+                let mut latest = BTreeMap::new();
+                for env in envelopes {
+                    let revision = latest
+                        .entry((&env.stream, &env.record_id))
+                        .or_insert(env.revision);
+                    *revision = (*revision).max(env.revision);
+                }
+                latest
+                    .into_iter()
+                    .map(|((stream, record_id), revision)| {
+                        grdr_rel_postgres::OutboxRecordRevision {
+                            stream: stream.clone(),
+                            record_id: record_id.clone(),
+                            revision,
+                        }
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
 }
 
 #[must_use]
@@ -180,56 +289,10 @@ pub fn empty_snapshot(dest_id: &str) -> DestinationRuntimeSnapshot {
         },
         queued_count: 0,
         delivered_count: 0,
+        last_delivery_at: None,
         dead_letter_count: 0,
         last_error: None,
     }
-}
-
-pub async fn sync_connector_records(
-    state: &AppState,
-    snapshots: &BTreeMap<(OrgId, String), DestinationRuntimeSnapshot>,
-    scope_org: Option<&OrgId>,
-    now: Timestamp,
-) {
-    let mut store_guard = state.inner.write().await;
-    let Some(ref mut comp) = store_guard.surfaces.compliance else {
-        return;
-    };
-    for ((snap_org, dest_id), snap) in snapshots {
-        if scope_org.is_some_and(|org| org != snap_org) {
-            continue;
-        }
-        let Some(conn) = comp.connectors.iter_mut().find(|c| c.id == *dest_id) else {
-            continue;
-        };
-        conn.queued_items = u32::try_from(snap.queued_count).unwrap_or(u32::MAX);
-        conn.delivered_items = u32::try_from(snap.delivered_count).unwrap_or(u32::MAX);
-        conn.circuit_state = match snap.circuit_state {
-            CircuitState::Closed { .. } => "closed".to_owned(),
-            CircuitState::Open { .. } => "open".to_owned(),
-            CircuitState::HalfOpen { .. } => "half_open".to_owned(),
-        };
-        if snap.delivered_count > 0 {
-            conn.last_delivery_at = Some(now.to_string());
-        }
-        if let Some(ref err) = snap.last_error {
-            conn.summary = redact_untrusted_text(err, RedactionPolicy::StrictP8);
-        }
-    }
-}
-
-pub fn collect_touched_snapshots(
-    worker: &crate::store::surfaces_exports::outbox::OutboxWorker,
-    keys: &BTreeSet<(OrgId, String)>,
-) -> BTreeMap<(OrgId, String), DestinationRuntimeSnapshot> {
-    let mut out = BTreeMap::new();
-    for (org_id, dest_id) in keys {
-        out.insert(
-            (org_id.clone(), dest_id.clone()),
-            worker.snapshot_destination(org_id, dest_id),
-        );
-    }
-    out
 }
 
 pub fn ensure_dest_queue<'a>(
@@ -251,7 +314,7 @@ pub fn ensure_dest_queue_with_limits<'a>(
 }
 
 pub fn journal_complete_delivery(
-    journal: &SqliteJobJournal,
+    journal: &dyn JobPort,
     ctx: &SingleCtx,
     claimed: Option<&JobRecord>,
     attempt: u32,
@@ -278,7 +341,7 @@ pub fn journal_complete_delivery(
 }
 
 pub fn journal_fail_delivery(
-    journal: &SqliteJobJournal,
+    journal: &dyn JobPort,
     ctx: &SingleCtx,
     claimed: Option<&JobRecord>,
     code: &str,

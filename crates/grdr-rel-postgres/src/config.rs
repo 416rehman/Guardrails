@@ -5,7 +5,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::Read;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use grdr_model::CodedError;
@@ -19,7 +19,7 @@ pub const CODE_PG_RLS: &str = "GRDR-PG-0006";
 const DEFAULT_POOL_SIZE: u16 = 8;
 pub(crate) const MAX_CA_PEM_BYTES: usize = 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PostgresSslMode {
     Disable,
@@ -29,7 +29,7 @@ pub enum PostgresSslMode {
     VerifyFull,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum PostgresTransport {
     OfflineEmbedded,
@@ -37,12 +37,12 @@ pub enum PostgresTransport {
         endpoint: String,
         database: String,
         user: String,
-        #[serde(default, with = "opt_zeroizing_serde")]
+        #[serde(default, deserialize_with = "deserialize_opt_zeroizing")]
         password: Option<Zeroizing<String>>,
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct PostgresConfig {
     pub transport: PostgresTransport,
     pub ssl_mode: PostgresSslMode,
@@ -93,9 +93,9 @@ impl PostgresSslMode {
             "require" => Ok(Self::Require),
             "verify-ca" => Ok(Self::VerifyCa),
             "verify-full" => Ok(Self::VerifyFull),
-            other => Err(CodedError::new(
+            _ => Err(CodedError::new(
                 CODE_PG_CONFIG,
-                format!("Unsupported PostgreSQL sslmode `{other}`."),
+                "Unsupported PostgreSQL sslmode.",
                 "Set sslmode to disable, prefer, require, verify-ca, or verify-full.",
             )),
         }
@@ -103,6 +103,19 @@ impl PostgresSslMode {
 }
 
 impl PostgresConfig {
+    /// Parses a DSN for a connection that verifies the database hostname and CA.
+    pub fn parse_verified_dsn(dsn: &str) -> Result<Self, CodedError> {
+        let config = Self::parse_dsn(dsn)?;
+        if config.ssl_mode != PostgresSslMode::VerifyFull {
+            return Err(CodedError::new(
+                CODE_PG_CONFIG,
+                "Guardrails requires sslmode=verify-full for PostgreSQL startup and migrations.",
+                "Use a PostgreSQL certificate valid for the DSN host and configure its CA.",
+            ));
+        }
+        Ok(config)
+    }
+
     pub fn offline() -> Self {
         Self {
             transport: PostgresTransport::OfflineEmbedded,
@@ -117,6 +130,14 @@ impl PostgresConfig {
 
     pub fn with_ca_cert_pem(mut self, pem: impl Into<String>) -> Self {
         self.ca_cert_pem = Some(pem.into());
+        self
+    }
+
+    /// Applies deployment trust when the DSN does not specify its own roots.
+    pub fn with_default_ca_cert_pem(mut self, pem: Option<&str>) -> Self {
+        if self.ca_cert_pem.is_none() {
+            self.ca_cert_pem = pem.map(str::to_owned);
+        }
         self
     }
 
@@ -197,7 +218,7 @@ impl PostgresConfig {
                         let parsed = v.trim().parse::<u16>().map_err(|_| {
                             CodedError::new(
                                 CODE_PG_CONFIG,
-                                format!("Invalid PostgreSQL pool_size `{v}`."),
+                                "Invalid PostgreSQL pool_size.",
                                 "Specify a numeric pool_size between 1 and 64.",
                             )
                         })?;
@@ -267,6 +288,18 @@ impl PostgresConfig {
             }
         }
         Ok(())
+    }
+
+    /// Requires certificate and hostname verification for server storage.
+    pub fn validate_for_server(&self) -> Result<(), CodedError> {
+        if self.ssl_mode != PostgresSslMode::VerifyFull {
+            return Err(CodedError::new(
+                CODE_PG_CONFIG,
+                "PostgreSQL server storage requires sslmode=verify-full.",
+                "Set sslmode=verify-full in the PostgreSQL DSN and configure trusted roots.",
+            ));
+        }
+        self.validate()
     }
 }
 
@@ -463,24 +496,9 @@ fn validate_port(raw: &str) -> Result<u16, CodedError> {
     Ok(port)
 }
 
-mod opt_zeroizing_serde {
-    use serde::{Deserialize, Deserializer, Serializer};
-    use zeroize::Zeroizing;
-
-    pub fn serialize<S>(value: &Option<Zeroizing<String>>, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        match value {
-            Some(secret) => serializer.serialize_some(secret.as_str()),
-            None => serializer.serialize_none(),
-        }
-    }
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<Zeroizing<String>>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        Option::<String>::deserialize(deserializer).map(|opt| opt.map(Zeroizing::new))
-    }
+fn deserialize_opt_zeroizing<'de, D>(deserializer: D) -> Result<Option<Zeroizing<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(|opt| opt.map(Zeroizing::new))
 }

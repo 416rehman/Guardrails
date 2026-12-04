@@ -12,7 +12,7 @@ pub const GET: &str = "/grdr.operator.v1alpha1.OrganisationService/GetOrganisati
 pub const LIST: &str = "/grdr.operator.v1alpha1.OrganisationService/ListOrganisations";
 pub const SUSPEND: &str = "/grdr.operator.v1alpha1.OrganisationService/SuspendOrganisation";
 
-pub(crate) const METHODS: &[MethodDescriptor] = &[
+pub const METHODS: &[MethodDescriptor] = &[
     MethodDescriptor {
         service: SERVICE,
         method: "CreateOrganisation",

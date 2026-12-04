@@ -36,8 +36,9 @@ pub enum DaemonLifecycle {
     Degraded,
 }
 
-/// Whether this device was given a fleet server to check in with. Unlike [`UplinkState`], it never
-/// changes while the daemon runs, so a failing check-in cannot make an enrolled device look local.
+/// Whether the enrolment record gives this device a fleet server to check in with. Unlike
+/// [`UplinkState`], it changes only when the record does, so a failing check-in cannot make an
+/// enrolled device look local.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FleetEnrollment {
     Unenrolled,
@@ -57,10 +58,17 @@ pub struct CallerPrincipal {
     pub windows_sid: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalAccess {
+    ReadOnly,
+    StepUp,
+    Privileged,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthenticatedClientInfo {
     pub principal: CallerPrincipal,
-    pub privileged_local: bool,
+    pub local_access: LocalAccess,
 }
 
 pub struct ChildSlot {
@@ -68,6 +76,11 @@ pub struct ChildSlot {
     pub child: Option<SupervisedChild>,
     pub retry_not_before_s: i64,
     pub last_ladder_rung: LadderRung,
+}
+
+pub(crate) struct ReceiptOwner {
+    pub(crate) receipt_id: String,
+    pub(crate) principal: CallerPrincipal,
 }
 
 pub struct DaemonData {
@@ -83,13 +96,24 @@ pub struct DaemonData {
     pub discovery: DiscoveryReport,
     pub packs: Vec<PolicyPack>,
     pub grants: Vec<Grant>,
+    pub approvals: Vec<grdr_store_local::StoredLocalApproval>,
+    pub(crate) approval_targets: std::collections::BTreeMap<String, String>,
+    pub approval_streaks:
+        std::collections::BTreeMap<String, grdr_store_local::StoredApprovalStreak>,
+    pub grant_signer: crate::grant_signer::LocalGrantSigner,
+    pub local_grant_owners: std::collections::HashMap<String, CallerPrincipal>,
+    pub approvers: Vec<grdr_wire::approval::EnrolledApprover>,
+    pub pending_approvals: Vec<crate::approval_ops::PendingApproval>,
     pub revoked_grant_ids: VecDeque<String>,
     pub forced_deny_rule_ids: BTreeSet<String>,
     pub prior_floor_rules: Vec<FloorRuleRecord>,
     pub signing_key: SigningKeypair,
+    pub device_keystore: grdr_identity::device_keystore::ResolvedDeviceKeyStore,
     pub trusted_keys: Vec<TrustedKeyInfo>,
     /// The keys of `--pinned-key`; a check-in reply never changes them.
     pub operator_pinned_keys: Vec<TrustedKeyInfo>,
+    /// Pins read from the enrolment record on each start, kept out of the snapshot.
+    pub fleet_pinned_keys: Vec<TrustedKeyInfo>,
     pub kill_switch: KillSwitchState,
     pub last_checkin_server_s: Option<i64>,
     pub last_refusal: Option<CheckinRefusal>,
@@ -102,7 +126,7 @@ pub struct DaemonData {
     pub epoch: u64,
     pub receipts_total: u64,
     pub recent_receipts: Vec<DecisionReceipt>,
-    pub receipt_owners: Vec<(String, CallerPrincipal)>,
+    pub(crate) receipt_owners: Vec<ReceiptOwner>,
     pub last_recorder_head_seq: u64,
     pub persistence_errors: u64,
     pub sensors: Vec<SensorReport>,

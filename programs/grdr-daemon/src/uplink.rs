@@ -84,6 +84,7 @@ pub fn apply_checkin_reply(
             .lock()
             .map_err(|_| "daemon state lock poisoned".to_string())?;
         let pinned = guard.trusted_keys.clone();
+        let backup = crate::state::RuleStateBackup::capture(&guard);
         let res = apply_verified_checkin(
             &mut guard,
             response_json,
@@ -94,11 +95,19 @@ pub fn apply_checkin_reply(
         );
         match res {
             Ok(()) => {
-                guard.last_refusal = None;
-                guard.uplink = UplinkState::Connected {
-                    server_url: server_url.to_string(),
-                };
-                Ok(state.prepare_engine_bundle_from_data(&mut guard)?)
+                if let Err(err) = state.prepare_engine_bundle_from_data(&mut guard) {
+                    backup.restore(&mut guard);
+                    guard.uplink = UplinkState::Degraded {
+                        reason: err.clone(),
+                    };
+                    Err(err)
+                } else {
+                    guard.last_refusal = None;
+                    guard.uplink = UplinkState::Connected {
+                        server_url: server_url.to_string(),
+                    };
+                    Ok(())
+                }
             }
             Err(rejected) => {
                 guard.last_refusal = Some(CheckinRefusal {
@@ -113,9 +122,9 @@ pub fn apply_checkin_reply(
         }
     };
     match outcome {
-        Ok(bundle) => {
+        Ok(()) => {
             crate::engine_snapshot::sync_engine_trust_keys(state)?;
-            state.push_bundle_to_engine_slot(bundle)
+            state.push_bundle_to_engine_slot()
         }
         Err(reason) => Err(reason),
     }
@@ -289,11 +298,9 @@ fn apply_validated_checkin_response(
     }
 
     let adopted = (!resp.trusted_keys.is_empty()).then(|| {
-        adopted_keys(
-            &data.operator_pinned_keys,
-            resp.trusted_keys.clone(),
-            fleet_key_purposes,
-        )
+        let mut pins = data.operator_pinned_keys.clone();
+        pins.extend_from_slice(&data.fleet_pinned_keys);
+        adopted_keys(&pins, resp.trusted_keys.clone(), fleet_key_purposes)
     });
     let verification_keys: &[TrustedKeyInfo] = adopted.as_deref().unwrap_or(pinned_keys);
     for pack in &resp.packs {
@@ -308,6 +315,23 @@ fn apply_validated_checkin_response(
             ));
         }
     }
+    let retained_local_grants = data
+        .grants
+        .iter()
+        .filter(|grant| {
+            data.local_grant_owners.contains_key(&grant.grant_id)
+                || grant
+                    .grant_id
+                    .starts_with(grdr_model::Grant::LOCAL_APPROVAL_PREFIX)
+        })
+        .count();
+    if resp.grants.len() > crate::grant_ops::MAX_ACTIVE_GRANTS.saturating_sub(retained_local_grants)
+    {
+        return Err(CheckinRejected::local(
+            "check-in exceeds the active grant limit",
+        ));
+    }
+    let mut grant_ids = std::collections::BTreeSet::new();
     for grant in &resp.grants {
         if verify_grant(grant, verification_keys) != SignatureStatus::Verified {
             return Err(signature_refusal(
@@ -319,17 +343,24 @@ fn apply_validated_checkin_response(
                 key_id_max_chars,
             ));
         }
-        if grant.device_id != "*" && grant.device_id != data.device_id {
-            return Err(CheckinRejected::local(format!(
-                "check-in grant `{}` device_id mismatch",
-                grant.grant_id
-            )));
+        if !crate::grant_ops::server_grant_admissible(data, grant) {
+            return Err(CheckinRejected::local(
+                "check-in grant is invalid for this device",
+            ));
+        }
+        if !grant_ids.insert(&grant.grant_id) {
+            return Err(CheckinRejected::local("duplicate grant in check-in"));
         }
         if data.revoked_grant_ids.iter().any(|r| r == &grant.grant_id) {
             return Err(CheckinRejected::local(format!(
                 "check-in grant `{}` replays locally revoked grant",
                 grant.grant_id
             )));
+        }
+        if data.local_grant_owners.contains_key(&grant.grant_id) {
+            return Err(CheckinRejected::local(
+                "check-in grant conflicts with a local approval",
+            ));
         }
     }
 
@@ -338,10 +369,24 @@ fn apply_validated_checkin_response(
         data.trusted_keys = adopted;
     }
     if !resp.packs.is_empty() {
-        data.packs = resp.packs;
+        let previous_packs = std::mem::replace(&mut data.packs, resp.packs);
+        crate::approval_mutations::invalidate_approvals_for_rule_changes(
+            data,
+            &previous_packs,
+            now,
+        );
     }
-    data.grants = resp.grants;
-    data.kill_switch = resp.kill_switch;
+    data.grants.retain(|grant| {
+        data.local_grant_owners.contains_key(&grant.grant_id)
+            || grant
+                .grant_id
+                .starts_with(grdr_model::Grant::LOCAL_APPROVAL_PREFIX)
+    });
+    data.grants.extend(resp.grants);
+    if data.kill_switch != resp.kill_switch {
+        crate::approval_ops::invalidate_kill_switch_approvals(data);
+        data.kill_switch = resp.kill_switch;
+    }
     Ok(())
 }
 
@@ -646,6 +691,66 @@ mod tests {
         let bytes = reply_json(&resp);
         let sig = chain.sign(&bytes);
         (bytes, sig)
+    }
+
+    #[test]
+    fn a_signed_checkin_admits_only_unambiguous_grants_for_its_device() {
+        let (state, base) = private_state("grant-device");
+        let mut data = state.inner.lock().expect("lock");
+        let now = Timestamp::from_second(NOW_S).expect("ts");
+        let chain = Chain::new(now);
+        let trusted = chain.pinned();
+        let local = signed_grant(&chain.fleet, &data.device_id, now);
+        let foreign = signed_grant(&chain.fleet, "other-device", now);
+        let wildcard = signed_grant(&chain.fleet, "*", now);
+        let mut role_claim = local.clone();
+        role_claim.note = "approver:admin".to_owned();
+        chain.fleet.sign_grant(&mut role_claim).expect("sign grant");
+        let mut invalid_scope = local.clone();
+        invalid_scope.remaining_uses = Some(2);
+        chain
+            .fleet
+            .sign_grant(&mut invalid_scope)
+            .expect("sign grant");
+
+        for grants in [
+            vec![foreign],
+            vec![wildcard],
+            vec![role_claim],
+            vec![invalid_scope],
+            vec![local.clone(), local.clone()],
+        ] {
+            let mut reply = reply_for(&data, now);
+            reply.grants = grants;
+            let bytes = reply_json(&reply);
+            let signature = chain.sign(&bytes);
+            assert!(
+                apply_verified_checkin(
+                    &mut data,
+                    &bytes,
+                    &trusted,
+                    &signature,
+                    &chain.cert_b64,
+                    now
+                )
+                .is_err()
+            );
+            assert!(data.grants.is_empty());
+        }
+        let (bytes, signature) = signed_reply_with_fleet_artefacts(&data, &chain, now, true, false);
+        apply_verified_checkin(
+            &mut data,
+            &bytes,
+            &trusted,
+            &signature,
+            &chain.cert_b64,
+            now,
+        )
+        .expect("signed device grant");
+        assert_eq!(data.grants, [local]);
+        drop(data);
+        drop(state);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

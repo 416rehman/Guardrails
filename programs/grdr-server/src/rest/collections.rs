@@ -69,7 +69,12 @@ pub(crate) fn with_etag(mut resp: Response, rev: &grdr_proto::common::RevisionMe
 }
 
 pub async fn get_health(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let rev = revision_for_ctx(&state, &default_sys_auth(), CollectionKind::Packs, "health");
+    let rev = revision_for_ctx(
+        &state,
+        &default_sys_auth(&state),
+        CollectionKind::Packs,
+        "health",
+    );
     if let Some(not_mod) = etag_not_modified(&headers, &rev) {
         return not_mod;
     }
@@ -372,10 +377,10 @@ pub async fn get_session(
     }
 }
 
-fn default_sys_auth() -> AuthContext {
+fn default_sys_auth(state: &AppState) -> AuthContext {
     AuthContext {
         principal_id: "public".into(),
-        tenant_id: "default".into(),
+        tenant_id: state.org_id().to_string(),
         plane: crate::auth::AuthPlane::Console,
         scopes: Vec::new(),
         confirmation: crate::auth::ConfirmAssertion::None,

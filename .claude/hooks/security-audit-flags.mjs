@@ -372,7 +372,7 @@ export function parseGitCommitArgs(restTokens) {
   return { hasAll, hasAmend, hasPathspecOrPartial, unknownOption };
 }
 
-export function parseGhPrCreateArgs(tokens, startIdx) {
+export function parseGhPrCommandArgs(tokens, startIdx, allowedSubs = new Set(["create"])) {
   let baseOpt;
   let headOpt;
   const positional = [];
@@ -387,7 +387,15 @@ export function parseGhPrCreateArgs(tokens, startIdx) {
     else if (GH_VALUE_FLAGS.has(tok)) i += 1;
     else if (!tok.startsWith("-")) positional.push(tok);
   }
-  return positional[0] === "pr" && positional[1] === "create" ? { baseOpt, headOpt } : undefined;
+  if (positional[0] === "pr" && allowedSubs.has(positional[1])) {
+    return { subcommand: positional[1], baseOpt, headOpt, prRef: positional[1] === "merge" ? positional[2] : undefined };
+  }
+  return undefined;
+}
+
+export function parseGhPrCreateArgs(tokens, startIdx) {
+  const parsed = parseGhPrCommandArgs(tokens, startIdx, new Set(["create"]));
+  return parsed ? { baseOpt: parsed.baseOpt, headOpt: parsed.headOpt } : undefined;
 }
 
 export function parseGitGlobalFlags(tokens, cmdIndex, initialCwd, envVars) {

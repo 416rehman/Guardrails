@@ -40,7 +40,7 @@ cargo run -p grdr-server -- --bind 127.0.0.1:8787 --operator-bind 127.0.0.1:8788
 ```
 
 - Customer Console and Connect RPC API (`grdr.api.*`): `http://127.0.0.1:8787/`
-- Isolated Operator UI and Operator Connect RPC (`grdr.api.operator.v1alpha1.OperatorService`): `http://127.0.0.1:8788/`
+- Isolated Operator UI and Operator Connect RPC (`grdr.operator.v1alpha1.OperatorService`): `http://127.0.0.1:8788/`
 
 ## 3. Run Endpoint Discovery and Daemon Self-Test
 

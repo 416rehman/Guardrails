@@ -6,15 +6,15 @@ use grdr_bus_nats::NatsJetStreamBus;
 use grdr_model::{CodedError, Device, Finding, PolicyPack, SessionSummary};
 use grdr_ports::{
     BusAppendMessage, BusOffsetRange, BusPort, BusSubscription, DeviceRepo, FencingToken,
-    FindingRepo, KvSnapshotRepo, PolicyRepo, SessionSummaryRepo, SingleCtx, StoredPolicyPack,
-    TenantCtx, TenantUserRecord, UserRepo,
+    FindingRepo, KvSnapshotRepo, PolicyRepo, SchemaStatus, SessionSummaryRepo, SingleCtx,
+    StoredPolicyPack, TenantCtx, TenantUserRecord, UserRepo,
 };
-use grdr_rel_postgres::PostgresRelationalStore;
+use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
 use grdr_rel_sqlite::SqliteRelationalStore;
 
 pub(crate) enum ServerRelational {
     Sqlite(SqliteRelationalStore),
-    Postgres(PostgresRelationalStore),
+    Postgres(std::sync::Arc<PostgresRelationalStore>),
 }
 
 pub(crate) enum ServerBus {
@@ -23,6 +23,20 @@ pub(crate) enum ServerBus {
 }
 
 impl ServerRelational {
+    pub(crate) fn connect_postgres(dsn: &str, ca_pem: Option<&str>) -> Result<Self, CodedError> {
+        let config = PostgresConfig::parse_verified_dsn(dsn)?.with_default_ca_cert_pem(ca_pem);
+        let store = PostgresRelationalStore::connect(config)?;
+        store.check_runtime_schema()?;
+        Ok(Self::Postgres(std::sync::Arc::new(store)))
+    }
+
+    pub(crate) fn schema_status(&self) -> Result<SchemaStatus, CodedError> {
+        match self {
+            Self::Sqlite(store) => store.schema_status(),
+            Self::Postgres(store) => store.schema_status(),
+        }
+    }
+
     pub(crate) fn delete_pack_if_unchanged(
         &self,
         ctx: &SingleCtx,

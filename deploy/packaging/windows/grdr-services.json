@@ -1,8 +1,8 @@
 {
   "schema": "grdr.windows.services.v1alpha1",
   "program_dir": "%ProgramFiles%\\Guardrails ADR",
-  "data_dir": "C:\\ProgramData\\Guardrails\\data",
-  "user_data_dir": "%LOCALAPPDATA%\\Guardrails\\data",
+  "data_dir": "C:\\ProgramData\\grdr",
+  "user_data_dir": "%LOCALAPPDATA%\\grdr\\data",
   "pipes": {
     "decide": "\\\\.\\pipe\\grdr-protected-decide",
     "local": "\\\\.\\pipe\\grdr-protected-local"
@@ -41,7 +41,7 @@
       "binary": "grdr-uplink.exe",
       "args": ["daemon-worker"],
       "transport": "inherited_stdio",
-      "account": "NT SERVICE\\grdr-uplink",
+      "account": "NT SERVICE\\grdr-daemon",
       "sid_type": "restricted",
       "outbound_network": true
     },

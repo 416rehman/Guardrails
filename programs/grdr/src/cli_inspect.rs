@@ -248,7 +248,7 @@ pub fn handle_why(args: WhyArgs) -> ExitCode {
 
     let verdict_str = format!("{:?}", r.verdict);
     let next_cmd = if r.verdict == Verdict::StepUp {
-        format!("grdr approvals approve {}", r.receipt_id)
+        "grdr approvals list".to_owned()
     } else {
         r.next_step.clone()
     };

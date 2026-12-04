@@ -523,10 +523,58 @@
       "read_verbs": []
     },
     {
+      "name": "import",
+      "kind": "noun",
+      "verbs": [
+        "run"
+      ],
+      "desc": "Convert another product's settings into a Watch draft and import report",
+      "flags": [
+        "--format",
+        "--out",
+        "--json"
+      ],
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": []
+    },
+    {
       "name": "airgap",
       "kind": "top-level",
       "verbs": [],
       "desc": "Build or verify offline air-gap pack bundles",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": []
+    },
+    {
+      "name": "verify-artefact",
+      "kind": "top-level",
+      "verbs": [],
+      "desc": "Verify one release artefact offline against a Sigstore bundle and pinned trusted root",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": true,
+      "effect": "read",
+      "read_verbs": []
+    },
+    {
+      "name": "update",
+      "kind": "noun",
+      "verbs": [
+        "import"
+      ],
+      "desc": "Import verified update bundles, exports, or mirrors from removable media",
       "flags": [
         "--json",
         "--plain",
@@ -584,9 +632,11 @@
       "kind": "noun",
       "verbs": [
         "list",
-        "approve"
+        "show",
+        "approve",
+        "deny"
       ],
-      "desc": "List pending approvals or open the native confirmation surface",
+      "desc": "List, show, approve, or deny local approval requests",
       "flags": [
         "--json",
         "--plain",
@@ -596,8 +646,15 @@
       "agent_callable": false,
       "effect": "mutate",
       "read_verbs": [
-        "list"
-      ]
+        "list",
+        "show"
+      ],
+      "json_responses": {
+        "approvals.approve": "LocalApproval",
+        "approvals.deny": "LocalApproval",
+        "approvals.list": "LocalApproval[]",
+        "approvals.show": "LocalApproval"
+      }
     },
     {
       "name": "exceptions",

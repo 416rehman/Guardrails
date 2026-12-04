@@ -3,8 +3,11 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::limits_airgap::AirgapLimits;
 use crate::limits_egress::EgressLimits;
+use crate::limits_model::ModelLimits;
 use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
+pub use crate::limits_updater::UpdaterLimits;
 
 pub const LIMITS_SCHEMA_V1ALPHA1: &str = "grdr.limits.v1alpha1";
 
@@ -17,8 +20,11 @@ pub struct LimitsConfig {
     pub retry: RetryLimits,
     pub server: ServerLimits,
     pub broker: BrokerLimits,
+    pub airgap: AirgapLimits,
+    pub updater: UpdaterLimits,
     pub egress: EgressLimits,
     pub cli: CliLimits,
+    pub model: ModelLimits,
 }
 
 /// Bounds of the `grdr` command line program.
@@ -51,6 +57,7 @@ pub struct EndpointLimits {
     pub disk_mb: EndpointDiskMb,
     pub latency_ms: EndpointLatencyMs,
     pub ipc: EndpointIpcLimits,
+    pub enrolment: EndpointEnrolmentLimits,
     pub prompts: EndpointPromptLimits,
     pub ui: EndpointUiLimits,
     pub linux_sensor: EndpointLinuxSensorLimits,
@@ -68,6 +75,39 @@ pub struct EndpointLinuxSensorLimits {
     pub cri_annotations_max: usize,
     pub trampoline_cap: u16,
     pub trampoline_slots_enforce: u16,
+    pub dns_map_max_entries: u32,
+    pub expectation_map_max_entries: u32,
+    pub protected_inodes_max_entries: u32,
+    pub proc_lineage_max_entries: u32,
+    pub net_scope_policy_max_entries: u32,
+    pub broker_sockets_max_entries: u32,
+    pub self_protect_max_entries: u32,
+    pub session_cgroups_max_entries: u32,
+    pub ringbuf_size_per_cpu_bytes: u32,
+    pub dns_ttl_max_secs: u32,
+    pub dns_upstream_timeout_ms: u32,
+    pub dns_message_max_bytes: u32,
+    pub cri_request_timeout_ms: u32,
+    pub cri_message_max_bytes: u32,
+    pub fanotify_hold_max_ms: u32,
+    pub fanotify_worker_threads: u32,
+    pub seccheck_read_timeout_ms: u32,
+    pub store_watch_processes_max: u32,
+    pub store_watch_findings_max: u32,
+    pub cri_containers_max: u32,
+    pub cri_poll_interval_s: u32,
+    pub cgroup_scan_entries_max: u32,
+    pub ring_drain_frames_max: u32,
+    pub kernel_object_max_bytes: u32,
+    pub kernel_btf_max_bytes: u32,
+    pub kernel_config_max_bytes: u32,
+    pub fanotify_poll_ms: u32,
+    pub dns_workers: u32,
+    pub dns_peer_queries_per_s: u32,
+    pub dns_peers_max: u32,
+    pub dns_listen_poll_ms: u32,
+    pub dns_failure_backoff_ms: u32,
+    pub seccomp_send_max_bytes: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +160,9 @@ pub struct EndpointSandboxLimits {
     pub seccomp_denied_rules_max: usize,
     pub default_memory_limit_bytes: u64,
     pub default_cgroup_pids_max: u32,
+    pub bridge_io_timeout_s: u32,
+    pub bridge_accept_poll_ms: u32,
+    pub bridge_connections_max: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +216,13 @@ pub struct EndpointIpcLimits {
     pub command_hold_max_ms: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointEnrolmentLimits {
+    pub record_max_bytes: u64,
+    pub credential_file_max_bytes: u64,
+    pub audit_scan_max_bytes: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EndpointPromptLimits {
     pub median_per_dev_day: u32,
@@ -183,6 +233,9 @@ pub struct EndpointPromptLimits {
     pub user_widening_timelock_s: u64,
     pub block_toast_cooldown_s: u64,
     pub step_up_timeout_s: u64,
+    pub local_approval_queue_max: usize,
+    pub local_approval_sessions_max: usize,
+    pub local_approval_ttl_s: u64,
     pub dialog_call_preview_max_chars: u64,
     pub dialog_short_max_chars: u64,
     pub dialog_medium_max_chars: u64,
@@ -277,6 +330,7 @@ pub struct ServerLimits {
     pub rest: ServerRestLimits,
     pub mcp: ServerMcpLimits,
     pub outbox: ServerOutboxLimits,
+    pub integrations: ServerIntegrationsLimits,
 }
 
 /// Token service bounds and defaults.
@@ -376,6 +430,10 @@ pub struct ServerLakeLimits {
 pub struct ServerRelationalLimits {
     pub transaction_life_ms: u64,
     pub set_transaction_life_ms: u64,
+    pub migration_lock_wait_ms: u64,
+    pub migration_lock_poll_ms: u64,
+    pub sqlite_busy_timeout_ms: u64,
+    pub schema_health_interval_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -404,13 +462,11 @@ pub struct ServerPreflightLimits {
     pub disk_headroom_min_pct: u32,
     pub synthetic_alarm_max_age_days: u32,
     pub tcp_probe_timeout_ms: u64,
-    pub tls_connect_timeout_ms: u64,
-    pub tls_read_timeout_ms: u64,
-    pub nats_banner_read_timeout_ms: u64,
     pub pg_wire_timeout_ms: u64,
     pub probe_http_timeout_s: u64,
     pub max_pg_wire_frame_bytes: usize,
     pub max_pg_frames: usize,
+    pub max_pg_query_rows: usize,
     pub max_ca_chain_depth: usize,
     pub max_s3_response_bytes: usize,
     pub max_cert_pem_bytes: usize,
@@ -434,6 +490,9 @@ pub struct ServerOutboxLimits {
     pub breaker_open_cooldown_secs: u64,
     pub breaker_half_open_success_threshold: u32,
     pub dead_letter_retention_days: u32,
+    pub dedup_retention_secs: u64,
+    pub splunk_ack_timeout_secs: u64,
+    pub splunk_ack_poll_interval_ms: u64,
     pub worker_interval_ms: u64,
     pub claim_lease_ms: u64,
     pub store_busy_timeout_ms: u64,
@@ -442,11 +501,29 @@ pub struct ServerOutboxLimits {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerIntegrationsLimits {
+    pub feed_batch_max_events: u32,
+    pub feed_backlog_max_events: u32,
+    pub poller_tick_secs: u64,
+    pub poller_max_pages: u32,
+    pub poller_sources_file_max_bytes: u64,
+    pub poller_min_interval_secs: u64,
+    pub poller_max_interval_secs: u64,
+    pub poller_rate_per_minute: u32,
+    pub callout_max_timeout_ms: u64,
+    pub callout_max_response_bytes: usize,
+    pub jwks_max_keys: usize,
+    pub deny_reason_max_chars: usize,
+    pub identifier_max_chars: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerOperatorLimits {
     pub settings_apply_timeout_s: u64,
     pub rto_relational_minutes: u32,
     pub rto_events_hours: u32,
     pub rollback_circuit_breaker_pct: u32,
+    pub boot_file_max_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

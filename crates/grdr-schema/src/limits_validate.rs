@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_airgap::validate_airgap;
 use crate::limits_checkin::validate_checkin;
 use crate::limits_egress::validate_egress;
 use crate::limits_parse::validate_broker;
 use crate::limits_types::{
     LIMITS_SCHEMA_V1ALPHA1, LimitsConfig, LimitsError, PackLimits, ServerLimits, UplinkLimits,
 };
+use crate::limits_updater::validate_updater;
 use crate::limits_validate_endpoint::validate_endpoint;
-use crate::limits_validate_outbox::{validate_outbox, validate_retry};
+use crate::limits_validate_outbox::{validate_integrations, validate_outbox, validate_retry};
 
 pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     if cfg.schema != LIMITS_SCHEMA_V1ALPHA1 {
@@ -22,8 +24,11 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     validate_retry(&cfg.retry)?;
     validate_server(&cfg.server)?;
     validate_broker(&cfg.broker)?;
+    validate_airgap(&cfg.airgap)?;
+    validate_updater(&cfg.updater)?;
     validate_egress(&cfg.egress)?;
     crate::limits_cli::validate_cli(&cfg.cli)?;
+    crate::limits_model::validate_model(&cfg.model)?;
     Ok(())
 }
 
@@ -229,24 +234,6 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             300_000,
         ),
         (
-            "server.preflight.tls_connect_timeout_ms",
-            s.preflight.tls_connect_timeout_ms,
-            1,
-            300_000,
-        ),
-        (
-            "server.preflight.tls_read_timeout_ms",
-            s.preflight.tls_read_timeout_ms,
-            1,
-            300_000,
-        ),
-        (
-            "server.preflight.nats_banner_read_timeout_ms",
-            s.preflight.nats_banner_read_timeout_ms,
-            1,
-            300_000,
-        ),
-        (
             "server.preflight.pg_wire_timeout_ms",
             s.preflight.pg_wire_timeout_ms,
             1,
@@ -269,6 +256,18 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             u64::try_from(s.preflight.max_pg_frames).unwrap_or(u64::MAX),
             1,
             4_096,
+        ),
+        (
+            "server.preflight.max_pg_query_rows",
+            u64::try_from(s.preflight.max_pg_query_rows).unwrap_or(u64::MAX),
+            1,
+            65_536,
+        ),
+        (
+            "server.relational.sqlite_busy_timeout_ms",
+            s.relational.sqlite_busy_timeout_ms,
+            100,
+            300_000,
         ),
         (
             "server.preflight.max_ca_chain_depth",
@@ -308,10 +307,17 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
         s.preflight.clock_skew_http_fail_s,
     )?;
     validate_outbox(&s.outbox)?;
+    validate_integrations(&s.integrations)?;
     ensure_le(
         "server.operator.rollback_circuit_breaker_pct",
         u64::from(s.operator.rollback_circuit_breaker_pct),
         100,
+    )?;
+    ensure_range(
+        "server.operator.boot_file_max_bytes",
+        s.operator.boot_file_max_bytes,
+        1,
+        4_194_304,
     )?;
     Ok(())
 }

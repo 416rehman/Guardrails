@@ -48,7 +48,6 @@ ensure_server_role_account() {
 
 ensure_server_role_account
 
-ensure_dir "/var/lib/guardrails" 0750 "root:wheel"
 ensure_dir "/Library/Application Support/grdr" 0750 "root:wheel"
 ensure_dir "/Library/Application Support/grdr/run" 0755 "root:wheel"
 ensure_dir "/private/var/run/guardrails" 0755 "root:wheel"

@@ -61,6 +61,9 @@ pub fn collect_evidence(request: &EvidenceRequest<'_>) -> Result<StepUpEvidence,
             "local G2 needs a separate principal the daemon can verify; none is available on this device"
                 .to_owned(),
         )),
+        RequiredGrade::G3OutOfBand => Err(ApproveError::StepUpFailed(
+            "G3 requires an out-of-band approval.".to_owned(),
+        )),
     }
 }
 
@@ -95,7 +98,10 @@ fn current_unix_ms() -> u64 {
 
 #[cfg(windows)]
 fn platform_proof(request: &EvidenceRequest<'_>) -> Result<StepUpEvidence, ApproveError> {
-    let challenge = request.statement.challenge()?;
+    let challenge = request
+        .statement
+        .challenge()
+        .map_err(|err| ApproveError::StepUpFailed(err.to_string()))?;
     crate::windows_hello::sign(&challenge, request.timeout_ms).map(StepUpEvidence::Signed)
 }
 

@@ -59,6 +59,12 @@ impl NatsJetStreamBus {
         &self.inner.config
     }
 
+    /// Verifies that the configured server accepts a JetStream connection.
+    pub fn check_connectivity(&self) -> Result<(), CodedError> {
+        let server_url = self.inner.config.verified_server_url()?;
+        self.with_jetstream_conn(server_url, |_| Ok(()))
+    }
+
     pub fn subject_history(
         &self,
         stream: &str,

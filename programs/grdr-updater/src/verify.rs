@@ -4,7 +4,7 @@
 //! Dual-root TUF + DSSE verification, signed artifact typestate witness, CDN lag
 //! gating, and compatibility range verification (`D-22`, `D-36`, `D-37`, `D-71`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use grdr_compat::{CompatMatrix, ProtocolCapability, SemVer};
@@ -12,25 +12,23 @@ use grdr_crypto::SigningKeypair;
 use grdr_model::api::TrustedKeyInfo;
 use grdr_os_clock::Clock;
 use grdr_update::{
-    DsseEnvelope, DsseLimits, FreshnessStatement, PackKind, RootMetadata, SignedMetadata,
-    SnapshotMetadata, TargetsMetadata, TimestampMetadata, TufRole, TufRootKind, UpdateTrust,
-    canonical_sha256,
+    DsseEnvelope, DsseLimits, FreshnessStatement, PackKind, RootKeyRole, RootMetadata,
+    SignedMetadata, SnapshotMetadata, TargetArtifact, TargetsMetadata, TimestampMetadata, TufRole,
+    TufRootKind, UpdateTrust, canonical_sha256,
 };
 
-use crate::dsse_guard::{decode_ed25519_pubkey_b64_strict, verify_dsse_envelope_strict};
+use crate::dsse_guard::verify_dsse_envelope_strict;
 use crate::error::UpdaterError;
 use crate::p7_delta::{
     SignedPackCompatHeader, enforce_p7_json_purity, max_bytes_for_pack, validate_safe_target_path,
 };
+use crate::tuf_freshness::{assess_cdn_lag_window, verify_bundle_freshness_window};
 use crate::tuf_journal::{
-    TufJournalState, check_persisted_versions, load_or_init_tuf_state, persist_tuf_journal,
-    record_persisted_versions, verify_freshness_statement_strict,
+    TufJournalState, check_persisted_versions, collect_chain_resets, persist_bundle_versions,
+    persist_rotated_tuf_journal, trusted_keys_for_root_role,
 };
 
 pub use crate::p7_delta::{ComponentVersionCheck, check_bundle_compatibility};
-
-/// Maximum allowed CDN replication lag tolerance before refusing stale manifests (24 hours).
-pub const DEFAULT_MAX_CDN_LAG_S: i64 = 86_400;
 
 const DEFAULT_HOST_CAPABILITIES: [ProtocolCapability; 6] = [
     ProtocolCapability::McpToolPinning,
@@ -41,27 +39,13 @@ const DEFAULT_HOST_CAPABILITIES: [ProtocolCapability; 6] = [
     ProtocolCapability::StepUpApproval,
 ];
 
+static EMPTY_ROLES: BTreeMap<TufRole, RootKeyRole> = BTreeMap::new();
+
 /// CDN replication freshness classification relative to trusted clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CdnFreshnessStatus {
     Current,
     ToleratedCdnLag { lag_s: i64 },
-}
-
-/// Cryptographically verified update artifact witness produced strictly by [`DualRootVerifier::verify_bundle`].
-///
-/// Private fields guarantee downstream slot activation cannot substitute unverified bytes or metadata.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct VerifiedUpdateArtifact {
-    root_kind: TufRootKind,
-    pack_kind: PackKind,
-    channel: String,
-    target_path: String,
-    version: String,
-    generation: u64,
-    sha256: String,
-    verified_bytes: Vec<u8>,
-    cdn_status: CdnFreshnessStatus,
 }
 
 /// Bundle passed to [`DualRootVerifier::verify_bundle`] prior to A/B slot activation.
@@ -82,10 +66,19 @@ pub struct StagedUpdateBundle<'a> {
     pub compat_matrix: &'a CompatMatrix,
 }
 
-struct VerifierPersistence {
-    state_root: PathBuf,
-    signer: SigningKeypair,
-    state: TufJournalState,
+/// Outcome of opening persisted TUF state for the updater worker.
+pub enum WorkerVerifierOpen {
+    Active(Box<DualRootVerifier>),
+    ExpiredProjectRoot {
+        deployment_root: Option<SignedMetadata<RootMetadata>>,
+        deployment_id: Option<String>,
+    },
+}
+
+pub(crate) struct VerifierPersistence {
+    pub(crate) state_root: PathBuf,
+    pub(crate) signer: SigningKeypair,
+    pub(crate) state: TufJournalState,
 }
 
 /// Dual-root TUF + DSSE + compatibility gate verifier (`ARCH-004`).
@@ -93,57 +86,11 @@ pub struct DualRootVerifier {
     trust: UpdateTrust,
     project_root: RootMetadata,
     deployment_root: Option<RootMetadata>,
+    deployment_id: Option<String>,
     max_cdn_lag_s: i64,
     dsse_limits: DsseLimits,
     host_capabilities: Vec<ProtocolCapability>,
-    persistence: Option<VerifierPersistence>,
-}
-
-impl VerifiedUpdateArtifact {
-    #[must_use]
-    pub fn sha256(&self) -> &str {
-        &self.sha256
-    }
-
-    #[must_use]
-    pub fn version(&self) -> &str {
-        &self.version
-    }
-
-    #[must_use]
-    pub const fn generation(&self) -> u64 {
-        self.generation
-    }
-
-    #[must_use]
-    pub const fn pack_kind(&self) -> PackKind {
-        self.pack_kind
-    }
-
-    #[must_use]
-    pub const fn root_kind(&self) -> TufRootKind {
-        self.root_kind
-    }
-
-    #[must_use]
-    pub fn channel(&self) -> &str {
-        &self.channel
-    }
-
-    #[must_use]
-    pub fn target_path(&self) -> &str {
-        &self.target_path
-    }
-
-    #[must_use]
-    pub fn verified_bytes(&self) -> &[u8] {
-        &self.verified_bytes
-    }
-
-    #[must_use]
-    pub const fn cdn_status(&self) -> CdnFreshnessStatus {
-        self.cdn_status
-    }
+    pub(crate) persistence: Option<VerifierPersistence>,
 }
 
 impl DualRootVerifier {
@@ -167,21 +114,29 @@ impl DualRootVerifier {
         deployment_root: Option<SignedMetadata<RootMetadata>>,
         clock: &dyn Clock,
     ) -> Result<Self, UpdaterError> {
-        let now = clock.now_wall().map_err(|e| UpdaterError::ClockFailed {
-            detail: e.to_string(),
+        Self::open_or_init_bound(
+            state_root,
+            signer,
+            Some(project_root),
+            deployment_root,
+            None,
+            clock,
+        )
+    }
+
+    /// Pin the expected `deployment_id` enforced on offline `FreshnessStatement`s.
+    pub fn with_deployment_id(
+        mut self,
+        deployment_id: impl Into<String>,
+    ) -> Result<Self, UpdaterError> {
+        let dep_id = deployment_id.into();
+        self.trust = self.trust.with_deployment_id(dep_id.clone()).map_err(|e| {
+            UpdaterError::TufVerification {
+                detail: e.to_string(),
+            }
         })?;
-        let state = load_or_init_tuf_state(state_root, signer, project_root, deployment_root)?;
-        let mut verifier = Self::with_timestamp(
-            state.project_root.clone(),
-            state.deployment_root.clone(),
-            now,
-        )?;
-        verifier.persistence = Some(VerifierPersistence {
-            state_root: state_root.to_path_buf(),
-            signer: signer.clone(),
-            state,
-        });
-        Ok(verifier)
+        self.deployment_id = Some(dep_id);
+        Ok(self)
     }
 
     /// Construct deterministically at explicit `jiff::Timestamp`.
@@ -203,15 +158,36 @@ impl DualRootVerifier {
                 }
             })?;
         }
+        Self::build_from_trust(trust, project_meta, dep_meta, None, None)
+    }
+
+    pub(crate) fn build_from_trust(
+        trust: UpdateTrust,
+        project_root: RootMetadata,
+        deployment_root: Option<RootMetadata>,
+        deployment_id: Option<String>,
+        persistence: Option<VerifierPersistence>,
+    ) -> Result<Self, UpdaterError> {
+        let max_cdn_lag_s =
+            i64::try_from(crate::limits::limits()?.max_cdn_lag_s).unwrap_or(i64::MAX);
         Ok(Self {
             trust,
-            project_root: project_meta,
-            deployment_root: dep_meta,
-            max_cdn_lag_s: DEFAULT_MAX_CDN_LAG_S,
-            dsse_limits: DsseLimits::default(),
+            project_root,
+            deployment_root,
+            deployment_id,
+            max_cdn_lag_s,
+            dsse_limits: DsseLimits::from_limits().map_err(|e| UpdaterError::TufVerification {
+                detail: e.to_string(),
+            })?,
             host_capabilities: DEFAULT_HOST_CAPABILITIES.to_vec(),
-            persistence: None,
+            persistence,
         })
+    }
+
+    /// The project root the verifier trusts now: the persisted one after rotations, else the pinned one.
+    #[must_use]
+    pub fn project_root_signed(&self) -> Option<&SignedMetadata<RootMetadata>> {
+        self.persistence.as_ref().map(|p| &p.state.project_root)
     }
 
     /// Restrict supported host capabilities used during `D-71` compatibility negotiation.
@@ -228,29 +204,79 @@ impl DualRootVerifier {
         self
     }
 
-    /// Perform TUF root/chain rotation cleanly via `UpdateTrust`, persisting signed state if enabled.
+    /// Perform single-step TUF root rotation via `UpdateTrust`, persisting signed state if enabled.
     pub fn rotate_root(
         &mut self,
         kind: TufRootKind,
         next_root: SignedMetadata<RootMetadata>,
         now: jiff::Timestamp,
     ) -> Result<(), UpdaterError> {
-        let next_meta = next_root.signed.clone();
-        self.trust
+        let mut staged_trust = self.trust.clone();
+        staged_trust
             .rotate_root(kind, next_root.clone(), now)
             .map_err(|e| UpdaterError::TufVerification {
                 detail: e.to_string(),
             })?;
+        let reset =
+            collect_chain_resets(self.current_roles(kind), std::slice::from_ref(&next_root));
+        self.apply_root_rotation_state(kind, staged_trust, next_root, &reset)
+    }
+
+    /// Perform multi-hop TUF root chain rotation (across expired intermediates) with final expiry check.
+    pub fn rotate_root_chain(
+        &mut self,
+        kind: TufRootKind,
+        roots: &[SignedMetadata<RootMetadata>],
+        now: jiff::Timestamp,
+    ) -> Result<(), UpdaterError> {
+        let final_root = roots
+            .last()
+            .cloned()
+            .ok_or_else(|| UpdaterError::TufVerification {
+                detail: "root rotation chain must contain at least one root".to_string(),
+            })?;
+        let mut staged_trust = self.trust.clone();
+        staged_trust
+            .rotate_root_chain(kind, roots, now)
+            .map_err(|e| UpdaterError::TufVerification {
+                detail: e.to_string(),
+            })?;
+        let reset = collect_chain_resets(self.current_roles(kind), roots);
+        self.apply_root_rotation_state(kind, staged_trust, final_root, &reset)
+    }
+
+    fn current_roles(&self, kind: TufRootKind) -> &BTreeMap<TufRole, RootKeyRole> {
         match kind {
-            TufRootKind::Project => self.project_root = next_meta,
-            TufRootKind::Deployment => self.deployment_root = Some(next_meta),
+            TufRootKind::Project => &self.project_root.roles,
+            TufRootKind::Deployment => self
+                .deployment_root
+                .as_ref()
+                .map_or(&EMPTY_ROLES, |r| &r.roles),
         }
+    }
+
+    fn apply_root_rotation_state(
+        &mut self,
+        kind: TufRootKind,
+        staged_trust: UpdateTrust,
+        final_root: SignedMetadata<RootMetadata>,
+        reset: &BTreeSet<TufRole>,
+    ) -> Result<(), UpdaterError> {
+        let final_meta = final_root.signed.clone();
         if let Some(pers) = &mut self.persistence {
-            match kind {
-                TufRootKind::Project => pers.state.project_root = next_root,
-                TufRootKind::Deployment => pers.state.deployment_root = Some(next_root),
-            }
-            persist_tuf_journal(&pers.state_root, &pers.signer, &pers.state)?;
+            persist_rotated_tuf_journal(
+                &pers.state_root,
+                &pers.signer,
+                &mut pers.state,
+                kind,
+                final_root,
+                reset,
+            )?;
+        }
+        self.trust = staged_trust;
+        match kind {
+            TufRootKind::Project => self.project_root = final_meta,
+            TufRootKind::Deployment => self.deployment_root = Some(final_meta),
         }
         Ok(())
     }
@@ -292,9 +318,10 @@ impl DualRootVerifier {
             )?;
         }
 
+        let mut staged_trust = self.trust.clone();
         match bundle.root_kind {
             TufRootKind::Project => {
-                self.trust
+                staged_trust
                     .verify_project_chain(
                         bundle.timestamp,
                         bundle.snapshot,
@@ -308,7 +335,7 @@ impl DualRootVerifier {
                     })?;
             }
             TufRootKind::Deployment => {
-                self.trust
+                staged_trust
                     .verify_deployment_chain(bundle.timestamp, bundle.snapshot, bundle.targets, now)
                     .map_err(|e| UpdaterError::TufVerification {
                         detail: e.to_string(),
@@ -316,41 +343,14 @@ impl DualRootVerifier {
             }
         }
 
-        let effective_published_s = if let Some(freshness) = bundle.freshness {
-            let dep_root =
-                self.deployment_root
-                    .as_ref()
-                    .ok_or_else(|| UpdaterError::TufVerification {
-                        detail: "FreshnessStatement requires pinned deployment root".to_string(),
-                    })?;
-            verify_freshness_statement_strict(
-                dep_root,
-                freshness,
-                &bundle.snapshot.signed,
-                self.project_root.version,
-                now,
-            )?;
-            let signed_s = freshness.signed.issued_at.as_second();
-            if signed_s.abs_diff(bundle.snapshot_published_unix_s) > 300 {
-                return Err(UpdaterError::StaleOrRollback {
-                    detail: "snapshot_published_unix_s disagrees with signed FreshnessStatement"
-                        .to_string(),
-                });
-            }
-            signed_s
-        } else {
-            bundle.snapshot_published_unix_s
-        };
-
-        if effective_published_s > bundle.snapshot.signed.expires.as_second()
-            || effective_published_s > bundle.timestamp.signed.expires.as_second()
-        {
-            return Err(UpdaterError::StaleOrRollback {
-                detail: "snapshot published timestamp exceeds signed snapshot/timestamp expiration"
-                    .to_string(),
-            });
-        }
-        let cdn_status = self.assess_cdn_lag(effective_published_s, now.as_second())?;
+        let cdn_status = verify_bundle_freshness_window(
+            bundle,
+            self.deployment_root.as_ref(),
+            self.deployment_id.as_deref(),
+            self.project_root.version,
+            self.max_cdn_lag_s,
+            now,
+        )?;
 
         let target_meta = if bundle.pack_kind == PackKind::Binary {
             bundle
@@ -383,14 +383,18 @@ impl DualRootVerifier {
             &self.dsse_limits,
         )?;
 
-        let verified_target = self
-            .trust
+        let verified_target = staged_trust
             .verify_target_artifact(
                 bundle.root_kind,
+                bundle.snapshot,
                 target_meta,
-                bundle.target_path,
-                bundle.artifact_bytes,
-                Some(bundle.dsse_envelope),
+                bundle.freshness,
+                &TargetArtifact {
+                    path: bundle.target_path,
+                    bytes: bundle.artifact_bytes,
+                    dsse: Some(bundle.dsse_envelope),
+                },
+                now,
             )
             .map_err(|e| UpdaterError::TufVerification {
                 detail: e.to_string(),
@@ -432,16 +436,20 @@ impl DualRootVerifier {
         }
 
         if let Some(pers) = &mut self.persistence {
-            record_persisted_versions(
+            persist_bundle_versions(
+                &pers.state_root,
+                &pers.signer,
                 &mut pers.state,
                 bundle.root_kind,
-                bundle.timestamp.signed.version,
-                bundle.snapshot.signed.version,
-                bundle.targets.signed.version,
-                bundle.binaries_targets.as_ref().map(|b| b.signed.version),
-            );
-            persist_tuf_journal(&pers.state_root, &pers.signer, &pers.state)?;
+                (
+                    bundle.timestamp.signed.version,
+                    bundle.snapshot.signed.version,
+                    bundle.targets.signed.version,
+                    bundle.binaries_targets.as_ref().map(|b| b.signed.version),
+                ),
+            )?;
         }
+        self.trust = staged_trust;
 
         Ok(VerifiedUpdateArtifact {
             root_kind: bundle.root_kind,
@@ -462,25 +470,11 @@ impl DualRootVerifier {
         snapshot_published_unix_s: i64,
         trusted_now_unix_s: i64,
     ) -> Result<CdnFreshnessStatus, UpdaterError> {
-        if snapshot_published_unix_s > trusted_now_unix_s.saturating_add(300) {
-            return Err(UpdaterError::StaleOrRollback {
-                detail: "snapshot timestamp lies beyond 5-minute clock tolerance".to_string(),
-            });
-        }
-        let lag_s = trusted_now_unix_s.saturating_sub(snapshot_published_unix_s);
-        if lag_s > self.max_cdn_lag_s {
-            return Err(UpdaterError::StaleOrRollback {
-                detail: format!(
-                    "manifest lag {lag_s}s exceeds max tolerated CDN window {}s",
-                    self.max_cdn_lag_s
-                ),
-            });
-        }
-        if lag_s > 60 {
-            Ok(CdnFreshnessStatus::ToleratedCdnLag { lag_s })
-        } else {
-            Ok(CdnFreshnessStatus::Current)
-        }
+        assess_cdn_lag_window(
+            self.max_cdn_lag_s,
+            snapshot_published_unix_s,
+            trusted_now_unix_s,
+        )
     }
 
     fn trusted_keys_for_role(
@@ -498,53 +492,10 @@ impl DualRootVerifier {
                     })?
             }
         };
-        let role_def = root
-            .roles
-            .get(&role)
-            .ok_or_else(|| UpdaterError::TufVerification {
-                detail: format!("missing role {:?} in TUF root", role),
-            })?;
-        let mut seen_kids = BTreeSet::new();
-        let mut seen_pks = BTreeSet::new();
-        let mut keys = Vec::new();
-        for key_id in &role_def.key_ids {
-            if !seen_kids.insert(key_id.as_str()) {
-                return Err(UpdaterError::TufVerification {
-                    detail: format!("duplicate key_id '{key_id}' in role {role:?}"),
-                });
-            }
-            if let Some(info) = root.keys.get(key_id) {
-                let raw_pk = decode_ed25519_pubkey_b64_strict(&info.public_key_b64)?;
-                if !seen_pks.insert(raw_pk) {
-                    return Err(UpdaterError::TufVerification {
-                        detail: format!("duplicate Ed25519 public key in role {role:?}"),
-                    });
-                }
-                keys.push(info.clone());
-            }
-        }
-        let key_count = u32::try_from(keys.len()).unwrap_or(u32::MAX);
-        if role_def.threshold == 0 || key_count < role_def.threshold {
-            return Err(UpdaterError::TufVerification {
-                detail: format!(
-                    "role {role:?} unique key count {key_count} below threshold {}",
-                    role_def.threshold
-                ),
-            });
-        }
-        Ok((keys, role_def.threshold))
+        trusted_keys_for_root_role(root, role)
     }
 }
 
-/// Enforce `D-37` / `ARCH-004` separation between `Project` binaries and `Deployment` packs.
-pub fn enforce_pack_authority(
-    root_kind: TufRootKind,
-    pack_kind: PackKind,
-) -> Result<(), UpdaterError> {
-    if pack_kind == PackKind::Binary && root_kind != TufRootKind::Project {
-        return Err(UpdaterError::TufVerification {
-            detail: "Deployment root cannot authorize binary executables".to_string(),
-        });
-    }
-    Ok(())
-}
+#[path = "verify_artifact.rs"]
+mod artifact;
+pub use artifact::{VerifiedUpdateArtifact, enforce_pack_authority};

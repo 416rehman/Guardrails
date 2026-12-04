@@ -36,7 +36,9 @@ More commands (run each with `--help`):
 
 When `SSL_CERT_FILE` points to the system CA bundle, `server preflight` warns about individual certificates it skips. The bundle must supply at least one usable root CA. Certificates supplied through `--cert-file` are checked strictly. With `--strict`, warnings also cause a nonzero exit.
 
-`grdr airgap build` checks each pack's `signature.json` against the project trust roots and verifies every file named in that signature. The bundle carries the verified files. A missing, changed, or unlisted file stops the build and the error names the pack and file. The shipped `packs/` directory also contains source material listed in `airgap-source-only.txt`. Release bundles omit those unsigned source directories and the pack signatures used during the build.
+Set `tls.ca_file` in the boot configuration for private PostgreSQL and NATS roots, or set `sslrootcert` in the PostgreSQL connection URI. Preflight uses the same adapter trust settings as the server for those connections.
+
+`grdr airgap build` checks each pack's `signature.json` against the project trust roots and verifies every file named in that signature. The bundle carries the verified files and their signature so the offline site can load the pack. A missing, changed, or unlisted file stops the build and the error names the pack and file. Release bundles omit unsigned source directories listed in `airgap-source-only.txt`.
 
 ## What works today
 
@@ -52,3 +54,7 @@ The commands above exist and have tests. `scan`, `doctor`, `check`, `hook` and `
 - [`grdr-hook`](../grdr-hook/): the program the installed hook runs.
 - [`grdr-daemon`](../grdr-daemon/): the background service.
 - [`grdr-agents`](../../crates/grdr-agents/), [`grdr-comply`](../../crates/grdr-comply/): the crates behind most commands.
+
+## Local approvals
+
+Use `grdr approvals list` to find requests waiting on this device. Use `grdr approvals show <id>` to see the state and required grade, `grdr approvals approve <id>` to open the native prompt, or `grdr approvals deny <id>` to decline. Each command supports `--json`.

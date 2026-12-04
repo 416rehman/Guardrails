@@ -120,11 +120,16 @@ impl TenantListener {
             return Ok(router.clone());
         }
         let backend = self.primary.backend.for_organisation(&id)?;
-        let app = AppState::open_organisation(
+        let app = AppState::open_organisation_with_boot_trust(
             backend,
             record,
             self.primary.organisation_directory.clone(),
             false,
+            self.primary.boot_ca_pem.as_deref(),
+            self.primary
+                .boot_bus_credentials
+                .as_deref()
+                .map(|secret| secret.as_str()),
         )?;
         let federation = self.federation.for_organisation(app.clone()).await?;
         app.start_outbox_delivery().await?;

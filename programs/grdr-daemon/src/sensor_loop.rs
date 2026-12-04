@@ -6,18 +6,11 @@
 //! into the daemon evaluation pipeline (`DecideRequestFrame`). Every coverage gap and
 //! every failure is published as a [`SensorReport`] instead of being swallowed.
 
-#[cfg(target_os = "linux")]
-use std::path::PathBuf;
-
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_ports::SensorPort;
-#[cfg(target_os = "linux")]
-use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{DecideRequestFrame, WireActionClass, WireControlPoint};
 
-#[cfg(target_os = "linux")]
-use crate::catalogue_guard::build_linux_harness_catalogue;
 use crate::sensor_health::{SensorCoverage, SensorReason, SensorReasonCode, SensorReport};
 use crate::state::DaemonState;
 
@@ -25,16 +18,16 @@ const MAX_SENSOR_BATCH: usize = 16;
 const DISPATCH_SOURCE: &str = "sensor-dispatch";
 
 #[cfg(target_os = "linux")]
-type OsSensor = grdr_sensor_linux::LinuxProcSensor;
+type OsSensor = crate::node_sensor::LinuxOsSensor;
 #[cfg(target_os = "macos")]
 type OsSensor = grdr_sensor_macos::MacOsSensor<grdr_sensor_macos::MacOsTier1EventSource>;
 #[cfg(target_os = "windows")]
 type OsSensor = grdr_sensor_windows::WindowsSensor<grdr_sensor_windows::LiveWindowsEtwSource>;
 
-struct OsSensorSetup {
-    sensor: Option<OsSensor>,
-    reports: Vec<SensorReport>,
-    polled_source: &'static str,
+pub(crate) struct OsSensorSetup {
+    pub(crate) sensor: Option<OsSensor>,
+    pub(crate) reports: Vec<SensorReport>,
+    pub(crate) polled_source: &'static str,
 }
 
 pub(crate) struct PlatformSensor {
@@ -47,8 +40,8 @@ pub(crate) struct PlatformSensor {
 }
 
 impl PlatformSensor {
-    pub(crate) fn initialize(device_id: &str, device_name: &str) -> Self {
-        let setup = os_sensor_setup(device_id, device_name);
+    pub(crate) fn initialize(device_id: &str, device_name: &str, state: &DaemonState) -> Self {
+        let setup = os_sensor_setup(device_id, device_name, state);
         Self {
             sensor: setup.sensor,
             baseline: setup.reports,
@@ -75,6 +68,8 @@ impl PlatformSensor {
                 },
             )
             .collect();
+        #[cfg(target_os = "linux")]
+        reports.extend(self.sensor.iter().flat_map(OsSensor::runtime_reports));
         if let Some(fault) = &self.dispatch_fault {
             reports.push(SensorReport::new(
                 DISPATCH_SOURCE,
@@ -106,41 +101,12 @@ impl PlatformSensor {
 }
 
 #[cfg(target_os = "linux")]
-fn os_sensor_setup(device_id: &str, device_name: &str) -> OsSensorSetup {
-    let ebpf = SensorReport::new(
-        "linux-ebpf",
-        SensorCoverage::Unavailable(SensorReason::new(SensorReasonCode::RingBufferNotAttached)),
-    );
-    let (sensor, procfs) = match embedded_limits() {
-        Ok(limits) => (
-            Some(
-                grdr_sensor_linux::LinuxProcSensor::new(
-                    PathBuf::from("/proc"),
-                    device_id,
-                    device_name,
-                    limits.catalogue_file_max_bytes,
-                )
-                .with_catalogue(build_linux_harness_catalogue()),
-            ),
-            SensorCoverage::Reduced(SensorReason::new(SensorReasonCode::ProcfsPollOnly)),
-        ),
-        Err(err) => (
-            None,
-            SensorCoverage::Unavailable(SensorReason::with_detail(
-                SensorReasonCode::LimitsUnavailable,
-                &err.to_string(),
-            )),
-        ),
-    };
-    OsSensorSetup {
-        sensor,
-        reports: vec![ebpf, SensorReport::new("linux-procfs", procfs)],
-        polled_source: "linux-procfs",
-    }
+fn os_sensor_setup(device_id: &str, device_name: &str, state: &DaemonState) -> OsSensorSetup {
+    crate::node_sensor::linux_setup(device_id, device_name, state)
 }
 
 #[cfg(target_os = "macos")]
-fn os_sensor_setup(device_id: &str, device_name: &str) -> OsSensorSetup {
+fn os_sensor_setup(device_id: &str, device_name: &str, _state: &DaemonState) -> OsSensorSetup {
     OsSensorSetup {
         sensor: Some(grdr_sensor_macos::MacOsSensor::new(
             grdr_sensor_macos::MacOsTier1EventSource::live(),
@@ -158,7 +124,7 @@ fn os_sensor_setup(device_id: &str, device_name: &str) -> OsSensorSetup {
 }
 
 #[cfg(target_os = "windows")]
-fn os_sensor_setup(device_id: &str, device_name: &str) -> OsSensorSetup {
+fn os_sensor_setup(device_id: &str, device_name: &str, _state: &DaemonState) -> OsSensorSetup {
     use grdr_sensor_windows::{EtwSessionState, WindowsSensorError};
 
     let start_failed = |err: WindowsSensorError| OsSensorSetup {

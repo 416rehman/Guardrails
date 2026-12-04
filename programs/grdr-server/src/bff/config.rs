@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use grdr_crypto::AeadKey;
+use grdr_ports::ProfileKind;
+use grdr_server_config::{BootConfig, BootFileKind, read_trusted_file};
+use serde::Deserialize;
+use url::{Host, Url};
+use zeroize::Zeroizing;
+
+use crate::auth::AuthPlane;
+use crate::store::AppState;
+
+use super::{Account, Bff, Error, bootstrap, oidc, saml};
+
+pub(crate) struct ParsedConfig {
+    inner: Config,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    console: Option<Realm>,
+    operator: Option<Realm>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Realm {
+    origin: Url,
+    session_key_env: Option<String>,
+    #[serde(default)]
+    bootstrap: bool,
+    oidc: Option<oidc::Config>,
+    saml: Option<saml::Config>,
+}
+
+pub(crate) struct Listeners {
+    pub console: Option<Arc<Bff>>,
+    pub operator: Option<Arc<Bff>>,
+}
+
+pub(crate) fn console_public_url(
+    listeners: &Listeners,
+    boot: &BootConfig,
+    listen: SocketAddr,
+) -> Result<String, grdr_model::CodedError> {
+    let browser_origin = listeners
+        .console
+        .as_deref()
+        .filter(|bff| bff.configured_origin)
+        .map(Bff::origin);
+    let origin = match (boot.configured_public_url(), browser_origin) {
+        (Some(_), _) | (None, None) => boot.public_origin(listen)?,
+        (None, Some(browser)) => browser.origin().ascii_serialization(),
+    };
+    let url = Url::parse(&origin).map_err(|_| origin_conflict())?;
+    if browser_origin.is_some_and(|browser| browser.origin() != url.origin())
+        || listeners
+            .operator
+            .as_ref()
+            .is_some_and(|bff| bff.origin().host() == url.host())
+    {
+        return Err(origin_conflict());
+    }
+    Ok(origin)
+}
+
+fn origin_conflict() -> grdr_model::CodedError {
+    grdr_model::CodedError::new(
+        grdr_model::error::CODE_INVALID_INPUT,
+        "The public URL must match the Console browser origin and use a different hostname from the Operator Plane.",
+        "Configure distinct Console and Operator hostnames, and use the Console origin for server.public_url or --public-url.",
+    )
+}
+
+pub(crate) fn read(file: Option<&Path>) -> Result<ParsedConfig, Error> {
+    let inner = match file {
+        Some(file) => {
+            let raw = read_trusted_file(
+                file,
+                BootFileKind::BootConfig,
+                &crate::boot_config::verify_boot_file_trust,
+            )
+            .map_err(|_| Error::Invalid)?;
+            serde_json::from_str(&raw).map_err(|_| Error::Invalid)?
+        }
+        None => Config::default(),
+    };
+    Ok(ParsedConfig { inner })
+}
+
+#[cfg(test)]
+pub(crate) fn load(
+    state: &AppState,
+    file: Option<&Path>,
+    profile: ProfileKind,
+    console_address: SocketAddr,
+    operator_address: SocketAddr,
+    local_launch: bool,
+) -> Result<Listeners, Error> {
+    read(file)?.build(
+        state,
+        profile,
+        console_address,
+        operator_address,
+        local_launch,
+    )
+}
+
+impl ParsedConfig {
+    pub(crate) fn console_origin(&self) -> Option<&Url> {
+        self.inner.console.as_ref().map(|realm| &realm.origin)
+    }
+
+    pub(crate) fn build(
+        self,
+        state: &AppState,
+        profile: ProfileKind,
+        console_address: SocketAddr,
+        operator_address: SocketAddr,
+        local_launch: bool,
+    ) -> Result<Listeners, Error> {
+        let Config { console, operator } = self.inner;
+        let console_configured = console.is_some();
+        let console = if local_launch && console.is_none() {
+            Url::parse(&format!("http://{console_address}"))
+                .ok()
+                .map(Realm::local)
+        } else {
+            console
+        };
+        if let (Some(console), Some(operator)) = (&console, &operator)
+            && !distinct(console, operator)
+        {
+            return Err(Error::Invalid);
+        }
+        let console = console
+            .map(|realm| {
+                realm.build(
+                    state,
+                    AuthPlane::Console,
+                    profile,
+                    console_address,
+                    console_configured,
+                )
+            })
+            .transpose()?;
+        let operator = operator
+            .map(|realm| realm.build(state, AuthPlane::Operator, profile, operator_address, true))
+            .transpose()?;
+        Ok(Listeners { console, operator })
+    }
+}
+
+impl Realm {
+    fn local(origin: Url) -> Self {
+        Self {
+            origin,
+            session_key_env: None,
+            bootstrap: false,
+            oidc: None,
+            saml: None,
+        }
+    }
+
+    fn build(
+        self,
+        app: &AppState,
+        plane: AuthPlane,
+        profile: ProfileKind,
+        listen: SocketAddr,
+        configured_origin: bool,
+    ) -> Result<Arc<Bff>, Error> {
+        if !valid_origin(&self.origin, profile, listen)
+            || (self.bootstrap && plane != AuthPlane::Operator)
+            || (plane == AuthPlane::Operator && self.origin.domain().is_none())
+        {
+            return Err(Error::Invalid);
+        }
+        let mut bff = Bff::new(app.clone(), plane, self.origin)?;
+        bff.configured_origin = configured_origin;
+        if let Some(env) = self.session_key_env {
+            let secret = Zeroizing::new(std::env::var(env).map_err(|_| Error::Invalid)?);
+            let bytes = Zeroizing::new(
+                URL_SAFE_NO_PAD
+                    .decode(secret.as_bytes())
+                    .map_err(|_| Error::Invalid)?,
+            );
+            let raw =
+                Zeroizing::new(<[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| Error::Invalid)?);
+            bff.key = AeadKey::from_bytes(*raw).derive_subkey(bff.realm);
+        } else if profile != ProfileKind::Embedded {
+            return Err(Error::Invalid);
+        }
+        if let Some(config) = self.oidc {
+            bff.oidc = Some(Arc::new(oidc::Rp::new(&bff, config)?));
+        }
+        if let Some(config) = self.saml {
+            bff.saml = Some(Arc::new(saml::Service::new(&bff, config)?));
+        }
+        if self.bootstrap {
+            bff.webauthn()?;
+            bff.bootstrap_enabled = true;
+        }
+        Ok(Arc::new(bff))
+    }
+}
+
+fn distinct(console: &Realm, operator: &Realm) -> bool {
+    console.origin.host() != operator.origin.host()
+        && console
+            .session_key_env
+            .as_ref()
+            .is_none_or(|key| operator.session_key_env.as_ref() != Some(key))
+        && console.oidc.as_ref().is_none_or(|console| {
+            operator.oidc.as_ref().is_none_or(|operator| {
+                Url::parse(&console.issuer).ok() != Url::parse(&operator.issuer).ok()
+            })
+        })
+        && console.saml.as_ref().is_none_or(|console| {
+            operator
+                .saml
+                .as_ref()
+                .is_none_or(|operator| console.idp_entity_id != operator.idp_entity_id)
+        })
+}
+
+fn valid_origin(url: &Url, profile: ProfileKind, listen: SocketAddr) -> bool {
+    let loopback = match url.host() {
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(Host::Domain("localhost")) => true,
+        _ => false,
+    };
+    endpoint(url)
+        && (url.scheme() == "https"
+            || (url.scheme() == "http"
+                && profile == ProfileKind::Embedded
+                && listen.ip().is_loopback()
+                && loopback
+                && url.port_or_known_default() == Some(listen.port())))
+        && url.path() == "/"
+        && url.query().is_none()
+}
+
+pub(super) fn https_endpoint(url: &Url) -> bool {
+    url.scheme() == "https" && endpoint(url)
+}
+
+fn endpoint(url: &Url) -> bool {
+    url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none()
+}
+
+pub(super) fn validate_accounts(
+    bff: &Bff,
+    accounts: &BTreeMap<String, Account>,
+) -> Result<(), Error> {
+    let prefix = match bff.plane {
+        AuthPlane::Console => "acc_",
+        AuthPlane::Operator => "opr_",
+    };
+    let allowed = accounts.iter().all(|(subject, account)| {
+        !subject.is_empty()
+            && bff.accepts_account(account)
+            && account.id != crate::console_launch::LAUNCH_PRINCIPAL_ID
+            && account.id.strip_prefix(prefix).is_some_and(|id| {
+                !id.is_empty()
+                    && id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+            })
+            && !bootstrap::is_bootstrap_account(account)
+            && account.scopes.iter().all(|scope| {
+                scope != "*"
+                    && !scope.starts_with("provider:")
+                    && match bff.plane {
+                        AuthPlane::Console => !scope.starts_with("operator:"),
+                        AuthPlane::Operator => {
+                            scope.starts_with("operator:") || scope == "keys:read"
+                        }
+                    }
+            })
+    });
+    if allowed { Ok(()) } else { Err(Error::Invalid) }
+}
+
+pub(super) fn binding_key(provider: &[&str], subject: &str) -> Result<String, Error> {
+    serde_json::to_vec(&(provider, subject))
+        .map(|identity| grdr_crypto::sha256_hex(&identity))
+        .map_err(|_| Error::Unavailable)
+}
+
+pub(super) fn bind_accounts(
+    provider: &[&str],
+    accounts: BTreeMap<String, Account>,
+) -> Result<BTreeMap<String, Account>, Error> {
+    accounts
+        .into_iter()
+        .map(|(subject, account)| Ok((binding_key(provider, &subject)?, account)))
+        .collect()
+}

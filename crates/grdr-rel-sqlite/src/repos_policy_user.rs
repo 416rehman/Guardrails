@@ -11,6 +11,7 @@ use grdr_ports::{
     RelationalStorePort, SingleCtx, StoredPolicyPack, TenantCtx, TenantUserRecord, UserRepo,
 };
 
+use crate::schema::read_ledger;
 use crate::store::{
     SqliteRelationalStore, append_org_params, decode_json, delete_fts_parent, encode_json,
     in_placeholders, insert_fts_row, query_json_rows, sql_io_err,
@@ -350,28 +351,7 @@ impl RelationalStorePort for SqliteRelationalStore {
 
     fn applied_migrations(&self) -> Result<Vec<MigrationRecord>, CodedError> {
         let conn = self.lock_conn()?;
-        let mut stmt = conn
-            .prepare("SELECT version, name, applied_at FROM schema_migrations ORDER BY version ASC")
-            .map_err(sql_io_err)?;
-        let rows = stmt
-            .query_map([], |row| {
-                let ver_i64: i64 = row.get(0)?;
-                let name: String = row.get(1)?;
-                let applied_at: String = row.get(2)?;
-                Ok((ver_i64, name, applied_at))
-            })
-            .map_err(sql_io_err)?;
-
-        let mut out = Vec::new();
-        for item in rows {
-            let (ver_i64, name, applied_at) = item.map_err(sql_io_err)?;
-            out.push(MigrationRecord {
-                version: u32::try_from(ver_i64).unwrap_or(0),
-                name,
-                applied_at,
-            });
-        }
-        Ok(out)
+        read_ledger(&conn)
     }
 }
 

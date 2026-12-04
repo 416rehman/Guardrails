@@ -13,8 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::UpdaterError;
 use crate::fs_safe::{atomic_write_bytes, read_bounded_bytes};
-
-const MAX_JOURNAL_BYTES: u64 = 4_194_304;
+use crate::limits::limits;
 
 /// Governing update authority on this host (`docs/design/11` & `24`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -113,7 +112,7 @@ pub(crate) fn load_verified_journal(
     authority: UpdateAuthority,
     journal_signer: &SigningKeypair,
 ) -> Result<SlotJournal, UpdaterError> {
-    let raw = read_bounded_bytes(journal_path, MAX_JOURNAL_BYTES)?;
+    let raw = read_bounded_bytes(journal_path, limits()?.max_slot_journal_bytes)?;
     let envelope: SignedSlotJournal =
         serde_json::from_slice(&raw).map_err(|e| UpdaterError::SlotTransitionInvalid {
             detail: format!("corrupt signed slot journal: {e}"),

@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (509 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (527 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -47,6 +47,8 @@ Generated automatically from `contracts/codes/registry.toml` (509 registered cod
 | `GRDR-AIRGAP-0003` | `grdr` | `programs/grdr/src/airgap_bundle.rs` |
 | `GRDR-AIRGAP-0004` | `grdr` | `programs/grdr/src/airgap_bundle.rs` |
 | `GRDR-AIRGAP-0005` | `grdr` | `programs/grdr/src/airgap.rs` |
+| `GRDR-AIRGAP-0006` | `grdr` | `programs/grdr/src/airgap_limits.rs` |
+| `GRDR-AIRGAP-0007` | `grdr` | `programs/grdr/src/airgap_state.rs` |
 | `GRDR-ANALYZE-0001` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
 | `GRDR-ANALYZE-0002` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
 | `GRDR-ANALYZE-0003` | `grdr-core` | `crates/grdr-core/src/analyze/types.rs` |
@@ -100,6 +102,8 @@ Generated automatically from `contracts/codes/registry.toml` (509 registered cod
 | `GRDR-CFG-0007` | `grdr-ports` | `crates/grdr-ports/src/dist.rs` |
 | `GRDR-CFG-0020` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-CFG-0021` | `grdr` | `programs/grdr/src/egress.rs` |
+| `GRDR-CFG-0030` | `grdr-server-config` | `crates/grdr-server-config/src/lib.rs` |
+| `GRDR-CFG-0031` | `grdr-server-config` | `crates/grdr-server-config/src/lib.rs` |
 | `GRDR-CLI-0001` | `grdr` | `programs/grdr/src/hook.rs` |
 | `GRDR-CLI-0002` | `grdr` | `programs/grdr/src/mcp_proxy.rs` |
 | `GRDR-CLI-0003` | `grdr` | `programs/grdr/src/runner.rs` |
@@ -142,6 +146,9 @@ Generated automatically from `contracts/codes/registry.toml` (509 registered cod
 | `GRDR-CRYPTO-0006` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
 | `GRDR-CRYPTO-0007` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
 | `GRDR-CRYPTO-0008` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
+| `GRDR-CRYPTO-0009` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
+| `GRDR-CRYPTO-0010` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
+| `GRDR-CRYPTO-0011` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
 | `GRDR-DAEM-0001` | `grdr-daemon` | `programs/grdr-daemon/src/main.rs` |
 | `GRDR-DAEM-0002` | `grdr-daemon` | `programs/grdr-daemon/src/main.rs` |
 | `GRDR-DAEM-0003` | `grdr-daemon` | `programs/grdr-daemon/src/ipc_server.rs` |
@@ -231,6 +238,8 @@ Generated automatically from `contracts/codes/registry.toml` (509 registered cod
 | `GRDR-ID-0018` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0019` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0020` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
+| `GRDR-ID-0021` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
+| `GRDR-ID-0022` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-INFER-0001` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
 | `GRDR-INFER-0002` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
 | `GRDR-INFER-0003` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
@@ -322,6 +331,13 @@ Generated automatically from `contracts/codes/registry.toml` (509 registered cod
 | `GRDR-MIGRATE-0002` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0003` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0004` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0005` | `grdr` | `programs/grdr/src/server_migrate_schema.rs` |
+| `GRDR-MIGRATION-0001` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
+| `GRDR-MIGRATION-0002` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
+| `GRDR-MIGRATION-0003` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
+| `GRDR-MIGRATION-0004` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
+| `GRDR-MIGRATION-0005` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
+| `GRDR-MIGRATION-0006` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
 | `GRDR-MODEL-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-NATS-0001` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-NATS-0002` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
@@ -350,6 +366,7 @@ Generated automatically from `contracts/codes/registry.toml` (509 registered cod
 | `GRDR-POL-0008` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POL-0009` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POL-0010` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
+| `GRDR-POL-0011` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POLICY-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-POLICY-0002` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-POLREF-0001` | `grdr-policy-ref` | `crates/grdr-policy-ref/src/lib.rs` |
@@ -394,6 +411,7 @@ Generated automatically from `contracts/codes/registry.toml` (509 registered cod
 | `GRDR-RUN-0003` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-RUN-0004` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-RUN-0005` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
+| `GRDR-RUN-0006` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-SAAS-0001` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
 | `GRDR-SAAS-0002` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
 | `GRDR-SAAS-0003` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |

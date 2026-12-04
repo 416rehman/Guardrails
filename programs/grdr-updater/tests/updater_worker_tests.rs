@@ -326,6 +326,7 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
             authority: UpdateAuthority::SelfManaged,
             project_root: Some(project_root.clone()),
             deployment_root: None,
+            deployment_id: None,
         },
         &clock,
     )?;
@@ -547,6 +548,7 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
             authority: UpdateAuthority::SelfManaged,
             project_root: Some(project_root.clone()),
             deployment_root: None,
+            deployment_id: None,
         },
         &clock,
     )?;
@@ -878,16 +880,22 @@ fn updater_rejects_duplicate_dsse_keys_and_tampered_freshness_statement() {
         &[&fleet_kp],
     )
     .unwrap();
+    let fv_unpinned_id =
+        DualRootVerifier::with_timestamp(clean_proj.clone(), Some(dep_root.clone()), now)
+            .unwrap()
+            .with_dsse_limits(DsseLimits::from_limits().expect("embedded limits"));
     let mut fv = DualRootVerifier::with_timestamp(clean_proj, Some(dep_root), now)
         .unwrap()
-        .with_dsse_limits(DsseLimits::default());
+        .with_deployment_id("dep-1")
+        .unwrap()
+        .with_dsse_limits(DsseLimits::from_limits().expect("embedded limits"));
     let valid_dsse = sign_dsse_envelope(
         "application/vnd.grdr.binary-manifest+json",
         &stmt_b,
         &[&root_kp],
     )
     .unwrap();
-    let mut bad_freshness = sign_metadata(
+    let valid_freshness = sign_metadata(
         FreshnessStatement {
             deployment_id: "dep-1".to_string(),
             issued_at: now,
@@ -900,6 +908,35 @@ fn updater_rejects_duplicate_dsse_keys_and_tampered_freshness_statement() {
         &[&fleet_kp],
     )
     .unwrap();
+    let mut ts_short = ts.signed.clone();
+    ts_short.expires = jiff::Timestamp::from_second(now.as_second().saturating_sub(60)).unwrap();
+    let expired_ts = sign_metadata(ts_short, &[&root_kp]).unwrap();
+    let mut fv_unpinned_mut = fv_unpinned_id;
+    assert!(
+        fv_unpinned_mut
+            .verify_bundle(
+                &StagedUpdateBundle {
+                    root_kind: TufRootKind::Project,
+                    pack_kind: PackKind::Binary,
+                    channel: "binary",
+                    target_path: "bin/grdrd",
+                    component_name: "grdr-daemon",
+                    snapshot_published_unix_s: now.as_second(),
+                    artifact_bytes: bin,
+                    timestamp: &expired_ts,
+                    snapshot: &snap,
+                    targets: &tgts,
+                    binaries_targets: Some(&bins),
+                    freshness: Some(&valid_freshness),
+                    dsse_envelope: &valid_dsse,
+                    compat_matrix: &matrix,
+                },
+                now,
+            )
+            .is_err(),
+        "FreshnessStatement must fail closed without pinned deployment_id"
+    );
+    let mut bad_freshness = valid_freshness;
     bad_freshness.signatures[0].sig = "AAAA".to_string();
     assert!(
         fv.verify_bundle(
@@ -924,4 +961,313 @@ fn updater_rejects_duplicate_dsse_keys_and_tampered_freshness_statement() {
         .is_err(),
         "tampered FreshnessStatement signature must fail closed"
     );
+}
+
+#[test]
+fn updater_worker_rotate_root_supports_chain_and_rejects_ambiguous_directive() {
+    use grdr_model::SigningKeypairExt as _;
+
+    let dir = std::env::temp_dir().join(format!(
+        "grdr-worker-rotchain-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let now = jiff::Timestamp::from_second(1_760_000_000).unwrap();
+    let past = now.checked_sub(jiff::Span::new().seconds(600)).unwrap();
+    let future = now.checked_add(jiff::Span::new().seconds(86_400)).unwrap();
+    let clock = ManualClock::new(now, std::time::Duration::from_secs(1));
+
+    let k1 = SigningKeypair::generate().unwrap();
+    let k2 = SigningKeypair::generate().unwrap();
+    let k3 = SigningKeypair::generate().unwrap();
+    let mk_root =
+        |version: u64, exp: jiff::Timestamp, kp: &SigningKeypair, signers: &[&SigningKeypair]| {
+            let mut roles = std::collections::BTreeMap::new();
+            for r in [
+                TufRole::Root,
+                TufRole::Timestamp,
+                TufRole::Snapshot,
+                TufRole::Targets,
+                TufRole::Binaries,
+            ] {
+                roles.insert(
+                    r,
+                    RootKeyRole {
+                        key_ids: vec![kp.key_id().to_string()],
+                        threshold: 1,
+                    },
+                );
+            }
+            sign_metadata(
+                RootMetadata {
+                    root_kind: TufRootKind::Project,
+                    version,
+                    expires: exp,
+                    keys: std::collections::BTreeMap::from([(
+                        kp.key_id().to_string(),
+                        kp.public_info(),
+                    )]),
+                    roles,
+                },
+                signers,
+            )
+            .unwrap()
+        };
+
+    let v1 = mk_root(1, future, &k1, &[&k1]);
+    let v2_expired = mk_root(2, past, &k2, &[&k1, &k2]);
+    let v3_valid = mk_root(3, future, &k3, &[&k2, &k3]);
+
+    let mut worker = UpdaterWorkerState::open_with_config(
+        dir.clone(),
+        UpdaterWorkerConfig {
+            authority: UpdateAuthority::SelfManaged,
+            project_root: Some(v1),
+            deployment_root: None,
+            deployment_id: None,
+        },
+        &clock,
+    )
+    .unwrap();
+
+    for bad_payload in [
+        serde_json::json!({ "root_kind": "project" }),
+        serde_json::json!({ "root_kind": "project", "next_root": v2_expired, "roots": [&v2_expired, &v3_valid] }),
+    ] {
+        let ev = worker.handle_command(
+            &UpdaterCommandFrame {
+                command_id: "rot-bad".to_string(),
+                action: "rotate_root".to_string(),
+                security_floor: 0,
+                payload: serde_json::to_vec(&bad_payload).unwrap(),
+            },
+            &clock,
+        );
+        assert!(
+            !ev.ok,
+            "invalid rotate_root directive must fail closed: {ev:?}"
+        );
+    }
+
+    let ok_ev = worker.handle_command(
+        &UpdaterCommandFrame {
+            command_id: "rot-chain".to_string(),
+            action: "rotate_root".to_string(),
+            security_floor: 0,
+            payload: serde_json::to_vec(&serde_json::json!({
+                "root_kind": "project",
+                "roots": [v2_expired, v3_valid],
+            }))
+            .unwrap(),
+        },
+        &clock,
+    );
+    assert!(ok_ev.ok && ok_ev.detail == "root-rotated", "{ok_ev:?}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn updater_worker_recovers_expired_persisted_project_root_via_rotate_root() {
+    use grdr_model::SigningKeypairExt as _;
+
+    let dir = std::env::temp_dir().join(format!(
+        "grdr-worker-exp-rec-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let t0 = jiff::Timestamp::from_second(1_760_000_000).unwrap();
+    let short_exp = t0.checked_add(jiff::Span::new().seconds(60)).unwrap();
+    let later = t0.checked_add(jiff::Span::new().seconds(120)).unwrap();
+    let future = later
+        .checked_add(jiff::Span::new().seconds(86_400))
+        .unwrap();
+    let c0 = ManualClock::new(t0, std::time::Duration::from_secs(1));
+    let c_later = ManualClock::new(later, std::time::Duration::from_secs(2));
+
+    let k1 = SigningKeypair::generate().unwrap();
+    let k2 = SigningKeypair::generate().unwrap();
+    let k3 = SigningKeypair::generate().unwrap();
+    let mk_root =
+        |version: u64, exp: jiff::Timestamp, kp: &SigningKeypair, signers: &[&SigningKeypair]| {
+            let mut roles = std::collections::BTreeMap::new();
+            for r in [
+                TufRole::Root,
+                TufRole::Timestamp,
+                TufRole::Snapshot,
+                TufRole::Targets,
+                TufRole::Binaries,
+            ] {
+                roles.insert(
+                    r,
+                    RootKeyRole {
+                        key_ids: vec![kp.key_id().to_string()],
+                        threshold: 1,
+                    },
+                );
+            }
+            sign_metadata(
+                RootMetadata {
+                    root_kind: TufRootKind::Project,
+                    version,
+                    expires: exp,
+                    keys: std::collections::BTreeMap::from([(
+                        kp.key_id().to_string(),
+                        kp.public_info(),
+                    )]),
+                    roles,
+                },
+                signers,
+            )
+            .unwrap()
+        };
+
+    let v1_short = mk_root(1, short_exp, &k1, &[&k1]);
+    let v2_exp = mk_root(2, short_exp, &k2, &[&k1, &k2]);
+    let v3_valid = mk_root(3, future, &k3, &[&k2, &k3]);
+
+    drop(
+        UpdaterWorkerState::open_with_config(
+            dir.clone(),
+            UpdaterWorkerConfig {
+                authority: UpdateAuthority::SelfManaged,
+                project_root: Some(v1_short.clone()),
+                deployment_root: None,
+                deployment_id: None,
+            },
+            &c0,
+        )
+        .unwrap(),
+    );
+
+    let mut expired_worker = UpdaterWorkerState::open_with_config(
+        dir.clone(),
+        UpdaterWorkerConfig {
+            authority: UpdateAuthority::SelfManaged,
+            project_root: Some(v1_short.clone()),
+            deployment_root: None,
+            deployment_id: None,
+        },
+        &c_later,
+    )
+    .expect("worker with expired persisted root opens into fail-closed recovery mode");
+
+    let blocked = expired_worker.handle_command(
+        &UpdaterCommandFrame {
+            command_id: "verify-blocked".to_string(),
+            action: "verify_and_activate".to_string(),
+            security_floor: 0,
+            payload: b"{}".to_vec(),
+        },
+        &c_later,
+    );
+    assert!(
+        !blocked.ok && blocked.detail.contains("rotate_root recovery required"),
+        "{blocked:?}"
+    );
+
+    let wrong_kind = expired_worker.handle_command(
+        &UpdaterCommandFrame {
+            command_id: "recover-wrong-kind".to_string(),
+            action: "rotate_root".to_string(),
+            security_floor: 0,
+            payload: serde_json::to_vec(&serde_json::json!({
+                "root_kind": "deployment",
+                "next_root": v2_exp,
+            }))
+            .unwrap(),
+        },
+        &c_later,
+    );
+    assert!(
+        !wrong_kind.ok && wrong_kind.detail.contains("TufRootKind::Project recovery"),
+        "{wrong_kind:?}"
+    );
+
+    let mut bad_v2_meta = v2_exp.signed.clone();
+    bad_v2_meta.version = 99;
+    let forged_v2 = sign_metadata(bad_v2_meta, &[&k1]).unwrap();
+    let failed_rec = expired_worker.handle_command(
+        &UpdaterCommandFrame {
+            command_id: "recover-bad-chain".to_string(),
+            action: "rotate_root".to_string(),
+            security_floor: 0,
+            payload: serde_json::to_vec(&serde_json::json!({
+                "root_kind": "project",
+                "next_root": forged_v2,
+            }))
+            .unwrap(),
+        },
+        &c_later,
+    );
+    assert!(!failed_rec.ok, "forged recovery must fail closed");
+
+    let still_blocked = expired_worker.handle_command(
+        &UpdaterCommandFrame {
+            command_id: "verify-still-blocked".to_string(),
+            action: "verify_and_activate".to_string(),
+            security_floor: 0,
+            payload: b"{}".to_vec(),
+        },
+        &c_later,
+    );
+    assert!(
+        !still_blocked.ok
+            && still_blocked
+                .detail
+                .contains("rotate_root recovery required"),
+        "failed recovery must leave worker in fail-closed recovery state: {still_blocked:?}"
+    );
+
+    let recovered = expired_worker.handle_command(
+        &UpdaterCommandFrame {
+            command_id: "recover-chain".to_string(),
+            action: "rotate_root".to_string(),
+            security_floor: 0,
+            payload: serde_json::to_vec(&serde_json::json!({
+                "root_kind": "project",
+                "roots": [v2_exp, v3_valid.clone()],
+            }))
+            .unwrap(),
+        },
+        &c_later,
+    );
+    assert!(
+        recovered.ok && recovered.detail == "root-rotated",
+        "{recovered:?}"
+    );
+
+    drop(expired_worker);
+    let reopened = UpdaterWorkerState::open_with_config(
+        dir.clone(),
+        UpdaterWorkerConfig {
+            authority: UpdateAuthority::SelfManaged,
+            project_root: Some(v1_short.clone()),
+            deployment_root: None,
+            deployment_id: None,
+        },
+        &c_later,
+    )
+    .expect("reopening after recovery succeeds");
+    drop(reopened);
+
+    std::fs::write(dir.join("tuf-state.journal.json"), b"{tampered-journal").unwrap();
+    assert!(
+        UpdaterWorkerState::open_with_config(
+            dir.clone(),
+            UpdaterWorkerConfig {
+                authority: UpdateAuthority::SelfManaged,
+                project_root: Some(v1_short),
+                deployment_root: None,
+                deployment_id: None,
+            },
+            &c_later,
+        )
+        .is_err(),
+        "tampered journal must fail closed instead of entering recovery"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

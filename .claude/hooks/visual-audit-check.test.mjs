@@ -12,6 +12,7 @@ import {
   recordVisualAudit,
   resolveAuditRecordPath,
 } from "./visual-audit-check.mjs";
+import "./screenshot-ban.test.mjs";
 
 function makeTempUiRepo(t) {
   const dir = mkdtempSync(join(tmpdir(), "grdr-vaudit-"));
@@ -180,5 +181,18 @@ test("non-merge commit with a staged UI file still requires screenshots", (t) =>
   writeFileSync(join(dir, "web/apps/console/src/App.tsx"), "export const v = 9;\n", "utf8");
   git("add", "web/apps/console/src/App.tsx");
   const findings = evaluateVisualAuditToolPayload(COMMIT_PAYLOAD, dir);
+  assert.ok(findings.some((m) => m.includes("UI changes detected")));
+});
+
+test("evaluates staged UI commits via chained cd into subdirectory of another worktree", (t) => {
+  const cleanDir = makeTempUiRepo(t);
+  const uiDir = makeTempUiRepo(t);
+  const subDir = join(uiDir, "web/apps/console/src");
+  writeFileSync(join(subDir, "App.tsx"), "export const a = 1;\n", "utf8");
+  spawnSync("git", ["add", "web/apps/console/src/App.tsx"], { cwd: uiDir });
+  const findings = evaluateVisualAuditToolPayload(
+    { tool_input: { command: `cd "${subDir}" && git commit -m "feat(ui): sub"` } },
+    cleanDir,
+  );
   assert.ok(findings.some((m) => m.includes("UI changes detected")));
 });

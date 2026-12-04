@@ -21,7 +21,7 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
-use crate::cred_inject::resolve_tcp_loopback_provenance;
+use crate::cred_inject::resolve_tcp_loopback_provenance_for_profile;
 use crate::mitm_h2::serve_http2_mitm;
 use crate::mitm_http::serve_http1_mitm;
 use crate::router::ProxyGatewayState;
@@ -151,7 +151,9 @@ pub async fn run_selective_tls_mitm<C: ProxyDecisionClient + 'static>(
     mitm_ca: Arc<EphemeralMitmCa>,
     state: Arc<ProxyGatewayState<C>>,
 ) -> Result<(), ProxyError> {
-    let peer = resolve_tcp_loopback_provenance(&client).await.process();
+    let peer = resolve_tcp_loopback_provenance_for_profile(&client, state.profile)
+        .await
+        .process();
     let connect_host = target.host;
     let connect_port = target.port;
     let client_alpn = target.client_alpn;

@@ -9,12 +9,15 @@ pub mod bus;
 pub mod clock;
 pub mod dist;
 mod dist_parse;
+mod dist_signing;
 pub mod dlp;
 pub mod events;
 pub mod fs;
 pub mod hunt_sql;
 pub mod jobs;
 pub mod relational;
+pub mod schema_migration;
+mod schema_steps;
 pub mod tenant;
 
 use serde::{Deserialize, Serialize};
@@ -36,7 +39,7 @@ pub use bus::{
 };
 pub use clock::Clock;
 pub use dist::{
-    CODE_CFG_PROFILE_CLOSURE, DistManifest, ProfileAdapterRule, ProfileClosureRequest,
+    CODE_CFG_PROFILE_CLOSURE, DistManifest, DistSigning, ProfileAdapterRule, ProfileClosureRequest,
     ResolvedProfileClosure, load_embedded_dist_manifest, parse_dist_toml, resolve_profile_closure,
 };
 pub use dlp::{
@@ -65,9 +68,18 @@ pub use jobs::{
     JobStepState, LeaseAcquireOutcome, LeaseRecord, LeaseState,
 };
 pub use relational::{
-    DeviceRepo, EntityKind, EntitySearchHit, FindingRepo, KvSnapshotRepo, MigrationRecord,
-    PolicyRepo, RelationalStorePort, SessionSummaryRepo, StoredPolicyPack, TenantUserRecord,
-    UserRepo,
+    DeviceRepo, EntityKind, EntitySearchHit, FindingRepo, KvSnapshotRepo, PolicyRepo,
+    RelationalStorePort, SessionSummaryRepo, StoredPolicyPack, TenantUserRecord, UserRepo,
+};
+pub use schema_migration::{
+    CODE_MIGRATION_CATALOGUE, CODE_MIGRATION_DIVERGED, CODE_MIGRATION_LOCK_TIMEOUT,
+    CODE_MIGRATION_PENDING, CODE_MIGRATION_RELEASE, CODE_MIGRATION_SCHEMA_TOO_NEW,
+    DialectMigration, MigrationPhase, MigrationRecord, MigrationStep, PendingMigration,
+    SchemaApply, SchemaLedger, SchemaReport, SchemaStatus, run_schema, validate_catalogue,
+};
+pub use schema_steps::{
+    DEVICE_LAST_SEEN_INDEX_SQL, RELATIONAL_SCHEMA_STEPS, SQLITE_CORE_TABLES_SQL, STEP_CORE_TABLES,
+    STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH, STEP_JOBS_AND_OUTBOX,
 };
 pub use tenant::{
     CODE_BLOB_INVALID_PATH, CODE_TENANT_INVALID_ID, CODE_TENANT_SCOPE_MISMATCH,

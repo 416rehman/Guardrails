@@ -2,10 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-use std::path::Path;
 use std::time::{Duration, Instant};
 
-use grdr_model::{ActionClass, GrantScope};
+use grdr_model::{ActionClass, ApprovalGrade, GrantScope, InstallProfile};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_schema::special_actions::{SpecialActionClass, special_action_class};
 use grdr_ui_model::ApprovalChoice;
@@ -17,15 +16,15 @@ use serde::Serialize;
 use crate::assertion::{ApprovalStatement, StatementPurpose};
 use crate::error::ApproveError;
 use crate::grant_flow::{
-    ApprovalSpec, build_grant, command_statement, grant_signer, request_daemon_challenge,
-    resolve_device_id, seal_grant, step_up_note, submit_grant, submit_note_command, submit_resume,
+    ApprovalSpec, build_grant, command_statement, prepare_statement, resolve_device_id, seal_grant,
+    step_up_note, submit_grant, submit_note_command,
 };
 use crate::mode_change::bound_target;
 use crate::os_presence::{EvidenceRequest, StepUpEvidence};
 use crate::os_surface::{ApprovalSurface, TimeLockOutcome};
 use crate::prompt::{
-    ApprovalKind, CanonicalApprovalPrompt, DecisionStatus, KillSwitchTarget, RequiredGrade,
-    to_grant_scope, to_model_grade,
+    ApprovalKind, CanonicalApprovalPrompt, DecisionStatus, RequiredGrade, to_grant_scope,
+    to_model_grade,
 };
 
 const MILLIS_PER_SECOND: u64 = 1_000;
@@ -41,15 +40,13 @@ pub struct ApproveReport {
 
 pub struct DecisionEnv<'a> {
     pub profile: Profile,
-    pub data_dir: &'a Path,
     pub local_endpoint: Option<&'a str>,
     pub daemon_device_id: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
-    KillSwitch,
-    JoinTeam,
+    Command(StatementPurpose, LocalCommandKind),
     Grant,
 }
 
@@ -72,9 +69,18 @@ fn route_for(prompt: &CanonicalApprovalPrompt) -> Route {
         prompt.kill_switch,
     ) {
         (ApprovalKind::ConfirmJoinTeam, _, _) | (_, Some(SpecialActionClass::JoinTeam), _) => {
-            Route::JoinTeam
+            Route::Command(StatementPurpose::JoinTeam, LocalCommandKind::Reload)
         }
-        (ApprovalKind::ConfirmWidening, _, Some(_)) => Route::KillSwitch,
+        (ApprovalKind::ConfirmWidening, _, Some(_)) => Route::Command(
+            StatementPurpose::KillSwitch,
+            LocalCommandKind::SetKillSwitch,
+        ),
+        (ApprovalKind::ConfirmRevokeGrant, _, _) => {
+            Route::Command(StatementPurpose::RevokeGrant, LocalCommandKind::RevokeGrant)
+        }
+        (ApprovalKind::ConfirmReload, _, _) => {
+            Route::Command(StatementPurpose::Reload, LocalCommandKind::Reload)
+        }
         _ => Route::Grant,
     }
 }
@@ -97,37 +103,30 @@ fn spec_for(
     route: Route,
     scope: GrantScope,
     action_class: ActionClass,
-    daemon_challenge: String,
     target_pattern: String,
 ) -> ApprovalSpec {
+    let grade = match (prompt.install_profile, prompt.required_grade) {
+        (InstallProfile::User, RequiredGrade::G1UserPresence) => ApprovalGrade::G0,
+        (_, grade) => to_model_grade(grade),
+    };
     ApprovalSpec {
         request_id: fresh_request_id(),
         receipt_id: prompt.request_id.clone(),
-        daemon_challenge,
+        daemon_challenge: String::new(),
         rule_id: prompt.rule_id.clone(),
         session_id: prompt.session_id.clone(),
         action_class: match route {
             Route::Grant if prompt.kind == ApprovalKind::ConfirmWidening => {
                 ActionClass::ConfigChange
             }
-            Route::KillSwitch | Route::JoinTeam | Route::Grant => action_class,
+            Route::Command(..) | Route::Grant => action_class,
         },
         target_pattern,
         scope,
-        grade: to_model_grade(prompt.required_grade),
+        grade,
         action_digest: prompt.action_digest.clone(),
         summary: prompt.heading.clone(),
     }
-}
-
-fn challenge_for(
-    env: &DecisionEnv<'_>,
-    prompt: &CanonicalApprovalPrompt,
-) -> Result<String, ApproveError> {
-    if prompt.required_grade == RequiredGrade::G0Click {
-        return Ok(String::new());
-    }
-    request_daemon_challenge(env.profile, env.local_endpoint, &prompt.request_id)
 }
 
 /// Waits out the User profile time lock before anything is submitted; the person can cancel.
@@ -150,10 +149,11 @@ pub fn execute_approval_decision(
     action_class: ActionClass,
 ) -> Result<ApproveReport, ApproveError> {
     let route = route_for(prompt);
-    if route == Route::JoinTeam {
+    if matches!(route, Route::Command(StatementPurpose::JoinTeam, _))
+        && env.profile == Profile::User
+    {
         return Err(ApproveError::Unavailable(
-            "joining a team needs a daemon join command, which this daemon does not have yet"
-                .to_owned(),
+            "Joining a team requires an enrolled G2 approver".to_owned(),
         ));
     }
     let target_pattern = match prompt.kill_switch {
@@ -171,24 +171,21 @@ pub fn execute_approval_decision(
             };
             scope
         }
-        ApprovalKind::ConfirmWidening | ApprovalKind::ConfirmJoinTeam => GrantScope::Once,
+        ApprovalKind::ConfirmWidening
+        | ApprovalKind::ConfirmJoinTeam
+        | ApprovalKind::ConfirmRevokeGrant
+        | ApprovalKind::ConfirmReload => GrantScope::Once,
     };
-    if !wait_out_time_lock(surface, prompt)? {
+    let is_kill_switch = matches!(route, Route::Command(StatementPurpose::KillSwitch, _));
+    if !is_kill_switch && !wait_out_time_lock(surface, prompt)? {
         return Ok(ApproveReport::denied(
             prompt,
             "Cancelled during the time lock",
         ));
     }
-    let device_id = resolve_device_id(env.profile, env.data_dir, env.daemon_device_id)?;
-    let challenge = challenge_for(env, prompt)?;
-    let spec = spec_for(
-        prompt,
-        route,
-        scope,
-        action_class,
-        challenge,
-        target_pattern,
-    );
+    let device_id = resolve_device_id(env.daemon_device_id)?;
+    let mut spec = spec_for(prompt, route, scope, action_class, target_pattern);
+    spec.receipt_id.clear();
     let timeout_ms = step_up_timeout_ms()?;
     let collect = |statement: &ApprovalStatement| -> Result<StepUpEvidence, ApproveError> {
         surface.collect_evidence(&EvidenceRequest {
@@ -200,46 +197,45 @@ pub fn execute_approval_decision(
     };
 
     let (grant_id, message) = match route {
-        Route::KillSwitch => {
-            let statement = command_statement(StatementPurpose::KillSwitch, device_id, &spec)?;
+        Route::Command(purpose, command) => {
+            let statement = command_statement(purpose, device_id, &spec)?;
+            let statement = prepare_statement(env.profile, env.local_endpoint, &statement)?;
+            if is_kill_switch && !wait_out_time_lock(surface, prompt)? {
+                return Ok(ApproveReport::denied(
+                    prompt,
+                    "Cancelled during the time lock",
+                ));
+            }
             let evidence = collect(&statement)?;
-            let resp = if prompt.kill_switch == Some(KillSwitchTarget::Resume) {
-                submit_resume(env.profile, env.local_endpoint)?
-            } else {
-                let note = step_up_note(&spec, Some(&statement), &evidence);
-                submit_note_command(
-                    env.profile,
-                    env.local_endpoint,
-                    LocalCommandKind::SetKillSwitch,
-                    &note,
-                )?
-            };
-            (Some(spec.request_id.clone()), resp.message)
+            spec.receipt_id.clone_from(&statement.receipt_id);
+            spec.daemon_challenge
+                .clone_from(&statement.daemon_challenge);
+            let note = step_up_note(&spec, Some(&statement), Some(&evidence));
+            let response = submit_note_command(env.profile, env.local_endpoint, command, &note)?;
+            (Some(spec.request_id.clone()), response.message)
         }
         Route::Grant => {
             let grant = build_grant(device_id, &spec)?;
-            let unproven = step_up_note(
-                &spec,
-                None,
-                &StepUpEvidence::Click {
-                    verified_at_unix_ms: 0,
-                },
-            );
+            let unproven = step_up_note(&spec, None, None);
             let statement = ApprovalStatement::for_grant(&grant, &unproven);
+            let statement = prepare_statement(env.profile, env.local_endpoint, &statement)?;
+            spec.receipt_id.clone_from(&statement.receipt_id);
+            spec.daemon_challenge
+                .clone_from(&statement.daemon_challenge);
             let evidence = collect(&statement)?;
-            let note = step_up_note(&spec, None, &evidence);
-            let signer = grant_signer(env.profile, env.data_dir)?;
-            let sealed = seal_grant(&signer, grant, &note)?;
+            let note = step_up_note(&spec, None, Some(&evidence));
+            let sealed = seal_grant(grant, &note)?;
             let resp = submit_grant(env.profile, env.local_endpoint, &sealed)?;
             (Some(spec.request_id.clone()), resp.message)
         }
-        Route::JoinTeam => (None, String::new()),
     };
     let status = match prompt.kind {
         ApprovalKind::ConfirmWidening
         | ApprovalKind::ConfirmJoinTeam
         | ApprovalKind::RequestException => DecisionStatus::ProposalSubmitted,
-        ApprovalKind::ApproveAction => DecisionStatus::Approved,
+        ApprovalKind::ApproveAction
+        | ApprovalKind::ConfirmRevokeGrant
+        | ApprovalKind::ConfirmReload => DecisionStatus::Approved,
     };
     Ok(ApproveReport {
         status,

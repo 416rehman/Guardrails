@@ -38,6 +38,7 @@ fn destination(id: &str, url: String, sink_kind: OutboxSinkKind) -> OutboxDestin
         host_constraints: Vec::new(),
         sink_kind,
         paused: false,
+        feed: Default::default(),
     }
 }
 
@@ -55,7 +56,6 @@ fn chat_alert() -> OutboxDispatchPayload {
             author_principal_id: "author".to_owned(),
             created_at: Timestamp::UNIX_EPOCH,
         },
-        routing_key: None,
         buttons: ChatButtonPolicy {
             buttons_enabled: false,
         },
@@ -99,6 +99,7 @@ async fn internal_destinations_need_an_allowed_range_for_siem_and_chat_alike() {
                 format!("http://{addr}/chat"),
                 OutboxSinkKind::Notification {
                     channel: NotificationChannelKind::Slack,
+                    routing_key_secret: None,
                     signing: None,
                 },
             ),
@@ -113,7 +114,7 @@ async fn internal_destinations_need_an_allowed_range_for_siem_and_chat_alike() {
             .enqueue_dispatch(dest, key, org.as_str(), payload)
             .expect("enqueue");
     }
-    let refused = worker.drain_once(None).await.expect("drain");
+    let refused = worker.drain_once().await.expect("drain");
     assert_eq!(refused.dead_lettered, 2, "{refused:?}");
     assert_eq!(refused.delivered, 0);
 
@@ -144,7 +145,7 @@ async fn internal_destinations_need_an_allowed_range_for_siem_and_chat_alike() {
             .enqueue_dispatch(dest, key, org.as_str(), payload)
             .expect("enqueue");
     }
-    let delivered = worker.drain_once(None).await.expect("drain");
+    let delivered = worker.drain_once().await.expect("drain");
     assert_eq!(delivered.delivered, 2, "{delivered:?}");
 
     let audit = state.inner.read().await.audit.clone();

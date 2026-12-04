@@ -5,13 +5,15 @@ use std::io::Read as _;
 use std::path::Path;
 use std::sync::Arc;
 
+use grdr_crypto::AeadKey;
 use grdr_egress::OrgEgressSettings;
 use grdr_jobs::SqliteJobJournal;
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_IO};
 use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file, verify_open_file_trust};
-use grdr_ports::OrgId;
+use grdr_ports::{JobPort, OrgId};
 use serde::Deserialize;
+use zeroize::Zeroizing;
 
 use super::dispatch::OutboxDestinationSpec;
 use super::engine::egress_policy_for;
@@ -21,37 +23,7 @@ use super::tuning::tuning;
 use crate::store::{AppState, StorageBackend};
 
 const DESTINATIONS_FILE_ENV: &str = "GRDR_OUTBOX_DESTINATIONS_FILE";
-
-pub fn storage_key_for_state(state: &AppState) -> String {
-    match &state.backend {
-        StorageBackend::Memory => format!(
-            "mem:{:p}:{}",
-            Arc::as_ptr(&state.inner),
-            state.signing_key.key_id()
-        ),
-        StorageBackend::Disk(dir) => format!("disk:{}", dir.display()),
-        StorageBackend::Ha { state_dir, .. } => format!("ha:{}", state_dir.display()),
-        StorageBackend::Distributed { state_dir, .. } => format!("dist:{}", state_dir.display()),
-    }
-}
-
-pub fn open_journal_and_store(
-    backend: &StorageBackend,
-) -> Result<(SqliteJobJournal, OutboxStore), CodedError> {
-    let journal = match backend {
-        StorageBackend::Memory => SqliteJobJournal::open_in_memory()?,
-        StorageBackend::Disk(dir) => SqliteJobJournal::open(&dir.join("outbox-jobs.sqlite3"))?,
-        StorageBackend::Ha { state_dir, .. } | StorageBackend::Distributed { state_dir, .. } => {
-            SqliteJobJournal::open(&state_dir.join("outbox-jobs.sqlite3"))?
-        }
-    };
-    let store = OutboxStore::open_for_backend(backend)?;
-    Ok((journal, store))
-}
-
-pub fn resolve_org_id(raw: &str) -> Result<OrgId, CodedError> {
-    OrgId::new(raw)
-}
+const OUTBOX_KEY_FILE_ENV: &str = "GRDR_OUTBOX_KEY_FILE";
 
 /// One destination declared in the operator-owned destinations file (bootstrap source).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -86,6 +58,70 @@ pub struct DeclaredOutbox {
     pub destinations: Vec<(OrgId, OutboxDestinationSpec)>,
 }
 
+pub fn storage_key_for_state(state: &AppState) -> String {
+    match &state.backend {
+        StorageBackend::Memory => format!(
+            "mem:{:p}:{}",
+            Arc::as_ptr(&state.inner),
+            state.signing_key.key_id()
+        ),
+        StorageBackend::Disk(dir) => format!("disk:{}", dir.display()),
+        StorageBackend::Ha { state_dir, .. } => format!("ha:{}", state_dir.display()),
+        StorageBackend::Distributed { state_dir, .. } => format!("dist:{}", state_dir.display()),
+    }
+}
+
+pub fn open_journal_and_store(
+    backend: &StorageBackend,
+) -> Result<(Arc<dyn JobPort + Send + Sync>, OutboxStore), CodedError> {
+    let journal = match backend {
+        StorageBackend::Memory => SqliteJobJournal::open_in_memory()?,
+        StorageBackend::Disk(dir) => SqliteJobJournal::open(&dir.join("outbox-jobs.sqlite3"))?,
+        StorageBackend::Ha { .. } | StorageBackend::Distributed { .. } => {
+            return Err(missing_postgres());
+        }
+    };
+    let journal = Arc::new(journal);
+    let store = OutboxStore::open_for_backend(backend, Arc::clone(&journal))?;
+    Ok((journal, store))
+}
+
+pub fn missing_postgres() -> CodedError {
+    CodedError::new(
+        CODE_STORE_IO,
+        "The shared outbox requires the PostgreSQL relational store.",
+        "Check the server storage profile.",
+    )
+}
+
+pub(super) fn read_shared_key(configured: Option<&Path>) -> Result<AeadKey, CodedError> {
+    let invalid = || {
+        CodedError::new(
+            CODE_STORE_IO,
+            "The shared outbox key file is missing or unreadable.",
+            "Set storage.outbox.key_file or GRDR_OUTBOX_KEY_FILE to a private file containing the same 32-byte key on every replica.",
+        )
+    };
+    let env_path = configured
+        .is_none()
+        .then(|| std::env::var_os(OUTBOX_KEY_FILE_ENV))
+        .flatten();
+    let path = configured
+        .or(env_path.as_deref().map(Path::new))
+        .ok_or_else(invalid)?;
+    let mut file = grdr_peer_os::fs_open::open_private_key_file(path).map_err(|_| invalid())?;
+    let mut key = Zeroizing::new([0_u8; 32]);
+    file.read_exact(key.as_mut()).map_err(|_| invalid())?;
+    if file.read(&mut [0_u8; 1]).map_err(|_| invalid())? != 0 {
+        return Err(invalid());
+    }
+    Ok(AeadKey::from_bytes(*key))
+}
+
+pub fn resolve_org_id(raw: &str) -> Result<OrgId, CodedError> {
+    OrgId::new(raw)
+}
+
 pub fn declared_outbox() -> Result<DeclaredOutbox, CodedError> {
     let Some(path) = std::env::var_os(DESTINATIONS_FILE_ENV) else {
         return Ok(DeclaredOutbox::default());
@@ -94,17 +130,44 @@ pub fn declared_outbox() -> Result<DeclaredOutbox, CodedError> {
     parse_declared_outbox(&text)
 }
 
+pub(super) fn shared_outbox_declaration() -> Result<DeclaredOutbox, CodedError> {
+    let path = std::env::var_os(DESTINATIONS_FILE_ENV).ok_or_else(|| {
+        CodedError::new(
+            CODE_INVALID_INPUT,
+            "The shared outbox destinations file is required to apply delivery settings.",
+            "Set GRDR_OUTBOX_DESTINATIONS_FILE for --apply-outbox-config.",
+        )
+    })?;
+    parse_declared_outbox(&read_trusted_destinations_file(Path::new(&path))?)
+}
+
+pub(super) fn check_shared_serving_config() -> Result<(), CodedError> {
+    if std::env::var_os(DESTINATIONS_FILE_ENV).is_some() {
+        return Err(CodedError::new(
+            CODE_INVALID_INPUT,
+            "A serving replica reads its delivery settings from PostgreSQL.",
+            "Set GRDR_OUTBOX_DESTINATIONS_FILE only for --apply-outbox-config.",
+        ));
+    }
+    Ok(())
+}
+
 /// The file decides where alerts and evidence are sent, so it must be a regular file that only
 /// the server user or root can write, and it must stay small.
 pub(crate) fn read_trusted_destinations_file(path: &Path) -> Result<String, CodedError> {
+    read_trusted_file(path, tuning()?.outbox.max_destinations_file_bytes)
+}
+
+/// Reads an operator-declared file that steers outbound traffic: a regular file only the server
+/// user or root can write, no larger than `max_bytes`.
+pub(crate) fn read_trusted_file(path: &Path, max_bytes: u64) -> Result<String, CodedError> {
     let refuse = |why: String| {
         CodedError::new(
             CODE_STORE_IO,
-            format!("Outbox destinations file refused: {why}"),
+            format!("Operator declaration file refused: {why}"),
             "Use a regular file owned by the server user or root, writable by no one else.",
         )
     };
-    let max_bytes = tuning()?.outbox.max_destinations_file_bytes;
     let file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0)
         .map_err(|e| refuse(e.to_string()))?;
     let declared_len = file.metadata().map_err(|e| refuse(e.to_string()))?.len();

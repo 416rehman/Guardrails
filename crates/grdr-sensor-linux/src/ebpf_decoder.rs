@@ -12,20 +12,24 @@ use grdr_model::{ActionAttempt, ActionClass, ControlPoint};
 
 use crate::SensorError;
 use crate::catalogue::HarnessCatalogue;
-use crate::ebpf_wire::{DecodedPayload, DecodedRingEvent, RingChannel, RingKind, decode_raw_frame};
+use crate::ebpf_wire::{
+    DecodedPayload, DecodedRingEvent, counter_skipped, decode_raw_frame, split_seq,
+};
+use crate::kernel_abi::{OPEN_ACCESS_MODE_MASK, RingEventKind, RingbufChannel};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RingbufDecoderStats {
     pub decoded_frames: u64,
     pub rejected_frames: u64,
-    pub lost_events_by_channel: BTreeMap<RingChannel, u64>,
-    pub last_seq_by_channel: [Option<u64>; 5],
+    pub lost_events_by_channel: BTreeMap<RingbufChannel, u64>,
+    pub last_counter_by_source: BTreeMap<(RingbufChannel, u32), u64>,
     pub seq_gaps: u64,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct RingbufDecoder {
     stats: RingbufDecoderStats,
+    boot_wall_offset_override: Option<i128>,
 }
 
 pub trait LinuxEventSource {
@@ -37,6 +41,18 @@ impl RingbufDecoder {
         Self::default()
     }
 
+    pub const fn with_boot_wall_offset_ns(mut self, offset_ns: i128) -> Self {
+        self.boot_wall_offset_override = Some(offset_ns);
+        self
+    }
+
+    pub fn event_timestamp(&self, monotonic_ns: u64) -> Timestamp {
+        let offset = self
+            .boot_wall_offset_override
+            .or_else(current_boot_wall_offset_ns);
+        kernel_monotonic_to_wall(monotonic_ns, offset)
+    }
+
     pub fn stats(&self) -> &RingbufDecoderStats {
         &self.stats
     }
@@ -46,14 +62,13 @@ impl RingbufDecoder {
             self.stats.rejected_frames = self.stats.rejected_frames.saturating_add(1);
         })?;
 
-        let idx = channel_index(decoded.header.channel);
-        if let Some(slot) = self.stats.last_seq_by_channel.get_mut(idx) {
-            if let Some(prev) = *slot
-                && decoded.header.seq > prev.saturating_add(1)
-            {
-                self.stats.seq_gaps = self.stats.seq_gaps.saturating_add(1);
-            }
-            *slot = Some(decoded.header.seq);
+        let (cpu, counter) = split_seq(decoded.header.seq);
+        let previous = self
+            .stats
+            .last_counter_by_source
+            .insert((decoded.header.channel, cpu), counter);
+        if previous.is_some_and(|prev| counter_skipped(prev, counter)) {
+            self.stats.seq_gaps = self.stats.seq_gaps.saturating_add(1);
         }
         self.stats.decoded_frames = self.stats.decoded_frames.saturating_add(1);
 
@@ -82,18 +97,15 @@ impl RingbufDecoder {
         catalogue: &HarnessCatalogue,
     ) -> ActionAttempt {
         let hdr = event.header;
-        let ts = i64::try_from(hdr.timestamp_ns)
-            .ok()
-            .and_then(|ns| Timestamp::from_nanosecond(i128::from(ns)).ok())
-            .unwrap_or_else(Timestamp::now);
+        let ts = self.event_timestamp(hdr.timestamp_ns);
 
         match &event.payload {
             DecodedPayload::Execve {
-                ppid: _,
                 cgroup_id,
                 comm,
                 filename,
                 argv_preview,
+                ..
             } => {
                 let safe_comm = sanitize_log_fragment(comm, 64);
                 let safe_file = sanitize_log_fragment(filename, 256);
@@ -118,7 +130,7 @@ impl RingbufDecoder {
                 };
                 ActionAttempt {
                     id: format!("att-ebpf-{}", hdr.seq),
-                    session_id: format!("sess-cg-{cgroup_id}"),
+                    session_id: cgroup_session_id(*cgroup_id),
                     device_id: device_id.to_string(),
                     device_name: device_name.to_string(),
                     agent_name,
@@ -139,11 +151,12 @@ impl RingbufDecoder {
                 cgroup_id,
                 path,
                 target_path,
+                ..
             } => {
                 let action_class = match (hdr.kind, op) {
-                    (RingKind::FileUnlink, _) | (_, 2) => ActionClass::FileDelete,
-                    (RingKind::FileRename, _) | (_, 1) => ActionClass::FileWrite,
-                    _ if (flags & 0o3) != 0 => ActionClass::FileWrite,
+                    (RingEventKind::FileUnlink, _) | (_, 2) => ActionClass::FileDelete,
+                    (RingEventKind::FileRename, _) | (_, 1) => ActionClass::FileWrite,
+                    _ if (flags & OPEN_ACCESS_MODE_MASK) != 0 => ActionClass::FileWrite,
                     _ => ActionClass::FileRead,
                 };
                 let safe_path = sanitize_log_fragment(path, 256);
@@ -155,7 +168,7 @@ impl RingbufDecoder {
                 };
                 ActionAttempt {
                     id: format!("att-ebpf-{}", hdr.seq),
-                    session_id: format!("sess-cg-{cgroup_id}"),
+                    session_id: cgroup_session_id(*cgroup_id),
                     device_id: device_id.to_string(),
                     device_name: device_name.to_string(),
                     agent_name: "linux-ebpf".into(),
@@ -178,7 +191,7 @@ impl RingbufDecoder {
                 ..
             } => ActionAttempt {
                 id: format!("att-ebpf-{}", hdr.seq),
-                session_id: format!("sess-cg-{cgroup_id}"),
+                session_id: cgroup_session_id(*cgroup_id),
                 device_id: device_id.to_string(),
                 device_name: device_name.to_string(),
                 agent_name: "linux-ebpf".into(),
@@ -201,7 +214,7 @@ impl RingbufDecoder {
                 detail,
             } => ActionAttempt {
                 id: format!("att-ebpf-{}", hdr.seq),
-                session_id: format!("sess-cg-{cgroup_id}"),
+                session_id: cgroup_session_id(*cgroup_id),
                 device_id: device_id.to_string(),
                 device_name: device_name.to_string(),
                 agent_name: "linux-ebpf".into(),
@@ -251,14 +264,34 @@ impl RingbufDecoder {
     }
 }
 
-const fn channel_index(channel: RingChannel) -> usize {
-    match channel {
-        RingChannel::Exec => 0,
-        RingChannel::File => 1,
-        RingChannel::Net => 2,
-        RingChannel::Ipc => 3,
-        RingChannel::Health => 4,
+/// The session id the kernel events of one cgroup carry.
+pub fn cgroup_session_id(cgroup_id: u64) -> String {
+    format!("sess-cg-{cgroup_id}")
+}
+
+/// Computes `wall_now_ns - monotonic_now_ns` so `bpf_ktime_get_ns()` frames convert to Unix wall time.
+pub fn current_boot_wall_offset_ns() -> Option<i128> {
+    #[cfg(target_os = "linux")]
+    {
+        let mono = crate::kernel_clock::monotonic_ns().ok()?;
+        let wall = Timestamp::now().as_nanosecond();
+        wall.checked_sub(i128::from(mono))
     }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// Converts a `CLOCK_MONOTONIC` kernel timestamp to Unix wall time using `boot_wall_offset_ns`.
+pub fn kernel_monotonic_to_wall(monotonic_ns: u64, boot_wall_offset_ns: Option<i128>) -> Timestamp {
+    if let Some(offset) = boot_wall_offset_ns
+        && let Some(wall_ns) = offset.checked_add(i128::from(monotonic_ns))
+        && let Ok(ts) = Timestamp::from_nanosecond(wall_ns)
+    {
+        return ts;
+    }
+    Timestamp::now()
 }
 
 #[cfg(test)]
@@ -266,6 +299,7 @@ mod tests {
     use super::*;
     use crate::catalogue::{HarnessMatchKind, HarnessMatchRule};
     use crate::ebpf_wire::{RING_EVENT_HEADER_LEN, RING_EVENT_MAGIC, RING_EVENT_VERSION};
+    use crate::kernel_abi::shared::wire::SEQ_CPU_BITS;
 
     fn make_frame(kind: u16, channel: u8, seq: u64, payload: &[u8]) -> Vec<u8> {
         let mut frame = Vec::with_capacity(RING_EVENT_HEADER_LEN.saturating_add(payload.len()));
@@ -298,14 +332,14 @@ mod tests {
         exec_payload.extend_from_slice(b"runner");
         exec_payload.extend_from_slice(b"/usr/bin/git");
         exec_payload.extend_from_slice(b"git status");
-        let exec_frame = make_frame(1, 0, 1, &exec_payload);
+        let exec_frame = make_frame(1, 0, 1 << SEQ_CPU_BITS, &exec_payload);
 
         let mut health_payload = Vec::new();
         health_payload.push(1);
         health_payload.extend_from_slice(&800u16.to_le_bytes());
         health_payload.extend_from_slice(&0x3FFu32.to_le_bytes());
         health_payload.extend_from_slice(&42u64.to_le_bytes());
-        let health_frame = make_frame(11, 4, 3, &health_payload);
+        let health_frame = make_frame(11, 4, 1 << SEQ_CPU_BITS, &health_payload);
 
         let catalogue = HarnessCatalogue::from_rules(vec![HarnessMatchRule {
             id: "test-agent".into(),
@@ -326,15 +360,79 @@ mod tests {
         assert!(att2.target.contains("ringbuf-loss:File"));
         assert_eq!(decoder.stats().seq_gaps, 0);
 
-        let exec_gap = make_frame(1, 0, 3, &exec_payload);
+        let exec_gap = make_frame(1, 0, 3 << SEQ_CPU_BITS, &exec_payload);
         let _ = decoder.decode_frame(&exec_gap).unwrap();
         assert_eq!(decoder.stats().seq_gaps, 1);
         assert_eq!(
             decoder
                 .stats()
                 .lost_events_by_channel
-                .get(&RingChannel::File),
+                .get(&RingbufChannel::File),
             Some(&42)
+        );
+    }
+
+    #[test]
+    fn converts_monotonic_kernel_timestamps_and_classifies_file_open_flags() {
+        let boot_offset = 1_750_000_000_000_000_000i128;
+        let mut decoder = RingbufDecoder::new().with_boot_wall_offset_ns(boot_offset);
+        let catalogue = HarnessCatalogue::empty();
+
+        let make_file_frame = |seq: u64, flags: u32, mono_ns: u64| {
+            let mut payload = Vec::new();
+            payload.push(0);
+            payload.extend_from_slice(&flags.to_le_bytes());
+            payload.extend_from_slice(&0u32.to_le_bytes());
+            payload.extend_from_slice(&7u64.to_le_bytes());
+            payload.extend_from_slice(&8u64.to_le_bytes());
+            payload.extend_from_slice(&99u64.to_le_bytes());
+            payload.extend_from_slice(&10u16.to_le_bytes());
+            payload.extend_from_slice(&0u16.to_le_bytes());
+            payload.extend_from_slice(b"/tmp/a.txt");
+            let mut frame = Vec::with_capacity(RING_EVENT_HEADER_LEN.saturating_add(payload.len()));
+            frame.extend_from_slice(&RING_EVENT_MAGIC);
+            frame.extend_from_slice(&RING_EVENT_VERSION.to_le_bytes());
+            frame.extend_from_slice(&2u16.to_le_bytes());
+            frame.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+            frame.push(0);
+            frame.push(1);
+            frame.extend_from_slice(&0u32.to_le_bytes());
+            frame.extend_from_slice(&seq.to_le_bytes());
+            frame.extend_from_slice(&mono_ns.to_le_bytes());
+            frame.extend_from_slice(&((100u64 << 32) | 100u64).to_le_bytes());
+            frame.extend_from_slice(&((1000u64 << 32) | 1000u64).to_le_bytes());
+            frame.extend_from_slice(&payload);
+            frame
+        };
+
+        let read_ev = decoder
+            .decode_frame(&make_file_frame(1 << SEQ_CPU_BITS, 0, 5_000_000_000))
+            .unwrap();
+        let read_att = decoder.to_action_attempt(&read_ev, "dev-1", "box", &catalogue);
+        assert_eq!(read_att.action_class, ActionClass::FileRead);
+        assert_eq!(
+            read_att.timestamp.as_nanosecond(),
+            boot_offset + 5_000_000_000
+        );
+
+        let write_ev = decoder
+            .decode_frame(&make_file_frame(2 << SEQ_CPU_BITS, 1, 6_000_000_000))
+            .unwrap();
+        let write_att = decoder.to_action_attempt(&write_ev, "dev-1", "box", &catalogue);
+        assert_eq!(write_att.action_class, ActionClass::FileWrite);
+
+        let rdwr_ev = decoder
+            .decode_frame(&make_file_frame(3 << SEQ_CPU_BITS, 2, 7_000_000_000))
+            .unwrap();
+        let rdwr_att = decoder.to_action_attempt(&rdwr_ev, "dev-1", "box", &catalogue);
+        assert_eq!(rdwr_att.action_class, ActionClass::FileWrite);
+
+        let live_decoder = RingbufDecoder::new();
+        let live_att = live_decoder.to_action_attempt(&read_ev, "dev-1", "box", &catalogue);
+        assert!(
+            live_att.timestamp.as_second() > 1_700_000_000,
+            "live timestamp must not land in 1970: {}",
+            live_att.timestamp
         );
     }
 

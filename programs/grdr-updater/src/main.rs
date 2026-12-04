@@ -11,10 +11,11 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use grdr_crypto::load_or_create_keypair;
-use grdr_os_clock::SystemClock;
-use grdr_update::{RootMetadata, SignedMetadata, UpdateSlot};
+use grdr_os_clock::{Clock as _, SystemClock};
+use grdr_update::{FipsMode, RootMetadata, SignedMetadata, UpdateSlot};
 use tracing_subscriber::EnvFilter;
 
+use grdr_updater::cohort_fips::{detect_host_os_profile, enforce_fips_startup};
 use grdr_updater::confine::confine_path_under_root;
 use grdr_updater::fs_safe::{ensure_safe_dir, path_exists_nofollow, read_bounded_bytes};
 use grdr_updater::handover::{
@@ -58,6 +59,11 @@ enum UpdaterCommand {
     },
     /// Verify clock, compatibility matrix defaults, and handover bounds locally.
     SelfTest,
+    /// Run FIPS 140-3 startup known-answer self-tests for the active host OS profile.
+    FipsSelfTest {
+        #[arg(long, default_value_t = false)]
+        required: bool,
+    },
     /// Run supervised inherited-IPC worker loop attached to `grdr-daemon`.
     DaemonWorker {
         #[arg(long)]
@@ -68,6 +74,8 @@ enum UpdaterCommand {
         project_root_json: Option<PathBuf>,
         #[arg(long)]
         deployment_root_json: Option<PathBuf>,
+        #[arg(long)]
+        deployment_id: Option<String>,
     },
 }
 
@@ -93,6 +101,7 @@ fn main() -> ExitCode {
 }
 
 fn run_cli(cli: Cli) -> Result<(), String> {
+    grdr_crypto::startup_crypto_self_test_from_env().map_err(|e| e.to_string())?;
     let clock = SystemClock::new();
     match cli.command {
         UpdaterCommand::PrepareHandover {
@@ -170,16 +179,37 @@ fn run_cli(cli: Cli) -> Result<(), String> {
             tracing::info!("grdr-updater self-test passed");
             Ok(())
         }
+        UpdaterCommand::FipsSelfTest { required } => {
+            let now = clock.now_wall().map_err(|e| e.to_string())?;
+            let mode = if required {
+                FipsMode::Required
+            } else {
+                FipsMode::Disabled
+            };
+            let report = enforce_fips_startup(detect_host_os_profile(), mode, now)
+                .map_err(|e| e.to_string())?;
+            tracing::info!(fips_state = ?report.state, "grdr-updater FIPS self-test complete");
+            Ok(())
+        }
         UpdaterCommand::DaemonWorker {
             state_root,
             authority,
             project_root_json,
             deployment_root_json,
+            deployment_id,
         } => {
             let parsed_auth = parse_authority(&authority)?;
+            if let Some(ref dep_id) = deployment_id {
+                grdr_update::validate_deployment_id(dep_id).map_err(|e| e.to_string())?;
+            }
+            let max_root_bytes = grdr_schema::limits::load_embedded_limits()
+                .map_err(|e| e.to_string())?
+                .airgap
+                .max_root_metadata_bytes;
             let project_root = match project_root_json {
                 Some(path) => {
-                    let bytes = read_bounded_bytes(&path, 1_048_576).map_err(|e| e.to_string())?;
+                    let bytes =
+                        read_bounded_bytes(&path, max_root_bytes).map_err(|e| e.to_string())?;
                     let meta: SignedMetadata<RootMetadata> =
                         serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
                     Some(meta)
@@ -188,7 +218,8 @@ fn run_cli(cli: Cli) -> Result<(), String> {
             };
             let deployment_root = match deployment_root_json {
                 Some(path) => {
-                    let bytes = read_bounded_bytes(&path, 1_048_576).map_err(|e| e.to_string())?;
+                    let bytes =
+                        read_bounded_bytes(&path, max_root_bytes).map_err(|e| e.to_string())?;
                     let meta: SignedMetadata<RootMetadata> =
                         serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
                     Some(meta)
@@ -201,6 +232,7 @@ fn run_cli(cli: Cli) -> Result<(), String> {
                     authority: parsed_auth,
                     project_root,
                     deployment_root,
+                    deployment_id,
                 },
             )
         }

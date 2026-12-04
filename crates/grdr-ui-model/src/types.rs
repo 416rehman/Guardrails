@@ -217,13 +217,14 @@ pub struct FirstRunVm {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingApprovalVm {
     pub id: String,
+    pub receipt_id: String,
     pub rule_id: String,
     pub rule_title: String,
     pub agent_name: String,
     pub device_name: String,
     pub target_quoted: String,
-    pub approver_label: String,
     pub required_grade: String,
+    pub expires_at: Option<jiff::Timestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

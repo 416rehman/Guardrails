@@ -7,9 +7,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use grdr_os_clock::{Clock, SystemClock};
-use grdr_store_local::daemon_codecs::{
-    decode_grant_json, encode_history_entries_json, encode_receipt_list_json,
-};
+use grdr_store_local::daemon_codecs::{encode_history_entries_json, encode_receipt_list_json};
 use grdr_wire::frame::{WireFrame, WirePayload};
 use grdr_wire::messages::{
     DaemonHealthSummary, DecideRequestFrame, DecideVerdictFrame, EndpointServiceKind, ErrorFrame,
@@ -19,11 +17,15 @@ use grdr_wire::messages::{
 use grdr_wire::peer_auth::{AuthenticatedChannel, FrameStream};
 use prost::Message;
 
+use crate::approval_ops::{
+    handle_issue_grant, handle_kill_switch, handle_prepare_approval, handle_revoke_grant,
+};
 use crate::dir_guard::{scrub_p8_text, session_recorder_key};
 use crate::sensor_ingest::handle_sensor_ingest_frame;
 use crate::state::{
     AuthenticatedClientInfo, CallerPrincipal, DaemonState, DecisionOrigin, now_wall,
 };
+use crate::types::LocalAccess;
 
 const MAX_LOCAL_RECEIPTS: usize = 64;
 const MAX_LOCAL_HISTORY: usize = 64;
@@ -37,12 +39,15 @@ pub(crate) fn authorize_client<S: FrameStream>(
     let peer = chan.peer();
     AuthenticatedClientInfo {
         principal: CallerPrincipal::from_peer(peer),
-        privileged_local: service == EndpointServiceKind::Local
-            && crate::dir_guard::is_privileged_local_caller(
+        local_access: if service == EndpointServiceKind::Local {
+            crate::dir_guard::local_caller_access(
                 peer,
                 expected_started_at_ticks,
                 win_elevated_admin,
-            ),
+            )
+        } else {
+            LocalAccess::ReadOnly
+        },
     }
 }
 
@@ -109,7 +114,7 @@ pub fn handle_authenticated_client<S: FrameStream>(
             }
             Some(WirePayload::LocalRequest(req)) if service == EndpointServiceKind::Local => {
                 let resp =
-                    dispatch_local_command(&req, state, client.privileged_local, &client.principal);
+                    dispatch_with_access(&req, state, client.local_access, &client.principal);
                 if chan
                     .send_frame(WireFrame::with_payload(
                         stream_id,
@@ -173,6 +178,10 @@ pub(crate) fn handle_decide_frame<S: FrameStream>(
     let verdict = match state.decide_request_with_origin(req, Some(caller), origin) {
         Ok(v) => v,
         Err(err) => DecideVerdictFrame {
+            retry_token: None,
+            approval_request_id: None,
+            required_grade: None,
+            binding_code: None,
             request_id: req.request_id.clone(),
             verdict: WireVerdict::Block as i32,
             receipt_id: String::new(),
@@ -193,19 +202,44 @@ pub(crate) fn handle_decide_frame<S: FrameStream>(
     }
 }
 
+#[cfg(test)]
 pub fn dispatch_local_command(
     req: &LocalRequestFrame,
     state: &DaemonState,
     privileged_caller: bool,
     caller: &CallerPrincipal,
 ) -> LocalResponseFrame {
+    let access = if privileged_caller {
+        LocalAccess::Privileged
+    } else {
+        LocalAccess::ReadOnly
+    };
+    dispatch_with_access(req, state, access, caller)
+}
+
+fn dispatch_with_access(
+    req: &LocalRequestFrame,
+    state: &DaemonState,
+    access: LocalAccess,
+    caller: &CallerPrincipal,
+) -> LocalResponseFrame {
     let kind = LocalCommandKind::try_from(req.kind).unwrap_or(LocalCommandKind::Unspecified);
-    if !privileged_caller
-        && !matches!(
-            kind,
-            LocalCommandKind::Ping | LocalCommandKind::Status | LocalCommandKind::QuerySpool
-        )
-    {
+    let privileged_caller = access == LocalAccess::Privileged;
+    let accessible = match kind {
+        LocalCommandKind::Ping | LocalCommandKind::Status | LocalCommandKind::QuerySpool => true,
+        LocalCommandKind::ListReceipts
+        | LocalCommandKind::PrepareApproval
+        | LocalCommandKind::ListApprovals
+        | LocalCommandKind::GetApproval
+        | LocalCommandKind::AnswerApproval
+        | LocalCommandKind::PrepareQueuedApproval
+        | LocalCommandKind::IssueGrant
+        | LocalCommandKind::RevokeGrant
+        | LocalCommandKind::SetKillSwitch
+        | LocalCommandKind::Reload => access != LocalAccess::ReadOnly,
+        _ => privileged_caller,
+    };
+    if !accessible {
         return local_err(
             req,
             "GRDR-DAEM-0004",
@@ -214,19 +248,26 @@ pub fn dispatch_local_command(
     }
     match kind {
         LocalCommandKind::Ping => local_ok(req, "pong", Vec::new(), Some(state.health_summary())),
-        LocalCommandKind::Status => handle_local_status(req, state, privileged_caller),
+        LocalCommandKind::Status => handle_local_status(req, state, privileged_caller, caller),
         LocalCommandKind::Evaluate => handle_local_evaluate(req, state, caller),
         LocalCommandKind::ListReceipts => handle_list_receipts(req, state, caller),
-        LocalCommandKind::SetKillSwitch => handle_kill_switch(req, state),
-        LocalCommandKind::IssueGrant => handle_issue_grant(req, state),
-        LocalCommandKind::RevokeGrant => handle_revoke_grant(req, state),
+        LocalCommandKind::SetKillSwitch => handle_kill_switch(req, state, caller),
+        LocalCommandKind::IssueGrant => handle_issue_grant(req, state, caller),
+        LocalCommandKind::PrepareApproval => handle_prepare_approval(req, state, caller),
+        LocalCommandKind::ListApprovals
+        | LocalCommandKind::GetApproval
+        | LocalCommandKind::AnswerApproval
+        | LocalCommandKind::PrepareQueuedApproval => {
+            crate::approvals::dispatch(kind, req, state, caller)
+        }
+        LocalCommandKind::RevokeGrant => handle_revoke_grant(req, state, caller),
         LocalCommandKind::Reload => {
-            crate::rule_ops::handle_local_reload(req, state, privileged_caller)
+            crate::rule_ops::handle_local_reload(req, state, caller, privileged_caller)
         }
         LocalCommandKind::QueryHistory => handle_query_history(req, state),
         LocalCommandKind::QuerySpool => handle_query_spool(req, state),
         LocalCommandKind::SetRuleMode => {
-            crate::rule_ops::handle_set_rule_mode(req, state, privileged_caller)
+            crate::rule_ops::handle_set_rule_mode(req, state, privileged_caller, caller)
         }
         LocalCommandKind::Unspecified => {
             local_err(req, "GRDR-DAEM-0004", "unspecified local command kind")
@@ -238,6 +279,7 @@ fn handle_local_status(
     req: &LocalRequestFrame,
     state: &DaemonState,
     privileged_caller: bool,
+    caller: &CallerPrincipal,
 ) -> LocalResponseFrame {
     if privileged_caller
         && let Ok(mut guard) = state.updater_child.lock()
@@ -258,7 +300,12 @@ fn handle_local_status(
         .ok()
         .and_then(|g| {
             let uplink = match &g.uplink {
-                crate::state::UplinkState::LocalOnly => "local_only".to_string(),
+                crate::state::UplinkState::LocalOnly
+                    if g.fleet == crate::state::FleetEnrollment::Unenrolled =>
+                {
+                    "not_enrolled".to_string()
+                }
+                crate::state::UplinkState::LocalOnly => "connecting".to_string(),
                 crate::state::UplinkState::Connected { server_url } => {
                     if privileged_caller {
                         format!("connected:{server_url}")
@@ -286,8 +333,11 @@ fn handle_local_status(
             }
             let now = now_wall();
             let grants =
-                crate::status_projection::collect_status_grants(&g, privileged_caller, now);
+                crate::status_projection::collect_status_grants(&g, privileged_caller, caller, now);
             let rules = crate::status_projection::collect_status_rules(&g);
+            let mut device_key = g.device_keystore.report();
+            device_key.fallback_reason = device_key.fallback_reason.map(|r| scrub_p8_text(&r));
+            let key_custody_tier = device_key.custody_tier.as_str();
             serde_json::to_vec(&serde_json::json!({
                 "device_id": g.device_id,
                 "hostname": g.hostname,
@@ -302,6 +352,9 @@ fn handle_local_status(
                 "grants": grants,
                 "rules": rules,
                 "sensors": g.sensors,
+                "device_key": device_key,
+                "key_custody_tier": key_custody_tier,
+                "identity_signing_custody": "software-file",
             }))
             .ok()
         })
@@ -348,7 +401,7 @@ fn handle_list_receipts(
             let owner_ok = guard
                 .receipt_owners
                 .iter()
-                .any(|(rid, owner)| rid == &r.receipt_id && owner == caller);
+                .any(|owner| owner.receipt_id == r.receipt_id && &owner.principal == caller);
             owner_ok && (session_filter.is_empty() || r.session_id == session_filter)
         })
         .take(limit)
@@ -359,60 +412,6 @@ fn handle_list_receipts(
     match encode_receipt_list_json(&ordered) {
         Ok(bytes) => local_ok(req, &format!("receipts:{}", ordered.len()), bytes, None),
         Err(err) => local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&err.to_string())),
-    }
-}
-
-fn handle_kill_switch(req: &LocalRequestFrame, state: &DaemonState) -> LocalResponseFrame {
-    let normalized = req.argument.trim().to_ascii_lowercase();
-    let active = normalized != "off" && normalized != "false" && normalized != "clear";
-    match state.set_kill_switch(active, &req.argument) {
-        Ok(()) => local_ok(
-            req,
-            if active {
-                "kill-switch-active"
-            } else {
-                "kill-switch-cleared"
-            },
-            Vec::new(),
-            Some(state.health_summary()),
-        ),
-        Err(err) => local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&err)),
-    }
-}
-
-fn handle_issue_grant(req: &LocalRequestFrame, state: &DaemonState) -> LocalResponseFrame {
-    let Ok(grant) = decode_grant_json(&req.payload) else {
-        return local_err(req, "GRDR-DAEM-0004", "invalid Grant JSON payload");
-    };
-    let id = grant.grant_id.clone();
-    let res = state.issue_grant(grant);
-    match res {
-        Ok(()) => local_ok(
-            req,
-            &format!("grant-issued:{id}"),
-            Vec::new(),
-            Some(state.health_summary()),
-        ),
-        Err(err) => {
-            let code = if err.contains("GRDR-DAEM-0004") {
-                "GRDR-DAEM-0004"
-            } else {
-                "GRDR-DAEM-0002"
-            };
-            local_err(req, code, &scrub_p8_text(&err))
-        }
-    }
-}
-
-fn handle_revoke_grant(req: &LocalRequestFrame, state: &DaemonState) -> LocalResponseFrame {
-    match state.revoke_grant(&req.argument) {
-        Ok(()) => local_ok(
-            req,
-            &format!("grant-revoked:{}", req.argument.trim()),
-            Vec::new(),
-            Some(state.health_summary()),
-        ),
-        Err(err) => local_err(req, "GRDR-DAEM-0004", &scrub_p8_text(&err)),
     }
 }
 
@@ -545,11 +544,21 @@ mod tests {
         assert!(status_resp.ok, "{status_resp:?}");
         let doc: serde_json::Value =
             serde_json::from_slice(&status_resp.payload).expect("status JSON");
+        assert_eq!(
+            doc.get("device_id").and_then(|value| value.as_str()),
+            Some(state.device_id().as_str())
+        );
         assert_ne!(
             doc.get("hostname").and_then(|v| v.as_str()).unwrap_or(""),
             "localhost"
         );
         assert!(doc.get("discovery").is_some());
+        assert!(doc.get("device_key").is_some());
+        assert!(doc.get("key_custody_tier").is_some());
+        assert_eq!(
+            doc.get("identity_signing_custody").and_then(|v| v.as_str()),
+            Some("software-file")
+        );
 
         // Privileged DecideRequest evaluation, grant issue/revoke, kill-switch, and history query.
         let dreq = DecideRequestFrame {
@@ -594,7 +603,7 @@ mod tests {
             action_class: ActionClass::FileRead,
             target_pattern: "/home/user/.ssh/id_rsa".into(),
             scope: GrantScope::Session,
-            grade: ApprovalGrade::G1,
+            grade: ApprovalGrade::G0,
             granted_at: now_wall(),
             expires_at: now_wall()
                 .checked_add(jiff::SignedDuration::from_secs(300))
@@ -617,7 +626,7 @@ mod tests {
             true,
             &principal,
         );
-        assert!(issue_resp.ok, "{issue_resp:?}");
+        assert_eq!(issue_resp.error_code, "GRDR-DAEM-0004");
 
         let revoke_resp = dispatch_local_command(
             &LocalRequestFrame {
@@ -631,7 +640,7 @@ mod tests {
             true,
             &principal,
         );
-        assert!(revoke_resp.ok, "{revoke_resp:?}");
+        assert_eq!(revoke_resp.error_code, "GRDR-DAEM-0004");
 
         // Duplicate revoke must fail cleanly and unprivileged status must redact uplink URL & scanned paths.
         let dup_revoke = dispatch_local_command(
@@ -716,7 +725,7 @@ mod tests {
             true,
             &principal,
         );
-        assert!(ks_resp.ok, "{ks_resp:?}");
+        assert_eq!(ks_resp.error_code, "GRDR-DAEM-0004");
 
         let hist_resp = dispatch_local_command(
             &LocalRequestFrame {
@@ -744,7 +753,7 @@ mod tests {
             uuid::Uuid::now_v7().simple()
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        let state = DaemonState::initialize(
+        let state = DaemonState::initialize_unprivileged_for_test(
             dir.join("data"),
             dir.join("state"),
             InstallProfile::Protected,
@@ -789,7 +798,6 @@ mod tests {
         assert!(!impostor.ok);
         assert_eq!(impostor.error_code, "GRDR-DAEM-0004");
 
-        // Even a privileged caller cannot make the daemon sign an unsigned grant.
         let privileged_unsigned = issue("privileged-unsigned", payload, true);
         assert!(!privileged_unsigned.ok);
         assert_eq!(privileged_unsigned.error_code, "GRDR-DAEM-0004");
@@ -1040,9 +1048,12 @@ mod tests {
                 .expect("DaemonState init");
 
         let now = now_wall();
-        let (signer, device_id) = {
-            let g = state.inner.lock().expect("lock state");
-            (g.signing_key.clone(), g.device_id.clone())
+        let signer = grdr_crypto::SigningKeypair::generate().expect("grant issuer");
+        let device_id = {
+            let mut data = state.inner.lock().expect("lock state");
+            data.trusted_keys
+                .push(signer.public_info_for(&[KeyPurpose::Grant]));
+            data.device_id.clone()
         };
         let mut once_grant = Grant {
             grant_id: "gr-sensor-untouched-once".to_string(),
@@ -1061,7 +1072,9 @@ mod tests {
             signature: None,
         };
         signer.sign_grant(&mut once_grant).expect("sign once grant");
-        state.issue_grant(once_grant).expect("issue once grant");
+        state
+            .issue_grant(once_grant, None)
+            .expect("issue once grant");
 
         let encode = |frame: WireFrame| encode_proto_payload(&frame, 1_048_576).expect("encode");
         let hello = encode(WireFrame::with_payload(
@@ -1158,10 +1171,7 @@ mod tests {
             Some(10),
             Some(true),
         );
-        assert!(
-            !client.privileged_local,
-            "SensorIngest must never be marked privileged_local"
-        );
+        assert_eq!(client.local_access, LocalAccess::ReadOnly);
         let stop = AtomicBool::new(false);
         handle_authenticated_client(
             chan,
@@ -1241,8 +1251,10 @@ mod tests {
                     target: "/home/user/.ssh/id_rsa".into(),
                     ..Default::default()
                 },
+                "essentials.credential-stores",
                 now,
                 DecisionOrigin::ExternalSensor,
+                None,
             );
             assert!(
                 direct.is_none(),
@@ -1321,5 +1333,218 @@ mod tests {
         ));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct StubDeviceKeyStore {
+        fail_with: Option<grdr_identity::device_keystore::DeviceKeyError>,
+        tier: grdr_identity::device_keystore::KeyCustodyTier,
+    }
+
+    impl grdr_identity::device_keystore::DeviceKeyStore for StubDeviceKeyStore {
+        fn backend_kind(&self) -> grdr_identity::device_keystore::DeviceKeyBackendKind {
+            match self.tier {
+                grdr_identity::device_keystore::KeyCustodyTier::SecureEnclave => {
+                    grdr_identity::device_keystore::DeviceKeyBackendKind::MacOsSecureEnclave
+                }
+                _ => grdr_identity::device_keystore::DeviceKeyBackendKind::WindowsCngTpm,
+            }
+        }
+
+        fn custody_tier(&self) -> grdr_identity::device_keystore::KeyCustodyTier {
+            self.tier
+        }
+
+        fn export_policy(&self) -> grdr_identity::device_keystore::KeyExportPolicy {
+            grdr_identity::device_keystore::KeyExportPolicy::NonExportableHardware
+        }
+
+        fn probe_availability(&self) -> Result<(), grdr_identity::device_keystore::DeviceKeyError> {
+            match &self.fail_with {
+                Some(err) => Err(err.clone()),
+                None => Ok(()),
+            }
+        }
+
+        fn load_or_create_key(
+            &self,
+            _label: &str,
+            _scope: grdr_crypto::KeyFileScope,
+        ) -> Result<
+            grdr_identity::device_keystore::DeviceKeyDescriptor,
+            grdr_identity::device_keystore::DeviceKeyError,
+        > {
+            if let Some(err) = &self.fail_with {
+                return Err(err.clone());
+            }
+            let kp = grdr_crypto::SigningKeypair::from_seed([7u8; 32]);
+            let pk = kp.public_key_bytes();
+            Ok(grdr_identity::device_keystore::DeviceKeyDescriptor {
+                key_id: grdr_identity::device_keystore::compute_device_key_id(&pk),
+                custody_tier: self.tier,
+                backend: self.backend_kind(),
+                algorithm: grdr_identity::device_keystore::DeviceKeyAlgorithm::Ed25519,
+                key_protection: self.tier.status_protection_label().to_string(),
+                public_key_b64: kp.public_key_b64(),
+            })
+        }
+
+        fn sign(
+            &self,
+            _label: &str,
+            _scope: grdr_crypto::KeyFileScope,
+            domain: &str,
+            message: &[u8],
+        ) -> Result<Vec<u8>, grdr_identity::device_keystore::DeviceKeyError> {
+            let kp = grdr_crypto::SigningKeypair::from_seed([7u8; 32]);
+            let payload =
+                grdr_identity::device_keystore::domain_separated_device_message(domain, message);
+            Ok(kp.sign_ed25519_raw(&payload).to_vec())
+        }
+
+        fn verify(
+            &self,
+            public_key: &[u8],
+            algorithm: grdr_identity::device_keystore::DeviceKeyAlgorithm,
+            domain: &str,
+            message: &[u8],
+            signature: &[u8],
+        ) -> Result<bool, grdr_identity::device_keystore::DeviceKeyError> {
+            grdr_identity::device_keystore::verify_device_signature(
+                public_key, algorithm, domain, message, signature,
+            )
+        }
+    }
+
+    #[test]
+    fn status_reports_hardware_and_scrubbed_software_custody() {
+        let principal = default_principal();
+        let hw_dir = private_ephemeral_base_dir().join(format!(
+            "grdr-daemon-custody-hw-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&hw_dir);
+        let hw_state = DaemonState::initialize_with_keystore(
+            hw_dir.join("data"),
+            hw_dir.join("state"),
+            InstallProfile::User,
+            grdr_crypto::KeyFileScope::User,
+            Some(Box::new(StubDeviceKeyStore {
+                fail_with: None,
+                tier: grdr_identity::device_keystore::KeyCustodyTier::HardwareTpm,
+            })),
+        )
+        .expect("init hw state");
+        assert_eq!(
+            hw_state.device_key_report().map(|r| r.custody_tier),
+            Some(grdr_identity::device_keystore::KeyCustodyTier::HardwareTpm)
+        );
+        #[cfg(windows)]
+        {
+            let prot_err = DaemonState::initialize_with_keystore(
+                hw_dir.join("data"),
+                hw_dir.join("state"),
+                InstallProfile::Protected,
+                grdr_crypto::KeyFileScope::Protected,
+                None,
+            );
+            assert!(
+                prot_err.is_err(),
+                "non-elevated User-scoped daemon-signing.key must be refused under Protected scope"
+            );
+        }
+        let hw_resp = dispatch_local_command(
+            &LocalRequestFrame {
+                request_id: "status-hw".into(),
+                kind: LocalCommandKind::Status as i32,
+                argument: String::new(),
+                payload: Vec::new(),
+                limit: 0,
+            },
+            &hw_state,
+            false,
+            &principal,
+        );
+        assert!(hw_resp.ok);
+        let hw_doc: serde_json::Value = serde_json::from_slice(&hw_resp.payload).expect("hw JSON");
+        assert_eq!(
+            hw_doc.get("key_custody_tier").and_then(|v| v.as_str()),
+            Some("hardware-tpm")
+        );
+        assert_eq!(
+            hw_doc
+                .pointer("/device_key/device_key_protection")
+                .and_then(|v| v.as_str()),
+            Some("hardware")
+        );
+        assert_eq!(
+            hw_doc
+                .get("identity_signing_custody")
+                .and_then(|v| v.as_str()),
+            Some("software-file")
+        );
+        assert!(hw_doc.get("key_protection").is_none());
+
+        let sw_dir = private_ephemeral_base_dir().join(format!(
+            "grdr-daemon-custody-sw-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&sw_dir);
+        let sw_state = DaemonState::initialize_with_keystore(
+            sw_dir.join("data"),
+            sw_dir.join("state"),
+            InstallProfile::User,
+            grdr_crypto::KeyFileScope::User,
+            Some(Box::new(StubDeviceKeyStore {
+                fail_with: Some(
+                    grdr_identity::device_keystore::DeviceKeyError::Unavailable {
+                        backend:
+                            grdr_identity::device_keystore::DeviceKeyBackendKind::WindowsCngTpm,
+                        detail: "failed at C:\\Users\\alice\\secret token=ghp_SecretToken999"
+                            .into(),
+                    },
+                ),
+                tier: grdr_identity::device_keystore::KeyCustodyTier::HardwareTpm,
+            })),
+        )
+        .expect("init sw fallback state");
+        let sw_resp = dispatch_local_command(
+            &LocalRequestFrame {
+                request_id: "status-sw".into(),
+                kind: LocalCommandKind::Status as i32,
+                argument: String::new(),
+                payload: Vec::new(),
+                limit: 0,
+            },
+            &sw_state,
+            false,
+            &principal,
+        );
+        assert!(sw_resp.ok);
+        let sw_doc: serde_json::Value = serde_json::from_slice(&sw_resp.payload).expect("sw JSON");
+        assert_eq!(
+            sw_doc.get("key_custody_tier").and_then(|v| v.as_str()),
+            Some("software-fallback")
+        );
+        assert_eq!(
+            sw_doc
+                .pointer("/device_key/device_key_protection")
+                .and_then(|v| v.as_str()),
+            Some("file")
+        );
+        assert_eq!(
+            sw_doc
+                .get("identity_signing_custody")
+                .and_then(|v| v.as_str()),
+            Some("software-file")
+        );
+        let reason = sw_doc
+            .pointer("/device_key/fallback_reason")
+            .and_then(|v| v.as_str())
+            .expect("scrubbed fallback_reason");
+        assert!(!reason.contains("alice"), "raw user path leaked: {reason}");
+        assert!(!reason.contains("ghp_"), "raw token leaked: {reason}");
+
+        let _ = std::fs::remove_dir_all(&hw_dir);
+        let _ = std::fs::remove_dir_all(&sw_dir);
     }
 }

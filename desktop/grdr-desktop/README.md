@@ -25,9 +25,7 @@ The tests build every screen in both themes and check that the side rail navigat
 
 The window, navigation, themes and every screen above render.
 
-## Not built yet
-
-The app starts from `AppVm::demo()`, a fixed sample state in `grdr-ui-model`. It is not connected to the daemon, so it shows sample data and not your real agents, and changes you make in it are not sent anywhere.
+The Home screen reads waiting approvals from the local Guardrails service. Each row shows the required grade and expiry. Select Review to open the native approval prompt. Answers and expirations appear on the next refresh.
 
 ## Related
 

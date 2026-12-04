@@ -5,19 +5,14 @@ use grdr_approve::assertion::{
     ApprovalStatement, ProofAlgorithm, StatementPurpose, StepUpNote, StepUpProof,
     VerificationMethod,
 };
-use grdr_approve::grant_flow::{ApprovalSpec, GrantSigner, build_grant, seal_grant, step_up_note};
-use grdr_approve::ipc::{derive_device_id, load_user_daemon_keypair};
+use grdr_approve::grant_flow::{ApprovalSpec, build_grant, seal_grant, step_up_note};
 use grdr_approve::os_presence::{EvidenceRequest, StepUpEvidence, collect_evidence};
 use grdr_approve::os_surface::{ApprovalSurface, OsApprovalSurface, SurfaceMode};
 use grdr_approve::prompt::{
     ActionDigestInput, ApprovalKind, PromptInput, RequiredGrade, build_prompt,
     compute_action_digest,
 };
-use grdr_crypto::SigningKeypair;
-use grdr_model::{
-    ActionClass, ApprovalGrade, GrantScope, InstallProfile, SignatureStatus, TrustedKeyInfo,
-    verify_grant,
-};
+use grdr_model::{ActionClass, ApprovalGrade, GrantScope, InstallProfile};
 use grdr_schema::special_actions::{SpecialActionClass, rule_id_for_class};
 use grdr_strings::Locale;
 use grdr_ui_model::ApprovalChoice;
@@ -143,13 +138,7 @@ fn widening_and_join_enforce_2s_delay_and_d31_timelock_scope() {
 }
 
 #[test]
-fn protected_profile_refuses_direct_keypair_read_and_tty_downgrade() {
-    let dummy_dir = std::path::Path::new(".");
-    let err = load_user_daemon_keypair(Profile::Protected, dummy_dir)
-        .err()
-        .expect("Protected must forbid direct daemon-signing.key access");
-    assert!(err.to_string().contains("GRDR-APRV-0002"));
-
+fn protected_profile_refuses_tty_downgrade() {
     let prompt = build_prompt(&PromptInput {
         locale: Locale::EnUs,
         kind: ApprovalKind::ConfirmWidening,
@@ -170,7 +159,7 @@ fn protected_profile_refuses_direct_keypair_read_and_tty_downgrade() {
         deployment_fingerprint: None,
     })
     .expect("build tty prompt");
-    assert_eq!(prompt.required_grade, RequiredGrade::G2StepUp);
+    assert_eq!(prompt.required_grade, RequiredGrade::G1UserPresence);
     assert_eq!(prompt.widening_time_lock_seconds, None);
     assert!(!prompt.challenge_nonce.is_empty());
     assert!(!prompt.action_digest.is_empty());
@@ -216,54 +205,28 @@ fn proof() -> StepUpProof {
 }
 
 #[test]
-fn user_profile_grant_is_signed_by_the_daemon_key_at_g0_only() {
-    let kp = SigningKeypair::generate().expect("daemon key");
-    let signer = GrantSigner::DaemonKey(Box::new(kp.clone()));
-    let device_id = derive_device_id(&kp);
-    let keys = vec![TrustedKeyInfo::new(
-        kp.key_id(),
-        kp.public_key_b64(),
-        &[grdr_model::KeyPurpose::Grant],
-    )];
+fn grant_submission_requires_proof_and_leaves_signing_to_the_daemon() {
+    for grade in [ApprovalGrade::G0, ApprovalGrade::G1] {
+        let spec = spec(grade, "~/.ssh/id_ed25519");
+        let grant = build_grant("dev-1".to_owned(), &spec).expect("grant");
+        let clicked = step_up_note(&spec, None, Some(&click()));
+        assert!(seal_grant(grant.clone(), &clicked).is_err());
 
-    let g0_spec = spec(ApprovalGrade::G0, "~/.ssh/id_ed25519");
-    let grant = build_grant(device_id.clone(), &g0_spec).expect("grant");
-    let note = step_up_note(&g0_spec, None, &click());
-    let sealed = seal_grant(&signer, grant, &note).expect("sealed");
-    assert_eq!(sealed.device_id, device_id);
-    assert_eq!(verify_grant(&sealed, &keys), SignatureStatus::Verified);
-    let decoded: StepUpNote = serde_json::from_str(&sealed.note).expect("note json");
-    assert_eq!(decoded.action_digest, "digest-1");
-    assert!(decoded.proof.is_none());
-
-    let g1_spec = spec(ApprovalGrade::G1, "~/.ssh/id_ed25519");
-    let g1_grant = build_grant(device_id, &g1_spec).expect("grant");
-    let refused = seal_grant(&signer, g1_grant, &note);
-    assert!(refused.is_err(), "User profile never claims above G0");
-}
-
-#[test]
-fn protected_profile_leaves_the_grant_unsigned_and_only_with_a_proof() {
-    let g1_spec = spec(ApprovalGrade::G1, "~/.ssh/id_ed25519");
-    let grant = build_grant("dev-protected".to_owned(), &g1_spec).expect("grant");
-
-    let clicked = step_up_note(&g1_spec, None, &click());
-    assert!(seal_grant(&GrantSigner::ProofOnly, grant.clone(), &clicked).is_err());
-
-    let proven = StepUpEvidence::Signed(proof());
-    let note = step_up_note(&g1_spec, None, &proven);
-    let sealed = seal_grant(&GrantSigner::ProofOnly, grant, &note).expect("sealed");
-    assert!(sealed.signature.is_none());
-    assert_eq!(sealed.device_id, "dev-protected");
-    let decoded: StepUpNote = serde_json::from_str(&sealed.note).expect("note json");
-    assert_eq!(decoded.proof, Some(proof()));
+        let note = step_up_note(&spec, None, Some(&StepUpEvidence::Signed(proof())));
+        let sealed = seal_grant(grant, &note).expect("sealed");
+        assert!(sealed.key_id.is_none());
+        assert!(sealed.signature.is_none());
+        let decoded: StepUpNote = serde_json::from_str(&sealed.note).expect("note JSON");
+        assert_eq!(decoded.action_digest, spec.action_digest);
+        assert_eq!(decoded.proof, Some(proof()));
+    }
 }
 
 #[test]
 fn statement_for_a_built_grant_changes_when_scope_target_or_device_changes() {
     let base = spec(ApprovalGrade::G1, "/srv/a");
     let grant = build_grant("dev-1".to_owned(), &base).expect("grant");
-    let note = step_up_note(&base, None, &click());
+    let note = step_up_note(&base, None, Some(&click()));
     let original = ApprovalStatement::for_grant(&grant, &note);
     assert_eq!(original.purpose, StatementPurpose::Grant);
     let challenge = original.challenge().expect("challenge");
@@ -292,7 +255,8 @@ fn grants_reject_wildcard_targets() {
 fn evidence_is_refused_when_no_verifiable_proof_can_exist() {
     let base = spec(ApprovalGrade::G1, "/srv/a");
     let grant = build_grant("dev-1".to_owned(), &base).expect("grant");
-    let statement = ApprovalStatement::for_grant(&grant, &step_up_note(&base, None, &click()));
+    let statement =
+        ApprovalStatement::for_grant(&grant, &step_up_note(&base, None, Some(&click())));
     let request = |grade, install_profile| EvidenceRequest {
         grade,
         install_profile,
@@ -320,7 +284,7 @@ fn evidence_is_refused_when_no_verifiable_proof_can_exist() {
 }
 
 #[test]
-fn user_profile_prompt_requires_only_g0_while_protected_keeps_the_grade() {
+fn both_install_profiles_show_the_required_presence_check() {
     let input = |install_profile| PromptInput {
         locale: Locale::EnUs,
         kind: ApprovalKind::ApproveAction,
@@ -342,7 +306,7 @@ fn user_profile_prompt_requires_only_g0_while_protected_keeps_the_grade() {
     };
     let user = build_prompt(&input(InstallProfile::User)).expect("user prompt");
     let protected = build_prompt(&input(InstallProfile::Protected)).expect("protected prompt");
-    assert_eq!(user.required_grade, RequiredGrade::G0Click);
+    assert_eq!(user.required_grade, RequiredGrade::G1UserPresence);
     assert_eq!(protected.required_grade, RequiredGrade::G1UserPresence);
 }
 
@@ -396,7 +360,8 @@ fn no_proof_is_produced_without_a_daemon_challenge() {
     let mut base = spec(ApprovalGrade::G1, "/srv/a");
     base.daemon_challenge = String::new();
     let grant = build_grant("dev-1".to_owned(), &base).expect("grant");
-    let statement = ApprovalStatement::for_grant(&grant, &step_up_note(&base, None, &click()));
+    let statement =
+        ApprovalStatement::for_grant(&grant, &step_up_note(&base, None, Some(&click())));
     let refused = collect_evidence(&EvidenceRequest {
         grade: RequiredGrade::G1UserPresence,
         install_profile: InstallProfile::Protected,
@@ -415,7 +380,7 @@ fn no_proof_is_produced_without_a_daemon_challenge() {
 fn the_daemon_challenge_and_receipt_are_part_of_what_is_signed() {
     let base = spec(ApprovalGrade::G1, "/srv/a");
     let grant = build_grant("dev-1".to_owned(), &base).expect("grant");
-    let note = step_up_note(&base, None, &click());
+    let note = step_up_note(&base, None, Some(&click()));
     let original = ApprovalStatement::for_grant(&grant, &note)
         .challenge()
         .expect("challenge");
@@ -514,10 +479,9 @@ fn device_prompt(kind: ApprovalKind) -> Option<grdr_approve::prompt::CanonicalAp
     build_prompt(&device_input(kind, rule_id)).ok()
 }
 
-fn decision_env(dir: &std::path::Path) -> grdr_approve::decision::DecisionEnv<'_> {
+fn decision_env() -> grdr_approve::decision::DecisionEnv<'static> {
     grdr_approve::decision::DecisionEnv {
         profile: Profile::User,
-        data_dir: dir,
         local_endpoint: Some("unreachable-endpoint-for-test"),
         daemon_device_id: Some("dev-1"),
     }
@@ -525,7 +489,6 @@ fn decision_env(dir: &std::path::Path) -> grdr_approve::decision::DecisionEnv<'_
 
 #[test]
 fn a_cancelled_time_lock_submits_nothing() {
-    let dir = std::env::temp_dir();
     let surface = ScriptedSurface {
         time_lock: grdr_approve::os_surface::TimeLockOutcome::Cancelled,
         presented: std::cell::Cell::new(false),
@@ -533,7 +496,7 @@ fn a_cancelled_time_lock_submits_nothing() {
     let prompt = device_prompt(ApprovalKind::ConfirmWidening).expect("prompt");
     assert!(prompt.widening_time_lock_seconds.is_some());
     let report = grdr_approve::decision::execute_approval_decision(
-        &decision_env(&dir),
+        &decision_env(),
         &surface,
         &prompt,
         ActionClass::ConfigChange,
@@ -559,14 +522,13 @@ fn freezing_is_exempt_from_the_time_lock_but_resuming_is_locked() {
 
 #[test]
 fn joining_a_team_reports_unavailable_before_any_prompt() {
-    let dir = std::env::temp_dir();
     let surface = ScriptedSurface {
         time_lock: grdr_approve::os_surface::TimeLockOutcome::Elapsed,
         presented: std::cell::Cell::new(false),
     };
     let prompt = device_prompt(ApprovalKind::ConfirmJoinTeam).expect("prompt");
     let err = grdr_approve::decision::execute_approval_decision(
-        &decision_env(&dir),
+        &decision_env(),
         &surface,
         &prompt,
         ActionClass::ConfigChange,
@@ -578,14 +540,13 @@ fn joining_a_team_reports_unavailable_before_any_prompt() {
 
 #[test]
 fn a_time_lock_reported_elapsed_too_soon_is_treated_as_cancelled() {
-    let dir = std::env::temp_dir();
     let surface = ScriptedSurface {
         time_lock: grdr_approve::os_surface::TimeLockOutcome::Elapsed,
         presented: std::cell::Cell::new(false),
     };
     let prompt = device_prompt(ApprovalKind::ConfirmWidening).expect("prompt");
     let report = grdr_approve::decision::execute_approval_decision(
-        &decision_env(&dir),
+        &decision_env(),
         &surface,
         &prompt,
         ActionClass::ConfigChange,
@@ -727,9 +688,8 @@ fn a_dialog_showing_ask_to_watch_refuses_a_target_for_another_mode() {
         time_lock: grdr_approve::os_surface::TimeLockOutcome::Elapsed,
         presented: std::cell::Cell::new(false),
     };
-    let dir = std::env::temp_dir();
     let outcome = grdr_approve::decision::execute_approval_decision(
-        &decision_env(&dir),
+        &decision_env(),
         &surface,
         &prompt,
         ActionClass::ConfigChange,

@@ -35,6 +35,10 @@ pub struct AdmitDeploymentKeyRequest {
     pub boot_id: String,
     pub public_key_b64: String,
     pub approve_admission: Option<bool>,
+    /// The person the device is enrolled for. Only an admission by a principal who may write
+    /// identities binds it; the device's own check-ins never do.
+    #[serde(default)]
+    pub owner_user_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -161,6 +165,7 @@ pub async fn admit_deployment_key(
         )),
         last_refusal: None,
     });
+    store_guard.bind_device_owner(&req.device_id, req.owner_user_id.as_deref(), now);
     st.app
         .persist_store(&mut store_guard)
         .map_err(|e| api_internal(&e.message))?;

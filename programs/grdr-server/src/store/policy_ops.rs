@@ -5,6 +5,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use grdr_core::policy;
+use grdr_crypto::SigningKeypair;
 use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_STORE_IO};
 use grdr_model::{
     ApprovalGrade, AuditEntry, CodedError, CreateRuleInput, Mode, PolicyPack, PolicyRule,
@@ -15,18 +16,25 @@ use grdr_review::{ReviewRequirement, diff_policy_packs};
 
 use super::{AppState, StoreData};
 
+pub(super) fn sign_policy_pack(
+    key: &SigningKeypair,
+    pack: &mut PolicyPack,
+) -> Result<(), CodedError> {
+    key.sign_pack(pack).map_err(|_| {
+        CodedError::new(
+            CODE_STORE_IO,
+            "Could not sign the policy pack.",
+            "Check the server signing key and retry.",
+        )
+    })
+}
+
 impl AppState {
     pub(crate) fn sign_published_pack(&self, pack: &mut PolicyPack) -> Result<(), CodedError> {
         if verify_pack(pack, &self.trusted_keys()) == SignatureStatus::Verified {
             return Ok(());
         }
-        self.signing_key.sign_pack(pack).map_err(|_| {
-            CodedError::new(
-                CODE_STORE_IO,
-                "Could not sign the published policy pack.",
-                "Check the server signing key and retry.",
-            )
-        })
+        sign_policy_pack(&self.signing_key, pack)
     }
 
     fn publish_rule_edit(
@@ -148,6 +156,8 @@ impl AppState {
         }
 
         self.emit_live(
+            self.org_id().as_str(),
+            "policy:read",
             "policy.changed",
             format!("Created rule {} in {} mode", rule.title, rule.mode.label()),
             None,
@@ -219,6 +229,8 @@ impl AppState {
         };
 
         self.emit_live(
+            self.org_id().as_str(),
+            "policy:read",
             "policy.changed",
             format!("Rule {} set to {}", updated.title, updated.mode.label()),
             None,
@@ -324,6 +336,8 @@ impl AppState {
         };
 
         self.emit_live(
+            self.org_id().as_str(),
+            "policy:read",
             "policy.changed",
             format!("Updated rule {}", updated.title),
             None,
@@ -377,6 +391,8 @@ impl AppState {
         };
 
         self.emit_live(
+            self.org_id().as_str(),
+            "policy:read",
             "policy.changed",
             format!("Deleted rule {}", removed.title),
             None,

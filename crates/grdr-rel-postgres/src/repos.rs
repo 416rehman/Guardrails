@@ -366,27 +366,6 @@ impl RelationalStorePort for PostgresRelationalStore {
         }
 
         let conn = self.lock_offline()?;
-        let mut stmt = conn
-            .prepare("SELECT version, name, applied_at FROM schema_migrations ORDER BY version ASC")
-            .map_err(pg_sql_err)?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })
-            .map_err(pg_sql_err)?;
-        let mut out = Vec::new();
-        for item in rows {
-            let (ver, name, applied_at) = item.map_err(pg_sql_err)?;
-            out.push(MigrationRecord {
-                version: u32::try_from(ver).unwrap_or(0),
-                name,
-                applied_at,
-            });
-        }
-        Ok(out)
+        crate::schema_pg::read_offline_ledger(&conn)
     }
 }

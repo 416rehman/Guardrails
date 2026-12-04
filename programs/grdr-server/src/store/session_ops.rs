@@ -171,6 +171,8 @@ impl AppState {
         };
 
         self.emit_live(
+            self.org_id().as_str(),
+            "inventory:read",
             "inventory.device",
             format!(
                 "Endpoint {} checked in ({} agents)",
@@ -250,6 +252,8 @@ impl AppState {
         };
 
         self.emit_live(
+            self.org_id().as_str(),
+            "activity:read",
             "session.verdict",
             format!(
                 "{:?} {} -> {}",
@@ -359,6 +363,7 @@ impl AppState {
                 receipt.signature_verified = Some(true);
                 guard.receipts.push(receipt);
             }
+            self.observe_live_feed(&guard);
             trim_retained(&mut guard);
             self.persist_store(&mut guard)?;
             if let Some(storage) = &self.storage {
@@ -368,6 +373,8 @@ impl AppState {
 
         if accepted > 0 {
             self.emit_live(
+                self.org_id().as_str(),
+                "activity:read",
                 "uplink.batch",
                 format!("Ingested {accepted} endpoint trace record(s)"),
                 None,

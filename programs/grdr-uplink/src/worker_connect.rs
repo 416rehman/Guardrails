@@ -15,6 +15,7 @@ use grdr_wire::limits::embedded_limits;
 use reqwest::header::HeaderMap;
 
 use crate::auth::OutboundAuth;
+use crate::auth_certs::credential_file_max_bytes;
 use crate::error::UplinkError;
 use crate::lanes::{Lane, WatermarkAdvance};
 use crate::watermark::WatermarkTracker;
@@ -34,9 +35,10 @@ pub(crate) fn has_rfc9421_response_headers(headers: &HeaderMap) -> bool {
 }
 
 pub(crate) fn decode_configure_auth_payload(raw: &[u8]) -> Result<OutboundAuth, UplinkError> {
-    if raw.is_empty() || raw.len() > 16_384 {
+    let cap = credential_file_max_bytes();
+    if raw.is_empty() || raw.len() > cap {
         return Err(UplinkError::InvalidEndpoint {
-            detail: "configure_auth payload empty or exceeds 16 KiB cap".to_owned(),
+            detail: format!("configure_auth payload empty or exceeds {cap} byte cap"),
         });
     }
     serde_json::from_slice::<OutboundAuth>(raw).map_err(|e| UplinkError::InvalidEndpoint {
@@ -509,7 +511,13 @@ mod tests {
             3600,
         )
         .expect("tcert");
-        let signer = EphemeralTransportSigner::new(tr_kp, t_cert).expect("signer");
+        let signer = EphemeralTransportSigner::new_verified_against_device(
+            tr_kp,
+            t_cert,
+            &dev_kp.public_key_b64(),
+            now_s,
+        )
+        .expect("signer");
         let mut pinned_st = UplinkWorkerState::with_config(
             stage_dir.join("pinned"),
             UplinkWorkerConfig {

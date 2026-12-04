@@ -11,11 +11,30 @@ use crate::policy::{
     OsContainmentSpec, check_deny_paths_against_allowed, normalize_lexical_or_canon, paths_overlap,
 };
 
+pub const LANDLOCK_ACCESS_FS_EXECUTE: u64 = 1 << 0;
+pub const LANDLOCK_ACCESS_FS_WRITE_FILE: u64 = 1 << 1;
+pub const LANDLOCK_ACCESS_FS_READ_FILE: u64 = 1 << 2;
+pub const LANDLOCK_ACCESS_FS_READ_DIR: u64 = 1 << 3;
+pub const LANDLOCK_ACCESS_FS_REMOVE_DIR: u64 = 1 << 4;
+pub const LANDLOCK_ACCESS_FS_REMOVE_FILE: u64 = 1 << 5;
+pub const LANDLOCK_ACCESS_FS_MAKE_DIR: u64 = 1 << 7;
+pub const LANDLOCK_ACCESS_FS_MAKE_REG: u64 = 1 << 8;
+pub const LANDLOCK_ACCESS_FS_MAKE_SYM: u64 = 1 << 12;
+pub const LANDLOCK_ACCESS_FS_TRUNCATE: u64 = 1 << 14;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CgroupV2Plan {
     pub dir: PathBuf,
     pub memory_max_bytes: Option<u64>,
     pub pids_max: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedLandlockRule {
+    pub path: PathBuf,
+    pub access: u64,
+    pub nofollow: bool,
+    pub required: bool,
 }
 
 pub fn build_cgroup_plan(spec: &OsContainmentSpec) -> Option<CgroupV2Plan> {
@@ -40,20 +59,15 @@ pub fn validate_cgroup_v2_dir_in(dir: &Path, allowed_root: &Path) -> Result<(), 
             dir.display()
         )));
     }
-    for anc in dir.ancestors() {
-        if anc.as_os_str().is_empty() {
-            continue;
-        }
-        if let Ok(meta) = fs::symlink_metadata(anc)
-            && meta.file_type().is_symlink()
-        {
-            return Err(SandboxError::InvalidPolicy(format!(
-                "cgroup_dir `{}` contains symlink `{}`",
-                dir.display(),
-                anc.display()
-            )));
-        }
+    if let Ok(root_meta) = fs::symlink_metadata(allowed_root)
+        && root_meta.file_type().is_symlink()
+    {
+        return Err(SandboxError::InvalidPolicy(format!(
+            "cgroup allowed_root `{}` cannot be a symlink",
+            allowed_root.display()
+        )));
     }
+
     let norm_dir = normalize_lexical_or_canon(dir);
     let norm_root = normalize_lexical_or_canon(allowed_root);
     if !norm_dir.starts_with(&norm_root) || norm_dir == norm_root {
@@ -62,6 +76,35 @@ pub fn validate_cgroup_v2_dir_in(dir: &Path, allowed_root: &Path) -> Result<(), 
             dir.display(),
             allowed_root.display()
         )));
+    }
+
+    let suffix = norm_dir
+        .strip_prefix(&norm_root)
+        .or_else(|_| dir.strip_prefix(allowed_root))
+        .map_err(|_| {
+            SandboxError::InvalidPolicy(format!(
+                "cgroup_dir `{}` must stay strictly inside `{}`",
+                dir.display(),
+                allowed_root.display()
+            ))
+        })?;
+
+    let mut cur = if allowed_root.exists() {
+        norm_root
+    } else {
+        allowed_root.to_path_buf()
+    };
+    for comp in suffix.components() {
+        cur.push(comp);
+        if let Ok(meta) = fs::symlink_metadata(&cur)
+            && meta.file_type().is_symlink()
+        {
+            return Err(SandboxError::InvalidPolicy(format!(
+                "cgroup_dir `{}` contains symlink `{}`",
+                dir.display(),
+                cur.display()
+            )));
+        }
     }
     Ok(())
 }
@@ -94,7 +137,193 @@ pub fn attach_pid_to_cgroup_v2(dir: &Path, pid: u32) -> Result<(), SandboxError>
         .map_err(|err| SandboxError::ContainmentSetup(format!("write cgroup.procs: {err}")))
 }
 
-fn verify_no_symlink_chain(path: &Path, context: &str) -> Result<(), SandboxError> {
+pub fn find_safe_executable(names: &[&str]) -> Option<PathBuf> {
+    find_trusted_executable(names, false)
+}
+
+pub fn find_trusted_executable(names: &[&str], allow_path_fallback: bool) -> Option<PathBuf> {
+    for name in names {
+        for base in ["/usr/bin", "/bin", "/usr/local/bin"] {
+            let candidate = Path::new(base).join(name);
+            if is_verified_executable(&candidate) {
+                return Some(candidate);
+            }
+        }
+        if allow_path_fallback && let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                let candidate = dir.join(name);
+                if is_verified_executable(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_verified_executable(candidate: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(candidate) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let euid = crate::linux_sys::current_euid();
+        if meta.uid() != 0 && meta.uid() != euid {
+            return false;
+        }
+        if (meta.permissions().mode() & 0o022) != 0 {
+            return false;
+        }
+        if let Some(parent) = candidate.parent()
+            && let Ok(pmeta) = fs::symlink_metadata(parent)
+            && ((pmeta.uid() != 0 && pmeta.uid() != euid)
+                || (pmeta.permissions().mode() & 0o022) != 0)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn build_systemd_scope_args(
+    session_id: &str,
+    mem_bytes: u64,
+    pids_max: u32,
+    program: &str,
+    args: &[String],
+    use_user_bus: bool,
+) -> Vec<String> {
+    let clean_session: String = session_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(48)
+        .collect();
+    let unit = if clean_session.is_empty() {
+        "grdr-run-session.scope".to_string()
+    } else {
+        format!("grdr-run-{clean_session}.scope")
+    };
+    let mut out = Vec::new();
+    if use_user_bus {
+        out.push("--user".into());
+    }
+    out.push("--scope".into());
+    out.push("--collect".into());
+    out.push("--quiet".into());
+    out.push(format!("--unit={unit}"));
+    if mem_bytes > 0 {
+        out.push(format!("-pMemoryMax={mem_bytes}"));
+    }
+    if pids_max > 0 {
+        out.push(format!("-pTasksMax={pids_max}"));
+    }
+    out.push("--".into());
+    out.push(program.to_string());
+    out.extend(args.iter().cloned());
+    out
+}
+
+pub fn plan_landlock_rules(
+    spec: &OsContainmentSpec,
+) -> Result<Vec<PlannedLandlockRule>, SandboxError> {
+    let ro_access =
+        LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
+    let rw_access = ro_access
+        | LANDLOCK_ACCESS_FS_WRITE_FILE
+        | LANDLOCK_ACCESS_FS_REMOVE_DIR
+        | LANDLOCK_ACCESS_FS_REMOVE_FILE
+        | LANDLOCK_ACCESS_FS_MAKE_DIR
+        | LANDLOCK_ACCESS_FS_MAKE_REG
+        | LANDLOCK_ACCESS_FS_MAKE_SYM
+        | LANDLOCK_ACCESS_FS_TRUNCATE;
+
+    let mut rules = Vec::new();
+    for sys_ro in ["/usr", "/bin", "/lib", "/lib64", "/proc"] {
+        let p = Path::new(sys_ro);
+        if let Some(deny) = spec.deny_paths.iter().find(|d| paths_overlap(p, d)) {
+            return Err(SandboxError::InvalidPolicy(format!(
+                "landlock: deny_path `{}` overlaps required system RO directory `{sys_ro}`",
+                deny.display()
+            )));
+        }
+        push_ll_rule(&mut rules, p.to_path_buf(), ro_access, false, false);
+    }
+
+    let etc_path = Path::new("/etc");
+    if spec.deny_paths.iter().any(|d| paths_overlap(etc_path, d)) {
+        for sub in [
+            "/etc/ld.so.cache",
+            "/etc/ssl",
+            "/etc/ca-certificates",
+            "/etc/resolv.conf",
+            "/etc/hosts",
+        ] {
+            let p = Path::new(sub);
+            if !spec.deny_paths.iter().any(|d| paths_overlap(p, d)) {
+                push_ll_rule(&mut rules, p.to_path_buf(), ro_access, false, false);
+            }
+        }
+    } else {
+        push_ll_rule(&mut rules, etc_path.to_path_buf(), ro_access, false, false);
+    }
+
+    let dev_null = Path::new("/dev/null");
+    if spec.deny_paths.iter().any(|d| paths_overlap(dev_null, d)) {
+        return Err(SandboxError::InvalidPolicy(
+            "landlock: deny_paths cannot block /dev/null".into(),
+        ));
+    }
+    push_ll_rule(
+        &mut rules,
+        dev_null.to_path_buf(),
+        LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE,
+        false,
+        false,
+    );
+
+    let mut user_allowed: Vec<&Path> = Vec::new();
+    for ro in &spec.read_only_paths {
+        user_allowed.push(ro.as_path());
+        push_ll_rule(&mut rules, ro.clone(), ro_access, true, true);
+    }
+    if let Some(dir) = &spec.workdir {
+        user_allowed.push(dir.as_path());
+        push_ll_rule(&mut rules, dir.clone(), rw_access, true, true);
+    }
+    for rw in &spec.writable_paths {
+        user_allowed.push(rw.as_path());
+        push_ll_rule(&mut rules, rw.clone(), rw_access, true, true);
+    }
+    check_deny_paths_against_allowed(&spec.deny_paths, &user_allowed, "landlock")?;
+    Ok(rules)
+}
+
+fn push_ll_rule(
+    rules: &mut Vec<PlannedLandlockRule>,
+    path: PathBuf,
+    access: u64,
+    nofollow: bool,
+    required: bool,
+) {
+    rules.push(PlannedLandlockRule {
+        path,
+        access,
+        nofollow,
+        required,
+    });
+}
+
+pub(crate) fn verify_no_symlink_chain(path: &Path, context: &str) -> Result<(), SandboxError> {
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(SandboxError::InvalidPolicy(format!(
             "bwrap: {context} `{}` cannot contain `..` traversal",
@@ -107,9 +336,18 @@ fn verify_no_symlink_chain(path: &Path, context: &str) -> Result<(), SandboxErro
         if cur == Path::new("/") || cur.as_os_str().is_empty() {
             continue;
         }
-        if let Ok(meta) = fs::symlink_metadata(&cur)
-            && meta.file_type().is_symlink()
-        {
+        let meta = match fs::symlink_metadata(&cur) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(SandboxError::InvalidPolicy(format!(
+                    "bwrap: {context} `{}` failed stat at `{}`: {err}",
+                    path.display(),
+                    cur.display()
+                )));
+            }
+        };
+        if meta.file_type().is_symlink() {
             return Err(SandboxError::InvalidPolicy(format!(
                 "bwrap: {context} `{}` traverses symlink component `{}`",
                 path.display(),
@@ -132,6 +370,9 @@ pub fn build_bwrap_args(
     }
     let mut bwrap_args: Vec<String> = vec![
         "--die-with-parent".into(),
+        "--cap-drop".into(),
+        "ALL".into(),
+        "--new-session".into(),
         "--unshare-pid".into(),
         "--unshare-ipc".into(),
     ];

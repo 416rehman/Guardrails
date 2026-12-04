@@ -1,0 +1,10 @@
+[server]
+data_dir = "/var/lib/grdr"
+
+[server.api]
+listen = "0.0.0.0:8787"
+web_dir = "/usr/share/grdr/web"
+
+[server.operator]
+listen = "0.0.0.0:44444"
+web_dir = "/usr/share/grdr/operator-web"

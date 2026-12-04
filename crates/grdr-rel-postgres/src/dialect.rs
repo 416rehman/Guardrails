@@ -209,9 +209,7 @@ impl PostgresSqlRegistry {
                  ORDER BY entity_id ASC
                  LIMIT $3"
             }
-            PostgresStatementId::AppliedMigrations => {
-                "SELECT version::text, name, applied_at::text FROM schema_migrations ORDER BY version ASC"
-            }
+            PostgresStatementId::AppliedMigrations => crate::schema_pg::PG_LEDGER_SELECT_SQL,
         }
     }
 }

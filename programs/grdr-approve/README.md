@@ -1,30 +1,20 @@
 # grdr-approve
 
-The helper that will show the person at the keyboard an approval prompt when Guardrails needs a yes or no.
+Displays the action Guardrails is holding and sends the person's decision to the local daemon.
 
-## Who uses it
+## Approve on Windows
 
-Developers working on the approval flow. It is not part of a working approval path yet.
+1. Run `grdr-approve --enrol-authenticator` as the device owner to create a Windows Hello key and export its public credential.
+2. Give the public credential to the administrator who registers approvers for the device. [Daemon enrolment instructions](../grdr-daemon/README.md#enrol-a-windows-hello-approver)
+3. Open the approval prompt for the action from Guardrails and confirm with Windows Hello when prompted.
 
-## Use it
+The daemon checks the proof against the enrolled credential and the exact approval request. Windows Hello supplies G1 approval on Protected devices. User-profile devices record the approval as G0.
 
-```sh
-cargo run -p grdr-approve -- --preview --json
-```
-
-This prints the prompt data as JSON. Without `--preview --json` it prints one line summarising the prompt. `--request-id` sets the request id shown.
-
-## What works today
-
-- Builds the prompt data: a title, the rule, the agent, the action and the target, with the target text cleaned of control and direction-changing characters so it cannot disguise itself.
-- Applies a short delay before the approve button can be used (`1000` ms, and `2000` ms for irreversible actions) and records the strength of approval required: a click, a check that a person is present, or a step-up.
-
-## Not built yet
-
-- It does not open a window or an operating-system dialog, and it does not return the answer to the daemon.
-- The prompt it builds is a fixed sample, not a live request from the daemon.
+Use `--kind confirm-revoke-grant --target-pattern <grant-id>` to revoke a specific grant. Use `--kind confirm-reload` from a privileged terminal to reload local policy.
 
 ## Related
 
 - [`grdr-ui-model`](../../crates/grdr-ui-model/): the view data it shares with the tray and desktop app.
 - [`grdr-tray`](../grdr-tray/): the status helper.
+
+Open a waiting action with `grdr approvals approve <request-id>`. Use `grdr approvals list` to see the current queue.

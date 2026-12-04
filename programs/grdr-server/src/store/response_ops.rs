@@ -161,6 +161,8 @@ impl AppState {
             };
 
         self.emit_live(
+            self.org_id().as_str(),
+            "response:read",
             "approval.decided",
             format!("Approval {} decided for {}", updated.id, updated.agent_name),
             None,
@@ -212,6 +214,8 @@ impl AppState {
         };
 
         self.emit_live(
+            self.org_id().as_str(),
+            "response:read",
             "finding.updated",
             format!("Finding {} marked {:?}", finding.id, finding.lifecycle),
             None,
@@ -288,6 +292,8 @@ impl AppState {
         }
 
         self.emit_live(
+            self.org_id().as_str(),
+            "response:read",
             "kill_switch.updated",
             "Kill switch state updated".into(),
             None,

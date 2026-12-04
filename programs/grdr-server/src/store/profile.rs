@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use grdr_bus_nats::NatsConfig;
 use grdr_model::{CodedError, StorageMode};
 use grdr_ports::{OrgId, ProfileKind};
-use grdr_rel_postgres::PostgresConfig;
+use grdr_rel_postgres::{PostgresConfig, PostgresTransport};
 
 pub const CODE_STORE_PROFILE_MISMATCH: &str = "GRDR-STORE-0003";
 
@@ -43,7 +44,7 @@ pub struct ProfileAdapterSet {
     pub lake: LakeAdapterKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum StorageBackend {
     Memory,
     Disk(PathBuf),
@@ -129,7 +130,7 @@ pub fn validate_backend_endpoints(
             object_store_dir,
             state_dir,
         } => {
-            PostgresConfig::parse_dsn(postgres_dsn)?.validate()?;
+            PostgresConfig::parse_verified_dsn(postgres_dsn)?.validate()?;
             validate_separated_dirs(object_store_dir, state_dir, "HA")
         }
         StorageBackend::Distributed {
@@ -138,8 +139,8 @@ pub fn validate_backend_endpoints(
             object_store_dir,
             state_dir,
         } => {
-            PostgresConfig::parse_dsn(postgres_dsn)?.validate()?;
-            NatsConfig::parse_url(nats_url)?.validate()?;
+            PostgresConfig::parse_verified_dsn(postgres_dsn)?.validate()?;
+            NatsConfig::parse_url(nats_url)?.validate_for_server()?;
             validate_separated_dirs(object_store_dir, state_dir, "Distributed")
         }
     }
@@ -243,34 +244,6 @@ fn validate_separated_dirs(
         ));
     }
     Ok(())
-}
-
-fn organisation_state_dir(state_dir: &Path, id: &OrgId) -> Result<PathBuf, CodedError> {
-    let io_error = |error: std::io::Error| {
-        CodedError::new(
-            grdr_model::error::CODE_STORE_IO,
-            format!("Organisation state directory: {error}"),
-            "Check the state directory permissions.",
-        )
-    };
-    let root = fs::canonicalize(state_dir).map_err(io_error)?;
-    let mut dir = root;
-    for component in ["organisations", id.as_str()] {
-        dir.push(component);
-        match fs::create_dir(&dir) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(err) => return Err(io_error(err)),
-        }
-        if !dir.is_dir() || fs::canonicalize(&dir).map_err(io_error)? != dir {
-            return Err(CodedError::new(
-                CODE_STORE_PROFILE_MISMATCH,
-                "An organisation state path resolves to a different directory.",
-                "Use separate state directories for organisations.",
-            ));
-        }
-    }
-    Ok(dir)
 }
 
 impl StorageBackend {
@@ -383,7 +356,7 @@ impl StorageBackend {
                     CodedError::new(
                         CODE_STORE_PROFILE_MISMATCH,
                         "Distributed profile requires --nats-url (GRDR_NATS_URL).",
-                        "Pass --nats-url nats://... or use --profile ha.",
+                        "Pass --nats-url tls://... or use --profile ha.",
                     )
                 })?;
                 let (object_store_dir, state_dir) =
@@ -398,20 +371,123 @@ impl StorageBackend {
         }
     }
 
-    pub fn storage_mode(&self) -> StorageMode {
+    pub fn storage_mode(&self, schema_version: u32) -> StorageMode {
         match self {
             Self::Memory => StorageMode::Memory,
             Self::Disk(dir) => StorageMode::Sqlite {
                 path: dir.display().to_string(),
+                schema_version,
             },
-            Self::Ha {
-                object_store_dir, ..
-            }
-            | Self::Distributed {
-                object_store_dir, ..
-            } => StorageMode::Sqlite {
-                path: object_store_dir.display().to_string(),
-            },
+            Self::Ha { .. } | Self::Distributed { .. } => StorageMode::Postgres { schema_version },
         }
     }
+}
+
+impl fmt::Debug for StorageBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Memory => f.write_str("Memory"),
+            Self::Disk(dir) => f.debug_tuple("Disk").field(dir).finish(),
+            Self::Ha {
+                postgres_dsn,
+                object_store_dir,
+                state_dir,
+            } => f
+                .debug_struct("Ha")
+                .field("postgres_dsn", &redact_pg_dsn_for_debug(postgres_dsn))
+                .field("object_store_dir", object_store_dir)
+                .field("state_dir", state_dir)
+                .finish(),
+            Self::Distributed {
+                postgres_dsn,
+                nats_url,
+                object_store_dir,
+                state_dir,
+            } => f
+                .debug_struct("Distributed")
+                .field("postgres_dsn", &redact_pg_dsn_for_debug(postgres_dsn))
+                .field("nats_url", &redact_url_for_debug(nats_url))
+                .field("object_store_dir", object_store_dir)
+                .field("state_dir", state_dir)
+                .finish(),
+        }
+    }
+}
+
+fn redact_pg_dsn_for_debug(dsn: &str) -> String {
+    match PostgresConfig::parse_dsn(dsn) {
+        Ok(cfg) => match &cfg.transport {
+            PostgresTransport::OfflineEmbedded => "offline_embedded".into(),
+            PostgresTransport::TcpWire {
+                endpoint, database, ..
+            } => format!(
+                "postgres://[REDACTED]@{endpoint}/{database}?sslmode={}",
+                cfg.ssl_mode.as_str()
+            ),
+        },
+        Err(_) => "[REDACTED]".into(),
+    }
+}
+
+fn redact_url_for_debug(raw: &str) -> String {
+    let Some((scheme, rest)) = raw.split_once("://") else {
+        return "[REDACTED]".into();
+    };
+    let head = rest.split(['?', '#']).next().unwrap_or("");
+    let (auth, path_suffix) = match head.split_once('/') {
+        Some((a, p)) => (a, format!("/{p}")),
+        None => (head, String::new()),
+    };
+    let host = match auth.rsplit_once('@') {
+        Some((_, h)) if !h.is_empty() => format!("[REDACTED]@{h}"),
+        Some(_) => return "[REDACTED]".into(),
+        None if auth.is_empty() => return "[REDACTED]".into(),
+        None => auth.to_string(),
+    };
+    format!("{scheme}://{host}{path_suffix}")
+}
+
+fn canonical_local_dir(path: &Path) -> std::io::Result<PathBuf> {
+    let canon = fs::canonicalize(path)?;
+    #[cfg(windows)]
+    if let Some(std::path::Component::Prefix(prefix)) = canon.components().next()
+        && let std::path::Prefix::VerbatimDisk(drive) = prefix.kind()
+        && let Some(raw) = canon.to_str()
+        && let Some(stripped) = raw.strip_prefix(r"\\?\")
+        && stripped
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.eq_ignore_ascii_case(&drive))
+    {
+        return Ok(PathBuf::from(stripped));
+    }
+    Ok(canon)
+}
+
+fn organisation_state_dir(state_dir: &Path, id: &OrgId) -> Result<PathBuf, CodedError> {
+    let io_error = |error: std::io::Error| {
+        CodedError::new(
+            grdr_model::error::CODE_STORE_IO,
+            format!("Organisation state directory: {error}"),
+            "Check the state directory permissions.",
+        )
+    };
+    let root = canonical_local_dir(state_dir).map_err(io_error)?;
+    let mut dir = root;
+    for component in ["organisations", id.as_str()] {
+        dir.push(component);
+        match fs::create_dir(&dir) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(io_error(err)),
+        }
+        if !dir.is_dir() || canonical_local_dir(&dir).map_err(io_error)? != dir {
+            return Err(CodedError::new(
+                CODE_STORE_PROFILE_MISMATCH,
+                "An organisation state path resolves to a different directory.",
+                "Use separate state directories for organisations.",
+            ));
+        }
+    }
+    Ok(dir)
 }

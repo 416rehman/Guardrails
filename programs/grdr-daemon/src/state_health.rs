@@ -115,4 +115,27 @@ impl DaemonState {
             .retain(|done| reports.iter().any(|current| current.same_condition(done)));
         guard.sensors = reports;
     }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn record_sensor_findings(&self, findings: &[grdr_model::Finding]) {
+        if findings.is_empty() {
+            return;
+        }
+        let Ok(mut guard) = self.inner.lock() else {
+            tracing::error!("daemon state lock poisoned; sensor findings not recorded");
+            return;
+        };
+        for finding in findings {
+            if let Err(err) =
+                crate::engine_snapshot::append_daemon_finding(&guard.state_dir, finding)
+            {
+                guard.persistence_errors = guard.persistence_errors.saturating_add(1);
+                tracing::warn!(
+                    error = %err,
+                    finding_id = %finding.id,
+                    "sensor finding not recorded"
+                );
+            }
+        }
+    }
 }

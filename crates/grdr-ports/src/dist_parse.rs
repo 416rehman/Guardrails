@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use grdr_model::CodedError;
 
 use crate::dist::{DistManifest, cfg_err};
+use crate::dist_signing::SigningFields;
 
 #[derive(Clone, Copy)]
 enum Section {
@@ -59,6 +60,7 @@ pub(crate) fn parse_dist_manifest_toml(raw: &str) -> Result<DistManifest, CodedE
     let mut compatibility_matrix: Option<String> = None;
     let mut tier1_adapters: Option<Vec<String>> = None;
     let mut contrib_adapters: Option<Vec<String>> = None;
+    let mut signing = SigningFields::default();
 
     let mut lines = raw.lines().enumerate().peekable();
     while let Some((idx, raw_line)) = lines.next() {
@@ -135,6 +137,9 @@ pub(crate) fn parse_dist_manifest_toml(raw: &str) -> Result<DistManifest, CodedE
             (Section::Adapters, "contrib") => {
                 contrib_adapters = Some(parse_str_array(&val_buf, line_no)?)
             }
+            (Section::Signing, field) if SigningFields::accepts(field) => {
+                signing.set(field, parse_str(&val_buf, line_no)?)
+            }
             _ => validate_known_dist_field(section, key, &val_buf, line_no)?,
         }
     }
@@ -148,6 +153,7 @@ pub(crate) fn parse_dist_manifest_toml(raw: &str) -> Result<DistManifest, CodedE
         compatibility_matrix: req(compatibility_matrix, "links.compatibility_matrix")?,
         tier1_adapters: req(tier1_adapters, "adapters.tier1")?,
         contrib_adapters: contrib_adapters.unwrap_or_default(),
+        signing: signing.finish()?,
     })
 }
 
@@ -299,7 +305,7 @@ fn validate_known_dist_field(
         | (Section::UpdateSource, "id" | "role" | "uri")
         | (
             Section::Signing,
-            "sigstore_oidc_issuer" | "workflow_repository" | "dsse_payload_type",
+            "sigstore_oidc_issuer" | "workflow_repository" | "workflow_path" | "source_ref",
         )
         | (Section::Links, "limits")
         | (Section::Adapters, "contrib_policy") => FieldKind::Str,

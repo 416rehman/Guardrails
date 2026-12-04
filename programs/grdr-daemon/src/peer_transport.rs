@@ -27,7 +27,6 @@ use grdr_wire::peer_auth::{AuthenticatedChannel, OsPeerClaims, Profile, ServerId
 use grdr_wire::peer_auth::{Evidence, Refusal, accept_deferred_windows};
 use thiserror::Error;
 
-use crate::local_dispatch::authorize_client;
 use crate::sensor_ingest::admit_sensor_ingest_peer;
 #[cfg(windows)]
 use crate::sensor_ingest::protected_sensor_windows_principal_allowed;
@@ -35,6 +34,8 @@ use crate::sensor_ingest::protected_sensor_windows_principal_allowed;
 use crate::sensor_ingest::verify_unix_hold_alive;
 #[cfg(unix)]
 pub use crate::unix_endpoint::{BoundEndpoint, bind_platform_endpoint};
+
+use crate::local_dispatch::authorize_client;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(1_500);
 const MIN_STANDARD_INTEGRITY_RID: u32 = 0x2000;

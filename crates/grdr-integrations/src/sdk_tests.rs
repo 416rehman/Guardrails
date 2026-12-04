@@ -277,17 +277,24 @@ async fn importers_live_pollers_and_compile_targets_work() {
     assert_eq!(servers.len(), 1);
 
     let mut budget = RateBudgetTracker::new(600, 60, Timestamp::UNIX_EPOCH);
-    let (attempts, assurance) = poll_anthropic_compliance_live(
-        &format!("http://{addr}/v1/compliance/activities"),
-        "sk-ant-test",
+    let endpoint = format!("http://{addr}/v1/compliance/activities");
+    let page = poll_anthropic_compliance_live(
+        &CompliancePollRequest {
+            endpoint_url: &endpoint,
+            credential: "sk-ant-test",
+            cursor_param: "after_id",
+            after_id: None,
+            default_device_id: "anthropic-api",
+            default_device_name: "Claude Enterprise",
+        },
         &policy,
         &mut budget,
         Timestamp::UNIX_EPOCH,
     )
     .await
     .expect("anthropic poll");
-    assert_eq!(attempts.len(), 1);
-    assert_eq!(assurance, AssuranceLevel::Al1Observed);
+    assert_eq!(page.attempts.len(), 1);
+    assert_eq!(page.assurance, AssuranceLevel::Al1Observed);
 }
 
 #[test]
@@ -406,6 +413,7 @@ fn vpa_stateless_hooks_and_restrict_only_callout_work() {
         allowed_appids: BTreeSet::from(["copilot-app-1".to_owned()]),
         trusted_jwt_ed25519_keys: BTreeMap::new(),
         trusted_jwt_hs256_keys: BTreeMap::from([("k1".to_owned(), jwt_secret)]),
+        trusted_jwt_rs256_keys: BTreeMap::new(),
         pseudonym_key: pseudo_key.to_vec(),
         trusted_pack_keys: trusted_keys,
         vendor_on_failure: OnFailure::Closed,
@@ -423,7 +431,6 @@ fn vpa_stateless_hooks_and_restrict_only_callout_work() {
         &cp_req,
         &copilot_policy,
         &packs,
-        &tracker,
         Timestamp::from_second(ts).expect("ts"),
     )
     .expect("copilot hook");
@@ -526,6 +533,7 @@ async fn wasm_runtime_extender_sdk_cassettes_and_fault_suite_pass() {
         OutboxLimits {
             max_items: 64,
             max_cursors: 64,
+            dedup_ttl_ms: 60_000,
         },
     )
     .await;

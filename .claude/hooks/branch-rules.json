@@ -1,6 +1,15 @@
 {
   "work_branch": "^(?:(feat|fix|chore|docs|refactor)/([a-z0-9][a-z0-9._-]{1,78})|issue/([1-9][0-9]*)-([a-z0-9]+(?:-[a-z0-9]+)*))$",
   "work_branch_form": "feat/<slug> (or fix/, chore/, docs/, refactor/, issue/<n>-<slug>)",
+  "dev_meta_paths": [
+    ".agents/",
+    ".claude/",
+    "scripts/dev/",
+    "AGENTS.md",
+    "GEMINI.md",
+    "CLAUDE.md",
+    "CODEX.md"
+  ],
   "exempt_from_name": [
     {
       "prefix": "dependabot/",

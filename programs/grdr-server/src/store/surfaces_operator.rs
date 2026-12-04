@@ -16,20 +16,30 @@ use grdr_proto::api::operator::{
 use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
 use crate::auth::AuthContext;
+use crate::connect_error::ApiError;
 
 use super::AppState;
 use super::surfaces_comply_helpers::clean_customer_basis;
 use super::surfaces_comply_seed::ensure_compliance_seeded;
 use super::surfaces_operator_helpers::{
-    compute_config_diff, config_to_proto, parse_op_preset, profile_str, revision_to_proto,
+    compute_config_diff, config_to_proto, is_revision_widening, parse_op_preset, profile_str,
+    revision_to_proto,
 };
 use super::surfaces_operator_ops::{
     compute_compat_matrix, drill_to_proto, ensure_operator_seeded, target_to_proto,
 };
 use super::surfaces_types::{ConfigRevLifecycle, OperatorConfigSnapshot, OperatorRevisionRecord};
 
+pub(crate) enum OperatorView {
+    Configuration,
+    LegacyAdministration,
+}
+
 impl AppState {
-    pub async fn get_operator_state(&self) -> Result<GetOperatorStateResponse, CodedError> {
+    pub(crate) async fn get_operator_state(
+        &self,
+        view: OperatorView,
+    ) -> Result<GetOperatorStateResponse, CodedError> {
         let now = Timestamp::now();
         {
             let mut guard = self.inner.write().await;
@@ -37,27 +47,29 @@ impl AppState {
         }
         let guard = self.inner.read().await;
         let op = guard.surfaces.operator.as_ref();
+        let mut response = GetOperatorStateResponse {
+            runtime_config: op.map(|op| config_to_proto(&op.current)),
+            revisions: op
+                .map(|op| op.revisions.iter().map(revision_to_proto).collect())
+                .unwrap_or_default(),
+            ..Default::default()
+        };
+        if matches!(view, OperatorView::Configuration) {
+            return Ok(response);
+        }
         let target_ver = op
             .map(|o| o.target_upgrade_version.clone())
             .unwrap_or_else(|| "0.2.0".to_owned());
         let (preflight_matrix, overall_compatible) = compute_compat_matrix(&guard, &target_ver)?;
 
-        Ok(GetOperatorStateResponse {
-            runtime_config: op.map(|o| config_to_proto(&o.current)),
-            revisions: op
-                .map(|o| o.revisions.iter().map(revision_to_proto).collect())
-                .unwrap_or_default(),
-            preflight_matrix,
-            target_version: target_ver,
-            overall_compatible,
-            targets: op
-                .map(|o| o.targets.iter().map(target_to_proto).collect())
-                .unwrap_or_default(),
-            drills: op
-                .map(|o| o.drills.iter().map(drill_to_proto).collect())
-                .unwrap_or_default(),
-            revision: None,
-        })
+        response.preflight_matrix = preflight_matrix;
+        response.target_version = target_ver;
+        response.overall_compatible = overall_compatible;
+        if let Some(op) = op {
+            response.targets = op.targets.iter().map(target_to_proto).collect();
+            response.drills = op.drills.iter().map(drill_to_proto).collect();
+        }
+        Ok(response)
     }
 
     pub async fn stage_config_revision(
@@ -247,7 +259,7 @@ impl AppState {
         &self,
         revision_id: &str,
         auth: &AuthContext,
-    ) -> Result<(OperatorRuntimeConfig, ConfigRevisionEntry), CodedError> {
+    ) -> Result<(OperatorRuntimeConfig, ConfigRevisionEntry), ApiError> {
         let now = Timestamp::now();
         let target_id = revision_id.trim();
         if target_id.is_empty() {
@@ -255,7 +267,8 @@ impl AppState {
                 CODE_INVALID_INPUT,
                 "Revision identifier is required.",
                 "Select a validated staged revision.",
-            ));
+            )
+            .into());
         }
 
         let mut guard = self.inner.write().await;
@@ -285,7 +298,8 @@ impl AppState {
                 CODE_INVALID_INPUT,
                 "Cannot weaken active works-council privacy profile to standard via single-actor operator apply; two-approver co_approver_group quorum in Compliance is required first.",
                 "Complete dual-approver co_approver_group quorum with recorded legal basis in Compliance before applying a standard revision.",
-            ));
+            )
+            .into());
         }
 
         let op = guard.surfaces.operator.as_mut().ok_or_else(|| {
@@ -313,7 +327,13 @@ impl AppState {
                 CODE_INVALID_INPUT,
                 format!("Revision `{target_id}` is not awaiting staged apply."),
                 "Stage a new draft or select a validated revision.",
-            ));
+            )
+            .into());
+        }
+        if let Some(candidate) = op.revisions.get(idx)
+            && is_revision_widening(&op.current, &candidate.config)
+        {
+            crate::step_up::require_step_up(auth)?;
         }
 
         for rev in &mut op.revisions {
@@ -323,11 +343,7 @@ impl AppState {
         }
         let applied_record = {
             let Some(slot) = op.revisions.get_mut(idx) else {
-                return Err(CodedError::new(
-                    CODE_NOT_FOUND,
-                    "Revision missing.",
-                    "Reload.",
-                ));
+                return Err(CodedError::new(CODE_NOT_FOUND, "Revision missing.", "Reload.").into());
             };
             slot.state = ConfigRevLifecycle::Applied;
             slot.applied_at = Some(now.to_string());
@@ -366,11 +382,6 @@ impl AppState {
         );
         self.persist_store(&mut guard)?;
         drop(guard);
-        self.emit_live(
-            "privacy.updated",
-            "Applied operator runtime configuration revision".to_owned(),
-            None,
-        );
         Ok((
             config_to_proto(&next_current),
             revision_to_proto(&applied_record),
@@ -382,7 +393,7 @@ impl AppState {
         target_revision_id: Option<&str>,
         reason: &str,
         auth: &AuthContext,
-    ) -> Result<(OperatorRuntimeConfig, ConfigRevisionEntry), CodedError> {
+    ) -> Result<(OperatorRuntimeConfig, ConfigRevisionEntry), ApiError> {
         let now = Timestamp::now();
         let reason_clean = sanitize_inert_text(reason.trim());
         if reason_clean.is_empty() {
@@ -390,7 +401,8 @@ impl AppState {
                 CODE_INVALID_INPUT,
                 "Rollback reason is required for operator audit trail.",
                 "Provide a concise reason before rolling back.",
-            ));
+            )
+            .into());
         }
 
         let mut guard = self.inner.write().await;
@@ -417,12 +429,18 @@ impl AppState {
             })?
         };
 
-        let restored_profile = guard
+        let (restored_profile, widening) = guard
             .surfaces
             .operator
             .as_ref()
-            .and_then(|op| op.revisions.get(restore_idx))
-            .map(|r| r.config.privacy_profile.clone())
+            .and_then(|op| {
+                op.revisions.get(restore_idx).map(|r| {
+                    (
+                        r.config.privacy_profile.clone(),
+                        is_revision_widening(&op.current, &r.config),
+                    )
+                })
+            })
             .unwrap_or_default();
 
         let active_wc = guard.privacy.identity_mode == IdentityMode::Pseudonymous
@@ -436,7 +454,11 @@ impl AppState {
                 CODE_INVALID_INPUT,
                 "Rollback cannot downgrade active works-council privacy profile to standard via single-actor operator rollback; two-approver co_approver_group quorum in Compliance is required first.",
                 "Complete dual-approver co_approver_group quorum with recorded legal basis in Compliance before rolling back off works-council.",
-            ));
+            )
+            .into());
+        }
+        if widening {
+            crate::step_up::require_step_up(auth)?;
         }
 
         let op = guard.surfaces.operator.as_mut().ok_or_else(|| {
@@ -449,11 +471,9 @@ impl AppState {
         }
         let restored_record = {
             let Some(slot) = op.revisions.get_mut(restore_idx) else {
-                return Err(CodedError::new(
-                    CODE_NOT_FOUND,
-                    "Target revision missing.",
-                    "Reload.",
-                ));
+                return Err(
+                    CodedError::new(CODE_NOT_FOUND, "Target revision missing.", "Reload.").into(),
+                );
             };
             slot.state = ConfigRevLifecycle::Applied;
             slot.applied_at = Some(now.to_string());
@@ -495,11 +515,6 @@ impl AppState {
         );
         self.persist_store(&mut guard)?;
         drop(guard);
-        self.emit_live(
-            "privacy.updated",
-            "Rolled back operator runtime configuration".to_owned(),
-            None,
-        );
         Ok((
             config_to_proto(&restored_cfg),
             revision_to_proto(&restored_record),

@@ -1,0 +1,618 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use std::sync::Mutex;
+
+use grdr_model::ApprovalGrade;
+use grdr_wire::messages::{
+    DecideRequestFrame, DecideVerdictFrame, EngineForwardFrame, EngineResultFrame,
+    WireControlPoint, WireVerdict,
+};
+
+use crate::decision_outcome::resolve_outcome;
+use crate::dir_guard::default_principal;
+use crate::grant_ops::{consume_grant, eligible_grant_ids};
+use crate::receipt_audit::{
+    kill_switch_block_reason, now_wall_checked, persist_snapshot, record_decision_audit_with_id,
+};
+use crate::state::{CallerPrincipal, ChildSlot, DaemonData, DaemonState, DecisionOrigin};
+
+pub(crate) enum DecisionFreeze {
+    KillSwitch(String),
+    ApprovalStreak,
+}
+
+#[derive(Default)]
+pub(crate) struct ApprovalRequirement {
+    pub(crate) min_grade: Option<ApprovalGrade>,
+    pub(crate) retry_token: Option<String>,
+    pub(crate) policy_context: Option<String>,
+}
+
+impl ApprovalRequirement {
+    pub(crate) fn from_engine(result: &mut EngineResultFrame) -> Option<Self> {
+        if result.verdict != WireVerdict::Ask as i32 {
+            return None;
+        }
+        let grade = grdr_wire::approval_frames::parse_grade(result.required_grade.as_deref()?)?;
+        Some(Self {
+            min_grade: Some(grade),
+            retry_token: result.retry_token.take(),
+            policy_context: result.approval_context.take().filter(|context| {
+                context.len() == 64 && context.bytes().all(|byte| byte.is_ascii_hexdigit())
+            }),
+        })
+    }
+
+    pub(crate) fn for_floor(
+        previous: Option<Self>,
+        verdict: WireVerdict,
+        same_rule: bool,
+    ) -> Option<Self> {
+        let mut requirement = if verdict == WireVerdict::Allow {
+            Self::default()
+        } else {
+            previous?
+        };
+        if !same_rule {
+            requirement.retry_token = None;
+            requirement.policy_context = None;
+        }
+        Some(requirement)
+    }
+}
+
+impl DaemonState {
+    pub fn decide_request(
+        &self,
+        req: &DecideRequestFrame,
+        caller: Option<&CallerPrincipal>,
+    ) -> Result<DecideVerdictFrame, String> {
+        self.decide_request_with_origin(req, caller, DecisionOrigin::Interactive)
+    }
+
+    pub(crate) fn decide_sensor_request(
+        &self,
+        req: &DecideRequestFrame,
+    ) -> Result<DecideVerdictFrame, String> {
+        self.decide_request_with_origin(req, None, DecisionOrigin::BuiltInSensor)
+    }
+
+    pub(crate) fn decide_request_with_origin(
+        &self,
+        req: &DecideRequestFrame,
+        caller: Option<&CallerPrincipal>,
+        origin: DecisionOrigin,
+    ) -> Result<DecideVerdictFrame, String> {
+        if origin == DecisionOrigin::Interactive
+            && req.control_point == WireControlPoint::Sensor as i32
+        {
+            return Err(
+                "GRDR-DAEM-0004: sensor decisions require the dedicated sensor path".into(),
+            );
+        }
+        let now = now_wall_checked()?;
+        let attempt_id = if req.request_id.is_empty() {
+            uuid::Uuid::now_v7().to_string()
+        } else {
+            req.request_id.clone()
+        };
+        let principal = caller.cloned().unwrap_or_else(default_principal);
+        let (epoch, device_id, pre_kill_reason, pre_frozen, eligible_grant_ids) = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| "daemon state lock poisoned".to_string())?;
+            if origin == DecisionOrigin::Interactive {
+                crate::approval_streaks::refresh_expired(&mut guard, now)?;
+            }
+            let ks = kill_switch_block_reason(
+                &guard.kill_switch,
+                &req.session_id,
+                &guard.device_id,
+                now,
+            );
+            (
+                guard.epoch,
+                guard.device_id.clone(),
+                ks,
+                origin == DecisionOrigin::Interactive
+                    && crate::approval_streaks::frozen(&guard, &principal, &req.session_id, now),
+                eligible_grant_ids(&guard, req, origin, caller, now),
+            )
+        };
+
+        let approval_retry = eligible_grant_ids
+            .iter()
+            .any(|id| id.starts_with(grdr_model::Grant::LOCAL_APPROVAL_PREFIX));
+        let engine_outcome = if pre_kill_reason.is_some() || pre_frozen {
+            Err("kill-switch".to_string())
+        } else {
+            let internal_req_id = format!("fwd-{}", uuid::Uuid::now_v7().simple());
+            let fwd = EngineForwardFrame {
+                request_id: internal_req_id.clone(),
+                attempt_id: attempt_id.clone(),
+                agent: req.agent.clone(),
+                control_point: req.control_point,
+                action_class: req.action_class,
+                session_id: req.session_id.clone(),
+                target: req.target.clone(),
+                summary: req.summary.clone(),
+                command_line: req.command_line.clone(),
+                received_mono_ms: req.emitted_mono_ms,
+                epoch,
+                tool_name: req.tool_name.clone(),
+                device_id,
+                eligible_grant_ids,
+            };
+            forward_to_engine_slot(&self.engine, fwd)
+        };
+
+        let (frame, spent_grants) = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| "daemon state lock poisoned".to_string())?;
+            let now = now_wall_checked()?;
+            let live_ks = kill_switch_block_reason(
+                &guard.kill_switch,
+                &req.session_id,
+                &guard.device_id,
+                now,
+            )
+            .or(pre_kill_reason);
+            if guard.epoch != epoch
+                || engine_outcome
+                    .as_ref()
+                    .is_ok_and(|result| result.epoch != epoch)
+                || (approval_retry && engine_outcome.is_err() && live_ks.is_none() && !pre_frozen)
+            {
+                return Err("GRDR-DAEM-0004: current policy unavailable for the action".into());
+            }
+            if origin == DecisionOrigin::Interactive {
+                crate::approval_streaks::refresh_expired(&mut guard, now)?;
+            }
+            let frozen = pre_frozen
+                || (origin == DecisionOrigin::Interactive
+                    && crate::approval_streaks::frozen(&guard, &principal, &req.session_id, now));
+            let out = resolve_outcome(
+                &mut guard,
+                req,
+                live_ks
+                    .map(DecisionFreeze::KillSwitch)
+                    .or_else(|| frozen.then_some(DecisionFreeze::ApprovalStreak)),
+                engine_outcome,
+                now,
+                origin,
+                caller,
+            );
+            commit_outcome_and_queue(&mut guard, &attempt_id, req, out, now, principal, origin)?
+        };
+        if spent_grants {
+            self.push_bundle_to_engine_slot()?;
+        }
+        Ok(frame)
+    }
+}
+
+fn commit_outcome_and_queue(
+    guard: &mut DaemonData,
+    attempt_id: &str,
+    req: &DecideRequestFrame,
+    mut out: crate::decision_outcome::EngineOutcome,
+    now: jiff::Timestamp,
+    principal: CallerPrincipal,
+    origin: DecisionOrigin,
+) -> Result<(DecideVerdictFrame, bool), String> {
+    let before_grants = (
+        guard.grants.clone(),
+        guard.revoked_grant_ids.clone(),
+        guard.local_grant_owners.clone(),
+    );
+    let before_queue = (
+        guard.approvals.clone(),
+        guard.approval_streaks.clone(),
+        guard.approval_targets.clone(),
+    );
+    let spent_grants = origin != DecisionOrigin::ExternalSensor
+        && stage_grant_spends(guard, &out.consumed_grant_ids);
+    let approval_requirement = out.approval.take();
+    let receipt_id = format!("rcp-{}", uuid::Uuid::now_v7().simple());
+    let mut queued_approval = None;
+    if origin == DecisionOrigin::Interactive
+        && let Some(requirement) = approval_requirement
+    {
+        let scrubbed_reason = crate::dir_guard::scrub_p8_text(&out.reason);
+        match crate::approvals::queue(
+            guard,
+            req,
+            &receipt_id,
+            &out.rule_id,
+            &scrubbed_reason,
+            &principal,
+            requirement,
+            now,
+            false,
+        ) {
+            Ok(approval) => queued_approval = Some(approval),
+            Err(err) => {
+                (
+                    guard.grants,
+                    guard.revoked_grant_ids,
+                    guard.local_grant_owners,
+                ) = before_grants;
+                (
+                    guard.approvals,
+                    guard.approval_streaks,
+                    guard.approval_targets,
+                ) = before_queue;
+                return Err(err);
+            }
+        }
+    }
+    let mut frame = match record_decision_audit_with_id(
+        guard, attempt_id, receipt_id, req, out, now, principal,
+    ) {
+        Ok(frame) => frame,
+        Err(err) => {
+            (
+                guard.grants,
+                guard.revoked_grant_ids,
+                guard.local_grant_owners,
+            ) = before_grants;
+            (
+                guard.approvals,
+                guard.approval_streaks,
+                guard.approval_targets,
+            ) = before_queue;
+            return Err(err);
+        }
+    };
+    if (spent_grants || queued_approval.is_some())
+        && let Err(err) = persist_snapshot(guard)
+    {
+        (
+            guard.grants,
+            guard.revoked_grant_ids,
+            guard.local_grant_owners,
+        ) = before_grants;
+        (
+            guard.approvals,
+            guard.approval_streaks,
+            guard.approval_targets,
+        ) = before_queue;
+        return Err(err);
+    }
+    if let Some(approval) = queued_approval {
+        frame.approval_request_id = Some(approval.request.id);
+        frame.required_grade = Some(
+            grdr_wire::approval_frames::grade_name(approval.request.required_grade).to_owned(),
+        );
+        frame.retry_token = Some(approval.retry_token);
+        frame.binding_code = Some(approval.binding_code);
+    }
+    Ok((frame, spent_grants))
+}
+
+fn stage_grant_spends(data: &mut DaemonData, used_ids: &[String]) -> bool {
+    let mut spent = false;
+    for id in used_ids {
+        if consume_grant(&mut data.grants, &mut data.revoked_grant_ids, id) {
+            spent = true;
+            if data.revoked_grant_ids.contains(id) {
+                data.local_grant_owners.remove(id);
+            }
+        }
+    }
+    spent
+}
+
+fn forward_to_engine_slot(
+    slot_mutex: &Mutex<ChildSlot>,
+    fwd: EngineForwardFrame,
+) -> Result<EngineResultFrame, String> {
+    let mut slot = slot_mutex
+        .lock()
+        .map_err(|_| "engine slot lock poisoned".to_string())?;
+    let res = match slot.child.as_mut() {
+        Some(child) => child.forward_to_engine(fwd).map_err(|e| e.to_string()),
+        None => Err("overload".to_string()),
+    };
+    if res.is_err() && slot.child.as_ref().is_some_and(|c| !c.is_healthy()) {
+        slot.child = None;
+    }
+    res
+}
+
+#[cfg(test)]
+pub(crate) fn persist_grant_spends(
+    data: &mut DaemonData,
+    used_ids: &[String],
+) -> Result<bool, String> {
+    if used_ids.is_empty() {
+        return Ok(false);
+    }
+    let previous_grants = data.grants.clone();
+    let previous_revoked = data.revoked_grant_ids.clone();
+    let previous_owners = data.local_grant_owners.clone();
+    let spent = stage_grant_spends(data, used_ids);
+    if spent && let Err(error) = persist_snapshot(data) {
+        data.grants = previous_grants;
+        data.revoked_grant_ids = previous_revoked;
+        data.local_grant_owners = previous_owners;
+        return Err(error);
+    }
+    Ok(spent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::decision_outcome::EngineOutcome;
+    use grdr_model::InstallProfile;
+    use grdr_wire::messages::WireActionClass;
+
+    #[test]
+    fn commit_outcome_and_queue_writes_no_ask_receipt_when_queueing_fails() {
+        let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-decision-b2-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let data_dir = base.join("data");
+        let state_dir = base.join("state");
+        let state =
+            DaemonState::initialize(data_dir.clone(), state_dir, InstallProfile::User).unwrap();
+        let caller = CallerPrincipal {
+            uid: Some(501),
+            windows_sid: None,
+        };
+        let now = now_wall_checked().unwrap();
+        let req = DecideRequestFrame {
+            request_id: "b2-bad-session".to_owned(),
+            session_id: String::new(),
+            action_class: WireActionClass::FileRead as i32,
+            target: "/work/secret.txt".to_owned(),
+            ..Default::default()
+        };
+        let out = EngineOutcome {
+            verdict: WireVerdict::Ask,
+            rule_id: "local.review".to_owned(),
+            reason: "Review required.".to_owned(),
+            labels: Vec::new(),
+            floor_fallback: false,
+            degraded_reason: String::new(),
+            consumed_grant_ids: Vec::new(),
+            authored_records: Vec::new(),
+            approval: Some(ApprovalRequirement {
+                min_grade: Some(ApprovalGrade::G0),
+                retry_token: None,
+                policy_context: Some("a".repeat(64)),
+            }),
+        };
+        {
+            let mut guard = state.inner.lock().unwrap();
+            let err = commit_outcome_and_queue(
+                &mut guard,
+                "att-b2",
+                &req,
+                out,
+                now,
+                caller.clone(),
+                DecisionOrigin::Interactive,
+            )
+            .unwrap_err();
+            assert!(err.contains("GRDR-DAEM-0004"));
+            assert_eq!(guard.receipts_total, 0);
+            assert!(guard.recent_receipts.is_empty());
+            assert!(guard.approvals.is_empty());
+        }
+        assert!(!data_dir.join("receipts.wal.jsonl").exists());
+
+        // H5: Receipt signing scrubs P8 paths/secrets in session_id and agent_name.
+        {
+            let mut guard = state.inner.lock().unwrap();
+            let p8_req = DecideRequestFrame {
+                request_id: "h5-scrub".to_owned(),
+                session_id: "/Users/alice/secret".to_owned(),
+                agent: format!("agent-{}{}", "ghp_", "SecretToken99999"),
+                action_class: WireActionClass::FileRead as i32,
+                target: "/work/h5.txt".to_owned(),
+                ..Default::default()
+            };
+            let p8_out = EngineOutcome {
+                verdict: WireVerdict::Block,
+                rule_id: "local.block".to_owned(),
+                reason: "Blocked.".to_owned(),
+                labels: Vec::new(),
+                floor_fallback: false,
+                degraded_reason: String::new(),
+                consumed_grant_ids: Vec::new(),
+                authored_records: Vec::new(),
+                approval: None,
+            };
+            commit_outcome_and_queue(
+                &mut guard,
+                "att-h5",
+                &p8_req,
+                p8_out,
+                now,
+                caller.clone(),
+                DecisionOrigin::Interactive,
+            )
+            .unwrap();
+            let last_rcp = guard.recent_receipts.last().unwrap();
+            assert!(!last_rcp.session_id.contains("alice"));
+            assert!(!last_rcp.agent_name.contains("ghp_"));
+        }
+
+        // H3: Obstructed/failing receipt WAL rolls back both consumed grants and queued approvals.
+        drop(state);
+        let wal_base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-decision-h3-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let wal_data = wal_base.join("data");
+        let wal_state = DaemonState::initialize(
+            wal_data.clone(),
+            wal_base.join("state"),
+            InstallProfile::User,
+        )
+        .unwrap();
+        let grant_id = "grant-h3-once".to_owned();
+        {
+            let mut guard = wal_state.inner.lock().unwrap();
+            let device_id = guard.device_id.clone();
+            guard.grants.push(grdr_model::Grant {
+                grant_id: grant_id.clone(),
+                rule_id: "local.review".to_owned(),
+                session_id: "sess-h3".to_owned(),
+                device_id,
+                action_class: grdr_model::ActionClass::FileRead,
+                target_pattern: "/work/*".to_owned(),
+                scope: grdr_model::GrantScope::Once,
+                grade: ApprovalGrade::G0,
+                granted_at: now,
+                expires_at: Some(
+                    now.checked_add(jiff::SignedDuration::from_secs(60))
+                        .unwrap(),
+                ),
+                remaining_uses: Some(1),
+                note: String::new(),
+                key_id: None,
+                signature: None,
+            });
+            std::fs::create_dir_all(wal_data.join("snapshot-store/receipts.wal.jsonl")).unwrap();
+            let prior_head = guard
+                .spool
+                .head_state(grdr_store_local::spool_io::SpoolLane::Decision);
+            let req_h3 = DecideRequestFrame {
+                request_id: "h3-wal-fail".to_owned(),
+                session_id: "sess-h3".to_owned(),
+                action_class: WireActionClass::FileRead as i32,
+                target: "/work/h3.txt".to_owned(),
+                ..Default::default()
+            };
+            let out_h3 = EngineOutcome {
+                verdict: WireVerdict::Ask,
+                rule_id: "local.review".to_owned(),
+                reason: "Review required.".to_owned(),
+                labels: Vec::new(),
+                floor_fallback: false,
+                degraded_reason: String::new(),
+                consumed_grant_ids: vec![grant_id.clone()],
+                authored_records: Vec::new(),
+                approval: Some(ApprovalRequirement {
+                    min_grade: Some(ApprovalGrade::G0),
+                    retry_token: None,
+                    policy_context: Some("d".repeat(64)),
+                }),
+            };
+            let err = commit_outcome_and_queue(
+                &mut guard,
+                "att-h3",
+                &req_h3,
+                out_h3,
+                now,
+                caller.clone(),
+                DecisionOrigin::Interactive,
+            )
+            .unwrap_err();
+            assert!(err.contains("append receipt WAL"));
+            assert_eq!(guard.grants.len(), 1);
+            assert_eq!(guard.grants[0].grant_id, grant_id);
+            assert!(guard.approvals.is_empty());
+            assert!(guard.approval_streaks.is_empty());
+            assert!(guard.approval_targets.is_empty());
+            assert_eq!(guard.receipts_total, 0);
+            assert!(guard.recent_receipts.is_empty());
+            assert_eq!(
+                guard
+                    .spool
+                    .head_state(grdr_store_local::spool_io::SpoolLane::Decision),
+                prior_head
+            );
+            assert!(guard.local_store.load_snapshot().unwrap().is_none());
+
+            // H1 (dedup changed == true path): staged grade escalation never persists state.json when WAL fails.
+            let _ = std::fs::remove_dir_all(wal_data.join("snapshot-store/receipts.wal.jsonl"));
+            guard.grants.clear();
+            let dedup_req = DecideRequestFrame {
+                request_id: "h1-dedup-1".to_owned(),
+                session_id: "sess-h1-dedup".to_owned(),
+                action_class: WireActionClass::FileRead as i32,
+                target: "/work/dedup.txt".to_owned(),
+                ..Default::default()
+            };
+            let initial_out = EngineOutcome {
+                verdict: WireVerdict::Ask,
+                rule_id: "local.review".to_owned(),
+                reason: "Review required.".to_owned(),
+                labels: Vec::new(),
+                floor_fallback: false,
+                degraded_reason: String::new(),
+                consumed_grant_ids: Vec::new(),
+                authored_records: Vec::new(),
+                approval: Some(ApprovalRequirement {
+                    min_grade: Some(ApprovalGrade::G0),
+                    retry_token: None,
+                    policy_context: None,
+                }),
+            };
+            commit_outcome_and_queue(
+                &mut guard,
+                "att-dedup-1",
+                &dedup_req,
+                initial_out,
+                now,
+                caller.clone(),
+                DecisionOrigin::Interactive,
+            )
+            .unwrap();
+            assert_eq!(
+                guard.approvals[0].approval.request.required_grade,
+                ApprovalGrade::G0
+            );
+            std::fs::remove_file(wal_data.join("snapshot-store/receipts.wal.jsonl")).unwrap();
+            std::fs::create_dir_all(wal_data.join("snapshot-store/receipts.wal.jsonl")).unwrap();
+            let escalated_out = EngineOutcome {
+                verdict: WireVerdict::Ask,
+                rule_id: "local.review".to_owned(),
+                reason: "Review required.".to_owned(),
+                labels: Vec::new(),
+                floor_fallback: false,
+                degraded_reason: String::new(),
+                consumed_grant_ids: Vec::new(),
+                authored_records: Vec::new(),
+                approval: Some(ApprovalRequirement {
+                    min_grade: Some(ApprovalGrade::G1),
+                    retry_token: None,
+                    policy_context: None,
+                }),
+            };
+            assert!(
+                commit_outcome_and_queue(
+                    &mut guard,
+                    "att-dedup-2",
+                    &dedup_req,
+                    escalated_out,
+                    now,
+                    caller,
+                    DecisionOrigin::Interactive,
+                )
+                .is_err()
+            );
+            assert_eq!(
+                guard.approvals[0].approval.request.required_grade,
+                ApprovalGrade::G0
+            );
+            let persisted = guard.local_store.load_snapshot().unwrap().unwrap();
+            assert_eq!(
+                persisted.approvals[0].approval.request.required_grade,
+                ApprovalGrade::G0
+            );
+        }
+        drop(wal_state);
+        std::fs::remove_dir_all(wal_base).unwrap();
+        std::fs::remove_dir_all(base).unwrap();
+    }
+}

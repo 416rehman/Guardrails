@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_airgap::parse_airgap;
 use crate::limits_egress::parse_egress;
 pub use crate::limits_egress::{EgressDeliveryLimits, EgressLimits};
+use crate::limits_model::parse_model;
+pub use crate::limits_model::{ModelLimits, ModelRepeatedItemLimits};
 use crate::limits_parse::{
     SectionMap, parse_broker, parse_schema_version, parse_sections, req_f64, req_str, req_u16,
     req_u32, req_u64, req_usize,
@@ -10,6 +13,7 @@ use crate::limits_parse::{
 pub use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
 use crate::limits_proxy_mitm::parse_proxy_mitm;
 pub use crate::limits_types::*;
+use crate::limits_updater::parse_updater;
 pub use crate::limits_validate::validate_limits;
 
 pub const EMBEDDED_LIMITS_TOML: &str = include_str!("../../../contracts/limits.toml");
@@ -29,19 +33,23 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
         retry: parse_retry(&sections)?,
         server: parse_server(&sections)?,
         broker: parse_broker(&sections)?,
+        airgap: parse_airgap(&sections)?,
+        updater: parse_updater(&sections)?,
         egress: parse_egress(&sections)?,
         cli: crate::limits_cli::parse_cli(&sections)?,
+        model: parse_model(&sections)?,
     };
     validate_limits(&cfg)?;
     Ok(cfg)
 }
 
 fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsError> {
-    let (m, d, l, i, p, ls, ms, ws, sb) = (
+    let (m, d, l, i, en, p, ls, ms, ws, sb) = (
         "endpoint.memory_mb",
         "endpoint.disk_mb",
         "endpoint.latency_ms",
         "endpoint.ipc",
+        "endpoint.enrolment",
         "endpoint.prompts",
         "endpoint.linux_sensor",
         "endpoint.macos_sensor",
@@ -90,6 +98,11 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             read_timeout_ms: req_u64(sections, i, "read_timeout_ms")?,
             command_hold_max_ms: req_u64(sections, i, "command_hold_max_ms")?,
         },
+        enrolment: EndpointEnrolmentLimits {
+            record_max_bytes: req_u64(sections, en, "record_max_bytes")?,
+            credential_file_max_bytes: req_u64(sections, en, "credential_file_max_bytes")?,
+            audit_scan_max_bytes: req_u64(sections, en, "audit_scan_max_bytes")?,
+        },
         prompts: EndpointPromptLimits {
             median_per_dev_day: req_u32(sections, p, "median_per_dev_day")?,
             p95_per_dev_day: req_u32(sections, p, "p95_per_dev_day")?,
@@ -99,6 +112,9 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             user_widening_timelock_s: req_u64(sections, p, "user_widening_timelock_s")?,
             block_toast_cooldown_s: req_u64(sections, p, "block_toast_cooldown_s")?,
             step_up_timeout_s: req_u64(sections, p, "step_up_timeout_s")?,
+            local_approval_queue_max: req_usize(sections, p, "local_approval_queue_max")?,
+            local_approval_sessions_max: req_usize(sections, p, "local_approval_sessions_max")?,
+            local_approval_ttl_s: req_u64(sections, p, "local_approval_ttl_s")?,
             dialog_call_preview_max_chars: req_u64(sections, p, "dialog_call_preview_max_chars")?,
             dialog_short_max_chars: req_u64(sections, p, "dialog_short_max_chars")?,
             dialog_medium_max_chars: req_u64(sections, p, "dialog_medium_max_chars")?,
@@ -144,6 +160,39 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             cri_annotations_max: req_usize(sections, ls, "cri_annotations_max")?,
             trampoline_cap: req_u16(sections, ls, "trampoline_cap")?,
             trampoline_slots_enforce: req_u16(sections, ls, "trampoline_slots_enforce")?,
+            dns_map_max_entries: req_u32(sections, ls, "dns_map_max_entries")?,
+            expectation_map_max_entries: req_u32(sections, ls, "expectation_map_max_entries")?,
+            protected_inodes_max_entries: req_u32(sections, ls, "protected_inodes_max_entries")?,
+            proc_lineage_max_entries: req_u32(sections, ls, "proc_lineage_max_entries")?,
+            net_scope_policy_max_entries: req_u32(sections, ls, "net_scope_policy_max_entries")?,
+            broker_sockets_max_entries: req_u32(sections, ls, "broker_sockets_max_entries")?,
+            self_protect_max_entries: req_u32(sections, ls, "self_protect_max_entries")?,
+            session_cgroups_max_entries: req_u32(sections, ls, "session_cgroups_max_entries")?,
+            ringbuf_size_per_cpu_bytes: req_u32(sections, ls, "ringbuf_size_per_cpu_bytes")?,
+            dns_ttl_max_secs: req_u32(sections, ls, "dns_ttl_max_secs")?,
+            dns_upstream_timeout_ms: req_u32(sections, ls, "dns_upstream_timeout_ms")?,
+            dns_message_max_bytes: req_u32(sections, ls, "dns_message_max_bytes")?,
+            cri_request_timeout_ms: req_u32(sections, ls, "cri_request_timeout_ms")?,
+            cri_message_max_bytes: req_u32(sections, ls, "cri_message_max_bytes")?,
+            fanotify_hold_max_ms: req_u32(sections, ls, "fanotify_hold_max_ms")?,
+            fanotify_worker_threads: req_u32(sections, ls, "fanotify_worker_threads")?,
+            seccheck_read_timeout_ms: req_u32(sections, ls, "seccheck_read_timeout_ms")?,
+            store_watch_processes_max: req_u32(sections, ls, "store_watch_processes_max")?,
+            store_watch_findings_max: req_u32(sections, ls, "store_watch_findings_max")?,
+            cri_containers_max: req_u32(sections, ls, "cri_containers_max")?,
+            cri_poll_interval_s: req_u32(sections, ls, "cri_poll_interval_s")?,
+            cgroup_scan_entries_max: req_u32(sections, ls, "cgroup_scan_entries_max")?,
+            ring_drain_frames_max: req_u32(sections, ls, "ring_drain_frames_max")?,
+            kernel_object_max_bytes: req_u32(sections, ls, "kernel_object_max_bytes")?,
+            kernel_btf_max_bytes: req_u32(sections, ls, "kernel_btf_max_bytes")?,
+            kernel_config_max_bytes: req_u32(sections, ls, "kernel_config_max_bytes")?,
+            fanotify_poll_ms: req_u32(sections, ls, "fanotify_poll_ms")?,
+            dns_workers: req_u32(sections, ls, "dns_workers")?,
+            dns_peer_queries_per_s: req_u32(sections, ls, "dns_peer_queries_per_s")?,
+            dns_peers_max: req_u32(sections, ls, "dns_peers_max")?,
+            dns_listen_poll_ms: req_u32(sections, ls, "dns_listen_poll_ms")?,
+            dns_failure_backoff_ms: req_u32(sections, ls, "dns_failure_backoff_ms")?,
+            seccomp_send_max_bytes: req_u32(sections, ls, "seccomp_send_max_bytes")?,
         },
         macos_sensor: EndpointMacOsSensorLimits {
             max_queued_events: req_usize(sections, ms, "max_queued_events")?,
@@ -198,6 +247,9 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             seccomp_denied_rules_max: req_usize(sections, sb, "seccomp_denied_rules_max")?,
             default_memory_limit_bytes: req_u64(sections, sb, "default_memory_limit_bytes")?,
             default_cgroup_pids_max: req_u32(sections, sb, "default_cgroup_pids_max")?,
+            bridge_io_timeout_s: req_u32(sections, sb, "bridge_io_timeout_s")?,
+            bridge_accept_poll_ms: req_u32(sections, sb, "bridge_accept_poll_ms")?,
+            bridge_connections_max: req_u32(sections, sb, "bridge_connections_max")?,
         },
         proxy_mitm: parse_proxy_mitm(sections)?,
     })
@@ -266,7 +318,7 @@ fn parse_retry(sections: &SectionMap<'_>) -> Result<RetryLimits, LimitsError> {
 }
 
 fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> {
-    let (i, l, r, t, p, e, o, ob) = (
+    let (i, l, r, t, p, e, o, ob, ig) = (
         "server.ingest",
         "server.lake",
         "server.relational",
@@ -275,6 +327,7 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
         "server.enrolment",
         "server.operator",
         "server.outbox",
+        "server.integrations",
     );
     let f = "server.federation";
     Ok(ServerLimits {
@@ -332,6 +385,10 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
         relational: ServerRelationalLimits {
             transaction_life_ms: req_u64(sections, r, "transaction_life_ms")?,
             set_transaction_life_ms: req_u64(sections, r, "set_transaction_life_ms")?,
+            migration_lock_wait_ms: req_u64(sections, r, "migration_lock_wait_ms")?,
+            migration_lock_poll_ms: req_u64(sections, r, "migration_lock_poll_ms")?,
+            sqlite_busy_timeout_ms: req_u64(sections, r, "sqlite_busy_timeout_ms")?,
+            schema_health_interval_ms: req_u64(sections, r, "schema_health_interval_ms")?,
         },
         tenancy: ServerTenancyLimits {
             confirm_interval_s: req_u64(sections, t, "confirm_interval_s")?,
@@ -360,13 +417,11 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             disk_headroom_min_pct: req_u32(sections, p, "disk_headroom_min_pct")?,
             synthetic_alarm_max_age_days: req_u32(sections, p, "synthetic_alarm_max_age_days")?,
             tcp_probe_timeout_ms: req_u64(sections, p, "tcp_probe_timeout_ms")?,
-            tls_connect_timeout_ms: req_u64(sections, p, "tls_connect_timeout_ms")?,
-            tls_read_timeout_ms: req_u64(sections, p, "tls_read_timeout_ms")?,
-            nats_banner_read_timeout_ms: req_u64(sections, p, "nats_banner_read_timeout_ms")?,
             pg_wire_timeout_ms: req_u64(sections, p, "pg_wire_timeout_ms")?,
             probe_http_timeout_s: req_u64(sections, p, "probe_http_timeout_s")?,
             max_pg_wire_frame_bytes: req_usize(sections, p, "max_pg_wire_frame_bytes")?,
             max_pg_frames: req_usize(sections, p, "max_pg_frames")?,
+            max_pg_query_rows: req_usize(sections, p, "max_pg_query_rows")?,
             max_ca_chain_depth: req_usize(sections, p, "max_ca_chain_depth")?,
             max_s3_response_bytes: req_usize(sections, p, "max_s3_response_bytes")?,
             max_cert_pem_bytes: req_usize(sections, p, "max_cert_pem_bytes")?,
@@ -383,6 +438,7 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             rto_relational_minutes: req_u32(sections, o, "rto_relational_minutes")?,
             rto_events_hours: req_u32(sections, o, "rto_events_hours")?,
             rollback_circuit_breaker_pct: req_u32(sections, o, "rollback_circuit_breaker_pct")?,
+            boot_file_max_bytes: req_u64(sections, o, "boot_file_max_bytes")?,
         },
         rest: crate::limits_rest::parse_rest(sections)?,
         mcp: crate::limits_rest::parse_mcp(sections)?,
@@ -398,11 +454,29 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
                 "breaker_half_open_success_threshold",
             )?,
             dead_letter_retention_days: req_u32(sections, ob, "dead_letter_retention_days")?,
+            dedup_retention_secs: req_u64(sections, ob, "dedup_retention_secs")?,
+            splunk_ack_timeout_secs: req_u64(sections, ob, "splunk_ack_timeout_secs")?,
+            splunk_ack_poll_interval_ms: req_u64(sections, ob, "splunk_ack_poll_interval_ms")?,
             worker_interval_ms: req_u64(sections, ob, "worker_interval_ms")?,
             claim_lease_ms: req_u64(sections, ob, "claim_lease_ms")?,
             store_busy_timeout_ms: req_u64(sections, ob, "store_busy_timeout_ms")?,
             queue_max_items: req_u32(sections, ob, "queue_max_items")?,
             queue_max_cursors: req_u32(sections, ob, "queue_max_cursors")?,
+        },
+        integrations: ServerIntegrationsLimits {
+            feed_batch_max_events: req_u32(sections, ig, "feed_batch_max_events")?,
+            feed_backlog_max_events: req_u32(sections, ig, "feed_backlog_max_events")?,
+            poller_tick_secs: req_u64(sections, ig, "poller_tick_secs")?,
+            poller_max_pages: req_u32(sections, ig, "poller_max_pages")?,
+            poller_sources_file_max_bytes: req_u64(sections, ig, "poller_sources_file_max_bytes")?,
+            poller_min_interval_secs: req_u64(sections, ig, "poller_min_interval_secs")?,
+            poller_max_interval_secs: req_u64(sections, ig, "poller_max_interval_secs")?,
+            poller_rate_per_minute: req_u32(sections, ig, "poller_rate_per_minute")?,
+            callout_max_timeout_ms: req_u64(sections, ig, "callout_max_timeout_ms")?,
+            callout_max_response_bytes: req_usize(sections, ig, "callout_max_response_bytes")?,
+            jwks_max_keys: req_usize(sections, ig, "jwks_max_keys")?,
+            deny_reason_max_chars: req_usize(sections, ig, "deny_reason_max_chars")?,
+            identifier_max_chars: req_usize(sections, ig, "identifier_max_chars")?,
         },
     })
 }
@@ -418,6 +492,9 @@ mod tests {
         assert_eq!(cfg.endpoint.memory_mb.daemon, 40);
         assert_eq!(cfg.endpoint.latency_ms.watchdog_margin, 50);
         assert_eq!(cfg.endpoint.ipc.max_frame_bytes, 1_048_576);
+        assert_eq!(cfg.endpoint.enrolment.record_max_bytes, 65_536);
+        assert_eq!(cfg.endpoint.enrolment.credential_file_max_bytes, 65_536);
+        assert_eq!(cfg.endpoint.enrolment.audit_scan_max_bytes, 16_777_216);
         assert_eq!(cfg.packs.max_pack_bundle_mb, 32);
         assert_eq!(cfg.uplink.schedule.max_batch_bytes, 262_144);
         assert_eq!(cfg.retry.uplink_reconnect.max_attempts, 16);
@@ -425,6 +502,7 @@ mod tests {
         assert_eq!(cfg.server.preflight.tcp_probe_timeout_ms, 1_500);
         assert_eq!(cfg.server.preflight.max_pg_wire_frame_bytes, 65_536);
         assert_eq!(cfg.server.operator.rollback_circuit_breaker_pct, 15);
+        assert_eq!(cfg.server.operator.boot_file_max_bytes, 65_536);
         assert_eq!(cfg.server.rest.rate_limit_default_per_min, 120);
         assert_eq!(cfg.server.mcp.read_limit_per_min, 60);
         assert_eq!(cfg.server.mcp.propose_limit_per_hour, 10);
@@ -450,6 +528,19 @@ mod tests {
                 validate_limits(&cfg),
                 Err(LimitsError::InvalidBound { key, .. })
                     if key == "endpoint.latency_ms.watchdog_margin"
+            ));
+        }
+    }
+
+    #[test]
+    fn boot_file_max_bytes_must_stay_within_bounds() {
+        let mut cfg = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        for bad in [0, 4_194_305, u64::MAX] {
+            cfg.server.operator.boot_file_max_bytes = bad;
+            assert!(matches!(
+                validate_limits(&cfg),
+                Err(LimitsError::InvalidBound { key, .. })
+                    if key == "server.operator.boot_file_max_bytes"
             ));
         }
     }
@@ -628,24 +719,6 @@ mod tests {
                 "tcp_probe_timeout_ms = 1500",
                 "tcp_probe_timeout_ms = 300001",
             ),
-            (
-                "tls_connect_timeout_ms = 1500",
-                "tls_connect_timeout_ms = 0",
-            ),
-            (
-                "tls_connect_timeout_ms = 1500",
-                "tls_connect_timeout_ms = 300001",
-            ),
-            ("tls_read_timeout_ms = 1500", "tls_read_timeout_ms = 0"),
-            ("tls_read_timeout_ms = 1500", "tls_read_timeout_ms = 300001"),
-            (
-                "nats_banner_read_timeout_ms = 250",
-                "nats_banner_read_timeout_ms = 0",
-            ),
-            (
-                "nats_banner_read_timeout_ms = 250",
-                "nats_banner_read_timeout_ms = 300001",
-            ),
             ("pg_wire_timeout_ms = 1500", "pg_wire_timeout_ms = 0"),
             ("pg_wire_timeout_ms = 1500", "pg_wire_timeout_ms = 300001"),
             ("probe_http_timeout_s = 3", "probe_http_timeout_s = 0"),
@@ -660,6 +733,16 @@ mod tests {
             ),
             ("max_pg_frames = 64", "max_pg_frames = 0"),
             ("max_pg_frames = 64", "max_pg_frames = 4097"),
+            ("max_pg_query_rows = 4096", "max_pg_query_rows = 0"),
+            ("max_pg_query_rows = 4096", "max_pg_query_rows = 65537"),
+            (
+                "sqlite_busy_timeout_ms = 5000",
+                "sqlite_busy_timeout_ms = 99",
+            ),
+            (
+                "sqlite_busy_timeout_ms = 5000",
+                "sqlite_busy_timeout_ms = 300001",
+            ),
             ("max_ca_chain_depth = 8", "max_ca_chain_depth = 0"),
             ("max_ca_chain_depth = 8", "max_ca_chain_depth = 65"),
             ("max_s3_response_bytes = 65536", "max_s3_response_bytes = 0"),
@@ -693,13 +776,12 @@ mod tests {
 
         for preflight_line in [
             "tcp_probe_timeout_ms = 1500\n",
-            "tls_connect_timeout_ms = 1500\n",
-            "tls_read_timeout_ms = 1500\n",
-            "nats_banner_read_timeout_ms = 250\n",
             "pg_wire_timeout_ms = 1500\n",
             "probe_http_timeout_s = 3\n",
             "max_pg_wire_frame_bytes = 65536\n",
             "max_pg_frames = 64\n",
+            "max_pg_query_rows = 4096\n",
+            "sqlite_busy_timeout_ms = 5000\n",
             "max_ca_chain_depth = 8\n",
             "max_s3_response_bytes = 65536\n",
             "max_cert_pem_bytes = 2097152\n",

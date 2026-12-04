@@ -3,29 +3,82 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::arithmetic_side_effects)]
 
+mod airgap_bundle_verify;
+mod airgap_journal;
+pub mod ceremony;
+pub mod ceremony_phases;
 pub mod dsse;
+pub mod fips_pq;
+pub mod handshake;
+pub mod mirror;
+pub mod rollout;
+pub mod rollout_admission;
+mod rollout_resume;
+pub mod rollout_sketch;
 pub mod slots;
 pub mod tuf;
+mod tuf_artifact;
+mod tuf_helpers;
+mod tuf_rotation;
 pub mod tuf_types;
+mod updater_limits;
 
 #[cfg(test)]
 mod tests;
 
+pub use ceremony::{
+    CeremonyParticipant, CeremonyTranscript, FreshnessVouchRequest, MirrorConvergenceReport,
+    MirrorExportKind, MirrorExportPlan, RootCeremonyBundle, evaluate_mirror_convergence,
+    evaluate_mirror_convergence_scoped, issue_freshness_vouch, plan_mirror_export,
+};
+pub use ceremony_phases::{
+    CeremonyContribution, DraftSignature, ROLE_REBUILDER, ROLE_RELEASE_OPS, ROLE_RELEASE_SIGNER,
+    RootDraft, combine_draft, contribute, draft_deployment_root, draft_project_root, sign_draft,
+};
 pub use dsse::{
-    DsseEnvelope, DsseLimits, DsseSignature, DsseTargetStatement, dsse_pae, sign_dsse_envelope,
-    verify_dsse_envelope, verify_dsse_envelope_with_limits,
+    DsseEnvelope, DsseLimits, DsseSignature, DsseTargetStatement, airgap_manifest_payload_type,
+    dsse_pae, sign_dsse_envelope, validate_dsse_payload_type_for_pack, verify_dsse_envelope,
+    verify_dsse_envelope_with_limits,
+};
+pub use fips_pq::{
+    DualSignedPayload, FailClosedPqBackend, FipsKatCheck, FipsMode, FipsSbomProperty,
+    FipsSelfTestReport, FipsSelfTestState, HostOsProfile, KatOutcome, ML_DSA_65_PUBKEY_BYTES,
+    ML_DSA_65_SIG_BYTES, ML_DSA_65_SIG_DOMAIN, PqPolicyActivation, PqPublicKeyRecord,
+    PqSignatureEntry, PqVerifierBackend, ml_dsa_65_signing_message, run_fips_startup_self_test,
+    verify_dual_signed_payload,
+};
+pub use handshake::{
+    HandshakeContractOffer, HandshakePolicy, HandshakeResolution, evaluate_offer_handshake,
+};
+pub use mirror::{DEFAULT_PLATFORM_MARKERS, target_matches_platforms};
+pub use rollout::{
+    AdmissionDecision, HaltRollbackStatus, OperatorResumeStatement, ReleasePublishStatus,
+    ResumeAuthorization, RingDefinition, RolloutCoordinator, RolloutPhase, RolloutScope,
+    SignedRolloutPlan, admit_device_at, default_canary_rings,
+};
+pub use rollout_sketch::{
+    BPS_DENOM, CohortGateVerdict, CohortTelemetrySnapshot, DDSKETCH_MAX_BUCKET_INDEX, HaltReason,
+    LatencyDdSketch, RollbackDirective, RollbackTargetKind, RolloutGatePolicy,
 };
 pub use slots::{
-    AirgapArtifact, AirgapBundleEntry, AirgapBundleManifest, AirgapVerificationOutcome,
-    BundleApprovalState, RolloutHaltEntry, SlotState, UpdateSlot, verify_airgap_bundle,
+    AIRGAP_STATE_JOURNAL_DOMAIN, AirgapArtifact, AirgapBundleEntry, AirgapBundleEpoch,
+    AirgapBundleManifest, AirgapBundlePayload, AirgapStateJournal, AirgapTufChain,
+    AirgapVerificationOutcome, BundleApprovalState, BundleSemVer, RolloutHaltEntry,
+    SignedAirgapStateJournal, SlotState, UpdateSlot, parse_bundle_semver, root_fingerprint,
+    verify_airgap_bundle,
 };
 pub use tuf::UpdateTrust;
+pub use tuf_artifact::{TargetArtifact, TargetSubject};
+pub use tuf_rotation::roles_to_reset;
 pub use tuf_types::{
-    FreshnessEvaluation, FreshnessStatement, PackKind, RootKeyRole, RootMetadata, SignedMetadata,
-    SignerClass, SnapshotMetadata, SnapshotTargetRef, TargetDescriptor, TargetsMetadata,
-    TimestampMetadata, TrustVerificationResult, TufRole, TufRootKind, TufSignature,
-    UpdateFreshness, canonical_sha256, sign_metadata,
+    FreshnessEvaluation, FreshnessStatement, PackKind, RootKeyRole, RootMetadata,
+    SignatureAlgorithm, SignedMetadata, SignerClass, SnapshotMetadata, SnapshotTargetRef,
+    TargetDescriptor, TargetsMetadata, TimestampMetadata, TrustVerificationResult, TufRole,
+    TufRootKind, TufSignature, UpdateFreshness, YankReason, YankRecord, canonical_sha256,
+    decode_base64, decode_ed25519_pubkey, encode_base64, enforce_root_separation, sign_metadata,
+    validate_deployment_id, verify_root_self,
 };
+pub use updater_limits::updater_limits;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum UpdateError {

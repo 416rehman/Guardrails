@@ -335,10 +335,8 @@ resource "helm_release" "grdr_server" {
       storage = {
         database = {
           existingSecret = var.database_existing_secret
-          sslMode        = "verify-full"
         }
         objectStore = {
-          provider       = "azure"
           dir            = "/var/lib/grdr-objects"
           endpoint       = azurerm_storage_account.this.primary_blob_endpoint
           bucket         = azurerm_storage_container.data.name

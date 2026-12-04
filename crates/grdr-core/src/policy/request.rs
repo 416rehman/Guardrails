@@ -116,6 +116,8 @@ pub struct RequestBuildOptions {
     pub extra_absent: BTreeSet<ContextField>,
     pub extra_pending: BTreeSet<ContextField>,
     pub skill_meta: Option<SkillRequestMeta>,
+    /// When set, the caller admits and consumes the grants after the final verdict.
+    pub eligible_grant_ids: Option<BTreeSet<String>>,
 }
 
 #[derive(Debug)]
@@ -167,6 +169,7 @@ impl Default for RequestBuildOptions {
             extra_absent: BTreeSet::new(),
             extra_pending: BTreeSet::new(),
             skill_meta: None,
+            eligible_grant_ids: None,
         }
     }
 }
@@ -203,8 +206,13 @@ pub fn build_cedar_request_with_options(
     let analysis = classify_target(attempt.action_class, &attempt.target);
     let signals = extract_cedar_signals(attempt, &analysis, packs, opts)?;
 
-    let (granted_rule_ids, lifted_grant_by_rule_id) =
-        collect_matching_grants(attempt, active_rules, grants, now);
+    let (granted_rule_ids, lifted_grant_by_rule_id) = collect_matching_grants(
+        attempt,
+        active_rules,
+        grants,
+        opts.eligible_grant_ids.as_ref(),
+        now,
+    );
 
     let mut absent = opts.extra_absent.clone();
     let mut pending = opts.extra_pending.clone();
@@ -343,36 +351,37 @@ fn collect_matching_grants(
     attempt: &ActionAttempt,
     active_rules: &[CompiledRuleMeta],
     grants: &[Grant],
+    eligible_grant_ids: Option<&BTreeSet<String>>,
     now: Timestamp,
 ) -> (BTreeSet<String>, BTreeMap<String, String>) {
-    let match_attempt = if matches!(
+    let normalized_target = if matches!(
         attempt.action_class,
         ActionClass::FileRead
             | ActionClass::FileWrite
             | ActionClass::FileDelete
             | ActionClass::ConfigChange
     ) {
-        attempt.clone()
+        String::new()
     } else {
-        let (norm_target, _) = normalize_attempt_target(attempt.action_class, &attempt.target);
-        let mut cloned = attempt.clone();
-        if !norm_target.is_empty() {
-            cloned.target = norm_target;
-        }
-        cloned
+        normalize_attempt_target(attempt.action_class, &attempt.target).0
+    };
+    let match_target = if normalized_target.is_empty() {
+        &attempt.target
+    } else {
+        &normalized_target
     };
 
     let mut granted_rule_ids = BTreeSet::new();
     let mut lifted = BTreeMap::new();
     for rule_meta in active_rules {
-        let liftable = !rule_meta.is_final && matches!(rule_meta.mode, Mode::Ask | Mode::Block);
-        if !liftable {
+        if !matches!(rule_meta.mode, Mode::Ask | Mode::Block) {
             continue;
         }
         if let Some(grant) = grants.iter().find(|g| {
             g.rule_id == rule_meta.rule_id
+                && eligible_grant_ids.is_none_or(|ids| ids.contains(&g.grant_id))
                 && grant_satisfies_rule(rule_meta, g)
-                && g.matches(&match_attempt, now)
+                && g.matches_with_normalized_target(attempt, match_target, now)
         }) {
             granted_rule_ids.insert(rule_meta.rule_id.clone());
             lifted.insert(rule_meta.rule_id.clone(), grant.grant_id.clone());
@@ -381,52 +390,17 @@ fn collect_matching_grants(
     (granted_rule_ids, lifted)
 }
 
-fn extract_approver_kind(note: &str) -> Option<&str> {
-    let trimmed = note.trim();
-    let after = trimmed.strip_prefix("approver:")?;
-    let kind = after
-        .trim_start()
-        .split(|c: char| c.is_ascii_whitespace() || matches!(c, ',' | ';' | '['))
-        .next()
-        .unwrap_or("")
-        .trim();
-    (!kind.is_empty()).then_some(kind)
-}
-
-fn is_non_self_exception_role(kind: &str) -> bool {
-    matches!(
-        kind.to_ascii_lowercase().as_str(),
-        "sponsor" | "admin" | "quorum"
-    )
-}
-
 fn grant_satisfies_rule(rule: &CompiledRuleMeta, grant: &Grant) -> bool {
     if rule.is_final || grant.grade < rule.min_grade {
         return false;
     }
-    if rule.mode == Mode::Block {
-        if grant.grade < ApprovalGrade::G1 {
-            return false;
-        }
-        let Some(kind) = extract_approver_kind(&grant.note) else {
-            return false;
-        };
-        if kind.eq_ignore_ascii_case("self") || !is_non_self_exception_role(kind) {
-            return false;
-        }
-        if rule.approver != "self" && !kind.eq_ignore_ascii_case(&rule.approver) {
-            return false;
-        }
-        return true;
+    if rule.mode == Mode::Block
+        && (grant.grade < ApprovalGrade::G1 || !grant.has_exception_approver())
+    {
+        return false;
     }
-    if rule.approver != "self" {
-        if grant.note.trim().eq_ignore_ascii_case("self") {
-            return false;
-        }
-        let Some(kind) = extract_approver_kind(&grant.note) else {
-            return false;
-        };
-        return !kind.eq_ignore_ascii_case("self") && kind.eq_ignore_ascii_case(&rule.approver);
-    }
-    true
+    rule.approver == "self"
+        || grant
+            .approver_kind()
+            .is_some_and(|kind| kind.eq_ignore_ascii_case(&rule.approver))
 }

@@ -74,9 +74,12 @@ pub enum EngineInput {
 pub enum EngineOutput {
     Evaluated {
         receipt: Box<DecisionReceipt>,
+        consumed_grant_ids: Vec<String>,
         executed_verb: ExecutedVerb,
         obligations: Vec<Obligation>,
         retry_token: Option<String>,
+        required_grade: Option<grdr_model::ApprovalGrade>,
+        local_click_eligible: bool,
         modified_attempt: Option<ActionAttempt>,
         cache_hit: bool,
         session_state_seq: u64,

@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
+#[cfg(feature = "dev")]
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -12,14 +13,13 @@ use grdr_strings::BRAND_SHORT_NAME;
 #[cfg(feature = "dev")]
 use grdr_ui_model::ApprovalChoice;
 use grdr_ui_model::{detect_locale, locale_from_tag};
+use grdr_wire::approval::RELOAD_TARGET;
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::peer_auth::Profile;
 
 use grdr_approve::decision::{ApproveReport, DecisionEnv, execute_approval_decision};
 use grdr_approve::error::ApproveError;
-use grdr_approve::ipc::{
-    default_data_dir, detect_active_profile, fetch_daemon_context, find_receipt_in_user_snapshot,
-};
+use grdr_approve::ipc::{detect_active_profile, fetch_daemon_context};
 use grdr_approve::mode_change::{DaemonMode, bound_target, resolve_mode_change};
 use grdr_approve::os_presence::enrol_platform_approver;
 #[cfg(feature = "dev")]
@@ -29,6 +29,8 @@ use grdr_approve::prompt::{
     ApprovalKind, DecisionStatus, ModeArg, PromptInput, RequiredGrade, action_class_label,
     build_prompt, parse_action_class,
 };
+
+mod queued;
 
 const MILLIS_PER_SECOND: u64 = 1_000;
 
@@ -55,8 +57,8 @@ enum UiModeArg {
 struct Cli {
     #[arg(long, value_enum, default_value = "approve-action")]
     kind: ApprovalKind,
-    #[arg(long)]
-    receipt: Option<String>,
+    #[arg(long, conflicts_with_all = ["rule_id", "agent", "session_id", "action_class", "canonical_call", "target_pattern", "why", "grade"])]
+    request: Option<String>,
     #[arg(long)]
     rule_id: Option<String>,
     #[arg(long)]
@@ -88,8 +90,6 @@ struct Cli {
     fingerprint: Option<String>,
     #[arg(long)]
     local_endpoint: Option<String>,
-    #[arg(long)]
-    data_dir: Option<PathBuf>,
     #[arg(long, value_enum, default_value = "auto")]
     ui: UiModeArg,
     #[cfg(feature = "dev")]
@@ -170,7 +170,15 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
         CliProfile::Protected => Profile::Protected,
     });
     let profile = detect_active_profile(profile_override);
+    if let Some(id) = &cli.request {
+        return queued::run_queued(cli, profile, id);
+    }
     let is_preview = is_json_preview(cli) || is_native_snapshot(cli);
+    if cli.kind == ApprovalKind::ApproveAction && !is_preview {
+        return Err(ApproveError::DeniedOrInvalid(
+            "Choose a waiting approval request with --request.".to_owned(),
+        ));
+    }
     let context = if is_preview {
         fetch_daemon_context(profile, cli.local_endpoint.as_deref()).ok()
     } else {
@@ -178,32 +186,6 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
             profile,
             cli.local_endpoint.as_deref(),
         )?)
-    };
-
-    let data_dir = default_data_dir(profile, cli.data_dir.as_deref());
-    let matched_receipt = if let Some(ref wanted) = cli.receipt {
-        let from_ipc = context.as_ref().and_then(|ctx| {
-            ctx.receipts
-                .iter()
-                .find(|r| r.receipt_id == *wanted || r.attempt_id == *wanted)
-                .cloned()
-        });
-        let found = match from_ipc {
-            Some(r) => Some(r),
-            None => find_receipt_in_user_snapshot(profile, &data_dir, wanted)?,
-        };
-        let Some(rcpt) = found else {
-            return Err(ApproveError::DeniedOrInvalid(format!(
-                "receipt `{wanted}` was not found in daemon ledger"
-            )));
-        };
-        Some(rcpt)
-    } else if is_preview {
-        context
-            .as_ref()
-            .and_then(|ctx| ctx.receipts.last().cloned())
-    } else {
-        None
     };
 
     let install_profile = context.as_ref().map_or(
@@ -216,25 +198,7 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
     let managed_org = context.as_ref().and_then(|ctx| ctx.managed_org.clone());
 
     let (rule_id, agent_name, session_id, canonical_call, target_pattern, why, action_class_str) =
-        if let Some(ref rcpt) = matched_receipt {
-            validate_receipt_immutable(cli, rcpt)?;
-            (
-                rcpt.rule_id.clone().ok_or_else(|| {
-                    ApproveError::DeniedOrInvalid(format!(
-                        "receipt `{}` names no rule, so there is nothing to approve",
-                        rcpt.receipt_id
-                    ))
-                })?,
-                rcpt.agent_name.clone(),
-                rcpt.session_id.clone(),
-                rcpt.target.clone(),
-                rcpt.target.clone(),
-                rcpt.reason.clone(),
-                action_class_label(rcpt.action_class).to_owned(),
-            )
-        } else {
-            explicit_request_fields(cli)?
-        };
+        explicit_request_fields(cli)?;
     let action_class = parse_action_class(&action_class_str)?;
     let daemon_mode = match &context {
         Some(ctx) => ctx
@@ -262,11 +226,7 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
         kind: cli.kind,
         install_profile,
         managed_org,
-        request_id: matched_receipt
-            .as_ref()
-            .map(|r| r.receipt_id.clone())
-            .or_else(|| cli.receipt.clone())
-            .unwrap_or_default(),
+        request_id: String::new(),
         agent_name,
         session_id,
         action_class: action_class_str,
@@ -286,7 +246,18 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
         return Ok(report);
     }
 
-    let surface = OsApprovalSurface {
+    let surface = approval_surface(cli);
+    let daemon_device_id = context.as_ref().map(|ctx| ctx.device_id.as_str());
+    let env = DecisionEnv {
+        profile,
+        local_endpoint: cli.local_endpoint.as_deref(),
+        daemon_device_id,
+    };
+    execute_approval_decision(&env, &surface, &prompt, action_class)
+}
+
+fn approval_surface(cli: &Cli) -> OsApprovalSurface {
+    OsApprovalSurface {
         mode: match cli.ui {
             UiModeArg::Native => SurfaceMode::Native,
             UiModeArg::Tty => SurfaceMode::Terminal,
@@ -294,18 +265,7 @@ fn run(cli: &Cli) -> Result<ApproveReport, ApproveError> {
             #[cfg(feature = "dev")]
             UiModeArg::JsonPreview => SurfaceMode::Auto,
         },
-    };
-    let daemon_device_id = matched_receipt
-        .as_ref()
-        .or_else(|| context.as_ref().and_then(|ctx| ctx.receipts.last()))
-        .map(|r| r.device_id.as_str());
-    let env = DecisionEnv {
-        profile,
-        data_dir: &data_dir,
-        local_endpoint: cli.local_endpoint.as_deref(),
-        daemon_device_id,
-    };
-    execute_approval_decision(&env, &surface, &prompt, action_class)
+    }
 }
 
 /// Screenshot and JSON previews for development builds; a release build has neither.
@@ -345,45 +305,38 @@ fn enrol_authenticator() -> Result<ExitCode, ApproveError> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn validate_receipt_immutable(
-    cli: &Cli,
-    rcpt: &grdr_model::DecisionReceipt,
-) -> Result<(), ApproveError> {
-    if cli
-        .rule_id
-        .as_deref()
-        .is_some_and(|v| Some(v) != rcpt.rule_id.as_deref())
-        || cli.agent.as_deref().is_some_and(|v| v != rcpt.agent_name)
-        || cli
-            .session_id
-            .as_deref()
-            .is_some_and(|v| v != rcpt.session_id)
-        || cli
-            .canonical_call
-            .as_deref()
-            .is_some_and(|v| v != rcpt.target)
-        || cli
-            .target_pattern
-            .as_deref()
-            .is_some_and(|v| v != rcpt.target)
-        || cli.why.as_deref().is_some_and(|v| v != rcpt.reason)
-        || cli
-            .action_class
-            .as_deref()
-            .map(parse_action_class)
-            .transpose()?
-            .is_some_and(|ac| ac != rcpt.action_class)
-    {
-        return Err(ApproveError::DeniedOrInvalid(
-            "CLI flags cannot override daemon-verified --receipt fields".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
 type RequestFields = (String, String, String, String, String, String, String);
 
 fn explicit_request_fields(cli: &Cli) -> Result<RequestFields, ApproveError> {
+    let maintenance = match cli.kind {
+        ApprovalKind::ConfirmRevokeGrant => {
+            let id = cli
+                .target_pattern
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| {
+                    ApproveError::DeniedOrInvalid(
+                        "Specify the grant ID with --target-pattern".to_owned(),
+                    )
+                })?;
+            Some((format!("Revoke grant {id}"), id.to_owned()))
+        }
+        ApprovalKind::ConfirmReload => {
+            Some(("Reload local policy".to_owned(), RELOAD_TARGET.to_owned()))
+        }
+        _ => None,
+    };
+    if let Some((call, target)) = maintenance {
+        return Ok((
+            String::new(),
+            BRAND_SHORT_NAME.to_owned(),
+            String::new(),
+            call,
+            target,
+            String::new(),
+            action_class_label(ActionClass::ConfigChange).to_owned(),
+        ));
+    }
     validate_explicit_inputs(cli)?;
     let incomplete =
         || ApproveError::DeniedOrInvalid("incomplete explicit approval inputs".to_owned());
@@ -441,6 +394,7 @@ fn validate_explicit_inputs(cli: &Cli) -> Result<(), ApproveError> {
         ApprovalKind::ConfirmJoinTeam => {
             cli.server_url.is_none() || cli.fingerprint.is_none() || cli.why.is_none()
         }
+        ApprovalKind::ConfirmRevokeGrant | ApprovalKind::ConfirmReload => false,
     };
     if missing {
         return Err(ApproveError::DeniedOrInvalid(

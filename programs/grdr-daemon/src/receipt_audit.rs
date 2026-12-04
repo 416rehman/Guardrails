@@ -2,15 +2,14 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Cryptographic receipt signing (`SigningKeypairExt::sign_receipt`), floor non-weakening guard,
-//! `LocalStore` snapshot/WAL persistence, and signed `audit.checkpoint` persistence.
+//! Decision receipt signing, snapshot persistence, and audit checkpoints.
 
 use std::collections::BTreeMap;
 
-use grdr_crypto::{SigningKeypair, sha256_hex};
-use grdr_fastpath::FastVerdict;
+use grdr_crypto::SigningKeypair;
 use grdr_model::{
     ActionClass, ControlPoint, DecisionReceipt, KillSwitchState, Mode, SigningKeypairExt, Verdict,
+    sanitize_log_fragment,
 };
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_store_local::checkpoint::{
@@ -20,30 +19,19 @@ use grdr_store_local::daemon_codecs::{encode_grant_json, encode_pack_json, encod
 use grdr_store_local::spool_io::SpoolLane;
 use grdr_store_local::{OperatorPin, PersistedDaemonSnapshot, SNAPSHOT_SCHEMA_VERSION};
 use grdr_wire::messages::{
-    BundleLoadFrame, DecideRequestFrame, DecideVerdictFrame, EngineAuthoredRecord,
-    EngineResultFrame, WireActionClass, WireControlPoint, WireVerdict,
+    BundleLoadFrame, DecideRequestFrame, DecideVerdictFrame, WireActionClass, WireControlPoint,
+    WireVerdict,
 };
 use jiff::Timestamp;
 
+use crate::approval_ops::approval_action_digest;
+use crate::decision_outcome::EngineOutcome;
 use crate::dir_guard::{scrub_p8_text, session_recorder_key};
-use crate::grant_ops::verify_matching_active_grant;
-use crate::state::{CallerPrincipal, DaemonData, DaemonLifecycle};
-use crate::types::DecisionOrigin;
+use crate::state::{CallerPrincipal, DaemonData};
 
 const MAX_ENGINE_AUTHORED_RECORDS: usize = 16;
 const MAX_ENGINE_RECORD_PAYLOAD_BYTES: usize = 256 * 1024;
 const MAX_RECENT_RECEIPTS: usize = 128;
-
-pub(crate) struct EngineOutcome {
-    pub(crate) verdict: WireVerdict,
-    pub(crate) rule_id: String,
-    pub(crate) reason: String,
-    pub(crate) labels: Vec<String>,
-    pub(crate) floor_fallback: bool,
-    pub(crate) degraded_reason: String,
-    pub(crate) consumed_grant_id: Option<String>,
-    pub(crate) authored_records: Vec<EngineAuthoredRecord>,
-}
 
 pub(crate) fn persist_snapshot(guard: &mut DaemonData) -> Result<(), String> {
     let snap = PersistedDaemonSnapshot {
@@ -51,9 +39,26 @@ pub(crate) fn persist_snapshot(guard: &mut DaemonData) -> Result<(), String> {
         device_id: guard.device_id.clone(),
         hostname: guard.hostname.clone(),
         packs: guard.packs.clone(),
-        grants: guard.grants.clone(),
+        grants: guard
+            .grants
+            .iter()
+            .filter(|grant| !guard.local_grant_owners.contains_key(&grant.grant_id))
+            .filter(|grant| {
+                !grant
+                    .grant_id
+                    .starts_with(grdr_model::Grant::LOCAL_APPROVAL_PREFIX)
+            })
+            .cloned()
+            .collect(),
+        approvals: guard.approvals.clone(),
+        approval_streaks: guard.approval_streaks.clone(),
         revoked_grant_ids: guard.revoked_grant_ids.iter().cloned().collect(),
-        trusted_keys: guard.trusted_keys.clone(),
+        trusted_keys: guard
+            .trusted_keys
+            .iter()
+            .filter(|key| !guard.fleet_pinned_keys.contains(key))
+            .cloned()
+            .collect(),
         operator_pins: guard
             .operator_pinned_keys
             .iter()
@@ -131,6 +136,9 @@ pub(crate) fn build_bundle_frame(guard: &DaemonData) -> Result<BundleLoadFrame, 
     }
     let mut grant_blobs = Vec::with_capacity(guard.grants.len());
     for grant in &guard.grants {
+        if !crate::grant_ops::valid_grant_issuer(guard, grant) {
+            continue;
+        }
         grant_blobs.push(encode_grant_json(grant).map_err(|e| e.to_string())?);
     }
     let (kill_switch_active, kill_switch_reason) = match &guard.kill_switch {
@@ -145,6 +153,9 @@ pub(crate) fn build_bundle_frame(guard: &DaemonData) -> Result<BundleLoadFrame, 
         grant_blobs,
         kill_switch_active,
         kill_switch_reason,
+        device_max_grade: grdr_model::proto_conv::approval_grade_to_proto(
+            crate::approval_ops::device_max_grade(guard),
+        ),
     })
 }
 
@@ -219,17 +230,24 @@ pub(crate) fn build_signed_receipt(
         WireVerdict::Ask => Verdict::StepUp,
         WireVerdict::Block | WireVerdict::Unspecified => Verdict::Deny,
     };
-    let redacted_target = grdr_model::receipt_target_fingerprint(&req.target);
-    let digest = sha256_hex(format!("{receipt_id}:{attempt_id}:{redacted_target}").as_bytes());
+    let action_class = WireActionClass::from_wire_i32(req.action_class)
+        .and_then(WireActionClass::to_model)
+        .unwrap_or(ActionClass::Exec);
+    let target = grdr_wire::messages::decision_target(
+        action_class,
+        &req.target,
+        &req.command_line,
+        &req.summary,
+    );
+    let redacted_target = grdr_model::receipt_target_fingerprint(target);
+    let digest = approval_action_digest(req);
     let mut receipt = DecisionReceipt {
         receipt_id: receipt_id.to_string(),
         attempt_id: attempt_id.to_string(),
-        session_id: req.session_id.clone(),
+        session_id: sanitize_log_fragment(&scrub_p8_text(&req.session_id), 256),
         device_id: device_id.to_string(),
-        agent_name: req.agent.clone(),
-        action_class: WireActionClass::from_wire_i32(req.action_class)
-            .and_then(WireActionClass::to_model)
-            .unwrap_or(ActionClass::Exec),
+        agent_name: sanitize_log_fragment(&scrub_p8_text(&req.agent), 128),
+        action_class,
         control_point: WireControlPoint::from_wire_i32(req.control_point)
             .and_then(WireControlPoint::to_model)
             .unwrap_or(ControlPoint::Hook),
@@ -259,105 +277,7 @@ pub(crate) fn now_wall_checked() -> Result<Timestamp, String> {
         .map_err(|e| format!("system wall clock unavailable: {e}"))
 }
 
-pub(crate) fn resolve_outcome(
-    guard: &mut DaemonData,
-    req: &DecideRequestFrame,
-    kill_reason: Option<String>,
-    engine_outcome: Result<EngineResultFrame, String>,
-    now: Timestamp,
-    origin: DecisionOrigin,
-) -> EngineOutcome {
-    if let Some(reason) = kill_reason {
-        return EngineOutcome {
-            verdict: WireVerdict::Block,
-            rule_id: "system.kill-switch".to_string(),
-            reason,
-            labels: Vec::new(),
-            floor_fallback: false,
-            degraded_reason: "kill-switch".to_string(),
-            consumed_grant_id: None,
-            authored_records: Vec::new(),
-        };
-    }
-    match engine_outcome {
-        Ok(res) => {
-            guard.lifecycle = DaemonLifecycle::Healthy;
-            guard.degraded_reason.clear();
-            let claimed_gid = res.consumed_grant_id.trim();
-            let verified_gid = verify_matching_active_grant(guard, claimed_gid, req, now, origin);
-            let forged_grant_claim = !claimed_gid.is_empty() && verified_gid.is_none();
-            let mut verdict = match WireVerdict::try_from(res.verdict) {
-                Ok(WireVerdict::Unspecified) | Err(_) => WireVerdict::Block,
-                Ok(valid) => valid,
-            };
-            let mut rule_id = res.rule_id;
-            let mut reason = scrub_p8_text(&res.reason);
-            if forged_grant_claim {
-                verdict = WireVerdict::Block;
-                rule_id = "system.invalid-grant-claim".to_string();
-                reason = "rejected unverified or mismatched engine grant claim".to_string();
-            }
-            // Enforce floor non-weakening (D-02) whenever no verified grant authorized relaxation.
-            if verified_gid.is_none() {
-                let (floor_v, floor_rule_id, floor_msg) = guard.floor.evaluate_overload_fallback(
-                    req.action_class,
-                    &req.agent,
-                    &req.target,
-                    &req.command_line,
-                );
-                match floor_v {
-                    FastVerdict::Deny => {
-                        verdict = WireVerdict::Block;
-                        rule_id = floor_rule_id;
-                        reason = format!("floor non-weakening override ({floor_msg})");
-                    }
-                    FastVerdict::StepUp if verdict != WireVerdict::Block => {
-                        verdict = WireVerdict::Ask;
-                        rule_id = floor_rule_id;
-                        reason = format!("floor non-weakening override ({floor_msg})");
-                    }
-                    FastVerdict::StepUp | FastVerdict::Allow => {}
-                }
-            }
-            EngineOutcome {
-                verdict,
-                rule_id,
-                reason,
-                labels: res.labels,
-                floor_fallback: false,
-                degraded_reason: String::new(),
-                consumed_grant_id: verified_gid,
-                authored_records: res.authored_records,
-            }
-        }
-        Err(err_reason) => {
-            let (fast_v, rule_id, msg) = guard.floor.evaluate_overload_fallback(
-                req.action_class,
-                &req.agent,
-                &req.target,
-                &req.command_line,
-            );
-            let verdict = match fast_v {
-                FastVerdict::Allow => WireVerdict::Allow,
-                FastVerdict::StepUp => WireVerdict::Ask,
-                FastVerdict::Deny => WireVerdict::Block,
-            };
-            guard.degraded_reason = "overload".to_string();
-            guard.lifecycle = DaemonLifecycle::Degraded;
-            EngineOutcome {
-                verdict,
-                rule_id,
-                reason: format!("{msg} ({})", scrub_p8_text(&err_reason)),
-                labels: Vec::new(),
-                floor_fallback: true,
-                degraded_reason: "overload".to_string(),
-                consumed_grant_id: None,
-                authored_records: Vec::new(),
-            }
-        }
-    }
-}
-
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn record_decision_audit(
     guard: &mut DaemonData,
     attempt_id: &str,
@@ -366,9 +286,23 @@ pub(crate) fn record_decision_audit(
     now: Timestamp,
     principal: CallerPrincipal,
 ) -> Result<DecideVerdictFrame, String> {
+    let receipt_id = format!("rcp-{}", uuid::Uuid::now_v7().simple());
+    record_decision_audit_with_id(guard, attempt_id, receipt_id, req, out, now, principal)
+}
+
+pub(crate) fn record_decision_audit_with_id(
+    guard: &mut DaemonData,
+    attempt_id: &str,
+    receipt_id: String,
+    req: &DecideRequestFrame,
+    out: EngineOutcome,
+    now: Timestamp,
+    principal: CallerPrincipal,
+) -> Result<DecideVerdictFrame, String> {
     if out.authored_records.len() > MAX_ENGINE_AUTHORED_RECORDS {
         return Err("GRDR-DAEM-0002: engine authored record count exceeded cap".to_string());
     }
+    let mut auxiliary_records = Vec::new();
     let mut mapped_records = Vec::with_capacity(out.authored_records.len());
     for rec in &out.authored_records {
         if rec.record_type == "unsigned_receipt" {
@@ -383,14 +317,7 @@ pub(crate) fn record_decision_audit(
             rec.record_type.as_str(),
             "engine_snapshot" | "compiled_down" | "detection_finding"
         ) {
-            crate::engine_snapshot::persist_auxiliary_authored_record(
-                &guard.data_dir,
-                &guard.state_dir,
-                &guard.signing_key,
-                &guard.device_id,
-                guard.epoch,
-                rec,
-            )?;
+            auxiliary_records.push(rec);
         }
         let lane = match rec.lane.as_str() {
             "decision" => SpoolLane::Decision,
@@ -413,7 +340,6 @@ pub(crate) fn record_decision_audit(
         mapped_records.push((lane, payload));
     }
 
-    let receipt_id = format!("rcp-{}", uuid::Uuid::now_v7().simple());
     let redacted_reason = scrub_p8_text(&out.reason);
     let signed = build_signed_receipt(
         &guard.signing_key,
@@ -424,9 +350,23 @@ pub(crate) fn record_decision_audit(
         out.verdict,
         &out.rule_id,
         &redacted_reason,
-        out.consumed_grant_id,
+        out.consumed_grant_ids.first().cloned(),
         now,
     )?;
+    guard
+        .local_store
+        .append_receipt_wal(&signed)
+        .map_err(|e| format!("append receipt WAL: {e}"))?;
+    for rec in auxiliary_records {
+        crate::engine_snapshot::persist_auxiliary_authored_record(
+            &guard.data_dir,
+            &guard.state_dir,
+            &guard.signing_key,
+            &guard.device_id,
+            guard.epoch,
+            rec,
+        )?;
+    }
     let receipt_bytes = encode_receipt_json(&signed).map_err(|e| e.to_string())?;
     let must_fsync = out.verdict != WireVerdict::Allow;
     let sp_out = guard
@@ -463,20 +403,23 @@ pub(crate) fn record_decision_audit(
 
     persist_checkpoint(guard, now, recorder_seq)?;
     guard.receipts_total = guard.receipts_total.saturating_add(1);
-    guard.recent_receipts.push(signed.clone());
-    guard.receipt_owners.push((receipt_id.clone(), principal));
+    guard.recent_receipts.push(signed);
+    guard.receipt_owners.push(crate::types::ReceiptOwner {
+        receipt_id: receipt_id.clone(),
+        principal,
+    });
     if guard.recent_receipts.len() > MAX_RECENT_RECEIPTS {
         let _ = guard.recent_receipts.remove(0);
     }
     if guard.receipt_owners.len() > MAX_RECENT_RECEIPTS {
         let _ = guard.receipt_owners.remove(0);
     }
-    guard
-        .local_store
-        .append_receipt_wal(&signed)
-        .map_err(|e| format!("append receipt WAL: {e}"))?;
 
     Ok(DecideVerdictFrame {
+        retry_token: None,
+        approval_request_id: None,
+        required_grade: None,
+        binding_code: None,
         request_id: req.request_id.clone(),
         verdict: out.verdict as i32,
         receipt_id,
@@ -492,10 +435,14 @@ pub(crate) fn record_decision_audit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dir_guard::default_principal;
-    use crate::grant_ops::validate_and_insert_grant;
-    use crate::state::DaemonState;
     use grdr_model::{ApprovalGrade, Grant, GrantScope, InstallProfile};
+    use grdr_wire::messages::EngineResultFrame;
+
+    use crate::decision_outcome::resolve_outcome;
+    use crate::dir_guard::default_principal;
+    use crate::grant_ops::{validate_and_insert_grant, verify_matching_active_grant};
+    use crate::state::DaemonState;
+    use crate::types::DecisionOrigin;
 
     #[test]
     fn rejects_forged_and_mismatched_engine_grant_claims_and_enforces_floor() {
@@ -506,11 +453,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let data_dir = base.join("data");
         let state_dir = base.join("state");
-        let state = DaemonState::initialize(data_dir, state_dir, InstallProfile::User)
-            .expect("init daemon state");
+        let state = DaemonState::initialize_unprivileged_for_test(
+            data_dir,
+            state_dir,
+            InstallProfile::Protected,
+        )
+        .expect("init daemon state");
         let now = now_wall_checked().expect("wall clock");
 
         let mut guard = state.inner.lock().expect("lock daemon state");
+        let mut pack = grdr_model::eval::essentials_pack();
+        let rule = pack
+            .rules
+            .iter_mut()
+            .find(|rule| rule.id == "essentials.credential-stores")
+            .expect("credential rule");
+        rule.min_grade = ApprovalGrade::G2;
+        guard.packs.push(pack);
         let mut valid_grant = Grant {
             grant_id: "gr-valid-ssh-read".to_string(),
             rule_id: "essentials.credential-stores".to_string(),
@@ -519,7 +478,7 @@ mod tests {
             action_class: ActionClass::FileRead,
             target_pattern: "/home/dev/.ssh/known_hosts".to_string(),
             scope: GrantScope::Once,
-            grade: ApprovalGrade::G1,
+            grade: ApprovalGrade::G2,
             granted_at: now,
             expires_at: now.checked_add(jiff::SignedDuration::from_secs(300)).ok(),
             remaining_uses: Some(1),
@@ -527,9 +486,34 @@ mod tests {
             key_id: None,
             signature: None,
         };
-        let signer = guard.signing_key.clone();
+        let signer = grdr_crypto::SigningKeypair::generate().expect("approver key");
+        let mut foreign_device = valid_grant.clone();
+        foreign_device.device_id = "other-organisation-device".to_owned();
+        signer
+            .sign_grant(&mut foreign_device)
+            .expect("sign foreign grant");
+        let mut other_purpose_grant = valid_grant.clone();
+        let other_purpose_key = grdr_crypto::SigningKeypair::generate().expect("receipt key");
+        guard
+            .trusted_keys
+            .push(other_purpose_key.public_info_for(&[grdr_model::KeyPurpose::Receipt]));
+        other_purpose_key
+            .sign_grant(&mut other_purpose_grant)
+            .expect("sign with receipt key");
+        assert!(validate_and_insert_grant(&mut guard, other_purpose_grant, now, None).is_err());
+        guard
+            .trusted_keys
+            .push(signer.public_info_for(&[grdr_model::KeyPurpose::Grant]));
+        assert!(validate_and_insert_grant(&mut guard, foreign_device, now, None).is_err());
+        let mut lower_grade = valid_grant.clone();
+        lower_grade.grant_id = "gr-low-grade".to_owned();
+        lower_grade.grade = ApprovalGrade::G1;
+        signer
+            .sign_grant(&mut lower_grade)
+            .expect("sign lower grade");
+        validate_and_insert_grant(&mut guard, lower_grade, now, None).expect("insert lower grade");
         signer.sign_grant(&mut valid_grant).expect("sign grant");
-        validate_and_insert_grant(&mut guard, valid_grant, now).expect("insert valid grant");
+        validate_and_insert_grant(&mut guard, valid_grant, now, None).expect("insert valid grant");
 
         let dangerous_exec = DecideRequestFrame {
             request_id: "req-forged".to_string(),
@@ -554,6 +538,9 @@ mod tests {
             &dangerous_exec,
             None,
             Ok(EngineResultFrame {
+                retry_token: None,
+                required_grade: None,
+                approval_context: None,
                 request_id: "req-forged".to_string(),
                 attempt_id: "att-forged".to_string(),
                 verdict: WireVerdict::Allow as i32,
@@ -563,13 +550,15 @@ mod tests {
                 obligations: Vec::new(),
                 authored_records: Vec::new(),
                 session_step: 1,
-                consumed_grant_id: "gr-nonexistent".to_string(),
+                consumed_grant_ids: vec!["gr-nonexistent".to_string()],
+                epoch: 1,
             }),
             now,
             DecisionOrigin::Interactive,
+            None,
         );
         assert_eq!(forged_out.verdict, WireVerdict::Block);
-        assert!(forged_out.consumed_grant_id.is_none());
+        assert!(forged_out.consumed_grant_ids.is_empty());
 
         // 2. Active grant from another session/action/target claimed by engine must not bypass floor
         // or appear on the signed DecisionReceipt or be consumed.
@@ -578,6 +567,9 @@ mod tests {
             &dangerous_exec,
             None,
             Ok(EngineResultFrame {
+                retry_token: None,
+                required_grade: None,
+                approval_context: None,
                 request_id: "req-mismatched".to_string(),
                 attempt_id: "att-mismatched".to_string(),
                 verdict: WireVerdict::Allow as i32,
@@ -587,14 +579,16 @@ mod tests {
                 obligations: Vec::new(),
                 authored_records: Vec::new(),
                 session_step: 1,
-                consumed_grant_id: "gr-valid-ssh-read".to_string(),
+                consumed_grant_ids: vec!["gr-valid-ssh-read".to_string()],
+                epoch: 1,
             }),
             now,
             DecisionOrigin::Interactive,
+            None,
         );
         assert_eq!(mismatched_out.verdict, WireVerdict::Block);
-        assert!(mismatched_out.consumed_grant_id.is_none());
-        assert_eq!(guard.grants.len(), 1);
+        assert!(mismatched_out.consumed_grant_ids.is_empty());
+        assert_eq!(guard.grants.len(), 2);
 
         let verdict_frame = record_decision_audit(
             &mut guard,
@@ -626,30 +620,59 @@ mod tests {
             tool_name: "Read".to_string(),
             raw_payload: Vec::new(),
         };
+        assert!(
+            verify_matching_active_grant(
+                &guard,
+                "gr-low-grade",
+                &authorized_req,
+                "essentials.credential-stores",
+                now,
+                DecisionOrigin::Interactive,
+                None,
+            )
+            .is_none()
+        );
+        let result = EngineResultFrame {
+            retry_token: None,
+            required_grade: None,
+            approval_context: None,
+            request_id: "req-ok".to_string(),
+            attempt_id: "att-ok".to_string(),
+            verdict: WireVerdict::Allow as i32,
+            rule_id: "essentials.credential-stores".to_string(),
+            reason: "approved".to_string(),
+            labels: Vec::new(),
+            obligations: Vec::new(),
+            authored_records: Vec::new(),
+            session_step: 2,
+            consumed_grant_ids: vec!["gr-valid-ssh-read".to_string()],
+            epoch: 1,
+        };
+        let mut partial = result.clone();
+        partial.consumed_grant_ids.push("gr-nonexistent".to_owned());
+        let rejected = resolve_outcome(
+            &mut guard,
+            &authorized_req,
+            None,
+            Ok(partial),
+            now,
+            DecisionOrigin::Interactive,
+            None,
+        );
+        assert_eq!(rejected.verdict, WireVerdict::Block);
+        assert!(rejected.consumed_grant_ids.is_empty());
+
         let ok_out = resolve_outcome(
             &mut guard,
             &authorized_req,
             None,
-            Ok(EngineResultFrame {
-                request_id: "req-ok".to_string(),
-                attempt_id: "att-ok".to_string(),
-                verdict: WireVerdict::Allow as i32,
-                rule_id: "essentials.credential-stores".to_string(),
-                reason: "approved".to_string(),
-                labels: Vec::new(),
-                obligations: Vec::new(),
-                authored_records: Vec::new(),
-                session_step: 2,
-                consumed_grant_id: "gr-valid-ssh-read".to_string(),
-            }),
+            Ok(result),
             now,
             DecisionOrigin::Interactive,
+            None,
         );
         assert_eq!(ok_out.verdict, WireVerdict::Allow);
-        assert_eq!(
-            ok_out.consumed_grant_id.as_deref(),
-            Some("gr-valid-ssh-read")
-        );
+        assert_eq!(ok_out.consumed_grant_ids, ["gr-valid-ssh-read"]);
 
         drop(guard);
         let _ = std::fs::remove_dir_all(&base);
@@ -664,7 +687,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let data_dir = base.join("data");
         let state_dir = base.join("state");
-        let state = DaemonState::initialize(
+        let state = DaemonState::initialize_unprivileged_for_test(
             data_dir.clone(),
             state_dir.clone(),
             InstallProfile::Protected,
@@ -692,8 +715,11 @@ mod tests {
         assert!(state_dir.join("floor.bin").is_file());
 
         let (signer, dev_id) = {
-            let g = state.inner.lock().expect("lock state");
-            (g.signing_key.clone(), g.device_id.clone())
+            let mut g = state.inner.lock().expect("lock state");
+            let signer = SigningKeypair::generate().expect("server key");
+            g.trusted_keys
+                .push(signer.public_info_for(&[grdr_model::KeyPurpose::Grant]));
+            (signer, g.device_id.clone())
         };
         let mut once_grant = Grant {
             grant_id: "gr-once-restart".to_string(),
@@ -716,18 +742,34 @@ mod tests {
         let mut rev_grant = once_grant.clone();
         rev_grant.grant_id = "gr-rev-restart".to_string();
         rev_grant.scope = GrantScope::Session;
-        rev_grant.remaining_uses = Some(5);
+        rev_grant.remaining_uses = None;
         signer.sign_grant(&mut rev_grant).expect("sign rev");
 
         state
-            .issue_grant(once_grant.clone())
+            .issue_grant(once_grant.clone(), None)
             .expect("issue once grant");
         state
-            .issue_grant(rev_grant.clone())
+            .issue_grant(rev_grant.clone(), None)
             .expect("issue rev grant");
-        state
-            .revoke_grant(&rev_grant.grant_id)
-            .expect("revoke grant");
+        let caller = default_principal();
+        let proof = {
+            use crate::approval_ops::tests::{command_statement, install_approver, signed_note};
+            use grdr_wire::approval::StatementPurpose;
+
+            let mut data = state.inner.lock().expect("state");
+            let approver = install_approver(&mut data, ApprovalGrade::G1);
+            let statement = command_statement(
+                &data,
+                StatementPurpose::RevokeGrant,
+                "",
+                &rev_grant.grant_id,
+                ApprovalGrade::G1,
+                now,
+            );
+            signed_note(&mut data, &statement, &approver, &caller, now)
+        };
+        let note = serde_json::to_string(&proof).expect("revoke note");
+        state.revoke_grant(&note, &caller).expect("revoke grant");
 
         let read_req = DecideRequestFrame {
             request_id: "req-consume-once".to_string(),
@@ -752,6 +794,9 @@ mod tests {
                 &read_req,
                 None,
                 Ok(EngineResultFrame {
+                    retry_token: None,
+                    required_grade: None,
+                    approval_context: None,
                     request_id: "req-consume-once".to_string(),
                     attempt_id: "att-consume-once".to_string(),
                     verdict: WireVerdict::Allow as i32,
@@ -761,16 +806,15 @@ mod tests {
                     obligations: Vec::new(),
                     authored_records: Vec::new(),
                     session_step: 1,
-                    consumed_grant_id: "gr-once-restart".to_string(),
+                    consumed_grant_ids: vec!["gr-once-restart".to_string()],
+                    epoch: 1,
                 }),
                 now,
                 DecisionOrigin::Interactive,
+                None,
             );
             assert_eq!(outcome.verdict, WireVerdict::Allow);
-            assert_eq!(
-                outcome.consumed_grant_id.as_deref(),
-                Some("gr-once-restart")
-            );
+            assert_eq!(outcome.consumed_grant_ids, ["gr-once-restart"]);
             let d = &mut *guard;
             assert!(crate::grant_ops::consume_grant(
                 &mut d.grants,
@@ -801,7 +845,7 @@ mod tests {
         }
         drop(state);
 
-        let restarted = DaemonState::initialize(
+        let restarted = DaemonState::initialize_unprivileged_for_test(
             data_dir.clone(),
             state_dir.clone(),
             InstallProfile::Protected,
@@ -817,8 +861,8 @@ mod tests {
                 & 0o777;
             assert_eq!(st_mode, 0o755);
         }
-        assert!(restarted.issue_grant(once_grant).is_err());
-        assert!(restarted.issue_grant(rev_grant).is_err());
+        assert!(restarted.issue_grant(once_grant, None).is_err());
+        assert!(restarted.issue_grant(rev_grant, None).is_err());
         {
             let g = restarted.inner.lock().expect("lock restarted");
             assert!(g.revoked_grant_ids.iter().any(|r| r == "gr-once-restart"));

@@ -1,32 +1,33 @@
 # grdr-sensor-linux
 
-The Linux side of seeing what agents do: reads process activity from `/proc` and decodes the event format defined in [`bpf/grdr-sensor-linux-bpf`](../../bpf/grdr-sensor-linux-bpf/).
+The Linux sensor of Guardrails ADR. It watches what coding agents do on a Linux host or node, and where the kernel allows it, stops the actions your policy denies.
 
-## Who uses it
-
-The endpoint launcher `grdr-run`. It implements the `SensorPort` trait from [`grdr-ports`](../grdr-ports/).
+This crate is internal. It ships inside the Guardrails daemon and is not a library you depend on. This page says what it does on your machine and what it needs.
 
 ## What it does
 
-- **Procfs sensor** (`LinuxProcSensor`): scans `/proc` for new processes and turns each into an action attempt, refusing symlinked `/proc` roots and reading files within a size limit.
-- **Ring-buffer decoder** (`RingbufDecoder`, `decode_raw_frame`): validates and decodes the fixed-format event frames the kernel sensor emits, with limits on every field, and counts anything it drops.
-- **Agent catalogue** (`HarnessCatalogue`): matches processes to known agents by rules loaded from data.
-- **Containers** (`normalize_cri_metadata`): turns container runtime metadata (containerd, CRI-O and Docker) into a workload identity.
-- **Host probe** (`probe_host_capabilities`, `classify_host_tier`): reports which kernel features are available and what level of coverage that gives.
-- `GRDR-SENSOR-NNNN` error codes.
+- **Sees agent activity.** It loads a small set of kernel programs that report process starts (with the command line and the namespaces), file opens, network connects and attempts to tamper with Guardrails itself. Each report is tied to the agent session that caused it.
+- **Blocks what policy denies, where the host can.** On a host with the BPF LSM it denies file, exec, socket and signal actions synchronously. Without the BPF LSM it still controls network connects through cgroup programs and holds opens of protected files through fanotify. It tells you which of these it could turn on (`grdr doctor`).
+- **Holds an action for approval only inside an agent session.** A file open outside a session is never delayed.
+- **Keeps agent traffic on named destinations.** An agent connects only to the addresses its policy allows, either listed directly or reached through a domain name your policy allows for that session.
+- **Reads container identity.** On Kubernetes nodes it asks the container runtime which pods run and ties each agent container to its session.
 
-## Use it
+## What it needs
 
-```sh
-cargo test -p grdr-sensor-linux --locked
-```
+- Linux 5.8 or later with BTF (`/sys/kernel/btf/vmlinux`). For synchronous denial, the BPF LSM in the active LSM list (`lsm=...,bpf`). Without it the sensor runs in the weaker modes above.
+- The daemon runs as root (or with `CAP_BPF`, `CAP_PERFMON` and `CAP_SYS_RESOURCE`) and a mounted bpffs at `/sys/fs/bpf`.
+- A kernel object signed by the Guardrails release key. The sensor refuses an object whose digest does not match its signed manifest, and one stored where an unprivileged user could replace it.
 
-## Limits
+## What it does not do
 
-- It does not load kernel programs. The kernel side is [`bpf/grdr-sensor-linux-bpf`](../../bpf/grdr-sensor-linux-bpf/), which today holds the definitions and logic but no loadable program, so the live event path is not connected yet. Only the `/proc` scan works end to end.
-- The `/proc` scan only sees processes that are still running when it looks.
+- It does not enforce anything until the kernel review of design decision D-63 has passed. Until then every program runs in observe mode.
+- It does not hold an approval for processes that are not part of an agent session.
+- It sends nothing off the host. The daemon decides what leaves.
 
-## Related
+## Settings
 
-- [`grdr-sensor-macos`](../grdr-sensor-macos/) and [`grdr-sensor-windows`](../grdr-sensor-windows/): the equivalents for the other systems.
-- [`deploy/helm/grdr-node-sensor`](../../deploy/helm/grdr-node-sensor/): the Helm chart for Kubernetes nodes.
+The limits that size its tables, timeouts and queues are in `[endpoint.linux_sensor]` of `contracts/limits.toml`. They are read when the daemon starts; change them in a release, not on a running host.
+
+## For contributors
+
+Read `AGENTS.md` in this directory for the invariants, the tests (including the privileged kernel tests) and the fuzz targets. The kernel programs are in `bpf/grdr-sensor-linux-bpf`.

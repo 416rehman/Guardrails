@@ -6,12 +6,12 @@ use std::collections::BTreeSet;
 
 use grdr_crypto::{constant_time_eq, domain_hmac_sha256};
 use grdr_model::{
-    ActionAttempt, DecisionReceipt, FindingLifecycle, FindingSeverity, GrantScope, Incident,
-    KillSwitchState, Mode, Verdict,
+    APPROVAL_STREAK_LIMIT, ActionAttempt, DecisionReceipt, FindingLifecycle, FindingSeverity,
+    GrantScope, Incident, KillSwitchState, Mode, Verdict,
 };
 use jiff::Timestamp;
 
-use super::engine::{APPROVAL_STREAK_LIMIT, Engine, MAX_TRACKED_SESSIONS};
+use super::engine::{Engine, MAX_TRACKED_SESSIONS};
 use super::engine_bundle::verify_grant_signature_for_bundle;
 use super::engine_types::{EngineOutput, EngineSnapshot, VerifiedBundle, push_len};
 use super::{PolicyError, ReceiptDigestInput, compute_receipt_digest};

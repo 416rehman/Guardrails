@@ -11,21 +11,24 @@ use grdr_crypto::{SigningKeypair, load_or_create_keypair};
 use grdr_ipc_os::LocalEndpointAddress;
 use grdr_ipc_os::proto_io::ProtoIpcStream;
 use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, SystemConnector};
+use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, ENROLMENT_RECORD_FILE};
 use grdr_model::{
-    ActionClass, ApprovalGrade, Grant, GrantScope, SigningKeypairExt, verify_receipt,
+    ActionClass, ApprovalGrade, ApprovalState, Grant, GrantScope, InstallProfile, KillSwitchState,
+    LocalApproval, Mode, PolicyPack, PolicyRule, RuleMatch, SigningKeypairExt, verify_receipt,
 };
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_os_service::pipe_dacl::{
     NamedPipeAccessRight, PipeMandatoryLabel, PipeSecurityProfile, build_named_pipe_dacl,
 };
-use grdr_store_local::LocalStore;
 use grdr_store_local::daemon_codecs::{
     decode_history_entries_json, decode_receipt_list_json, encode_grant_json,
 };
+use grdr_store_local::{LocalStore, PersistedDaemonSnapshot, SNAPSHOT_SCHEMA_VERSION};
 use grdr_wire::frame::{IPC_WIRE_VERSION, WireFrame, WirePayload};
 use grdr_wire::messages::{
-    ChannelProfileKind, DecideRequestFrame, EndpointServiceKind, HelloFrame, LocalCommandKind,
-    LocalRequestFrame, SetRuleModeFrame, WireActionClass, WireControlPoint, WireVerdict,
+    AnswerApprovalFrame, ApprovalAnswer, ChannelProfileKind, DecideRequestFrame,
+    EndpointServiceKind, HelloFrame, LocalCommandKind, LocalRequestFrame, SetRuleModeFrame,
+    WireActionClass, WireControlPoint, WireVerdict,
 };
 use grdr_wire::peer_auth::{ClientIdentityPolicy, Evidence, OsPeerClaims, Profile, Refusal, open};
 use jiff::Timestamp;
@@ -64,6 +67,201 @@ fn daemon_self_test_non_destructive_and_cross_crate_dacl_contract() {
 fn daemon_serves_peer_authenticated_decide_local_grants_killswitch_and_audit() {
     let res = run_live_daemon_ipc_e2e();
     assert!(res.is_ok(), "{res:?}");
+}
+
+#[test]
+fn pending_approval_is_removed_after_a_live_deny() {
+    let result = run_live_approval_deny();
+    assert!(result.is_ok(), "{result:?}");
+}
+
+fn run_live_approval_deny() -> Result<(), Box<dyn Error>> {
+    let pid = std::process::id().saturating_add(557_000);
+    let root = test_root_dir(pid);
+    let data_dir = root.join("data");
+    let state_dir = root.join("state");
+    let target = "/work/approval-review.txt";
+    let store = LocalStore::open(data_dir.join("snapshot-store"))?;
+    store.save_snapshot(&PersistedDaemonSnapshot {
+        schema_version: SNAPSHOT_SCHEMA_VERSION,
+        device_id: "test-device-approval".into(),
+        hostname: "local-workstation".into(),
+        packs: vec![PolicyPack {
+            id: "local.approvals".into(),
+            name: "File review".into(),
+            description: String::new(),
+            version: "1".into(),
+            channel: "local".into(),
+            rules: vec![PolicyRule {
+                id: "local.review-on-read".into(),
+                title: "Review this file".into(),
+                description: String::new(),
+                mode: Mode::Ask,
+                min_grade: ApprovalGrade::G0,
+                enabled: true,
+                locked: false,
+                matcher: RuleMatch {
+                    action_classes: vec![ActionClass::FileRead],
+                    target_prefixes: vec![target.into()],
+                    target_contains: vec![],
+                    agents: vec![],
+                },
+                hits: 0,
+                would_ask_hits: 0,
+                would_block_hits: 0,
+                reason_template: "Read needs approval".into(),
+                cedar: None,
+            }],
+            key_id: None,
+            signature: None,
+        }],
+        grants: vec![],
+        approvals: vec![],
+        approval_streaks: Default::default(),
+        revoked_grant_ids: vec![],
+        trusted_keys: vec![],
+        operator_pins: vec![],
+        kill_switch: KillSwitchState::Inactive,
+        attempts: vec![],
+        receipts: vec![],
+        pending_attempts: vec![],
+        pending_receipts: vec![],
+        last_checkin_server_s: None,
+    })?;
+    let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, pid);
+    let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
+    let daemon = ChildGuard(
+        Command::new(&daemon_exe)
+            .args(["--profile", "user", "--data-dir"])
+            .arg(&data_dir)
+            .arg("--state-dir")
+            .arg(&state_dir)
+            .args([
+                "--decide-endpoint",
+                &decide_ep,
+                "--local-endpoint",
+                &local_ep,
+            ])
+            .args(["--sensor-ingest-endpoint", &ingest_ep])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
+    let local_addr = endpoint_to_addr(&local_ep);
+    let mut local_status = connect_and_open(&local_addr, EndpointServiceKind::Local)?;
+    let can_answer = daemon_reports_privileged_caller(&mut local_status, 1)?;
+    drop(local_status);
+    let mut decide = connect_and_open(&endpoint_to_addr(&decide_ep), EndpointServiceKind::Decide)?;
+    decide.send_frame(WireFrame::with_payload(
+        1,
+        1,
+        WirePayload::DecideRequest(DecideRequestFrame {
+            request_id: "read-for-approval".into(),
+            session_id: "approval-session".into(),
+            agent: "test-agent".into(),
+            target: target.into(),
+            control_point: WireControlPoint::Hook as i32,
+            action_class: WireActionClass::FileRead as i32,
+            ..DecideRequestFrame::default()
+        }),
+    ))?;
+    if !matches!(
+        decide.recv_frame()?.payload,
+        Some(WirePayload::DecideAck(_))
+    ) {
+        return Err("expected DecideAck".into());
+    }
+    let Some(WirePayload::DecideVerdict(verdict)) = decide.recv_frame()?.payload else {
+        return Err("expected DecideVerdict".into());
+    };
+    let Some(id) = verdict.approval_request_id else {
+        return Err("missing approval reference from StepUp".into());
+    };
+    if !matches!(WireVerdict::try_from(verdict.verdict), Ok(WireVerdict::Ask))
+        || verdict.required_grade.as_deref() != Some("G0")
+        || !verdict
+            .retry_token
+            .as_deref()
+            .is_some_and(grdr_wire::approval_frames::is_retry_token)
+        || verdict.binding_code.as_ref().map(String::len) != Some(6)
+    {
+        return Err("StepUp reply did not carry complete approval metadata".into());
+    }
+    decide.send_frame(WireFrame::with_payload(
+        1,
+        0,
+        WirePayload::LocalRequest(LocalRequestFrame {
+            kind: LocalCommandKind::AnswerApproval as i32,
+            payload: AnswerApprovalFrame::request_payload(id.clone(), ApprovalAnswer::Deny),
+            ..LocalRequestFrame::default()
+        }),
+    ))?;
+    if !matches!(
+        decide.recv_frame()?.payload,
+        Some(WirePayload::Error(error)) if error.code == "GRDR-DAEM-0004"
+    ) {
+        return Err("the Decide channel must reject approval commands".into());
+    }
+    drop(decide);
+    if !can_answer {
+        note_unprivileged_test_caller("live approval queue mutation and CLI");
+        drop(daemon);
+        std::fs::remove_dir_all(root)?;
+        return Ok(());
+    }
+    let local = |kind, payload| -> Result<_, Box<dyn Error>> {
+        let mut channel = connect_and_open(&local_addr, EndpointServiceKind::Local)?;
+        channel.send_frame(WireFrame::with_payload(
+            1,
+            1,
+            WirePayload::LocalRequest(LocalRequestFrame {
+                kind: kind as i32,
+                payload,
+                ..LocalRequestFrame::default()
+            }),
+        ))?;
+        match channel.recv_frame()?.payload {
+            Some(WirePayload::LocalResponse(response)) if response.ok => Ok(response.payload),
+            response => Err(format!("local approval command failed: {response:?}").into()),
+        }
+    };
+    let waiting = || -> Result<Vec<LocalApproval>, Box<dyn Error>> {
+        let data = local(LocalCommandKind::ListApprovals, vec![])?;
+        if let Some(grdr) = daemon_exe
+            .parent()
+            .map(|bin| bin.join(format!("grdr{}", std::env::consts::EXE_SUFFIX)))
+            .filter(|bin| bin.is_file())
+        {
+            let output = Command::new(grdr)
+                .args(["approvals", "list", "--json"])
+                .env("GRDR_LOCAL_ENDPOINT", &local_ep)
+                .env("GRDR_TEST_CALLER", "person")
+                .output()?;
+            let envelope: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+            let expected: serde_json::Value = serde_json::from_slice(&data)?;
+            if !output.status.success()
+                || envelope.get("type").and_then(serde_json::Value::as_str)
+                    != Some("approvals.list")
+                || envelope.get("data") != Some(&expected)
+            {
+                return Err(format!("CLI list differs from daemon queue: {envelope}").into());
+            }
+        }
+        Ok(serde_json::from_slice(&data)?)
+    };
+    let before = waiting()?;
+    if before.len() != 1 || before.first().is_none_or(|entry| entry.request.id != id) {
+        return Err("waiting list must contain the daemon's StepUp request".into());
+    }
+    let answer = AnswerApprovalFrame::request_payload(id, ApprovalAnswer::Deny);
+    let denied: LocalApproval =
+        serde_json::from_slice(&local(LocalCommandKind::AnswerApproval, answer)?)?;
+    if !matches!(denied.request.state, ApprovalState::Denied { .. }) || !waiting()?.is_empty() {
+        return Err("denial did not clear the waiting list".into());
+    }
+    drop(daemon);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
 }
 
 #[test]
@@ -806,211 +1004,252 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-#[test]
-fn daemon_persists_revoked_grant_ids_across_daemon_restart() {
-    let res = run_daemon_restart_grant_replay_check();
-    assert!(res.is_ok(), "{res:?}");
+const FLEET_SERVER: &str = "https://fleet.guardrails.test";
+const FLEET_STATUS_POLLS: u64 = 30;
+const FLEET_STATUS_POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+fn enrolled_record_json() -> Result<String, serde_json::Error> {
+    record_json(&DeviceLifecycleState::Enrolled {
+        server_url: FLEET_SERVER.to_owned(),
+        profile: InstallProfile::User,
+        capture_level: CaptureLevel::Metadata,
+        local_org_alias: "org_local_standalone".to_owned(),
+        server_org_id: "org_test".to_owned(),
+        readers: Vec::new(),
+        locked_rules: Vec::new(),
+        backfill_audit: false,
+        enrolled_user: None,
+        history_preserved_entries: 0,
+        joined_at: Timestamp::UNIX_EPOCH,
+        project_root_fingerprint: None,
+        deployment_root_fingerprint: None,
+        fleet_trust: Box::default(),
+    })
 }
 
-#[test]
-fn reload_reports_the_fleet_check_in_only_for_an_enrolled_device() {
-    let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
-    let Some(uplink_exe) = daemon_exe
-        .parent()
-        .map(|p| p.join(format!("grdr-uplink{}", std::env::consts::EXE_SUFFIX)))
-        .filter(|p| p.is_file())
-    else {
-        return;
-    };
-    for (enrolled, base_offset) in [(false, 800_000u32), (true, 810_000u32)] {
+fn standalone_record_json() -> Result<String, serde_json::Error> {
+    record_json(&DeviceLifecycleState::Standalone {
+        profile: InstallProfile::User,
+        capture_level: CaptureLevel::Metadata,
+        local_org_id: "org_local_standalone".to_owned(),
+        history_preserved_entries: 0,
+        updated_at: Timestamp::UNIX_EPOCH,
+    })
+}
+
+fn record_json(record: &DeviceLifecycleState) -> Result<String, serde_json::Error> {
+    serde_json::to_string_pretty(record)
+}
+
+struct FleetStatus {
+    uplink: String,
+    uplink_alive: bool,
+    privileged: bool,
+}
+
+struct EnrolmentFixture {
+    root: PathBuf,
+    uplink_exe: PathBuf,
+    decide_ep: String,
+    local_ep: String,
+    ingest_ep: String,
+}
+
+impl EnrolmentFixture {
+    fn new(base_offset: u32) -> Result<Self, Box<dyn Error>> {
+        let uplink_src = built_uplink_exe()?;
         let base_id = std::process::id().saturating_add(base_offset);
         let root = test_root_dir(base_id);
         let _ = std::fs::remove_dir_all(&root);
-        let staged_uplink =
-            stage_trusted_test_bin(&root.join("bin"), &uplink_exe).expect("stage grdr-uplink");
+        let uplink_exe = stage_trusted_test_bin(&root.join("bin"), &uplink_src)?;
+        std::fs::create_dir_all(root.join("state"))?;
         let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, base_id);
-        let mut cmd = Command::new(&daemon_exe);
-        cmd.args(["--profile", "user", "--data-dir"])
-            .arg(root.join("data"))
+        Ok(Self {
+            root,
+            uplink_exe,
+            decide_ep,
+            local_ep,
+            ingest_ep,
+        })
+    }
+
+    fn write_record(&self, json: &str) -> Result<(), Box<dyn Error>> {
+        std::fs::write(self.root.join("state").join(ENROLMENT_RECORD_FILE), json)?;
+        Ok(())
+    }
+
+    fn spawn_daemon(&self) -> Result<ChildGuard, Box<dyn Error>> {
+        let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
+        let child = Command::new(daemon_exe)
+            .args(["--profile", "user", "--data-dir"])
+            .arg(self.root.join("data"))
             .args(["--state-dir"])
-            .arg(root.join("state"))
-            .args(["--decide-endpoint", &decide_ep])
-            .args(["--local-endpoint", &local_ep])
-            .args(["--sensor-ingest-endpoint", &ingest_ep])
+            .arg(self.root.join("state"))
+            .args(["--decide-endpoint", &self.decide_ep])
+            .args(["--local-endpoint", &self.local_ep])
+            .args(["--sensor-ingest-endpoint", &self.ingest_ep])
             .args(["--uplink-bin"])
-            .arg(&staged_uplink)
+            .arg(&self.uplink_exe)
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if enrolled {
-            cmd.args(["--server", "https://fleet.example.test"]);
-        }
-        let _daemon = ChildGuard(cmd.spawn().expect("spawn daemon"));
-        let mut chan = connect_and_open(&endpoint_to_addr(&local_ep), EndpointServiceKind::Local)
-            .expect("connect local");
-        if !daemon_reports_privileged_caller(&mut chan, 1).expect("status probe") {
-            let _ = std::fs::remove_dir_all(&root);
-            continue;
-        }
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(ChildGuard(child))
+    }
+
+    fn status(&self, seq: u64) -> Result<FleetStatus, Box<dyn Error>> {
+        let mut chan = connect_and_open(
+            &endpoint_to_addr(&self.local_ep),
+            EndpointServiceKind::Local,
+        )?;
         chan.send_frame(WireFrame::with_payload(
             1,
-            2,
+            seq,
             WirePayload::LocalRequest(LocalRequestFrame {
-                request_id: "reload-fleet".to_string(),
-                kind: LocalCommandKind::Reload as i32,
+                request_id: format!("fleet-status-{seq}"),
+                kind: LocalCommandKind::Status as i32,
                 argument: String::new(),
                 payload: Vec::new(),
                 limit: 0,
             }),
-        ))
-        .expect("send reload");
-        let Some(WirePayload::LocalResponse(resp)) =
-            chan.recv_frame().expect("reload reply").payload
-        else {
-            panic!("expected LocalResponse for Reload");
+        ))?;
+        let Some(WirePayload::LocalResponse(resp)) = chan.recv_frame()?.payload else {
+            return Err("expected LocalResponse for Status".into());
         };
-        if enrolled {
-            assert!(!resp.ok, "{resp:?}");
-            assert_eq!(resp.error_code, "GRDR-DAEM-0002", "{resp:?}");
-        } else {
-            assert!(resp.ok, "{resp:?}");
-            assert_eq!(resp.message, "floor-reloaded");
+        let doc: serde_json::Value = serde_json::from_slice(&resp.payload)?;
+        let uplink = doc
+            .get("uplink")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("status reply lacks uplink")?
+            .to_owned();
+        Ok(FleetStatus {
+            uplink,
+            uplink_alive: resp.health.ok_or("status reply lacks health")?.uplink_alive,
+            privileged: status_reports_privileged_caller(&resp.payload)?,
+        })
+    }
+
+    fn wait_for_status(
+        &self,
+        accept: impl Fn(&FleetStatus) -> bool,
+    ) -> Result<FleetStatus, Box<dyn Error>> {
+        for attempt in 0..FLEET_STATUS_POLLS {
+            let status = self.status(attempt.saturating_add(1))?;
+            if accept(&status) {
+                return Ok(status);
+            }
+            std::thread::sleep(FLEET_STATUS_POLL_INTERVAL);
         }
-        let _ = std::fs::remove_dir_all(&root);
+        Err("status never reached the expected fleet state".into())
     }
 }
 
-fn run_daemon_restart_grant_replay_check() -> Result<(), Box<dyn Error>> {
+/// `cargo test -p grdr-daemon` does not build the sibling `grdr-uplink`, so build it next to the
+/// daemon when it is missing. A build that fails fails the test.
+fn built_uplink_exe() -> Result<PathBuf, Box<dyn Error>> {
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
-    let base_id = std::process::id().saturating_add(400_000);
-    let root = test_root_dir(base_id);
-    let _ = std::fs::remove_dir_all(&root);
-    let data_dir = root.join("data");
-    let state_dir = root.join("state");
-    let (d1, l1, s1) = test_endpoints(&root, base_id);
-    let (d2, l2, s2) = test_endpoints(&root, base_id.saturating_add(500));
+    let bin_dir = daemon_exe
+        .parent()
+        .ok_or("daemon binary has no directory")?;
+    let uplink = bin_dir.join(format!("grdr-uplink{}", std::env::consts::EXE_SUFFIX));
+    if uplink.is_file() {
+        return Ok(uplink);
+    }
+    let mut build = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    build.args(["build", "--locked", "-p", "grdr-uplink"]);
+    if bin_dir.file_name().is_some_and(|name| name == "release") {
+        build.arg("--release");
+    }
+    let status = build.status()?;
+    if !status.success() || !uplink.is_file() {
+        return Err(format!("building grdr-uplink failed ({status})").into());
+    }
+    Ok(uplink)
+}
 
-    let daemon1 = ChildGuard(
-        Command::new(&daemon_exe)
-            .args(["--profile", "user", "--data-dir"])
-            .arg(&data_dir)
-            .args(["--state-dir"])
-            .arg(&state_dir)
-            .args(["--decide-endpoint", &d1])
-            .args(["--local-endpoint", &l1])
-            .args(["--sensor-ingest-endpoint", &s1])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?,
+impl Drop for EnrolmentFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+#[test]
+fn daemon_without_an_enrolment_record_stays_unenrolled_and_local_only() {
+    let fixture = EnrolmentFixture::new(820_000).expect("fixture");
+    let _daemon = fixture.spawn_daemon().expect("spawn daemon");
+    let status = fixture.wait_for_status(|_| true).expect("fleet status");
+    assert_eq!(status.uplink, "not_enrolled");
+    assert!(
+        !status.uplink_alive,
+        "an unenrolled device must not start the uplink"
     );
+}
 
-    let mut ch1 = connect_and_open(&endpoint_to_addr(&l1), EndpointServiceKind::Local)?;
-    let keypair = load_or_create_keypair(&data_dir.join("daemon-signing.key"))?;
-    let pub_hex = grdr_crypto::sha256_hex(keypair.public_key_b64().as_bytes());
-    let short_hex = pub_hex.get(..24).unwrap_or(&pub_hex);
-    let dev_id = format!("dev-{short_hex}");
-    let now_ts = SystemClock::new().now_wall()?;
-    let mut grant = Grant {
-        grant_id: "gr-restart-e2e-1".to_string(),
-        rule_id: "essentials.credential-read".to_string(),
-        session_id: "sess-restart-e2e".to_string(),
-        device_id: dev_id,
-        action_class: ActionClass::FileRead,
-        target_pattern: "/home/user/.ssh/id_rsa".to_string(),
-        scope: GrantScope::Session,
-        grade: ApprovalGrade::G1,
-        granted_at: now_ts,
-        expires_at: None,
-        remaining_uses: Some(2),
-        note: "restart anti-replay test".to_string(),
-        key_id: None,
-        signature: None,
-    };
-    keypair.sign_grant(&mut grant)?;
-    let caller_privileged_per_daemon = daemon_reports_privileged_caller(&mut ch1, 1)?;
-    ch1.send_frame(WireFrame::with_payload(
-        1,
-        2,
-        WirePayload::LocalRequest(LocalRequestFrame {
-            request_id: "restart-issue-1".to_string(),
-            kind: LocalCommandKind::IssueGrant as i32,
-            argument: String::new(),
-            payload: encode_grant_json(&grant)?,
-            limit: 0,
-        }),
-    ))?;
-    let issued = ch1.recv_frame()?;
-    if !caller_privileged_per_daemon {
-        note_unprivileged_test_caller("restart grant replay");
-        if !matches!(
-            issued.payload,
-            Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004"
-        ) {
-            return Err(format!(
-                "expected GRDR-DAEM-0004 for agent ancestry on IssueGrant: {issued:?}"
-            )
-            .into());
-        }
-        drop(ch1);
-        drop(daemon1);
-        let _ = std::fs::remove_dir_all(&root);
-        return Ok(());
-    }
-    if !matches!(issued.payload, Some(WirePayload::LocalResponse(ref r)) if r.ok) {
-        return Err(format!("initial IssueGrant failed: {issued:?}").into());
-    }
-    ch1.send_frame(WireFrame::with_payload(
-        1,
-        3,
-        WirePayload::LocalRequest(LocalRequestFrame {
-            request_id: "restart-revoke-1".to_string(),
-            kind: LocalCommandKind::RevokeGrant as i32,
-            argument: "gr-restart-e2e-1".to_string(),
-            payload: Vec::new(),
-            limit: 0,
-        }),
-    ))?;
-    let revoked = ch1.recv_frame()?;
-    if !matches!(revoked.payload, Some(WirePayload::LocalResponse(ref r)) if r.ok) {
-        return Err(format!("RevokeGrant failed: {revoked:?}").into());
-    }
-    drop(ch1);
-    drop(daemon1);
+#[test]
+fn daemon_with_an_enrolment_record_starts_the_uplink_from_it() {
+    let fixture = EnrolmentFixture::new(830_000).expect("fixture");
+    fixture
+        .write_record(&enrolled_record_json().expect("record json"))
+        .expect("write record");
+    let _daemon = fixture.spawn_daemon().expect("spawn daemon");
+    let status = fixture
+        .wait_for_status(|s| s.uplink_alive)
+        .expect("the uplink must run for an enrolled device");
+    assert_ne!(status.uplink, "not_enrolled", "{}", status.uplink);
+}
 
-    let daemon2 = ChildGuard(
-        Command::new(&daemon_exe)
-            .args(["--profile", "user", "--data-dir"])
-            .arg(&data_dir)
-            .args(["--state-dir"])
-            .arg(&state_dir)
-            .args(["--decide-endpoint", &d2])
-            .args(["--local-endpoint", &l2])
-            .args(["--sensor-ingest-endpoint", &s2])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?,
-    );
-    let mut ch2 = connect_and_open(&endpoint_to_addr(&l2), EndpointServiceKind::Local)?;
-    ch2.send_frame(WireFrame::with_payload(
-        1,
-        1,
-        WirePayload::LocalRequest(LocalRequestFrame {
-            request_id: "restart-replay-1".to_string(),
-            kind: LocalCommandKind::IssueGrant as i32,
-            argument: String::new(),
-            payload: encode_grant_json(&grant)?,
-            limit: 0,
-        }),
-    ))?;
-    let replayed = ch2.recv_frame()?;
-    if !matches!(replayed.payload, Some(WirePayload::LocalResponse(ref r)) if !r.ok) {
-        return Err(
-            format!("revoked grant replay across daemon restart must fail: {replayed:?}").into(),
+#[test]
+fn daemon_refuses_a_tampered_enrolment_record_and_starts_no_uplink() {
+    let fixture = EnrolmentFixture::new(840_000).expect("fixture");
+    fixture
+        .write_record(
+            &enrolled_record_json()
+                .expect("record json")
+                .replace("https://", "http://"),
+        )
+        .expect("write record");
+    let _daemon = fixture.spawn_daemon().expect("spawn daemon");
+    let status = fixture.wait_for_status(|_| true).expect("fleet status");
+    assert!(status.uplink.starts_with("degraded"), "{}", status.uplink);
+    if status.privileged {
+        assert!(
+            status.uplink.contains("record refused"),
+            "{}",
+            status.uplink
         );
     }
-    drop(ch2);
-    drop(daemon2);
-    let _ = std::fs::remove_dir_all(&root);
-    Ok(())
+    assert!(
+        !status.uplink_alive,
+        "a refused record must not start the uplink"
+    );
+}
+
+#[test]
+fn daemon_follows_a_changed_enrolment_record_without_restarting() {
+    let fixture = EnrolmentFixture::new(850_000).expect("fixture");
+    let _daemon = fixture.spawn_daemon().expect("spawn daemon");
+    assert_eq!(
+        fixture
+            .wait_for_status(|_| true)
+            .expect("fleet status")
+            .uplink,
+        "not_enrolled"
+    );
+
+    fixture
+        .write_record(&enrolled_record_json().expect("record json"))
+        .expect("write record");
+    let joined = fixture
+        .wait_for_status(|s| s.uplink != "not_enrolled" && s.uplink_alive)
+        .expect("joining must start the uplink");
+    assert!(joined.uplink_alive);
+
+    fixture
+        .write_record(&standalone_record_json().expect("record json"))
+        .expect("write record");
+    let left = fixture
+        .wait_for_status(|s| s.uplink == "not_enrolled")
+        .expect("fleet status");
+    assert!(!left.uplink_alive, "leaving the fleet must stop the uplink");
 }
 
 fn run_daemon_self_test_and_dacl_checks() -> Result<(), Box<dyn Error>> {
@@ -1083,6 +1322,12 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
     let test_bin_dir = root.join("bin");
 
     let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, std::process::id());
+    let grant_signer = grdr_crypto::SigningKeypair::generate()?;
+    let grant_pin = format!(
+        "grant:{}={}",
+        grant_signer.key_id(),
+        grant_signer.public_key_b64()
+    );
     let mut cmd = Command::new(&daemon_exe);
     cmd.args(["--profile", "user", "--data-dir"])
         .arg(&data_dir)
@@ -1091,6 +1336,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         .args(["--decide-endpoint", &decide_ep])
         .args(["--local-endpoint", &local_ep])
         .args(["--sensor-ingest-endpoint", &ingest_ep])
+        .args(["--pinned-key", &grant_pin])
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     if let Some(ref eng) = engine_exe {
@@ -1272,7 +1518,6 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             return Err("daemon receipt failed canonical signature verification".into());
         }
 
-        // IssueGrant must reject unsigned and wildcard grants, accept signed device-scoped grant, and block replay.
         let keypair = load_or_create_keypair(&data_dir.join("daemon-signing.key"))?;
         let derived_device_id = first_rcp.device_id.clone();
         let now_ts = SystemClock::new().now_wall()?;
@@ -1284,7 +1529,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             action_class: ActionClass::FileRead,
             target_pattern: "/home/user/.ssh/id_rsa".to_string(),
             scope: GrantScope::Once,
-            grade: ApprovalGrade::G1,
+            grade: ApprovalGrade::G0,
             granted_at: now_ts,
             expires_at: now_ts
                 .checked_add(jiff::SignedDuration::from_secs(300))
@@ -1338,7 +1583,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             action_class: ActionClass::FileRead,
             target_pattern: "/home/user/.ssh/id_rsa".to_string(),
             scope: GrantScope::Session,
-            grade: ApprovalGrade::G1,
+            grade: ApprovalGrade::G0,
             granted_at: now_ts,
             expires_at: None,
             remaining_uses: Some(2),
@@ -1359,9 +1604,9 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             }),
         ))?;
         let g1 = local_chan.recv_frame()?;
-        if !matches!(g1.payload, Some(WirePayload::LocalResponse(ref r)) if r.ok && r.message == "grant-issued:gr-local-1")
+        if !matches!(g1.payload, Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004")
         {
-            return Err(format!("IssueGrant failed: {g1:?}").into());
+            return Err(format!("device signature accepted without approval: {g1:?}").into());
         }
         local_chan.send_frame(WireFrame::with_payload(
             1,
@@ -1375,26 +1620,9 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             }),
         ))?;
         let g2 = local_chan.recv_frame()?;
-        if !matches!(g2.payload, Some(WirePayload::LocalResponse(ref r)) if r.ok && r.message == "grant-revoked:gr-local-1")
+        if !matches!(g2.payload, Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004")
         {
-            return Err(format!("RevokeGrant failed: {g2:?}").into());
-        }
-
-        // Replaying a revoked grant ID must fail closed.
-        local_chan.send_frame(WireFrame::with_payload(
-            1,
-            8,
-            WirePayload::LocalRequest(LocalRequestFrame {
-                request_id: "local-grant-replay".to_string(),
-                kind: LocalCommandKind::IssueGrant as i32,
-                argument: String::new(),
-                payload: encode_grant_json(&grant)?,
-                limit: 0,
-            }),
-        ))?;
-        let greplay = local_chan.recv_frame()?;
-        if !matches!(greplay.payload, Some(WirePayload::LocalResponse(ref r)) if !r.ok) {
-            return Err(format!("replayed revoked grant must fail: {greplay:?}").into());
+            return Err(format!("revocation accepted without approval: {g2:?}").into());
         }
 
         // QueryHistory returns real JSON rows with domain-hashed session IDs (no raw cleartext).
@@ -1461,7 +1689,6 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             return Err(format!("unsigned IssueGrant must fail closed: {unsigned_reply:?}").into());
         }
 
-        // Reload command refreshes engine bundle + persisted engine.snapshot cleanly.
         local_chan.send_frame(WireFrame::with_payload(
             1,
             11,
@@ -1476,9 +1703,9 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         let reload_reply = local_chan.recv_frame()?;
         if !matches!(
             reload_reply.payload,
-            Some(WirePayload::LocalResponse(ref r)) if r.ok
+            Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004"
         ) {
-            return Err(format!("Reload command failed: {reload_reply:?}").into());
+            return Err(format!("Reload accepted without approval: {reload_reply:?}").into());
         }
 
         // Live rule mode narrowing, Status rules/grants projection, ConfigChange Once grant widening,
@@ -1604,7 +1831,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             key_id: None,
             signature: None,
         };
-        keypair.sign_grant(&mut cfg_grant)?;
+        grant_signer.sign_grant(&mut cfg_grant)?;
         local_chan.send_frame(WireFrame::with_payload(
             1,
             16,
@@ -1698,9 +1925,9 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         let jt_g1 = local_chan.recv_frame()?;
         if !matches!(
             jt_g1.payload,
-            Some(WirePayload::LocalResponse(ref r)) if r.ok && r.message == "join-team-confirmed"
+            Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004"
         ) {
-            return Err(format!("G1 join-team confirmation failed: {jt_g1:?}").into());
+            return Err(format!("unsigned G1 join-team confirmation accepted: {jt_g1:?}").into());
         }
     }
     drop(local_chan);
@@ -1810,7 +2037,6 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         return Err(format!("unexpected overload verdict: {ov_verdict:?}").into());
     }
 
-    // Activate kill switch on local endpoint and ensure benign `git status` is blocked even under overload.
     if !under_agent {
         let mut ov_local_chan =
             connect_and_open(&endpoint_to_addr(&ov_local), EndpointServiceKind::Local)?;
@@ -1825,7 +2051,11 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
                 limit: 0,
             }),
         ))?;
-        let _ks_resp = ov_local_chan.recv_frame()?;
+        let freeze_response = ov_local_chan.recv_frame()?;
+        if !matches!(freeze_response.payload, Some(WirePayload::LocalResponse(ref r)) if !r.ok && r.error_code == "GRDR-DAEM-0004")
+        {
+            return Err(format!("unapproved freeze accepted: {freeze_response:?}").into());
+        }
 
         ov_chan.send_frame(WireFrame::with_payload(
             1,
@@ -1852,12 +2082,8 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         let Some(WirePayload::DecideVerdict(ks_verdict)) = ks_reply.payload else {
             return Err("expected kill-switch DecideVerdict".into());
         };
-        if ks_verdict.verdict != WireVerdict::Block as i32
-            || ks_verdict.rule_id != "system.kill-switch"
-        {
-            return Err(
-                format!("kill switch failed to block under overload: {ks_verdict:?}").into(),
-            );
+        if ks_verdict.rule_id == "system.kill-switch" {
+            return Err(format!("unapproved freeze changed state: {ks_verdict:?}").into());
         }
         drop(ov_local_chan);
     }
@@ -1964,15 +2190,29 @@ fn open_service_channel(
 fn test_root_dir(pid: u32) -> PathBuf {
     #[cfg(unix)]
     {
-        if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR")
-            && !xdg.is_empty()
-        {
-            return PathBuf::from(xdg).join(format!("grdr-it-{pid}"));
-        }
-        if let Some(home) = std::env::var_os("HOME")
-            && !home.is_empty()
-        {
-            return PathBuf::from(home).join(format!(".grdr-it-{pid}"));
+        let platform = if cfg!(target_os = "macos") {
+            grdr_wire::endpoint::PlatformKind::MacOs
+        } else {
+            grdr_wire::endpoint::PlatformKind::Linux
+        };
+        for key in ["XDG_RUNTIME_DIR", "HOME"] {
+            if let Some(raw) = std::env::var_os(key)
+                && !raw.is_empty()
+            {
+                let candidate = PathBuf::from(raw);
+                if candidate.is_absolute()
+                    && let Ok(canon) = std::fs::canonicalize(&candidate)
+                    && grdr_peer_os::fs_open::check_no_ancestor_symlinks(&canon).is_ok()
+                {
+                    let dir = canon.join(format!(".grdr-it-{pid}"));
+                    let sample_sock = dir.join(format!("s-{pid}.sock"));
+                    if grdr_wire::endpoint::validate_unix_endpoint_path(&sample_sock, platform)
+                        .is_ok()
+                    {
+                        return dir;
+                    }
+                }
+            }
         }
     }
     #[cfg(windows)]

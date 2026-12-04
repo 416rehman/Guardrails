@@ -208,10 +208,15 @@ mod tests {
         "#;
         assert!(validate_policy_source(CedarPlane::Operator, operator_policy).is_ok());
 
-        assert!(matches!(
-            validate_policy_source(CedarPlane::Operator, console_policy),
-            Err(CedarSchemaError::PolicyValidation { .. })
-        ));
+        for (plane, source) in [
+            (CedarPlane::Operator, console_policy),
+            (CedarPlane::Console, operator_policy),
+        ] {
+            assert!(matches!(
+                validate_policy_source(plane, source),
+                Err(CedarSchemaError::PolicyValidation { .. })
+            ));
+        }
     }
 
     #[test]

@@ -1,31 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-import type { Page, Request } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import {
   assertNoHorizontalOverflow,
   attachDiagnostics,
   captureVerifiedScreenshot,
   expect,
   test,
+  trackRpcSettling,
 } from "./helpers";
-
-function trackRpcSettling(page: Page): () => Promise<void> {
-  const pending = new Set<Request>();
-  const isTracked = (req: Request) =>
-    req.url().includes("/grdr.api.") && !req.url().includes("OverviewService/LiveEvents");
-
-  page.on("request", (req) => {
-    if (isTracked(req)) {
-      pending.add(req);
-    }
-  });
-  page.on("requestfinished", (req) => pending.delete(req));
-  page.on("requestfailed", (req) => pending.delete(req));
-
-  return async () => {
-    await expect.poll(() => pending.size, { timeout: 10_000 }).toBe(0);
-  };
-}
 
 async function navigateConsoleSection(
   page: Page,
@@ -158,18 +141,25 @@ test.describe("Web Console Surfaces, WhyCard, and Operator Plane", () => {
     const isMobile = testInfo.project.name === "mobile";
 
     await page.goto(`${opBaseUrl}/`);
-    await expect(page.getByText("Deployment boundary")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+    await expect(page.getByText(/Deployment administration realm only/)).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Deployment readiness checklist" })).toBeVisible();
     await waitRpcsSettled();
     await assertNoHorizontalOverflow(page, "Operator overview");
 
-    await navigateOperatorSection(page, isMobile, "Upgrades");
+    await navigateOperatorSection(page, isMobile, "Settings");
     await expect(page.getByRole("heading", { name: "Runtime configuration revisions" })).toBeVisible();
+    await waitRpcsSettled();
+    await assertNoHorizontalOverflow(page, "Operator settings");
+    await page.getByRole("button", { name: "Stage revision" }).click();
+    await expect(page.getByText(/Staged configuration revision v/)).toBeVisible();
+    await waitRpcsSettled();
+
+    await navigateOperatorSection(page, isMobile, "Upgrades");
+    await expect(page.getByRole("heading", { name: "Upgrade compatibility preflight" })).toBeVisible();
     await waitRpcsSettled();
     await assertNoHorizontalOverflow(page, "Operator upgrades");
     await captureVerifiedScreenshot(page, testInfo.project.name, "10-operator-upgrades");
-    await page.getByRole("button", { name: "Stage revision" }).click();
-    await expect(page.getByText(/Staged config revision/)).toBeVisible();
-    await waitRpcsSettled();
     await page.getByRole("button", { name: "Run preflight" }).click();
     await expect(page.getByText(/Preflight for v/)).toBeVisible();
     await waitRpcsSettled();

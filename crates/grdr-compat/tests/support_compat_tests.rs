@@ -40,6 +40,37 @@ fn support_toml_drives_compat_matrix_and_negotiation() {
     assert_eq!(support.release_policy.lts_interval_minors, 12);
     assert_eq!(support.compatibility_matrix.wire_major, 1);
     assert_eq!(support.compatibility_matrix.schema_rev, 1);
+    assert_eq!(
+        support.device_keys.windows_tpm,
+        grdr_compat::DeviceKeySupportStatus::PreconditionGated
+    );
+    assert_eq!(
+        support.device_keys.macos_secure_enclave,
+        grdr_compat::DeviceKeySupportStatus::PreconditionGated
+    );
+    assert_eq!(
+        support.device_keys.linux_tpm,
+        grdr_compat::DeviceKeySupportStatus::PreconditionGated
+    );
+    assert_eq!(
+        support.device_keys.container_ephemeral,
+        grdr_compat::DeviceKeySupportStatus::Supported
+    );
+    assert_eq!(
+        support.device_keys.ci_oidc,
+        grdr_compat::DeviceKeySupportStatus::Supported
+    );
+
+    let invalid_dev_key = EMBEDDED_SUPPORT_TOML.replace(
+        "windows_tpm = \"precondition-gated\"",
+        "windows_tpm = \"experimental\"",
+    );
+    assert_eq!(
+        parse_support_toml(&invalid_dev_key)
+            .expect_err("invalid [device_keys] status must be rejected")
+            .code(),
+        CODE_COMPAT_INVALID_CONTRACT
+    );
 
     let matrix = CompatMatrix::default_v1();
     assert_eq!(matrix.protocol_version, SemVer::new(1, 0, 0));

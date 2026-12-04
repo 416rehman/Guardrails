@@ -142,8 +142,7 @@ impl Default for ActionAttempt {
 #[must_use]
 pub fn receipt_target_fingerprint(target: &str) -> String {
     let hex = sha256_hex(format!("grdr.target.v1\0{target}").as_bytes());
-    let short = hex.get(..16).unwrap_or(&hex);
-    format!("sha256:{short}")
+    format!("sha256:{hex}")
 }
 
 fn default_turn_index() -> u32 {

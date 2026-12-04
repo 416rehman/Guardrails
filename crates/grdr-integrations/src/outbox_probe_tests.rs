@@ -13,6 +13,7 @@ use crate::outbox::{
 const ROOMY: OutboxLimits = OutboxLimits {
     max_items: 64,
     max_cursors: 64,
+    dedup_ttl_ms: 60_000,
 };
 
 fn queue(limits: OutboxLimits) -> OutboxQueue {
@@ -124,6 +125,7 @@ fn finished_items_are_pruned_so_the_queue_never_fills_with_history() {
     let mut q = queue(OutboxLimits {
         max_items: 2,
         max_cursors: 16,
+        dedup_ttl_ms: 60_000,
     });
     for n in 0..6 {
         let id = format!("item-{n}");
@@ -137,9 +139,11 @@ fn finished_items_are_pruned_so_the_queue_never_fills_with_history() {
             now,
         )
         .expect("deliver");
-        q.prune_finished();
     }
     assert!(q.item("item-0").is_none());
+    q.enqueue(envelope("item-0", now)).expect("deduplicated");
+    assert!(q.item("item-0").is_none());
+    assert!(q.terminal_state("item-0").is_some());
 
     q.enqueue(envelope("x", now)).expect("x");
     q.enqueue(envelope("y", now)).expect("y");
@@ -165,4 +169,60 @@ fn only_queued_items_can_be_admitted() {
     .expect("deliver");
     assert!(q.admit("a", now).is_err());
     assert!(q.admit("missing", now).is_err());
+}
+
+#[test]
+fn acknowledgement_follows_stream_sequence_and_admission_follows_record_revision() {
+    let now = Timestamp::UNIX_EPOCH;
+    let mut q = queue(ROOMY);
+    q.enqueue(envelope("A", now)).unwrap();
+    q.enqueue(ExportEnvelope {
+        revision: 5,
+        ..envelope("B", now)
+    })
+    .unwrap();
+    q.enqueue(ExportEnvelope {
+        record_id: "A".into(),
+        revision: 2,
+        ..envelope("A2", now)
+    })
+    .unwrap();
+    q.record_delivered("B", now).unwrap();
+    assert!(q.cursor(ExportStream::Health).is_none());
+    assert_eq!(q.admit("A2", now).unwrap(), Admission::Defer);
+    q.record_delivered("A", now).unwrap();
+    assert_eq!(
+        q.cursor(ExportStream::Health).unwrap().last_acked_sequence,
+        2
+    );
+    assert_eq!(q.admit("A2", now).unwrap(), Admission::Dispatch);
+    q.record_delivered("A2", now).unwrap();
+    assert_eq!(
+        q.record_cursor(ExportStream::Health, "A")
+            .unwrap()
+            .last_acked_revision,
+        2
+    );
+    q.enqueue(ExportEnvelope {
+        record_id: "A".into(),
+        ..envelope("late-A1", now)
+    })
+    .unwrap();
+    assert!(q.item("late-A1").is_none());
+}
+
+#[test]
+fn dedup_receipt_expires_independently_of_active_items() {
+    let now = Timestamp::UNIX_EPOCH;
+    let mut q = queue(OutboxLimits {
+        max_cursors: 0,
+        ..ROOMY
+    });
+    q.enqueue(envelope("item", now)).unwrap();
+    q.record_dead_letter("item", "rejected".into(), now)
+        .unwrap();
+    q.enqueue(envelope("item", now)).unwrap();
+    assert!(q.item("item").is_none());
+    q.enqueue(envelope("item", later(now, 61))).unwrap();
+    assert!(q.item("item").is_some());
 }

@@ -14,6 +14,7 @@
 use grdr_fastpath::FastActionClass;
 use grdr_model::{ActionClass, ControlPoint};
 
+pub use crate::approval_frames::{AnswerApprovalFrame, ApprovalAnswer, GetApprovalFrame};
 pub use crate::uplink_frames::{UplinkCommandFrame, UplinkEventFrame};
 pub use crate::worker_frames::{
     BundleLoadFrame, EngineAuthoredRecord, EngineForwardFrame, EngineResultFrame,
@@ -119,6 +120,12 @@ pub enum LocalCommandKind {
     QueryHistory = 9,
     QuerySpool = 10,
     SetRuleMode = 11,
+    PrepareApproval = 12,
+    // Tag 13 is reserved for the retired receipt target lookup.
+    ListApprovals = 14,
+    GetApproval = 15,
+    AnswerApproval = 16,
+    PrepareQueuedApproval = 17,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -250,6 +257,14 @@ pub struct DecideVerdictFrame {
     pub audit_fsynced: bool,
     #[prost(string, repeated, tag = "9")]
     pub labels: Vec<String>,
+    #[prost(string, optional, tag = "10")]
+    pub retry_token: Option<String>,
+    #[prost(string, optional, tag = "11")]
+    pub approval_request_id: Option<String>,
+    #[prost(string, optional, tag = "12")]
+    pub required_grade: Option<String>,
+    #[prost(string, optional, tag = "13")]
+    pub binding_code: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -486,5 +501,27 @@ impl WireActionClass {
     #[must_use]
     pub fn from_wire_i32(raw: i32) -> Option<Self> {
         Self::try_from(raw).ok().filter(|v| *v != Self::Unspecified)
+    }
+}
+
+#[must_use]
+pub fn decision_target<'a>(
+    class: grdr_model::ActionClass,
+    target: &'a str,
+    command_line: &'a str,
+    summary: &'a str,
+) -> &'a str {
+    if matches!(
+        class,
+        grdr_model::ActionClass::Exec | grdr_model::ActionClass::Elevate
+    ) && !command_line.trim().is_empty()
+    {
+        command_line
+    } else if !target.trim().is_empty() {
+        target
+    } else if !command_line.trim().is_empty() {
+        command_line
+    } else {
+        summary
     }
 }

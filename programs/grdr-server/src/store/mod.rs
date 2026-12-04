@@ -5,6 +5,7 @@ mod adapters;
 mod browser;
 mod connect;
 mod connect_mdm;
+mod connector_ingest;
 mod decision_state;
 mod init;
 mod integrity;
@@ -23,6 +24,7 @@ mod receipt_audit;
 mod response_ops;
 mod session_evidence;
 mod session_ops;
+mod state_types;
 mod surfaces_comply;
 mod surfaces_comply_helpers;
 mod surfaces_comply_seed;
@@ -103,21 +105,19 @@ mod surfaces_types;
 mod surfaces_why;
 pub(crate) mod users;
 
+pub(crate) use surfaces_operator::OperatorView;
+
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
 use tokio::sync::{RwLock, broadcast};
 use uuid::Uuid;
 
 use grdr_crypto::{AeadKey, SigningKeypair};
 use grdr_model::error::CODE_STORE_IO;
-use grdr_model::{
-    ActionAttempt, ApprovalRequest, AuditEntry, BrowserAppPolicy, CodedError, DecisionReceipt,
-    DeploymentKey, Device, Finding, Grant, IntegrationEntry, KillSwitchState, LiveEvent,
-    OrgPrivacyConfig, OtlpFanoutConfig, PolicyPack, Verdict,
-};
+use grdr_model::{CodedError, LiveEvent, Verdict};
 use grdr_ports::{ErasureReceipt, OrgId};
 #[cfg(test)]
 use grdr_ports::{
@@ -126,7 +126,10 @@ use grdr_ports::{
 use grdr_proto::common::CollectionKind;
 
 use crate::aip::revision::RevisionTable;
+use crate::chat::ChatCallbacks;
+use crate::feed::EventFeed;
 use crate::fleet_reply::FleetReplySigner;
+use crate::vpa::VpaHooks;
 use organisation::{Organisation, OrganisationDirectory};
 use persistence::EmbeddedStorage;
 #[cfg(test)]
@@ -135,42 +138,19 @@ pub use profile::{
     ProfileAdapterSet, RelationalAdapterKind, validate_profile_adapters,
 };
 pub use profile::{StorageBackend, validate_backend_endpoints};
+#[cfg(test)]
+pub use state_types::DeviceOwner;
+pub(crate) use state_types::LiveStreamTicket;
+pub use state_types::StoreData;
+pub(crate) use surfaces_exports::{OutboxMode, outbox};
 
 pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StoreData {
-    pub packs: Vec<PolicyPack>,
-    #[serde(default)]
-    pub user_directory: Vec<users::DirectoryUserRecord>,
-    #[serde(default)]
-    pub privacy: OrgPrivacyConfig,
-    #[serde(default)]
-    pub deployment_keys: Vec<DeploymentKey>,
-    #[serde(default)]
-    pub integrations: Vec<IntegrationEntry>,
-    #[serde(default)]
-    pub otlp_config: OtlpFanoutConfig,
-    #[serde(default)]
-    pub browser_policies: Vec<BrowserAppPolicy>,
-    pub devices: Vec<Device>,
-    pub attempts: Vec<ActionAttempt>,
-    pub receipts: Vec<DecisionReceipt>,
-    pub approvals: Vec<ApprovalRequest>,
-    pub grants: Vec<Grant>,
-    pub findings: Vec<Finding>,
-    pub kill_switch: KillSwitchState,
-    pub audit: Vec<AuditEntry>,
-    #[serde(default)]
-    pub surfaces: surfaces_types::SurfacesGovernanceState,
-    #[serde(default)]
-    pub respond: surfaces_respond::RespondOperationsState,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct LiveStreamTicket {
-    pub ctx: crate::auth::AuthContext,
-    pub expires_at: Timestamp,
+#[derive(Clone)]
+pub(crate) struct TenantLiveEvent {
+    pub tenant: String,
+    pub scope: &'static str,
+    pub event: LiveEvent,
 }
 
 #[derive(Clone)]
@@ -178,40 +158,24 @@ pub struct AppState {
     pub(crate) organisation: Arc<Organisation>,
     pub(crate) organisation_directory: Arc<OrganisationDirectory>,
     pub inner: Arc<RwLock<StoreData>>,
-    pub live_tx: broadcast::Sender<LiveEvent>,
+    pub live_tx: broadcast::Sender<TenantLiveEvent>,
     pub(crate) storage: Option<Arc<EmbeddedStorage>>,
+    pub(crate) schema_health: Arc<RwLock<Result<u32, CodedError>>>,
     pub backend: StorageBackend,
+    pub(crate) ephemeral_outbox: bool,
+    pub(crate) outbox_key_file: Option<PathBuf>,
+    pub(crate) boot_ca_pem: Option<String>,
+    pub(crate) boot_bus_credentials: Option<Arc<zeroize::Zeroizing<String>>>,
     pub signing_key: SigningKeypair,
     pub(crate) fleet_replies: Arc<FleetReplySigner>,
     pub page_key: AeadKey,
     pub revisions: Arc<RevisionTable>,
     pub(crate) live_tickets: Arc<Mutex<BTreeMap<String, LiveStreamTicket>>>,
+    pub(crate) feed: Arc<EventFeed>,
+    pub(crate) vpa: Arc<VpaHooks>,
+    pub(crate) chat: Arc<ChatCallbacks>,
     pub limits: Arc<grdr_schema::limits::LimitsConfig>,
     pub kv: kv::DurableKv,
-}
-
-impl Default for StoreData {
-    fn default() -> Self {
-        Self {
-            packs: Vec::new(),
-            user_directory: Vec::new(),
-            privacy: OrgPrivacyConfig::default(),
-            deployment_keys: Vec::new(),
-            integrations: Vec::new(),
-            otlp_config: OtlpFanoutConfig::default(),
-            browser_policies: Vec::new(),
-            devices: Vec::new(),
-            attempts: Vec::new(),
-            receipts: Vec::new(),
-            approvals: Vec::new(),
-            grants: Vec::new(),
-            findings: Vec::new(),
-            kill_switch: KillSwitchState::Inactive,
-            audit: Vec::new(),
-            surfaces: surfaces_types::SurfacesGovernanceState::default(),
-            respond: surfaces_respond::RespondOperationsState::default(),
-        }
-    }
 }
 
 impl AppState {
@@ -271,16 +235,34 @@ impl AppState {
             &self.signing_key,
             &data.respond,
         )?;
+        self.observe_live_feed(data);
         Ok(())
     }
 
-    pub(crate) fn emit_live(&self, topic: &str, summary: String, verdict: Option<Verdict>) {
-        let _ = self.live_tx.send(LiveEvent {
-            id: format!("evt_{}", Uuid::now_v7().simple()),
-            topic: topic.into(),
-            summary,
-            verdict,
-            timestamp: Timestamp::now(),
+    fn observe_live_feed(&self, data: &StoreData) {
+        if self.outbox_mode().supports_live_feed() {
+            self.feed.observe(self, data);
+        }
+    }
+
+    pub(crate) fn emit_live(
+        &self,
+        tenant: &str,
+        scope: &'static str,
+        topic: &str,
+        summary: String,
+        verdict: Option<Verdict>,
+    ) {
+        let _ = self.live_tx.send(TenantLiveEvent {
+            tenant: tenant.into(),
+            scope,
+            event: LiveEvent {
+                id: format!("evt_{}", Uuid::now_v7().simple()),
+                topic: topic.into(),
+                summary,
+                verdict,
+                timestamp: Timestamp::now(),
+            },
         });
     }
 

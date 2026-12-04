@@ -21,7 +21,7 @@ Contributors who use Claude Code. Other contributors can ignore it.
 The hooks have their own tests:
 
 ```sh
-node --test .claude/hooks/branch-check.test.mjs .claude/hooks/ci-stop.test.mjs .claude/hooks/docs-check.test.mjs .claude/hooks/structure-check.test.mjs .claude/hooks/visual-audit-check.test.mjs .claude/hooks/security-audit-check.test.mjs
+node --test .claude/hooks/branch-check.test.mjs .claude/hooks/ci-stop.test.mjs .claude/hooks/docs-check.test.mjs .claude/hooks/screenshot-ban.test.mjs .claude/hooks/structure-check.test.mjs .claude/hooks/visual-audit-check.test.mjs .claude/hooks/security-audit-check.test.mjs
 ```
 
 The rules the hooks enforce are written in [`AGENTS.md`](../AGENTS.md) and [`CONTRIBUTING.md`](../CONTRIBUTING.md).

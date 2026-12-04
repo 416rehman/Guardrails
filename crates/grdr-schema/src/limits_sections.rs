@@ -1,11 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_airgap::{AIRGAP_KEYS, AIRGAP_SECTION};
 use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
+use crate::limits_model::{MODEL_KEYS, MODEL_SECTION};
 use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
+use crate::limits_updater::{UPDATER_KEYS, UPDATER_SECTION};
+
+const RETRY_KEYS: &[&str] = &[
+    "max_attempts",
+    "initial_backoff_ms",
+    "max_backoff_ms",
+    "multiplier",
+    "jitter",
+];
 
 const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ("", &["schema"]),
+    (AIRGAP_SECTION, AIRGAP_KEYS),
+    (UPDATER_SECTION, UPDATER_KEYS),
     (
         "endpoint.memory_mb",
         &[
@@ -53,6 +66,14 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "endpoint.enrolment",
+        &[
+            "record_max_bytes",
+            "credential_file_max_bytes",
+            "audit_scan_max_bytes",
+        ],
+    ),
+    (
         "endpoint.prompts",
         &[
             "median_per_dev_day",
@@ -63,6 +84,9 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "user_widening_timelock_s",
             "block_toast_cooldown_s",
             "step_up_timeout_s",
+            "local_approval_queue_max",
+            "local_approval_sessions_max",
+            "local_approval_ttl_s",
             "dialog_call_preview_max_chars",
             "dialog_short_max_chars",
             "dialog_medium_max_chars",
@@ -98,6 +122,39 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "cri_annotations_max",
             "trampoline_cap",
             "trampoline_slots_enforce",
+            "dns_map_max_entries",
+            "expectation_map_max_entries",
+            "protected_inodes_max_entries",
+            "proc_lineage_max_entries",
+            "net_scope_policy_max_entries",
+            "broker_sockets_max_entries",
+            "self_protect_max_entries",
+            "session_cgroups_max_entries",
+            "ringbuf_size_per_cpu_bytes",
+            "dns_ttl_max_secs",
+            "dns_upstream_timeout_ms",
+            "dns_message_max_bytes",
+            "cri_request_timeout_ms",
+            "cri_message_max_bytes",
+            "fanotify_hold_max_ms",
+            "fanotify_worker_threads",
+            "seccheck_read_timeout_ms",
+            "store_watch_processes_max",
+            "store_watch_findings_max",
+            "cri_containers_max",
+            "cri_poll_interval_s",
+            "cgroup_scan_entries_max",
+            "ring_drain_frames_max",
+            "kernel_object_max_bytes",
+            "kernel_btf_max_bytes",
+            "kernel_config_max_bytes",
+            "fanotify_poll_ms",
+            "dns_workers",
+            "dns_peer_queries_per_s",
+            "dns_peers_max",
+            "dns_listen_poll_ms",
+            "dns_failure_backoff_ms",
+            "seccomp_send_max_bytes",
         ],
     ),
     (
@@ -153,6 +210,9 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "seccomp_denied_rules_max",
             "default_memory_limit_bytes",
             "default_cgroup_pids_max",
+            "bridge_io_timeout_s",
+            "bridge_accept_poll_ms",
+            "bridge_connections_max",
         ],
     ),
     (PROXY_MITM_SECTION, PROXY_MITM_KEYS),
@@ -192,46 +252,10 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "checkin_key_id_max_chars",
         ],
     ),
-    (
-        "retry.uplink_reconnect",
-        &[
-            "max_attempts",
-            "initial_backoff_ms",
-            "max_backoff_ms",
-            "multiplier",
-            "jitter",
-        ],
-    ),
-    (
-        "retry.ingest_flush",
-        &[
-            "max_attempts",
-            "initial_backoff_ms",
-            "max_backoff_ms",
-            "multiplier",
-            "jitter",
-        ],
-    ),
-    (
-        "retry.kms_unwrap",
-        &[
-            "max_attempts",
-            "initial_backoff_ms",
-            "max_backoff_ms",
-            "multiplier",
-            "jitter",
-        ],
-    ),
-    (
-        "retry.webhook_deliver",
-        &[
-            "max_attempts",
-            "initial_backoff_ms",
-            "max_backoff_ms",
-            "multiplier",
-            "jitter",
-        ],
-    ),
+    ("retry.uplink_reconnect", RETRY_KEYS),
+    ("retry.ingest_flush", RETRY_KEYS),
+    ("retry.kms_unwrap", RETRY_KEYS),
+    ("retry.webhook_deliver", RETRY_KEYS),
     (
         "server.ingest",
         &[
@@ -265,7 +289,14 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ),
     (
         "server.relational",
-        &["transaction_life_ms", "set_transaction_life_ms"],
+        &[
+            "transaction_life_ms",
+            "set_transaction_life_ms",
+            "migration_lock_wait_ms",
+            "migration_lock_poll_ms",
+            "sqlite_busy_timeout_ms",
+            "schema_health_interval_ms",
+        ],
     ),
     (
         "server.tenancy",
@@ -295,13 +326,11 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "disk_headroom_min_pct",
             "synthetic_alarm_max_age_days",
             "tcp_probe_timeout_ms",
-            "tls_connect_timeout_ms",
-            "tls_read_timeout_ms",
-            "nats_banner_read_timeout_ms",
             "pg_wire_timeout_ms",
             "probe_http_timeout_s",
             "max_pg_wire_frame_bytes",
             "max_pg_frames",
+            "max_pg_query_rows",
             "max_ca_chain_depth",
             "max_s3_response_bytes",
             "max_cert_pem_bytes",
@@ -340,6 +369,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "rto_relational_minutes",
             "rto_events_hours",
             "rollback_circuit_breaker_pct",
+            "boot_file_max_bytes",
         ],
     ),
     (
@@ -402,11 +432,32 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "breaker_open_cooldown_secs",
             "breaker_half_open_success_threshold",
             "dead_letter_retention_days",
+            "dedup_retention_secs",
+            "splunk_ack_timeout_secs",
+            "splunk_ack_poll_interval_ms",
             "worker_interval_ms",
             "claim_lease_ms",
             "store_busy_timeout_ms",
             "queue_max_items",
             "queue_max_cursors",
+        ],
+    ),
+    (
+        "server.integrations",
+        &[
+            "feed_batch_max_events",
+            "feed_backlog_max_events",
+            "poller_tick_secs",
+            "poller_max_pages",
+            "poller_sources_file_max_bytes",
+            "poller_min_interval_secs",
+            "poller_max_interval_secs",
+            "poller_rate_per_minute",
+            "callout_max_timeout_ms",
+            "callout_max_response_bytes",
+            "jwks_max_keys",
+            "deny_reason_max_chars",
+            "identifier_max_chars",
         ],
     ),
     ("cli", &["lineage_query_timeout_ms"]),
@@ -422,6 +473,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "max_outcomes",
         ],
     ),
+    (MODEL_SECTION, MODEL_KEYS),
 ];
 
 pub(crate) fn allowed_keys_for_section(section: &str) -> Option<&'static [&'static str]> {

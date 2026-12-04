@@ -7,7 +7,8 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use grdr_crypto::{SigningKeypair, sha256_hex};
+use grdr_crypto::{KeyFileScope, SigningKeypair, sha256_hex};
+use grdr_model::InstallProfile;
 #[cfg(unix)]
 use grdr_peer_os::fs_open::restrict_dir_mode_value;
 use grdr_peer_os::fs_open::{
@@ -19,6 +20,7 @@ use grdr_wire::peer_auth::{Profile, VerifiedPeer};
 use crate::peer_lineage::{
     PeerLineageVerdict, caller_has_agent_ancestry, verify_live_peer_lineage,
 };
+use crate::types::LocalAccess;
 
 const MIN_PROTECTED_LOCAL_ADMIN_INTEGRITY_RID: u32 = 0x3000;
 const MIN_USER_LOCAL_ADMIN_INTEGRITY_RID: u32 = 0x2000;
@@ -29,6 +31,14 @@ pub(crate) struct LocalCallerClaims<'a> {
     pub windows_sid: Option<&'a str>,
     pub uid: Option<u32>,
     pub win_elevated_admin: Option<bool>,
+}
+
+#[must_use]
+pub(crate) const fn key_scope_for_profile(profile: InstallProfile) -> KeyFileScope {
+    match profile {
+        InstallProfile::User => KeyFileScope::User,
+        InstallProfile::Protected => KeyFileScope::Protected,
+    }
 }
 
 pub(crate) fn private_ephemeral_base_dir() -> PathBuf {
@@ -314,11 +324,11 @@ pub(crate) fn default_principal() -> crate::state::CallerPrincipal {
     crate::state::CallerPrincipal { uid, windows_sid }
 }
 
-pub(crate) fn is_privileged_local_caller(
+pub(crate) fn local_caller_access(
     peer: &VerifiedPeer,
     expected_started_at_ticks: Option<u64>,
     win_elevated_admin: Option<bool>,
-) -> bool {
+) -> LocalAccess {
     let my_uid = grdr_peer_os::unix_peer::current_effective_ids().map_or(u32::MAX, |ids| ids.0);
     #[cfg(windows)]
     let expected_win_sid = grdr_peer_os::win_peer::current_process_sid().ok();
@@ -338,12 +348,18 @@ pub(crate) fn is_privileged_local_caller(
         uid: peer.uid(),
         win_elevated_admin,
     };
-    is_privileged_local_caller_with_context(
+    if is_privileged_local_caller_with_context(
         &claims,
         expected_win_sid.as_deref(),
         my_uid,
         agent_lineage,
-    )
+    ) {
+        LocalAccess::Privileged
+    } else if peer.profile() == Profile::Protected && !agent_lineage {
+        LocalAccess::StepUp
+    } else {
+        LocalAccess::ReadOnly
+    }
 }
 
 pub(crate) fn is_privileged_local_caller_with_context(

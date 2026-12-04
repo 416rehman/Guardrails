@@ -5,8 +5,8 @@
     {
       "path": "docs/product/concepts/architecture-and-trust.md",
       "title": "Architecture and Trust Boundaries",
-      "sha256": "33e0c5206a54883e4eb51cda69299d266683d8cb599f639dd1dc52ae489b8b51",
-      "bytes": 2142
+      "sha256": "ae763825a2d50f7da56dec289dfcd882b348f4c97e789f6c90258be32140d873",
+      "bytes": 2074
     },
     {
       "path": "docs/product/embed/port-contracts.md",
@@ -65,8 +65,8 @@
     {
       "path": "docs/product/tutorials/quickstart.md",
       "title": "Quickstart",
-      "sha256": "88bc4c6a819e5e12e79db2a0b362dcfe48b10fa169b93d3f71cf4a15fa71e6b3",
-      "bytes": 2044
+      "sha256": "8d730d08760f39cb596d51132eca1e4b504ff912ab544b4f4e626277e864ce52",
+      "bytes": 2040
     },
     {
       "path": "docs/runbooks/FLEET-VERIFY.md",
@@ -83,8 +83,8 @@
     {
       "path": "docs/runbooks/RB-02-release-upgrade-rollback.md",
       "title": "RB-02: Release Upgrade and Minor Rollback",
-      "sha256": "40ef6bc1dd4fa4eb4979a6702f337c8bb14d8873bcd2deae790cef671942de34",
-      "bytes": 1361
+      "sha256": "dadbcd6df1abefa94bd9fb68e2221069b9d68f4d71539950a5341401fedb3de2",
+      "bytes": 4573
     },
     {
       "path": "docs/runbooks/RB-03-org-cell-migration-and-export.md",
@@ -119,8 +119,8 @@
     {
       "path": "docs/runbooks/RB-08-kill-switch-and-emergency-contain.md",
       "title": "RB-08: Emergency Kill Switch and Scoped Containment",
-      "sha256": "e01660567a2cea5226b40994d8fb74626bdadff7e45fccadc5248b4ca271ede9",
-      "bytes": 1213
+      "sha256": "d5a11002a1315ce1b74a4d7d1a9f98a0ff686e75141a77b52fe35d6f72371862",
+      "bytes": 1146
     },
     {
       "path": "docs/runbooks/RB-09-billing-reconciliation-halt.md",
@@ -179,8 +179,8 @@
     {
       "path": "docs/extending/adding-an-integration-destination.md",
       "title": "Adding a delivery destination",
-      "sha256": "3b1f00c728a50f7d49dd0414f245200843a1eec4d7c1aa01e82990208dffe1e5",
-      "bytes": 5342
+      "sha256": "2ae94c5d73fd1a1f81a91add57d11321f770da6af96f428de5ac4b2a6ce61ca1",
+      "bytes": 6455
     },
     {
       "path": "docs/extending/README.md",
@@ -209,20 +209,20 @@
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "188e44868bbbf1f8f941319b55043f9b906300cf8ec8ef25135a20906fc22548",
-      "bytes": 38786
+      "sha256": "040d17365c3ee3eb51cdbe14167c6063cb094d8c5936df11efecbf17b2aae90e",
+      "bytes": 40203
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",
       "title": "Workspace Crate Layers (`contracts/architecture.toml`)",
-      "sha256": "e3d47c2b2453540501f16284f22a15a77083d04203d143ade4d8b537ba6804e4",
-      "bytes": 2096
+      "sha256": "d724b5d1ebb7d27eb68e9da9de0164a0e453f2e002ed919e5eccfd2bb41cf9e9",
+      "bytes": 2127
     },
     {
       "path": "docs/product/reference/_generated/surfaces-and-support.md",
       "title": "Public Surfaces and Support Matrix",
-      "sha256": "134773dc7a14c684671eaf620673314f15cb786cd45bdc8318b8ee0c4c869b70",
-      "bytes": 5242
+      "sha256": "7aa99ec2b88bf5ba76e2b1a3535ed4eb215642ff38a2ba854c7a0e6816af906b",
+      "bytes": 5166
     }
   ]
 }

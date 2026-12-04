@@ -40,7 +40,8 @@ use crate::store::AppState;
 
 const MAX_RPC_BODY_BYTES: usize = 2 * 1024 * 1024;
 const PUBLIC_HEALTH_PATH: &str = "/grdr.api.overview.v1alpha1.OverviewService/GetHealth";
-const OPERATOR_SVC: &str = "grdr.api.operator.v1alpha1.OperatorService";
+const OPERATOR_SVC: &str = "grdr.operator.v1alpha1.OperatorService";
+pub(crate) const CODE_PERMISSION_DENIED: &str = "GRDR-AUTH-0403";
 
 pub struct PageParams<'a> {
     pub page_size: u32,
@@ -257,7 +258,7 @@ pub(crate) fn scoped_resource_error(error: grdr_model::CodedError) -> ApiError {
 pub(crate) fn permission_denied_err(message: &str, fix: &str) -> ApiError {
     ApiError::new(ApiErrorInner {
         code: ConnectCode::PermissionDenied,
-        grdr_code: "GRDR-AUTH-0403".into(),
+        grdr_code: CODE_PERMISSION_DENIED.into(),
         reason: "PERMISSION_DENIED".into(),
         class: ErrorClass::Permission,
         message: message.into(),

@@ -30,3 +30,7 @@ cargo test -p grdr-lake --locked
 - [`grdr-blob`](../grdr-blob/): where the segments are stored.
 - [`grdr-crypto`](../grdr-crypto/): the encryption.
 - [`grdr-export`](../grdr-export/): sends events on to SIEMs (security log platforms) from the server.
+
+`LakeStore::scan_export_range` pages through committed records for one organisation, filtered by
+sequence and observation time. Pass the returned cursor to fetch the next page. The scan returns
+metadata so replay jobs can apply the destination's delivery policy.

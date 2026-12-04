@@ -311,8 +311,20 @@ async fn organisation_credentials_scope_resources_exports_and_live_events() {
     );
     let stream = app_b.oneshot(request()).await.unwrap();
     assert_eq!(stream.status(), StatusCode::OK);
-    a.emit_live("exclusive-a", "only organisation A".into(), None);
-    b.emit_live("exclusive-b", "only organisation B".into(), None);
+    a.emit_live(
+        a.org_id().as_str(),
+        "overview:read",
+        "exclusive-a",
+        "only organisation A".into(),
+        None,
+    );
+    b.emit_live(
+        b.org_id().as_str(),
+        "overview:read",
+        "exclusive-b",
+        "only organisation B".into(),
+        None,
+    );
     let mut stream = stream.into_body().into_data_stream();
     let bytes = tokio::time::timeout(std::time::Duration::from_secs(1), stream.next())
         .await

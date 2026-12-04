@@ -9,6 +9,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { checkPrBodyAlignment } from "../../.claude/hooks/docs-check.mjs";
+import { isDevMetaOnlyFiles, loadRules } from "../../.claude/hooks/branch-findings.mjs";
+import { findCommittedScreenshots } from "../../.claude/hooks/screenshot-ban.mjs";
 import { classifyLane } from "./risk-lane.mjs";
 import { fetchLatestMain, rescueWorktree } from "./worktree.mjs";
 
@@ -17,7 +19,6 @@ const D62_FORBIDDEN_RE =
 const CONVENTIONAL_SUBJECT_RE =
   /^(feat|fix|chore|docs|refactor|test|ci|build|perf|style)(\([a-z0-9._-]+\))?:\s+\S/;
 const AI_TRAILER_RE = /(?:^|\n)Co-Authored-By\s*:|\bGenerated with\b|\u{1F916}/iu;
-const COMMITTED_SHOT_RE = /^(?:(?:web|desktop)\/screenshots\/|.*\/__screenshots__\/)/i;
 const WORK_PREFIXES = new Set(["feat", "fix", "chore", "docs", "refactor"]);
 const SLUG_RE = /^[a-z0-9][a-z0-9._-]{1,78}$/;
 const ISSUE_NUM_RE = /^[1-9][0-9]*$/;
@@ -63,10 +64,11 @@ export function validateShipInputs({
   repoRoot = process.cwd(),
 }) {
   const errors = [];
+  let rules;
   if (!branch || branch === "main" || branch === "master" || branch === "HEAD") {
     errors.push(`ship: invalid target branch "${String(branch)}"`);
   } else {
-    readFileSync(resolve(repoRoot, ".claude/hooks/branch-rules.json"), "utf8");
+    rules = loadRules(readFileSync(resolve(repoRoot, ".claude/hooks/branch-rules.json"), "utf8"));
     if (!isValidWorkBranch(branch)) {
       errors.push(`ship: branch "${branch}" does not match .claude/hooks/branch-rules.json`);
     }
@@ -82,13 +84,16 @@ export function validateShipInputs({
   if (D62_FORBIDDEN_RE.test(subject) || D62_FORBIDDEN_RE.test(bodyText || "")) {
     errors.push("ship: forbidden D-62 security disclosure phrasing found in commit or PR body");
   }
-  if (issue && !hasIssueLink(bodyText, issue)) {
-    errors.push(`ship: PR body must link issue #${issue} (for example, Closes #${issue})`);
+  const devMetaOnly = Boolean(rules && isDevMetaOnlyFiles(changedFiles, rules));
+  if (!devMetaOnly) {
+    if (issue && !hasIssueLink(bodyText, issue)) {
+      errors.push(`ship: PR body must link issue #${issue} (for example, Closes #${issue})`);
+    }
+    for (const finding of checkPrBodyAlignment(bodyText)) {
+      errors.push(`ship: ${finding}`);
+    }
   }
-  for (const finding of checkPrBodyAlignment(bodyText)) {
-    errors.push(`ship: ${finding}`);
-  }
-  const badShots = changedFiles.filter((f) => COMMITTED_SHOT_RE.test(f.replace(/\\/g, "/")));
+  const badShots = findCommittedScreenshots(changedFiles);
   if (badShots.length > 0) {
     errors.push(`ship: refusing committed screenshot files: ${badShots.join(", ")}`);
   }

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -10,8 +9,6 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use grdr_blob::FilesystemBlobStore;
-use grdr_bus_log::SqliteLogBus;
-use grdr_bus_nats::{NatsConfig, NatsJetStreamBus};
 use grdr_jobs::SqliteJobJournal;
 use grdr_lake::{LakeStore, LocalLakeKek};
 use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
@@ -22,8 +19,7 @@ use grdr_ports::{
 };
 #[cfg(test)]
 use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
-use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
-use grdr_rel_sqlite::SqliteRelationalStore;
+use grdr_rel_postgres::PostgresRelationalStore;
 
 use super::StoreData;
 use super::adapters::{ServerBus, ServerRelational};
@@ -31,6 +27,8 @@ use super::users::DirectoryUserRecord;
 
 #[path = "lake_ops.rs"]
 mod lake_ops;
+#[path = "persistence_open.rs"]
+mod open;
 
 pub(super) const KV_NAMESPACE_STATE: &str = "server_state";
 pub(super) const KV_KEY_RECEIPTS: &str = "receipts";
@@ -51,59 +49,11 @@ pub(crate) struct EmbeddedStorage {
 }
 
 impl EmbeddedStorage {
-    pub(crate) fn open(dir: &Path, org: &OrgId) -> Result<Self, CodedError> {
-        let store = SqliteRelationalStore::open(&dir.join("relational.sqlite3"))?;
-        store.bind_organisation(org)?;
-        let relational = ServerRelational::Sqlite(store);
-        let bus = ServerBus::Log(SqliteLogBus::open(&dir.join("bus.sqlite3"))?);
-        Self::open_with_adapters(dir, &dir.join("blobs"), relational, bus, org)
-    }
-
-    pub(crate) fn open_ha(
-        state_dir: &Path,
-        object_store_dir: &Path,
-        postgres_dsn: &str,
-        org: &OrgId,
-    ) -> Result<Self, CodedError> {
-        fs::create_dir_all(state_dir).map_err(|e| {
-            CodedError::new(
-                CODE_STORE_IO,
-                format!("Failed creating HA state dir {}: {e}", state_dir.display()),
-                "Verify write permissions in state directory.",
-            )
-        })?;
-        let pg_cfg = PostgresConfig::parse_dsn(postgres_dsn)?;
-        let store = PostgresRelationalStore::connect(pg_cfg)?;
-        store.verify_tenant_role()?;
-        let relational = ServerRelational::Postgres(store);
-        let bus = ServerBus::Log(SqliteLogBus::open(&state_dir.join("bus.sqlite3"))?);
-        Self::open_with_adapters(state_dir, object_store_dir, relational, bus, org)
-    }
-
-    pub(crate) fn open_distributed(
-        state_dir: &Path,
-        object_store_dir: &Path,
-        postgres_dsn: &str,
-        nats_url: &str,
-        org: &OrgId,
-    ) -> Result<Self, CodedError> {
-        fs::create_dir_all(state_dir).map_err(|e| {
-            CodedError::new(
-                CODE_STORE_IO,
-                format!(
-                    "Failed creating Distributed state dir {}: {e}",
-                    state_dir.display()
-                ),
-                "Verify write permissions in state directory.",
-            )
-        })?;
-        let pg_cfg = PostgresConfig::parse_dsn(postgres_dsn)?;
-        let store = PostgresRelationalStore::connect(pg_cfg)?;
-        store.verify_tenant_role()?;
-        let relational = ServerRelational::Postgres(store);
-        let nats_cfg = NatsConfig::parse_url(nats_url)?;
-        let bus = ServerBus::Nats(NatsJetStreamBus::connect(nats_cfg)?);
-        Self::open_with_adapters(state_dir, object_store_dir, relational, bus, org)
+    pub(crate) fn postgres(&self) -> Option<&std::sync::Arc<PostgresRelationalStore>> {
+        match &self.relational {
+            ServerRelational::Postgres(store) => Some(store),
+            ServerRelational::Sqlite(_) => None,
+        }
     }
 
     fn open_with_adapters(
@@ -185,6 +135,23 @@ impl EmbeddedStorage {
         &self.jobs
     }
 
+    pub(crate) fn schema_version(&self) -> Result<u32, CodedError> {
+        let status = self.relational.schema_status()?;
+        status.ensure_ready()?;
+        Ok(status.database_version)
+    }
+
+    pub(crate) fn check_schema_health(&self) -> Result<u32, CodedError> {
+        match &self.relational {
+            ServerRelational::Postgres(store) => store.check_runtime_schema_health(),
+            ServerRelational::Sqlite(store) => {
+                let status = store.schema_status()?;
+                status.ensure_ready()?;
+                Ok(status.database_version)
+            }
+        }
+    }
+
     pub(super) fn load_auxiliary_state(&self) -> Result<StoreData, CodedError> {
         let read_ctx = TenantCtx::Single(self.org_ctx.clone());
 
@@ -230,6 +197,9 @@ impl EmbeddedStorage {
         }
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "grants")? {
             data.grants = v;
+        }
+        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "device_owners")? {
+            data.device_owners = v;
         }
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "audit")? {
             data.audit = v;
@@ -309,6 +279,12 @@ impl EmbeddedStorage {
             &data.approvals,
         )?;
         put_kv_json(&self.relational, &self.org_ctx, "grants", &data.grants)?;
+        put_kv_json(
+            &self.relational,
+            &self.org_ctx,
+            "device_owners",
+            &data.device_owners,
+        )?;
         put_kv_json(&self.relational, &self.org_ctx, "audit", &data.audit)?;
         put_kv_json(&self.relational, &self.org_ctx, "attempts", &data.attempts)?;
         let receipts: Vec<_> = data
