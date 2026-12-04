@@ -11,12 +11,11 @@ import {
   useRouterState,
   type RouterHistory,
 } from "@tanstack/react-router";
-import { api, getApiToken, setApiToken } from "@grdr/api";
+import { getApiToken, setApiToken } from "@grdr/api";
 import { t } from "@grdr/i18n";
 import { ViewStateFrame } from "@grdr/kit";
 import {
   Badge,
-  Banner,
   Button,
   Card,
   GrdrIcon,
@@ -48,11 +47,6 @@ import { useOperatorSnapshotQueries, type OperatorSnapshot } from "./queries";
 
 type SidebarDisplay = "expanded" | "collapsed";
 
-type ExportState =
-  | { kind: "idle" }
-  | { kind: "exported"; message: string }
-  | { kind: "failed"; message: string };
-
 interface OperatorContextValue {
   snapshot: OperatorSnapshot;
   navigateRoute: (route: ExtendedOperatorRouteId) => void;
@@ -82,7 +76,6 @@ function OperatorShell() {
   const [themeMode, setThemeMode] = useState<GrdrThemeMode>("light");
   const [sidebarDisplay, setSidebarDisplay] = useState<SidebarDisplay>("expanded");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [exportState, setExportState] = useState<ExportState>({ kind: "idle" });
   const [tokenInput, setTokenInput] = useState(() => getApiToken());
 
   const { phase, invalidateAll } = useOperatorSnapshotQueries();
@@ -100,32 +93,6 @@ function OperatorShell() {
   const navigateRoute = (next: ExtendedOperatorRouteId) => {
     setMobileNavOpen(false);
     void navigate({ to: findOperatorNavItem(next).path });
-  };
-
-  const handleExportOcsf = async () => {
-    try {
-      setExportState({ kind: "idle" });
-      await api.exportOcsf();
-      setExportState({ kind: "exported", message: "Exported OCSF 1.9 event bundle" });
-    } catch (err) {
-      setExportState({
-        kind: "failed",
-        message: err instanceof Error ? err.message : "OCSF export failed",
-      });
-    }
-  };
-
-  const handleExportAuditJsonl = async () => {
-    try {
-      setExportState({ kind: "idle" });
-      await api.exportAuditJsonl();
-      setExportState({ kind: "exported", message: "Exported tamper-evident audit JSONL stream" });
-    } catch (err) {
-      setExportState({
-        kind: "failed",
-        message: err instanceof Error ? err.message : "Audit JSONL export failed",
-      });
-    }
   };
 
   const snapshot =
@@ -274,31 +241,7 @@ function OperatorShell() {
                   <h1 className="hero-headline" style={{ fontSize: 30 }}>{activeNav.label}</h1>
                   <Text color="secondary">{activeNav.subtitle}</Text>
                 </div>
-                {route === "op-audit" && snapshot && (
-                  <div className="op-actions-row">
-                    <Button
-                      label="Export OCSF 1.9"
-                      variant="secondary"
-                      size="sm"
-                      icon={<GrdrIcon name="file-json" size={14} />}
-                      onClick={() => void handleExportOcsf()}
-                    />
-                    <Button
-                      label="Export audit JSONL"
-                      variant="secondary"
-                      size="sm"
-                      icon={<GrdrIcon name="download" size={14} />}
-                      onClick={() => void handleExportAuditJsonl()}
-                    />
-                  </div>
-                )}
               </div>
-
-              {exportState.kind === "exported" ? (
-                <Banner status="info" title={exportState.message} collapsible={false} />
-              ) : exportState.kind === "failed" ? (
-                <Banner status="error" title={exportState.message} collapsible={false} />
-              ) : null}
 
               <ViewStateFrame
                 state={viewState}
@@ -306,7 +249,7 @@ function OperatorShell() {
                 description={
                   phase.kind === "error"
                     ? phase.message
-                    : "Connecting to Guardrails control-plane health and audit APIs."
+                    : "Connecting to Guardrails control-plane APIs."
                 }
               >
                 {snapshot ? (
@@ -330,7 +273,7 @@ function OperatorShell() {
                     <VStack gap={2}>
                       <Text size="sm" weight="semibold">Authenticate operator realm</Text>
                       <Text size="sm" color="secondary">
-                        Enter the dedicated operator bearer token to load isolation, trust keys, upgrades, backups, and audit logs.
+                        Enter the dedicated operator bearer token to load isolation, trust keys, upgrades, and backups.
                       </Text>
                       <div className="op-token-row">
                         <div className="op-token-input">
@@ -385,11 +328,6 @@ function SettingsRoute() {
   return <OperatorSettingsView snapshot={snapshot} onNavigate={navigateRoute} />;
 }
 
-function AuditRoute() {
-  const { snapshot } = useOperatorSnapshot();
-  return <OperatorAuditView snapshot={snapshot} />;
-}
-
 function UpgradesRoute() {
   const { snapshot, invalidateAll } = useOperatorSnapshot();
   return <OperatorUpgradesView snapshot={snapshot} onMutated={invalidateAll} />;
@@ -409,7 +347,7 @@ const keysRoute = createRoute({ getParentRoute: () => rootRoute, path: "/keys", 
 const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings", component: SettingsRoute });
 const upgradesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/upgrades", component: UpgradesRoute });
 const backupsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/backups", component: BackupsRoute });
-const auditRoute = createRoute({ getParentRoute: () => rootRoute, path: "/audit", component: AuditRoute });
+const auditRoute = createRoute({ getParentRoute: () => rootRoute, path: "/audit", component: OperatorAuditView });
 
 const operatorTree = rootRoute.addChildren([
   indexRoute,

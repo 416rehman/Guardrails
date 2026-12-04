@@ -23,12 +23,12 @@ const CORE_ROUTE_PATHS: Record<OperatorRouteId, string> = {
 };
 
 const CORE_ROUTE_SUBTITLES: Record<OperatorRouteId, string> = {
-  "op-overview": "Deployment isolation status, Ed25519 trust keys, and control audit overview.",
+  "op-overview": "Deployment isolation status and Ed25519 trust keys.",
   "op-health": "Daemon liveness, persistence mode, and delivery target health.",
   "op-settings": "Identity federation, SCIM provisioning, outbound mailer, and verification keys.",
   "op-upgrades": "Staged runtime configuration revisions, diffs, rollback, and compatibility preflight.",
   "op-backups": "Delivery target circuit breakers and signed SQLite WAL backup or restore drills.",
-  "op-audit": "Tamper-evident operator audit ledger with OCSF 1.9 and JSONL exports.",
+  "op-audit": "Operator audit availability.",
 };
 
 function coreNavItem(id: OperatorRouteId): OperatorNavItem {

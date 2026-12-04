@@ -842,7 +842,8 @@ describe("Console and Operator Plane workflows", () => {
   });
 
   it("renders OperatorApp with locked operator-context banner and routes", async () => {
-    installFetchMock();
+    const rpcPaths: string[] = [];
+    installFetchMock({ onRpcRequest: (path) => { rpcPaths.push(path); } });
     render(<OperatorApp />);
 
     await waitFor(() => {
@@ -858,8 +859,9 @@ describe("Console and Operator Plane workflows", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Audit log" }));
     await waitFor(() => {
-      expect(screen.getByText("Initialized baseline rules")).toBeTruthy();
+      expect(screen.getByText("Operator audit unavailable")).toBeTruthy();
     });
+    expect(rpcPaths).not.toContain(CONNECT_PATHS.listAuditEvents);
   });
 
   it("renders Inventory Connect & MDM, issues wave key, renders MDM payload, and checks readiness", async () => {
@@ -1158,7 +1160,7 @@ describe("Console and Operator Plane workflows", () => {
     installFetchMock();
     render(<OperatorApp />);
     await waitFor(() => {
-      expect(screen.getByText("Initialized baseline rules")).toBeTruthy();
+      expect(screen.getByText("Operator audit unavailable")).toBeTruthy();
       const crumbs = screen.getByRole("navigation", { name: "Breadcrumb" });
       expect(within(crumbs).getByRole("button", { name: "Overview" })).toBeTruthy();
       expect(within(crumbs).getByText("Audit log")).toBeTruthy();

@@ -161,6 +161,7 @@ test.describe("Web Console Surfaces, WhyCard, and Operator Plane", () => {
     await expect(page.getByText("Deployment boundary")).toBeVisible();
     await waitRpcsSettled();
     await assertNoHorizontalOverflow(page, "Operator overview");
+    await captureVerifiedScreenshot(page, testInfo.project.name, "332-operator-overview");
 
     await navigateOperatorSection(page, isMobile, "Upgrades");
     await expect(page.getByRole("heading", { name: "Runtime configuration revisions" })).toBeVisible();

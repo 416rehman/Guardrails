@@ -1,7 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import { QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
 import {
   api,
-  type AuditEntry,
   type HealthResponse,
   type OperatorStateResponse,
   type OverviewResponse,
@@ -15,8 +17,6 @@ export const operatorQueryKeys = {
   health: () => [OPERATOR_SCOPE, "health", {}] as const,
   overview: () => [OPERATOR_SCOPE, "overview", {}] as const,
   keys: () => [OPERATOR_SCOPE, "keys", {}] as const,
-  audit: (params: Record<string, unknown> = {}) =>
-    [OPERATOR_SCOPE, "audit", params] as const,
   operatorState: () => [OPERATOR_SCOPE, "operatorState", {}] as const,
 };
 
@@ -24,7 +24,6 @@ export interface OperatorSnapshot {
   health: HealthResponse;
   overview: OverviewResponse;
   keys: TrustedKeyInfo[];
-  audit: AuditEntry[];
   operatorState: OperatorStateResponse;
 }
 
@@ -65,10 +64,6 @@ export function useOperatorSnapshotQueries(): {
         queryFn: (): Promise<TrustedKeyInfo[]> => api.getKeys(),
       },
       {
-        queryKey: operatorQueryKeys.audit({ pageSize: 200 }),
-        queryFn: (): Promise<AuditEntry[]> => api.getAudit(),
-      },
-      {
         queryKey: operatorQueryKeys.operatorState(),
         queryFn: (): Promise<OperatorStateResponse> => api.getOperatorState(),
       },
@@ -79,12 +74,11 @@ export function useOperatorSnapshotQueries(): {
   const health = results[0].data;
   const overview = results[1].data;
   const keys = results[2].data;
-  const audit = results[3].data;
-  const operatorState = results[4].data;
+  const operatorState = results[3].data;
 
   const data: OperatorSnapshot | undefined =
-    health && overview && keys && audit && operatorState
-      ? { health, overview, keys, audit, operatorState }
+    health && overview && keys && operatorState
+      ? { health, overview, keys, operatorState }
       : undefined;
 
   let phase: OperatorLoadPhase;

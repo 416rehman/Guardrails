@@ -197,10 +197,11 @@ test.describe("W4-2 Live Telemetry, Dynamic Matrices, Responsive Tables, Cedar F
     await waitSettled();
     await page.getByRole("combobox", { name: "Scope" }).click();
     await page.getByRole("option", { name: "Device" }).click();
-    await expect(page.getByRole("combobox", { name: "Target ID" })).toContainText("dev-macbook-pro");
+    const target = page.getByRole("combobox", { name: "Target ID" });
+    await expect(target).toHaveText(/.+ \(dev-[^)]+\)$/);
     await page.getByRole("combobox", { name: "Scope" }).click();
     await page.getByRole("option", { name: "Session" }).click();
-    await expect(page.getByRole("combobox", { name: "Target ID" })).not.toContainText("dev-macbook-pro");
+    await expect(target).toHaveText(/^sess-/);
 
     await page.getByRole("button", { name: "Emergency controls" }).click();
     const modal = page.getByRole("dialog", { name: "Scoped Kill Switch Matrix" });

@@ -3,7 +3,7 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -22,17 +22,15 @@ function resolveServerBinary(repoRoot: string): string {
     return fromEnv;
   }
   const exe = process.platform === "win32" ? "grdr-server.exe" : "grdr-server";
-  const candidates = [
-    join(repoRoot, "target", "debug", exe),
-    join(repoRoot, "target", "release", exe),
-  ];
+  const target = process.env.CARGO_TARGET_DIR?.trim() || join(repoRoot, "target");
+  const candidates = [join(target, "debug", exe), join(target, "release", exe)];
   for (const candidate of candidates) {
     if (existsSync(candidate)) {
       return candidate;
     }
   }
   throw new Error(
-    `Compiled grdr-server binary not found under ${join(repoRoot, "target")}. Run "cargo build --locked --bin grdr-server" first.`,
+    `Compiled grdr-server binary not found under ${target}. Run "cargo build --locked --bin grdr-server" first.`,
   );
 }
 
@@ -368,6 +366,7 @@ async function startEphemeralServer(
   baseUrl: string;
   operatorBaseUrl: string;
   consoleToken: string;
+  deploymentId: string;
   operatorToken: string;
   child: ChildProcess;
   dataDir: string;
@@ -428,12 +427,12 @@ async function startEphemeralServer(
       await waitForServerReady(operatorBaseUrl, child, stderrTail);
     }
     await ensureMinimumSeedData(baseUrl, consoleToken);
+    const deploymentId = readFileSync(join(dataDir, "deployment.id"), "utf8").trim();
+    return { baseUrl, operatorBaseUrl, consoleToken, deploymentId, operatorToken, child, dataDir };
   } catch (err) {
     await stopServerAndCleanup(child, dataDir);
     throw err;
   }
-
-  return { baseUrl, operatorBaseUrl, consoleToken, operatorToken, child, dataDir };
 }
 
 export default async function globalSetup(): Promise<() => Promise<void>> {
@@ -465,6 +464,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   );
   process.env.GRDR_E2E_BASE_URL = srv.baseUrl;
   process.env.GRDR_E2E_CONSOLE_TOKEN = srv.consoleToken;
+  process.env.GRDR_E2E_DEPLOYMENT_ID = srv.deploymentId;
   if (hasOperatorDist) {
     process.env.GRDR_E2E_OPERATOR_BASE_URL = srv.operatorBaseUrl;
     process.env.GRDR_E2E_OPERATOR_TOKEN = srv.operatorToken;

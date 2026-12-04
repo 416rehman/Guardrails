@@ -16,7 +16,6 @@ import {
   Text,
   VStack,
 } from "@grdr/ui";
-import { formatAuditKind } from "./OperatorAuditView";
 import type { ExtendedOperatorRouteId } from "./operatorRoutes";
 import type { OperatorSnapshot } from "./queries";
 
@@ -98,11 +97,6 @@ export function OperatorOverviewView({
           <div className="metric-label">Trusted signers</div>
           <div className="metric-note">Ed25519 receipt keys</div>
         </div>
-        <div className="metric-cell">
-          <div className="metric-value tabular">{snapshot.audit.length}</div>
-          <div className="metric-label">Audit entries</div>
-          <div className="metric-note">Hash-chained control ledger</div>
-        </div>
       </div>
 
       <Card padding={3}>
@@ -150,119 +144,67 @@ export function OperatorOverviewView({
         </VStack>
       </Card>
 
-      <div className="quiet-split">
-        <section className="ledger-section">
-          <div className="ledger-header">
-            <HStack gap={2} align="center">
-              <GrdrIcon name="shield-check" size={16} color="var(--tone-allow)" />
-              <h2 className="ledger-title">Deployment boundary</h2>
-            </HStack>
-            <Badge variant="success" icon={<GrdrIcon name="lock" size={11} />} label="Tenant isolated" />
-          </div>
-          <GrdrFlowGraph
-            direction="LR"
-            height={220}
-            ariaLabel="Deployment isolation boundary diagram"
-            nodes={[
-              {
-                id: "op-realm",
-                label: "Operator plane",
-                subtitle: `${pluralize(snapshot.keys.length, "key")} · ${pluralize(snapshot.audit.length, "audit")}`,
-                badge: "Isolated",
-                tone: "accent",
-                icon: "server",
-              },
-              {
-                id: "tenant-plane",
-                label: "Tenant payloads",
-                subtitle: "Restricted on operator origin",
-                badge: "Blocked",
-                tone: "block",
-                icon: "lock",
-              },
-            ]}
-            edges={[
-              {
-                id: "realm-wall",
-                source: "op-realm",
-                target: "tenant-plane",
-                label: "No route",
-                dashed: true,
-                tone: "block",
-              },
-            ]}
+      <section className="ledger-section">
+        <div className="ledger-header">
+          <HStack gap={2} align="center">
+            <GrdrIcon name="shield-check" size={16} color="var(--tone-allow)" />
+            <h2 className="ledger-title">Deployment boundary</h2>
+          </HStack>
+          <Badge variant="success" icon={<GrdrIcon name="lock" size={11} />} label="Tenant isolated" />
+        </div>
+        <GrdrFlowGraph
+          direction="LR"
+          height={220}
+          ariaLabel="Deployment isolation boundary diagram"
+          nodes={[
+            {
+              id: "op-realm",
+              label: "Operator plane",
+              subtitle: pluralize(snapshot.keys.length, "key"),
+              badge: "Isolated",
+              tone: "accent",
+              icon: "server",
+            },
+            {
+              id: "tenant-plane",
+              label: "Tenant payloads",
+              subtitle: "Restricted on operator origin",
+              badge: "Blocked",
+              tone: "block",
+              icon: "lock",
+            },
+          ]}
+          edges={[
+            {
+              id: "realm-wall",
+              source: "op-realm",
+              target: "tenant-plane",
+              label: "No route",
+              dashed: true,
+              tone: "block",
+            },
+          ]}
+        />
+        <div className="kv-row">
+          <Text color="secondary">Storage engine</Text>
+          <Text className="mono">{formatStorageMode(snapshot.health.storage_mode)}</Text>
+        </div>
+        <div className="kv-row">
+          <Text color="secondary">Kill switch state</Text>
+          <Badge
+            variant={snapshot.overview.kill_switch.state === "inactive" ? "success" : "error"}
+            label={
+              snapshot.overview.kill_switch.state === "inactive"
+                ? "Inactive"
+                : capitalizeLabel(snapshot.overview.kill_switch.state.replace(/_/g, " "))
+            }
           />
-          <div className="kv-row">
-            <Text color="secondary">Storage engine</Text>
-            <Text className="mono">{formatStorageMode(snapshot.health.storage_mode)}</Text>
-          </div>
-          <div className="kv-row">
-            <Text color="secondary">Kill switch state</Text>
-            <Badge
-              variant={snapshot.overview.kill_switch.state === "inactive" ? "success" : "error"}
-              label={
-                snapshot.overview.kill_switch.state === "inactive"
-                  ? "Inactive"
-                  : capitalizeLabel(snapshot.overview.kill_switch.state.replace(/_/g, " "))
-              }
-            />
-          </div>
-          <div className="kv-row">
-            <Text color="secondary">Pending operator approvals</Text>
-            <HStack gap={2} align="center">
-              <Badge variant="neutral" label={snapshot.overview.pending_approvals} />
-              <Button
-                variant="ghost"
-                size="sm"
-                label="Inspect audit"
-                endContent={<GrdrIcon name="arrow-right" size={12} />}
-                onClick={() => onNavigate("op-audit")}
-              />
-            </HStack>
-          </div>
-        </section>
-
-        <section className="ledger-section">
-          <div className="ledger-header">
-            <h2 className="ledger-title">Recent control audit</h2>
-            <Button
-              variant="ghost"
-              size="sm"
-              label="Full ledger"
-              endContent={<GrdrIcon name="arrow-right" size={13} />}
-              onClick={() => onNavigate("op-audit")}
-            />
-          </div>
-          {snapshot.audit.length === 0 ? (
-            <EmptyState
-              title="No audit events yet"
-              description="Control-plane changes appear here automatically."
-              icon={<GrdrIcon name="file-text" size={20} />}
-            />
-          ) : (
-            <div className="table-wrap">
-              <table className="table responsive-table">
-                <thead>
-                  <tr>
-                    <th>Event</th>
-                    <th>Actor</th>
-                    <th>Summary</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {snapshot.audit.slice(0, 5).map((entry) => (
-                    <tr key={entry.id}>
-                      <td data-label="Event">{formatAuditKind(entry.kind)}</td>
-                      <td data-label="Actor">{entry.actor}</td>
-                      <td data-label="Summary">{entry.summary}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-      </div>
+        </div>
+        <div className="kv-row">
+          <Text color="secondary">Pending operator approvals</Text>
+          <Badge variant="neutral" label={snapshot.overview.pending_approvals} />
+        </div>
+      </section>
     </VStack>
   );
 }
