@@ -27,6 +27,7 @@ mod receipt_dedup;
 mod response_ops;
 mod session_evidence;
 mod session_ops;
+mod state_types;
 mod surfaces_comply;
 mod surfaces_comply_helpers;
 mod surfaces_comply_seed;
@@ -109,21 +110,17 @@ mod surfaces_why;
 pub(crate) mod users;
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
 use tokio::sync::{RwLock, broadcast};
 use uuid::Uuid;
 
 use grdr_core::policy;
 use grdr_crypto::{AeadKey, SigningKeypair, load_or_create_keypair};
 use grdr_model::error::CODE_STORE_IO;
-use grdr_model::{
-    ActionAttempt, ApprovalRequest, AuditEntry, BrowserAppPolicy, CodedError, DecisionReceipt,
-    Device, Finding, Grant, IntegrationEntry, KillSwitchState, LiveEvent, OrgPrivacyConfig,
-    OtlpFanoutConfig, PolicyPack, Verdict,
-};
+use grdr_model::{CodedError, LiveEvent, Verdict};
 use grdr_ports::{ErasureReceipt, ProfileKind};
 #[cfg(test)]
 use grdr_ports::{
@@ -144,52 +141,12 @@ pub use profile::{
     ProfileAdapterSet, RelationalAdapterKind, validate_profile_adapters,
 };
 pub use profile::{StorageBackend, validate_backend_endpoints};
+pub use state_types::DeviceOwner;
+pub(crate) use state_types::LiveStreamTicket;
+pub use state_types::StoreData;
 pub(crate) use surfaces_exports::{OutboxMode, outbox};
 
 pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
-
-/// The person a device belongs to, as bound when the device was admitted. A device's own
-/// check-in cannot set or change it, so it is what an Ask is attributed to.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeviceOwner {
-    pub user_id: String,
-    pub bound_at: Timestamp,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StoreData {
-    pub packs: Vec<PolicyPack>,
-    #[serde(default)]
-    pub user_directory: Vec<users::DirectoryUserRecord>,
-    #[serde(default)]
-    pub privacy: OrgPrivacyConfig,
-    #[serde(default)]
-    pub integrations: Vec<IntegrationEntry>,
-    #[serde(default)]
-    pub otlp_config: OtlpFanoutConfig,
-    #[serde(default)]
-    pub browser_policies: Vec<BrowserAppPolicy>,
-    pub devices: Vec<Device>,
-    pub attempts: Vec<ActionAttempt>,
-    pub receipts: Vec<DecisionReceipt>,
-    pub approvals: Vec<ApprovalRequest>,
-    pub grants: Vec<Grant>,
-    pub findings: Vec<Finding>,
-    #[serde(default)]
-    pub device_owners: BTreeMap<String, DeviceOwner>,
-    pub kill_switch: KillSwitchState,
-    pub audit: Vec<AuditEntry>,
-    #[serde(default)]
-    pub surfaces: surfaces_types::SurfacesGovernanceState,
-    #[serde(default)]
-    pub respond: surfaces_respond::RespondOperationsState,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct LiveStreamTicket {
-    pub ctx: crate::auth::AuthContext,
-    pub expires_at: Timestamp,
-}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -198,6 +155,7 @@ pub struct AppState {
     pub(crate) storage: Option<Arc<EmbeddedStorage>>,
     pub backend: StorageBackend,
     pub(crate) ephemeral_outbox: bool,
+    pub(crate) outbox_key_file: Option<PathBuf>,
     pub signing_key: SigningKeypair,
     pub(crate) fleet_replies: Arc<FleetReplySigner>,
     pub page_key: AeadKey,
@@ -210,57 +168,27 @@ pub struct AppState {
     pub kv: kv::DurableKv,
 }
 
-impl StoreData {
-    /// Binds a device to the person it was admitted for. Only an admission does this; a check-in
-    /// from the device never does.
-    pub fn bind_device_owner(&mut self, device_id: &str, owner: Option<&str>, now: Timestamp) {
-        let Some(user_id) = owner.map(str::trim).filter(|o| !o.is_empty()) else {
-            return;
-        };
-        self.device_owners.insert(
-            device_id.to_owned(),
-            DeviceOwner {
-                user_id: user_id.to_owned(),
-                bound_at: now,
-            },
-        );
-    }
-}
-
-impl Default for StoreData {
-    fn default() -> Self {
-        Self {
-            packs: Vec::new(),
-            user_directory: Vec::new(),
-            privacy: OrgPrivacyConfig::default(),
-            integrations: Vec::new(),
-            otlp_config: OtlpFanoutConfig::default(),
-            browser_policies: Vec::new(),
-            devices: Vec::new(),
-            attempts: Vec::new(),
-            receipts: Vec::new(),
-            approvals: Vec::new(),
-            grants: Vec::new(),
-            findings: Vec::new(),
-            device_owners: BTreeMap::new(),
-            kill_switch: KillSwitchState::Inactive,
-            audit: Vec::new(),
-            surfaces: surfaces_types::SurfacesGovernanceState::default(),
-            respond: surfaces_respond::RespondOperationsState::default(),
-        }
-    }
-}
-
 impl AppState {
     #[cfg(test)]
     pub fn init(backend: StorageBackend, demo_seed: bool) -> Result<Self, CodedError> {
         Self::init_with_profile(ProfileKind::Embedded, backend, demo_seed)
     }
 
+    #[cfg(test)]
     pub fn init_with_profile(
         profile: ProfileKind,
         backend: StorageBackend,
         demo_seed: bool,
+    ) -> Result<Self, CodedError> {
+        Self::init_with_boot_trust(profile, backend, demo_seed, None, None)
+    }
+
+    pub fn init_with_boot_trust(
+        profile: ProfileKind,
+        backend: StorageBackend,
+        demo_seed: bool,
+        ca_pem: Option<&str>,
+        bus_credentials: Option<&str>,
     ) -> Result<Self, CodedError> {
         validate_backend_endpoints(profile, &backend)?;
 
@@ -305,6 +233,7 @@ impl AppState {
                 state_dir,
                 object_store_dir,
                 postgres_dsn,
+                ca_pem,
             )?)),
             StorageBackend::Distributed {
                 postgres_dsn,
@@ -316,6 +245,8 @@ impl AppState {
                 object_store_dir,
                 postgres_dsn,
                 nats_url,
+                ca_pem,
+                bus_credentials,
             )?)),
         };
 
@@ -383,6 +314,7 @@ impl AppState {
             storage,
             backend,
             ephemeral_outbox: false,
+            outbox_key_file: None,
             signing_key,
             fleet_replies,
             page_key,

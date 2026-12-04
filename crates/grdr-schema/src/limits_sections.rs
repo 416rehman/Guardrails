@@ -344,9 +344,6 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "disk_headroom_min_pct",
             "synthetic_alarm_max_age_days",
             "tcp_probe_timeout_ms",
-            "tls_connect_timeout_ms",
-            "tls_read_timeout_ms",
-            "nats_banner_read_timeout_ms",
             "pg_wire_timeout_ms",
             "probe_http_timeout_s",
             "max_pg_wire_frame_bytes",
@@ -390,6 +387,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "rto_relational_minutes",
             "rto_events_hours",
             "rollback_circuit_breaker_pct",
+            "boot_file_max_bytes",
         ],
     ),
     (

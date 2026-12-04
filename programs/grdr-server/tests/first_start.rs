@@ -11,40 +11,71 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use url::Url;
 
-fn server(bind: &str, operator_bind: &str) -> Command {
+const PUBLIC_ORIGIN: &str = "https://console.example.invalid";
+
+fn server_command() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_grdr-server"));
     for key in [
+        "GRDR_CONFIG",
         "GRDR_API_TOKEN",
+        "GRDR_API_TOKEN_FILE",
         "GRDR_OPERATOR_TOKEN",
+        "GRDR_OPERATOR_TOKEN_FILE",
         "GRDR_ENROLL_TOKEN",
+        "GRDR_ENROLL_TOKEN_FILE",
         "GRDR_PRINCIPALS_FILE",
         "GRDR_CORS_ORIGINS",
         "GRDR_OPERATOR_CORS_ORIGINS",
         "GRDR_DATA_DIR",
+        "GRDR_SERVER_BIND",
+        "GRDR_OPERATOR_BIND",
+        "GRDR_MANAGEMENT_BIND",
+        "GRDR_PUBLIC_URL",
+        "GRDR_FEDERATION_LIMITS_FILE",
         "GRDR_WEB_DIR",
     ] {
         command.env_remove(key);
     }
     command
         .env("RUST_LOG", "warn")
-        .args([
-            "--profile",
-            "embedded",
-            "--memory",
-            "--bind",
-            bind,
-            "--operator-bind",
-            operator_bind,
-        ])
+        .args(["--profile", "embedded", "--memory"])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     command
 }
 
+fn server(bind: &str, operator_bind: &str) -> Command {
+    let mut command = server_command();
+    command.args(["--bind", bind, "--operator-bind", operator_bind]);
+    command
+}
+
 #[tokio::test]
-async fn first_start_prints_one_redeemable_console_link() {
-    let mut child = server("127.0.0.1:0", "127.0.0.1:0").spawn().unwrap();
+async fn first_start_prints_one_redeemable_console_link_on_the_configured_listener() {
+    let dir = std::env::temp_dir().join(format!("grdr-first-start-{}", uuid::Uuid::now_v7()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    }
+    #[cfg(not(unix))]
+    grdr_peer_os::fs_open::create_private_dir_all(&dir).unwrap();
+    let config = dir.join("server.toml");
+    std::fs::write(
+        &config,
+        format!("[server]\npublic_url = {PUBLIC_ORIGIN:?}\n[server.api]\nlisten = \"127.0.0.1:0\"\n[server.operator]\nlisten = \"127.0.0.1:0\"\n"),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let mut child = server_command()
+        .env("GRDR_CONFIG", &config)
+        .spawn()
+        .unwrap();
     let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
     let mut link = tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(line) = lines.next_line().await.unwrap() {
@@ -56,8 +87,9 @@ async fn first_start_prints_one_redeemable_console_link() {
     })
     .await
     .unwrap();
-    assert!(link.host_str().is_some_and(|host| host == "127.0.0.1"));
-    assert!(link.port().is_some_and(|port| port != 0));
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(link.host_str(), Some("127.0.0.1"));
+    assert!(link.port().is_some_and(|port| port != 0 && port != 8787));
     let token = link.fragment().unwrap().to_owned();
     link.set_fragment(None);
     let origin = link.origin().ascii_serialization();
@@ -66,6 +98,17 @@ async fn first_start_prints_one_redeemable_console_link() {
         .timeout(Duration::from_secs(5))
         .build()
         .unwrap();
+    let discovery = http
+        .get(link.join("/.well-known/openid-configuration").unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(discovery["issuer"], PUBLIC_ORIGIN);
     let exchange = || {
         http.post(link.clone())
             .header(ORIGIN, &origin)
@@ -121,7 +164,10 @@ async fn network_listeners_refuse_missing_credentials_in_their_own_realm() {
     ] {
         let output = tokio::time::timeout(
             Duration::from_secs(15),
-            server(bind, operator_bind).stdout(Stdio::piped()).output(),
+            server(bind, operator_bind)
+                .args(["--public-url", PUBLIC_ORIGIN])
+                .stdout(Stdio::piped())
+                .output(),
         )
         .await
         .unwrap()

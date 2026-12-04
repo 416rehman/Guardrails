@@ -455,9 +455,6 @@ pub struct ServerPreflightLimits {
     pub disk_headroom_min_pct: u32,
     pub synthetic_alarm_max_age_days: u32,
     pub tcp_probe_timeout_ms: u64,
-    pub tls_connect_timeout_ms: u64,
-    pub tls_read_timeout_ms: u64,
-    pub nats_banner_read_timeout_ms: u64,
     pub pg_wire_timeout_ms: u64,
     pub probe_http_timeout_s: u64,
     pub max_pg_wire_frame_bytes: usize,
@@ -519,6 +516,7 @@ pub struct ServerOperatorLimits {
     pub rto_relational_minutes: u32,
     pub rto_events_hours: u32,
     pub rollback_circuit_breaker_pct: u32,
+    pub boot_file_max_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

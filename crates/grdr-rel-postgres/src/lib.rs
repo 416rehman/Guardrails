@@ -101,6 +101,29 @@ mod tests {
     }
 
     #[test]
+    fn server_storage_requires_full_tls_verification() {
+        for mode in ["disable", "prefer", "require", "verify-ca"] {
+            let dsn = format!("postgres://grdr@localhost:5432/grdr?sslmode={mode}");
+            let config = PostgresConfig::parse_dsn(&dsn).unwrap();
+            assert_eq!(
+                config.validate_for_server().unwrap_err().code,
+                CODE_PG_CONFIG
+            );
+        }
+        let dsn = "postgres://grdr@localhost:5432/grdr?sslmode=verify-full";
+        let config = PostgresConfig::parse_dsn(dsn).unwrap();
+        assert!(config.validate_for_server().is_ok());
+        assert_eq!(
+            config
+                .with_ca_cert_pem("DSN roots")
+                .with_default_ca_cert_pem(Some("deployment roots"))
+                .ca_cert_pem
+                .as_deref(),
+            Some("DSN roots")
+        );
+    }
+
+    #[test]
     fn postgres_dsn_and_rls_session_guards_validate() {
         let mut random_pw_bytes = [0u8; 12];
         grdr_crypto::fill_random(&mut random_pw_bytes).unwrap();

@@ -52,8 +52,8 @@ pub(crate) struct EmbeddedStorage {
     bus_fence: Mutex<FencingToken>,
 }
 
-fn open_postgres(dsn: &str) -> Result<ServerRelational, CodedError> {
-    let config = PostgresConfig::parse_dsn(dsn)?;
+fn open_postgres(dsn: &str, ca_pem: Option<&str>) -> Result<ServerRelational, CodedError> {
+    let config = PostgresConfig::parse_dsn(dsn)?.with_default_ca_cert_pem(ca_pem);
     if config.ssl_mode != PostgresSslMode::VerifyFull {
         return Err(CodedError::new(
             CODE_PG_CONFIG,
@@ -86,6 +86,7 @@ impl EmbeddedStorage {
         state_dir: &Path,
         object_store_dir: &Path,
         postgres_dsn: &str,
+        ca_pem: Option<&str>,
     ) -> Result<Self, CodedError> {
         fs::create_dir_all(state_dir).map_err(|e| {
             CodedError::new(
@@ -94,7 +95,7 @@ impl EmbeddedStorage {
                 "Verify write permissions in state directory.",
             )
         })?;
-        let relational = open_postgres(postgres_dsn)?;
+        let relational = open_postgres(postgres_dsn, ca_pem)?;
         let bus = ServerBus::Log(SqliteLogBus::open(&state_dir.join("bus.sqlite3"))?);
         Self::open_with_adapters(state_dir, object_store_dir, relational, bus)
     }
@@ -104,6 +105,8 @@ impl EmbeddedStorage {
         object_store_dir: &Path,
         postgres_dsn: &str,
         nats_url: &str,
+        ca_pem: Option<&str>,
+        bus_credentials: Option<&str>,
     ) -> Result<Self, CodedError> {
         fs::create_dir_all(state_dir).map_err(|e| {
             CodedError::new(
@@ -115,8 +118,8 @@ impl EmbeddedStorage {
                 "Verify write permissions in state directory.",
             )
         })?;
-        let relational = open_postgres(postgres_dsn)?;
-        let nats_cfg = NatsConfig::parse_url(nats_url)?;
+        let relational = open_postgres(postgres_dsn, ca_pem)?;
+        let nats_cfg = NatsConfig::for_server(nats_url, ca_pem, bus_credentials)?;
         let bus = ServerBus::Nats(NatsJetStreamBus::connect(nats_cfg)?);
         Self::open_with_adapters(state_dir, object_store_dir, relational, bus)
     }

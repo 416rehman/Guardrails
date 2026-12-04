@@ -129,7 +129,7 @@ pub fn validate_backend_endpoints(
             object_store_dir,
             state_dir,
         } => {
-            PostgresConfig::parse_dsn(postgres_dsn)?.validate()?;
+            PostgresConfig::parse_dsn(postgres_dsn)?.validate_for_server()?;
             validate_separated_dirs(object_store_dir, state_dir, "HA")
         }
         StorageBackend::Distributed {
@@ -138,8 +138,8 @@ pub fn validate_backend_endpoints(
             object_store_dir,
             state_dir,
         } => {
-            PostgresConfig::parse_dsn(postgres_dsn)?.validate()?;
-            NatsConfig::parse_url(nats_url)?.validate()?;
+            PostgresConfig::parse_dsn(postgres_dsn)?.validate_for_server()?;
+            NatsConfig::parse_url(nats_url)?.validate_for_server()?;
             validate_separated_dirs(object_store_dir, state_dir, "Distributed")
         }
     }
@@ -325,7 +325,7 @@ impl StorageBackend {
                     CodedError::new(
                         CODE_STORE_PROFILE_MISMATCH,
                         "Distributed profile requires --nats-url (GRDR_NATS_URL).",
-                        "Pass --nats-url nats://... or use --profile ha.",
+                        "Pass --nats-url tls://... or use --profile ha.",
                     )
                 })?;
                 let (object_store_dir, state_dir) =
