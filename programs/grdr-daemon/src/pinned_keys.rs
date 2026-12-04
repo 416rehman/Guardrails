@@ -106,6 +106,14 @@ pub(crate) fn pin_at_start(
         .inner
         .lock()
         .map_err(|_| format!("{CODE_DAEMON_PIN_PERSIST}: daemon state lock poisoned"))?;
+    if guard.lifecycle.is_recovery() {
+        if pins.is_empty() {
+            return Ok(());
+        }
+        return Err(format!(
+            "{CODE_DAEMON_PIN_PERSIST}: cannot apply --pinned-key while daemon is in safe recovery mode"
+        ));
+    }
     if apply_pins(&mut guard, pins.to_vec()) {
         persist_snapshot(&mut guard).map_err(|err| {
             format!(

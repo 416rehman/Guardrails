@@ -16,7 +16,6 @@ use grdr_identity::device_keystore::{
 };
 use grdr_model::{InstallProfile, PolicyPack};
 use grdr_os_clock::{Clock, SystemClock};
-use grdr_store_local::LocalStore;
 use grdr_store_local::checkpoint::load_and_verify_checkpoint_checked;
 use grdr_store_local::recorder::FlightRecorderDb;
 use grdr_store_local::spool::{SegmentedSpool, SpoolPolicy};
@@ -134,8 +133,12 @@ impl DaemonState {
             None => open_platform_device_key_store(&data_dir, "daemon-device", key_scope),
         }
         .map_err(|e| format!("resolve device keystore: {e}"))?;
-        let local_store =
-            LocalStore::open(data_dir.join("snapshot-store")).map_err(|e| e.to_string())?;
+        let (local_store, snap, recovery) =
+            crate::snapshot_custody::load_daemon_snapshot_or_recover(
+                &data_dir,
+                &signing_key,
+                key_scope,
+            )?;
         let spool =
             SegmentedSpool::open(state_dir.join("spool"), SpoolPolicy::from_embedded_limits())
                 .map_err(|e| format!("open spool: {e}"))?;
@@ -146,9 +149,6 @@ impl DaemonState {
             .map_err(|e| format!("query flight recorder head seq: {e}"))?;
 
         let derived_id = derive_device_id(&signing_key);
-        let snap = local_store.load_snapshot().map_err(|err| {
-            format!("GRDR-DAEM-0001: corrupt snapshot store refused fail-closed: {err}")
-        })?;
         let last_checkin_server_s = snap.as_ref().and_then(|s| s.last_checkin_server_s);
         let persisted_pins = snap
             .as_ref()
@@ -169,17 +169,36 @@ impl DaemonState {
         ) = crate::receipt_audit::restore_daemon_snapshot(snap, derived_id);
 
         let now_ts = now_wall_checked()?;
-        let ckpt_opt = load_and_verify_checkpoint_checked(
+        let ckpt_opt = match load_and_verify_checkpoint_checked(
             state_dir.join("audit.checkpoint"),
             &signing_key.public_key_b64(),
             &device_id,
             0,
-        )
-        .map_err(|e| format!("GRDR-DAEM-0001: verify audit checkpoint: {e}"))?;
+        ) {
+            Ok(opt) => opt,
+            Err(grdr_store_local::checkpoint::CheckpointError::Malformed { ref detail })
+                if recovery.is_some() && detail.contains("device_id mismatch") =>
+            {
+                tracing::warn!(
+                    detail = %detail,
+                    "ignoring audit checkpoint device_id mismatch while entering safe recovery"
+                );
+                None
+            }
+            Err(err) if recovery.is_some() => {
+                tracing::warn!(
+                    error = %err,
+                    "ignoring audit checkpoint verification error while entering safe recovery"
+                );
+                None
+            }
+            Err(err) => return Err(format!("GRDR-DAEM-0001: verify audit checkpoint: {err}")),
+        };
         let epoch = local_store
             .advance_epoch()
             .map_err(|e| format!("GRDR-DAEM-0001: advance daemon epoch: {e}"))?;
-        if let Some(ckpt) = ckpt_opt
+        if recovery.is_none()
+            && let Some(ckpt) = ckpt_opt
             && ckpt.payload.epoch >= epoch
         {
             return Err(format!(
@@ -207,21 +226,41 @@ impl DaemonState {
         .map_err(|e| e.to_string())?;
 
         // Startup integrity check: refuses a rolled-back or tampered snapshot before serving.
-        crate::engine_snapshot::load_encrypted_engine_snapshot(
-            &data_dir,
-            &state_dir,
-            &signing_key,
-            &device_id,
-        )?;
+        if recovery.is_none() {
+            crate::engine_snapshot::load_encrypted_engine_snapshot(
+                &data_dir,
+                &state_dir,
+                &signing_key,
+                &device_id,
+            )?;
+        }
         let hostname = platform_hostname();
         let discovery = discover_installed_agents(&hostname, profile, now_ts);
-        let operator_pinned_keys =
-            crate::pinned_keys::restored_pins(&trusted_keys, &persisted_pins);
-        let approvers = crate::approver_roster::load(profile, &device_id)?;
+        let operator_pinned_keys = if recovery.is_some() {
+            Vec::new()
+        } else {
+            crate::pinned_keys::restored_pins(&trusted_keys, &persisted_pins)
+        };
+        let approvers = if recovery.is_some() {
+            Vec::new()
+        } else {
+            crate::approver_roster::load(profile, &device_id)?
+        };
         let grant_signer = if approvers.is_empty() {
             crate::grant_signer::LocalGrantSigner::default()
         } else {
             crate::grant_signer::LocalGrantSigner::open()?
+        };
+        let (lifecycle, degraded_reason) = match recovery {
+            Some(info) => (
+                DaemonLifecycle::SafeRecovery {
+                    code: info.code,
+                    snapshot_code: info.snapshot_code,
+                    detail: info.detail,
+                },
+                info.summary,
+            ),
+            None => (DaemonLifecycle::Healthy, String::new()),
         };
         let mut data = DaemonData {
             device_id,
@@ -229,8 +268,8 @@ impl DaemonState {
             install_profile: profile,
             uplink: UplinkState::LocalOnly,
             fleet: FleetEnrollment::Unenrolled,
-            lifecycle: DaemonLifecycle::Healthy,
-            degraded_reason: String::new(),
+            lifecycle,
+            degraded_reason,
             sandbox_partial_reason: None,
             org_intel_degraded_reason: String::new(),
             discovery,
@@ -319,7 +358,7 @@ impl DaemonState {
         let Some(child) = slot.child.as_mut() else {
             return Ok(());
         };
-        let (bundle, data_dir, state_dir, signing_key, device_id, epoch) = {
+        let (bundle, data_dir, state_dir, signing_key, device_id, epoch, in_recovery) = {
             let data = self
                 .inner
                 .lock()
@@ -331,9 +370,13 @@ impl DaemonState {
                 data.signing_key.clone(),
                 data.device_id.clone(),
                 data.epoch,
+                data.lifecycle.is_recovery(),
             )
         };
         child.send_bundle(bundle).map_err(|e| e.to_string())?;
+        if in_recovery {
+            return Ok(());
+        }
         crate::engine_snapshot::export_and_persist_child_snapshot(
             child,
             &data_dir,
@@ -345,6 +388,9 @@ impl DaemonState {
     }
 
     pub fn prepare_engine_bundle_from_data(&self, guard: &mut DaemonData) -> Result<(), String> {
+        if let Some(reason) = guard.lifecycle.recovery_reason_string() {
+            return Err(reason);
+        }
         let now_ts = now_wall_checked()?;
         guard.epoch = guard
             .local_store
@@ -495,6 +541,281 @@ mod tests {
                 DaemonState::initialize(data_dir, state_dir, InstallProfile::Protected).unwrap();
             assert!(state.device_key_report().is_some());
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn daemon_state_safe_recovery_handles_upgrade_missing_seal_rollback_and_tamper() {
+        let root = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-state-recovery-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let data_dir = root.join("data");
+        let state_dir = root.join("state");
+        let snap_dir = data_dir.join("snapshot-store");
+        let snap_path = snap_dir.join("state.json");
+        let hwm_path = data_dir.join("daemon-snapshot-hwm.sig");
+        std::fs::create_dir_all(&snap_dir).unwrap();
+
+        let custom_pack = PolicyPack {
+            id: "pack-custom-upgrade".to_owned(),
+            name: "Custom upgrade pack".to_owned(),
+            description: String::new(),
+            version: "1".to_owned(),
+            channel: "local".to_owned(),
+            rules: Vec::new(),
+            key_id: None,
+            signature: None,
+        };
+        let legacy_snap = grdr_store_local::PersistedDaemonSnapshot {
+            schema_version: 2,
+            device_id: "dev-upgraded".to_owned(),
+            hostname: "workstation".to_owned(),
+            packs: vec![grdr_model::eval::essentials_pack(), custom_pack],
+            grants: Vec::new(),
+            approvals: Vec::new(),
+            approval_streaks: Default::default(),
+            revoked_grant_ids: Vec::new(),
+            trusted_keys: Vec::new(),
+            operator_pins: Vec::new(),
+            kill_switch: grdr_model::KillSwitchState::Inactive,
+            attempts: Vec::new(),
+            receipts: Vec::new(),
+            pending_attempts: Vec::new(),
+            pending_receipts: Vec::new(),
+            last_checkin_server_s: None,
+        };
+        std::fs::write(&snap_path, serde_json::to_vec(&legacy_snap).unwrap()).unwrap();
+
+        // 1. One-time clean upgrade from today's unsealed v2 snapshot.
+        let upgraded = DaemonState::initialize_unprivileged_for_test(
+            data_dir.clone(),
+            state_dir.clone(),
+            InstallProfile::User,
+        )
+        .unwrap();
+        assert!(
+            hwm_path.is_file(),
+            "HWM file created apart from snapshot-store"
+        );
+        {
+            let guard = upgraded.inner.lock().unwrap();
+            assert_eq!(guard.lifecycle, DaemonLifecycle::Healthy);
+            assert!(guard.packs.iter().any(|p| p.id == "pack-custom-upgrade"));
+            assert_eq!(guard.local_store.snapshot_generation(), 1);
+        }
+        let gen1_sealed = std::fs::read(&snap_path).unwrap();
+
+        // Advance snapshot to generation 2 with a second pack.
+        let second_pack = PolicyPack {
+            id: "pack-gen2".to_owned(),
+            name: "Generation 2 pack".to_owned(),
+            description: String::new(),
+            version: "2".to_owned(),
+            channel: "local".to_owned(),
+            rules: Vec::new(),
+            key_id: None,
+            signature: None,
+        };
+        upgraded
+            .recompile_floor(Some(vec![grdr_model::eval::essentials_pack(), second_pack]))
+            .unwrap();
+        let gen2_sealed = std::fs::read(&snap_path).unwrap();
+        let gen2_hwm = std::fs::read(&hwm_path).unwrap();
+        assert!(
+            upgraded
+                .inner
+                .lock()
+                .unwrap()
+                .local_store
+                .snapshot_generation()
+                >= 2
+        );
+        drop(upgraded);
+
+        // 2. Older-generation rollback enters safe recovery (GRDR-DAEM-0012 / GRDR-LSTORE-0019) with no stale trust.
+        std::fs::write(&snap_path, &gen1_sealed).unwrap();
+        let rolled_back = DaemonState::initialize_unprivileged_for_test(
+            data_dir.clone(),
+            state_dir.clone(),
+            InstallProfile::User,
+        )
+        .unwrap();
+        let summary = rolled_back.health_summary();
+        assert!(summary.degraded_reason.contains("GRDR-DAEM-0012"));
+        assert!(summary.degraded_reason.contains("GRDR-LSTORE-0019"));
+        {
+            let guard = rolled_back.inner.lock().unwrap();
+            assert!(guard.lifecycle.is_recovery());
+            assert!(
+                guard.packs.is_empty(),
+                "safe recovery must discard persisted packs"
+            );
+            assert!(
+                !guard.floor.doc.rules.is_empty(),
+                "built-in floor rules must remain active"
+            );
+            assert!(guard.grants.is_empty());
+            assert!(guard.trusted_keys.is_empty());
+        }
+        let err = rolled_back.recompile_floor(None).unwrap_err();
+        assert!(err.contains("GRDR-DAEM-0012"), "{err}");
+        let mode_req = grdr_wire::messages::LocalRequestFrame {
+            request_id: "priv-rule-mode".into(),
+            kind: grdr_wire::messages::LocalCommandKind::SetRuleMode as i32,
+            argument: String::new(),
+            payload: Vec::new(),
+            limit: 0,
+        };
+        let mode_resp = crate::local_dispatch::dispatch_local_command(
+            &mode_req,
+            &rolled_back,
+            true,
+            &CallerPrincipal {
+                uid: None,
+                windows_sid: None,
+            },
+        );
+        assert!(!mode_resp.ok);
+        assert_eq!(mode_resp.error_code, "GRDR-DAEM-0012");
+        assert_eq!(std::fs::read(&hwm_path).unwrap(), gen2_hwm);
+        drop(rolled_back);
+
+        // 3. Missing seal after HWM exists enters safe recovery (GRDR-LSTORE-0018) and never trusts unsealed file.
+        let sneaky_unsealed = grdr_store_local::PersistedDaemonSnapshot {
+            packs: vec![PolicyPack {
+                id: "pack-sneaky-unsealed".to_owned(),
+                name: "Sneaky".to_owned(),
+                description: String::new(),
+                version: "1".to_owned(),
+                channel: "local".to_owned(),
+                rules: Vec::new(),
+                key_id: None,
+                signature: None,
+            }],
+            ..legacy_snap
+        };
+        std::fs::write(&snap_path, serde_json::to_vec(&sneaky_unsealed).unwrap()).unwrap();
+        let missing_seal = DaemonState::initialize_unprivileged_for_test(
+            data_dir.clone(),
+            state_dir.clone(),
+            InstallProfile::User,
+        )
+        .unwrap();
+        let summary = missing_seal.health_summary();
+        assert!(summary.degraded_reason.contains("GRDR-DAEM-0012"));
+        assert!(summary.degraded_reason.contains("GRDR-LSTORE-0018"));
+        assert!(
+            !missing_seal
+                .inner
+                .lock()
+                .unwrap()
+                .packs
+                .iter()
+                .any(|p| p.id == "pack-sneaky-unsealed")
+        );
+        drop(missing_seal);
+
+        // 4. Tampered snapshot ciphertext enters safe recovery (GRDR-LSTORE-0017) and survives engine OK outcome.
+        let mut tampered: serde_json::Value = serde_json::from_slice(&gen2_sealed).unwrap();
+        tampered["sealed_payload"] = serde_json::Value::String("tampered-ciphertext".to_owned());
+        std::fs::write(&snap_path, serde_json::to_vec(&tampered).unwrap()).unwrap();
+        let tampered_state = DaemonState::initialize_unprivileged_for_test(
+            data_dir.clone(),
+            state_dir.clone(),
+            InstallProfile::User,
+        )
+        .unwrap();
+        let summary = tampered_state.health_summary();
+        assert!(summary.degraded_reason.contains("GRDR-DAEM-0012"));
+        assert!(summary.degraded_reason.contains("GRDR-LSTORE-0017"));
+        {
+            let mut guard = tampered_state.inner.lock().unwrap();
+            let req = grdr_wire::messages::DecideRequestFrame {
+                request_id: "r1".into(),
+                session_id: "s1".into(),
+                agent: "claude-code".into(),
+                control_point: grdr_wire::messages::WireControlPoint::Hook as i32,
+                action_class: grdr_wire::messages::WireActionClass::FileRead as i32,
+                target: "/tmp/safe".into(),
+                ..Default::default()
+            };
+            let ok_engine = grdr_wire::messages::EngineResultFrame {
+                request_id: "r1".into(),
+                verdict: grdr_wire::messages::WireVerdict::Allow as i32,
+                rule_id: "r".into(),
+                reason: "ok".into(),
+                ..Default::default()
+            };
+            let allow_out = crate::decision_outcome::resolve_outcome(
+                &mut guard,
+                &req,
+                None,
+                Ok(ok_engine),
+                now_wall(),
+                DecisionOrigin::Interactive,
+                None,
+            );
+            assert_eq!(allow_out.verdict, grdr_wire::messages::WireVerdict::Allow);
+            assert!(allow_out.degraded_reason.contains("GRDR-DAEM-0012"));
+
+            let forged_grant_engine = grdr_wire::messages::EngineResultFrame {
+                request_id: "r2".into(),
+                verdict: grdr_wire::messages::WireVerdict::Allow as i32,
+                rule_id: "r".into(),
+                reason: "ok".into(),
+                consumed_grant_ids: vec!["stale-grant-1".into()],
+                ..Default::default()
+            };
+            let grant_out = crate::decision_outcome::resolve_outcome(
+                &mut guard,
+                &req,
+                None,
+                Ok(forged_grant_engine),
+                now_wall(),
+                DecisionOrigin::Interactive,
+                None,
+            );
+            assert_eq!(grant_out.verdict, grdr_wire::messages::WireVerdict::Block);
+            assert_eq!(grant_out.rule_id, "system.invalid-grant-claim");
+            let ask_no_approval = crate::decision_outcome::EngineOutcome {
+                verdict: grdr_wire::messages::WireVerdict::Ask,
+                rule_id: "local.ask".to_owned(),
+                reason: "needs review".to_owned(),
+                labels: Vec::new(),
+                floor_fallback: false,
+                degraded_reason: String::new(),
+                consumed_grant_ids: Vec::new(),
+                authored_records: Vec::new(),
+                approval: None,
+            };
+            let ask_err = crate::decision::commit_outcome_and_queue(
+                &mut guard,
+                "att-ask-recovery",
+                &req,
+                ask_no_approval,
+                now_wall(),
+                crate::dir_guard::default_principal(),
+                DecisionOrigin::Interactive,
+            )
+            .expect_err("SafeRecovery must reject interactive Ask even with approval=None");
+            assert!(ask_err.contains("GRDR-DAEM-0012"), "{ask_err}");
+            guard.degraded_reason = "child-unresponsive".to_owned();
+            assert!(guard.lifecycle.is_recovery());
+        }
+        let summary_after_child = tampered_state.health_summary();
+        assert!(
+            summary_after_child
+                .degraded_reason
+                .contains("GRDR-DAEM-0012")
+                && summary_after_child
+                    .degraded_reason
+                    .contains("GRDR-LSTORE-0017"),
+            "secondary child fault must never mask recovery reason: {}",
+            summary_after_child.degraded_reason
+        );
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

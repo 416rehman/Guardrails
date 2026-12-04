@@ -66,24 +66,32 @@ pub(crate) fn resolve_outcome(
     }
     match engine_outcome {
         Ok(mut res) => {
-            guard.lifecycle = DaemonLifecycle::Healthy;
-            guard.degraded_reason.clear();
+            let in_recovery = guard.lifecycle.is_recovery();
+            if !in_recovery {
+                guard.lifecycle = DaemonLifecycle::Healthy;
+                guard.degraded_reason.clear();
+            }
             let mut approved_rules = BTreeSet::new();
-            let verified_grants = res
-                .consumed_grant_ids
-                .iter()
-                .enumerate()
-                .all(|(index, id)| {
-                    let Some(grant) = guard.grants.iter().find(|grant| grant.grant_id == *id)
-                    else {
-                        return false;
-                    };
-                    let rule = grant.rule_id.as_str();
-                    (index != 0 || rule == res.rule_id)
-                        && approved_rules.insert(rule)
-                        && verify_matching_active_grant(guard, id, req, rule, now, origin, caller)
-                            .is_some()
-                });
+            let verified_grants = res.consumed_grant_ids.is_empty()
+                || (!in_recovery
+                    && res
+                        .consumed_grant_ids
+                        .iter()
+                        .enumerate()
+                        .all(|(index, id)| {
+                            let Some(grant) =
+                                guard.grants.iter().find(|grant| grant.grant_id == *id)
+                            else {
+                                return false;
+                            };
+                            let rule = grant.rule_id.as_str();
+                            (index != 0 || rule == res.rule_id)
+                                && approved_rules.insert(rule)
+                                && verify_matching_active_grant(
+                                    guard, id, req, rule, now, origin, caller,
+                                )
+                                .is_some()
+                        }));
             let mut verdict = match WireVerdict::try_from(res.verdict) {
                 Ok(WireVerdict::Unspecified) | Err(_) => WireVerdict::Block,
                 Ok(valid) => valid,
@@ -132,7 +140,7 @@ pub(crate) fn resolve_outcome(
                 reason,
                 labels: res.labels,
                 floor_fallback: false,
-                degraded_reason: String::new(),
+                degraded_reason: guard.lifecycle.recovery_reason_string().unwrap_or_default(),
                 consumed_grant_ids: if verdict == WireVerdict::Allow {
                     res.consumed_grant_ids
                 } else {
@@ -155,15 +163,21 @@ pub(crate) fn resolve_outcome(
                 FastVerdict::StepUp => available_step_up(guard, &rule_id),
                 FastVerdict::Deny => WireVerdict::Block,
             };
-            guard.degraded_reason = "overload".to_string();
-            guard.lifecycle = DaemonLifecycle::Degraded;
+            if !guard.lifecycle.is_recovery() {
+                guard.degraded_reason = "overload".to_string();
+                guard.lifecycle = DaemonLifecycle::Degraded;
+            }
+            let outcome_degraded = guard
+                .lifecycle
+                .recovery_reason_string()
+                .unwrap_or_else(|| "overload".to_string());
             EngineOutcome {
                 verdict,
                 rule_id,
                 reason: format!("{msg} ({})", scrub_p8_text(&err_reason)),
                 labels: Vec::new(),
                 floor_fallback: true,
-                degraded_reason: "overload".to_string(),
+                degraded_reason: outcome_degraded,
                 consumed_grant_ids: Vec::new(),
                 authored_records: Vec::new(),
                 approval: (fast_v == FastVerdict::StepUp).then(ApprovalRequirement::default),

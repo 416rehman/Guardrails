@@ -30,10 +30,15 @@ pub enum DecisionOrigin {
     ExternalSensor,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DaemonLifecycle {
     Healthy,
     Degraded,
+    SafeRecovery {
+        code: &'static str,
+        snapshot_code: &'static str,
+        detail: String,
+    },
 }
 
 /// Whether the enrolment record gives this device a fleet server to check in with. Unlike
@@ -131,6 +136,50 @@ pub struct DaemonData {
     pub persistence_errors: u64,
     pub sensors: Vec<SensorReport>,
     pub recorded_sensor_gaps: Vec<SensorReport>,
+}
+
+impl DaemonLifecycle {
+    #[must_use]
+    pub const fn is_recovery(&self) -> bool {
+        matches!(self, Self::SafeRecovery { .. })
+    }
+
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Healthy => "healthy",
+            Self::Degraded => "degraded",
+            Self::SafeRecovery { .. } => "safe_recovery",
+        }
+    }
+
+    #[must_use]
+    pub const fn recovery_code(&self) -> Option<&'static str> {
+        match self {
+            Self::SafeRecovery { code, .. } => Some(code),
+            Self::Healthy | Self::Degraded => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn recovery_snapshot_code(&self) -> Option<&'static str> {
+        match self {
+            Self::SafeRecovery { snapshot_code, .. } => Some(snapshot_code),
+            Self::Healthy | Self::Degraded => None,
+        }
+    }
+
+    #[must_use]
+    pub fn recovery_reason_string(&self) -> Option<String> {
+        match self {
+            Self::SafeRecovery {
+                code,
+                snapshot_code,
+                detail,
+            } => Some(format!("{code}: safe-recovery ({snapshot_code}): {detail}")),
+            Self::Healthy | Self::Degraded => None,
+        }
+    }
 }
 
 impl CallerPrincipal {

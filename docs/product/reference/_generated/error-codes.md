@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (527 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (531 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -160,6 +160,7 @@ Generated automatically from `contracts/codes/registry.toml` (527 registered cod
 | `GRDR-DAEM-0009` | `grdr-daemon` | `programs/grdr-daemon/src/uplink.rs` |
 | `GRDR-DAEM-0010` | `grdr-daemon` | `programs/grdr-daemon/src/pinned_keys.rs` |
 | `GRDR-DAEM-0011` | `grdr-daemon` | `programs/grdr-daemon/src/pinned_keys.rs` |
+| `GRDR-DAEM-0012` | `grdr-daemon` | `programs/grdr-daemon/src/snapshot_custody.rs` |
 | `GRDR-DAEMON-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-DEC-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
 | `GRDR-DEC-0002` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
@@ -315,6 +316,9 @@ Generated automatically from `contracts/codes/registry.toml` (527 registered cod
 | `GRDR-LSTORE-0014` | `grdr-store-local` | `crates/grdr-store-local/src/recorder.rs` |
 | `GRDR-LSTORE-0015` | `grdr-store-local` | `crates/grdr-store-local/src/recorder.rs` |
 | `GRDR-LSTORE-0016` | `grdr-store-local` | `crates/grdr-store-local/src/recorder.rs` |
+| `GRDR-LSTORE-0017` | `grdr-store-local` | `crates/grdr-store-local/src/snapshot_seal.rs` |
+| `GRDR-LSTORE-0018` | `grdr-store-local` | `crates/grdr-store-local/src/snapshot_seal.rs` |
+| `GRDR-LSTORE-0019` | `grdr-store-local` | `crates/grdr-store-local/src/snapshot_seal.rs` |
 | `GRDR-MACSENS-0001` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
 | `GRDR-MACSENS-0002` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
 | `GRDR-MACSENS-0003` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |

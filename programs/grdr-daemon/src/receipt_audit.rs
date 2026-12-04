@@ -34,6 +34,9 @@ const MAX_ENGINE_RECORD_PAYLOAD_BYTES: usize = 256 * 1024;
 const MAX_RECENT_RECEIPTS: usize = 128;
 
 pub(crate) fn persist_snapshot(guard: &mut DaemonData) -> Result<(), String> {
+    if let Some(reason) = guard.lifecycle.recovery_reason_string() {
+        return Err(reason);
+    }
     let snap = PersistedDaemonSnapshot {
         schema_version: SNAPSHOT_SCHEMA_VERSION,
         device_id: guard.device_id.clone(),
@@ -302,6 +305,7 @@ pub(crate) fn record_decision_audit_with_id(
     if out.authored_records.len() > MAX_ENGINE_AUTHORED_RECORDS {
         return Err("GRDR-DAEM-0002: engine authored record count exceeded cap".to_string());
     }
+    let allow_snapshot_writes = !guard.lifecycle.is_recovery();
     let mut auxiliary_records = Vec::new();
     let mut mapped_records = Vec::with_capacity(out.authored_records.len());
     for rec in &out.authored_records {
@@ -313,10 +317,11 @@ pub(crate) fn record_decision_audit_with_id(
                 "GRDR-DAEM-0002: engine authored record payload exceeded limit".to_string(),
             );
         }
-        if matches!(
+        let is_aux_snapshot = matches!(
             rec.record_type.as_str(),
-            "engine_snapshot" | "compiled_down" | "detection_finding"
-        ) {
+            "engine_snapshot" | "compiled_down"
+        );
+        if (allow_snapshot_writes && is_aux_snapshot) || rec.record_type == "detection_finding" {
             auxiliary_records.push(rec);
         }
         let lane = match rec.lane.as_str() {
@@ -364,6 +369,7 @@ pub(crate) fn record_decision_audit_with_id(
             &guard.signing_key,
             &guard.device_id,
             guard.epoch,
+            allow_snapshot_writes,
             rec,
         )?;
     }
@@ -870,6 +876,158 @@ mod tests {
         }
 
         drop(restarted);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn safe_recovery_blocks_auxiliary_engine_snapshot_and_compiled_down_writes() {
+        let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            ".grdr-daemon-recovery-aux-test-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let data_dir = base.join("data");
+        let state_dir = base.join("state");
+        let normal = DaemonState::initialize_unprivileged_for_test(
+            data_dir.clone(),
+            state_dir.clone(),
+            InstallProfile::Protected,
+        )
+        .expect("init daemon state");
+        let now = now_wall_checked().expect("wall clock");
+
+        let engine_snap_rec = grdr_wire::messages::EngineAuthoredRecord {
+            lane: "state".to_owned(),
+            record_type: "engine_snapshot".to_owned(),
+            session_id: "sess-1".to_owned(),
+            payload: br#"{"epoch":1,"baseline":"original"}"#.to_vec(),
+        };
+        let compiled_down_rec = grdr_wire::messages::EngineAuthoredRecord {
+            lane: "state".to_owned(),
+            record_type: "compiled_down".to_owned(),
+            session_id: "sess-1".to_owned(),
+            payload: br#"{"compiled":"original"}"#.to_vec(),
+        };
+        {
+            let guard = normal.inner.lock().expect("lock normal");
+            crate::engine_snapshot::persist_auxiliary_authored_record(
+                &guard.data_dir,
+                &guard.state_dir,
+                &guard.signing_key,
+                &guard.device_id,
+                guard.epoch,
+                true,
+                &engine_snap_rec,
+            )
+            .expect("seed engine.snapshot");
+            crate::engine_snapshot::persist_auxiliary_authored_record(
+                &guard.data_dir,
+                &guard.state_dir,
+                &guard.signing_key,
+                &guard.device_id,
+                guard.epoch,
+                true,
+                &compiled_down_rec,
+            )
+            .expect("seed compiled-down.json");
+        }
+        drop(normal);
+
+        let eng_dir = crate::engine_snapshot::engine_state_dir(&state_dir);
+        let engine_snap_path = eng_dir.join("engine.snapshot");
+        let compiled_down_path = eng_dir.join("compiled-down.json");
+        let engine_hwm_path = data_dir.join("engine-snapshot-hwm.sig");
+        let orig_engine_snap =
+            std::fs::read(&engine_snap_path).expect("read seeded engine.snapshot");
+        let orig_compiled = std::fs::read(&compiled_down_path).expect("read seeded compiled-down");
+        let orig_hwm = std::fs::read(&engine_hwm_path).expect("read seeded engine HWM");
+
+        let snap_path = data_dir.join("snapshot-store").join("state.json");
+        std::fs::write(&snap_path, b"{tampered-json").expect("corrupt daemon snapshot");
+
+        let recovery_state = DaemonState::initialize_unprivileged_for_test(
+            data_dir.clone(),
+            state_dir.clone(),
+            InstallProfile::Protected,
+        )
+        .expect("enter SafeRecovery");
+        {
+            let mut guard = recovery_state.inner.lock().expect("lock recovery");
+            assert!(guard.lifecycle.is_recovery());
+            let persist_err = persist_snapshot(&mut guard).expect_err("snapshot persist blocked");
+            assert!(persist_err.contains("GRDR-DAEM-0012"), "{persist_err}");
+
+            let req = DecideRequestFrame {
+                request_id: "req-rec-aux".to_owned(),
+                hook_seq: 1,
+                agent: "claude-code".to_owned(),
+                control_point: WireControlPoint::Hook as i32,
+                action_class: WireActionClass::FileRead as i32,
+                session_id: "sess-rec".to_owned(),
+                target: "/tmp/safe-read".to_owned(),
+                summary: "read".to_owned(),
+                command_line: String::new(),
+                cwd: "/tmp".to_owned(),
+                sha256: String::new(),
+                emitted_mono_ms: 10,
+                tool_name: "Read".to_owned(),
+                raw_payload: Vec::new(),
+            };
+            let outcome = resolve_outcome(
+                &mut guard,
+                &req,
+                None,
+                Ok(EngineResultFrame {
+                    request_id: "req-rec-aux".to_owned(),
+                    attempt_id: "att-rec-aux".to_owned(),
+                    verdict: WireVerdict::Allow as i32,
+                    rule_id: "essentials.safe".to_owned(),
+                    reason: "ok".to_owned(),
+                    authored_records: vec![
+                        grdr_wire::messages::EngineAuthoredRecord {
+                            lane: "state".to_owned(),
+                            record_type: "engine_snapshot".to_owned(),
+                            session_id: "sess-rec".to_owned(),
+                            payload: br#"{"epoch":99,"tampered":true}"#.to_vec(),
+                        },
+                        grdr_wire::messages::EngineAuthoredRecord {
+                            lane: "state".to_owned(),
+                            record_type: "compiled_down".to_owned(),
+                            session_id: "sess-rec".to_owned(),
+                            payload: br#"{"tampered":true}"#.to_vec(),
+                        },
+                        grdr_wire::messages::EngineAuthoredRecord {
+                            lane: "evidence".to_owned(),
+                            record_type: "detection_finding".to_owned(),
+                            session_id: "sess-rec".to_owned(),
+                            payload: br#"{"finding":"runtime-safe-recovery-finding"}"#.to_vec(),
+                        },
+                    ],
+                    ..Default::default()
+                }),
+                now,
+                DecisionOrigin::Interactive,
+                None,
+            );
+            record_decision_audit(
+                &mut guard,
+                "att-rec-aux",
+                &req,
+                outcome,
+                now,
+                default_principal(),
+            )
+            .expect("record decision audit in recovery without touching auxiliary snapshots");
+        }
+
+        assert_eq!(std::fs::read(&engine_snap_path).unwrap(), orig_engine_snap);
+        assert_eq!(std::fs::read(&compiled_down_path).unwrap(), orig_compiled);
+        assert_eq!(std::fs::read(&engine_hwm_path).unwrap(), orig_hwm);
+        let findings = std::fs::read_to_string(eng_dir.join("findings-spool.jsonl"))
+            .expect("findings-spool.jsonl written");
+        assert!(findings.contains("runtime-safe-recovery-finding"));
+
+        drop(recovery_state);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -5,9 +5,8 @@
 use std::collections::BTreeMap;
 
 use grdr_agents::{AgentCatalogue, discover_local_agents};
-use grdr_model::{AssuranceLevel, KillSwitchState, Mode, Verdict};
+use grdr_model::{AssuranceLevel, GrantScope, KillSwitchState, Mode, Verdict};
 use grdr_schema::special_actions::{SpecialActionClass, special_action_class};
-use grdr_store_local::LocalStore;
 use grdr_store_local::daemon_codecs::decode_receipt_list_json;
 use grdr_strings::MessageKey;
 use grdr_ui_model::{
@@ -15,17 +14,49 @@ use grdr_ui_model::{
     LiveConditionInput, LiveGrantInput, LiveReceiptInput, LiveSyncInput, ModeLevel,
     NotificationCandidate, NotificationKind, OsKind, RuleRowVm, decision_code, degraded_text,
     grant_expiry_label, grant_scope_label, local_day, resolve_agent_icon_key, rule_effective_note,
-    rule_target_label, rule_title_in,
+    rule_title_in,
 };
 use grdr_ui_model::{detect_locale, say};
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{DaemonHealthSummary, LocalCommandKind, WireEnforcementMode};
 use grdr_wire::peer_auth::Profile;
+use serde::Deserialize;
 use thiserror::Error;
 
 pub use crate::ipc_transport::{
     current_os_kind, default_data_dir, detect_hostname, detect_profile, send_local_command,
 };
+
+#[derive(Deserialize)]
+struct StatusRuleWire {
+    id: String,
+    pack_id: String,
+    title: String,
+    description: String,
+    target_pattern: String,
+    mode: Mode,
+    floor_mode: Mode,
+    locked: bool,
+}
+
+#[derive(Deserialize)]
+struct StatusGrantWire {
+    grant_id: String,
+    rule_id: String,
+    scope: GrantScope,
+    target_pattern: String,
+    expires_at_unix_s: Option<i64>,
+}
+
+#[derive(Default, Deserialize)]
+struct StatusSnapshotWire {
+    #[serde(default)]
+    rules: Vec<StatusRuleWire>,
+    #[serde(default)]
+    grants: Vec<StatusGrantWire>,
+    #[serde(default)]
+    kill_switch: Option<KillSwitchState>,
+}
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum TrayError {
@@ -240,14 +271,10 @@ fn query_daemon_snapshot(
         (receipts, approvals)
     };
     let locale = detect_locale();
-    let snap_opt = if profile != Profile::Protected && !agent_caller {
-        LocalStore::open(default_data_dir(profile).join("snapshot-store"))
-            .ok()
-            .and_then(|store| store.load_snapshot().ok().flatten())
-    } else {
-        None
-    };
-    let (rules, grants) = project_rules_and_grants(snap_opt.as_ref(), install_profile);
+    let status_doc: StatusSnapshotWire =
+        serde_json::from_slice(&status.payload).unwrap_or_default();
+    let status_kill_switch = status_doc.kill_switch.clone();
+    let (rules, grants) = project_rules_and_grants(status_doc, install_profile);
     let mut receipts = Vec::with_capacity(raw_receipts.len());
     let mut candidates: Vec<_> = approvals
         .iter()
@@ -323,9 +350,11 @@ fn query_daemon_snapshot(
     } else {
         Some(health.degraded_reason.clone())
     };
-    let kill_switch_active = snap_opt.as_ref().map_or(receipt_kill_active, |s| {
-        !matches!(s.kill_switch, KillSwitchState::Inactive)
-    });
+    let kill_switch_active = status_kill_switch
+        .as_ref()
+        .map_or(receipt_kill_active, |ks| {
+            !matches!(ks, KillSwitchState::Inactive)
+        });
     let sync = LiveSyncInput {
         install_profile,
         device_os,
@@ -362,57 +391,41 @@ fn map_model_mode(mode: Mode) -> ModeLevel {
 }
 
 fn project_rules_and_grants(
-    snap: Option<&grdr_store_local::PersistedDaemonSnapshot>,
+    parsed: StatusSnapshotWire,
     profile: InstallProfile,
 ) -> (Vec<RuleRowVm>, Vec<LiveGrantInput>) {
-    let packs = snap
-        .filter(|s| !s.packs.is_empty())
-        .map(|s| s.packs.clone())
-        .unwrap_or_default();
-    let mut rules = Vec::new();
-    for pack in packs {
-        for r in pack.rules {
-            let mut target_parts = r.matcher.target_prefixes.clone();
-            target_parts.extend(r.matcher.target_contains.clone());
-            let target_pattern = rule_target_label(detect_locale(), &target_parts);
+    let locale = detect_locale();
+    let rules = parsed
+        .rules
+        .into_iter()
+        .map(|r| {
             let mode = map_model_mode(r.mode);
-            let floor_mode = if r.locked { mode } else { ModeLevel::Off };
-            let effective_note = rule_effective_note(
-                detect_locale(),
-                r.locked,
-                profile == InstallProfile::Protected,
-                mode,
-            );
-            rules.push(RuleRowVm {
+            let floor_mode = map_model_mode(r.floor_mode);
+            let effective_note =
+                rule_effective_note(locale, r.locked, profile == InstallProfile::Protected, mode);
+            RuleRowVm {
                 id: r.id,
-                pack_id: pack.id.clone(),
+                pack_id: r.pack_id,
                 title: r.title,
                 description: r.description,
-                target_pattern,
+                target_pattern: r.target_pattern,
                 mode,
                 floor_mode,
                 locked: r.locked,
                 effective_note,
-            });
-        }
-    }
-    let grants = snap
-        .map(|s| {
-            s.grants
-                .iter()
-                .map(|g| LiveGrantInput {
-                    grant_id: g.grant_id.clone(),
-                    rule_id: g.rule_id.clone(),
-                    scope_label: grant_scope_label(detect_locale(), g.scope),
-                    target_preview: g.target_pattern.clone(),
-                    expires_label: grant_expiry_label(
-                        detect_locale(),
-                        g.scope,
-                        g.expires_at.map(|ts| ts.as_second()),
-                    ),
-                })
-                .collect()
+            }
         })
-        .unwrap_or_default();
+        .collect();
+    let grants = parsed
+        .grants
+        .into_iter()
+        .map(|g| LiveGrantInput {
+            grant_id: g.grant_id,
+            rule_id: g.rule_id,
+            scope_label: grant_scope_label(locale, g.scope),
+            target_preview: g.target_pattern,
+            expires_label: grant_expiry_label(locale, g.scope, g.expires_at_unix_s),
+        })
+        .collect();
     (rules, grants)
 }

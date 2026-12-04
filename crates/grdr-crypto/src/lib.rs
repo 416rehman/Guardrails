@@ -9,7 +9,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq as _;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
 
 mod aead;
 mod asymmetric;
@@ -32,6 +32,7 @@ pub use key_file_acl::{
 };
 #[cfg(windows)]
 pub use key_file_acl_win_sd::verify_win32_security_descriptor;
+pub use zeroize::Zeroizing;
 pub mod approver;
 #[cfg(feature = "test-keys")]
 pub mod approver_test_keys;

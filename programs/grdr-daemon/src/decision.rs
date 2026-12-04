@@ -195,7 +195,7 @@ impl DaemonState {
     }
 }
 
-fn commit_outcome_and_queue(
+pub(crate) fn commit_outcome_and_queue(
     guard: &mut DaemonData,
     attempt_id: &str,
     req: &DecideRequestFrame,
@@ -214,9 +214,15 @@ fn commit_outcome_and_queue(
         guard.approval_streaks.clone(),
         guard.approval_targets.clone(),
     );
+    let approval_requirement = out.approval.take();
+    if origin == DecisionOrigin::Interactive
+        && (out.verdict == WireVerdict::Ask || approval_requirement.is_some())
+        && let Some(reason) = guard.lifecycle.recovery_reason_string()
+    {
+        return Err(reason);
+    }
     let spent_grants = origin != DecisionOrigin::ExternalSensor
         && stage_grant_spends(guard, &out.consumed_grant_ids);
-    let approval_requirement = out.approval.take();
     let receipt_id = format!("rcp-{}", uuid::Uuid::now_v7().simple());
     let mut queued_approval = None;
     if origin == DecisionOrigin::Interactive

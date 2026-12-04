@@ -87,6 +87,33 @@ impl DpapiSecretStore {
         })
     }
 
+    pub fn open_readonly(root_dir: impl Into<PathBuf>, app_entropy: Vec<u8>) -> Self {
+        Self {
+            root_dir: root_dir.into(),
+            app_entropy: Zeroizing::new(app_entropy),
+        }
+    }
+
+    pub fn load_secret_readonly(&self, key: &str) -> Result<Option<SecretBytes>, IdentityError> {
+        let path = self.key_file(key)?;
+        #[cfg(windows)]
+        {
+            let Some(sealed) = crate::dpapi_fs::read_dpapi_file_readonly(&self.root_dir, &path)?
+            else {
+                return Ok(None);
+            };
+            let entropy = self.scoped_entropy(key);
+            crate::dpapi::unprotect_bytes(&sealed, &entropy).map(Some)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = path;
+            Err(IdentityError::SecretStore(
+                "Win32 DPAPI secret store requires Windows host".to_string(),
+            ))
+        }
+    }
+
     fn key_file(&self, key: &str) -> Result<PathBuf, IdentityError> {
         validate_secret_key(key)?;
         Ok(self.root_dir.join(format!("{key}.dpapi")))

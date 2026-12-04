@@ -46,7 +46,13 @@ impl DaemonState {
             uplink_child_alive || matches!(guard.uplink, UplinkState::Connected { .. });
         let floor_digest = format!("{}:{}", guard.floor.digest_hex, guard.floor.epoch);
         let drops = self.ipc_drops.load(Ordering::Relaxed);
-        let degraded_reason = if !guard.degraded_reason.is_empty() {
+        let degraded_reason = if let Some(recovery) = guard.lifecycle.recovery_reason_string() {
+            if guard.degraded_reason.is_empty() || guard.degraded_reason.starts_with(&recovery) {
+                recovery
+            } else {
+                format!("{recovery}; {}", guard.degraded_reason)
+            }
+        } else if !guard.degraded_reason.is_empty() {
             guard.degraded_reason.clone()
         } else if drops > 0 {
             format!("overload:ipc-drops={drops}")
