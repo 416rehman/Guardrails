@@ -1,9 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import {
   assertNoHorizontalOverflow,
   attachDiagnostics,
   captureVerifiedScreenshot,
   expect,
   test,
+  trackRpcSettling,
 } from "./helpers";
 
 test.describe("Overview, Navigation, Breadcrumbs, and Deep-Link Routing", () => {
@@ -11,6 +15,7 @@ test.describe("Overview, Navigation, Breadcrumbs, and Deep-Link Routing", () => 
     page,
   }, testInfo) => {
     const diagnostics = attachDiagnostics(page);
+    const waitRpcsSettled = trackRpcSettling(page);
     const isMobile = testInfo.project.name === "mobile";
 
     await page.goto("/");
@@ -103,12 +108,14 @@ test.describe("Overview, Navigation, Breadcrumbs, and Deep-Link Routing", () => 
 
     await page.goForward();
     await expect(page).toHaveURL(/\/tester/);
+    await waitRpcsSettled();
 
     await page.goto("/sessions/trace?sessionId=sess-demo-refactor&turn=2");
     await expect(page.getByRole("heading", { name: "Sessions", exact: true })).toBeVisible();
     await expect(breadcrumbs.getByText("Trace waterfall")).toBeVisible();
     await expect(breadcrumbs.getByText("sess-demo-refactor")).toBeVisible();
     await assertNoHorizontalOverflow(page, "Deep link sessions trace");
+    await waitRpcsSettled();
 
     await page.reload();
     await expect(page).toHaveURL(/\/sessions\/trace\?sessionId=sess-demo-refactor&turn=2/);
@@ -116,6 +123,7 @@ test.describe("Overview, Navigation, Breadcrumbs, and Deep-Link Routing", () => 
     await expect(breadcrumbs.getByText("sess-demo-refactor")).toBeVisible();
     await assertNoHorizontalOverflow(page, "Reloaded deep link sessions trace");
 
+    await waitRpcsSettled();
     diagnostics.assertClean();
   });
 });

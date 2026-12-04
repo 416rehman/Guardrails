@@ -10,7 +10,6 @@ RUN corepack enable && corepack prepare pnpm@10.6.1 --activate
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml web/tsconfig.json web/vite.config.ts web/index.html web/assets.d.ts ./web/
 COPY web/apps ./web/apps
 COPY web/packages ./web/packages
-COPY contracts/interface/browser-session.json ./contracts/interface/
 COPY platform/browser-ext/data/ ./platform/browser-ext/data/
 RUN pnpm --dir web install --frozen-lockfile --ignore-scripts && pnpm --dir web run build
 

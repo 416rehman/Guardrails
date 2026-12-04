@@ -40,6 +40,7 @@ use crate::store::{AppState, StorageBackend};
 
 const CONSOLE_TOK: &str = "console-admin-tok-e2e";
 const OP_TOK: &str = "operator-admin-tok-e2e";
+const OP_STEPUP_TOK: &str = "operator-step-up-tok-e2e";
 const ALICE_TOK: &str = "alice-reviewer-tok";
 const BOB_TOK: &str = "bob-reviewer-tok";
 const CHARLIE_TOK: &str = "charlie-reviewer-tok";
@@ -71,6 +72,16 @@ fn test_security() -> ServerSecurityConfig {
             tenant_id: "org-default".to_owned(),
             plane: AuthPlane::Console,
             scopes: vec!["*".into()],
+            assurance: ConfirmAssertion::StepUpVerified,
+        },
+    );
+    principal_tokens.insert(
+        OP_STEPUP_TOK.to_owned(),
+        PrincipalIdentity {
+            principal_id: "op-stepup@acme.example".to_owned(),
+            tenant_id: "operator-realm".to_owned(),
+            plane: AuthPlane::Operator,
+            scopes: vec!["operator:*".into(), "keys:read".into()],
             assurance: ConfirmAssertion::StepUpVerified,
         },
     );
@@ -476,25 +487,25 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     // Operator Plane isolated router workflows
     let (st, op_state): (_, GetOperatorStateResponse) = post_json(
         &operator_app,
-        "/grdr.api.operator.v1alpha1.OperatorService/GetOperatorState",
+        "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
         OP_TOK,
         false,
         &GetOperatorStateRequest {},
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(op_state.runtime_config.is_some());
+    let baseline_otlp = op_state.runtime_config.expect("cfg").otlp_enabled;
 
     let (st, staged): (_, StageConfigRevisionResponse) = post_json(
         &operator_app,
-        "/grdr.api.operator.v1alpha1.OperatorService/StageConfigRevision",
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
         OP_TOK,
         true,
         &StageConfigRevisionRequest {
             capture_level: "metadata-and-signals".into(),
             privacy_profile: "standard".into(),
             retention_preset: "default".into(),
-            otlp_enabled: false,
+            otlp_enabled: baseline_otlp,
             release_channel: "canary".into(),
             summary: "Enable telemetry signals".into(),
         },
@@ -503,10 +514,22 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     assert_eq!(st, StatusCode::OK);
     let rev_id = staged.revision.expect("staged").revision_id;
 
+    let (st_no_stepup, _) = post_raw_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
+        Some(OP_TOK),
+        true,
+        &ApplyConfigRevisionRequest {
+            revision_id: rev_id.clone(),
+        },
+    )
+    .await;
+    assert_eq!(st_no_stepup, StatusCode::FORBIDDEN);
+
     let (st, applied): (_, ApplyConfigRevisionResponse) = post_json(
         &operator_app,
-        "/grdr.api.operator.v1alpha1.OperatorService/ApplyConfigRevision",
-        OP_TOK,
+        "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
+        OP_STEPUP_TOK,
         true,
         &ApplyConfigRevisionRequest {
             revision_id: rev_id,
@@ -521,7 +544,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
 
     let (st, rolled): (_, RollbackConfigRevisionResponse) = post_json(
         &operator_app,
-        "/grdr.api.operator.v1alpha1.OperatorService/RollbackConfigRevision",
+        "/grdr.operator.v1alpha1.OperatorService/RollbackConfigRevision",
         OP_TOK,
         true,
         &RollbackConfigRevisionRequest {
@@ -536,9 +559,140 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "metadata-only"
     );
 
+    let (st, otlp_off_staged): (_, StageConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+        OP_TOK,
+        true,
+        &StageConfigRevisionRequest {
+            capture_level: "metadata-only".into(),
+            privacy_profile: "standard".into(),
+            retention_preset: "default".into(),
+            otlp_enabled: false,
+            release_channel: "stable".into(),
+            summary: "Disable OTLP telemetry export".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let otlp_off_id = otlp_off_staged.revision.expect("otlp off").revision_id;
+
+    let (st, otlp_off_applied): (_, ApplyConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
+        OP_TOK,
+        true,
+        &ApplyConfigRevisionRequest {
+            revision_id: otlp_off_id.clone(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(!otlp_off_applied.runtime_config.expect("cfg").otlp_enabled);
+
+    let (st, otlp_staged): (_, StageConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+        OP_TOK,
+        true,
+        &StageConfigRevisionRequest {
+            capture_level: "metadata-only".into(),
+            privacy_profile: "standard".into(),
+            retention_preset: "default".into(),
+            otlp_enabled: true,
+            release_channel: "stable".into(),
+            summary: "Enable OTLP telemetry export".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let otlp_rev_id = otlp_staged.revision.expect("otlp staged").revision_id;
+
+    let (st_no_stepup, _) = post_raw_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
+        Some(OP_TOK),
+        true,
+        &ApplyConfigRevisionRequest {
+            revision_id: otlp_rev_id.clone(),
+        },
+    )
+    .await;
+    assert_eq!(st_no_stepup, StatusCode::FORBIDDEN);
+
+    let (st, otlp_applied): (_, ApplyConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
+        OP_STEPUP_TOK,
+        true,
+        &ApplyConfigRevisionRequest {
+            revision_id: otlp_rev_id.clone(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(otlp_applied.runtime_config.expect("cfg").otlp_enabled);
+
+    let (st, otlp_disabled): (_, RollbackConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/RollbackConfigRevision",
+        OP_TOK,
+        true,
+        &RollbackConfigRevisionRequest {
+            target_revision_id: Some(otlp_off_id.clone()),
+            reason: "Disable OTLP export".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(!otlp_disabled.runtime_config.expect("cfg").otlp_enabled);
+
+    let (st_rb_no_stepup, _) = post_raw_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/RollbackConfigRevision",
+        Some(OP_TOK),
+        true,
+        &RollbackConfigRevisionRequest {
+            target_revision_id: Some(otlp_rev_id.clone()),
+            reason: "Restore OTLP enabled revision without step-up".into(),
+        },
+    )
+    .await;
+    assert_eq!(st_rb_no_stepup, StatusCode::FORBIDDEN);
+
+    let (st, otlp_restored): (_, RollbackConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/RollbackConfigRevision",
+        OP_STEPUP_TOK,
+        true,
+        &RollbackConfigRevisionRequest {
+            target_revision_id: Some(otlp_rev_id),
+            reason: "Restore OTLP enabled revision with step-up".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(otlp_restored.runtime_config.expect("cfg").otlp_enabled);
+
+    if !baseline_otlp {
+        let (st, baseline_restored): (_, RollbackConfigRevisionResponse) = post_json(
+            &operator_app,
+            "/grdr.operator.v1alpha1.OperatorService/RollbackConfigRevision",
+            OP_TOK,
+            true,
+            &RollbackConfigRevisionRequest {
+                target_revision_id: Some(otlp_off_id),
+                reason: "Restore baseline after OTLP test".into(),
+            },
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(!baseline_restored.runtime_config.expect("cfg").otlp_enabled);
+    }
+
     let (st, preflight): (_, RunUpgradePreflightResponse) = post_json(
         &operator_app,
-        "/grdr.api.operator.v1alpha1.OperatorService/RunUpgradePreflight",
+        "/grdr.operator.v1alpha1.OperatorService/RunUpgradePreflight",
         OP_TOK,
         true,
         &RunUpgradePreflightRequest {
@@ -551,7 +705,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
 
     let (st, reset): (_, ResetTargetBreakerResponse) = post_json(
         &operator_app,
-        "/grdr.api.operator.v1alpha1.OperatorService/ResetTargetBreaker",
+        "/grdr.operator.v1alpha1.OperatorService/ResetTargetBreaker",
         OP_TOK,
         true,
         &ResetTargetBreakerRequest {
@@ -564,7 +718,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
 
     let (st, otlp_reset): (_, ResetTargetBreakerResponse) = post_json(
         &operator_app,
-        "/grdr.api.operator.v1alpha1.OperatorService/ResetTargetBreaker",
+        "/grdr.operator.v1alpha1.OperatorService/ResetTargetBreaker",
         OP_TOK,
         true,
         &ResetTargetBreakerRequest {
@@ -577,7 +731,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
 
     let (st, disable_staged): (_, StageConfigRevisionResponse) = post_json(
         &operator_app,
-        "/grdr.api.operator.v1alpha1.OperatorService/StageConfigRevision",
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
         OP_TOK,
         true,
         &StageConfigRevisionRequest {
@@ -594,7 +748,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     let disable_id = disable_staged.revision.expect("disable staged").revision_id;
     let (st, _): (_, ApplyConfigRevisionResponse) = post_json(
         &operator_app,
-        "/grdr.api.operator.v1alpha1.OperatorService/ApplyConfigRevision",
+        "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
         OP_TOK,
         true,
         &ApplyConfigRevisionRequest {
@@ -606,7 +760,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
 
     let (st, otlp_degraded): (_, ResetTargetBreakerResponse) = post_json(
         &operator_app,
-        "/grdr.api.operator.v1alpha1.OperatorService/ResetTargetBreaker",
+        "/grdr.operator.v1alpha1.OperatorService/ResetTargetBreaker",
         OP_TOK,
         true,
         &ResetTargetBreakerRequest {
@@ -622,7 +776,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
 
     let (st, drill): (_, RunBackupDrillResponse) = post_json(
         &operator_app,
-        "/grdr.api.operator.v1alpha1.OperatorService/RunBackupDrill",
+        "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
         OP_TOK,
         true,
         &RunBackupDrillRequest {
@@ -673,7 +827,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
 
     let (st, _) = post_raw_json(
         &operator_app,
-        "/grdr.api.operator.v1alpha1.OperatorService/GetOperatorState",
+        "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
         None,
         false,
         &GetOperatorStateRequest::default(),
@@ -684,7 +838,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
     // 2. D-70 cross-plane token rejection & route isolation
     let (st, _) = post_raw_json(
         &operator_app,
-        "/grdr.api.operator.v1alpha1.OperatorService/GetOperatorState",
+        "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
         Some(CONSOLE_TOK),
         false,
         &GetOperatorStateRequest::default(),
@@ -705,7 +859,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
     let op_on_console = console_app
         .clone()
         .oneshot(
-            Request::post("/grdr.api.operator.v1alpha1.OperatorService/GetOperatorState")
+            Request::post("/grdr.operator.v1alpha1.OperatorService/GetOperatorState")
                 .header(header::AUTHORIZATION, format!("Bearer {CONSOLE_TOK}"))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from("{}"))
@@ -741,7 +895,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         .clone()
         .oneshot(
             Request::get(
-                "/grdr.api.operator.v1alpha1.OperatorService/RunUpgradePreflight?encoding=json",
+                "/grdr.operator.v1alpha1.OperatorService/RunUpgradePreflight?encoding=json",
             )
             .header(header::AUTHORIZATION, format!("Bearer {OP_TOK}"))
             .body(Body::empty())
@@ -1061,7 +1215,7 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
 
         let (st, staged): (_, StageConfigRevisionResponse) = post_json(
             &operator_app,
-            "/grdr.api.operator.v1alpha1.OperatorService/StageConfigRevision",
+            "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
             OP_TOK,
             true,
             &StageConfigRevisionRequest {
@@ -1097,7 +1251,7 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
 
         let (st, op): (_, GetOperatorStateResponse) = post_json(
             &operator_app,
-            "/grdr.api.operator.v1alpha1.OperatorService/GetOperatorState",
+            "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
             OP_TOK,
             false,
             &GetOperatorStateRequest {},

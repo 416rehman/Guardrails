@@ -20,17 +20,6 @@ pub(crate) enum KeysBackendKind {
     Pkcs11,
 }
 
-impl KeysBackendKind {
-    pub(crate) fn parse(raw: &str) -> Result<Self, String> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "local" => Ok(Self::Local),
-            "kms" => Ok(Self::Kms),
-            "pkcs11" => Ok(Self::Pkcs11),
-            _ => Err("expected local, kms, or pkcs11".into()),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BootFile {
@@ -211,12 +200,6 @@ pub enum ServerTlsConfig {
         cert_file: PathBuf,
         key_file: PathBuf,
     },
-}
-
-impl ServerTlsConfig {
-    pub fn is_enabled(&self) -> bool {
-        matches!(self, Self::KeyPair { .. })
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -409,6 +392,23 @@ pub(crate) const BOOT_KEYS: &[BootKey] = &[
         apply: |f, v| set_path(&mut f.tls.operator_client_ca_file, v),
     },
 ];
+
+impl KeysBackendKind {
+    pub(crate) fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "local" => Ok(Self::Local),
+            "kms" => Ok(Self::Kms),
+            "pkcs11" => Ok(Self::Pkcs11),
+            _ => Err("expected local, kms, or pkcs11".into()),
+        }
+    }
+}
+
+impl ServerTlsConfig {
+    pub fn is_enabled(&self) -> bool {
+        matches!(self, Self::KeyPair { .. })
+    }
+}
 
 fn set_text(slot: &mut Option<String>, value: &str) -> Result<(), String> {
     if value.is_empty() {

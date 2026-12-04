@@ -462,6 +462,10 @@ fn tls_files_require_paired_cert_and_key() {
             "[server]\npublic_url = \"https://127.0.0.1:8443\"\n[server.operator]\nhost = \"localhost\"\n[tls]\ncert_file = \"/etc/grdr/tls/tls.crt\"\nkey_file = \"/etc/grdr/tls/tls.key\"\noperator_cert_file = \"/etc/grdr/tls/op.crt\"\noperator_key_file = \"/etc/grdr/tls/op.key\"\n",
         ),
         (
+            "d70-loopback-alias-without-public-url",
+            "[server.operator]\nhost = \"localhost\"\n[tls]\noperator_cert_file = \"/etc/grdr/tls/op.crt\"\noperator_key_file = \"/etc/grdr/tls/op.key\"\n",
+        ),
+        (
             "console-tls-missing-public-url",
             "[tls]\ncert_file = \"/etc/grdr/tls/tls.crt\"\nkey_file = \"/etc/grdr/tls/tls.key\"\n",
         ),

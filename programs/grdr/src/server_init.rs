@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use certs::{TlsCertFiles, absolute, cert_error, mounted_identity, read_ca};
+use certs::{TlsCertFiles, absolute, mounted_identity, read_ca, setup_failure};
 use clap::{Args, ValueEnum};
 use grdr_model::CodedError;
 use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file, sync_parent_dir};
@@ -356,10 +356,10 @@ fn private_ca(
     params.not_before = now - Duration::minutes(5);
     params.not_after = now + Duration::days(3650);
 
-    let ca_key = KeyPair::generate().map_err(|_| cert_error("failed to generate CA keypair"))?;
+    let ca_key = KeyPair::generate().map_err(|_| setup_failure("failed to generate CA keypair"))?;
     ca_keys.store_ca_key(&Zeroizing::new(ca_key.serialize_der()))?;
     let issuer = CertifiedIssuer::self_signed(params, ca_key)
-        .map_err(|_| cert_error("failed to self-sign CA certificate"))?;
+        .map_err(|_| setup_failure("failed to self-sign CA certificate"))?;
     let ca_pem = issuer.pem();
     write(&material.join("ca.pem"), ca_pem.as_bytes(), false)?;
     let console = issue_leaf(material, "console", console_host, &issuer, now, leaf_days)?;
@@ -381,7 +381,7 @@ fn issue_leaf(
         Host::Ipv6(address) => address.to_string(),
     };
     let mut params = CertificateParams::new(vec![san])
-        .map_err(|_| cert_error("invalid certificate subject alternative name"))?;
+        .map_err(|_| setup_failure("invalid certificate subject alternative name"))?;
     params
         .distinguished_name
         .push(DnType::CommonName, format!("Guardrails {plane}"));
@@ -389,10 +389,10 @@ fn issue_leaf(
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     params.not_before = now - Duration::minutes(5);
     params.not_after = now + Duration::days(i64::from(leaf_days));
-    let key = KeyPair::generate().map_err(|_| cert_error("failed to generate leaf keypair"))?;
+    let key = KeyPair::generate().map_err(|_| setup_failure("failed to generate leaf keypair"))?;
     let cert = params
         .signed_by(&key, issuer)
-        .map_err(|_| cert_error("failed to sign leaf certificate"))?;
+        .map_err(|_| setup_failure("failed to sign leaf certificate"))?;
     let cert_file = material.join(format!("{plane}.pem"));
     let key_file = material.join(format!("{plane}-key.pem"));
     write(&cert_file, cert.pem().as_bytes(), false)?;

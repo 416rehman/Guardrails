@@ -70,6 +70,13 @@ pub struct RenderTlsBoot {
     pub operator_client_ca_file: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InstalledDefaults {
+    pub data_dir: Option<PathBuf>,
+    pub api_web_dir: Option<PathBuf>,
+    pub operator_web_dir: Option<PathBuf>,
+}
+
 impl RenderTlsBoot {
     fn is_empty(&self) -> bool {
         self.cert_file.is_none()
@@ -87,13 +94,6 @@ impl RenderBootConfig {
         toml::to_string_pretty(self)
             .map_err(|err| invalid(format!("cannot encode server boot configuration: {err}")))
     }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct InstalledDefaults {
-    pub data_dir: Option<PathBuf>,
-    pub api_web_dir: Option<PathBuf>,
-    pub operator_web_dir: Option<PathBuf>,
 }
 
 /// Reads data/web directory defaults from the first present installed boot file.

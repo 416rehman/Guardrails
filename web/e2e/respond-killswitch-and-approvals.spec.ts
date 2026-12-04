@@ -8,6 +8,7 @@ import {
   expect,
   rpcPost,
   test,
+  trackRpcSettling,
 } from "./helpers";
 
 test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE", () => {
@@ -16,6 +17,7 @@ test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE
     request,
   }, testInfo) => {
     const diagnostics = attachDiagnostics(page);
+    const waitRpcsSettled = trackRpcSettling(page);
     const suffix = `${testInfo.project.name}-${Date.now()}`;
     const sshTarget = `~/.ssh/id_rsa_e2e_${suffix}`;
     const sessionId = `sess-e2e-ask-${suffix}`;
@@ -89,6 +91,7 @@ test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE
       const secondReceipt = secondUse.receipt as Record<string, unknown> | undefined;
       expect(secondReceipt?.verdict).toBe("VERDICT_STEP_UP");
 
+      await waitRpcsSettled();
       await page.reload();
       const requeuedCard = page
         .locator(".grdr-attention-card")
@@ -138,6 +141,7 @@ test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE
 
       await releaseBtn.click();
       await expect(releaseBtn).toHaveCount(0);
+      await waitRpcsSettled();
 
       const suppressOrphanRejection = () => undefined;
       let homeNavCommitted = false;
@@ -211,6 +215,7 @@ test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE
       }).catch(() => {});
     }
 
+    await waitRpcsSettled();
     diagnostics.assertClean();
   });
 });

@@ -448,7 +448,7 @@ async fn https_keeps_operator_mtls_and_enrolment_credentials_in_their_realms() {
     }
 
     let operator_rpc =
-        format!("{operator_url}/grdr.api.operator.v1alpha1.OperatorService/GetOperatorState");
+        format!("{operator_url}/grdr.operator.v1alpha1.OperatorService/GetOperatorState");
     let call_operator = |client: reqwest::Client, token: &'static str| {
         client
             .post(&operator_rpc)

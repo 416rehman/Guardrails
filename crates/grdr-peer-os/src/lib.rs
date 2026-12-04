@@ -4,6 +4,7 @@
 
 pub mod decision;
 pub mod fs_open;
+mod fs_open_trust;
 pub mod lineage;
 pub mod lineage_probe;
 pub mod local_fs;

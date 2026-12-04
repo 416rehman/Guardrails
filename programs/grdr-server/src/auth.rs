@@ -21,7 +21,6 @@ use zeroize::Zeroizing;
 
 use crate::connect_codec::extract_request_id;
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
-use crate::console_launch::LAUNCH_PRINCIPAL_ID;
 use crate::routes::rest::rate_limit::{self, TenantRateLimiter, TrafficClass};
 use crate::store::AppState;
 
@@ -32,6 +31,7 @@ use crate::auth_principals::{
 pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
 pub const CONSOLE_ADMIN_ID: &str = "console-admin";
 pub const OPERATOR_ADMIN_ID: &str = "operator-admin";
+pub const DEVICE_ENROLLER_ID: &str = "device-enroller";
 pub const DEFAULT_TENANT: &str = "org-default";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +74,7 @@ pub struct SecretToken(Zeroizing<String>);
 pub struct ServerSecurityConfig {
     pub api_token: Option<SecretToken>,
     pub operator_token: Option<SecretToken>,
+    pub bff: Option<Arc<crate::bff::Bff>>,
     pub console_launch: Option<Arc<crate::console_launch::ConsoleLaunch>>,
     pub enroll_token: Option<SecretToken>,
     pub cors_origins: Vec<String>,
@@ -185,6 +186,7 @@ impl Default for ServerSecurityConfig {
         Self {
             api_token: None,
             operator_token: None,
+            bff: None,
             console_launch: None,
             enroll_token: None,
             cors_origins: Vec::new(),
@@ -255,6 +257,23 @@ pub async fn require_console_auth(
     mut request: Request,
     next: Next,
 ) -> Response {
+    if let Some(bff) = auth_state.security.bff.as_deref() {
+        match bff.auth(&mut request, AuthPlane::Console).await {
+            Ok(Some(ctx)) => {
+                if matches!(
+                    request.uri().path(),
+                    "/grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket"
+                        | "/grdr.api.overview.v1alpha1.OverviewService/LiveEvents"
+                ) {
+                    return crate::bff::Error::Forbidden.into_response();
+                }
+                request.extensions_mut().insert(ctx);
+                return crate::bff::private_response(next.run(request).await);
+            }
+            Ok(None) => {}
+            Err(error) => return error.into_response(),
+        }
+    }
     let security = &auth_state.security;
     if request.uri().path() == "/grdr.api.overview.v1alpha1.OverviewService/LiveEvents"
         && let Some(query) = request.uri().query()
@@ -262,20 +281,6 @@ pub async fn require_console_auth(
         && let Some(ctx) = auth_state.app.consume_live_ticket(&ticket)
         && ctx.plane == AuthPlane::Console
     {
-        if ctx.principal_id == LAUNCH_PRINCIPAL_ID {
-            let Some(deadline) = security
-                .console_launch
-                .as_deref()
-                .and_then(|launch| launch.live_deadline(&request))
-            else {
-                return unauthorized_response(
-                    &extract_request_id(request.headers()),
-                    "The local Console session is expired or the request is from another origin.",
-                    "Open the Console on the origin shown by the server.",
-                );
-            };
-            request.extensions_mut().insert(deadline);
-        }
         request.extensions_mut().insert(ctx);
         return next.run(request).await;
     }
@@ -288,19 +293,6 @@ pub async fn require_console_auth(
             "Open the launch link from server startup or provide your configured console bearer token.",
         );
     };
-
-    if let Some(launch) = security.console_launch.as_deref()
-        && let Some(ctx) = launch.authenticate(&request, token)
-        && let Some(deadline) = launch.live_deadline(&request)
-    {
-        request.extensions_mut().insert(deadline);
-        request.extensions_mut().insert(ctx);
-        let mut response = next.run(request).await;
-        response
-            .headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        return response;
-    }
 
     if security
         .operator_token
@@ -334,9 +326,21 @@ pub async fn require_console_auth(
 
 pub async fn require_dedicated_operator_auth(
     State(auth_state): State<AuthLayerState>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
+    if let Some(bff) = auth_state.security.bff.as_deref() {
+        match bff.auth(&mut request, AuthPlane::Operator).await {
+            Ok(Some(ctx)) => {
+                let extensions = request.extensions_mut();
+                extensions.insert(ctx);
+                extensions.insert(crate::bff::OperatorBrowser);
+                return crate::bff::private_response(next.run(request).await);
+            }
+            Ok(None) => {}
+            Err(error) => return error.into_response(),
+        }
+    }
     let security = &auth_state.security;
     let Some(token) = bearer_token(request.headers()) else {
         let req_id = extract_request_id(request.headers());
@@ -396,7 +400,7 @@ pub async fn require_device_or_console_auth(
             vec!["ingest:write".into()]
         };
         request.extensions_mut().insert(AuthContext {
-            principal_id: "device-enroller".into(),
+            principal_id: DEVICE_ENROLLER_ID.into(),
             tenant_id: DEFAULT_TENANT.into(),
             plane: AuthPlane::Console,
             scopes,

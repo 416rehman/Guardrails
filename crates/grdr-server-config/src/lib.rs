@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 use grdr_model::CodedError;
 use io::{max_bytes_for_kind, merge_tables, parse_table, read_bounded_into};
 
-pub use io::{BootFileKind, BootFileTrust, BootReferences, BootTokens, valid_bearer_token};
+pub use io::{
+    BootFileKind, BootFileTrust, BootReferences, BootTokens, read_trusted_file, valid_bearer_token,
+};
 pub use schema::{
     BootConfig, KeysConfig, ListenerConfig, ObjectStoreConfig, OperatorConfig, ServerTlsConfig,
     TlsConfig,

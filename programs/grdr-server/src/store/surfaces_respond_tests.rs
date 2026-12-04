@@ -1547,3 +1547,89 @@ async fn w3_4_pass3_adversarial_b1_b2_h4_h5_invariants() {
 fn prev_org(r: &ApproverRosterState) -> String {
     r.org_id.clone()
 }
+
+#[tokio::test]
+async fn tenant_live_events_isolate_kill_privacy_and_first_run() {
+    use grdr_model::{IdentityMode, UpdatePrivacyConfigInput};
+    use grdr_proto::api::surfaces_comply::CompleteFirstRunRequest;
+
+    use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
+
+    let app = AppState::init(StorageBackend::Memory, false).expect("init store");
+    let mut rx = app.live_tx.subscribe();
+
+    let kp1 = SigningKeypair::generate().expect("kp1");
+    let kp2 = SigningKeypair::generate().expect("kp2");
+    let prov = SigningKeypair::generate().expect("prov");
+    let roster = make_v1_roster("org-acme", &kp1, &kp2, &prov);
+    app.respond_register_roster(roster, 2, vec![])
+        .await
+        .expect("register org-acme roster");
+
+    let mut kill_req = SignedServerKillRequest {
+        command_id: "cmd-tenant-iso-1".into(),
+        org_id: "org-acme".into(),
+        epoch: 1,
+        counter: 1,
+        scope: KillSwitchScope::Session("sess-acme-1".into()),
+        target_stage: DeviceContainmentStage::Frozen,
+        reason_code: "det.test".into(),
+        expires_at_sec: 2_000,
+        assertions: Vec::new(),
+        deployment_sig_b64: None,
+    };
+    let kill_body = kill_req.canonical_signing_body().expect("kill body");
+    kill_req.deployment_sig_b64 = Some(
+        app.signing_key
+            .sign_bytes(DEPLOY_KILL_SIG_DOMAIN, &kill_body),
+    );
+    app.respond_execute_kill_command(kill_req, 1_000)
+        .await
+        .expect("org-acme session kill");
+
+    let acme_auth = AuthContext {
+        principal_id: "usr_acme".into(),
+        tenant_id: "org-acme".into(),
+        plane: AuthPlane::Console,
+        scopes: vec![
+            "identity:read".into(),
+            "identity:write".into(),
+            "privacy:write".into(),
+            "comply:write".into(),
+        ],
+        confirmation: ConfirmAssertion::StepUpVerified,
+    };
+    app.update_privacy_config_with_auth(
+        UpdatePrivacyConfigInput {
+            identity_mode: Some(IdentityMode::Pseudonymous),
+            user_risk_scoring: Some(false),
+            actor: Some("usr_acme".into()),
+        },
+        &acme_auth,
+    )
+    .await
+    .expect("org-acme privacy update");
+
+    app.complete_first_run(
+        CompleteFirstRunRequest {
+            profile: "protected".into(),
+            confirm_protection: true,
+            step_up_enabled: true,
+        },
+        &acme_auth,
+    )
+    .await
+    .expect("org-acme first run");
+
+    let mut seen = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        seen.push(ev);
+    }
+    assert_eq!(
+        seen.len(),
+        3,
+        "expected kill, privacy, and first_run events"
+    );
+    assert!(seen.iter().all(|ev| ev.tenant == "org-acme"));
+    assert!(!seen.iter().any(|ev| ev.tenant == "org-default"));
+}

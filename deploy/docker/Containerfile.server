@@ -18,7 +18,6 @@ COPY web/packages/ui/package.json ./packages/ui/
 COPY web/apps/operator/package.json ./apps/operator/
 RUN pnpm install --frozen-lockfile --ignore-scripts
 COPY web/ ./
-COPY contracts/interface/browser-session.json /src/contracts/interface/
 COPY platform/browser-ext/data/ /src/platform/browser-ext/data/
 RUN pnpm run build
 

@@ -178,6 +178,17 @@ pub fn valid_bearer_token(token: &str) -> bool {
         })
 }
 
+/// Reads a regular, non-FIFO boot, secret, or trust-bundle file within its contract size cap.
+pub fn read_trusted_file(
+    path: &Path,
+    kind: BootFileKind,
+    trust: BootFileTrust<'_>,
+) -> Result<String, CodedError> {
+    let mut text = String::new();
+    read_bounded_into(path, kind, &mut text, trust)?;
+    Ok(text)
+}
+
 pub(super) fn read_secret_file(
     path: &Path,
     trust: BootFileTrust<'_>,

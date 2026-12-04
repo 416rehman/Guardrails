@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use grdr_model::CodedError;
 use grdr_server_config::{
-    BOOT_CONFIG_PATH_ENV, BootConfig, BootFileKind, BootSettings, CODE_BOOT_CONFIG_UNREADABLE,
+    BOOT_CONFIG_PATH_ENV, BootFileKind, BootSettings, CODE_BOOT_CONFIG_UNREADABLE,
 };
 
 #[derive(Debug, Args)]
@@ -86,7 +86,7 @@ pub struct BootFlags {
 }
 
 impl BootFlags {
-    pub fn resolve(self, env: &dyn Fn(&str) -> Option<String>) -> Result<BootConfig, CodedError> {
+    pub fn load(self, env: &dyn Fn(&str) -> Option<String>) -> Result<BootSettings, CodedError> {
         let mut settings =
             BootSettings::load_installed(self.config.as_deref(), env, &verify_boot_file_trust)?;
         let flags = [
@@ -113,7 +113,15 @@ impl BootFlags {
                 settings.set(key, &value)?;
             }
         }
-        settings.resolve()
+        Ok(settings)
+    }
+
+    #[cfg(test)]
+    pub fn resolve(
+        self,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<grdr_server_config::BootConfig, CodedError> {
+        self.load(env)?.resolve()
     }
 }
 

@@ -7,6 +7,7 @@ import {
   captureVerifiedScreenshot,
   expect,
   test,
+  trackRpcSettling,
 } from "./helpers";
 
 test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", () => {
@@ -14,6 +15,7 @@ test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", () 
     page,
   }, testInfo) => {
     const diagnostics = attachDiagnostics(page);
+    const waitRpcsSettled = trackRpcSettling(page);
     const uniqueSuffix = `${testInfo.project.name}-${Date.now()}`;
     const initialTitle = `E2E Secret Vault Guard ${uniqueSuffix}`;
     const updatedTitle = `E2E Secret Vault Guard Updated ${uniqueSuffix}`;
@@ -46,6 +48,7 @@ test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", () 
     await page.getByRole("button", { name: "Save rule" }).click();
     await expect(page.getByText(initialTitle)).toBeVisible();
     await assertNoHorizontalOverflow(page, "Protect rules after create");
+    await waitRpcsSettled();
 
     await page.reload();
     await expect(page.getByText(initialTitle)).toBeVisible();
@@ -55,6 +58,7 @@ test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", () 
     await page.getByLabel("Rule title").fill(updatedTitle);
     await page.getByRole("button", { name: "Update rule" }).click();
     await expect(page.getByText(updatedTitle)).toBeVisible();
+    await waitRpcsSettled();
 
     await page.reload();
     await expect(page.getByText(updatedTitle)).toBeVisible();
@@ -67,6 +71,7 @@ test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", () 
 
     await page.getByRole("button", { name: "Confirm promotion to block" }).click();
     await expect(page.getByRole("heading", { name: /Replay impact before promoting/ })).toHaveCount(0);
+    await waitRpcsSettled();
 
     await page.goto("/tester");
     await expect(page.getByRole("heading", { name: "Live policy tester" })).toBeVisible();
@@ -86,10 +91,12 @@ test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", () 
     await expect(receiptCard).toContainText("git status --short");
     await expect(page.getByText(/SHA-256:/)).toBeVisible();
     await assertNoHorizontalOverflow(page, "Tester allow receipt");
+    await waitRpcsSettled();
 
     await page.goto("/protect/rules");
     await expect(page.getByText(updatedTitle)).toBeVisible();
     await page.getByRole("button", { name: `Delete rule ${updatedTitle}` }).click();
+    await waitRpcsSettled();
     diagnostics.assertClean();
 
     await page.getByRole("button", { name: "Confirm delete" }).click();
@@ -97,8 +104,10 @@ test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", () 
     await expect(ruleRow).toBeVisible();
     await assertNoHorizontalOverflow(page, "Protect rules approval required");
     await captureVerifiedScreenshot(page, testInfo.project.name, "02-protect-rules");
+    await waitRpcsSettled();
 
     await page.reload();
     await expect(ruleRow.getByRole("radio", { name: "Block" })).toBeChecked();
+    await waitRpcsSettled();
   });
 });

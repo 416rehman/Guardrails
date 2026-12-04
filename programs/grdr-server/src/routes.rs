@@ -367,10 +367,9 @@ pub fn build_console_router_with_federation(
     );
     let mcp_proposals = mcp_server::McpProposalStore::new(state.kv.clone(), state.limits.clone());
     let launch = security.console_launch.clone();
-    let mut federation_auth = auth_state.clone();
-    federation_auth.security.console_launch = None;
+    let bff = security.bff.clone();
     let fed_protected = crate::federation::protected_routes(fed_state.clone()).layer(
-        middleware::from_fn_with_state(federation_auth, require_console_auth),
+        middleware::from_fn_with_state(auth_state.clone(), require_console_auth),
     );
 
     let api = Router::new()
@@ -402,6 +401,11 @@ pub fn build_console_router_with_federation(
     } else {
         api
     };
+    let api = if let Some(bff) = bff {
+        api.merge(bff.router(auth::AuthPlane::Console))
+    } else {
+        api
+    };
     attach_static_dir(api, web_dir)
 }
 
@@ -417,58 +421,41 @@ pub fn build_operator_router_with_security(
         app: state.clone(),
     };
 
-    let public_routes = Router::new().route(
-        "/grdr.api.overview.v1alpha1.OverviewService/GetHealth",
-        get(rpc::overview::get_health).post(rpc::overview::get_health),
-    );
-
     let operator_routes = Router::new()
         .route(
-            "/grdr.api.overview.v1alpha1.OverviewService/GetOverview",
-            get(rpc::overview::get_overview).post(rpc::overview::get_overview),
+            "/grdr.operator.v1alpha1.OperatorService/GetDeploymentHealth",
+            get(rpc::operator::get_deployment_health).post(rpc::operator::get_deployment_health),
         )
         .route(
-            "/grdr.api.overview.v1alpha1.OverviewService/ListKeys",
-            get(rpc::overview::list_keys).post(rpc::overview::list_keys),
+            "/grdr.operator.v1alpha1.OperatorService/ListDeploymentKeys",
+            get(rpc::operator::list_deployment_keys).post(rpc::operator::list_deployment_keys),
         )
         .route(
-            "/grdr.api.overview.v1alpha1.OverviewService/ExportOcsf",
-            get(rpc::overview::export_ocsf).post(rpc::overview::export_ocsf),
-        )
-        .route(
-            "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
-            get(rpc::overview::export_audit_jsonl).post(rpc::overview::export_audit_jsonl),
-        )
-        .route(
-            "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",
-            get(rpc::response::list_audit_events).post(rpc::response::list_audit_events),
-        )
-        .route(
-            "/grdr.api.operator.v1alpha1.OperatorService/GetOperatorState",
+            "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
             get(rpc::operator::get_operator_state).post(rpc::operator::get_operator_state),
         )
         .route(
-            "/grdr.api.operator.v1alpha1.OperatorService/StageConfigRevision",
+            "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
             post(rpc::operator::stage_config_revision),
         )
         .route(
-            "/grdr.api.operator.v1alpha1.OperatorService/ApplyConfigRevision",
+            "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
             post(rpc::operator::apply_config_revision),
         )
         .route(
-            "/grdr.api.operator.v1alpha1.OperatorService/RollbackConfigRevision",
+            "/grdr.operator.v1alpha1.OperatorService/RollbackConfigRevision",
             post(rpc::operator::rollback_config_revision),
         )
         .route(
-            "/grdr.api.operator.v1alpha1.OperatorService/RunUpgradePreflight",
+            "/grdr.operator.v1alpha1.OperatorService/RunUpgradePreflight",
             post(rpc::operator::run_upgrade_preflight),
         )
         .route(
-            "/grdr.api.operator.v1alpha1.OperatorService/ResetTargetBreaker",
+            "/grdr.operator.v1alpha1.OperatorService/ResetTargetBreaker",
             post(rpc::operator::reset_target_breaker),
         )
         .route(
-            "/grdr.api.operator.v1alpha1.OperatorService/RunBackupDrill",
+            "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
             post(rpc::operator::run_backup_drill),
         )
         .layer(middleware::from_fn_with_state(
@@ -484,7 +471,6 @@ pub fn build_operator_router_with_security(
     );
 
     let api = Router::new()
-        .merge(public_routes)
         .merge(operator_routes)
         .merge(rest::operator_v1_router(auth_state))
         .with_state(state)
@@ -494,6 +480,11 @@ pub fn build_operator_router_with_security(
         .layer(DefaultBodyLimit::max(security.max_body_bytes))
         .layer(cors);
 
+    let api = if let Some(bff) = security.bff {
+        api.merge(bff.router(auth::AuthPlane::Operator))
+    } else {
+        api
+    };
     attach_static_dir(api, operator_web_dir)
 }
 

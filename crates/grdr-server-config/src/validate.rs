@@ -19,6 +19,12 @@ use crate::validate_fields::{
     validate_kms_endpoint,
 };
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CanonicalHost {
+    Loopback,
+    Named(ServerName<'static>),
+}
+
 impl BootConfig {
     /// Checks that the selected profile can use the resolved storage references.
     pub fn validate_storage(&self, has_database: bool) -> Result<(), CodedError> {
@@ -87,7 +93,7 @@ impl BootConfig {
             ));
         }
         if let Some(op_host) = self.operator.host.as_deref()
-            && let Some(console_host) = self.public_url_host()
+            && let Some(console_host) = self.public_url_host().or_else(|| self.api_listen_host())
         {
             check_distinct_tls_hosts(&console_host, op_host)?;
         }
@@ -108,12 +114,6 @@ impl BootConfig {
             .map(tls_server_name)
             .transpose()
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum CanonicalHost {
-    Loopback,
-    Named(ServerName<'static>),
 }
 
 fn normalize_host(host: &str) -> Result<String, CodedError> {

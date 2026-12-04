@@ -14,9 +14,12 @@ use grdr_server_config::BootConfig;
 use serde::Deserialize;
 
 use crate::auth::{
-    AuthPlane, CONSOLE_ADMIN_ID, ConfirmAssertion, OPERATOR_ADMIN_ID, PrincipalIdentity,
+    AuthPlane, CONSOLE_ADMIN_ID, ConfirmAssertion, DEFAULT_TENANT, DEVICE_ENROLLER_ID,
+    OPERATOR_ADMIN_ID, PrincipalIdentity,
 };
+use crate::bff::{BOOTSTRAP_PRINCIPAL_ID, OPERATOR_TENANT};
 use crate::console_launch::LAUNCH_PRINCIPAL_ID;
+use crate::rpc::PUBLIC_HEALTH_PRINCIPAL_ID;
 
 const SCHEMA: &str = "grdr.principals.v1alpha1";
 const SHA256_HEX_LEN: usize = 64;
@@ -91,20 +94,7 @@ pub fn parse_principals(raw: &str) -> Result<LoadedPrincipals, CodedError> {
                 entry.id
             )));
         }
-        if entry.id.trim().is_empty() || entry.scopes.is_empty() {
-            return Err(invalid(
-                "every principal needs an id and at least one scope".into(),
-            ));
-        }
-        if matches!(
-            entry.id.as_str(),
-            CONSOLE_ADMIN_ID | OPERATOR_ADMIN_ID | LAUNCH_PRINCIPAL_ID
-        ) {
-            return Err(invalid(format!(
-                "principal `{}` uses a reserved server identity",
-                entry.id
-            )));
-        }
+        validate_entry(&entry)?;
         if !ids.insert(entry.id.clone()) {
             return Err(invalid(format!("duplicate principal id `{}`", entry.id)));
         }
@@ -144,6 +134,71 @@ pub fn parse_principals(raw: &str) -> Result<LoadedPrincipals, CodedError> {
         }
     }
     Ok(loaded)
+}
+
+fn validate_entry(entry: &PrincipalEntry) -> Result<(), CodedError> {
+    let clean = |value: &str| {
+        !value.is_empty() && value.trim() == value && !value.chars().any(char::is_control)
+    };
+    if !clean(&entry.id) || !clean(&entry.tenant) || entry.scopes.is_empty() {
+        return Err(invalid(
+            "every principal needs a valid id, tenant, and at least one scope".into(),
+        ));
+    }
+    if matches!(
+        entry.id.as_str(),
+        CONSOLE_ADMIN_ID
+            | OPERATOR_ADMIN_ID
+            | LAUNCH_PRINCIPAL_ID
+            | DEVICE_ENROLLER_ID
+            | BOOTSTRAP_PRINCIPAL_ID
+            | PUBLIC_HEALTH_PRINCIPAL_ID
+    ) {
+        return Err(invalid(format!(
+            "principal `{}` uses a reserved server identity",
+            entry.id
+        )));
+    }
+    let tenant_allowed = match entry.plane {
+        PlaneName::Console => {
+            !entry.id.starts_with("opr_")
+                && entry.tenant != OPERATOR_TENANT
+                && !entry.tenant.starts_with("opr_")
+                && !entry.tenant.starts_with("operator-")
+        }
+        PlaneName::Operator => {
+            !entry.id.starts_with("acc_")
+                && entry.tenant != DEFAULT_TENANT
+                && !entry.tenant.starts_with("org_")
+                && !entry.tenant.starts_with("org-")
+        }
+    };
+    if !tenant_allowed {
+        return Err(invalid(format!(
+            "principal `{}` crosses Console and Operator plane boundaries",
+            entry.id
+        )));
+    }
+    for scope in &entry.scopes {
+        let disallowed = !clean(scope)
+            || scope == "*"
+            || scope.starts_with("provider:")
+            || match entry.plane {
+                PlaneName::Console => scope.starts_with("operator:"),
+                PlaneName::Operator => {
+                    scope.starts_with("console:")
+                        || scope.starts_with("device:")
+                        || scope.starts_with("ingest:")
+                }
+            };
+        if disallowed {
+            return Err(invalid(format!(
+                "principal `{}` requests invalid or cross-plane scope `{scope}`",
+                entry.id
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn invalid(message: String) -> CodedError {
@@ -212,8 +267,57 @@ mod tests {
     }
 
     #[test]
+    fn rejects_reserved_identities_wildcards_and_cross_plane_principals() {
+        for reserved in [
+            CONSOLE_ADMIN_ID,
+            OPERATOR_ADMIN_ID,
+            LAUNCH_PRINCIPAL_ID,
+            DEVICE_ENROLLER_ID,
+            BOOTSTRAP_PRINCIPAL_ID,
+            PUBLIC_HEALTH_PRINCIPAL_ID,
+        ] {
+            let raw = format!(
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"{reserved}","tenant":"t","plane":"console","scopes":["overview:read"],"token_sha256":"{DIGEST}"}}]}}"#
+            );
+            assert!(parse_principals(&raw).is_err(), "reserved id `{reserved}`");
+        }
+        for bad in [
+            format!(
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":" ","plane":"console","scopes":["overview:read"],"token_sha256":"{DIGEST}"}}]}}"#
+            ),
+            format!(
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":"org-default","plane":"console","scopes":["*"],"token_sha256":"{DIGEST}"}}]}}"#
+            ),
+            format!(
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":"org-default","plane":"console","scopes":["provider:admin"],"token_sha256":"{DIGEST}"}}]}}"#
+            ),
+            format!(
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":"org-default","plane":"console","scopes":["operator:write"],"token_sha256":"{DIGEST}"}}]}}"#
+            ),
+            format!(
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"opr_1","tenant":"org-default","plane":"console","scopes":["overview:read"],"token_sha256":"{DIGEST}"}}]}}"#
+            ),
+            format!(
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":"operator-realm","plane":"console","scopes":["overview:read"],"token_sha256":"{DIGEST}"}}]}}"#
+            ),
+            format!(
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":"operator-realm","plane":"operator","scopes":["operator:read"],"token_sha256":"{DIGEST}"}}]}}"#
+            ),
+            format!(
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"opr_1","tenant":"org-default","plane":"operator","scopes":["operator:read"],"token_sha256":"{DIGEST}"}}]}}"#
+            ),
+            format!(
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"opr_1","tenant":"operator-realm","plane":"operator","scopes":["device:checkin"],"token_sha256":"{DIGEST}"}}]}}"#
+            ),
+        ] {
+            assert!(parse_principals(&bad).is_err(), "expected rejection: {bad}");
+        }
+    }
+
+    #[test]
     fn load_principals_enforces_boot_file_limits_and_trust() {
-        let dir = std::env::temp_dir().join(format!("grdr-principals-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("grdr-principals-{}", uuid::Uuid::now_v7().simple()));
         crate::boot_config::create_private_scratch_dir(&dir);
         let path = dir.join("principals.json");
         std::fs::write(&path, file("")).unwrap();
@@ -239,11 +343,46 @@ mod tests {
                 .contains_key(DIGEST)
         );
 
-        std::fs::write(&path, " ".repeat(2 * 1024 * 1024)).unwrap();
+        let max_bytes = usize::try_from(
+            grdr_schema::limits::load_embedded_limits()
+                .unwrap()
+                .server
+                .operator
+                .boot_file_max_bytes,
+        )
+        .unwrap();
+        let oversized = dir.join("oversized.json");
+        std::fs::write(&oversized, " ".repeat(max_bytes + 1)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&oversized, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let mut oversized_settings = grdr_server_config::BootSettings::load(
+            None,
+            &|_| None,
+            &crate::boot_config::verify_boot_file_trust,
+        )
+        .unwrap();
+        oversized_settings
+            .set("server.principals_file", oversized.to_str().unwrap())
+            .unwrap();
         assert_eq!(
-            load_principals(&boot).unwrap_err().code,
+            load_principals(&oversized_settings.resolve().unwrap())
+                .unwrap_err()
+                .code,
             grdr_server_config::CODE_BOOT_CONFIG_UNREADABLE
         );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
+            assert_eq!(
+                load_principals(&boot).unwrap_err().code,
+                grdr_server_config::CODE_BOOT_CONFIG_UNREADABLE
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

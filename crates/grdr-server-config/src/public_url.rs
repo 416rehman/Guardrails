@@ -7,7 +7,14 @@ use grdr_model::CodedError;
 use grdr_ports::ProfileKind;
 use url::{Host, Url};
 
-use crate::{BootConfig, invalid};
+use super::{BootConfig, BootSettings, invalid};
+
+impl BootSettings {
+    /// Returns whether `server.public_url` has been configured in file, env, or flags.
+    pub fn has_public_url(&self) -> bool {
+        self.file.server.public_url.is_some()
+    }
+}
 
 impl BootConfig {
     pub(crate) fn validate_public_url(&self) -> Result<(), CodedError> {
@@ -26,6 +33,11 @@ impl BootConfig {
             return Err(invalid_public_url());
         }
         Ok(())
+    }
+
+    /// Returns the Console URL explicitly configured in boot settings, if any.
+    pub fn configured_public_url(&self) -> Option<&str> {
+        self.public_url.as_deref()
     }
 
     /// Returns the Console origin, using the bound address for embedded loopback.
@@ -63,6 +75,15 @@ impl BootConfig {
         let origin = self.public_url.as_deref()?;
         let parsed = Url::parse(origin).ok()?;
         parsed.host_str().map(str::to_owned)
+    }
+
+    pub(crate) fn api_listen_host(&self) -> Option<String> {
+        if let Ok(addr) = self.api.listen.parse::<SocketAddr>() {
+            return Some(addr.ip().to_string());
+        }
+        let (host, _) = self.api.listen.rsplit_once(':')?;
+        let trimmed = host.trim().trim_matches(['[', ']']);
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
     }
 }
 

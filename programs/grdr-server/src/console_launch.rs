@@ -10,30 +10,29 @@ use axum::Router;
 use axum::body::to_bytes;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{Html, Response};
 use axum::routing::get;
 use base64::Engine as _;
 use grdr_crypto::{
     SHA256_DIGEST_LEN, constant_time_eq, encode_lower_hex, fill_random, sha256_digest,
 };
 use grdr_schema::limits::ServerRestLimits;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use zeroize::Zeroizing;
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, single_header};
-use crate::auth_principals::parse_confirm_assertion;
+use crate::auth::{DEFAULT_TENANT, single_header};
+use crate::bff::{Account, Bff, SignIn, private_response};
 
 #[cfg(test)]
 #[path = "console_launch_tests.rs"]
 mod tests;
 
 const LAUNCH_PATH: &str = "/_grdr/console/launch";
-pub(crate) const LAUNCH_PRINCIPAL_ID: &str = "console-launch";
+pub(crate) const LAUNCH_PRINCIPAL_ID: &str = "acc_local_console";
 const FETCH_SITE: &str = "sec-fetch-site";
 const CODE_LAUNCH_DENIED: &str = "GRDR-AUTH-0001";
 const TOKEN_BYTES: usize = 32;
 const TOKEN_LENGTH: usize = TOKEN_BYTES * 2;
-const BROWSER_SESSION: &str = include_str!("../../../contracts/interface/browser-session.json");
 const LAUNCH_STYLE: &str = "pre { white-space: pre-wrap; overflow-wrap: anywhere; }";
 const LOCAL_SCOPES: &[&str] = &[
     "activity:read",
@@ -61,14 +60,13 @@ async function signIn() {
       status.textContent = await response.text();
       return;
     }
-    const { session, storageKey, overview } = await response.json();
+    const { overview } = await response.json();
     if (!overview) {
-      sessionStorage.setItem(storageKey, session);
       location.replace("/");
       return;
     }
     const result = await fetch(overview, {
-      mode: "same-origin", redirect: "error", headers: { Authorization: `Bearer ${session}` }
+      mode: "same-origin", redirect: "error"
     });
     status.textContent = result.ok ? "Signed in to Guardrails. Console overview follows." : "Could not open the Console overview.";
     if (result.ok) document.querySelector("pre").textContent = JSON.stringify(await result.json(), null, 2);
@@ -79,68 +77,51 @@ async function signIn() {
 signIn();
 "##;
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BrowserSession {
-    console_token_storage_key: String,
-}
-
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct SessionResponse<'a> {
-    session: &'a str,
-    storage_key: &'a str,
     overview: Option<&'a str>,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct LocalSessionDeadline(pub Instant);
-
-enum Access {
-    Launch {
-        digest: [u8; SHA256_DIGEST_LEN],
-        expires_at: Instant,
-    },
-    Session {
-        digest: [u8; SHA256_DIGEST_LEN],
-        expires_at: Instant,
-        last_seen: Instant,
-    },
-    Expired,
+struct LaunchToken {
+    digest: [u8; SHA256_DIGEST_LEN],
+    expires_at: Instant,
 }
 
 pub struct ConsoleLaunch {
     host: String,
     origin: String,
-    storage_key: String,
-    session_lifetime: Duration,
-    session_idle: Duration,
+    bff: Arc<Bff>,
     overview: Option<String>,
-    access: Mutex<Access>,
+    access: Mutex<Option<LaunchToken>>,
 }
 
 impl ConsoleLaunch {
     pub fn new(
         address: SocketAddr,
-        https: bool,
         limits: &ServerRestLimits,
         overview: Option<String>,
+        bff: Arc<Bff>,
     ) -> Option<(Self, Zeroizing<String>)> {
         if !address.ip().is_loopback() {
             return None;
         }
         let token = new_token()?;
-        let storage = serde_json::from_str::<BrowserSession>(BROWSER_SESSION).ok()?;
-        let scheme = if https { "https" } else { "http" };
-        let origin = url::Url::parse(&format!("{scheme}://{address}"))
-            .ok()?
-            .origin()
-            .ascii_serialization();
-        let host = origin
-            .strip_prefix("https://")
-            .or_else(|| origin.strip_prefix("http://"))?
-            .to_owned();
-        let access = Access::Launch {
+        let url = bff.origin();
+        let local_host = match url.host() {
+            Some(url::Host::Domain("localhost")) => true,
+            Some(url::Host::Ipv4(ip)) => address.ip() == ip,
+            Some(url::Host::Ipv6(ip)) => address.ip() == ip,
+            _ => false,
+        };
+        if !local_host
+            || url.scheme() != "http"
+            || url.port_or_known_default() != Some(address.port())
+        {
+            return None;
+        }
+        let origin = url.origin().ascii_serialization();
+        let host = origin.strip_prefix("http://")?.to_owned();
+        let access = LaunchToken {
             digest: sha256_digest(token.as_bytes()),
             expires_at: Instant::now()
                 .checked_add(Duration::from_secs(limits.console_launch_secs))?,
@@ -149,11 +130,9 @@ impl ConsoleLaunch {
             Self {
                 host,
                 origin,
-                storage_key: storage.console_token_storage_key,
-                session_lifetime: Duration::from_secs(limits.console_session_secs),
-                session_idle: Duration::from_secs(limits.console_session_idle_secs),
+                bff,
                 overview,
-                access: Mutex::new(access),
+                access: Mutex::new(Some(access)),
             },
             token,
         ))
@@ -161,6 +140,29 @@ impl ConsoleLaunch {
 
     pub fn link(&self, token: &str) -> Zeroizing<String> {
         Zeroizing::new(format!("{}{LAUNCH_PATH}#{token}", self.origin))
+    }
+
+    pub(crate) fn prepare_for_server(
+        address: SocketAddr,
+        limits: &ServerRestLimits,
+        web_dir: Option<&std::path::Path>,
+        bff: Option<Arc<Bff>>,
+    ) -> Option<(Arc<Self>, Zeroizing<String>)> {
+        let overview = if web_dir.is_some_and(crate::routes::has_web_index) {
+            None
+        } else {
+            tracing::info!(
+                "Set --web-dir to the built Console to open the web app. The launch link opens the Console API."
+            );
+            Some(format!(
+                "{}?encoding=json",
+                crate::routes::CONSOLE_OVERVIEW_PATH
+            ))
+        };
+        let bff = bff?;
+        let (launch, token) = Self::new(address, limits, overview, bff)?;
+        let link = launch.link(&token);
+        Some((Arc::new(launch), link))
     }
 
     pub fn router(self: Arc<Self>) -> Router {
@@ -195,74 +197,30 @@ impl ConsoleLaunch {
         single_header(request.headers(), header::ORIGIN.as_str()) == Some(self.origin.as_str())
     }
 
-    fn exchange(&self, token: &[u8]) -> Option<Zeroizing<String>> {
+    fn exchange(&self, token: &[u8]) -> Option<HeaderValue> {
         let mut access = self.access.lock().ok()?;
-        let Access::Launch { digest, expires_at } = &*access else {
-            return None;
-        };
-        let now = Instant::now();
-        if now >= *expires_at {
-            *access = Access::Expired;
+        let pending = access.as_ref()?;
+        if Instant::now() >= pending.expires_at {
+            *access = None;
             return None;
         }
-        if token.len() != TOKEN_LENGTH || !constant_time_eq(digest, &sha256_digest(token)) {
+        if token.len() != TOKEN_LENGTH || !constant_time_eq(&pending.digest, &sha256_digest(token))
+        {
             return None;
         }
-        let session = new_token()?;
-        *access = Access::Session {
-            digest: sha256_digest(session.as_bytes()),
-            expires_at: now.checked_add(self.session_lifetime)?,
-            last_seen: now,
-        };
-        Some(session)
-    }
-
-    pub fn authenticate(&self, request: &Request, token: &str) -> Option<AuthContext> {
-        if token.len() != TOKEN_LENGTH || !self.same_origin(request) {
-            return None;
-        }
-        let mut access = self.access.lock().ok()?;
-        let Access::Session {
-            digest,
-            expires_at,
-            last_seen,
-        } = &mut *access
-        else {
-            return None;
-        };
-        let now = Instant::now();
-        if now >= *expires_at || now.duration_since(*last_seen) >= self.session_idle {
-            *access = Access::Expired;
-            return None;
-        }
-        if !constant_time_eq(digest, &sha256_digest(token.as_bytes())) {
-            return None;
-        }
-        *last_seen = now;
-        Some(AuthContext {
-            principal_id: LAUNCH_PRINCIPAL_ID.into(),
-            tenant_id: DEFAULT_TENANT.into(),
-            plane: AuthPlane::Console,
-            scopes: LOCAL_SCOPES.iter().map(ToString::to_string).collect(),
-            confirmation: parse_confirm_assertion(request.headers(), ConfirmAssertion::None),
-        })
-    }
-
-    pub(crate) fn live_deadline(&self, request: &Request) -> Option<LocalSessionDeadline> {
-        if !self.same_origin(request) {
-            return None;
-        }
-        let access = self.access.lock().ok()?;
-        let Access::Session {
-            expires_at,
-            last_seen,
-            ..
-        } = *access
-        else {
-            return None;
-        };
-        let deadline = expires_at.min(last_seen.checked_add(self.session_idle)?);
-        (Instant::now() < deadline).then_some(LocalSessionDeadline(deadline))
+        let cookie = self
+            .bff
+            .issue_session(
+                Account {
+                    id: LAUNCH_PRINCIPAL_ID.into(),
+                    tenant: DEFAULT_TENANT.into(),
+                    scopes: LOCAL_SCOPES.iter().map(ToString::to_string).collect(),
+                },
+                SignIn::LocalConsole,
+            )
+            .ok()?;
+        *access = None;
+        Some(cookie)
     }
 }
 
@@ -317,31 +275,20 @@ async fn exchange_launch(State(launch): State<Arc<ConsoleLaunch>>, request: Requ
             "Use the full link from the server terminal.",
         );
     };
-    let Some(session) = launch.exchange(&body) else {
+    let Some(cookie) = launch.exchange(&body) else {
         return denied(
             StatusCode::UNAUTHORIZED,
             "This sign-in link is invalid, expired or already used. Restart the server for a new link.",
         );
     };
-    private_response(Json(SessionResponse {
-        session: session.as_str(),
-        storage_key: &launch.storage_key,
-        overview: launch.overview.as_deref(),
-    }))
+    private_response((
+        [(header::SET_COOKIE, cookie)],
+        Json(SessionResponse {
+            overview: launch.overview.as_deref(),
+        }),
+    ))
 }
 
 fn denied(status: StatusCode, message: &str) -> Response {
     private_response((status, format!("{CODE_LAUNCH_DENIED} {message}")))
-}
-
-fn private_response(response: impl IntoResponse) -> Response {
-    (
-        [
-            (header::CACHE_CONTROL, "no-store"),
-            (header::REFERRER_POLICY, "no-referrer"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        ],
-        response,
-    )
-        .into_response()
 }

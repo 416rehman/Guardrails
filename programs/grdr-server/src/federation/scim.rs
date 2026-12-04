@@ -224,6 +224,8 @@ pub async fn patch_scim_user(
     .await?;
     if !orphaned.is_empty() || !revoked.is_empty() {
         st.app.emit_live(
+            &ctx.tenant_id,
+            "identity:read",
             "scim.sponsor.deprovisioned",
             format!(
                 "Deprovisioned `{id}`; orphaned {} instances",

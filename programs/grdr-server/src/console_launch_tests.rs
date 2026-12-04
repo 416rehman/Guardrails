@@ -7,14 +7,14 @@ use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
 use super::*;
-use crate::auth::ServerSecurityConfig;
+use crate::auth::{AuthPlane, ServerSecurityConfig};
 use crate::routes::{self, CONSOLE_OVERVIEW_PATH};
 use crate::store::{AppState, StorageBackend};
 
 const HOST: &str = "127.0.0.1:18920";
 const ORIGIN: &str = "http://127.0.0.1:18920";
 const PRIVACY: &str = "/grdr.api.tenancy.v1alpha1.UserService/UpdatePrivacyConfig";
-const OPERATOR_STATE: &str = "/grdr.api.operator.v1alpha1.OperatorService/GetOperatorState";
+const OPERATOR_STATE: &str = "/grdr.operator.v1alpha1.OperatorService/GetOperatorState";
 
 fn local_request(method: Method, path: &str) -> axum::http::request::Builder {
     let mut request = Request::builder()
@@ -51,11 +51,13 @@ async fn error_detail(response: Response) -> Value {
 #[tokio::test]
 async fn only_the_console_origin_can_exchange_and_use_the_link() {
     let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let bff =
+        Arc::new(Bff::new(state.clone(), AuthPlane::Console, ORIGIN.parse().unwrap()).unwrap());
     let (launch, code) = ConsoleLaunch::new(
         HOST.parse().unwrap(),
-        false,
         &state.limits.server.rest,
         None,
+        bff.clone(),
     )
     .unwrap();
     let link = launch.link(&code);
@@ -66,11 +68,19 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
     let security = ServerSecurityConfig {
         api_token: Some("console-token".into()),
         operator_token: Some("operator-token".into()),
+        bff: Some(bff),
         console_launch: Some(Arc::new(launch)),
         ..Default::default()
     };
     let app = routes::build_console_router_with_security(state.clone(), None, security.clone());
-    let operator = routes::build_operator_router_with_security(state, None, security);
+    let operator = routes::build_operator_router_with_security(
+        state,
+        None,
+        ServerSecurityConfig {
+            bff: None,
+            ..security
+        },
+    );
     let overview = format!("{CONSOLE_OVERVIEW_PATH}?encoding=json");
     let html = send(&app, local_request(Method::GET, LAUNCH_PATH), Body::empty()).await;
     assert_eq!(html.status(), StatusCode::OK);
@@ -142,44 +152,49 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
     };
     assert_eq!(success.status(), StatusCode::OK);
     assert_eq!(replay.status(), StatusCode::UNAUTHORIZED);
-    assert!(!success.headers().contains_key(header::SET_COOKIE));
     assert_eq!(success.headers()[header::CACHE_CONTROL], "no-store");
-    let issued: Value =
-        serde_json::from_slice(&to_bytes(success.into_body(), 4096).await.unwrap()).unwrap();
-    let session = issued["session"].as_str().unwrap();
-    assert_ne!(session, code.as_str());
-    let bearer = format!("Bearer {session}");
-
+    let set_cookie = success.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(set_cookie.starts_with("__Host-grdr_console_session="));
+    assert!(set_cookie.contains("; Secure; HttpOnly; SameSite=Lax"));
+    let cookie = set_cookie.split(';').next().unwrap().to_owned();
+    let session = send(
+        &app,
+        local_request(Method::GET, "/bff/session").header(header::COOKIE, &cookie),
+        Body::empty(),
+    )
+    .await;
+    let info: Value =
+        serde_json::from_slice(&to_bytes(session.into_body(), 4096).await.unwrap()).unwrap();
+    let csrf = info["csrf_token"].as_str().unwrap();
     let data = send(
         &app,
-        local_request(Method::GET, &overview).header(header::AUTHORIZATION, &bearer),
+        local_request(Method::GET, &overview).header(header::COOKIE, &cookie),
         Body::empty(),
     )
     .await;
     assert_eq!(data.status(), StatusCode::OK);
     assert_eq!(data.headers()[header::CACHE_CONTROL], "no-store");
-    let mut wrong_origin =
-        local_request(Method::GET, &overview).header(header::AUTHORIZATION, &bearer);
+    let mut wrong_origin = local_request(Method::GET, &overview).header(header::COOKIE, &cookie);
     wrong_origin
         .headers_mut()
         .unwrap()
         .insert(FETCH_SITE, HeaderValue::from_static("same-site"));
     assert_eq!(
         send(&app, wrong_origin, Body::empty()).await.status(),
-        StatusCode::UNAUTHORIZED
+        StatusCode::FORBIDDEN
     );
     let duplicate = send(
         &app,
         local_request(Method::GET, &overview)
-            .header(header::AUTHORIZATION, &bearer)
-            .header(header::AUTHORIZATION, "Bearer something-else"),
+            .header(header::COOKIE, &cookie)
+            .header(header::COOKIE, &cookie),
         Body::empty(),
     )
     .await;
     assert_eq!(duplicate.status(), StatusCode::UNAUTHORIZED);
     let denied = send(
         &operator,
-        local_request(Method::GET, OPERATOR_STATE).header(header::AUTHORIZATION, &bearer),
+        local_request(Method::GET, OPERATOR_STATE).header(header::COOKIE, &cookie),
         Body::empty(),
     )
     .await;
@@ -199,7 +214,8 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
             "/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg",
         )
         .header(header::CONTENT_TYPE, "application/json")
-        .header(header::AUTHORIZATION, &bearer)
+        .header(header::COOKIE, &cookie)
+        .header("x-grdr-csrf", csrf)
         .header("x-grdr-confirm", "confirmed"),
         json!({"orgId":"org_other"}).to_string(),
     )
@@ -216,7 +232,8 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
         &app,
         local_request(Method::POST, "/v1/policy-changes")
             .header(header::CONTENT_TYPE, "application/json")
-            .header(header::AUTHORIZATION, &bearer)
+            .header(header::COOKIE, &cookie)
+            .header("x-grdr-csrf", csrf)
             .header("x-grdr-confirm", "confirmed")
             .header("idempotency-key", "launch-proposal"),
         json!({
@@ -235,7 +252,8 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
             &format!("/v1/policy-changes/{change_id}:apply"),
         )
         .header(header::CONTENT_TYPE, "application/json")
-        .header(header::AUTHORIZATION, &bearer)
+        .header(header::COOKIE, &cookie)
+        .header("x-grdr-csrf", csrf)
         .header("x-grdr-confirm", "confirmed")
         .header("idempotency-key", "launch-apply"),
         "{}",
@@ -243,7 +261,7 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
     .await;
     assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
 
-    let prior_mode = state_privacy(&app, &bearer).await;
+    let prior_mode = state_privacy(&app, &cookie).await;
     let invalid = send(
         &app,
         local_request(Method::POST, PRIVACY)
@@ -258,7 +276,7 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
     )
     .await;
     assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(state_privacy(&app, &bearer).await, prior_mode);
+    assert_eq!(state_privacy(&app, &cookie).await, prior_mode);
 
     let privacy = |mode: &str| {
         send(
@@ -287,19 +305,19 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
             .contains("step_up_public_key")
     );
     assert_eq!(
-        state_privacy(&app, &bearer).await,
+        state_privacy(&app, &cookie).await,
         "IDENTITY_MODE_PSEUDONYMOUS"
     );
 }
 
-async fn state_privacy(app: &Router, bearer: &str) -> String {
+async fn state_privacy(app: &Router, cookie: &str) -> String {
     let response = send(
         app,
         local_request(
             Method::GET,
             "/grdr.api.tenancy.v1alpha1.UserService/GetPrivacyConfig?encoding=json",
         )
-        .header(header::AUTHORIZATION, bearer),
+        .header(header::COOKIE, cookie),
         Body::empty(),
     )
     .await;
@@ -310,71 +328,64 @@ async fn state_privacy(app: &Router, bearer: &str) -> String {
 }
 
 #[test]
-fn launch_and_session_expiry_fail_closed() {
-    let limits = grdr_schema::limits::load_embedded_limits().unwrap();
+fn expired_launch_link_cannot_issue_a_session() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let bff =
+        Arc::new(Bff::new(state.clone(), AuthPlane::Console, ORIGIN.parse().unwrap()).unwrap());
     let (launch, token) =
-        ConsoleLaunch::new(HOST.parse().unwrap(), false, &limits.server.rest, None).unwrap();
-    let mut access = launch.access.lock().unwrap();
-    let Access::Launch { expires_at, .. } = &mut *access else {
-        panic!("expected launch");
-    };
-    *expires_at = Instant::now();
-    drop(access);
+        ConsoleLaunch::new(HOST.parse().unwrap(), &state.limits.server.rest, None, bff).unwrap();
+    launch.access.lock().unwrap().as_mut().unwrap().expires_at = Instant::now();
     assert!(launch.exchange(token.as_bytes()).is_none());
-    assert!(matches!(*launch.access.lock().unwrap(), Access::Expired));
-
-    let (launch, token) =
-        ConsoleLaunch::new(HOST.parse().unwrap(), false, &limits.server.rest, None).unwrap();
-    let session = launch.exchange(token.as_bytes()).unwrap();
-    let request = local_request(Method::GET, CONSOLE_OVERVIEW_PATH)
-        .body(Body::empty())
-        .unwrap();
-    assert!(launch.authenticate(&request, &session).is_some());
-    assert!(launch.live_deadline(&request).is_some());
-    let mut access = launch.access.lock().unwrap();
-    let Access::Session { last_seen, .. } = &mut *access else {
-        panic!("expected session");
-    };
-    *last_seen = Instant::now().checked_sub(launch.session_idle).unwrap();
-    drop(access);
-    assert!(launch.live_deadline(&request).is_none());
-    assert!(launch.authenticate(&request, &session).is_none());
-    assert!(matches!(*launch.access.lock().unwrap(), Access::Expired));
+    assert!(launch.access.lock().unwrap().is_none());
 }
 
 #[tokio::test]
 async fn empty_and_configured_cors_are_realm_specific() {
     let state = AppState::init(StorageBackend::Memory, false).unwrap();
-    let health = "/grdr.api.overview.v1alpha1.OverviewService/GetHealth?encoding=json";
+    let console_health = "/grdr.api.overview.v1alpha1.OverviewService/GetHealth?encoding=json";
+    let operator_health =
+        "/grdr.operator.v1alpha1.OperatorService/GetDeploymentHealth?encoding=json";
+    let operator_security = ServerSecurityConfig {
+        operator_token: Some("operator-cors-test".into()),
+        ..Default::default()
+    };
     let config = ServerSecurityConfig {
         cors_origins: vec!["*".into(), "http://localhost:5173".into()],
         operator_cors_origins: vec!["http://localhost:5174".into()],
-        ..Default::default()
+        ..operator_security.clone()
     };
     let console_default = routes::build_console_router_with_security(
         state.clone(),
         None,
         ServerSecurityConfig::default(),
     );
-    let operator_default = routes::build_operator_router_with_security(
-        state.clone(),
-        None,
-        ServerSecurityConfig::default(),
-    );
+    let operator_default =
+        routes::build_operator_router_with_security(state.clone(), None, operator_security);
     let console = routes::build_console_router_with_security(state.clone(), None, config.clone());
     let operator = routes::build_operator_router_with_security(state, None, config);
-    for (app, origin, allowed) in [
-        (&console_default, "http://localhost:5173", false),
-        (&operator_default, "http://localhost:5174", false),
-        (&console, "http://localhost:5173", true),
-        (&operator, "http://localhost:5173", false),
-        (&operator, "http://localhost:5174", true),
-        (&console, "http://localhost:5174", false),
+    for (app, health, origin, allowed) in [
+        (
+            &console_default,
+            console_health,
+            "http://localhost:5173",
+            false,
+        ),
+        (
+            &operator_default,
+            operator_health,
+            "http://localhost:5174",
+            false,
+        ),
+        (&console, console_health, "http://localhost:5173", true),
+        (&operator, operator_health, "http://localhost:5173", false),
+        (&operator, operator_health, "http://localhost:5174", true),
+        (&console, console_health, "http://localhost:5174", false),
     ] {
         let response = send(
             app,
             Request::builder()
                 .uri(health)
+                .header(header::AUTHORIZATION, "Bearer operator-cors-test")
                 .header(header::ORIGIN, origin),
             Body::empty(),
         )
@@ -391,42 +402,57 @@ async fn empty_and_configured_cors_are_realm_specific() {
 }
 
 #[tokio::test]
-async fn https_launch_link_uses_https_origin_and_rejects_http_downgrade() {
+async fn https_bff_origin_cannot_mint_a_local_launch_link() {
     let state = AppState::init(StorageBackend::Memory, false).unwrap();
-    let (launch, code) =
-        ConsoleLaunch::new(HOST.parse().unwrap(), true, &state.limits.server.rest, None).unwrap();
     let https_origin = format!("https://{HOST}");
-    let link = launch.link(&code);
-    assert_eq!(
-        link.split_once('#').map(|(url, _)| url),
-        Some(format!("{https_origin}{LAUNCH_PATH}").as_str())
+    let https_bff = Arc::new(
+        Bff::new(
+            state.clone(),
+            AuthPlane::Console,
+            https_origin.parse().unwrap(),
+        )
+        .unwrap(),
     );
+    assert!(
+        ConsoleLaunch::new(
+            HOST.parse().unwrap(),
+            &state.limits.server.rest,
+            None,
+            https_bff.clone(),
+        )
+        .is_none()
+    );
+    assert_eq!(
+        https_bff.issue_session(
+            Account {
+                id: LAUNCH_PRINCIPAL_ID.into(),
+                tenant: DEFAULT_TENANT.into(),
+                scopes: vec![],
+            },
+            SignIn::LocalConsole,
+        ),
+        Err(crate::bff::Error::Forbidden)
+    );
+
+    let http_bff =
+        Arc::new(Bff::new(state.clone(), AuthPlane::Console, ORIGIN.parse().unwrap()).unwrap());
+    let (launch, code) = ConsoleLaunch::new(
+        HOST.parse().unwrap(),
+        &state.limits.server.rest,
+        None,
+        http_bff,
+    )
+    .unwrap();
     let security = ServerSecurityConfig {
         console_launch: Some(Arc::new(launch)),
         ..Default::default()
     };
     let app = routes::build_console_router_with_security(state, None, security);
-    let wrong_origin = send(
+    let wrong_scheme = send(
         &app,
-        local_request(Method::POST, LAUNCH_PATH).header(header::ORIGIN, ORIGIN),
+        local_request(Method::POST, LAUNCH_PATH).header(header::ORIGIN, https_origin.as_str()),
         Body::from(code.to_string()),
     )
     .await;
-    assert_eq!(wrong_origin.status(), StatusCode::FORBIDDEN);
-
-    let ok = send(
-        &app,
-        Request::builder()
-            .method(Method::POST)
-            .uri(LAUNCH_PATH)
-            .extension(ConnectInfo(
-                "127.0.0.1:50000".parse::<SocketAddr>().unwrap(),
-            ))
-            .header(header::HOST, HOST)
-            .header(FETCH_SITE, "same-origin")
-            .header(header::ORIGIN, https_origin.as_str()),
-        Body::from(code.to_string()),
-    )
-    .await;
-    assert_eq!(ok.status(), StatusCode::OK);
+    assert_eq!(wrong_scheme.status(), StatusCode::FORBIDDEN);
 }
