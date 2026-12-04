@@ -242,6 +242,7 @@ pub(crate) fn build_server_privacy_docs(
 
 pub(crate) fn build_server_oversight_doc(
     data: &StoreData,
+    audit: &[AuditEntry],
     tenant_id: &str,
     now: Timestamp,
 ) -> Result<OversightQualityReport, CodedError> {
@@ -277,7 +278,7 @@ pub(crate) fn build_server_oversight_doc(
             .unwrap_or(0),
             _ => 0,
         };
-        let cohort_size = count_oversight_reviewers(data);
+        let cohort_size = count_oversight_reviewers(data, audit);
         events.push(OversightEventInput {
             rule_id: apr.rule_id.clone(),
             rule_class: rc,
@@ -298,7 +299,7 @@ pub(crate) fn build_server_oversight_doc(
         .map_err(comply_to_coded)
 }
 
-fn count_oversight_reviewers(data: &StoreData) -> usize {
+fn count_oversight_reviewers(data: &StoreData, audit: &[AuditEntry]) -> usize {
     let mut reviewers = BTreeSet::new();
     if let Some(ref comp) = data.surfaces.compliance {
         for member in &comp.co_approver_group {
@@ -324,7 +325,7 @@ fn count_oversight_reviewers(data: &StoreData) -> usize {
             }
         }
     }
-    for entry in &data.audit {
+    for entry in audit {
         if entry.kind.starts_with("approval.")
             || entry.kind.starts_with("review.")
             || entry.kind.starts_with("compliance.hold")

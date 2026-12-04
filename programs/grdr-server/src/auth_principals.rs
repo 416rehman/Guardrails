@@ -20,6 +20,19 @@ use crate::auth::{
 use grdr_server_config::valid_bearer_token;
 
 impl ServerSecurityConfig {
+    pub(crate) fn is_admin_token(&self, token: &str) -> bool {
+        [self.api_token.as_deref(), self.operator_token.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|secret| constant_time_eq(secret, token))
+            || self
+                .principal_for_token(token, AuthPlane::Console)
+                .is_some()
+            || self
+                .principal_for_token(token, AuthPlane::Operator)
+                .is_some()
+    }
+
     pub(crate) fn principal_for_token(
         &self,
         token: &str,

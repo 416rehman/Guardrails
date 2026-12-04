@@ -23,9 +23,8 @@ use grdr_proto::api::activity::{
 use grdr_proto::api::inventory::{
     CheckIntegrationReadinessRequest, CheckIntegrationReadinessResponse,
     CreateDeploymentKeyRequest, CreateDeploymentKeyResponse, DeviceCheckinRequest,
-    DeviceCheckinResponse, GetConnectConfigResponse, ListDevicesRequest, ListDevicesResponse,
-    RenderMdmConfigRequest, RenderMdmConfigResponse, RevokeDeploymentKeyRequest,
-    RevokeDeploymentKeyResponse,
+    GetConnectConfigResponse, ListDevicesRequest, ListDevicesResponse, RenderMdmConfigRequest,
+    RenderMdmConfigResponse, RevokeDeploymentKeyRequest, RevokeDeploymentKeyResponse,
 };
 use grdr_proto::api::overview::{
     ExportAuditJsonlResponse, ExportOcsfResponse, GetHealthResponse, GetOverviewResponse,
@@ -49,8 +48,8 @@ use grdr_proto::api::verdict::{
     IngestBatchRequest,
 };
 use grdr_proto::common::{
-    ActionAttempt, ActionClass, ApprovalStatus, DeploymentKeyStatus, DiscoveredAgent,
-    InstallProfile, KillAction, KillScope, KillState, RuleMatch, SecondaryAction, Verdict,
+    ActionAttempt, ActionClass, ApprovalStatus, DeploymentKeyStatus, DiscoveredAgent, KillAction,
+    KillScope, KillState, RuleMatch, SecondaryAction, Verdict,
 };
 
 use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
@@ -224,9 +223,9 @@ async fn connect_unary_json_proto_get_etag_and_error_envelope() {
 
 #[tokio::test]
 async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
-    use grdr_model::proto_conv::{attempt_to_proto, key_to_proto, receipt_to_proto};
+    use grdr_model::proto_conv::{attempt_to_proto, receipt_to_proto};
     use grdr_model::{
-        ActionAttempt, ControlPoint, KeyPurpose, KillSwitchState, SigningKeypairExt as _,
+        ActionAttempt, ControlPoint, KillSwitchState, SigningKeypairExt as _,
         receipt_target_fingerprint,
     };
     use grdr_proto::api::verdict::IngestBatchResponse;
@@ -234,23 +233,12 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
     use serde_json::json;
 
     let state = AppState::init(StorageBackend::Memory, false).unwrap();
-    let app = routes::build_router(state, None);
-    let signer = grdr_crypto::SigningKeypair::generate().unwrap();
-    let (status, _): (_, DeviceCheckinResponse) = rpc_post_json(
-        &app,
-        "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
-        &DeviceCheckinRequest {
-            device_id: Some("dev-trace-origin".into()),
-            hostname: "trace-endpoint".into(),
-            device_public_key: Some(key_to_proto(
-                &signer.public_info_for(&KeyPurpose::DEVICE_REPORTED),
-            )),
-            ..Default::default()
-        },
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-
+    let app = routes::build_router(state.clone(), None);
+    let endpoint = crate::device_auth_tests::TestEndpoint::named(&state, "trace-origin");
+    endpoint.enrol(&app, &state, "trace-endpoint").await;
+    let ingest = |body: serde_json::Value| {
+        endpoint.request(grdr_wire::device_request::INGEST_PATH, &body, None)
+    };
     let mut receipts = Vec::new();
     let mut late_receipt = None;
     let mut unsigned_receipt = None;
@@ -267,7 +255,7 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
         let attempt = ActionAttempt {
             id: id.into(),
             session_id: "sess-trace-origin".into(),
-            device_id: "dev-trace-origin".into(),
+            device_id: endpoint.id.clone(),
             agent_name: "local-agent".into(),
             control_point: if id == "claimed" {
                 ControlPoint::Hook
@@ -285,12 +273,12 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
             body.as_object_mut().unwrap().remove("provenance");
         }
         attempts.push(body);
-        if matches!(id, "signed" | "unsigned" | "late") {
+        if matches!(id, "unsigned" | "signed" | "late") {
             let mut receipt =
                 grdr_core::policy::evaluate(&attempt, &[], &[], &KillSwitchState::Inactive, now);
+            receipt.target = receipt_target_fingerprint(&attempt.target);
             if id != "unsigned" {
-                receipt.target = receipt_target_fingerprint(&attempt.target);
-                signer.sign_receipt(&mut receipt).unwrap();
+                endpoint.key.sign_receipt(&mut receipt).unwrap();
             }
             if id == "late" {
                 late_receipt = Some(receipt_to_proto(&receipt));
@@ -301,22 +289,21 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
             }
         }
     }
-    let (status, ingested): (_, IngestBatchResponse) = rpc_post_json(
+    let (status, value) = crate::device_auth_tests::post(
         &app,
-        "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch",
-        &json!({ "deviceId": "dev-trace-origin", "attempts": attempts, "receipts": receipts }),
+        ingest(json!({ "deviceId": endpoint.id, "attempts": attempts, "receipts": receipts })),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let ingested: IngestBatchResponse = serde_json::from_value(value).unwrap();
     assert_eq!(ingested.accepted, 7);
 
-    let (status, _, _) = rpc_post_raw(
+    let (status, _) = crate::device_auth_tests::post(
         &app,
-        "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch",
-        &json!({ "deviceId": "dev-trace-origin", "receipts": [unsigned_receipt.unwrap()] }),
+        ingest(json!({ "deviceId": endpoint.id, "receipts": [unsigned_receipt.unwrap()] })),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     let lookup = GetSessionRequest {
         id: "sess-trace-origin".into(),
@@ -338,13 +325,12 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
         assert_eq!(step.provenance, expected as i32, "{}", step.id);
     }
 
-    let (status, _): (_, IngestBatchResponse) = rpc_post_json(
+    let (status, value) = crate::device_auth_tests::post(
         &app,
-        "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch",
-        &json!({ "deviceId": "dev-trace-origin", "receipts": [late_receipt.unwrap()] }),
+        ingest(json!({ "deviceId": endpoint.id, "receipts": [late_receipt.unwrap()] })),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::OK, "{value}");
     let (status, detail): (_, GetSessionResponse) = rpc_post_json(
         &app,
         "/grdr.api.activity.v1alpha1.SessionService/GetSession",
@@ -363,31 +349,25 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
 #[tokio::test]
 async fn aip158_sealed_pagination_and_aip160_filtering() {
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
-    let app = routes::build_router(state, None);
+    let app = routes::build_router(state.clone(), None);
 
     // Seed extra devices so we span multiple pages
     for i in 1..=5 {
-        let req = DeviceCheckinRequest {
-            device_id: Some(format!("dev-page-{i}")),
-            hostname: format!("host-page-{i:02}"),
-            os: if i % 2 == 0 {
-                "linux".into()
-            } else {
-                "macos".into()
-            },
-            arch: "arm64".into(),
-            install_profile: InstallProfile::Protected as i32,
-            daemon_version: "0.1.0".into(),
-            hook_effective: true,
-            ..Default::default()
-        };
-        let (st, _): (_, DeviceCheckinResponse) = rpc_post_json(
+        let hostname = format!("host-page-{i:02}");
+        let device = crate::device_auth_tests::TestEndpoint::named(&state, &hostname);
+        let key = crate::device_auth_tests::deployment_key(&state, 1).await;
+        let mut report = device.report(&hostname);
+        report["os"] = serde_json::json!(if i % 2 == 0 { "linux" } else { "macos" });
+        let (status, value) = crate::device_auth_tests::post(
             &app,
-            "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
-            &req,
+            device.request(
+                grdr_wire::device_request::ENROL_DEVICE_PATH,
+                &report,
+                Some(&key.plaintext_token),
+            ),
         )
         .await;
-        assert_eq!(st, StatusCode::OK);
+        assert_eq!(status, StatusCode::OK, "{value}");
     }
 
     let (st1, p1): (_, ListDevicesResponse) = rpc_post_json(
@@ -504,23 +484,6 @@ async fn lifecycle_evaluate_approve_replay_and_kill_switch() {
         },
     );
     let app = routes::build_router_with_security(state, None, security);
-
-    let (st, _) = rpc_post_json::<_, DeviceCheckinResponse>(
-        &app,
-        "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
-        &DeviceCheckinRequest {
-            device_id: Some("dev-test-1".into()),
-            hostname: "ci-runner".into(),
-            os: "linux".into(),
-            arch: "x86_64".into(),
-            install_profile: InstallProfile::User as i32,
-            daemon_version: "0.1.0".into(),
-            hook_effective: true,
-            ..Default::default()
-        },
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
 
     let (st, eval_resp): (_, EvaluateResponse) = rpc_post_json(
         &app,
@@ -1100,23 +1063,10 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
     let _ = std::fs::remove_dir_all(&dir);
     {
         let disk_state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
-        let disk_app = routes::build_router(disk_state, None);
-        let (st, _): (_, DeviceCheckinResponse) = rpc_post_json(
-            &disk_app,
-            "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
-            &DeviceCheckinRequest {
-                device_id: Some("dev-sqlite-1".into()),
-                hostname: "sqlite-runner".into(),
-                os: "linux".into(),
-                arch: "x86_64".into(),
-                install_profile: InstallProfile::Protected as i32,
-                daemon_version: "0.1.0".into(),
-                hook_effective: true,
-                ..Default::default()
-            },
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK);
+        let disk_app = routes::build_router(disk_state.clone(), None);
+        crate::device_auth_tests::TestEndpoint::named(&disk_state, "sqlite-runner")
+            .enrol(&disk_app, &disk_state, "sqlite-runner")
+            .await;
     }
     let reopened = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
     assert_eq!(reopened.overview().await.total_devices, 1);
@@ -1483,19 +1433,28 @@ async fn connect_rejects_over_limit_repeated_lists() {
     let to_len = |v: u64| usize::try_from(v).unwrap();
 
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
-    let app = routes::build_router(state, None);
+    let app = routes::build_router(state.clone(), None);
+    let endpoint = crate::device_auth_tests::TestEndpoint::named(&state, "cap-host");
+    endpoint.enrol(&app, &state, "cap-host").await;
 
-    assert_bad_request_model_code(
+    let checkin_body = serde_json::to_value(DeviceCheckinRequest {
+        device_id: Some(endpoint.id.clone()),
+        hostname: "cap-host".into(),
+        agents: vec![DiscoveredAgent::default(); to_len(caps.device_agents) + 1],
+        ..Default::default()
+    })
+    .unwrap();
+    let (status, body) = crate::device_auth_tests::post(
         &app,
-        "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
-        &DeviceCheckinRequest {
-            device_id: Some("dev-cap".into()),
-            hostname: "cap-host".into(),
-            agents: vec![DiscoveredAgent::default(); to_len(caps.device_agents) + 1],
-            ..Default::default()
-        },
+        endpoint.request(grdr_wire::device_request::CHECKIN_PATH, &checkin_body, None),
     )
     .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body.to_string()
+            .contains(grdr_model::error::CODE_INVALID_INPUT),
+        "expected coded model error in {body}"
+    );
 
     assert_bad_request_model_code(
         &app,
@@ -1516,22 +1475,29 @@ async fn connect_rejects_over_limit_repeated_lists() {
     )
     .await;
 
-    assert_bad_request_model_code(
+    let ingest_body = serde_json::to_value(IngestBatchRequest {
+        device_id: endpoint.id.clone(),
+        attempts: vec![ActionAttempt {
+            secondary_actions: vec![
+                SecondaryAction::default();
+                to_len(caps.attempt_secondary_actions) + 1
+            ],
+            ..Default::default()
+        }],
+        receipts: Vec::new(),
+    })
+    .unwrap();
+    let (status, body) = crate::device_auth_tests::post(
         &app,
-        "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch",
-        &IngestBatchRequest {
-            device_id: "dev-cap".into(),
-            attempts: vec![ActionAttempt {
-                secondary_actions: vec![
-                    SecondaryAction::default();
-                    to_len(caps.attempt_secondary_actions) + 1
-                ],
-                ..Default::default()
-            }],
-            receipts: Vec::new(),
-        },
+        endpoint.request(grdr_wire::device_request::INGEST_PATH, &ingest_body, None),
     )
     .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body.to_string()
+            .contains(grdr_model::error::CODE_INVALID_INPUT),
+        "expected coded model error in {body}"
+    );
 }
 
 async fn assert_bad_request_model_code<Req: Serialize>(app: &Router, path: &str, req: &Req) {

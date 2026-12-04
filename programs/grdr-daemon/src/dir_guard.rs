@@ -170,9 +170,7 @@ fn verify_shared_unix_dir(handle: &fs::File, dir: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn derive_device_id(key: &SigningKeypair) -> String {
-    let hex = sha256_hex(key.public_key_b64().as_bytes());
-    let short = hex.get(..24).unwrap_or(&hex);
-    format!("dev-{short}")
+    grdr_wire::device_request::device_id_for_key(&key.public_key_b64())
 }
 
 pub(crate) fn session_recorder_key(device_id: &str, session_id: &str) -> String {

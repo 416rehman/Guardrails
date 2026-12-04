@@ -172,6 +172,9 @@ GRDR-ENGINE-0005 = { owner = "grdr-engine", file = "programs/grdr-engine/src/mai
 GRDR-ENGINE-0006 = { owner = "grdr-engine", file = "programs/grdr-engine/src/main.rs" }
 GRDR-ENROL-0001 = { owner = "grdr", file = "programs/grdr/src/enrol.rs" }
 GRDR-ENROL-0002 = { owner = "grdr", file = "programs/grdr/src/enrol_state.rs" }
+GRDR-ENROL-0003 = { owner = "grdr-wire", file = "crates/grdr-wire/src/device_request.rs" }
+GRDR-ENROL-0004 = { owner = "grdr-server", file = "programs/grdr-server/src/store/device_credentials.rs" }
+GRDR-ENROL-0005 = { owner = "grdr-server", file = "programs/grdr-server/src/store/device_credentials.rs" }
 GRDR-EXP-0001 = { owner = "grdr-export", file = "crates/grdr-export/src/lib.rs" }
 GRDR-EXP-0002 = { owner = "grdr-export", file = "crates/grdr-export/src/lib.rs" }
 GRDR-EXP-0003 = { owner = "grdr-export", file = "crates/grdr-export/src/lib.rs" }

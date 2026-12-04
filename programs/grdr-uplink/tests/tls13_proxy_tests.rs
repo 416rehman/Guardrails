@@ -24,7 +24,9 @@ use rustls::{
 };
 
 use grdr_uplink::allowlist::AllowEntry;
-use grdr_uplink::auth::{EphemeralTransportSigner, OutboundAuth, TransportKeyCertificate};
+use grdr_uplink::auth::{
+    EphemeralTransportSigner, FleetTrustAnchor, OutboundAuth, TransportKeyCertificate,
+};
 use grdr_uplink::dialer::{
     DialPurpose, DialTarget, Dialer, NetworkMode, ProxyCredentialKind, ProxyResolver, ProxyScheme,
     ProxySelection, ResolvedProxy, SystemProxyResolver,
@@ -325,7 +327,7 @@ fn run_transport_cert_sig_tests() -> TestResult {
     check(
         matches!(
             forged_sig_cert.validate(Some(now_s)),
-            Err(UplinkError::CertificateInvalid { .. })
+            Err(grdr_wire::WireError::Crypto(_))
         ),
         "corrupted 64-byte Ed25519 signature must be rejected",
     )?;
@@ -336,7 +338,7 @@ fn run_transport_cert_sig_tests() -> TestResult {
     check(
         matches!(
             tampered_field.validate(Some(now_s)),
-            Err(UplinkError::CertificateInvalid { .. })
+            Err(grdr_wire::WireError::Crypto(_))
         ),
         "tampered transport cert payload must fail Ed25519 verification",
     )?;
@@ -353,7 +355,7 @@ fn run_transport_cert_sig_tests() -> TestResult {
     check(
         matches!(
             rogue_cert.validate_against_device_key(&device_kp.public_key_b64(), Some(now_s)),
-            Err(UplinkError::CertificateInvalid { .. })
+            Err(grdr_wire::WireError::Crypto(_))
         ),
         "cert signed by rogue device key must fail validate_against_device_key",
     )?;
@@ -384,7 +386,7 @@ fn run_transport_cert_sig_tests() -> TestResult {
         check(
             matches!(
                 weak_dev.validate(Some(now_s)),
-                Err(UplinkError::CertificateInvalid { .. })
+                Err(grdr_wire::WireError::Crypto(_))
             ),
             "weak/small-order device_public_key_b64 must fail validation",
         )?;
@@ -393,7 +395,7 @@ fn run_transport_cert_sig_tests() -> TestResult {
         check(
             matches!(
                 weak_tr.validate(Some(now_s)),
-                Err(UplinkError::CertificateInvalid { .. })
+                Err(grdr_wire::WireError::Crypto(_))
             ),
             "weak/small-order transport_public_key_b64 must fail validation",
         )?;
@@ -404,7 +406,7 @@ fn run_transport_cert_sig_tests() -> TestResult {
     check(
         matches!(
             padded.validate(Some(now_s)),
-            Err(UplinkError::CertificateInvalid { .. })
+            Err(grdr_wire::WireError::Crypto(_))
         ),
         "untrimmed signature whitespace must be rejected",
     )?;
@@ -419,7 +421,7 @@ fn run_transport_cert_sig_tests() -> TestResult {
                 i64::MAX - 10,
                 60,
             ),
-            Err(UplinkError::CertificateInvalid { .. })
+            Err(grdr_wire::WireError::Crypto(_))
         ),
         "timestamp overflow in cert issue must be rejected cleanly",
     )?;
@@ -716,6 +718,49 @@ fn run_outbound_auth_file_test() -> TestResult {
         flush_ev.degraded_reason.contains("GRDR-UPLINK-0006")
             && flush_ev.degraded_reason.contains("protected profile"),
         "protected worker started without pins must refuse runtime IPC flush_spool with server_url",
+    )?;
+
+    let fleet_kp = SigningKeypair::generate()?;
+    let mut keys = std::collections::BTreeMap::new();
+    keys.insert(fleet_kp.key_id().to_string(), fleet_kp.public_key_b64());
+    let pinned_stage = dir.join("worker-stage-pinned");
+    create_private_dir_all(&pinned_stage)?;
+    let mut protected_pinned = UplinkWorkerState::with_config(
+        pinned_stage,
+        UplinkWorkerConfig {
+            device_id: "dev-protected-pinned".to_string(),
+            server_url: Some("https://fleet.example.com".to_string()),
+            protected: true,
+            pinned_anchor: Some(FleetTrustAnchor {
+                deployment_id: "dep-prot-1".to_string(),
+                fleet_public_keys: keys,
+            }),
+            tls_pins: TlsPinPolicy {
+                pinned_spki_sha256: vec!["11".repeat(32)],
+                ..TlsPinPolicy::default()
+            },
+            ..UplinkWorkerConfig::default()
+        },
+        &clock,
+    )?;
+    let widen_payload = format!(
+        r#"{{"server_url":"https://fleet.example.com","spki_pins":["{}"]}}"#,
+        "22".repeat(32)
+    );
+    let widen_ev = protected_pinned.handle_command(
+        &UplinkCommandFrame {
+            command_id: "prot-widen-pins".to_string(),
+            action: "check_in".to_string(),
+            lane: "decision".to_string(),
+            seq_hint: 0,
+            payload: widen_payload.into_bytes(),
+        },
+        &clock,
+    );
+    check(
+        widen_ev.degraded_reason.contains("GRDR-UPLINK-0006")
+            && widen_ev.degraded_reason.contains("protected profile"),
+        "protected worker must refuse runtime directive spki_pins that would widen startup pins",
     )?;
 
     Ok(())

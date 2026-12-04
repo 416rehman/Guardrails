@@ -5,7 +5,7 @@
 use grdr_model::InstallProfile;
 use grdr_strings::MessageKey;
 use grdr_ui_model::{detect_locale, say};
-use grdr_wire::messages::{DaemonHealthSummary, LocalCommandKind};
+use grdr_wire::messages::{DaemonHealthSummary, LocalCommandKind, LocalResponseFrame};
 use grdr_wire::peer_auth::Profile;
 
 use crate::error::ApproveError;
@@ -15,6 +15,20 @@ pub use crate::ipc_transport::{
     current_platform, default_data_dir, detect_active_profile, resolve_local_endpoint,
     send_local_command,
 };
+
+pub trait LocalDaemonClient {
+    fn send_command(
+        &self,
+        profile: Profile,
+        endpoint_override: Option<&str>,
+        kind: LocalCommandKind,
+        argument: String,
+        payload: Vec<u8>,
+        limit: u32,
+    ) -> Result<LocalResponseFrame, ApproveError>;
+}
+
+pub struct LiveDaemonClient;
 
 #[derive(Clone, Debug)]
 pub struct DaemonContext {
@@ -46,6 +60,40 @@ struct StatusRuleTitle {
     mode: Option<String>,
 }
 
+impl LocalDaemonClient for LiveDaemonClient {
+    fn send_command(
+        &self,
+        profile: Profile,
+        endpoint_override: Option<&str>,
+        kind: LocalCommandKind,
+        argument: String,
+        payload: Vec<u8>,
+        limit: u32,
+    ) -> Result<LocalResponseFrame, ApproveError> {
+        send_local_command(profile, endpoint_override, kind, argument, payload, limit)
+    }
+}
+
+impl DaemonContext {
+    /// The mode the daemon holds for `rule_id` now, when its rule list gives one.
+    #[must_use]
+    pub fn rule_mode(&self, rule_id: &str) -> Option<ModeArg> {
+        self.rule_modes
+            .iter()
+            .find(|(id, _)| id == rule_id)
+            .map(|(_, mode)| *mode)
+    }
+
+    /// The title the daemon's rule list gives `rule_id`, when it gives one.
+    #[must_use]
+    pub fn rule_title(&self, rule_id: &str) -> Option<&str> {
+        self.rule_titles
+            .iter()
+            .find(|(id, _)| id == rule_id)
+            .map(|(_, title)| title.as_str())
+    }
+}
+
 /// The id and title pairs of a status reply's rule list; a rule with no title is left out.
 pub fn rule_titles_from_status(payload: &[u8]) -> Vec<(String, String)> {
     serde_json::from_slice::<StatusRuleList>(payload)
@@ -75,26 +123,6 @@ pub fn rule_modes_from_status(payload: &[u8]) -> Vec<(String, ModeArg)> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-impl DaemonContext {
-    /// The mode the daemon holds for `rule_id` now, when its rule list gives one.
-    #[must_use]
-    pub fn rule_mode(&self, rule_id: &str) -> Option<ModeArg> {
-        self.rule_modes
-            .iter()
-            .find(|(id, _)| id == rule_id)
-            .map(|(_, mode)| *mode)
-    }
-
-    /// The title the daemon's rule list gives `rule_id`, when it gives one.
-    #[must_use]
-    pub fn rule_title(&self, rule_id: &str) -> Option<&str> {
-        self.rule_titles
-            .iter()
-            .find(|(id, _)| id == rule_id)
-            .map(|(_, title)| title.as_str())
-    }
 }
 
 pub fn fetch_daemon_context(

@@ -1,0 +1,6 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+import { runGitHookEntry } from "../git-commit-gate.mjs";
+
+process.exit(runGitHookEntry("prepare-commit-msg", process.argv.slice(2)));

@@ -143,18 +143,13 @@ impl AppState {
             .clone()
             .unwrap_or_else(|| "essentials.baseline".to_owned());
         let (pack_id, rule_title) = resolve_rule_meta(&guard, &rule_id, receipt.verdict);
-        let device_key = guard
-            .devices
-            .iter()
-            .find(|device| device.id == receipt.device_id)
-            .and_then(|device| device.public_key.clone());
         drop(guard);
 
         let sig_status = match verify_receipt(&receipt, &self.trusted_keys()) {
             SignatureStatus::Verified => "verified",
             SignatureStatus::Unsigned => "unsigned",
             SignatureStatus::Invalid => {
-                if self.verify_ingested_receipt(&receipt, device_key.as_ref())? {
+                if self.verify_ingested_receipt(&receipt)? {
                     "verified"
                 } else {
                     "invalid"

@@ -161,6 +161,26 @@ fn assert_relational_scope(
     assert_foreign(scope, store.list_findings(&read_b), |findings| {
         findings.is_empty()
     })?;
+    store
+        .delete_finding(&single_a, "fnd-1")
+        .map_err(|e| e.to_string())?;
+    if store
+        .get_finding(&read_a, "fnd-1")
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return Err("finding should be deleted".into());
+    }
+    store
+        .delete_session_summary(&single_a, "sess-1")
+        .map_err(|e| e.to_string())?;
+    if store
+        .get_session_summary(&read_a, "sess-1")
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return Err("session summary should be deleted".into());
+    }
 
     let pack = PolicyPack {
         id: "pack-1".into(),

@@ -127,63 +127,46 @@ async fn post_with_headers<const N: usize>(
 
 #[tokio::test]
 async fn enrolment_header_requires_explicit_device_scope_and_matching_organisation() {
+    use grdr_wire::device_request::ENROL_DEVICE_PATH;
+
     let app = tenant("A", "acc_a");
-    let mut security = ServerSecurityConfig {
+    app.register_bootstrap_deployment_key("bootstrap").unwrap();
+    let endpoint = crate::device_auth_tests::TestEndpoint::named(&app, "device-a");
+    let security = ServerSecurityConfig {
         api_token: Some("admin".into()),
         operator_token: Some("operator".into()),
         enroll_token: Some("bootstrap".into()),
         ..Default::default()
     };
-    security.principal_token_hashes.insert(
-        grdr_crypto::sha256_hex(b"enrolment"),
-        PrincipalIdentity {
-            scopes: vec!["device:checkin".into()],
-            ..principal(&app, "device-a")
-        },
-    );
-    let router = crate::routes::build_console_router_with_security(app, None, security);
-    let checkin = json!({"deviceId": "device-a", "hostname": "endpoint-a"});
-    for token in ["admin", "operator", "unknown"] {
-        let (status, _) = post_with_headers(
-            &router,
-            DEVICE_CHECKIN,
-            [(ENROLL_HEADER, token.into())],
-            checkin.clone(),
-        )
-        .await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{token}");
+    let router = crate::routes::build_console_router_with_security(app.clone(), None, security);
+    let report = endpoint.report("endpoint-a");
+    for (token, expected) in [
+        ("admin", StatusCode::UNAUTHORIZED),
+        ("operator", StatusCode::UNAUTHORIZED),
+        ("unknown", StatusCode::FORBIDDEN),
+    ] {
+        let req = endpoint.request(ENROL_DEVICE_PATH, &report, Some(token));
+        let (status, _) = crate::device_auth_tests::post(&router, req).await;
+        assert_eq!(status, expected, "{token}");
     }
-    let (status, _) = post_with_headers(
-        &router,
-        DEVICE_CHECKIN,
-        [
-            (ENROLL_HEADER, "enrolment".into()),
-            ("authorization", "Bearer operator".into()),
-        ],
-        checkin.clone(),
-    )
-    .await;
+    let mut mixed = endpoint.request(ENROL_DEVICE_PATH, &report, Some("bootstrap"));
+    mixed
+        .headers_mut()
+        .insert("authorization", "Bearer operator".parse().unwrap());
+    let (status, _) = crate::device_auth_tests::post(&router, mixed).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     for path in [DEVICE_INGEST, DEVICES] {
         let (status, _) = post_with_headers(
             &router,
             path,
-            [(ENROLL_HEADER, "enrolment".into())],
-            json!({"deviceId": "device-a"}),
+            [(ENROLL_HEADER, "bootstrap".into())],
+            json!({"deviceId": endpoint.id}),
         )
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
     }
-    let (status, body) = post_with_headers(
-        &router,
-        DEVICE_CHECKIN,
-        [
-            (ENROLL_HEADER, "enrolment".into()),
-            ("authorization", "Bearer admin".into()),
-        ],
-        checkin,
-    )
-    .await;
+    let ok_req = endpoint.request(ENROL_DEVICE_PATH, &report, Some("bootstrap"));
+    let (status, body) = crate::device_auth_tests::post(&router, ok_req).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
@@ -356,6 +339,8 @@ async fn operator_lifecycle_is_separate_and_suspension_restricts_work() {
     };
     let console =
         crate::routes::build_console_router_with_security(app.clone(), None, security.clone());
+    let endpoint = crate::device_auth_tests::TestEndpoint::named(&app, "dev-a");
+    endpoint.enrol(&console, &app, "endpoint-a").await;
     let operator = crate::routes::build_operator_router_with_security(app.clone(), None, security);
     let target = json!({"organisationId": app.org_id().as_str()});
     assert_eq!(
@@ -385,7 +370,12 @@ async fn operator_lifecycle_is_separate_and_suspension_restricts_work() {
         StatusCode::FORBIDDEN
     );
     for route in [DEVICE_INGEST, "/v1/ingest"] {
-        let (status, body) = post(&console, route, "console", json!({"deviceId": "dev_a"})).await;
+        let req = endpoint.request(
+            route,
+            &json!({"deviceId": endpoint.id, "receipts": []}),
+            None,
+        );
+        let (status, body) = crate::device_auth_tests::post(&console, req).await;
         assert_eq!(status, StatusCode::OK, "{route}: {body}");
     }
     let record = app

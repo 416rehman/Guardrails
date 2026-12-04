@@ -10,6 +10,8 @@ pub mod checkin_reply;
 pub mod codes;
 mod credit_flow;
 pub mod data_dirs;
+#[cfg(feature = "json-envelope")]
+pub mod device_request;
 pub mod dialer;
 mod dialer_net;
 pub mod endpoint;

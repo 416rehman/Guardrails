@@ -2,7 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 pub mod activity;
+pub mod device_keys;
 pub mod inventory;
+pub(crate) mod inventory_checkin;
 pub mod operator;
 pub mod operator_organisation;
 pub mod overview;
@@ -215,6 +217,12 @@ fn authorize_descriptor(
         return Err(permission_denied_err(
             "Operator Plane cannot access tenant content or policy APIs (D-70).",
             "Administer tenant resources on the tenant Console listener.",
+        ));
+    }
+    if (auth.plane == AuthPlane::Device) != crate::device_auth::device_scope(desc.path).is_some() {
+        return Err(permission_denied_err(
+            "This operation requires the credential of its own realm.",
+            "Use a device credential for device requests and a Console credential for administration.",
         ));
     }
     if !auth.allows_scope(desc.scope) {

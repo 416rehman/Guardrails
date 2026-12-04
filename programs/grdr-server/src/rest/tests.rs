@@ -481,7 +481,7 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
         )
         .await
         .unwrap();
-    assert_eq!(ingest_resp.status(), StatusCode::OK);
+    assert_eq!(ingest_resp.status(), StatusCode::UNAUTHORIZED);
 
     let packs_resp = console_app
         .clone()
@@ -571,7 +571,7 @@ async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions(
     let over_batch = state.limits.server.rest.max_batch_events + 1;
     let app = routes::build_console_router_with_security(state, None, security);
 
-    // 1. post_ingest rejects > max_batch_events.
+    // 1. Ingest requires device proof before processing the batch.
     let ingest_resp = app
         .clone()
         .oneshot(
@@ -590,7 +590,7 @@ async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions(
         )
         .await
         .unwrap();
-    assert_eq!(ingest_resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(ingest_resp.status(), StatusCode::UNAUTHORIZED);
 
     // 2. Invalid update_browser_policy, put_kill_switch, and webhook :send-test payloads rejected.
     let bp_bad = app

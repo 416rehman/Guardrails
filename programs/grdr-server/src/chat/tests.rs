@@ -417,26 +417,36 @@ async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_it
         .expect("response");
     assert_eq!(admit.status(), StatusCode::OK);
 
+    let trusted_device_key =
+        TrustedKeyInfo::device_key(device_key.key_id(), device_key.public_key_b64());
+    let endpoint = crate::device_auth_tests::TestEndpoint::with_key(
+        &state,
+        device_key.clone(),
+        "dev-laptop-7".to_owned(),
+    );
+    let checkin_proof =
+        endpoint.endpoint_request(&state, grdr_wire::device_request::CHECKIN_PATH, b"{}");
     state
-        .checkin_device(DeviceCheckinRequest {
-            device_id: Some("dev-laptop-7".to_owned()),
-            hostname: "laptop-7".to_owned(),
-            os: "linux".to_owned(),
-            arch: "x86_64".to_owned(),
-            install_profile: InstallProfile::Protected,
-            daemon_version: "0.1.0".to_owned(),
-            hook_effective: true,
-            agents: Vec::new(),
-            mcp_servers: Vec::new(),
-            artifacts: Vec::new(),
-            user_id: Some("mallory@acme.example".to_owned()),
-            user_display: None,
-            device_public_key: Some(TrustedKeyInfo::device_key(
-                device_key.key_id(),
-                device_key.public_key_b64(),
-            )),
-            last_refusal: None,
-        })
+        .checkin_device(
+            &checkin_proof,
+            DeviceCheckinRequest {
+                device_id: Some("dev-laptop-7".to_owned()),
+                hostname: "laptop-7".to_owned(),
+                os: "linux".to_owned(),
+                arch: "x86_64".to_owned(),
+                install_profile: InstallProfile::Protected,
+                daemon_version: "0.1.0".to_owned(),
+                hook_effective: true,
+                agents: Vec::new(),
+                mcp_servers: Vec::new(),
+                artifacts: Vec::new(),
+                user_id: Some("mallory@acme.example".to_owned()),
+                user_display: None,
+                device_public_key: Some(trusted_device_key),
+                last_refusal: None,
+            },
+            Timestamp::now(),
+        )
         .await
         .expect("check-in");
 
@@ -464,14 +474,16 @@ async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_it
         signature_verified: None,
     };
     device_key.sign_receipt(&mut receipt).expect("sign receipt");
+    let ingest_proof =
+        endpoint.endpoint_request(&state, grdr_wire::device_request::INGEST_PATH, b"{}");
     state
         .ingest_batch(
+            &ingest_proof,
             BatchEventsInput {
                 device_id: "dev-laptop-7".to_owned(),
                 attempts: Vec::new(),
                 receipts: vec![receipt],
             },
-            OWNER,
         )
         .await
         .expect("ingest");

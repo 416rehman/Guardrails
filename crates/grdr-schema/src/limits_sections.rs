@@ -360,6 +360,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "vdi_pool_rate_per_hour",
             "max_devices_default",
             "token_ttl_hours",
+            "device_request_nonces",
         ],
     ),
     (

@@ -25,6 +25,7 @@ use crate::aip::collections_ops::{
     INCIDENT_FILTERS, INCIDENT_SORT,
 };
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
+use crate::device_auth::require_tenant_console;
 use crate::rpc::{
     CollectionPageSpec, PageParams, page_collection_ctx, revision_for_ctx, run_rpc_ctx,
 };
@@ -283,7 +284,11 @@ pub async fn list_audit_events(State(state): State<AppState>, request: Request<B
         state,
         request,
         |state, auth, req: ListAuditEventsRequest| async move {
-            let entries = state.inner.read().await.audit.clone();
+            require_tenant_console(&state, &auth)?;
+            let entries = {
+                let data = state.inner.read().await;
+                state.audit_snapshot(&data)?
+            };
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,

@@ -1,20 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::sync::Arc;
+
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{Extension, State};
 use axum::http::Request;
 use axum::response::Response;
 
 use grdr_model::proto_conv::{
-    agent_to_proto, artifact_to_proto, capped_collect, connect_config_to_proto,
-    deployment_key_to_proto, device_to_proto, integration_to_proto, mcp_to_proto,
-    mdm_render_to_proto, proto_to_agent, proto_to_artifact, proto_to_install_profile, proto_to_key,
-    proto_to_mcp, proto_to_mdm_format, proto_to_refusal,
+    agent_to_proto, artifact_to_proto, connect_config_to_proto, deployment_key_to_proto,
+    device_to_proto, integration_to_proto, mcp_to_proto, mdm_render_to_proto, proto_to_mdm_format,
 };
 use grdr_model::{
-    CreateDeploymentKeyRequest as ModelCreateKeyReq, DeviceCheckinRequest as ModelCheckinReq,
-    MdmRenderRequest as ModelMdmReq,
+    CreateDeploymentKeyRequest as ModelCreateKeyReq, MdmRenderRequest as ModelMdmReq,
 };
 use grdr_proto::api::inventory::{
     AgentInventoryItem, CheckIntegrationReadinessRequest, CheckIntegrationReadinessResponse,
@@ -26,15 +25,19 @@ use grdr_proto::api::inventory::{
 };
 use grdr_proto::common::CollectionKind;
 use grdr_wire::checkin_reply::checkin_reply_to_proto;
+use grdr_wire::device_request::{CHECKIN_PATH, ENROL_DEVICE_PATH};
+use jiff::Timestamp;
 
 use crate::aip::collections::{
     AGENT_DEFAULT_ORDER, AGENT_FILTERS, AGENT_SORT, ARTIFACT_DEFAULT_ORDER, ARTIFACT_FILTERS,
     ARTIFACT_SORT, AgentInventoryRow, DEVICE_DEFAULT_ORDER, DEVICE_FILTERS, DEVICE_SORT,
     MCP_DEFAULT_ORDER, MCP_FILTERS, MCP_SORT, McpInventoryRow,
 };
-use crate::auth::DEVICE_CHECKIN;
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
-use crate::fleet_reply::{request_binding, sign_checkin_response};
+use crate::device_auth::{
+    EndpointRequest, audit_denial, require_device_administrator, require_tenant_console,
+};
+use crate::fleet_reply::{RequestBinding, sign_checkin_response};
 use crate::rpc::{
     CollectionPageSpec, PageParams, page_collection_ctx, revision_for_ctx, run_rpc_ctx,
 };
@@ -46,6 +49,7 @@ pub async fn list_devices(State(state): State<AppState>, request: Request<Body>)
         state,
         request,
         |state, auth, req: ListDevicesRequest| async move {
+            require_tenant_console(&state, &auth)?;
             let devices = state.inner.read().await.devices.clone();
             let (paged, rev) = page_collection_ctx(
                 &state,
@@ -78,98 +82,51 @@ pub async fn list_devices(State(state): State<AppState>, request: Request<Body>)
     .await
 }
 
-pub async fn device_checkin(State(state): State<AppState>, request: Request<Body>) -> Response {
-    let binding = request_binding(request.headers());
-    let signing_state = state.clone();
-    let reply = run_device_checkin(state, request).await;
-    sign_checkin_response(&signing_state, &binding, reply).await
+pub async fn device_checkin(
+    State(state): State<AppState>,
+    Extension(endpoint): Extension<Arc<EndpointRequest>>,
+    request: Request<Body>,
+) -> Response {
+    run_device_checkin(CHECKIN_PATH, state, endpoint, request).await
 }
 
-async fn run_device_checkin(state: AppState, request: Request<Body>) -> Response {
-    run_rpc_ctx(
-        DEVICE_CHECKIN,
+pub async fn enrol_device(
+    State(state): State<AppState>,
+    Extension(endpoint): Extension<Arc<EndpointRequest>>,
+    request: Request<Body>,
+) -> Response {
+    run_device_checkin(ENROL_DEVICE_PATH, state, endpoint, request).await
+}
+
+async fn run_device_checkin(
+    path: &'static str,
+    state: AppState,
+    endpoint: Arc<EndpointRequest>,
+    request: Request<Body>,
+) -> Response {
+    let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
+    let signing_state = state.clone();
+    let server_time = Timestamp::now();
+    let reply = run_rpc_ctx(
+        path,
         state,
         request,
-        |state, _auth, req: DeviceCheckinRequest| async move {
-            let item_limits = &state.limits.model.max_repeated_items;
-            let agents = capped_collect(
-                req.agents,
-                item_limits.device_agents,
-                "device.agents",
-                proto_to_agent,
-            )
-            .map_err(|msg| {
-                bad_checkin_field(
-                    "INVALID_AGENT",
-                    msg,
-                    "Provide valid RFC 3339 timestamps within device_agents limit.",
-                )
-            })?;
-            let artifacts = capped_collect(
-                req.artifacts,
-                item_limits.device_artifacts,
-                "device.artifacts",
-                proto_to_artifact,
-            )
-            .map_err(|msg| {
-                bad_checkin_field(
-                    "INVALID_ARTIFACT",
-                    msg,
-                    "Provide valid RFC 3339 timestamps within device_artifacts limit.",
-                )
-            })?;
-            let mcp_servers = capped_collect(
-                req.mcp_servers,
-                item_limits.device_mcp_servers,
-                "device.mcp_servers",
-                |s| Ok(proto_to_mcp(s)),
-            )
-            .map_err(|msg| {
-                bad_checkin_field(
-                    "INVALID_MCP_SERVER",
-                    msg,
-                    "Provide fewer entries within device_mcp_servers limit.",
-                )
-            })?;
-            let device_public_key = req
-                .device_public_key
-                .map(proto_to_key)
-                .transpose()
-                .map_err(|msg| {
-                    bad_checkin_field(
-                        "INVALID_DEVICE_KEY",
-                        msg,
-                        "Provide key purposes within key_purposes limit.",
-                    )
-                })?;
-            let last_refusal =
-                req.last_refusal
-                    .map(proto_to_refusal)
-                    .transpose()
-                    .map_err(|msg| {
-                        bad_checkin_field(
-                            "INVALID_REFUSAL",
-                            msg,
-                            "Provide an RFC 3339 refused_at timestamp.",
-                        )
-                    })?;
-            let model_req = ModelCheckinReq {
-                device_id: req.device_id,
-                hostname: req.hostname,
-                os: req.os,
-                arch: req.arch,
-                install_profile: proto_to_install_profile(req.install_profile),
-                daemon_version: req.daemon_version,
-                hook_effective: req.hook_effective,
-                agents,
-                mcp_servers,
-                artifacts,
-                user_id: req.user_id,
-                user_display: req.user_display,
-                device_public_key,
-                last_refusal,
+        move |state, _auth, req: DeviceCheckinRequest| async move {
+            let model_req = super::inventory_checkin::decode_checkin_request(&state.limits, req)?;
+            let kind = if endpoint.enrol_token.is_some() {
+                "device.enrol_denied"
+            } else {
+                "device.checkin_denied"
             };
-            let res = state.checkin_device(model_req).await?;
+            let res = audit_denial(
+                &state,
+                kind,
+                &endpoint,
+                state
+                    .checkin_device(&endpoint, model_req, server_time)
+                    .await,
+            )
+            .await?;
             state.bump_revision(CollectionKind::Devices);
             state.bump_revision(CollectionKind::Agents);
             state.bump_revision(CollectionKind::McpServers);
@@ -179,7 +136,8 @@ async fn run_device_checkin(state: AppState, request: Request<Body>) -> Response
             Ok((checkin_reply_to_proto(&res), None))
         },
     )
-    .await
+    .await;
+    sign_checkin_response(&signing_state, &binding, reply, server_time).await
 }
 
 pub async fn list_agents(State(state): State<AppState>, request: Request<Body>) -> Response {
@@ -188,6 +146,7 @@ pub async fn list_agents(State(state): State<AppState>, request: Request<Body>) 
         state,
         request,
         |state, auth, req: ListAgentsRequest| async move {
+            require_tenant_console(&state, &auth)?;
             let guard = state.inner.read().await;
             let mut rows = Vec::new();
             for dev in &guard.devices {
@@ -246,6 +205,7 @@ pub async fn list_mcp_servers(State(state): State<AppState>, request: Request<Bo
         state,
         request,
         |state, auth, req: ListMcpServersRequest| async move {
+            require_tenant_console(&state, &auth)?;
             let guard = state.inner.read().await;
             let mut rows = Vec::new();
             for dev in &guard.devices {
@@ -304,6 +264,7 @@ pub async fn list_artifacts(State(state): State<AppState>, request: Request<Body
         state,
         request,
         |state, auth, req: ListArtifactsRequest| async move {
+            require_tenant_console(&state, &auth)?;
             let artifacts = state.artifacts().await;
             let (paged, rev) = page_collection_ctx(
                 &state,
@@ -342,13 +303,14 @@ pub async fn get_connect_config(State(state): State<AppState>, request: Request<
         state,
         request,
         |state, auth, _req: GetConnectConfigRequest| async move {
+            require_tenant_console(&state, &auth)?;
             let rev = revision_for_ctx(
                 &state,
                 &auth,
                 CollectionKind::ConnectConfig,
                 "connect_config",
             );
-            let cfg = state.connect_config().await;
+            let cfg = state.connect_config().await?;
             Ok((connect_config_to_proto(&cfg, Some(rev.clone())), Some(rev)))
         },
     )
@@ -363,7 +325,8 @@ pub async fn create_deployment_key(
         "/grdr.api.inventory.v1alpha1.InventoryService/CreateDeploymentKey",
         state,
         request,
-        |state, _auth, req: CreateDeploymentKeyRequest| async move {
+        |state, auth, req: CreateDeploymentKeyRequest| async move {
+            require_device_administrator(&state, &auth)?;
             let out = state
                 .create_deployment_key(ModelCreateKeyReq {
                     label: req.label,
@@ -395,7 +358,8 @@ pub async fn revoke_deployment_key(
         "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDeploymentKey",
         state,
         request,
-        |state, _auth, req: RevokeDeploymentKeyRequest| async move {
+        |state, auth, req: RevokeDeploymentKeyRequest| async move {
+            require_device_administrator(&state, &auth)?;
             let key = state.revoke_deployment_key(&req.id).await?;
             state.bump_revision(CollectionKind::ConnectConfig);
             state.bump_revision(CollectionKind::AuditEvents);
@@ -415,7 +379,8 @@ pub async fn render_mdm_config(State(state): State<AppState>, request: Request<B
         "/grdr.api.inventory.v1alpha1.InventoryService/RenderMdmConfig",
         state,
         request,
-        |state, _auth, req: RenderMdmConfigRequest| async move {
+        |state, auth, req: RenderMdmConfigRequest| async move {
+            require_tenant_console(&state, &auth)?;
             let format = proto_to_mdm_format(req.format).ok_or_else(|| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
@@ -484,8 +449,4 @@ pub async fn check_integration_readiness(
         },
     )
     .await
-}
-
-fn bad_checkin_field(reason: &'static str, msg: String, fix: &'static str) -> ApiError {
-    ApiError::invalid_argument(CODE_API_BAD_REQUEST, reason, msg, fix)
 }

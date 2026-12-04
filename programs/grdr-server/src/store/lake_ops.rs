@@ -66,9 +66,6 @@ impl EmbeddedStorage {
                 payload,
             })
             .collect();
-        let range = self
-            .bus
-            .append(&self.org_ctx, &self.events_stream, 0, &messages, now_ms)?;
         let mut fence = self.bus_fence.lock().map_err(|_| {
             CodedError::new(
                 CODE_STORE_IO,
@@ -94,6 +91,9 @@ impl EmbeddedStorage {
             )?;
             *fence = renewed;
         }
+        let range = self
+            .bus
+            .append(&self.org_ctx, &self.events_stream, 0, &messages, now_ms)?;
         append_events_to_lake(
             &self.lake,
             &self.org_ctx,

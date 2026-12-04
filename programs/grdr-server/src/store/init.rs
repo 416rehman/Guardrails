@@ -21,7 +21,7 @@ use crate::vpa::VpaHooks;
 use super::organisation::{Organisation, OrganisationDirectory};
 use super::persistence::EmbeddedStorage;
 use super::{
-    AppState, StorageBackend, StoreData, browser, connect_mdm, kv, policy_ops, session_evidence,
+    AppState, StorageBackend, StoreData, browser, connect_mdm, kv, policy_ops,
     surfaces_respond_store, validate_backend_endpoints,
 };
 
@@ -203,11 +203,7 @@ impl AppState {
             .transpose()?
             .unwrap_or_default();
         let mut data = match &storage {
-            Some(store) => {
-                let mut stored = store.restore_store_data(&signing_key, now)?;
-                session_evidence::resolve_stored_provenance(&mut stored);
-                stored
-            }
+            Some(store) => store.restore_store_data(&signing_key, now)?,
             None => StoreData::default(),
         };
         let essentials = policy::essentials_pack();
@@ -234,9 +230,8 @@ impl AppState {
             data.findings = seed.findings;
             data.audit = seed.audit;
         }
-        if demo_seed && data.deployment_keys.is_empty() && data.integrations.is_empty() {
+        if demo_seed && data.integrations.is_empty() {
             let demo_connect = connect_mdm::demo_connect_state(now);
-            data.deployment_keys = demo_connect.deployment_keys;
             data.integrations = demo_connect.integrations;
             data.otlp_config = demo_connect.otlp_config;
         }

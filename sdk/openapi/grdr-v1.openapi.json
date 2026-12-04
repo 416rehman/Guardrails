@@ -196,8 +196,14 @@
     },
     "/ingest": {
       "post": {
-        "summary": "Ingest SDK or device attempt telemetry",
+        "summary": "Ingest authenticated device telemetry",
         "operationId": "ingest",
+        "x-grdr-plane": "device",
+        "security": [
+          {
+            "deviceSignature": []
+          }
+        ],
         "x-grdr-agent-runtime": true,
         "responses": {
           "200": {
@@ -3192,6 +3198,34 @@
     },
     {
       "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "EnrolDevice",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/EnrolDevice",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "RotateDeviceKey",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/RotateDeviceKey",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "RevokeDevice",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDevice",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "AllowDeviceReenrolment",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/AllowDeviceReenrolment",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
       "method": "DeviceCheckin",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
       "idempotency": "Unknown",
@@ -3499,6 +3533,12 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "JWT"
+      },
+      "deviceSignature": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Signature",
+        "description": "RFC 9421 device signature with Signature-Input, Content-Digest, Grdr-Device and Grdr-Cert."
       }
     },
     "schemas": {

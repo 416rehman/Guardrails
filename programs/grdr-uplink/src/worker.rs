@@ -24,7 +24,7 @@ use crate::schedule::ScheduleManager;
 use crate::staging_fs::ensure_private_staging_dir;
 use crate::tls_pin::{TlsPinPolicy, TlsTransportOptions};
 use crate::watermark::WatermarkTracker;
-use crate::worker_connect::decode_configure_auth_payload;
+use crate::worker_connect::{configure_auth, configure_transport};
 use crate::worker_http::{
     FlushRequest, LiveEnv, execute_live_flush_batch, process_checkin_command,
     validate_worker_config,
@@ -67,24 +67,6 @@ struct WorkerPolicy {
     protected: bool,
 }
 
-impl WorkerPolicy {
-    fn live_env(&self, now_wall_s: i64, now_mono_ms: u64) -> LiveEnv<'_> {
-        LiveEnv {
-            network_mode: &self.network_mode,
-            proxy: &self.proxy,
-            tls_pins: &self.tls_pins,
-            tls_options: &self.tls_options,
-            pinned_anchor: self.pinned_anchor.as_ref(),
-            signer: self.transport_signer.as_ref(),
-            outbound_auth: &self.outbound_auth,
-            device_id: &self.device_id,
-            now_wall_s,
-            now_mono_ms,
-            protected: self.protected,
-        }
-    }
-}
-
 /// Stateful worker coordinating fleet schedules, priority lane packing, staging, and verification.
 #[derive(Debug)]
 pub struct UplinkWorkerState {
@@ -101,6 +83,24 @@ pub struct UplinkWorkerState {
     record_hashes: BTreeMap<(Lane, u64), String>,
     last_acked_hashes: BTreeMap<Lane, String>,
     last_hash_hex: String,
+}
+
+impl WorkerPolicy {
+    fn live_env(&self, now_wall_s: i64, now_mono_ms: u64) -> LiveEnv<'_> {
+        LiveEnv {
+            network_mode: &self.network_mode,
+            proxy: &self.proxy,
+            tls_pins: &self.tls_pins,
+            tls_options: &self.tls_options,
+            pinned_anchor: self.pinned_anchor.as_ref(),
+            signer: self.transport_signer.as_ref(),
+            outbound_auth: &self.outbound_auth,
+            device_id: &self.device_id,
+            now_wall_s,
+            now_mono_ms,
+            protected: self.protected,
+        }
+    }
 }
 
 impl Default for UplinkWorkerConfig {
@@ -247,27 +247,19 @@ impl UplinkWorkerState {
         clock: &dyn Clock,
     ) -> UplinkEventFrame {
         match cmd.action.as_str() {
-            "configure_auth" => match decode_configure_auth_payload(&cmd.payload) {
-                Ok(auth) => {
-                    self.policy.outbound_auth = auth;
-                    UplinkEventFrame {
-                        command_id: cmd.command_id.clone(),
-                        ack_lane: "auth-configured".to_string(),
-                        durable_through_seq: self.watermarks.durable_through(),
-                        durable_through_hash: self.last_hash_hex.clone(),
-                        checkin_blob: Vec::new(),
-                        staged_manifest_path: String::new(),
-                        degraded_reason: String::new(),
-                        ..UplinkEventFrame::default()
-                    }
-                }
-                Err(err) => degraded_event(
-                    &cmd.command_id,
-                    &cmd.lane,
-                    self.watermarks.durable_through(),
-                    &err,
-                ),
-            },
+            "configure_auth" => configure_auth(
+                cmd,
+                &mut self.policy.outbound_auth,
+                self.watermarks.durable_through(),
+                &self.last_hash_hex,
+            ),
+            "configure_transport" => configure_transport(
+                cmd,
+                &self.policy.device_id,
+                self.policy.pinned_anchor.as_ref(),
+                &mut self.policy.transport_signer,
+                self.watermarks.durable_through(),
+            ),
             "flush_spool" => self.handle_flush_spool(cmd, clock),
             "check_in" => self.handle_check_in(cmd, clock),
             "stage_artifact" | "stage_artifact_chunk" => handle_stage_artifact_command(

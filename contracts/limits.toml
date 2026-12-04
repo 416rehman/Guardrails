@@ -225,6 +225,7 @@ default_rate_per_hour = 6000
 vdi_pool_rate_per_hour = 60000
 max_devices_default = 10000
 token_ttl_hours = 24
+device_request_nonces = 1024
 
 [server.operator]
 settings_apply_timeout_s = 30

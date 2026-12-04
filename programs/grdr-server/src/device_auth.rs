@@ -1,0 +1,491 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+
+use axum::body::{Body, to_bytes};
+use axum::extract::{ConnectInfo, OriginalUri, Request, State};
+use axum::http::{HeaderMap, Uri, header, uri::Authority};
+use axum::middleware::Next;
+use axum::response::Response;
+use grdr_model::CodedError;
+use grdr_proto::common::find_method;
+use grdr_wire::device_request::{
+    CHECKIN_PATH, DEVICE_NOT_ENROLLED, DeviceRequestProof, DeviceRequestTarget, ENROL_DEVICE_PATH,
+    ENROL_TOKEN_HEADER, INGEST_PATH, ROTATE_DEVICE_KEY_PATH, SignedDeviceRequest,
+};
+use grdr_wire::fleet_response::{HEADER_CONTENT_DIGEST, HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT};
+use jiff::Timestamp;
+use zeroize::Zeroizing;
+
+use crate::auth::{AuthContext, AuthLayerState, AuthPlane, ConfirmAssertion, single_header};
+use crate::connect_codec::{extract_request_id, negotiate_encoding};
+use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
+use crate::routes::gitops::GitopsStore;
+use crate::routes::rest::rate_limit::{TrafficClass, rate_limited_response};
+use crate::store::AppState;
+use crate::store::device_credentials::{forbidden, invalid_proof};
+
+pub(crate) const REST_INGEST_PATH: &str = "/v1/ingest";
+
+pub(crate) struct EndpointRequest {
+    pub(crate) proof: DeviceRequestProof,
+    pub(crate) enrol_token: Option<Zeroizing<String>>,
+    _sealed: (),
+}
+
+enum ProofFailure {
+    Auth {
+        error: CodedError,
+        checkin_binding: Option<String>,
+    },
+    Request(ApiError),
+}
+
+#[cfg(test)]
+impl EndpointRequest {
+    pub(crate) fn from_test(
+        state: &AppState,
+        proof: DeviceRequestProof,
+    ) -> Result<Self, CodedError> {
+        state.authenticate_endpoint_with_history(&proof)?;
+        Ok(Self {
+            proof,
+            enrol_token: None,
+            _sealed: (),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TrustedProxyCidr {
+    network: IpAddr,
+    prefix: u8,
+}
+
+impl TrustedProxyCidr {
+    fn parse(raw: &str) -> Result<Self, String> {
+        let trimmed = raw.trim();
+        let (addr_str, prefix) = match trimmed.split_once('/') {
+            Some((addr, prefix_str)) => {
+                let ip: IpAddr = addr
+                    .parse()
+                    .map_err(|_| format!("invalid proxy IP address `{addr}`"))?;
+                let ip = canonical_ip(ip);
+                let max_prefix = match ip {
+                    IpAddr::V4(_) => 32u8,
+                    IpAddr::V6(_) => 128u8,
+                };
+                let parsed: u8 = prefix_str
+                    .parse()
+                    .map_err(|_| format!("invalid CIDR prefix `{prefix_str}`"))?;
+                if parsed > max_prefix {
+                    return Err(format!("CIDR prefix `/{parsed}` out of range"));
+                }
+                return Ok(Self {
+                    network: ip,
+                    prefix: parsed,
+                });
+            }
+            None => (trimmed, None),
+        };
+        let ip = canonical_ip(
+            addr_str
+                .parse::<IpAddr>()
+                .map_err(|_| format!("invalid proxy IP address `{addr_str}`"))?,
+        );
+        let default_prefix = match ip {
+            IpAddr::V4(_) => 32u8,
+            IpAddr::V6(_) => 128u8,
+        };
+        Ok(Self {
+            network: ip,
+            prefix: prefix.unwrap_or(default_prefix),
+        })
+    }
+
+    fn contains(self, addr: IpAddr) -> bool {
+        let addr = canonical_ip(addr);
+        match (self.network, addr) {
+            (IpAddr::V4(net), IpAddr::V4(ip)) => {
+                let shift = 32u32.saturating_sub(u32::from(self.prefix));
+                let mask = if self.prefix == 0 {
+                    0u32
+                } else {
+                    u32::MAX.checked_shl(shift).unwrap_or(0)
+                };
+                (u32::from(net) & mask) == (u32::from(ip) & mask)
+            }
+            (IpAddr::V6(net), IpAddr::V6(ip)) => {
+                let shift = 128u32.saturating_sub(u32::from(self.prefix));
+                let mask = if self.prefix == 0 {
+                    0u128
+                } else {
+                    u128::MAX.checked_shl(shift).unwrap_or(0)
+                };
+                (u128::from(net) & mask) == (u128::from(ip) & mask)
+            }
+            _ => false,
+        }
+    }
+}
+
+pub(crate) fn parse_trusted_proxies(raw: &[String]) -> Result<Vec<TrustedProxyCidr>, String> {
+    let mut out = Vec::new();
+    for entry in raw {
+        let trimmed = entry.trim();
+        if !trimmed.is_empty() {
+            out.push(TrustedProxyCidr::parse(trimmed)?);
+        }
+    }
+    Ok(out)
+}
+
+fn canonical_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        v4 => v4,
+    }
+}
+
+fn is_trusted_proxy(ip: IpAddr, trusted: &[TrustedProxyCidr]) -> bool {
+    trusted.iter().any(|cidr| cidr.contains(ip))
+}
+
+fn client_ip(
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    trusted: &[TrustedProxyCidr],
+) -> String {
+    let Some(peer_addr) = peer.map(|info| canonical_ip(info.ip())) else {
+        return "local".to_owned();
+    };
+    if !is_trusted_proxy(peer_addr, trusted) {
+        return peer_addr.to_string();
+    }
+    let mut leftmost_valid = None;
+    for value in headers.get_all("x-forwarded-for").iter().rev() {
+        let Ok(text) = value.to_str() else {
+            return peer_addr.to_string();
+        };
+        for part in text.split(',').rev() {
+            let Ok(ip) = part.trim().parse::<IpAddr>() else {
+                return peer_addr.to_string();
+            };
+            let canonical = canonical_ip(ip);
+            if !is_trusted_proxy(canonical, trusted) {
+                return canonical.to_string();
+            }
+            leftmost_valid = Some(canonical);
+        }
+    }
+    leftmost_valid.unwrap_or(peer_addr).to_string()
+}
+
+pub(crate) fn device_scope(path: &str) -> Option<&'static str> {
+    let method = match path {
+        ENROL_DEVICE_PATH | CHECKIN_PATH | INGEST_PATH | ROTATE_DEVICE_KEY_PATH => path,
+        REST_INGEST_PATH => INGEST_PATH,
+        _ => return None,
+    };
+    find_method(method).map(|descriptor| descriptor.scope)
+}
+
+pub(crate) fn require_tenant_console(
+    state: &AppState,
+    auth: &AuthContext,
+) -> Result<(), CodedError> {
+    if auth.plane != AuthPlane::Console || auth.tenant_id != state.org_id().as_str() {
+        return Err(forbidden(
+            "This operation requires the organisation's Console.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn require_device_administrator(
+    state: &AppState,
+    auth: &AuthContext,
+) -> Result<(), CodedError> {
+    require_tenant_console(state, auth)?;
+    if GitopsStore::is_agent_lineage(auth) {
+        return Err(CodedError::new(
+            grdr_model::error::CODE_POLICY_DENIED,
+            "Agent sessions cannot administer device credentials.",
+            "Use an authorised Console account.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn require_device_proof(
+    State(state): State<AuthLayerState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let (mut parts, body) = request.into_parts();
+    let uri = parts
+        .extensions
+        .get::<OriginalUri>()
+        .map_or(&parts.uri, |original| &original.0);
+    let request_id = extract_request_id(&parts.headers);
+    let encoding =
+        negotiate_encoding(&parts.method, &parts.headers, &parts.uri).unwrap_or(WireEncoding::Json);
+    let peer_ip = client_ip(
+        &parts.headers,
+        parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|i| i.0),
+        &state.trusted_proxies,
+    );
+    let window_secs =
+        i64::try_from(state.app.limits.server.rest.rate_limit_window_secs).unwrap_or(i64::MAX);
+    if let Some(decision) = state
+        .device_unauth_limiter
+        .peek("device-unauth", &peer_ip, TrafficClass::Critical)
+        .await
+    {
+        return rate_limited_response(&decision, window_secs);
+    }
+    if uri.path() == ENROL_DEVICE_PATH {
+        let ip_decision = state
+            .device_ip_limiter
+            .check("device-ip", &peer_ip, TrafficClass::Critical)
+            .await;
+        if !ip_decision.allowed {
+            return rate_limited_response(&ip_decision, 3600);
+        }
+    }
+    let presented = verify_request(&state, uri, &parts, body).await;
+    let (scope, endpoint, body) = match presented {
+        Ok(ok) => ok,
+        Err(ProofFailure::Request(err)) => {
+            return encode_connect_error(encoding, &request_id, &err);
+        }
+        Err(ProofFailure::Auth {
+            error,
+            checkin_binding,
+        }) => {
+            let decision = state
+                .device_unauth_limiter
+                .check("device-unauth", &peer_ip, TrafficClass::Critical)
+                .await;
+            if !decision.allowed {
+                return rate_limited_response(&decision, window_secs);
+            }
+            let kind = match uri.path() {
+                ENROL_DEVICE_PATH => "device.enrol_denied",
+                INGEST_PATH | REST_INGEST_PATH => "device.ingest_denied",
+                ROTATE_DEVICE_KEY_PATH => "device.rotation_denied",
+                _ => "device.checkin_denied",
+            };
+            let (error, sign_binding) = match state
+                .app
+                .audit_endpoint(kind, "unauthenticated", "", &error.code)
+                .await
+            {
+                Ok(()) => (error, checkin_binding),
+                Err(storage) => (storage, None),
+            };
+            let response = encode_connect_error(encoding, &request_id, &ApiError::from(error));
+            if let Some(binding) = sign_binding {
+                return crate::fleet_reply::sign_checkin_response(
+                    &state.app,
+                    &crate::fleet_reply::RequestBinding::Bound(binding),
+                    response,
+                    Timestamp::now(),
+                )
+                .await;
+            }
+            return response;
+        }
+    };
+    let device_class = if matches!(uri.path(), INGEST_PATH | REST_INGEST_PATH) {
+        TrafficClass::Ingest
+    } else {
+        TrafficClass::Critical
+    };
+    let device_decision = state
+        .device_limiter
+        .check("device-auth", &endpoint.proof.device_id, device_class)
+        .await;
+    if !device_decision.allowed {
+        return rate_limited_response(&device_decision, window_secs);
+    }
+    parts.headers.remove(ENROL_TOKEN_HEADER);
+    parts
+        .extensions
+        .insert(grdr_ports::TenantCtx::single(state.app.org_id().clone()));
+    parts.extensions.insert(AuthContext {
+        principal_id: endpoint.proof.device_id.clone(),
+        tenant_id: state.app.org_id().to_string(),
+        plane: AuthPlane::Device,
+        scopes: vec![scope.to_owned()],
+        confirmation: ConfirmAssertion::None,
+    });
+    parts.extensions.insert(Arc::new(endpoint));
+    next.run(Request::from_parts(parts, body)).await
+}
+
+async fn verify_request(
+    state: &AuthLayerState,
+    uri: &Uri,
+    parts: &axum::http::request::Parts,
+    body: Body,
+) -> Result<(&'static str, EndpointRequest, Body), ProofFailure> {
+    let auth_err = |error| ProofFailure::Auth {
+        error,
+        checkin_binding: None,
+    };
+    let (scope, proof, token, body) = verify_signed_bytes(state, uri, parts, body)
+        .await
+        .map_err(auth_err)?;
+    if let Some(enrol_token) = token.as_ref() {
+        state
+            .app
+            .verify_active_deployment_token(&proof, enrol_token.as_str())
+            .map_err(auth_err)?;
+        let desc = find_method(ENROL_DEVICE_PATH).ok_or_else(|| auth_err(invalid_proof()))?;
+        let (_, req) = crate::connect_codec::decode_connect_request::<
+            grdr_proto::api::inventory::DeviceCheckinRequest,
+        >(desc, &parts.method, &parts.headers, uri, &body)
+        .map_err(ProofFailure::Request)?;
+        let body_key = req
+            .device_public_key
+            .map(crate::rpc::inventory_checkin::parse_enrol_key)
+            .transpose()
+            .map_err(ProofFailure::Request)?;
+        state
+            .app
+            .preauth_enrol_endpoint(
+                &proof,
+                enrol_token.as_str(),
+                req.device_id.as_deref(),
+                body_key.as_ref(),
+            )
+            .await
+            .map_err(auth_err)?;
+    } else if let Err(error) = state.app.authenticate_endpoint_with_history(&proof) {
+        let checkin_binding = (uri.path() == CHECKIN_PATH && error.code == DEVICE_NOT_ENROLLED)
+            .then_some(proof.binding);
+        return Err(ProofFailure::Auth {
+            error,
+            checkin_binding,
+        });
+    }
+    Ok((
+        scope,
+        EndpointRequest {
+            proof,
+            enrol_token: token,
+            _sealed: (),
+        },
+        Body::from(body),
+    ))
+}
+
+async fn verify_signed_bytes(
+    state: &AuthLayerState,
+    uri: &Uri,
+    parts: &axum::http::request::Parts,
+    body: Body,
+) -> Result<
+    (
+        &'static str,
+        DeviceRequestProof,
+        Option<Zeroizing<String>>,
+        axum::body::Bytes,
+    ),
+    CodedError,
+> {
+    let headers = &parts.headers;
+    let scope = device_scope(uri.path()).ok_or_else(invalid_proof)?;
+    let token = if uri.path() == ENROL_DEVICE_PATH {
+        if headers.contains_key(header::AUTHORIZATION) {
+            return Err(invalid_proof());
+        }
+        let token = single_header(headers, ENROL_TOKEN_HEADER)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(invalid_proof)?;
+        if state.security.is_admin_token(token) {
+            return Err(invalid_proof());
+        }
+        Some(Zeroizing::new(token.to_owned()))
+    } else {
+        if headers.contains_key(header::AUTHORIZATION) || headers.contains_key(ENROL_TOKEN_HEADER) {
+            return Err(invalid_proof());
+        }
+        None
+    };
+    let host = if headers.contains_key(header::HOST) {
+        Some(
+            single_header(headers, header::HOST.as_str())
+                .and_then(|value| value.parse::<Authority>().ok())
+                .ok_or_else(invalid_proof)?,
+        )
+    } else {
+        None
+    };
+    let authority = uri
+        .authority()
+        .or(host.as_ref())
+        .ok_or_else(invalid_proof)?;
+    if authority.as_str().contains('@')
+        || host.as_ref().is_some_and(|host| host != authority)
+        || uri.scheme_str().is_some_and(|scheme| scheme != "https")
+    {
+        return Err(invalid_proof());
+    }
+    let target = uri.path_and_query().ok_or_else(invalid_proof)?;
+    let content_type =
+        single_header(headers, header::CONTENT_TYPE.as_str()).ok_or_else(invalid_proof)?;
+    let device_id = single_header(headers, "grdr-device").ok_or_else(invalid_proof)?;
+    let certificate = single_header(headers, "grdr-cert").ok_or_else(invalid_proof)?;
+    let content_digest = single_header(headers, HEADER_CONTENT_DIGEST).ok_or_else(invalid_proof)?;
+    let signature_input =
+        single_header(headers, HEADER_SIGNATURE_INPUT).ok_or_else(invalid_proof)?;
+    let signature = single_header(headers, HEADER_SIGNATURE).ok_or_else(invalid_proof)?;
+    let body = to_bytes(body, state.security.max_body_bytes)
+        .await
+        .map_err(|_| invalid_proof())?;
+    let now = Timestamp::now().as_second();
+    // TLS may terminate at the ingress, so use the HTTPS origin and preserve its authority.
+    let target_uri = format!("https://{authority}{target}");
+    let proof = SignedDeviceRequest {
+        target: DeviceRequestTarget {
+            method: parts.method.as_str(),
+            uri: &target_uri,
+            content_type: content_type.trim(),
+            enrol_token: token.as_ref().map(|value| value.as_str()),
+        },
+        body: &body,
+        device_id,
+        certificate,
+        content_digest,
+        signature_input,
+        signature,
+    }
+    .verify(state.app.fleet_replies.deployment_id(), now)
+    .map_err(|_| invalid_proof())?;
+    Ok((scope, proof, token, body))
+}
+
+pub(crate) async fn audit_denial<T>(
+    state: &AppState,
+    kind: &str,
+    endpoint: &EndpointRequest,
+    result: Result<T, CodedError>,
+) -> Result<T, ApiError> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            state
+                .audit_endpoint(kind, "device", &endpoint.proof.device_id, &error.code)
+                .await?;
+            Err(error.into())
+        }
+    }
+}

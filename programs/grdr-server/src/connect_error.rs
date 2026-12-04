@@ -15,6 +15,8 @@ use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND, CODE_POLICY_DENIED, CODE_
 use grdr_proto::common::{ErrorClass, ErrorDetail, ErrorInfo};
 
 use crate::aip::pagination::PaginationError;
+use crate::store::device_credentials::{CODE_DEVICE_FORBIDDEN, CODE_DEVICE_PROOF};
+use grdr_wire::device_request::DEVICE_NOT_ENROLLED;
 
 pub const REQUEST_ID_HEADER: &str = "grdr-request-id";
 pub const CODE_API_BAD_REQUEST: &str = "GRDR-API-0001";
@@ -160,43 +162,47 @@ impl ApiError {
     }
 
     pub fn from_coded(err: CodedError) -> Self {
-        let (code, reason, class) = if err.code == CODE_NOT_FOUND {
-            (
-                ConnectCode::NotFound,
-                "RESOURCE_NOT_FOUND",
-                ErrorClass::NotFound,
-            )
-        } else if err.code == CODE_UNAUTHORIZED {
-            (
-                ConnectCode::Unauthenticated,
-                "UNAUTHENTICATED",
-                ErrorClass::Auth,
-            )
-        } else if err.code == CODE_CONFLICT {
-            (
-                ConnectCode::FailedPrecondition,
-                "PRECONDITION_CONFLICT",
-                ErrorClass::Conflict,
-            )
-        } else if err.code == grdr_ports::CODE_TENANT_SCOPE_MISMATCH {
-            (
-                ConnectCode::PermissionDenied,
-                "PERMISSION_DENIED",
-                ErrorClass::Permission,
-            )
-        } else if err.code == CODE_POLICY_DENIED {
-            (
-                ConnectCode::PermissionDenied,
-                "POLICY_DENIED",
-                ErrorClass::Permission,
-            )
-        } else {
-            (
-                ConnectCode::InvalidArgument,
-                "INVALID_ARGUMENT",
-                ErrorClass::Validation,
-            )
-        };
+        let (code, reason, class) =
+            if matches!(err.code.as_str(), CODE_NOT_FOUND | DEVICE_NOT_ENROLLED) {
+                (
+                    ConnectCode::NotFound,
+                    "RESOURCE_NOT_FOUND",
+                    ErrorClass::NotFound,
+                )
+            } else if matches!(err.code.as_str(), CODE_UNAUTHORIZED | CODE_DEVICE_PROOF) {
+                (
+                    ConnectCode::Unauthenticated,
+                    "UNAUTHENTICATED",
+                    ErrorClass::Auth,
+                )
+            } else if err.code == CODE_CONFLICT {
+                (
+                    ConnectCode::FailedPrecondition,
+                    "PRECONDITION_CONFLICT",
+                    ErrorClass::Conflict,
+                )
+            } else if err.code == grdr_ports::CODE_TENANT_SCOPE_MISMATCH {
+                (
+                    ConnectCode::PermissionDenied,
+                    "PERMISSION_DENIED",
+                    ErrorClass::Permission,
+                )
+            } else if matches!(
+                err.code.as_str(),
+                CODE_POLICY_DENIED | CODE_DEVICE_FORBIDDEN
+            ) {
+                (
+                    ConnectCode::PermissionDenied,
+                    "POLICY_DENIED",
+                    ErrorClass::Permission,
+                )
+            } else {
+                (
+                    ConnectCode::InvalidArgument,
+                    "INVALID_ARGUMENT",
+                    ErrorClass::Validation,
+                )
+            };
         Self::new(ApiErrorInner {
             code,
             grdr_code: err.code,

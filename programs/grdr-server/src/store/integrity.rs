@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::{HashMap, HashSet};
+
 use grdr_crypto::{SigningKeypair, open_token, seal_token, sha256_hex, validate_public_key_b64};
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_CORRUPT, CODE_STORE_IO};
 use grdr_model::{
@@ -50,13 +52,13 @@ impl AppState {
     pub(super) fn verify_ingested_receipt(
         &self,
         receipt: &DecisionReceipt,
-        device_key: Option<&TrustedKeyInfo>,
     ) -> Result<bool, CodedError> {
         match &self.storage {
             Some(store) => store.verify_device_receipt(&self.signing_key, receipt),
-            None => Ok(device_key.is_some_and(|key| {
-                verify_receipt(receipt, std::slice::from_ref(key)) == SignatureStatus::Verified
-            })),
+            None => Ok(self
+                .receipt_device_keys()?
+                .get(&receipt.device_id)
+                .is_some_and(|keys| verify_receipt(receipt, keys) == SignatureStatus::Verified)),
         }
     }
 }
@@ -96,6 +98,7 @@ impl EmbeddedStorage {
             }
         }
 
+        let mut device_receipt_ids = HashMap::<String, HashSet<String>>::new();
         if let Some(raw) = self.kv_get(KV_NAMESPACE_STATE, KV_KEY_RECEIPTS)? {
             let receipts: Vec<Value> = serde_json::from_str(&raw).map_err(|_| {
                 CodedError::new(
@@ -106,22 +109,31 @@ impl EmbeddedStorage {
             })?;
             let stored_count = receipts.len();
             for row in receipts {
-                if let Ok(mut receipt) = serde_json::from_value::<DecisionReceipt>(row.clone())
-                    && (verify_receipt(&receipt, &keys) == SignatureStatus::Verified
-                        || self.verify_device_receipt(signing_key, &receipt)?)
-                {
-                    receipt.signature_verified = Some(true);
-                    data.receipts.push(receipt);
-                } else {
-                    self.quarantine(
-                        row.get("receipt_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default(),
-                        Artifact::DecisionReceipt(&row),
-                        &mut data.findings,
-                        now,
-                    )?;
+                if let Ok(mut receipt) = serde_json::from_value::<DecisionReceipt>(row.clone()) {
+                    let server_signed =
+                        verify_receipt(&receipt, &keys) == SignatureStatus::Verified;
+                    let device_signed =
+                        !server_signed && self.verify_device_receipt(signing_key, &receipt)?;
+                    if server_signed || device_signed {
+                        if device_signed {
+                            device_receipt_ids
+                                .entry(receipt.device_id.clone())
+                                .or_default()
+                                .insert(receipt.receipt_id.clone());
+                        }
+                        receipt.signature_verified = Some(true);
+                        data.receipts.push(receipt);
+                        continue;
+                    }
                 }
+                self.quarantine(
+                    row.get("receipt_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                    Artifact::DecisionReceipt(&row),
+                    &mut data.findings,
+                    now,
+                )?;
             }
             if data.receipts.len() != stored_count
                 && !self.kv_put_if_unchanged(
@@ -138,6 +150,7 @@ impl EmbeddedStorage {
                 ));
             }
         }
+        super::session_evidence::resolve_stored_provenance(&mut data, &device_receipt_ids);
         Ok(data)
     }
 

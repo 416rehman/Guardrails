@@ -28,6 +28,7 @@ use grdr_proto::api::overview::{
 use grdr_proto::common::{CollectionKind, ErrorClass};
 
 use crate::connect_error::{ApiError, ApiErrorInner, CODE_API_INTERNAL, ConnectCode};
+use crate::device_auth::require_tenant_console;
 use crate::exports::{build_audit_jsonl, build_ocsf_events};
 use crate::rpc::{revision_for_ctx, run_rpc_ctx};
 use crate::store::AppState;
@@ -119,7 +120,8 @@ pub async fn export_ocsf(State(state): State<AppState>, request: Request<Body>) 
         "/grdr.api.overview.v1alpha1.OverviewService/ExportOcsf",
         state,
         request,
-        |state, _auth, _req: ExportOcsfRequest| async move {
+        |state, auth, _req: ExportOcsfRequest| async move {
+            require_tenant_console(&state, &auth)?;
             let guard = state.inner.read().await;
             let events = build_ocsf_events(&guard);
             let payload = serde_json::to_string_pretty(&events).unwrap_or_else(|_| "[]".into());
@@ -141,10 +143,12 @@ pub async fn export_audit_jsonl(State(state): State<AppState>, request: Request<
         "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
         state,
         request,
-        |state, _auth, _req: ExportAuditJsonlRequest| async move {
+        |state, auth, _req: ExportAuditJsonlRequest| async move {
+            require_tenant_console(&state, &auth)?;
             let incidents = state.incidents().await;
             let guard = state.inner.read().await;
-            let payload = build_audit_jsonl(&guard, &incidents);
+            let audit = state.audit_snapshot(&guard)?;
+            let payload = build_audit_jsonl(&guard, &incidents, &audit);
             Ok((
                 ExportAuditJsonlResponse {
                     filename: "guardrails-audit.jsonl".into(),
