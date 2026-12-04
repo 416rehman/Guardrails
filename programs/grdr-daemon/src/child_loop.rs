@@ -408,6 +408,7 @@ pub(crate) fn build_updater_spec(
 ) -> Result<RestartSpec, DaemonError> {
     Ok(RestartSpec {
         role: ChildRole::Updater,
+        uplink_origin: None,
         bin_path: updater_bin.to_path_buf(),
         extra_args: build_updater_args(state_dir, data_dir, deployment_id)?,
         work_dir: state_dir.to_path_buf(),

@@ -14,9 +14,9 @@ use std::path::PathBuf;
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{HeaderMap, Request, StatusCode, header};
+use axum::http::{HeaderMap, Request, StatusCode};
 
-use grdr_crypto::{SigningKeypair, verify_bytes};
+use grdr_crypto::verify_bytes;
 use grdr_model::{
     ActionClass, ApprovalGrade, CheckinRefusal, CreateRuleInput, DeviceCheckinRequest,
     DeviceCheckinResponse, Grant, GrantScope, InstallProfile, KillScope, KillSwitchState, Mode,
@@ -24,20 +24,17 @@ use grdr_model::{
 };
 use grdr_os_clock::SystemClock;
 use grdr_uplink::allowlist::AllowEntry;
-use grdr_uplink::auth::{
-    EphemeralTransportSigner, FleetTrustAnchor, RequestKind, Rfc9421RequestHeaders,
-    TransportKeyCertificate,
-};
+use grdr_uplink::auth::{FleetTrustAnchor, Rfc9421RequestHeaders};
 use grdr_uplink::dialer::NetworkMode;
 use grdr_uplink::worker::{UplinkWorkerConfig, UplinkWorkerState};
 use grdr_wire::WireError;
 use grdr_wire::checkin_reply::{CHECKIN_SIGNATURE_DOMAIN, open_checkin_reply};
+use grdr_wire::device_request::{CHECKIN_PATH, ENROL_DEVICE_PATH};
 use grdr_wire::fleet_response::{
     HEADER_CHECKIN_SIGNATURE, HEADER_CONTENT_DIGEST, HEADER_REQUEST_BINDING, HEADER_RESPONSE_CERT,
     HEADER_SERVER_TIME, HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT, ResponseKeyCertificate,
     response_signature_ttl_s,
 };
-use grdr_wire::generate_nonce;
 use grdr_wire::messages::{UplinkCommandFrame, UplinkEventFrame};
 use jiff::Timestamp;
 use tokio::runtime::Runtime;
@@ -46,10 +43,11 @@ use tower::ServiceExt as _;
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
-const CHECKIN_PATH: &str = "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin";
-const DEVICE_ID: &str = "dev-e2e-1";
-const FLEET_HOST: &str = "fleet.example.test";
-const ENROLL_TOKEN: &str = "test-enroll-token";
+use crate::device_auth_tests::{
+    HOST as FLEET_HOST, TestEndpoint, deployment_key, request_with_proof, test_device_id,
+};
+
+const DEVICE_LABEL: &str = "dev-e2e-1";
 
 struct Fleet {
     runtime: Runtime,
@@ -59,7 +57,7 @@ struct Fleet {
 }
 
 struct Device {
-    signer: EphemeralTransportSigner,
+    endpoint: TestEndpoint,
     worker: UplinkWorkerState,
     stage_dir: PathBuf,
     clock: SystemClock,
@@ -132,19 +130,12 @@ impl Fleet {
     }
 
     fn check_in(&self, body: &[u8], request: &Rfc9421RequestHeaders) -> Reply {
-        self.post(
-            Request::post(CHECKIN_PATH)
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(HEADER_CONTENT_DIGEST, &request.content_digest)
-                .header("grdr-device", &request.grdr_device)
-                .header(HEADER_REQUEST_BINDING, &request.request_sig_digest_b64)
-                .header(HEADER_SIGNATURE_INPUT, &request.signature_input)
-                .header(HEADER_SIGNATURE, &request.signature)
-                .header("grdr-cert", &request.grdr_cert_b64)
-                .header("x-guardrails-enroll-token", ENROLL_TOKEN)
-                .body(Body::from(body.to_vec()))
-                .expect("request"),
-        )
+        self.post(request_with_proof(
+            CHECKIN_PATH,
+            body.to_vec(),
+            request,
+            None,
+        ))
     }
 
     fn seed_grant_and_kill_switch(&self) -> Grant {
@@ -153,7 +144,7 @@ impl Fleet {
             grant_id: "grant-e2e".to_owned(),
             rule_id: "rule-e2e".to_owned(),
             session_id: "sess-e2e".to_owned(),
-            device_id: DEVICE_ID.to_owned(),
+            device_id: test_device_id(DEVICE_LABEL),
             action_class: ActionClass::Exec,
             target_pattern: "echo *".to_owned(),
             scope: GrantScope::OneHour,
@@ -184,33 +175,18 @@ impl Fleet {
 }
 
 impl Device {
-    fn enrol(anchor: FleetTrustAnchor) -> Self {
+    fn enrol(fleet: &Fleet, anchor: FleetTrustAnchor) -> Self {
         let clock = SystemClock::new();
-        let now_s = Timestamp::now().as_second();
-        let device_key = SigningKeypair::generate().expect("device key");
-        let transport_key = SigningKeypair::generate().expect("transport key");
-        let cert = TransportKeyCertificate::issue(
-            &device_key,
-            DEVICE_ID,
-            anchor.deployment_id.as_str(),
-            &transport_key,
-            now_s.saturating_sub(60),
-            3_600,
-        )
-        .expect("transport cert");
-        let signer = EphemeralTransportSigner::new_verified_against_device(
-            transport_key,
-            cert,
-            &device_key.public_key_b64(),
-            now_s,
-        )
-        .expect("signer");
+        let endpoint = TestEndpoint::named(&fleet.state, DEVICE_LABEL);
+        fleet
+            .runtime
+            .block_on(endpoint.enrol(&fleet.app, &fleet.state, "host-e2e"));
         let stage_dir =
             std::env::temp_dir().join(format!("grdr-server-e2e-{}", uuid::Uuid::now_v7().simple()));
         let worker = UplinkWorkerState::with_config(
             stage_dir.clone(),
             UplinkWorkerConfig {
-                device_id: DEVICE_ID.to_owned(),
+                device_id: test_device_id(DEVICE_LABEL),
                 network_mode: NetworkMode::Isolated {
                     allow_list: vec![AllowEntry::parse(FLEET_HOST).expect("allow entry")],
                 },
@@ -221,7 +197,7 @@ impl Device {
         )
         .expect("worker");
         Self {
-            signer,
+            endpoint,
             worker,
             stage_dir,
             clock,
@@ -237,7 +213,7 @@ impl Device {
         last_refusal: Option<CheckinRefusal>,
     ) -> (Vec<u8>, Rfc9421RequestHeaders) {
         let body = serde_json::to_vec(&DeviceCheckinRequest {
-            device_id: Some(DEVICE_ID.to_owned()),
+            device_id: Some(test_device_id(DEVICE_LABEL)),
             hostname: "host-e2e".to_owned(),
             os: "linux".to_owned(),
             arch: "x86_64".to_owned(),
@@ -253,17 +229,7 @@ impl Device {
             last_refusal,
         })
         .expect("request json");
-        let headers = self
-            .signer
-            .sign_request(
-                "POST",
-                &format!("https://{FLEET_HOST}{CHECKIN_PATH}"),
-                &body,
-                RequestKind::CheckIn,
-                Timestamp::now().as_second(),
-                Some(&generate_nonce().expect("nonce")),
-            )
-            .expect("signed request");
+        let headers = self.endpoint.headers(CHECKIN_PATH, &body);
         (body, headers)
     }
 
@@ -356,7 +322,7 @@ fn server_reply_is_accepted_by_the_uplink_worker_and_the_daemon_verifier() {
         }))
         .expect("publish reviewed policy");
     let grant = fleet.seed_grant_and_kill_switch();
-    let mut device = Device::enrol(fleet.anchor());
+    let mut device = Device::enrol(&fleet, fleet.anchor());
 
     let (body, request) = device.request();
     let reply = fleet.check_in(&body, &request);
@@ -372,7 +338,7 @@ fn server_reply_is_accepted_by_the_uplink_worker_and_the_daemon_verifier() {
         let guard = fleet.state.inner.read().await;
         (guard.packs.clone(), guard.kill_switch.clone())
     });
-    assert_eq!(applied.device.id, DEVICE_ID);
+    assert_eq!(applied.device.id, test_device_id(DEVICE_LABEL));
     assert!(!applied.packs.is_empty());
     assert_eq!(applied.packs, server_packs);
     assert_eq!(applied.grants, vec![grant]);
@@ -392,7 +358,7 @@ fn server_reply_is_accepted_by_the_uplink_worker_and_the_daemon_verifier() {
 #[test]
 fn reply_carries_matching_time_binding_and_certificate_fields() {
     let fleet = Fleet::start();
-    let device = Device::enrol(fleet.anchor());
+    let device = Device::enrol(&fleet, fleet.anchor());
     let (body, request) = device.request();
     let reply = fleet.check_in(&body, &request);
 
@@ -424,7 +390,7 @@ fn reply_carries_matching_time_binding_and_certificate_fields() {
 #[test]
 fn replayed_reply_is_refused_by_the_worker() {
     let fleet = Fleet::start();
-    let mut device = Device::enrol(fleet.anchor());
+    let mut device = Device::enrol(&fleet, fleet.anchor());
     let (body, request) = device.request();
     let reply = fleet.check_in(&body, &request);
 
@@ -458,7 +424,7 @@ impl Device {
 #[test]
 fn tampered_or_misbound_reply_is_refused_with_a_coded_error() {
     let fleet = Fleet::start();
-    let mut device = Device::enrol(fleet.anchor());
+    let mut device = Device::enrol(&fleet, fleet.anchor());
     device.accepted_round_trip(&fleet);
 
     let (body, request) = device.request();
@@ -497,11 +463,10 @@ fn tampered_or_misbound_reply_is_refused_with_a_coded_error() {
 fn reply_from_an_unpinned_server_key_is_refused() {
     let pinned_fleet = Fleet::start();
     let rogue_fleet = Fleet::start();
-    Device::enrol(rogue_fleet.anchor()).accepted_round_trip(&rogue_fleet);
 
     let mut anchor = pinned_fleet.anchor();
     anchor.deployment_id = rogue_fleet.state.fleet_replies.deployment_id().to_owned();
-    let mut device = Device::enrol(anchor);
+    let mut device = Device::enrol(&rogue_fleet, anchor);
     let (body, request) = device.request();
     let reply = rogue_fleet.check_in(&body, &request);
     assert_eq!(reply.status, StatusCode::OK);
@@ -520,35 +485,28 @@ fn reply_from_an_unpinned_server_key_is_refused() {
 }
 
 #[test]
-fn request_without_a_usable_binding_gets_the_body_proof_but_no_transport_proof() {
+fn reply_is_bound_to_the_verified_signature() {
     let fleet = Fleet::start();
-    let (body, _) = Device::enrol(fleet.anchor()).request();
-    for binding in [None, Some("c2hvcnQ="), Some("not base64 \" at all")] {
-        let mut builder = Request::post(CHECKIN_PATH)
-            .header(header::CONTENT_TYPE, "application/json")
-            .header("x-guardrails-enroll-token", ENROLL_TOKEN);
-        if let Some(value) = binding {
-            builder = builder.header(HEADER_REQUEST_BINDING, value);
-        }
-        let reply = fleet.post(builder.body(Body::from(body.clone())).expect("request"));
-        assert_eq!(reply.status, StatusCode::OK, "{binding:?}");
-        for name in [
-            HEADER_SIGNATURE,
-            HEADER_SIGNATURE_INPUT,
-            HEADER_SERVER_TIME,
-            HEADER_CONTENT_DIGEST,
-        ] {
-            assert!(!reply.headers.contains_key(name), "{binding:?} {name}");
-        }
-        reply_opens(&fleet.pinned, &reply)
-            .unwrap_or_else(|e| panic!("{binding:?}: body proof must verify: {e}"));
-    }
+    let device = Device::enrol(&fleet, fleet.anchor());
+    let (body, proof) = device.request();
+    let mut request = request_with_proof(CHECKIN_PATH, body, &proof, None);
+    request
+        .headers_mut()
+        .insert(HEADER_REQUEST_BINDING, "c2hvcnQ=".parse().unwrap());
+    let reply = fleet.post(request);
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(
+        reply
+            .header(HEADER_SIGNATURE_INPUT)
+            .contains(&proof.request_sig_digest_b64)
+    );
+    assert!(!reply.header(HEADER_SIGNATURE_INPUT).contains("c2hvcnQ="));
 }
 
 #[test]
 fn the_fleet_key_never_signs_a_reply() {
     let fleet = Fleet::start();
-    let device = Device::enrol(fleet.anchor());
+    let device = Device::enrol(&fleet, fleet.anchor());
     let (body, request) = device.request();
     let reply = fleet.check_in(&body, &request);
     let sig = reply.header(HEADER_CHECKIN_SIGNATURE);
@@ -590,63 +548,50 @@ fn grant_for(device_id: &str, id: &str, fleet: &Fleet) -> Grant {
     grant
 }
 
-fn unbound_checkin(fleet: &Fleet, device_id: &str, refusal: Option<CheckinRefusal>) -> Reply {
-    unbound_checkin_with_key(fleet, device_id, refusal, None)
-}
-
-fn unbound_checkin_with_key(
-    fleet: &Fleet,
-    device_id: &str,
-    refusal: Option<CheckinRefusal>,
-    device_public_key: Option<grdr_model::TrustedKeyInfo>,
-) -> Reply {
-    let body = serde_json::to_vec(&DeviceCheckinRequest {
-        device_id: Some(device_id.to_owned()),
-        hostname: format!("host-{device_id}"),
-        os: "linux".to_owned(),
-        arch: "x86_64".to_owned(),
-        install_profile: InstallProfile::User,
-        daemon_version: "0.1.0".to_owned(),
-        hook_effective: true,
-        agents: Vec::new(),
-        mcp_servers: Vec::new(),
-        artifacts: Vec::new(),
-        user_id: None,
-        user_display: None,
-        device_public_key,
-        last_refusal: refusal,
-    })
-    .expect("request json");
-    fleet.post(
-        Request::post(CHECKIN_PATH)
-            .header(header::CONTENT_TYPE, "application/json")
-            .header("x-guardrails-enroll-token", ENROLL_TOKEN)
-            .body(Body::from(body))
-            .expect("request"),
-    )
+fn report_from(fleet: &Fleet, name: &str, refusal: Option<CheckinRefusal>) -> Reply {
+    let endpoint = TestEndpoint::named(&fleet.state, name);
+    let mut report = endpoint.report(name);
+    report["lastRefusal"] = serde_json::to_value(refusal).unwrap();
+    let exists = fleet.runtime.block_on(async {
+        fleet
+            .state
+            .inner
+            .read()
+            .await
+            .devices
+            .iter()
+            .any(|device| device.id == endpoint.id)
+    });
+    if exists {
+        fleet.post(endpoint.request(CHECKIN_PATH, &report, None))
+    } else {
+        let key = fleet.runtime.block_on(deployment_key(&fleet.state, 1));
+        fleet.post(endpoint.request(ENROL_DEVICE_PATH, &report, Some(&key.plaintext_token)))
+    }
 }
 
 #[test]
-fn a_device_receives_only_the_grants_that_name_it_or_every_device() {
+fn a_device_receives_only_active_grants_that_name_it() {
     let fleet = Fleet::start();
-    let mine = grant_for("dev-a", "grant-a", &fleet);
-    let theirs = grant_for("dev-b", "grant-b", &fleet);
-    let shared = grant_for("*", "grant-all", &fleet);
+    let mine = grant_for(&test_device_id("dev-a"), "grant-a", &fleet);
+    let theirs = grant_for(&test_device_id("dev-b"), "grant-b", &fleet);
+    let unscoped = grant_for("*", "grant-all", &fleet);
+    let mut spent = grant_for(&test_device_id("dev-a"), "grant-spent", &fleet);
+    spent.remaining_uses = Some(0);
+    spent.expires_at = Some(Timestamp::now());
     fleet.runtime.block_on(async {
         let mut guard = fleet.state.inner.write().await;
-        guard
-            .grants
-            .extend([mine.clone(), theirs.clone(), shared.clone()]);
+        guard.grants.extend([mine, theirs, unscoped, spent]);
     });
 
     let granted = |device_id: &str| -> Vec<String> {
-        let reply = unbound_checkin(&fleet, device_id, None);
+        let reply = report_from(&fleet, device_id, None);
         let opened = reply_opens(&fleet.pinned, &reply).expect("reply opens");
         opened.grants.into_iter().map(|g| g.grant_id).collect()
     };
-    assert_eq!(granted("dev-a"), ["grant-a", "grant-all"]);
-    assert_eq!(granted("dev-b"), ["grant-b", "grant-all"]);
-    assert_eq!(granted("dev-c"), ["grant-all"]);
+    assert_eq!(granted("dev-a"), ["grant-a"]);
+    assert_eq!(granted("dev-b"), ["grant-b"]);
+    assert!(granted("dev-c").is_empty());
 }
 
 #[test]
@@ -661,22 +606,28 @@ fn a_reported_refusal_is_recorded_on_the_device_and_audited_once() {
     let device_state = |fleet: &Fleet| {
         fleet.runtime.block_on(async {
             let guard = fleet.state.inner.read().await;
-            let device = guard.devices.iter().find(|d| d.id == "dev-r").cloned();
+            let device = guard
+                .devices
+                .iter()
+                .find(|d| d.id == test_device_id("dev-r"))
+                .cloned();
             let audited = guard
                 .audit
                 .iter()
-                .filter(|a| a.kind == "device.checkin_refused" && a.target == "dev-r")
+                .filter(|a| {
+                    a.kind == "device.checkin_refused" && a.target == test_device_id("dev-r")
+                })
                 .count();
             (device.and_then(|d| d.last_refusal), audited)
         })
     };
 
     assert_eq!(
-        unbound_checkin(&fleet, "dev-r", Some(refusal.clone())).status,
+        report_from(&fleet, "dev-r", Some(refusal.clone())).status,
         StatusCode::OK
     );
     assert_eq!(device_state(&fleet), (Some(refusal.clone()), 1));
-    unbound_checkin(&fleet, "dev-r", Some(refusal.clone()));
+    report_from(&fleet, "dev-r", Some(refusal.clone()));
     assert_eq!(device_state(&fleet), (Some(refusal.clone()), 1));
 
     let later = CheckinRefusal {
@@ -687,7 +638,7 @@ fn a_reported_refusal_is_recorded_on_the_device_and_audited_once() {
         ..refusal.clone()
     };
     assert_eq!(
-        unbound_checkin(&fleet, "dev-r", Some(later.clone())).status,
+        report_from(&fleet, "dev-r", Some(later.clone())).status,
         StatusCode::OK
     );
     assert_eq!(
@@ -700,10 +651,10 @@ fn a_reported_refusal_is_recorded_on_the_device_and_audited_once() {
         code: "GRDR-UPLINK-0006".to_owned(),
         ..refusal.clone()
     };
-    unbound_checkin(&fleet, "dev-r", Some(other_code.clone()));
+    report_from(&fleet, "dev-r", Some(other_code.clone()));
     assert_eq!(device_state(&fleet), (Some(other_code), 2));
 
-    let reply = unbound_checkin(&fleet, "dev-r", None);
+    let reply = report_from(&fleet, "dev-r", None);
     let opened = reply_opens(&fleet.pinned, &reply).expect("reply opens");
     assert_eq!(opened.device.last_refusal, None);
     assert_eq!(device_state(&fleet), (None, 2));
@@ -713,7 +664,7 @@ fn a_reported_refusal_is_recorded_on_the_device_and_audited_once() {
         refused_at: Timestamp::now(),
     };
     assert_eq!(
-        unbound_checkin(&fleet, "dev-r", Some(bad)).status,
+        report_from(&fleet, "dev-r", Some(bad)).status,
         StatusCode::BAD_REQUEST
     );
 }
@@ -729,7 +680,7 @@ fn a_device_with_a_fast_clock_still_has_its_refusal_recorded_with_the_time_clamp
     };
     let before = Timestamp::now();
     assert_eq!(
-        unbound_checkin(&fleet, "dev-f", Some(ahead.clone())).status,
+        report_from(&fleet, "dev-f", Some(ahead.clone())).status,
         StatusCode::OK
     );
     let after = Timestamp::now();
@@ -738,10 +689,14 @@ fn a_device_with_a_fast_clock_still_has_its_refusal_recorded_with_the_time_clamp
         let audited = guard
             .audit
             .iter()
-            .filter(|a| a.kind == "device.checkin_refused" && a.target == "dev-f")
+            .filter(|a| a.kind == "device.checkin_refused" && a.target == test_device_id("dev-f"))
             .count();
         (
-            guard.devices.iter().find(|d| d.id == "dev-f").cloned(),
+            guard
+                .devices
+                .iter()
+                .find(|d| d.id == test_device_id("dev-f"))
+                .cloned(),
             audited,
         )
     });
@@ -756,13 +711,13 @@ fn a_device_with_a_fast_clock_still_has_its_refusal_recorded_with_the_time_clamp
     );
     assert_eq!(audited, 1);
 
-    unbound_checkin(&fleet, "dev-f", Some(ahead));
+    report_from(&fleet, "dev-f", Some(ahead));
     let audited_again = fleet.runtime.block_on(async {
         let guard = fleet.state.inner.read().await;
         guard
             .audit
             .iter()
-            .filter(|a| a.kind == "device.checkin_refused" && a.target == "dev-f")
+            .filter(|a| a.kind == "device.checkin_refused" && a.target == test_device_id("dev-f"))
             .count()
     });
     assert_eq!(audited_again, 1);
@@ -786,7 +741,7 @@ fn a_check_in_trims_the_audit_log_to_its_retention_bound() {
         guard.audit.len()
     });
     assert_eq!(retained, 700);
-    unbound_checkin(&fleet, "dev-t", None);
+    report_from(&fleet, "dev-t", None);
     let after = fleet
         .runtime
         .block_on(async { fleet.state.inner.read().await.audit.len() });
@@ -799,24 +754,31 @@ fn a_check_in_trims_the_audit_log_to_its_retention_bound() {
 #[test]
 fn a_device_key_is_stored_with_the_purposes_the_server_gives_it() {
     let fleet = Fleet::start();
-    let claimed = grdr_model::TrustedKeyInfo::new(
-        "dev-k-key",
-        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-        &grdr_model::KeyPurpose::ALL,
-    );
+    let endpoint = TestEndpoint::named(&fleet.state, "claimed");
+    let claimed = endpoint.key.public_info_for(&grdr_model::KeyPurpose::ALL);
+    let mut report = endpoint.report("claimed");
+    report["devicePublicKey"] = serde_json::to_value(&claimed).unwrap();
+    let token = fleet
+        .runtime
+        .block_on(deployment_key(&fleet.state, 1))
+        .plaintext_token;
     assert_eq!(
-        unbound_checkin_with_key(&fleet, "dev-k", None, Some(claimed)).status,
+        fleet
+            .post(endpoint.request(ENROL_DEVICE_PATH, &report, Some(&token)))
+            .status,
         StatusCode::OK
     );
-    let stored = fleet.runtime.block_on(async {
-        let guard = fleet.state.inner.read().await;
-        guard
-            .devices
-            .iter()
-            .find(|device| device.id == "dev-k")
-            .and_then(|device| device.public_key.clone())
-    });
-    let stored = stored.expect("the device key is stored");
-    assert_eq!(stored.key_id, "dev-k-key");
+    let stored = fleet
+        .runtime
+        .block_on(async {
+            let guard = fleet.state.inner.read().await;
+            guard
+                .devices
+                .iter()
+                .find(|device| device.id == endpoint.id)
+                .and_then(|device| device.public_key.clone())
+        })
+        .expect("the device key is stored");
+    assert_eq!(stored.key_id, claimed.key_id);
     assert_eq!(stored.purposes, grdr_model::KeyPurpose::DEVICE_REPORTED);
 }

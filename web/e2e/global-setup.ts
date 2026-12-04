@@ -3,14 +3,13 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const HEALTH_PATH = "/grdr.api.overview.v1alpha1.OverviewService/GetHealth?encoding=json";
 const LIST_DEVICES_PATH = "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices";
-const DEVICE_CHECKIN_PATH = "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin";
 const EVALUATE_PATH = "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate";
 const LIST_APPROVALS_PATH = "/grdr.api.response.v1alpha1.ResponseService/ListApprovals";
 const STARTUP_TIMEOUT_MS = 30_000;
@@ -22,17 +21,15 @@ function resolveServerBinary(repoRoot: string): string {
     return fromEnv;
   }
   const exe = process.platform === "win32" ? "grdr-server.exe" : "grdr-server";
-  const candidates = [
-    join(repoRoot, "target", "debug", exe),
-    join(repoRoot, "target", "release", exe),
-  ];
+  const target = process.env.CARGO_TARGET_DIR?.trim() || join(repoRoot, "target");
+  const candidates = [join(target, "debug", exe), join(target, "release", exe)];
   for (const candidate of candidates) {
     if (existsSync(candidate)) {
       return candidate;
     }
   }
   throw new Error(
-    `Compiled grdr-server binary not found under ${join(repoRoot, "target")}. Run "cargo build --locked --bin grdr-server" first.`,
+    `Compiled grdr-server binary not found under ${target}. Run "cargo build --locked --bin grdr-server" first.`,
   );
 }
 
@@ -124,178 +121,10 @@ async function rpcJson(
 async function ensureMinimumSeedData(baseUrl: string, token: string): Promise<void> {
   const listRes = await rpcJson(baseUrl, LIST_DEVICES_PATH, { pageSize: 10 }, token);
   const existingDevices = Array.isArray(listRes.devices) ? listRes.devices : [];
-  if (existingDevices.length >= 3) {
-    return;
-  }
-
-  const nowIso = new Date().toISOString();
-  const seedDevices = [
-    {
-      deviceId: "dev-qa-01",
-      hostname: "dev-macbook-pro",
-      os: "macos",
-      arch: "aarch64",
-      installProfile: "INSTALL_PROFILE_PROTECTED",
-      daemonVersion: "0.2.0",
-      hookEffective: true,
-      userId: "usr-maya-chen",
-      userDisplay: "Maya Chen",
-      agents: [
-        {
-          id: "qa-claude-code",
-          name: "Claude Code",
-          kind: "claude-code",
-          configPath: "~/.claude/settings.json",
-          hookInstalled: true,
-          mcpCount: 2,
-          assuranceLevel: "ASSURANCE_LEVEL_AL3",
-          detectedAt: nowIso,
-        },
-        {
-          id: "qa-cursor",
-          name: "Cursor",
-          kind: "cursor",
-          configPath: "~/.cursor/mcp.json",
-          hookInstalled: false,
-          mcpCount: 1,
-          assuranceLevel: "ASSURANCE_LEVEL_AL1",
-          detectedAt: nowIso,
-        },
-      ],
-      mcpServers: [
-        {
-          name: "filesystem",
-          transport: "stdio",
-          command: "mcp-server-filesystem",
-          sourceAgent: "Claude Code",
-          configPath: "~/.claude/settings.json",
-          pinned: true,
-        },
-        {
-          name: "github",
-          transport: "stdio",
-          command: "npx",
-          sourceAgent: "Cursor",
-          configPath: "~/.cursor/mcp.json",
-          pinned: false,
-        },
-      ],
-      artifacts: [
-        {
-          id: "art_qa_skill_1",
-          name: "deploy-helper",
-          kind: "ARTIFACT_KIND_SKILL",
-          scope: "ARTIFACT_SCOPE_USER",
-          sourceAgent: "Claude Code",
-          path: "~/.claude/skills/deploy-helper",
-          contentDigest: "9b71d224bd62f3785d96d46ad3ea3d73319b04a2b1c9e8d7",
-          fileCount: 3,
-          totalBytes: 18420,
-          usageCount: 14,
-          pinned: false,
-          deviceId: "dev-qa-01",
-          deviceName: "dev-macbook-pro",
-          detectedAt: nowIso,
-        },
-      ],
-    },
-    {
-      deviceId: "dev-qa-02",
-      hostname: "sec-linux-ws",
-      os: "linux",
-      arch: "x86_64",
-      installProfile: "INSTALL_PROFILE_PROTECTED",
-      daemonVersion: "0.2.0",
-      hookEffective: true,
-      userId: "usr-devon-patel",
-      userDisplay: "Devon Patel",
-      agents: [
-        {
-          id: "qa-codex",
-          name: "Codex",
-          kind: "codex",
-          configPath: "~/.codex/config.toml",
-          hookInstalled: true,
-          mcpCount: 1,
-          assuranceLevel: "ASSURANCE_LEVEL_AL3",
-          detectedAt: nowIso,
-        },
-      ],
-      mcpServers: [
-        {
-          name: "postgres",
-          transport: "stdio",
-          command: "uvx",
-          sourceAgent: "Codex",
-          configPath: "~/.codex/config.toml",
-          pinned: true,
-        },
-      ],
-      artifacts: [
-        {
-          id: "art_qa_rule_1",
-          name: "AGENTS.md",
-          kind: "ARTIFACT_KIND_RULE",
-          scope: "ARTIFACT_SCOPE_WORKSPACE",
-          sourceAgent: "Shared",
-          path: "AGENTS.md",
-          contentDigest: "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49",
-          fileCount: 1,
-          totalBytes: 5120,
-          usageCount: 22,
-          pinned: true,
-          deviceId: "dev-qa-02",
-          deviceName: "sec-linux-ws",
-          detectedAt: nowIso,
-        },
-      ],
-    },
-    {
-      deviceId: "dev-qa-03",
-      hostname: "win-build-04",
-      os: "windows",
-      arch: "x86_64",
-      installProfile: "INSTALL_PROFILE_PROTECTED",
-      daemonVersion: "0.2.0",
-      hookEffective: true,
-      userId: "usr-elena-rostova",
-      userDisplay: "Elena Rostova",
-      agents: [
-        {
-          id: "qa-win-claude",
-          name: "Claude Code",
-          kind: "claude-code",
-          configPath: "~/.claude/settings.json",
-          hookInstalled: true,
-          mcpCount: 0,
-          assuranceLevel: "ASSURANCE_LEVEL_AL3",
-          detectedAt: nowIso,
-        },
-      ],
-      mcpServers: [],
-      artifacts: [
-        {
-          id: "art_qa_cmd_1",
-          name: "release-check",
-          kind: "ARTIFACT_KIND_COMMAND",
-          scope: "ARTIFACT_SCOPE_WORKSPACE",
-          sourceAgent: "Claude Code",
-          path: ".claude/commands/release-check.md",
-          contentDigest: "d4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90",
-          fileCount: 1,
-          totalBytes: 980,
-          usageCount: 8,
-          pinned: true,
-          deviceId: "dev-qa-03",
-          deviceName: "win-build-04",
-          detectedAt: nowIso,
-        },
-      ],
-    },
-  ];
-
-  for (const dev of seedDevices) {
-    await rpcJson(baseUrl, DEVICE_CHECKIN_PATH, dev, token);
+  if (existingDevices.length < 3) {
+    throw new Error(
+      `Expected at least 3 seeded devices in globalSetup (found ${existingDevices.length}); start grdr-server with --demo-seed or enrol devices using device keys.`,
+    );
   }
 
   const approvalsRes = await rpcJson(
@@ -368,6 +197,7 @@ async function startEphemeralServer(
   baseUrl: string;
   operatorBaseUrl: string;
   consoleToken: string;
+  deploymentId: string;
   operatorToken: string;
   child: ChildProcess;
   dataDir: string;
@@ -428,12 +258,12 @@ async function startEphemeralServer(
       await waitForServerReady(operatorBaseUrl, child, stderrTail);
     }
     await ensureMinimumSeedData(baseUrl, consoleToken);
+    const deploymentId = readFileSync(join(dataDir, "deployment.id"), "utf8").trim();
+    return { baseUrl, operatorBaseUrl, consoleToken, deploymentId, operatorToken, child, dataDir };
   } catch (err) {
     await stopServerAndCleanup(child, dataDir);
     throw err;
   }
-
-  return { baseUrl, operatorBaseUrl, consoleToken, operatorToken, child, dataDir };
 }
 
 export default async function globalSetup(): Promise<() => Promise<void>> {
@@ -465,6 +295,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   );
   process.env.GRDR_E2E_BASE_URL = srv.baseUrl;
   process.env.GRDR_E2E_CONSOLE_TOKEN = srv.consoleToken;
+  process.env.GRDR_E2E_DEPLOYMENT_ID = srv.deploymentId;
   if (hasOperatorDist) {
     process.env.GRDR_E2E_OPERATOR_BASE_URL = srv.operatorBaseUrl;
     process.env.GRDR_E2E_OPERATOR_TOKEN = srv.operatorToken;

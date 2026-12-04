@@ -43,6 +43,7 @@ pub trait DeviceRepo {
     fn upsert_device(&self, ctx: &SingleCtx, device: &Device) -> Result<(), CodedError>;
     fn get_device(&self, ctx: &TenantCtx, device_id: &str) -> Result<Option<Device>, CodedError>;
     fn list_devices(&self, ctx: &TenantCtx) -> Result<Vec<Device>, CodedError>;
+    fn delete_device(&self, ctx: &SingleCtx, device_id: &str) -> Result<(), CodedError>;
 }
 
 pub trait SessionSummaryRepo {
@@ -57,6 +58,7 @@ pub trait SessionSummaryRepo {
         session_id: &str,
     ) -> Result<Option<SessionSummary>, CodedError>;
     fn list_session_summaries(&self, ctx: &TenantCtx) -> Result<Vec<SessionSummary>, CodedError>;
+    fn delete_session_summary(&self, ctx: &SingleCtx, session_id: &str) -> Result<(), CodedError>;
 }
 
 pub trait FindingRepo {
@@ -64,38 +66,13 @@ pub trait FindingRepo {
     fn get_finding(&self, ctx: &TenantCtx, finding_id: &str)
     -> Result<Option<Finding>, CodedError>;
     fn list_findings(&self, ctx: &TenantCtx) -> Result<Vec<Finding>, CodedError>;
+    fn delete_finding(&self, ctx: &SingleCtx, finding_id: &str) -> Result<(), CodedError>;
 }
 
 #[derive(serde::Deserialize)]
 pub struct StoredPolicyPack {
     pub row_id: String,
     pub payload_json: String,
-}
-
-impl StoredPolicyPack {
-    pub fn decode(&self) -> Result<PolicyPack, CodedError> {
-        serde_json::from_str(&self.payload_json).map_err(|_| {
-            CodedError::new(
-                grdr_model::error::CODE_STORE_CORRUPT,
-                "Could not read a stored policy pack.",
-                "Inspect the policy pack in the relational store.",
-            )
-        })
-    }
-
-    pub fn from_pack(pack: &PolicyPack) -> Result<Self, CodedError> {
-        let payload_json = serde_json::to_string(pack).map_err(|_| {
-            CodedError::new(
-                grdr_model::error::CODE_STORE_IO,
-                "Could not encode a policy pack.",
-                "Check the pack and retry.",
-            )
-        })?;
-        Ok(Self {
-            row_id: pack.id.clone(),
-            payload_json,
-        })
-    }
 }
 
 pub trait PolicyRepo {
@@ -169,6 +146,32 @@ pub trait RelationalStorePort:
         limit: usize,
     ) -> Result<Vec<EntitySearchHit>, CodedError>;
     fn applied_migrations(&self) -> Result<Vec<MigrationRecord>, CodedError>;
+}
+
+impl StoredPolicyPack {
+    pub fn decode(&self) -> Result<PolicyPack, CodedError> {
+        serde_json::from_str(&self.payload_json).map_err(|_| {
+            CodedError::new(
+                grdr_model::error::CODE_STORE_CORRUPT,
+                "Could not read a stored policy pack.",
+                "Inspect the policy pack in the relational store.",
+            )
+        })
+    }
+
+    pub fn from_pack(pack: &PolicyPack) -> Result<Self, CodedError> {
+        let payload_json = serde_json::to_string(pack).map_err(|_| {
+            CodedError::new(
+                grdr_model::error::CODE_STORE_IO,
+                "Could not encode a policy pack.",
+                "Check the pack and retry.",
+            )
+        })?;
+        Ok(Self {
+            row_id: pack.id.clone(),
+            payload_json,
+        })
+    }
 }
 
 impl EntityKind {

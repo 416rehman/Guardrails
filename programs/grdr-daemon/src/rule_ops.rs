@@ -280,6 +280,7 @@ pub(crate) fn handle_local_reload(
             return local_err(req, "GRDR-DAEM-0002", "uplink slot lock poisoned");
         };
         guard.child.as_mut().map(|uplink| {
+            crate::uplink_transport::refresh_transport(uplink, state)?;
             uplink.send_uplink_command(UplinkCommandFrame {
                 command_id: req.request_id.clone(),
                 action: "check_in".to_string(),

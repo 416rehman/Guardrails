@@ -150,7 +150,7 @@ pub fn is_valid_rfc9421_token(value: &str) -> bool {
     !value.is_empty()
         && !value
             .bytes()
-            .any(|b| matches!(b, b'\r' | b'\n' | b'"' | b'\\' | b'\0') || b < 0x20 || b == 0x7f)
+            .any(|b| matches!(b, b'"' | b'\\') || b <= 0x20 || b >= 0x7f)
 }
 
 /// RFC 9530 `Content-Digest` value (`sha-256=:<base64>:`).

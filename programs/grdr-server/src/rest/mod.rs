@@ -55,6 +55,10 @@ pub fn public_v1_router() -> Router<AppState> {
     Router::new().nest("/v1", route_table::mount_plane(EndpointPlane::Public))
 }
 
+pub fn device_v1_router() -> Router<AppState> {
+    Router::new().nest("/v1", route_table::mount_plane(EndpointPlane::Device))
+}
+
 pub fn v1_router(auth_state: AuthLayerState) -> Router<AppState> {
     let protected = route_table::mount_plane(EndpointPlane::Console)
         .layer(Extension(auth_state.clone()))

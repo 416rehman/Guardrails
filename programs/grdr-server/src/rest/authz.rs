@@ -70,7 +70,7 @@ pub fn authorize_rest(auth: &AuthContext, policy: RestPolicy) -> Result<(), ApiE
             "Send operator requests to --operator-bind with --operator-token.",
         ));
     }
-    if policy.plane == PlaneRule::ConsoleOnly && auth.plane == AuthPlane::Operator {
+    if policy.plane == PlaneRule::ConsoleOnly && auth.plane != AuthPlane::Console {
         return Err(permission_err(
             "GRDR-AUTH-0403",
             "PERMISSION_DENIED",
@@ -110,6 +110,12 @@ pub fn authorize_rest(auth: &AuthContext, policy: RestPolicy) -> Result<(), ApiE
             metadata: BTreeMap::new(),
         }));
     }
+    Ok(())
+}
+
+pub fn authorize_org_rest(auth: &AuthContext, policy: RestPolicy) -> Result<(), ApiError> {
+    authorize_rest(auth, policy)?;
+    crate::device_auth::require_tenant_console(auth)?;
     Ok(())
 }
 

@@ -13,7 +13,7 @@ use grdr_crypto::load_or_create_keypair;
 use grdr_jobs::SqliteJobJournal;
 use grdr_lake::LakeStore;
 use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
-use grdr_model::{CodedError, summarize_sessions};
+use grdr_model::{CodedError, Device, summarize_sessions};
 use grdr_ports::{
     ErasureReceipt, EventsPort, FencingToken, JobPort, LakeManifest, LeaseAcquireOutcome,
     LeaseState, OrgId, SingleCtx, TenantCtx, TenantUserRecord,
@@ -24,6 +24,7 @@ use grdr_rel_postgres::PostgresRelationalStore;
 
 use super::StoreData;
 use super::adapters::{ServerBus, ServerRelational};
+use super::device_audit::AUDIT_KEY;
 use super::users::DirectoryUserRecord;
 
 #[path = "lake_ops.rs"]
@@ -188,9 +189,6 @@ impl EmbeddedStorage {
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "kill_switch")? {
             data.kill_switch = v;
         }
-        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "deployment_keys")? {
-            data.deployment_keys = v;
-        }
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "integrations")? {
             data.integrations = v;
         }
@@ -206,7 +204,7 @@ impl EmbeddedStorage {
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "device_owners")? {
             data.device_owners = v;
         }
-        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "audit")? {
+        if let Some(v) = load_kv_json(&self.relational, &read_ctx, AUDIT_KEY)? {
             data.audit = v;
         }
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "attempts")? {
@@ -262,12 +260,6 @@ impl EmbeddedStorage {
         put_kv_json(
             &self.relational,
             &self.org_ctx,
-            "deployment_keys",
-            &data.deployment_keys,
-        )?;
-        put_kv_json(
-            &self.relational,
-            &self.org_ctx,
             "integrations",
             &data.integrations,
         )?;
@@ -290,7 +282,9 @@ impl EmbeddedStorage {
             "device_owners",
             &data.device_owners,
         )?;
-        put_kv_json(&self.relational, &self.org_ctx, "audit", &data.audit)?;
+        if !data.audit.is_empty() {
+            self.merge_audit(&data.audit)?;
+        }
         put_kv_json(&self.relational, &self.org_ctx, "attempts", &data.attempts)?;
         let receipts: Vec<_> = data
             .receipts
@@ -300,6 +294,27 @@ impl EmbeddedStorage {
         put_kv_json(&self.relational, &self.org_ctx, KV_KEY_RECEIPTS, &receipts)?;
         put_kv_json(&self.relational, &self.org_ctx, "surfaces", &data.surfaces)?;
         Ok(())
+    }
+
+    pub(crate) fn inventory_device(&self, id: &str) -> Result<Option<Device>, CodedError> {
+        self.relational
+            .get_device(&TenantCtx::Single(self.org_ctx.clone()), id)
+    }
+
+    pub(super) fn persist_inventory_device(&self, device: &Device) -> Result<(), CodedError> {
+        self.relational.upsert_device(&self.org_ctx, device)
+    }
+
+    pub(crate) fn delete_inventory_device(&self, id: &str) -> Result<(), CodedError> {
+        self.relational.delete_device(&self.org_ctx, id)
+    }
+
+    pub(crate) fn delete_finding(&self, id: &str) -> Result<(), CodedError> {
+        self.relational.delete_finding(&self.org_ctx, id)
+    }
+
+    pub(crate) fn delete_session_summary(&self, id: &str) -> Result<(), CodedError> {
+        self.relational.delete_session_summary(&self.org_ctx, id)
     }
 
     #[cfg(test)]
@@ -324,6 +339,17 @@ impl EmbeddedStorage {
             )
         })?;
         self.lake.compact_and_retain(&self.org_ctx, fence, now_ms)
+    }
+
+    #[cfg(test)]
+    pub(super) fn force_stale_bus_fence_for_test(&self) {
+        let now_ms = Timestamp::now().as_millisecond();
+        let _ = self
+            .jobs
+            .acquire_lease(STORE_LEASE_NAME, STORE_HOLDER_NAME, now_ms, LEASE_TTL_MS);
+        if let Ok(mut fence) = self.bus_fence.lock() {
+            *fence = grdr_ports::FencingToken::new(0);
+        }
     }
 
     #[cfg(test)]

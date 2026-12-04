@@ -59,10 +59,16 @@ pub(crate) enum SignIn {
 #[derive(Clone, Copy)]
 pub(crate) struct OperatorBrowser;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BrowserPlane {
+    Console,
+    Operator,
+}
+
 pub(crate) struct Bff {
     app: AppState,
     kv: DurableKv,
-    plane: AuthPlane,
+    plane: BrowserPlane,
     origin: Url,
     origin_text: String,
     authority: String,
@@ -108,6 +114,23 @@ struct AuthMethods {
     passkey_login: bool,
 }
 
+impl BrowserPlane {
+    fn from_auth_plane(plane: AuthPlane) -> Result<Self, Error> {
+        match plane {
+            AuthPlane::Console => Ok(Self::Console),
+            AuthPlane::Operator => Ok(Self::Operator),
+            AuthPlane::Device => Err(Error::Invalid),
+        }
+    }
+
+    fn as_auth_plane(self) -> AuthPlane {
+        match self {
+            Self::Console => AuthPlane::Console,
+            Self::Operator => AuthPlane::Operator,
+        }
+    }
+}
+
 impl SignIn {
     pub(super) fn label(&self) -> &'static str {
         match self {
@@ -123,9 +146,10 @@ impl SignIn {
 
 impl Bff {
     pub(crate) fn new(app: AppState, plane: AuthPlane, origin: Url) -> Result<Self, Error> {
+        let plane = BrowserPlane::from_auth_plane(plane)?;
         let (realm, cookie_name) = match plane {
-            AuthPlane::Console => (CONSOLE_REALM, CONSOLE_COOKIE),
-            AuthPlane::Operator => (OPERATOR_REALM, OPERATOR_COOKIE),
+            BrowserPlane::Console => (CONSOLE_REALM, CONSOLE_COOKIE),
+            BrowserPlane::Operator => (OPERATOR_REALM, OPERATOR_COOKIE),
         };
         let origin_text = origin.origin().ascii_serialization();
         let (_, authority) = origin_text.split_once("://").ok_or(Error::Invalid)?;
@@ -148,14 +172,14 @@ impl Bff {
     }
 
     pub(crate) fn router(self: Arc<Self>, plane: AuthPlane) -> Router {
-        if self.plane != plane {
+        if self.plane.as_auth_plane() != plane {
             return Router::new();
         }
         let mut routes = Router::new()
             .route("/bff/auth-methods", get(auth_methods))
             .route("/bff/session", get(session_info))
             .route("/auth/logout", post(logout));
-        if self.plane == AuthPlane::Console {
+        if self.plane == BrowserPlane::Console {
             routes = routes.route("/bff/live", get(session::live));
         }
         let mut router = routes.with_state(self.clone());
@@ -191,7 +215,7 @@ impl Bff {
         request: &mut Request,
         plane: AuthPlane,
     ) -> Result<Option<AuthContext>, Error> {
-        if self.plane != plane {
+        if self.plane.as_auth_plane() != plane {
             return Err(Error::Forbidden);
         }
         let Some(token) = cookie(request.headers(), self.cookie_name)? else {
@@ -244,8 +268,8 @@ impl Bff {
 
     fn accepts_account(&self, account: &Account) -> bool {
         match self.plane {
-            AuthPlane::Console => account.tenant == DEFAULT_TENANT,
-            AuthPlane::Operator => account.tenant == OPERATOR_TENANT,
+            BrowserPlane::Console => account.tenant == DEFAULT_TENANT,
+            BrowserPlane::Operator => account.tenant == OPERATOR_TENANT,
         }
     }
 
@@ -253,7 +277,7 @@ impl Bff {
         self.accepts_account(account)
             && match source {
                 SignIn::LocalConsole => {
-                    self.plane == AuthPlane::Console
+                    self.plane == BrowserPlane::Console
                         && self.origin.scheme() == "http"
                         && !self.has_sign_in()
                         && account.id == crate::console_launch::LAUNCH_PRINCIPAL_ID

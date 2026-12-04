@@ -29,7 +29,14 @@ static ESSENTIALS: LazyLock<grdr_model::PolicyPack> =
     LazyLock::new(grdr_model::eval::essentials_pack);
 
 pub(crate) fn fresh_grant_time(granted_at: Timestamp, now: Timestamp) -> bool {
-    granted_at.as_second().abs_diff(now.as_second()) <= GRANT_CLOCK_SKEW_SECONDS.unsigned_abs()
+    grant_time_within_window(granted_at, now, GRANT_CLOCK_SKEW_SECONDS)
+}
+
+fn grant_time_within_window(granted_at: Timestamp, now: Timestamp, max_past_seconds: i64) -> bool {
+    let granted = granted_at.as_second();
+    let current = now.as_second();
+    granted <= current.saturating_add(GRANT_CLOCK_SKEW_SECONDS)
+        && current.saturating_sub(granted) <= max_past_seconds
 }
 
 fn validate_grant_scope(grant: &Grant) -> Result<(), String> {
@@ -108,7 +115,16 @@ pub(crate) fn validate_and_insert_grant(
     if grant.grant_id.starts_with(Grant::LOCAL_APPROVAL_PREFIX) {
         return Err("GRDR-DAEM-0004: queued grants must be issued by the daemon".to_owned());
     }
-    validate_grant_insertion(guard, &grant, now)?;
+    let max_past_seconds = if grant.signature.is_none() && grant.key_id.is_none() {
+        let step_up_timeout_s = grdr_wire::limits::embedded_limits()
+            .map_err(|_| "GRDR-DAEM-0004: limits unavailable".to_owned())?
+            .step_up_timeout_s;
+        GRANT_CLOCK_SKEW_SECONDS
+            .saturating_add(i64::try_from(step_up_timeout_s).unwrap_or(i64::MAX))
+    } else {
+        GRANT_CLOCK_SKEW_SECONDS
+    };
+    validate_grant_insertion(guard, &grant, now, max_past_seconds)?;
 
     if grant.signature.is_none() && grant.key_id.is_none() {
         let caller =
@@ -133,7 +149,7 @@ pub(crate) fn insert_queued_grant(
     mut grant: Grant,
     now: Timestamp,
 ) -> Result<(), String> {
-    validate_grant_insertion(guard, &grant, now)?;
+    validate_grant_insertion(guard, &grant, now, GRANT_CLOCK_SKEW_SECONDS)?;
     if !local_grant_allowed(guard, &grant) {
         return Err("GRDR-DAEM-0004: the current policy does not admit this approval".to_owned());
     }
@@ -146,12 +162,13 @@ fn validate_grant_insertion(
     guard: &mut DaemonData,
     grant: &Grant,
     now: Timestamp,
+    max_past_seconds: i64,
 ) -> Result<(), String> {
     validate_grant_scope(grant)?;
     if grant.expires_at.is_some_and(|exp| exp <= now) {
         return Err("GRDR-DAEM-0004: grant is already expired".to_owned());
     }
-    if !fresh_grant_time(grant.granted_at, now) {
+    if !grant_time_within_window(grant.granted_at, now, max_past_seconds) {
         return Err("GRDR-DAEM-0004: grant issue time outside the allowed window".to_string());
     }
     if grant.device_id != guard.device_id {

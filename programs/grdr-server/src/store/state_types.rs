@@ -7,9 +7,8 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use grdr_model::{
-    ActionAttempt, ApprovalRequest, AuditEntry, BrowserAppPolicy, DecisionReceipt, DeploymentKey,
-    Device, Finding, Grant, IntegrationEntry, KillSwitchState, OrgPrivacyConfig, OtlpFanoutConfig,
-    PolicyPack,
+    ActionAttempt, ApprovalRequest, AuditEntry, BrowserAppPolicy, DecisionReceipt, Device, Finding,
+    Grant, IntegrationEntry, KillSwitchState, OrgPrivacyConfig, OtlpFanoutConfig, PolicyPack,
 };
 
 use super::{surfaces_respond, surfaces_types, users};
@@ -29,8 +28,6 @@ pub struct StoreData {
     pub user_directory: Vec<users::DirectoryUserRecord>,
     #[serde(default)]
     pub privacy: OrgPrivacyConfig,
-    #[serde(default)]
-    pub deployment_keys: Vec<DeploymentKey>,
     #[serde(default)]
     pub integrations: Vec<IntegrationEntry>,
     #[serde(default)]
@@ -82,7 +79,6 @@ impl Default for StoreData {
             packs: Vec::new(),
             user_directory: Vec::new(),
             privacy: OrgPrivacyConfig::default(),
-            deployment_keys: Vec::new(),
             integrations: Vec::new(),
             otlp_config: OtlpFanoutConfig::default(),
             browser_policies: Vec::new(),

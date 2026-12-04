@@ -68,6 +68,10 @@ For a device managed by a team, use fleet controls to release a freeze or widen 
 - The `protected` profile refuses helper, server, and endpoint overrides.
 - Installing it as a system service uses the files in [`deploy/packaging`](../../deploy/packaging/).
 
+## Device credentials
+
+For managed devices, the daemon keeps the device signing key in its data directory. It certifies short-lived transport keys for the uplink and refreshes those keys before they expire. Preserve the device signing key when upgrading or restarting the daemon.
+
 ## Related
 
 - [`grdr-hook`](../grdr-hook/), [`grdr`](../grdr/): its callers.

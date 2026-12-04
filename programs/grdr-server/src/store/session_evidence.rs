@@ -12,34 +12,31 @@ use super::StoreData;
 
 type ReceiptsByAttempt<'a> = HashMap<&'a str, Vec<&'a DecisionReceipt>>;
 
-pub(super) fn resolve_stored_provenance(data: &mut StoreData) {
-    let keys: HashMap<_, _> = data
-        .devices
-        .iter()
-        .filter_map(|device| Some((device.id.as_str(), device.public_key.as_ref()?)))
-        .collect();
+pub(super) fn resolve_stored_provenance(
+    data: &mut StoreData,
+    device_receipts: &HashMap<String, HashSet<String>>,
+) {
     let mut receipts = ReceiptsByAttempt::new();
-    for receipt in &data.receipts {
+    for receipt in data.receipts.iter().filter(|receipt| {
+        device_receipts
+            .get(&receipt.device_id)
+            .is_some_and(|ids| ids.contains(&receipt.receipt_id))
+    }) {
         receipts
             .entry(&receipt.attempt_id)
             .or_default()
             .push(receipt);
     }
     for attempt in &mut data.attempts {
-        attempt.provenance = resolve_source(
-            attempt,
-            &receipts,
-            keys.get(attempt.device_id.as_str()).copied(),
-        );
+        attempt.provenance = resolve_source(attempt, &receipts, |_| true);
     }
 }
 
-pub(super) fn resolve_batch_provenance(data: &mut StoreData, batch: &mut BatchEventsInput) {
-    let key = data
-        .devices
-        .iter()
-        .find(|device| device.id == batch.device_id)
-        .and_then(|device| device.public_key.as_ref());
+pub(super) fn resolve_batch_provenance(
+    data: &mut StoreData,
+    batch: &mut BatchEventsInput,
+    keys: &[TrustedKeyInfo],
+) {
     let mut receipts = ReceiptsByAttempt::new();
     for receipt in &batch.receipts {
         if receipt.device_id == batch.device_id {
@@ -52,9 +49,14 @@ pub(super) fn resolve_batch_provenance(data: &mut StoreData, batch: &mut BatchEv
 
     let mut existing_ids = HashSet::new();
     let mut updated = Vec::new();
-    for attempt in &mut data.attempts {
+    for attempt in data
+        .attempts
+        .iter_mut()
+        .filter(|attempt| attempt.device_id == batch.device_id)
+    {
         existing_ids.insert(attempt.id.clone());
-        if let Some(source) = verified_source(attempt, &receipts, key)
+        if let Some(source) =
+            verified_source(attempt, &receipts, |receipt| is_signed_by(receipt, keys))
             && source != attempt.provenance
         {
             attempt.provenance = source;
@@ -79,7 +81,8 @@ pub(super) fn resolve_batch_provenance(data: &mut StoreData, batch: &mut BatchEv
         }
     }
     for attempt in &mut batch.attempts {
-        attempt.provenance = resolve_source(attempt, &receipts, key);
+        attempt.provenance =
+            resolve_source(attempt, &receipts, |receipt| is_signed_by(receipt, keys));
     }
     data.attempts.extend(batch.attempts.iter().cloned());
     batch.attempts.extend(updated);
@@ -88,9 +91,9 @@ pub(super) fn resolve_batch_provenance(data: &mut StoreData, batch: &mut BatchEv
 fn resolve_source(
     attempt: &ActionAttempt,
     receipts: &ReceiptsByAttempt<'_>,
-    key: Option<&TrustedKeyInfo>,
+    device_signed: impl Fn(&DecisionReceipt) -> bool,
 ) -> ProvenanceSource {
-    verified_source(attempt, receipts, key).unwrap_or(match attempt.provenance {
+    verified_source(attempt, receipts, device_signed).unwrap_or(match attempt.provenance {
         ProvenanceSource::Claimed => ProvenanceSource::Claimed,
         _ => ProvenanceSource::Unverified,
     })
@@ -99,9 +102,8 @@ fn resolve_source(
 fn verified_source(
     attempt: &ActionAttempt,
     receipts: &ReceiptsByAttempt<'_>,
-    key: Option<&TrustedKeyInfo>,
+    device_signed: impl Fn(&DecisionReceipt) -> bool,
 ) -> Option<ProvenanceSource> {
-    let key = key?;
     let source = ProvenanceSource::from_verified_source(attempt.control_point);
     if source == ProvenanceSource::Unverified {
         return None;
@@ -117,7 +119,11 @@ fn verified_source(
                 && receipt.agent_name == attempt.agent_name
                 && (receipt.target == attempt.target
                     || receipt.target == receipt_target_fingerprint(&attempt.target))
-                && verify_receipt(receipt, std::slice::from_ref(key)) == SignatureStatus::Verified
+                && device_signed(receipt)
         })
         .then_some(source)
+}
+
+fn is_signed_by(receipt: &DecisionReceipt, keys: &[TrustedKeyInfo]) -> bool {
+    verify_receipt(receipt, keys) == SignatureStatus::Verified
 }

@@ -1087,6 +1087,97 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn local_challenge_backed_grant_respects_step_up_window_and_rejects_expired_or_future() {
+        let root = crate::dir_guard::private_ephemeral_base_dir()
+            .join(format!(".grdr-stepup-{}", uuid::Uuid::now_v7().simple()));
+        let state = DaemonState::initialize_unprivileged_for_test(
+            root.join("data"),
+            root.join("state"),
+            InstallProfile::Protected,
+        )
+        .expect("daemon");
+        let caller = CallerPrincipal {
+            uid: Some(42),
+            windows_sid: None,
+        };
+        let t0 = Timestamp::now();
+        let limits = grdr_wire::limits::embedded_limits().expect("limits");
+        let mut guard = state.inner.lock().expect("lock");
+        let pair = install_approver(&mut guard, ApprovalGrade::G1);
+        let mut grant = test_grant(&guard.device_id, t0);
+        grant.expires_at = t0.checked_add(jiff::SignedDuration::from_secs(600)).ok();
+        let note = StepUpNote {
+            summary: "Read credential store".to_owned(),
+            action_digest: "digest-stepup-window".to_owned(),
+            receipt_id: "rcpt-stepup-window".to_owned(),
+            daemon_challenge: String::new(),
+            statement: None,
+            proof: None,
+        };
+        let statement = ApprovalStatement::for_grant(&grant, &note);
+        let prepared_note = signed_note(&mut guard, &statement, &pair, &caller, t0);
+        grant.note = serde_json::to_string(&prepared_note).expect("note");
+
+        let timeout_s = i64::try_from(limits.step_up_timeout_s).unwrap_or(120);
+        let at_expiry = t0
+            .checked_add(jiff::SignedDuration::from_secs(timeout_s))
+            .expect("at exact step_up_timeout_s");
+        assert_eq!(
+            validate_and_insert_grant(&mut guard, grant.clone(), at_expiry, Some(&caller)),
+            Err(INVALID_APPROVAL.to_owned())
+        );
+
+        let past_max_window = t0
+            .checked_add(jiff::SignedDuration::from_secs(
+                60_i64.saturating_add(timeout_s).saturating_add(1),
+            ))
+            .expect("past max step-up window");
+        let max_window_err =
+            validate_and_insert_grant(&mut guard, grant.clone(), past_max_window, Some(&caller))
+                .expect_err("unsigned grant past step-up + skew window must fail");
+        assert!(max_window_err.contains("grant issue time outside the allowed window"));
+
+        let mut future_grant = grant.clone();
+        future_grant.granted_at = t0
+            .checked_add(jiff::SignedDuration::from_secs(61))
+            .expect("future granted_at");
+        let future_err = validate_and_insert_grant(&mut guard, future_grant, t0, Some(&caller))
+            .expect_err("future granted_at must fail window check");
+        assert!(future_err.contains("grant issue time outside the allowed window"));
+
+        let past_90 = t0
+            .checked_add(jiff::SignedDuration::from_secs(90))
+            .expect("90s after t0");
+        let mut signed_server_grant = grant.clone();
+        signed_server_grant.key_id = Some("server-key-1".to_owned());
+        signed_server_grant.signature = Some("server-sig-placeholder".to_owned());
+        let signed_err =
+            validate_and_insert_grant(&mut guard, signed_server_grant, past_90, Some(&caller))
+                .expect_err("signed server grant must keep 60s skew limit");
+        assert!(signed_err.contains("grant issue time outside the allowed window"));
+
+        let mut queued_grant = grant.clone();
+        queued_grant.grant_id = format!("{}boundary-1", Grant::LOCAL_APPROVAL_PREFIX);
+        let queued_err = crate::grant_ops::insert_queued_grant(&mut guard, queued_grant, past_90)
+            .expect_err("queued grant must keep 60s skew limit");
+        assert!(queued_err.contains("grant issue time outside the allowed window"));
+
+        let just_before_expiry = t0
+            .checked_add(jiff::SignedDuration::from_secs(timeout_s.saturating_sub(1)))
+            .expect("just before step_up_timeout_s");
+        validate_and_insert_grant(&mut guard, grant.clone(), just_before_expiry, Some(&caller))
+            .expect("challenge-backed grant at step_up_timeout_s - 1 must succeed");
+
+        assert!(
+            validate_and_insert_grant(&mut guard, grant, just_before_expiry, Some(&caller))
+                .is_err()
+        );
+        drop(guard);
+        drop(state);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     fn kill_switch_rule() -> &'static str {
         grdr_wire::approval::rule_id_for_class(SpecialActionClass::KillSwitch)
             .expect("kill switch rule")
