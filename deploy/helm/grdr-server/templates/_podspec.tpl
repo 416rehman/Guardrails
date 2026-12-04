@@ -17,8 +17,8 @@ securityContext:
   fsGroup: {{ .Values.security.fsGroup }}
   seccompProfile:
     type: RuntimeDefault
-{{- if .Values.preflight.enabled }}
 initContainers:
+{{- if .Values.preflight.enabled }}
   - name: preflight
     image: {{ include "grdr-server.image" . }}
     imagePullPolicy: {{ .Values.image.pullPolicy }}
@@ -148,6 +148,57 @@ initContainers:
         readOnly: true
       {{- end }}
 {{- end }}
+  - name: schema
+    image: {{ include "grdr-server.image" . }}
+    imagePullPolicy: {{ .Values.image.pullPolicy }}
+    command:
+      - "/usr/local/bin/grdr"
+      - "server"
+      - "migrate"
+      - "--schema"
+      {{- if eq .Values.profile "embedded" }}
+      - "--data-dir"
+      - "/var/lib/grdr"
+      {{- end }}
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      runAsNonRoot: true
+      runAsUser: {{ .Values.security.runAsUser }}
+      capabilities:
+        drop: ["ALL"]
+    {{- with .Values.preflight.resources }}
+    resources:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    env:
+      {{- if ne .Values.profile "embedded" }}
+      - name: GRDR_POSTGRES_DSN
+        valueFrom:
+          secretKeyRef:
+            name: {{ trim .Values.storage.database.existingSecret }}
+            key: {{ .Values.storage.database.urlKey }}
+      - name: GRDR_SCHEMA_POSTGRES_DSN
+        valueFrom:
+          secretKeyRef:
+            name: {{ trim .Values.storage.database.existingSecret }}
+            key: {{ trim .Values.storage.database.migrationUrlKey }}
+      {{- end }}
+      {{- if (trim .Values.secrets.privateCAConfigMap) }}
+      - name: SSL_CERT_FILE
+        value: "/etc/grdr/certs/ca.crt"
+      {{- end }}
+    volumeMounts:
+      - name: data
+        mountPath: /var/lib/grdr
+      - name: tmp
+        mountPath: /tmp
+      {{- if (trim .Values.secrets.privateCAConfigMap) }}
+      - name: private-ca
+        mountPath: /etc/grdr/certs/ca.crt
+        subPath: ca.crt
+        readOnly: true
+      {{- end }}
 containers:
   - name: grdr-server
     image: {{ include "grdr-server.image" . }}
@@ -157,11 +208,13 @@ containers:
       - {{ required "Set publicUrl to the HTTPS Console origin when Console ingress is disabled" $publicUrl | quote }}
       - "--bind"
       - "0.0.0.0:{{ .Values.service.targetPort }}"
-      {{- if .Values.operator.enabled }}
       - "--operator-bind"
+      {{- if .Values.operator.enabled }}
       - "0.0.0.0:{{ .Values.operator.listenPort }}"
       - "--operator-web-dir"
       - "/usr/share/grdr/operator-web"
+      {{- else }}
+      - "127.0.0.1:{{ .Values.operator.listenPort }}"
       {{- end }}
       - "--data-dir"
       - "/var/lib/grdr"

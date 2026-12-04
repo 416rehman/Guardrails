@@ -103,6 +103,19 @@ impl PostgresSslMode {
 }
 
 impl PostgresConfig {
+    /// Parses a DSN for a connection that verifies the database hostname and CA.
+    pub fn parse_verified_dsn(dsn: &str) -> Result<Self, CodedError> {
+        let config = Self::parse_dsn(dsn)?;
+        if config.ssl_mode != PostgresSslMode::VerifyFull {
+            return Err(CodedError::new(
+                CODE_PG_CONFIG,
+                "Guardrails requires sslmode=verify-full for PostgreSQL startup and migrations.",
+                "Use a PostgreSQL certificate valid for the DSN host and configure its CA.",
+            ));
+        }
+        Ok(config)
+    }
+
     pub fn offline() -> Self {
         Self {
             transport: PostgresTransport::OfflineEmbedded,

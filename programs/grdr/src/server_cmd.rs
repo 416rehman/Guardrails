@@ -4,15 +4,110 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 
 use crate::airgap::airgap_site_cmd::{SiteServerCommand, handle_site_server_command};
 use crate::egress::{EgressComponent, EgressEvalOptions, NetworkMode, run_egress_command};
-use crate::server_migrate::{MigrateHaOptions, run_migrate_command};
+use crate::server_migrate::schema::{SchemaMigrateOptions, SchemaMode, run_schema_command};
+use crate::server_migrate::{CODE_MIGRATE_SOURCE_INVALID, MigrateHaOptions, run_migrate_command};
 use crate::server_preflight::{
     DiskHeadroomProbe, PgClockProbe, PreflightOptions, S3AddressingStyle, env_ssl_cert_file,
     run_preflight,
 };
+
+#[derive(Debug, Args)]
+pub struct ServerPreflightArgs {
+    #[arg(long, default_value = "embedded")]
+    profile: String,
+
+    #[arg(long)]
+    data_dir: Option<PathBuf>,
+
+    #[arg(long)]
+    backup_dir: Option<PathBuf>,
+
+    #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
+    postgres_dsn: Option<String>,
+
+    #[arg(long, env = "GRDR_NATS_URL")]
+    nats_url: Option<String>,
+
+    #[arg(long)]
+    object_store_dir: Option<PathBuf>,
+
+    #[arg(long, env = "GRDR_OBJECT_STORE_ENDPOINT")]
+    object_store_endpoint: Option<String>,
+
+    #[arg(long, env = "GRDR_OBJECT_STORE_BUCKET")]
+    object_store_bucket: Option<String>,
+
+    #[arg(long, env = "GRDR_BACKUP_BUCKET")]
+    backup_bucket: Option<String>,
+
+    #[arg(long, env = "GRDR_OBJECT_STORE_PATH_STYLE", default_value_t = false)]
+    object_store_path_style: bool,
+
+    #[arg(long = "cert-file", alias = "cert")]
+    cert_files: Vec<PathBuf>,
+
+    #[arg(long, default_value_t = false)]
+    check_pg_clock: bool,
+
+    #[arg(long, default_value_t = false)]
+    check_disk: bool,
+
+    #[arg(long)]
+    restore_drill_marker: Option<PathBuf>,
+
+    #[arg(long, default_value_t = false)]
+    json: bool,
+
+    #[arg(long, default_value_t = false)]
+    strict: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ServerMigrateArgs {
+    /// Apply schema migrations to the database named by --postgres-dsn or --data-dir.
+    #[arg(long, default_value_t = false)]
+    schema: bool,
+
+    /// With --schema: also apply contract steps that drop forms older releases read.
+    #[arg(long, default_value_t = false, requires = "schema")]
+    contract: bool,
+
+    /// With --schema: the embedded data directory holding relational.sqlite3.
+    #[arg(long, requires = "schema", conflicts_with = "postgres_dsn")]
+    data_dir: Option<PathBuf>,
+
+    #[arg(long, default_value = "ha")]
+    to: String,
+
+    #[arg(long, required_unless_present = "schema", conflicts_with = "schema")]
+    from_data_dir: Option<PathBuf>,
+
+    #[arg(long, required_unless_present = "schema", conflicts_with = "schema")]
+    target_bucket_dir: Option<PathBuf>,
+
+    #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
+    postgres_dsn: Option<String>,
+
+    /// Migration owner DSN when --postgres-dsn identifies the runtime role.
+    #[arg(
+        long,
+        env = "GRDR_SCHEMA_POSTGRES_DSN",
+        hide_env_values = true,
+        requires_all = ["schema", "postgres_dsn"],
+        conflicts_with = "data_dir"
+    )]
+    migration_dsn: Option<String>,
+
+    #[arg(long, default_value_t = false)]
+    dry_run: bool,
+
+    #[arg(long, default_value_t = false)]
+    json: bool,
+}
 
 #[derive(Debug, Subcommand)]
 pub enum ServerCommand {
@@ -32,77 +127,12 @@ pub enum ServerCommand {
         json: bool,
     },
     /// Run storage, database, bus, and object-store preflight checks.
-    Preflight {
-        #[arg(long, default_value = "embedded")]
-        profile: String,
-
-        #[arg(long)]
-        data_dir: Option<PathBuf>,
-
-        #[arg(long)]
-        backup_dir: Option<PathBuf>,
-
-        #[arg(long, env = "GRDR_POSTGRES_DSN")]
-        postgres_dsn: Option<String>,
-
-        #[arg(long, env = "GRDR_NATS_URL")]
-        nats_url: Option<String>,
-
-        #[arg(long)]
-        object_store_dir: Option<PathBuf>,
-
-        #[arg(long, env = "GRDR_OBJECT_STORE_ENDPOINT")]
-        object_store_endpoint: Option<String>,
-
-        #[arg(long, env = "GRDR_OBJECT_STORE_BUCKET")]
-        object_store_bucket: Option<String>,
-
-        #[arg(long, env = "GRDR_BACKUP_BUCKET")]
-        backup_bucket: Option<String>,
-
-        #[arg(long, env = "GRDR_OBJECT_STORE_PATH_STYLE", default_value_t = false)]
-        object_store_path_style: bool,
-
-        #[arg(long = "cert-file", alias = "cert")]
-        cert_files: Vec<PathBuf>,
-
-        #[arg(long, default_value_t = false)]
-        check_pg_clock: bool,
-
-        #[arg(long, default_value_t = false)]
-        check_disk: bool,
-
-        #[arg(long)]
-        restore_drill_marker: Option<PathBuf>,
-
-        #[arg(long, default_value_t = false)]
-        json: bool,
-
-        #[arg(long, default_value_t = false)]
-        strict: bool,
-    },
-    /// Migrate an embedded installation to HA (PostgreSQL + object storage).
-    Migrate {
-        #[arg(long, default_value = "ha")]
-        to: String,
-
-        #[arg(long)]
-        from_data_dir: PathBuf,
-
-        #[arg(long)]
-        target_bucket_dir: PathBuf,
-
-        #[arg(long, env = "GRDR_POSTGRES_DSN")]
-        postgres_dsn: Option<String>,
-
-        #[arg(long, default_value_t = false)]
-        dry_run: bool,
-
-        #[arg(long, default_value_t = false)]
-        json: bool,
-    },
+    Preflight(Box<ServerPreflightArgs>),
+    /// Migrate an embedded installation to HA (PostgreSQL + object storage), or with --schema
+    /// apply this release's relational schema migrations in place.
+    Migrate(Box<ServerMigrateArgs>),
     #[command(flatten)]
-    Site(SiteServerCommand),
+    Site(Box<SiteServerCommand>),
 }
 
 pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
@@ -135,24 +165,25 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                 json,
             )
         }
-        ServerCommand::Preflight {
-            profile,
-            data_dir,
-            backup_dir,
-            postgres_dsn,
-            nats_url,
-            object_store_dir,
-            object_store_endpoint,
-            object_store_bucket,
-            backup_bucket,
-            object_store_path_style,
-            cert_files,
-            check_pg_clock,
-            check_disk,
-            restore_drill_marker,
-            json,
-            strict,
-        } => {
+        ServerCommand::Preflight(args) => {
+            let ServerPreflightArgs {
+                profile,
+                data_dir,
+                backup_dir,
+                postgres_dsn,
+                nats_url,
+                object_store_dir,
+                object_store_endpoint,
+                object_store_bucket,
+                backup_bucket,
+                object_store_path_style,
+                cert_files,
+                check_pg_clock,
+                check_disk,
+                restore_drill_marker,
+                json,
+                strict,
+            } = *args;
             let mut opts = PreflightOptions::for_profile(&profile);
             opts.data_dir = data_dir.as_deref();
             opts.backup_dir = backup_dir.as_deref();
@@ -183,24 +214,48 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
             opts.restore_drill_marker = restore_drill_marker.as_deref();
             run_preflight(&opts, json, strict)
         }
-        ServerCommand::Migrate {
-            to,
-            from_data_dir,
-            target_bucket_dir,
-            postgres_dsn,
-            dry_run,
-            json,
-        } => {
-            let opts = MigrateHaOptions {
-                to_profile: &to,
-                from_data_dir: &from_data_dir,
-                target_bucket_dir: &target_bucket_dir,
-                postgres_dsn: postgres_dsn.as_deref(),
+        ServerCommand::Migrate(args) => {
+            let ServerMigrateArgs {
+                schema,
+                contract,
+                data_dir,
+                to,
+                from_data_dir,
+                target_bucket_dir,
+                postgres_dsn,
+                migration_dsn,
                 dry_run,
-            };
-            run_migrate_command(&opts, json)
+                json,
+            } = *args;
+            match (schema, from_data_dir, target_bucket_dir) {
+                (true, _, _) => run_schema_command(
+                    &SchemaMigrateOptions {
+                        postgres_dsn: postgres_dsn.as_deref(),
+                        migration_dsn: migration_dsn.as_deref(),
+                        data_dir: data_dir.as_deref(),
+                        mode: SchemaMode::from_flags(dry_run, contract),
+                    },
+                    json,
+                ),
+                (false, Some(from_data_dir), Some(target_bucket_dir)) => run_migrate_command(
+                    &MigrateHaOptions {
+                        to_profile: &to,
+                        from_data_dir: &from_data_dir,
+                        target_bucket_dir: &target_bucket_dir,
+                        postgres_dsn: postgres_dsn.as_deref(),
+                        dry_run,
+                    },
+                    json,
+                ),
+                (false, _, _) => {
+                    eprintln!(
+                        "{CODE_MIGRATE_SOURCE_INVALID}: `grdr server migrate` needs --schema, or --from-data-dir with --target-bucket-dir."
+                    );
+                    ExitCode::FAILURE
+                }
+            }
         }
-        ServerCommand::Site(site) => handle_site_server_command(site),
+        ServerCommand::Site(site) => handle_site_server_command(*site),
     }
 }
 
@@ -772,6 +827,46 @@ mod tests {
         None
     }
 
+    fn serve_fresh_pg(
+        listener: &std::net::TcpListener,
+        server: std::sync::Arc<rustls::ServerConfig>,
+    ) {
+        use std::io::{Read, Write};
+
+        let (mut tcp, mut tls) = accept_pg_ssl_connection(listener, server).unwrap();
+        let mut io = rustls::Stream::new(&mut tls, &mut tcp);
+        let mut header = [0; 4];
+        io.read_exact(&mut header).unwrap();
+        let len = u32::from_be_bytes(header) as usize;
+        io.read_exact(&mut vec![0; len.saturating_sub(4)]).unwrap();
+        io.write_all(&[b'R', 0, 0, 0, 8, 0, 0, 0, 0, b'Z', 0, 0, 0, 5, b'I'])
+            .unwrap();
+        io.flush().unwrap();
+        serve_empty_pg_ledger(&mut io);
+    }
+
+    fn serve_empty_pg_ledger(io: &mut (impl std::io::Read + std::io::Write)) {
+        let mut header = [0; 5];
+        io.read_exact(&mut header).unwrap();
+        assert_eq!(header[0], b'Q');
+        let len = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+        let mut query = vec![0; len.saturating_sub(4)];
+        io.read_exact(&mut query).unwrap();
+        assert!(
+            std::str::from_utf8(&query)
+                .unwrap()
+                .contains("to_regclass('schema_migrations')")
+        );
+        io.write_all(&[
+            b'D', 0, 0, 0, 15, 0, 1, 0, 0, 0, 5, b'f', b'a', b'l', b's', b'e', b'Z', 0, 0, 0, 5,
+            b'I',
+        ])
+        .unwrap();
+        io.flush().unwrap();
+        io.read_exact(&mut header).unwrap();
+        assert_eq!(header[0], b'X');
+    }
+
     #[test]
     fn server_preflight_validates_all_profiles() {
         let now_s = std::time::SystemTime::now()
@@ -834,7 +929,7 @@ mod tests {
         let pg_addr = pg_listener.local_addr().unwrap();
         let srv_cfg_pg = srv_cfg.clone();
         let pg_thread = std::thread::spawn(move || {
-            let _ = accept_pg_ssl_connection(&pg_listener, srv_cfg_pg);
+            serve_fresh_pg(&pg_listener, srv_cfg_pg);
         });
 
         let nats_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -862,6 +957,11 @@ mod tests {
         let _ = pg_thread.join();
         let _ = nats_thread.join();
         assert_eq!(live_ok.overall, CheckOutcome::Pass, "{:?}", live_ok.checks);
+        assert!(live_ok.checks.iter().any(|c| {
+            c.name == "relational_schema"
+                && c.outcome == CheckOutcome::Pass
+                && c.detail.contains("Pending: 0001_expand_core_tables")
+        }));
 
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -1012,7 +1112,7 @@ mod tests {
         let pg_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let pg_addr = pg_listener.local_addr().unwrap();
         let pg_thread = std::thread::spawn(move || {
-            let _ = accept_pg_ssl_connection(&pg_listener, srv_cfg);
+            serve_fresh_pg(&pg_listener, srv_cfg);
         });
         let pg_dsn = format!("postgres://grdr@{pg_addr}/guardrails?sslmode=verify-full");
 
@@ -1707,13 +1807,21 @@ mod tests {
             assert_eq!(p_err.code, CODE_MIGRATE_BUCKET_NOT_EMPTY);
         }
 
-        let report = migrate_embedded_to_ha(&MigrateHaOptions {
+        let opts = MigrateHaOptions {
             to_profile: "ha",
             from_data_dir: &src_dir,
             target_bucket_dir: &dst_bucket,
             postgres_dsn: None,
             dry_run: false,
-        })
+        };
+        assert_eq!(
+            migrate_embedded_to_ha(&opts).unwrap_err().code,
+            super::CODE_MIGRATE_SOURCE_INVALID,
+        );
+        let report = crate::server_migrate::migrate_with_postgres(
+            &opts,
+            grdr_rel_postgres::PostgresRelationalStore::open_offline,
+        )
         .unwrap();
         assert_eq!(report.devices_copied, 1);
         assert_eq!(report.blobs_copied, 1);
@@ -2326,7 +2434,7 @@ mod tests {
                     u32::from_be_bytes([tag_len[1], tag_len[2], tag_len[3], tag_len[4]]) as usize;
                 let mut q_body = vec![0u8; q_len.saturating_sub(4)];
                 io.read_exact(&mut q_body).unwrap();
-                let val_str = now_s.to_string();
+                let val_str = Timestamp::now().as_second().to_string();
                 let val_bytes = val_str.as_bytes();
                 let row_len = (4 + 2 + 4 + val_bytes.len()) as u32;
                 let mut row = vec![b'D'];
@@ -2337,8 +2445,7 @@ mod tests {
                 row.extend_from_slice(&[b'Z', 0, 0, 0, 5, b'I']);
                 io.write_all(&row).unwrap();
                 io.flush().unwrap();
-                let mut drain = [0u8; 16];
-                let _ = io.read(&mut drain);
+                serve_empty_pg_ledger(&mut io);
             });
 
             let certs = vec![ca_path.clone()];
@@ -2369,6 +2476,11 @@ mod tests {
                         .any(|c| c.name == "postgres_clock_skew" && c.outcome == CheckOutcome::Pass),
                     "expected SCRAM+TLS clock skew pass: {:?}",
                     rep.checks
+                );
+                assert!(
+                    rep.checks.iter().any(|c| {
+                        c.name == "relational_schema" && c.outcome == CheckOutcome::Pass
+                    })
                 );
             }
         }

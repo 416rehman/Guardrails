@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+//! Run with `--ignored` against a disposable empty database. Set `GRDR_TEST_PG_DSN`
+//! for a superuser and `GRDR_TEST_PG_RUNTIME_DSN` for the unprivileged `grdr_runtime` role.
+
+use std::thread;
+
+use grdr_model::CodedError;
+use grdr_ports::{
+    CODE_MIGRATION_PENDING, CODE_MIGRATION_SCHEMA_TOO_NEW, DeviceRepo, DialectMigration,
+    KvSnapshotRepo, MigrationPhase, MigrationStep, OrgId, RelationalStorePort, SchemaApply,
+    SingleCtx, TenantCtx,
+};
+use grdr_rel_postgres::{
+    CODE_PG_RLS, POSTGRES_MIGRATIONS, PgConnectionPool, PostgresConfig, PostgresRelationalStore,
+};
+
+const DSN_VAR: &str = "GRDR_TEST_PG_DSN";
+
+const NEXT_EXPAND: MigrationStep = MigrationStep {
+    version: 5,
+    name: "0005_expand_device_tag",
+    phase: MigrationPhase::Expand,
+    release: "0.2.0",
+    requires: 0,
+};
+const NEXT_CONTRACT: MigrationStep = MigrationStep {
+    version: 6,
+    name: "0006_contract_device_tag",
+    phase: MigrationPhase::Contract,
+    release: "0.3.0",
+    requires: 5,
+};
+
+fn next_release() -> Vec<DialectMigration> {
+    let mut list = POSTGRES_MIGRATIONS.to_vec();
+    list.push(DialectMigration {
+        step: &NEXT_EXPAND,
+        sql: "ALTER TABLE device ADD COLUMN tag TEXT;",
+    });
+    list.push(DialectMigration {
+        step: &NEXT_CONTRACT,
+        sql: "ALTER TABLE device DROP COLUMN hostname;",
+    });
+    list
+}
+
+fn dsn() -> Option<String> {
+    std::env::var(DSN_VAR).ok().filter(|v| !v.is_empty())
+}
+
+fn connect(dsn: &str) -> Result<PostgresRelationalStore, CodedError> {
+    PostgresRelationalStore::connect(PostgresConfig::parse_dsn(dsn)?)
+}
+
+fn versions(store: &PostgresRelationalStore) -> Result<Vec<u32>, CodedError> {
+    Ok(store
+        .applied_migrations()?
+        .iter()
+        .map(|r| r.version)
+        .collect())
+}
+
+#[test]
+#[ignore = "needs GRDR_TEST_PG_DSN; run with --ignored"]
+fn live_postgres_start_upgrade_and_rollback() {
+    let dsn = dsn().unwrap_or_else(|| panic!("{DSN_VAR} must name an empty PostgreSQL database"));
+    let runtime_dsn = std::env::var("GRDR_TEST_PG_RUNTIME_DSN").unwrap();
+    let runtime = connect(&runtime_dsn).unwrap();
+    assert_eq!(
+        runtime.check_runtime_schema().unwrap_err().code,
+        CODE_MIGRATION_PENDING
+    );
+
+    let old = connect(&dsn).unwrap();
+    let owner = PgConnectionPool::new(old.config()).unwrap();
+    let timeout = old.config().statement_timeout_ms;
+    owner
+        .execute_simple(
+            "ALTER DEFAULT PRIVILEGES GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO grdr_runtime;
+             ALTER DEFAULT PRIVILEGES GRANT USAGE, SELECT ON SEQUENCES TO grdr_runtime;",
+            timeout,
+        )
+        .unwrap();
+
+    let handles: Vec<_> = (0..2)
+        .map(|_| {
+            let dsn = dsn.clone();
+            thread::spawn(move || {
+                connect(&dsn)?
+                    .apply_schema(SchemaApply::Additive)
+                    .map(|report| report.applied_now.len())
+            })
+        })
+        .collect();
+    let applied: Vec<usize> = handles
+        .into_iter()
+        .map(|h| h.join().unwrap().unwrap())
+        .collect();
+    assert_eq!(applied.iter().sum::<usize>(), POSTGRES_MIGRATIONS.len());
+
+    assert_eq!(old.check_runtime_schema().unwrap_err().code, CODE_PG_RLS);
+    runtime.check_runtime_schema().unwrap();
+    owner
+        .execute_simple("ALTER ROLE grdr_runtime REPLICATION;", timeout)
+        .unwrap();
+    assert_eq!(
+        runtime.check_runtime_schema().unwrap_err().code,
+        CODE_PG_RLS
+    );
+    owner
+        .execute_simple("ALTER ROLE grdr_runtime NOREPLICATION;", timeout)
+        .unwrap();
+    owner
+        .execute_simple(
+            "GRANT UPDATE (requires) ON schema_migrations TO grdr_runtime;",
+            timeout,
+        )
+        .unwrap();
+    assert_eq!(
+        runtime.check_runtime_schema().unwrap_err().code,
+        CODE_PG_RLS
+    );
+    owner
+        .execute_simple(
+            "REVOKE UPDATE (requires) ON schema_migrations FROM grdr_runtime;",
+            timeout,
+        )
+        .unwrap();
+    owner
+        .execute_simple("GRANT TRUNCATE ON device TO grdr_runtime;", timeout)
+        .unwrap();
+    assert_eq!(
+        runtime.check_runtime_schema().unwrap_err().code,
+        CODE_PG_RLS
+    );
+    owner
+        .execute_simple("REVOKE TRUNCATE ON device FROM grdr_runtime;", timeout)
+        .unwrap();
+    owner
+        .execute_simple("ALTER TABLE device NO FORCE ROW LEVEL SECURITY;", timeout)
+        .unwrap();
+    assert_eq!(
+        runtime.check_runtime_schema().unwrap_err().code,
+        CODE_PG_RLS
+    );
+    owner
+        .execute_simple("ALTER TABLE device FORCE ROW LEVEL SECURITY;", timeout)
+        .unwrap();
+    owner
+        .execute_simple(
+            "GRANT UPDATE ON grdr_delivery_key TO grdr_runtime;",
+            timeout,
+        )
+        .unwrap();
+    assert_eq!(
+        runtime.check_runtime_schema().unwrap_err().code,
+        CODE_PG_RLS
+    );
+    owner
+        .execute_simple(
+            "REVOKE UPDATE ON grdr_delivery_key FROM grdr_runtime;",
+            timeout,
+        )
+        .unwrap();
+    owner
+        .execute_simple(
+            "GRANT UPDATE ON SEQUENCE grdr_job_fence TO grdr_runtime;",
+            timeout,
+        )
+        .unwrap();
+    assert_eq!(
+        runtime.check_runtime_schema().unwrap_err().code,
+        CODE_PG_RLS
+    );
+    owner
+        .execute_simple(
+            "REVOKE UPDATE ON SEQUENCE grdr_job_fence FROM grdr_runtime;",
+            timeout,
+        )
+        .unwrap();
+    owner
+        .execute_simple(
+            "CREATE SCHEMA grdr_fallback;
+             CREATE TABLE grdr_fallback.unprotected (organisation_id TEXT);
+             GRANT USAGE ON SCHEMA grdr_fallback TO grdr_runtime;
+             ALTER ROLE grdr_runtime SET search_path TO public, grdr_fallback;",
+            timeout,
+        )
+        .unwrap();
+    let fallback_runtime = connect(&runtime_dsn).unwrap();
+    assert_eq!(
+        fallback_runtime.check_runtime_schema().unwrap_err().code,
+        CODE_PG_RLS
+    );
+    owner
+        .execute_simple("ALTER ROLE grdr_runtime RESET search_path;", timeout)
+        .unwrap();
+    runtime.check_runtime_schema().unwrap();
+    assert_eq!(versions(&old).unwrap(), [1, 2, 3, 4]);
+    let org = SingleCtx::new(OrgId::new("org-live").unwrap());
+    let ctx = TenantCtx::Single(org.clone());
+    let other = TenantCtx::Single(SingleCtx::new(OrgId::new("org-other").unwrap()));
+    assert!(runtime.list_devices(&ctx).unwrap().is_empty());
+    runtime
+        .put_kv_if_unchanged(&org, "schema-test", "key", None, "42")
+        .unwrap();
+    assert_eq!(
+        runtime
+            .get_kv(&ctx, "schema-test", "key")
+            .unwrap()
+            .as_deref(),
+        Some("42")
+    );
+    assert_eq!(runtime.get_kv(&other, "schema-test", "key").unwrap(), None);
+    let unbound = PgConnectionPool::new(runtime.config()).unwrap();
+    let rows = unbound
+        .execute_simple(
+            "SELECT entry_key FROM tenant_kv",
+            runtime.config().statement_timeout_ms,
+        )
+        .unwrap();
+    assert!(rows.is_empty());
+    let cross_org = unbound
+        .execute_simple(
+            "BEGIN;
+             SET LOCAL app.org_id = 'org-live';
+             INSERT INTO tenant_kv (organisation_id, namespace, entry_key, value_json, updated_at)
+             VALUES ('org-other', 'schema-test', 'key', '42', NOW());
+             COMMIT;",
+            runtime.config().statement_timeout_ms,
+        )
+        .unwrap_err();
+    assert!(cross_org.message.contains("row-level security"));
+    assert_eq!(runtime.get_kv(&other, "schema-test", "key").unwrap(), None);
+
+    let mut failing = POSTGRES_MIGRATIONS.to_vec();
+    failing.push(DialectMigration {
+        step: &NEXT_EXPAND,
+        sql: "ALTER TABLE device ADD COLUMN tag TEXT;
+              ALTER TABLE device ADD COLUMN tag TEXT;",
+    });
+    let failed = connect(&dsn)
+        .unwrap()
+        .apply_schema_catalogue(&failing, SchemaApply::Additive)
+        .unwrap_err();
+    assert_eq!(failed.code, grdr_rel_postgres::CODE_PG_MIGRATION);
+    assert_eq!(versions(&old).unwrap(), [1, 2, 3, 4]);
+
+    let next = next_release();
+    let report = connect(&dsn)
+        .unwrap()
+        .apply_schema_catalogue(&next, SchemaApply::Additive)
+        .unwrap();
+    assert_eq!(report.status.database_version, 5);
+    assert_eq!(report.status.pending[0].phase, MigrationPhase::Contract);
+    let status = old.schema_status().unwrap();
+    assert!(status.is_runnable());
+    assert_eq!(status.unknown.len(), 1);
+    runtime.check_runtime_schema().unwrap();
+    assert!(runtime.list_devices(&ctx).unwrap().is_empty());
+
+    connect(&dsn)
+        .unwrap()
+        .apply_schema_catalogue(&next, SchemaApply::Contract)
+        .unwrap();
+    let err = runtime.check_runtime_schema().unwrap_err();
+    assert_eq!(err.code, CODE_MIGRATION_SCHEMA_TOO_NEW);
+    assert_eq!(versions(&old).unwrap(), [1, 2, 3, 4, 5, 6]);
+}

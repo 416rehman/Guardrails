@@ -166,18 +166,7 @@ pub(crate) fn wire_applied_migrations(
     let mut out = Vec::new();
     if let Some(rows) = res.first() {
         for cols in rows {
-            let ver = cols
-                .first()
-                .and_then(|v| v.as_deref())
-                .and_then(|s| s.parse::<u32>().ok())
-                .unwrap_or(0);
-            let name = cols.get(1).and_then(|v| v.clone()).unwrap_or_default();
-            let applied_at = cols.get(2).and_then(|v| v.clone()).unwrap_or_default();
-            out.push(MigrationRecord {
-                version: ver,
-                name,
-                applied_at,
-            });
+            out.push(crate::schema_pg::record_from_text(cols)?);
         }
     }
     Ok(out)

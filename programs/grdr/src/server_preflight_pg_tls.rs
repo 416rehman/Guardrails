@@ -5,27 +5,29 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
+use grdr_model::CodedError;
 use grdr_rel_postgres::{
-    PostgresConfig, PostgresSslMode, PostgresTransport, tls_server_end_point_binding,
+    CODE_PG_IO, PostgresConfig, PostgresSslMode, PostgresTransport, inspect_postgres_schema,
+    tls_server_end_point_binding,
 };
 
-use crate::server_preflight::pg_scram::query_pg_epoch_over_io_with_binding;
+use crate::server_preflight::pg_scram::{authenticate_pg, query_pg_epoch, query_pg_rows};
 use crate::server_preflight::probe_types::{
-    ErrCodeSlot, PgClockProbe, PreflightThresholds, ProbeOutcomeKind, RawProbeResult, TlsTrust,
-    parse_host_and_optional_port,
+    ErrCodeSlot, PgClockProbe, PreflightCheck, PreflightThresholds, ProbeOutcomeKind,
+    RawProbeResult, TlsTrust, current_unix_s, parse_host_and_optional_port, raw_to_check,
 };
+use crate::server_preflight::schema_probes::schema_check;
 use crate::server_preflight::tls_probes::connect_tls_on_tcp;
 
 const PG_SSL_REQUEST: [u8; 8] = [0x00, 0x00, 0x00, 0x08, 0x04, 0xD2, 0x16, 0x2F];
 
-pub fn probe_postgres_wire_and_clock(
+pub(super) fn probe_postgres(
     cfg: &PostgresConfig,
     trust: TlsTrust<'_>,
     clock_probe: PgClockProbe,
     thresholds: &PreflightThresholds,
-    now_unix_s: i64,
-) -> Vec<RawProbeResult> {
-    let mut out = Vec::new();
+    checks: &mut Vec<PreflightCheck>,
+) {
     let PostgresTransport::TcpWire {
         endpoint,
         user,
@@ -33,11 +35,11 @@ pub fn probe_postgres_wire_and_clock(
         password,
     } = &cfg.transport
     else {
-        return out;
+        return;
     };
 
     if cfg.ssl_mode != PostgresSslMode::VerifyFull {
-        out.push(pg_res(
+        checks.push(raw_to_check(pg_res(
             "PF-07",
             "postgres_tls_negotiation",
             ProbeOutcomeKind::Fail,
@@ -47,27 +49,27 @@ pub fn probe_postgres_wire_and_clock(
                 cfg.ssl_mode.as_str()
             ),
             Some("Set sslmode=verify-full on GRDR_POSTGRES_DSN."),
-        ));
-        return out;
+        )));
+        return;
     }
 
     let (host, _) = match parse_host_and_optional_port(endpoint, true) {
         Ok(hp) => hp,
         Err(msg) => {
-            out.push(pg_res(
+            checks.push(raw_to_check(pg_res(
                 "PF-07",
                 "postgres_tls_negotiation",
                 ProbeOutcomeKind::Fail,
                 ErrCodeSlot::PgTcp,
                 format!("Invalid PostgreSQL endpoint `{endpoint}`: {msg}"),
                 Some("Verify PostgreSQL host:port in GRDR_POSTGRES_DSN."),
-            ));
-            return out;
+            )));
+            return;
         }
     };
     match upgrade_pg_ssl_and_tls(&host, endpoint, trust, thresholds) {
         Ok(mut tls_stream) => {
-            out.push(pg_res(
+            checks.push(raw_to_check(pg_res(
                 "PF-07",
                 "postgres_tls_negotiation",
                 ProbeOutcomeKind::Pass,
@@ -76,59 +78,93 @@ pub fn probe_postgres_wire_and_clock(
                     "PostgreSQL `{endpoint}` accepted SSLRequest and verified rustls handshake (verify-full)."
                 ),
                 None,
-            ));
-            if clock_probe == PgClockProbe::Enforce {
-                let peer_binding = tls_stream
-                    .conn
-                    .peer_certificates()
-                    .and_then(|certs| certs.first())
-                    .map(|leaf| tls_server_end_point_binding(leaf.as_ref()));
-                let res = query_pg_epoch_over_io_with_binding(
-                    &mut tls_stream,
-                    user,
-                    database,
-                    password.as_deref().map(String::as_str),
-                    peer_binding.as_deref(),
-                    thresholds,
-                );
-                let write_res = tls_stream.write_all(&[b'X', 0, 0, 0, 4]);
-                tls_stream.conn.send_close_notify();
-                let close_res = write_res.and_then(|()| tls_stream.flush());
-                match (res, close_res) {
-                    (Ok(_), Err(err))
-                        if !matches!(
-                            err.kind(),
-                            ErrorKind::BrokenPipe
-                                | ErrorKind::ConnectionReset
-                                | ErrorKind::ConnectionAborted
-                                | ErrorKind::UnexpectedEof
-                        ) =>
-                    {
-                        out.push(pg_res(
-                            "PF-06",
-                            "postgres_clock_skew",
-                            ProbeOutcomeKind::Fail,
-                            ErrCodeSlot::PgTcp,
-                            format!("PostgreSQL TLS session termination failed: {err}"),
-                            Some("Verify PostgreSQL TLS connection stability."),
-                        ));
-                    }
-                    (res, _) => out.push(evaluate_pg_epoch_result(res, thresholds, now_unix_s)),
+            )));
+            let peer_binding = tls_stream
+                .conn
+                .peer_certificates()
+                .and_then(|certs| certs.first())
+                .map(|leaf| tls_server_end_point_binding(leaf.as_ref()));
+            let auth = authenticate_pg(
+                &mut tls_stream,
+                user,
+                database,
+                password.as_deref().map(String::as_str),
+                peer_binding.as_deref(),
+                thresholds,
+            );
+            match (auth, clock_probe) {
+                (Ok(()), PgClockProbe::Skip) => {
+                    checks.push(check_postgres_schema(&mut tls_stream, thresholds));
                 }
+                (Ok(()), PgClockProbe::Enforce) => {
+                    let clock = query_pg_epoch(&mut tls_stream, thresholds)
+                        .and_then(|db_time| current_unix_s().map(|host_time| (db_time, host_time)));
+                    let result = evaluate_pg_epoch_result(clock, thresholds);
+                    let clock_passed = result.kind == ProbeOutcomeKind::Pass;
+                    checks.push(raw_to_check(result));
+                    if clock_passed {
+                        checks.push(check_postgres_schema(&mut tls_stream, thresholds));
+                    }
+                }
+                (Err(detail), PgClockProbe::Skip) => {
+                    checks.push(schema_check(Err(schema_query_error(detail))));
+                }
+                (Err(detail), PgClockProbe::Enforce) => {
+                    checks.push(raw_to_check(evaluate_pg_epoch_result(
+                        Err(detail),
+                        thresholds,
+                    )));
+                }
+            }
+            let write_res = tls_stream.write_all(&[b'X', 0, 0, 0, 4]);
+            tls_stream.conn.send_close_notify();
+            if let Err(err) = write_res.and_then(|()| tls_stream.flush())
+                && !matches!(
+                    err.kind(),
+                    ErrorKind::BrokenPipe
+                        | ErrorKind::ConnectionReset
+                        | ErrorKind::ConnectionAborted
+                        | ErrorKind::UnexpectedEof
+                )
+            {
+                checks.push(raw_to_check(pg_res(
+                    "PF-07",
+                    "postgres_tls_termination",
+                    ProbeOutcomeKind::Fail,
+                    ErrCodeSlot::PgTcp,
+                    format!("PostgreSQL TLS session termination failed: {err}"),
+                    Some("Verify PostgreSQL TLS connection stability."),
+                )));
             }
         }
         Err(detail) => {
-            out.push(pg_res(
+            checks.push(raw_to_check(pg_res(
                 "PF-07",
                 "postgres_tls_negotiation",
                 ProbeOutcomeKind::Fail,
                 ErrCodeSlot::PgTcp,
                 detail,
                 Some("Enable ssl = on with valid certificates on PostgreSQL 18."),
-            ));
+            )));
         }
     }
-    out
+}
+
+fn check_postgres_schema(
+    io: &mut (impl Read + Write),
+    thresholds: &PreflightThresholds,
+) -> PreflightCheck {
+    schema_check(inspect_postgres_schema(|sql| {
+        query_pg_rows(io, sql, thresholds).map_err(schema_query_error)
+    }))
+}
+
+fn schema_query_error(detail: String) -> CodedError {
+    CodedError::new(
+        CODE_PG_IO,
+        detail,
+        "Check PostgreSQL credentials and read access to the schema ledger.",
+    )
 }
 
 fn pg_res(
@@ -150,12 +186,11 @@ fn pg_res(
 }
 
 fn evaluate_pg_epoch_result(
-    res: Result<i64, String>,
+    res: Result<(i64, i64), String>,
     thresholds: &PreflightThresholds,
-    now_unix_s: i64,
 ) -> RawProbeResult {
     match res {
-        Ok(pg_s) => {
+        Ok((pg_s, now_unix_s)) => {
             let skew_s = now_unix_s.saturating_sub(pg_s).unsigned_abs();
             if skew_s > thresholds.clock_skew_pg_fail_s {
                 pg_res(

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useMemo, useState } from "react";
+import { isPersistentStorage, type StorageMode } from "@grdr/api";
 import {
   Badge,
   Banner,
@@ -21,6 +22,12 @@ import {
 } from "@grdr/ui";
 import type { ExtendedOperatorRouteId } from "./operatorRoutes";
 import type { OperatorSnapshot } from "./queries";
+
+const STORAGE_DETAIL: Record<StorageMode["kind"], string> = {
+  memory: "Ephemeral memory mode active",
+  sqlite: "SQLite WAL persistence active",
+  postgres: "PostgreSQL persistence active",
+};
 
 type CustodyMode = "ed25519-host" | "kms-envelope";
 type GraceWindow = "14d" | "30d" | "90d";
@@ -77,11 +84,8 @@ export function OperatorKeysView({ snapshot, onNavigate }: OperatorKeysViewProps
     {
       id: "persistent-storage",
       label: "Persistent database engine configured for key ledger",
-      done: snapshot.health.storage_mode.kind === "sqlite",
-      detail:
-        snapshot.health.storage_mode.kind === "sqlite"
-          ? "SQLite WAL persistence active"
-          : "Ephemeral memory mode active",
+      done: isPersistentStorage(snapshot.health.storage_mode),
+      detail: STORAGE_DETAIL[snapshot.health.storage_mode.kind],
     },
     {
       id: "verified-drill",

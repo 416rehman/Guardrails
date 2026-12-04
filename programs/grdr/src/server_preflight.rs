@@ -23,6 +23,8 @@ mod s3_auth;
 mod s3_http;
 #[path = "server_preflight_s3.rs"]
 mod s3_probes;
+#[path = "server_preflight_schema.rs"]
+mod schema_probes;
 #[path = "server_preflight_ssl_env.rs"]
 mod ssl_env;
 #[path = "server_preflight_storage.rs"]
@@ -162,7 +164,6 @@ pub fn build_preflight_report_with_probes(
                     probe_network,
                     opts.pg_clock_probe,
                     &thresholds,
-                    now_s,
                     &mut checks,
                 );
                 ha_probes::check_object_store(opts, probe_network, &thresholds, now_s, &mut checks);
@@ -174,7 +175,6 @@ pub fn build_preflight_report_with_probes(
                     probe_network,
                     opts.pg_clock_probe,
                     &thresholds,
-                    now_s,
                     &mut checks,
                 );
                 ha_probes::check_nats(
@@ -199,6 +199,11 @@ pub fn build_preflight_report_with_probes(
                 ),
                 &mut checks,
             );
+        }
+        if profile == ProfileKind::Embedded
+            && let Some(check) = schema_probes::check_embedded_schema(opts)
+        {
+            checks.push(check);
         }
         let trust = opts.tls_trust();
         if !trust.cert_files.is_empty() || trust.ssl_cert_file.is_some() {

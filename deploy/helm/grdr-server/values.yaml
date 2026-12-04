@@ -129,6 +129,7 @@ storage:
   database:
     existingSecret: ""
     urlKey: "database-url"
+    migrationUrlKey: "migration-url"
     sslMode: "verify-full"
   objectStore:
     provider: "s3"

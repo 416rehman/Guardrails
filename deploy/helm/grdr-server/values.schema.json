@@ -320,6 +320,7 @@
           "properties": {
             "existingSecret": { "type": "string" },
             "urlKey": { "type": "string", "minLength": 1 },
+            "migrationUrlKey": { "type": "string" },
             "sslMode": { "type": "string", "enum": ["verify-full"] }
           }
         },

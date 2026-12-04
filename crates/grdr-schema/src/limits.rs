@@ -379,6 +379,9 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
         relational: ServerRelationalLimits {
             transaction_life_ms: req_u64(sections, r, "transaction_life_ms")?,
             set_transaction_life_ms: req_u64(sections, r, "set_transaction_life_ms")?,
+            migration_lock_wait_ms: req_u64(sections, r, "migration_lock_wait_ms")?,
+            migration_lock_poll_ms: req_u64(sections, r, "migration_lock_poll_ms")?,
+            schema_health_interval_ms: req_u64(sections, r, "schema_health_interval_ms")?,
         },
         tenancy: ServerTenancyLimits {
             confirm_interval_s: req_u64(sections, t, "confirm_interval_s")?,

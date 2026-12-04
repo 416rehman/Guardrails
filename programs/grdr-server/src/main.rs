@@ -56,6 +56,7 @@ const CODE_STARTUP_AUTH: &str = "GRDR-AUTH-0002";
     name = "grdr-server",
     about = "Guardrails ADR API server and isolated Operator Plane host"
 )]
+// grdr:allow-s4 Clap flags select separate startup options.
 struct Args {
     // grdr:allow-s4 clap parses independent CLI flags
     #[arg(long, env = "GRDR_SERVER_BIND")]
@@ -78,15 +79,15 @@ struct Args {
     #[arg(long, env = "GRDR_SERVER_PROFILE", default_value = "embedded")]
     profile: String,
 
-    #[arg(long, env = "GRDR_POSTGRES_DSN")]
+    #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
     postgres_dsn: Option<String>,
 
-    /// Apply PostgreSQL migrations in a separate process using the schema owner DSN.
-    #[arg(long, requires = "postgres_dsn")]
-    migrate_postgres: bool,
+    /// Read a separate PostgreSQL migration DSN from stdin at boot.
+    #[arg(long, conflicts_with_all = ["apply_outbox_config", "memory", "provision_outbox_secret"])]
+    postgres_migration_dsn_stdin: bool,
 
     /// Apply the destinations file to the shared delivery queue and exit.
-    #[arg(long, conflicts_with_all = ["migrate_postgres", "memory", "provision_outbox_secret"])]
+    #[arg(long, conflicts_with_all = ["postgres_migration_dsn_stdin", "memory", "provision_outbox_secret"])]
     apply_outbox_config: bool,
 
     #[arg(long, env = "GRDR_NATS_URL")]
@@ -221,36 +222,6 @@ async fn main() -> ExitCode {
         tls_termination = "reverse-proxy-http-listener-pending-wave-tls",
         "Cryptographic self-test and FIPS TLS policy seam initialized"
     );
-    if args.migrate_postgres {
-        let result = args
-            .postgres_dsn
-            .as_deref()
-            .ok_or_else(|| {
-                grdr_model::CodedError::new(
-                    grdr_rel_postgres::CODE_PG_CONFIG,
-                    "A PostgreSQL DSN is required for migrations.",
-                    "Set GRDR_POSTGRES_DSN for the schema owner.",
-                )
-            })
-            .and_then(|dsn| {
-                let config = grdr_rel_postgres::PostgresConfig::parse_dsn(dsn)?;
-                if config.ssl_mode != grdr_rel_postgres::PostgresSslMode::VerifyFull {
-                    return Err(grdr_model::CodedError::new(
-                        grdr_rel_postgres::CODE_PG_CONFIG,
-                        "PostgreSQL migrations require verified TLS.",
-                        "Use sslmode=verify-full in the schema owner DSN.",
-                    ));
-                }
-                grdr_rel_postgres::PostgresRelationalStore::connect(config)?.run_migrations()
-            });
-        return match result {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                error!(code = %err.code, "PostgreSQL migration failed");
-                ExitCode::FAILURE
-            }
-        };
-    }
     if args.bind.trim() == args.operator_bind.trim() && !args.bind.ends_with(":0") {
         error!(
             bind = %args.bind,
@@ -281,10 +252,26 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if args.postgres_migration_dsn_stdin
+        && let Err(err) = backend.migrate_postgres_from_stdin()
+    {
+        error!(
+            code = %err.code,
+            message = %err.message,
+            next_step = %err.next_step,
+            "Failed migrating the relational schema"
+        );
+        return ExitCode::FAILURE;
+    }
     let mut state = match AppState::init_with_profile(profile, backend, args.demo_seed) {
         Ok(s) => s,
         Err(err) => {
-            error!(code = %err.code, message = %err.message, "Failed initializing server state");
+            error!(
+                code = %err.code,
+                message = %err.message,
+                next_step = %err.next_step,
+                "Failed initializing server state"
+            );
             return ExitCode::FAILURE;
         }
     };
@@ -359,6 +346,18 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    let storage_mode = match state.storage_mode().await {
+        Ok(mode) => mode,
+        Err(err) => {
+            error!(
+                code = %err.code,
+                message = %err.message,
+                next_step = %err.next_step,
+                "Could not verify the relational schema"
+            );
+            return ExitCode::FAILURE;
+        }
+    };
     let console_listener = match TcpListener::bind(&args.bind).await {
         Ok(l) => l,
         Err(err) => {
@@ -516,13 +515,15 @@ async fn main() -> ExitCode {
         args.operator_web_dir.clone(),
         security,
     );
+    state.monitor_storage_schema();
 
     info!(
         bind = %console_address,
         operator_bind = %operator_address,
         profile = %profile.as_str(),
-        storage = %state.backend.storage_mode().label(),
+        storage = %storage_mode.label(),
         outbox = state.outbox_mode().status(),
+        web_dir = ?args.web_dir,
         web_dir = ?args.web_dir,
         operator_web_dir = ?args.operator_web_dir,
         demo_seed = args.demo_seed,

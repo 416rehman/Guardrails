@@ -80,6 +80,12 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if and (ne .Values.profile "embedded") (not (trim .Values.storage.database.existingSecret)) -}}
 {{- fail "storage.database.existingSecret must be set for ha and distributed profiles" -}}
 {{- end -}}
+{{- if ne .Values.profile "embedded" -}}
+{{- $migrationKey := trim .Values.storage.database.migrationUrlKey -}}
+{{- if or (not $migrationKey) (eq $migrationKey (trim .Values.storage.database.urlKey)) -}}
+{{- fail "storage.database.migrationUrlKey must name a separate Secret key for the migration role" -}}
+{{- end -}}
+{{- end -}}
 {{- $objDir := trimSuffix "/" (trim .Values.storage.objectStore.dir) -}}
 {{- if or (eq $objDir "/var/lib/grdr") (hasPrefix "/var/lib/grdr/" $objDir) -}}
 {{- fail "PF-04 violation: storage.objectStore.dir must be isolated outside /var/lib/grdr" -}}

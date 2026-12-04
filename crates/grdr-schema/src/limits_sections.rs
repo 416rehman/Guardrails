@@ -313,7 +313,13 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ),
     (
         "server.relational",
-        &["transaction_life_ms", "set_transaction_life_ms"],
+        &[
+            "transaction_life_ms",
+            "set_transaction_life_ms",
+            "migration_lock_wait_ms",
+            "migration_lock_poll_ms",
+            "schema_health_interval_ms",
+        ],
     ),
     (
         "server.tenancy",

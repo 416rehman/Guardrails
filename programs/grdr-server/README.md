@@ -74,13 +74,14 @@ delivery endpoint URLs, queued payloads, and dead letters before saving them to 
 Replicas share the same webhook signing identity. Use the `Outbox webhook verification key` from
 the startup log to configure receivers.
 
-Before starting an HA or Distributed server, run `grdr-server --migrate-postgres --bind 127.0.0.1:8787 --operator-bind 127.0.0.1:8788`
-in a separate process with `GRDR_POSTGRES_DSN` set for the PostgreSQL schema owner and
-`sslmode=verify-full`. This command
-exits after applying migrations. Give the serving role schema and sequence usage,
+Before starting an HA or Distributed server, run `grdr server migrate --schema` with
+`GRDR_SCHEMA_POSTGRES_DSN` set for the migration owner, or pipe the migration DSN into
+`grdr-server --postgres-migration-dsn-stdin` from a secret manager. Use `sslmode=verify-full` for
+both roles on the same database and default schema. Give the serving role schema usage,
+`USAGE` and `SELECT` on sequences (`grdr_job_fence`),
 `SELECT`, `INSERT`, `UPDATE` and `DELETE` on application tables, and read access to
 `schema_migrations`. Give it only `SELECT` and `INSERT` on `grdr_delivery_key`.
-Start the server with that role's DSN. The role must have no ownership,
+Start the server with that role's DSN (`GRDR_POSTGRES_DSN`). The role must have no ownership,
 `TRUNCATE` privilege or access to roles that can bypass row-level security.
 
 Apply HA and Distributed destination declarations in a separate server invocation with

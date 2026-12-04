@@ -425,6 +425,9 @@ pub struct ServerLakeLimits {
 pub struct ServerRelationalLimits {
     pub transaction_life_ms: u64,
     pub set_transaction_life_ms: u64,
+    pub migration_lock_wait_ms: u64,
+    pub migration_lock_poll_ms: u64,
+    pub schema_health_interval_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

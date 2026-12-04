@@ -166,6 +166,9 @@ segment_max_bytes = 67108864
 [server.relational]
 transaction_life_ms = 5000
 set_transaction_life_ms = 1000
+migration_lock_wait_ms = 120000
+migration_lock_poll_ms = 250
+schema_health_interval_ms = 5000
 
 [server.tenancy]
 confirm_interval_s = 300

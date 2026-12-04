@@ -28,12 +28,11 @@ helm template grdr deploy/helm/grdr-server \
   --set storage.database.existingSecret=<secret>
 ```
 
-Get the image digest from the release manifest for the version you install. Create the secrets in the cluster first.
+Get the image digest from the release manifest for the version you install. Create the Secrets in the cluster first. The Operator Secret uses its own `operator-token` value. Put the application DSN in the database Secret's `database-url` key and the migration owner DSN in its `migration-url` key. Give the application role read access to the migration ledger and the privileges required for the application tables.
 
-For HA and Distributed, create the outbox Secret with a data entry named `key` containing a
-random 32-byte key. The chart uses `<release>-outbox` by default. Set
-`secrets.outboxExistingSecret` to use a different Secret. Apply database migrations with the
-schema owner before installing the chart with the serving database credentials.
+Both DSNs must use the same host, database and default schema. The init container verifies the target before applying migrations.
+
+For HA and Distributed, create the outbox Secret with a data entry named `key` containing a random 32-byte key. The chart uses `<release>-outbox` by default. Set `secrets.outboxExistingSecret` to use a different Secret. The `schema` init container applies additive migrations before replicas start. Give the runtime role read access to `schema_migrations`, `USAGE` and `SELECT` on sequences (`grdr_job_fence`), and `SELECT, INSERT` on `grdr_delivery_key`.
 
 To check every chart and the cases that must fail, run `node scripts/verify-deploy-artifacts.mjs`.
 

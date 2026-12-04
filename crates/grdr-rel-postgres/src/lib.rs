@@ -17,6 +17,8 @@ pub mod pool;
 mod repos;
 mod repos_core;
 mod repos_kv;
+mod schema_credentials;
+mod schema_pg;
 mod scram;
 mod store;
 mod tls;
@@ -33,7 +35,7 @@ pub use config::{
 pub use dialect::{
     PostgresSqlRegistry, PostgresStatementId, rls_session_statements, rls_write_statements,
 };
-pub use migrations::{MigrationPhase, POSTGRES_MIGRATIONS, PostgresMigration};
+pub use migrations::POSTGRES_MIGRATIONS;
 pub use outbox::{
     OUTBOX_JOB_KIND, OutboxEnqueue, OutboxFinalState, OutboxRecordRevision, OutboxSettlement,
 };
@@ -41,6 +43,7 @@ pub use outbox_metadata::{
     OutboxCircuitRow, OutboxDestinationStatus, OutboxMetadata, OutboxMetadataKind,
 };
 pub use pool::{PgConnectionPool, PgPoolStats};
+pub use schema_pg::inspect_postgres_schema;
 pub use store::PostgresRelationalStore;
 pub use tls::tls_server_end_point_binding;
 pub use wire::{PostgresWireState, TransactionStatus, WireConnParams};
@@ -188,16 +191,14 @@ mod tests {
                 .iter()
                 .any(|m| m.sql.contains("WITH CHECK"))
         );
-        assert!(
-            POSTGRES_MIGRATIONS
-                .iter()
-                .any(|m| m.phase == MigrationPhase::Expand)
-        );
-        assert!(
-            POSTGRES_MIGRATIONS
-                .iter()
-                .any(|m| m.phase == MigrationPhase::Contract)
-        );
+        let steps: Vec<grdr_ports::MigrationStep> =
+            POSTGRES_MIGRATIONS.iter().map(|m| *m.step).collect();
+        assert_eq!(steps, grdr_ports::RELATIONAL_SCHEMA_STEPS);
+        let offline: Vec<grdr_ports::MigrationStep> = migrations::OFFLINE_MIGRATIONS
+            .iter()
+            .map(|m| *m.step)
+            .collect();
+        assert_eq!(offline, grdr_ports::RELATIONAL_SCHEMA_STEPS);
     }
 
     #[test]
@@ -451,8 +452,21 @@ mod tests {
         let _ = srv.join();
     }
 
+    fn send_row(sock: &mut TcpStream, vals: &[&str]) {
+        let mut body = Vec::new();
+        body.extend_from_slice(&(vals.len() as u16).to_be_bytes());
+        for v in vals {
+            body.extend_from_slice(&(v.len() as i32).to_be_bytes());
+            body.extend_from_slice(v.as_bytes());
+        }
+        sock.write_all(b"D").unwrap();
+        sock.write_all(&(4usize.saturating_add(body.len()) as u32).to_be_bytes())
+            .unwrap();
+        sock.write_all(&body).unwrap();
+    }
+
     #[test]
-    fn postgres_run_migrations_skips_already_applied_versions() {
+    fn postgres_apply_schema_locks_and_skips_already_applied_versions() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let srv = thread::spawn(move || {
@@ -463,35 +477,76 @@ mod tests {
             let mut rest = vec![0u8; len.saturating_sub(4)];
             sock.read_exact(&mut rest).unwrap();
             send_auth_ok(&mut sock);
-
+            let mut seen = Vec::new();
             loop {
                 let (tag, body) = read_pg_frame(&mut sock);
                 match tag {
                     b'Q' => {
-                        let sql = String::from_utf8_lossy(&body);
-                        if sql.contains("SELECT version::text FROM schema_migrations") {
-                            send_single_row(&mut sock, "1");
-                            send_single_row(&mut sock, "2");
-                            send_single_row(&mut sock, "3");
-                            send_cmd_complete(&mut sock, b"SELECT 3\0");
-                        } else if sql.contains("CREATE TABLE") {
-                            send_cmd_complete(&mut sock, b"CREATE TABLE\0");
-                        } else {
-                            send_cmd_complete(&mut sock, b"SELECT 1\0");
+                        let sql = String::from_utf8_lossy(&body).into_owned();
+                        if sql.contains("FROM schema_migrations") {
+                            for step in grdr_ports::RELATIONAL_SCHEMA_STEPS {
+                                send_row(
+                                    &mut sock,
+                                    &[
+                                        &step.version.to_string(),
+                                        step.name,
+                                        step.phase.as_str(),
+                                        step.release,
+                                        "0",
+                                        "t",
+                                    ],
+                                );
+                            }
+                        } else if sql.contains("FROM pg_attribute") {
+                            send_row(&mut sock, &["false"]);
+                        } else if sql.contains("pg_try_advisory_lock")
+                            || sql.contains("to_regclass")
+                        {
+                            send_row(&mut sock, &["true"]);
                         }
+                        send_cmd_complete(&mut sock, b"SELECT\0");
+                        seen.push(sql);
                     }
                     b'X' => break,
                     other => panic!("unexpected frame tag {other}"),
                 }
             }
+            seen
         });
         let cfg = PostgresConfig::parse_dsn(&format!(
             "postgres://grdr@{addr}/guardrails?sslmode=disable"
         ))
         .unwrap();
         let store = PostgresRelationalStore::connect(cfg).unwrap();
-        store.run_migrations().unwrap();
+        let report = store
+            .apply_schema(grdr_ports::SchemaApply::Additive)
+            .unwrap();
+        assert!(report.applied_now.is_empty());
+        assert_eq!(report.status.database_version, 4);
         drop(store);
-        srv.join().unwrap();
+        let seen = srv.join().unwrap();
+        assert!(seen.iter().any(|q| q.contains("pg_try_advisory_lock")));
+        assert!(!seen.iter().any(|q| q.contains("BEGIN;")));
+    }
+
+    #[test]
+    fn postgres_outbox_sql_and_runtime_checks_harden_key_and_fence() {
+        let outbox = POSTGRES_MIGRATIONS[3].sql;
+        assert!(outbox.contains("CREATE SEQUENCE IF NOT EXISTS grdr_job_fence"));
+        assert!(outbox.contains("grdr_delivery_key"));
+        assert!(outbox.contains("DROP POLICY IF EXISTS tenant_write"));
+        assert!(outbox.contains("privilege_type NOT IN ('SELECT', 'INSERT')"));
+        assert!(outbox.contains("privilege_type NOT IN ('USAGE', 'SELECT')"));
+
+        let runtime_sql = schema_pg::runtime_role_sql_for_test();
+        assert!(runtime_sql.contains("'outbox_schedule'"));
+        assert!(runtime_sql.contains("relname = 'grdr_delivery_key'"));
+        assert!(runtime_sql.contains("relname = 'grdr_job_fence'"));
+        assert!(runtime_sql.contains("relkind IN ('r', 'p', 'S')"));
+        assert!(!runtime_sql.contains("to_regclass('schema_migrations')"));
+        assert!(
+            schema_pg::ledger_sql_for_test()
+                .contains("relnamespace = to_regnamespace(current_schema())")
+        );
     }
 }

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -10,8 +9,6 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use grdr_blob::FilesystemBlobStore;
-use grdr_bus_log::SqliteLogBus;
-use grdr_bus_nats::{NatsConfig, NatsJetStreamBus};
 use grdr_crypto::load_or_create_keypair;
 use grdr_jobs::SqliteJobJournal;
 use grdr_lake::LakeStore;
@@ -23,8 +20,7 @@ use grdr_ports::{
 };
 #[cfg(test)]
 use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
-use grdr_rel_postgres::{CODE_PG_CONFIG, PostgresConfig, PostgresRelationalStore, PostgresSslMode};
-use grdr_rel_sqlite::SqliteRelationalStore;
+use grdr_rel_postgres::PostgresRelationalStore;
 
 use super::StoreData;
 use super::adapters::{ServerBus, ServerRelational};
@@ -32,6 +28,8 @@ use super::users::DirectoryUserRecord;
 
 #[path = "lake_ops.rs"]
 mod lake_ops;
+#[path = "persistence_open.rs"]
+mod open;
 
 const EMBEDDED_ORG_ID: &str = "org-embedded";
 pub(super) const KV_NAMESPACE_STATE: &str = "server_state";
@@ -51,73 +49,12 @@ pub(crate) struct EmbeddedStorage {
     bus_fence: Mutex<FencingToken>,
 }
 
-fn open_postgres(dsn: &str) -> Result<ServerRelational, CodedError> {
-    let config = PostgresConfig::parse_dsn(dsn)?;
-    if config.ssl_mode != PostgresSslMode::VerifyFull {
-        return Err(CodedError::new(
-            CODE_PG_CONFIG,
-            "Shared storage requires verified PostgreSQL TLS.",
-            "Use sslmode=verify-full in the serving DSN.",
-        ));
-    }
-    let store = PostgresRelationalStore::connect(config)?;
-    store.check_runtime_role()?;
-    Ok(ServerRelational::Postgres(std::sync::Arc::new(store)))
-}
-
 impl EmbeddedStorage {
     pub(crate) fn postgres(&self) -> Option<&std::sync::Arc<PostgresRelationalStore>> {
         match &self.relational {
             ServerRelational::Postgres(store) => Some(store),
             ServerRelational::Sqlite(_) => None,
         }
-    }
-
-    pub(crate) fn open(dir: &Path) -> Result<Self, CodedError> {
-        let relational = ServerRelational::Sqlite(SqliteRelationalStore::open(
-            &dir.join("relational.sqlite3"),
-        )?);
-        let bus = ServerBus::Log(SqliteLogBus::open(&dir.join("bus.sqlite3"))?);
-        Self::open_with_adapters(dir, &dir.join("blobs"), relational, bus)
-    }
-
-    pub(crate) fn open_ha(
-        state_dir: &Path,
-        object_store_dir: &Path,
-        postgres_dsn: &str,
-    ) -> Result<Self, CodedError> {
-        fs::create_dir_all(state_dir).map_err(|e| {
-            CodedError::new(
-                CODE_STORE_IO,
-                format!("Failed creating HA state dir {}: {e}", state_dir.display()),
-                "Verify write permissions in state directory.",
-            )
-        })?;
-        let relational = open_postgres(postgres_dsn)?;
-        let bus = ServerBus::Log(SqliteLogBus::open(&state_dir.join("bus.sqlite3"))?);
-        Self::open_with_adapters(state_dir, object_store_dir, relational, bus)
-    }
-
-    pub(crate) fn open_distributed(
-        state_dir: &Path,
-        object_store_dir: &Path,
-        postgres_dsn: &str,
-        nats_url: &str,
-    ) -> Result<Self, CodedError> {
-        fs::create_dir_all(state_dir).map_err(|e| {
-            CodedError::new(
-                CODE_STORE_IO,
-                format!(
-                    "Failed creating Distributed state dir {}: {e}",
-                    state_dir.display()
-                ),
-                "Verify write permissions in state directory.",
-            )
-        })?;
-        let relational = open_postgres(postgres_dsn)?;
-        let nats_cfg = NatsConfig::parse_url(nats_url)?;
-        let bus = ServerBus::Nats(NatsJetStreamBus::connect(nats_cfg)?);
-        Self::open_with_adapters(state_dir, object_store_dir, relational, bus)
     }
 
     fn open_with_adapters(
@@ -201,6 +138,12 @@ impl EmbeddedStorage {
 
     pub(crate) fn jobs(&self) -> &SqliteJobJournal {
         &self.jobs
+    }
+
+    pub(crate) fn schema_version(&self) -> Result<u32, CodedError> {
+        let status = self.relational.schema_status()?;
+        status.ensure_ready()?;
+        Ok(status.database_version)
     }
 
     pub(super) fn load_auxiliary_state(&self) -> Result<StoreData, CodedError> {

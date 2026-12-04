@@ -153,6 +153,18 @@ impl PgConnectionPool {
         res
     }
 
+    /// A session lock survives rollback, so this connection never goes back to the pool.
+    pub(crate) fn with_session<T>(
+        &self,
+        timeout_ms: u32,
+        f: impl FnOnce(&mut PgWireConnection) -> Result<T, CodedError>,
+    ) -> Result<T, CodedError> {
+        let mut conn = self.checkout(timeout_ms)?;
+        let res = f(&mut conn);
+        self.checkin(conn, PooledConnDisposition::DiscardPoisoned);
+        res
+    }
+
     fn checkout(&self, query_timeout_ms: u32) -> Result<PgWireConnection, CodedError> {
         let wait_limit = Duration::from_millis(u64::from(self.connect_timeout_ms.max(100)));
         let deadline = Instant::now().checked_add(wait_limit).ok_or_else(|| {

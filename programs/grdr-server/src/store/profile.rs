@@ -129,7 +129,7 @@ pub fn validate_backend_endpoints(
             object_store_dir,
             state_dir,
         } => {
-            PostgresConfig::parse_dsn(postgres_dsn)?.validate()?;
+            PostgresConfig::parse_verified_dsn(postgres_dsn)?.validate()?;
             validate_separated_dirs(object_store_dir, state_dir, "HA")
         }
         StorageBackend::Distributed {
@@ -138,7 +138,7 @@ pub fn validate_backend_endpoints(
             object_store_dir,
             state_dir,
         } => {
-            PostgresConfig::parse_dsn(postgres_dsn)?.validate()?;
+            PostgresConfig::parse_verified_dsn(postgres_dsn)?.validate()?;
             NatsConfig::parse_url(nats_url)?.validate()?;
             validate_separated_dirs(object_store_dir, state_dir, "Distributed")
         }
@@ -340,20 +340,14 @@ impl StorageBackend {
         }
     }
 
-    pub fn storage_mode(&self) -> StorageMode {
+    pub fn storage_mode(&self, schema_version: u32) -> StorageMode {
         match self {
             Self::Memory => StorageMode::Memory,
             Self::Disk(dir) => StorageMode::Sqlite {
                 path: dir.display().to_string(),
+                schema_version,
             },
-            Self::Ha {
-                object_store_dir, ..
-            }
-            | Self::Distributed {
-                object_store_dir, ..
-            } => StorageMode::Sqlite {
-                path: object_store_dir.display().to_string(),
-            },
+            Self::Ha { .. } | Self::Distributed { .. } => StorageMode::Postgres { schema_version },
         }
     }
 }

@@ -305,7 +305,7 @@ pub fn decode_backend_message<R: Read>(reader: &mut R) -> Result<BackendWireMess
             message: parse_error_fields(&body),
         }),
         b'T' => parse_row_description(&body),
-        b'D' => parse_data_row(&body),
+        b'D' => decode_data_row(&body).map(|values| BackendWireMessage::DataRow { values }),
         _ => Ok(BackendWireMessage::Other { tag }),
     }
 }
@@ -430,7 +430,7 @@ fn parse_row_description(body: &[u8]) -> Result<BackendWireMessage, CodedError> 
     Ok(BackendWireMessage::RowDescription { columns: cols })
 }
 
-fn parse_data_row(body: &[u8]) -> Result<BackendWireMessage, CodedError> {
+pub fn decode_data_row(body: &[u8]) -> Result<Vec<Option<String>>, CodedError> {
     let Some([b0, b1]) = body.get(..2) else {
         return Err(wire_malformed_err("truncated DataRow column count"));
     };
@@ -471,7 +471,7 @@ fn parse_data_row(body: &[u8]) -> Result<BackendWireMessage, CodedError> {
     if idx != body.len() {
         return Err(wire_malformed_err("trailing bytes in DataRow"));
     }
-    Ok(BackendWireMessage::DataRow { values })
+    Ok(values)
 }
 
 fn parse_sasl_mechanisms(body: &[u8]) -> Result<Vec<String>, CodedError> {
