@@ -137,6 +137,10 @@ fn remove_dir_children_nofollow(dir: &Path) -> Result<(), FsSafeError> {
     Ok(())
 }
 
+fn is_valid_os_root_alias_ancestor(acc: &Path, meta: &fs::Metadata, has_more: bool) -> bool {
+    has_more && is_os_root_alias(acc, meta) && fs::metadata(acc).is_ok_and(|target| target.is_dir())
+}
+
 pub fn reject_symlinks_on_existing_prefixes(path: &Path) -> Result<(), FsSafeError> {
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
@@ -151,7 +155,7 @@ pub fn reject_symlinks_on_existing_prefixes(path: &Path) -> Result<(), FsSafeErr
         match fs::symlink_metadata(&acc) {
             Ok(meta) => {
                 if is_symlink_or_reparse(&meta) {
-                    if comps.peek().is_some() && is_os_root_alias(&acc, &meta) {
+                    if is_valid_os_root_alias_ancestor(&acc, &meta, comps.peek().is_some()) {
                         continue;
                     }
                     return Err(FsSafeError::SymlinkForbidden(acc.display().to_string()));
@@ -182,7 +186,7 @@ pub fn ensure_safe_dir_all(dir: &Path, private_mode: bool) -> Result<(), FsSafeE
         match fs::symlink_metadata(&acc) {
             Ok(meta) => {
                 if is_symlink_or_reparse(&meta) {
-                    if comps.peek().is_some() && is_os_root_alias(&acc, &meta) {
+                    if is_valid_os_root_alias_ancestor(&acc, &meta, comps.peek().is_some()) {
                         continue;
                     }
                     return Err(FsSafeError::SymlinkForbidden(acc.display().to_string()));

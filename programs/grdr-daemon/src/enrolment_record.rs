@@ -7,7 +7,9 @@
 use std::io::Read as _;
 use std::path::Path;
 
-use grdr_model::enrolment::{DeviceLifecycleState, ENROLMENT_RECORD_FILE, FleetTrust};
+use grdr_model::enrolment::{
+    DeviceLifecycleState, ENROLMENT_RECORD_FILE, FleetTrust, is_valid_deployment_id,
+};
 use grdr_peer_os::fs_open::{
     OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_file, verify_open_file_trust,
 };
@@ -41,7 +43,7 @@ pub(crate) struct UplinkOverrides {
 impl UplinkOverrides {
     fn is_empty(&self) -> bool {
         clean_opt(self.server.as_deref()).is_none()
-            && clean_opt(self.deployment_id.as_deref()).is_none()
+            && self.deployment_id.is_none()
             && self.spki_pins.is_empty()
     }
 }
@@ -140,6 +142,17 @@ fn merge_overrides(
     record: Option<EnrolledLink>,
     overrides: &UplinkOverrides,
 ) -> Result<Option<EnrolledLink>, String> {
+    let override_deployment_id = match overrides.deployment_id.as_deref() {
+        Some(raw) => {
+            if !is_valid_deployment_id(raw) {
+                return Err(refusal(
+                    "CLI deployment_id override must be non-empty without whitespace or control characters",
+                ));
+            }
+            Some(raw.to_owned())
+        }
+        None => None,
+    };
     if overrides.is_empty() {
         return Ok(record);
     }
@@ -148,7 +161,7 @@ fn merge_overrides(
     else {
         return Ok(None);
     };
-    let deployment_id = clean_opt(overrides.deployment_id.as_deref()).or_else(|| {
+    let deployment_id = override_deployment_id.or_else(|| {
         record
             .as_ref()
             .and_then(|link| link.trust.deployment_id.clone())
@@ -420,5 +433,39 @@ mod tests {
         assert_eq!(link.server_url, "http://127.0.0.1:18941");
         assert_eq!(link.trust.deployment_id.as_deref(), Some("dep-dev"));
         assert!(!dir.0.join(ENROLMENT_RECORD_FILE).exists());
+    }
+
+    #[test]
+    fn invalid_deployment_id_override_fails_closed_across_profiles() {
+        let dir = TestDir::new();
+        for bad in ["", "   ", " dep-1 ", "dep 1", "dep\t1"] {
+            let overrides = UplinkOverrides {
+                deployment_id: Some(bad.to_owned()),
+                ..UplinkOverrides::default()
+            };
+            assert!(
+                resolve_fleet_link(Profile::Protected, &dir.0, &overrides).is_err(),
+                "protected must reject `{bad:?}`"
+            );
+            assert!(
+                resolve_fleet_link(Profile::User, &dir.0, &overrides).is_err(),
+                "user without record must reject `{bad:?}`"
+            );
+        }
+        dir.write(&record_json(&enrolled(SERVER, trusted())));
+        for bad in ["", "   ", " dep-1 ", "dep 1", "dep\t1"] {
+            let overrides = UplinkOverrides {
+                deployment_id: Some(bad.to_owned()),
+                ..UplinkOverrides::default()
+            };
+            assert!(
+                resolve_fleet_link(Profile::Protected, &dir.0, &overrides).is_err(),
+                "protected enrolled must reject `{bad:?}`"
+            );
+            assert!(
+                resolve_fleet_link(Profile::User, &dir.0, &overrides).is_err(),
+                "user enrolled must not fall back for `{bad:?}`"
+            );
+        }
     }
 }

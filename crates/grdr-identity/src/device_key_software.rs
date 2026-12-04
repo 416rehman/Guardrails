@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use grdr_crypto::{
-    KeyFileScope, load_or_create_keypair_with_scope, read_existing_keypair_with_scope,
+    KeyFileScope, delete_private_key_file, load_or_create_keypair_with_scope,
+    read_existing_keypair_with_scope,
 };
 
 use crate::device_keystore::{
@@ -102,13 +103,7 @@ impl DeviceKeyStore for SoftwareDeviceKeyStore {
 
     fn delete_key(&self, label: &str, _scope: KeyFileScope) -> Result<(), DeviceKeyError> {
         let path = self.key_path(label)?;
-        match std::fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(DeviceKeyError::StoreFailed {
-                detail: format!("remove software device key: {err}"),
-            }),
-        }
+        delete_private_key_file(&path).map_err(Into::into)
     }
 }
 

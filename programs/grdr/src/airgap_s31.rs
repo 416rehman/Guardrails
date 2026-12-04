@@ -364,13 +364,17 @@ fn s31_clock_bounds_and_openvex(_root: &Path) -> Result<S31ScenarioReport, Airga
 
     let proj_root = mk_s31_root(TufRootKind::Project, &proj_k, root_exp)?;
     let dep_root = mk_s31_root(TufRootKind::Deployment, &dep_k, dep_exp)?;
-    let trust = UpdateTrust::new(proj_root, t0)?.with_deployment_root(dep_root, t0)?;
+    let trust = UpdateTrust::new(proj_root, t0)?
+        .with_deployment_root(dep_root, t0)?
+        .with_deployment_id("dep-1")?;
 
+    let targets_exp =
+        Timestamp::from_second(t0.as_second().saturating_add(90 * 86_400)).unwrap_or(root_exp);
     let tgt = sign_metadata(
         TargetsMetadata {
             role: TufRole::Targets,
             version: 1,
-            expires: ts_exp,
+            expires: targets_exp,
             targets: BTreeMap::new(),
         },
         &[&proj_k],

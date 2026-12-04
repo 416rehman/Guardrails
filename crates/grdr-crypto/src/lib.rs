@@ -6,7 +6,7 @@ use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq as _;
 use zeroize::{Zeroize, Zeroizing};
@@ -360,6 +360,27 @@ pub fn load_or_create_keypair_with_scope(
     }
 }
 
+pub fn delete_private_key_file(path: &Path) -> Result<(), CryptoError> {
+    key_file_acl::validate_key_path(path)?;
+    key_file_acl::reject_symlink_or_reparse_prefixes(path)?;
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(CryptoError::Io(format!("stat {}: {err}", path.display()))),
+    };
+    if key_file_acl::is_symlink_or_reparse(&meta) || !meta.is_file() {
+        return Err(CryptoError::InsecurePermissions(format!(
+            "refusing symlink or non-regular key file {}",
+            path.display()
+        )));
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(CryptoError::Io(format!("remove {}: {err}", path.display()))),
+    }
+}
+
 fn decode_verifying_key(public_key_b64: &str) -> Result<VerifyingKey, CryptoError> {
     let pk_bytes = B64
         .decode(public_key_b64.trim())
@@ -367,8 +388,14 @@ fn decode_verifying_key(public_key_b64: &str) -> Result<VerifyingKey, CryptoErro
     let pk_arr: [u8; 32] = pk_bytes
         .try_into()
         .map_err(|_| CryptoError::InvalidKey("public key must be 32 bytes".into()))?;
-    VerifyingKey::from_bytes(&pk_arr)
-        .map_err(|e| CryptoError::InvalidKey(format!("invalid Ed25519 public key: {e}")))
+    let verifying_key = VerifyingKey::from_bytes(&pk_arr)
+        .map_err(|e| CryptoError::InvalidKey(format!("invalid Ed25519 public key: {e}")))?;
+    if verifying_key.is_weak() {
+        return Err(CryptoError::InvalidKey(
+            "weak small-order Ed25519 public key rejected".into(),
+        ));
+    }
+    Ok(verifying_key)
 }
 
 pub fn validate_public_key_b64(public_key_b64: &str) -> Result<(), CryptoError> {
@@ -394,7 +421,7 @@ pub fn verify_bytes(
 
     let message = signature_message(domain, payload);
     verifying_key
-        .verify(&message, &signature)
+        .verify_strict(&message, &signature)
         .map_err(|_| CryptoError::VerificationFailed)
 }
 

@@ -78,17 +78,21 @@ impl FleetTrustAnchor {
             }
             fleet_public_keys.insert(key.key_id, key.public_key_b64);
         }
-        Ok(Self {
+        let anchor = Self {
             deployment_id,
             fleet_public_keys,
-        })
+        };
+        anchor.validate()?;
+        Ok(anchor)
     }
 
     /// Validate non-empty deployment id and pinned 32-byte Ed25519 fleet keys.
     pub fn validate(&self) -> Result<(), UplinkError> {
-        if self.deployment_id.trim().is_empty() || self.fleet_public_keys.is_empty() {
+        if !grdr_model::enrolment::is_valid_deployment_id(&self.deployment_id)
+            || self.fleet_public_keys.is_empty()
+        {
             return Err(UplinkError::AckUnverified {
-                reason: "fleet trust anchor requires non-empty deployment_id and pinned keys"
+                reason: "fleet trust anchor requires non-empty deployment_id without whitespace and pinned keys"
                     .to_string(),
             });
         }
@@ -458,6 +462,21 @@ mod pinned_spec_tests {
         ] {
             let refused = anchor(&[&spec]).expect_err(&spec);
             assert_eq!(refused.code(), "GRDR-UPLINK-0015", "{spec}");
+        }
+    }
+
+    #[test]
+    fn anchor_rejects_empty_or_whitespace_deployment_id() {
+        for bad in ["", "   ", " dep-1", "dep-1 ", "dep 1", "dep\t1"] {
+            let err = FleetTrustAnchor::from_pinned_specs(
+                bad.to_owned(),
+                &[format!("checkin-reply:fleet-1={KEY}")],
+            )
+            .expect_err("invalid deployment_id must fail closed");
+            assert!(
+                matches!(err, UplinkError::AckUnverified { .. }),
+                "{bad:?}: {err}"
+            );
         }
     }
 }

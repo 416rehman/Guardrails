@@ -29,13 +29,18 @@ pub struct DistManifest {
     pub signing: DistSigning,
 }
 
-/// Release signing identity that artefact verification pins (`[signing]` in `dist.toml`).
+/// Release signing identity and DSSE payload types pinned in `[signing]` in `dist.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DistSigning {
     pub oidc_issuer: String,
     pub repository: String,
     pub workflow_path: String,
     pub source_ref: String,
+    pub dsse_payload_type: String,
+    pub pack_manifest_payload_type: String,
+    pub binary_manifest_payload_type: String,
+    pub airgap_manifest_payload_type: String,
+    pub tuf_target_payload_type: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +73,27 @@ pub struct ResolvedProfileClosure {
     pub blob_adapter: String,
     pub keys_adapter: String,
     pub admitted_adapters: Vec<String>,
+}
+
+impl DistSigning {
+    /// Expected DSSE `payloadType` values for a TUF target, keyed by whether the target is a binary.
+    #[must_use]
+    pub fn expected_dsse_payload_types(&self, is_binary: bool) -> Vec<&str> {
+        if is_binary {
+            vec![
+                self.binary_manifest_payload_type.as_str(),
+                self.airgap_manifest_payload_type.as_str(),
+                self.tuf_target_payload_type.as_str(),
+            ]
+        } else {
+            vec![
+                self.pack_manifest_payload_type.as_str(),
+                self.dsse_payload_type.as_str(),
+                self.airgap_manifest_payload_type.as_str(),
+                self.tuf_target_payload_type.as_str(),
+            ]
+        }
+    }
 }
 
 pub fn load_embedded_dist_manifest() -> Result<DistManifest, CodedError> {
@@ -293,6 +319,22 @@ mod tests {
     fn embedded_dist_manifest_resolves_all_three_profiles_and_rejects_mismatches() {
         let embedded_manifest = load_embedded_dist_manifest().expect("load embedded dist.toml");
         assert!(!embedded_manifest.phone_home);
+        assert_eq!(
+            embedded_manifest.signing.airgap_manifest_payload_type,
+            "application/vnd.grdr.airgap-manifest+json"
+        );
+        assert!(
+            embedded_manifest
+                .signing
+                .expected_dsse_payload_types(true)
+                .contains(&"application/vnd.grdr.binary-manifest+json")
+        );
+        assert!(
+            !embedded_manifest
+                .signing
+                .expected_dsse_payload_types(true)
+                .contains(&"application/vnd.grdr.pack-manifest+json")
+        );
         assert!(
             embedded_manifest
                 .tier1_adapters

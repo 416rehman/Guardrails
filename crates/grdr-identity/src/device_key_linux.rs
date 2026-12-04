@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use grdr_crypto::{
-    KeyFileScope, read_verified_key_bytes, sha256_digest, write_private_key_bytes_no_clobber,
+    KeyFileScope, delete_private_key_file, read_verified_key_bytes, sha256_digest,
+    write_private_key_bytes_no_clobber,
 };
 
 #[cfg(target_os = "linux")]
@@ -381,13 +382,7 @@ impl<T: Tpm2Transport> DeviceKeyStore for LinuxTpm2Store<T> {
 
     fn delete_key(&self, label: &str, _scope: KeyFileScope) -> Result<(), DeviceKeyError> {
         let path = self.sealed_path(label)?;
-        match std::fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(DeviceKeyError::StoreFailed {
-                detail: format!("remove TPM2 sealed blob: {err}"),
-            }),
-        }
+        delete_private_key_file(&path).map_err(Into::into)
     }
 }
 

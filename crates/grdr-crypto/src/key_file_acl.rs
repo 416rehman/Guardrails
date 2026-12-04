@@ -58,7 +58,7 @@ impl Drop for TempFileCleanup<'_> {
     }
 }
 
-fn validate_key_path(path: &Path) -> Result<(), CryptoError> {
+pub(crate) fn validate_key_path(path: &Path) -> Result<(), CryptoError> {
     if path.as_os_str().is_empty() {
         return Err(CryptoError::InsecurePermissions(
             "key file path cannot be empty".into(),
@@ -112,7 +112,7 @@ fn validate_key_path(path: &Path) -> Result<(), CryptoError> {
     Ok(())
 }
 
-fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
     }
@@ -181,9 +181,13 @@ fn walk_path_prefixes(
         let is_ancestor = comps.peek().is_some() || create_missing_scope.is_some();
         match fs::symlink_metadata(&acc) {
             Ok(meta) => {
-                if is_symlink_or_reparse(&meta)
-                    && !(is_ancestor && is_macos_root_alias(&acc, &meta))
-                {
+                if is_symlink_or_reparse(&meta) {
+                    if is_ancestor
+                        && is_macos_root_alias(&acc, &meta)
+                        && fs::metadata(&acc).is_ok_and(|target| target.is_dir())
+                    {
+                        continue;
+                    }
                     return Err(CryptoError::InsecurePermissions(format!(
                         "refusing symlink or reparse component {}",
                         acc.display()
@@ -696,6 +700,43 @@ mod tests {
             assert_eq!(inner_mode, 0o700);
         }
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_private_key_file_refuses_symlinks_and_directories() {
+        let dir = test_dir("delete-check");
+        fs::create_dir_all(&dir).unwrap();
+        let subdir = dir.join("nested");
+        fs::create_dir_all(&subdir).unwrap();
+        let dir_err = crate::delete_private_key_file(&subdir).unwrap_err();
+        assert_eq!(dir_err.code(), crate::CODE_CRYPTO_INSECURE_PERMISSIONS);
+        assert!(subdir.exists());
+
+        let missing = dir.join("missing.key");
+        crate::delete_private_key_file(&missing).unwrap();
+
+        let key_path = dir.join("real.key");
+        write_private_key_bytes_no_clobber(&key_path, b"secret", KeyFileScope::User).unwrap();
+        #[cfg(unix)]
+        {
+            let sym_leaf = dir.join("leaf-link.key");
+            std::os::unix::fs::symlink(&key_path, &sym_leaf).unwrap();
+            let leaf_err = crate::delete_private_key_file(&sym_leaf).unwrap_err();
+            assert_eq!(leaf_err.code(), crate::CODE_CRYPTO_INSECURE_PERMISSIONS);
+            assert!(key_path.exists());
+
+            let sym_dir = dir.join("dir-link");
+            std::os::unix::fs::symlink(&subdir, &sym_dir).unwrap();
+            let real_in_sub = subdir.join("secret.key");
+            write_private_key_bytes_no_clobber(&real_in_sub, b"secret", KeyFileScope::User)
+                .unwrap();
+            let anc_err = crate::delete_private_key_file(&sym_dir.join("secret.key")).unwrap_err();
+            assert_eq!(anc_err.code(), crate::CODE_CRYPTO_INSECURE_PERMISSIONS);
+            assert!(real_in_sub.exists());
+        }
+        crate::delete_private_key_file(&key_path).unwrap();
+        assert!(!key_path.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

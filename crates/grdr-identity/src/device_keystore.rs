@@ -7,8 +7,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use grdr_crypto::{
-    EcdsaCurve, KeyFileScope, encode_lower_hex, sha256_digest, sha256_hex, verify_ecdsa_jws,
-    verify_ed25519_raw,
+    EcdsaCurve, KeyFileScope, encode_lower_hex, sha256_digest, verify_ecdsa_jws, verify_ed25519_raw,
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -514,6 +513,7 @@ pub fn compute_device_key_id(public_key_bytes: &[u8]) -> String {
     format!("kid_{}", encode_lower_hex(prefix))
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 #[must_use]
 pub(crate) fn scope_tag(scope: KeyFileScope) -> &'static str {
     match scope {
@@ -522,9 +522,10 @@ pub(crate) fn scope_tag(scope: KeyFileScope) -> &'static str {
     }
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 #[must_use]
 pub(crate) fn short_label_digest(label: &str) -> String {
-    let hex = sha256_hex(label.as_bytes());
+    let hex = grdr_crypto::sha256_hex(label.as_bytes());
     hex.chars().take(16).collect()
 }
 

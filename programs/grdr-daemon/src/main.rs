@@ -71,7 +71,10 @@ use grdr_wire::peer_auth::Profile;
 use thiserror::Error;
 
 use crate::brand::{BrandIdentity, brand_identity};
-use crate::child_loop::{build_engine_args, build_updater_args, kill_slot, supervise_children};
+use crate::child_loop::{
+    build_engine_args, build_updater_spec, kill_slot, reconcile_updater_child, retire_slot,
+    supervise_children,
+};
 use crate::engine_snapshot::initialize_engine_child;
 use crate::enrolment_record::UplinkOverrides;
 use crate::ipc_server::{join_listeners, start_listeners};
@@ -207,6 +210,7 @@ fn has_protected_override(args: &Args) -> bool {
         || args.proxy_bin.is_some()
         || args.infer_bin.is_some()
         || args.server.is_some()
+        || args.deployment_id.is_some()
 }
 
 fn launch_daemon(args: Args) -> Result<(), DaemonError> {
@@ -343,14 +347,17 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     }
 
     if let Some(ref updater_path) = updater_bin {
-        let spec = RestartSpec {
-            role: ChildRole::Updater,
-            bin_path: updater_path.clone(),
-            extra_args: build_updater_args(&state_dir, &data_dir),
-            work_dir: state_dir.clone(),
-            ladder_path: data_dir.join("updater-ladder.bin"),
-            protected_profile: is_protected,
-        };
+        let updater_dep_id = uplink
+            .effective_deployment_id()
+            .map_err(DaemonError::InitFailed)?
+            .map(ToOwned::to_owned);
+        let spec = build_updater_spec(
+            updater_path,
+            &state_dir,
+            &data_dir,
+            updater_dep_id.as_deref(),
+            is_protected,
+        )?;
         let child = SupervisedChild::spawn(&spec, now_wall())
             .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
         if let Ok(mut slot) = state.updater_child.lock() {
@@ -419,6 +426,23 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             }
         }
         uplink.follow_record(&state);
+        match uplink.effective_deployment_id() {
+            Ok(dep_id) => {
+                reconcile_updater_child(
+                    &state,
+                    &state_dir,
+                    &data_dir,
+                    updater_bin.as_deref(),
+                    is_protected,
+                    dep_id,
+                    now_wall(),
+                );
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "invalid deployment_id; retiring updater");
+                retire_slot(&state.updater_child);
+            }
+        }
         supervise_children(&state, &clock, hb_seq);
         proxy_slot.start_or_supervise(now_wall().as_second());
         poll_and_dispatch_sensors(&state, &mut sensor);
