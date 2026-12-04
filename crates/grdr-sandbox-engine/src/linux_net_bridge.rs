@@ -363,6 +363,9 @@ fn relay_unix_to_loopback(unix_stream: UnixStream, target_addr: SocketAddr) -> i
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    static BRIDGE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn rejects_zero_proxy_port() {
         assert!(matches!(
@@ -374,6 +377,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn only_a_socket_a_live_bridge_bound_is_known_as_a_bridge_socket() {
+        let _guard = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let bridge = LinuxUnixProxyBridge::start(18080).unwrap();
         let meta = fs::symlink_metadata(bridge.socket_path()).unwrap();
         assert!(is_proxy_bridge_socket(meta.dev(), meta.ino()));
@@ -401,6 +405,7 @@ mod tests {
         use std::io::{Read, Write};
         use std::net::TcpListener;
 
+        let _guard = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = upstream.local_addr().unwrap().port();
         let server = thread::spawn(move || {
