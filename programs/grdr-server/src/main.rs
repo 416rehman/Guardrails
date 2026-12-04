@@ -37,7 +37,6 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use clap::Parser;
 use grdr_model::{KeyPurpose, SigningKeypairExt as _};

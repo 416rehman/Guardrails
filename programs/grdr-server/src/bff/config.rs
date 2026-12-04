@@ -10,7 +10,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use grdr_crypto::AeadKey;
 use grdr_ports::ProfileKind;
-use grdr_server_config::BootConfig;
+use grdr_server_config::{BootConfig, BootFileKind, read_trusted_file};
 use serde::Deserialize;
 use url::{Host, Url};
 use zeroize::Zeroizing;
@@ -84,8 +84,13 @@ fn origin_conflict() -> grdr_model::CodedError {
 pub(crate) fn read(file: Option<&Path>) -> Result<ParsedConfig, Error> {
     let inner = match file {
         Some(file) => {
-            let bytes = std::fs::read(file).map_err(|_| Error::Invalid)?;
-            serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?
+            let raw = read_trusted_file(
+                file,
+                BootFileKind::BootConfig,
+                &crate::boot_config::verify_boot_file_trust,
+            )
+            .map_err(|_| Error::Invalid)?;
+            serde_json::from_str(&raw).map_err(|_| Error::Invalid)?
         }
         None => Config::default(),
     };

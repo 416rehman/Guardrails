@@ -93,8 +93,12 @@ impl Service {
             .build()
             .and_then(Saml::sp)
             .map_err(|_| Error::Invalid)?;
-        let metadata =
-            std::fs::read_to_string(config.idp_metadata_file).map_err(|_| Error::Invalid)?;
+        let metadata = grdr_server_config::read_trusted_file(
+            &config.idp_metadata_file,
+            grdr_server_config::BootFileKind::TrustBundle,
+            &crate::boot_config::verify_boot_file_trust,
+        )
+        .map_err(|_| Error::Invalid)?;
         let issuer = EntityId::try_new(config.idp_entity_id).map_err(|_| Error::Invalid)?;
         // This file is administrator-installed, including the IdP signing certificate.
         let idp = IdpDescriptor::from_metadata_xml_for(

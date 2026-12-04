@@ -348,6 +348,79 @@ async fn a_session_and_its_revocation_survive_reopening_the_embedded_store() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn browser_auth_and_saml_metadata_files_enforce_trust_and_size_limits() {
+    let dir =
+        std::env::temp_dir().join(format!("grdr-bff-trust-{}", uuid::Uuid::now_v7().simple()));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let auth_path = dir.join("browser-auth.json");
+    std::fs::write(&auth_path, "{}").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&auth_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert!(super::config::read(Some(&auth_path)).is_ok());
+
+    let limits = grdr_schema::limits::load_embedded_limits().unwrap().server;
+    let oversized_auth = dir.join("oversized-auth.json");
+    std::fs::write(
+        &oversized_auth,
+        " ".repeat(usize::try_from(limits.operator.boot_file_max_bytes).unwrap() + 1),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&oversized_auth, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert!(matches!(
+        super::config::read(Some(&oversized_auth)),
+        Err(Error::Invalid)
+    ));
+
+    let app = app();
+    let console = Bff::new(
+        app,
+        AuthPlane::Console,
+        format!("https://{SHOP}").parse().unwrap(),
+    )
+    .unwrap();
+    let oversized_saml = dir.join("oversized-idp.xml");
+    std::fs::write(
+        &oversized_saml,
+        " ".repeat(limits.preflight.max_cert_pem_bytes + 1),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&oversized_saml, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert!(matches!(
+        super::saml::Service::new(
+            &console,
+            super::saml::Config {
+                idp_entity_id: "https://idp.example.test/metadata".into(),
+                idp_metadata_file: oversized_saml,
+                accounts: std::collections::BTreeMap::new(),
+            },
+        ),
+        Err(Error::Invalid)
+    ));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&auth_path, std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(matches!(
+            super::config::read(Some(&auth_path)),
+            Err(Error::Invalid)
+        ));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[tokio::test]
 async fn logout_all_invalidates_the_principals_other_sessions_only() {
     let app = app();
@@ -559,22 +632,27 @@ mod security_audit_e2e {
     };
     use crate::store::kv::Expect;
 
-    struct TempMetadataFile(PathBuf);
+    struct TempMetadataFile(PathBuf, PathBuf);
 
     impl TempMetadataFile {
         fn write(name: &str, contents: &str) -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "grdr-bff-{name}-{}.xml",
-                uuid::Uuid::now_v7().simple()
-            ));
+            let dir = std::env::temp_dir()
+                .join(format!("grdr-bff-{name}-{}", uuid::Uuid::now_v7().simple()));
+            crate::boot_config::create_private_scratch_dir(&dir);
+            let path = dir.join(format!("{name}.xml"));
             std::fs::write(&path, contents).unwrap();
-            Self(path)
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            Self(path, dir)
         }
     }
 
     impl Drop for TempMetadataFile {
         fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_dir_all(&self.1);
         }
     }
 
