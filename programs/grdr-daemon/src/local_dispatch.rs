@@ -18,8 +18,7 @@ use grdr_wire::peer_auth::{AuthenticatedChannel, FrameStream};
 use prost::Message;
 
 use crate::approval_ops::{
-    handle_issue_grant, handle_kill_switch, handle_prepare_approval, handle_read_approval_target,
-    handle_revoke_grant,
+    handle_issue_grant, handle_kill_switch, handle_prepare_approval, handle_revoke_grant,
 };
 use crate::dir_guard::{scrub_p8_text, session_recorder_key};
 use crate::sensor_ingest::handle_sensor_ingest_frame;
@@ -179,6 +178,10 @@ pub(crate) fn handle_decide_frame<S: FrameStream>(
     let verdict = match state.decide_request_with_origin(req, Some(caller), origin) {
         Ok(v) => v,
         Err(err) => DecideVerdictFrame {
+            retry_token: None,
+            approval_request_id: None,
+            required_grade: None,
+            binding_code: None,
             request_id: req.request_id.clone(),
             verdict: WireVerdict::Block as i32,
             receipt_id: String::new(),
@@ -226,7 +229,10 @@ fn dispatch_with_access(
         LocalCommandKind::Ping | LocalCommandKind::Status | LocalCommandKind::QuerySpool => true,
         LocalCommandKind::ListReceipts
         | LocalCommandKind::PrepareApproval
-        | LocalCommandKind::ReadApprovalTarget
+        | LocalCommandKind::ListApprovals
+        | LocalCommandKind::GetApproval
+        | LocalCommandKind::AnswerApproval
+        | LocalCommandKind::PrepareQueuedApproval
         | LocalCommandKind::IssueGrant
         | LocalCommandKind::RevokeGrant
         | LocalCommandKind::SetKillSwitch
@@ -242,13 +248,18 @@ fn dispatch_with_access(
     }
     match kind {
         LocalCommandKind::Ping => local_ok(req, "pong", Vec::new(), Some(state.health_summary())),
-        LocalCommandKind::Status => handle_local_status(req, state, privileged_caller),
+        LocalCommandKind::Status => handle_local_status(req, state, privileged_caller, caller),
         LocalCommandKind::Evaluate => handle_local_evaluate(req, state, caller),
         LocalCommandKind::ListReceipts => handle_list_receipts(req, state, caller),
         LocalCommandKind::SetKillSwitch => handle_kill_switch(req, state, caller),
         LocalCommandKind::IssueGrant => handle_issue_grant(req, state, caller),
         LocalCommandKind::PrepareApproval => handle_prepare_approval(req, state, caller),
-        LocalCommandKind::ReadApprovalTarget => handle_read_approval_target(req, state, caller),
+        LocalCommandKind::ListApprovals
+        | LocalCommandKind::GetApproval
+        | LocalCommandKind::AnswerApproval
+        | LocalCommandKind::PrepareQueuedApproval => {
+            crate::approvals::dispatch(kind, req, state, caller)
+        }
         LocalCommandKind::RevokeGrant => handle_revoke_grant(req, state, caller),
         LocalCommandKind::Reload => {
             crate::rule_ops::handle_local_reload(req, state, caller, privileged_caller)
@@ -268,6 +279,7 @@ fn handle_local_status(
     req: &LocalRequestFrame,
     state: &DaemonState,
     privileged_caller: bool,
+    caller: &CallerPrincipal,
 ) -> LocalResponseFrame {
     if privileged_caller
         && let Ok(mut guard) = state.updater_child.lock()
@@ -321,7 +333,7 @@ fn handle_local_status(
             }
             let now = now_wall();
             let grants =
-                crate::status_projection::collect_status_grants(&g, privileged_caller, now);
+                crate::status_projection::collect_status_grants(&g, privileged_caller, caller, now);
             let rules = crate::status_projection::collect_status_rules(&g);
             let mut device_key = g.device_keystore.report();
             device_key.fallback_reason = device_key.fallback_reason.map(|r| scrub_p8_text(&r));

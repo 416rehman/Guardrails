@@ -4,6 +4,7 @@
 
 #[cfg(feature = "json-envelope")]
 pub mod approval;
+pub mod approval_frames;
 #[cfg(feature = "json-envelope")]
 pub mod checkin_reply;
 pub mod codes;

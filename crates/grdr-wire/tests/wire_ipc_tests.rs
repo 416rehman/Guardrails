@@ -1344,3 +1344,24 @@ mod rule_mode_reply {
         assert!(err.is_err());
     }
 }
+
+#[test]
+fn approval_metadata_round_trips_on_decide() -> Result<(), Box<dyn Error>> {
+    use grdr_wire::messages::{DecideVerdictFrame, WireVerdict};
+    let verdict = DecideVerdictFrame {
+        request_id: "decide-1".into(),
+        verdict: WireVerdict::Ask as i32,
+        retry_token: Some(format!("rty_{:032x}", 4u128)),
+        approval_request_id: Some("apr-0123456789abcdef0123456789abcdef".into()),
+        required_grade: Some("G1".into()),
+        binding_code: Some("013abc".into()),
+        ..DecideVerdictFrame::default()
+    };
+    let frame = WireFrame::with_payload(1, 2, WirePayload::DecideVerdict(verdict.clone()));
+    let max = embedded_max_frame_bytes()?;
+    let (decoded, _) = decode_proto_frame(&encode_proto_frame(&frame, max)?, max)?;
+    if decoded.payload != Some(WirePayload::DecideVerdict(verdict)) {
+        return Err("approval metadata changed during the wire round trip".into());
+    }
+    Ok(())
+}

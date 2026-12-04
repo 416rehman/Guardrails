@@ -81,7 +81,6 @@ pub struct ChildSlot {
 pub(crate) struct ReceiptOwner {
     pub(crate) receipt_id: String,
     pub(crate) principal: CallerPrincipal,
-    pub(crate) approval_target: Option<String>,
 }
 
 pub struct DaemonData {
@@ -97,6 +96,10 @@ pub struct DaemonData {
     pub discovery: DiscoveryReport,
     pub packs: Vec<PolicyPack>,
     pub grants: Vec<Grant>,
+    pub approvals: Vec<grdr_store_local::StoredLocalApproval>,
+    pub(crate) approval_targets: std::collections::BTreeMap<String, String>,
+    pub approval_streaks:
+        std::collections::BTreeMap<String, grdr_store_local::StoredApprovalStreak>,
     pub grant_signer: crate::grant_signer::LocalGrantSigner,
     pub local_grant_owners: std::collections::HashMap<String, CallerPrincipal>,
     pub approvers: Vec<grdr_wire::approval::EnrolledApprover>,

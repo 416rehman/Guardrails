@@ -48,6 +48,8 @@ pub struct VerdictEvalOutput {
     pub next_step: String,
     pub obligations: Vec<Obligation>,
     pub retry_token: Option<String>,
+    pub required_grade: Option<ApprovalGrade>,
+    pub local_click_eligible: bool,
     pub transform: Option<AppliedTransform>,
     pub hit_session_rule: bool,
 }
@@ -335,6 +337,12 @@ pub fn resolve_verdict(
             next_step: top.steer.clone(),
             obligations,
             retry_token,
+            required_grade: (verdict == Verdict::StepUp).then_some(required_grade),
+            local_click_eligible: verdict == Verdict::StepUp
+                && !matched_metas.is_empty()
+                && matched_metas
+                    .iter()
+                    .all(|m| m.mode == Mode::Ask && !m.is_final && m.approver == "self"),
             transform,
             hit_session_rule: matched_metas.iter().any(|m| !m.stateless)
                 || lifted_rules.iter().any(|(m, _)| !m.stateless),
@@ -363,6 +371,8 @@ pub fn resolve_verdict(
             next_step: "Wait for pending pin or manifest verification before retrying.".into(),
             obligations,
             retry_token,
+            required_grade: (verdict == Verdict::StepUp).then_some(required_grade),
+            local_click_eligible: false,
             transform,
             hit_session_rule: pending_meta.is_some_and(|m| !m.stateless),
         });
@@ -392,6 +402,8 @@ pub fn resolve_verdict(
             next_step: "Approve or supply complete context before retrying.".into(),
             obligations,
             retry_token,
+            required_grade: (verdict == Verdict::StepUp).then_some(required_grade),
+            local_click_eligible: false,
             transform,
             hit_session_rule: ne_top_meta.is_some_and(|m| !m.stateless),
         });
@@ -419,6 +431,8 @@ pub fn resolve_verdict(
             next_step: "Action permitted within grant expiry window.".into(),
             obligations,
             retry_token: None,
+            required_grade: None,
+            local_click_eligible: false,
             transform: None,
             hit_session_rule: lifted_rules.iter().any(|(m, _)| !m.stateless),
         });
@@ -455,6 +469,8 @@ pub fn resolve_verdict(
             next_step: "Run replay to review before promoting from Watch.".into(),
             obligations,
             retry_token: None,
+            required_grade: None,
+            local_click_eligible: false,
             transform: None,
             hit_session_rule: shadow_hits.iter().any(|m| !m.stateless),
         });
@@ -473,6 +489,8 @@ pub fn resolve_verdict(
         next_step: "No action needed.".into(),
         obligations,
         retry_token: None,
+        required_grade: None,
+        local_click_eligible: false,
         transform: None,
         hit_session_rule: false,
     })

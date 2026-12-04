@@ -61,6 +61,9 @@ pub fn collect_evidence(request: &EvidenceRequest<'_>) -> Result<StepUpEvidence,
             "local G2 needs a separate principal the daemon can verify; none is available on this device"
                 .to_owned(),
         )),
+        RequiredGrade::G3OutOfBand => Err(ApproveError::StepUpFailed(
+            "G3 requires an out-of-band approval.".to_owned(),
+        )),
     }
 }
 

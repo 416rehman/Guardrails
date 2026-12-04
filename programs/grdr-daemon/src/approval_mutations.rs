@@ -1,21 +1,37 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_model::Grant;
+use std::collections::{BTreeMap, BTreeSet};
+
+use grdr_model::eval::essentials_pack;
+use grdr_model::{ApprovalState, Grant, Mode, PolicyPack, PolicyRule};
 use grdr_wire::approval::{FREEZE_TARGET, StatementPurpose};
+use jiff::Timestamp;
 
 use crate::approval_ops::{
     INVALID_APPROVAL, accept_command_proof, invalidate_kill_switch_approvals,
     kill_switch_approval_allowed,
 };
-use crate::grant_ops::{apply_local_kill_switch, revoke_grant_entry, validate_and_insert_grant};
+use crate::grant_ops::{
+    apply_local_kill_switch, record_revoked_grant_id, revoke_grant_entry, validate_and_insert_grant,
+};
 use crate::receipt_audit::now_wall_checked;
-use crate::state::{CallerPrincipal, DaemonState};
+use crate::state::{CallerPrincipal, DaemonData, DaemonState};
+
+type RuleSig<'a> = (
+    bool,
+    bool,
+    Mode,
+    grdr_model::ApprovalGrade,
+    &'a grdr_model::RuleMatch,
+    &'a str,
+    Option<&'a str>,
+);
 
 impl DaemonState {
     pub fn set_kill_switch(&self, note: &str, caller: &CallerPrincipal) -> Result<bool, String> {
         let now = now_wall_checked()?;
-        let (bundle, active) = {
+        let active = {
             let mut guard = self
                 .inner
                 .lock()
@@ -26,20 +42,23 @@ impl DaemonState {
             if !kill_switch_approval_allowed(&guard, &statement) {
                 return Err(INVALID_APPROVAL.to_owned());
             }
-            let prior = guard.kill_switch.clone();
-            apply_local_kill_switch(&mut guard, active, "", now)?;
+            let backup = crate::state::RuleStateBackup::capture(&guard);
+            if let Err(err) = apply_local_kill_switch(&mut guard, active, "", now) {
+                backup.restore(&mut guard);
+                return Err(err);
+            }
             match self.prepare_engine_bundle_from_data(&mut guard) {
-                Ok(bundle) => {
+                Ok(()) => {
                     invalidate_kill_switch_approvals(&mut guard);
-                    (bundle, active)
+                    active
                 }
                 Err(err) => {
-                    guard.kill_switch = prior;
+                    backup.restore(&mut guard);
                     return Err(err);
                 }
             }
         };
-        self.push_bundle_to_engine_slot(bundle)?;
+        self.push_bundle_to_engine_slot()?;
         Ok(active)
     }
 
@@ -49,28 +68,27 @@ impl DaemonState {
         caller: Option<&CallerPrincipal>,
     ) -> Result<(), String> {
         let now = now_wall_checked()?;
-        let bundle = {
+        {
             let mut guard = self
                 .inner
                 .lock()
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
-            validate_and_insert_grant(&mut guard, grant, now, caller)?;
-            match self.prepare_engine_bundle_from_data(&mut guard) {
-                Ok(bundle) => bundle,
-                Err(err) => {
-                    if let Some(grant) = guard.grants.pop() {
-                        guard.local_grant_owners.remove(&grant.grant_id);
-                    }
-                    return Err(err);
-                }
+            let backup = crate::state::RuleStateBackup::capture(&guard);
+            if let Err(err) = validate_and_insert_grant(&mut guard, grant, now, caller) {
+                backup.restore(&mut guard);
+                return Err(err);
             }
-        };
-        self.push_bundle_to_engine_slot(bundle)
+            if let Err(err) = self.prepare_engine_bundle_from_data(&mut guard) {
+                backup.restore(&mut guard);
+                return Err(err);
+            }
+        }
+        self.push_bundle_to_engine_slot()
     }
 
     pub fn revoke_grant(&self, note: &str, caller: &CallerPrincipal) -> Result<(), String> {
         let now = now_wall_checked()?;
-        let bundle = {
+        {
             let mut guard = self
                 .inner
                 .lock()
@@ -78,21 +96,181 @@ impl DaemonState {
             let statement =
                 accept_command_proof(&mut guard, note, StatementPurpose::RevokeGrant, caller, now)?;
             let grant_id = &statement.target_pattern;
-            let prior_grants = guard.grants.clone();
-            let prior_revocations = guard.revoked_grant_ids.clone();
-            revoke_grant_entry(&mut guard, grant_id).map_err(|_| INVALID_APPROVAL.to_owned())?;
+            if !crate::approvals::grant_visible(&guard, grant_id, caller) {
+                return Err(INVALID_APPROVAL.to_owned());
+            }
+            let backup = crate::state::RuleStateBackup::capture(&guard);
+            if revoke_grant_entry(&mut guard, grant_id).is_err() {
+                backup.restore(&mut guard);
+                return Err(INVALID_APPROVAL.to_owned());
+            }
             match self.prepare_engine_bundle_from_data(&mut guard) {
-                Ok(bundle) => {
+                Ok(()) => {
                     guard.local_grant_owners.remove(grant_id);
-                    bundle
                 }
                 Err(err) => {
-                    guard.grants = prior_grants;
-                    guard.revoked_grant_ids = prior_revocations;
+                    backup.restore(&mut guard);
                     return Err(err);
                 }
             }
-        };
-        self.push_bundle_to_engine_slot(bundle)
+        }
+        self.push_bundle_to_engine_slot()
+    }
+}
+
+fn extract_cedar_sub_ids(cedar: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut chars = cedar.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '/' && chars.peek() == Some(&'/') {
+            for c in chars.by_ref() {
+                if c == '\n' {
+                    break;
+                }
+            }
+            continue;
+        }
+        if ch == '"' {
+            while let Some(c) = chars.next() {
+                if c == '\\' {
+                    let _ = chars.next();
+                    continue;
+                }
+                if c == '"' {
+                    break;
+                }
+            }
+            continue;
+        }
+        if ch != '@' {
+            continue;
+        }
+        let mut attr = String::new();
+        while chars
+            .peek()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_')
+        {
+            if let Some(c) = chars.next() {
+                attr.push(c);
+            }
+        }
+        if attr != "id" {
+            continue;
+        }
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            let _ = chars.next();
+        }
+        if chars.peek() != Some(&'(') {
+            continue;
+        }
+        let _ = chars.next();
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            let _ = chars.next();
+        }
+        if chars.peek() != Some(&'"') {
+            continue;
+        }
+        let _ = chars.next();
+        let mut id = String::new();
+        let mut closed = false;
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                if let Some(esc) = chars.next() {
+                    id.push(esc);
+                }
+                continue;
+            }
+            if c == '"' {
+                closed = true;
+                break;
+            }
+            id.push(c);
+        }
+        if !closed || id.is_empty() {
+            continue;
+        }
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            let _ = chars.next();
+        }
+        if chars.peek() == Some(&')') {
+            let _ = chars.next();
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+fn sig_of(r: &PolicyRule) -> RuleSig<'_> {
+    (
+        r.enabled,
+        r.locked,
+        r.mode,
+        r.min_grade,
+        &r.matcher,
+        r.reason_template.as_str(),
+        r.cedar.as_deref(),
+    )
+}
+
+fn collect_effective_rule_sigs<'a>(
+    packs: &'a [PolicyPack],
+    essentials: &'a PolicyPack,
+) -> BTreeMap<String, RuleSig<'a>> {
+    let mut map = BTreeMap::new();
+    let has_essentials = packs.iter().any(|p| p.id == essentials.id);
+    for pack in packs.iter().chain((!has_essentials).then_some(essentials)) {
+        for rule in &pack.rules {
+            let sig = sig_of(rule);
+            map.insert(rule.id.clone(), sig);
+            if let Some(cedar) = rule.cedar.as_deref() {
+                for sub_id in extract_cedar_sub_ids(cedar) {
+                    map.insert(sub_id, sig);
+                }
+            }
+        }
+    }
+    map
+}
+
+pub(crate) fn invalidate_approvals_for_rule_changes(
+    data: &mut DaemonData,
+    previous_packs: &[PolicyPack],
+    now: Timestamp,
+) {
+    let essentials = essentials_pack();
+    let previous = collect_effective_rule_sigs(previous_packs, &essentials);
+    let current = collect_effective_rule_sigs(&data.packs, &essentials);
+    let mut changed: BTreeSet<String> = BTreeSet::new();
+    for (id, prev_sig) in previous {
+        let unchanged = current
+            .get(&id)
+            .is_some_and(|now_sig| *now_sig == prev_sig && now_sig.2 == Mode::Ask);
+        if !unchanged {
+            changed.insert(id);
+        }
+    }
+    if changed.is_empty() {
+        return;
+    }
+    for entry in &mut data.approvals {
+        let req = &mut entry.approval.request;
+        if changed.contains(&req.rule_id) && matches!(req.state, ApprovalState::Pending { .. }) {
+            req.state = ApprovalState::Expired { expired_at: now };
+            data.approval_targets.remove(&req.id);
+        }
+    }
+    crate::approval_ops::purge_grant_challenges(data, &changed);
+    let mut removed_ids = Vec::new();
+    data.grants.retain(|grant| {
+        let drop_grant = grant.grant_id.starts_with(Grant::LOCAL_APPROVAL_PREFIX)
+            && changed.contains(&grant.rule_id);
+        if drop_grant {
+            removed_ids.push(grant.grant_id.clone());
+        }
+        !drop_grant
+    });
+    for gid in removed_ids {
+        data.local_grant_owners.remove(&gid);
+        record_revoked_grant_id(&mut data.revoked_grant_ids, &gid);
     }
 }

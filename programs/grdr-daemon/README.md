@@ -70,3 +70,9 @@ For a device managed by a team, use fleet controls to release a freeze or widen 
 ## Related
 
 - [`grdr-hook`](../grdr-hook/), [`grdr`](../grdr/): its callers.
+
+## Local approvals
+
+When an action requires approval, the service records a waiting request with its expiry and minimum approval grade. Repeating the same action in the same session joins the existing request. The CLI, tray, and desktop app read this queue. The service records each answer and binds a single-use Grant to the approved action. The queue and approval history used to freeze a session survive service restarts. Three consecutive denied or unanswered requests freeze the requesting session.
+
+An enrolled authenticator supplies the proof for an approval. Restarting the service preserves the request and answer history and ends the authority of the previous service instance's local Grants. If the waiting request's target was redacted or shortened before storage, ask the agent to retry the same action so the prompt can show the full target.

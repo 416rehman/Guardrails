@@ -4,29 +4,13 @@
 use std::process::{Command as ProcessCommand, ExitCode};
 
 use clap::Subcommand;
-use grdr_model::Verdict;
 use serde::Serialize;
 
 use crate::cli_commands::{CliModeArg, RuleModeAppliedPayload};
 use crate::cli_contract::{CliErrorDetail, emit_json_error, emit_json_success};
-use crate::cli_inspect::{OutputFlags, default_data_dir, fetch_receipts_ipc_or_user};
+use crate::cli_inspect::OutputFlags;
 use crate::cli_term::ModeApplyError;
 use crate::cli_term::{ExitStatusCode, TermKit};
-
-#[derive(Debug, Subcommand)]
-pub enum ApprovalsCommand {
-    /// List pending approval receipts awaiting human verification.
-    List {
-        #[command(flatten)]
-        output: OutputFlags,
-    },
-    /// Hand off approval request to the OS-native confirmation surface.
-    Approve {
-        id: String,
-        #[arg(long)]
-        json: bool,
-    },
-}
 
 #[derive(Debug, Subcommand)]
 pub enum PromptsCommand {
@@ -62,108 +46,6 @@ struct PromptBudgetPayload {
 struct ConsoleLaunchPayload {
     route: String,
     launched: bool,
-}
-
-pub fn handle_approvals(cmd: ApprovalsCommand) -> ExitCode {
-    match cmd {
-        ApprovalsCommand::List { output } => {
-            let Ok(receipts) = fetch_receipts_ipc_or_user(&default_data_dir()) else {
-                if output.json {
-                    return emit_json_error(
-                        "approvals.list",
-                        CliErrorDetail {
-                            code: "GRDR-CLI-0001",
-                            reason: "DAEMON_UNREACHABLE",
-                            class: "UNAVAILABLE",
-                            message: "Local daemon ledger unavailable.".to_owned(),
-                            message_id: "DAEMON_UNREACHABLE",
-                            fix: "Start grdr-daemon first.",
-                        },
-                        None,
-                        ExitStatusCode::Unreachable,
-                    );
-                }
-                eprintln!("Local daemon ledger unavailable.");
-                return ExitStatusCode::Unreachable.into_exit_code();
-            };
-            let waiting: Vec<_> = receipts
-                .into_iter()
-                .filter(|r| r.verdict == Verdict::StepUp)
-                .collect();
-            if output.json {
-                return emit_json_success("approvals.list", waiting, None, ExitStatusCode::Success);
-            }
-            let term = TermKit::new(output.plain);
-            if waiting.is_empty() {
-                println!("No pending approvals.");
-            } else {
-                for r in &waiting {
-                    println!(
-                        "{}",
-                        term.kv(&r.receipt_id, &format!("{} ({})", r.reason, r.agent_name))
-                    );
-                }
-            }
-            ExitStatusCode::Success.into_exit_code()
-        }
-        ApprovalsCommand::Approve { id, json } => {
-            if id.trim().is_empty()
-                || id.trim() != id
-                || id.starts_with('-')
-                || id.chars().any(char::is_control)
-            {
-                return emit_cli_err(
-                    "approvals.approve",
-                    CliErrorDetail {
-                        code: "GRDR-CLI-0002",
-                        reason: "INVALID_ARGUMENT",
-                        class: "USAGE",
-                        message: "Invalid receipt identifier for approval.".to_owned(),
-                        message_id: "INVALID_ARGUMENT",
-                        fix: "Provide a valid receipt identifier without leading '-' or control characters.",
-                    },
-                    ExitStatusCode::Usage,
-                    json,
-                );
-            }
-            if crate::lineage::caller_in_agent_lineage() {
-                let msg = "Agent callers cannot approve waiting actions.";
-                if json {
-                    return emit_json_error(
-                        "approvals.approve",
-                        CliErrorDetail {
-                            code: "GRDR-CLI-0001",
-                            reason: "AGENT_CALLER_REFUSED",
-                            class: "PERMISSION_DENIED",
-                            message: msg.to_owned(),
-                            message_id: "AGENT_CALLER_REFUSED",
-                            fix: "Ask a human operator to approve.",
-                        },
-                        None,
-                        ExitStatusCode::Refused,
-                    );
-                }
-                eprintln!("GRDR-CLI-0001: {msg}");
-                return ExitStatusCode::Refused.into_exit_code();
-            }
-            let bin = match crate::cli_term::resolve_sibling_binary("grdr-approve") {
-                Ok(p) => p,
-                Err(err) => {
-                    eprintln!("GRDR-CLI-0005: {err}");
-                    return ExitStatusCode::Unreachable.into_exit_code();
-                }
-            };
-            let status = ProcessCommand::new(bin).args(["--receipt", &id]).status();
-            match status {
-                Ok(s) if s.success() => ExitStatusCode::Success.into_exit_code(),
-                Ok(_) => ExitStatusCode::NegativeAnswer.into_exit_code(),
-                Err(err) => {
-                    eprintln!("GRDR-CLI-0003: failed launching approval UI: {err}");
-                    ExitStatusCode::Unreachable.into_exit_code()
-                }
-            }
-        }
-    }
 }
 
 pub fn handle_prompts(cmd: PromptsCommand) -> ExitCode {
@@ -472,14 +354,5 @@ mod tests {
             true,
         );
         assert_ne!(code, ExitStatusCode::Success.into_exit_code());
-    }
-
-    #[test]
-    fn approvals_approve_rejects_leading_hyphen_identifier() {
-        let code = handle_approvals(ApprovalsCommand::Approve {
-            id: "--evil-flag".to_owned(),
-            json: true,
-        });
-        assert_eq!(code, ExitStatusCode::Usage.into_exit_code());
     }
 }

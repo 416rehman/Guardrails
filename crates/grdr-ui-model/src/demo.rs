@@ -119,13 +119,17 @@ impl AppVm {
                 health_conditions: Vec::new(),
                 pending_approvals: vec![PendingApprovalVm {
                     id: "apr-demo-01".to_owned(),
+                    receipt_id: "rcp-demo".to_string(),
                     rule_id: "essentials.cred-store.read".to_owned(),
                     rule_title: "Guard credential stores and private keys".to_owned(),
                     agent_name: "Claude Code".to_owned(),
                     device_name: "dev-workstation".to_owned(),
                     target_quoted: sanitize_untrusted_text("~/.ssh/id_ed25519"),
-                    approver_label: lookup(locale, MessageKey::ApproverSelf),
-                    required_grade: "User presence".to_owned(),
+                    expires_at: jiff::Timestamp::from_second(1_796_307_000).ok(),
+                    required_grade: crate::approval_grade_label(
+                        Locale::EnUs,
+                        grdr_model::ApprovalGrade::G1,
+                    ),
                 }],
                 agents: vec![
                     AgentStatusVm {

@@ -282,7 +282,20 @@ fn present_macos_dialog(prompt: &CanonicalApprovalPrompt) -> Result<ApprovalChoi
     let osascript_bin =
         crate::os_presence::resolve_pinned_posix_binary(&["/usr/bin/osascript"], "osascript")?;
     let mut cmd = std::process::Command::new(osascript_bin);
-    if prompt.choices.len() <= 2 {
+    if prompt.choices.as_slice() == [ApprovalChoice::Deny] {
+        cmd.args([
+            "-e",
+            "on run argv",
+            "-e",
+            "display dialog (item 1 of argv) buttons {item 2 of argv} default button (item 2 of argv) with title (item 3 of argv)",
+            "-e",
+            "end run",
+            "--",
+            &body,
+            &prompt.button_label(ApprovalChoice::Deny),
+            &title,
+        ]);
+    } else if prompt.choices.len() == 2 {
         let deny = prompt.button_label(ApprovalChoice::Deny);
         let allow = prompt.button_label(ApprovalChoice::AllowOnce);
         cmd.args([
@@ -370,7 +383,18 @@ fn present_linux_dialog(
         "zenity",
     ) {
         let mut cmd = std::process::Command::new(zenity_bin);
-        if prompt.choices.len() <= 2 {
+        if prompt.choices.as_slice() == [ApprovalChoice::Deny] {
+            cmd.args([
+                "--info",
+                "--no-markup",
+                &format!("--title={title}"),
+                &format!("--text={body}"),
+                &format!("--ok-label={deny}"),
+            ]);
+            if cmd.output().is_ok() {
+                return Ok(ApprovalChoice::Deny);
+            }
+        } else if prompt.choices.len() == 2 {
             cmd.args([
                 "--question",
                 "--no-markup",

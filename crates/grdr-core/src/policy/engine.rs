@@ -21,7 +21,6 @@ use super::engine_types::{
 use super::layers::EffectiveLayerRule;
 use crate::session::SessionRuleState;
 
-pub(crate) const APPROVAL_STREAK_LIMIT: u32 = 3;
 pub(crate) const MAX_ACTIVE_GRANTS: usize = 1024;
 pub(crate) const MAX_TRACKED_SESSIONS: usize = 4096;
 pub(crate) const MAX_SPENT_TOMBSTONES: usize = 4096;
@@ -115,6 +114,20 @@ impl Engine {
         &self.compiled.effective_hash
     }
 
+    pub fn local_approval_context(&self, session_id: &str) -> String {
+        let label_epoch = self
+            .session_label_epochs
+            .get(session_id)
+            .copied()
+            .unwrap_or(0);
+        let last_taint = self
+            .session_last_taint_at
+            .get(session_id)
+            .map_or_else(String::new, |time| time.as_nanosecond().to_string());
+        let context = format!("{}:{label_epoch}:{last_taint}", self.effective_hash());
+        grdr_crypto::domain_sha256_hex("grdr.local.approval.context.v1", context.as_bytes())
+    }
+
     pub fn session_state_seq(&self) -> u64 {
         self.session_state_seq
     }
@@ -138,9 +151,15 @@ impl Engine {
                 let active = &self.compiled.active_rules;
                 self.grants.retain(|g| {
                     verify_grant_signature_for_bundle(g, keys).is_ok()
-                        && active
-                            .iter()
-                            .any(|m| m.rule_id == g.rule_id && !m.is_final && m.mode >= Mode::Ask)
+                        && active.iter().any(|m| {
+                            m.rule_id == g.rule_id
+                                && !m.is_final
+                                && if g.grant_id.starts_with(Grant::LOCAL_APPROVAL_PREFIX) {
+                                    m.mode == Mode::Ask
+                                } else {
+                                    m.mode >= Mode::Ask
+                                }
+                        })
                 });
                 let live_ids: BTreeSet<&str> =
                     self.grants.iter().map(|g| g.grant_id.as_str()).collect();

@@ -8,10 +8,13 @@
 
 mod approval_mutations;
 mod approval_ops;
+mod approval_streaks;
+mod approvals;
 mod approver_roster;
 mod brand;
 mod catalogue_guard;
 mod child_loop;
+mod decision;
 mod decision_outcome;
 mod dir_guard;
 mod engine_snapshot;
@@ -35,6 +38,7 @@ mod node_settings;
 mod peer_lineage;
 mod peer_transport;
 mod pinned_keys;
+mod queued_proofs;
 mod receipt_audit;
 mod rule_ops;
 mod runtime_loops;

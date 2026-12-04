@@ -137,6 +137,9 @@ mod tests {
             floor_fallback: false,
             degraded_reason: String::new(),
             retry_token: None,
+            approval_request_id: None,
+            required_grade: None,
+            binding_code: None,
             modified_target: None,
             run_provider_ids: ids.iter().map(|s| (*s).to_owned()).collect(),
         }
@@ -390,6 +393,7 @@ mod tests {
                 floor_fallback: false,
                 audit_fsynced: true,
                 degraded_reason: String::new(),
+                ..DecideVerdictFrame::default()
             }),
         )
     }
