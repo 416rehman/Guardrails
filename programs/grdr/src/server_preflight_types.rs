@@ -66,6 +66,7 @@ pub struct PreflightThresholds {
     pub probe_http_timeout_s: u64,
     pub max_pg_wire_frame_bytes: usize,
     pub max_pg_frames: usize,
+    pub max_pg_query_rows: usize,
     pub max_ca_chain_depth: usize,
     pub max_s3_response_bytes: usize,
     pub max_cert_pem_bytes: u64,
@@ -193,6 +194,7 @@ fn thresholds_from_limits(cfg: &LimitsConfig) -> Result<PreflightThresholds, Str
         probe_http_timeout_s: pf.probe_http_timeout_s,
         max_pg_wire_frame_bytes: pf.max_pg_wire_frame_bytes,
         max_pg_frames: pf.max_pg_frames,
+        max_pg_query_rows: pf.max_pg_query_rows,
         max_ca_chain_depth: pf.max_ca_chain_depth,
         max_s3_response_bytes: pf.max_s3_response_bytes,
         max_cert_pem_bytes: u64::try_from(pf.max_cert_pem_bytes)

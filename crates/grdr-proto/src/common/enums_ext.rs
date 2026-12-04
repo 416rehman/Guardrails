@@ -347,9 +347,11 @@ pub enum StorageKind {
     Unspecified = 0,
     Memory = 1,
     Sqlite = 2,
+    Postgres = 3,
 }
 proto_enum_codec!(StorageKind, storage_kind_serde, [
     StorageKind::Unspecified => "STORAGE_KIND_UNSPECIFIED",
     StorageKind::Memory => "STORAGE_KIND_MEMORY" | "memory",
     StorageKind::Sqlite => "STORAGE_KIND_SQLITE" | "sqlite",
+    StorageKind::Postgres => "STORAGE_KIND_POSTGRES" | "postgres",
 ]);

@@ -68,12 +68,12 @@ struct Args {
     #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
     postgres_dsn: Option<String>,
 
-    /// Apply PostgreSQL migrations in a separate process using the schema owner DSN.
-    #[arg(long)]
-    migrate_postgres: bool,
+    /// Read a separate PostgreSQL migration DSN from stdin at boot.
+    #[arg(long, conflicts_with_all = ["apply_outbox_config", "memory", "provision_outbox_secret"])]
+    postgres_migration_dsn_stdin: bool,
 
     /// Apply the destinations file to the shared delivery queue and exit.
-    #[arg(long, conflicts_with_all = ["migrate_postgres", "memory", "provision_outbox_secret"])]
+    #[arg(long, conflicts_with_all = ["postgres_migration_dsn_stdin", "memory", "provision_outbox_secret"])]
     apply_outbox_config: bool,
 
     /// Store one outbox SecretRef value (read from stdin) in the OS keystore, then exit.
@@ -149,9 +149,6 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if args.migrate_postgres {
-        return startup::run_postgres_migrations(&boot, args.postgres_dsn);
-    }
     if let Err(err) = boot.validate_server_support() {
         error!(code = %err.code, message = %err.message, "Unsupported boot configuration");
         return ExitCode::FAILURE;
@@ -194,6 +191,17 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if args.postgres_migration_dsn_stdin
+        && let Err(err) = backend.migrate_postgres_from_stdin(ca_pem.as_deref())
+    {
+        error!(
+            code = %err.code,
+            message = %err.message,
+            next_step = %err.next_step,
+            "Failed migrating the relational schema"
+        );
+        return ExitCode::FAILURE;
+    }
     let mut state = match AppState::init_with_boot_trust(
         profile,
         backend,
@@ -203,7 +211,12 @@ async fn main() -> ExitCode {
     ) {
         Ok(s) => s,
         Err(err) => {
-            error!(code = %err.code, message = %err.message, "Failed initializing server state");
+            error!(
+                code = %err.code,
+                message = %err.message,
+                next_step = %err.next_step,
+                "Failed initializing server state"
+            );
             return ExitCode::FAILURE;
         }
     };
@@ -272,6 +285,18 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    let storage_mode = match state.storage_mode().await {
+        Ok(mode) => mode,
+        Err(err) => {
+            error!(
+                code = %err.code,
+                message = %err.message,
+                next_step = %err.next_step,
+                "Could not verify the relational schema"
+            );
+            return ExitCode::FAILURE;
+        }
+    };
     let (Ok(console_address), Ok(operator_address)) =
         (bound.console.local_addr(), bound.operator.local_addr())
     else {
@@ -386,13 +411,14 @@ async fn main() -> ExitCode {
         boot.operator.web_dir.clone(),
         security,
     );
+    state.monitor_storage_schema();
 
     info!(
         bind = %console_address,
         operator_bind = %operator_address,
         management_bind = ?boot.management_listen,
         profile = %profile.as_str(),
-        storage = %state.backend.storage_mode().label(),
+        storage = %storage_mode.label(),
         outbox = state.outbox_mode().status(),
         web_dir = ?boot.api.web_dir,
         operator_web_dir = ?boot.operator.web_dir,
@@ -413,7 +439,7 @@ async fn main() -> ExitCode {
             console_router.into_make_service_with_connect_info::<SocketAddr>()
         ),
         axum::serve(bound.operator, operator_router),
-        listeners::serve_management(bound.management),
+        listeners::serve_management(bound.management, state.clone()),
     ) {
         error!(error = %err, "Server terminated unexpectedly");
         return ExitCode::FAILURE;

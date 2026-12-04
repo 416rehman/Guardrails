@@ -289,7 +289,14 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ),
     (
         "server.relational",
-        &["transaction_life_ms", "set_transaction_life_ms"],
+        &[
+            "transaction_life_ms",
+            "set_transaction_life_ms",
+            "migration_lock_wait_ms",
+            "migration_lock_poll_ms",
+            "sqlite_busy_timeout_ms",
+            "schema_health_interval_ms",
+        ],
     ),
     (
         "server.tenancy",
@@ -323,6 +330,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "probe_http_timeout_s",
             "max_pg_wire_frame_bytes",
             "max_pg_frames",
+            "max_pg_query_rows",
             "max_ca_chain_depth",
             "max_s3_response_bytes",
             "max_cert_pem_bytes",

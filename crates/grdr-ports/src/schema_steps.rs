@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use crate::schema_migration::{MigrationPhase, MigrationStep};
+
+pub const SQLITE_CORE_TABLES_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS device (
+    organisation_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    hostname TEXT NOT NULL,
+    os TEXT NOT NULL,
+    arch TEXT NOT NULL,
+    online INTEGER NOT NULL,
+    last_seen TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    PRIMARY KEY (organisation_id, device_id)
+);
+
+CREATE TABLE IF NOT EXISTS session_summary (
+    organisation_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    agent_name TEXT NOT NULL,
+    user_id TEXT,
+    started_at TEXT NOT NULL,
+    last_activity TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    PRIMARY KEY (organisation_id, session_id)
+);
+
+CREATE TABLE IF NOT EXISTS finding (
+    organisation_id TEXT NOT NULL,
+    finding_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    lifecycle TEXT NOT NULL,
+    detected_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    PRIMARY KEY (organisation_id, finding_id)
+);
+
+CREATE TABLE IF NOT EXISTS policy_pack (
+    organisation_id TEXT NOT NULL,
+    pack_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    PRIMARY KEY (organisation_id, pack_id)
+);
+
+CREATE TABLE IF NOT EXISTS user_profile (
+    organisation_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    email TEXT NOT NULL,
+    department TEXT NOT NULL,
+    pseudonym_id TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    PRIMARY KEY (organisation_id, user_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_user_profile_pseudonym
+    ON user_profile (organisation_id, pseudonym_id);
+
+CREATE TABLE IF NOT EXISTS tenant_kv (
+    organisation_id TEXT NOT NULL,
+    namespace TEXT NOT NULL,
+    entry_key TEXT NOT NULL,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (organisation_id, namespace, entry_key)
+);
+"#;
+
+pub const DEVICE_LAST_SEEN_INDEX_SQL: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_device_last_seen
+    ON device (organisation_id, last_seen DESC, device_id ASC);
+"#;
+
+pub const STEP_CORE_TABLES: MigrationStep = MigrationStep {
+    version: 1,
+    name: "0001_expand_core_tables",
+    phase: MigrationPhase::Expand,
+    release: "0.1.0",
+    requires: 0,
+};
+
+pub const STEP_ENTITY_SEARCH: MigrationStep = MigrationStep {
+    version: 2,
+    name: "0002_expand_entity_search",
+    phase: MigrationPhase::Expand,
+    release: "0.1.0",
+    requires: 0,
+};
+
+pub const STEP_DEVICE_LAST_SEEN_INDEX: MigrationStep = MigrationStep {
+    version: 3,
+    name: "0003_expand_device_last_seen_index",
+    phase: MigrationPhase::Expand,
+    release: "0.1.0",
+    requires: 0,
+};
+
+pub const STEP_JOBS_AND_OUTBOX: MigrationStep = MigrationStep {
+    version: 4,
+    name: "0004_expand_jobs_and_outbox",
+    phase: MigrationPhase::Expand,
+    release: "0.1.0",
+    requires: 0,
+};
+
+pub const RELATIONAL_SCHEMA_STEPS: &[MigrationStep] = &[
+    STEP_CORE_TABLES,
+    STEP_ENTITY_SEARCH,
+    STEP_DEVICE_LAST_SEEN_INDEX,
+    STEP_JOBS_AND_OUTBOX,
+];
