@@ -268,7 +268,7 @@ fn handle_deep_link(url: &str, cli: &Cli) -> ExitCode {
     match parse_deep_link(url) {
         Ok(DeepLinkTarget::Approval(id)) => {
             if let Err(err) =
-                shell.launch_action(&TrayAction::OpenApprovalPrompt { receipt_id: id }, tier)
+                shell.launch_action(&TrayAction::OpenApprovalPrompt { request_id: id }, tier)
             {
                 eprintln!("{err}");
                 return ExitCode::from(5);

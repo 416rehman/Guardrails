@@ -64,13 +64,7 @@ pub(crate) fn contract_key(command: &Command) -> (&'static str, Option<&'static 
                 cli_commands::ModeCommand::Set { .. } => "set",
             }),
         ),
-        Command::Approvals { action } => (
-            "approvals",
-            Some(match action {
-                cli_ops::ApprovalsCommand::List { .. } => "list",
-                cli_ops::ApprovalsCommand::Approve { .. } => "approve",
-            }),
-        ),
+        Command::Approvals { action } => ("approvals", Some(action.verb())),
         Command::Prompts { .. } => ("prompts", Some("budget")),
         Command::Protection { action } => (
             "protection",
@@ -209,7 +203,7 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
         Command::Init(args) => cli_commands::handle_init(args),
         Command::Why(args) => cli_inspect::handle_why(args),
         Command::Mode { action } => cli_commands::handle_mode(action),
-        Command::Approvals { action } => cli_ops::handle_approvals(action),
+        Command::Approvals { action } => crate::cli_approvals::handle_approvals(action),
         Command::Prompts { action } => cli_ops::handle_prompts(action),
         Command::Protection { action } => cli_commands::handle_protection(action),
         Command::Sessions { action } => cli_inspect::handle_sessions(action),

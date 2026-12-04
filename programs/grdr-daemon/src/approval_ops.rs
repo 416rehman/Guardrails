@@ -4,9 +4,7 @@
 use std::time::Instant;
 
 use grdr_crypto::{fill_random, sha256_hex};
-use grdr_model::{
-    ActionClass, ApprovalGrade, Grant, GrantScope, InstallProfile, KillSwitchState, Verdict,
-};
+use grdr_model::{ActionClass, ApprovalGrade, Grant, GrantScope, InstallProfile, KillSwitchState};
 use grdr_store_local::daemon_codecs::decode_grant_json;
 use grdr_wire::approval::{
     ApprovalStatement, FREEZE_TARGET, RELOAD_TARGET, RESUME_TARGET, SpecialActionClass,
@@ -23,8 +21,10 @@ use crate::state::{CallerPrincipal, DaemonData, DaemonState, FleetEnrollment};
 
 pub(crate) const MAX_APPROVAL_BYTES: usize = 8 * 1024;
 const MAX_PENDING_APPROVALS: usize = 256;
+const MAX_PENDING_PER_CALLER: usize = 32;
 pub(crate) const INVALID_APPROVAL: &str = "GRDR-DAEM-0004: invalid or unavailable step-up approval";
 
+#[derive(Clone)]
 pub(crate) struct PendingApproval {
     statement: ApprovalStatement,
     caller: CallerPrincipal,
@@ -95,7 +95,7 @@ pub(crate) fn prepare_approval(
     if payload.len() > MAX_APPROVAL_BYTES {
         return Err(INVALID_APPROVAL.to_owned());
     }
-    let mut statement: ApprovalStatement =
+    let statement: ApprovalStatement =
         serde_json::from_slice(payload).map_err(|_| INVALID_APPROVAL.to_owned())?;
     if guard.approvers.is_empty()
         || (caller.uid.is_none() && caller.windows_sid.is_none())
@@ -125,26 +125,8 @@ pub(crate) fn prepare_approval(
 
     let kill_switch = match statement.purpose {
         StatementPurpose::Grant => {
-            if !statement.receipt_id.is_empty() {
-                let receipt_matches = guard.recent_receipts.iter().any(|receipt| {
-                    receipt.receipt_id == statement.receipt_id
-                        && receipt.device_id == guard.device_id
-                        && receipt.verdict == Verdict::StepUp
-                        && receipt.rule_id.as_deref() == Some(statement.rule_id.as_str())
-                        && receipt.session_id == statement.session_id
-                        && receipt.action_class == statement.action_class
-                        && receipt.target == statement.target_pattern
-                        && receipt.receipt_digest == statement.action_digest
-                });
-                let owner_matches = guard.receipt_owners.iter().any(|owner| {
-                    owner.receipt_id == statement.receipt_id
-                        && &owner.principal == caller
-                        && owner.approval_target.is_some()
-                });
-                if !receipt_matches || !owner_matches {
-                    return Err(INVALID_APPROVAL.to_owned());
-                }
-            } else if statement.action_class != ActionClass::ConfigChange
+            if !statement.receipt_id.is_empty()
+                || statement.action_class != ActionClass::ConfigChange
                 || statement.grade < ApprovalGrade::G2
                 || statement.scope != GrantScope::Once
             {
@@ -168,6 +150,7 @@ pub(crate) fn prepare_approval(
         }
         StatementPurpose::RevokeGrant => {
             if !statement.rule_id.is_empty()
+                || !crate::approvals::grant_visible(guard, &statement.target_pattern, caller)
                 || !guard
                     .grants
                     .iter()
@@ -188,10 +171,46 @@ pub(crate) fn prepare_approval(
             None
         }
     };
+    prepare_challenge(guard, statement, caller, now, kill_switch)
+}
+
+pub(crate) fn prepare_challenge(
+    guard: &mut DaemonData,
+    mut statement: ApprovalStatement,
+    caller: &CallerPrincipal,
+    now: Timestamp,
+    kill_switch: Option<KillSwitchState>,
+) -> Result<Vec<u8>, String> {
     let monotonic_now = Instant::now();
     guard.pending_approvals.retain(|entry| {
-        entry.expires_at_s > now.as_second() && entry.expires_at_mono > monotonic_now
+        let same_target = if statement.request_id.is_empty() {
+            entry.statement.target_pattern == statement.target_pattern
+        } else {
+            entry.statement.request_id == statement.request_id
+        };
+        let same_pending =
+            entry.caller == *caller && entry.statement.purpose == statement.purpose && same_target;
+        !same_pending
+            && entry.expires_at_s > now.as_second()
+            && entry.expires_at_mono > monotonic_now
     });
+    while guard
+        .pending_approvals
+        .iter()
+        .filter(|entry| entry.caller == *caller)
+        .count()
+        >= MAX_PENDING_PER_CALLER
+    {
+        if let Some(pos) = guard
+            .pending_approvals
+            .iter()
+            .position(|entry| entry.caller == *caller)
+        {
+            guard.pending_approvals.remove(pos);
+        } else {
+            break;
+        }
+    }
     if guard.pending_approvals.len() >= MAX_PENDING_APPROVALS {
         return Err(INVALID_APPROVAL.to_owned());
     }
@@ -266,6 +285,41 @@ pub(crate) fn accept_grant_proof(
         Some(&statement),
     )
     .map(|_| ())
+}
+
+pub(crate) fn accept_queued_proof(
+    guard: &mut DaemonData,
+    request_id: &str,
+    answer: grdr_wire::approval_frames::QueuedApprovalProof,
+    caller: &CallerPrincipal,
+    now: Timestamp,
+) -> Result<ApprovalStatement, String> {
+    let statement = guard
+        .pending_approvals
+        .iter()
+        .find(|entry| {
+            entry.statement.request_id == request_id
+                && entry.statement.daemon_challenge == answer.daemon_challenge
+                && &entry.caller == caller
+        })
+        .map(|entry| entry.statement.clone())
+        .ok_or(INVALID_APPROVAL)?;
+    let note = StepUpNote {
+        summary: statement.summary.clone(),
+        action_digest: statement.action_digest.clone(),
+        receipt_id: statement.receipt_id.clone(),
+        daemon_challenge: answer.daemon_challenge,
+        statement: None,
+        proof: Some(answer.proof),
+    };
+    accept_proof(
+        guard,
+        &note,
+        StatementPurpose::Grant,
+        caller,
+        now,
+        Some(&statement),
+    )
 }
 
 pub(crate) fn grant_action_digest(grant: &Grant) -> Result<String, String> {
@@ -372,6 +426,16 @@ pub(crate) fn invalidate_kill_switch_approvals(guard: &mut DaemonData) {
         .retain(|approval| approval.statement.purpose != StatementPurpose::KillSwitch);
 }
 
+pub(crate) fn purge_grant_challenges(
+    guard: &mut DaemonData,
+    changed: &std::collections::BTreeSet<String>,
+) {
+    guard.pending_approvals.retain(|entry| {
+        !(entry.statement.purpose == StatementPurpose::Grant
+            && changed.contains(&entry.statement.rule_id))
+    });
+}
+
 pub(crate) fn handle_prepare_approval(
     req: &LocalRequestFrame,
     state: &DaemonState,
@@ -385,25 +449,6 @@ pub(crate) fn handle_prepare_approval(
     match result {
         Ok(payload) => local_ok(req, "approval-prepared", payload, None),
         Err(err) => approval_error(req, &err),
-    }
-}
-
-pub(crate) fn handle_read_approval_target(
-    req: &LocalRequestFrame,
-    state: &DaemonState,
-    caller: &CallerPrincipal,
-) -> LocalResponseFrame {
-    let Ok(data) = state.inner.lock() else {
-        return local_err(req, "GRDR-DAEM-0002", "state lock poisoned");
-    };
-    let target = data
-        .receipt_owners
-        .iter()
-        .find(|owner| owner.receipt_id == req.argument && &owner.principal == caller)
-        .and_then(|owner| owner.approval_target.as_ref());
-    match target {
-        Some(target) => local_ok(req, "approval-target", target.as_bytes().to_vec(), None),
-        None => approval_error(req, INVALID_APPROVAL),
     }
 }
 
@@ -506,7 +551,14 @@ pub(crate) mod tests {
         now: Timestamp,
     ) -> StepUpNote {
         let payload = serde_json::to_vec(statement).expect("proposed statement");
-        let bytes = prepare_approval(guard, &payload, caller, now).expect("prepared statement");
+        let bytes =
+            if statement.purpose == StatementPurpose::Grant && !statement.receipt_id.is_empty() {
+                assert!(prepare_approval(guard, &payload, caller, now).is_err());
+                prepare_challenge(guard, statement.clone(), caller, now, None)
+            } else {
+                prepare_approval(guard, &payload, caller, now)
+            }
+            .expect("prepared statement");
         let prepared: ApprovalStatement = serde_json::from_slice(&bytes).expect("decode");
         let proof = StepUpProof {
             method: VerificationMethod::WindowsHello,
@@ -652,68 +704,6 @@ pub(crate) mod tests {
         assert_enrolled_grant(InstallProfile::User);
     }
 
-    #[test]
-    fn only_the_receipt_owner_can_read_the_pending_approval_target() {
-        let root = crate::dir_guard::private_ephemeral_base_dir()
-            .join(format!(".grdr-target-{}", uuid::Uuid::now_v7().simple()));
-        let state =
-            DaemonState::initialize(root.join("data"), root.join("state"), InstallProfile::User)
-                .expect("daemon");
-        let caller = CallerPrincipal {
-            uid: Some(42),
-            windows_sid: None,
-        };
-        let other = CallerPrincipal {
-            uid: Some(43),
-            windows_sid: None,
-        };
-        let target = "/home/dev/.ssh/id_rsa";
-        let now = Timestamp::now();
-        let verdict = {
-            let mut data = state.inner.lock().expect("lock");
-            let request = DecideRequestFrame {
-                action_class: grdr_wire::messages::WireActionClass::FileRead as i32,
-                target: target.to_owned(),
-                ..Default::default()
-            };
-            crate::receipt_audit::record_decision_audit(
-                &mut data,
-                "attempt",
-                &request,
-                crate::decision_outcome::EngineOutcome {
-                    verdict: WireVerdict::Ask,
-                    rule_id: "essentials.credential-stores".to_owned(),
-                    reason: String::new(),
-                    labels: Vec::new(),
-                    floor_fallback: false,
-                    degraded_reason: String::new(),
-                    consumed_grant_ids: Vec::new(),
-                    authored_records: Vec::new(),
-                },
-                now,
-                caller.clone(),
-            )
-            .expect("record decision")
-        };
-        let request = LocalRequestFrame {
-            argument: verdict.receipt_id,
-            ..Default::default()
-        };
-        let refused = handle_read_approval_target(&request, &state, &other);
-        assert_eq!(refused.error_code, "GRDR-DAEM-0004");
-        assert!(refused.payload.is_empty());
-        let accepted = handle_read_approval_target(&request, &state, &caller);
-        assert_eq!(accepted.payload, target.as_bytes());
-        let data = state.inner.lock().expect("lock");
-        assert_eq!(
-            data.recent_receipts.last().expect("receipt").target,
-            grdr_model::receipt_target_fingerprint(target)
-        );
-        drop(data);
-        drop(state);
-        let _ = std::fs::remove_dir_all(root);
-    }
-
     fn assert_enrolled_grant(profile: InstallProfile) {
         use grdr_wire::messages::{
             DecideRequestFrame, WireActionClass, WireControlPoint, WireVerdict,
@@ -780,12 +770,6 @@ pub(crate) mod tests {
             statement: None,
             proof: None,
         };
-        guard.receipt_owners.push(crate::types::ReceiptOwner {
-            receipt_id: receipt.receipt_id.clone(),
-            principal: caller.clone(),
-            approval_target: Some(req.target.clone()),
-        });
-        guard.recent_receipts.push(receipt);
         let statement = ApprovalStatement::for_grant(&grant, &note);
         let mut foreign_device = statement.clone();
         foreign_device.device_id = "other-device".into();
@@ -865,15 +849,22 @@ pub(crate) mod tests {
         changed_action.cwd = "/other-directory".to_owned();
         let origin = crate::types::DecisionOrigin::Interactive;
         assert_eq!(
-            crate::grant_ops::eligible_grant_ids(&guard, &req, origin, Some(&caller)),
+            crate::grant_ops::eligible_grant_ids(&guard, &req, origin, Some(&caller), now),
             [grant.grant_id.clone()]
         );
         assert!(
-            crate::grant_ops::eligible_grant_ids(&guard, &req, origin, Some(&other)).is_empty()
+            crate::grant_ops::eligible_grant_ids(&guard, &req, origin, Some(&other), now)
+                .is_empty()
         );
         assert!(
-            crate::grant_ops::eligible_grant_ids(&guard, &changed_action, origin, Some(&caller))
-                .is_empty()
+            crate::grant_ops::eligible_grant_ids(
+                &guard,
+                &changed_action,
+                origin,
+                Some(&caller),
+                now
+            )
+            .is_empty()
         );
         assert!(
             verify_matching_active_grant(
@@ -890,8 +881,14 @@ pub(crate) mod tests {
         changed_action = req.clone();
         changed_action.tool_name = "another-tool".to_owned();
         assert!(
-            crate::grant_ops::eligible_grant_ids(&guard, &changed_action, origin, Some(&caller))
-                .is_empty()
+            crate::grant_ops::eligible_grant_ids(
+                &guard,
+                &changed_action,
+                origin,
+                Some(&caller),
+                now
+            )
+            .is_empty()
         );
         assert!(validate_and_insert_grant(&mut guard, issued, now, Some(&caller)).is_err());
 

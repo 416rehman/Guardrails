@@ -802,6 +802,10 @@ async fn live_peer_verified_ipc_gate_roundtrip() {
                 1,
                 2,
                 WirePayload::DecideVerdict(DecideVerdictFrame {
+                    retry_token: None,
+                    approval_request_id: None,
+                    required_grade: None,
+                    binding_code: None,
                     request_id: req_id,
                     verdict: WireVerdict::Allow as i32,
                     rule_id: "R-IPC-ALLOW".into(),
@@ -915,6 +919,10 @@ async fn live_peer_verified_ipc_gate_roundtrip() {
                 1,
                 2,
                 WirePayload::DecideVerdict(DecideVerdictFrame {
+                    retry_token: None,
+                    approval_request_id: None,
+                    required_grade: None,
+                    binding_code: None,
                     request_id: req_id,
                     verdict: WireVerdict::Allow as i32,
                     rule_id: "R-IPC-ALLOW".into(),

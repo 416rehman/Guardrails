@@ -204,6 +204,7 @@ pub struct CliCommandSpec {
     pub agent_callable: bool,
     pub effect: CliEffect,
     pub read_verbs: Vec<String>,
+    pub json_responses: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -13,6 +13,7 @@ pub mod spool_io;
 mod spool_recover;
 pub mod zstd_frame;
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
@@ -61,6 +62,12 @@ pub struct OperatorPin {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredApprovalStreak {
+    pub count: u32,
+    pub updated_at_unix_s: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PersistedDaemonSnapshot {
     pub schema_version: u32,
@@ -68,6 +75,10 @@ pub struct PersistedDaemonSnapshot {
     pub hostname: String,
     pub packs: Vec<PolicyPack>,
     pub grants: Vec<Grant>,
+    #[serde(default)]
+    pub approvals: Vec<StoredLocalApproval>,
+    #[serde(default)]
+    pub approval_streaks: BTreeMap<String, StoredApprovalStreak>,
     #[serde(default)]
     pub revoked_grant_ids: Vec<String>,
     pub trusted_keys: Vec<TrustedKeyInfo>,
@@ -81,6 +92,15 @@ pub struct PersistedDaemonSnapshot {
     /// Server time of the newest accepted check-in reply, kept so a restart cannot replay older ones.
     #[serde(default)]
     pub last_checkin_server_s: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredLocalApproval {
+    pub approval: grdr_model::LocalApproval,
+    pub uid: Option<u32>,
+    pub windows_sid: Option<String>,
+    pub policy_context: Option<String>,
+    pub target_fingerprint: String,
 }
 
 #[derive(Debug, Clone)]
@@ -284,6 +304,8 @@ impl From<&PortSnapshot> for PersistedDaemonSnapshot {
             hostname: s.hostname.clone(),
             packs: s.packs.clone(),
             grants: s.grants.clone(),
+            approvals: Vec::new(),
+            approval_streaks: BTreeMap::new(),
             revoked_grant_ids: Vec::new(),
             trusted_keys: s.trusted_keys.clone(),
             operator_pins: Vec::new(),
@@ -385,6 +407,8 @@ mod tests {
             hostname: "workstation".into(),
             packs: vec![essentials_pack()],
             grants: vec![],
+            approvals: Vec::new(),
+            approval_streaks: BTreeMap::new(),
             revoked_grant_ids: vec!["gr-revoked-1".into()],
             trusted_keys: vec![kp1.public_info()],
             operator_pins: vec![OperatorPin {
@@ -432,6 +456,8 @@ mod tests {
             hostname: "workstation".into(),
             packs: vec![],
             grants: vec![],
+            approvals: Vec::new(),
+            approval_streaks: BTreeMap::new(),
             revoked_grant_ids: vec![],
             trusted_keys: vec![],
             operator_pins: vec![OperatorPin {

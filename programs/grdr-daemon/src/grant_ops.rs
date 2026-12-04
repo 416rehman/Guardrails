@@ -105,7 +105,49 @@ pub(crate) fn validate_and_insert_grant(
     now: Timestamp,
     caller: Option<&CallerPrincipal>,
 ) -> Result<(), String> {
-    validate_grant_scope(&grant)?;
+    if grant.grant_id.starts_with(Grant::LOCAL_APPROVAL_PREFIX) {
+        return Err("GRDR-DAEM-0004: queued grants must be issued by the daemon".to_owned());
+    }
+    validate_grant_insertion(guard, &grant, now)?;
+
+    if grant.signature.is_none() && grant.key_id.is_none() {
+        let caller =
+            caller.ok_or_else(|| "GRDR-DAEM-0004: approval requires a caller".to_owned())?;
+        if !local_grant_allowed(guard, &grant) {
+            return Err("GRDR-DAEM-0004: local approver cannot issue this grant".to_owned());
+        }
+        accept_grant_proof(guard, &grant, caller, now)?;
+        guard.grant_signer.sign(&mut grant)?;
+        guard
+            .local_grant_owners
+            .insert(grant.grant_id.clone(), caller.clone());
+    } else if !valid_server_grant(guard, &grant) {
+        return Err("GRDR-DAEM-0004: grant requires a verified server signature".to_owned());
+    }
+    guard.grants.push(grant);
+    Ok(())
+}
+
+pub(crate) fn insert_queued_grant(
+    guard: &mut DaemonData,
+    mut grant: Grant,
+    now: Timestamp,
+) -> Result<(), String> {
+    validate_grant_insertion(guard, &grant, now)?;
+    if !local_grant_allowed(guard, &grant) {
+        return Err("GRDR-DAEM-0004: the current policy does not admit this approval".to_owned());
+    }
+    guard.grant_signer.sign(&mut grant)?;
+    guard.grants.push(grant);
+    Ok(())
+}
+
+fn validate_grant_insertion(
+    guard: &mut DaemonData,
+    grant: &Grant,
+    now: Timestamp,
+) -> Result<(), String> {
+    validate_grant_scope(grant)?;
     if grant.expires_at.is_some_and(|exp| exp <= now) {
         return Err("GRDR-DAEM-0004: grant is already expired".to_owned());
     }
@@ -126,21 +168,6 @@ pub(crate) fn validate_and_insert_grant(
         return Err("GRDR-DAEM-0002: active grant table full".to_string());
     }
 
-    if grant.signature.is_none() && grant.key_id.is_none() {
-        let caller =
-            caller.ok_or_else(|| "GRDR-DAEM-0004: approval requires a caller".to_owned())?;
-        if !local_grant_allowed(guard, &grant) {
-            return Err("GRDR-DAEM-0004: local approver cannot issue this grant".to_owned());
-        }
-        accept_grant_proof(guard, &grant, caller, now)?;
-        guard.grant_signer.sign(&mut grant)?;
-        guard
-            .local_grant_owners
-            .insert(grant.grant_id.clone(), caller.clone());
-    } else if !valid_server_grant(guard, &grant) {
-        return Err("GRDR-DAEM-0004: grant requires a verified server signature".to_owned());
-    }
-    guard.grants.push(grant);
     Ok(())
 }
 
@@ -180,9 +207,10 @@ pub(crate) fn valid_server_grant(guard: &DaemonData, grant: &Grant) -> bool {
 
 pub(crate) fn server_grant_admissible(guard: &DaemonData, grant: &Grant) -> bool {
     // The fleet signature covers the caller's note, which cannot confer a role.
-    if grant
-        .approver_kind()
-        .is_some_and(|role| !role.eq_ignore_ascii_case("self"))
+    if grant.grant_id.starts_with(Grant::LOCAL_APPROVAL_PREFIX)
+        || grant
+            .approver_kind()
+            .is_some_and(|role| !role.eq_ignore_ascii_case("self"))
     {
         return false;
     }
@@ -197,6 +225,13 @@ pub(crate) fn server_grant_admissible(guard: &DaemonData, grant: &Grant) -> bool
 }
 
 pub(crate) fn valid_grant_issuer(guard: &DaemonData, grant: &Grant) -> bool {
+    if grant.grant_id.starts_with(Grant::LOCAL_APPROVAL_PREFIX) {
+        return grant.scope == GrantScope::Once
+            && local_grant_allowed(guard, grant)
+            && guard.grant_signer.verifier().is_some_and(|key| {
+                verify_grant(grant, std::slice::from_ref(key)) == SignatureStatus::Verified
+            });
+    }
     if let Some(key) = guard.grant_signer.verifier()
         && grant.key_id.as_deref() == Some(key.key_id.as_str())
     {
@@ -215,7 +250,7 @@ pub(crate) fn minimum_grade(guard: &DaemonData, rule_id: &str) -> Option<Approva
         .max()
 }
 
-fn policy_rules(guard: &DaemonData) -> impl Iterator<Item = &grdr_model::PolicyRule> {
+pub(crate) fn policy_rules(guard: &DaemonData) -> impl Iterator<Item = &grdr_model::PolicyRule> {
     let baseline =
         (!guard.packs.iter().any(|pack| pack.id == ESSENTIALS.id)).then_some(&*ESSENTIALS);
     guard
@@ -316,7 +351,15 @@ pub(crate) fn verify_matching_active_grant(
         return None;
     }
     let grant = guard.grants.iter().find(|g| g.grant_id == trimmed)?;
-    if !grant_applies_to_caller(guard, grant, origin, caller, &approval_action_digest(req)) {
+    if !grant_applies_to_caller(
+        guard,
+        grant,
+        req,
+        origin,
+        caller,
+        &approval_action_digest(req),
+    ) || (grant.grant_id.starts_with(Grant::LOCAL_APPROVAL_PREFIX) && now < grant.granted_at)
+    {
         return None;
     }
     if guard.forced_deny_rule_ids.contains(rule_id) {
@@ -368,19 +411,22 @@ pub(crate) fn eligible_grant_ids(
     req: &DecideRequestFrame,
     origin: DecisionOrigin,
     caller: Option<&CallerPrincipal>,
+    now: Timestamp,
 ) -> Vec<String> {
     let digest = (!guard.local_grant_owners.is_empty()).then(|| approval_action_digest(req));
     guard
         .grants
         .iter()
         .filter(|grant| {
-            grant_applies_to_caller(
-                guard,
-                grant,
-                origin,
-                caller,
-                digest.as_deref().unwrap_or_default(),
-            )
+            grant.is_active(now)
+                && grant_applies_to_caller(
+                    guard,
+                    grant,
+                    req,
+                    origin,
+                    caller,
+                    digest.as_deref().unwrap_or_default(),
+                )
         })
         .map(|grant| grant.grant_id.clone())
         .collect()
@@ -389,10 +435,17 @@ pub(crate) fn eligible_grant_ids(
 fn grant_applies_to_caller(
     guard: &DaemonData,
     grant: &Grant,
+    req: &DecideRequestFrame,
     origin: DecisionOrigin,
     caller: Option<&CallerPrincipal>,
     digest: &str,
 ) -> bool {
+    if grant.grant_id.starts_with(Grant::LOCAL_APPROVAL_PREFIX) {
+        return origin == DecisionOrigin::Interactive
+            && caller.is_some_and(|caller| {
+                crate::approvals::matches_grant(guard, &grant.grant_id, req, caller, origin)
+            });
+    }
     if origin == DecisionOrigin::ExternalSensor
         && (grant.scope == GrantScope::Once || grant.remaining_uses.is_some())
     {

@@ -93,6 +93,8 @@ struct CliCommandEntry<'a> {
     agent_callable: bool,
     effect: &'static str,
     read_verbs: &'a [String],
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    json_responses: &'a BTreeMap<String, String>,
 }
 
 #[derive(Serialize)]
@@ -283,6 +285,7 @@ pub fn render_cli_json(bundle: &InterfaceBundle) -> Result<String, GenError> {
                 agent_callable: c.agent_callable,
                 effect: c.effect.as_str(),
                 read_verbs: &c.read_verbs,
+                json_responses: &c.json_responses,
             })
             .collect(),
     };

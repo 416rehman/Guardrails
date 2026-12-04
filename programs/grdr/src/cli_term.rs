@@ -273,8 +273,7 @@ pub fn send_daemon_ipc(
     #[cfg(not(windows))]
     let expected_windows_sids = Vec::new();
     #[cfg(unix)]
-    let current_uid = grdr_peer_os::unix_peer::current_effective_ids()
-        .map(|ids| ids.0)
+    let (current_uid, current_gid) = grdr_peer_os::unix_peer::current_effective_ids()
         .ok_or_else(|| "unable to resolve uid".to_owned())?;
     #[cfg(not(unix))]
     let current_uid = 0;
@@ -314,12 +313,19 @@ pub fn send_daemon_ipc(
                 } else {
                     vec![current_uid, 0]
                 },
-                trusted_group_gids: Vec::new(),
+                trusted_group_gids: if profile == Profile::Protected {
+                    vec![0]
+                } else {
+                    vec![0, current_gid]
+                },
                 allow_world_writable_socket_leaf: false,
             };
             let facts = grdr_peer_os::unix_peer::inspect_unix_path_live(path)
                 .map_err(|e| format!("inspect Unix endpoint before connect: {e}"))?;
-            grdr_wire::endpoint::check_path(&facts, &exp)
+            let mut pre_check = facts.clone();
+            grdr_peer_os::unix_peer::refresh_unix_path_post_connect(&mut pre_check, path)
+                .map_err(|e| format!("inspect Unix endpoint before connect: {e}"))?;
+            grdr_wire::endpoint::check_path(&pre_check, &exp)
                 .map_err(|e| format!("unsafe Unix endpoint before connect: {e}"))?;
             (Some(facts), Some(exp))
         }

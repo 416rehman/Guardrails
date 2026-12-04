@@ -78,6 +78,8 @@ pub enum EngineOutput {
         executed_verb: ExecutedVerb,
         obligations: Vec<Obligation>,
         retry_token: Option<String>,
+        required_grade: Option<grdr_model::ApprovalGrade>,
+        local_click_eligible: bool,
         modified_attempt: Option<ActionAttempt>,
         cache_hit: bool,
         session_state_seq: u64,

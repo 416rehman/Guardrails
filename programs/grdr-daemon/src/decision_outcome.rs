@@ -10,6 +10,7 @@ use grdr_wire::messages::{
 use jiff::Timestamp;
 
 use crate::approval_ops::available_step_up;
+use crate::decision::{ApprovalRequirement, DecisionFreeze};
 use crate::dir_guard::scrub_p8_text;
 use crate::grant_ops::verify_matching_active_grant;
 use crate::state::{CallerPrincipal, DaemonData, DaemonLifecycle};
@@ -24,31 +25,47 @@ pub(crate) struct EngineOutcome {
     pub(crate) degraded_reason: String,
     pub(crate) consumed_grant_ids: Vec<String>,
     pub(crate) authored_records: Vec<EngineAuthoredRecord>,
+    pub(crate) approval: Option<ApprovalRequirement>,
 }
 
 pub(crate) fn resolve_outcome(
     guard: &mut DaemonData,
     req: &DecideRequestFrame,
-    kill_reason: Option<String>,
+    freeze: Option<DecisionFreeze>,
     engine_outcome: Result<EngineResultFrame, String>,
     now: Timestamp,
     origin: DecisionOrigin,
     caller: Option<&CallerPrincipal>,
 ) -> EngineOutcome {
-    if let Some(reason) = kill_reason {
+    if let Some(freeze) = freeze {
+        let (rule, reason, degraded_reason, labels) = match freeze {
+            DecisionFreeze::KillSwitch(reason) => {
+                ("system.kill-switch", reason, "kill-switch", Vec::new())
+            }
+            DecisionFreeze::ApprovalStreak => (
+                "grdr.approval-streak",
+                format!(
+                    "Session frozen after {} consecutive denied or unanswered approvals.",
+                    grdr_model::APPROVAL_STREAK_LIMIT
+                ),
+                "",
+                vec!["session:frozen".to_owned()],
+            ),
+        };
         return EngineOutcome {
             verdict: WireVerdict::Block,
-            rule_id: "system.kill-switch".to_string(),
+            rule_id: rule.to_owned(),
             reason,
-            labels: Vec::new(),
+            labels,
             floor_fallback: false,
-            degraded_reason: "kill-switch".to_string(),
+            degraded_reason: degraded_reason.to_owned(),
             consumed_grant_ids: Vec::new(),
             authored_records: Vec::new(),
+            approval: None,
         };
     }
     match engine_outcome {
-        Ok(res) => {
+        Ok(mut res) => {
             guard.lifecycle = DaemonLifecycle::Healthy;
             guard.degraded_reason.clear();
             let mut approved_rules = BTreeSet::new();
@@ -71,8 +88,9 @@ pub(crate) fn resolve_outcome(
                 Ok(WireVerdict::Unspecified) | Err(_) => WireVerdict::Block,
                 Ok(valid) => valid,
             };
+            let mut approval = ApprovalRequirement::from_engine(&mut res);
             let mut rule_id = res.rule_id;
-            if verdict == WireVerdict::Ask {
+            if verdict == WireVerdict::Ask && origin != DecisionOrigin::Interactive {
                 verdict = available_step_up(guard, &rule_id);
             }
             let mut reason = scrub_p8_text(&res.reason);
@@ -96,7 +114,13 @@ pub(crate) fn resolve_outcome(
                     reason = format!("floor non-weakening override ({floor_msg})");
                 }
                 FastVerdict::StepUp if verdict != WireVerdict::Block => {
-                    verdict = available_step_up(guard, &floor_rule_id);
+                    approval =
+                        ApprovalRequirement::for_floor(approval, verdict, rule_id == floor_rule_id);
+                    verdict = if origin == DecisionOrigin::Interactive {
+                        WireVerdict::Ask
+                    } else {
+                        available_step_up(guard, &floor_rule_id)
+                    };
                     rule_id = floor_rule_id;
                     reason = format!("floor non-weakening override ({floor_msg})");
                 }
@@ -115,6 +139,7 @@ pub(crate) fn resolve_outcome(
                     Vec::new()
                 },
                 authored_records: res.authored_records,
+                approval: approval.filter(|_| verdict == WireVerdict::Ask),
             }
         }
         Err(err_reason) => {
@@ -126,6 +151,7 @@ pub(crate) fn resolve_outcome(
             );
             let verdict = match fast_v {
                 FastVerdict::Allow => WireVerdict::Allow,
+                FastVerdict::StepUp if origin == DecisionOrigin::Interactive => WireVerdict::Ask,
                 FastVerdict::StepUp => available_step_up(guard, &rule_id),
                 FastVerdict::Deny => WireVerdict::Block,
             };
@@ -140,6 +166,7 @@ pub(crate) fn resolve_outcome(
                 degraded_reason: "overload".to_string(),
                 consumed_grant_ids: Vec::new(),
                 authored_records: Vec::new(),
+                approval: (fast_v == FastVerdict::StepUp).then(ApprovalRequirement::default),
             }
         }
     }

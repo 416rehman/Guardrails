@@ -14,6 +14,7 @@
 use grdr_fastpath::FastActionClass;
 use grdr_model::{ActionClass, ControlPoint};
 
+pub use crate::approval_frames::{AnswerApprovalFrame, ApprovalAnswer, GetApprovalFrame};
 pub use crate::uplink_frames::{UplinkCommandFrame, UplinkEventFrame};
 pub use crate::worker_frames::{
     BundleLoadFrame, EngineAuthoredRecord, EngineForwardFrame, EngineResultFrame,
@@ -120,7 +121,11 @@ pub enum LocalCommandKind {
     QuerySpool = 10,
     SetRuleMode = 11,
     PrepareApproval = 12,
-    ReadApprovalTarget = 13,
+    // Tag 13 is reserved for the retired receipt target lookup.
+    ListApprovals = 14,
+    GetApproval = 15,
+    AnswerApproval = 16,
+    PrepareQueuedApproval = 17,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -252,6 +257,14 @@ pub struct DecideVerdictFrame {
     pub audit_fsynced: bool,
     #[prost(string, repeated, tag = "9")]
     pub labels: Vec<String>,
+    #[prost(string, optional, tag = "10")]
+    pub retry_token: Option<String>,
+    #[prost(string, optional, tag = "11")]
+    pub approval_request_id: Option<String>,
+    #[prost(string, optional, tag = "12")]
+    pub required_grade: Option<String>,
+    #[prost(string, optional, tag = "13")]
+    pub binding_code: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

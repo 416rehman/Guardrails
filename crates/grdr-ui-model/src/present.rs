@@ -4,8 +4,8 @@
 //! Words for rules, action classes and degraded reasons, so no surface prints a raw id or code
 //! as if it were a name.
 
-use grdr_model::{ActionClass, GrantScope, Verdict};
-use grdr_strings::{Locale, MessageKey, sanitize_untrusted_text};
+use grdr_model::{ActionClass, ApprovalGrade, GrantScope, Verdict};
+use grdr_strings::{Locale, MessageKey, english_by_id, format_for_locale, sanitize_untrusted_text};
 use jiff::{Timestamp, tz::TimeZone};
 
 use crate::{ModeLevel, RulePreset, RuleRowVm, format_clock, say};
@@ -239,6 +239,39 @@ pub fn grant_scope_label(locale: Locale, scope: GrantScope) -> String {
     say(locale, key, &[])
 }
 
+fn format_until_timestamp(locale: Locale, ends: Timestamp) -> String {
+    let local = TimeZone::system().to_datetime(ends);
+    say(
+        locale,
+        MessageKey::UiGrantExpiresAt,
+        &[("time", &format_clock(locale, local.hour(), local.minute()))],
+    )
+}
+
+#[must_use]
+pub fn approval_grade_label(locale: Locale, grade: ApprovalGrade) -> String {
+    match grade {
+        ApprovalGrade::G0 => format_for_locale(
+            locale,
+            english_by_id("approval.grade.g1").unwrap_or("Approval required"),
+        ),
+        ApprovalGrade::G1 => say(locale, MessageKey::UiApprovalPresence, &[]),
+        ApprovalGrade::G2 => format_for_locale(
+            locale,
+            english_by_id("approval.grade.g2").unwrap_or("Admin approval"),
+        ),
+        ApprovalGrade::G3 => format_for_locale(
+            locale,
+            english_by_id("approval.grade.g3").unwrap_or("Two approvers"),
+        ),
+    }
+}
+
+#[must_use]
+pub fn approval_expiry_label(locale: Locale, expires_at: Timestamp) -> String {
+    format_until_timestamp(locale, expires_at)
+}
+
 /// When a grant ends. A one-use grant says nothing here, since its scope already says "Once".
 #[must_use]
 pub fn grant_expiry_label(
@@ -252,12 +285,7 @@ pub fn grant_expiry_label(
     let Some(ends) = expires_at_unix_s.and_then(|s| Timestamp::from_second(s).ok()) else {
         return say(locale, MessageKey::UiGrantUntilSessionEnd, &[]);
     };
-    let local = TimeZone::system().to_datetime(ends);
-    say(
-        locale,
-        MessageKey::UiGrantExpiresAt,
-        &[("time", &format_clock(locale, local.hour(), local.minute()))],
-    )
+    format_until_timestamp(locale, ends)
 }
 
 /// A stable word for a verdict, for the status code line of an agent notice. The architecture

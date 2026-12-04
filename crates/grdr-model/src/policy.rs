@@ -13,6 +13,8 @@ use crate::domain::{
     FindingSeverity, GrantScope, Mode, SessionLabel, Verdict,
 };
 
+pub const APPROVAL_STREAK_LIMIT: u32 = 3;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuleMatch {
@@ -120,6 +122,25 @@ pub struct ApprovalRequest {
     pub reason: String,
     pub requested_at: Timestamp,
     pub state: ApprovalState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalApproval {
+    pub request: ApprovalRequest,
+    pub action_digest: String,
+    pub retry_token: String,
+    pub binding_code: String,
+    pub click_approval: LocalClickApproval,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalClickApproval {
+    RequiresUserPresence,
+    RequiresHigherGrade,
+    RequiresPolicyDecision,
+    IncompleteTarget,
+    SessionFrozen,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -381,6 +402,8 @@ pub enum ChangePolarity {
 }
 
 impl Grant {
+    pub const LOCAL_APPROVAL_PREFIX: &str = "apr-";
+
     /// Returns the issuer's role claim. Verify the grant signature before trusting the claim.
     pub fn approver_kind(&self) -> Option<&str> {
         let role = self.note.trim().strip_prefix("approver:")?.trim_start();
