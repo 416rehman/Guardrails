@@ -81,14 +81,33 @@ pub(super) fn query_pg_rows<IO: Read + Write>(
         .and_then(|()| io.flush())
         .map_err(|err| format!("Could not send PostgreSQL preflight query: {err}"))?;
     let mut rows = Vec::new();
-    for _ in 0..thresholds.max_pg_frames {
+    let mut control_frames = 0usize;
+    let max_total = thresholds
+        .max_pg_frames
+        .saturating_add(thresholds.max_pg_query_rows);
+    for _ in 0..max_total {
         let (tag, payload) = read_pg_backend_msg(io, thresholds.max_pg_wire_frame_bytes)?;
         match tag {
-            b'D' => rows.push(decode_data_row(&payload).map_err(|err| err.message)?),
+            b'D' => {
+                if rows.len() >= thresholds.max_pg_query_rows {
+                    return Err(format!(
+                        "PostgreSQL preflight query exceeded {} rows.",
+                        thresholds.max_pg_query_rows
+                    ));
+                }
+                rows.push(decode_data_row(&payload).map_err(|err| err.message)?);
+            }
             b'Z' if payload == b"I" => return Ok(rows),
             b'Z' => return Err("PostgreSQL preflight query left a transaction open.".into()),
             b'E' => return Err("PostgreSQL rejected the preflight query.".into()),
-            _ => {}
+            _ => {
+                control_frames = control_frames.saturating_add(1);
+                if control_frames > thresholds.max_pg_frames {
+                    return Err(
+                        "PostgreSQL preflight query exceeded the control frame limit.".into(),
+                    );
+                }
+            }
         }
     }
     Err("PostgreSQL preflight query did not reach ReadyForQuery.".into())
@@ -448,7 +467,7 @@ pub(crate) fn query_pg_epoch_over_io<IO: std::io::Read + std::io::Write>(
 mod tests {
     use super::{
         B64_STD, build_scram_final, normalize_scram_password, query_pg_epoch_over_io,
-        verify_scram_server_final,
+        query_pg_rows, verify_scram_server_final,
     };
     use crate::server_preflight::probe_types::load_preflight_thresholds;
     use base64::Engine as _;
@@ -605,5 +624,43 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn query_pg_rows_supports_many_rows_and_bounds_control_frames() {
+        let thresholds = load_preflight_thresholds().unwrap();
+        let make_row = || {
+            let body = vec![0u8, 1, 0, 0, 0, 1, b'1'];
+            pg_frame(b'D', &body)
+        };
+
+        let mut many_rows_frames = Vec::new();
+        for _ in 0..80 {
+            many_rows_frames.push(make_row());
+        }
+        many_rows_frames.push(pg_frame(b'C', b"SELECT 80\0"));
+        many_rows_frames.push(pg_frame(b'Z', b"I"));
+        let mut ok_io = ScriptedPgIo::new(many_rows_frames);
+        let rows = query_pg_rows(&mut ok_io, "SELECT 1", &thresholds).unwrap();
+        assert_eq!(rows.len(), 80);
+
+        let mut too_many_ctrl = Vec::new();
+        for _ in 0..=thresholds.max_pg_frames {
+            too_many_ctrl.push(pg_frame(b'N', b"Snotice\0\0"));
+        }
+        too_many_ctrl.push(pg_frame(b'Z', b"I"));
+        let mut bad_ctrl_io = ScriptedPgIo::new(too_many_ctrl);
+        assert!(query_pg_rows(&mut bad_ctrl_io, "SELECT 1", &thresholds).is_err());
+
+        let mut capped = thresholds.clone();
+        capped.max_pg_query_rows = 3;
+        let mut too_many_rows = ScriptedPgIo::new(vec![
+            make_row(),
+            make_row(),
+            make_row(),
+            make_row(),
+            pg_frame(b'Z', b"I"),
+        ]);
+        assert!(query_pg_rows(&mut too_many_rows, "SELECT 1", &capped).is_err());
     }
 }

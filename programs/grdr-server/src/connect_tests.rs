@@ -1293,11 +1293,41 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
     );
     assert_eq!(
         ha_backend
+            .migrate_postgres_from_reader(std::io::Cursor::new(b"   "))
+            .unwrap_err()
+            .code,
+        grdr_rel_postgres::CODE_PG_CONFIG
+    );
+    assert_eq!(
+        ha_backend
             .migrate_postgres_with_dsn("postgres://owner@localhost:5432/grdr?sslmode=require")
             .unwrap_err()
             .code,
         grdr_rel_postgres::CODE_PG_CONFIG
     );
+
+    let secret_ha = StorageBackend::Ha {
+        postgres_dsn: "postgres://grdr:topsecret_pg_pw@db.internal:5432/grdr?password=qpsecret"
+            .into(),
+        object_store_dir: dir.join("s-bucket"),
+        state_dir: dir.join("s-state"),
+    };
+    let secret_ha_dbg = format!("{secret_ha:?}");
+    assert!(!secret_ha_dbg.contains("topsecret_pg_pw"));
+    assert!(!secret_ha_dbg.contains("qpsecret"));
+    assert!(secret_ha_dbg.contains("[REDACTED]"));
+
+    let secret_dist = StorageBackend::Distributed {
+        postgres_dsn: "postgres://grdr:topsecret_pg_pw@db.internal:5432/grdr".into(),
+        nats_url: "nats://natsuser:natspass_secret@nats.internal:4222?token=toksecret".into(),
+        object_store_dir: dir.join("d-bucket"),
+        state_dir: dir.join("d-state"),
+    };
+    let secret_dist_dbg = format!("{secret_dist:?}");
+    assert!(!secret_dist_dbg.contains("topsecret_pg_pw"));
+    assert!(!secret_dist_dbg.contains("natspass_secret"));
+    assert!(!secret_dist_dbg.contains("toksecret"));
+    assert!(secret_dist_dbg.contains("[REDACTED]"));
 
     let contract_dir = dir.join("too-new-schema");
     std::fs::create_dir_all(&contract_dir).unwrap();
@@ -1337,4 +1367,32 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
     assert_eq!(refused.code, grdr_ports::CODE_MIGRATION_SCHEMA_TOO_NEW);
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn liveness_and_readiness_routes_decouple_db_schema_failure() {
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    *state.schema_health.write().await = Err(grdr_model::CodedError::new(
+        grdr_model::error::CODE_STORE_IO,
+        "simulated db outage",
+        "Check database connectivity.",
+    ));
+    let app = routes::build_router(state, None);
+
+    let liveness = app
+        .clone()
+        .oneshot(Request::get("/v1/health").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(liveness.status(), StatusCode::OK);
+
+    let readiness = app
+        .oneshot(
+            Request::get("/grdr.api.overview.v1alpha1.OverviewService/GetHealth?encoding=json")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(readiness.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }

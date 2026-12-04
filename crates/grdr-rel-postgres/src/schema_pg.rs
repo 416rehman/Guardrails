@@ -34,8 +34,17 @@ const PG_RUNTIME_ROLE_SQL: &str = "SELECT (
         WHERE pg_has_role(reachable.oid, 'MEMBER')
           AND (rolsuper OR rolbypassrls OR rolcreaterole OR rolreplication
                OR EXISTS (
-                   SELECT FROM unnest(current_schemas(true)) AS search_schema(name)
-                   WHERE has_schema_privilege(reachable.oid, search_schema.name, 'CREATE')
+                   SELECT FROM pg_database AS db
+                   WHERE db.datname = current_database()
+                     AND (reachable.oid = db.datdba
+                          OR has_database_privilege(reachable.oid, db.oid, 'CREATE'))
+               )
+               OR EXISTS (
+                   SELECT FROM pg_namespace AS ns
+                   WHERE (ns.nspname = ANY(current_schemas(false))
+                          OR ns.oid = to_regnamespace(current_schema()))
+                     AND (reachable.oid = ns.nspowner
+                          OR has_schema_privilege(reachable.oid, ns.oid, 'CREATE'))
                )
                OR EXISTS (
                    SELECT FROM pg_class AS ledger
@@ -64,10 +73,13 @@ const PG_RUNTIME_ROLE_SQL: &str = "SELECT (
                      AND has_sequence_privilege(reachable.oid, fence_seq.oid, 'UPDATE')
                )
                OR EXISTS (
-                   SELECT FROM pg_class AS tenant
-                   WHERE pg_table_is_visible(tenant.oid)
-                     AND tenant.relrowsecurity
-                     AND has_table_privilege(reachable.oid, tenant.oid, 'TRUNCATE, TRIGGER')
+                   SELECT FROM pg_class AS tbl
+                   WHERE (tbl.relnamespace = to_regnamespace(current_schema())
+                          OR pg_table_is_visible(tbl.oid))
+                     AND tbl.relkind IN ('r', 'p')
+                     AND tbl.relnamespace IS DISTINCT FROM to_regnamespace('pg_catalog')
+                     AND tbl.relnamespace IS DISTINCT FROM to_regnamespace('information_schema')
+                     AND has_table_privilege(reachable.oid, tbl.oid, 'TRUNCATE, TRIGGER, REFERENCES')
                ))
     )
     AND EXISTS (
@@ -100,8 +112,8 @@ const PG_RUNTIME_ROLE_SQL: &str = "SELECT (
     )
     AND NOT EXISTS (
         SELECT FROM pg_class
-        WHERE pg_table_is_visible(oid)
-          AND relkind IN ('r', 'p', 'S')
+        WHERE (relnamespace = to_regnamespace(current_schema()) OR pg_table_is_visible(oid))
+          AND relkind IN ('r', 'p', 'S', 'v', 'm', 'f')
           AND pg_has_role(relowner, 'MEMBER')
     )
     AND NOT EXISTS (
@@ -301,6 +313,30 @@ pub fn inspect_postgres_schema(
     SchemaStatus::compute(POSTGRES_MIGRATIONS, read_pg_ledger(query)?)
 }
 
+/// Checks schema readiness and runtime role least-privilege invariants without acquiring locks.
+pub fn inspect_postgres_runtime_schema(
+    mut query: impl FnMut(&str) -> Result<Vec<Vec<Option<String>>>, CodedError>,
+) -> Result<SchemaStatus, CodedError> {
+    let status = inspect_postgres_schema(&mut query)?;
+    if status.ensure_ready().is_ok() {
+        verify_runtime_role(&mut query)?;
+    }
+    Ok(status)
+}
+
+fn verify_runtime_role(
+    mut query: impl FnMut(&str) -> Result<Vec<Vec<Option<String>>>, CodedError>,
+) -> Result<(), CodedError> {
+    if first_cell(&query(PG_RUNTIME_ROLE_SQL)?) == Some("true") {
+        return Ok(());
+    }
+    Err(CodedError::new(
+        CODE_PG_RLS,
+        "The PostgreSQL runtime role or schema does not meet the storage isolation requirements.",
+        "Use a separate migration owner, grant the runtime role least-privilege access, and verify that tenant tables have forced row security.",
+    ))
+}
+
 fn read_pg_ledger(
     mut query: impl FnMut(&str) -> Result<Vec<Vec<Option<String>>>, CodedError>,
 ) -> Result<Vec<MigrationRecord>, CodedError> {
@@ -389,16 +425,23 @@ impl PostgresRelationalStore {
         let timing = LockTiming::from_limits()?;
         pool.with_session(self.config.statement_timeout_ms, |conn| {
             acquire_schema_lock(conn, timing)?;
-            inspect_postgres_schema(|sql| conn.simple_query(sql))?.ensure_ready()?;
-            if first_cell(&conn.simple_query(PG_RUNTIME_ROLE_SQL)?) == Some("true") {
-                return Ok(());
-            }
-            Err(CodedError::new(
-                CODE_PG_RLS,
-                "The PostgreSQL runtime role or schema does not meet the storage isolation requirements.",
-                "Use a separate migration owner, grant the runtime role least-privilege access, and verify that tenant tables have forced row security.",
-            ))
+            inspect_postgres_runtime_schema(|sql| conn.simple_query(sql))?.ensure_ready()
         })
+    }
+
+    /// Re-verifies ledger integrity and runtime role privileges for periodic health probes.
+    pub fn check_runtime_schema_health(&self) -> Result<u32, CodedError> {
+        let pool = self.pool.as_ref().ok_or_else(|| {
+            CodedError::new(
+                CODE_PG_CONFIG,
+                "PostgreSQL health probe requires a database connection.",
+                "Provide the runtime postgres:// DSN.",
+            )
+        })?;
+        let timeout = self.config.statement_timeout_ms;
+        let status = inspect_postgres_runtime_schema(|sql| pool.execute_simple(sql, timeout))?;
+        status.ensure_ready()?;
+        Ok(status.database_version)
     }
 
     pub fn apply_schema_catalogue(

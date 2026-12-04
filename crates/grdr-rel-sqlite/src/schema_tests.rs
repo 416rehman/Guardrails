@@ -177,3 +177,99 @@ fn legacy_ledger_is_inspected_and_upgraded_in_place() {
     drop(legacy);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn inspect_and_open_reject_symlinks_non_regular_files_and_corrupt_ledgers() {
+    let dir = temp_db("symlink-corrupt").parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let non_regular = dir.join("dir_as_db.sqlite3");
+    std::fs::create_dir_all(&non_regular).unwrap();
+    assert_eq!(
+        SqliteRelationalStore::inspect_file(&non_regular)
+            .unwrap_err()
+            .code,
+        crate::CODE_REL_IO
+    );
+    assert_eq!(
+        SqliteRelationalStore::open(&non_regular).unwrap_err().code,
+        crate::CODE_REL_IO
+    );
+
+    let target = dir.join("real.sqlite3");
+    SqliteRelationalStore::open(&target).unwrap();
+    let link = dir.join("link.sqlite3");
+    // Windows may disallow unprivileged symlink creation without Developer Mode.
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&target, &link).is_ok();
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_file(&target, &link).is_ok();
+    if linked {
+        assert_eq!(
+            SqliteRelationalStore::inspect_file(&link).unwrap_err().code,
+            crate::CODE_REL_IO
+        );
+        assert_eq!(
+            SqliteRelationalStore::open(&link).unwrap_err().code,
+            crate::CODE_REL_IO
+        );
+    }
+
+    let corrupt_row_db = dir.join("corrupt-row.sqlite3");
+    let raw = rusqlite::Connection::open(&corrupt_row_db).unwrap();
+    raw.execute_batch(
+        "CREATE TABLE schema_migrations (
+             version INTEGER PRIMARY KEY,
+             name TEXT NOT NULL,
+             phase TEXT NOT NULL,
+             release TEXT NOT NULL,
+             requires INTEGER NOT NULL,
+             applied_at TEXT NOT NULL
+         );
+         INSERT INTO schema_migrations VALUES (-1, 'corrupt_row', 'expand', '0.1.0', 0, '2026-01-01');",
+    )
+    .unwrap();
+    drop(raw);
+    assert_eq!(
+        SqliteRelationalStore::inspect_file(&corrupt_row_db)
+            .unwrap_err()
+            .code,
+        crate::CODE_REL_MIGRATION
+    );
+    assert_eq!(
+        SqliteRelationalStore::open(&corrupt_row_db)
+            .unwrap_err()
+            .code,
+        crate::CODE_REL_MIGRATION
+    );
+
+    let bad_bytes_db = dir.join("corrupt-bytes.sqlite3");
+    std::fs::write(&bad_bytes_db, b"not a sqlite file").unwrap();
+    assert_eq!(
+        SqliteRelationalStore::inspect_file(&bad_bytes_db)
+            .unwrap_err()
+            .code,
+        crate::CODE_REL_MIGRATION
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn inspect_file_respects_busy_timeout_during_transient_lock() {
+    let path = temp_db("busy-inspect");
+    SqliteRelationalStore::open(&path).unwrap();
+
+    let locker = rusqlite::Connection::open(&path).unwrap();
+    locker.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+    let locker_handle = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        locker.execute_batch("COMMIT;").unwrap();
+    });
+
+    let status = SqliteRelationalStore::inspect_file(&path).unwrap();
+    assert_eq!(status.database_version, 4);
+    assert!(status.pending.is_empty());
+    locker_handle.join().unwrap();
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}

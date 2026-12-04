@@ -43,7 +43,7 @@ pub use outbox_metadata::{
     OutboxCircuitRow, OutboxDestinationStatus, OutboxMetadata, OutboxMetadataKind,
 };
 pub use pool::{PgConnectionPool, PgPoolStats};
-pub use schema_pg::inspect_postgres_schema;
+pub use schema_pg::{inspect_postgres_runtime_schema, inspect_postgres_schema};
 pub use store::PostgresRelationalStore;
 pub use tls::tls_server_end_point_binding;
 pub use wire::{PostgresWireState, TransactionStatus, WireConnParams};
@@ -542,11 +542,91 @@ mod tests {
         assert!(runtime_sql.contains("'outbox_schedule'"));
         assert!(runtime_sql.contains("relname = 'grdr_delivery_key'"));
         assert!(runtime_sql.contains("relname = 'grdr_job_fence'"));
-        assert!(runtime_sql.contains("relkind IN ('r', 'p', 'S')"));
+        assert!(runtime_sql.contains("pg_database AS db"));
+        assert!(runtime_sql.contains("db.datdba"));
+        assert!(runtime_sql.contains("has_database_privilege(reachable.oid, db.oid, 'CREATE')"));
+        assert!(runtime_sql.contains("pg_namespace AS ns"));
+        assert!(runtime_sql.contains("ns.nspowner"));
+        assert!(runtime_sql.contains("has_schema_privilege(reachable.oid, ns.oid, 'CREATE')"));
+        assert!(runtime_sql.contains("current_schemas(false)"));
+        assert!(runtime_sql.contains("relkind IN ('r', 'p', 'S', 'v', 'm', 'f')"));
+        assert!(runtime_sql.contains("FROM pg_class AS tbl"));
+        assert!(runtime_sql.contains("AND tbl.relkind IN ('r', 'p')"));
+        assert!(runtime_sql.contains("'TRUNCATE, TRIGGER, REFERENCES'"));
+        assert!(!runtime_sql.contains("AND tenant.relrowsecurity"));
         assert!(!runtime_sql.contains("to_regclass('schema_migrations')"));
         assert!(
             schema_pg::ledger_sql_for_test()
                 .contains("relnamespace = to_regnamespace(current_schema())")
         );
+
+        let pin_sql = pool::pin_search_path_sql_for_test();
+        assert!(pin_sql.contains("pg_catalog.set_config"));
+        assert!(pin_sql.contains("pg_catalog.current_schemas(false)"));
+        assert!(pin_sql.contains(", pg_catalog, pg_temp"));
+    }
+
+    #[test]
+    fn inspect_postgres_runtime_schema_enforces_role_and_empty_ledger_behavior() {
+        let current_rows = || -> Vec<Vec<Option<String>>> {
+            POSTGRES_MIGRATIONS
+                .iter()
+                .map(|m| {
+                    let s = m.step;
+                    vec![
+                        Some(s.version.to_string()),
+                        Some(s.name.to_string()),
+                        Some(s.phase.as_str().to_string()),
+                        Some(s.release.to_string()),
+                        Some(s.requires.to_string()),
+                        Some("2026-01-01T00:00:00Z".into()),
+                        Some("f".into()),
+                    ]
+                })
+                .collect()
+        };
+
+        let status = inspect_postgres_runtime_schema(|sql| {
+            if sql.contains("to_regclass('schema_migrations')") {
+                Ok(vec![vec![Some("true".into())]])
+            } else if sql.contains("FROM schema_migrations") {
+                Ok(current_rows())
+            } else if sql.contains("pg_roles AS reachable") {
+                Ok(vec![vec![Some("true".into())]])
+            } else {
+                panic!("unexpected query: {sql}");
+            }
+        })
+        .unwrap();
+        assert_eq!(status.database_version, 4);
+
+        let err = inspect_postgres_runtime_schema(|sql| {
+            if sql.contains("to_regclass('schema_migrations')") {
+                Ok(vec![vec![Some("true".into())]])
+            } else if sql.contains("FROM schema_migrations") {
+                Ok(current_rows())
+            } else if sql.contains("pg_roles AS reachable") {
+                Ok(vec![vec![Some("false".into())]])
+            } else {
+                panic!("unexpected query: {sql}");
+            }
+        })
+        .unwrap_err();
+        assert_eq!(err.code, CODE_PG_RLS);
+
+        let mut checked_role_before_expand = false;
+        let empty = inspect_postgres_runtime_schema(|sql| {
+            if sql.contains("to_regclass('schema_migrations')") {
+                Ok(vec![vec![Some("false".into())]])
+            } else if sql.contains("pg_roles AS reachable") {
+                checked_role_before_expand = true;
+                Ok(vec![vec![Some("false".into())]])
+            } else {
+                panic!("unexpected query on empty ledger: {sql}");
+            }
+        })
+        .unwrap();
+        assert!(!checked_role_before_expand);
+        assert_eq!(empty.pending.len(), 4);
     }
 }

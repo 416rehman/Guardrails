@@ -249,7 +249,7 @@ containers:
       {{- end }}
     livenessProbe:
       httpGet:
-        path: {{ .Values.probes.path | quote }}
+        path: {{ .Values.probes.livenessPath | quote }}
         port: api
       initialDelaySeconds: {{ .Values.probes.initialDelaySeconds }}
       periodSeconds: {{ .Values.probes.periodSeconds }}
@@ -257,7 +257,7 @@ containers:
       failureThreshold: {{ .Values.probes.failureThreshold }}
     readinessProbe:
       httpGet:
-        path: {{ .Values.probes.path | quote }}
+        path: {{ .Values.probes.readinessPath | quote }}
         port: api
       initialDelaySeconds: 5
       periodSeconds: 10

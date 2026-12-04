@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::fs;
-use std::io::Read as _;
+use std::io::Read;
 use std::path::Path;
 
 use grdr_bus_log::SqliteLogBus;
@@ -18,8 +18,15 @@ use crate::store::StorageBackend;
 
 impl StorageBackend {
     pub(crate) fn migrate_postgres_from_stdin(&self) -> Result<(), CodedError> {
+        self.migrate_postgres_from_reader(std::io::stdin())
+    }
+
+    pub(crate) fn migrate_postgres_from_reader(
+        &self,
+        mut reader: impl Read,
+    ) -> Result<(), CodedError> {
         let mut dsn = Zeroizing::new(String::new());
-        std::io::stdin()
+        reader
             .read_to_string(&mut dsn)
             .map_err(|_| migration_stdin_config_err())?;
         self.migrate_postgres_with_dsn(&dsn)

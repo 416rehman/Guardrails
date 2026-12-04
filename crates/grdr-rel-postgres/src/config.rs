@@ -5,7 +5,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::Read;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use grdr_model::CodedError;
@@ -19,7 +19,7 @@ pub const CODE_PG_RLS: &str = "GRDR-PG-0006";
 const DEFAULT_POOL_SIZE: u16 = 8;
 pub(crate) const MAX_CA_PEM_BYTES: usize = 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PostgresSslMode {
     Disable,
@@ -29,7 +29,7 @@ pub enum PostgresSslMode {
     VerifyFull,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum PostgresTransport {
     OfflineEmbedded,
@@ -37,12 +37,12 @@ pub enum PostgresTransport {
         endpoint: String,
         database: String,
         user: String,
-        #[serde(default, with = "opt_zeroizing_serde")]
+        #[serde(default, deserialize_with = "deserialize_opt_zeroizing")]
         password: Option<Zeroizing<String>>,
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct PostgresConfig {
     pub transport: PostgresTransport,
     pub ssl_mode: PostgresSslMode,
@@ -476,24 +476,9 @@ fn validate_port(raw: &str) -> Result<u16, CodedError> {
     Ok(port)
 }
 
-mod opt_zeroizing_serde {
-    use serde::{Deserialize, Deserializer, Serializer};
-    use zeroize::Zeroizing;
-
-    pub fn serialize<S>(value: &Option<Zeroizing<String>>, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        match value {
-            Some(secret) => serializer.serialize_some(secret.as_str()),
-            None => serializer.serialize_none(),
-        }
-    }
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<Zeroizing<String>>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        Option::<String>::deserialize(deserializer).map(|opt| opt.map(Zeroizing::new))
-    }
+fn deserialize_opt_zeroizing<'de, D>(deserializer: D) -> Result<Option<Zeroizing<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(|opt| opt.map(Zeroizing::new))
 }

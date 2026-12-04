@@ -191,7 +191,7 @@ pub struct AppState {
     pub inner: Arc<RwLock<StoreData>>,
     pub live_tx: broadcast::Sender<LiveEvent>,
     pub(crate) storage: Option<Arc<EmbeddedStorage>>,
-    schema_health: Arc<RwLock<Result<u32, CodedError>>>,
+    pub(crate) schema_health: Arc<RwLock<Result<u32, CodedError>>>,
     pub backend: StorageBackend,
     pub(crate) ephemeral_outbox: bool,
     pub signing_key: SigningKeypair,

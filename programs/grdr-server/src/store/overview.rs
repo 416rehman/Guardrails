@@ -38,7 +38,7 @@ impl AppState {
             loop {
                 tokio::time::sleep(interval).await;
                 let store = Arc::clone(&storage);
-                let status = tokio::task::spawn_blocking(move || store.schema_version()).await;
+                let status = tokio::task::spawn_blocking(move || store.check_schema_health()).await;
                 *health.write().await = match status {
                     Ok(Ok(version)) => Ok(version),
                     Ok(Err(err)) => {

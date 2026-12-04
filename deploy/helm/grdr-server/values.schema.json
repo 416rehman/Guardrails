@@ -183,9 +183,10 @@
     "probes": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["path", "initialDelaySeconds", "periodSeconds", "timeoutSeconds", "failureThreshold"],
+      "required": ["livenessPath", "readinessPath", "initialDelaySeconds", "periodSeconds", "timeoutSeconds", "failureThreshold"],
       "properties": {
-        "path": { "type": "string", "minLength": 1 },
+        "livenessPath": { "type": "string", "minLength": 1 },
+        "readinessPath": { "type": "string", "minLength": 1 },
         "initialDelaySeconds": { "type": "integer", "minimum": 1 },
         "periodSeconds": { "type": "integer", "minimum": 1 },
         "timeoutSeconds": { "type": "integer", "minimum": 1 },

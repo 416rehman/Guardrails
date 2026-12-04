@@ -308,4 +308,21 @@ fn catalogue_rules_reject_contract_in_its_expand_release() {
         .code,
         CODE_MIGRATION_CATALOGUE
     );
+
+    const ORPHAN_CONTRACT: MigrationStep = MigrationStep {
+        version: 1,
+        name: "0001_contract_without_expand",
+        phase: MigrationPhase::Contract,
+        release: "0.2.0",
+        requires: 0,
+    };
+    assert_eq!(
+        validate_catalogue(&[DialectMigration {
+            step: &ORPHAN_CONTRACT,
+            sql: ""
+        }])
+        .unwrap_err()
+        .code,
+        CODE_MIGRATION_CATALOGUE
+    );
 }

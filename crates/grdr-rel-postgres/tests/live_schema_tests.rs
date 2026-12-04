@@ -194,9 +194,96 @@ fn live_postgres_start_upgrade_and_rollback() {
         CODE_PG_RLS
     );
     owner
-        .execute_simple("ALTER ROLE grdr_runtime RESET search_path;", timeout)
+        .execute_simple(
+            "ALTER ROLE grdr_runtime RESET search_path;
+             DROP SCHEMA grdr_fallback CASCADE;",
+            timeout,
+        )
         .unwrap();
+
+    owner
+        .execute_simple("ALTER SCHEMA public OWNER TO grdr_runtime;", timeout)
+        .unwrap();
+    assert_eq!(
+        runtime.check_runtime_schema().unwrap_err().code,
+        CODE_PG_RLS
+    );
+    owner
+        .execute_simple("ALTER SCHEMA public OWNER TO CURRENT_USER;", timeout)
+        .unwrap();
+
+    owner
+        .execute_simple(
+            "DO $$ BEGIN EXECUTE format('GRANT CREATE ON DATABASE %I TO grdr_runtime', current_database()); END $$;",
+            timeout,
+        )
+        .unwrap();
+    assert_eq!(
+        runtime.check_runtime_schema().unwrap_err().code,
+        CODE_PG_RLS
+    );
+    owner
+        .execute_simple(
+            "DO $$ BEGIN EXECUTE format('REVOKE CREATE ON DATABASE %I FROM grdr_runtime', current_database()); END $$;",
+            timeout,
+        )
+        .unwrap();
+
+    for (priv_name, table_name) in [
+        ("TRIGGER", "delegation_snapshot"),
+        ("TRUNCATE", "outbox_schedule"),
+        ("REFERENCES", "grdr_job_lease"),
+    ] {
+        owner
+            .execute_simple(
+                &format!("GRANT {priv_name} ON {table_name} TO grdr_runtime;"),
+                timeout,
+            )
+            .unwrap();
+        assert_eq!(
+            runtime.check_runtime_schema().unwrap_err().code,
+            CODE_PG_RLS
+        );
+        owner
+            .execute_simple(
+                &format!("REVOKE {priv_name} ON {table_name} FROM grdr_runtime;"),
+                timeout,
+            )
+            .unwrap();
+    }
+
+    owner
+        .execute_simple(
+            "CREATE VIEW grdr_runtime_owned_view AS SELECT 1 AS ok;
+             ALTER VIEW grdr_runtime_owned_view OWNER TO grdr_runtime;",
+            timeout,
+        )
+        .unwrap();
+    assert_eq!(
+        runtime.check_runtime_schema().unwrap_err().code,
+        CODE_PG_RLS
+    );
+    owner
+        .execute_simple("DROP VIEW grdr_runtime_owned_view;", timeout)
+        .unwrap();
+
     runtime.check_runtime_schema().unwrap();
+    assert_eq!(runtime.check_runtime_schema_health().unwrap(), 4);
+
+    owner
+        .execute_simple("ALTER ROLE grdr_runtime BYPASSRLS;", timeout)
+        .unwrap();
+    let cred_err = PostgresRelationalStore::apply_schema_for_runtime(
+        &runtime_dsn,
+        &dsn,
+        SchemaApply::Additive,
+    )
+    .unwrap_err();
+    assert_eq!(cred_err.code, CODE_PG_RLS);
+    owner
+        .execute_simple("ALTER ROLE grdr_runtime NOBYPASSRLS;", timeout)
+        .unwrap();
+
     assert_eq!(versions(&old).unwrap(), [1, 2, 3, 4]);
     let org = SingleCtx::new(OrgId::new("org-live").unwrap());
     let ctx = TenantCtx::Single(org.clone());

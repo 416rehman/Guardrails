@@ -30,7 +30,11 @@ impl PostgresRelationalStore {
         if runtime.migration_schema_name()? != migration.migration_schema_name()? {
             return Err(invalid_target());
         }
-        migration.apply_schema(apply)
+        let report = migration.apply_schema(apply)?;
+        if apply != SchemaApply::Inspect {
+            runtime.check_runtime_schema()?;
+        }
+        Ok(report)
     }
 }
 

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -20,7 +22,6 @@ pub const CODE_REL_IO: &str = "GRDR-REL-0001";
 pub const CODE_REL_MIGRATION: &str = "GRDR-REL-0002";
 pub const CODE_REL_CODEC: &str = "GRDR-REL-0003";
 
-const STORE_BUSY_TIMEOUT: Duration = Duration::from_millis(5000);
 const LEDGER_SQL: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
@@ -71,6 +72,7 @@ pub const SQLITE_MIGRATIONS: &[DialectMigration] = &[
 struct LockTiming {
     wait: Duration,
     poll: Duration,
+    busy_timeout: Duration,
 }
 
 struct SqliteLedger<'t> {
@@ -129,11 +131,18 @@ impl SqliteRelationalStore {
                 "Verify the --data-dir path and its permissions.",
             )
         };
-        if !path.try_exists().map_err(|err| inspect_error(&err))? {
-            return SchemaStatus::compute(SQLITE_MIGRATIONS, Vec::new());
+        reject_symlink_path(path)?;
+        match fs::symlink_metadata(path) {
+            Ok(_) => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                return SchemaStatus::compute(SQLITE_MIGRATIONS, Vec::new());
+            }
+            Err(err) => return Err(inspect_error(&err)),
         }
         let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|err| inspect_error(&err))?;
+        conn.busy_timeout(sqlite_busy_timeout()?)
+            .map_err(pragma_err)?;
         Ok(migrate_connection(&mut conn, SQLITE_MIGRATIONS, SchemaApply::Inspect)?.status)
     }
 }
@@ -149,7 +158,7 @@ pub(crate) fn open_migrated(
     conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")
         .map_err(pragma_err)?;
     let report = migrate_connection(conn, catalogue, apply)?;
-    conn.busy_timeout(STORE_BUSY_TIMEOUT).map_err(pragma_err)?;
+    conn.busy_timeout(timing.busy_timeout).map_err(pragma_err)?;
     Ok(report)
 }
 
@@ -166,7 +175,60 @@ impl LockTiming {
         Ok(Self {
             wait: Duration::from_millis(relational.migration_lock_wait_ms),
             poll: Duration::from_millis(relational.migration_lock_poll_ms.max(1)),
+            busy_timeout: Duration::from_millis(relational.sqlite_busy_timeout_ms),
         })
+    }
+}
+
+pub(crate) fn sqlite_busy_timeout() -> Result<Duration, CodedError> {
+    Ok(LockTiming::from_limits()?.busy_timeout)
+}
+
+pub(crate) fn reject_symlink_path(path: &Path) -> Result<(), CodedError> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        match fs::symlink_metadata(parent) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(CodedError::new(
+                    CODE_REL_IO,
+                    format!(
+                        "Refused symlinked directory component {} for SQLite DB.",
+                        parent.display()
+                    ),
+                    "Use a real non-symlink directory in --data-dir.",
+                ));
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(CodedError::new(
+                    CODE_REL_IO,
+                    format!(
+                        "Failed inspecting SQLite directory {}: {err}",
+                        parent.display()
+                    ),
+                    "Verify directory permissions in --data-dir.",
+                ));
+            }
+        }
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => Err(CodedError::new(
+            CODE_REL_IO,
+            format!(
+                "Refused symlink or non-regular SQLite DB path {}.",
+                path.display()
+            ),
+            "Replace symlinks or special files with a regular SQLite file.",
+        )),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(CodedError::new(
+            CODE_REL_IO,
+            format!("Failed inspecting SQLite DB path {}: {err}", path.display()),
+            "Verify SQLite file path and permissions.",
+        )),
     }
 }
 

@@ -16,7 +16,9 @@ use grdr_ports::{
     SessionSummaryRepo, SingleCtx, TenantCtx,
 };
 
-use crate::schema::{CODE_REL_CODEC, CODE_REL_IO, SQLITE_MIGRATIONS, open_migrated};
+use crate::schema::{
+    CODE_REL_CODEC, CODE_REL_IO, SQLITE_MIGRATIONS, open_migrated, reject_symlink_path,
+};
 
 #[derive(Debug)]
 pub struct SqliteRelationalStore {
@@ -35,6 +37,7 @@ impl SqliteRelationalStore {
         catalogue: &[DialectMigration],
         apply: SchemaApply,
     ) -> Result<(Self, SchemaReport), CodedError> {
+        reject_symlink_path(path)?;
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {

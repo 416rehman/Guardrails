@@ -168,6 +168,7 @@ transaction_life_ms = 5000
 set_transaction_life_ms = 1000
 migration_lock_wait_ms = 120000
 migration_lock_poll_ms = 250
+sqlite_busy_timeout_ms = 5000
 schema_health_interval_ms = 5000
 
 [server.tenancy]
@@ -200,6 +201,7 @@ pg_wire_timeout_ms = 1500
 probe_http_timeout_s = 3
 max_pg_wire_frame_bytes = 65536
 max_pg_frames = 64
+max_pg_query_rows = 4096
 max_ca_chain_depth = 8
 max_s3_response_bytes = 65536
 max_cert_pem_bytes = 2097152

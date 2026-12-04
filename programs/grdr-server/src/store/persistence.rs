@@ -146,6 +146,17 @@ impl EmbeddedStorage {
         Ok(status.database_version)
     }
 
+    pub(crate) fn check_schema_health(&self) -> Result<u32, CodedError> {
+        match &self.relational {
+            ServerRelational::Postgres(store) => store.check_runtime_schema_health(),
+            ServerRelational::Sqlite(store) => {
+                let status = store.schema_status()?;
+                status.ensure_ready()?;
+                Ok(status.database_version)
+            }
+        }
+    }
+
     pub(super) fn load_auxiliary_state(&self) -> Result<StoreData, CodedError> {
         let read_ctx = TenantCtx::Single(self.org_ctx.clone());
 

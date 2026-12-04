@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use grdr_model::CodedError;
 use grdr_rel_postgres::{
-    CODE_PG_IO, PostgresConfig, PostgresSslMode, PostgresTransport, inspect_postgres_schema,
-    tls_server_end_point_binding,
+    CODE_PG_IO, PostgresConfig, PostgresSslMode, PostgresTransport,
+    inspect_postgres_runtime_schema, tls_server_end_point_binding,
 };
 
 use crate::server_preflight::pg_scram::{authenticate_pg, query_pg_epoch, query_pg_rows};
@@ -154,7 +154,7 @@ fn check_postgres_schema(
     io: &mut (impl Read + Write),
     thresholds: &PreflightThresholds,
 ) -> PreflightCheck {
-    schema_check(inspect_postgres_schema(|sql| {
+    schema_check(inspect_postgres_runtime_schema(|sql| {
         query_pg_rows(io, sql, thresholds).map_err(schema_query_error)
     }))
 }
@@ -276,4 +276,99 @@ fn upgrade_pg_ssl_and_tls(
     Err(format!(
         "PostgreSQL TLS negotiation failed for `{endpoint}`: {last_err}"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, Cursor};
+
+    use grdr_rel_postgres::{CODE_PG_RLS, POSTGRES_MIGRATIONS};
+
+    use super::*;
+    use crate::server_preflight::probe_types::{CheckOutcome, load_preflight_thresholds};
+
+    struct ScriptedStream {
+        rx: Cursor<Vec<u8>>,
+    }
+
+    impl ScriptedStream {
+        fn new(frames: Vec<Vec<u8>>) -> Self {
+            let mut joined = Vec::new();
+            for frame in frames {
+                joined.extend_from_slice(&frame);
+            }
+            Self {
+                rx: Cursor::new(joined),
+            }
+        }
+    }
+
+    impl Read for ScriptedStream {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.rx.read(buf)
+        }
+    }
+
+    impl Write for ScriptedStream {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn frame(tag: u8, payload: &[u8]) -> Vec<u8> {
+        let len = u32::try_from(4usize.saturating_add(payload.len())).unwrap_or(u32::MAX);
+        let mut out = vec![tag];
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn data_row(cols: &[&str]) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&(cols.len() as u16).to_be_bytes());
+        for col in cols {
+            body.extend_from_slice(&(col.len() as i32).to_be_bytes());
+            body.extend_from_slice(col.as_bytes());
+        }
+        frame(b'D', &body)
+    }
+
+    #[test]
+    fn check_postgres_schema_fails_when_runtime_role_check_returns_false() {
+        let thresholds = load_preflight_thresholds().unwrap();
+        let mut frames = vec![
+            data_row(&["true"]),
+            frame(b'C', b"SELECT 1\0"),
+            frame(b'Z', b"I"),
+        ];
+        for migration in POSTGRES_MIGRATIONS {
+            let step = migration.step;
+            let version = step.version.to_string();
+            let requires = step.requires.to_string();
+            frames.push(data_row(&[
+                &version,
+                step.name,
+                step.phase.as_str(),
+                step.release,
+                &requires,
+                "2026-01-01T00:00:00Z",
+                "f",
+            ]));
+        }
+        frames.extend([
+            frame(b'C', b"SELECT 4\0"),
+            frame(b'Z', b"I"),
+            data_row(&["false"]),
+            frame(b'C', b"SELECT 1\0"),
+            frame(b'Z', b"I"),
+        ]);
+        let mut io = ScriptedStream::new(frames);
+        let check = check_postgres_schema(&mut io, &thresholds);
+        assert_eq!(check.outcome, CheckOutcome::Fail);
+        assert_eq!(check.code.as_deref(), Some(CODE_PG_RLS));
+    }
 }

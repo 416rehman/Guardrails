@@ -69,7 +69,8 @@ service:
   annotations: {}
 
 probes:
-  path: "/grdr.api.overview.v1alpha1.OverviewService/GetHealth?encoding=json"
+  livenessPath: "/v1/health"
+  readinessPath: "/grdr.api.overview.v1alpha1.OverviewService/GetHealth?encoding=json"
   initialDelaySeconds: 10
   periodSeconds: 15
   timeoutSeconds: 3
