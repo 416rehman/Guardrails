@@ -17,7 +17,9 @@ use serde::Deserialize;
 use grdr_ports::ProfileKind;
 use io::{merge_tables, parse_table, read_bounded_into};
 
-pub use io::{BootFileKind, BootFileTrust, BootReferences, BootTokens, valid_bearer_token};
+pub use io::{
+    BootFileKind, BootFileTrust, BootReferences, BootTokens, read_trusted_file, valid_bearer_token,
+};
 
 pub const CODE_BOOT_CONFIG_UNREADABLE: &str = "GRDR-CFG-0030";
 pub const CODE_BOOT_CONFIG_INVALID: &str = "GRDR-CFG-0031";

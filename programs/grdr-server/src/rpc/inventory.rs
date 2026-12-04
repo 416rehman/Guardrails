@@ -39,7 +39,7 @@ use crate::device_auth::{
 };
 use crate::fleet_reply::{RequestBinding, sign_checkin_response};
 use crate::rpc::{
-    CollectionPageSpec, PageParams, page_collection, revision_for, run_rpc, run_rpc_ctx,
+    CollectionPageSpec, PageParams, page_collection_ctx, revision_for_ctx, run_rpc, run_rpc_ctx,
 };
 use crate::store::AppState;
 
@@ -51,8 +51,9 @@ pub async fn list_devices(State(state): State<AppState>, request: Request<Body>)
         |state, auth, req: ListDevicesRequest| async move {
             require_tenant_console(&auth)?;
             let devices = state.inner.read().await.devices.clone();
-            let (paged, rev) = page_collection(
+            let (paged, rev) = page_collection_ctx(
                 &state,
+                &auth,
                 devices,
                 PageParams {
                     page_size: req.page_size,
@@ -159,8 +160,9 @@ pub async fn list_agents(State(state): State<AppState>, request: Request<Body>) 
                 }
             }
             drop(guard);
-            let (paged, rev) = page_collection(
+            let (paged, rev) = page_collection_ctx(
                 &state,
+                &auth,
                 rows,
                 PageParams {
                     page_size: req.page_size,
@@ -217,8 +219,9 @@ pub async fn list_mcp_servers(State(state): State<AppState>, request: Request<Bo
                 }
             }
             drop(guard);
-            let (paged, rev) = page_collection(
+            let (paged, rev) = page_collection_ctx(
                 &state,
+                &auth,
                 rows,
                 PageParams {
                     page_size: req.page_size,
@@ -263,8 +266,9 @@ pub async fn list_artifacts(State(state): State<AppState>, request: Request<Body
         |state, auth, req: ListArtifactsRequest| async move {
             require_tenant_console(&auth)?;
             let artifacts = state.artifacts().await;
-            let (paged, rev) = page_collection(
+            let (paged, rev) = page_collection_ctx(
                 &state,
+                &auth,
                 artifacts,
                 PageParams {
                     page_size: req.page_size,
@@ -300,7 +304,12 @@ pub async fn get_connect_config(State(state): State<AppState>, request: Request<
         request,
         |state, auth, _req: GetConnectConfigRequest| async move {
             require_tenant_console(&auth)?;
-            let rev = revision_for(&state, CollectionKind::ConnectConfig, "connect_config");
+            let rev = revision_for_ctx(
+                &state,
+                &auth,
+                CollectionKind::ConnectConfig,
+                "connect_config",
+            );
             let cfg = state.connect_config().await?;
             Ok((connect_config_to_proto(&cfg, Some(rev.clone())), Some(rev)))
         },
@@ -395,12 +404,12 @@ pub async fn render_mdm_config(State(state): State<AppState>, request: Request<B
 }
 
 pub async fn list_integrations(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.inventory.v1alpha1.InventoryService/ListIntegrations",
         state,
         request,
-        |state, _req: ListIntegrationsRequest| async move {
-            let rev = revision_for(&state, CollectionKind::Integrations, "integrations");
+        |state, auth, _req: ListIntegrationsRequest| async move {
+            let rev = revision_for_ctx(&state, &auth, CollectionKind::Integrations, "integrations");
             let integrations = state
                 .list_integrations()
                 .await

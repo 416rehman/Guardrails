@@ -258,6 +258,8 @@ impl AppState {
                 self.persist_store(&guard)?;
                 drop(guard);
                 self.emit_live(
+                    &auth.tenant_id,
+                    "privacy:read",
                     "privacy.updated",
                     "Proposed works-council downgrade awaiting co-approver quorum".to_owned(),
                     None,
@@ -323,6 +325,8 @@ impl AppState {
         self.persist_store(&guard)?;
         drop(guard);
         self.emit_live(
+            &auth.tenant_id,
+            "privacy:read",
             "privacy.updated",
             "Updated compliance privacy profile and retention windows".to_owned(),
             None,
@@ -377,6 +381,8 @@ impl AppState {
         let out = build_first_run_state(&guard);
         drop(guard);
         self.emit_live(
+            &auth.tenant_id,
+            "inventory:read",
             "inventory.device",
             "Updated local endpoint protection profile".to_owned(),
             None,

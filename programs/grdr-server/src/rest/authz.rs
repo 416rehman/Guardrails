@@ -113,6 +113,12 @@ pub fn authorize_rest(auth: &AuthContext, policy: RestPolicy) -> Result<(), ApiE
     Ok(())
 }
 
+pub fn authorize_org_rest(auth: &AuthContext, policy: RestPolicy) -> Result<(), ApiError> {
+    authorize_rest(auth, policy)?;
+    crate::device_auth::require_tenant_console(auth)?;
+    Ok(())
+}
+
 pub fn permission_err(grdr_code: &str, reason: &str, message: &str, fix: &str) -> ApiError {
     ApiError::new(ApiErrorInner {
         code: ConnectCode::PermissionDenied,

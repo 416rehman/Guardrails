@@ -23,12 +23,12 @@ const CORE_ROUTE_PATHS: Record<OperatorRouteId, string> = {
 };
 
 const CORE_ROUTE_SUBTITLES: Record<OperatorRouteId, string> = {
-  "op-overview": "Deployment isolation status and Ed25519 trust keys.",
-  "op-health": "Daemon liveness, persistence mode, and delivery target health.",
-  "op-settings": "Identity federation, SCIM provisioning, outbound mailer, and verification keys.",
-  "op-upgrades": "Staged runtime configuration revisions, diffs, rollback, and compatibility preflight.",
+  "op-overview": "Deployment health and verification keys.",
+  "op-health": "Deployment liveness and version.",
+  "op-settings": "Runtime configuration revisions, identity federation, outbound mailer, and verification keys.",
+  "op-upgrades": "Release compatibility preflight, version matrix, and fleet upgrade checks.",
   "op-backups": "Delivery target circuit breakers and signed SQLite WAL backup or restore drills.",
-  "op-audit": "Operator audit availability.",
+  "op-audit": "Review recorded deployment changes.",
 };
 
 function coreNavItem(id: OperatorRouteId): OperatorNavItem {
@@ -62,7 +62,7 @@ export const OPERATOR_NAV_ITEMS: readonly OperatorNavItem[] = [
   coreNavItem("op-settings"),
   coreNavItem("op-upgrades"),
   coreNavItem("op-backups"),
-  coreNavItem("op-audit"),
+  { ...coreNavItem("op-audit"), label: "Deployment activity" },
 ];
 
 export function deriveOperatorRoute(pathname: string): ExtendedOperatorRouteId {

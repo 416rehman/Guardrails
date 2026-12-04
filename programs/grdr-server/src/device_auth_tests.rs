@@ -529,6 +529,11 @@ async fn rotation_reenrollment_and_revocation_require_the_right_keys_and_realm()
         "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
         "/grdr.api.overview.v1alpha1.OverviewService/ExportOcsf",
         "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",
+        "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices",
+        "/grdr.api.inventory.v1alpha1.InventoryService/ListAgents",
+        "/grdr.api.inventory.v1alpha1.InventoryService/ListMcpServers",
+        "/grdr.api.inventory.v1alpha1.InventoryService/ListArtifacts",
+        "/grdr.api.inventory.v1alpha1.InventoryService/GetConnectConfig",
     ] {
         assert_eq!(
             console(&operator, route, "operator", &json!({})).await,
@@ -549,6 +554,7 @@ async fn rotation_reenrollment_and_revocation_require_the_right_keys_and_realm()
         "/v1/agents",
         "/v1/mcp-servers",
         "/v1/artifacts",
+        "/v1/deployment-keys",
     ] {
         let request = |token: &str| {
             Request::get(route)

@@ -9,7 +9,7 @@ rpo: 0m
 
 ## Diagnosis
 
-1. Confirm active misuse or high-severity containment signal in Console Respond (`grdr.api.response.v1alpha1.ResponseService`) or the Operator plane (`grdr.api.operator.v1alpha1.OperatorService`).
+1. Confirm active misuse or a high-severity containment signal in Console Respond (`grdr.api.response.v1alpha1.ResponseService`).
 2. Identify exact scope (single agent session, single device, or tenant org) before escalating containment scope.
 
 ## Actions

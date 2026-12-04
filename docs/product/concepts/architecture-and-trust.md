@@ -28,7 +28,7 @@ Guardrails ADR separates untrusted endpoint telemetry, customer tenant administr
 `grdr-server` refuses to start if `--bind` and `--operator-bind` resolve to the same socket address:
 
 - **Tenant Console Plane (`--bind`):** Hosts customer Web UI (`--web-dir`) and Connect/Protobuf RPC services (`grdr.api.overview.v1alpha1.OverviewService`, `InventoryService`, `VerdictService`, `PolicyService`, `SessionService`, `UserService`, `ResponseService`, and `SurfaceService`).
-- **Operator Plane (`--operator-bind`):** Hosts isolated Operator UI (`--operator-web-dir`), `grdr.api.operator.v1alpha1.OperatorService` with explicit impersonation and break-glass receipts, plus scoped read-only `OverviewService` and `ResponseService` audit endpoints under separate bearer credentials (`--operator-token`).
+- **Operator Plane (`--operator-bind`):** Hosts the Operator UI (`--operator-web-dir`) and `grdr.operator.v1alpha1.OperatorService` for deployment configuration and health. The Operator Plane has its own origin, browser sessions, and automation credentials.
 
 ## OS Peer-Authenticated Endpoint IPC
 

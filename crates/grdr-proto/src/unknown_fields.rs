@@ -9,6 +9,7 @@ use prost::bytes::Buf;
 use prost::encoding::decode_key;
 
 use crate::ProtoError;
+use crate::api::operator as operator_rpc;
 use crate::canonical::{
     bootstrap,
     common_types::{
@@ -240,6 +241,30 @@ impl_known_field_tags!(
     operator::ListTargetHealthResponse => [1],
     operator::ListOperatorAuditRequest => [1, 2],
     operator::ListOperatorAuditResponse => [1, 2],
+    operator_rpc::GetDeploymentHealthRequest => [],
+    operator_rpc::GetDeploymentHealthResponse => [1],
+    operator_rpc::ListDeploymentKeysRequest => [],
+    operator_rpc::ListDeploymentKeysResponse => [1, 2],
+    operator_rpc::OperatorRuntimeConfig => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    operator_rpc::ConfigDiffEntry => [1, 2, 3],
+    operator_rpc::ConfigRevisionEntry => [1, 2, 3, 4, 5, 6, 7, 8, 9],
+    operator_rpc::CompatCheckEntry => [1, 2, 3, 4, 5, 6, 7, 8],
+    operator_rpc::TargetHealthEntry => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    operator_rpc::BackupDrillRecord => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    operator_rpc::GetOperatorStateRequest => [],
+    operator_rpc::GetOperatorStateResponse => [1, 2, 3, 4, 5, 6, 7, 8],
+    operator_rpc::StageConfigRevisionRequest => [1, 2, 3, 4, 5, 6],
+    operator_rpc::StageConfigRevisionResponse => [1],
+    operator_rpc::ApplyConfigRevisionRequest => [1],
+    operator_rpc::ApplyConfigRevisionResponse => [1, 2],
+    operator_rpc::RollbackConfigRevisionRequest => [1, 2],
+    operator_rpc::RollbackConfigRevisionResponse => [1, 2],
+    operator_rpc::RunUpgradePreflightRequest => [1],
+    operator_rpc::RunUpgradePreflightResponse => [1, 2, 3],
+    operator_rpc::ResetTargetBreakerRequest => [1],
+    operator_rpc::ResetTargetBreakerResponse => [1],
+    operator_rpc::RunBackupDrillRequest => [1, 2],
+    operator_rpc::RunBackupDrillResponse => [1],
 );
 
 impl UnknownFields {

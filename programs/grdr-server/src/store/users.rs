@@ -415,6 +415,8 @@ impl AppState {
         self.persist_store(&guard)?;
         drop(guard);
         self.emit_live(
+            &auth.tenant_id,
+            "privacy:read",
             "privacy.updated",
             format!("Privacy mode changed to {:?}", updated.identity_mode),
             None,

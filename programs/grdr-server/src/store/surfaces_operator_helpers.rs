@@ -127,3 +127,24 @@ pub(crate) fn profile_str(p: PrivacyCeilingProfile) -> &'static str {
         PrivacyCeilingProfile::WorksCouncil => "works-council",
     }
 }
+
+fn capture_rank(level: &str) -> u8 {
+    match level.trim() {
+        "metadata-only" => 0,
+        "metrics-only" | "metadata-and-signals" => 1,
+        "redacted-excerpt" => 2,
+        _ => 2,
+    }
+}
+
+pub(crate) fn is_revision_widening(
+    current: &OperatorConfigSnapshot,
+    candidate: &OperatorConfigSnapshot,
+) -> bool {
+    let capture_widened =
+        capture_rank(&candidate.capture_level) > capture_rank(&current.capture_level);
+    let privacy_weakened =
+        current.privacy_profile == "works-council" && candidate.privacy_profile != "works-council";
+    let otlp_enabled = !current.otlp_enabled && candidate.otlp_enabled;
+    capture_widened || privacy_weakened || otlp_enabled
+}

@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useMemo, useState } from "react";
-import { formatStorageMode } from "@grdr/api";
 import { capitalizeLabel, formatTimestamp } from "@grdr/i18n";
 import {
-  Badge,
   Banner,
   Button,
   Card,
@@ -18,11 +16,15 @@ import {
   TextInput,
   VStack,
 } from "@grdr/ui";
+import {
+  PRIVACY_PROFILE_OPTIONS,
+  RETENTION_PRESET_OPTIONS,
+  formatPrivacyProfile,
+  formatReleaseChannel,
+  formatRetentionPreset,
+} from "./operatorFormat";
 import type { ExtendedOperatorRouteId } from "./operatorRoutes";
 import type { OperatorSnapshot } from "./queries";
-
-type PrivacyRegime = "standard" | "works-council";
-type RetentionOption = "default" | "eu-works-council" | "regulated";
 
 interface OperatorOrgsViewProps {
   snapshot: OperatorSnapshot;
@@ -37,18 +39,10 @@ type DraftFeedback =
 interface OrgDraft {
   orgSlug: string;
   displayName: string;
-  privacyRegime?: PrivacyRegime;
-  retentionPreset?: RetentionOption;
+  privacyRegime?: string;
+  retentionPreset?: string;
   residencyZone: string;
   adminEmail: string;
-}
-
-function isPrivacyRegime(value: string): value is PrivacyRegime {
-  return value === "standard" || value === "works-council";
-}
-
-function isRetentionOption(value: string): value is RetentionOption {
-  return value === "default" || value === "eu-works-council" || value === "regulated";
 }
 
 function deriveTemplateDomain(): string {
@@ -63,6 +57,15 @@ function deriveTemplateDomain(): string {
     /^\d{1,3}(\.\d{1,3}){3}$/.test(host) ||
     host.includes(":");
   return isLoopbackOrIp ? "guardrails.local" : host;
+}
+
+function defaultOrgFromDomain(domain: string): { slug: string; name: string } {
+  const stem = domain.split(".")[0]?.replace(/[^a-z0-9-]+/gi, "-").toLowerCase() || "workspace";
+  if (stem === "guardrails") {
+    return { slug: "org-primary", name: "Primary Organization" };
+  }
+  const titled = stem.charAt(0).toUpperCase() + stem.slice(1);
+  return { slug: `org-${stem}`, name: `${titled} Organization` };
 }
 
 function slugifyOrgName(raw: string): string {
@@ -80,28 +83,22 @@ function shellQuote(raw: string): string {
 export function OperatorOrgsView({ snapshot, onNavigate }: OperatorOrgsViewProps) {
   const cfg = snapshot.operatorState.runtime_config;
   const templateDomain = useMemo(() => deriveTemplateDomain(), []);
+  const defaults = useMemo(() => defaultOrgFromDomain(templateDomain), [templateDomain]);
 
   const [draft, setDraft] = useState<OrgDraft>(() => ({
-    orgSlug: "",
-    displayName: "",
+    orgSlug: defaults.slug,
+    displayName: defaults.name,
     residencyZone: "eu-central",
     adminEmail: `security-admin@${templateDomain}`,
   }));
   const [feedback, setFeedback] = useState<DraftFeedback>({ kind: "idle" });
 
-  const serverRegime: PrivacyRegime = isPrivacyRegime(cfg.privacy_profile)
-    ? cfg.privacy_profile
-    : "standard";
-  const serverRetention: RetentionOption = isRetentionOption(cfg.retention_preset)
-    ? cfg.retention_preset
-    : "default";
-
-  const privacyRegime = draft.privacyRegime ?? serverRegime;
-  const retentionPreset = draft.retentionPreset ?? serverRetention;
+  const privacyRegime = draft.privacyRegime ?? cfg.privacy_profile;
+  const retentionPreset = draft.retentionPreset ?? cfg.retention_preset;
   const normalizedSlug = slugifyOrgName(draft.orgSlug || draft.displayName);
 
   const generatedSpec = useMemo(() => {
-    const cleanSlug = normalizedSlug || "new-org";
+    const cleanSlug = normalizedSlug || defaults.slug;
     const cleanName = draft.displayName.trim() || cleanSlug;
     const cleanEmail = draft.adminEmail.trim() || `security-admin@${templateDomain}`;
 
@@ -129,6 +126,7 @@ export function OperatorOrgsView({ snapshot, onNavigate }: OperatorOrgsViewProps
     return { command, manifest, cleanSlug };
   }, [
     cfg.release_channel,
+    defaults.slug,
     draft.adminEmail,
     draft.displayName,
     draft.residencyZone,
@@ -178,24 +176,14 @@ export function OperatorOrgsView({ snapshot, onNavigate }: OperatorOrgsViewProps
 
       <div className="metric-strip" style={{ marginBlockStart: 0 }}>
         <div className="metric-cell">
-          <div className="metric-value tabular">{snapshot.overview.total_devices}</div>
-          <div className="metric-label">Registered devices</div>
-          <div className="metric-note">{`${snapshot.overview.online_devices} currently online`}</div>
-        </div>
-        <div className="metric-cell">
-          <div className="metric-value tabular">{snapshot.overview.total_agents}</div>
-          <div className="metric-label">Discovered agents</div>
-          <div className="metric-note">{`${snapshot.overview.total_mcp_servers} MCP integrations`}</div>
-        </div>
-        <div className="metric-cell">
-          <div className="metric-value tabular">{capitalizeLabel(cfg.privacy_profile.replace(/-/g, " "))}</div>
+          <div className="metric-value tabular">{formatPrivacyProfile(cfg.privacy_profile)}</div>
           <div className="metric-label">Active privacy regime</div>
-          <div className="metric-note">{`Retention preset: ${cfg.retention_preset}`}</div>
+          <div className="metric-note">{`Retention: ${formatRetentionPreset(cfg.retention_preset)}`}</div>
         </div>
         <div className="metric-cell">
           <div className="metric-value tabular">{snapshot.keys.length}</div>
           <div className="metric-label">Signing trust keys</div>
-          <div className="metric-note">{`Release channel: ${cfg.release_channel}`}</div>
+          <div className="metric-note">{`Channel: ${formatReleaseChannel(cfg.release_channel)}`}</div>
         </div>
       </div>
 
@@ -208,13 +196,12 @@ export function OperatorOrgsView({ snapshot, onNavigate }: OperatorOrgsViewProps
             </Text>
           </VStack>
           <HStack gap={2} align="center">
-            <Badge variant="neutral" label={formatStorageMode(snapshot.health.storage_mode)} />
             <Button
               size="sm"
               variant="secondary"
               label="Manage release channel"
               endContent={<GrdrIcon name="arrow-right" size={13} />}
-              onClick={() => onNavigate("op-upgrades")}
+              onClick={() => onNavigate("op-settings")}
             />
           </HStack>
         </div>
@@ -223,13 +210,9 @@ export function OperatorOrgsView({ snapshot, onNavigate }: OperatorOrgsViewProps
           <Text color="secondary">Current deployment plane</Text>
           <HStack gap={2} align="center">
             <StatusInline
-              tone={snapshot.overview.kill_switch.state === "inactive" ? "allow" : "block"}
+              tone={snapshot.health.status === "healthy" || snapshot.health.status === "ok" ? "allow" : "ask"}
               dot
-              label={
-                snapshot.overview.kill_switch.state === "inactive"
-                  ? "Isolated and nominal"
-                  : capitalizeLabel(snapshot.overview.kill_switch.state.replace(/_/g, " "))
-              }
+              label={capitalizeLabel(snapshot.health.status)}
             />
             <Text size="sm" className="mono">
               {`v${snapshot.health.version} (${formatTimestamp(snapshot.health.timestamp)})`}
@@ -253,20 +236,18 @@ export function OperatorOrgsView({ snapshot, onNavigate }: OperatorOrgsViewProps
                 Configure a new tenant slug, privacy floor, residency boundary, and break-glass owner before applying via host CLI.
               </Text>
             </VStack>
-            <Badge variant="warning" label="Host CLI required" />
+            <StatusInline tone="neutral" icon={<GrdrIcon name="terminal" size={12} />} label="Host CLI workflow" />
           </HStack>
 
           <div className="op-form-grid">
             <TextInput
               label="Organization slug"
-              placeholder="e.g. org-acme-eu"
               value={draft.orgSlug}
               onChange={(val) => setDraft((prev) => ({ ...prev, orgSlug: val }))}
               width="100%"
             />
             <TextInput
               label="Display name"
-              placeholder="Organization display name"
               value={draft.displayName}
               onChange={(val) => setDraft((prev) => ({ ...prev, displayName: val }))}
               width="100%"
@@ -274,25 +255,14 @@ export function OperatorOrgsView({ snapshot, onNavigate }: OperatorOrgsViewProps
             <GrdrSelect
               label="Privacy regime ceiling"
               value={privacyRegime}
-              onChange={(val) => {
-                if (isPrivacyRegime(val)) setDraft((prev) => ({ ...prev, privacyRegime: val }));
-              }}
-              options={[
-                { value: "standard", label: "Standard (named)" },
-                { value: "works-council", label: "Works council (pseudonymous)" },
-              ]}
+              onChange={(val) => setDraft((prev) => ({ ...prev, privacyRegime: val }))}
+              options={PRIVACY_PROFILE_OPTIONS}
             />
             <GrdrSelect
               label="Retention preset"
               value={retentionPreset}
-              onChange={(val) => {
-                if (isRetentionOption(val)) setDraft((prev) => ({ ...prev, retentionPreset: val }));
-              }}
-              options={[
-                { value: "default", label: "Default" },
-                { value: "eu-works-council", label: "EU Works Council" },
-                { value: "regulated", label: "Regulated archive" },
-              ]}
+              onChange={(val) => setDraft((prev) => ({ ...prev, retentionPreset: val }))}
+              options={RETENTION_PRESET_OPTIONS}
             />
             <GrdrSelect
               label="Data residency zone"

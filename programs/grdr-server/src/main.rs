@@ -4,6 +4,7 @@
 mod aip;
 mod auth;
 mod auth_principals;
+mod bff;
 mod boot_config;
 mod chat;
 mod connect_codec;
@@ -41,7 +42,6 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use clap::Parser;
 use grdr_model::{KeyPurpose, SigningKeypairExt as _};
@@ -87,6 +87,10 @@ struct Args {
 
     #[arg(long, default_value_t = false)]
     memory: bool,
+
+    /// JSON file defining the browser sign-in configuration for each listener.
+    #[arg(long, env = "GRDR_BROWSER_AUTH_FILE")]
+    browser_auth_file: Option<PathBuf>,
 
     /// Acknowledge that memory storage drops queued deliveries on restart.
     #[arg(long)]
@@ -150,7 +154,31 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let env = |name: &str| std::env::var(name).ok();
-    let mut boot = match args.boot.resolve(&env) {
+    let mut settings = match args.boot.load(&env) {
+        Ok(settings) => settings,
+        Err(err) => {
+            error!(code = %err.code, message = %err.message, "Invalid boot configuration");
+            return ExitCode::FAILURE;
+        }
+    };
+    let browser_cfg = match bff::config::read(args.browser_auth_file.as_deref()) {
+        Ok(cfg) => cfg,
+        Err(_) => {
+            error!(
+                code = CODE_STARTUP_AUTH,
+                "Invalid or unavailable browser sign-in configuration"
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    if !settings.has_public_url()
+        && let Some(origin) = browser_cfg.console_origin()
+        && let Err(err) = settings.set("server.public_url", origin.as_str())
+    {
+        error!(code = %err.code, message = %err.message, "Invalid boot configuration");
+        return ExitCode::FAILURE;
+    }
+    let mut boot = match settings.resolve() {
         Ok(boot) => boot,
         Err(err) => {
             error!(code = %err.code, message = %err.message, "Invalid boot configuration");
@@ -280,6 +308,7 @@ async fn main() -> ExitCode {
     let mut security = ServerSecurityConfig {
         api_token: tokens.api.map(|secret| secret.to_string()),
         operator_token: tokens.operator.map(|secret| secret.to_string()),
+        bff: None,
         console_launch: None,
         enroll_token: tokens.enrolment.map(|secret| secret.to_string()),
         cors_origins: args.cors_origins,
@@ -332,21 +361,45 @@ async fn main() -> ExitCode {
             .values()
             .any(|id| id.plane == AuthPlane::Operator);
     let allows_launch = profile == ProfileKind::Embedded && console_address.ip().is_loopback();
-    if !has_console_credential && !allows_launch {
+    let browser = match browser_cfg.build(
+        &state,
+        profile,
+        console_address,
+        operator_address,
+        allows_launch && !has_console_credential,
+    ) {
+        Ok(browser) => browser,
+        Err(_) => {
+            error!(
+                code = CODE_STARTUP_AUTH,
+                "Invalid or unavailable browser sign-in configuration"
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let console_sign_in = browser
+        .console
+        .as_deref()
+        .is_some_and(bff::Bff::has_sign_in);
+    let operator_sign_in = browser
+        .operator
+        .as_deref()
+        .is_some_and(bff::Bff::has_sign_in);
+    if !has_console_credential && !console_sign_in && !allows_launch {
         error!(
             code = CODE_STARTUP_AUTH,
             "Configure --api-token or a Console principal in --principals-file to start outside embedded loopback"
         );
         return ExitCode::FAILURE;
     }
-    if !has_operator_credential && !operator_address.ip().is_loopback() {
+    if !has_operator_credential && !operator_sign_in && !operator_address.ip().is_loopback() {
         error!(
             code = CODE_STARTUP_AUTH,
             "Configure --operator-token or an Operator principal in --principals-file to start the Operator listener off loopback"
         );
         return ExitCode::FAILURE;
     }
-    if !has_operator_credential {
+    if !has_operator_credential && !operator_sign_in {
         info!(
             "Operator sign-in is disabled. Configure --operator-token or an Operator principal in --principals-file to enable it."
         );
@@ -357,7 +410,7 @@ async fn main() -> ExitCode {
             "Step-up approvals require step_up_public_key for each approver in --principals-file."
         );
     }
-    let public_origin = match boot.public_origin(console_address) {
+    let public_origin = match bff::config::console_public_url(&browser, &boot, console_address) {
         Ok(origin) => origin,
         Err(err) => {
             error!(code = %err.code, message = %err.message, "Invalid Console origin");
@@ -386,43 +439,51 @@ async fn main() -> ExitCode {
         return code;
     }
 
-    let launch_link = if has_console_credential {
+    let launch_link = if has_console_credential || console_sign_in {
         None
-    } else {
-        let overview = if boot
-            .api
-            .web_dir
-            .as_deref()
-            .is_some_and(routes::has_web_index)
-        {
-            None
-        } else {
-            info!(
-                "Set --web-dir to the built Console to open the web app. The launch link opens the Console API."
-            );
-            Some(format!("{}?encoding=json", routes::CONSOLE_OVERVIEW_PATH))
-        };
-        let Some((launch, token)) = console_launch::ConsoleLaunch::new(
-            console_address,
-            &state.limits.server.rest,
-            overview,
-        ) else {
-            error!(
-                code = CODE_STARTUP_AUTH,
-                "Failed generating the Console launch link"
-            );
-            return ExitCode::FAILURE;
-        };
-        let link = launch.link(&token);
-        security.console_launch = Some(Arc::new(launch));
+    } else if let Some((launch, link)) = console_launch::ConsoleLaunch::prepare_for_server(
+        console_address,
+        &state.limits.server.rest,
+        boot.api.web_dir.as_deref(),
+        browser.console.clone(),
+    ) {
+        security.console_launch = Some(launch);
         Some(link)
+    } else {
+        error!(
+            code = CODE_STARTUP_AUTH,
+            "Failed generating the Console launch link"
+        );
+        return ExitCode::FAILURE;
     };
+    for bff in browser.console.iter().chain(browser.operator.iter()) {
+        bff.start_expiry_worker();
+    }
     let console_router = routes::build_console_router_with_federation(
         state.clone(),
         boot.api.web_dir.clone(),
-        security.clone(),
+        ServerSecurityConfig {
+            bff: browser.console,
+            ..security.clone()
+        },
         federation,
     );
+    let bootstrap_token = match browser
+        .operator
+        .as_deref()
+        .map(bff::Bff::bootstrap_token)
+        .transpose()
+    {
+        Ok(token) => token.flatten(),
+        Err(_) => {
+            error!(
+                code = CODE_STARTUP_AUTH,
+                "Failed initializing the Operator bootstrap credential"
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    security.bff = browser.operator;
     let operator_router = routes::build_operator_router_with_security(
         state.clone(),
         boot.operator.web_dir.clone(),
@@ -442,6 +503,12 @@ async fn main() -> ExitCode {
         demo_seed = args.demo_seed,
         "Guardrails ADR Console and isolated Operator Plane listeners ready"
     );
+    if let Some(token) = bootstrap_token {
+        eprintln!(
+            "Register the first Operator passkey with this one-time token: {}",
+            token.as_str()
+        );
+    }
     if let Some(link) = launch_link {
         eprintln!(
             "Open the Console once within {} seconds: {}",
@@ -455,7 +522,10 @@ async fn main() -> ExitCode {
             bound.console,
             console_router.into_make_service_with_connect_info::<SocketAddr>()
         ),
-        axum::serve(bound.operator, operator_router),
+        axum::serve(
+            bound.operator,
+            operator_router.into_make_service_with_connect_info::<SocketAddr>()
+        ),
         listeners::serve_management(bound.management, state.clone()),
     ) {
         error!(error = %err, "Server terminated unexpectedly");

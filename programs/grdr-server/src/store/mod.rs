@@ -109,6 +109,8 @@ mod surfaces_types;
 mod surfaces_why;
 pub(crate) mod users;
 
+pub(crate) use surfaces_operator::OperatorView;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -149,9 +151,16 @@ pub(crate) use surfaces_exports::{OutboxMode, outbox};
 pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
 
 #[derive(Clone)]
+pub(crate) struct TenantLiveEvent {
+    pub tenant: String,
+    pub scope: &'static str,
+    pub event: LiveEvent,
+}
+
+#[derive(Clone)]
 pub struct AppState {
     pub inner: Arc<RwLock<StoreData>>,
-    pub live_tx: broadcast::Sender<LiveEvent>,
+    pub live_tx: broadcast::Sender<TenantLiveEvent>,
     pub(crate) storage: Option<Arc<EmbeddedStorage>>,
     pub(crate) schema_health: Arc<RwLock<Result<u32, CodedError>>>,
     pub backend: StorageBackend,
@@ -397,13 +406,24 @@ impl AppState {
         }
     }
 
-    pub(crate) fn emit_live(&self, topic: &str, summary: String, verdict: Option<Verdict>) {
-        let _ = self.live_tx.send(LiveEvent {
-            id: format!("evt_{}", Uuid::now_v7().simple()),
-            topic: topic.into(),
-            summary,
-            verdict,
-            timestamp: Timestamp::now(),
+    pub(crate) fn emit_live(
+        &self,
+        tenant: &str,
+        scope: &'static str,
+        topic: &str,
+        summary: String,
+        verdict: Option<Verdict>,
+    ) {
+        let _ = self.live_tx.send(TenantLiveEvent {
+            tenant: tenant.into(),
+            scope,
+            event: LiveEvent {
+                id: format!("evt_{}", Uuid::now_v7().simple()),
+                topic: topic.into(),
+                summary,
+                verdict,
+                timestamp: Timestamp::now(),
+            },
         });
     }
 

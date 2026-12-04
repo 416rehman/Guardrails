@@ -18,12 +18,11 @@ use crate::aip::collections_ops::{
     INCIDENT_FILTERS, INCIDENT_SORT,
 };
 use crate::auth::AuthContext;
-use crate::device_auth::require_tenant_console;
 use crate::rpc::{PageParams, page_collection_ctx};
 use crate::store::AppState;
 
 use super::super::gitops::api_error_json_response;
-use super::authz::{RestPolicy, authorize_rest};
+use super::authz::{RestPolicy, authorize_org_rest, authorize_rest};
 use super::collections::CollectionQuery;
 use super::endpoints::EtagSource;
 use super::etag::{source_etag, with_tag};
@@ -149,11 +148,8 @@ pub async fn list_audit_events(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("audit:read")) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("audit:read")) {
         return api_error_json_response(&err);
-    }
-    if let Err(err) = require_tenant_console(&auth) {
-        return api_error_json_response(&err.into());
     }
     let rows = {
         let data = state.inner.read().await;

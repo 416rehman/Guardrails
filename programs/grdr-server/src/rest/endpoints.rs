@@ -50,47 +50,11 @@ pub struct TerraformBinding {
     pub id_field: Option<String>,
 }
 
-impl TerraformBinding {
-    fn validate(&self, operation_id: &str) -> Result<(), EndpointManifestError> {
-        let invalid = |why: &str| {
-            Err(EndpointManifestError(format!(
-                "terraform binding of `{operation_id}`: {why}"
-            )))
-        };
-        match (&self.resource, &self.data_source) {
-            (Some(_), Some(_)) | (None, None) => {
-                invalid("name exactly one of resource or data_source")
-            }
-            (Some(_), None) if self.role.is_none() => invalid("a resource binding needs a role"),
-            (None, Some(_)) if self.role.is_some() || self.id_field.is_some() => {
-                invalid("a data source binding has no role or id_field")
-            }
-            (Some(_), None)
-                if (self.role == Some(TerraformRole::Create)) != self.id_field.is_some() =>
-            {
-                invalid("only the create role names an id_field, and it must")
-            }
-            _ => Ok(()),
-        }
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum OneOrMany<T> {
     One(T),
     Many(Vec<T>),
-}
-
-fn one_or_many<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Ok(match OneOrMany::<T>::deserialize(deserializer)? {
-        OneOrMany::One(one) => vec![one],
-        OneOrMany::Many(many) => many,
-    })
 }
 
 /// Where a resource's etag comes from when it is not a versioned durable record.
@@ -115,6 +79,7 @@ pub enum EndpointPlane {
     Operator,
 }
 
+// grdr:allow-s4 deserialized REST endpoint manifest schema flags
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EndpointSpec {
@@ -163,6 +128,42 @@ impl std::fmt::Display for EndpointManifestError {
 impl std::error::Error for EndpointManifestError {}
 
 type ManifestResult = Result<Vec<EndpointSpec>, EndpointManifestError>;
+
+impl TerraformBinding {
+    fn validate(&self, operation_id: &str) -> Result<(), EndpointManifestError> {
+        let invalid = |why: &str| {
+            Err(EndpointManifestError(format!(
+                "terraform binding of `{operation_id}`: {why}"
+            )))
+        };
+        match (&self.resource, &self.data_source) {
+            (Some(_), Some(_)) | (None, None) => {
+                invalid("name exactly one of resource or data_source")
+            }
+            (Some(_), None) if self.role.is_none() => invalid("a resource binding needs a role"),
+            (None, Some(_)) if self.role.is_some() || self.id_field.is_some() => {
+                invalid("a data source binding has no role or id_field")
+            }
+            (Some(_), None)
+                if (self.role == Some(TerraformRole::Create)) != self.id_field.is_some() =>
+            {
+                invalid("only the create role names an id_field, and it must")
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+fn one_or_many<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(match OneOrMany::<T>::deserialize(deserializer)? {
+        OneOrMany::One(one) => vec![one],
+        OneOrMany::Many(many) => many,
+    })
+}
 
 impl EndpointMethod {
     pub fn as_str(self) -> &'static str {

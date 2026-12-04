@@ -7,6 +7,7 @@ import {
   expect,
   rpcPost,
   test,
+  trackRpcSettling,
 } from "./helpers";
 
 test.describe("W4-2 Live Telemetry, Dynamic Matrices, Responsive Tables, Cedar Filter, and Large Graph", () => {
@@ -15,20 +16,7 @@ test.describe("W4-2 Live Telemetry, Dynamic Matrices, Responsive Tables, Cedar F
     request,
   }, testInfo) => {
     const diagnostics = attachDiagnostics(page);
-    const inflight = new Set<object>();
-    page.on("request", (req) => {
-      if (!req.url().includes("OverviewService/LiveEvents")) {
-        inflight.add(req);
-      }
-    });
-    const finishReq = (req: object) => {
-      inflight.delete(req);
-    };
-    page.on("requestfinished", finishReq);
-    page.on("requestfailed", finishReq);
-    const waitSettled = async () => {
-      await expect.poll(() => inflight.size, { timeout: 10_000 }).toBe(0);
-    };
+    const waitSettled = trackRpcSettling(page);
 
     const baseViewport = page.viewportSize() ?? { width: 1440, height: 900 };
     const isDesktop = testInfo.project.name === "desktop";
@@ -106,6 +94,7 @@ test.describe("W4-2 Live Telemetry, Dynamic Matrices, Responsive Tables, Cedar F
       await page.goto(inv.url);
       const table = page.locator(".table-wrap table.responsive-table").first();
       await expect(table).toBeVisible();
+      await expect(table.locator("td[data-label]").first()).toBeVisible();
       expect(await table.locator("td[data-label]").count()).toBeGreaterThan(0);
       await assertDesktopTabletMobileClean(inv.name);
       if (inv.url === "/inventory/agents") {
@@ -174,6 +163,7 @@ test.describe("W4-2 Live Telemetry, Dynamic Matrices, Responsive Tables, Cedar F
     await page.getByRole("button", { name: "Cluster by action class" }).click();
     await expect(page.getByRole("button", { name: "Preview priority 100 nodes" })).toBeVisible();
     await page.unroute(largeSessionRoute);
+    await waitSettled();
 
     await page.goto("/protect/rules");
     await page.getByRole("radio", { name: "Code" }).click();
@@ -195,12 +185,44 @@ test.describe("W4-2 Live Telemetry, Dynamic Matrices, Responsive Tables, Cedar F
 
     await page.goto("/respond");
     await waitSettled();
-    await page.getByRole("combobox", { name: "Scope" }).click();
-    await page.getByRole("option", { name: "Device" }).click();
+
+    const selectScope = async (optionName: "Device" | "Session") => {
+      const scopeCombo = page.getByRole("combobox", { name: "Scope" });
+      await scopeCombo.scrollIntoViewIfNeeded();
+      await scopeCombo.click();
+      const option = page.getByRole("option", { name: optionName });
+      await expect(option).toBeVisible();
+      // Poll consecutive bounding boxes so CSS-anchor popover open transitions settle cleanly without top-layer scrollIntoView shifts.
+      let lastKey = "";
+      let settledBox: { x: number; y: number; width: number; height: number } | null = null;
+      await expect
+        .poll(
+          async () => {
+            const box = await option.boundingBox();
+            if (!box) {
+              lastKey = "";
+              return false;
+            }
+            const key = `${Math.round(box.x)}:${Math.round(box.y)}:${Math.round(box.width)}:${Math.round(box.height)}`;
+            const stable = key === lastKey;
+            lastKey = key;
+            settledBox = box;
+            return stable;
+          },
+          { timeout: 5_000, intervals: [50, 80, 120] },
+        )
+        .toBe(true);
+      if (!settledBox) {
+        throw new Error(`Expected settled bounding box for Scope option ${optionName}`);
+      }
+      const { x, y, width, height } = settledBox;
+      await page.mouse.click(x + width / 2, y + height / 2);
+    };
+
+    await selectScope("Device");
     const target = page.getByRole("combobox", { name: "Target ID" });
     await expect(target).toHaveText(/.+ \(dev-[^)]+\)$/);
-    await page.getByRole("combobox", { name: "Scope" }).click();
-    await page.getByRole("option", { name: "Session" }).click();
+    await selectScope("Session");
     await expect(target).toHaveText(/^sess-/);
 
     await page.getByRole("button", { name: "Emergency controls" }).click();

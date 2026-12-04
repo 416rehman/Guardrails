@@ -75,6 +75,23 @@ pub struct StoredPolicyPack {
     pub payload_json: String,
 }
 
+pub trait PolicyRepo {
+    fn upsert_pack(&self, ctx: &SingleCtx, pack: &PolicyPack) -> Result<(), CodedError>;
+    fn delete_pack_if_unchanged(
+        &self,
+        ctx: &SingleCtx,
+        stored: &StoredPolicyPack,
+    ) -> Result<bool, CodedError>;
+    fn get_pack(&self, ctx: &TenantCtx, pack_id: &str) -> Result<Option<PolicyPack>, CodedError>;
+    fn list_pack_rows(&self, ctx: &TenantCtx) -> Result<Vec<StoredPolicyPack>, CodedError>;
+    fn list_packs(&self, ctx: &TenantCtx) -> Result<Vec<PolicyPack>, CodedError> {
+        self.list_pack_rows(ctx)?
+            .iter()
+            .map(StoredPolicyPack::decode)
+            .collect()
+    }
+}
+
 impl StoredPolicyPack {
     pub fn decode(&self) -> Result<PolicyPack, CodedError> {
         serde_json::from_str(&self.payload_json).map_err(|_| {
@@ -98,23 +115,6 @@ impl StoredPolicyPack {
             row_id: pack.id.clone(),
             payload_json,
         })
-    }
-}
-
-pub trait PolicyRepo {
-    fn upsert_pack(&self, ctx: &SingleCtx, pack: &PolicyPack) -> Result<(), CodedError>;
-    fn delete_pack_if_unchanged(
-        &self,
-        ctx: &SingleCtx,
-        stored: &StoredPolicyPack,
-    ) -> Result<bool, CodedError>;
-    fn get_pack(&self, ctx: &TenantCtx, pack_id: &str) -> Result<Option<PolicyPack>, CodedError>;
-    fn list_pack_rows(&self, ctx: &TenantCtx) -> Result<Vec<StoredPolicyPack>, CodedError>;
-    fn list_packs(&self, ctx: &TenantCtx) -> Result<Vec<PolicyPack>, CodedError> {
-        self.list_pack_rows(ctx)?
-            .iter()
-            .map(StoredPolicyPack::decode)
-            .collect()
     }
 }
 

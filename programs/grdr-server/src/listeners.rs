@@ -204,7 +204,7 @@ mod tests {
             ("/livez", StatusCode::OK),
             ("/readyz", StatusCode::OK),
             (
-                "/grdr.api.operator.v1alpha1.OperatorService/GetOperatorState",
+                "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
                 StatusCode::NOT_FOUND,
             ),
             (

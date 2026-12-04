@@ -575,20 +575,58 @@ async fn public_storage_health_does_not_share_console_and_operator_access() {
     let console = routes::build_console_router_with_security(state.clone(), None, security.clone());
     let operator = routes::build_operator_router_with_security(state, None, security);
 
-    for app in [console.clone(), operator.clone()] {
-        let response = app
-            .oneshot(
-                Request::get("/grdr.api.overview.v1alpha1.OverviewService/GetHealth?encoding=json")
-                    .body(Body::empty())
-                    .unwrap(),
+    let console_health = console
+        .clone()
+        .oneshot(
+            Request::get("/grdr.api.overview.v1alpha1.OverviewService/GetHealth?encoding=json")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(console_health.status(), StatusCode::OK);
+
+    let operator_console_health = operator
+        .clone()
+        .oneshot(
+            Request::get("/grdr.api.overview.v1alpha1.OverviewService/GetHealth?encoding=json")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(operator_console_health.status(), StatusCode::NOT_FOUND);
+
+    let operator_health_unauth = operator
+        .clone()
+        .oneshot(
+            Request::get(
+                "/grdr.operator.v1alpha1.OperatorService/GetDeploymentHealth?encoding=json",
             )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-    }
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(operator_health_unauth.status(), StatusCode::UNAUTHORIZED);
+
+    let operator_health_auth = operator
+        .clone()
+        .oneshot(
+            Request::get(
+                "/grdr.operator.v1alpha1.OperatorService/GetDeploymentHealth?encoding=json",
+            )
+            .header(header::AUTHORIZATION, "Bearer operator-health-test-token")
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(operator_health_auth.status(), StatusCode::OK);
 
     let inventory = "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices";
-    let operator_state = "/grdr.api.operator.v1alpha1.OperatorService/GetOperatorState";
+    let operator_state = "/grdr.operator.v1alpha1.OperatorService/GetOperatorState";
+    let operator_health = "/grdr.operator.v1alpha1.OperatorService/GetDeploymentHealth";
     for (app, uri, token, status) in [
         (
             console,
@@ -599,6 +637,12 @@ async fn public_storage_health_does_not_share_console_and_operator_access() {
         (
             operator.clone(),
             operator_state,
+            "console-health-test-token",
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            operator.clone(),
+            operator_health,
             "console-health-test-token",
             StatusCode::UNAUTHORIZED,
         ),

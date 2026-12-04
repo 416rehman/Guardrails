@@ -6,25 +6,77 @@ use axum::extract::State;
 use axum::http::Request;
 use axum::response::Response;
 
+use grdr_model::proto_conv::key_to_proto;
 use grdr_proto::api::operator::{
-    ApplyConfigRevisionRequest, ApplyConfigRevisionResponse, GetOperatorStateRequest,
-    ResetTargetBreakerRequest, ResetTargetBreakerResponse, RollbackConfigRevisionRequest,
-    RollbackConfigRevisionResponse, RunBackupDrillRequest, RunBackupDrillResponse,
-    RunUpgradePreflightRequest, StageConfigRevisionRequest, StageConfigRevisionResponse,
+    ApplyConfigRevisionRequest, ApplyConfigRevisionResponse, GetDeploymentHealthRequest,
+    GetDeploymentHealthResponse, GetOperatorStateRequest, ListDeploymentKeysRequest,
+    ListDeploymentKeysResponse, ResetTargetBreakerRequest, ResetTargetBreakerResponse,
+    RollbackConfigRevisionRequest, RollbackConfigRevisionResponse, RunBackupDrillRequest,
+    RunBackupDrillResponse, RunUpgradePreflightRequest, StageConfigRevisionRequest,
+    StageConfigRevisionResponse,
 };
 use grdr_proto::common::CollectionKind;
 
-use crate::rpc::{revision_for_ctx, run_rpc_ctx};
-use crate::store::AppState;
+use crate::bff::OperatorBrowser;
+use crate::rpc::{revision_for_ctx, run_rpc, run_rpc_ctx};
+use crate::store::{AppState, OperatorView};
 
-pub async fn get_operator_state(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc_ctx(
-        "/grdr.api.operator.v1alpha1.OperatorService/GetOperatorState",
+pub async fn get_deployment_health(
+    State(state): State<AppState>,
+    request: Request<Body>,
+) -> Response {
+    run_rpc(
+        "/grdr.operator.v1alpha1.OperatorService/GetDeploymentHealth",
         state,
         request,
-        |state, auth, _req: GetOperatorStateRequest| async move {
+        |state, _req: GetDeploymentHealthRequest| async move {
+            Ok((
+                GetDeploymentHealthResponse {
+                    health: Some(super::overview::deployment_health(&state)),
+                },
+                None,
+            ))
+        },
+    )
+    .await
+}
+
+pub async fn list_deployment_keys(
+    State(state): State<AppState>,
+    request: Request<Body>,
+) -> Response {
+    run_rpc_ctx(
+        "/grdr.operator.v1alpha1.OperatorService/ListDeploymentKeys",
+        state,
+        request,
+        |state, auth, _req: ListDeploymentKeysRequest| async move {
+            let rev = revision_for_ctx(&state, &auth, CollectionKind::Keys, "keys");
+            let keys = state.trusted_keys().iter().map(key_to_proto).collect();
+            Ok((
+                ListDeploymentKeysResponse {
+                    keys,
+                    revision: Some(rev.clone()),
+                },
+                Some(rev),
+            ))
+        },
+    )
+    .await
+}
+
+pub async fn get_operator_state(State(state): State<AppState>, request: Request<Body>) -> Response {
+    let view = if request.extensions().get::<OperatorBrowser>().is_some() {
+        OperatorView::Configuration
+    } else {
+        OperatorView::LegacyAdministration
+    };
+    run_rpc_ctx(
+        "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
+        state,
+        request,
+        move |state, auth, _req: GetOperatorStateRequest| async move {
             let rev = revision_for_ctx(&state, &auth, CollectionKind::OperatorState, "operator");
-            let mut out = state.get_operator_state().await?;
+            let mut out = state.get_operator_state(view).await?;
             out.revision = Some(rev.clone());
             Ok((out, Some(rev)))
         },
@@ -37,7 +89,7 @@ pub async fn stage_config_revision(
     request: Request<Body>,
 ) -> Response {
     run_rpc_ctx(
-        "/grdr.api.operator.v1alpha1.OperatorService/StageConfigRevision",
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
         state,
         request,
         |state, auth, req: StageConfigRevisionRequest| async move {
@@ -60,7 +112,7 @@ pub async fn apply_config_revision(
     request: Request<Body>,
 ) -> Response {
     run_rpc_ctx(
-        "/grdr.api.operator.v1alpha1.OperatorService/ApplyConfigRevision",
+        "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
         state,
         request,
         |state, auth, req: ApplyConfigRevisionRequest| async move {
@@ -86,7 +138,7 @@ pub async fn rollback_config_revision(
     request: Request<Body>,
 ) -> Response {
     run_rpc_ctx(
-        "/grdr.api.operator.v1alpha1.OperatorService/RollbackConfigRevision",
+        "/grdr.operator.v1alpha1.OperatorService/RollbackConfigRevision",
         state,
         request,
         |state, auth, req: RollbackConfigRevisionRequest| async move {
@@ -114,7 +166,7 @@ pub async fn run_upgrade_preflight(
     request: Request<Body>,
 ) -> Response {
     run_rpc_ctx(
-        "/grdr.api.operator.v1alpha1.OperatorService/RunUpgradePreflight",
+        "/grdr.operator.v1alpha1.OperatorService/RunUpgradePreflight",
         state,
         request,
         |state, auth, req: RunUpgradePreflightRequest| async move {
@@ -134,7 +186,7 @@ pub async fn reset_target_breaker(
     request: Request<Body>,
 ) -> Response {
     run_rpc_ctx(
-        "/grdr.api.operator.v1alpha1.OperatorService/ResetTargetBreaker",
+        "/grdr.operator.v1alpha1.OperatorService/ResetTargetBreaker",
         state,
         request,
         |state, auth, req: ResetTargetBreakerRequest| async move {
@@ -154,7 +206,7 @@ pub async fn reset_target_breaker(
 
 pub async fn run_backup_drill(State(state): State<AppState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
-        "/grdr.api.operator.v1alpha1.OperatorService/RunBackupDrill",
+        "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
         state,
         request,
         |state, auth, req: RunBackupDrillRequest| async move {

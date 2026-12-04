@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import type { Page } from "@playwright/test";
 import {
   assertNoHorizontalOverflow,
@@ -5,6 +8,7 @@ import {
   captureVerifiedScreenshot,
   expect,
   test,
+  trackRpcSettling,
 } from "./helpers";
 
 async function verifyKeysetPaginationRoundTrip(
@@ -56,6 +60,7 @@ test.describe("AIP-158 Sealed Keyset Pagination & AIP-160 Search/Filters", () =>
     page,
   }, testInfo) => {
     const diagnostics = attachDiagnostics(page);
+    const waitRpcsSettled = trackRpcSettling(page);
 
     await verifyKeysetPaginationRoundTrip(page, {
       url: "/inventory/endpoints?pageSize=2",
@@ -69,6 +74,7 @@ test.describe("AIP-158 Sealed Keyset Pagination & AIP-160 Search/Filters", () =>
     await page.getByRole("button", { name: "Outliers only" }).click();
     await expect(page).not.toHaveURL(/outliers=/);
     await captureVerifiedScreenshot(page, testInfo.project.name, "04-inventory-endpoints");
+    await waitRpcsSettled();
 
     await verifyKeysetPaginationRoundTrip(page, {
       url: "/inventory/agents?pageSize=2",
@@ -81,6 +87,7 @@ test.describe("AIP-158 Sealed Keyset Pagination & AIP-160 Search/Filters", () =>
     await expect(page).toHaveURL(/q=codex/);
     await expect(page.locator("table").getByText("Codex").first()).toBeVisible();
     await agentSearch.fill("");
+    await waitRpcsSettled();
 
     await verifyKeysetPaginationRoundTrip(page, {
       url: "/inventory/mcps?pageSize=2",
@@ -93,6 +100,7 @@ test.describe("AIP-158 Sealed Keyset Pagination & AIP-160 Search/Filters", () =>
     await expect(page).toHaveURL(/q=postgres/);
     await expect(page.locator("table").getByText("postgres").first()).toBeVisible();
     await mcpSearch.fill("");
+    await waitRpcsSettled();
 
     await verifyKeysetPaginationRoundTrip(page, {
       url: "/inventory/skills?pageSize=2",
@@ -105,6 +113,7 @@ test.describe("AIP-158 Sealed Keyset Pagination & AIP-160 Search/Filters", () =>
     await expect(page).toHaveURL(/q=deploy-helper/);
     await expect(page.locator("table").getByText("deploy-helper").first()).toBeVisible();
     await skillSearch.fill("");
+    await waitRpcsSettled();
 
     await verifyKeysetPaginationRoundTrip(page, {
       url: "/sessions/graph?pageSize=2",
@@ -117,6 +126,7 @@ test.describe("AIP-158 Sealed Keyset Pagination & AIP-160 Search/Filters", () =>
     await expect(page).toHaveURL(/q=sess-demo-triage/);
     await expect(page.locator(".ledger-list").getByText("sess-demo-triage").first()).toBeVisible();
     await captureVerifiedScreenshot(page, testInfo.project.name, "05-sessions-graph");
+    await waitRpcsSettled();
 
     await verifyKeysetPaginationRoundTrip(page, {
       url: "/users?pageSize=2",
@@ -129,6 +139,7 @@ test.describe("AIP-158 Sealed Keyset Pagination & AIP-160 Search/Filters", () =>
     await expect(page).toHaveURL(/q=Devon/);
     await expect(page.locator(".ledger-list").getByText("Devon Patel").first()).toBeVisible();
 
+    await waitRpcsSettled();
     diagnostics.assertClean();
   });
 });

@@ -40,14 +40,9 @@ use crate::connect_error::{
 use crate::store::AppState;
 
 const MAX_RPC_BODY_BYTES: usize = 2 * 1024 * 1024;
-const DEFAULT_PRINCIPAL: &str = "console-admin";
 const PUBLIC_HEALTH_PATH: &str = "/grdr.api.overview.v1alpha1.OverviewService/GetHealth";
-const OPERATOR_SVC: &str = "grdr.api.operator.v1alpha1.OperatorService";
-const OPERATOR_ALLOWED_OVERVIEW_PATHS: &[&str] = &[
-    PUBLIC_HEALTH_PATH,
-    "/grdr.api.overview.v1alpha1.OverviewService/GetOverview",
-    "/grdr.api.overview.v1alpha1.OverviewService/ListKeys",
-];
+const OPERATOR_SVC: &str = "grdr.operator.v1alpha1.OperatorService";
+pub(crate) const CODE_PERMISSION_DENIED: &str = "GRDR-AUTH-0403";
 
 pub struct PageParams<'a> {
     pub page_size: u32,
@@ -195,10 +190,7 @@ fn authorize_descriptor(
             "Send operator RPCs to --operator-bind with --operator-token.",
         ));
     }
-    if auth.plane == AuthPlane::Operator
-        && desc.service != OPERATOR_SVC
-        && !OPERATOR_ALLOWED_OVERVIEW_PATHS.contains(&desc.path)
-    {
+    if auth.plane == AuthPlane::Operator && desc.service != OPERATOR_SVC {
         return Err(permission_denied_err(
             "Operator Plane cannot access tenant content or policy APIs (D-70).",
             "Administer tenant resources on the tenant Console listener.",
@@ -241,29 +233,13 @@ fn authorize_descriptor(
 fn permission_denied_err(message: &str, fix: &str) -> ApiError {
     ApiError::new(ApiErrorInner {
         code: ConnectCode::PermissionDenied,
-        grdr_code: "GRDR-AUTH-0403".into(),
+        grdr_code: CODE_PERMISSION_DENIED.into(),
         reason: "PERMISSION_DENIED".into(),
         class: ErrorClass::Permission,
         message: message.into(),
         fix: fix.into(),
         metadata: std::collections::BTreeMap::new(),
     })
-}
-
-pub fn page_collection<T: KeysetItem + Clone>(
-    state: &AppState,
-    items: Vec<T>,
-    params: PageParams<'_>,
-    spec: CollectionPageSpec,
-) -> Result<(PagedSlice<T>, RevisionMeta), ApiError> {
-    let default_ctx = AuthContext {
-        principal_id: DEFAULT_PRINCIPAL.into(),
-        tenant_id: DEFAULT_TENANT.into(),
-        plane: AuthPlane::Console,
-        scopes: Vec::new(),
-        confirmation: ConfirmAssertion::None,
-    };
-    page_collection_ctx(state, &default_ctx, items, params, spec)
 }
 
 pub fn page_collection_ctx<T: KeysetItem + Clone>(
@@ -303,10 +279,6 @@ pub fn page_collection_ctx<T: KeysetItem + Clone>(
         .revisions
         .meta_for(spec.collection, tenant, &digest_seed);
     Ok((paged, rev))
-}
-
-pub fn revision_for(state: &AppState, collection: CollectionKind, seed: &str) -> RevisionMeta {
-    state.revisions.meta_for(collection, DEFAULT_TENANT, seed)
 }
 
 pub fn revision_for_ctx(
