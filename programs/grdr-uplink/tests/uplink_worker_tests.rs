@@ -331,7 +331,12 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
         now_s.saturating_sub(60),
         3_600,
     )?;
-    let signer = EphemeralTransportSigner::new(transport_kp, t_cert)?;
+    let signer = EphemeralTransportSigner::new_verified_against_device(
+        transport_kp,
+        t_cert,
+        &device_kp.public_key_b64(),
+        now_s,
+    )?;
     let body = br#"{"ackedThrough":9,"durableThrough":9,"serverEpoch":"epoch-a","lane":"spine","deviceId":"dev-real-01"}"#;
     let nonce = generate_nonce()?;
     let req_headers = signer.sign_request(
@@ -868,15 +873,21 @@ fn run_daemon_schema_and_live_dialer_test() -> Result<(), Box<dyn Error>> {
     };
     let device_key = SigningKeypair::generate()?;
     let transport_key = SigningKeypair::generate()?;
+    let now_s = clock.now_wall()?.as_second();
     let cert = TransportKeyCertificate::issue(
         &device_key,
         "dev-live-1",
         &anchor.deployment_id,
         &transport_key,
-        clock.now_wall()?.as_second(),
+        now_s,
         3_600,
     )?;
-    let signer = EphemeralTransportSigner::new(transport_key, cert)?;
+    let signer = EphemeralTransportSigner::new_verified_against_device(
+        transport_key,
+        cert,
+        &device_key.public_key_b64(),
+        now_s,
+    )?;
 
     // Spin up a bounded loopback listener that immediately accepts and closes TCP without TLS,
     // forcing `Dialer` + `reqwest::Client` to execute an actual outbound HTTPS dial in `Isolated` mode.

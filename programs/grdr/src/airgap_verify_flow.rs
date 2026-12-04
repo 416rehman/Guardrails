@@ -6,20 +6,21 @@
 use std::path::Path;
 
 use grdr_update::{
-    AirgapVerificationOutcome, BundleApprovalState, RolloutHaltEntry, UpdateError, UpdateTrust,
-    verify_airgap_bundle,
+    AirgapBundlePayload, AirgapStateJournal, AirgapVerificationOutcome, BundleApprovalState,
+    RolloutHaltEntry, UpdateError, UpdateTrust, verify_airgap_bundle,
 };
 
 use crate::airgap::airgap_state::{
-    WatermarkCheck, check_and_update_watermarks, checked_now, read_installed_channel_manifest_sha,
-    read_installed_channel_version, resolve_and_persist_trust_anchor,
+    checked_now, commit_airgap_journal, load_airgap_journal, persist_trust_anchor,
+    read_installed_channel_manifest_sha, read_installed_channel_version, resolve_trust_anchor,
+    validate_incoming_security_floor,
 };
 use crate::airgap::{AirgapCliError, AirgapRootReport};
 use crate::airgap_bundle::{PATH_MANIFEST_JSON, root_fingerprint};
 use crate::airgap_verify::{
-    extract_verified_artifacts, load_parsed_tar_bundle, load_yanks_for_verify,
-    read_root_metadata_file, verify_embedded_tuf_chain, verify_extended_bundle_rules,
-    verify_required_bundle_envelope, yanks_to_halts,
+    embedded_tuf_chain, extract_verified_artifacts, load_parsed_tar_bundle, load_yanks_for_verify,
+    read_root_metadata_file, verify_extended_bundle_rules, verify_required_bundle_envelope,
+    yanks_to_halts,
 };
 use crate::fs_safe::acquire_state_dir_lock;
 
@@ -89,14 +90,14 @@ pub fn verify_airgap_tar(
         .transpose()?;
     let parsed = load_parsed_tar_bundle(req.bundle_path)?;
     let now = checked_now(req.state_dir)?;
-    let trusted_root = resolve_and_persist_trust_anchor(
+    let resolved_anchor = resolve_trust_anchor(
         req.override_root,
         req.state_dir,
         req.expected_fingerprint,
         &parsed,
         now,
-        false,
     )?;
+    let trusted_root = &resolved_anchor.root;
     let actual_root_fp = root_fingerprint(&trusted_root.signed)?;
     let mut trust = UpdateTrust::new(trusted_root.clone(), now)?;
     let approval = match req.accept_terms_digest {
@@ -125,16 +126,24 @@ pub fn verify_airgap_tar(
     let external_yanks = load_yanks_for_verify(req.state_dir, req.yanks_file)?;
     let mut combined_halts = req.external_halts.to_vec();
     combined_halts.extend(yanks_to_halts(&external_yanks));
+    let mut journal = match req.state_dir {
+        Some(dir) => load_airgap_journal(dir)?,
+        None => AirgapStateJournal::default(),
+    };
+    let tuf_chain = embedded_tuf_chain(&parsed)?;
     let outcome = verify_airgap_bundle(
-        &trust,
-        &parsed.envelope,
-        &parsed.artifacts,
+        &mut trust,
+        &tuf_chain,
+        &AirgapBundlePayload {
+            envelope: &parsed.envelope,
+            artifacts: &parsed.artifacts,
+        },
         &approval,
         &combined_halts,
+        &mut journal,
         now,
     )?;
     verify_required_bundle_envelope(&parsed, &outcome, &actual_root_fp)?;
-    let (_, tuf_versions) = verify_embedded_tuf_chain(&mut trust, &parsed, now)?;
 
     let installed_base = match req.installed_base_sha256 {
         Some(v) => Some(v.to_owned()),
@@ -157,45 +166,19 @@ pub fn verify_airgap_tar(
         &external_yanks,
     )?;
     let security_floor = extended.as_ref().and_then(|e| e.security_floor.as_deref());
-    if let Some(dir) = req.state_dir {
-        check_and_update_watermarks(
-            &WatermarkCheck {
-                state_dir: dir,
-                outcome: &outcome,
-                root: &trusted_root.signed,
-                root_fingerprint: &actual_root_fp,
-                bundle_created_at: parsed.manifest.created_at,
-                manifest_sha256: &parsed.manifest_sha256,
-                tuf_versions,
-                security_floor,
-            },
-            false,
-        )?;
-        resolve_and_persist_trust_anchor(
-            req.override_root,
-            Some(dir),
-            req.expected_fingerprint,
-            &parsed,
-            now,
-            true,
-        )?;
-        check_and_update_watermarks(
-            &WatermarkCheck {
-                state_dir: dir,
-                outcome: &outcome,
-                root: &trusted_root.signed,
-                root_fingerprint: &actual_root_fp,
-                bundle_created_at: parsed.manifest.created_at,
-                manifest_sha256: &parsed.manifest_sha256,
-                tuf_versions,
-                security_floor,
-            },
-            true,
-        )?;
-    }
-
+    validate_incoming_security_floor(&outcome.bundle_id, &outcome.bundle_version, security_floor)?;
     if let Some(dest) = req.extract_dir {
         extract_verified_artifacts(dest, &parsed.artifacts)?;
+    }
+    if let Some(dir) = req.state_dir {
+        persist_trust_anchor(dir, &resolved_anchor)?;
+        commit_airgap_journal(
+            dir,
+            &mut journal,
+            &outcome.bundle_id,
+            security_floor,
+            &parsed.manifest_sha256,
+        )?;
     }
     Ok((outcome, parsed.manifest_sha256))
 }

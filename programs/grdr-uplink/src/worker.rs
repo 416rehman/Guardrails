@@ -15,18 +15,19 @@ use grdr_wire::messages::{UplinkCommandFrame, UplinkEventFrame};
 
 use crate::auth::{EphemeralTransportSigner, FleetTrustAnchor, OutboundAuth, ResponseVerifier};
 use crate::control::{ControlChannel, OpaqueArtifactStager};
-use crate::dialer::NetworkMode;
+use crate::dialer::{NetworkMode, ProxySelection};
 use crate::error::UplinkError;
 use crate::lanes::{
     ConnectionMetered, Lane, LaneBatcher, PowerSource, QueuedRecord, WatermarkAdvance,
 };
 use crate::schedule::ScheduleManager;
 use crate::staging_fs::ensure_private_staging_dir;
-use crate::tls_pin::TlsPinPolicy;
+use crate::tls_pin::{TlsPinPolicy, TlsTransportOptions};
 use crate::watermark::WatermarkTracker;
-use crate::worker_connect::{configure_transport, decode_configure_auth_payload};
+use crate::worker_connect::{configure_auth, configure_transport};
 use crate::worker_http::{
     FlushRequest, LiveEnv, execute_live_flush_batch, process_checkin_command,
+    validate_worker_config,
 };
 use crate::worker_pool::WorkerHttpPool;
 use crate::worker_stage::{boot_mono_ms, handle_stage_artifact_command, parse_lane, wall_unix_s};
@@ -44,27 +45,38 @@ pub struct UplinkWorkerConfig {
     pub device_id: String,
     pub server_url: Option<String>,
     pub network_mode: NetworkMode,
+    pub proxy: ProxySelection,
     pub pinned_anchor: Option<FleetTrustAnchor>,
     pub tls_pins: TlsPinPolicy,
+    pub tls_options: TlsTransportOptions,
     pub transport_signer: Option<EphemeralTransportSigner>,
     pub outbound_auth: OutboundAuth,
+    pub protected: bool,
+}
+
+#[derive(Debug)]
+struct WorkerPolicy {
+    device_id: String,
+    network_mode: NetworkMode,
+    proxy: ProxySelection,
+    tls_pins: TlsPinPolicy,
+    tls_options: TlsTransportOptions,
+    pinned_anchor: Option<FleetTrustAnchor>,
+    transport_signer: Option<EphemeralTransportSigner>,
+    outbound_auth: OutboundAuth,
+    protected: bool,
 }
 
 /// Stateful worker coordinating fleet schedules, priority lane packing, staging, and verification.
 #[derive(Debug)]
 pub struct UplinkWorkerState {
-    device_id: String,
+    policy: WorkerPolicy,
     server_url: Option<String>,
     schedule: ScheduleManager,
     batcher: LaneBatcher,
     channel: ControlChannel,
     stager: OpaqueArtifactStager,
-    network_mode: NetworkMode,
-    tls_pins: TlsPinPolicy,
-    pinned_anchor: Option<FleetTrustAnchor>,
     verifier: Option<ResponseVerifier>,
-    transport_signer: Option<EphemeralTransportSigner>,
-    outbound_auth: OutboundAuth,
     http_pool: WorkerHttpPool,
     watermarks: WatermarkTracker,
     seen_request_digests: VecDeque<String>,
@@ -73,25 +85,67 @@ pub struct UplinkWorkerState {
     last_hash_hex: String,
 }
 
+impl WorkerPolicy {
+    fn live_env(&self, now_wall_s: i64, now_mono_ms: u64) -> LiveEnv<'_> {
+        LiveEnv {
+            network_mode: &self.network_mode,
+            proxy: &self.proxy,
+            tls_pins: &self.tls_pins,
+            tls_options: &self.tls_options,
+            pinned_anchor: self.pinned_anchor.as_ref(),
+            signer: self.transport_signer.as_ref(),
+            outbound_auth: &self.outbound_auth,
+            device_id: &self.device_id,
+            now_wall_s,
+            now_mono_ms,
+            protected: self.protected,
+        }
+    }
+}
+
 impl Default for UplinkWorkerConfig {
     fn default() -> Self {
         Self {
             device_id: "dev-unassigned".to_string(),
             server_url: None,
             network_mode: NetworkMode::Standard,
+            proxy: ProxySelection::Direct,
             pinned_anchor: None,
             tls_pins: TlsPinPolicy::default(),
+            tls_options: TlsTransportOptions::default(),
             transport_signer: None,
             outbound_auth: OutboundAuth::default(),
+            protected: false,
         }
     }
 }
 
 impl UplinkWorkerConfig {
+    /// Enforce strict protected-profile pinning and TLS 1.3 floor on this worker.
+    #[must_use]
+    pub fn with_protected(mut self, protected: bool) -> Self {
+        self.protected = protected;
+        self
+    }
+
     /// Configure explicit X.509/SPKI pinning policy on outbound HTTPS dials.
     #[must_use]
     pub fn with_tls_pins(mut self, tls_pins: TlsPinPolicy) -> Self {
         self.tls_pins = tls_pins;
+        self
+    }
+
+    /// Configure outbound proxy routing policy (`Direct`, `Explicit`, `Pac`, or `System`).
+    #[must_use]
+    pub fn with_proxy(mut self, proxy: ProxySelection) -> Self {
+        self.proxy = proxy;
+        self
+    }
+
+    /// Configure full TLS 1.3 transport options (version floor, offline CRLs, mTLS, FIPS).
+    #[must_use]
+    pub fn with_tls_options(mut self, tls_options: TlsTransportOptions) -> Self {
+        self.tls_options = tls_options;
         self
     }
 
@@ -123,14 +177,8 @@ impl UplinkWorkerState {
         clock: &dyn Clock,
     ) -> Result<Self, UplinkError> {
         ensure_private_staging_dir(&staging_root)?;
-        if config.device_id.trim().is_empty() {
-            return Err(UplinkError::InvalidEndpoint {
-                detail: "device_id must not be empty".to_string(),
-            });
-        }
-        config.tls_pins.validate()?;
-        let now_mono_ms = boot_mono_ms(clock)?;
-        let now_wall_s = wall_unix_s(clock)?;
+        let (now_mono_ms, now_wall_s) = read_clocks(clock)?;
+        validate_worker_config(&config, now_wall_s)?;
         let verifier = if let Some(ref anchor) = config.pinned_anchor {
             anchor.validate()?;
             Some(ResponseVerifier::new(
@@ -161,18 +209,23 @@ impl UplinkWorkerState {
             now_mono_ms,
         );
         Ok(Self {
-            device_id: config.device_id,
+            policy: WorkerPolicy {
+                device_id: config.device_id,
+                network_mode: config.network_mode,
+                proxy: config.proxy,
+                tls_pins: config.tls_pins,
+                tls_options: config.tls_options,
+                pinned_anchor: config.pinned_anchor,
+                transport_signer: config.transport_signer,
+                outbound_auth: config.outbound_auth,
+                protected: config.protected,
+            },
             server_url: config.server_url,
             schedule,
             batcher,
             channel: ControlChannel::new(),
             stager: OpaqueArtifactStager::new(staging_root),
-            network_mode: config.network_mode,
-            tls_pins: config.tls_pins,
-            pinned_anchor: config.pinned_anchor,
             verifier,
-            transport_signer: config.transport_signer,
-            outbound_auth: config.outbound_auth,
             http_pool,
             watermarks: WatermarkTracker::new(),
             seen_request_digests: VecDeque::new(),
@@ -194,32 +247,17 @@ impl UplinkWorkerState {
         clock: &dyn Clock,
     ) -> UplinkEventFrame {
         match cmd.action.as_str() {
-            "configure_auth" => match decode_configure_auth_payload(&cmd.payload) {
-                Ok(auth) => {
-                    self.outbound_auth = auth;
-                    UplinkEventFrame {
-                        command_id: cmd.command_id.clone(),
-                        ack_lane: "auth-configured".to_string(),
-                        durable_through_seq: self.watermarks.durable_through(),
-                        durable_through_hash: self.last_hash_hex.clone(),
-                        checkin_blob: Vec::new(),
-                        staged_manifest_path: String::new(),
-                        degraded_reason: String::new(),
-                        ..UplinkEventFrame::default()
-                    }
-                }
-                Err(err) => degraded_event(
-                    &cmd.command_id,
-                    &cmd.lane,
-                    self.watermarks.durable_through(),
-                    &err,
-                ),
-            },
+            "configure_auth" => configure_auth(
+                cmd,
+                &mut self.policy.outbound_auth,
+                self.watermarks.durable_through(),
+                &self.last_hash_hex,
+            ),
             "configure_transport" => configure_transport(
                 cmd,
-                &self.device_id,
-                self.pinned_anchor.as_ref(),
-                &mut self.transport_signer,
+                &self.policy.device_id,
+                self.policy.pinned_anchor.as_ref(),
+                &mut self.policy.transport_signer,
                 self.watermarks.durable_through(),
             ),
             "flush_spool" => self.handle_flush_spool(cmd, clock),
@@ -295,19 +333,8 @@ impl UplinkWorkerState {
             Ok(l) => l,
             Err(err) => return degraded_event(&cmd.command_id, &cmd.lane, 0, &err),
         };
-        let now_mono = match boot_mono_ms(clock) {
-            Ok(t) => t,
-            Err(err) => {
-                return degraded_event(
-                    &cmd.command_id,
-                    &cmd.lane,
-                    self.watermarks.durable_through_for(lane),
-                    &err,
-                );
-            }
-        };
-        let now_wall_s = match wall_unix_s(clock) {
-            Ok(t) => t,
+        let (now_mono, now_wall_s) = match read_clocks(clock) {
+            Ok(pair) => pair,
             Err(err) => {
                 return degraded_event(
                     &cmd.command_id,
@@ -374,7 +401,7 @@ impl UplinkWorkerState {
                 self.verifier.as_mut(),
                 &mut self.watermarks,
                 &mut self.seen_request_digests,
-                &self.device_id,
+                &self.policy.device_id,
                 lane,
                 &ack,
                 now_wall_s,
@@ -383,16 +410,7 @@ impl UplinkWorkerState {
             None => match (effective_server, packed.as_ref()) {
                 (Some(srv), Some(batch)) => execute_live_flush_batch(
                     &mut self.http_pool,
-                    LiveEnv {
-                        network_mode: &self.network_mode,
-                        tls_pins: &self.tls_pins,
-                        pinned_anchor: self.pinned_anchor.as_ref(),
-                        signer: self.transport_signer.as_ref(),
-                        outbound_auth: &self.outbound_auth,
-                        device_id: &self.device_id,
-                        now_wall_s,
-                        now_mono_ms: now_mono,
-                    },
+                    self.policy.live_env(now_wall_s, now_mono),
                     self.verifier.as_mut(),
                     &mut self.watermarks,
                     &mut self.seen_request_digests,
@@ -472,19 +490,8 @@ impl UplinkWorkerState {
     }
 
     fn handle_check_in(&mut self, cmd: &UplinkCommandFrame, clock: &dyn Clock) -> UplinkEventFrame {
-        let now_mono = match boot_mono_ms(clock) {
-            Ok(t) => t,
-            Err(err) => {
-                return degraded_event(
-                    &cmd.command_id,
-                    "checkin",
-                    self.watermarks.durable_through(),
-                    &err,
-                );
-            }
-        };
-        let now_wall_s = match wall_unix_s(clock) {
-            Ok(t) => t,
+        let (now_mono, now_wall_s) = match read_clocks(clock) {
+            Ok(pair) => pair,
             Err(err) => {
                 return degraded_event(
                     &cmd.command_id,
@@ -499,16 +506,7 @@ impl UplinkWorkerState {
             &mut self.http_pool,
             cmd,
             self.server_url.as_deref(),
-            LiveEnv {
-                network_mode: &self.network_mode,
-                tls_pins: &self.tls_pins,
-                pinned_anchor: self.pinned_anchor.as_ref(),
-                signer: self.transport_signer.as_ref(),
-                outbound_auth: &self.outbound_auth,
-                device_id: &self.device_id,
-                now_wall_s,
-                now_mono_ms: now_mono,
-            },
+            self.policy.live_env(now_wall_s, now_mono),
             self.verifier.as_mut(),
             &mut self.seen_request_digests,
         ) {
@@ -536,4 +534,8 @@ impl UplinkWorkerState {
             ..UplinkEventFrame::default()
         }
     }
+}
+
+fn read_clocks(clock: &dyn Clock) -> Result<(u64, i64), UplinkError> {
+    Ok((boot_mono_ms(clock)?, wall_unix_s(clock)?))
 }

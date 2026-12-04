@@ -305,11 +305,7 @@ fn validate_known_dist_field(
         | (Section::UpdateSource, "id" | "role" | "uri")
         | (
             Section::Signing,
-            "sigstore_oidc_issuer"
-            | "workflow_repository"
-            | "workflow_path"
-            | "source_ref"
-            | "dsse_payload_type",
+            "sigstore_oidc_issuer" | "workflow_repository" | "workflow_path" | "source_ref",
         )
         | (Section::Links, "limits")
         | (Section::Adapters, "contrib_policy") => FieldKind::Str,

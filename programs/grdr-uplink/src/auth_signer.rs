@@ -35,18 +35,35 @@ impl EphemeralTransportSigner {
             return Err(invalid());
         }
         let keypair = SigningKeypair::from_seed_b64(&seed).map_err(|_| invalid())?;
-        Self::new(keypair, cert)
-    }
-
-    /// Construct a per-epoch uplink signer enforcing exact `key_id` and public-key match.
-    pub fn new(
-        transport_keypair: SigningKeypair,
-        cert: TransportKeyCertificate,
-    ) -> Result<Self, UplinkError> {
         cert.validate(None)
             .map_err(|e| UplinkError::CertificateInvalid {
                 reason: e.to_string(),
             })?;
+        Self::finish_build(keypair, cert)
+    }
+
+    /// Construct a per-epoch signer pinned to an expected enrolled device public key and timestamp.
+    pub fn new_verified_against_device(
+        transport_keypair: SigningKeypair,
+        cert: TransportKeyCertificate,
+        expected_device_public_key_b64: &str,
+        now_unix_s: i64,
+    ) -> Result<Self, UplinkError> {
+        cert.validate_against_device_key(expected_device_public_key_b64, Some(now_unix_s))
+            .map_err(|e| UplinkError::CertificateInvalid {
+                reason: e.to_string(),
+            })?;
+        Self::finish_build(transport_keypair, cert)
+    }
+
+    pub(crate) fn cert(&self) -> &TransportKeyCertificate {
+        &self.cert
+    }
+
+    fn finish_build(
+        transport_keypair: SigningKeypair,
+        cert: TransportKeyCertificate,
+    ) -> Result<Self, UplinkError> {
         if cert.transport_key_id != transport_keypair.key_id()
             || cert.transport_public_key_b64 != transport_keypair.public_key_b64()
         {

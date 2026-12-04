@@ -6,15 +6,28 @@
 use std::io::Read as _;
 use std::path::Path;
 
-use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file, verify_open_file_trust};
+use grdr_peer_os::fs_open::{
+    OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_dir, open_nofollow_file,
+    verify_open_dir_trust, verify_open_private_file_for_profile,
+};
+use grdr_wire::limits::embedded_limits;
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroize as _;
+use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::error::UplinkError;
 
 pub use grdr_wire::device_request::{
     KeyUse, MAX_TRANSPORT_CERT_LIFETIME_S, RequestKind, TransportKeyCertificate,
 };
+
+const DEFAULT_CREDENTIAL_FILE_MAX_BYTES: usize = 65_536;
+
+pub(crate) fn credential_file_max_bytes() -> usize {
+    embedded_limits().map_or(DEFAULT_CREDENTIAL_FILE_MAX_BYTES, |l| {
+        usize::try_from(l.enrolment_credential_max_bytes)
+            .unwrap_or(DEFAULT_CREDENTIAL_FILE_MAX_BYTES)
+    })
+}
 
 /// Outbound bearer/enroll credentials provisioned securely via IPC or private `0600` file (never CLI argv).
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,29 +82,53 @@ impl OutboundAuth {
                 .is_some_and(|t| !t.trim().is_empty())
     }
 
-    pub fn from_verified_file(path: &Path) -> Result<Self, UplinkError> {
-        let mut file =
-            open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0o600).map_err(|e| {
+    pub fn from_verified_file(path: &Path, protected: bool) -> Result<Self, UplinkError> {
+        check_no_ancestor_symlinks(path).map_err(|e| UplinkError::InvalidEndpoint {
+            detail: format!("unsafe uplink auth file path: {e}"),
+        })?;
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let dir = open_nofollow_dir(parent).map_err(|e| UplinkError::InvalidEndpoint {
+                detail: format!("open uplink auth parent directory failed: {e}"),
+            })?;
+            verify_open_dir_trust(&dir, parent, protected).map_err(|e| {
                 UplinkError::InvalidEndpoint {
-                    detail: format!("open uplink auth file failed: {e}"),
+                    detail: format!("untrusted uplink auth parent directory: {e}"),
                 }
             })?;
-        verify_open_file_trust(&file, false).map_err(|e| UplinkError::InvalidEndpoint {
-            detail: format!("untrusted uplink auth file: {e}"),
+        }
+        let file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0o600).map_err(|e| {
+            UplinkError::InvalidEndpoint {
+                detail: format!("open uplink auth file failed: {e}"),
+            }
         })?;
+        verify_open_private_file_for_profile(&file, protected).map_err(|e| {
+            UplinkError::InvalidEndpoint {
+                detail: format!("untrusted uplink auth file: {e}"),
+            }
+        })?;
+        let cap = credential_file_max_bytes();
+        let cap_u64 = u64::try_from(cap).unwrap_or(u64::MAX);
         let meta = file.metadata().map_err(|e| UplinkError::InvalidEndpoint {
             detail: format!("metadata uplink auth file: {e}"),
         })?;
-        if meta.len() > 16_384 {
+        if meta.len() > cap_u64 {
             return Err(UplinkError::InvalidEndpoint {
-                detail: "uplink auth file exceeds 16 KiB cap".to_owned(),
+                detail: format!("uplink auth file exceeds {cap} byte cap"),
             });
         }
-        let mut raw = String::new();
-        file.read_to_string(&mut raw)
+        let mut raw = Zeroizing::new(String::new());
+        file.take(cap_u64.saturating_add(1))
+            .read_to_string(&mut raw)
             .map_err(|e| UplinkError::InvalidEndpoint {
                 detail: format!("read uplink auth file: {e}"),
             })?;
+        if raw.len() > cap {
+            return Err(UplinkError::InvalidEndpoint {
+                detail: format!("uplink auth file exceeded {cap} byte cap during read"),
+            });
+        }
         serde_json::from_str::<Self>(&raw).map_err(|e| UplinkError::InvalidEndpoint {
             detail: format!("invalid uplink auth JSON: {e}"),
         })

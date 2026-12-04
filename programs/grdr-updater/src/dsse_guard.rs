@@ -5,116 +5,25 @@
 //! Strict DSSE payload-type allowlist (`PackKind`-bound), signature bounds, strict base64
 //! `[u8; 32]` public key deduplication, and `grdr-update` PAE threshold verification.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use grdr_model::api::TrustedKeyInfo;
-use grdr_update::{DsseEnvelope, DsseLimits, PackKind, verify_dsse_envelope_with_limits};
+use grdr_update::{
+    DsseEnvelope, DsseLimits, PackKind, decode_ed25519_pubkey, validate_dsse_payload_type_for_pack,
+    verify_dsse_envelope_with_limits,
+};
 
 use crate::error::UpdaterError;
 
-pub(crate) const MAX_DSSE_SIGNATURES: usize = 32;
-
-const PAYLOAD_TYPE_PACK: &str = "application/vnd.grdr.pack-manifest+json";
-const PAYLOAD_TYPE_BINARY: &str = "application/vnd.grdr.binary-manifest+json";
-const PAYLOAD_TYPE_AIRGAP: &str = "application/vnd.grdr.airgap-manifest+json";
-const PAYLOAD_TYPE_TUF_TARGET: &str = "application/vnd.guardrails.tuf-target+json";
-
-/// Decode a canonical unpadded/single-`=` 32-byte Ed25519 SPKI/raw public key strictly (no whitespace).
+/// Decode a canonical single-`=` 32-byte Ed25519 public key strictly (no whitespace).
 pub(crate) fn decode_ed25519_pubkey_b64_strict(b64: &str) -> Result<[u8; 32], UpdaterError> {
-    if b64.len() != 44 || b64.bytes().any(|b| b.is_ascii_whitespace()) {
-        return Err(UpdaterError::TufVerification {
-            detail: "Ed25519 public_key_b64 must be exact 44-char base64 without whitespace"
-                .to_string(),
-        });
-    }
-    let bytes = b64.as_bytes();
-    if bytes.get(43) != Some(&b'=') {
-        return Err(UpdaterError::TufVerification {
-            detail: "32-byte base64 public key must end with single '=' padding".to_string(),
-        });
-    }
-    let mut out = [0u8; 32];
-    let mut out_idx = 0usize;
-    for chunk_idx in 0..11usize {
-        let off = chunk_idx.saturating_mul(4);
-        let c0 = b64_val(*bytes.get(off).unwrap_or(&b'!'))?;
-        let c1 = b64_val(*bytes.get(off.saturating_add(1)).unwrap_or(&b'!'))?;
-        let b2 = *bytes.get(off.saturating_add(2)).unwrap_or(&b'!');
-        let b3 = *bytes.get(off.saturating_add(3)).unwrap_or(&b'!');
-        if chunk_idx < 10 {
-            let c2 = b64_val(b2)?;
-            let c3 = b64_val(b3)?;
-            let triple = (u32::from(c0) << 18)
-                | (u32::from(c1) << 12)
-                | (u32::from(c2) << 6)
-                | u32::from(c3);
-            if let Some(dst) = out.get_mut(out_idx) {
-                *dst = ((triple >> 16) & 0xff) as u8;
-            }
-            if let Some(dst) = out.get_mut(out_idx.saturating_add(1)) {
-                *dst = ((triple >> 8) & 0xff) as u8;
-            }
-            if let Some(dst) = out.get_mut(out_idx.saturating_add(2)) {
-                *dst = (triple & 0xff) as u8;
-            }
-            out_idx = out_idx.saturating_add(3);
-        } else {
-            let c2 = b64_val(b2)?;
-            if b3 != b'=' || (c2 & 0x03) != 0 {
-                return Err(UpdaterError::TufVerification {
-                    detail: "non-canonical trailing base64 bits in public_key_b64".to_string(),
-                });
-            }
-            let pair = (u32::from(c0) << 12) | (u32::from(c1) << 6) | u32::from(c2);
-            if let Some(dst) = out.get_mut(out_idx) {
-                *dst = ((pair >> 10) & 0xff) as u8;
-            }
-            if let Some(dst) = out.get_mut(out_idx.saturating_add(1)) {
-                *dst = ((pair >> 2) & 0xff) as u8;
-            }
-            out_idx = out_idx.saturating_add(2);
-        }
-    }
-    if out_idx != 32 {
-        return Err(UpdaterError::TufVerification {
-            detail: "decoded Ed25519 key length mismatch".to_string(),
-        });
-    }
-    Ok(out)
+    decode_ed25519_pubkey(b64).map_err(|e| UpdaterError::TufVerification {
+        detail: e.to_string(),
+    })
 }
 
-fn b64_val(byte: u8) -> Result<u8, UpdaterError> {
-    match byte {
-        b'A'..=b'Z' => Ok(byte.saturating_sub(b'A')),
-        b'a'..=b'z' => Ok(byte.saturating_sub(b'a').saturating_add(26)),
-        b'0'..=b'9' => Ok(byte.saturating_sub(b'0').saturating_add(52)),
-        b'+' => Ok(62),
-        b'/' => Ok(63),
-        _ => Err(UpdaterError::TufVerification {
-            detail: "invalid base64 character in public_key_b64".to_string(),
-        }),
-    }
-}
-
-const fn is_payload_type_allowed_for_pack(payload_type: &str, pack_kind: PackKind) -> bool {
-    match pack_kind {
-        PackKind::Binary => matches!(
-            payload_type.as_bytes(),
-            b"application/vnd.grdr.binary-manifest+json"
-                | b"application/vnd.grdr.airgap-manifest+json"
-                | b"application/vnd.guardrails.tuf-target+json"
-        ),
-        _ => matches!(
-            payload_type.as_bytes(),
-            b"application/vnd.grdr.pack-manifest+json"
-                | b"application/vnd.grdr.airgap-manifest+json"
-                | b"application/vnd.guardrails.tuf-target+json"
-        ),
-    }
-}
-
-/// Verify DSSE envelope enforcing `PackKind`-bound `payload_type`, duplicate `key_id` rejection,
-/// canonical `[u8; 32]` public key deduplication, and `grdr-update` PAE threshold checks.
+/// Verify DSSE envelope enforcing `PackKind`-bound `payload_type` from `dist.toml`, duplicate
+/// `key_id` rejection, canonical `[u8; 32]` public key deduplication, and PAE thresholds.
 pub(crate) fn verify_dsse_envelope_strict(
     envelope: &DsseEnvelope,
     pack_kind: PackKind,
@@ -122,89 +31,99 @@ pub(crate) fn verify_dsse_envelope_strict(
     threshold: u32,
     limits: &DsseLimits,
 ) -> Result<(), UpdaterError> {
-    if !is_payload_type_allowed_for_pack(&envelope.payload_type, pack_kind) {
-        return Err(UpdaterError::TufVerification {
+    validate_dsse_payload_type_for_pack(&envelope.payload_type, pack_kind).map_err(|_| {
+        UpdaterError::TufVerification {
             detail: format!(
                 "disallowed DSSE payload_type '{}' for pack kind {:?}",
                 envelope.payload_type, pack_kind
             ),
-        });
-    }
+        }
+    })?;
     if threshold == 0 || envelope.signatures.is_empty() {
         return Err(UpdaterError::TufVerification {
             detail: "DSSE threshold and signatures must be non-empty".to_string(),
         });
     }
-    if envelope.signatures.len() > MAX_DSSE_SIGNATURES {
+    let max_sigs = crate::limits::limits()?.dsse_max_signatures;
+    if envelope.signatures.len() > max_sigs {
         return Err(UpdaterError::TufVerification {
             detail: format!(
-                "DSSE signature count {} exceeds cap {MAX_DSSE_SIGNATURES}",
+                "DSSE signature count {} exceeds cap {max_sigs}",
                 envelope.signatures.len()
             ),
         });
     }
 
-    let mut key_map: BTreeMap<&str, (&TrustedKeyInfo, [u8; 32])> = BTreeMap::new();
+    let mut seen_kids = BTreeSet::new();
+    let mut seen_pks: BTreeSet<[u8; 32]> = BTreeSet::new();
     for key in trusted_keys {
-        let raw_pk = decode_ed25519_pubkey_b64_strict(&key.public_key_b64)?;
-        if key_map.insert(key.key_id.as_str(), (key, raw_pk)).is_some() {
+        if !seen_kids.insert(key.key_id.as_str()) {
             return Err(UpdaterError::TufVerification {
                 detail: format!("duplicate key_id '{}' in trusted role keys", key.key_id),
             });
         }
-    }
-
-    let _decoded =
-        envelope
-            .decode_payload_with_limits(limits)
-            .map_err(|e| UpdaterError::TufVerification {
-                detail: format!("DSSE payload decode failed: {e}"),
-            })?;
-
-    let mut seen_keyids = BTreeSet::new();
-    let mut seen_pubkeys: BTreeSet<[u8; 32]> = BTreeSet::new();
-    let mut valid_unique_count: u32 = 0;
-    for sig in &envelope.signatures {
-        if !seen_keyids.insert(sig.keyid.as_str()) {
+        let raw_pk = decode_ed25519_pubkey_b64_strict(&key.public_key_b64)?;
+        if !seen_pks.insert(raw_pk) {
             return Err(UpdaterError::TufVerification {
-                detail: format!("duplicate DSSE keyid '{}'", sig.keyid),
+                detail: "duplicate Ed25519 public key across trusted role keys".to_string(),
             });
         }
-        if let Some(&(key_info, raw_pk)) = key_map.get(sig.keyid.as_str()) {
-            if !seen_pubkeys.insert(raw_pk) {
-                return Err(UpdaterError::TufVerification {
-                    detail: "duplicate Ed25519 public key across DSSE signatures".to_string(),
-                });
-            }
-            let single = DsseEnvelope {
-                payload_type: envelope.payload_type.clone(),
-                payload: envelope.payload.clone(),
-                signatures: vec![sig.clone()],
-            };
-            if verify_dsse_envelope_with_limits(&single, std::slice::from_ref(key_info), 1, limits)
-                .is_ok()
-            {
-                valid_unique_count = valid_unique_count.saturating_add(1);
-            }
-        }
     }
-    if valid_unique_count < threshold {
-        return Err(UpdaterError::TufVerification {
-            detail: format!(
-                "DSSE verified unique signers {valid_unique_count} < threshold {threshold}"
-            ),
-        });
-    }
-    let _payload_types = (
-        PAYLOAD_TYPE_PACK,
-        PAYLOAD_TYPE_BINARY,
-        PAYLOAD_TYPE_AIRGAP,
-        PAYLOAD_TYPE_TUF_TARGET,
-    );
 
     verify_dsse_envelope_with_limits(envelope, trusted_keys, threshold, limits)
         .map(|_| ())
         .map_err(|e| UpdaterError::TufVerification {
             detail: format!("DSSE limit verification failed: {e}"),
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grdr_crypto::SigningKeypair;
+    use grdr_model::SigningKeypairExt as _;
+    use grdr_update::{DsseSignature, sign_dsse_envelope};
+
+    #[test]
+    fn dsse_guard_skips_prepended_bad_keyid_sig_and_rejects_aliased_keys() {
+        let k1 = SigningKeypair::generate().unwrap();
+        let k2 = SigningKeypair::generate().unwrap();
+        let limits = DsseLimits::from_limits().unwrap();
+        let trusted = vec![k1.public_info(), k2.public_info()];
+
+        let env = sign_dsse_envelope(
+            "application/vnd.grdr.pack-manifest+json",
+            br#"{"ok":true}"#,
+            &[&k1, &k2],
+        )
+        .unwrap();
+        let prepended = DsseEnvelope {
+            payload_type: env.payload_type.clone(),
+            payload: env.payload.clone(),
+            signatures: vec![
+                DsseSignature {
+                    keyid: k1.key_id().to_owned(),
+                    sig: "AAAA".to_owned(),
+                },
+                env.signatures[0].clone(),
+                env.signatures[1].clone(),
+            ],
+        };
+        verify_dsse_envelope_strict(&prepended, PackKind::SchemaPolicy, &trusted, 2, &limits)
+            .expect("prepended malformed sig must not poison trailing valid sig");
+
+        let aliased = vec![
+            k1.public_info(),
+            TrustedKeyInfo {
+                key_id: "alias-k1".to_owned(),
+                public_key_b64: k1.public_key_b64(),
+                purposes: Vec::new(),
+            },
+        ];
+        assert!(
+            verify_dsse_envelope_strict(&prepended, PackKind::SchemaPolicy, &aliased, 1, &limits)
+                .is_err(),
+            "duplicate Ed25519 pubkey in trusted keys must fail even at threshold 1"
+        );
+    }
 }

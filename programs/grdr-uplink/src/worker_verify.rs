@@ -380,7 +380,7 @@ pub(crate) fn verify_egress_and_directive(
         bounded_async_dns_resolve(dns_rt, &parsed.host, parsed.port)?
     };
 
-    let plan = dialer.authorize_dial(
+    let _plan = dialer.authorize_dial(
         &DialTarget {
             uri: directive.server_url.clone(),
             purpose: DialPurpose::FleetControl,
@@ -389,7 +389,6 @@ pub(crate) fn verify_egress_and_directive(
         None,
         now_mono_ms,
     )?;
-    let _client = dialer.build_http_client_for_plan(Some(&plan))?;
 
     let req_headers =
         directive

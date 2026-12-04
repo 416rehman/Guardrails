@@ -21,14 +21,19 @@ use crate::fs_safe::{
 
 const PINNED_ROOT_FILE: &str = "project-root.json";
 
-pub fn resolve_and_persist_trust_anchor(
+#[derive(Debug, Clone)]
+pub struct ResolvedTrustAnchor {
+    pub root: SignedMetadata<RootMetadata>,
+    pub should_persist: bool,
+}
+
+pub fn resolve_trust_anchor(
     override_root: Option<&Path>,
     state_dir: Option<&Path>,
     expected_fingerprint: Option<&str>,
     parsed: &ParsedTarBundle,
     now: Timestamp,
-    persist_if_initialized: bool,
-) -> Result<SignedMetadata<RootMetadata>, AirgapCliError> {
+) -> Result<ResolvedTrustAnchor, AirgapCliError> {
     let pinned_path = state_dir.map(|d| d.join(PINNED_ROOT_FILE));
     let enrolled_pin = match state_dir {
         Some(dir) => {
@@ -44,9 +49,10 @@ pub fn resolve_and_persist_trust_anchor(
         Some(pp) => path_exists_nofollow(pp).map_err(|e| io_err(pp, &e.to_string()))?,
         None => false,
     };
-    let selected = if let Some(ref pp) = pinned_path
+    let selected = if let Some(ref _pp) = pinned_path
         && pinned_exists
     {
+        let pp = _pp;
         let existing = read_root_metadata_file(pp)?;
         let (mut active, rotated) = match override_root {
             Some(root_path) => {
@@ -61,6 +67,7 @@ pub fn resolve_and_persist_trust_anchor(
             active = next;
             should_persist |= emb_rotated;
         }
+        verify_root_self(&active, now)?;
         if let Some(expected_fp) = expected_fingerprint {
             check_root_fingerprint(&active.signed, expected_fp)?;
         }
@@ -95,29 +102,43 @@ pub fn resolve_and_persist_trust_anchor(
             )
             .into());
         }
-        verify_root_self(&initial, now)?;
         check_root_fingerprint(&initial.signed, expected_fp)?;
         let active = match parsed.embedded_root.as_ref() {
-            Some(emb) => reconcile_root(initial, emb.clone(), now)?.0,
-            None => initial,
+            Some(emb) if emb.signed.version > initial.signed.version => {
+                reconcile_root(initial, emb.clone(), now)?.0
+            }
+            _ => {
+                verify_root_self(&initial, now)?;
+                match parsed.embedded_root.as_ref() {
+                    Some(emb) => reconcile_root(initial, emb.clone(), now)?.0,
+                    None => initial,
+                }
+            }
         };
         should_persist = state_dir.is_some();
         active
     };
 
-    if persist_if_initialized
-        && should_persist
-        && let Some(dir) = state_dir
-        && let Some(ref pp) = pinned_path
-    {
-        ensure_safe_dir_all(dir, true).map_err(|e| io_err(dir, &e.to_string()))?;
-        reject_symlinks_on_existing_prefixes(pp).map_err(|e| io_err(pp, &e.to_string()))?;
-        let raw = serde_json::to_vec_pretty(&selected)
-            .map_err(|e| UpdateError::MalformedMetadata(e.to_string()))?;
-        atomic_write_bytes(pp, &raw, true).map_err(|e| io_err(pp, &e.to_string()))?;
-    }
+    Ok(ResolvedTrustAnchor {
+        root: selected,
+        should_persist,
+    })
+}
 
-    Ok(selected)
+pub fn persist_trust_anchor(
+    state_dir: &Path,
+    anchor: &ResolvedTrustAnchor,
+) -> Result<(), AirgapCliError> {
+    if !anchor.should_persist {
+        return Ok(());
+    }
+    let pp = state_dir.join(PINNED_ROOT_FILE);
+    ensure_safe_dir_all(state_dir, true).map_err(|e| io_err(state_dir, &e.to_string()))?;
+    reject_symlinks_on_existing_prefixes(&pp).map_err(|e| io_err(&pp, &e.to_string()))?;
+    let raw = serde_json::to_vec_pretty(&anchor.root)
+        .map_err(|e| UpdateError::MalformedMetadata(e.to_string()))?;
+    atomic_write_bytes(&pp, &raw, true).map_err(|e| io_err(&pp, &e.to_string()))?;
+    Ok(())
 }
 
 fn reconcile_root(
@@ -130,11 +151,27 @@ fn reconcile_root(
             UpdateError::UnauthorizedRoot("candidate root must be a project root".into()).into(),
         );
     }
-    let mut trust = UpdateTrust::new(existing.clone(), now)?;
     if candidate.signed.version > existing.signed.version {
-        trust.rotate_root(TufRootKind::Project, candidate.clone(), now)?;
+        if candidate.signed.expires <= now {
+            return Err(UpdateError::MetadataExpired {
+                role: "project::root".into(),
+                expired_at: candidate.signed.expires.to_string(),
+            }
+            .into());
+        }
+        if existing.signed.expires <= now {
+            let _ = UpdateTrust::recover_expired_project_root(
+                existing,
+                std::slice::from_ref(&candidate),
+                now,
+            )?;
+        } else {
+            let mut trust = UpdateTrust::new(existing, now)?;
+            trust.rotate_root(TufRootKind::Project, candidate.clone(), now)?;
+        }
         return Ok((candidate, true));
     }
+    let _ = UpdateTrust::new(existing.clone(), now)?;
     if candidate.signed.version < existing.signed.version {
         return Err(UpdateError::RollbackDetected {
             role: "project::root".into(),

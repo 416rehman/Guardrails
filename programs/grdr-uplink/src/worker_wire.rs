@@ -31,6 +31,16 @@ struct EnvelopeSigField {
     signature: Option<String>,
 }
 
+/// The RFC 9421 response proof headers of a fleet reply.
+#[derive(Debug)]
+pub(crate) struct SignedResponseHeaders {
+    pub(crate) content_digest: String,
+    pub(crate) signature_input: String,
+    pub(crate) signature: String,
+    pub(crate) response_cert: Option<ResponseKeyCertificate>,
+    pub(crate) server_time_unix_s: i64,
+}
+
 pub(crate) fn build_ingest_batch_request(
     device_id: &str,
     records: &[QueuedRecord],
@@ -80,16 +90,6 @@ pub(crate) fn build_bound_request_headers(
         detail: e.to_string(),
     })?;
     signer.sign_request("POST", target_url, body, kind, created_unix_s, Some(&nonce))
-}
-
-/// The RFC 9421 response proof headers of a fleet reply.
-#[derive(Debug)]
-pub(crate) struct SignedResponseHeaders {
-    pub(crate) content_digest: String,
-    pub(crate) signature_input: String,
-    pub(crate) signature: String,
-    pub(crate) response_cert: Option<ResponseKeyCertificate>,
-    pub(crate) server_time_unix_s: i64,
 }
 
 pub(crate) fn extract_signed_response_headers(
@@ -159,20 +159,45 @@ pub(crate) fn anchor_to_trusted_keys(anchor: &FleetTrustAnchor) -> Vec<TrustedKe
         .collect()
 }
 
-pub(crate) fn merge_directive_pins(base: &TlsPinPolicy, directive_pins: &[String]) -> TlsPinPolicy {
-    let mut merged = base.clone();
-    for pin in directive_pins {
-        let trimmed = pin.trim();
-        if !trimmed.is_empty()
-            && !merged
+pub(crate) fn merge_directive_pins(
+    base: &TlsPinPolicy,
+    directive_pins: &[String],
+    protected: bool,
+) -> Result<TlsPinPolicy, UplinkError> {
+    let non_empty: Vec<&str> = directive_pins
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if protected && !non_empty.is_empty() {
+        return Err(UplinkError::AckUnverified {
+            reason: "protected profile refuses runtime directive spki_pins".to_owned(),
+        });
+    }
+    if !base.pinned_spki_sha256.is_empty()
+        && non_empty.iter().any(|pin| {
+            !base
                 .pinned_spki_sha256
                 .iter()
-                .any(|p| p.eq_ignore_ascii_case(trimmed))
+                .any(|existing| existing.trim().eq_ignore_ascii_case(pin))
+        })
+    {
+        return Err(UplinkError::AckUnverified {
+            reason: "runtime directive cannot widen configured SPKI pins".to_owned(),
+        });
+    }
+    let mut merged = base.clone();
+    for trimmed in non_empty {
+        if !merged
+            .pinned_spki_sha256
+            .iter()
+            .any(|p| p.trim().eq_ignore_ascii_case(trimmed))
         {
             merged.pinned_spki_sha256.push(trimmed.to_string());
         }
     }
-    merged
+    Ok(merged)
 }
 
 pub(crate) fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {

@@ -7,12 +7,13 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::UpdateError;
-use crate::dsse::{DsseEnvelope, verify_dsse_envelope};
+use crate::airgap_journal::{AirgapStateJournal, AirgapTufChain, root_fingerprint};
+use crate::dsse::{DsseEnvelope, airgap_manifest_payload_type, verify_dsse_envelope};
 use crate::mirror::is_safe_relative_path;
 use crate::tuf::UpdateTrust;
 use crate::tuf_types::canonical_sha256;
 
-pub const AIRGAP_MANIFEST_PAYLOAD_TYPE: &str = "application/vnd.grdr.airgap-manifest+json";
+const PATH_MANIFEST_JSON: &str = "meta/airgap-manifest.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RolloutHaltEntry {
@@ -63,12 +64,19 @@ pub struct AirgapVerificationOutcome {
     pub operator_id: String,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct AirgapBundlePayload<'a> {
+    pub envelope: &'a DsseEnvelope,
+    pub artifacts: &'a [AirgapArtifact],
+}
+
 pub fn verify_airgap_bundle(
-    trust: &UpdateTrust,
-    bundle_envelope: &DsseEnvelope,
-    artifacts: &[AirgapArtifact],
+    trust: &mut UpdateTrust,
+    chain: &AirgapTufChain<'_>,
+    bundle: &AirgapBundlePayload<'_>,
     approval: &BundleApprovalState,
     external_halts: &[RolloutHaltEntry],
+    journal: &mut AirgapStateJournal,
     now: Timestamp,
 ) -> Result<AirgapVerificationOutcome, UpdateError> {
     let BundleApprovalState::TermsAccepted { operator_id, .. } = approval else {
@@ -83,7 +91,7 @@ pub fn verify_airgap_bundle(
     }
 
     let mut artifact_map: BTreeMap<&str, &[u8]> = BTreeMap::new();
-    for item in artifacts {
+    for item in bundle.artifacts {
         validate_relative_bundle_path(&item.path)?;
         if artifact_map
             .insert(item.path.as_str(), item.bytes.as_slice())
@@ -96,14 +104,17 @@ pub fn verify_airgap_bundle(
         }
     }
 
-    if bundle_envelope.payload_type != AIRGAP_MANIFEST_PAYLOAD_TYPE {
+    let expected_payload_type = airgap_manifest_payload_type()?;
+    if bundle.envelope.payload_type != expected_payload_type {
         return Err(UpdateError::MalformedMetadata(format!(
-            "unexpected airgap bundle DSSE payloadType `{}`",
-            bundle_envelope.payload_type
+            "unexpected airgap bundle DSSE payloadType `{}` (expected `{expected_payload_type}`)",
+            bundle.envelope.payload_type
         )));
     }
 
-    let payload_bytes = verify_airgap_envelope_role(trust, bundle_envelope, artifacts)?;
+    let payload_bytes = verify_airgap_envelope_role(trust, bundle.envelope)?;
+    let manifest_sha256 = canonical_sha256(&payload_bytes);
+    let manifest_len = u64::try_from(payload_bytes.len()).unwrap_or(u64::MAX);
 
     let manifest: AirgapBundleManifest = serde_json::from_slice(&payload_bytes).map_err(|e| {
         UpdateError::MalformedMetadata(format!("invalid airgap bundle manifest JSON: {e}"))
@@ -183,6 +194,38 @@ pub fn verify_airgap_bundle(
         });
     }
 
+    let mut next_trust = trust.clone();
+    let mut next_journal = journal.clone();
+    let root_fp = root_fingerprint(next_trust.project_root())?;
+    let reset = next_journal.check_transition(
+        next_trust.project_root(),
+        &root_fp,
+        chain,
+        &manifest,
+        &manifest_sha256,
+    )?;
+
+    next_trust.verify_project_chain(
+        chain.timestamp,
+        chain.snapshot,
+        chain.targets,
+        chain.binaries,
+        chain.freshness,
+        now,
+    )?;
+    verify_manifest_target_binding(chain, &manifest_sha256, manifest_len)?;
+
+    next_journal.record_transition(
+        next_trust.project_root(),
+        root_fp,
+        chain,
+        &manifest,
+        manifest_sha256,
+        &reset,
+    );
+    *trust = next_trust;
+    *journal = next_journal;
+
     Ok(AirgapVerificationOutcome {
         bundle_id: manifest.bundle_id,
         bundle_version: manifest.bundle_version,
@@ -194,96 +237,39 @@ pub fn verify_airgap_bundle(
 fn verify_airgap_envelope_role(
     trust: &UpdateTrust,
     bundle_envelope: &DsseEnvelope,
-    artifacts: &[AirgapArtifact],
 ) -> Result<Vec<u8>, UpdateError> {
-    let has_non_content = artifacts
-        .iter()
-        .any(|a| !is_content_only_companion_path(&a.path));
-
     let (bin_keys, bin_threshold) = trust.project_binaries_role_keys()?;
     if bin_threshold < 2 {
         return Err(UpdateError::UnauthorizedRoot(
             "project root TufRole::Binaries must enforce threshold >= 2".into(),
         ));
     }
-    if let Ok(payload_bytes) = verify_dsse_envelope(bundle_envelope, &bin_keys, bin_threshold) {
-        return Ok(payload_bytes);
-    }
-    if has_non_content {
-        return Err(UpdateError::InvalidSignature(
-            "airgap bundle carrying binaries/images/packages/charts requires 2-of-2 TufRole::Binaries signatures"
-                .into(),
-        ));
-    }
-
-    let (content_keys, content_threshold) = trust.project_content_role_keys()?;
-    let payload_bytes = verify_dsse_envelope(bundle_envelope, &content_keys, content_threshold)?;
-    let manifest: AirgapBundleManifest = serde_json::from_slice(&payload_bytes).map_err(|e| {
-        UpdateError::MalformedMetadata(format!("invalid airgap bundle manifest JSON: {e}"))
-    })?;
-    if manifest
-        .entries
-        .iter()
-        .any(|e| !is_content_only_companion_path(&e.path))
-        || extended_meta_contains_non_content(artifacts)
-    {
-        return Err(UpdateError::UnauthorizedRoot(
-            "TufRole::Content cannot authorize binaries, images, charts, packages, terraform, or models"
-                .into(),
-        ));
-    }
-    Ok(payload_bytes)
+    verify_dsse_envelope(bundle_envelope, &bin_keys, bin_threshold)
 }
 
-fn is_content_only_companion_path(path: &str) -> bool {
-    path.starts_with("packs/")
-        || path.starts_with("content/")
-        || path.starts_with("docs/")
-        || path.starts_with("sbom/")
-        || path.starts_with("vex/")
-        || path.starts_with("csaf/")
-        || path.starts_with("sources/")
-        || matches!(
-            path,
-            "oci-layout"
-                | "THIRD-PARTY-NOTICES"
-                | "terms.txt"
-                | "meta/bundle-extended.json"
-                | "meta/upgrade-path.json"
-                | "meta/yanks.json"
-                | "meta/dependencies.lock.json"
-                | "meta/rollout.json"
-        )
-}
-
-fn extended_meta_contains_non_content(artifacts: &[AirgapArtifact]) -> bool {
-    let Some(ext) = artifacts
-        .iter()
-        .find(|a| a.path == "meta/bundle-extended.json")
-    else {
-        return false;
-    };
-    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&ext.bytes) else {
-        return true;
-    };
-    val.get("included_classes")
-        .and_then(|c| c.as_array())
-        .is_none_or(|arr| {
-            arr.iter().any(|v| {
-                matches!(
-                    v.as_str(),
-                    Some(
-                        "binaries"
-                            | "images"
-                            | "charts"
-                            | "apt_packages"
-                            | "rpm_packages"
-                            | "terraform"
-                            | "models"
-                    )
-                )
-            })
-        })
+fn verify_manifest_target_binding(
+    chain: &AirgapTufChain<'_>,
+    manifest_sha256: &str,
+    manifest_len: u64,
+) -> Result<(), UpdateError> {
+    let bin_desc = chain
+        .binaries
+        .and_then(|b| b.signed.targets.get(PATH_MANIFEST_JSON));
+    let tgt_desc = chain.targets.signed.targets.get(PATH_MANIFEST_JSON);
+    if bin_desc.is_none() && tgt_desc.is_none() {
+        return Err(UpdateError::TargetNotFound(format!(
+            "TUF targets chain missing `{PATH_MANIFEST_JSON}` descriptor"
+        )));
+    }
+    for desc in [bin_desc, tgt_desc].into_iter().flatten() {
+        if desc.sha256 != manifest_sha256 || desc.length != manifest_len {
+            return Err(UpdateError::ArtifactIntegrity {
+                target: PATH_MANIFEST_JSON.into(),
+                detail: "TUF targets descriptor diverges from signed airgap manifest".into(),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn validate_relative_bundle_path(path: &str) -> Result<(), UpdateError> {

@@ -9,21 +9,17 @@ use std::net::IpAddr;
 
 use grdr_wire::WireError;
 use grdr_wire::checkin_reply::verify_checkin_reply;
-use grdr_wire::device_request::{
-    CHECKIN_PATH, DEVICE_NOT_ENROLLED, ENROL_DEVICE_PATH, INGEST_PATH,
-};
+use grdr_wire::device_request::INGEST_PATH;
 use grdr_wire::messages::UplinkCommandFrame;
-use serde_json::Value;
 
 use crate::auth::{
     EphemeralTransportSigner, FleetTrustAnchor, OutboundAuth, RequestKind, ResponseVerifier,
     SignedResponse,
 };
-use crate::dialer::{DialPurpose, NetworkMode};
+use crate::dialer::{DialPurpose, NetworkMode, ProxySelection};
 use crate::error::UplinkError;
 use crate::lanes::{Lane, PackedPushBatch, WatermarkAdvance};
-use crate::rfc9421::Rfc9421RequestHeaders;
-use crate::tls_pin::TlsPinPolicy;
+use crate::tls_pin::{TlsPinPolicy, TlsTransportOptions, TlsVersionPolicy};
 use crate::watermark::WatermarkTracker;
 use crate::worker_connect::apply_connect_ingest_ack;
 use crate::worker_pool::WorkerHttpPool;
@@ -41,13 +37,16 @@ use crate::worker_wire::{
 #[derive(Clone, Copy)]
 pub(crate) struct LiveEnv<'a> {
     pub(crate) network_mode: &'a NetworkMode,
+    pub(crate) proxy: &'a ProxySelection,
     pub(crate) tls_pins: &'a TlsPinPolicy,
+    pub(crate) tls_options: &'a TlsTransportOptions,
     pub(crate) pinned_anchor: Option<&'a FleetTrustAnchor>,
     pub(crate) signer: Option<&'a EphemeralTransportSigner>,
     pub(crate) outbound_auth: &'a OutboundAuth,
     pub(crate) device_id: &'a str,
     pub(crate) now_wall_s: i64,
     pub(crate) now_mono_ms: u64,
+    pub(crate) protected: bool,
 }
 
 /// The lane, destination and records of one spool flush.
@@ -78,6 +77,84 @@ pub(crate) struct LiveCheckInOutcome {
     pub(crate) response_body: Vec<u8>,
 }
 
+pub(crate) fn validate_worker_config(
+    config: &crate::worker::UplinkWorkerConfig,
+    now_wall_s: i64,
+) -> Result<(), UplinkError> {
+    if config.device_id.trim().is_empty() {
+        return Err(UplinkError::InvalidEndpoint {
+            detail: "device_id must not be empty".to_string(),
+        });
+    }
+    config.tls_pins.validate()?;
+    config.tls_options.validate()?;
+    if config.protected
+        && matches!(
+            config.tls_options.version_policy,
+            TlsVersionPolicy::AllowTls12FallbackWhenUnpinned
+        )
+    {
+        return Err(UplinkError::AckUnverified {
+            reason: "protected profile prohibits unpinned TLS 1.2 fallback".to_string(),
+        });
+    }
+    if config.protected
+        && config
+            .server_url
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        && (config.pinned_anchor.is_none() || config.tls_pins.pinned_spki_sha256.is_empty())
+    {
+        return Err(UplinkError::AckUnverified {
+            reason:
+                "protected profile with server_url requires pinned deployment anchor and SPKI pins"
+                    .to_string(),
+        });
+    }
+    if let Some(ref signer) = config.transport_signer {
+        signer
+            .cert()
+            .validate(Some(now_wall_s))
+            .map_err(|e| UplinkError::CertificateInvalid {
+                reason: e.to_string(),
+            })?;
+    }
+    Ok(())
+}
+
+fn ensure_live_egress_allowed(
+    env: &LiveEnv<'_>,
+    verifier: Option<&ResponseVerifier>,
+    missing_auth_msg: &str,
+) -> Result<(), UplinkError> {
+    if env.protected {
+        if matches!(
+            env.tls_options.version_policy,
+            TlsVersionPolicy::AllowTls12FallbackWhenUnpinned
+        ) {
+            return Err(UplinkError::AckUnverified {
+                reason: "protected profile prohibits unpinned TLS 1.2 fallback".to_string(),
+            });
+        }
+        if env.pinned_anchor.is_none()
+            || verifier.is_none()
+            || env.tls_pins.pinned_spki_sha256.is_empty()
+        {
+            return Err(UplinkError::AckUnverified {
+                reason: "protected profile refuses live egress without pinned deployment anchor and SPKI pins".to_string(),
+            });
+        }
+        return Ok(());
+    }
+    let has_anchor = env.pinned_anchor.is_some() && verifier.is_some();
+    if !has_anchor && !env.outbound_auth.has_credentials() && env.signer.is_none() {
+        return Err(UplinkError::AckUnverified {
+            reason: missing_auth_msg.to_string(),
+        });
+    }
+    Ok(())
+}
+
 pub(crate) fn process_checkin_command(
     pool: &mut WorkerHttpPool,
     cmd: &UplinkCommandFrame,
@@ -101,7 +178,10 @@ pub(crate) fn process_checkin_command(
     {
         directive.server_url = srv.to_string();
     }
-    let effective_pins = merge_directive_pins(tls_pins, &directive.spki_pins);
+    if env.protected {
+        ensure_live_egress_allowed(&env, verifier.as_deref(), "")?;
+    }
+    let effective_pins = merge_directive_pins(tls_pins, &directive.spki_pins, env.protected)?;
     effective_pins.validate()?;
 
     let has_prefetched_response =
@@ -168,7 +248,7 @@ pub(crate) fn process_checkin_command(
     })
 }
 
-fn checkin_unverified(err: WireError) -> UplinkError {
+pub(crate) fn checkin_unverified(err: WireError) -> UplinkError {
     UplinkError::AckUnverified {
         reason: err.to_string(),
     }
@@ -217,9 +297,16 @@ pub(crate) fn execute_live_checkin(
     directive: &CheckInDirective,
     default_server_url: Option<&str>,
 ) -> Result<LiveCheckInReply, UplinkError> {
+    ensure_live_egress_allowed(
+        &env,
+        verifier.as_deref(),
+        "refusing live check_in without pinned fleet trust anchor or credentials",
+    )?;
     let LiveEnv {
         network_mode,
+        proxy,
         tls_pins,
+        tls_options,
         pinned_anchor,
         now_wall_s,
         now_mono_ms,
@@ -237,13 +324,15 @@ pub(crate) fn execute_live_checkin(
     }
     let client = pool.client_for_target(
         network_mode,
+        proxy,
         &directive.server_url,
         &directive.resolved_ips,
         DialPurpose::FleetControl,
         tls_pins,
+        tls_options,
         now_mono_ms,
     )?;
-    let (headers, body, req_headers) = post_checkin(
+    let (headers, body, req_headers) = crate::worker_connect::post_checkin(
         pool,
         &client,
         env,
@@ -289,105 +378,6 @@ pub(crate) fn execute_live_checkin(
     })
 }
 
-fn post_checkin(
-    pool: &WorkerHttpPool,
-    client: &reqwest::Client,
-    env: LiveEnv<'_>,
-    directive: &CheckInDirective,
-    verifier: &mut ResponseVerifier,
-    seen_digests: &mut VecDeque<String>,
-    default_server_url: Option<&str>,
-) -> Result<(reqwest::header::HeaderMap, Vec<u8>, Rfc9421RequestHeaders), UplinkError> {
-    let target = append_rpc_path(&directive.server_url, CHECKIN_PATH)?;
-    let request = build_bound_request_headers(
-        directive.request_headers.as_ref(),
-        env.signer,
-        RequestKind::CheckIn,
-        &target,
-        &directive.request_json,
-        env.now_wall_s,
-    )?;
-    let (status, headers, body) = pool.post_bounded_json_response(
-        client,
-        &target,
-        &directive.request_json,
-        &request,
-        &OutboundAuth::default(),
-    )?;
-    if status.is_success() {
-        return Ok((headers, body, request));
-    }
-    if status == reqwest::StatusCode::NOT_FOUND
-        && let (Some(signer), Some(token)) = (env.signer, &env.outbound_auth.enroll_token)
-        && enrolment_destination_matches(default_server_url, &target)
-    {
-        let proof = extract_signed_response_headers(&headers)?;
-        verifier.verify_response(
-            &request,
-            &SignedResponse {
-                content_digest: &proof.content_digest,
-                signature_input: &proof.signature_input,
-                signature: &proof.signature,
-                response_cert: proof.response_cert.as_ref(),
-                server_time_unix_s: proof.server_time_unix_s,
-                body: &body,
-            },
-            env.now_wall_s,
-            env.now_mono_ms,
-        )?;
-        check_and_record_replay(seen_digests, &request.request_sig_digest_b64)?;
-        if !enrolment_required(&body) {
-            return Err(UplinkError::AckUnverified {
-                reason: "fleet response did not authorize device enrollment".to_owned(),
-            });
-        }
-        let target = append_rpc_path(&directive.server_url, ENROL_DEVICE_PATH)?;
-        let nonce = grdr_wire::generate_nonce().map_err(checkin_unverified)?;
-        let request = signer.sign_enrolment(
-            &target,
-            &directive.request_json,
-            env.now_wall_s,
-            &nonce,
-            token,
-        )?;
-        let auth = OutboundAuth {
-            enroll_token: Some(token.clone()),
-            bearer_token: None,
-        };
-        let (headers, body) =
-            pool.post_bounded_json(client, &target, &directive.request_json, &request, &auth)?;
-        return Ok((headers, body, request));
-    }
-    Err(UplinkError::Transport {
-        detail: format!("fleet endpoint returned HTTP {}", status.as_u16()),
-    })
-}
-
-fn enrolment_destination_matches(configured_url: Option<&str>, checkin_url: &str) -> bool {
-    checkin_url.starts_with("https://")
-        && configured_url.is_some_and(|origin| {
-            append_rpc_path(origin, CHECKIN_PATH).is_ok_and(|url| url == checkin_url)
-        })
-}
-
-fn enrolment_required(body: &[u8]) -> bool {
-    let Ok(error) = serde_json::from_slice::<Value>(body) else {
-        return false;
-    };
-    error.get("code").and_then(Value::as_str) == Some("not_found")
-        && error
-            .get("details")
-            .and_then(Value::as_array)
-            .is_some_and(|details| {
-                details.iter().any(|detail| {
-                    detail.get("type").and_then(Value::as_str)
-                        == Some("grdr.common.v1alpha1.ErrorDetail")
-                        && detail.pointer("/debug/code").and_then(Value::as_str)
-                            == Some(DEVICE_NOT_ENROLLED)
-                })
-            })
-}
-
 pub(crate) fn execute_live_flush_batch(
     pool: &mut WorkerHttpPool,
     env: LiveEnv<'_>,
@@ -396,9 +386,16 @@ pub(crate) fn execute_live_flush_batch(
     seen_digests: &mut VecDeque<String>,
     request: &FlushRequest<'_>,
 ) -> Result<(WatermarkAdvance, String), UplinkError> {
+    ensure_live_egress_allowed(
+        &env,
+        verifier.as_deref(),
+        "offline-queued: awaiting pinned fleet trust anchor or credentials",
+    )?;
     let LiveEnv {
         network_mode,
+        proxy,
         tls_pins,
+        tls_options,
         signer,
         device_id,
         now_wall_s,
@@ -424,10 +421,12 @@ pub(crate) fn execute_live_flush_batch(
     })?;
     let client = pool.client_for_target(
         network_mode,
+        proxy,
         server_url,
         resolved_ips,
         DialPurpose::FleetPush,
         tls_pins,
+        tls_options,
         now_mono_ms,
     )?;
     let target_url = append_rpc_path(server_url, INGEST_PATH)?;
@@ -469,6 +468,7 @@ mod tests {
     use super::*;
     use grdr_crypto::SigningKeypair;
     use grdr_model::{ActionClass, ControlPoint, DecisionReceipt, Verdict};
+    use grdr_wire::device_request::CHECKIN_PATH;
     use jiff::Timestamp;
     use reqwest::header::HeaderMap;
 
@@ -476,41 +476,12 @@ mod tests {
     use crate::lanes::QueuedRecord;
 
     #[test]
-    fn enrolment_requires_the_configured_https_destination() {
-        let origin = "https://fleet.example";
-        let checkin = append_rpc_path(origin, CHECKIN_PATH).unwrap();
-        let other = append_rpc_path("https://other.example", CHECKIN_PATH).unwrap();
-        let http_origin = "http://fleet.example";
-        let http = append_rpc_path(http_origin, CHECKIN_PATH).unwrap();
-        assert!(enrolment_destination_matches(Some(origin), &checkin));
-        assert!(!enrolment_destination_matches(Some(origin), &other));
-        assert!(!enrolment_destination_matches(Some(http_origin), &http));
-        assert!(!enrolment_destination_matches(None, &checkin));
-    }
-    #[test]
     fn fleet_target_matches_the_uri_sent_by_the_http_client() {
         assert_eq!(
             append_rpc_path("https://Fleet.Example:443/", CHECKIN_PATH).unwrap(),
             format!("https://fleet.example{CHECKIN_PATH}")
         );
         assert!(append_rpc_path("https://fleet.example/?other=1", CHECKIN_PATH).is_err());
-    }
-
-    #[test]
-    fn enrolment_requires_the_fleet_error_code() {
-        let error = |code: &str| {
-            serde_json::to_vec(&serde_json::json!({
-                "code": "not_found",
-                "details": [{
-                    "type": "grdr.common.v1alpha1.ErrorDetail",
-                    "debug": {"code": code}
-                }]
-            }))
-            .unwrap()
-        };
-        assert!(enrolment_required(&error(DEVICE_NOT_ENROLLED)));
-        assert!(!enrolment_required(&error("GRDR-API-0404")));
-        assert!(!enrolment_required(b"{}"));
     }
 
     #[test]
@@ -581,7 +552,13 @@ mod tests {
             3_600,
         )
         .expect("cert");
-        let signer = EphemeralTransportSigner::new(transport_kp, cert).expect("signer");
+        let signer = EphemeralTransportSigner::new_verified_against_device(
+            transport_kp,
+            cert,
+            &device_kp.public_key_b64(),
+            1_700_000_100,
+        )
+        .expect("signer");
         let hdrs = build_bound_request_headers(
             None,
             Some(&signer),

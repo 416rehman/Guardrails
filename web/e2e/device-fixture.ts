@@ -48,6 +48,7 @@ export async function enrolTestDevice(request: APIRequestContext) {
     not_before_unix_s: now,
     not_after_unix_s: now + SIGNATURE_TTL_SECONDS,
     device_key_id: identity.keyId,
+    device_public_key_b64: identity.publicKeyB64,
   };
   // The server verifies the ordered tuple before accepting the transport signature.
   const signedCertificate = sign(

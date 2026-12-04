@@ -12,8 +12,8 @@ use axum::response::Response;
 use grdr_model::CodedError;
 use grdr_proto::common::find_method;
 use grdr_wire::device_request::{
-    CHECKIN_PATH, DeviceRequestProof, DeviceRequestTarget, ENROL_DEVICE_PATH, ENROL_TOKEN_HEADER,
-    INGEST_PATH, ROTATE_DEVICE_KEY_PATH, SignedDeviceRequest,
+    CHECKIN_PATH, DEVICE_NOT_ENROLLED, DeviceRequestProof, DeviceRequestTarget, ENROL_DEVICE_PATH,
+    ENROL_TOKEN_HEADER, INGEST_PATH, ROTATE_DEVICE_KEY_PATH, SignedDeviceRequest,
 };
 use grdr_wire::fleet_response::{HEADER_CONTENT_DIGEST, HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT};
 use jiff::Timestamp;
@@ -38,7 +38,10 @@ pub(crate) struct EndpointRequest {
 }
 
 enum ProofFailure {
-    Auth(CodedError),
+    Auth {
+        error: CodedError,
+        checkin_binding: Option<String>,
+    },
     Request(ApiError),
 }
 
@@ -257,7 +260,10 @@ pub(crate) async fn require_device_proof(
         Err(ProofFailure::Request(err)) => {
             return encode_connect_error(encoding, &request_id, &err);
         }
-        Err(ProofFailure::Auth(error)) => {
+        Err(ProofFailure::Auth {
+            error,
+            checkin_binding,
+        }) => {
             let decision = state
                 .device_unauth_limiter
                 .check("device-unauth", &peer_ip, TrafficClass::Critical)
@@ -271,15 +277,25 @@ pub(crate) async fn require_device_proof(
                 ROTATE_DEVICE_KEY_PATH => "device.rotation_denied",
                 _ => "device.checkin_denied",
             };
-            let error = match state
+            let (error, sign_binding) = match state
                 .app
                 .audit_endpoint(kind, "unauthenticated", "", &error.code)
                 .await
             {
-                Ok(()) => error,
-                Err(storage) => storage,
+                Ok(()) => (error, checkin_binding),
+                Err(storage) => (storage, None),
             };
-            return encode_connect_error(encoding, &request_id, &ApiError::from(error));
+            let response = encode_connect_error(encoding, &request_id, &ApiError::from(error));
+            if let Some(binding) = sign_binding {
+                return crate::fleet_reply::sign_checkin_response(
+                    &state.app,
+                    &crate::fleet_reply::RequestBinding::Bound(binding),
+                    response,
+                    Timestamp::now(),
+                )
+                .await;
+            }
+            return response;
         }
     };
     let device_class = if matches!(uri.path(), INGEST_PATH | REST_INGEST_PATH) {
@@ -312,16 +328,19 @@ async fn verify_request(
     parts: &axum::http::request::Parts,
     body: Body,
 ) -> Result<(&'static str, EndpointRequest, Body), ProofFailure> {
+    let auth_err = |error| ProofFailure::Auth {
+        error,
+        checkin_binding: None,
+    };
     let (scope, proof, token, body) = verify_signed_bytes(state, uri, parts, body)
         .await
-        .map_err(ProofFailure::Auth)?;
+        .map_err(auth_err)?;
     if let Some(enrol_token) = token.as_ref() {
         state
             .app
             .verify_active_deployment_token(&proof, enrol_token.as_str())
-            .map_err(ProofFailure::Auth)?;
-        let desc =
-            find_method(ENROL_DEVICE_PATH).ok_or_else(|| ProofFailure::Auth(invalid_proof()))?;
+            .map_err(auth_err)?;
+        let desc = find_method(ENROL_DEVICE_PATH).ok_or_else(|| auth_err(invalid_proof()))?;
         let (_, req) = crate::connect_codec::decode_connect_request::<
             grdr_proto::api::inventory::DeviceCheckinRequest,
         >(desc, &parts.method, &parts.headers, uri, &body)
@@ -340,12 +359,14 @@ async fn verify_request(
                 body_key.as_ref(),
             )
             .await
-            .map_err(ProofFailure::Auth)?;
-    } else {
-        state
-            .app
-            .authenticate_endpoint_with_history(&proof)
-            .map_err(ProofFailure::Auth)?;
+            .map_err(auth_err)?;
+    } else if let Err(error) = state.app.authenticate_endpoint_with_history(&proof) {
+        let checkin_binding = (uri.path() == CHECKIN_PATH && error.code == DEVICE_NOT_ENROLLED)
+            .then_some(proof.binding);
+        return Err(ProofFailure::Auth {
+            error,
+            checkin_binding,
+        });
     }
     Ok((
         scope,

@@ -23,7 +23,8 @@ use grdr_uplink::control::{
 };
 use grdr_uplink::dialer::{
     DialPurpose, DialTarget, Dialer, NetworkCondition, NetworkFingerprint, NetworkMode,
-    PinVerification, ProxyCredentialKind, ProxySelection, TransportRung, ValidatedDialPlan,
+    PinVerification, ProxyCredentialKind, ProxyScheme, ProxySelection, TransportRung,
+    ValidatedDialPlan,
 };
 use grdr_uplink::error::{OfflineReason, UplinkError, UplinkHealthCondition};
 use grdr_uplink::lanes::{
@@ -194,6 +195,7 @@ fn run_isolated_mode_enforces_allowlist_and_blocks_ssrf() -> TestResult {
             credential: ProxyCredentialKind::ProtectedMachine,
         },
         ProxySelection::Explicit {
+            scheme: ProxyScheme::Https,
             host: "rogue-proxy.public.example".to_string(),
             port: 3128,
             resolved_ips: vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
@@ -253,6 +255,7 @@ fn run_isolated_mode_enforces_allowlist_and_blocks_ssrf() -> TestResult {
         let bad_proxy_dialer = Dialer::new(
             NetworkMode::Standard,
             ProxySelection::Explicit {
+                scheme: ProxyScheme::Https,
                 host: ssrf_proxy_host.to_string(),
                 port: 3128,
                 resolved_ips: vec![],
@@ -272,6 +275,7 @@ fn run_isolated_mode_enforces_allowlist_and_blocks_ssrf() -> TestResult {
         let non_canonical_proxy = Dialer::new(
             NetworkMode::Standard,
             ProxySelection::Explicit {
+                scheme: ProxyScheme::Https,
                 host: bad_host.to_string(),
                 port: 3128,
                 resolved_ips: vec![],
@@ -290,6 +294,7 @@ fn run_isolated_mode_enforces_allowlist_and_blocks_ssrf() -> TestResult {
     let zero_port_proxy = Dialer::new(
         NetworkMode::Standard,
         ProxySelection::Explicit {
+            scheme: ProxyScheme::Https,
             host: "proxy.corp.example".to_string(),
             port: 0,
             resolved_ips: vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
@@ -307,6 +312,7 @@ fn run_isolated_mode_enforces_allowlist_and_blocks_ssrf() -> TestResult {
     let empty_dns_proxy = Dialer::new(
         NetworkMode::Standard,
         ProxySelection::Explicit {
+            scheme: ProxyScheme::Https,
             host: "proxy.corp.example".to_string(),
             port: 3128,
             resolved_ips: vec![],
@@ -360,6 +366,7 @@ fn dialer_rejects_user_interactive_proxy_auth_and_tracks_24h_ladder() {
     let mut dialer = Dialer::new(
         NetworkMode::Standard,
         ProxySelection::Explicit {
+            scheme: ProxyScheme::Https,
             host: "proxy.corp.example".to_string(),
             port: 3128,
             resolved_ips: vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
@@ -654,9 +661,11 @@ fn run_rfc9421_and_response_key_cert_tests() -> TestResult {
     mismatched_cert.transport_key_id = transport_key.key_id().to_string();
     check(
         matches!(
-            EphemeralTransportSigner::new(
+            EphemeralTransportSigner::new_verified_against_device(
                 SigningKeypair::from_seed_b64(&transport_key.seed_b64())?,
-                mismatched_cert
+                mismatched_cert,
+                &device_key.public_key_b64(),
+                now_s,
             ),
             Err(UplinkError::CertificateInvalid { .. })
         ),
@@ -671,7 +680,12 @@ fn run_rfc9421_and_response_key_cert_tests() -> TestResult {
         now_s.saturating_sub(60),
         3_600,
     )?;
-    let signer = EphemeralTransportSigner::new(transport_key, t_cert)?;
+    let signer = EphemeralTransportSigner::new_verified_against_device(
+        transport_key,
+        t_cert,
+        &device_key.public_key_b64(),
+        now_s,
+    )?;
 
     check(
         matches!(
@@ -1009,6 +1023,7 @@ fn pins_with_an_explicit_proxy_refuse_a_target_that_is_the_proxy_host() {
             ("127.0.0.1", loopback)
         };
         let proxy = ProxySelection::Explicit {
+            scheme: ProxyScheme::Https,
             host: configured.to_owned(),
             port,
             resolved_ips: vec![target_ip],
@@ -1027,6 +1042,7 @@ fn pins_with_an_explicit_proxy_refuse_a_target_that_is_the_proxy_host() {
             proxy,
             rung: TransportRung::ExplicitProxyHttp11,
             health: UplinkHealthCondition::Healthy,
+            resolved_proxy: None,
         };
 
         let same_host = dialer.build_http_client_for_plan(Some(&plan));

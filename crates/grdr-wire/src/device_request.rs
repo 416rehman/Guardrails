@@ -3,7 +3,10 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use grdr_crypto::{SigningKeypair, sha256_digest, sha256_hex, verify_bytes, verify_ed25519_raw};
+use grdr_crypto::{
+    SigningKeypair, constant_time_eq, sha256_digest, sha256_hex, validate_ed25519_public_key,
+    verify_bytes, verify_ed25519_raw,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::WireError;
@@ -54,6 +57,7 @@ pub struct TransportKeyCertificate {
     pub not_before_unix_s: i64,
     pub not_after_unix_s: i64,
     pub device_key_id: String,
+    pub device_public_key_b64: String,
     pub device_signature_b64: String,
 }
 
@@ -111,7 +115,9 @@ impl TransportKeyCertificate {
                 "transport cert TTL {ttl_s}s out of bounds (1..={MAX_TRANSPORT_CERT_LIFETIME_S})"
             )));
         }
-        let not_after_unix_s = not_before_unix_s.saturating_add(ttl_s);
+        let not_after_unix_s = not_before_unix_s.checked_add(ttl_s).ok_or_else(|| {
+            WireError::Crypto("transport cert expiry timestamp overflow".to_string())
+        })?;
         let mut cert = Self {
             cert_version: 1,
             device_id,
@@ -122,6 +128,7 @@ impl TransportKeyCertificate {
             not_before_unix_s,
             not_after_unix_s,
             device_key_id: device_signer.key_id().to_string(),
+            device_public_key_b64: device_signer.public_key_b64(),
             device_signature_b64: String::new(),
         };
         let canonical = cert.canonical_payload()?;
@@ -161,27 +168,57 @@ impl TransportKeyCertificate {
                 "transport key certificate outside valid epoch window".to_string(),
             ));
         }
-        let pub_raw = STANDARD
-            .decode(&self.transport_public_key_b64)
-            .map_err(|_| WireError::Crypto("invalid base64 transport public key".to_string()))?;
-        if pub_raw.len() != 32 {
+        let _ = decode_ed25519_key_32(
+            &self.transport_public_key_b64,
+            "transport Ed25519 public key",
+        )?;
+        let _ = decode_ed25519_key_32(&self.device_public_key_b64, "device Ed25519 public key")?;
+        if self.device_signature_b64 != self.device_signature_b64.trim() {
             return Err(WireError::Crypto(
-                "transport Ed25519 public key must be 32 bytes".to_string(),
+                "transport cert device signature must not contain leading or trailing whitespace"
+                    .to_string(),
             ));
         }
-        let sig_raw = STANDARD
-            .decode(self.device_signature_b64.trim())
-            .map_err(|_| {
-                WireError::Crypto(
-                    "missing or invalid base64 device signature on transport cert".to_string(),
-                )
-            })?;
+        let sig_raw = STANDARD.decode(&self.device_signature_b64).map_err(|_| {
+            WireError::Crypto(
+                "missing or invalid base64 device signature on transport cert".to_string(),
+            )
+        })?;
         if sig_raw.len() != 64 {
             return Err(WireError::Crypto(
                 "transport cert device signature must be 64 bytes".to_string(),
             ));
         }
+        let canonical = self.canonical_payload()?;
+        verify_bytes(
+            &self.device_public_key_b64,
+            TRANSPORT_CERT_DOMAIN,
+            &canonical,
+            &self.device_signature_b64,
+        )
+        .map_err(|_| {
+            WireError::Crypto("transport cert device Ed25519 signature verification failed".into())
+        })?;
         Ok(())
+    }
+
+    pub fn validate_against_device_key(
+        &self,
+        expected_device_public_key_b64: &str,
+        now_unix_s: Option<i64>,
+    ) -> Result<(), WireError> {
+        let expected = decode_ed25519_key_32(
+            expected_device_public_key_b64,
+            "expected device Ed25519 public key",
+        )?;
+        let embedded =
+            decode_ed25519_key_32(&self.device_public_key_b64, "device Ed25519 public key")?;
+        if !constant_time_eq(&expected, &embedded) {
+            return Err(WireError::Crypto(
+                "transport cert device public key does not match enrolled device key".to_string(),
+            ));
+        }
+        self.validate(now_unix_s)
     }
 
     /// Encode this certificate as base64 JSON for the `Grdr-Cert` header.
@@ -202,10 +239,28 @@ impl TransportKeyCertificate {
             self.not_before_unix_s,
             self.not_after_unix_s,
             &self.device_key_id,
+            &self.device_public_key_b64,
         );
         serde_json::to_vec(&signable)
             .map_err(|e| WireError::Crypto(format!("canonical cert encode failed: {e}")))
     }
+}
+
+fn decode_ed25519_key_32(b64: &str, label: &str) -> Result<[u8; 32], WireError> {
+    if b64 != b64.trim() {
+        return Err(WireError::Crypto(format!(
+            "{label} must not contain leading or trailing whitespace"
+        )));
+    }
+    let raw = STANDARD
+        .decode(b64)
+        .map_err(|_| WireError::Crypto(format!("invalid base64 {label}")))?;
+    let key: [u8; 32] = raw
+        .try_into()
+        .map_err(|_| WireError::Crypto(format!("{label} must be 32 bytes")))?;
+    validate_ed25519_public_key(&key)
+        .map_err(|e| WireError::Crypto(format!("invalid {label}: {e}")))?;
+    Ok(key)
 }
 
 pub fn device_id_for_key(public_key_b64: &str) -> String {
@@ -432,13 +487,9 @@ impl DeviceRequestProof {
         if self.certificate.device_key_id != key_id {
             return Err(invalid_request());
         }
-        verify_bytes(
-            public_key_b64,
-            TRANSPORT_CERT_DOMAIN,
-            &self.certificate.canonical_payload()?,
-            &self.certificate.device_signature_b64,
-        )
-        .map_err(|_| invalid_request())
+        self.certificate
+            .validate_against_device_key(public_key_b64, None)
+            .map_err(|_| invalid_request())
     }
 }
 

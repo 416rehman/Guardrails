@@ -717,8 +717,10 @@ fn judge_regression_hardening_guards_hold() {
 fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
     use grdr_update::mirror::is_safe_relative_path;
     use grdr_update::{
-        AIRGAP_MANIFEST_PAYLOAD_TYPE, AirgapArtifact, AirgapBundleEntry, AirgapBundleManifest,
-        BundleApprovalState, RolloutHaltEntry, SignedRolloutPlan, TimestampMetadata, UpdateTrust,
+        AirgapArtifact, AirgapBundleEntry, AirgapBundleManifest, AirgapBundlePayload,
+        AirgapStateJournal, AirgapTufChain, BundleApprovalState, PackKind, RolloutHaltEntry,
+        SignedRolloutPlan, SignerClass, SnapshotMetadata, SnapshotTargetRef, TargetDescriptor,
+        TargetsMetadata, TimestampMetadata, UpdateTrust, airgap_manifest_payload_type,
         sign_dsse_envelope, verify_airgap_bundle,
     };
 
@@ -1031,6 +1033,63 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
         halted_releases: Vec::new(),
     };
     let manifest_bytes = serde_json::to_vec(&manifest)?;
+    let tgt_airgap = sign_metadata(
+        TargetsMetadata {
+            role: TufRole::Targets,
+            version: 5,
+            expires,
+            targets: BTreeMap::from([(
+                "meta/airgap-manifest.json".into(),
+                TargetDescriptor {
+                    role: TufRole::Targets,
+                    pack_kind: PackKind::SchemaPolicy,
+                    signer_class: SignerClass::ProjectContent,
+                    version: "1.0.0".into(),
+                    generation: 5,
+                    sha256: canonical_sha256(&manifest_bytes),
+                    length: u64::try_from(manifest_bytes.len())?,
+                },
+            )]),
+        },
+        &[&k3],
+    )?;
+    let tgt_airgap_raw = grdr_update::tuf_types::canonical_json(&tgt_airgap.signed)?;
+    let snap_v6 = sign_metadata(
+        SnapshotMetadata {
+            version: 6,
+            expires,
+            meta: BTreeMap::from([(
+                TufRole::Targets,
+                SnapshotTargetRef {
+                    version: 5,
+                    sha256: canonical_sha256(&tgt_airgap_raw),
+                    length: u64::try_from(tgt_airgap_raw.len())?,
+                },
+            )]),
+        },
+        &[&k3],
+    )?;
+    let snap_v6_raw = grdr_update::tuf_types::canonical_json(&snap_v6.signed)?;
+    let ts_v7 = sign_metadata(
+        TimestampMetadata {
+            version: 7,
+            expires,
+            snapshot: SnapshotTargetRef {
+                version: 6,
+                sha256: canonical_sha256(&snap_v6_raw),
+                length: u64::try_from(snap_v6_raw.len())?,
+            },
+        },
+        &[&k3],
+    )?;
+    let airgap_chain = AirgapTufChain {
+        timestamp: &ts_v7,
+        snapshot: &snap_v6,
+        targets: &tgt_airgap,
+        binaries: None,
+        freshness: None,
+    };
+    let mut journal = AirgapStateJournal::default();
     let wrong_type_env =
         sign_dsse_envelope("application/vnd.wrong+json", &manifest_bytes, &[&k1, &k2])?;
     let approval = BundleApprovalState::TermsAccepted {
@@ -1042,10 +1101,23 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
         bytes: b"x".to_vec(),
     }];
     check(
-        verify_airgap_bundle(&trust, &wrong_type_env, &artifacts, &approval, &[], now).is_err(),
+        verify_airgap_bundle(
+            &mut trust,
+            &airgap_chain,
+            &AirgapBundlePayload {
+                envelope: &wrong_type_env,
+                artifacts: &artifacts,
+            },
+            &approval,
+            &[],
+            &mut journal,
+            now,
+        )
+        .is_err(),
         "wrong DSSE payload_type must be rejected",
     )?;
-    let ok_env = sign_dsse_envelope(AIRGAP_MANIFEST_PAYLOAD_TYPE, &manifest_bytes, &[&k1, &k2])?;
+    let payload_type = airgap_manifest_payload_type()?;
+    let ok_env = sign_dsse_envelope(&payload_type, &manifest_bytes, &[&k1, &k2])?;
     let halt_bundle = [RolloutHaltEntry {
         pack_id: "bundle-alpha".into(),
         version: "1.0.0".into(),
@@ -1053,10 +1125,40 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
     }];
     check(
         matches!(
-            verify_airgap_bundle(&trust, &ok_env, &artifacts, &approval, &halt_bundle, now),
+            verify_airgap_bundle(
+                &mut trust,
+                &airgap_chain,
+                &AirgapBundlePayload {
+                    envelope: &ok_env,
+                    artifacts: &artifacts,
+                },
+                &approval,
+                &halt_bundle,
+                &mut journal,
+                now,
+            ),
             Err(UpdateError::HaltedRelease(_))
         ),
         "bundle-level halt entry must refuse bundle verification",
+    )?;
+    verify_airgap_bundle(
+        &mut trust,
+        &airgap_chain,
+        &AirgapBundlePayload {
+            envelope: &ok_env,
+            artifacts: &artifacts,
+        },
+        &approval,
+        &[],
+        &mut journal,
+        now,
+    )?;
+    check(
+        journal.role_versions.get(&TufRole::Timestamp) == Some(&7)
+            && journal.role_versions.get(&TufRole::Snapshot) == Some(&6)
+            && journal.role_versions.get(&TufRole::Targets) == Some(&5)
+            && journal.bundle_epochs.contains_key("bundle-alpha"),
+        "signed state journal must record per-role and per-bundle-epoch watermarks",
     )?;
 
     for bad in [

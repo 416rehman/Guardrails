@@ -33,16 +33,23 @@ impl TestEndpoint {
 
     pub(crate) fn with_key(state: &AppState, key: SigningKeypair, id: String) -> Self {
         let transport = SigningKeypair::generate().unwrap();
+        let now = Timestamp::now().as_second();
         let cert = TransportKeyCertificate::issue(
             &key,
             &id,
             state.fleet_replies.deployment_id(),
             &transport,
-            Timestamp::now().as_second(),
+            now,
             300,
         )
         .unwrap();
-        let signer = EphemeralTransportSigner::new(transport, cert).unwrap();
+        let signer = EphemeralTransportSigner::new_verified_against_device(
+            transport,
+            cert,
+            &key.public_key_b64(),
+            now,
+        )
+        .unwrap();
         Self { key, id, signer }
     }
 

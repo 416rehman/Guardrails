@@ -372,8 +372,14 @@ fn decode_verifying_key(public_key_b64: &str) -> Result<VerifyingKey, CryptoErro
     let pk_arr: [u8; 32] = pk_bytes
         .try_into()
         .map_err(|_| CryptoError::InvalidKey("public key must be 32 bytes".into()))?;
-    VerifyingKey::from_bytes(&pk_arr)
-        .map_err(|e| CryptoError::InvalidKey(format!("invalid Ed25519 public key: {e}")))
+    let verifying_key = VerifyingKey::from_bytes(&pk_arr)
+        .map_err(|e| CryptoError::InvalidKey(format!("invalid Ed25519 public key: {e}")))?;
+    if verifying_key.is_weak() {
+        return Err(CryptoError::InvalidKey(
+            "weak small-order Ed25519 public key rejected".into(),
+        ));
+    }
+    Ok(verifying_key)
 }
 
 pub fn validate_public_key_b64(public_key_b64: &str) -> Result<(), CryptoError> {

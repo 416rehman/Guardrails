@@ -99,7 +99,7 @@ impl DeviceLifecycleState {
 impl FleetTrust {
     pub fn validate(&self) -> Result<(), EnrolmentRecordError> {
         if let Some(id) = &self.deployment_id
-            && (id.is_empty() || id.trim() != id || id.chars().any(char::is_control))
+            && !is_valid_deployment_id(id)
         {
             return Err(EnrolmentRecordError::DeploymentId);
         }
@@ -114,6 +114,11 @@ impl FleetTrust {
         }
         Ok(())
     }
+}
+
+/// Validates a deployment identifier so blank, whitespace, or control-character values fail closed.
+pub fn is_valid_deployment_id(id: &str) -> bool {
+    !id.is_empty() && !id.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 fn validate_server_url(url: &str) -> Result<(), EnrolmentRecordError> {
@@ -227,13 +232,16 @@ mod tests {
             );
         }
         let with = |trust: FleetTrust| enrolled("https://fleet.example.test", trust).validate();
-        assert_eq!(
-            with(FleetTrust {
-                deployment_id: Some(" dep".to_owned()),
-                ..FleetTrust::default()
-            }),
-            Err(EnrolmentRecordError::DeploymentId)
-        );
+        for bad_dep in ["", " ", " dep", "dep ", "dep 1", "dep\t1", "dep\n1"] {
+            assert_eq!(
+                with(FleetTrust {
+                    deployment_id: Some(bad_dep.to_owned()),
+                    ..FleetTrust::default()
+                }),
+                Err(EnrolmentRecordError::DeploymentId),
+                "{bad_dep:?}"
+            );
+        }
         assert_eq!(
             with(FleetTrust {
                 spki_pins: vec!["xyz".to_owned()],
