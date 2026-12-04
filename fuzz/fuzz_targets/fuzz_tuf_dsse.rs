@@ -45,8 +45,12 @@ fuzz_target!(|data: &[u8]| {
     let pae = dsse_pae("application/vnd.grdr.pack-manifest+json", c_dsse);
     assert!(pae.starts_with(b"DSSEv1 "));
 
+    let Ok(default_limits) = DsseLimits::from_limits() else {
+        return;
+    };
     let limits = DsseLimits {
         max_payload_bytes: 64 * 1024,
+        max_signatures: default_limits.max_signatures,
     };
     let pinned_key = TrustedKeyInfo::new("fuzz-key-1", RFC8032_VEC1_PUBKEY_B64, &[]);
 

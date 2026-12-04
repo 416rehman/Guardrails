@@ -18,9 +18,12 @@ use grdr_model::{
     SigningKeypairExt as _, Verdict, verify_receipt,
 };
 use grdr_update::{
-    AirgapArtifact, AirgapBundleEntry, AirgapBundleManifest, BundleApprovalState, RolloutHaltEntry,
-    RootKeyRole, RootMetadata, SignedMetadata, TufRole, TufRootKind, UpdateError, UpdateTrust,
-    canonical_sha256, sign_dsse_envelope, sign_metadata, verify_airgap_bundle,
+    AirgapArtifact, AirgapBundleEntry, AirgapBundleManifest, AirgapBundlePayload,
+    AirgapStateJournal, AirgapTufChain, BundleApprovalState, PackKind, RolloutHaltEntry,
+    RootKeyRole, RootMetadata, SignedMetadata, SignerClass, SnapshotMetadata, SnapshotTargetRef,
+    TargetDescriptor, TargetsMetadata, TimestampMetadata, TufRole, TufRootKind, UpdateError,
+    UpdateTrust, airgap_manifest_payload_type, canonical_sha256, sign_dsse_envelope, sign_metadata,
+    verify_airgap_bundle,
 };
 use jiff::Timestamp;
 
@@ -43,7 +46,7 @@ fn s31_offline_tuf_dsse_bundle_verification() -> Result<ScenarioResult, Conforma
     let expires = Timestamp::from_second(1_781_536_000).unwrap_or(now);
 
     let root = build_test_project_root(&release_signer, &rebuilder, expires)?;
-    let trust = UpdateTrust::new(root, now).map_err(|e| map_err("S31-01", e))?;
+    let mut trust = UpdateTrust::new(root, now).map_err(|e| map_err("S31-01", e))?;
 
     let sample_bytes = b"id = \"grdr.essentials\"\nversion = \"1.0.0\"\n".to_vec();
     let sample_sha = canonical_sha256(&sample_bytes);
@@ -61,14 +64,72 @@ fn s31_offline_tuf_dsse_bundle_verification() -> Result<ScenarioResult, Conforma
         halted_releases: Vec::new(),
     };
     let manifest_bytes = serde_json::to_vec(&manifest).map_err(|e| map_err("S31-01", e))?;
-    let dsse_single = sign_dsse_envelope(
-        "application/vnd.grdr.airgap-manifest+json",
-        &manifest_bytes,
+    let payload_type = airgap_manifest_payload_type().map_err(|e| map_err("S31-01", e))?;
+    let targets_meta = sign_metadata(
+        TargetsMetadata {
+            role: TufRole::Targets,
+            version: 1,
+            expires,
+            targets: BTreeMap::from([(
+                "meta/airgap-manifest.json".into(),
+                TargetDescriptor {
+                    role: TufRole::Targets,
+                    pack_kind: PackKind::SchemaPolicy,
+                    signer_class: SignerClass::ProjectContent,
+                    version: "1.0.0".into(),
+                    generation: 1,
+                    sha256: canonical_sha256(&manifest_bytes),
+                    length: u64::try_from(manifest_bytes.len()).unwrap_or(u64::MAX),
+                },
+            )]),
+        },
         &[&release_signer],
     )
     .map_err(|e| map_err("S31-01", e))?;
+    let tgt_raw = serde_json::to_vec(&targets_meta.signed).map_err(|e| map_err("S31-01", e))?;
+    let snap_meta = sign_metadata(
+        SnapshotMetadata {
+            version: 1,
+            expires,
+            meta: BTreeMap::from([(
+                TufRole::Targets,
+                SnapshotTargetRef {
+                    version: 1,
+                    sha256: canonical_sha256(&tgt_raw),
+                    length: u64::try_from(tgt_raw.len()).unwrap_or(u64::MAX),
+                },
+            )]),
+        },
+        &[&release_signer],
+    )
+    .map_err(|e| map_err("S31-01", e))?;
+    let snap_raw = serde_json::to_vec(&snap_meta.signed).map_err(|e| map_err("S31-01", e))?;
+    let ts_meta = sign_metadata(
+        TimestampMetadata {
+            version: 1,
+            expires,
+            snapshot: SnapshotTargetRef {
+                version: 1,
+                sha256: canonical_sha256(&snap_raw),
+                length: u64::try_from(snap_raw.len()).unwrap_or(u64::MAX),
+            },
+        },
+        &[&release_signer],
+    )
+    .map_err(|e| map_err("S31-01", e))?;
+    let chain = AirgapTufChain {
+        timestamp: &ts_meta,
+        snapshot: &snap_meta,
+        targets: &targets_meta,
+        binaries: None,
+        freshness: None,
+    };
+    let mut journal = AirgapStateJournal::default();
+
+    let dsse_single = sign_dsse_envelope(&payload_type, &manifest_bytes, &[&release_signer])
+        .map_err(|e| map_err("S31-01", e))?;
     let dsse = sign_dsse_envelope(
-        "application/vnd.grdr.airgap-manifest+json",
+        &payload_type,
         &manifest_bytes,
         &[&release_signer, &rebuilder],
     )
@@ -82,19 +143,36 @@ fn s31_offline_tuf_dsse_bundle_verification() -> Result<ScenarioResult, Conforma
         operator_id: "airgap-op-1".into(),
         accepted_at: now,
     };
-    if verify_airgap_bundle(&trust, &dsse_single, &artifacts, &accepted_early, &[], now).is_ok() {
+    if verify_airgap_bundle(
+        &mut trust,
+        &chain,
+        &AirgapBundlePayload {
+            envelope: &dsse_single,
+            artifacts: &artifacts,
+        },
+        &accepted_early,
+        &[],
+        &mut journal,
+        now,
+    )
+    .is_ok()
+    {
         return Err(map_err(
             "S31-01",
-            "single-signer DSSE accepted against 2-of-2 content threshold",
+            "single-signer DSSE accepted against 2-of-2 binaries threshold",
         ));
     }
 
     let unaccepted = verify_airgap_bundle(
-        &trust,
-        &dsse,
-        &artifacts,
+        &mut trust,
+        &chain,
+        &AirgapBundlePayload {
+            envelope: &dsse,
+            artifacts: &artifacts,
+        },
         &BundleApprovalState::AwaitingTermsAcceptance,
         &[],
+        &mut journal,
         now,
     );
     if !matches!(unaccepted, Err(UpdateError::TermsNotAccepted)) {
@@ -115,7 +193,18 @@ fn s31_offline_tuf_dsse_bundle_verification() -> Result<ScenarioResult, Conforma
         *b ^= 0xff;
     }
     if !matches!(
-        verify_airgap_bundle(&trust, &dsse, &tampered, &accepted, &[], now),
+        verify_airgap_bundle(
+            &mut trust,
+            &chain,
+            &AirgapBundlePayload {
+                envelope: &dsse,
+                artifacts: &tampered,
+            },
+            &accepted,
+            &[],
+            &mut journal,
+            now,
+        ),
         Err(UpdateError::ArtifactIntegrity { .. })
     ) {
         return Err(map_err(
@@ -130,14 +219,36 @@ fn s31_offline_tuf_dsse_bundle_verification() -> Result<ScenarioResult, Conforma
         reason: "S-31 halt check".into(),
     }];
     if !matches!(
-        verify_airgap_bundle(&trust, &dsse, &artifacts, &accepted, &halt, now),
+        verify_airgap_bundle(
+            &mut trust,
+            &chain,
+            &AirgapBundlePayload {
+                envelope: &dsse,
+                artifacts: &artifacts,
+            },
+            &accepted,
+            &halt,
+            &mut journal,
+            now,
+        ),
         Err(UpdateError::HaltedRelease(_))
     ) {
         return Err(map_err("S31-01", "halted release was not rejected"));
     }
 
-    let ok = verify_airgap_bundle(&trust, &dsse, &artifacts, &accepted, &[], now)
-        .map_err(|e| map_err("S31-01", e))?;
+    let ok = verify_airgap_bundle(
+        &mut trust,
+        &chain,
+        &AirgapBundlePayload {
+            envelope: &dsse,
+            artifacts: &artifacts,
+        },
+        &accepted,
+        &[],
+        &mut journal,
+        now,
+    )
+    .map_err(|e| map_err("S31-01", e))?;
 
     Ok(ScenarioResult {
         id: "S31-01".into(),

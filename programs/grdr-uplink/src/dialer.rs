@@ -1,163 +1,80 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Egress `Dialer` enforcing `network.mode = "isolated"` (`P16`), explicit TLS proxy
-//! chaining (`D-16`), DNS-rebind IP pinning, and 24-hour sticky ladder caching (`D-22`).
+#![deny(clippy::arithmetic_side_effects)]
+
+//! Egress `Dialer` enforcing `network.mode = "isolated"` (`P16`), explicit `http://`/`https://`
+//! proxy chaining (`D-16`), DNS-rebind IP pinning, private RFC 1918 self-hosted server origins,
+//! TLS 1.3 + `X25519MLKEM768` + mTLS + offline CRLs, and 24-hour sticky ladder caching (`D-22`).
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::Client;
-use serde::{Deserialize, Serialize};
+use reqwest::header::{ACCEPT_ENCODING, HeaderMap, HeaderValue};
 
 use crate::allowlist::{
-    AllowEntry, PrivateAddressPolicy, ValidatedProxyHost, is_disallowed_private_or_link_local,
-    parse_https_target, parse_proxy_host,
+    AllowEntry, PrivateAddressPolicy, ValidatedProxyHost, parse_https_target, parse_proxy_host,
+    validate_private_server_origin,
 };
-use crate::error::{OfflineReason, UplinkError, UplinkHealthCondition};
-use crate::tls_pin::{TlsPinPolicy, apply_tls_pins_to_builder, same_host};
+use crate::dialer_ladder::{insert_ladder_probe, push_channel_for_rung};
+use crate::dialer_policy::{
+    apply_proxy_auth, enforce_host_allowed, ensure_proxy_credential_compatible,
+    resolve_active_proxy, validate_candidate_ips,
+};
+use crate::error::{UplinkError, UplinkHealthCondition};
+use crate::tls_pin::{
+    ClientIdentity, TlsPinPolicy, TlsTransportOptions, TlsVersionPolicy,
+    apply_tls_options_to_builder, same_host,
+};
+use crate::zstd_codec::{RequestCompression, decode_http_response_body, maybe_encode_request_body};
 
-/// Default sticky cache window for egress ladder probing (24 hours).
-pub const DEFAULT_LADDER_TTL_MS: u64 = 86_400_000;
+pub use crate::dialer_ladder::{
+    DEFAULT_LADDER_TTL_MS, DialPurpose, DialTarget, LadderCacheEntry, NetworkCondition,
+    NetworkFingerprint, NetworkMode, PinVerification, ResolvedProxyEndpoint, TransportRung,
+    ValidatedDialPlan,
+};
+pub use crate::proxy_resolver::{
+    ProxyAuthHeader, ProxyCredentialKind, ProxyResolver, ProxyScheme, ProxySelection,
+    ResolvedProxy, SystemProxyResolver,
+};
+
 const HTTP_CLIENT_CONNECT_TIMEOUT_MS: u64 = 10_000;
 const HTTP_CLIENT_REQUEST_TIMEOUT_MS: u64 = 65_000;
-
-/// Egress operating mode for `grdr-uplink`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NetworkMode {
-    /// Standard fleet mode enforcing strict private/SSRF destination blocks.
-    Standard,
-    /// Strict isolated mode (`P16` / `network.mode = "isolated"`): drops all default origins.
-    Isolated { allow_list: Vec<AllowEntry> },
-}
-
-/// Purpose for an outbound dial request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DialPurpose {
-    FleetControl,
-    FleetPush,
-    ArtifactDownload,
-    ThreatFeed,
-    Lookup,
-    DirectorySync,
-}
-
-/// Proxy credential availability for non-interactive system daemons.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProxyCredentialKind {
-    None,
-    ProtectedMachine,
-    UserInteractive,
-}
-
-/// Configured proxy selection strategy (`D-16`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProxySelection {
-    Direct,
-    Explicit {
-        host: String,
-        port: u16,
-        #[serde(default)]
-        resolved_ips: Vec<IpAddr>,
-        credential: ProxyCredentialKind,
-    },
-    Pac {
-        pac_url: String,
-        credential: ProxyCredentialKind,
-    },
-    System {
-        credential: ProxyCredentialKind,
-    },
-}
-
-/// Transport fallback ladder rung ordered from cleanest to most restricted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TransportRung {
-    Http3Direct = 0,
-    Http2Direct = 1,
-    Http11Tls = 2,
-    ExplicitProxyHttp11 = 3,
-    DegradedBlocked = 4,
-}
-
-/// Pinning validation posture observed on the active network segment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PinVerification {
-    SpkiPinVerified,
-    SystemRootFallback,
-}
-
-/// Middlebox or TLS inspection classification observed along a path.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NetworkCondition {
-    Normal,
-    TlsInspected { issuer: String },
-    MtlsRequired,
-    RestrictiveFirewall,
-}
-
-/// Network fingerprint key (gateway MAC hash + DNS suffix) for 24h ladder caching.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct NetworkFingerprint {
-    pub gateway_mac_hash: String,
-    pub dns_suffix: String,
-}
-
-/// Sticky cached ladder state for one network fingerprint.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LadderCacheEntry {
-    pub rung: TransportRung,
-    pub condition: NetworkCondition,
-    pub pin: PinVerification,
-    pub kex: String,
-    pub push_channel: String,
-    pub expires_at_mono_ms: u64,
-}
-
-/// Target metadata supplied at dial/resolve time.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DialTarget {
-    pub uri: String,
-    pub purpose: DialPurpose,
-    pub resolved_ips: Vec<IpAddr>,
-}
-
-/// Authorized dial plan pinning resolved target and proxy IPs for `reqwest::Client::builder().resolve(...)`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ValidatedDialPlan {
-    pub host: String,
-    pub port: u16,
-    pub selected_ip: IpAddr,
-    pub selected_proxy_ip: Option<IpAddr>,
-    pub proxy: ProxySelection,
-    pub rung: TransportRung,
-    pub health: UplinkHealthCondition,
-}
+const DEFAULT_MAX_ZSTD_RESPONSE_BYTES: usize = 1_048_576;
 
 /// Enforces `Dialer` allow-list, isolated mode, proxy policy, TLS/SPKI pinning, and sticky ladder state.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Dialer {
     network_mode: NetworkMode,
     proxy: ProxySelection,
     private_policy: PrivateAddressPolicy,
+    allowed_private_server_origins: Vec<AllowEntry>,
     tls_pins: TlsPinPolicy,
+    tls_options: TlsTransportOptions,
+    proxy_resolver: Option<Arc<dyn ProxyResolver>>,
+    request_compression: RequestCompression,
     ladder_ttl_ms: u64,
     ladder_cache: BTreeMap<NetworkFingerprint, LadderCacheEntry>,
 }
 
-impl NetworkFingerprint {
-    /// Canonical stable lookup key without leaking raw local network names.
-    #[must_use]
-    pub fn key(&self) -> String {
-        format!("{}:{}", self.gateway_mac_hash, self.dns_suffix)
+impl std::fmt::Debug for Dialer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Dialer")
+            .field("network_mode", &self.network_mode)
+            .field("proxy", &self.proxy)
+            .field("private_policy", &self.private_policy)
+            .field(
+                "allowed_private_server_origins",
+                &self.allowed_private_server_origins.len(),
+            )
+            .field("tls_pins", &self.tls_pins)
+            .field("tls_options", &self.tls_options)
+            .field("has_proxy_resolver", &self.proxy_resolver.is_some())
+            .field("request_compression", &self.request_compression)
+            .finish()
     }
 }
 
@@ -169,7 +86,11 @@ impl Dialer {
             network_mode,
             proxy,
             private_policy: PrivateAddressPolicy::BlockPrivateAndLinkLocal,
+            allowed_private_server_origins: Vec::new(),
             tls_pins: TlsPinPolicy::default(),
+            tls_options: TlsTransportOptions::default(),
+            proxy_resolver: None,
+            request_compression: RequestCompression::Disabled,
             ladder_ttl_ms: DEFAULT_LADDER_TTL_MS,
             ladder_cache: BTreeMap::new(),
         }
@@ -180,6 +101,78 @@ impl Dialer {
     pub fn with_tls_pins(mut self, tls_pins: TlsPinPolicy) -> Self {
         self.tls_pins = tls_pins;
         self
+    }
+
+    /// Configure full TLS 1.3 transport options (version floor, offline CRLs, mTLS identity, FIPS).
+    #[must_use]
+    pub fn with_tls_options(mut self, options: TlsTransportOptions) -> Self {
+        self.tls_options = options;
+        self
+    }
+
+    /// Set the TLS protocol floor (`Tls13Only` default or `AllowTls12FallbackWhenUnpinned`).
+    #[must_use]
+    pub fn with_tls_version_policy(mut self, version_policy: TlsVersionPolicy) -> Self {
+        self.tls_options.version_policy = version_policy;
+        self
+    }
+
+    /// Attach offline DER or PEM CRLs checked locally during certificate verification.
+    #[must_use]
+    pub fn with_offline_crls(mut self, crls_der: Vec<Vec<u8>>) -> Self {
+        self.tls_options.offline_crls_der = crls_der;
+        self
+    }
+
+    /// Attach an optional client mTLS identity for outbound fleet connections.
+    #[must_use]
+    pub fn with_client_identity(mut self, identity: ClientIdentity) -> Self {
+        self.tls_options.client_identity = Some(identity);
+        self
+    }
+
+    /// Permit explicitly configured RFC 1918 self-hosted server origins in `NetworkMode::Standard`
+    /// while continuing to block loopback, link-local, metadata, and unlisted private ranges.
+    pub fn with_allowed_private_server_origins(
+        mut self,
+        origins: Vec<AllowEntry>,
+    ) -> Result<Self, UplinkError> {
+        for entry in &origins {
+            validate_private_server_origin(entry)?;
+        }
+        self.allowed_private_server_origins = origins;
+        Ok(self)
+    }
+
+    /// Attach an explicit [`ProxyResolver`] port overriding OS proxy discovery.
+    #[must_use]
+    pub fn with_proxy_resolver(mut self, resolver: Arc<dyn ProxyResolver>) -> Self {
+        self.proxy_resolver = Some(resolver);
+        self
+    }
+
+    /// Configure outbound `Content-Encoding: zstd` body compression mode.
+    #[must_use]
+    pub fn with_request_compression(mut self, compression: RequestCompression) -> Self {
+        self.request_compression = compression;
+        self
+    }
+
+    /// Encode an HTTP request body according to this dialer's compression configuration.
+    pub fn prepare_request_body(
+        &self,
+        raw: Vec<u8>,
+    ) -> Result<(Option<&'static str>, Vec<u8>), UplinkError> {
+        maybe_encode_request_body(self.request_compression, raw)
+    }
+
+    /// Decode an HTTP response body (including `Content-Encoding: zstd`) under frame limits.
+    pub fn decode_response_body(
+        &self,
+        content_encoding: Option<&str>,
+        body: &[u8],
+    ) -> Result<Vec<u8>, UplinkError> {
+        decode_http_response_body(content_encoding, body, DEFAULT_MAX_ZSTD_RESPONSE_BYTES)
     }
 
     /// Test-only override allowing local loopback relay harnesses.
@@ -207,37 +200,15 @@ impl Dialer {
         kex: impl Into<String>,
         now_mono_ms: u64,
     ) -> UplinkHealthCondition {
-        let expires_at_mono_ms = now_mono_ms.saturating_add(self.ladder_ttl_ms);
-        let push_channel = match rung {
-            TransportRung::Http3Direct | TransportRung::Http2Direct => "subscribe",
-            TransportRung::Http11Tls | TransportRung::ExplicitProxyHttp11 => "long_poll",
-            TransportRung::DegradedBlocked => "none",
-        }
-        .to_string();
-
-        let degraded = rung > TransportRung::Http2Direct
-            || matches!(condition, NetworkCondition::TlsInspected { .. })
-            || matches!(pin, PinVerification::SystemRootFallback);
-
-        self.ladder_cache.insert(
-            fingerprint,
-            LadderCacheEntry {
-                rung,
-                condition,
-                pin,
-                kex: kex.into(),
-                push_channel,
-                expires_at_mono_ms,
-            },
-        );
-
-        if rung == TransportRung::DegradedBlocked {
-            UplinkHealthCondition::UplinkOffline(OfflineReason::TlsHandshakeFailed)
-        } else if degraded {
-            UplinkHealthCondition::UplinkDowngraded
-        } else {
-            UplinkHealthCondition::Healthy
-        }
+        let entry = LadderCacheEntry {
+            rung,
+            condition,
+            pin,
+            kex: kex.into(),
+            push_channel: push_channel_for_rung(rung),
+            expires_at_mono_ms: now_mono_ms.saturating_add(self.ladder_ttl_ms),
+        };
+        insert_ladder_probe(&mut self.ladder_cache, fingerprint, entry)
     }
 
     /// Look up cached sticky ladder state if it has not expired.
@@ -259,15 +230,27 @@ impl Dialer {
         fingerprint: Option<&NetworkFingerprint>,
         now_mono_ms: u64,
     ) -> Result<ValidatedDialPlan, UplinkError> {
-        self.ensure_proxy_credential_compatible()?;
+        ensure_proxy_credential_compatible(&self.proxy)?;
         let parsed = parse_https_target(&target.uri)?;
-        let selected_proxy_ip = self.validate_proxy_policy()?;
+        let active_proxy = resolve_active_proxy(
+            &self.network_mode,
+            &self.proxy,
+            self.private_policy,
+            &self.allowed_private_server_origins,
+            self.proxy_resolver.as_deref(),
+            &target.uri,
+        )?;
+        let selected_proxy_ip = active_proxy.as_ref().map(|p| p.ip);
 
-        self.enforce_host_allowed(
+        enforce_host_allowed(
+            &self.network_mode,
             &parsed.host,
             "target destination not in isolated allow_list",
         )?;
-        let selected_ip = self.validate_candidate_ips(
+        let selected_ip = validate_candidate_ips(
+            &self.network_mode,
+            self.private_policy,
+            &self.allowed_private_server_origins,
             "egress target",
             &parsed.host,
             parsed.host_ip,
@@ -275,10 +258,12 @@ impl Dialer {
         )?;
 
         let cached = fingerprint.and_then(|fp| self.cached_ladder(fp, now_mono_ms));
-        let rung = match (cached, &self.proxy) {
-            (Some(entry), _) => entry.rung,
-            (None, ProxySelection::Explicit { .. }) => TransportRung::ExplicitProxyHttp11,
-            (None, _) => TransportRung::Http2Direct,
+        let rung = match (cached, &self.proxy, selected_proxy_ip) {
+            (Some(entry), _, _) => entry.rung,
+            (None, ProxySelection::Explicit { .. }, _) | (None, _, Some(_)) => {
+                TransportRung::ExplicitProxyHttp11
+            }
+            (None, _, None) => TransportRung::Http2Direct,
         };
 
         let health = if cached.is_some_and(|e| {
@@ -299,12 +284,13 @@ impl Dialer {
             proxy: self.proxy.clone(),
             rung,
             health,
+            resolved_proxy: active_proxy,
         })
     }
 
     /// Check destination host against `NetworkMode::Isolated` BEFORE any DNS query (P16).
     pub fn check_host_allowed(&self, host: &str, reason: &str) -> Result<(), UplinkError> {
-        self.enforce_host_allowed(host, reason)
+        enforce_host_allowed(&self.network_mode, host, reason)
     }
 
     /// Build an HTTPS `reqwest::Client` pinning resolved target and proxy IPs cleanly.
@@ -312,12 +298,36 @@ impl Dialer {
         &self,
         plan: Option<&ValidatedDialPlan>,
     ) -> Result<Client, UplinkError> {
-        self.ensure_proxy_credential_compatible()?;
-        let explicit_proxy = self.canonical_explicit_proxy()?;
-        self.check_pins_cover_target(plan, explicit_proxy.as_ref())?;
-        let verified_proxy_ip = self.validate_proxy_policy()?;
+        ensure_proxy_credential_compatible(&self.proxy)?;
+        let explicit_tls_proxy = self.canonical_explicit_tls_proxy()?;
+        self.check_pins_cover_target(plan, explicit_tls_proxy.as_ref())?;
+        let active_proxy = match plan {
+            Some(p) => p.resolved_proxy.clone(),
+            None => match &self.proxy {
+                ProxySelection::Direct => None,
+                ProxySelection::Explicit { .. } => resolve_active_proxy(
+                    &self.network_mode,
+                    &self.proxy,
+                    self.private_policy,
+                    &self.allowed_private_server_origins,
+                    self.proxy_resolver.as_deref(),
+                    "https://self-test.invalid:443/",
+                )?,
+                ProxySelection::Pac { .. } | ProxySelection::System { .. } => {
+                    return Err(UplinkError::InvalidEndpoint {
+                        detail: "PAC and System proxy modes require an authorized DialTarget plan"
+                            .to_string(),
+                    });
+                }
+            },
+        };
+
+        let mut default_headers = HeaderMap::new();
+        let _ = default_headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("zstd, identity"));
+
         let mut builder = Client::builder()
             .https_only(true)
+            .default_headers(default_headers)
             .connect_timeout(Duration::from_millis(HTTP_CLIENT_CONNECT_TIMEOUT_MS))
             .timeout(Duration::from_millis(HTTP_CLIENT_REQUEST_TIMEOUT_MS))
             .redirect(reqwest::redirect::Policy::none());
@@ -328,79 +338,83 @@ impl Dialer {
                     detail: "dial plan requires non-empty host and non-zero port".to_string(),
                 });
             }
-            let _ = self.validate_candidate_ips("target", &p.host, Some(p.selected_ip), &[])?;
+            let _ = validate_candidate_ips(
+                &self.network_mode,
+                self.private_policy,
+                &self.allowed_private_server_origins,
+                "target",
+                &p.host,
+                Some(p.selected_ip),
+                &[],
+            )?;
             builder = builder.resolve(&p.host, SocketAddr::new(p.selected_ip, p.port));
         }
 
-        let mut proxy_host: Option<String> = None;
-        builder = match (&self.network_mode, &self.proxy) {
-            (NetworkMode::Isolated { .. }, ProxySelection::System { .. }) => {
-                return Err(err_unlisted(
-                    "system-proxy",
-                    "ambient system proxy disallowed in isolated mode",
-                ));
+        let mut proxy_tls_bypass_host: Option<String> = None;
+        if let Some(proxy_ep) = active_proxy {
+            let proxy_ip = plan
+                .and_then(|p| p.selected_proxy_ip)
+                .unwrap_or(proxy_ep.ip);
+            if proxy_ep.host.host_ip.is_none() {
+                builder = builder.resolve(
+                    &proxy_ep.host.host,
+                    SocketAddr::new(proxy_ip, proxy_ep.port),
+                );
             }
-            (NetworkMode::Isolated { .. }, ProxySelection::Pac { .. }) => {
-                return Err(err_unlisted(
-                    "pac-proxy",
-                    "PAC proxy disallowed in isolated mode",
-                ));
+            if proxy_ep.scheme == ProxyScheme::Https {
+                self.check_pins_cover_target(plan, Some(&proxy_ep.host))?;
+                proxy_tls_bypass_host = Some(proxy_ep.host.host.clone());
             }
-            (_, ProxySelection::Direct) => builder.no_proxy(),
-            (_, ProxySelection::Explicit { port, .. }) => {
-                let parsed_proxy = explicit_proxy.ok_or_else(|| {
-                    err_unlisted(
-                        "explicit-proxy",
-                        "explicit proxy host was not canonicalised",
-                    )
+            let formatted_host = if proxy_ep.host.host.contains(':') {
+                format!("[{}]", proxy_ep.host.host)
+            } else {
+                proxy_ep.host.host.clone()
+            };
+            let proxy_url = format!(
+                "{}://{formatted_host}:{}",
+                proxy_ep.scheme.as_str(),
+                proxy_ep.port
+            );
+            let mut reqwest_proxy =
+                reqwest::Proxy::all(proxy_url).map_err(|e| UplinkError::Transport {
+                    detail: format!("invalid proxy configuration: {e}"),
                 })?;
-                let proxy_ip = plan
-                    .and_then(|p| p.selected_proxy_ip)
-                    .or(verified_proxy_ip)
-                    .ok_or_else(|| {
-                        err_unlisted(
-                            &parsed_proxy.host,
-                            "explicit proxy lacks validated IP address",
-                        )
-                    })?;
-                if parsed_proxy.host_ip.is_none() {
-                    builder = builder.resolve(&parsed_proxy.host, SocketAddr::new(proxy_ip, *port));
-                }
-                proxy_host = Some(parsed_proxy.host.clone());
-                let formatted_host = if parsed_proxy.host.contains(':') {
-                    format!("[{}]", parsed_proxy.host)
-                } else {
-                    parsed_proxy.host
-                };
-                let proxy = reqwest::Proxy::all(format!("https://{formatted_host}:{port}"))
-                    .map_err(|e| UplinkError::Transport {
-                        detail: format!("invalid HTTPS proxy configuration: {e}"),
-                    })?;
-                builder.proxy(proxy)
-            }
-            (NetworkMode::Standard, ProxySelection::System { .. } | ProxySelection::Pac { .. }) => {
-                builder
-            }
-        };
+            reqwest_proxy = apply_proxy_auth(reqwest_proxy, proxy_ep.scheme, &proxy_ep.auth)?;
+            builder = builder.proxy(reqwest_proxy);
+        } else {
+            builder = builder.no_proxy();
+        }
 
-        let builder = apply_tls_pins_to_builder(builder, &self.tls_pins, proxy_host.as_deref())?;
+        let builder = apply_tls_options_to_builder(
+            builder,
+            &self.tls_pins,
+            &self.tls_options,
+            proxy_tls_bypass_host.as_deref(),
+        )?;
         builder.build().map_err(|e| UplinkError::Transport {
             detail: format!("failed to build HTTPS client: {e}"),
         })
     }
 
-    /// The configured explicit proxy host, trimmed and bracket-stripped once. The pin guard and the
-    /// TLS verifier both use this value, never the raw configured string.
-    fn canonical_explicit_proxy(&self) -> Result<Option<ValidatedProxyHost>, UplinkError> {
+    fn canonical_explicit_tls_proxy(&self) -> Result<Option<ValidatedProxyHost>, UplinkError> {
         match &self.proxy {
-            ProxySelection::Explicit { host, .. } => parse_proxy_host(host).map(Some),
+            ProxySelection::Explicit {
+                scheme: ProxyScheme::Https,
+                host,
+                ..
+            } => parse_proxy_host(host).map(Some),
+            ProxySelection::Explicit {
+                scheme: ProxyScheme::Http,
+                host,
+                ..
+            } => {
+                let _ = parse_proxy_host(host)?;
+                Ok(None)
+            }
             _ => Ok(None),
         }
     }
 
-    /// reqwest shares one TLS configuration between an explicit HTTPS proxy and its target, and the
-    /// pin skips the proxy name. With pins configured, that is only safe when the target is a
-    /// different host than the proxy; otherwise the target would be skipped too.
     fn check_pins_cover_target(
         &self,
         plan: Option<&ValidatedDialPlan>,
@@ -418,170 +432,5 @@ impl Dialer {
                 detail: "SPKI pins with an explicit proxy need a dial target that is a different host than the proxy".to_string(),
             }),
         }
-    }
-
-    fn ensure_proxy_credential_compatible(&self) -> Result<(), UplinkError> {
-        let cred = match &self.proxy {
-            ProxySelection::Direct => ProxyCredentialKind::None,
-            ProxySelection::Explicit { credential, .. }
-            | ProxySelection::Pac { credential, .. }
-            | ProxySelection::System { credential } => *credential,
-        };
-        if cred == ProxyCredentialKind::UserInteractive {
-            return Err(UplinkError::ProxyAuthUserOnly {
-                detail: "proxy authentication requires interactive user credentials unavailable to system uplink".to_string(),
-            });
-        }
-        Ok(())
-    }
-
-    fn validate_proxy_policy(&self) -> Result<Option<IpAddr>, UplinkError> {
-        if matches!(self.network_mode, NetworkMode::Isolated { .. }) {
-            match &self.proxy {
-                ProxySelection::Pac { .. } => {
-                    return Err(err_unlisted(
-                        "pac-proxy",
-                        "PAC proxy discovery is disallowed in isolated mode",
-                    ));
-                }
-                ProxySelection::System { .. } => {
-                    return Err(err_unlisted(
-                        "system-proxy",
-                        "ambient system proxy is disallowed in isolated mode",
-                    ));
-                }
-                ProxySelection::Direct | ProxySelection::Explicit { .. } => {}
-            }
-        }
-        if let ProxySelection::Pac { pac_url, .. } = &self.proxy {
-            let parsed_pac = parse_https_target(pac_url)?;
-            if parsed_pac
-                .host_ip
-                .is_some_and(is_disallowed_private_or_link_local)
-                && matches!(
-                    self.private_policy,
-                    PrivateAddressPolicy::BlockPrivateAndLinkLocal
-                )
-            {
-                return Err(err_unlisted(
-                    &parsed_pac.host,
-                    "private or special-use PAC endpoint blocked by SSRF guard",
-                ));
-            }
-        }
-        if let ProxySelection::Explicit {
-            host,
-            port,
-            resolved_ips,
-            ..
-        } = &self.proxy
-        {
-            if *port == 0 {
-                return Err(UplinkError::InvalidEndpoint {
-                    detail: "explicit proxy port must be non-zero".to_string(),
-                });
-            }
-            let ValidatedProxyHost {
-                host: canonical_host,
-                host_ip,
-            } = parse_proxy_host(host)?;
-            self.enforce_host_allowed(
-                &canonical_host,
-                "explicit proxy host not in isolated allow_list",
-            )?;
-            return Ok(Some(self.validate_candidate_ips(
-                "explicit proxy",
-                &canonical_host,
-                host_ip,
-                resolved_ips,
-            )?));
-        }
-        Ok(None)
-    }
-
-    fn enforce_host_allowed(&self, host: &str, reason: &str) -> Result<(), UplinkError> {
-        match &self.network_mode {
-            NetworkMode::Standard => Ok(()),
-            NetworkMode::Isolated { allow_list } => {
-                if allow_list.iter().any(|rule| rule.matches_host(host)) {
-                    Ok(())
-                } else {
-                    Err(err_unlisted(host, reason))
-                }
-            }
-        }
-    }
-
-    fn validate_candidate_ips(
-        &self,
-        label: &str,
-        host: &str,
-        host_ip: Option<IpAddr>,
-        resolved_ips: &[IpAddr],
-    ) -> Result<IpAddr, UplinkError> {
-        let mut candidates = Vec::new();
-        if let Some(ip) = host_ip {
-            candidates.push(ip);
-        }
-        candidates.extend_from_slice(resolved_ips);
-        if candidates.is_empty() {
-            return Err(err_unlisted(
-                host,
-                &format!("{label} DNS hostname requires resolved IPs prior to dial"),
-            ));
-        }
-
-        for ip in &candidates {
-            match &self.network_mode {
-                NetworkMode::Isolated { allow_list } => {
-                    let ip_ok = allow_list.iter().any(|rule| rule.matches_ip(*ip));
-                    let host_ok = allow_list.iter().any(|rule| rule.matches_host(host));
-                    if !ip_ok && is_disallowed_private_or_link_local(*ip) {
-                        return Err(err_unlisted(
-                            host,
-                            &format!("resolved address {ip} for {label} is private/link-local"),
-                        ));
-                    }
-                    if !ip_ok && !host_ok {
-                        return Err(err_unlisted(
-                            &ip.to_string(),
-                            &format!("resolved IP for {label} not permitted in isolated mode"),
-                        ));
-                    }
-                }
-                NetworkMode::Standard => match self.private_policy {
-                    PrivateAddressPolicy::BlockPrivateAndLinkLocal
-                        if is_disallowed_private_or_link_local(*ip) =>
-                    {
-                        return Err(err_unlisted(
-                            &ip.to_string(),
-                            &format!("private or special-use {label} blocked by SSRF guard"),
-                        ));
-                    }
-                    #[cfg(test)]
-                    PrivateAddressPolicy::AllowLoopbackForLocalRelay
-                        if is_disallowed_private_or_link_local(*ip) && !ip.is_loopback() =>
-                    {
-                        return Err(err_unlisted(
-                            &ip.to_string(),
-                            &format!("non-loopback {label} egress blocked"),
-                        ));
-                    }
-                    _ => {}
-                },
-            }
-        }
-
-        candidates
-            .first()
-            .copied()
-            .ok_or_else(|| err_unlisted(host, &format!("{label} lacks validated IP")))
-    }
-}
-
-fn err_unlisted(host: &str, reason: &str) -> UplinkError {
-    UplinkError::EgressUnlisted {
-        host: host.to_string(),
-        reason: reason.to_string(),
     }
 }

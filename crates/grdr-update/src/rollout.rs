@@ -17,7 +17,9 @@ use crate::rollout_sketch::{
     CohortGateVerdict, CohortTelemetrySnapshot, HaltReason, RollbackDirective, RollbackTargetKind,
     RolloutGatePolicy, detect_gate_breach,
 };
-use crate::tuf_types::{RootMetadata, YankReason, YankRecord, canonical_sha256};
+use crate::tuf_types::{
+    RootMetadata, YankReason, YankRecord, canonical_sha256, validate_deployment_id,
+};
 use crate::updater_limits::updater_limits;
 
 const SECONDS_PER_HOUR: i64 = 3_600;
@@ -111,15 +113,8 @@ impl RolloutCoordinator {
         let scope = match scope {
             RolloutScope::Project => RolloutScope::Project,
             RolloutScope::Deployment { deployment_id } => {
-                let trimmed = deployment_id.trim();
-                if trimmed.is_empty() {
-                    return Err(UpdateError::MalformedMetadata(
-                        "deployment rollout scope requires a non-empty deployment_id".into(),
-                    ));
-                }
-                RolloutScope::Deployment {
-                    deployment_id: trimmed.to_owned(),
-                }
+                validate_deployment_id(&deployment_id)?;
+                RolloutScope::Deployment { deployment_id }
             }
         };
         Ok(Self {

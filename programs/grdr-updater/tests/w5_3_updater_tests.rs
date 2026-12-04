@@ -320,6 +320,7 @@ fn run_fips_pq_handshake_test() -> Result<(), Box<dyn Error>> {
             authority: UpdateAuthority::SelfManaged,
             project_root: None,
             deployment_root: None,
+            deployment_id: None,
         },
         &clock,
     )?;
@@ -474,6 +475,7 @@ fn run_fips_pq_handshake_test() -> Result<(), Box<dyn Error>> {
             authority: UpdateAuthority::SelfManaged,
             project_root: Some(signed_worker_root.clone()),
             deployment_root: None,
+            deployment_id: None,
         },
         &clock,
     )?;
@@ -610,6 +612,7 @@ fn run_fips_pq_handshake_test() -> Result<(), Box<dyn Error>> {
             authority: UpdateAuthority::SelfManaged,
             project_root: Some(signed_worker_root.clone()),
             deployment_root: None,
+            deployment_id: None,
         },
         &clock,
     )?;
@@ -993,10 +996,38 @@ fn dual_root_verifier_rotate_root_resets_persisted_journal_versions() {
     )
     .unwrap();
 
-    assert!(
-        DualRootVerifier::open_or_init(&base, &journal_signer, root_v1, None, &clock).is_err(),
-        "reopening with pre-rotation root v1 must refuse root version downgrade"
+    // Restarting with the original v1 bootstrap seed after v1 -> v2 succeeds and keeps v2.
+    let reloaded =
+        DualRootVerifier::open_or_init(&base, &journal_signer, root_v1.clone(), None, &clock)
+            .expect("restart with original v1 bootstrap seed must succeed after v1 -> v2 rotation");
+    assert_eq!(
+        reloaded
+            .project_root_signed()
+            .expect("persisted root")
+            .signed
+            .version,
+        2
     );
+    // Restarting with an expired v1 bootstrap seed must still succeed using persisted valid v2.
+    let expired_v1 = sign_metadata(
+        RootMetadata {
+            expires: Timestamp::from_second(now.as_second().saturating_sub(60)).unwrap(),
+            ..root_v1.signed.clone()
+        },
+        &[&root_k],
+    )
+    .unwrap();
+    let reloaded = DualRootVerifier::open_or_init(&base, &journal_signer, expired_v1, None, &clock)
+        .expect("expired v1 seed must be ignored once v2 is persisted");
+    assert_eq!(
+        reloaded
+            .project_root_signed()
+            .expect("persisted root")
+            .signed
+            .version,
+        2
+    );
+    drop(reloaded);
     let mut reloaded =
         DualRootVerifier::open_or_init(&base, &journal_signer, root_v2.clone(), None, &clock)
             .unwrap();
@@ -1025,8 +1056,71 @@ fn dual_root_verifier_rotate_root_resets_persisted_journal_versions() {
             "TUF 5.3.11 recovery bundle at version 1 must succeed after persisted root rotation",
         );
 
+    let expired_exp = Timestamp::from_second(now.as_second().saturating_sub(60)).unwrap();
+    let mut expired_v3_meta = mk_root(3, &online_v2);
+    expired_v3_meta.expires = expired_exp;
+    let expired_v3 = sign_metadata(expired_v3_meta, &[&root_k]).unwrap();
+    let mut compat_reloaded =
+        DualRootVerifier::open_or_init(&base, &journal_signer, root_v1.clone(), None, &clock)
+            .unwrap();
+    assert!(
+        compat_reloaded
+            .rotate_root(TufRootKind::Project, expired_v3.clone(), now)
+            .is_err(),
+        "single-step rotate_root must refuse expired final root before mutating journal"
+    );
+    assert_eq!(
+        compat_reloaded
+            .project_root_signed()
+            .expect("persisted root")
+            .signed
+            .version,
+        2
+    );
+    assert!(base.join("compat-matrix.dsse.json").exists());
+
+    // Multi-hop rotate_root_chain steps through expired v3 to valid v4 with Targets reset.
+    let mut valid_v4_meta = mk_root(4, &online_v2);
+    valid_v4_meta.expires = exp;
+    let valid_v4 = sign_metadata(valid_v4_meta, &[&root_k]).unwrap();
+    compat_reloaded
+        .rotate_root_chain(TufRootKind::Project, &[expired_v3, valid_v4], now)
+        .expect("multi-hop rotate_root_chain across expired intermediate must succeed");
+    assert_eq!(
+        compat_reloaded
+            .project_root_signed()
+            .expect("persisted root")
+            .signed
+            .version,
+        4
+    );
+
+    // Raise persisted project::targets watermark to version 4 (>= 2) before v5 -> v6 -> v7 revert.
+    let (ts4, snap4, tgt4, dsse4) = mk_chain(4, &online_v2);
+    compat_reloaded
+        .verify_bundle(
+            &StagedUpdateBundle {
+                root_kind: TufRootKind::Project,
+                pack_kind: PackKind::SchemaPolicy,
+                channel: "schema-policy",
+                target_path,
+                component_name: "grdr-daemon",
+                snapshot_published_unix_s: now.as_second(),
+                artifact_bytes: payload,
+                timestamp: &ts4,
+                snapshot: &snap4,
+                targets: &tgt4,
+                binaries_targets: None,
+                freshness: None,
+                dsse_envelope: &dsse4,
+                compat_matrix: &matrix,
+            },
+            now,
+        )
+        .expect("v4 bundle at targets watermark 4 must verify before v5->v6->v7 revert");
+
     // Timestamp-only rotation retains compat-matrix.dsse.json on disk.
-    let mut ts_only_meta = mk_root(3, &online_v2);
+    let mut ts_only_meta = mk_root(5, &online_v2);
     ts_only_meta.keys.insert(
         online_v1.key_id().to_owned(),
         TrustedKeyInfo {
@@ -1042,11 +1136,205 @@ fn dual_root_verifier_rotate_root_resets_persisted_journal_versions() {
             threshold: 1,
         },
     );
-    let root_v3 = sign_metadata(ts_only_meta, &[&root_k]).unwrap();
-    reloaded
-        .rotate_root(TufRootKind::Project, root_v3, now)
+    let root_v5 = sign_metadata(ts_only_meta, &[&root_k]).unwrap();
+    compat_reloaded
+        .rotate_root(TufRootKind::Project, root_v5, now)
         .unwrap();
     assert!(base.join("compat-matrix.dsse.json").exists());
+
+    // Multi-hop reset-and-revert: v5 (online_v2 Targets) -> v6 (online_v1 Targets) -> v7 (online_v2 Targets).
+    // Even though start and end roots have identical Targets keys, intermediate hop rotation must reset watermarks and clear compat-matrix.
+    let root_v6 = sign_metadata(mk_root(6, &online_v1), &[&root_k]).unwrap();
+    let root_v7 = sign_metadata(mk_root(7, &online_v2), &[&root_k]).unwrap();
+    compat_reloaded
+        .rotate_root_chain(TufRootKind::Project, &[root_v6, root_v7], now)
+        .expect("multi-hop reset-and-revert chain must succeed");
+    assert!(
+        !base.join("compat-matrix.dsse.json").exists(),
+        "intermediate Targets rotation in multi-hop chain must clear compat-matrix.dsse.json"
+    );
+    let _ = grdr_updater::compat_config::resolve_worker_compat_matrix(
+        Some(&base),
+        Some(&root_v2),
+        Some(&compat_dsse_v1_k2),
+        now,
+    )
+    .unwrap();
+    let (ts1_post_revert, snap1_post_revert, tgt1_post_revert, dsse1_post_revert) =
+        mk_chain(1, &online_v2);
+    compat_reloaded
+        .verify_bundle(
+            &StagedUpdateBundle {
+                root_kind: TufRootKind::Project,
+                pack_kind: PackKind::SchemaPolicy,
+                channel: "schema-policy",
+                target_path,
+                component_name: "grdr-daemon",
+                snapshot_published_unix_s: now.as_second(),
+                artifact_bytes: payload,
+                timestamp: &ts1_post_revert,
+                snapshot: &snap1_post_revert,
+                targets: &tgt1_post_revert,
+                binaries_targets: None,
+                freshness: None,
+                dsse_envelope: &dsse1_post_revert,
+                compat_matrix: &matrix,
+            },
+            now,
+        )
+        .expect("post-rotation version 1 must succeed when intermediate hop rotated and reverted Targets key");
+
+    // Offline expiry recovery: expired persisted project root fails open_or_init and recovers only via signed chain.
+    let exp_dir = std::env::temp_dir().join(format!(
+        "grdr-updater-exp-rec-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&exp_dir);
+    std::fs::create_dir_all(&exp_dir).unwrap();
+    let short_exp = Timestamp::from_second(now.as_second().saturating_add(60)).unwrap();
+    let mut short_v1_meta = mk_root(1, &online_v1);
+    short_v1_meta.expires = short_exp;
+    let short_v1 = sign_metadata(short_v1_meta, &[&root_k]).unwrap();
+    let _ =
+        DualRootVerifier::open_or_init(&exp_dir, &journal_signer, short_v1.clone(), None, &clock)
+            .unwrap();
+    let later = Timestamp::from_second(now.as_second().saturating_add(120)).unwrap();
+    let later_clock = ManualClock::new(later, std::time::Duration::from_secs(1));
+    assert!(
+        DualRootVerifier::open_or_init(&exp_dir, &journal_signer, short_v1, None, &later_clock)
+            .is_err(),
+        "open_or_init must fail closed when persisted project root expired"
+    );
+    let journal_path = exp_dir.join("tuf-state.journal.json");
+    let saved_journal = std::fs::read(&journal_path).unwrap();
+    std::fs::write(&journal_path, b"{corrupt-tuf-journal").unwrap();
+    assert!(
+        DualRootVerifier::open_or_await_recovery(
+            &exp_dir,
+            &journal_signer,
+            None,
+            None,
+            None,
+            &later_clock
+        )
+        .is_err(),
+        "corrupt tuf-state.journal.json must fail closed rather than entering recovery"
+    );
+    std::fs::write(&journal_path, saved_journal).unwrap();
+
+    // Expired deployment_root must fail closed rather than entering ExpiredProjectRoot recovery.
+    let dep_exp_dir = std::env::temp_dir().join(format!(
+        "grdr-updater-dep-exp-rec-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&dep_exp_dir);
+    std::fs::create_dir_all(&dep_exp_dir).unwrap();
+    let short_dep_root = sign_metadata(
+        RootMetadata {
+            root_kind: TufRootKind::Deployment,
+            version: 1,
+            expires: short_exp,
+            keys: BTreeMap::from([(
+                online_v1.key_id().to_owned(),
+                TrustedKeyInfo {
+                    key_id: online_v1.key_id().to_owned(),
+                    public_key_b64: online_v1.public_key_b64(),
+                    purposes: Vec::new(),
+                },
+            )]),
+            roles: BTreeMap::from([
+                (
+                    TufRole::Root,
+                    RootKeyRole {
+                        key_ids: vec![online_v1.key_id().to_owned()],
+                        threshold: 1,
+                    },
+                ),
+                (
+                    TufRole::Fleet,
+                    RootKeyRole {
+                        key_ids: vec![online_v1.key_id().to_owned()],
+                        threshold: 1,
+                    },
+                ),
+            ]),
+        },
+        &[&online_v1],
+    )
+    .unwrap();
+    let _ = DualRootVerifier::open_or_init_bound(
+        &dep_exp_dir,
+        &journal_signer,
+        Some(
+            sign_metadata(
+                RootMetadata {
+                    expires: short_exp,
+                    ..mk_root(1, &online_v1)
+                },
+                &[&root_k],
+            )
+            .unwrap(),
+        ),
+        Some(short_dep_root),
+        Some("dep-exp-test"),
+        &clock,
+    )
+    .unwrap();
+    assert!(
+        DualRootVerifier::open_or_await_recovery(
+            &dep_exp_dir,
+            &journal_signer,
+            None,
+            None,
+            Some("dep-exp-test"),
+            &later_clock,
+        )
+        .is_err(),
+        "expired persisted deployment_root must fail closed rather than entering recovery"
+    );
+    let _ = std::fs::remove_dir_all(&dep_exp_dir);
+    let mut exp_v2_meta = mk_root(2, &online_v2);
+    exp_v2_meta.expires = short_exp;
+    let forged_exp_v2 = sign_metadata(exp_v2_meta.clone(), &[&online_v1]).unwrap();
+    assert!(
+        DualRootVerifier::recover_expired_project_root(
+            &exp_dir,
+            &journal_signer,
+            std::slice::from_ref(&forged_exp_v2),
+            None,
+            None,
+            &later_clock,
+        )
+        .is_err()
+    );
+    let valid_exp_v2 = sign_metadata(exp_v2_meta, &[&root_k]).unwrap();
+    let mut fresh_v3_meta = mk_root(3, &online_v2);
+    fresh_v3_meta.expires =
+        Timestamp::from_second(later.as_second().saturating_add(86_400)).unwrap();
+    let fresh_v3 = sign_metadata(fresh_v3_meta, &[&root_k]).unwrap();
+    let recovered = DualRootVerifier::recover_expired_project_root(
+        &exp_dir,
+        &journal_signer,
+        &[valid_exp_v2, fresh_v3.clone()],
+        None,
+        None,
+        &later_clock,
+    )
+    .expect("recover_expired_project_root must advance across expired intermediate v2 to v3");
+    assert_eq!(
+        recovered
+            .project_root_signed()
+            .expect("recovered persisted root")
+            .signed
+            .version,
+        3
+    );
+    drop(recovered);
+    assert!(
+        DualRootVerifier::open_or_init(&exp_dir, &journal_signer, fresh_v3, None, &later_clock)
+            .is_ok()
+    );
+    let _ = std::fs::remove_dir_all(&exp_dir);
 
     let bad_dir = std::env::temp_dir().join(format!(
         "grdr-updater-bad-init-{}",
@@ -1069,4 +1357,261 @@ fn dual_root_verifier_rotate_root_resets_persisted_journal_versions() {
     );
     let _ = std::fs::remove_dir_all(&bad_dir);
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn offline_freshness_extends_expired_24h_timestamp_but_enforces_targets_root_and_deployment_id() {
+    use grdr_model::SigningKeypairExt;
+    use grdr_update::{
+        DsseEnvelope, FreshnessStatement, PackKind, SignerClass, SnapshotMetadata,
+        SnapshotTargetRef, TargetDescriptor, TimestampMetadata, canonical_sha256,
+        sign_dsse_envelope,
+    };
+    use grdr_updater::verify::{DualRootVerifier, StagedUpdateBundle};
+
+    let now = Timestamp::from_second(1_760_100_000).unwrap();
+    let ts_24h_expired = Timestamp::from_second(now.as_second().saturating_sub(600)).unwrap();
+    let published_24h_ago = now.as_second().saturating_sub(86_400 + 600);
+    let targets_valid =
+        Timestamp::from_second(now.as_second().saturating_add(90 * 86_400)).unwrap();
+    let root_valid = Timestamp::from_second(now.as_second().saturating_add(365 * 86_400)).unwrap();
+
+    let proj_root_k = SigningKeypair::generate().unwrap();
+    let proj_online_k = SigningKeypair::generate().unwrap();
+    let dep_k = SigningKeypair::generate().unwrap();
+    let role = |k: &SigningKeypair| RootKeyRole {
+        key_ids: vec![k.key_id().to_owned()],
+        threshold: 1,
+    };
+
+    let proj_root = sign_metadata(
+        RootMetadata {
+            root_kind: TufRootKind::Project,
+            version: 1,
+            expires: root_valid,
+            keys: BTreeMap::from([
+                (proj_root_k.key_id().to_owned(), proj_root_k.public_info()),
+                (
+                    proj_online_k.key_id().to_owned(),
+                    proj_online_k.public_info(),
+                ),
+            ]),
+            roles: BTreeMap::from([
+                (TufRole::Root, role(&proj_root_k)),
+                (TufRole::Timestamp, role(&proj_online_k)),
+                (TufRole::Snapshot, role(&proj_online_k)),
+                (TufRole::Targets, role(&proj_online_k)),
+            ]),
+        },
+        &[&proj_root_k],
+    )
+    .unwrap();
+    let dep_root = sign_metadata(
+        RootMetadata {
+            root_kind: TufRootKind::Deployment,
+            version: 1,
+            expires: root_valid,
+            keys: BTreeMap::from([(dep_k.key_id().to_owned(), dep_k.public_info())]),
+            roles: BTreeMap::from([
+                (TufRole::Root, role(&dep_k)),
+                (TufRole::Fleet, role(&dep_k)),
+            ]),
+        },
+        &[&dep_k],
+    )
+    .unwrap();
+
+    let payload = br#"{"schema_version":1,"min_engine_version":"0.1.0","components":[],"required_capabilities":[],"rules":[]}"#;
+    let dsse: DsseEnvelope = sign_dsse_envelope(
+        "application/vnd.grdr.pack-manifest+json",
+        payload,
+        &[&proj_online_k],
+    )
+    .unwrap();
+    let target_path = "content/schema-policy/offline.json";
+    let targets = sign_metadata(
+        TargetsMetadata {
+            role: TufRole::Targets,
+            version: 1,
+            expires: targets_valid,
+            targets: BTreeMap::from([(
+                target_path.to_owned(),
+                TargetDescriptor {
+                    role: TufRole::Targets,
+                    pack_kind: PackKind::SchemaPolicy,
+                    signer_class: SignerClass::ProjectContent,
+                    version: "0.2.0".to_owned(),
+                    generation: 2,
+                    sha256: canonical_sha256(payload),
+                    length: u64::try_from(payload.len()).unwrap(),
+                },
+            )]),
+        },
+        &[&proj_online_k],
+    )
+    .unwrap();
+    let tgt_raw = serde_json::to_vec(&targets.signed).unwrap();
+    let snapshot = sign_metadata(
+        SnapshotMetadata {
+            version: 1,
+            expires: ts_24h_expired,
+            meta: BTreeMap::from([(
+                TufRole::Targets,
+                SnapshotTargetRef {
+                    version: 1,
+                    sha256: canonical_sha256(&tgt_raw),
+                    length: u64::try_from(tgt_raw.len()).unwrap(),
+                },
+            )]),
+        },
+        &[&proj_online_k],
+    )
+    .unwrap();
+    let snap_raw = serde_json::to_vec(&snapshot.signed).unwrap();
+    let snap_sha = canonical_sha256(&snap_raw);
+    let timestamp = sign_metadata(
+        TimestampMetadata {
+            version: 1,
+            expires: ts_24h_expired,
+            snapshot: SnapshotTargetRef {
+                version: 1,
+                sha256: snap_sha.clone(),
+                length: u64::try_from(snap_raw.len()).unwrap(),
+            },
+        },
+        &[&proj_online_k],
+    )
+    .unwrap();
+
+    let vouch_ok = sign_metadata(
+        FreshnessStatement {
+            deployment_id: "dep-airgap-site".to_owned(),
+            project_root_version: 1,
+            project_snapshot_version: 1,
+            project_snapshot_sha256: snap_sha.clone(),
+            imported_at: Timestamp::from_second(published_24h_ago).unwrap(),
+            issued_at: now,
+            expires: Timestamp::from_second(now.as_second().saturating_add(86_400)).unwrap(),
+        },
+        &[&dep_k],
+    )
+    .unwrap();
+    let vouch_wrong_dep = sign_metadata(
+        FreshnessStatement {
+            deployment_id: "dep-other-site".to_owned(),
+            project_root_version: 1,
+            project_snapshot_version: 1,
+            project_snapshot_sha256: snap_sha,
+            imported_at: Timestamp::from_second(published_24h_ago).unwrap(),
+            issued_at: now,
+            expires: Timestamp::from_second(now.as_second().saturating_add(86_400)).unwrap(),
+        },
+        &[&dep_k],
+    )
+    .unwrap();
+
+    let matrix =
+        grdr_updater::compat_config::resolve_worker_compat_matrix(None, None, None, now).unwrap();
+    let mut verifier = DualRootVerifier::with_timestamp(proj_root.clone(), Some(dep_root), now)
+        .unwrap()
+        .with_deployment_id("dep-airgap-site")
+        .unwrap();
+
+    let mut bundle = StagedUpdateBundle {
+        root_kind: TufRootKind::Project,
+        pack_kind: PackKind::SchemaPolicy,
+        channel: "schema-policy",
+        target_path,
+        component_name: "grdr-daemon",
+        snapshot_published_unix_s: published_24h_ago,
+        artifact_bytes: payload,
+        timestamp: &timestamp,
+        snapshot: &snapshot,
+        targets: &targets,
+        binaries_targets: None,
+        freshness: Some(&vouch_wrong_dep),
+        dsse_envelope: &dsse,
+        compat_matrix: &matrix,
+    };
+    assert!(
+        verifier.verify_bundle(&bundle, now).is_err(),
+        "FreshnessStatement for another deployment_id must fail"
+    );
+
+    bundle.freshness = Some(&vouch_ok);
+    assert!(
+        verifier.verify_bundle(&bundle, now).is_ok(),
+        "expired 24h timestamp/snapshot must pass with valid deployment-ID-bound FreshnessStatement"
+    );
+
+    // Expired targets must still fail even with a valid FreshnessStatement.
+    let expired_targets = sign_metadata(
+        TargetsMetadata {
+            expires: ts_24h_expired,
+            ..targets.signed.clone()
+        },
+        &[&proj_online_k],
+    )
+    .unwrap();
+    let expired_tgt_raw = serde_json::to_vec(&expired_targets.signed).unwrap();
+    let snap_v2 = sign_metadata(
+        SnapshotMetadata {
+            version: 2,
+            expires: ts_24h_expired,
+            meta: BTreeMap::from([(
+                TufRole::Targets,
+                SnapshotTargetRef {
+                    version: 1,
+                    sha256: canonical_sha256(&expired_tgt_raw),
+                    length: u64::try_from(expired_tgt_raw.len()).unwrap(),
+                },
+            )]),
+        },
+        &[&proj_online_k],
+    )
+    .unwrap();
+    let snap2_raw = serde_json::to_vec(&snap_v2.signed).unwrap();
+    let snap2_sha = canonical_sha256(&snap2_raw);
+    let ts_v2 = sign_metadata(
+        TimestampMetadata {
+            version: 2,
+            expires: ts_24h_expired,
+            snapshot: SnapshotTargetRef {
+                version: 2,
+                sha256: snap2_sha.clone(),
+                length: u64::try_from(snap2_raw.len()).unwrap(),
+            },
+        },
+        &[&proj_online_k],
+    )
+    .unwrap();
+    let vouch_v2 = sign_metadata(
+        FreshnessStatement {
+            deployment_id: "dep-airgap-site".to_owned(),
+            project_root_version: 1,
+            project_snapshot_version: 2,
+            project_snapshot_sha256: snap2_sha,
+            imported_at: Timestamp::from_second(published_24h_ago).unwrap(),
+            issued_at: now,
+            expires: Timestamp::from_second(now.as_second().saturating_add(86_400)).unwrap(),
+        },
+        &[&dep_k],
+    )
+    .unwrap();
+    let expired_tgt_bundle = StagedUpdateBundle {
+        targets: &expired_targets,
+        snapshot: &snap_v2,
+        timestamp: &ts_v2,
+        freshness: Some(&vouch_v2),
+        ..bundle
+    };
+    assert!(
+        verifier.verify_bundle(&expired_tgt_bundle, now).is_err(),
+        "expired targets metadata must fail even with valid FreshnessStatement"
+    );
+
+    // Expired project root must fail even with valid FreshnessStatement.
+    let future_beyond_root =
+        Timestamp::from_second(root_valid.as_second().saturating_add(60)).unwrap();
+    assert!(verifier.verify_bundle(&bundle, future_beyond_root).is_err());
 }

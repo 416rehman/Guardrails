@@ -32,6 +32,7 @@ enum PathTrust {
     UserWrites,
     AdminWrites,
     PrivateFile,
+    ProtectedPrivateFile,
 }
 
 pub fn verify_windows_path_security(
@@ -48,6 +49,18 @@ pub fn verify_windows_path_security(
 
 pub(crate) fn verify_windows_private_file(handle: BorrowedHandle<'_>) -> Result<(), PeerError> {
     verify_windows_access(handle, PathTrust::PrivateFile)
+}
+
+pub(crate) fn verify_windows_private_file_with_owner(
+    handle: BorrowedHandle<'_>,
+    protected: bool,
+) -> Result<(), PeerError> {
+    let trust = if protected {
+        PathTrust::ProtectedPrivateFile
+    } else {
+        PathTrust::PrivateFile
+    };
+    verify_windows_access(handle, trust)
 }
 
 #[allow(
@@ -95,14 +108,20 @@ fn verify_windows_access(handle: BorrowedHandle<'_>, trust: PathTrust) -> Result
     let owner_sid = psid_to_string(owner_psid)?;
     let owner_sddl = dacl_to_sddl(sec_desc, OWNER_SECURITY_INFORMATION)?;
     let owner_token = parse_owner_sddl_token(&owner_sddl);
-    let protected = matches!(trust, PathTrust::AdminWrites);
+    let protected = matches!(
+        trust,
+        PathTrust::AdminWrites | PathTrust::ProtectedPrivateFile
+    );
     let caller_sid = if protected {
         None
     } else {
         Some(current_process_sid()?)
     };
     let sddl = dacl_to_sddl(sec_desc, DACL_SECURITY_INFORMATION)?;
-    if matches!(trust, PathTrust::PrivateFile) {
+    if matches!(
+        trust,
+        PathTrust::PrivateFile | PathTrust::ProtectedPrivateFile
+    ) {
         if !private_file_principal(&owner_sid, caller_sid.as_deref())
             && !owner_token
                 .is_some_and(|owner| private_file_principal(owner, caller_sid.as_deref()))

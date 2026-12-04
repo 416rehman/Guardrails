@@ -397,8 +397,7 @@ fn load_and_verify_mirror_root(
     let mut active_root = match (pinned, supplied) {
         (Some(pin), Some(sup)) => {
             if sup.signed.version > pin.signed.version {
-                let mut t = UpdateTrust::new(pin, now)?;
-                t.rotate_root(TufRootKind::Project, sup.clone(), now)?;
+                let _ = advance_mirror_project_root(pin, &sup, now)?;
                 sup
             } else if sup.signed.version < pin.signed.version {
                 return Err(UpdateError::RollbackDetected {
@@ -442,27 +441,31 @@ fn load_and_verify_mirror_root(
         active_root.signed.version,
         state.last_root_version,
     )?;
-    let mut trust = UpdateTrust::new(active_root.clone(), now)?;
-
-    if let Some(origin_root) = read_origin_optional_json::<SignedMetadata<RootMetadata>>(
+    let origin_root = read_origin_optional_json::<SignedMetadata<RootMetadata>>(
         origin,
         "tuf/root.json",
         "origin root",
-    )? {
-        if origin_root.signed.version > active_root.signed.version {
-            trust.rotate_root(TufRootKind::Project, origin_root.clone(), now)?;
+    )?;
+    let trust = match origin_root {
+        Some(origin_root) if origin_root.signed.version > active_root.signed.version => {
+            let next_trust = advance_mirror_project_root(active_root, &origin_root, now)?;
             active_root = origin_root;
-        } else if origin_root.signed.version < active_root.signed.version {
+            next_trust
+        }
+        Some(origin_root) if origin_root.signed.version < active_root.signed.version => {
             return Err(UpdateError::RollbackDetected {
                 role: "project::root".into(),
                 found: origin_root.signed.version,
                 trusted: active_root.signed.version,
             }
             .into());
-        } else {
-            ensure_same_signed_root(&active_root, &origin_root)?;
         }
-    }
+        Some(origin_root) => {
+            ensure_same_signed_root(&active_root, &origin_root)?;
+            UpdateTrust::new(active_root.clone(), now)?
+        }
+        None => UpdateTrust::new(active_root.clone(), now)?,
+    };
     if let Some(expected) = args.expected_root_fingerprint.as_deref() {
         let actual = root_fingerprint(&active_root.signed)?;
         if !constant_time_eq(actual.as_bytes(), expected.as_bytes()) {
@@ -478,4 +481,29 @@ fn load_and_verify_mirror_root(
         active_root,
         rotated_from,
     })
+}
+
+fn advance_mirror_project_root(
+    current: SignedMetadata<RootMetadata>,
+    next: &SignedMetadata<RootMetadata>,
+    now: Timestamp,
+) -> Result<UpdateTrust, AirgapCliError> {
+    if next.signed.expires <= now {
+        return Err(UpdateError::MetadataExpired {
+            role: "project::root".into(),
+            expired_at: next.signed.expires.to_string(),
+        }
+        .into());
+    }
+    if current.signed.expires <= now {
+        Ok(UpdateTrust::recover_expired_project_root(
+            current,
+            std::slice::from_ref(next),
+            now,
+        )?)
+    } else {
+        let mut trust = UpdateTrust::new(current, now)?;
+        trust.rotate_root(TufRootKind::Project, next.clone(), now)?;
+        Ok(trust)
+    }
 }

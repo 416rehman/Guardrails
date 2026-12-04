@@ -422,7 +422,9 @@ fn enrolment_pins_project_and_deployment_roots_for_verification_and_import() {
     )
     .unwrap();
     let v2_tar = base.join("v2.tar");
-    let v2_sum = build_with_authority(&request(&packs_dir, &v2_tar, "1.1.0"), &authority).unwrap();
+    let mut v2_req = request(&packs_dir, &v2_tar, "1.1.0");
+    v2_req.base.tuf_version = 2;
+    let v2_sum = build_with_authority(&v2_req, &authority).unwrap();
     let bad_dep_import = run_server_airgap_import(&ServerAirgapImportArgs {
         bundle: v2_tar,
         options: ImportOptions {
