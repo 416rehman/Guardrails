@@ -1726,7 +1726,6 @@ async fn enrol_device_rejects_replayed_nonce() {
     let app = crate::routes::build_router(state.clone(), None);
     let key = deployment_key(&state, 2).await;
     let a = TestEndpoint::named(&state, "a");
-    let now_s = Timestamp::now().as_second();
 
     let body_a = serde_json::to_vec(&a.report("a")).unwrap();
     let reused_nonce = grdr_wire::generate_nonce().unwrap();
@@ -1735,7 +1734,7 @@ async fn enrol_device_rejects_replayed_nonce() {
         .sign_enrolment(
             &format!("https://{HOST}{ENROL_DEVICE_PATH}"),
             &body_a,
-            now_s,
+            Timestamp::now().as_second(),
             &reused_nonce,
             &key.plaintext_token,
         )
@@ -1784,7 +1783,7 @@ async fn enrol_device_rejects_replayed_nonce() {
         .sign_enrolment(
             &format!("https://{HOST}{ENROL_DEVICE_PATH}"),
             &body_r,
-            now_s,
+            Timestamp::now().as_second(),
             &reused_nonce,
             &key.plaintext_token,
         )
@@ -1811,7 +1810,7 @@ async fn enrol_device_rejects_replayed_nonce() {
         .sign_enrolment(
             &format!("https://{HOST}{ENROL_DEVICE_PATH}"),
             &body_r,
-            now_s,
+            Timestamp::now().as_second(),
             &grdr_wire::generate_nonce().unwrap(),
             &key.plaintext_token,
         )
