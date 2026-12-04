@@ -288,6 +288,7 @@ pub fn velocity_sparkline(
     let header_row = if live_available {
         row()
             .w_full()
+            .flex_wrap()
             .center_y()
             .gap(space::sm())
             .child(icon(&icons::ACTIVITY, 14.0).color(t.c.ink_muted))
@@ -320,6 +321,7 @@ pub fn velocity_sparkline(
     } else {
         row()
             .w_full()
+            .flex_wrap()
             .center_y()
             .gap(space::sm())
             .child(icon(&icons::ACTIVITY, 14.0).color(t.c.ink_muted))
@@ -337,7 +339,8 @@ pub fn velocity_sparkline(
             .child(
                 text("Not counted while the service is offline or its sensors are reduced")
                     .font(t.caption)
-                    .color(t.c.ink_muted),
+                    .color(t.c.ink_muted)
+                    .wrap(),
             )
     };
 

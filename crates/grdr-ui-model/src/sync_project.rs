@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AgentScanState, AgentStatusVm, ClusterVerdict, ControlMode, InsightTileVm, InstallProfile,
-    NotificationKind, NotificationVm, PendingApprovalVm, PrivacyVm, ReviewClusterVm, RuleRowVm,
-    Screen, SessionRowVm, SetupStepState, SetupStepVm, VelocityDayVm, ViewState,
+    NotificationKind, NotificationVm, PrivacyVm, ReviewClusterVm, RuleRowVm, Screen, SessionRowVm,
+    SetupStepState, SetupStepVm, VelocityDayVm, ViewState,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,7 +49,6 @@ pub struct NotificationCandidate {
 pub(crate) type ReceiptProjection = (
     Vec<SessionRowVm>,
     Vec<ReviewClusterVm>,
-    Vec<PendingApprovalVm>,
     Vec<VelocityDayVm>,
     u64,
     u64,
@@ -186,7 +185,6 @@ pub(crate) fn project_receipts(
 ) -> ReceiptProjection {
     let mut sess_map: BTreeMap<String, SessionRowVm> = BTreeMap::new();
     let mut day_map: BTreeMap<String, VelocityDayVm> = BTreeMap::new();
-    let mut approvals = Vec::new();
     let mut clusters = Vec::new();
     let mut ask_total: u64 = 0;
     let mut blocked_total: u64 = 0;
@@ -268,18 +266,6 @@ pub(crate) fn project_receipts(
             ],
         );
 
-        if is_ask {
-            approvals.push(PendingApprovalVm {
-                id: r.receipt_id.clone(),
-                rule_id: r.rule_id.clone(),
-                rule_title: sanitize_untrusted_text(&rule_title),
-                agent_name: sanitize_untrusted_text(&r.agent_name),
-                device_name: device_name.to_owned(),
-                target_quoted: sanitize_untrusted_text(&r.target_preview),
-                approver_label: lookup(locale, MessageKey::ApproverSelf),
-                required_grade: say(locale, MessageKey::UiApprovalPresence, &[]),
-            });
-        }
         if (is_ask || is_deny) && clusters.len() < cluster_cap {
             clusters.push(ReviewClusterVm {
                 id: format!("cluster-{}", r.reference),
@@ -303,7 +289,6 @@ pub(crate) fn project_receipts(
     (
         sess_map.into_values().collect(),
         clusters,
-        approvals,
         velocity,
         ask_total,
         blocked_total,

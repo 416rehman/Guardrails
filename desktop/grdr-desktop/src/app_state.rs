@@ -15,7 +15,7 @@ use crate::ipc_client::{
 };
 use crate::ipc_decode::validate_cli_identifier;
 use crate::ipc_transport::{
-    current_os_kind, detect_agent_caller, detect_hostname, detect_profile, resolve_sibling_binary,
+    current_os_kind, detect_agent_caller, detect_hostname, detect_profile, resolve_approver_binary,
 };
 
 const BRAND_MARK_PNG: &[u8] =
@@ -73,7 +73,11 @@ impl DesktopApp {
 
     pub fn start_ipc(&mut self, waker: Waker) {
         self.waker = Some(waker.clone());
-        spawn_polling_thread(Arc::clone(&self.pending_update), waker);
+        spawn_polling_thread(
+            Arc::clone(&self.pending_update),
+            waker,
+            self.vm.agent_caller,
+        );
     }
 
     pub fn apply_pending_updates(&mut self) -> bool {
@@ -226,7 +230,7 @@ fn execute_effect(
 
 fn revoke_grant_remote(profile: InstallProfile, grant_id: &str) -> Result<String, EffectFailure> {
     validate_cli_identifier("grant", grant_id)?;
-    let bin = resolve_sibling_binary("grdr-approve", profile)?;
+    let bin = resolve_approver_binary(profile)?;
     let profile = match profile {
         InstallProfile::User => "user",
         InstallProfile::Protected => "protected",

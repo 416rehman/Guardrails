@@ -1096,3 +1096,383 @@ fn cli_site_commands_use_the_design_names() {
     let res = verify_site_command_tree_cli_flow();
     assert!(res.is_ok(), "site command tree cli flow failed: {res:?}");
 }
+
+type MockServerHandle = std::thread::JoinHandle<Result<(), String>>;
+
+fn spawn_mock_local_approvals_server(
+    expected_calls: usize,
+) -> Result<(String, MockServerHandle), Box<dyn Error>> {
+    use grdr_model::{
+        ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, LocalApproval,
+        LocalClickApproval,
+    };
+    use grdr_wire::frame::{WireFrame, WirePayload};
+    use grdr_wire::messages::{
+        AnswerApprovalFrame, ApprovalAnswer, EndpointServiceKind, GetApprovalFrame, HandoverStage,
+        LocalCommandKind, LocalResponseFrame,
+    };
+    use grdr_wire::peer_auth::{OsPeerClaims, Profile, ServerIdentityPolicy};
+
+    let id = "apr-0196a3bc400070008000000000000002".to_owned();
+    let pending = LocalApproval {
+        request: ApprovalRequest {
+            id: id.clone(),
+            receipt_id: "rcp-cli".to_owned(),
+            session_id: "sess-cli".to_owned(),
+            device_id: "dev-cli".to_owned(),
+            device_name: "workstation".to_owned(),
+            agent_name: "Claude Code".to_owned(),
+            action_class: ActionClass::FileRead,
+            target: "/work/report.txt".to_owned(),
+            rule_id: "local.review".to_owned(),
+            rule_title: "Review reads".to_owned(),
+            required_grade: ApprovalGrade::G0,
+            reason: "Review required.".to_owned(),
+            requested_at: jiff::Timestamp::UNIX_EPOCH,
+            state: ApprovalState::Pending {
+                expires_at: jiff::Timestamp::from_second(1_900_000_000)?,
+            },
+        },
+        action_digest: "digest-cli".to_owned(),
+        retry_token: format!("rty_{:032x}", 2u128),
+        binding_code: "123abc".to_owned(),
+        click_approval: LocalClickApproval::RequiresUserPresence,
+    };
+    let mut denied = pending.clone();
+    denied.request.state = ApprovalState::Denied {
+        decided_at: jiff::Timestamp::UNIX_EPOCH,
+        note: String::new(),
+    };
+    let expected_get_payload = GetApprovalFrame::request_payload(id.clone());
+    let expected_deny_payload =
+        AnswerApprovalFrame::request_payload(id.clone(), ApprovalAnswer::Deny);
+    let handle_req = move |req: grdr_wire::messages::LocalRequestFrame| -> Result<Vec<u8>, String> {
+        match LocalCommandKind::try_from(req.kind).map_err(|e| e.to_string())? {
+            LocalCommandKind::ListApprovals => {
+                serde_json::to_vec(&vec![pending.clone()]).map_err(|e| e.to_string())
+            }
+            LocalCommandKind::GetApproval => {
+                if req.payload != expected_get_payload {
+                    return Err("unexpected approval id payload".into());
+                }
+                serde_json::to_vec(&pending).map_err(|e| e.to_string())
+            }
+            LocalCommandKind::AnswerApproval => {
+                if req.payload != expected_deny_payload {
+                    return Err("unexpected answer payload".into());
+                }
+                serde_json::to_vec(&denied).map_err(|e| e.to_string())
+            }
+            other => Err(format!("unexpected local command {other:?}")),
+        }
+    };
+    static CLI_APRV_TEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = CLI_APRV_TEST_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
+    #[cfg(windows)]
+    {
+        use grdr_ipc_os::proto_io::ProtoIpcStream;
+        use grdr_ipc_os::windows_pipe_server::{WindowsNamedPipeAcceptor, WindowsServerPipeStream};
+        use grdr_wire::peer_auth::{Evidence, Refusal, accept_deferred_windows};
+
+        let pipe_name = format!(r"\\.\pipe\grdr-user-cliaprv-{}-{seq}", std::process::id());
+        let mut acceptor = WindowsNamedPipeAcceptor::bind(
+            &pipe_name,
+            "D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)",
+        )?;
+        let handle = std::thread::spawn(move || -> Result<(), String> {
+            for _ in 0..expected_calls {
+                let link = acceptor
+                    .accept(std::time::Duration::from_secs(3))
+                    .map_err(|e| e.to_string())?;
+                let connected_at = link.connected_at_100ns();
+                let (pre_claims, proc_hold) =
+                    grdr_peer_os::win_peer::read_windows_pipe_client_pre(link.borrowed_handle())
+                        .map_err(|e| e.to_string())?;
+                let policy = ServerIdentityPolicy {
+                    profile: Profile::User,
+                    allowed_client_uids: vec![],
+                    allowed_windows_sids: vec![pre_claims.peer_sid.clone()],
+                    minimum_integrity_rid: 0x2000,
+                    reject_app_container: true,
+                    require_start_time_before_connect: true,
+                    require_open_as_self_pipe_check: true,
+                    require_kernel_peer_token: false,
+                };
+                let pending_chan =
+                    accept_deferred_windows(ProtoIpcStream::new(link), connected_at, &policy)
+                        .map_err(|e| e.to_string())?;
+                let pid = pre_claims.pid;
+                let sid = pre_claims.peer_sid;
+                let (mut chan, _) = pending_chan
+                    .first_frame_with_claims(
+                        EndpointServiceKind::Local,
+                        "sha256:test",
+                        1,
+                        HandoverStage::Normal,
+                        1_048_576,
+                        Some(move |s: &mut ProtoIpcStream<WindowsServerPipeStream>| {
+                            let verified =
+                                grdr_peer_os::win_peer::verify_windows_pipe_client_post_read(
+                                    s.get_ref().borrowed_handle(),
+                                    &proc_hold,
+                                    pid,
+                                    &sid,
+                                )
+                                .map_err(|err| {
+                                    Refusal::UnauthenticatedPeer(Evidence::MissingPeerToken {
+                                        detail: err.to_string(),
+                                    })
+                                })?;
+                            Ok(OsPeerClaims::Windows(verified))
+                        }),
+                    )
+                    .map_err(|e| e.to_string())?;
+                let frame = chan.recv_frame().map_err(|e| e.to_string())?;
+                let Some(WirePayload::LocalRequest(req)) = frame.payload else {
+                    return Err("expected LocalRequest".into());
+                };
+                let req_id = req.request_id.clone();
+                let payload = handle_req(req)?;
+                chan.send_frame(WireFrame::with_payload(
+                    1,
+                    2,
+                    WirePayload::LocalResponse(LocalResponseFrame {
+                        request_id: req_id,
+                        ok: true,
+                        error_code: String::new(),
+                        message: String::new(),
+                        payload,
+                        health: None,
+                    }),
+                ))
+                .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        });
+        Ok((pipe_name, handle))
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+
+        use grdr_ipc_os::LocalEndpointAddress;
+        use grdr_ipc_os::proto_io::ProtoIpcStream;
+        use grdr_ipc_os::transport::{Acceptor, FixedTimestampSource, IpcDeadline};
+        use grdr_ipc_os::unix_domain::UnixDomainAcceptor;
+        use grdr_os_clock::{Clock, SystemClock};
+        use grdr_wire::endpoint::{PlatformKind, validate_unix_endpoint_path};
+        use grdr_wire::peer_auth::accept;
+
+        struct UnixSocketDirGuard(PathBuf);
+
+        impl Drop for UnixSocketDirGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let platform = if cfg!(target_os = "macos") {
+            PlatformKind::MacOs
+        } else {
+            PlatformKind::Linux
+        };
+        let dir_name = format!(".gc-{}-{seq}", std::process::id());
+        let (sock_dir, sock_path) = ["XDG_RUNTIME_DIR", "HOME"]
+            .into_iter()
+            .find_map(|key| {
+                let raw = std::env::var_os(key)?;
+                if raw.is_empty() {
+                    return None;
+                }
+                let candidate = PathBuf::from(raw);
+                if !candidate.is_absolute() {
+                    return None;
+                }
+                let base = fs::canonicalize(&candidate).ok()?;
+                grdr_peer_os::fs_open::check_no_ancestor_symlinks(&base).ok()?;
+                let dir = base.join(&dir_name);
+                let sock = dir.join("l.sock");
+                validate_unix_endpoint_path(&sock, platform).ok()?;
+                Some((dir, sock))
+            })
+            .ok_or("missing safe non-/tmp XDG_RUNTIME_DIR or HOME within sun_path limit")?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&sock_dir)?;
+        fs::set_permissions(&sock_dir, fs::Permissions::from_mode(0o700))?;
+        grdr_peer_os::fs_open::check_no_ancestor_symlinks(&sock_dir)?;
+        let addr_str = sock_path.to_string_lossy().into_owned();
+        let acceptor = UnixDomainAcceptor::bind_with_mode(
+            LocalEndpointAddress::UnixSocket { path: sock_path },
+            0o600,
+        )?;
+        let handle = std::thread::spawn(move || -> Result<(), String> {
+            let _dir_guard = UnixSocketDirGuard(sock_dir);
+            let mut acceptor = acceptor;
+            let clock = SystemClock::new();
+            for _ in 0..expected_calls {
+                let now = clock.now_wall().map_err(|e| e.to_string())?;
+                let ts = FixedTimestampSource::new(now);
+                let link = acceptor
+                    .accept(IpcDeadline::from_millis_capped(3_000, 3_000), &ts)
+                    .map_err(|e| e.to_string())?;
+                let (uid, _) = grdr_peer_os::unix_peer::current_effective_ids()
+                    .ok_or_else(|| "uid unavailable".to_string())?;
+                let stamp = grdr_peer_os::unix_peer::UnixConnectStamp {
+                    boot_uptime_ms: clock
+                        .boot_uptime()
+                        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+                    wall_unix_us: clock
+                        .now_wall()
+                        .ok()
+                        .and_then(|t| u64::try_from(t.as_microsecond()).ok())
+                        .unwrap_or(0),
+                };
+                let hold =
+                    grdr_peer_os::unix_peer::read_unix_socket_peer(link.borrowed_fd(), stamp)
+                        .map_err(|e| e.to_string())?;
+                let policy = ServerIdentityPolicy {
+                    profile: Profile::User,
+                    allowed_client_uids: vec![uid, 0],
+                    allowed_windows_sids: vec![],
+                    minimum_integrity_rid: 0,
+                    reject_app_container: false,
+                    require_start_time_before_connect: true,
+                    require_open_as_self_pipe_check: false,
+                    require_kernel_peer_token: true,
+                };
+                let pending_chan = accept(
+                    ProtoIpcStream::new(link),
+                    &OsPeerClaims::Unix(hold.claims.clone()),
+                    stamp.for_platform(),
+                    &policy,
+                )
+                .map_err(|e| e.to_string())?;
+                let (mut chan, _) = pending_chan
+                    .first_frame(
+                        EndpointServiceKind::Local,
+                        "sha256:test",
+                        1,
+                        HandoverStage::Normal,
+                        1_048_576,
+                    )
+                    .map_err(|e| e.to_string())?;
+                let frame = chan.recv_frame().map_err(|e| e.to_string())?;
+                let Some(WirePayload::LocalRequest(req)) = frame.payload else {
+                    return Err("expected LocalRequest".into());
+                };
+                let req_id = req.request_id.clone();
+                let payload = handle_req(req)?;
+                chan.send_frame(WireFrame::with_payload(
+                    1,
+                    2,
+                    WirePayload::LocalResponse(LocalResponseFrame {
+                        request_id: req_id,
+                        ok: true,
+                        error_code: String::new(),
+                        message: String::new(),
+                        payload,
+                        health: None,
+                    }),
+                ))
+                .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        });
+        Ok((addr_str, handle))
+    }
+}
+
+fn verify_approvals_cli_flow() -> Result<(), Box<dyn Error>> {
+    let dir = std::env::temp_dir().join(format!("grdr-cli-aprv-{}", uuid::Uuid::now_v7().simple()));
+    fs::create_dir_all(&dir)?;
+    let id = "apr-0196a3bc400070008000000000000002";
+    let (endpoint, srv) = spawn_mock_local_approvals_server(5)?;
+    let run = |args: &[&str]| -> Result<Output, Box<dyn Error>> {
+        Ok(Command::new(grdr_bin())
+            .args(args)
+            .current_dir(&dir)
+            .env("HOME", &dir)
+            .env("USERPROFILE", &dir)
+            .env("LOCALAPPDATA", &dir)
+            .env("GRDR_TEST_CALLER", "person")
+            .env("GRDR_LOCAL_ENDPOINT", &endpoint)
+            .output()?)
+    };
+
+    let list_json = run(&["approvals", "list", "--json"])?;
+    check(
+        list_json.status.success(),
+        &String::from_utf8_lossy(&list_json.stderr),
+    )?;
+    let list_doc: serde_json::Value = serde_json::from_slice(&list_json.stdout)?;
+    check(
+        list_doc.get("type").and_then(|v| v.as_str()) == Some("approvals.list"),
+        "expected approvals.list envelope",
+    )?;
+
+    let show_plain = run(&["approvals", "show", id, "--plain"])?;
+    check(
+        show_plain.status.success(),
+        &String::from_utf8_lossy(&show_plain.stderr),
+    )?;
+    let show_text = String::from_utf8_lossy(&show_plain.stdout);
+    check(
+        show_text.contains(id)
+            && show_text.contains("waiting until")
+            && show_text.contains("/work/report.txt")
+            && show_text.contains("Review reads"),
+        &format!("unexpected approvals show --plain output: {show_text}"),
+    )?;
+
+    let show_json = run(&["approvals", "show", id, "--json"])?;
+    check(
+        show_json.status.success(),
+        &String::from_utf8_lossy(&show_json.stderr),
+    )?;
+    let show_doc: serde_json::Value = serde_json::from_slice(&show_json.stdout)?;
+    check(
+        show_doc.get("type").and_then(|v| v.as_str()) == Some("approvals.show")
+            && show_doc
+                .pointer("/data/request/id")
+                .and_then(|v| v.as_str())
+                == Some(id),
+        "expected approvals.show data",
+    )?;
+
+    let deny_plain = run(&["approvals", "deny", id, "--plain"])?;
+    check(
+        deny_plain.status.success(),
+        &String::from_utf8_lossy(&deny_plain.stderr),
+    )?;
+    let deny_text = String::from_utf8_lossy(&deny_plain.stdout);
+    check(
+        deny_text.contains(id) && deny_text.contains("denied"),
+        &format!("unexpected approvals deny --plain output: {deny_text}"),
+    )?;
+
+    let deny_json = run(&["approvals", "deny", id, "--json"])?;
+    check(
+        deny_json.status.success(),
+        &String::from_utf8_lossy(&deny_json.stderr),
+    )?;
+    let deny_doc: serde_json::Value = serde_json::from_slice(&deny_json.stdout)?;
+    check(
+        deny_doc.get("type").and_then(|v| v.as_str()) == Some("approvals.deny"),
+        "expected approvals.deny envelope",
+    )?;
+
+    let srv_res = srv.join().map_err(|_| "mock approvals server panicked")?;
+    srv_res?;
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn cli_approvals_ipc_list_show_deny_plain_and_json_work() {
+    let res = verify_approvals_cli_flow();
+    assert!(res.is_ok(), "approvals cli flow failed: {res:?}");
+}

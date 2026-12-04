@@ -23,7 +23,7 @@ pub enum ChipSurface {
 }
 
 #[must_use]
-pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme) -> El {
+pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme, compact: bool) -> El {
     let nav_items: &[(Screen, &str, &str, &rune::Icon)] = &[
         (Screen::Home, "nav-home", "Home", &icons::HOME),
         (
@@ -43,7 +43,7 @@ pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme) -> El {
         ),
     ];
 
-    let collapsed = app.sidebar_collapsed;
+    let collapsed = compact || app.sidebar_collapsed;
     let collapse_icon = if collapsed {
         &icons::PANEL_OPEN
     } else {
@@ -82,7 +82,7 @@ pub fn sidebar_rail(app: &DesktopApp, t: &StudioTheme) -> El {
             .gap(space::sm())
             .items_center()
             .child(logo_tile)
-            .child(collapse_btn)
+            .children((!compact).then_some(collapse_btn))
     } else {
         row()
             .key("brand")
@@ -526,6 +526,7 @@ pub fn entity_link(
             text(label)
                 .font(link_style)
                 .color(t.c.ink_primary)
+                .wrap_anywhere()
                 .group_color(t.c.accent),
         )
         .on_press(on_press)

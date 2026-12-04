@@ -16,3 +16,5 @@ Use `--kind confirm-revoke-grant --target-pattern <grant-id>` to revoke a specif
 
 - [`grdr-ui-model`](../../crates/grdr-ui-model/): the view data it shares with the tray and desktop app.
 - [`grdr-tray`](../grdr-tray/): the status helper.
+
+Open a waiting action with `grdr approvals approve <request-id>`. Use `grdr approvals list` to see the current queue.

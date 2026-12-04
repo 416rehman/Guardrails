@@ -64,6 +64,7 @@ fn snapshot(agent_scan: AgentScanState) -> LiveSyncInput {
         cluster_cap: 25,
         agents: Vec::new(),
         agent_scan,
+        approvals: Vec::new(),
         receipts: Vec::new(),
         grants: Vec::new(),
         rules: Vec::new(),

@@ -55,7 +55,14 @@ pub fn poll_daemon_or_offline(
     };
     let (live_agents, offline_agents) = scan_local_agents(profile);
 
-    match query_daemon_snapshot(profile, endpoint_override, os_kind, &host, live_agents) {
+    match query_daemon_snapshot(
+        profile,
+        endpoint_override,
+        os_kind,
+        &host,
+        live_agents,
+        agent_caller,
+    ) {
         Ok((snapshot, candidates)) => {
             let mut app = AppVm::loading(install_profile, os_kind, host);
             app.agent_caller = agent_caller;
@@ -173,6 +180,7 @@ fn query_daemon_snapshot(
     device_os: OsKind,
     device_name: &str,
     agents: Vec<LiveAgentInput>,
+    agent_caller: bool,
 ) -> Result<(LiveSyncInput, Vec<NotificationCandidate>), TrayError> {
     let status = send_local_command(
         profile,
@@ -199,25 +207,41 @@ fn query_daemon_snapshot(
         .map_err(|e| TrayError::DaemonIpc(format!("embedded limits unavailable: {e}")))?;
     let receipt_fetch_limit = u32::try_from(limits.desktop_receipt_fetch_limit).unwrap_or(u32::MAX);
 
-    let receipts_resp = send_local_command(
-        profile,
-        endpoint_override,
-        LocalCommandKind::ListReceipts,
-        String::new(),
-        Vec::new(),
-        receipt_fetch_limit,
-    )?;
-    let raw_receipts = if receipts_resp.ok && !receipts_resp.payload.is_empty() {
-        decode_receipt_list_json(&receipts_resp.payload)
-            .map_err(|e| TrayError::DaemonIpc(format!("decode receipts: {e}")))?
+    let (raw_receipts, approvals) = if agent_caller {
+        (Vec::new(), Vec::new())
     } else {
-        Vec::new()
+        let receipts_reply = send_local_command(
+            profile,
+            endpoint_override,
+            LocalCommandKind::ListReceipts,
+            String::new(),
+            Vec::new(),
+            receipt_fetch_limit,
+        )?;
+        let receipts = if receipts_reply.ok && !receipts_reply.payload.is_empty() {
+            decode_receipt_list_json(&receipts_reply.payload)
+                .map_err(|e| TrayError::DaemonIpc(format!("decode receipts: {e}")))?
+        } else {
+            Vec::new()
+        };
+        let reply = send_local_command(
+            profile,
+            endpoint_override,
+            LocalCommandKind::ListApprovals,
+            String::new(),
+            Vec::new(),
+            0,
+        )?;
+        if !reply.ok {
+            return Err(TrayError::DaemonIpc(reply.message));
+        }
+        let approvals: Vec<grdr_model::LocalApproval> = serde_json::from_slice(&reply.payload)
+            .map_err(|e| TrayError::DaemonIpc(format!("decode approvals: {e}")))?;
+        (receipts, approvals)
     };
-
     let locale = detect_locale();
-    let data_dir = default_data_dir(profile);
-    let snap_opt = if profile != Profile::Protected {
-        LocalStore::open(data_dir.join("snapshot-store"))
+    let snap_opt = if profile != Profile::Protected && !agent_caller {
+        LocalStore::open(default_data_dir(profile).join("snapshot-store"))
             .ok()
             .and_then(|store| store.load_snapshot().ok().flatten())
     } else {
@@ -225,7 +249,18 @@ fn query_daemon_snapshot(
     };
     let (rules, grants) = project_rules_and_grants(snap_opt.as_ref(), install_profile);
     let mut receipts = Vec::with_capacity(raw_receipts.len());
-    let mut candidates = Vec::new();
+    let mut candidates: Vec<_> = approvals
+        .iter()
+        .map(|approval| NotificationCandidate {
+            rule_id: approval.request.rule_id.clone(),
+            target_digest: approval.action_digest.clone(),
+            session_id: approval.request.session_id.clone(),
+            kind: NotificationKind::ApprovalWaiting,
+            reference: approval.request.id.clone(),
+            is_shown_in_prompt: false,
+            rule_title: approval.request.rule_title.clone(),
+        })
+        .collect();
     let receipt_kill_active = raw_receipts.last().is_some_and(|r| {
         r.rule_id.as_deref().and_then(special_action_class) == Some(SpecialActionClass::KillSwitch)
     });
@@ -239,16 +274,12 @@ fn query_daemon_snapshot(
         };
         let rule_id = r.rule_id.clone().unwrap_or_default();
         let decision_code = decision_code(r.verdict).to_owned();
-        if matches!(r.verdict, Verdict::StepUp | Verdict::Deny) {
+        if r.verdict == Verdict::Deny {
             candidates.push(NotificationCandidate {
                 rule_id: rule_id.clone(),
                 target_digest: format!("sha256:{}", grdr_crypto::sha256_hex(r.target.as_bytes())),
                 session_id: r.session_id.clone(),
-                kind: if r.verdict == Verdict::StepUp {
-                    NotificationKind::ApprovalWaiting
-                } else {
-                    NotificationKind::ActionBlocked
-                },
+                kind: NotificationKind::ActionBlocked,
                 reference: r.receipt_id.clone(),
                 is_shown_in_prompt: false,
                 rule_title: rule_title_in(locale, &rules, &rule_id),
@@ -312,6 +343,7 @@ fn query_daemon_snapshot(
         agents,
         agent_scan: AgentScanState::Complete,
         receipts,
+        approvals,
         grants,
         rules,
         conditions,
