@@ -6,11 +6,11 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { actionGitContext, resolveCommandPlan } from "../../.claude/hooks/command-cwd.mjs";
+import { resolveCommandPlan } from "../../.claude/hooks/command-cwd.mjs";
 import { evaluateDesignToolPayload } from "../../.claude/hooks/design-check.mjs";
 import { evaluateEngineeringPayload, evaluateHookCommand } from "../../.claude/hooks/docs-check.mjs";
-import { findCommittedScreenshots, formatCommittedScreenshotsError } from "../../.claude/hooks/screenshot-ban.mjs";
-import { gitRequiredLinesZ, printableText, resolveRepoRoot } from "../../.claude/hooks/security-audit-git.mjs";
+import { checkCommandPlanScreenshots } from "../../.claude/hooks/screenshot-ban.mjs";
+import { printableText } from "../../.claude/hooks/security-audit-git.mjs";
 import { evaluateStructurePayload } from "../../.claude/hooks/structure-check.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -35,26 +35,6 @@ function canonicalPath(targetPath) {
     out = resolve(targetPath);
   }
   return process.platform === "win32" ? out.toLowerCase() : out;
-}
-
-function checkNoCommittedScreenshots(commandPlan) {
-  const bad = [];
-  const findings = [];
-  for (const act of commandPlan.actions) {
-    if (act.type !== "commit") continue;
-    const ctx = actionGitContext(act);
-    const rootDir = resolveRepoRoot(act.gitDiscoveryCwd ?? act.targetCwd, ctx);
-    const diff = gitRequiredLinesZ(["diff", "--cached", "--name-only", "--diff-filter=d", "-z"], rootDir, ctx);
-    if (!diff.ok) {
-      findings.push(`visual-audit: cannot inspect staged files for commit (${diff.error}).`);
-      continue;
-    }
-    bad.push(...findCommittedScreenshots(diff.lines));
-  }
-  if (bad.length > 0) {
-    findings.push(formatCommittedScreenshotsError([...new Set(bad)]));
-  }
-  return findings;
 }
 
 export function handleHookPayload(rawText) {
@@ -97,7 +77,7 @@ export function handleHookPayload(rawText) {
     ...evaluateHookCommand(command, cwd, { commandPlan, payload }),
     ...evaluateEngineeringPayload(payload, cwd, { commandPlan }),
     ...evaluateDesignToolPayload(payload, cwd, { commandPlan }),
-    ...checkNoCommittedScreenshots(commandPlan),
+    ...checkCommandPlanScreenshots(commandPlan),
     ...evaluateStructurePayload(payload, cwd),
   ];
   if (found.length > 0) {

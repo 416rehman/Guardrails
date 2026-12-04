@@ -17,6 +17,7 @@ import {
   isWebPackageJsonPath,
 } from "./docs-check.mjs";
 import { resolveFreshestBaseRef } from "./security-audit-git.mjs";
+import "./commit-commands.test.mjs";
 
 test("isWebPackageJsonPath matches workspace manifests and excludes node_modules", () => {
   assert.equal(isWebPackageJsonPath("web/package.json"), true);
