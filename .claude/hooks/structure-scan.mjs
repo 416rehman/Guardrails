@@ -2,12 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Lexical line, shell, and command scanners shared by .claude/hooks/structure-check.mjs.
 import { basename } from "node:path";
+import { evaluateCommitMessages, matchCommitCreatingGitCommand } from "./commit-commands.mjs";
 
-const MAX_COMMIT_SUBJECT = 72;
 const CFG_TEST_RE = /#\[cfg\([^)]*\btest\b[^)]*\)\]/;
-const CONVENTIONAL_COMMIT_RE =
-  /^(feat|fix|chore|docs|refactor|test|ci|build|perf|style)(\([a-z0-9._-]+\))?:\s+\S/;
-const AI_TRAILER_RE = /(?:`n|\b)Co-Authored-By\s*:|\bGenerated with\b|\u{1F916}/iu;
 const BANNED_PKG_MGRS = new Set(["npm", "npx", "yarn", "bun"]);
 const WEB_CSS_RE = /^web\/.+\.css$/;
 const WEB_UI_PKG_RE = /^web\/packages\/ui\//;
@@ -325,52 +322,18 @@ export function tokenizeSegment(segment) {
 
 function checkGitCommitTokens(tokens) {
   let idx = 0;
-  while (idx < tokens.length && (/^[A-Za-z_]\w*=/.test(tokens[idx]) || tokens[idx] === "&")) {
+  while (
+    idx < tokens.length &&
+    (/^[A-Za-z_]\w*=/.test(tokens[idx]) || ["&", "env", "command", "sudo", "time"].includes(tokens[idx]))
+  ) {
     idx += 1;
   }
-  if (idx >= tokens.length) return [];
-  if (basename(tokens[idx]).toLowerCase().replace(/\.exe$/, "") !== "git") return [];
-
-  let i = idx + 1;
-  while (i < tokens.length && tokens[i].startsWith("-")) {
-    i += ["-C", "-c", "--git-dir", "--work-tree"].includes(tokens[i]) ? 2 : 1;
-  }
-  if (tokens[i] !== "commit") return [];
-
-  const messages = [];
-  for (let j = i + 1; j < tokens.length; j += 1) {
-    const tok = tokens[j];
-    if ((tok === "-m" || tok === "--message" || /^-[a-zA-Z]*m$/.test(tok)) && j + 1 < tokens.length) {
-      messages.push(tokens[j + 1]);
-      j += 1;
-    } else if (tok.startsWith("--message=")) {
-      messages.push(tok.slice("--message=".length));
-    } else if (tok.startsWith("-m") && tok.length > 2) {
-      messages.push(tok.slice(2));
-    }
-  }
-  if (messages.length === 0) return [];
-
-  const findings = [];
-  if (messages.length > 1) {
-    findings.push("commit rule: use a single-line Conventional Commit message with no body (multiple -m flags rejected).");
-  }
-  const msg = messages[0];
-  if (/[\r\n]|`n/.test(msg)) {
-    findings.push("commit rule: commit message must be a single line with no body or newlines.");
-  }
-  if (AI_TRAILER_RE.test(msg)) {
-    findings.push("commit rule: AI trailers (Co-Authored-By, Generated with, robot emoji) are forbidden.");
-  }
-  if (msg.length > MAX_COMMIT_SUBJECT) {
-    findings.push(`commit rule: subject is ${msg.length} chars (max ${MAX_COMMIT_SUBJECT}).`);
-  }
-  if (!CONVENTIONAL_COMMIT_RE.test(msg.trim())) {
-    findings.push(
-      "commit rule: commit message must follow Conventional Commits (feat|fix|chore|docs|refactor|test|ci|build|perf|style).",
-    );
-  }
-  return findings;
+  const matched = matchCommitCreatingGitCommand(tokens, idx);
+  if (!matched || !matched.createsCommit || matched.messages.length === 0) return [];
+  return evaluateCommitMessages(matched.messages, {
+    allowGitMergeSubject: matched.subcommand === "merge",
+    checkPsNewline: true,
+  });
 }
 
 function checkPnpmOnlyTokens(tokens) {

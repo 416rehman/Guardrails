@@ -264,6 +264,7 @@ export function verifyWorktree({ cwd = process.cwd(), base = "origin/latest-main
     const testFiles = [
       ".claude/hooks/branch-check.test.mjs",
       ".claude/hooks/ci-stop.test.mjs",
+      ".claude/hooks/commit-commands.test.mjs",
       ".claude/hooks/design-check.test.mjs",
       ".claude/hooks/docs-check.test.mjs",
       ".claude/hooks/screenshot-ban.test.mjs",

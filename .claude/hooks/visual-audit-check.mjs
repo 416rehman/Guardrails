@@ -1,39 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Enforces independent UI/UX Visual Design Judge screenshot audit before committing or opening PRs for UI changes.
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { actionGitContext, resolveCommandPlan } from "./command-cwd.mjs";
-import { filterToMergeScope, resolveMergeScope } from "./merge-scope.mjs";
+import { resolveCommandPlan } from "./command-cwd.mjs";
+import { withCommitScope } from "./commit-scope.mjs";
 import { findCommittedScreenshots, formatCommittedScreenshotsError } from "./screenshot-ban.mjs";
-import { gitContextArgs, resolveFreshestBaseRef, resolveGitRef, resolveRepoRoot } from "./security-audit-git.mjs";
+import { gitRequiredLinesZ, resolveFreshestBaseRef, resolveGitRecordPath, resolveGitRef, resolveRepoRoot } from "./security-audit-git.mjs";
 
 const WEB_UI_CHANGE_RE = /^(?:web\/(?:packages|apps)\/|contracts\/interface\/brand\/)/;
 const DESKTOP_UI_CHANGE_RE = /^(?:desktop\/grdr-desktop\/src\/|crates\/grdr-ui-model\/)/;
 const DOCUMENTATION_RE = /\.md$/;
 export const AUDIT_RECORD_REL = ".git/grdr-visual-audit.json";
 
-export function resolveAuditRecordPath(cwd = process.cwd()) {
-  const dotGit = resolve(cwd, ".git");
-  if (existsSync(dotGit) && statSync(dotGit).isFile()) {
-    const gitdirMatch = readFileSync(dotGit, "utf8").match(/^gitdir:\s*(.+)$/m);
-    if (gitdirMatch) {
-      return resolve(cwd, gitdirMatch[1].trim(), "grdr-visual-audit.json");
-    }
-  }
-  return resolve(cwd, AUDIT_RECORD_REL);
-}
-
-function gitLines(args, cwd) {
-  try {
-    const out = execFileSync("git", args, { encoding: "utf8", cwd, stdio: ["ignore", "pipe", "ignore"] });
-    return out.split(/\r?\n/).filter(Boolean);
-  } catch {
-    return [];
-  }
+export function resolveAuditRecordPath(cwd = process.cwd(), explicitGitDir) {
+  return resolveGitRecordPath("grdr-visual-audit.json", cwd, explicitGitDir);
 }
 
 export function collectScreenshotHashes(cwd, area) {
@@ -76,7 +59,7 @@ export function recordVisualAudit({
   return record;
 }
 
-export function evaluateVisualAuditFiles(changedFiles, cwd = process.cwd()) {
+export function evaluateVisualAuditFiles(changedFiles, cwd = process.cwd(), explicitGitDir) {
   const normalized = changedFiles.map((f) => f.replace(/\\/g, "/"));
   const committedShots = findCommittedScreenshots(normalized);
   if (committedShots.length > 0) {
@@ -87,7 +70,7 @@ export function evaluateVisualAuditFiles(changedFiles, cwd = process.cwd()) {
   const needsDesktop = rendered.some((f) => DESKTOP_UI_CHANGE_RE.test(f));
   if (!needsWeb && !needsDesktop) return [];
 
-  const recordPath = resolveAuditRecordPath(cwd);
+  const recordPath = resolveAuditRecordPath(cwd, explicitGitDir);
   if (!existsSync(recordPath)) {
     return [
       `visual-audit: UI changes detected (${needsWeb ? "web" : ""}${needsWeb && needsDesktop ? "+" : ""}${needsDesktop ? "desktop" : ""}) without a designer screenshot audit record. Run the grdr-visual-audit subagent over all screenshots and record with: node .claude/hooks/visual-audit-check.mjs --record --verdict pass`,
@@ -145,12 +128,16 @@ export function evaluateVisualAuditToolPayload(payload, cwd = process.cwd(), opt
   const found = options.commandPlan ? [] : [...plan.errors];
   for (const act of plan.actions) {
     if (act.type === "commit") {
-      const ctx = actionGitContext(act);
-      const rootDir = resolveRepoRoot(act.gitDiscoveryCwd ?? act.targetCwd, ctx);
-      const staged = gitLines([...gitContextArgs(ctx?.gitDir, ctx?.workTree), "diff", "--cached", "--name-only", "--diff-filter=d"], rootDir);
-      const scope = resolveMergeScope(rootDir, ctx);
-      if (!scope.ok) found.push(`visual-audit: GRDR-HOOK-0001 cannot compare the merge with MERGE_HEAD (${scope.error}).`);
-      else found.push(...evaluateVisualAuditFiles(filterToMergeScope(staged, scope), rootDir));
+      withCommitScope(act, (scope) => {
+        if (!scope.ok) {
+          if (scope.inRepo !== false) {
+            found.push(`visual-audit: GRDR-HOOK-0001 cannot inspect git state for ${scope.subcommand} (${scope.error}).`);
+          }
+          return;
+        }
+        const nonDeleted = scope.files.filter((f) => !scope.deleted.has(f));
+        found.push(...evaluateVisualAuditFiles(nonDeleted, scope.rootDir, scope.effectiveGitDir));
+      });
     } else if (act.type === "pr_create") {
       const rootDir = resolveRepoRoot(act.targetCwd);
       const base = resolveFreshestBaseRef(rootDir, undefined, act.baseOpt);
@@ -160,8 +147,8 @@ export function evaluateVisualAuditToolPayload(payload, cwd = process.cwd(), opt
       }
       const cleanHead = act.headOpt ? act.headOpt.replace(/^[^:]+:/, "") : undefined;
       const headRef = resolveGitRef(cleanHead ? [cleanHead, `origin/${cleanHead}`] : ["HEAD"], rootDir) ?? "HEAD";
-      const diff = gitLines(["diff", "--name-only", "--diff-filter=d", `${base}...${headRef}`], rootDir);
-      found.push(...evaluateVisualAuditFiles(diff, rootDir));
+      const diff = gitRequiredLinesZ(["diff", "--name-only", "--diff-filter=d", "-z", `${base}...${headRef}`], rootDir);
+      if (diff.ok) found.push(...evaluateVisualAuditFiles(diff.lines, rootDir));
     }
   }
   return found;
