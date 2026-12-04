@@ -14,7 +14,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream as ClientTlsStream;
 use tokio_rustls::server::TlsStream as ServerTlsStream;
 
-use crate::cred_inject::resolve_tcp_loopback_provenance;
+use crate::cred_inject::resolve_tcp_loopback_provenance_for_profile;
 use crate::mitm_delivery::DeliveryWatch;
 use crate::mitm_http::{
     MitmBridgeCtx, UpstreamSender, handle_intercepted_request, serve_until_cut, spawn_until_cut,
@@ -35,7 +35,8 @@ pub(crate) async fn serve_http2_mitm<C: ProxyDecisionClient + 'static>(
     revocation: TlsRevocationStatus,
     state: Arc<ProxyGatewayState<C>>,
 ) -> Result<(), ProxyError> {
-    let peer_provenance = resolve_tcp_loopback_provenance(client_tls.get_ref().0).await;
+    let peer_provenance =
+        resolve_tcp_loopback_provenance_for_profile(client_tls.get_ref().0, state.profile).await;
 
     let flow = state.mitm_body_budget.config();
     let (sender, conn) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())

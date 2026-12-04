@@ -426,22 +426,9 @@ mod win_impl {
     )]
     pub fn current_process_sid() -> Result<String, PeerError> {
         // SAFETY: GetCurrentProcess returns a pseudo-handle valid for the caller.
-        read_process_sid(unsafe { GetCurrentProcess() })
-    }
-
-    #[allow(unsafe_code, reason = "Reads the user SID from the process token")]
-    pub(crate) fn read_process_sid(process: HANDLE) -> Result<String, PeerError> {
-        let mut tok_raw: HANDLE = null_mut();
-        // SAFETY: The caller keeps the process handle open for this query.
-        let tok_ok = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut tok_raw) };
-        if tok_ok == 0 || tok_raw.is_null() {
-            return Err(PeerError::Unverifiable(format!(
-                "OpenProcessToken failed: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-        let _tok_guard = ScopedWinHandle(tok_raw);
-        read_token_user_sid(tok_raw)
+        let (sid, _) =
+            crate::win_token::read_process_token_sid_and_integrity(unsafe { GetCurrentProcess() })?;
+        Ok(sid)
     }
 
     #[allow(
@@ -502,8 +489,6 @@ mod win_impl {
 
 #[cfg(windows)]
 pub use crate::win_acl::{restrict_windows_dir_handle_dacl, verify_windows_path_security};
-#[cfg(windows)]
-pub(crate) use win_impl::read_process_sid;
 #[cfg(windows)]
 pub use win_impl::{
     current_filetime_100ns, current_process_sid, read_windows_pipe_client_pre,

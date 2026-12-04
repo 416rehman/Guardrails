@@ -29,7 +29,7 @@ use grdr_llm_proto::schema::ProviderSchemaRegistry;
 use grdr_llm_proto::stream::LlmStreamInspector;
 use grdr_strings::sanitize_untrusted_text;
 
-use crate::cred_inject::{PeerSocketProvenance, resolve_tcp_loopback_provenance};
+use crate::cred_inject::{PeerSocketProvenance, resolve_tcp_loopback_provenance_for_profile};
 use crate::mitm_body::{
     BufferedBody, Direction, buffer_failure_response, decode_charged, read_bounded_incoming,
 };
@@ -221,7 +221,8 @@ pub(crate) async fn serve_http1_mitm<C: ProxyDecisionClient + 'static>(
     revocation: TlsRevocationStatus,
     state: Arc<ProxyGatewayState<C>>,
 ) -> Result<(), ProxyError> {
-    let peer_provenance = resolve_tcp_loopback_provenance(client_tls.get_ref().0).await;
+    let peer_provenance =
+        resolve_tcp_loopback_provenance_for_profile(client_tls.get_ref().0, state.profile).await;
 
     let flow = state.mitm_body_budget.config();
     let (sender, conn) = hyper::client::conn::http1::Builder::new()
