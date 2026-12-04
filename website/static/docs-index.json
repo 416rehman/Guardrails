@@ -5,8 +5,8 @@
     {
       "path": "docs/product/concepts/architecture-and-trust.md",
       "title": "Architecture and Trust Boundaries",
-      "sha256": "33e0c5206a54883e4eb51cda69299d266683d8cb599f639dd1dc52ae489b8b51",
-      "bytes": 2142
+      "sha256": "ae763825a2d50f7da56dec289dfcd882b348f4c97e789f6c90258be32140d873",
+      "bytes": 2074
     },
     {
       "path": "docs/product/embed/port-contracts.md",
@@ -65,8 +65,8 @@
     {
       "path": "docs/product/tutorials/quickstart.md",
       "title": "Quickstart",
-      "sha256": "88bc4c6a819e5e12e79db2a0b362dcfe48b10fa169b93d3f71cf4a15fa71e6b3",
-      "bytes": 2044
+      "sha256": "8d730d08760f39cb596d51132eca1e4b504ff912ab544b4f4e626277e864ce52",
+      "bytes": 2040
     },
     {
       "path": "docs/runbooks/FLEET-VERIFY.md",
@@ -119,8 +119,8 @@
     {
       "path": "docs/runbooks/RB-08-kill-switch-and-emergency-contain.md",
       "title": "RB-08: Emergency Kill Switch and Scoped Containment",
-      "sha256": "e01660567a2cea5226b40994d8fb74626bdadff7e45fccadc5248b4ca271ede9",
-      "bytes": 1213
+      "sha256": "d5a11002a1315ce1b74a4d7d1a9f98a0ff686e75141a77b52fe35d6f72371862",
+      "bytes": 1146
     },
     {
       "path": "docs/runbooks/RB-09-billing-reconciliation-halt.md",
@@ -221,8 +221,8 @@
     {
       "path": "docs/product/reference/_generated/surfaces-and-support.md",
       "title": "Public Surfaces and Support Matrix",
-      "sha256": "134773dc7a14c684671eaf620673314f15cb786cd45bdc8318b8ee0c4c869b70",
-      "bytes": 5242
+      "sha256": "7aa99ec2b88bf5ba76e2b1a3535ed4eb215642ff38a2ba854c7a0e6816af906b",
+      "bytes": 5166
     }
   ]
 }

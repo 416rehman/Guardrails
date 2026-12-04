@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+mod bootstrap;
+pub(crate) mod config;
+mod oidc;
+pub(crate) mod operator_policy;
+mod passkey_proof;
+mod passkeys;
+mod pending;
+mod saml;
+mod session;
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use grdr_crypto::{AeadKey, encode_lower_hex, fill_random};
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, single_header};
+use crate::auth_principals::parse_confirm_assertion;
+use crate::routes::rest::rate_limit::{RateLimitConfig, TenantRateLimiter};
+use crate::store::AppState;
+use crate::store::kv::DurableKv;
+
+const CSRF_HEADER: &str = "x-grdr-csrf";
+const FETCH_SITE: &str = "sec-fetch-site";
+const CONSOLE_REALM: &str = "bff.console.v1";
+const OPERATOR_REALM: &str = "bff.operator.v1";
+const CONSOLE_COOKIE: &str = "__Host-grdr_console_session";
+const OPERATOR_COOKIE: &str = "__Host-grdr_operator_session";
+const OPERATOR_TENANT: &str = "operator-realm";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Account {
+    pub id: String,
+    pub tenant: String,
+    pub scopes: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) enum SignIn {
+    LocalConsole,
+    OperatorBootstrap,
+    Oidc(String),
+    Saml(String),
+    #[cfg(test)]
+    Test,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct OperatorBrowser;
+
+pub(crate) struct Bff {
+    app: AppState,
+    kv: DurableKv,
+    plane: AuthPlane,
+    origin: Url,
+    origin_text: String,
+    authority: String,
+    realm: &'static str,
+    cookie_name: &'static str,
+    key: AeadKey,
+    rate_limit: TenantRateLimiter,
+    oidc: Option<Arc<oidc::Rp>>,
+    saml: Option<Arc<saml::Service>>,
+    bootstrap_enabled: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Error {
+    Invalid,
+    Forbidden,
+    Unavailable,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Logout {
+    #[serde(default)]
+    all_sessions: bool,
+}
+
+#[derive(Serialize)]
+struct SessionInfo<'a> {
+    account: &'a Account,
+    sign_in_method: &'static str,
+    csrf_token: &'a str,
+    expires_at: i64,
+    idle_expires_at: i64,
+}
+
+// grdr:allow-s4 independent sign-in capability flags returned by /bff/auth-methods
+#[derive(Serialize)]
+struct AuthMethods {
+    oidc: bool,
+    saml: bool,
+    bootstrap_available: bool,
+    passkey_login: bool,
+}
+
+impl SignIn {
+    pub(super) fn label(&self) -> &'static str {
+        match self {
+            Self::LocalConsole => "local_console",
+            Self::OperatorBootstrap => "passkey",
+            Self::Oidc(_) => "oidc",
+            Self::Saml(_) => "saml",
+            #[cfg(test)]
+            Self::Test => "test",
+        }
+    }
+}
+
+impl Bff {
+    pub(crate) fn new(app: AppState, plane: AuthPlane, origin: Url) -> Result<Self, Error> {
+        let (realm, cookie_name) = match plane {
+            AuthPlane::Console => (CONSOLE_REALM, CONSOLE_COOKIE),
+            AuthPlane::Operator => (OPERATOR_REALM, OPERATOR_COOKIE),
+        };
+        let origin_text = origin.origin().ascii_serialization();
+        let (_, authority) = origin_text.split_once("://").ok_or(Error::Invalid)?;
+        Ok(Self {
+            key: app.signing_key.derive_aead_key(realm),
+            kv: app.kv.clone(),
+            rate_limit: TenantRateLimiter::new(RateLimitConfig::from_limits(&app.limits)),
+            app,
+            plane,
+            authority: authority.to_owned(),
+            origin_text,
+            origin,
+            realm,
+            cookie_name,
+            oidc: None,
+            saml: None,
+            bootstrap_enabled: false,
+        })
+    }
+
+    pub(crate) fn router(self: Arc<Self>, plane: AuthPlane) -> Router {
+        if self.plane != plane {
+            return Router::new();
+        }
+        let mut routes = Router::new()
+            .route("/bff/auth-methods", get(auth_methods))
+            .route("/bff/session", get(session_info))
+            .route("/auth/logout", post(logout));
+        if self.plane == AuthPlane::Console {
+            routes = routes.route("/bff/live", get(session::live));
+        }
+        let mut router = routes.with_state(self.clone());
+        if self.origin.domain().is_some() {
+            router = router.merge(passkeys::router(self.clone()));
+        }
+        if let Some(rp) = &self.oidc {
+            router = router.merge(oidc::router(self.clone(), rp.clone()));
+        }
+        if let Some(sp) = &self.saml {
+            router = router.merge(saml::router(self.clone(), sp.clone()));
+        }
+        router.route_layer(axum::middleware::from_fn_with_state(
+            self,
+            pending::limit_ceremony_requests,
+        ))
+    }
+
+    pub(crate) fn has_sign_in(&self) -> bool {
+        self.oidc.is_some() || self.saml.is_some() || self.bootstrap_enabled
+    }
+
+    pub(crate) fn bootstrap_token(&self) -> Result<Option<zeroize::Zeroizing<String>>, Error> {
+        if self.bootstrap_enabled {
+            bootstrap::initialize(self)
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub(crate) async fn auth(
+        &self,
+        request: &mut Request,
+        plane: AuthPlane,
+    ) -> Result<Option<AuthContext>, Error> {
+        if self.plane != plane {
+            return Err(Error::Forbidden);
+        }
+        let Some(token) = cookie(request.headers(), self.cookie_name)? else {
+            return Ok(None);
+        };
+        if request.headers().contains_key(header::AUTHORIZATION) {
+            return Err(Error::Forbidden);
+        }
+        if plane == AuthPlane::Operator
+            && !operator_policy::allows_browser_route(request.uri().path())
+        {
+            return Err(Error::Forbidden);
+        }
+        let session = self.authenticate(request, token, true)?;
+        let proof_age = self.spend_passkey_proof(request, &session.value).await?;
+        let confirmation = if proof_age.is_some() {
+            ConfirmAssertion::StepUpVerified
+        } else {
+            parse_confirm_assertion(request.headers(), ConfirmAssertion::None)
+        };
+        let auth = AuthContext {
+            principal_id: session.value.account.id,
+            tenant_id: session.value.account.tenant,
+            scopes: session.value.account.scopes,
+            plane,
+            confirmation,
+        };
+        if plane == AuthPlane::Operator && operator_policy::requires_passkey(request.uri().path()) {
+            operator_policy::authorize_revision(&auth, proof_age)?;
+        }
+        Ok(Some(auth))
+    }
+
+    fn same_host(&self, request: &Request) -> bool {
+        let headers = request.headers();
+        let host = single_header(headers, header::HOST.as_str());
+        let authority = request.uri().authority().map(|value| value.as_str());
+        (!headers.contains_key(header::HOST) || host == Some(self.authority.as_str()))
+            && authority.is_none_or(|value| value == self.authority)
+            && (host.is_some() || authority.is_some())
+    }
+
+    fn same_origin(&self, request: &Request, mutation: bool) -> bool {
+        self.same_host(request)
+            && single_header(request.headers(), FETCH_SITE) == Some("same-origin")
+            && ((!mutation && !request.headers().contains_key(header::ORIGIN))
+                || single_header(request.headers(), header::ORIGIN.as_str())
+                    == Some(self.origin_text.as_str()))
+    }
+
+    fn accepts_account(&self, account: &Account) -> bool {
+        match self.plane {
+            AuthPlane::Console => account.tenant == DEFAULT_TENANT,
+            AuthPlane::Operator => account.tenant == OPERATOR_TENANT,
+        }
+    }
+
+    fn accepts_sign_in(&self, account: &Account, source: &SignIn) -> bool {
+        self.accepts_account(account)
+            && match source {
+                SignIn::LocalConsole => {
+                    self.plane == AuthPlane::Console
+                        && self.origin.scheme() == "http"
+                        && !self.has_sign_in()
+                        && account.id == crate::console_launch::LAUNCH_PRINCIPAL_ID
+                }
+                SignIn::OperatorBootstrap => {
+                    self.bootstrap_enabled && bootstrap::is_bootstrap_account(account)
+                }
+                SignIn::Oidc(binding) => {
+                    self.oidc.as_ref().and_then(|rp| rp.account(binding)) == Some(account)
+                }
+                SignIn::Saml(binding) => {
+                    self.saml.as_ref().and_then(|sp| sp.account(binding)) == Some(account)
+                }
+                #[cfg(test)]
+                SignIn::Test => true,
+            }
+    }
+
+    pub(crate) fn origin(&self) -> &Url {
+        &self.origin
+    }
+
+    fn cookie_header(
+        &self,
+        name: &str,
+        value: &str,
+        same_site: &str,
+        max_age: u64,
+    ) -> Result<HeaderValue, Error> {
+        HeaderValue::from_str(&format!(
+            "{name}={value}; Path=/; Secure; HttpOnly; SameSite={same_site}; Max-Age={max_age}"
+        ))
+        .map_err(|_| Error::Unavailable)
+    }
+}
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        let (status, code, message) = match self {
+            Self::Invalid => (
+                StatusCode::UNAUTHORIZED,
+                grdr_model::error::CODE_UNAUTHORIZED,
+                "Sign-in required.",
+            ),
+            Self::Forbidden => (
+                StatusCode::FORBIDDEN,
+                crate::rpc::CODE_PERMISSION_DENIED,
+                "The browser request was denied.",
+            ),
+            Self::Unavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                crate::connect_error::CODE_API_INTERNAL,
+                "Sign-in service unavailable.",
+            ),
+        };
+        private_response((
+            status,
+            Json(serde_json::json!({ "code": code, "message": message })),
+        ))
+    }
+}
+
+async fn auth_methods(State(bff): State<Arc<Bff>>, request: Request) -> Result<Response, Error> {
+    if !bff.same_host(&request) {
+        return Err(Error::Forbidden);
+    }
+    let (bootstrap_available, passkey_login) = bootstrap::availability(&bff)?;
+    Ok(private_response(Json(AuthMethods {
+        oidc: bff.oidc.is_some(),
+        saml: bff.saml.is_some(),
+        bootstrap_available,
+        passkey_login,
+    })))
+}
+
+async fn session_info(State(bff): State<Arc<Bff>>, request: Request) -> Result<Response, Error> {
+    let session = bff.require_session(&request, true)?;
+    let session = &session.value;
+    Ok(private_response(Json(SessionInfo {
+        account: &session.account,
+        sign_in_method: session.source.label(),
+        csrf_token: &session.csrf,
+        expires_at: session.expires_at,
+        idle_expires_at: session.idle_expires_at,
+    })))
+}
+
+async fn logout(State(bff): State<Arc<Bff>>, request: Request) -> Result<Response, Error> {
+    let session = bff.require_session(&request, false)?;
+    let token = bff.session_token(request.headers())?.to_owned();
+    let Json(input) = <Json<Logout> as axum::extract::FromRequest<()>>::from_request(request, &())
+        .await
+        .map_err(|_| Error::Forbidden)?;
+    bff.revoke(&token, &session.value.account, input.all_sessions)?;
+    let clear = bff.cookie_header(bff.cookie_name, "", "Lax", 0)?;
+    Ok(private_response((
+        StatusCode::NO_CONTENT,
+        [(header::SET_COOKIE, clear)],
+    )))
+}
+
+fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, Error> {
+    let mut found = None;
+    for field in headers.get_all(header::COOKIE) {
+        let field = field.to_str().map_err(|_| Error::Invalid)?;
+        for pair in field.split(';') {
+            if let Some((key, value)) = pair.trim().split_once('=')
+                && key == name
+                && (value.is_empty() || found.replace(value).is_some())
+            {
+                return Err(Error::Invalid);
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn random() -> Result<String, Error> {
+    let mut bytes = zeroize::Zeroizing::new([0; 32]);
+    fill_random(bytes.as_mut()).map_err(|_| Error::Unavailable)?;
+    Ok(encode_lower_hex(bytes.as_ref()))
+}
+
+pub(crate) fn private_response(response: impl IntoResponse) -> Response {
+    (
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        response,
+    )
+        .into_response()
+}
+
+fn is_mutation(method: &Method) -> bool {
+    !matches!(*method, Method::GET | Method::HEAD)
+}

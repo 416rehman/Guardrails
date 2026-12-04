@@ -5,7 +5,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use reqwest::StatusCode;
-use reqwest::header::{AUTHORIZATION, CACHE_CONTROL, ORIGIN, SET_COOKIE};
+use reqwest::header::{AUTHORIZATION, CACHE_CONTROL, COOKIE, ORIGIN, SET_COOKIE};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
@@ -18,6 +18,7 @@ fn server(bind: &str, operator_bind: &str) -> Command {
         "GRDR_OPERATOR_TOKEN",
         "GRDR_ENROLL_TOKEN",
         "GRDR_PRINCIPALS_FILE",
+        "GRDR_BROWSER_AUTH_FILE",
         "GRDR_CORS_ORIGINS",
         "GRDR_OPERATOR_CORS_ORIGINS",
         "GRDR_DATA_DIR",
@@ -75,21 +76,28 @@ async fn first_start_prints_one_redeemable_console_link() {
     };
     let opened = exchange().await.unwrap();
     assert_eq!(opened.status(), StatusCode::OK);
-    assert!(!opened.headers().contains_key(SET_COOKIE));
+    let cookie = opened.headers()[SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert!(cookie.starts_with("__Host-grdr_console_session="));
     assert_eq!(opened.headers()[CACHE_CONTROL], "no-store");
     let issued = opened.json::<Value>().await.unwrap();
-    let bearer = format!("Bearer {}", issued["session"].as_str().unwrap());
+    assert!(issued.get("session").is_none());
     let overview = link.join(issued["overview"].as_str().unwrap()).unwrap();
     assert_eq!(exchange().await.unwrap().status(), StatusCode::UNAUTHORIZED);
     let auth = http
         .get(overview.clone())
-        .header(AUTHORIZATION, &bearer)
+        .header(COOKIE, &cookie)
         .header("sec-fetch-site", "same-origin")
         .header(ORIGIN, "http://localhost:5173")
         .send()
         .await
         .unwrap();
-    assert_eq!(auth.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(auth.status(), StatusCode::FORBIDDEN);
     assert!(!auth.headers().contains_key("access-control-allow-origin"));
     let auth = http
         .get(overview.clone())
@@ -100,7 +108,7 @@ async fn first_start_prints_one_redeemable_console_link() {
     assert_eq!(auth.status(), StatusCode::UNAUTHORIZED);
     let response = http
         .get(overview)
-        .header(AUTHORIZATION, bearer)
+        .header(COOKIE, cookie)
         .header("sec-fetch-site", "same-origin")
         .send()
         .await

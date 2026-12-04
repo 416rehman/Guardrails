@@ -4,9 +4,31 @@
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    RevisionMeta, backup_drill_status_serde, compat_outcome_kind_serde,
+    RevisionMeta, TrustedKeyInfo, backup_drill_status_serde, compat_outcome_kind_serde,
     config_revision_lifecycle_serde, target_health_status_serde,
 };
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+pub struct GetDeploymentHealthRequest {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GetDeploymentHealthResponse {
+    #[prost(message, optional, tag = "1")]
+    pub health: Option<super::overview::GetHealthResponse>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+pub struct ListDeploymentKeysRequest {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ListDeploymentKeysResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub keys: Vec<TrustedKeyInfo>,
+    #[prost(message, optional, tag = "2")]
+    pub revision: Option<RevisionMeta>,
+}
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]

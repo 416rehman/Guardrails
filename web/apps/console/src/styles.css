@@ -357,9 +357,9 @@ html[data-theme="dark"] .grdr-brand-img {
 }
 
 .topbar.operator-context {
-  background-color: var(--tone-ask-bg);
-  color: var(--ink-primary);
-  border-block-end: 1px solid var(--tone-ask-border);
+  background-color: var(--operator-bar-bg);
+  color: var(--operator-bar-ink);
+  border-block-end: 1px solid color-mix(in srgb, var(--operator-bar-ink) 14%, transparent);
 }
 
 .topbar-actions {

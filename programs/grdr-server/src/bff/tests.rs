@@ -1,0 +1,1650 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use axum::body::{Body, to_bytes};
+use axum::http::request::Builder;
+use serde_json::{Value, json};
+use tower::ServiceExt as _;
+
+use crate::auth::ServerSecurityConfig;
+use crate::routes;
+use crate::store::StorageBackend;
+
+use super::*;
+
+const SHOP: &str = "console.example.test";
+const OPERATOR: &str = "operator.example.test";
+const OPERATOR_STATE: &str = "/grdr.operator.v1alpha1.OperatorService/GetOperatorState";
+const OPERATOR_APPLY: &str = "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision";
+
+fn app() -> AppState {
+    AppState::init(StorageBackend::Memory, false).unwrap()
+}
+
+fn realm(app: &AppState, plane: AuthPlane, host: &str) -> Arc<Bff> {
+    Arc::new(
+        Bff::new(
+            app.clone(),
+            plane,
+            format!("https://{host}").parse().unwrap(),
+        )
+        .unwrap(),
+    )
+}
+
+fn console_account(id: &str) -> Account {
+    Account {
+        id: id.into(),
+        tenant: DEFAULT_TENANT.into(),
+        scopes: vec!["overview:read".into(), "activity:read".into()],
+    }
+}
+
+fn cookie_value(set_cookie: &HeaderValue) -> &str {
+    set_cookie.to_str().unwrap().split(';').next().unwrap()
+}
+
+fn request(method: Method, host: &str, path: &str, cookie: &str) -> Builder {
+    let mut request = Request::builder()
+        .method(method.clone())
+        .uri(path)
+        .header(header::HOST, host)
+        .header(header::COOKIE, cookie)
+        .header(FETCH_SITE, "same-origin");
+    if method == Method::POST {
+        request = request
+            .header(header::ORIGIN, format!("https://{host}"))
+            .header(header::CONTENT_TYPE, "application/json");
+    }
+    request
+}
+
+async fn send(router: &Router, request: Builder, body: impl Into<Body>) -> Response {
+    router
+        .clone()
+        .oneshot(request.body(body.into()).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn session_json(router: &Router, cookie: &str) -> Value {
+    let response = send(
+        router,
+        request(Method::GET, SHOP, "/bff/session", cookie),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn invalid_realm_origin_and_csrf_are_denied_before_the_console_handler() {
+    let app = app();
+    let console = realm(&app, AuthPlane::Console, SHOP);
+    let operator = realm(&app, AuthPlane::Operator, OPERATOR);
+    let console_cookie = console.issue(console_account("acc_anna")).unwrap();
+    let session_cookie = cookie_value(&console_cookie);
+    let operator_cookie = operator
+        .issue(Account {
+            id: "opr_floor".into(),
+            tenant: OPERATOR_TENANT.into(),
+            scopes: vec!["operator:*".into(), "keys:read".into()],
+        })
+        .unwrap();
+    let console_routes = routes::build_console_router_with_security(
+        app.clone(),
+        None,
+        ServerSecurityConfig {
+            bff: Some(console),
+            ..Default::default()
+        },
+    );
+    let operator_routes = routes::build_operator_router_with_security(
+        app,
+        None,
+        ServerSecurityConfig {
+            bff: Some(operator),
+            ..Default::default()
+        },
+    );
+    let overview = routes::CONSOLE_OVERVIEW_PATH;
+    let info = session_json(&console_routes, session_cookie).await;
+    let csrf = info["csrf_token"].as_str().unwrap();
+    assert_eq!(info["account"]["id"], "acc_anna");
+    assert!(info.get("session").is_none());
+    for (header, wrong) in [
+        (header::HOST.as_str(), "attacker.example.test"),
+        (header::ORIGIN.as_str(), "null"),
+        (FETCH_SITE, "same-site"),
+        (CSRF_HEADER, "wrong"),
+    ] {
+        let mut invalid =
+            request(Method::POST, SHOP, overview, session_cookie).header(CSRF_HEADER, csrf);
+        invalid.headers_mut().unwrap().insert(
+            axum::http::HeaderName::from_static(header),
+            HeaderValue::from_static(wrong),
+        );
+        assert_eq!(
+            send(&console_routes, invalid, "{}").await.status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    for name in [header::ORIGIN.as_str(), FETCH_SITE, CSRF_HEADER] {
+        let mut invalid =
+            request(Method::POST, SHOP, overview, session_cookie).header(CSRF_HEADER, csrf);
+        invalid.headers_mut().unwrap().remove(name);
+        assert_eq!(
+            send(&console_routes, invalid, "{}").await.status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    let valid = request(Method::POST, SHOP, overview, session_cookie).header(CSRF_HEADER, csrf);
+    assert_eq!(
+        send(&console_routes, valid, "{}").await.status(),
+        StatusCode::OK
+    );
+
+    let other_realm = cookie_value(&operator_cookie).replacen(OPERATOR_COOKIE, CONSOLE_COOKIE, 1);
+    let wrong = request(Method::GET, SHOP, "/bff/session", &other_realm);
+    assert_eq!(
+        send(&console_routes, wrong, Body::empty()).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let other_realm = session_cookie.replacen(CONSOLE_COOKIE, OPERATOR_COOKIE, 1);
+    let wrong = request(Method::GET, OPERATOR, "/bff/session", &other_realm);
+    assert_eq!(
+        send(&operator_routes, wrong, Body::empty()).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let wrong = request(Method::GET, OPERATOR, OPERATOR_STATE, &other_realm);
+    assert_eq!(
+        send(&operator_routes, wrong, Body::empty()).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let operator_cookie = cookie_value(&operator_cookie);
+    let read = request(Method::GET, OPERATOR, OPERATOR_STATE, operator_cookie);
+    let state = send(&operator_routes, read, Body::empty()).await;
+    assert_eq!(state.status(), StatusCode::OK);
+    let state: grdr_proto::api::operator::GetOperatorStateResponse =
+        serde_json::from_slice(&to_bytes(state.into_body(), 8192).await.unwrap()).unwrap();
+    assert!(state.runtime_config.is_some());
+    assert!(
+        state.preflight_matrix.is_empty() && state.targets.is_empty() && state.drills.is_empty()
+    );
+    for path in [
+        "/grdr.operator.v1alpha1.OperatorService/GetDeploymentHealth",
+        "/grdr.operator.v1alpha1.OperatorService/ListDeploymentKeys",
+    ] {
+        let read = request(Method::GET, OPERATOR, path, operator_cookie);
+        assert_eq!(
+            send(&operator_routes, read, Body::empty()).await.status(),
+            StatusCode::OK
+        );
+        let wrong_plane = request(Method::GET, SHOP, path, session_cookie);
+        assert_eq!(
+            send(&console_routes, wrong_plane, Body::empty())
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    let health = request(
+        Method::GET,
+        OPERATOR,
+        "/grdr.operator.v1alpha1.OperatorService/GetDeploymentHealth",
+        operator_cookie,
+    );
+    let health = send(&operator_routes, health, Body::empty()).await;
+    let health: grdr_proto::api::operator::GetDeploymentHealthResponse =
+        serde_json::from_slice(&to_bytes(health.into_body(), 4096).await.unwrap()).unwrap();
+    assert!(health.health.unwrap().storage_mode.is_none());
+    for path in [
+        "/grdr.api.overview.v1alpha1.OverviewService/GetHealth",
+        "/grdr.api.overview.v1alpha1.OverviewService/ListKeys",
+        "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
+        "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",
+    ] {
+        let denied = request(Method::GET, OPERATOR, path, operator_cookie);
+        assert_eq!(
+            send(&operator_routes, denied, Body::empty()).await.status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    let info = send(
+        &operator_routes,
+        request(Method::GET, OPERATOR, "/bff/session", operator_cookie),
+        Body::empty(),
+    )
+    .await;
+    let info: Value =
+        serde_json::from_slice(&to_bytes(info.into_body(), 4096).await.unwrap()).unwrap();
+    let asserted = request(Method::POST, OPERATOR, OPERATOR_APPLY, operator_cookie)
+        .header(CSRF_HEADER, info["csrf_token"].as_str().unwrap())
+        .header("x-grdr-confirm", "confirmed");
+    assert_eq!(
+        send(&operator_routes, asserted, "{}").await.status(),
+        StatusCode::FORBIDDEN
+    );
+    for path in [
+        "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
+        "/grdr.operator.v1alpha1.OperatorService/RunUpgradePreflight",
+        "/grdr.operator.v1alpha1.OperatorService/ResetTargetBreaker",
+    ] {
+        let unavailable = request(Method::POST, OPERATOR, path, operator_cookie)
+            .header(CSRF_HEADER, info["csrf_token"].as_str().unwrap())
+            .header("x-grdr-confirm", "confirmed");
+        assert_eq!(
+            send(&operator_routes, unavailable, "{}").await.status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    let denied = request(Method::GET, OPERATOR, overview, operator_cookie);
+    assert_eq!(
+        send(&operator_routes, denied, Body::empty()).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let denied = request(Method::GET, OPERATOR, "/bff/live", operator_cookie);
+    assert_eq!(
+        send(&operator_routes, denied, Body::empty()).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let mut denied = console_account("acc_foreign");
+    denied.tenant = "org_other".into();
+    let other_console = realm(&self::app(), AuthPlane::Console, SHOP);
+    assert_eq!(other_console.issue(denied), Err(Error::Forbidden));
+}
+
+#[test]
+fn the_operator_hostname_cannot_be_the_console_public_hostname() {
+    let app = app();
+    let console = realm(&app, AuthPlane::Console, SHOP);
+    let operator = realm(&app, AuthPlane::Operator, OPERATOR);
+    let addr = "127.0.0.1:8787".parse().unwrap();
+    let configured = format!("https://{OPERATOR}:8443");
+    let mut listeners = super::config::Listeners {
+        console: None,
+        operator: Some(operator),
+    };
+    assert!(
+        super::config::console_public_url(
+            &listeners,
+            Some(&configured),
+            grdr_ports::ProfileKind::Embedded,
+            addr
+        )
+        .is_err()
+    );
+    listeners.console = Some(console);
+    assert_eq!(
+        super::config::console_public_url(
+            &listeners,
+            None,
+            grdr_ports::ProfileKind::Embedded,
+            addr
+        )
+        .unwrap(),
+        format!("https://{SHOP}")
+    );
+    assert!(
+        super::config::console_public_url(
+            &listeners,
+            Some("https://different.example.test"),
+            grdr_ports::ProfileKind::Embedded,
+            addr
+        )
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_session_and_its_revocation_survive_reopening_the_embedded_store() {
+    let dir = std::env::temp_dir().join(format!("grdr-bff-{}", uuid::Uuid::now_v7()));
+    let open = || AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+    let cookie = realm(&open(), AuthPlane::Console, SHOP)
+        .issue(console_account("acc_durable"))
+        .unwrap();
+    let cookie = cookie_value(&cookie);
+    let router = realm(&open(), AuthPlane::Console, SHOP).router(AuthPlane::Console);
+    let info = session_json(&router, cookie).await;
+    let logout = request(Method::POST, SHOP, "/auth/logout", cookie)
+        .header(CSRF_HEADER, info["csrf_token"].as_str().unwrap());
+    assert_eq!(
+        send(&router, logout, "{}").await.status(),
+        StatusCode::NO_CONTENT
+    );
+    drop(router);
+    let router = realm(&open(), AuthPlane::Console, SHOP).router(AuthPlane::Console);
+    let info = request(Method::GET, SHOP, "/bff/session", cookie);
+    assert_eq!(
+        send(&router, info, Body::empty()).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    drop(router);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn logout_all_invalidates_the_principals_other_sessions_only() {
+    let app = app();
+    let console = realm(&app, AuthPlane::Console, SHOP);
+    let first = console.issue(console_account("acc_anna")).unwrap();
+    let second = console.issue(console_account("acc_anna")).unwrap();
+    let foreign = console.issue(console_account("acc_jay")).unwrap();
+    let first = cookie_value(&first);
+    let second = cookie_value(&second);
+    let foreign = cookie_value(&foreign);
+    let router = console.clone().router(AuthPlane::Console);
+    let reopened = realm(&app, AuthPlane::Console, SHOP).router(AuthPlane::Console);
+    let info = session_json(&reopened, first).await;
+    let csrf = info["csrf_token"].as_str().unwrap();
+    let logout = send(
+        &router,
+        request(Method::POST, SHOP, "/auth/logout", first).header(CSRF_HEADER, csrf),
+        json!({"all_sessions": true}).to_string(),
+    )
+    .await;
+    assert_eq!(logout.status(), StatusCode::NO_CONTENT);
+    assert!(
+        logout.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .contains("Max-Age=0")
+    );
+    for cookie in [first, second] {
+        let request = request(Method::GET, SHOP, "/bff/session", cookie);
+        assert_eq!(
+            send(&reopened, request, Body::empty()).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let _ = session_json(&reopened, foreign).await;
+    let fresh = console.issue(console_account("acc_anna")).unwrap();
+    let _ = session_json(&reopened, cookie_value(&fresh)).await;
+}
+
+#[test]
+fn pending_ceremonies_are_consumed_once_across_reopened_listeners() {
+    let app = app();
+    let a = realm(&app, AuthPlane::Console, SHOP);
+    let b = realm(&app, AuthPlane::Console, SHOP);
+    a.save_pending("pending/one", &"challenge", 30).unwrap();
+    let results = std::thread::scope(|thread| {
+        let first = thread.spawn(|| a.take_pending::<String>("pending/one"));
+        let second = thread.spawn(|| b.take_pending::<String>("pending/one"));
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    assert!(results.contains(&Err(Error::Invalid)));
+
+    a.save_pending("pending/expired", &"expired", 0).unwrap();
+    assert_eq!(
+        b.take_pending::<String>("pending/expired"),
+        Err(Error::Invalid)
+    );
+}
+
+#[tokio::test]
+async fn live_events_apply_tenant_and_scope_before_serializing() {
+    use futures_util::StreamExt as _;
+
+    let app = app();
+    let console = realm(&app, AuthPlane::Console, SHOP);
+    let cookie = console.issue(console_account("acc_anna")).unwrap();
+    let response = send(
+        &console.router(AuthPlane::Console),
+        request(Method::GET, SHOP, "/bff/live", cookie_value(&cookie)),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut stream = response.into_body().into_data_stream();
+    app.emit_live(
+        "org_other",
+        "activity:read",
+        "activity",
+        "other-tenant".into(),
+        None,
+    );
+    app.emit_live(
+        DEFAULT_TENANT,
+        "audit:read",
+        "audit",
+        "outside-scope".into(),
+        None,
+    );
+    app.emit_live(
+        DEFAULT_TENANT,
+        "activity:read",
+        "activity",
+        "allowed-event".into(),
+        None,
+    );
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(3), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let frame = std::str::from_utf8(&frame).unwrap();
+    assert!(frame.contains("allowed-event"));
+    assert!(!frame.contains("other-tenant") && !frame.contains("outside-scope"));
+}
+
+#[tokio::test]
+async fn the_operator_bootstrap_credential_can_only_begin_first_passkey_enrollment() {
+    let app = app();
+    let mut operator = Bff::new(
+        app.clone(),
+        AuthPlane::Operator,
+        format!("https://{OPERATOR}").parse().unwrap(),
+    )
+    .unwrap();
+    operator.bootstrap_enabled = true;
+    let token = operator.bootstrap_token().unwrap().unwrap();
+    assert!(operator.bootstrap_token().unwrap().is_none());
+    let router = routes::build_operator_router_with_security(
+        app,
+        None,
+        ServerSecurityConfig {
+            bff: Some(Arc::new(operator)),
+            ..Default::default()
+        },
+    );
+    let session_request = Request::builder()
+        .uri("/bff/session")
+        .header(header::HOST, OPERATOR)
+        .header(FETCH_SITE, "same-origin")
+        .header(header::AUTHORIZATION, format!("Bearer {}", token.as_str()));
+    assert_eq!(
+        send(&router, session_request, Body::empty()).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let start = Request::builder()
+        .method(Method::POST)
+        .uri("/auth/operator/bootstrap/start")
+        .header(header::HOST, OPERATOR)
+        .header(header::ORIGIN, format!("https://{OPERATOR}"))
+        .header(FETCH_SITE, "same-origin")
+        .header(header::CONTENT_TYPE, "application/json");
+    let response = send(&router, start, json!({"token": token.as_str()}).to_string()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookies = response.headers().get_all(header::SET_COOKIE);
+    let mut cookies = cookies.iter();
+    let enrollment = cookies.next().unwrap();
+    assert!(cookies.next().is_none());
+    assert!(
+        enrollment
+            .to_str()
+            .unwrap()
+            .starts_with("__Host-grdr_operator_bootstrap=")
+    );
+    let session_request = request(
+        Method::GET,
+        OPERATOR,
+        "/bff/session",
+        cookie_value(enrollment),
+    );
+    assert_eq!(
+        send(&router, session_request, Body::empty()).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[cfg(test)]
+mod security_audit_e2e {
+    use std::collections::BTreeMap;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, SystemTime};
+
+    use axum::body::{Body, to_bytes};
+    use axum::extract::ConnectInfo;
+    use axum::http::{Method, Request, StatusCode, header};
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64_URL;
+    use grdr_crypto::approver_test_keys::{TestApproverKey, generate_rsa_test_x509_pem};
+    use grdr_crypto::{SigningKeypair, sha256_digest, sha256_hex};
+    use grdr_identity::jwt_keys::TokenKeyRing;
+    use grdr_proto::api::operator::{ApplyConfigRevisionRequest, StageConfigRevisionRequest};
+    use jiff::Timestamp;
+    use saml_rs::binding::{base64_decode, base64_encode};
+    use saml_rs::constants::signature_algorithm::{RSA_SHA1, RSA_SHA256};
+    use saml_rs::crypto::{construct_saml_signature, keys::load_private_key};
+    use saml_rs::{
+        AssertionId, AuthnRequest, BrowserInput, CertificatePem, Credentials, EntityId, IdpConfig,
+        IdpValidationPolicy, MetadataTrustPolicy, NameId, PrivateKeyPem, ReplayCache as _,
+        ReplayKey, ReplayPolicy, RespondSso, Saml, SamlValidationContext, SpDescriptor,
+        SsoEndpoint, Subject,
+    };
+    use serde_json::{Value, json};
+    use tokio::net::TcpListener;
+
+    use super::*;
+    use crate::auth::{
+        AuthContext, AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig,
+    };
+    use crate::bff::passkey_proof::Action;
+    use crate::bff::{Bff, CSRF_HEADER, Error, FETCH_SITE, oidc, saml};
+    use crate::routes;
+    use crate::step_up::{
+        CHALLENGE_HEADER, PROOF_HEADER, ProofScope, STEP_UP_DOMAIN, issue_challenge, proof_payload,
+    };
+    use crate::store::kv::Expect;
+
+    struct TempMetadataFile(PathBuf);
+
+    impl TempMetadataFile {
+        fn write(name: &str, contents: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "grdr-bff-{name}-{}.xml",
+                uuid::Uuid::now_v7().simple()
+            ));
+            std::fs::write(&path, contents).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempMetadataFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    fn strip_saml_signatures(xml: &str) -> String {
+        let mut out = String::new();
+        let mut rest = xml;
+        while let Some((before, after)) = rest.split_once("<ds:Signature") {
+            out.push_str(before);
+            let (_, tail) = after.split_once("</ds:Signature>").unwrap();
+            rest = tail;
+        }
+        out.push_str(rest);
+        out
+    }
+
+    fn first_cookie(headers: &axum::http::HeaderMap, name_prefix: &str) -> String {
+        headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .filter_map(|v| v.split(';').next())
+            .find(|v| v.starts_with(name_prefix))
+            .unwrap()
+            .to_owned()
+    }
+
+    struct SoftPasskey {
+        cred_id: Vec<u8>,
+        key: TestApproverKey,
+        sign_count: u32,
+    }
+
+    impl SoftPasskey {
+        fn generate() -> Self {
+            let mut cred_id = vec![0_u8; 16];
+            grdr_crypto::fill_random(&mut cred_id).unwrap();
+            Self {
+                cred_id,
+                key: TestApproverKey::generate_ecdsa().unwrap(),
+                sign_count: 1,
+            }
+        }
+
+        fn cred_id_b64(&self) -> String {
+            B64_URL.encode(&self.cred_id)
+        }
+
+        fn registration_json(&self, challenge_b64: &str, rp_id: &str, origin: &str) -> Value {
+            let pk = self.key.public_key();
+            assert_eq!(pk.len(), 65);
+            let mut cose = vec![0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20];
+            cose.extend_from_slice(&pk[1..33]);
+            cose.extend_from_slice(&[0x22, 0x58, 0x20]);
+            cose.extend_from_slice(&pk[33..65]);
+
+            let mut auth_data = Vec::new();
+            auth_data.extend_from_slice(&sha256_digest(rp_id.as_bytes()));
+            auth_data.push(0x45);
+            auth_data.extend_from_slice(&0_u32.to_be_bytes());
+            auth_data.extend_from_slice(&[0_u8; 16]);
+            auth_data.extend_from_slice(&u16::try_from(self.cred_id.len()).unwrap().to_be_bytes());
+            auth_data.extend_from_slice(&self.cred_id);
+            auth_data.extend_from_slice(&cose);
+
+            let mut att = vec![
+                0xa3, 0x63, b'f', b'm', b't', 0x64, b'n', b'o', b'n', b'e', 0x67, b'a', b't', b't',
+                b'S', b't', b'm', b't', 0xa0, 0x68, b'a', b'u', b't', b'h', b'D', b'a', b't', b'a',
+            ];
+            let auth_len = u8::try_from(auth_data.len()).unwrap();
+            att.push(0x58);
+            att.push(auth_len);
+            att.extend_from_slice(&auth_data);
+
+            let client_data = json!({
+                "type": "webauthn.create",
+                "challenge": challenge_b64,
+                "origin": origin,
+                "crossOrigin": false,
+            })
+            .to_string();
+
+            json!({
+                "id": self.cred_id_b64(),
+                "rawId": self.cred_id_b64(),
+                "type": "public-key",
+                "response": {
+                    "attestationObject": B64_URL.encode(&att),
+                    "clientDataJSON": B64_URL.encode(client_data.as_bytes()),
+                },
+                "extensions": {},
+            })
+        }
+
+        fn assertion_json(&mut self, challenge_b64: &str, rp_id: &str, origin: &str) -> Value {
+            self.sign_count = self.sign_count.saturating_add(1);
+            let mut auth_data = Vec::new();
+            auth_data.extend_from_slice(&sha256_digest(rp_id.as_bytes()));
+            auth_data.push(0x05);
+            auth_data.extend_from_slice(&self.sign_count.to_be_bytes());
+
+            let client_data = json!({
+                "type": "webauthn.get",
+                "challenge": challenge_b64,
+                "origin": origin,
+                "crossOrigin": false,
+            })
+            .to_string();
+
+            let mut msg = auth_data.clone();
+            msg.extend_from_slice(&sha256_digest(client_data.as_bytes()));
+            let sig = self.key.sign(&msg).unwrap();
+
+            json!({
+                "id": self.cred_id_b64(),
+                "rawId": self.cred_id_b64(),
+                "type": "public-key",
+                "response": {
+                    "authenticatorData": B64_URL.encode(&auth_data),
+                    "clientDataJSON": B64_URL.encode(client_data.as_bytes()),
+                    "signature": B64_URL.encode(&sig),
+                },
+                "extensions": {},
+            })
+        }
+    }
+
+    async fn register_soft_passkey(
+        router: &Router,
+        cookie: &str,
+        csrf: &str,
+        label: &str,
+        proof: Option<&str>,
+        cred: &SoftPasskey,
+    ) -> StatusCode {
+        let mut req = request(Method::POST, SHOP, "/auth/webauthn/register/start", cookie)
+            .header(CSRF_HEADER, csrf);
+        if let Some(p) = proof {
+            req = req.header("x-grdr-passkey-proof", p);
+        }
+        let start = send(router, req, json!({ "label": label }).to_string()).await;
+        if start.status() != StatusCode::OK {
+            return start.status();
+        }
+        let start_json: Value =
+            serde_json::from_slice(&to_bytes(start.into_body(), 8192).await.unwrap()).unwrap();
+        let chal_id = start_json["id"].as_str().unwrap();
+        let challenge = start_json["options"]["publicKey"]["challenge"]
+            .as_str()
+            .unwrap();
+        let att = cred.registration_json(challenge, SHOP, &format!("https://{SHOP}"));
+        let finish = send(
+            router,
+            request(Method::POST, SHOP, "/auth/webauthn/register/finish", cookie)
+                .header(CSRF_HEADER, csrf),
+            json!({ "id": chal_id, "credential": att }).to_string(),
+        )
+        .await;
+        finish.status()
+    }
+
+    async fn obtain_soft_proof(
+        router: &Router,
+        cookie: &str,
+        csrf: &str,
+        target: (&str, &str, &str, &[u8]),
+        signer: &mut SoftPasskey,
+    ) -> String {
+        let (method, path, content_type, body_bytes) = target;
+        let action = json!({
+            "method": method,
+            "path": path,
+            "if_match": "",
+            "content_type": content_type,
+            "body_sha256": sha256_hex(body_bytes),
+        });
+        let st = send(
+            router,
+            request(Method::POST, SHOP, "/auth/webauthn/step-up/start", cookie)
+                .header(CSRF_HEADER, csrf),
+            action.to_string(),
+        )
+        .await;
+        assert_eq!(st.status(), StatusCode::OK);
+        let st_json: Value =
+            serde_json::from_slice(&to_bytes(st.into_body(), 8192).await.unwrap()).unwrap();
+        let id = st_json["id"].as_str().unwrap();
+        let challenge = st_json["options"]["publicKey"]["challenge"]
+            .as_str()
+            .unwrap();
+        let assertion = signer.assertion_json(challenge, SHOP, &format!("https://{SHOP}"));
+        let fin = send(
+            router,
+            request(Method::POST, SHOP, "/auth/webauthn/step-up/finish", cookie)
+                .header(CSRF_HEADER, csrf),
+            json!({ "id": id, "credential": assertion }).to_string(),
+        )
+        .await;
+        assert_eq!(fin.status(), StatusCode::OK);
+        let fin_json: Value =
+            serde_json::from_slice(&to_bytes(fin.into_body(), 4096).await.unwrap()).unwrap();
+        fin_json["proof"].as_str().unwrap().to_owned()
+    }
+
+    #[tokio::test]
+    async fn saml_sp_flow_accepts_sha256_and_rejects_replay_wrong_audience_sha1_and_certless_metadata()
+     {
+        let app = app();
+        let mut console = Bff::new(
+            app.clone(),
+            AuthPlane::Console,
+            format!("https://{SHOP}").parse().unwrap(),
+        )
+        .unwrap();
+
+        let certless_xml = r#"<EntityDescriptor entityID="https://idp.example.test/metadata" xmlns="urn:oasis:names:tc:SAML:2.0:metadata"><IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol"><SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://idp.example.test/sso/redirect"/></IDPSSODescriptor></EntityDescriptor>"#;
+        let certless_file = TempMetadataFile::write("certless", certless_xml);
+        let certless_cfg = saml::Config {
+            idp_entity_id: "https://idp.example.test/metadata".into(),
+            idp_metadata_file: certless_file.0.clone(),
+            accounts: BTreeMap::from([("saml-alice".into(), console_account("acc_saml"))]),
+        };
+        assert!(matches!(
+            saml::Service::new(&console, certless_cfg),
+            Err(Error::Invalid)
+        ));
+
+        let (idp_key_pem, idp_cert_pem) = generate_rsa_test_x509_pem("idp.example.test").unwrap();
+        let idp = Saml::idp(
+            IdpConfig::builder(EntityId::try_new("https://idp.example.test/metadata").unwrap())
+                .sso_endpoint(
+                    SsoEndpoint::redirect("https://idp.example.test/sso/redirect").unwrap(),
+                )
+                .credentials(Credentials {
+                    signing_key: Some(PrivateKeyPem::new(&idp_key_pem)),
+                    signing_certificate: Some(CertificatePem::new(&idp_cert_pem)),
+                    ..Credentials::default()
+                })
+                .validation(IdpValidationPolicy::recommended())
+                .build()
+                .unwrap(),
+        )
+        .unwrap();
+        let md_file = TempMetadataFile::write("idp", idp.metadata_xml());
+        let sp_svc = Arc::new(
+            saml::Service::new(
+                &console,
+                saml::Config {
+                    idp_entity_id: "https://idp.example.test/metadata".into(),
+                    idp_metadata_file: md_file.0.clone(),
+                    accounts: BTreeMap::from([("saml-alice".into(), console_account("acc_saml"))]),
+                },
+            )
+            .unwrap(),
+        );
+        console.saml = Some(sp_svc);
+        let console = Arc::new(console);
+        let router = routes::build_console_router_with_security(
+            app,
+            None,
+            ServerSecurityConfig {
+                bff: Some(console.clone()),
+                ..Default::default()
+            },
+        );
+
+        let sp_md = send(
+            &router,
+            request(Method::GET, SHOP, "/auth/saml/metadata", ""),
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(sp_md.status(), StatusCode::OK);
+        let sp_xml =
+            String::from_utf8(to_bytes(sp_md.into_body(), 65536).await.unwrap().to_vec()).unwrap();
+        let sp_desc =
+            SpDescriptor::from_metadata_xml(&sp_xml, MetadataTrustPolicy::UnsignedForCompatibility)
+                .unwrap();
+
+        let start_login = || async {
+            let resp = send(
+                &router,
+                Request::builder()
+                    .uri("/auth/saml/login")
+                    .header(header::HOST, SHOP)
+                    .header(FETCH_SITE, "same-origin"),
+                Body::empty(),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+            let cookie = first_cookie(resp.headers(), "__Host-grdr_console_saml=");
+            let loc: url::Url = resp.headers()[header::LOCATION]
+                .to_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let req = idp
+                .receive_sso(
+                    &sp_desc,
+                    BrowserInput::<AuthnRequest>::redirect(loc.query().unwrap()),
+                    SamlValidationContext::new(
+                        SystemTime::now(),
+                        ReplayPolicy::DisabledForCompatibility,
+                    ),
+                )
+                .unwrap();
+            let sso_resp = idp
+                .respond_sso(
+                    &sp_desc,
+                    &req,
+                    Subject::new(NameId::persistent("saml-alice").unwrap(), Vec::new()),
+                    RespondSso::post(),
+                )
+                .unwrap();
+            let fields = sso_resp.post_form().unwrap().fields().to_vec();
+            let saml_response = fields
+                .iter()
+                .find(|f| f.name() == "SAMLResponse")
+                .unwrap()
+                .value()
+                .to_owned();
+            let relay_state = fields
+                .iter()
+                .find(|f| f.name() == "RelayState")
+                .unwrap()
+                .value()
+                .to_owned();
+            (cookie, saml_response, relay_state)
+        };
+
+        let post_acs = |cookie: Option<&str>, saml_response: &str, relay_state: &str| {
+            let encoded = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("SAMLResponse", saml_response)
+                .append_pair("RelayState", relay_state)
+                .finish();
+            let mut b = Request::builder()
+                .method(Method::POST)
+                .uri("/auth/saml/acs")
+                .header(header::HOST, SHOP)
+                .header(header::ORIGIN, format!("https://{SHOP}"))
+                .header(FETCH_SITE, "cross-site")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+            if let Some(c) = cookie {
+                b = b.header(header::COOKIE, c);
+            }
+            send(&router, b, encoded)
+        };
+
+        // 1. Valid SHA-256 response creates session and missing flow cookie is rejected.
+        let (flow_cookie, saml_response, relay_state) = start_login().await;
+        assert_eq!(
+            post_acs(None, &saml_response, &relay_state).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let acs_ok = post_acs(Some(&flow_cookie), &saml_response, &relay_state).await;
+        assert_eq!(acs_ok.status(), StatusCode::SEE_OTHER);
+        let sess_cookie = first_cookie(acs_ok.headers(), "__Host-grdr_console_session=");
+        let sess = session_json(&router, &sess_cookie).await;
+        assert_eq!(sess["sign_in_method"], "saml");
+        assert_eq!(sess["account"]["id"], "acc_saml");
+
+        // 2. Single-use flow & SAML replay cache reject reuse.
+        assert_eq!(
+            post_acs(Some(&flow_cookie), &saml_response, &relay_state)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let mut replay = saml::Replay(&console);
+        let exp = SystemTime::now() + Duration::from_secs(60);
+        let rk = ReplayKey::AssertionId(AssertionId::try_new("_assert_replay_1").unwrap());
+        assert!(replay.check_and_store(rk.clone(), exp).is_ok());
+        assert!(replay.check_and_store(rk, exp).is_err());
+
+        // 3. Wrong audience re-signed with RSA-SHA256 is rejected.
+        let (flow2, resp2, relay2) = start_login().await;
+        let xml2 = String::from_utf8(base64_decode(&resp2).unwrap()).unwrap();
+        let expected_aud = format!("https://{SHOP}/auth/saml/metadata");
+        assert!(xml2.contains(&expected_aud));
+        let bad_aud_xml = xml2.replace(&expected_aud, "https://evil.example.test/metadata");
+        let load_key = load_private_key(&idp_key_pem, None).unwrap();
+        let bad_aud_signed = construct_saml_signature(
+            &strip_saml_signatures(&bad_aud_xml),
+            true,
+            &load_key,
+            &idp_cert_pem,
+            RSA_SHA256,
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            post_acs(
+                Some(&flow2),
+                &base64_encode(bad_aud_signed.as_bytes()),
+                &relay2
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // 4. RSA-SHA1 signature is rejected by StrictRsaSha2.
+        let (flow3, resp3, relay3) = start_login().await;
+        let xml3 = String::from_utf8(base64_decode(&resp3).unwrap()).unwrap();
+        let sha1_signed = construct_saml_signature(
+            &strip_saml_signatures(&xml3),
+            true,
+            &load_key,
+            &idp_cert_pem,
+            RSA_SHA1,
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            post_acs(
+                Some(&flow3),
+                &base64_encode(sha1_signed.as_bytes()),
+                &relay3
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn oidc_flow_caches_jwks_rotates_keys_throttles_unknown_kid_and_rejects_bad_callbacks() {
+        #[derive(Clone)]
+        struct MockOidc {
+            issuer: String,
+            rings: Arc<Vec<TokenKeyRing>>,
+            active_token_ring: Arc<AtomicUsize>,
+            active_jwks_ring: Arc<AtomicUsize>,
+            jwks_hits: Arc<AtomicUsize>,
+            expected_nonce: Arc<std::sync::Mutex<String>>,
+        }
+
+        let rings = Arc::new(vec![
+            TokenKeyRing::generate().unwrap(),
+            TokenKeyRing::generate().unwrap(),
+            TokenKeyRing::generate().unwrap(),
+        ]);
+        let jwks_hits = Arc::new(AtomicUsize::new(0));
+        let active_token_ring = Arc::new(AtomicUsize::new(0));
+        let active_jwks_ring = Arc::new(AtomicUsize::new(0));
+        let expected_nonce = Arc::new(std::sync::Mutex::new(String::new()));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let issuer = format!("http://{addr}");
+        let state = MockOidc {
+            issuer: issuer.clone(),
+            rings: rings.clone(),
+            active_token_ring: active_token_ring.clone(),
+            active_jwks_ring: active_jwks_ring.clone(),
+            jwks_hits: jwks_hits.clone(),
+            expected_nonce: expected_nonce.clone(),
+        };
+        let idp_app = Router::new()
+            .route(
+                "/token",
+                post({
+                    let st = state.clone();
+                    move || {
+                        let st = st.clone();
+                        async move {
+                            let now = Timestamp::now().as_second();
+                            let nonce = st.expected_nonce.lock().unwrap().clone();
+                            let ring = &st.rings[st.active_token_ring.load(Ordering::SeqCst)];
+                            let token = ring
+                                .sign_jwt(
+                                    "JWT",
+                                    &json!({
+                                        "iss": st.issuer,
+                                        "aud": "console-client",
+                                        "sub": "oidc-alice",
+                                        "iat": now,
+                                        "exp": now.saturating_add(60),
+                                        "nonce": nonce,
+                                    }),
+                                )
+                                .unwrap();
+                            Json(json!({ "id_token": token }))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/jwks",
+                get({
+                    let st = state.clone();
+                    move || {
+                        let st = st.clone();
+                        async move {
+                            st.jwks_hits.fetch_add(1, Ordering::SeqCst);
+                            let idx = st.active_jwks_ring.load(Ordering::SeqCst);
+                            Json(st.rings[idx].jwk_set())
+                        }
+                    }
+                }),
+            );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, idp_app).await;
+        });
+
+        let app = app();
+        let mut console = Bff::new(
+            app.clone(),
+            AuthPlane::Console,
+            format!("https://{SHOP}").parse().unwrap(),
+        )
+        .unwrap();
+        let rp = Arc::new(
+            oidc::Rp::new_for_local_idp_test(
+                &console,
+                oidc::Config {
+                    issuer: issuer.clone(),
+                    authorization_endpoint: format!("{issuer}/authorize").parse().unwrap(),
+                    token_endpoint: format!("{issuer}/token").parse().unwrap(),
+                    jwks_uri: format!("{issuer}/jwks").parse().unwrap(),
+                    client_id: "console-client".into(),
+                    client_secret_env: None,
+                    client_secret_method: oidc::ClientSecretMethod::default(),
+                    accounts: BTreeMap::from([("oidc-alice".into(), console_account("acc_oidc"))]),
+                },
+            )
+            .unwrap(),
+        );
+        console.oidc = Some(rp.clone());
+        let console = Arc::new(console);
+        let router = routes::build_console_router_with_security(
+            app,
+            None,
+            ServerSecurityConfig {
+                bff: Some(console.clone()),
+                ..Default::default()
+            },
+        );
+
+        let begin = || async {
+            let resp = send(
+                &router,
+                Request::builder()
+                    .uri("/auth/login")
+                    .header(header::HOST, SHOP)
+                    .header(FETCH_SITE, "same-origin"),
+                Body::empty(),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+            let cookie = first_cookie(resp.headers(), "__Host-grdr_console_oidc=");
+            let loc: url::Url = resp.headers()[header::LOCATION]
+                .to_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let pairs: BTreeMap<String, String> = loc.query_pairs().into_owned().collect();
+            let auth_state = pairs["state"].clone();
+            let nonce = pairs["nonce"].clone();
+            (cookie, auth_state, nonce)
+        };
+
+        let finish = |cookie: Option<&str>, auth_state: &str| {
+            let mut b = Request::builder()
+                .uri(format!("/auth/callback?code=code-1&state={auth_state}"))
+                .header(header::HOST, SHOP)
+                .header(FETCH_SITE, "same-origin");
+            if let Some(c) = cookie {
+                b = b.header(header::COOKIE, c);
+            }
+            send(&router, b, Body::empty())
+        };
+
+        // 1. Initial login fetches JWKS once.
+        let (c1, st1, n1) = begin().await;
+        *expected_nonce.lock().unwrap() = n1;
+        let cb1 = finish(Some(&c1), &st1).await;
+        assert_eq!(cb1.status(), StatusCode::SEE_OTHER);
+        assert_eq!(jwks_hits.load(Ordering::SeqCst), 1);
+        let sess1 = first_cookie(cb1.headers(), "__Host-grdr_console_session=");
+        assert_eq!(
+            session_json(&router, &sess1).await["sign_in_method"],
+            "oidc"
+        );
+
+        // 2. Second login reuses cached JWKS (hits remains 1).
+        let (c2, st2, n2) = begin().await;
+        *expected_nonce.lock().unwrap() = n2;
+        assert_eq!(
+            finish(Some(&c2), &st2).await.status(),
+            StatusCode::SEE_OTHER
+        );
+        assert_eq!(jwks_hits.load(Ordering::SeqCst), 1);
+
+        // 3. Unknown kid within cooldown does not hammer /jwks and rejects.
+        active_token_ring.store(2, Ordering::SeqCst);
+        let (c3, st3, n3) = begin().await;
+        *expected_nonce.lock().unwrap() = n3;
+        assert_eq!(
+            finish(Some(&c3), &st3).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(jwks_hits.load(Ordering::SeqCst), 1);
+
+        // 4. After cooldown elapses, key rotation triggers JWKS refresh and succeeds.
+        active_token_ring.store(1, Ordering::SeqCst);
+        active_jwks_ring.store(1, Ordering::SeqCst);
+        rp.age_jwks_cache(301).await;
+        let (c4, st4, n4) = begin().await;
+        *expected_nonce.lock().unwrap() = n4;
+        assert_eq!(
+            finish(Some(&c4), &st4).await.status(),
+            StatusCode::SEE_OTHER
+        );
+        assert_eq!(jwks_hits.load(Ordering::SeqCst), 2);
+
+        // 5. Missing flow cookie, mismatched state, and wrong nonce all fail.
+        let (c5, st5, _n5) = begin().await;
+        *expected_nonce.lock().unwrap() = "wrong-nonce".into();
+        assert_eq!(finish(None, &st5).await.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            finish(Some(&c5), "wrong-state").await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            finish(Some(&c5), &st5).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn cedar_person_proof_age_and_cli_bearer_step_up_work_with_operator_bff() {
+        let step_up_ctx = AuthContext {
+            principal_id: "op_cli".into(),
+            tenant_id: DEFAULT_TENANT.into(),
+            plane: AuthPlane::Operator,
+            scopes: vec!["operator:write".into()],
+            confirmation: ConfirmAssertion::StepUpVerified,
+        };
+        assert!(crate::bff::operator_policy::authorize_revision(&step_up_ctx, Some(60)).is_ok());
+        assert_eq!(
+            crate::bff::operator_policy::authorize_revision(&step_up_ctx, Some(301)),
+            Err(Error::Forbidden)
+        );
+        assert_eq!(
+            crate::bff::operator_policy::authorize_revision(&step_up_ctx, None),
+            Err(Error::Forbidden)
+        );
+
+        let app = app();
+        let operator = realm(&app, AuthPlane::Operator, OPERATOR);
+        let cli_kp = SigningKeypair::from_seed(sha256_digest(b"operator-cli-step-up"));
+        let cli_auth = AuthContext {
+            principal_id: "op_cli".into(),
+            tenant_id: DEFAULT_TENANT.into(),
+            plane: AuthPlane::Operator,
+            scopes: vec!["operator:read".into(), "operator:write".into()],
+            confirmation: ConfirmAssertion::ConfirmedIntent,
+        };
+        let challenge = issue_challenge(&app.kv, 60, &cli_auth).unwrap();
+        let mut principals = BTreeMap::new();
+        principals.insert(
+            "cli-op-token".into(),
+            PrincipalIdentity {
+                principal_id: "op_cli".into(),
+                tenant_id: DEFAULT_TENANT.into(),
+                plane: AuthPlane::Operator,
+                scopes: vec!["operator:read".into(), "operator:write".into()],
+                assurance: ConfirmAssertion::ConfirmedIntent,
+            },
+        );
+        let sec = ServerSecurityConfig {
+            operator_token: Some("static-op-token".into()),
+            principal_tokens: principals,
+            step_up_public_keys: BTreeMap::from([("op_cli".into(), cli_kp.public_key_b64())]),
+            bff: Some(operator),
+            ..Default::default()
+        };
+        let router = routes::build_operator_router_with_security(app, None, sec);
+
+        let state_resp = send(
+            &router,
+            Request::builder()
+                .method(Method::POST)
+                .uri(OPERATOR_STATE)
+                .header(header::HOST, OPERATOR)
+                .header(header::AUTHORIZATION, "Bearer cli-op-token")
+                .header("connect-protocol-version", "1")
+                .header(header::CONTENT_TYPE, "application/json"),
+            "{}",
+        )
+        .await;
+        assert_eq!(state_resp.status(), StatusCode::OK);
+        let state_json: Value =
+            serde_json::from_slice(&to_bytes(state_resp.into_body(), 16384).await.unwrap())
+                .unwrap();
+        let active = &state_json["runtime_config"];
+
+        let stage_req = StageConfigRevisionRequest {
+            capture_level: "metadata-and-signals".into(),
+            privacy_profile: active["privacy_profile"]
+                .as_str()
+                .unwrap_or("standard")
+                .into(),
+            retention_preset: active["retention_preset"]
+                .as_str()
+                .unwrap_or("default")
+                .into(),
+            otlp_enabled: active["otlp_enabled"].as_bool().unwrap_or(false),
+            release_channel: active["release_channel"]
+                .as_str()
+                .unwrap_or("stable")
+                .into(),
+            summary: "CLI step-up widening".into(),
+        };
+        let stage_resp = send(
+            &router,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/grdr.operator.v1alpha1.OperatorService/StageConfigRevision")
+                .header(header::HOST, OPERATOR)
+                .header(header::AUTHORIZATION, "Bearer cli-op-token")
+                .header("connect-protocol-version", "1")
+                .header("x-grdr-confirm", "confirmed")
+                .header(header::CONTENT_TYPE, "application/json"),
+            serde_json::to_string(&stage_req).unwrap(),
+        )
+        .await;
+        assert_eq!(stage_resp.status(), StatusCode::OK);
+        let stage_json: Value =
+            serde_json::from_slice(&to_bytes(stage_resp.into_body(), 8192).await.unwrap()).unwrap();
+        let rev_id = stage_json["revision"]["revisionId"]
+            .as_str()
+            .or_else(|| stage_json["revision"]["revision_id"].as_str())
+            .unwrap()
+            .to_owned();
+
+        let apply_body = serde_json::to_string(&ApplyConfigRevisionRequest {
+            revision_id: rev_id,
+        })
+        .unwrap();
+        let body_sha = sha256_hex(apply_body.as_bytes());
+        let sig = cli_kp.sign_bytes(
+            STEP_UP_DOMAIN,
+            &proof_payload(
+                "op_cli",
+                &challenge.challenge,
+                ProofScope {
+                    method: "POST",
+                    path: OPERATOR_APPLY,
+                    if_match: "",
+                    body_sha256: &body_sha,
+                },
+            ),
+        );
+        let apply_resp = send(
+            &router,
+            Request::builder()
+                .method(Method::POST)
+                .uri(OPERATOR_APPLY)
+                .header(header::HOST, OPERATOR)
+                .header(header::AUTHORIZATION, "Bearer cli-op-token")
+                .header("connect-protocol-version", "1")
+                .header("x-grdr-confirm", "confirmed")
+                .header(CHALLENGE_HEADER, &challenge.challenge)
+                .header(PROOF_HEADER, sig)
+                .header(header::CONTENT_TYPE, "application/json"),
+            apply_body,
+        )
+        .await;
+        assert_eq!(apply_resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn ceremony_rate_limiter_isolates_client_ips_and_purge_reclaims_tombstones() {
+        let app = app();
+        let cap = usize::try_from(
+            app.limits
+                .server
+                .rest
+                .rate_limit_default_per_min
+                .saturating_add(app.limits.server.rest.rate_limit_burst),
+        )
+        .unwrap_or(512)
+        .saturating_add(10);
+        let mut bff = Bff::new(
+            app.clone(),
+            AuthPlane::Operator,
+            format!("https://{OPERATOR}").parse().unwrap(),
+        )
+        .unwrap();
+        bff.bootstrap_enabled = true;
+        let _tok = bff.bootstrap_token().unwrap();
+        bff.kv
+            .put(bff.realm, "pending/tombstone", Expect::Absent, &Value::Null)
+            .unwrap();
+        bff.kv
+            .put(bff.realm, "session/tombstone", Expect::Absent, &Value::Null)
+            .unwrap();
+        bff.kv
+            .put(
+                bff.realm,
+                "replay/saml/tombstone",
+                Expect::Absent,
+                &Value::Null,
+            )
+            .unwrap();
+        bff.kv
+            .put(bff.realm, "epoch/keep", Expect::Absent, &7_u64)
+            .unwrap();
+        bff.purge_expired().unwrap();
+        assert!(
+            bff.kv
+                .get::<Value>(bff.realm, "pending/tombstone")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            bff.kv
+                .get::<Value>(bff.realm, "session/tombstone")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            bff.kv
+                .get::<Value>(bff.realm, "replay/saml/tombstone")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            bff.kv
+                .get::<u64>(bff.realm, "epoch/keep")
+                .unwrap()
+                .unwrap()
+                .value,
+            7
+        );
+
+        let router = routes::build_operator_router_with_security(
+            app,
+            None,
+            ServerSecurityConfig {
+                bff: Some(Arc::new(bff)),
+                ..Default::default()
+            },
+        );
+
+        let hit_ip = |ip: Ipv4Addr| {
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri("/auth/webauthn/login/start")
+                .header(header::HOST, OPERATOR)
+                .header(header::ORIGIN, format!("https://{OPERATOR}"))
+                .header(FETCH_SITE, "same-origin")
+                .header(header::CONTENT_TYPE, "application/json")
+                .extension(ConnectInfo(SocketAddr::new(IpAddr::V4(ip), 4444)))
+                .body(Body::from("{}"))
+                .unwrap();
+            let r = router.clone();
+            async move { r.oneshot(req).await.unwrap().status() }
+        };
+
+        let mut saw_429 = false;
+        for _ in 0..cap {
+            if hit_ip(Ipv4Addr::new(127, 0, 0, 1)).await == StatusCode::TOO_MANY_REQUESTS {
+                saw_429 = true;
+                break;
+            }
+        }
+        assert!(
+            saw_429,
+            "repeated ceremony hits from one IP must rate limit"
+        );
+        let other_status = hit_ip(Ipv4Addr::new(127, 0, 0, 2)).await;
+        assert_ne!(other_status, StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn passkey_proof_routes_auth_methods_and_multi_passkey_lifecycle() {
+        let valid_sha = "0".repeat(64);
+        assert!(
+            serde_json::from_value::<Action>(json!({
+                "method": "POST", "path": "/auth/webauthn/register/start",
+                "if_match": "", "content_type": "application/json", "body_sha256": valid_sha
+            }))
+            .unwrap()
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            serde_json::from_value::<Action>(json!({
+                "method": "DELETE", "path": "/auth/webauthn/credentials/cred-1",
+                "if_match": "", "content_type": "", "body_sha256": valid_sha
+            }))
+            .unwrap()
+            .validate()
+            .is_ok()
+        );
+        for denied in [
+            "/auth/logout",
+            "/auth/login",
+            "/bff/session",
+            "/auth/webauthn/credentials/",
+            "/auth/webauthn/credentials/a/b",
+        ] {
+            assert_eq!(
+                serde_json::from_value::<Action>(json!({
+                    "method": "POST", "path": denied,
+                    "if_match": "", "content_type": "", "body_sha256": valid_sha
+                }))
+                .unwrap()
+                .validate(),
+                Err(Error::Forbidden)
+            );
+        }
+
+        // Auth-methods check on operator BFF before enrollment.
+        let op_app = app();
+        let mut operator = Bff::new(
+            op_app.clone(),
+            AuthPlane::Operator,
+            format!("https://{OPERATOR}").parse().unwrap(),
+        )
+        .unwrap();
+        operator.bootstrap_enabled = true;
+        let _boot_tok = operator.bootstrap_token().unwrap();
+        let op_router = routes::build_operator_router_with_security(
+            op_app,
+            None,
+            ServerSecurityConfig {
+                bff: Some(Arc::new(operator)),
+                ..Default::default()
+            },
+        );
+        let am_resp = send(
+            &op_router,
+            Request::builder()
+                .uri("/bff/auth-methods")
+                .header(header::HOST, OPERATOR)
+                .header(FETCH_SITE, "same-origin"),
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(am_resp.status(), StatusCode::OK);
+        let am_json: Value =
+            serde_json::from_slice(&to_bytes(am_resp.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(
+            am_json,
+            json!({
+                "oidc": false,
+                "saml": false,
+                "bootstrap_available": true,
+                "passkey_login": false,
+            })
+        );
+
+        // Multi-passkey CRUD & recent re-auth enforcement on Console BFF.
+        let c_app = app();
+        let console = realm(&c_app, AuthPlane::Console, SHOP);
+        let c_router = routes::build_console_router_with_security(
+            c_app,
+            None,
+            ServerSecurityConfig {
+                bff: Some(console.clone()),
+                ..Default::default()
+            },
+        );
+        let cookie1 = cookie_value(&console.issue(console_account("acc_pk")).unwrap()).to_owned();
+        let csrf1 = session_json(&c_router, &cookie1).await["csrf_token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let mut pk1 = SoftPasskey::generate();
+        assert_eq!(
+            register_soft_passkey(&c_router, &cookie1, &csrf1, "Primary laptop", None, &pk1).await,
+            StatusCode::NO_CONTENT
+        );
+
+        // Second passkey requires step-up proof.
+        let pk2 = SoftPasskey::generate();
+        assert_eq!(
+            register_soft_passkey(&c_router, &cookie1, &csrf1, "Backup key", None, &pk2).await,
+            StatusCode::FORBIDDEN
+        );
+
+        let reg2_body = json!({ "label": "Backup key" }).to_string();
+        let reg2_proof = obtain_soft_proof(
+            &c_router,
+            &cookie1,
+            &csrf1,
+            (
+                "POST",
+                "/auth/webauthn/register/start",
+                "application/json",
+                reg2_body.as_bytes(),
+            ),
+            &mut pk1,
+        )
+        .await;
+        assert_eq!(
+            register_soft_passkey(
+                &c_router,
+                &cookie1,
+                &csrf1,
+                "Backup key",
+                Some(&reg2_proof),
+                &pk2
+            )
+            .await,
+            StatusCode::NO_CONTENT
+        );
+
+        let list_resp = send(
+            &c_router,
+            request(Method::GET, SHOP, "/auth/webauthn/credentials", &cookie1),
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(list_resp.status(), StatusCode::OK);
+        let list_json: Value =
+            serde_json::from_slice(&to_bytes(list_resp.into_body(), 4096).await.unwrap()).unwrap();
+        let creds = list_json.as_array().unwrap();
+        assert_eq!(creds.len(), 2);
+        let second_id = creds[1]["id"].as_str().unwrap().to_owned();
+        let del_path = format!("/auth/webauthn/credentials/{second_id}");
+
+        assert_eq!(
+            send(
+                &c_router,
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri(&del_path)
+                    .header(header::HOST, SHOP)
+                    .header(header::ORIGIN, format!("https://{SHOP}"))
+                    .header(FETCH_SITE, "same-origin")
+                    .header(header::COOKIE, &cookie1)
+                    .header(CSRF_HEADER, &csrf1),
+                Body::empty(),
+            )
+            .await
+            .status(),
+            StatusCode::FORBIDDEN
+        );
+
+        let del_proof = obtain_soft_proof(
+            &c_router,
+            &cookie1,
+            &csrf1,
+            ("DELETE", &del_path, "", b""),
+            &mut pk1,
+        )
+        .await;
+        assert_eq!(
+            send(
+                &c_router,
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri(&del_path)
+                    .header(header::HOST, SHOP)
+                    .header(header::ORIGIN, format!("https://{SHOP}"))
+                    .header(FETCH_SITE, "same-origin")
+                    .header(header::COOKIE, &cookie1)
+                    .header(CSRF_HEADER, &csrf1)
+                    .header("x-grdr-passkey-proof", del_proof),
+                Body::empty(),
+            )
+            .await
+            .status(),
+            StatusCode::NO_CONTENT
+        );
+
+        // First-passkey registration rejects stale authenticated_at.
+        let stale_cookie =
+            cookie_value(&console.issue(console_account("acc_stale")).unwrap()).to_owned();
+        let stale_csrf = session_json(&c_router, &stale_cookie).await["csrf_token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        console.backdate_session(&stale_cookie, 10_000).unwrap();
+        let stale_resp = send(
+            &c_router,
+            request(
+                Method::POST,
+                SHOP,
+                "/auth/webauthn/register/start",
+                &stale_cookie,
+            )
+            .header(CSRF_HEADER, &stale_csrf),
+            json!({ "label": "Stale attempt" }).to_string(),
+        )
+        .await;
+        assert_eq!(stale_resp.status(), StatusCode::FORBIDDEN);
+    }
+}

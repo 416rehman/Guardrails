@@ -4,6 +4,7 @@
 mod aip;
 mod auth;
 mod auth_principals;
+mod bff;
 mod chat;
 mod connect_codec;
 mod connect_error;
@@ -24,6 +25,7 @@ mod principals;
 mod public_url;
 mod routes;
 mod rpc;
+mod startup;
 mod step_up;
 mod store;
 #[cfg(test)]
@@ -101,6 +103,10 @@ struct Args {
 
     #[arg(long, default_value_t = false)]
     memory: bool,
+
+    /// JSON file defining the browser sign-in configuration for each listener.
+    #[arg(long, env = "GRDR_BROWSER_AUTH_FILE")]
+    browser_auth_file: Option<PathBuf>,
 
     /// Acknowledge that memory storage drops queued deliveries on restart.
     #[arg(long)]
@@ -192,64 +198,11 @@ async fn main() -> ExitCode {
         .init();
 
     let args = Args::parse();
-    let fips_report = match grdr_crypto::startup_crypto_self_test_from_env() {
-        Ok(report) => report,
-        Err(err) => {
-            error!(error = %err, "Startup cryptographic self-test failed");
-            return ExitCode::FAILURE;
-        }
-    };
-    let tls_policy = grdr_crypto::FipsTlsPolicy::for_startup_mode(fips_report.startup_mode);
-    if let Err(err) = grdr_crypto::filter_tls_cipher_suites(
-        fips_report.startup_mode,
-        &tls_policy.allowed_cipher_suites,
-    ) {
-        error!(error = %err, "FIPS TLS cipher suite policy check failed");
-        return ExitCode::FAILURE;
+    if let Err(code) = startup::init_fips_crypto_policy() {
+        return code;
     }
-    if let Err(err) =
-        grdr_crypto::filter_tls_kx_groups(fips_report.startup_mode, &tls_policy.allowed_kx_groups)
-    {
-        error!(error = %err, "FIPS TLS key-exchange policy check failed");
-        return ExitCode::FAILURE;
-    }
-    info!(
-        fips_profile = fips_report.profile.as_str(),
-        fips_state = fips_report.state.as_str(),
-        tls_suites = tls_policy.allowed_cipher_suites.len(),
-        tls_kx_groups = tls_policy.allowed_kx_groups.len(),
-        tls_termination = "reverse-proxy-http-listener-pending-wave-tls",
-        "Cryptographic self-test and FIPS TLS policy seam initialized"
-    );
     if args.migrate_postgres {
-        let result = args
-            .postgres_dsn
-            .as_deref()
-            .ok_or_else(|| {
-                grdr_model::CodedError::new(
-                    grdr_rel_postgres::CODE_PG_CONFIG,
-                    "A PostgreSQL DSN is required for migrations.",
-                    "Set GRDR_POSTGRES_DSN for the schema owner.",
-                )
-            })
-            .and_then(|dsn| {
-                let config = grdr_rel_postgres::PostgresConfig::parse_dsn(dsn)?;
-                if config.ssl_mode != grdr_rel_postgres::PostgresSslMode::VerifyFull {
-                    return Err(grdr_model::CodedError::new(
-                        grdr_rel_postgres::CODE_PG_CONFIG,
-                        "PostgreSQL migrations require verified TLS.",
-                        "Use sslmode=verify-full in the schema owner DSN.",
-                    ));
-                }
-                grdr_rel_postgres::PostgresRelationalStore::connect(config)?.run_migrations()
-            });
-        return match result {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                error!(code = %err.code, "PostgreSQL migration failed");
-                ExitCode::FAILURE
-            }
-        };
+        return startup::run_postgres_migrations(args.postgres_dsn.as_deref());
     }
     if args.bind.trim() == args.operator_bind.trim() && !args.bind.ends_with(":0") {
         error!(
@@ -326,6 +279,7 @@ async fn main() -> ExitCode {
     let mut security = ServerSecurityConfig {
         api_token: args.api_token.filter(|t| !t.trim().is_empty()),
         operator_token: args.operator_token.filter(|t| !t.trim().is_empty()),
+        bff: None,
         console_launch: None,
         enroll_token: args.enroll_token.filter(|t| !t.trim().is_empty()),
         cors_origins: args.cors_origins,
@@ -395,21 +349,46 @@ async fn main() -> ExitCode {
             .values()
             .any(|id| id.plane == AuthPlane::Operator);
     let allows_launch = profile == ProfileKind::Embedded && console_address.ip().is_loopback();
-    if !has_console_credential && !allows_launch {
+    let browser = match bff::config::load(
+        &state,
+        args.browser_auth_file.as_deref(),
+        profile,
+        console_address,
+        operator_address,
+        allows_launch && !has_console_credential,
+    ) {
+        Ok(browser) => browser,
+        Err(_) => {
+            error!(
+                code = CODE_STARTUP_AUTH,
+                "Invalid or unavailable browser sign-in configuration"
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let console_sign_in = browser
+        .console
+        .as_deref()
+        .is_some_and(bff::Bff::has_sign_in);
+    let operator_sign_in = browser
+        .operator
+        .as_deref()
+        .is_some_and(bff::Bff::has_sign_in);
+    if !has_console_credential && !console_sign_in && !allows_launch {
         error!(
             code = CODE_STARTUP_AUTH,
             "Configure --api-token or a Console principal in --principals-file to start outside embedded loopback"
         );
         return ExitCode::FAILURE;
     }
-    if !has_operator_credential && !operator_address.ip().is_loopback() {
+    if !has_operator_credential && !operator_sign_in && !operator_address.ip().is_loopback() {
         error!(
             code = CODE_STARTUP_AUTH,
             "Configure --operator-token or an Operator principal in --principals-file to start the Operator listener off loopback"
         );
         return ExitCode::FAILURE;
     }
-    if !has_operator_credential {
+    if !has_operator_credential && !operator_sign_in {
         info!(
             "Operator sign-in is disabled. Configure --operator-token or an Operator principal in --principals-file to enable it."
         );
@@ -420,7 +399,8 @@ async fn main() -> ExitCode {
             "Step-up approvals require step_up_public_key for each approver in --principals-file."
         );
     }
-    let public_url = match public_url::resolve_public_url(
+    let public_url = match bff::config::console_public_url(
+        &browser,
         args.public_url.as_deref(),
         profile,
         console_address,
@@ -442,44 +422,12 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if let Some(url) = args.console_url.as_deref()
-        && let Err(err) = state.feed.set_console_base_url(url)
+    if let Err(code) = startup::start_background_services(&state, args.console_url.as_deref()).await
     {
-        error!(code = %err.code, message = %err.message, "Invalid console URL");
-        return ExitCode::FAILURE;
-    }
-    if let Err(err) = state.start_event_feed().await {
-        error!(code = %err.code, message = %err.message, "Failed starting the event feed");
-        return ExitCode::FAILURE;
-    }
-    if let Err(err) = state.start_outbox_delivery().await {
-        error!(code = %err.code, message = %err.message, "Failed starting outbox delivery worker");
-        return ExitCode::FAILURE;
+        return code;
     }
 
-    match state.start_vpa_hooks() {
-        Ok(instances) => info!(instances, "Vendor hook instances loaded"),
-        Err(err) => {
-            error!(code = %err.code, message = %err.message, "Failed loading the vendor hook instances");
-            return ExitCode::FAILURE;
-        }
-    }
-    match state.start_chat_callbacks() {
-        Ok(instances) => info!(instances, "Chat callback instances loaded"),
-        Err(err) => {
-            error!(code = %err.code, message = %err.message, "Failed loading the chat callback instances");
-            return ExitCode::FAILURE;
-        }
-    }
-    match state.start_pollers() {
-        Ok(sources) => info!(sources, "Poller sources started"),
-        Err(err) => {
-            error!(code = %err.code, message = %err.message, "Failed starting the pollers");
-            return ExitCode::FAILURE;
-        }
-    }
-
-    let launch_link = if has_console_credential {
+    let launch_link = if has_console_credential || console_sign_in {
         None
     } else {
         let overview = if args.web_dir.as_deref().is_some_and(routes::has_web_index) {
@@ -490,10 +438,18 @@ async fn main() -> ExitCode {
             );
             Some(format!("{}?encoding=json", routes::CONSOLE_OVERVIEW_PATH))
         };
+        let Some(bff) = browser.console.clone() else {
+            error!(
+                code = CODE_STARTUP_AUTH,
+                "The local Console requires a browser session origin"
+            );
+            return ExitCode::FAILURE;
+        };
         let Some((launch, token)) = console_launch::ConsoleLaunch::new(
             console_address,
             &state.limits.server.rest,
             overview,
+            bff,
         ) else {
             error!(
                 code = CODE_STARTUP_AUTH,
@@ -505,12 +461,34 @@ async fn main() -> ExitCode {
         security.console_launch = Some(Arc::new(launch));
         Some(link)
     };
+    for bff in browser.console.iter().chain(browser.operator.iter()) {
+        bff.start_expiry_worker();
+    }
     let console_router = routes::build_console_router_with_federation(
         state.clone(),
         args.web_dir.clone(),
-        security.clone(),
+        ServerSecurityConfig {
+            bff: browser.console,
+            ..security.clone()
+        },
         federation,
     );
+    let bootstrap_token = match browser
+        .operator
+        .as_deref()
+        .map(bff::Bff::bootstrap_token)
+        .transpose()
+    {
+        Ok(token) => token.flatten(),
+        Err(_) => {
+            error!(
+                code = CODE_STARTUP_AUTH,
+                "Failed initializing the Operator bootstrap credential"
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    security.bff = browser.operator;
     let operator_router = routes::build_operator_router_with_security(
         state.clone(),
         args.operator_web_dir.clone(),
@@ -528,6 +506,12 @@ async fn main() -> ExitCode {
         demo_seed = args.demo_seed,
         "Guardrails ADR Console and isolated Operator Plane listeners ready"
     );
+    if let Some(token) = bootstrap_token {
+        eprintln!(
+            "Register the first Operator passkey with this one-time token: {}",
+            token.as_str()
+        );
+    }
     if let Some(link) = launch_link {
         eprintln!(
             "Open the Console once within {} seconds: {}",
@@ -541,7 +525,10 @@ async fn main() -> ExitCode {
             console_listener,
             console_router.into_make_service_with_connect_info::<SocketAddr>()
         ),
-        axum::serve(operator_listener, operator_router),
+        axum::serve(
+            operator_listener,
+            operator_router.into_make_service_with_connect_info::<SocketAddr>()
+        ),
     ) {
         error!(error = %err, "Server terminated unexpectedly");
         return ExitCode::FAILURE;

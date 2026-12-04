@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as echarts from "echarts";
 
@@ -147,7 +150,7 @@ export function GrdrCoverageRing({
             pointer: { show: false },
             axisLine: { lineStyle: { width: 5, color: [[1, dialTrack]] } },
             progress: {
-              show: true,
+              show: clamped > 0,
               roundCap: true,
               width: 5,
               itemStyle: { color: fgColor },
@@ -192,7 +195,7 @@ export function GrdrCoverageRing({
             lineStyle: { width: 6, color: [[1, dialTrack]] },
           },
           progress: {
-            show: true,
+            show: clamped > 0,
             roundCap: true,
             width: 6,
             itemStyle: {
@@ -281,6 +284,8 @@ export function GrdrVelocityChart({
       yAxis: {
         type: "value",
         show: true,
+        min: 0,
+        minInterval: 1,
         splitNumber: 3,
         axisLine: { show: false },
         axisTick: { show: false },

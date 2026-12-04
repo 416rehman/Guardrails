@@ -3,7 +3,7 @@
 import type { Device, NavRoute, SetupStep } from "@grdr/api";
 import { pluralize } from "@grdr/i18n";
 import { AssuranceBadge, EntityLink, type EntityTarget, OsLabel } from "@grdr/kit";
-import { Badge, Button, GrdrIcon, HStack, ProgressBar, Text, VStack } from "@grdr/ui";
+import { Badge, Button, EmptyState, GrdrIcon, HStack, ProgressBar, Text, VStack } from "@grdr/ui";
 
 export function SetupReadinessCard({
   steps,
@@ -82,8 +82,24 @@ export function EnrolledEndpointsCard({
         />
       </div>
 
-      <div className="checklist">
-        {devices.map((device) => (
+      {devices.length === 0 ? (
+        <EmptyState
+          title="No endpoints enrolled yet"
+          description="Connect your first workstation or push an MDM profile to begin monitoring AI agents."
+          icon={<GrdrIcon name="server" size={20} />}
+          actions={
+            <Button
+              size="sm"
+              variant="primary"
+              label="Connect & MDM"
+              endContent={<GrdrIcon name="arrow-right" size={13} />}
+              onClick={() => onNavigate("inventory")}
+            />
+          }
+        />
+      ) : (
+        <div className="checklist">
+          {devices.map((device) => (
           <div
             key={device.id}
             className="check-row"
@@ -131,7 +147,8 @@ export function EnrolledEndpointsCard({
             />
           </div>
         ))}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

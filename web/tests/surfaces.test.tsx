@@ -1,6 +1,9 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { CONNECT_PATHS } from "@grdr/api";
+import { CONNECT_PATHS, setApiToken } from "@grdr/api";
 import { App } from "@grdr/console";
 import { OperatorApp } from "@grdr/operator";
 
@@ -11,23 +14,60 @@ function jsonResp(body: unknown, status = 200): Response {
   });
 }
 
-function installSurfacesMock() {
+function installSurfacesMock(opts?: {
+  bffUnauthenticated?: boolean;
+  authMethods?: { oidc: boolean; saml: boolean; bootstrap_available: boolean; passkey_login: boolean };
+  emptyHome?: boolean;
+  failApplyConfig?: boolean;
+}) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const rawUrl = typeof input === "string" ? input : input.toString();
     const path = rawUrl.split("?")[0];
 
-    if (path === CONNECT_PATHS.getHealth) {
-      return jsonResp({ status: "ok", version: "0.2.0", storage_mode: { kind: "memory" }, timestamp: "2026-11-24T00:00:00Z" });
+    if (path === "/bff/session") {
+      if (opts?.bffUnauthenticated) {
+        return jsonResp({ code: "unauthenticated", message: "Sign in required" }, 401);
+      }
+      return jsonResp({
+        account: { id: "operator", tenant: "org-default", scopes: ["operator:read", "operator:write"] },
+        sign_in_method: "passkey",
+        csrf_token: "test-csrf-token",
+        expires_at: 2_000_000_000,
+        idle_expires_at: 2_000_000_000,
+      });
+    }
+    if (path === "/bff/auth-methods") {
+      return jsonResp(
+        opts?.authMethods ?? {
+          oidc: true,
+          saml: false,
+          bootstrap_available: false,
+          passkey_login: true,
+        },
+      );
+    }
+    if (path === "/auth/webauthn/credentials") {
+      return jsonResp([
+        { id: "cred-1", label: "Primary laptop passkey", created_at: 1_700_000_000, removable: false },
+      ]);
+    }
+    if (path === CONNECT_PATHS.applyConfigRevision && opts?.failApplyConfig) {
+      return jsonResp({ code: "permission_denied", message: "Passkey confirmation expired" }, 403);
+    }
+
+    if (path === CONNECT_PATHS.getHealth || path === CONNECT_PATHS.getDeploymentHealth) {
+      const health = { status: "ok", version: "0.2.0", storage_mode: { kind: "memory" }, timestamp: "2026-11-24T00:00:00Z" };
+      return jsonResp(path === CONNECT_PATHS.getDeploymentHealth ? { health } : health);
     }
     if (path === CONNECT_PATHS.getOverview) {
       return jsonResp({
         server_status: "ok",
-        total_devices: 1,
-        online_devices: 1,
-        total_agents: 1,
+        total_devices: opts?.emptyHome ? 0 : 1,
+        online_devices: opts?.emptyHome ? 0 : 1,
+        total_agents: opts?.emptyHome ? 0 : 1,
         total_mcp_servers: 0,
-        active_sessions: 1,
-        pending_approvals: 1,
+        active_sessions: opts?.emptyHome ? 0 : 1,
+        pending_approvals: opts?.emptyHome ? 0 : 1,
         open_findings: 0,
         open_incidents: 0,
         kill_switch: { state: "inactive" },
@@ -38,6 +78,9 @@ function installSurfacesMock() {
     if (path === CONNECT_PATHS.listUsers) return jsonResp({ users: [], pageInfo: { totalSizeEstimate: 0 } });
     if (path === CONNECT_PATHS.getPrivacyConfig) return jsonResp({ config: { identity_mode: "named", user_risk_scoring: true } });
     if (path === CONNECT_PATHS.listDevices) {
+      if (opts?.emptyHome) {
+        return jsonResp({ devices: [], pageInfo: { totalSizeEstimate: 0 } });
+      }
       return jsonResp({
         devices: [
           {
@@ -74,6 +117,9 @@ function installSurfacesMock() {
     if (path === CONNECT_PATHS.listSessions) return jsonResp({ sessions: [], pageInfo: { totalSizeEstimate: 0 } });
     if (path === CONNECT_PATHS.listPacks) return jsonResp({ packs: [] });
     if (path === CONNECT_PATHS.listApprovals) {
+      if (opts?.emptyHome) {
+        return jsonResp({ approvals: [], pageInfo: { totalSizeEstimate: 0 } });
+      }
       return jsonResp({
         approvals: [
           {
@@ -99,7 +145,7 @@ function installSurfacesMock() {
     if (path === CONNECT_PATHS.listFindings) return jsonResp({ findings: [], pageInfo: { totalSizeEstimate: 0 } });
     if (path === CONNECT_PATHS.listIncidents) return jsonResp({ incidents: [], pageInfo: { totalSizeEstimate: 0 } });
     if (path === CONNECT_PATHS.getKillSwitch) return jsonResp({ killSwitch: { state: "inactive" } });
-    if (path === CONNECT_PATHS.listKeys) return jsonResp({ keys: [] });
+    if (path === CONNECT_PATHS.listKeys || path === CONNECT_PATHS.listDeploymentKeys) return jsonResp({ keys: [] });
     if (path === CONNECT_PATHS.listAuditEvents) return jsonResp({ entries: [], pageInfo: { totalSizeEstimate: 0 } });
     if (path === CONNECT_PATHS.issueLiveTicket) return jsonResp({ ticket: "test-live-ticket" });
 
@@ -196,7 +242,10 @@ function installSurfacesMock() {
     if (path === CONNECT_PATHS.getOperatorState) {
       return jsonResp({
         runtime_config: { revision_id: "rev-0001", version: 1, capture_level: "metadata-only", privacy_profile: "standard", retention_preset: "default", hot_days: 30, activity_days: 184, decision_days: 396, audit_days: 396, otlp_enabled: false, release_channel: "stable", summary: "Baseline config" },
-        revisions: [{ revision_id: "rev-0001", version: 1, state: "applied", author: "system", summary: "Baseline config", created_at: "2026-11-24T00:00:00Z", applied_at: "2026-11-24T00:00:00Z", diff_lines: [], config: { revision_id: "rev-0001", version: 1, capture_level: "metadata-only", privacy_profile: "standard", retention_preset: "default", hot_days: 30, activity_days: 184, decision_days: 396, audit_days: 396, otlp_enabled: false, release_channel: "stable", summary: "Baseline config" } }],
+        revisions: [
+          { revision_id: "rev-0001", version: 1, state: "applied", author: "system", summary: "Baseline config", created_at: "2026-11-24T00:00:00Z", applied_at: "2026-11-24T00:00:00Z", diff_lines: [], config: { revision_id: "rev-0001", version: 1, capture_level: "metadata-only", privacy_profile: "standard", retention_preset: "default", hot_days: 30, activity_days: 184, decision_days: 396, audit_days: 396, otlp_enabled: false, release_channel: "stable", summary: "Baseline config" } },
+          { revision_id: "rev-0002", version: 2, state: "draft", author: "operator", summary: "Widen telemetry", created_at: "2026-11-24T01:00:00Z", applied_at: null, diff_lines: [{ field: "capture_level", previous: "metadata-only", next: "metadata-and-signals" }], config: { revision_id: "rev-0002", version: 2, capture_level: "metadata-and-signals", privacy_profile: "standard", retention_preset: "default", hot_days: 30, activity_days: 184, decision_days: 396, audit_days: 396, otlp_enabled: false, release_channel: "stable", summary: "Widen telemetry" } },
+        ],
         preflight_matrix: [{ component: "grdr-server", current_version: "1.2.0", target_version: "1.3.0", supported_range: "^1.2", status: "compatible", agreed_capabilities: ["oscal-1.2.3"], warnings: [], remediation: "" }],
         target_version: "1.3.0",
         overall_compatible: true,
@@ -265,21 +314,93 @@ describe("Milestone 15b Web Console & Operator Surfaces", () => {
     }
   });
 
-  it("renders Operator Plane Upgrades and Backups governance routes", async () => {
+  it("renders Operator Plane Upgrades, Settings runtime revisions, and Backups for a bearer credential", async () => {
+    setApiToken("operator-test-token");
     window.history.replaceState(null, "", "/upgrades");
     installSurfacesMock();
     const { unmount } = render(<OperatorApp />);
     await waitFor(() => {
-      expect(screen.getByText("Runtime configuration revisions")).toBeTruthy();
       expect(screen.getByText("Upgrade compatibility preflight")).toBeTruthy();
+      expect(screen.queryByText("Runtime configuration revisions")).toBeNull();
     });
     unmount();
 
+    window.history.replaceState(null, "", "/settings");
+    const settings = render(<OperatorApp />);
+    await waitFor(() => {
+      expect(screen.getByText("Runtime configuration revisions")).toBeTruthy();
+    });
+    settings.unmount();
+
     window.history.replaceState(null, "", "/backups");
-    render(<OperatorApp />);
+    const backups = render(<OperatorApp />);
     await waitFor(() => {
       expect(screen.getByText("Delivery targets and circuit breakers")).toBeTruthy();
       expect(screen.getByText("Signed backup and restore drills")).toBeTruthy();
     });
+    backups.unmount();
+    setApiToken("");
+  });
+
+  it("manages runtime revisions in Settings and shows bearer notice in Upgrades in a browser session", async () => {
+    setApiToken("");
+    window.history.replaceState(null, "", "/settings");
+    installSurfacesMock({ failApplyConfig: true });
+    const { unmount } = render(<OperatorApp />);
+
+    expect(await screen.findByText("Runtime configuration revisions")).toBeTruthy();
+    expect(screen.queryByLabelText("Rollback reason (when reverting)")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Rollback to previous" }));
+    expect(await screen.findByText("Confirm configuration restore")).toBeTruthy();
+    expect(screen.getByLabelText("Rollback reason")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(await screen.findByText("Confirm apply revision")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Verify with passkey" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry passkey verification" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    unmount();
+
+    window.history.replaceState(null, "", "/upgrades");
+    const upgrades = render(<OperatorApp />);
+    expect(await screen.findByText("Release preflight requires a dedicated operator credential")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open runtime settings" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Backups" })).toBeNull();
+    upgrades.unmount();
+
+    window.history.replaceState(null, "", "/keys");
+    const keysView = render(<OperatorApp />);
+    expect(await screen.findByText("Operator passkeys")).toBeTruthy();
+    expect(screen.getByText("Primary laptop passkey")).toBeTruthy();
+    expect(screen.queryByLabelText("Step-up authorization token")).toBeNull();
+    keysView.unmount();
+  });
+
+  it("renders OperatorSignInGate without protected navigation when BFF session is unauthenticated", async () => {
+    setApiToken("");
+    window.history.replaceState(null, "", "/");
+    installSurfacesMock({
+      bffUnauthenticated: true,
+      authMethods: { oidc: true, saml: true, bootstrap_available: true, passkey_login: false },
+    });
+    render(<OperatorApp />);
+
+    expect(await screen.findByRole("heading", { name: "Register the first operator" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign in with OIDC" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign in with SAML" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Settings" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Upgrades" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Trust keys" })).toBeNull();
+  });
+
+  it("renders Getting Started empty state on Console Home when no endpoints are enrolled", async () => {
+    window.history.replaceState(null, "", "/");
+    installSurfacesMock({ emptyHome: true });
+    render(<App />);
+
+    expect(await screen.findByRole("heading", { name: "Ready to protect your first endpoint" })).toBeTruthy();
+    expect(within(screen.getByRole("main")).getByRole("button", { name: "Connect & MDM" })).toBeTruthy();
   });
 });

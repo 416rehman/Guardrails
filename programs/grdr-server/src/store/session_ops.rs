@@ -168,6 +168,8 @@ impl AppState {
         };
 
         self.emit_live(
+            crate::auth::DEFAULT_TENANT,
+            "inventory:read",
             "inventory.device",
             format!(
                 "Endpoint {} checked in ({} agents)",
@@ -240,6 +242,8 @@ impl AppState {
         };
 
         self.emit_live(
+            crate::auth::DEFAULT_TENANT,
+            "activity:read",
             "session.verdict",
             format!(
                 "{:?} {} -> {}",
@@ -344,6 +348,8 @@ impl AppState {
 
         if accepted > 0 {
             self.emit_live(
+                crate::auth::DEFAULT_TENANT,
+                "activity:read",
                 "uplink.batch",
                 format!("Ingested {accepted} endpoint trace record(s)"),
                 None,

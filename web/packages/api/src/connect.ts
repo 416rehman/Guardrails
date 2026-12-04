@@ -5,6 +5,14 @@ import browserSession from "../../../../contracts/interface/browser-session.json
 
 const TOKEN_STORAGE_KEY = browserSession.consoleTokenStorageKey;
 const STEP_UP_STORAGE_KEY = "grdr_step_up_token";
+const BFF_LIVE_PATH = "/bff/live";
+export const JSON_CONTENT_TYPE = "application/json";
+
+let pendingSession: Promise<string> | undefined;
+
+export function setPendingCsrfToken(token?: string): void {
+  pendingSession = token === undefined ? undefined : Promise.resolve(token);
+}
 
 export const CONNECT_PATHS = {
   getHealth: "/grdr.api.overview.v1alpha1.OverviewService/GetHealth",
@@ -62,13 +70,15 @@ export const CONNECT_PATHS = {
   getProviderWorkspace: "/grdr.api.surfaces.v1alpha1.SurfaceService/GetProviderWorkspace",
   switchProviderOrg: "/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg",
   advanceProviderRing: "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
-  getOperatorState: "/grdr.api.operator.v1alpha1.OperatorService/GetOperatorState",
-  stageConfigRevision: "/grdr.api.operator.v1alpha1.OperatorService/StageConfigRevision",
-  applyConfigRevision: "/grdr.api.operator.v1alpha1.OperatorService/ApplyConfigRevision",
-  rollbackConfigRevision: "/grdr.api.operator.v1alpha1.OperatorService/RollbackConfigRevision",
-  runUpgradePreflight: "/grdr.api.operator.v1alpha1.OperatorService/RunUpgradePreflight",
-  resetTargetBreaker: "/grdr.api.operator.v1alpha1.OperatorService/ResetTargetBreaker",
-  runBackupDrill: "/grdr.api.operator.v1alpha1.OperatorService/RunBackupDrill",
+  getOperatorState: "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
+  getDeploymentHealth: "/grdr.operator.v1alpha1.OperatorService/GetDeploymentHealth",
+  listDeploymentKeys: "/grdr.operator.v1alpha1.OperatorService/ListDeploymentKeys",
+  stageConfigRevision: "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+  applyConfigRevision: "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
+  rollbackConfigRevision: "/grdr.operator.v1alpha1.OperatorService/RollbackConfigRevision",
+  runUpgradePreflight: "/grdr.operator.v1alpha1.OperatorService/RunUpgradePreflight",
+  resetTargetBreaker: "/grdr.operator.v1alpha1.OperatorService/ResetTargetBreaker",
+  runBackupDrill: "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
 } as const;
 
 export interface ConnectErrorDetailEnvelope {
@@ -150,12 +160,12 @@ export function setStepUpToken(token: string): void {
 export type ConfirmAssertion = "confirmed" | "step-up";
 
 export function connectLiveUrl(): string {
-  return CONNECT_PATHS.liveEvents;
+  return getApiToken() ? CONNECT_PATHS.liveEvents : BFF_LIVE_PATH;
 }
 
 export async function fetchLiveEventsUrl(): Promise<string> {
   if (!getApiToken()) {
-    return CONNECT_PATHS.liveEvents;
+    return BFF_LIVE_PATH;
   }
   const res = await connectPost<{ ticket?: string }>(CONNECT_PATHS.issueLiveTicket, {});
   return res.ticket
@@ -163,12 +173,40 @@ export async function fetchLiveEventsUrl(): Promise<string> {
     : CONNECT_PATHS.liveEvents;
 }
 
-function authHeaders(): Record<string, string> {
+async function readCsrfToken(): Promise<string> {
+  try {
+    const response = await fetch("/bff/session", {
+      credentials: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+    });
+    if (response.ok) {
+      const { csrf_token } = (await response.json()) as { csrf_token?: unknown };
+      return typeof csrf_token === "string" ? csrf_token : "";
+    }
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+function bearerHeaders(): Record<string, string> {
   const token = getApiToken();
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-async function parseError(resp: Response): Promise<ConnectApiError> {
+export async function mutationHeaders(): Promise<Record<string, string>> {
+  const bearer = bearerHeaders();
+  if (bearer.Authorization) return bearer;
+
+  pendingSession ??= readCsrfToken().finally(() => {
+    pendingSession = undefined;
+  });
+  const csrf = await pendingSession;
+  return csrf ? { "X-Grdr-Csrf": csrf } : {};
+}
+
+export async function parseError(resp: Response): Promise<ConnectApiError> {
   const reqId = resp.headers?.get("grdr-request-id") ?? "";
   let code = `http_${resp.status}`;
   let message = `Request failed (${resp.status})`;
@@ -200,20 +238,59 @@ export async function connectPost<T>(
   body: unknown = {},
   extraHeaders: Record<string, string> = {},
 ): Promise<T> {
+  return postJson<T>(path, JSON.stringify(body), extraHeaders);
+}
+
+async function postJson<T>(
+  path: string,
+  body: string,
+  extraHeaders: Record<string, string>,
+): Promise<T> {
+  const auth = await mutationHeaders();
   const resp = await fetch(path, {
     method: "POST",
+    credentials: auth.Authorization ? "omit" : "same-origin",
     headers: {
-      "Content-Type": "application/json",
+      "Content-Type": JSON_CONTENT_TYPE,
       "Connect-Protocol-Version": "1",
-      ...authHeaders(),
+      ...auth,
       ...extraHeaders,
     },
-    body: JSON.stringify(body),
+    body,
   });
   if (!resp.ok) {
     throw await parseError(resp);
   }
   return (await resp.json()) as T;
+}
+
+export async function connectPasskeyPost<T>(path: string, body: unknown): Promise<T> {
+  if (typeof PublicKeyCredential === "undefined" || !PublicKeyCredential.parseRequestOptionsFromJSON) {
+    throw new Error("This browser cannot confirm the action with a passkey.");
+  }
+  const payload = JSON.stringify(body);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload));
+  const body_sha256 = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const challenge = await connectPost<{
+    id: string;
+    options: { publicKey: PublicKeyCredentialRequestOptionsJSON };
+  }>("/auth/webauthn/step-up/start", {
+    method: "POST",
+    path,
+    content_type: JSON_CONTENT_TYPE,
+    body_sha256,
+  });
+  const credential = await navigator.credentials.get({
+    publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(challenge.options.publicKey),
+  });
+  if (!(credential instanceof PublicKeyCredential)) {
+    throw new Error("Complete passkey verification to confirm the action.");
+  }
+  const { proof } = await connectPost<{ proof: string }>("/auth/webauthn/step-up/finish", {
+    id: challenge.id,
+    credential: credential.toJSON(),
+  });
+  return postJson<T>(path, payload, { "X-Grdr-Passkey-Proof": proof });
 }
 
 export async function connectConfirmedPost<T>(
@@ -239,14 +316,16 @@ export async function connectGet<T>(path: string, message?: unknown): Promise<T>
     message !== undefined
       ? `?encoding=json&message=${encodeURIComponent(JSON.stringify(message))}`
       : "?encoding=json";
+  const headers = bearerHeaders();
   const resp = await fetch(`${path}${query}`, {
     method: "GET",
-    headers: {
-      ...authHeaders(),
-    },
+    credentials: headers.Authorization ? "omit" : "same-origin",
+    headers,
   });
   if (!resp.ok) {
     throw await parseError(resp);
   }
   return (await resp.json()) as T;
 }
+
+export * from "./bff";

@@ -21,12 +21,11 @@ use grdr_model::proto_conv::{
 use grdr_model::{HealthResponse, ServerHealth};
 use grdr_proto::api::overview::{
     ExportAuditJsonlRequest, ExportAuditJsonlResponse, ExportOcsfRequest, ExportOcsfResponse,
-    GetHealthRequest, GetOverviewRequest, IssueLiveTicketRequest, IssueLiveTicketResponse,
-    ListKeysRequest, ListKeysResponse,
+    GetHealthRequest, GetHealthResponse, GetOverviewRequest, IssueLiveTicketRequest,
+    IssueLiveTicketResponse, ListKeysRequest, ListKeysResponse,
 };
 use grdr_proto::common::CollectionKind;
 
-use crate::console_launch::LocalSessionDeadline;
 use crate::exports::{build_audit_jsonl, build_ocsf_events};
 use crate::rpc::{revision_for, run_rpc, run_rpc_ctx};
 use crate::store::AppState;
@@ -37,15 +36,7 @@ pub async fn get_health(State(state): State<AppState>, request: Request<Body>) -
         "/grdr.api.overview.v1alpha1.OverviewService/GetHealth",
         state,
         request,
-        |state, _req: GetHealthRequest| async move {
-            let health = HealthResponse {
-                status: ServerHealth::Healthy,
-                version: env!("CARGO_PKG_VERSION").into(),
-                storage_mode: state.backend.storage_mode(),
-                timestamp: Timestamp::now(),
-            };
-            Ok((health_to_proto(&health), None))
-        },
+        |state, _req: GetHealthRequest| async move { Ok((deployment_health(&state), None)) },
     )
     .await;
     response.headers_mut().insert(
@@ -53,6 +44,15 @@ pub async fn get_health(State(state): State<AppState>, request: Request<Body>) -
         axum::http::HeaderValue::from_static(outbox_mode),
     );
     response
+}
+
+pub(super) fn deployment_health(state: &AppState) -> GetHealthResponse {
+    health_to_proto(&HealthResponse {
+        status: ServerHealth::Healthy,
+        version: env!("CARGO_PKG_VERSION").into(),
+        storage_mode: state.backend.storage_mode(),
+        timestamp: Timestamp::now(),
+    })
 }
 
 pub async fn get_overview(State(state): State<AppState>, request: Request<Body>) -> Response {
@@ -155,24 +155,19 @@ pub async fn issue_live_ticket(State(state): State<AppState>, request: Request<B
 
 pub async fn live_stream(
     State(state): State<AppState>,
-    deadline: Option<Extension<LocalSessionDeadline>>,
+    Extension(auth): Extension<crate::auth::AuthContext>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let rx = state.live_tx.subscribe();
-    let stream = BroadcastStream::new(rx).filter_map(|msg| match msg {
-        Ok(event) => {
+    let stream = BroadcastStream::new(rx).filter_map(move |msg| match msg {
+        Ok(event) if event.tenant == auth.tenant_id && auth.allows_scope(event.scope) => {
+            let event = event.event;
             let topic = event.topic.clone();
             let proto_ev = live_event_to_proto(&event);
             serde_json::to_string(&proto_ev)
                 .ok()
                 .map(|json| Ok(Event::default().event(topic).data(json)))
         }
-        Err(_) => None,
-    });
-    let stream = futures_util::StreamExt::take_until(stream, async move {
-        match deadline {
-            Some(Extension(deadline)) => tokio::time::sleep_until(deadline.0.into()).await,
-            None => std::future::pending().await,
-        }
+        _ => None,
     });
     Sse::new(stream).keep_alive(
         KeepAlive::new()
