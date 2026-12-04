@@ -1729,14 +1729,14 @@ async fn enrol_device_rejects_replayed_nonce() {
     let now_s = Timestamp::now().as_second();
 
     let body_a = serde_json::to_vec(&a.report("a")).unwrap();
-    let reused_nonce = "enrol-replay-nonce-1";
+    let reused_nonce = grdr_wire::generate_nonce().unwrap();
     let proof_a = a
         .signer
         .sign_enrolment(
             &format!("https://{HOST}{ENROL_DEVICE_PATH}"),
             &body_a,
             now_s,
-            reused_nonce,
+            &reused_nonce,
             &key.plaintext_token,
         )
         .unwrap();
@@ -1785,7 +1785,7 @@ async fn enrol_device_rejects_replayed_nonce() {
             &format!("https://{HOST}{ENROL_DEVICE_PATH}"),
             &body_r,
             now_s,
-            reused_nonce,
+            &reused_nonce,
             &key.plaintext_token,
         )
         .unwrap();
@@ -1812,7 +1812,7 @@ async fn enrol_device_rejects_replayed_nonce() {
             &format!("https://{HOST}{ENROL_DEVICE_PATH}"),
             &body_r,
             now_s,
-            "enrol-fresh-nonce-2",
+            &grdr_wire::generate_nonce().unwrap(),
             &key.plaintext_token,
         )
         .unwrap();
