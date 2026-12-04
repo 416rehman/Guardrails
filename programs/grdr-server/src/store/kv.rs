@@ -44,6 +44,11 @@ pub enum KvError {
     Mismatch { current: Option<u64> },
 }
 
+#[derive(serde::Deserialize)]
+struct VersionOnly {
+    version: u64,
+}
+
 /// Handle to durable state. Every read goes to the shared store, so a replica never serves a
 /// cached copy; `gate` serialises read-modify-write sequences inside one process.
 #[derive(Clone)]
@@ -185,6 +190,27 @@ impl DurableKv {
         }
     }
 
+    pub(crate) fn replace_if_unchanged<T: Serialize + DeserializeOwned + PartialEq>(
+        &self,
+        namespace: &str,
+        key: &str,
+        previous: &Versioned<T>,
+        value: T,
+    ) -> Result<bool, KvError> {
+        let Some(raw) = self.get_raw(namespace, key)? else {
+            return Ok(false);
+        };
+        if &decode(namespace, key, &raw)? != previous {
+            return Ok(false);
+        }
+        let next = serde_json::to_string(&Versioned {
+            version: previous.version.saturating_add(1),
+            value,
+        })
+        .map_err(|e| io_err(format!("encode `{namespace}/{key}`: {e}")))?;
+        self.put_raw_if(namespace, key, Some(&raw), &next)
+    }
+
     fn get_raw(&self, namespace: &str, key: &str) -> Result<Option<String>, KvError> {
         match &self.backend {
             KvBackend::Relational(store) => store.kv_get(namespace, key).map_err(KvError::Storage),
@@ -269,11 +295,6 @@ fn decode<T: DeserializeOwned>(
             "Inspect relational database state.",
         ))
     })
-}
-
-#[derive(serde::Deserialize)]
-struct VersionOnly {
-    version: u64,
 }
 
 fn decode_version(namespace: &str, key: &str, raw: &str) -> Result<u64, KvError> {

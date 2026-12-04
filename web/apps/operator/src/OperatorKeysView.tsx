@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useMemo, useState } from "react";
-import { isPersistentStorage, type StorageMode } from "@grdr/api";
+import { deletePasskey, registerPasskey } from "@grdr/api";
+import { formatTimestamp } from "@grdr/i18n";
 import {
   Badge,
   Banner,
@@ -20,14 +21,9 @@ import {
   TextInput,
   VStack,
 } from "@grdr/ui";
+import { detectPlatformPasskeyLabel } from "./operatorFormat";
 import type { ExtendedOperatorRouteId } from "./operatorRoutes";
 import type { OperatorSnapshot } from "./queries";
-
-const STORAGE_DETAIL: Record<StorageMode["kind"], string> = {
-  memory: "Ephemeral memory mode active",
-  sqlite: "SQLite WAL persistence active",
-  postgres: "PostgreSQL persistence active",
-};
 
 type CustodyMode = "ed25519-host" | "kms-envelope";
 type GraceWindow = "14d" | "30d" | "90d";
@@ -35,6 +31,7 @@ type GraceWindow = "14d" | "30d" | "90d";
 interface OperatorKeysViewProps {
   snapshot: OperatorSnapshot;
   onNavigate: (route: ExtendedOperatorRouteId) => void;
+  onMutated: () => Promise<void>;
 }
 
 type KeyActionState =
@@ -42,6 +39,12 @@ type KeyActionState =
   | { kind: "copied"; message: string }
   | { kind: "copyError"; message: string }
   | { kind: "planned"; keyId: string; command: string };
+
+type PasskeyActionState =
+  | { kind: "idle" }
+  | { kind: "busy"; op: string }
+  | { kind: "ok"; message: string }
+  | { kind: "error"; message: string };
 
 type RotationDialogState = { kind: "closed" } | { kind: "confirming" };
 
@@ -65,14 +68,18 @@ function shellQuote(raw: string): string {
   return `'${raw.replace(/'/g, "'\\''")}'`;
 }
 
-export function OperatorKeysView({ snapshot, onNavigate }: OperatorKeysViewProps) {
+export function OperatorKeysView({ snapshot, onNavigate, onMutated }: OperatorKeysViewProps) {
   const defaultNextId = `key-rot-${snapshot.keys.length + 1}`;
+  const isBrowserSession = snapshot.signIn === "browser";
+
   const [nextKeyId, setNextKeyId] = useState(defaultNextId);
   const [custodyMode, setCustodyMode] = useState<CustodyMode>("ed25519-host");
   const [graceWindow, setGraceWindow] = useState<GraceWindow>("30d");
   const [stepUpToken, setStepUpToken] = useState("");
   const [confirmDialog, setConfirmDialog] = useState<RotationDialogState>({ kind: "closed" });
   const [actionState, setActionState] = useState<KeyActionState>({ kind: "idle" });
+  const [passkeyLabel, setPasskeyLabel] = useState(() => detectPlatformPasskeyLabel());
+  const [passkeyState, setPasskeyState] = useState<PasskeyActionState>({ kind: "idle" });
 
   const readinessChecks = [
     {
@@ -82,21 +89,15 @@ export function OperatorKeysView({ snapshot, onNavigate }: OperatorKeysViewProps
       detail: `${snapshot.keys.length} trusted key entries active`,
     },
     {
-      id: "persistent-storage",
-      label: "Persistent database engine configured for key ledger",
-      done: isPersistentStorage(snapshot.health.storage_mode),
-      detail: STORAGE_DETAIL[snapshot.health.storage_mode.kind],
-    },
-    {
       id: "verified-drill",
       label: "Recent backup and signature integrity drill verified",
       done: snapshot.operatorState.drills.some((d) => d.status === "passed"),
       detail: `${snapshot.operatorState.drills.length} recorded drills`,
     },
-  ];
+  ].filter((check) => !isBrowserSession || check.id !== "verified-drill");
 
   const completedCount = readinessChecks.filter((c) => c.done).length;
-  const readinessPct = Math.max(20, Math.round((completedCount / Math.max(1, readinessChecks.length)) * 100));
+  const readinessPct = Math.round((completedCount / readinessChecks.length) * 100);
   const normalizedKeyId = sanitizeKeyId(nextKeyId) || defaultNextId;
 
   const rotationCommand = useMemo(() => {
@@ -128,6 +129,34 @@ export function OperatorKeysView({ snapshot, onNavigate }: OperatorKeysViewProps
     }
   }
 
+  async function handleRegisterPasskey() {
+    setPasskeyState({ kind: "busy", op: "register" });
+    try {
+      await registerPasskey(passkeyLabel, snapshot.passkeys.length > 0);
+      setPasskeyState({ kind: "ok", message: `Registered passkey "${passkeyLabel.trim()}".` });
+      await onMutated();
+    } catch (err) {
+      setPasskeyState({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Could not register passkey",
+      });
+    }
+  }
+
+  async function handleDeletePasskey(id: string, label: string) {
+    setPasskeyState({ kind: "busy", op: id });
+    try {
+      await deletePasskey(id);
+      setPasskeyState({ kind: "ok", message: `Removed passkey "${label}".` });
+      await onMutated();
+    } catch (err) {
+      setPasskeyState({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Could not remove passkey",
+      });
+    }
+  }
+
   function confirmStageRotation() {
     setConfirmDialog({ kind: "closed" });
     setStepUpToken("");
@@ -140,6 +169,79 @@ export function OperatorKeysView({ snapshot, onNavigate }: OperatorKeysViewProps
 
   return (
     <VStack gap={4}>
+      {isBrowserSession && (
+        <Card padding={3}>
+          <VStack gap={3}>
+            <HStack justify="between" align="center" style={{ flexWrap: "wrap", gap: 8 }}>
+              <VStack gap={0}>
+                <Heading level={2}>Operator passkeys</Heading>
+                <Text size="sm" color="secondary">
+                  Manage WebAuthn credentials used for operator sign-in and step-up approvals.
+                </Text>
+              </VStack>
+              <Badge variant="info" label={`${snapshot.passkeys.length} registered`} />
+            </HStack>
+
+            {passkeyState.kind === "ok" && <Banner status="success" title={passkeyState.message} collapsible={false} />}
+            {passkeyState.kind === "error" && <Banner status="error" title={passkeyState.message} collapsible={false} />}
+
+            {snapshot.passkeys.length === 0 ? (
+              <EmptyState
+                title="No account passkeys registered yet"
+                description="Register a hardware or platform passkey to confirm security configuration changes."
+                icon={<GrdrIcon name="key-round" size={20} />}
+              />
+            ) : (
+              <div>
+                {snapshot.passkeys.map((cred) => (
+                  <div key={cred.id} className="op-passkey-row">
+                    <VStack gap={0}>
+                      <Text size="sm" weight="semibold">{cred.label}</Text>
+                      <Text size="sm" color="secondary" className="mono">
+                        {cred.created_at > 0
+                          ? `Added ${formatTimestamp(new Date(cred.created_at * 1000).toISOString())}`
+                          : "Enrolled at startup"}
+                      </Text>
+                    </VStack>
+                    <HStack gap={2} align="center">
+                      <StatusInline tone="allow" dot label="Active" />
+                      {cred.removable && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          label="Remove"
+                          isDisabled={passkeyState.kind === "busy"}
+                          onClick={() => void handleDeletePasskey(cred.id, cred.label)}
+                        />
+                      )}
+                    </HStack>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="op-actions-row">
+              <div style={{ flex: "1 1 240px", minWidth: 0 }}>
+                <TextInput
+                  label="Passkey label"
+                  value={passkeyLabel}
+                  onChange={setPasskeyLabel}
+                  width="100%"
+                />
+              </div>
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<GrdrIcon name="key-round" size={14} />}
+                label="Register passkey"
+                isDisabled={passkeyState.kind === "busy" || passkeyLabel.trim() === ""}
+                onClick={() => void handleRegisterPasskey()}
+              />
+            </div>
+          </VStack>
+        </Card>
+      )}
+
       <section className="ledger-section">
         <div className="ledger-header" style={{ flexWrap: "wrap", gap: 10 }}>
           <VStack gap={0}>
@@ -166,7 +268,12 @@ export function OperatorKeysView({ snapshot, onNavigate }: OperatorKeysViewProps
             description="Bootstrap an initial Ed25519 root key on the control-plane host before enrolling agents."
             icon={<GrdrIcon name="key-round" size={22} />}
             actions={
-              <Button size="sm" variant="secondary" label="Review backup state" onClick={() => onNavigate("op-backups")} />
+              <Button
+                size="sm"
+                variant="secondary"
+                label={isBrowserSession ? "Deployment settings" : "Review backup state"}
+                onClick={() => onNavigate(isBrowserSession ? "op-settings" : "op-backups")}
+              />
             }
           />
         ) : (
@@ -228,7 +335,7 @@ export function OperatorKeysView({ snapshot, onNavigate }: OperatorKeysViewProps
           <div>
             {readinessChecks.map((item) => (
               <div key={item.id} className="op-check-item">
-                <VStack gap={0}>
+                <VStack gap={0} className="op-check-label">
                   <Text size="sm" weight="semibold">{item.label}</Text>
                   <Text size="sm" color="secondary">{item.detail}</Text>
                 </VStack>
@@ -249,10 +356,10 @@ export function OperatorKeysView({ snapshot, onNavigate }: OperatorKeysViewProps
             <VStack gap={0}>
               <Heading level={2}>Key rotation ceremony planner</Heading>
               <Text size="sm" color="secondary">
-                Stage a successor signing key ID, dual-verification grace window, and step-up authorization before rotating via host CLI.
+                Stage a successor signing key ID, dual-verification grace window, and authorization before rotating via host CLI.
               </Text>
             </VStack>
-            <Badge variant="warning" label="Host CLI required" />
+            <StatusInline tone="neutral" icon={<GrdrIcon name="terminal" size={12} />} label="Host CLI workflow" />
           </HStack>
 
           <div className="op-form-grid">
@@ -280,16 +387,18 @@ export function OperatorKeysView({ snapshot, onNavigate }: OperatorKeysViewProps
                 { value: "90d", label: "90 days overlap" },
               ]}
             />
-            <TextInput
-              label="Step-up authorization token"
-              type="password"
-              placeholder="Enter step-up verification token"
-              value={stepUpToken}
-              onChange={setStepUpToken}
-              data-agent-secret="true"
-              autoComplete="off"
-              width="100%"
-            />
+            {!isBrowserSession && (
+              <TextInput
+                label="Step-up authorization token"
+                type="password"
+                placeholder="Enter step-up verification token"
+                value={stepUpToken}
+                onChange={setStepUpToken}
+                data-agent-secret="true"
+                autoComplete="off"
+                width="100%"
+              />
+            )}
           </div>
 
           <div className="op-actions-row">
@@ -298,7 +407,7 @@ export function OperatorKeysView({ snapshot, onNavigate }: OperatorKeysViewProps
               size="sm"
               icon={<GrdrIcon name="key-round" size={14} />}
               label="Stage key rotation"
-              isDisabled={stepUpToken.trim() === "" || normalizedKeyId === ""}
+              isDisabled={normalizedKeyId === "" || (!isBrowserSession && stepUpToken.trim() === "")}
               onClick={() => setConfirmDialog({ kind: "confirming" })}
             />
             <Button
@@ -314,7 +423,7 @@ export function OperatorKeysView({ snapshot, onNavigate }: OperatorKeysViewProps
           {actionState.kind === "planned" && (
             <Banner
               status="info"
-              title={`Host CLI required for ${actionState.keyId}`}
+              title={`Host CLI command ready for ${actionState.keyId}`}
               description="Apply rotation via host CLI on the control-plane host with dual-custody sign-off."
               collapsible={false}
             />

@@ -4,10 +4,12 @@
 // Operator administration plane: staged runtime config revisions, compat preflight, target health, and backup/restore drills (D-70).
 syntax = "proto3";
 
-package grdr.api.operator.v1alpha1;
+package grdr.operator.v1alpha1;
 
+import "grdr/api/overview/v1alpha1/overview.proto";
 import "grdr/common/v1alpha1/enums.proto";
 import "grdr/common/v1alpha1/options.proto";
+import "grdr/common/v1alpha1/resources.proto";
 import "grdr/common/v1alpha1/types.proto";
 
 // OperatorRuntimeConfig record.
@@ -276,8 +278,48 @@ message RunBackupDrillResponse {
   reserved 900 to 999;
 }
 
+// Request for deployment health on the Operator listener.
+message GetDeploymentHealthRequest {}
+
+// Deployment health available to an authenticated Operator.
+message GetDeploymentHealthResponse {
+  // Current server version and storage mode.
+  grdr.api.overview.v1alpha1.GetHealthResponse health = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for deployment verification keys on the Operator listener.
+message ListDeploymentKeysRequest {}
+
+// Public verification keys published by this deployment.
+message ListDeploymentKeysResponse {
+  // Trusted Ed25519 verification keys.
+  repeated grdr.common.v1alpha1.TrustedKeyInfo keys = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Revision and ETag metadata.
+  grdr.common.v1alpha1.RevisionMeta revision = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
 // Service interface for OperatorService.
 service OperatorService {
+  // Reads deployment health.
+  rpc GetDeploymentHealth(GetDeploymentHealthRequest) returns (GetDeploymentHealthResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "operator:read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_HEALTH;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+  // Lists deployment verification keys.
+  rpc ListDeploymentKeys(ListDeploymentKeysRequest) returns (ListDeploymentKeysResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.scope) = "keys:read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
   // Invokes GetOperatorState.
   rpc GetOperatorState(GetOperatorStateRequest) returns (GetOperatorStateResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;

@@ -1,4 +1,7 @@
-import { CONNECT_PATHS, connectConfirmedPost, connectGet, connectPost } from "./connect";
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+import { CONNECT_PATHS, connectConfirmedPost, connectGet, connectPasskeyPost, connectPost } from "./connect";
 import { optStr, rec, recArr, str, type RawRecord } from "./normalize";
 import {
   normBackupDrill,
@@ -252,18 +255,18 @@ export const surfaceApi = {
 
   applyConfigRevision: async (body: {
     revision_id: string;
+    passkey?: boolean;
     step_up?: boolean;
     step_up_token?: string;
   }): Promise<{
     runtime_config: OperatorRuntimeConfig;
     applied_revision: ConfigRevisionEntry;
   }> => {
-    const res = await connectConfirmedPost<Raw>(
-      CONNECT_PATHS.applyConfigRevision,
-      { revisionId: body.revision_id },
-      body.step_up ? "step-up" : "confirmed",
-      body.step_up_token,
-    );
+    const path = CONNECT_PATHS.applyConfigRevision;
+    const request = { revisionId: body.revision_id };
+    const res = body.passkey
+      ? await connectPasskeyPost<Raw>(path, request)
+      : await connectConfirmedPost<Raw>(path, request, body.step_up ? "step-up" : "confirmed", body.step_up_token);
     return {
       runtime_config: normOperatorConfig(rec(res.runtimeConfig ?? res.runtime_config)),
       applied_revision: normConfigRevision(rec(res.appliedRevision ?? res.applied_revision)),
@@ -273,21 +276,18 @@ export const surfaceApi = {
   rollbackConfigRevision: async (body: {
     target_revision_id?: string;
     reason: string;
+    passkey?: boolean;
     step_up?: boolean;
     step_up_token?: string;
   }): Promise<{
     runtime_config: OperatorRuntimeConfig;
     rolled_back_revision: ConfigRevisionEntry;
   }> => {
-    const res = await connectConfirmedPost<Raw>(
-      CONNECT_PATHS.rollbackConfigRevision,
-      {
-        targetRevisionId: body.target_revision_id,
-        reason: body.reason,
-      },
-      body.step_up ? "step-up" : "confirmed",
-      body.step_up_token,
-    );
+    const path = CONNECT_PATHS.rollbackConfigRevision;
+    const request = { targetRevisionId: body.target_revision_id, reason: body.reason };
+    const res = body.passkey
+      ? await connectPasskeyPost<Raw>(path, request)
+      : await connectConfirmedPost<Raw>(path, request, body.step_up ? "step-up" : "confirmed", body.step_up_token);
     return {
       runtime_config: normOperatorConfig(rec(res.runtimeConfig ?? res.runtime_config)),
       rolled_back_revision: normConfigRevision(

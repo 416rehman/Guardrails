@@ -7,7 +7,14 @@ use grdr_model::CodedError;
 use grdr_ports::ProfileKind;
 use url::{Host, Url};
 
-use super::{BootConfig, invalid};
+use super::{BootConfig, BootSettings, invalid};
+
+impl BootSettings {
+    /// Returns whether `server.public_url` has been configured in file, env, or flags.
+    pub fn has_public_url(&self) -> bool {
+        self.file.server.public_url.is_some()
+    }
+}
 
 impl BootConfig {
     pub(super) fn validate_public_url(&self) -> Result<(), CodedError> {
@@ -26,6 +33,11 @@ impl BootConfig {
             return Err(invalid_public_url());
         }
         Ok(())
+    }
+
+    /// Returns the Console URL explicitly configured in boot settings, if any.
+    pub fn configured_public_url(&self) -> Option<&str> {
+        self.public_url.as_deref()
     }
 
     /// Returns the Console origin, using the bound address for embedded loopback.

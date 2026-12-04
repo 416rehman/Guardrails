@@ -428,6 +428,9 @@ function installFetchMock(opts?: {
     }
 
     if (path === CONNECT_PATHS.getHealth) return mockJsonResponse(healthFixture);
+    if (path === CONNECT_PATHS.getDeploymentHealth) {
+      return mockJsonResponse({ health: healthFixture });
+    }
     if (path === CONNECT_PATHS.getOverview) return mockJsonResponse(overviewFixture);
     if (path === CONNECT_PATHS.listUsers) {
       const { slice, pageInfo } = paginateItems(usersFixture, init);
@@ -475,7 +478,9 @@ function installFetchMock(opts?: {
       const ks: KillSwitchState = { state: "inactive" };
       return mockJsonResponse({ killSwitch: ks });
     }
-    if (path === CONNECT_PATHS.listKeys) return mockJsonResponse({ keys: keysFixture });
+    if (path === CONNECT_PATHS.listKeys || path === CONNECT_PATHS.listDeploymentKeys) {
+      return mockJsonResponse({ keys: keysFixture });
+    }
     if (path === CONNECT_PATHS.listAuditEvents) {
       const { slice, pageInfo } = paginateItems(auditFixture, init);
       return mockJsonResponse({ entries: slice, pageInfo });
@@ -580,7 +585,16 @@ function installFetchMock(opts?: {
           release_channel: "stable",
           summary: "Baseline production profile",
         },
-        revisions: [],
+        revisions: [{
+          revision_id: "rev-0001",
+          version: 1,
+          state: "applied",
+          author: "operator@local",
+          summary: "Configured deployment service",
+          created_at: "2026-11-23T12:00:00Z",
+          applied_at: "2026-11-23T12:01:00Z",
+          diff_lines: [],
+        }],
         preflight_matrix: [],
         target_version: "1.3.0",
         overall_compatible: true,
@@ -856,9 +870,9 @@ describe("Console and Operator Plane workflows", () => {
       expect(screen.getByText("key-local-1")).toBeTruthy();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Audit log" }));
+    fireEvent.click(screen.getByRole("button", { name: "Deployment activity" }));
     await waitFor(() => {
-      expect(screen.getByText("Initialized baseline rules")).toBeTruthy();
+      expect(screen.getByText("Configured deployment service")).toBeTruthy();
     });
   });
 
@@ -1070,7 +1084,9 @@ describe("Console and Operator Plane workflows", () => {
   });
 
   it("parses Connect error envelopes with grdrCode and requestId", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+    const fetch = vi.spyOn(globalThis, "fetch");
+    fetch.mockResolvedValueOnce(new Response(JSON.stringify({ csrf_token: "session-csrf" })));
+    fetch.mockResolvedValueOnce(
       new Response(
         JSON.stringify({
           code: "invalid_argument",
@@ -1102,6 +1118,10 @@ describe("Console and Operator Plane workflows", () => {
     } catch (err) {
       caught = err;
     }
+    expect(fetch).toHaveBeenNthCalledWith(1, "/bff/session", expect.objectContaining({
+      credentials: "same-origin",
+    }));
+    expect(fetch.mock.calls[1]?.[1]?.headers).toMatchObject({ "X-Grdr-Csrf": "session-csrf" });
     expect(caught).toBeInstanceOf(ConnectApiError);
     const connectErr = caught as ConnectApiError;
     expect(connectErr.code).toBe("invalid_argument");
@@ -1158,10 +1178,10 @@ describe("Console and Operator Plane workflows", () => {
     installFetchMock();
     render(<OperatorApp />);
     await waitFor(() => {
-      expect(screen.getByText("Initialized baseline rules")).toBeTruthy();
+      expect(screen.getByText("Configured deployment service")).toBeTruthy();
       const crumbs = screen.getByRole("navigation", { name: "Breadcrumb" });
       expect(within(crumbs).getByRole("button", { name: "Overview" })).toBeTruthy();
-      expect(within(crumbs).getByText("Audit log")).toBeTruthy();
+      expect(within(crumbs).getByText("Deployment activity")).toBeTruthy();
     });
   });
 
@@ -1264,6 +1284,9 @@ describe("Console and Operator Plane workflows", () => {
       }
       if (path === CONNECT_PATHS.getKillSwitch) {
         return mockJsonResponse({ killSwitch: { state: "inactive" } });
+      }
+      if (path === CONNECT_PATHS.issueLiveTicket) {
+        return mockJsonResponse({ ticket: "test-live-ticket" });
       }
       return mockJsonResponse({ code: "not_found", message: `Unmocked RPC ${path}` }, 404);
     });

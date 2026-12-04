@@ -7,7 +7,7 @@ use super::types::{AuditClass, CollectionKind, ConfirmClass, RateClass};
 const USER_SVC: &str = "grdr.api.tenancy.v1alpha1.UserService";
 const RESPONSE_SVC: &str = "grdr.api.response.v1alpha1.ResponseService";
 const SURFACES_SVC: &str = "grdr.api.surfaces.v1alpha1.SurfaceService";
-const OPERATOR_SVC: &str = "grdr.api.operator.v1alpha1.OperatorService";
+const OPERATOR_SVC: &str = "grdr.operator.v1alpha1.OperatorService";
 
 macro_rules! ext_rpc {
     ($svc:expr, $name:literal, $path:literal, $idem:expr, $scope:literal, $audit:expr, $rate:expr, $confirm:expr, $mcp:expr, $col:expr) => {
@@ -353,8 +353,32 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
     ),
     ext_rpc!(
         OPERATOR_SVC,
+        "GetDeploymentHealth",
+        "/grdr.operator.v1alpha1.OperatorService/GetDeploymentHealth",
+        IdempotencyLevel::NoSideEffects,
+        "operator:read",
+        AuditClass::Read,
+        RateClass::Health,
+        ConfirmClass::None,
+        false,
+        None
+    ),
+    ext_rpc!(
+        OPERATOR_SVC,
+        "ListDeploymentKeys",
+        "/grdr.operator.v1alpha1.OperatorService/ListDeploymentKeys",
+        IdempotencyLevel::NoSideEffects,
+        "keys:read",
+        AuditClass::Read,
+        RateClass::Standard,
+        ConfirmClass::None,
+        false,
+        Some(CollectionKind::Keys)
+    ),
+    ext_rpc!(
+        OPERATOR_SVC,
         "GetOperatorState",
-        "/grdr.api.operator.v1alpha1.OperatorService/GetOperatorState",
+        "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
         IdempotencyLevel::NoSideEffects,
         "operator:read",
         AuditClass::Read,
@@ -366,7 +390,7 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
     ext_rpc!(
         OPERATOR_SVC,
         "StageConfigRevision",
-        "/grdr.api.operator.v1alpha1.OperatorService/StageConfigRevision",
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
         IdempotencyLevel::Unknown,
         "operator:write",
         AuditClass::Mutation,
@@ -378,7 +402,7 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
     ext_rpc!(
         OPERATOR_SVC,
         "ApplyConfigRevision",
-        "/grdr.api.operator.v1alpha1.OperatorService/ApplyConfigRevision",
+        "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
         IdempotencyLevel::Unknown,
         "operator:write",
         AuditClass::CriticalMutation,
@@ -390,7 +414,7 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
     ext_rpc!(
         OPERATOR_SVC,
         "RollbackConfigRevision",
-        "/grdr.api.operator.v1alpha1.OperatorService/RollbackConfigRevision",
+        "/grdr.operator.v1alpha1.OperatorService/RollbackConfigRevision",
         IdempotencyLevel::Unknown,
         "operator:write",
         AuditClass::CriticalMutation,
@@ -402,7 +426,7 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
     ext_rpc!(
         OPERATOR_SVC,
         "RunUpgradePreflight",
-        "/grdr.api.operator.v1alpha1.OperatorService/RunUpgradePreflight",
+        "/grdr.operator.v1alpha1.OperatorService/RunUpgradePreflight",
         IdempotencyLevel::Unknown,
         "operator:write",
         AuditClass::Mutation,
@@ -414,7 +438,7 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
     ext_rpc!(
         OPERATOR_SVC,
         "ResetTargetBreaker",
-        "/grdr.api.operator.v1alpha1.OperatorService/ResetTargetBreaker",
+        "/grdr.operator.v1alpha1.OperatorService/ResetTargetBreaker",
         IdempotencyLevel::Unknown,
         "operator:write",
         AuditClass::Mutation,
@@ -426,7 +450,7 @@ pub const SURFACES_AND_OPERATOR_METHODS: &[MethodDescriptor] = &[
     ext_rpc!(
         OPERATOR_SVC,
         "RunBackupDrill",
-        "/grdr.api.operator.v1alpha1.OperatorService/RunBackupDrill",
+        "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
         IdempotencyLevel::Unknown,
         "operator:backup",
         AuditClass::Mutation,

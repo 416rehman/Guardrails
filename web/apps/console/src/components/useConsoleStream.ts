@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { fetchLiveEventsUrl } from "@grdr/api";
@@ -28,13 +31,14 @@ export function useConsoleStream(
     if (streamVersion > 0) {
       void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.all });
     }
+    const controller = new AbortController();
     let active = true;
     let events: EventSource | null = null;
     const listeners: Array<{ eventName: ConsoleStreamEventName; handler: () => void }> = [];
 
-    void fetchLiveEventsUrl()
+    void fetchLiveEventsUrl(controller.signal)
       .then((url) => {
-        if (!active) return;
+        if (!active || controller.signal.aborted) return;
         events = new EventSource(url);
         events.onopen = () => onDisconnectedChange(false);
         events.onerror = () => onDisconnectedChange(true);
@@ -47,11 +51,12 @@ export function useConsoleStream(
         }
       })
       .catch(() => {
-        if (active) onDisconnectedChange(true);
+        if (active && !controller.signal.aborted) onDisconnectedChange(true);
       });
 
     return () => {
       active = false;
+      controller.abort();
       if (events) {
         for (const { eventName, handler } of listeners) {
           events.removeEventListener?.(eventName, handler);
