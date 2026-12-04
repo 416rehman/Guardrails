@@ -430,6 +430,10 @@ pub struct ServerLakeLimits {
 pub struct ServerRelationalLimits {
     pub transaction_life_ms: u64,
     pub set_transaction_life_ms: u64,
+    pub migration_lock_wait_ms: u64,
+    pub migration_lock_poll_ms: u64,
+    pub sqlite_busy_timeout_ms: u64,
+    pub schema_health_interval_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -462,6 +466,7 @@ pub struct ServerPreflightLimits {
     pub probe_http_timeout_s: u64,
     pub max_pg_wire_frame_bytes: usize,
     pub max_pg_frames: usize,
+    pub max_pg_query_rows: usize,
     pub max_ca_chain_depth: usize,
     pub max_s3_response_bytes: usize,
     pub max_cert_pem_bytes: usize,

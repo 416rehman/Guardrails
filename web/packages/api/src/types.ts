@@ -400,10 +400,17 @@ export type ServerHealth = "ok" | "healthy" | "degraded" | "unavailable";
 
 export type StorageMode =
   | { kind: "memory" }
-  | { kind: "sqlite"; path: string };
+  | { kind: "sqlite"; path: string; schema_version?: number }
+  | { kind: "postgres"; schema_version?: number };
+
+export function isPersistentStorage(mode: StorageMode): boolean {
+  return mode.kind !== "memory";
+}
 
 export function formatStorageMode(mode: StorageMode): string {
-  return mode.kind === "memory" ? "embedded:memory" : `embedded:sqlite:${mode.path}`;
+  if (mode.kind === "memory") return "embedded:memory";
+  const label = mode.kind === "postgres" ? "PostgreSQL" : `embedded:sqlite:${mode.path}`;
+  return mode.schema_version === undefined ? label : `${label}, schema ${mode.schema_version}`;
 }
 
 export interface OverviewResponse {

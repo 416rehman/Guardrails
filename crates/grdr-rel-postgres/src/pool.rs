@@ -14,6 +14,20 @@ use crate::config::{CODE_PG_CONFIG, CODE_PG_IO, PostgresConfig, PostgresTranspor
 use crate::tls::PostgresTlsContext;
 use crate::wire::{PgWireConnection, WireConnParams, WireStatement};
 
+const PG_PIN_SEARCH_PATH_SQL: &str = "SELECT pg_catalog.set_config(
+    'search_path',
+    COALESCE(
+        NULLIF(
+            (SELECT pg_catalog.string_agg(pg_catalog.quote_ident(s), ', ')
+             FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) AS s
+             WHERE s <> 'pg_catalog' AND s NOT LIKE 'pg\\_temp\\_%' ESCAPE '\\'),
+            ''
+        ),
+        'public'
+    ) || ', pg_catalog, pg_temp',
+    false
+)";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PooledConnDisposition {
     KeepIdle,
@@ -153,6 +167,18 @@ impl PgConnectionPool {
         res
     }
 
+    /// A session lock survives rollback, so this connection never goes back to the pool.
+    pub(crate) fn with_session<T>(
+        &self,
+        timeout_ms: u32,
+        f: impl FnOnce(&mut PgWireConnection) -> Result<T, CodedError>,
+    ) -> Result<T, CodedError> {
+        let mut conn = self.checkout(timeout_ms)?;
+        let res = f(&mut conn);
+        self.checkin(conn, PooledConnDisposition::DiscardPoisoned);
+        res
+    }
+
     fn checkout(&self, query_timeout_ms: u32) -> Result<PgWireConnection, CodedError> {
         let wait_limit = Duration::from_millis(u64::from(self.connect_timeout_ms.max(100)));
         let deadline = Instant::now().checked_add(wait_limit).ok_or_else(|| {
@@ -225,8 +251,11 @@ impl PgConnectionPool {
         }
     }
 
-    fn checkin(&self, conn: PgWireConnection, disposition: PooledConnDisposition) {
-        if disposition == PooledConnDisposition::KeepIdle && conn.is_clean_idle() {
+    fn checkin(&self, mut conn: PgWireConnection, disposition: PooledConnDisposition) {
+        if disposition == PooledConnDisposition::KeepIdle
+            && conn.is_clean_idle()
+            && reset_idle_conn(&mut conn)
+        {
             if let Ok(mut guard) = self.state.lock()
                 && guard.idle.len() < self.max_size
             {
@@ -267,12 +296,23 @@ impl PgConnectionPool {
             ssl_mode: self.ssl_mode,
             ca_cert_pem: None,
         };
-        PgWireConnection::connect(
+        let mut conn = PgWireConnection::connect(
             &params,
             self.tls_ctx.as_ref(),
             self.password.as_ref().map(|pw| pw.as_str()),
-        )
+        )?;
+        if let Err(err) = conn.simple_query(PG_PIN_SEARCH_PATH_SQL) {
+            conn.terminate();
+            return Err(err);
+        }
+        Ok(conn)
     }
+}
+
+fn reset_idle_conn(conn: &mut PgWireConnection) -> bool {
+    conn.simple_query("DISCARD ALL").is_ok()
+        && conn.simple_query(PG_PIN_SEARCH_PATH_SQL).is_ok()
+        && conn.is_clean_idle()
 }
 
 impl Drop for PgConnectionPool {
@@ -292,4 +332,9 @@ fn pool_poison_err() -> CodedError {
         "PostgreSQL connection pool mutex poisoned.",
         "Recreate PostgresRelationalStore connection pool.",
     )
+}
+
+#[cfg(test)]
+pub(crate) fn pin_search_path_sql_for_test() -> &'static str {
+    PG_PIN_SEARCH_PATH_SQL
 }

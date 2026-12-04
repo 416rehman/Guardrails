@@ -18,6 +18,12 @@
   border-block-end: none;
 }
 
+.kv-row > *,
+.metric-note {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .table {
   width: 100%;
   border-collapse: collapse;

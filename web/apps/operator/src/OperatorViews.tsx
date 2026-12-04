@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-import { formatStorageMode } from "@grdr/api";
+import { formatStorageMode, isPersistentStorage } from "@grdr/api";
 import { capitalizeLabel, formatTimestamp, pluralize } from "@grdr/i18n";
 import {
   Badge,
@@ -52,8 +52,8 @@ export function OperatorOverviewView({
     },
     {
       id: "persistent-db",
-      label: "Persistent SQLite WAL storage enabled",
-      done: snapshot.health.storage_mode.kind === "sqlite",
+      label: "Persistent storage enabled",
+      done: isPersistentStorage(snapshot.health.storage_mode),
       actionLabel: "View health",
       route: "op-health",
     },

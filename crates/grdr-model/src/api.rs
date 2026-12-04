@@ -168,7 +168,8 @@ pub enum ServerHealth {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StorageMode {
     Memory,
-    Sqlite { path: String },
+    Sqlite { path: String, schema_version: u32 },
+    Postgres { schema_version: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -356,7 +357,8 @@ impl StorageMode {
     pub fn label(&self) -> String {
         match self {
             Self::Memory => "embedded:memory".into(),
-            Self::Sqlite { path } => format!("embedded:sqlite:{path}"),
+            Self::Sqlite { path, .. } => format!("embedded:sqlite:{path}"),
+            Self::Postgres { .. } => "postgres".into(),
         }
     }
 }

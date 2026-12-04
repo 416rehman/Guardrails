@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use grdr_model::{CodedError, Device, Finding, PolicyPack, SessionSummary};
 
+use crate::schema_migration::MigrationRecord;
 use crate::tenant::{ProfileKind, SingleCtx, TenantCtx};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -36,13 +37,6 @@ pub struct TenantUserRecord {
     pub department: String,
     pub idp_source: String,
     pub pseudonym_id: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MigrationRecord {
-    pub version: u32,
-    pub name: String,
-    pub applied_at: String,
 }
 
 pub trait DeviceRepo {
