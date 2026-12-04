@@ -136,6 +136,12 @@ impl AllowEntry {
         }
     }
 
+    /// Return true when this rule matches by IP address or CIDR range rather than DNS suffix.
+    #[must_use]
+    pub const fn is_ip_rule(&self) -> bool {
+        matches!(self, Self::CidrV4 { .. } | Self::CidrV6 { .. })
+    }
+
     /// Check whether a lowercase hostname matches this rule (`*.domain` matches proper subdomains only).
     #[must_use]
     pub fn matches_host(&self, host: &str) -> bool {
@@ -331,6 +337,40 @@ pub fn is_non_canonical_ip_literal(host: &str) -> bool {
                 || label.starts_with("0X")
                 || label.bytes().all(|b| b.is_ascii_digit()))
     })
+}
+
+/// Return true if `ip` belongs to an RFC 1918 private IPv4 network (`10/8`, `172.16/12`, `192.168/16`).
+#[must_use]
+pub fn is_rfc1918_ipv4(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(v4) if v4.is_private())
+}
+
+/// Validate an explicitly configured self-hosted RFC 1918 private origin rule.
+/// Rejects broad or non-RFC1918 CIDRs such as loopback, link-local/IMDS, or `0.0.0.0/0`.
+pub fn validate_private_server_origin(entry: &AllowEntry) -> Result<(), UplinkError> {
+    match entry {
+        AllowEntry::DnsSuffix { .. } => Ok(()),
+        AllowEntry::CidrV4 {
+            network,
+            prefix_len,
+        } => {
+            let v4 = Ipv4Addr::from(*network);
+            let broadcast = Ipv4Addr::from(*network | !ipv4_mask(*prefix_len));
+            if *prefix_len < 8 || !v4.is_private() || !broadcast.is_private() {
+                return Err(UplinkError::InvalidEndpoint {
+                    detail: format!(
+                        "explicit Standard private origin CIDR {v4}/{prefix_len} must fall wholly within RFC 1918 (/8 or tighter)"
+                    ),
+                });
+            }
+            Ok(())
+        }
+        AllowEntry::CidrV6 { .. } => Err(UplinkError::InvalidEndpoint {
+            detail:
+                "explicit Standard private origins only admit RFC 1918 IPv4 ranges or DNS names"
+                    .to_string(),
+        }),
+    }
 }
 
 /// Return true if `ip` belongs to private, loopback, link-local, special-use, transition, or multicast ranges.

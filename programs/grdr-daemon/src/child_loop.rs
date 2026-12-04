@@ -300,11 +300,13 @@ pub(crate) fn build_engine_args(
     args
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_uplink_args(
     state_dir: &Path,
     device_id: &str,
     server: Option<&str>,
     isolated: bool,
+    protected: bool,
     deployment_id: Option<&str>,
     pinned_keys: &[String],
     spki_pins: &[String],
@@ -319,6 +321,9 @@ pub(crate) fn build_uplink_args(
     ];
     if isolated {
         args.push("--isolated".to_string());
+    }
+    if protected {
+        args.push("--protected".to_string());
     }
     if let Some(srv) = server {
         args.push("--server".to_string());

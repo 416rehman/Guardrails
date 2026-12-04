@@ -174,6 +174,7 @@ fn uplink_spec(
             &paths.device_id,
             Some(&link.server_url),
             isolated,
+            protected,
             link.trust.deployment_id.as_deref(),
             pinned_keys,
             &link.trust.spki_pins,
@@ -377,6 +378,7 @@ mod tests {
         assert!(spec.protected_profile);
         let args = &spec.extra_args;
         let pair = |flag: &str, value: &str| args.windows(2).any(|w| w == [flag, value]);
+        assert!(args.iter().any(|a| a == "--protected"), "{args:?}");
         assert!(pair("--server", SERVER), "{args:?}");
         assert!(pair("--deployment-id", "dep-prod-1"), "{args:?}");
         assert!(pair("--spki-pin", PIN), "{args:?}");
