@@ -155,6 +155,8 @@ impl AppState {
         }
 
         self.emit_live(
+            crate::auth::DEFAULT_TENANT,
+            "policy:read",
             "policy.changed",
             format!("Created rule {} in {} mode", rule.title, rule.mode.label()),
             None,
@@ -225,6 +227,8 @@ impl AppState {
         };
 
         self.emit_live(
+            crate::auth::DEFAULT_TENANT,
+            "policy:read",
             "policy.changed",
             format!("Rule {} set to {}", updated.title, updated.mode.label()),
             None,
@@ -329,6 +333,8 @@ impl AppState {
         };
 
         self.emit_live(
+            crate::auth::DEFAULT_TENANT,
+            "policy:read",
             "policy.changed",
             format!("Updated rule {}", updated.title),
             None,
@@ -381,6 +387,8 @@ impl AppState {
         };
 
         self.emit_live(
+            crate::auth::DEFAULT_TENANT,
+            "policy:read",
             "policy.changed",
             format!("Deleted rule {}", removed.title),
             None,

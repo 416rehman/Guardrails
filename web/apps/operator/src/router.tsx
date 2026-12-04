@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import {
+  Navigate,
   Outlet,
   createBrowserHistory,
   createRootRoute,
@@ -11,12 +12,11 @@ import {
   useRouterState,
   type RouterHistory,
 } from "@tanstack/react-router";
-import { api, getApiToken, setApiToken } from "@grdr/api";
+import { getApiToken, logoutBffSession, setApiToken } from "@grdr/api";
 import { t } from "@grdr/i18n";
 import { ViewStateFrame } from "@grdr/kit";
 import {
   Badge,
-  Banner,
   Button,
   Card,
   GrdrIcon,
@@ -24,9 +24,9 @@ import {
   GuardrailsMark,
   HStack,
   IconButton,
-  Text,
-  TextInput,
+  StatusInline,
   Tooltip,
+  Text,
   VStack,
   type GrdrThemeMode,
 } from "@grdr/ui";
@@ -36,6 +36,7 @@ import { OperatorBackupsView } from "./OperatorBackupsView";
 import { OperatorKeysView } from "./OperatorKeysView";
 import { OperatorOrgsView } from "./OperatorOrgsView";
 import { OperatorSettingsView } from "./OperatorSettingsView";
+import { OperatorSignInGate } from "./OperatorSignInGate";
 import { OperatorUpgradesView } from "./OperatorUpgradesView";
 import { OperatorHealthView, OperatorOverviewView } from "./OperatorViews";
 import {
@@ -47,11 +48,6 @@ import {
 import { useOperatorSnapshotQueries, type OperatorSnapshot } from "./queries";
 
 type SidebarDisplay = "expanded" | "collapsed";
-
-type ExportState =
-  | { kind: "idle" }
-  | { kind: "exported"; message: string }
-  | { kind: "failed"; message: string };
 
 interface OperatorContextValue {
   snapshot: OperatorSnapshot;
@@ -69,9 +65,82 @@ function useOperatorSnapshot(): OperatorContextValue {
   return ctx;
 }
 
-function isAuthBlockedMessage(message: string): boolean {
-  const lower = message.toLowerCase();
-  return lower.includes("401") || lower.includes("token") || lower.includes("unauthorized");
+function OperatorTopBar({
+  themeMode,
+  onToggleTheme,
+  onRefresh,
+  snapshot,
+  onNavigate,
+  onSignOut,
+  onClearToken,
+}: {
+  themeMode: GrdrThemeMode;
+  onToggleTheme: () => void;
+  onRefresh: () => void;
+  snapshot: OperatorSnapshot | null;
+  onNavigate: (route: ExtendedOperatorRouteId) => void;
+  onSignOut: () => void;
+  onClearToken: () => void;
+}) {
+  return (
+    <header className="topbar operator-context">
+      <HStack gap={2} align="center" style={{ flexWrap: "wrap", rowGap: 6 }}>
+        <span style={{ flexShrink: 0, display: "inline-flex" }}>
+          <Badge
+            variant="warning"
+            className="operator-realm-badge"
+            label="Operator realm"
+            icon={<GrdrIcon name="lock" size={12} />}
+          />
+        </span>
+        <span style={{ fontSize: 13 }}>{t("operator.context.banner")}</span>
+      </HStack>
+      <HStack gap={2} align="center" style={{ flexWrap: "wrap" }}>
+        {snapshot?.signIn === "browser" && snapshot.passkeys.length === 0 && (
+          <Button
+            label="Register passkey"
+            variant="secondary"
+            size="sm"
+            icon={<GrdrIcon name="key-round" size={14} />}
+            onClick={() => onNavigate("op-keys")}
+          />
+        )}
+        <Button
+          label="Refresh"
+          variant="secondary"
+          size="sm"
+          icon={<GrdrIcon name="refresh" size={14} />}
+          onClick={onRefresh}
+        />
+        <Button
+          label={themeMode === "dark" ? "Light" : "Dark"}
+          variant="secondary"
+          size="sm"
+          icon={<GrdrIcon name={themeMode === "dark" ? "sun" : "moon"} size={14} />}
+          aria-label="Toggle color theme"
+          onClick={onToggleTheme}
+        />
+        {snapshot?.signIn === "browser" && (
+          <Button
+            label="Sign out"
+            variant="secondary"
+            size="sm"
+            icon={<GrdrIcon name="log-out" size={14} />}
+            onClick={onSignOut}
+          />
+        )}
+        {snapshot?.signIn === "bearer" && getApiToken() !== "" && (
+          <Button
+            label="Clear token"
+            variant="secondary"
+            size="sm"
+            icon={<GrdrIcon name="log-out" size={14} />}
+            onClick={onClearToken}
+          />
+        )}
+      </HStack>
+    </header>
+  );
 }
 
 function OperatorShell() {
@@ -82,8 +151,6 @@ function OperatorShell() {
   const [themeMode, setThemeMode] = useState<GrdrThemeMode>("light");
   const [sidebarDisplay, setSidebarDisplay] = useState<SidebarDisplay>("expanded");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [exportState, setExportState] = useState<ExportState>({ kind: "idle" });
-  const [tokenInput, setTokenInput] = useState(() => getApiToken());
 
   const { phase, invalidateAll } = useOperatorSnapshotQueries();
   const activeNav = findOperatorNavItem(route);
@@ -102,31 +169,18 @@ function OperatorShell() {
     void navigate({ to: findOperatorNavItem(next).path });
   };
 
-  const handleExportOcsf = async () => {
+  async function handleSignOut() {
     try {
-      setExportState({ kind: "idle" });
-      await api.exportOcsf();
-      setExportState({ kind: "exported", message: "Exported OCSF 1.9 event bundle" });
-    } catch (err) {
-      setExportState({
-        kind: "failed",
-        message: err instanceof Error ? err.message : "OCSF export failed",
-      });
+      await logoutBffSession(false);
+    } finally {
+      await invalidateAll();
     }
-  };
+  }
 
-  const handleExportAuditJsonl = async () => {
-    try {
-      setExportState({ kind: "idle" });
-      await api.exportAuditJsonl();
-      setExportState({ kind: "exported", message: "Exported tamper-evident audit JSONL stream" });
-    } catch (err) {
-      setExportState({
-        kind: "failed",
-        message: err instanceof Error ? err.message : "Audit JSONL export failed",
-      });
-    }
-  };
+  async function handleClearToken() {
+    setApiToken("");
+    await invalidateAll();
+  }
 
   const snapshot =
     phase.kind === "ready"
@@ -134,9 +188,6 @@ function OperatorShell() {
       : phase.kind === "error"
         ? (phase.staleData ?? null)
         : null;
-  const viewState = phase.kind === "error" ? "error" : phase.kind === "loading" ? "empty" : "ready";
-  const sidebarCollapsed = sidebarDisplay === "collapsed";
-  const isAuthLocked = phase.kind === "error" && !snapshot && isAuthBlockedMessage(phase.message);
 
   const breadcrumbs = useMemo(() => {
     if (route === "op-overview") return [];
@@ -147,6 +198,33 @@ function OperatorShell() {
     ];
   }, [route, activeNav.label]);
 
+  const toggleTheme = () =>
+    setThemeMode((prev: GrdrThemeMode) => (prev === "dark" ? "light" : "dark"));
+
+  if (phase.kind === "unauthenticated") {
+    return (
+      <GrdrThemeProvider mode={themeMode}>
+        <div className="operator-auth-shell">
+          <OperatorTopBar
+            themeMode={themeMode}
+            onToggleTheme={toggleTheme}
+            onRefresh={() => void invalidateAll()}
+            snapshot={null}
+            onNavigate={navigateRoute}
+            onSignOut={() => void handleSignOut()}
+            onClearToken={() => void handleClearToken()}
+          />
+          <OperatorSignInGate
+            statusSentence={phase.statusSentence}
+            authMethods={phase.authMethods}
+            onSignedIn={invalidateAll}
+          />
+        </div>
+      </GrdrThemeProvider>
+    );
+  }
+
+  const sidebarCollapsed = sidebarDisplay === "collapsed";
   const railClassName = [
     "rail",
     sidebarCollapsed ? "collapsed" : "",
@@ -155,12 +233,11 @@ function OperatorShell() {
     .filter(Boolean)
     .join(" ");
 
-  const footerText =
-    phase.kind === "error"
-      ? isAuthBlockedMessage(phase.message)
-        ? "Authentication required"
-        : "Endpoint unreachable"
-      : "Local audit plane";
+  const footerText = snapshot?.session
+    ? `${snapshot.session.account.id} (${snapshot.session.sign_in_method})`
+    : snapshot
+      ? "Dedicated operator token"
+      : "Connecting...";
 
   return (
     <GrdrThemeProvider mode={themeMode}>
@@ -201,8 +278,7 @@ function OperatorShell() {
           </div>
 
           <nav id="operator-rail-nav" className="rail-nav" aria-label="Operator sections" data-mobile-collapsible="true">
-            {OPERATOR_NAV_ITEMS.map((item) => {
-              const lockedOut = isAuthLocked && item.id !== "op-overview";
+            {OPERATOR_NAV_ITEMS.filter((item) => snapshot?.signIn !== "browser" || item.id !== "op-backups").map((item) => {
               const btn = (
                 <button
                   key={item.id}
@@ -210,7 +286,6 @@ function OperatorShell() {
                   title={item.label}
                   aria-label={item.label}
                   aria-current={item.id === route ? "page" : undefined}
-                  disabled={lockedOut}
                   className={item.id === route ? "nav-item active" : "nav-item"}
                   onClick={() => navigateRoute(item.id)}
                 >
@@ -240,117 +315,48 @@ function OperatorShell() {
         </aside>
 
         <div className="workspace">
-          <header className="topbar operator-context">
-            <HStack gap={2} align="center" style={{ flexWrap: "wrap", rowGap: 6 }}>
-              <span style={{ flexShrink: 0, display: "inline-flex" }}>
-                <Badge variant="warning" label="Operator realm" icon={<GrdrIcon name="lock" size={12} />} />
-              </span>
-              <span style={{ fontSize: 13 }}>{t("operator.context.banner")}</span>
-            </HStack>
-            <HStack gap={2} align="center">
-              <Button
-                label="Refresh"
-                variant="secondary"
-                size="sm"
-                icon={<GrdrIcon name="refresh" size={14} />}
-                onClick={() => void invalidateAll()}
-              />
-              <Button
-                label={themeMode === "dark" ? "Light" : "Dark"}
-                variant="secondary"
-                size="sm"
-                icon={<GrdrIcon name={themeMode === "dark" ? "sun" : "moon"} size={14} />}
-                aria-label="Toggle color theme"
-                onClick={() => setThemeMode((prev: GrdrThemeMode) => (prev === "dark" ? "light" : "dark"))}
-              />
-            </HStack>
-          </header>
+          <OperatorTopBar
+            themeMode={themeMode}
+            onToggleTheme={toggleTheme}
+            onRefresh={() => void invalidateAll()}
+            snapshot={snapshot}
+            onNavigate={navigateRoute}
+            onSignOut={() => void handleSignOut()}
+            onClearToken={() => void handleClearToken()}
+          />
 
           <main className="content-area">
             <VStack gap={4}>
               {breadcrumbs.length > 0 && <Breadcrumbs items={breadcrumbs} />}
               <div className="page-header" style={{ flexWrap: "wrap", gap: 12 }}>
                 <div>
-                  <h1 className="hero-headline" style={{ fontSize: 30 }}>{activeNav.label}</h1>
+                  <h1 className="hero-headline">{activeNav.label}</h1>
                   <Text color="secondary">{activeNav.subtitle}</Text>
                 </div>
-                {route === "op-audit" && snapshot && (
-                  <div className="op-actions-row">
-                    <Button
-                      label="Export OCSF 1.9"
-                      variant="secondary"
-                      size="sm"
-                      icon={<GrdrIcon name="file-json" size={14} />}
-                      onClick={() => void handleExportOcsf()}
-                    />
-                    <Button
-                      label="Export audit JSONL"
-                      variant="secondary"
-                      size="sm"
-                      icon={<GrdrIcon name="download" size={14} />}
-                      onClick={() => void handleExportAuditJsonl()}
-                    />
-                  </div>
-                )}
               </div>
 
-              {exportState.kind === "exported" ? (
-                <Banner status="info" title={exportState.message} collapsible={false} />
-              ) : exportState.kind === "failed" ? (
-                <Banner status="error" title={exportState.message} collapsible={false} />
-              ) : null}
-
-              <ViewStateFrame
-                state={viewState}
-                title={phase.kind === "error" ? "Operator authentication or endpoint error" : "Loading operator plane"}
-                description={
-                  phase.kind === "error"
-                    ? phase.message
-                    : "Connecting to Guardrails control-plane health and audit APIs."
-                }
-              >
-                {snapshot ? (
-                  <OperatorContext.Provider value={{ snapshot, navigateRoute, invalidateAll }}>
-                    <VStack gap={4}>
-                      <Outlet />
-                    </VStack>
-                  </OperatorContext.Provider>
-                ) : null}
-              </ViewStateFrame>
-
-              {phase.kind === "error" && (
-                <Card padding={3}>
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      setApiToken(tokenInput);
-                      void invalidateAll();
-                    }}
-                  >
-                    <VStack gap={2}>
-                      <Text size="sm" weight="semibold">Authenticate operator realm</Text>
-                      <Text size="sm" color="secondary">
-                        Enter the dedicated operator bearer token to load isolation, trust keys, upgrades, backups, and audit logs.
-                      </Text>
-                      <div className="op-token-row">
-                        <div className="op-token-input">
-                          <TextInput
-                            label="Operator token"
-                            type="password"
-                            placeholder="Paste dedicated operator token"
-                            value={tokenInput}
-                            onChange={setTokenInput}
-                            data-agent-secret="true"
-                            autoComplete="off"
-                            width="100%"
-                          />
-                        </div>
-                        <Button label="Apply token" type="submit" variant="primary" size="sm" />
-                        <Button label="Retry" variant="secondary" size="sm" onClick={() => void invalidateAll()} />
-                      </div>
-                    </VStack>
-                  </form>
+              {phase.kind === "loading" && !snapshot ? (
+                <Card padding={4}>
+                  <StatusInline
+                    tone="neutral"
+                    icon={<GrdrIcon name="refresh" size={14} />}
+                    label="Connecting to the Guardrails Operator Plane..."
+                  />
                 </Card>
+              ) : (
+                <ViewStateFrame
+                  state={phase.kind === "error" ? "error" : "ready"}
+                  title={phase.kind === "error" ? "Operator endpoint error" : undefined}
+                  description={phase.kind === "error" ? phase.message : undefined}
+                >
+                  {snapshot ? (
+                    <OperatorContext.Provider value={{ snapshot, navigateRoute, invalidateAll }}>
+                      <VStack gap={4}>
+                        <Outlet />
+                      </VStack>
+                    </OperatorContext.Provider>
+                  ) : null}
+                </ViewStateFrame>
               )}
             </VStack>
           </main>
@@ -376,13 +382,13 @@ function OrgsRoute() {
 }
 
 function KeysRoute() {
-  const { snapshot, navigateRoute } = useOperatorSnapshot();
-  return <OperatorKeysView snapshot={snapshot} onNavigate={navigateRoute} />;
+  const { snapshot, navigateRoute, invalidateAll } = useOperatorSnapshot();
+  return <OperatorKeysView snapshot={snapshot} onNavigate={navigateRoute} onMutated={invalidateAll} />;
 }
 
 function SettingsRoute() {
-  const { snapshot, navigateRoute } = useOperatorSnapshot();
-  return <OperatorSettingsView snapshot={snapshot} onNavigate={navigateRoute} />;
+  const { snapshot, navigateRoute, invalidateAll } = useOperatorSnapshot();
+  return <OperatorSettingsView snapshot={snapshot} onNavigate={navigateRoute} onMutated={invalidateAll} />;
 }
 
 function AuditRoute() {
@@ -391,12 +397,13 @@ function AuditRoute() {
 }
 
 function UpgradesRoute() {
-  const { snapshot, invalidateAll } = useOperatorSnapshot();
-  return <OperatorUpgradesView snapshot={snapshot} onMutated={invalidateAll} />;
+  const { snapshot, navigateRoute, invalidateAll } = useOperatorSnapshot();
+  return <OperatorUpgradesView snapshot={snapshot} onNavigate={navigateRoute} onMutated={invalidateAll} />;
 }
 
 function BackupsRoute() {
   const { snapshot, invalidateAll } = useOperatorSnapshot();
+  if (snapshot.signIn === "browser") return <Navigate to="/" replace />;
   return <OperatorBackupsView snapshot={snapshot} onMutated={invalidateAll} />;
 }
 

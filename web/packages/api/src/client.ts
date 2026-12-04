@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import { CONNECT_PATHS, connectConfirmedPost, connectGet, connectPost } from "./connect";
 import { surfaceApi } from "./client-surfaces";
 import {
@@ -403,6 +406,17 @@ export const api = {
 
   getKeys: async (): Promise<TrustedKeyInfo[]> => {
     const res = await connectGet<Raw>(CONNECT_PATHS.listKeys);
+    return recArr(res.keys).map(normTrustedKey);
+  },
+
+  getDeploymentHealth: async (): Promise<Pick<HealthResponse, "status" | "version" | "timestamp">> => {
+    const res = await connectGet<Raw>(CONNECT_PATHS.getDeploymentHealth);
+    const { status, version, timestamp } = normHealth(rec(res.health));
+    return { status, version, timestamp };
+  },
+
+  listDeploymentKeys: async (): Promise<TrustedKeyInfo[]> => {
+    const res = await connectGet<Raw>(CONNECT_PATHS.listDeploymentKeys);
     return recArr(res.keys).map(normTrustedKey);
   },
 

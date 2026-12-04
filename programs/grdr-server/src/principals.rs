@@ -65,12 +65,11 @@ pub struct LoadedPrincipals {
 }
 
 pub fn load_principals(path: &Path) -> Result<LoadedPrincipals, CodedError> {
-    let raw = std::fs::read_to_string(path).map_err(|e| {
-        invalid(format!(
-            "cannot read principals file {}: {e}",
-            path.display()
-        ))
-    })?;
+    let raw = grdr_server_config::read_trusted_file(
+        path,
+        grdr_server_config::BootFileKind::BootConfig,
+        &crate::boot_config::verify_boot_file_trust,
+    )?;
     parse_principals(&raw)
 }
 
@@ -212,5 +211,46 @@ mod tests {
         let doubled = format!(r#"{{"schema":"{SCHEMA}","principals":[{entry},{entry}]}}"#);
         assert!(parse_principals(&doubled).is_err());
         assert!(parse_principals(&file("").replace(SCHEMA, "other")).is_err());
+    }
+
+    #[test]
+    fn load_principals_enforces_file_trust_and_size_limit() {
+        let dir =
+            std::env::temp_dir().join(format!("grdr-principals-{}", uuid::Uuid::now_v7().simple()));
+        crate::boot_config::create_private_scratch_dir(&dir);
+        let valid_path = dir.join("principals.json");
+        std::fs::write(&valid_path, file("")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&valid_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert!(load_principals(&valid_path).is_ok());
+
+        let max_bytes = usize::try_from(
+            grdr_schema::limits::load_embedded_limits()
+                .unwrap()
+                .server
+                .operator
+                .boot_file_max_bytes,
+        )
+        .unwrap();
+        let oversized_path = dir.join("oversized.json");
+        std::fs::write(&oversized_path, " ".repeat(max_bytes + 1)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&oversized_path, std::fs::Permissions::from_mode(0o600))
+                .unwrap();
+        }
+        assert!(load_principals(&oversized_path).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&valid_path, std::fs::Permissions::from_mode(0o666)).unwrap();
+            assert!(load_principals(&valid_path).is_err());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
