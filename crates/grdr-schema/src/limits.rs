@@ -4,6 +4,8 @@
 use crate::limits_airgap::parse_airgap;
 use crate::limits_egress::parse_egress;
 pub use crate::limits_egress::{EgressDeliveryLimits, EgressLimits};
+use crate::limits_model::parse_model;
+pub use crate::limits_model::{ModelLimits, ModelRepeatedItemLimits};
 use crate::limits_parse::{
     SectionMap, parse_broker, parse_schema_version, parse_sections, req_f64, req_str, req_u16,
     req_u32, req_u64, req_usize,
@@ -35,6 +37,7 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
         updater: parse_updater(&sections)?,
         egress: parse_egress(&sections)?,
         cli: crate::limits_cli::parse_cli(&sections)?,
+        model: parse_model(&sections)?,
     };
     validate_limits(&cfg)?;
     Ok(cfg)

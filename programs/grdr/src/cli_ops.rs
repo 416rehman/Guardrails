@@ -30,7 +30,7 @@ pub enum ApprovalsCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum PromptsCommand {
-    /// Show ethical arming and toast budget constants.
+    /// Show approval arming and toast limits.
     Budget {
         #[command(flatten)]
         output: OutputFlags,
@@ -54,7 +54,7 @@ struct PromptBudgetPayload {
     arm_default_ms: u64,
     arm_irreversible_ms: u64,
     max_snooze_minutes: u64,
-    block_toast_cooldown_seconds: i64,
+    block_toast_cooldown_seconds: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -169,15 +169,14 @@ pub fn handle_approvals(cmd: ApprovalsCommand) -> ExitCode {
 pub fn handle_prompts(cmd: PromptsCommand) -> ExitCode {
     match cmd {
         PromptsCommand::Budget { output } => {
-            let (arm_default_ms, arm_irreversible_ms, cooldown_raw) =
-                grdr_core::prompt_budget_limits();
-            let cooldown_s = i64::try_from(cooldown_raw).unwrap_or(i64::MAX);
+            let (arm_default_ms, arm_irreversible_ms, cooldown_s) =
+                match grdr_core::prompt_budget_limits() {
+                    Ok(limits) => limits,
+                    Err(err) => return emit_prompts_limits_err(err.to_string(), output.json),
+                };
             let max_snooze_minutes = match grdr_wire::limits::embedded_limits() {
                 Ok(limits) => limits.tray_snooze_long_min,
-                Err(err) => {
-                    eprintln!("GRDR-CLI-0001: failed loading limits.toml: {err}");
-                    return ExitStatusCode::Usage.into_exit_code();
-                }
+                Err(err) => return emit_prompts_limits_err(err.to_string(), output.json),
             };
             let payload = PromptBudgetPayload {
                 arm_default_ms,
@@ -273,6 +272,22 @@ pub fn handle_console(cmd: ConsoleCommand) -> ExitCode {
             ExitStatusCode::Success.into_exit_code()
         }
     }
+}
+
+fn emit_prompts_limits_err(message: String, json: bool) -> ExitCode {
+    emit_cli_err(
+        "prompts.budget",
+        CliErrorDetail {
+            code: "GRDR-CLI-0001",
+            reason: "LIMITS_UNAVAILABLE",
+            class: "UNAVAILABLE",
+            message,
+            message_id: "LIMITS_UNAVAILABLE",
+            fix: "Install a build with valid policy limits.",
+        },
+        ExitStatusCode::Unreachable,
+        json,
+    )
 }
 
 pub(crate) fn emit_cli_err(
@@ -428,6 +443,16 @@ mod tests {
 
     #[test]
     fn prompts_budget_reads_embedded_limits() {
+        let schema_limits = grdr_schema::limits::load_embedded_limits().expect("embedded limits");
+        let core_prompts = grdr_core::prompt_budget_limits().expect("core prompt limits");
+        assert_eq!(
+            core_prompts,
+            (
+                schema_limits.endpoint.prompts.arm_default_ms,
+                schema_limits.endpoint.prompts.arm_irreversible_ms,
+                schema_limits.endpoint.prompts.block_toast_cooldown_s,
+            )
+        );
         let code = handle_prompts(PromptsCommand::Budget {
             output: OutputFlags {
                 json: true,

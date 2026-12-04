@@ -13,10 +13,11 @@ use grdr_model::{
     LayerLock, Mode, PolicyPack, PolicyRule, SignatureStatus, TrustedKeyInfo, verify_grant,
     verify_pack,
 };
+use grdr_schema::limits::{LimitsConfig, LimitsError};
 use jiff::Timestamp;
 
 use super::PolicyError;
-use super::caps::cached_limits;
+use super::caps::{limits_from_result, raw_cached_limits};
 use super::compiler::{CompileOptions, CompiledPolicyBundle, compile_packs_with_options};
 use super::engine_types::{InterestSet, VerifiedBundle, push_len};
 use super::layers::{EffectiveLayerRule, LayerRuleEntry, PolicyLayerSpec, merge_policy_layers};
@@ -103,10 +104,7 @@ pub(crate) fn verify_bundle_contents(bundle: &VerifiedBundle) -> Result<(), Poli
             detail: "bundle_hash does not match verified packs and layers".into(),
         });
     }
-    let max_mb = cached_limits().map_or(32usize, |l| {
-        usize::try_from(l.packs.max_pack_bundle_mb).unwrap_or(32)
-    });
-    let max_bytes = max_mb.saturating_mul(1024 * 1024);
+    let (max_mb, max_bytes) = max_pack_bundle_bytes_from(raw_cached_limits(), &bundle.bundle_id)?;
     let mut bundle_bytes: usize = 0;
     for pack in &bundle.packs {
         bundle_bytes = bundle_bytes
@@ -459,5 +457,51 @@ fn extract_hosts_and_ports(text: &str, hosts: &mut BTreeSet<String>, ports: &mut
             ports.insert(port);
         }
         search = search.get(idx.saturating_add(5)..).unwrap_or("");
+    }
+}
+
+pub(crate) fn max_pack_bundle_bytes_from(
+    limits: Result<&LimitsConfig, &LimitsError>,
+    bundle_id: &str,
+) -> Result<(usize, usize), PolicyError> {
+    let max_pack_bundle_mb = limits_from_result(limits)?.packs.max_pack_bundle_mb;
+    let max_mb =
+        usize::try_from(max_pack_bundle_mb).map_err(|_| PolicyError::ValidationFailed {
+            rule_id: bundle_id.to_owned(),
+            detail: "packs.max_pack_bundle_mb exceeds host usize".into(),
+        })?;
+    let max_bytes =
+        max_mb
+            .checked_mul(1024 * 1024)
+            .ok_or_else(|| PolicyError::ValidationFailed {
+                rule_id: bundle_id.to_owned(),
+                detail: "packs.max_pack_bundle_mb byte size overflows usize".into(),
+            })?;
+    Ok((max_mb, max_bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use grdr_schema::limits::{EMBEDDED_LIMITS_TOML, parse_limits_toml};
+
+    use super::*;
+
+    #[test]
+    fn max_pack_bundle_bytes_from_derives_limit_and_fails_closed() {
+        let err = parse_limits_toml("invalid = [").expect_err("broken limits must fail");
+        let got_err = max_pack_bundle_bytes_from(Err(&err), "bundle-test")
+            .expect_err("must not fall back to 32 MiB");
+        assert!(matches!(got_err, PolicyError::LimitsUnavailable { .. }));
+        assert!(got_err.to_string().contains("GRDR-POL-0011"));
+
+        let custom_src =
+            EMBEDDED_LIMITS_TOML.replacen("max_pack_bundle_mb = 32", "max_pack_bundle_mb = 48", 1);
+        assert_ne!(custom_src, EMBEDDED_LIMITS_TOML);
+        let custom = parse_limits_toml(&custom_src).expect("custom limits must parse");
+        let expected_bytes = 48usize.saturating_mul(1024 * 1024);
+        assert_eq!(
+            max_pack_bundle_bytes_from(Ok(&custom), "bundle-test"),
+            Ok((48, expected_bytes))
+        );
     }
 }
