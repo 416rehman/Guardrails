@@ -1517,7 +1517,7 @@ fn cli_approvals_ipc_list_show_deny_plain_and_json_work() {
 
 #[test]
 fn preflight_rejects_unknown_boot_keys_from_grdr_config() -> Result<(), Box<dyn Error>> {
-    let dir = std::env::temp_dir().join(format!("grdr-preflight-{}", uuid::Uuid::now_v7()));
+    let dir = private_test_base_dir().join(format!("grdr-preflight-{}", uuid::Uuid::now_v7()));
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt as _;

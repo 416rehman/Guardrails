@@ -130,12 +130,17 @@ fn normalize_host(host: &str) -> Result<String, CodedError> {
 
 fn canonical_tls_host(host: &str) -> Result<CanonicalHost, CodedError> {
     let normalized = normalize_host(host)?;
-    if normalized == "localhost"
-        || normalized
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
-    {
+    if normalized == "localhost" {
         return Ok(CanonicalHost::Loopback);
+    }
+    if let Ok(ip) = normalized.parse::<IpAddr>() {
+        let canonical = ip.to_canonical();
+        if canonical.is_loopback() {
+            return Ok(CanonicalHost::Loopback);
+        }
+        return Ok(CanonicalHost::Named(ServerName::IpAddress(
+            canonical.into(),
+        )));
     }
     ServerName::try_from(normalized)
         .map(CanonicalHost::Named)

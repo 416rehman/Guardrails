@@ -27,7 +27,7 @@ use crate::aip::filter::FilterFieldSpec;
 use crate::aip::pagination::{
     KeysetItem, OrderSpec, PageBounds, PageContext, PagedSlice, paginate_keyset,
 };
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
+use crate::auth::{AuthContext, AuthPlane, CONSOLE_ADMIN_ID, ConfirmAssertion, DEFAULT_TENANT};
 use crate::connect_codec::{
     decode_connect_request, encode_connect_response, extract_request_id, negotiate_encoding,
 };
@@ -38,8 +38,6 @@ use crate::connect_error::{
 use crate::store::AppState;
 
 const MAX_RPC_BODY_BYTES: usize = 2 * 1024 * 1024;
-const DEFAULT_TENANT: &str = "org-default";
-const DEFAULT_PRINCIPAL: &str = "console-admin";
 pub(crate) const PUBLIC_HEALTH_PRINCIPAL_ID: &str = "public-health";
 const PUBLIC_HEALTH_PATH: &str = "/grdr.api.overview.v1alpha1.OverviewService/GetHealth";
 const OPERATOR_SVC: &str = "grdr.operator.v1alpha1.OperatorService";
@@ -244,7 +242,7 @@ pub fn page_collection<T: KeysetItem + Clone>(
     spec: CollectionPageSpec,
 ) -> Result<(PagedSlice<T>, RevisionMeta), ApiError> {
     let default_ctx = AuthContext {
-        principal_id: DEFAULT_PRINCIPAL.into(),
+        principal_id: CONSOLE_ADMIN_ID.into(),
         tenant_id: DEFAULT_TENANT.into(),
         plane: AuthPlane::Console,
         scopes: Vec::new(),

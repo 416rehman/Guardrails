@@ -74,7 +74,8 @@ pub(crate) fn initialize(bff: &Bff) -> Result<Option<Zeroizing<String>>, Error> 
 }
 
 pub(super) fn is_bootstrap_account(account: &Account) -> bool {
-    account.tenant == OPERATOR_TENANT && account.id == BOOTSTRAP_PRINCIPAL_ID
+    account.tenant.eq_ignore_ascii_case(OPERATOR_TENANT)
+        && account.id.eq_ignore_ascii_case(BOOTSTRAP_PRINCIPAL_ID)
 }
 
 pub(super) fn availability(bff: &Bff) -> Result<(bool, bool), Error> {

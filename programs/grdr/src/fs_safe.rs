@@ -9,11 +9,11 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use grdr_crypto::{SigningKeypair, fill_random};
+use grdr_crypto::{CryptoError, SigningKeypair, fill_random};
 use os::{
     apply_nofollow_flags, apply_private_append_flags, apply_private_rw_flags,
-    apply_private_write_flags, check_private_file_mode, clear_readonly_for_wipe, create_safe_dir,
-    is_nofollow_open_error, is_os_root_alias, is_symlink_or_reparse, set_private_file_handle_mode,
+    apply_private_write_flags, clear_readonly_for_wipe, create_safe_dir, is_nofollow_open_error,
+    is_os_root_alias, is_symlink_or_reparse, set_private_file_handle_mode,
     verify_same_file_identity,
 };
 use zeroize::Zeroize;
@@ -149,6 +149,10 @@ fn remove_dir_children_nofollow(dir: &Path, wipe_files: bool) -> Result<(), FsSa
     Ok(())
 }
 
+fn is_valid_os_root_alias_ancestor(acc: &Path, meta: &fs::Metadata, has_more: bool) -> bool {
+    has_more && is_os_root_alias(acc, meta) && fs::metadata(acc).is_ok_and(|target| target.is_dir())
+}
+
 pub fn reject_symlinks_on_existing_prefixes(path: &Path) -> Result<(), FsSafeError> {
     if path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
@@ -163,7 +167,7 @@ pub fn reject_symlinks_on_existing_prefixes(path: &Path) -> Result<(), FsSafeErr
         match fs::symlink_metadata(&acc) {
             Ok(meta) => {
                 if is_symlink_or_reparse(&meta) {
-                    if comps.peek().is_some() && is_os_root_alias(&acc, &meta) {
+                    if is_valid_os_root_alias_ancestor(&acc, &meta, comps.peek().is_some()) {
                         continue;
                     }
                     return Err(FsSafeError::SymlinkForbidden(acc.display().to_string()));
@@ -194,7 +198,7 @@ pub fn ensure_safe_dir_all(dir: &Path, private_mode: bool) -> Result<(), FsSafeE
         match fs::symlink_metadata(&acc) {
             Ok(meta) => {
                 if is_symlink_or_reparse(&meta) {
-                    if comps.peek().is_some() && is_os_root_alias(&acc, &meta) {
+                    if is_valid_os_root_alias_ancestor(&acc, &meta, comps.peek().is_some()) {
                         continue;
                     }
                     return Err(FsSafeError::SymlinkForbidden(acc.display().to_string()));
@@ -257,12 +261,6 @@ pub fn read_bounded_regular(path: &Path, max_bytes: u64) -> Result<Vec<u8>, FsSa
         });
     }
     Ok(raw)
-}
-
-fn key_file_limit(path: &Path) -> Result<u64, FsSafeError> {
-    crate::airgap_limits::airgap_limits()
-        .map(|limits| limits.max_key_file_bytes)
-        .map_err(|e| io_err(path, &e.to_string()))
 }
 
 pub fn read_bounded_utf8(path: &Path, max_bytes: u64) -> Result<String, FsSafeError> {
@@ -393,31 +391,30 @@ pub fn verify_regular_non_reparse(path: &Path) -> Result<(), FsSafeError> {
 
 pub fn load_or_create_private_keypair(path: &Path) -> Result<SigningKeypair, FsSafeError> {
     reject_symlinks_on_existing_prefixes(path)?;
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if is_symlink_or_reparse(&meta) || !meta.is_file() {
-                return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
+    grdr_crypto::load_or_create_keypair(path).map_err(|err| match err {
+        CryptoError::InsecurePermissions(detail) => {
+            let lower = detail.to_ascii_lowercase();
+            if lower.contains("symlink")
+                || lower.contains("reparse")
+                || lower.contains("parent-traversal")
+                || lower.contains("non-regular")
+                || lower.contains("directory")
+                || lower.contains("non-disk")
+            {
+                FsSafeError::SymlinkForbidden(path.display().to_string())
+            } else {
+                FsSafeError::PolicyViolation {
+                    path: path.display().to_string(),
+                    detail,
+                }
             }
-            check_private_file_mode(path, &meta)?;
-            let raw = zeroize::Zeroizing::new(read_bounded_utf8(path, key_file_limit(path)?)?);
-            SigningKeypair::from_seed_b64(&raw).map_err(|e| FsSafeError::Crypto {
-                path: path.display().to_string(),
-                detail: e.to_string(),
-            })
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let kp = SigningKeypair::generate().map_err(|e| FsSafeError::Crypto {
-                path: path.display().to_string(),
-                detail: e.to_string(),
-            })?;
-            let mut seed = kp.seed_b64();
-            let res = atomic_write_bytes(path, seed.as_bytes(), true);
-            seed.zeroize();
-            res?;
-            Ok(kp)
-        }
-        Err(err) => Err(io_err(path, &err.to_string())),
-    }
+        CryptoError::Io(detail) => io_err(path, &detail),
+        other => FsSafeError::Crypto {
+            path: path.display().to_string(),
+            detail: other.to_string(),
+        },
+    })
 }
 
 pub fn secure_delete_file(path: &Path) -> Result<(), FsSafeError> {

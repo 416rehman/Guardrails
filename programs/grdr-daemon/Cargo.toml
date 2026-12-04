@@ -18,6 +18,7 @@ fips = ["grdr-crypto/fips"]
 clap = { workspace = true }
 grdr-crypto = { workspace = true }
 grdr-fastpath = { workspace = true }
+grdr-identity = { workspace = true }
 grdr-ipc-os = { workspace = true }
 grdr-model = { workspace = true }
 grdr-os-clock = { workspace = true }

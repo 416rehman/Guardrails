@@ -8,6 +8,7 @@ use grdr_ports::ProfileKind;
 use url::{Host, Url};
 
 use super::{BootConfig, BootSettings, invalid};
+use crate::validate_fields::is_canonical_loopback;
 
 impl BootSettings {
     /// Returns whether `server.public_url` has been configured in file, env, or flags.
@@ -27,7 +28,7 @@ impl BootConfig {
                             .rsplit_once(':')
                             .is_some_and(|(host, _)| host.eq_ignore_ascii_case("localhost"))
                     },
-                    |addr| addr.ip().is_loopback(),
+                    |addr| is_canonical_loopback(addr.ip()),
                 ))
         {
             return Err(invalid_public_url());
@@ -57,7 +58,8 @@ impl BootConfig {
             }
             return Ok(url.clone());
         }
-        if !is_tls && self.profile == ProfileKind::Embedded && listener.ip().is_loopback() {
+        if !is_tls && self.profile == ProfileKind::Embedded && is_canonical_loopback(listener.ip())
+        {
             return Ok(format!("http://{listener}"));
         }
         Err(invalid_public_url())
@@ -95,7 +97,7 @@ pub(crate) fn parse_public_url(value: &str, profile: ProfileKind) -> Result<Stri
         .ok_or_else(invalid_public_url)?;
     let loopback = match parsed.host() {
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.to_canonical().is_loopback(),
         Some(Host::Domain(name)) => name == "localhost",
         None => false,
     };
@@ -142,6 +144,19 @@ mod tests {
                 .public_origin(loopback)
                 .unwrap(),
             "http://127.0.0.1:8415",
+        );
+        let mapped_loopback: SocketAddr = "[::ffff:127.0.0.1]:8415".parse().unwrap();
+        let mut mapped = BootSettings::load_unchecked(None, &|_| None).unwrap();
+        mapped
+            .set("server.api.listen", "[::ffff:127.0.0.1]:8415")
+            .unwrap();
+        assert_eq!(
+            mapped
+                .resolve()
+                .unwrap()
+                .public_origin(mapped_loopback)
+                .unwrap(),
+            "http://[::ffff:127.0.0.1]:8415",
         );
         for (profile, listener) in [
             (

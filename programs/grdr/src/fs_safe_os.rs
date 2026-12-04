@@ -375,8 +375,7 @@ pub(super) fn create_safe_dir(dir: &Path, private_mode: bool) -> Result<(), FsSa
     {
         fs::create_dir(dir).map_err(|e| io_err(dir, &e.to_string()))?;
         if private_mode {
-            grdr_peer_os::fs_open::create_private_dir_all(dir)
-                .map(|_| ())
+            grdr_peer_os::fs_open::restrict_windows_private_dir(dir)
                 .map_err(|e| io_err(dir, &e.to_string()))?;
         }
         Ok(())
@@ -406,41 +405,6 @@ pub(super) fn set_private_file_handle_mode(
     #[cfg(not(any(unix, windows)))]
     {
         let _ = (path, file);
-    }
-    Ok(())
-}
-
-pub(super) fn check_private_file_mode(path: &Path, meta: &fs::Metadata) -> Result<(), FsSafeError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if (meta.permissions().mode() & 0o077) != 0 {
-            return Err(FsSafeError::PolicyViolation {
-                path: path.display().to_string(),
-                detail: "private key file permissions must restrict group/other access (0600)"
-                    .into(),
-            });
-        }
-    }
-    #[cfg(windows)]
-    {
-        let _ = meta;
-        let file = grdr_peer_os::fs_open::open_nofollow_file(
-            path,
-            grdr_peer_os::fs_open::OpenNofollowAccess::ReadOnly,
-            0o600,
-        )
-        .map_err(|e| io_err(path, &e.to_string()))?;
-        grdr_peer_os::fs_open::verify_open_private_file(&file).map_err(|e| {
-            FsSafeError::PolicyViolation {
-                path: path.display().to_string(),
-                detail: e.to_string(),
-            }
-        })?;
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (path, meta);
     }
     Ok(())
 }

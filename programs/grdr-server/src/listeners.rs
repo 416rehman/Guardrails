@@ -102,8 +102,8 @@ mod tests {
     fn write_boot_file(text: &str) -> PathBuf {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("grdr-server-boot-{}-{seq}", std::process::id()));
+        let dir = crate::boot_config::private_test_base_dir()
+            .join(format!("grdr-server-boot-{}-{seq}", std::process::id()));
         crate::boot_config::create_private_scratch_dir(&dir);
         let path = dir.join("server.toml");
         std::fs::write(&path, text).unwrap();

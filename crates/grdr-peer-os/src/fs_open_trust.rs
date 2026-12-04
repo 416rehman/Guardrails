@@ -167,14 +167,35 @@ pub fn verify_open_file_trust(_file: &File, _protected: bool) -> Result<(), Peer
 
 #[cfg(unix)]
 pub fn verify_open_dir_trust(
-    _dir: &File,
+    dir: &File,
     dir_path: &Path,
     protected: bool,
 ) -> Result<(), PeerError> {
+    use std::os::unix::fs::MetadataExt as _;
+    crate::fs_open::reject_dot_segments(dir_path)?;
     let (my_uid, my_gid) = crate::unix_peer::current_effective_ids()
         .ok_or_else(|| PeerError::Unverifiable("effective uid/gid unavailable".to_string()))?;
     let mut facts = crate::unix_peer::inspect_unix_directory_live(dir_path)?;
     crate::unix_peer::refresh_unix_directory_post_check(&mut facts, dir_path)?;
+    let handle_meta = dir
+        .metadata()
+        .map_err(|e| PeerError::PathUnsafe(format!("stat open dir handle failed: {e}")))?;
+    let Some(leaf) = facts.last() else {
+        return Err(PeerError::PathUnsafe(format!(
+            "empty directory trust path: {}",
+            dir_path.display()
+        )));
+    };
+    if leaf.dev != handle_meta.dev()
+        || leaf.ino != handle_meta.ino()
+        || leaf.post_dev != handle_meta.dev()
+        || leaf.post_ino != handle_meta.ino()
+    {
+        return Err(PeerError::PathUnsafe(format!(
+            "open dir handle identity mismatch for {}",
+            dir_path.display()
+        )));
+    }
     let exp = PathExpectation {
         profile: if protected {
             Profile::Protected
@@ -191,10 +212,10 @@ pub fn verify_open_dir_trust(
 #[cfg(windows)]
 pub fn verify_open_dir_trust(
     dir: &File,
-    _dir_path: &Path,
+    dir_path: &Path,
     protected: bool,
 ) -> Result<(), PeerError> {
-    use std::os::windows::io::AsHandle as _;
+    use std::os::windows::io::{AsHandle as _, AsRawHandle as _};
     let _ = (
         check_directory_path,
         PathExpectation {
@@ -204,7 +225,41 @@ pub fn verify_open_dir_trust(
             allow_world_writable_socket_leaf: false,
         },
     );
-    crate::win_peer::verify_windows_path_security(dir.as_handle(), protected)
+    if dir_path.as_os_str().is_empty() || !dir_path.is_absolute() {
+        return Err(PeerError::PathUnsafe(format!(
+            "dir path must be absolute: {}",
+            dir_path.display()
+        )));
+    }
+    crate::fs_open::check_no_ancestor_symlinks(dir_path)?;
+    crate::win_peer::verify_windows_path_security(dir.as_handle(), protected)?;
+    let handle_final = crate::win_tcb_trust::final_path_by_handle(dir.as_raw_handle(), 0)
+        .ok_or_else(|| {
+            PeerError::PathUnsafe(format!(
+                "resolve open dir handle path failed: {}",
+                dir_path.display()
+            ))
+        })?;
+    let expected_canon = std::fs::canonicalize(dir_path).map_err(|e| {
+        PeerError::PathUnsafe(format!(
+            "canonicalize dir {} failed: {e}",
+            dir_path.display()
+        ))
+    })?;
+    if !handle_final.eq_ignore_ascii_case(&expected_canon.to_string_lossy()) {
+        return Err(PeerError::PathUnsafe(format!(
+            "open dir handle target mismatch for {}",
+            dir_path.display()
+        )));
+    }
+    for anc in Path::new(&handle_final).ancestors().skip(1) {
+        if anc.as_os_str().is_empty() || anc.parent().is_none() {
+            continue;
+        }
+        let anc_handle = crate::fs_open::open_nofollow_dir(anc)?;
+        crate::win_peer::verify_windows_path_security(anc_handle.as_handle(), protected)?;
+    }
+    Ok(())
 }
 
 #[cfg(not(any(unix, windows)))]

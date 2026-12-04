@@ -336,7 +336,7 @@ fn the_operator_hostname_cannot_be_the_console_public_hostname() {
         .is_err()
     );
 
-    let dir = std::env::temp_dir().join(format!(
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
         "grdr-bff-distinct-{}",
         uuid::Uuid::now_v7().simple()
     ));
@@ -348,6 +348,10 @@ fn the_operator_hostname_cannot_be_the_console_public_hostname() {
             false,
         ),
         (r#"{"operator":{"origin":"https://localhost"}}"#, true),
+        (
+            r#"{"console":{"origin":"https://[::ffff:127.0.0.1]:8443"},"operator":{"origin":"https://localhost"}}"#,
+            false,
+        ),
     ] {
         std::fs::write(&auth_path, body).unwrap();
         #[cfg(unix)]
@@ -399,8 +403,8 @@ async fn a_session_and_its_revocation_survive_reopening_the_embedded_store() {
 
 #[test]
 fn browser_auth_and_saml_metadata_files_enforce_trust_and_size_limits() {
-    let dir =
-        std::env::temp_dir().join(format!("grdr-bff-trust-{}", uuid::Uuid::now_v7().simple()));
+    let dir = crate::boot_config::private_test_base_dir()
+        .join(format!("grdr-bff-trust-{}", uuid::Uuid::now_v7().simple()));
     crate::boot_config::create_private_scratch_dir(&dir);
     let auth_path = dir.join("browser-auth.json");
     std::fs::write(&auth_path, "{}").unwrap();
@@ -685,7 +689,7 @@ mod security_audit_e2e {
 
     impl TempMetadataFile {
         fn write(name: &str, contents: &str) -> Self {
-            let dir = std::env::temp_dir()
+            let dir = crate::boot_config::private_test_base_dir()
                 .join(format!("grdr-bff-{name}-{}", uuid::Uuid::now_v7().simple()));
             crate::boot_config::create_private_scratch_dir(&dir);
             let path = dir.join(format!("{name}.xml"));
@@ -1796,5 +1800,89 @@ mod security_audit_e2e {
         )
         .await;
         assert_eq!(stale_resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn validate_accounts_and_bootstrap_match_principals_plane_scope_and_id_rules() {
+        let state = app();
+        let console = realm(&state, AuthPlane::Console, SHOP);
+        let operator = realm(&state, AuthPlane::Operator, OPERATOR);
+
+        let empty_scopes = BTreeMap::from([(
+            "sub-empty".into(),
+            Account {
+                id: "acc_alice".into(),
+                tenant: DEFAULT_TENANT.into(),
+                scopes: vec![],
+            },
+        )]);
+        assert!(config::validate_accounts(&console, &empty_scopes).is_ok());
+
+        for bad_console in [
+            Account {
+                id: "acc_alice".into(),
+                tenant: DEFAULT_TENANT.into(),
+                scopes: vec!["".into()],
+            },
+            Account {
+                id: "acc_alice".into(),
+                tenant: DEFAULT_TENANT.into(),
+                scopes: vec!["policy:*".into()],
+            },
+            Account {
+                id: "acc_alice".into(),
+                tenant: DEFAULT_TENANT.into(),
+                scopes: vec!["policy: read".into()],
+            },
+        ] {
+            let accounts = BTreeMap::from([("sub-bad".into(), bad_console)]);
+            assert!(config::validate_accounts(&console, &accounts).is_err());
+        }
+        let reserved_console = BTreeMap::from([(
+            "sub-admin".into(),
+            Account {
+                id: crate::auth::CONSOLE_ADMIN_ID.to_ascii_uppercase(),
+                tenant: DEFAULT_TENANT.into(),
+                scopes: vec!["overview:read".into()],
+            },
+        )]);
+        assert!(config::validate_accounts(&console, &reserved_console).is_err());
+
+        for bad_operator in [
+            Account {
+                id: "opr_alice".into(),
+                tenant: OPERATOR_TENANT.into(),
+                scopes: vec!["".into()],
+            },
+            Account {
+                id: "opr_alice".into(),
+                tenant: OPERATOR_TENANT.into(),
+                scopes: vec!["operator:bogus".into()],
+            },
+            Account {
+                id: "opr_alice".into(),
+                tenant: OPERATOR_TENANT.into(),
+                scopes: vec!["policy:*".into()],
+            },
+            Account {
+                id: "opr_BOOTSTRAP_OWNER".into(),
+                tenant: OPERATOR_TENANT.into(),
+                scopes: vec!["operator:read".into()],
+            },
+        ] {
+            let accounts = BTreeMap::from([("sub-bad-op".into(), bad_operator)]);
+            assert!(config::validate_accounts(&operator, &accounts).is_err());
+        }
+
+        assert!(bootstrap::is_bootstrap_account(&Account {
+            id: "opr_BOOTSTRAP_OWNER".into(),
+            tenant: "OPERATOR-REALM".into(),
+            scopes: vec!["operator:*".into()],
+        }));
+        assert!(!bootstrap::is_bootstrap_account(&Account {
+            id: "opr_alice".into(),
+            tenant: OPERATOR_TENANT.into(),
+            scopes: vec!["operator:read".into()],
+        }));
     }
 }

@@ -516,7 +516,7 @@ mod tests {
         ));
         let data_dir = base.join("data");
         let state_dir = base.join("state");
-        let state = DaemonState::initialize(
+        let state = DaemonState::initialize_unprivileged_for_test(
             data_dir.clone(),
             state_dir.clone(),
             grdr_model::InstallProfile::Protected,

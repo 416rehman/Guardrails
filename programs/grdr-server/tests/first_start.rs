@@ -65,7 +65,7 @@ fn server(bind: &str, operator_bind: &str) -> Command {
 
 #[tokio::test]
 async fn first_start_prints_one_redeemable_console_link_on_the_configured_listener() {
-    let dir = std::env::temp_dir().join(format!("grdr-first-start-{}", uuid::Uuid::now_v7()));
+    let dir = private_test_base_dir().join(format!("grdr-first-start-{}", uuid::Uuid::now_v7()));
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt as _;

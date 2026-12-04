@@ -1230,7 +1230,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:15a1caaf711a85c20ab421b454b1cb764cbde1fdc3be9e24400219ee031f3760 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:1b1aa598a85b4b6b24f6ff058fce96bc567786067f2f1ab205fdefe4783362da -->
 ---
 id: ref-error-codes
 type: reference
@@ -1252,7 +1252,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (527 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (530 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1383,6 +1383,7 @@ Generated automatically from `contracts/codes/registry.toml` (527 registered cod
 | `GRDR-CRYPTO-0008` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
 | `GRDR-CRYPTO-0009` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
 | `GRDR-CRYPTO-0010` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
+| `GRDR-CRYPTO-0011` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
 | `GRDR-DAEM-0001` | `grdr-daemon` | `programs/grdr-daemon/src/main.rs` |
 | `GRDR-DAEM-0002` | `grdr-daemon` | `programs/grdr-daemon/src/main.rs` |
 | `GRDR-DAEM-0003` | `grdr-daemon` | `programs/grdr-daemon/src/ipc_server.rs` |
@@ -1472,6 +1473,8 @@ Generated automatically from `contracts/codes/registry.toml` (527 registered cod
 | `GRDR-ID-0018` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0019` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0020` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
+| `GRDR-ID-0021` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
+| `GRDR-ID-0022` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-INFER-0001` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
 | `GRDR-INFER-0002` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
 | `GRDR-INFER-0003` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |

@@ -135,15 +135,24 @@ pub fn open_nofollow_dir(dir: &Path) -> Result<File, PeerError> {
     Ok(file)
 }
 
-pub fn check_no_ancestor_symlinks(path: &Path) -> Result<(), PeerError> {
+pub(crate) fn reject_dot_segments(path: &Path) -> Result<(), PeerError> {
     if path
         .components()
         .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
+        || path
+            .to_string_lossy()
+            .split(['/', '\\'])
+            .any(|seg| seg == "." || seg == "..")
     {
         return Err(PeerError::PathUnsafe(
             "path cannot contain `.` or `..` traversal components".to_string(),
         ));
     }
+    Ok(())
+}
+
+pub fn check_no_ancestor_symlinks(path: &Path) -> Result<(), PeerError> {
+    reject_dot_segments(path)?;
     for anc in path.ancestors() {
         if anc.as_os_str().is_empty() {
             continue;
@@ -207,13 +216,12 @@ fn open_nofollow_dir_write_dac(dir: &Path) -> Result<File, PeerError> {
 }
 
 #[cfg(windows)]
-pub(crate) fn restrict_windows_private_dir(dir: &Path) -> Result<(), PeerError> {
+pub fn restrict_windows_private_dir(dir: &Path) -> Result<(), PeerError> {
+    use std::os::windows::io::AsHandle as _;
     let dac_handle = open_nofollow_dir_write_dac(dir)?;
-    crate::win_peer::restrict_windows_dir_handle_dacl(std::os::windows::io::AsHandle::as_handle(
-        &dac_handle,
-    ))?;
+    crate::win_peer::restrict_windows_dir_handle_dacl(dac_handle.as_handle())?;
     let handle = open_nofollow_dir(dir)?;
-    verify_open_dir_trust(&handle, dir, false)
+    crate::win_peer::verify_windows_path_security(handle.as_handle(), false)
 }
 
 #[cfg(unix)]
@@ -295,7 +303,62 @@ fn create_dir_all_with_mode(dir: &Path) -> Result<(), PeerError> {
         .map_err(|e| PeerError::PathUnsafe(format!("create_dir_all {} failed: {e}", dir.display())))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn create_dir_all_with_mode(dir: &Path) -> Result<(), PeerError> {
+    use std::os::windows::io::AsHandle as _;
+    let mut acc = std::path::PathBuf::new();
+    for comp in dir.components() {
+        acc.push(comp.as_os_str());
+        if matches!(
+            comp,
+            Component::Prefix(_) | Component::RootDir | Component::CurDir
+        ) {
+            continue;
+        }
+        match fs::symlink_metadata(&acc) {
+            Ok(meta) => {
+                if is_reparse_or_symlink(&meta) || !meta.is_dir() {
+                    return Err(PeerError::PathUnsafe(format!(
+                        "directory {} is a symlink, reparse point, or non-directory",
+                        acc.display()
+                    )));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => match fs::create_dir(&acc) {
+                Ok(()) => {
+                    let dac_handle = open_nofollow_dir_write_dac(&acc)?;
+                    crate::win_peer::restrict_windows_dir_handle_dacl(dac_handle.as_handle())?;
+                }
+                Err(create_err) if create_err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let meta = fs::symlink_metadata(&acc).map_err(|e| {
+                        PeerError::PathUnsafe(format!("stat dir {} failed: {e}", acc.display()))
+                    })?;
+                    if is_reparse_or_symlink(&meta) || !meta.is_dir() {
+                        return Err(PeerError::PathUnsafe(format!(
+                            "directory {} is a symlink, reparse point, or non-directory",
+                            acc.display()
+                        )));
+                    }
+                }
+                Err(create_err) => {
+                    return Err(PeerError::PathUnsafe(format!(
+                        "create_dir {} failed: {create_err}",
+                        acc.display()
+                    )));
+                }
+            },
+            Err(err) => {
+                return Err(PeerError::PathUnsafe(format!(
+                    "stat dir {} failed: {err}",
+                    acc.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
 fn create_dir_all_with_mode(dir: &Path) -> Result<(), PeerError> {
     fs::create_dir_all(dir)
         .map_err(|e| PeerError::PathUnsafe(format!("create_dir_all {} failed: {e}", dir.display())))
@@ -348,5 +411,80 @@ mod pinned_tests {
     #[test]
     fn a_missing_binary_is_not_resolved() {
         assert!(resolve_pinned_posix_binary(&["/nonexistent/grdr-helper"]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod dir_trust_tests {
+    use super::*;
+
+    fn private_base_dir() -> std::path::PathBuf {
+        #[cfg(unix)]
+        let keys = ["XDG_RUNTIME_DIR", "HOME"];
+        #[cfg(windows)]
+        let keys = ["LOCALAPPDATA", "USERPROFILE"];
+        #[cfg(any(unix, windows))]
+        for key in keys {
+            if let Some(val) = std::env::var_os(key) {
+                let candidate = std::path::PathBuf::from(val);
+                if candidate.is_absolute()
+                    && check_no_ancestor_symlinks(&candidate).is_ok()
+                    && open_nofollow_dir(&candidate)
+                        .and_then(|dir| verify_open_dir_trust(&dir, &candidate, false))
+                        .is_ok()
+                {
+                    return candidate;
+                }
+            }
+        }
+        std::env::temp_dir()
+    }
+
+    #[test]
+    fn create_private_dir_all_secures_nested_intermediate_dirs() {
+        let root = private_base_dir().join(format!("grdr-fs-open-test-{}", std::process::id()));
+        let nested = root.join("intermediate").join("leaf");
+        let leaf_handle = create_private_dir_all(&nested).expect("create nested private dir");
+        verify_open_dir_trust(&leaf_handle, &nested, false).expect("leaf trusted");
+
+        let intermediate = root.join("intermediate");
+        let mid_handle = open_nofollow_dir(&intermediate).expect("open intermediate");
+        verify_open_dir_trust(&mid_handle, &intermediate, false).expect("intermediate trusted");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = mid_handle.metadata().expect("meta").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+            std::fs::set_permissions(&intermediate, std::fs::Permissions::from_mode(0o777))
+                .unwrap();
+            assert!(verify_open_dir_trust(&leaf_handle, &nested, false).is_err());
+            let _ = std::fs::set_permissions(&intermediate, std::fs::Permissions::from_mode(0o700));
+        }
+
+        drop(mid_handle);
+        drop(leaf_handle);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn verify_open_dir_trust_rejects_traversal_relative_and_handle_mismatch() {
+        let root = private_base_dir().join(format!("grdr-fs-trust-test-{}", std::process::id()));
+        let dir_a = root.join("dir_a");
+        let dir_b = root.join("dir_b");
+        let handle_a = create_private_dir_all(&dir_a).expect("create dir_a");
+        let _handle_b = create_private_dir_all(&dir_b).expect("create dir_b");
+
+        let dot_mid = std::path::PathBuf::from(format!("{}/./dir_a", root.display()));
+        let dot_end = std::path::PathBuf::from(format!("{}/.", dir_a.display()));
+        assert!(verify_open_dir_trust(&handle_a, &dot_mid, false).is_err());
+        assert!(verify_open_dir_trust(&handle_a, &dot_end, false).is_err());
+        assert!(verify_open_dir_trust(&handle_a, &dir_a.join("..").join("dir_a"), false).is_err());
+        assert!(verify_open_dir_trust(&handle_a, std::path::Path::new("dir_a"), false).is_err());
+        assert!(verify_open_dir_trust(&handle_a, &dir_b, false).is_err());
+
+        drop(handle_a);
+        drop(_handle_b);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

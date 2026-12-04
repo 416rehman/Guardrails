@@ -74,6 +74,56 @@ pub fn load_principals(boot: &BootConfig) -> Result<LoadedPrincipals, CodedError
     }
 }
 
+impl PlaneName {
+    fn as_auth_plane(self) -> AuthPlane {
+        match self {
+            Self::Console => AuthPlane::Console,
+            Self::Operator => AuthPlane::Operator,
+        }
+    }
+}
+
+pub(crate) fn is_reserved_principal_id(id: &str) -> bool {
+    let id_lower = id.to_ascii_lowercase();
+    id_lower.starts_with("agent:")
+        || id_lower.starts_with("session:")
+        || matches!(
+            id_lower.as_str(),
+            CONSOLE_ADMIN_ID
+                | OPERATOR_ADMIN_ID
+                | LAUNCH_PRINCIPAL_ID
+                | DEVICE_ENROLLER_ID
+                | BOOTSTRAP_PRINCIPAL_ID
+                | PUBLIC_HEALTH_PRINCIPAL_ID
+        )
+}
+
+pub(crate) fn is_valid_plane_scope(plane: AuthPlane, scope: &str) -> bool {
+    !scope.is_empty()
+        && scope.trim() == scope
+        && !scope.chars().any(|c| c.is_control() || c.is_whitespace())
+        && match plane {
+            AuthPlane::Console => {
+                scope != "*"
+                    && !scope.ends_with(":*")
+                    && !scope.starts_with("provider:")
+                    && !scope.starts_with("operator:")
+            }
+            AuthPlane::Operator => matches!(
+                scope,
+                "operator:*"
+                    | "operator:read"
+                    | "operator:write"
+                    | "operator:backup"
+                    | "keys:read"
+                    | "policy:read"
+                    | "policy:write"
+                    | "policy:propose"
+                    | "policy:approve"
+            ),
+        }
+}
+
 pub fn parse_principals(raw: &str) -> Result<LoadedPrincipals, CodedError> {
     let file: PrincipalsFile =
         serde_json::from_str(raw).map_err(|e| invalid(format!("principals file: {e}")))?;
@@ -116,10 +166,7 @@ pub fn parse_principals(raw: &str) -> Result<LoadedPrincipals, CodedError> {
         let identity = PrincipalIdentity {
             principal_id: entry.id.clone(),
             tenant_id: entry.tenant,
-            plane: match entry.plane {
-                PlaneName::Console => AuthPlane::Console,
-                PlaneName::Operator => AuthPlane::Operator,
-            },
+            plane: entry.plane.as_auth_plane(),
             scopes: entry.scopes,
             assurance: match entry.assurance {
                 AssuranceName::None => ConfirmAssertion::None,
@@ -145,15 +192,9 @@ fn validate_entry(entry: &PrincipalEntry) -> Result<(), CodedError> {
             "every principal needs a valid id, tenant, and at least one scope".into(),
         ));
     }
-    if matches!(
-        entry.id.as_str(),
-        CONSOLE_ADMIN_ID
-            | OPERATOR_ADMIN_ID
-            | LAUNCH_PRINCIPAL_ID
-            | DEVICE_ENROLLER_ID
-            | BOOTSTRAP_PRINCIPAL_ID
-            | PUBLIC_HEALTH_PRINCIPAL_ID
-    ) {
+    let id_lower = entry.id.to_ascii_lowercase();
+    let tenant_lower = entry.tenant.to_ascii_lowercase();
+    if is_reserved_principal_id(&entry.id) {
         return Err(invalid(format!(
             "principal `{}` uses a reserved server identity",
             entry.id
@@ -161,16 +202,16 @@ fn validate_entry(entry: &PrincipalEntry) -> Result<(), CodedError> {
     }
     let tenant_allowed = match entry.plane {
         PlaneName::Console => {
-            !entry.id.starts_with("opr_")
-                && entry.tenant != OPERATOR_TENANT
-                && !entry.tenant.starts_with("opr_")
-                && !entry.tenant.starts_with("operator-")
+            !id_lower.starts_with("opr_")
+                && tenant_lower != OPERATOR_TENANT
+                && !tenant_lower.starts_with("opr_")
+                && !tenant_lower.starts_with("operator-")
         }
         PlaneName::Operator => {
-            !entry.id.starts_with("acc_")
-                && entry.tenant != DEFAULT_TENANT
-                && !entry.tenant.starts_with("org_")
-                && !entry.tenant.starts_with("org-")
+            !id_lower.starts_with("acc_")
+                && tenant_lower != DEFAULT_TENANT
+                && !tenant_lower.starts_with("org_")
+                && !tenant_lower.starts_with("org-")
         }
     };
     if !tenant_allowed {
@@ -179,19 +220,9 @@ fn validate_entry(entry: &PrincipalEntry) -> Result<(), CodedError> {
             entry.id
         )));
     }
+    let auth_plane = entry.plane.as_auth_plane();
     for scope in &entry.scopes {
-        let disallowed = !clean(scope)
-            || scope == "*"
-            || scope.starts_with("provider:")
-            || match entry.plane {
-                PlaneName::Console => scope.starts_with("operator:"),
-                PlaneName::Operator => {
-                    scope.starts_with("console:")
-                        || scope.starts_with("device:")
-                        || scope.starts_with("ingest:")
-                }
-            };
-        if disallowed {
+        if !is_valid_plane_scope(auth_plane, scope) {
             return Err(invalid(format!(
                 "principal `{}` requests invalid or cross-plane scope `{scope}`",
                 entry.id
@@ -236,7 +267,7 @@ mod tests {
             .public_key_b64();
         let entry = |id: &str, digest: &str| {
             format!(
-                r#"{{"id":"{id}","tenant":"t","plane":"operator","scopes":["a"],"token_sha256":"{digest}","step_up_public_key":"{key}"}}"#
+                r#"{{"id":"{id}","tenant":"t","plane":"operator","scopes":["policy:write"],"token_sha256":"{digest}","step_up_public_key":"{key}"}}"#
             )
         };
         let other = DIGEST.replace('1', "2");
@@ -259,7 +290,7 @@ mod tests {
         assert!(parse_principals(&file(r#","token":"plain""#)).is_err());
         assert!(parse_principals(&file("").replace(DIGEST, "abc")).is_err());
         assert!(parse_principals(&file(r#","step_up_public_key":"not-a-key""#)).is_err());
-        let entry = r#"{"id":"op-1","tenant":"t","plane":"operator","scopes":["a"],"token_sha256":"DIGEST"}"#
+        let entry = r#"{"id":"op-1","tenant":"t","plane":"operator","scopes":["policy:write"],"token_sha256":"DIGEST"}"#
             .replace("DIGEST", DIGEST);
         let doubled = format!(r#"{{"schema":"{SCHEMA}","principals":[{entry},{entry}]}}"#);
         assert!(parse_principals(&doubled).is_err());
@@ -275,6 +306,9 @@ mod tests {
             DEVICE_ENROLLER_ID,
             BOOTSTRAP_PRINCIPAL_ID,
             PUBLIC_HEALTH_PRINCIPAL_ID,
+            "OPERATOR-ADMIN",
+            "agent:triage",
+            "session:123",
         ] {
             let raw = format!(
                 r#"{{"schema":"{SCHEMA}","principals":[{{"id":"{reserved}","tenant":"t","plane":"console","scopes":["overview:read"],"token_sha256":"{DIGEST}"}}]}}"#
@@ -289,25 +323,34 @@ mod tests {
                 r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":"org-default","plane":"console","scopes":["*"],"token_sha256":"{DIGEST}"}}]}}"#
             ),
             format!(
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":"org-default","plane":"console","scopes":["overview:*"],"token_sha256":"{DIGEST}"}}]}}"#
+            ),
+            format!(
                 r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":"org-default","plane":"console","scopes":["provider:admin"],"token_sha256":"{DIGEST}"}}]}}"#
             ),
             format!(
                 r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":"org-default","plane":"console","scopes":["operator:write"],"token_sha256":"{DIGEST}"}}]}}"#
             ),
             format!(
-                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"opr_1","tenant":"org-default","plane":"console","scopes":["overview:read"],"token_sha256":"{DIGEST}"}}]}}"#
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"OPR_1","tenant":"org-default","plane":"console","scopes":["overview:read"],"token_sha256":"{DIGEST}"}}]}}"#
             ),
             format!(
                 r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":"operator-realm","plane":"console","scopes":["overview:read"],"token_sha256":"{DIGEST}"}}]}}"#
             ),
             format!(
-                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"acc_1","tenant":"operator-realm","plane":"operator","scopes":["operator:read"],"token_sha256":"{DIGEST}"}}]}}"#
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"ACC_1","tenant":"operator-realm","plane":"operator","scopes":["operator:read"],"token_sha256":"{DIGEST}"}}]}}"#
             ),
             format!(
                 r#"{{"schema":"{SCHEMA}","principals":[{{"id":"opr_1","tenant":"org-default","plane":"operator","scopes":["operator:read"],"token_sha256":"{DIGEST}"}}]}}"#
             ),
             format!(
                 r#"{{"schema":"{SCHEMA}","principals":[{{"id":"opr_1","tenant":"operator-realm","plane":"operator","scopes":["device:checkin"],"token_sha256":"{DIGEST}"}}]}}"#
+            ),
+            format!(
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"opr_1","tenant":"operator-realm","plane":"operator","scopes":["overview:read"],"token_sha256":"{DIGEST}"}}]}}"#
+            ),
+            format!(
+                r#"{{"schema":"{SCHEMA}","principals":[{{"id":"opr_1","tenant":"operator-realm","plane":"operator","scopes":["policy:*"],"token_sha256":"{DIGEST}"}}]}}"#
             ),
         ] {
             assert!(parse_principals(&bad).is_err(), "expected rejection: {bad}");
@@ -316,8 +359,8 @@ mod tests {
 
     #[test]
     fn load_principals_enforces_boot_file_limits_and_trust() {
-        let dir =
-            std::env::temp_dir().join(format!("grdr-principals-{}", uuid::Uuid::now_v7().simple()));
+        let dir = crate::boot_config::private_test_base_dir()
+            .join(format!("grdr-principals-{}", uuid::Uuid::now_v7().simple()));
         crate::boot_config::create_private_scratch_dir(&dir);
         let path = dir.join("principals.json");
         std::fs::write(&path, file("")).unwrap();

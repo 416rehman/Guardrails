@@ -76,7 +76,8 @@ impl ParsedListener {
             (Self::HostPort { host: a, .. }, Self::HostPort { host: b, .. }) => a == b,
             (Self::HostPort { host, .. }, Self::Socket(sock))
             | (Self::Socket(sock), Self::HostPort { host, .. }) => {
-                host == "localhost" && (sock.ip().is_loopback() || sock.ip().is_unspecified())
+                host == "localhost"
+                    && (is_canonical_loopback(sock.ip()) || is_canonical_unspecified(sock.ip()))
             }
         }
     }
@@ -200,9 +201,17 @@ fn extract_authority_host(authority: &str) -> Result<&str, CodedError> {
     }
 }
 
+pub(crate) fn is_canonical_loopback(ip: IpAddr) -> bool {
+    ip.to_canonical().is_loopback()
+}
+
+pub(crate) fn is_canonical_unspecified(ip: IpAddr) -> bool {
+    ip.to_canonical().is_unspecified()
+}
+
 fn is_loopback_host(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost")
-        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        || host.parse::<IpAddr>().is_ok_and(is_canonical_loopback)
 }
 
 fn is_valid_hostname(host: &str) -> bool {

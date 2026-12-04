@@ -360,16 +360,17 @@ fn copy_lake_kek(from_data_dir: &Path, state_dir: &Path) -> Result<(), CodedErro
         })?,
     );
     let dst_kek = state_dir.join("lake.kek");
-    fs_safe::atomic_write_bytes(&dst_kek, &kek, true).map_err(|e| {
-        CodedError::new(
-            CODE_MIGRATE_SOURCE_INVALID,
-            format!(
-                "Failed writing target lake.kek `{}`: {e}",
-                dst_kek.display()
-            ),
-            "Verify permissions on target HA state dir.",
-        )
-    })
+    grdr_crypto::write_private_key_bytes(&dst_kek, &kek, grdr_crypto::KeyFileScope::User, true)
+        .map_err(|e| {
+            CodedError::new(
+                CODE_MIGRATE_SOURCE_INVALID,
+                format!(
+                    "Failed writing target lake.kek `{}`: {e}",
+                    dst_kek.display()
+                ),
+                "Verify permissions on target HA state dir.",
+            )
+        })
 }
 
 pub(super) fn migrate_sql_err(err: rusqlite::Error) -> CodedError {

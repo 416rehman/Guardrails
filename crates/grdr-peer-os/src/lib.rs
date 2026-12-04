@@ -47,33 +47,6 @@ mod win_toolhelp;
 
 use std::path::Path;
 
-/// The signed-in user's Windows language tag such as `de-DE`.
-#[cfg(windows)]
-#[must_use]
-pub fn windows_user_locale_tag() -> Option<String> {
-    win_tcb_sys::user_locale_name()
-}
-
-/// `powershell.exe` under the Windows system directory, opened without following links and
-/// checked for a trusted owner and ACL. Call it directly before spawning the child.
-#[cfg(windows)]
-pub fn trusted_windows_powershell() -> Result<std::path::PathBuf, PeerError> {
-    let system32 = windows_system_directory()?;
-    let path = std::path::PathBuf::from(system32)
-        .join("WindowsPowerShell")
-        .join("v1.0")
-        .join("powershell.exe");
-    let file = fs_open::open_nofollow_file(&path, fs_open::OpenNofollowAccess::ReadOnly, 0o600)?;
-    fs_open::verify_open_file_trust(&file, true)?;
-    Ok(path)
-}
-
-/// The Windows system directory from `GetSystemDirectoryW`, never from the environment.
-#[cfg(windows)]
-pub fn windows_system_directory() -> Result<String, PeerError> {
-    win_tcb_sys::system32_directory()
-}
-
 use grdr_model::CodedError;
 
 pub use decision::{
@@ -204,6 +177,33 @@ impl PeerReader for OsPeerReader {
             PathCheckOutcome::NoPath
         }
     }
+}
+
+/// The signed-in user's Windows language tag such as `de-DE`.
+#[cfg(windows)]
+#[must_use]
+pub fn windows_user_locale_tag() -> Option<String> {
+    win_tcb_sys::user_locale_name()
+}
+
+/// `powershell.exe` under the Windows system directory, opened without following links and
+/// checked for a trusted owner and ACL. Call it directly before spawning the child.
+#[cfg(windows)]
+pub fn trusted_windows_powershell() -> Result<std::path::PathBuf, PeerError> {
+    let system32 = windows_system_directory()?;
+    let path = std::path::PathBuf::from(system32)
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    let file = fs_open::open_nofollow_file(&path, fs_open::OpenNofollowAccess::ReadOnly, 0o600)?;
+    fs_open::verify_open_file_trust(&file, true)?;
+    Ok(path)
+}
+
+/// The Windows system directory from `GetSystemDirectoryW`, never from the environment.
+#[cfg(windows)]
+pub fn windows_system_directory() -> Result<String, PeerError> {
+    win_tcb_sys::system32_directory()
 }
 
 #[cfg(windows)]

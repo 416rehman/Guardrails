@@ -445,8 +445,35 @@ fn is_os_root_alias(path: &Path, meta: &std::fs::Metadata) -> bool {
 }
 
 #[cfg(test)]
+pub(crate) use tests::private_test_base_dir;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    pub(crate) fn private_test_base_dir() -> PathBuf {
+        #[cfg(unix)]
+        let keys = ["XDG_RUNTIME_DIR", "HOME"];
+        #[cfg(windows)]
+        let keys = ["LOCALAPPDATA", "USERPROFILE"];
+        #[cfg(any(unix, windows))]
+        for key in keys {
+            if let Some(val) = std::env::var_os(key) {
+                let candidate = PathBuf::from(val);
+                if candidate.is_absolute()
+                    && grdr_peer_os::fs_open::check_no_ancestor_symlinks(&candidate).is_ok()
+                    && grdr_peer_os::fs_open::open_nofollow_dir(&candidate)
+                        .and_then(|dir| {
+                            grdr_peer_os::fs_open::verify_open_dir_trust(&dir, &candidate, false)
+                        })
+                        .is_ok()
+                {
+                    return candidate;
+                }
+            }
+        }
+        std::env::temp_dir()
+    }
 
     #[test]
     fn validates_expected_macos_root_alias_targets() {
@@ -486,8 +513,8 @@ mod tests {
             ensure_safe_dir(Path::new("")),
             Err(UpdaterError::PathUnsafe { .. })
         ));
-        let base =
-            std::env::temp_dir().join(format!("grdr-upd-file-{}", uuid::Uuid::now_v7().simple()));
+        let base = private_test_base_dir()
+            .join(format!("grdr-upd-file-{}", uuid::Uuid::now_v7().simple()));
         std::fs::create_dir_all(&base).unwrap();
         let file_blocker = base.join("blocker");
         std::fs::write(&file_blocker, b"data").unwrap();
@@ -508,7 +535,7 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let base =
-            std::env::temp_dir().join(format!("grdr-upd-sym-{}", uuid::Uuid::now_v7().simple()));
+            private_test_base_dir().join(format!("grdr-upd-sym-{}", uuid::Uuid::now_v7().simple()));
         let real_dir = base.join("real_dir");
         std::fs::create_dir_all(&real_dir).unwrap();
         let real_file = base.join("real_file");

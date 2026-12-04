@@ -148,6 +148,31 @@ pub(crate) fn verify_boot_file_trust(
 }
 
 #[cfg(test)]
+pub(crate) fn private_test_base_dir() -> PathBuf {
+    #[cfg(unix)]
+    let keys = ["XDG_RUNTIME_DIR", "HOME"];
+    #[cfg(windows)]
+    let keys = ["LOCALAPPDATA", "USERPROFILE"];
+    #[cfg(any(unix, windows))]
+    for key in keys {
+        if let Some(val) = std::env::var_os(key) {
+            let candidate = PathBuf::from(val);
+            if candidate.is_absolute()
+                && grdr_peer_os::fs_open::check_no_ancestor_symlinks(&candidate).is_ok()
+                && grdr_peer_os::fs_open::open_nofollow_dir(&candidate)
+                    .and_then(|dir| {
+                        grdr_peer_os::fs_open::verify_open_dir_trust(&dir, &candidate, false)
+                    })
+                    .is_ok()
+            {
+                return candidate;
+            }
+        }
+    }
+    std::env::temp_dir()
+}
+
+#[cfg(test)]
 pub(crate) fn create_private_scratch_dir(dir: &Path) {
     let _ = std::fs::remove_dir_all(dir);
     #[cfg(unix)]

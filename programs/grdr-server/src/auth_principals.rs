@@ -75,15 +75,9 @@ pub(crate) fn resolve_operator_principal(
     {
         return Some(AuthContext {
             principal_id: OPERATOR_ADMIN_ID.into(),
-            tenant_id: "operator-realm".into(),
+            tenant_id: crate::bff::OPERATOR_TENANT.into(),
             plane: AuthPlane::Operator,
-            scopes: vec![
-                "operator:*".into(),
-                "overview:read".into(),
-                "keys:read".into(),
-                "audit:export".into(),
-                "audit:read".into(),
-            ],
+            scopes: vec!["operator:*".into(), "keys:read".into()],
             confirmation: hdr_confirm,
         });
     }

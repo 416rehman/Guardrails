@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 use crate::auth::AuthPlane;
 use crate::store::AppState;
 
-use super::{Account, Bff, Error, bootstrap, oidc, saml};
+use super::{Account, Bff, Error, oidc, saml};
 
 pub(crate) struct ParsedConfig {
     inner: Config,
@@ -251,7 +251,7 @@ fn distinct(console: &Realm, operator: &Realm) -> bool {
 fn valid_origin(url: &Url, profile: ProfileKind, listen: SocketAddr) -> bool {
     let loopback = match url.host() {
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.to_canonical().is_loopback(),
         Some(Host::Domain("localhost")) => true,
         _ => false,
     };
@@ -288,24 +288,17 @@ pub(super) fn validate_accounts(
     let allowed = accounts.iter().all(|(subject, account)| {
         !subject.is_empty()
             && bff.accepts_account(account)
-            && account.id != crate::console_launch::LAUNCH_PRINCIPAL_ID
+            && !crate::principals::is_reserved_principal_id(&account.id)
             && account.id.strip_prefix(prefix).is_some_and(|id| {
                 !id.is_empty()
                     && id
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
             })
-            && !bootstrap::is_bootstrap_account(account)
-            && account.scopes.iter().all(|scope| {
-                scope != "*"
-                    && !scope.starts_with("provider:")
-                    && match bff.plane {
-                        AuthPlane::Console => !scope.starts_with("operator:"),
-                        AuthPlane::Operator => {
-                            scope.starts_with("operator:") || scope == "keys:read"
-                        }
-                    }
-            })
+            && account
+                .scopes
+                .iter()
+                .all(|scope| crate::principals::is_valid_plane_scope(bff.plane, scope))
     });
     if allowed { Ok(()) } else { Err(Error::Invalid) }
 }

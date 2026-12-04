@@ -243,40 +243,37 @@ impl Drop for WvtStateGuard {
     }
 }
 
-/// The kernel's device path of System32 (`\Device\HarddiskVolume3\Windows\System32`), read from the
-/// directory itself through the global `\SystemRoot` link.
+/// Queries the kernel final path string (`GetFinalPathNameByHandleW`) for an already-open handle.
 #[allow(
     unsafe_code,
-    reason = "Win32 GetFinalPathNameByHandleW(VOLUME_NAME_NT) on an open directory handle"
+    reason = "Win32 GetFinalPathNameByHandleW on an open handle"
 )]
+pub(crate) fn final_path_by_handle(handle: HANDLE, flags: u32) -> Option<String> {
+    let mut buf = [0u16; 1024];
+    let cap = u32::try_from(buf.len()).unwrap_or(1024);
+    // SAFETY: `handle` is an open handle and `buf` has exact capacity `cap`.
+    let len = unsafe { GetFinalPathNameByHandleW(handle, buf.as_mut_ptr(), cap, flags) };
+    usize::try_from(len)
+        .ok()
+        .filter(|&n| n > 0 && n < buf.len())
+        .and_then(|n| buf.get(..n))
+        .map(String::from_utf16_lossy)
+}
+
+/// The kernel's device path of System32 (`\Device\HarddiskVolume3\Windows\System32`), read from the
+/// directory itself through the global `\SystemRoot` link.
 fn system32_nt_path() -> Result<String, PeerError> {
     let directory = OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(GLOBAL_SYSTEM32)
         .map_err(|e| PeerError::Unverifiable(format!("cannot open {GLOBAL_SYSTEM32}: {e}")))?;
-    let mut buf = [0u16; 1024];
-    let cap = u32::try_from(buf.len()).unwrap_or(1024);
-    // SAFETY: `directory` is open and `buf` has exact capacity `cap`.
-    let len = unsafe {
-        GetFinalPathNameByHandleW(
-            directory.as_raw_handle() as HANDLE,
-            buf.as_mut_ptr(),
-            cap,
-            VOLUME_NAME_NT,
-        )
-    };
-    usize::try_from(len)
-        .ok()
-        .filter(|&n| n > 0 && n < buf.len())
-        .and_then(|n| buf.get(..n))
-        .map(String::from_utf16_lossy)
-        .ok_or_else(|| {
-            PeerError::Unverifiable(format!(
-                "GetFinalPathNameByHandleW(NT) failed: {}",
-                std::io::Error::last_os_error()
-            ))
-        })
+    final_path_by_handle(directory.as_raw_handle() as HANDLE, VOLUME_NAME_NT).ok_or_else(|| {
+        PeerError::Unverifiable(format!(
+            "GetFinalPathNameByHandleW(NT) failed: {}",
+            std::io::Error::last_os_error()
+        ))
+    })
 }
 
 /// The device path of the volume that holds System32 (`\Device\HarddiskVolume3`). `system_dir` only
@@ -366,20 +363,14 @@ fn verify_open_handle_not_reparse(handle: HANDLE, expected: &ExpectedPath<'_>) -
         return false;
     }
 
-    let mut path_buf = [0u16; 1024];
-    let cap = u32::try_from(path_buf.len()).unwrap_or(1024);
     let flags = match expected {
         #[cfg(test)]
         ExpectedPath::Dos(_) => 0,
         ExpectedPath::Nt(_) => VOLUME_NAME_NT,
     };
-    // SAFETY: `handle` is open and `path_buf` has exact capacity `cap`.
-    let len = unsafe { GetFinalPathNameByHandleW(handle, path_buf.as_mut_ptr(), cap, flags) };
-    let used = usize::try_from(len).unwrap_or(0);
-    if used == 0 || used >= path_buf.len() {
+    let Some(decoded) = final_path_by_handle(handle, flags) else {
         return false;
-    }
-    let decoded = String::from_utf16_lossy(path_buf.get(..used).unwrap_or(&[]));
+    };
     match expected {
         #[cfg(test)]
         ExpectedPath::Dos(path) => {

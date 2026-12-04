@@ -1049,9 +1049,11 @@ dependencies = [
  "chacha20poly1305",
  "ed25519-dalek",
  "getrandom 0.4.3",
+ "libc",
  "sha2",
  "subtle",
  "thiserror",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -1126,6 +1128,7 @@ name = "grdr-identity"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "core-foundation",
  "grdr-crypto",
  "grdr-model",
  "grdr-schema",
@@ -1133,6 +1136,8 @@ dependencies = [
  "libc",
  "regex",
  "reqwest",
+ "security-framework",
+ "security-framework-sys",
  "serde",
  "serde_json",
  "thiserror",

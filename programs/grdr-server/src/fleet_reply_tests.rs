@@ -205,8 +205,8 @@ impl Device {
             now_s,
         )
         .expect("signer");
-        let stage_dir =
-            std::env::temp_dir().join(format!("grdr-server-e2e-{}", uuid::Uuid::now_v7().simple()));
+        let stage_dir = crate::boot_config::private_test_base_dir()
+            .join(format!("grdr-server-e2e-{}", uuid::Uuid::now_v7().simple()));
         let worker = UplinkWorkerState::with_config(
             stage_dir.clone(),
             UplinkWorkerConfig {

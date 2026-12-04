@@ -298,6 +298,8 @@ fn shared_and_overlapping_listeners_are_refused() {
         ("127.0.0.1:8787", "[::ffff:127.0.0.1]:8787", None),
         ("[::1]:8787", "[0:0:0:0:0:0:0:1]:8787", None),
         ("localhost:8787", "127.0.0.1:8787", None),
+        ("localhost:8787", "[::ffff:127.0.0.1]:8787", None),
+        ("localhost:8787", "[::ffff:0.0.0.0]:8787", None),
     ] {
         let mut env = BTreeMap::from([("GRDR_SERVER_BIND", api), ("GRDR_OPERATOR_BIND", op)]);
         if let Some(m) = mgmt {
@@ -464,6 +466,14 @@ fn tls_files_require_paired_cert_and_key() {
         (
             "d70-loopback-alias-without-public-url",
             "[server.operator]\nhost = \"localhost\"\n[tls]\noperator_cert_file = \"/etc/grdr/tls/op.crt\"\noperator_key_file = \"/etc/grdr/tls/op.key\"\n",
+        ),
+        (
+            "d70-ipv4-mapped-loopback-alias",
+            "[server]\npublic_url = \"https://[::ffff:127.0.0.1]:8443\"\n[server.operator]\nhost = \"localhost\"\n[tls]\ncert_file = \"/etc/grdr/tls/tls.crt\"\nkey_file = \"/etc/grdr/tls/tls.key\"\noperator_cert_file = \"/etc/grdr/tls/op.crt\"\noperator_key_file = \"/etc/grdr/tls/op.key\"\n",
+        ),
+        (
+            "d70-ipv4-mapped-address-alias",
+            "[server]\npublic_url = \"https://[::ffff:192.0.2.10]:8443\"\n[server.operator]\nhost = \"192.0.2.10\"\n[tls]\ncert_file = \"/etc/grdr/tls/tls.crt\"\nkey_file = \"/etc/grdr/tls/tls.key\"\noperator_cert_file = \"/etc/grdr/tls/op.crt\"\noperator_key_file = \"/etc/grdr/tls/op.key\"\n",
         ),
         (
             "console-tls-missing-public-url",

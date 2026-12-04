@@ -141,9 +141,17 @@ fn verify_windows_access(handle: BorrowedHandle<'_>, trust: PathTrust) -> Result
 }
 
 fn validate_private_file_dacl(sddl: &str, caller_sid: Option<&str>) -> Result<(), PeerError> {
-    if sddl.contains("NO_ACCESS_CONTROL") || !sddl.starts_with("D:") {
+    let Some(header) = sddl
+        .strip_prefix("D:")
+        .map(|rest| rest.split('(').next().unwrap_or_default())
+    else {
         return Err(PeerError::PathUnsafe(
             "Private file requires a DACL.".into(),
+        ));
+    };
+    if sddl.contains("NO_ACCESS_CONTROL") || !header.contains('P') {
+        return Err(PeerError::PathUnsafe(
+            "Private file requires a protected DACL (SE_DACL_PROTECTED).".into(),
         ));
     }
     for ace in sddl.split('(').skip(1) {
@@ -516,6 +524,21 @@ mod tests {
             )
             .is_ok()
         );
+        assert!(
+            validate_private_file_dacl(
+                &format!("D:PAI(A;;FA;;;SY)(A;;FR;;;{service})"),
+                Some(service)
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_private_file_dacl(
+                &format!("D:AI(A;ID;FA;;;SY)(A;ID;FR;;;{service})"),
+                Some(service)
+            )
+            .is_err()
+        );
+        assert!(validate_private_file_dacl("D:(A;;FA;;;SY)", Some(service)).is_err());
         assert!(validate_private_file_dacl("D:P(A;;FA;;;SY)(A;;FR;;;AU)", Some(service)).is_err());
         assert!(validate_private_file_dacl("D:P(A;;FA;;;SY)(A;;FR;;;NS)", Some(service)).is_err());
         assert!(validate_private_file_dacl("D:NO_ACCESS_CONTROL", Some(service)).is_err());
