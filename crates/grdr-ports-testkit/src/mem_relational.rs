@@ -349,11 +349,17 @@ impl RelationalStorePort for MemoryRelationalStore {
     }
 
     fn applied_migrations(&self) -> Result<Vec<MigrationRecord>, CodedError> {
-        Ok(vec![MigrationRecord {
-            version: 1,
-            name: "memory_reference_v1".into(),
-            applied_at: "1970-01-01T00:00:00Z".into(),
-        }])
+        Ok(grdr_ports::RELATIONAL_SCHEMA_STEPS
+            .iter()
+            .map(|step| MigrationRecord {
+                version: step.version,
+                name: step.name.into(),
+                phase: step.phase,
+                release: step.release.into(),
+                requires: step.requires,
+                applied_at: "1970-01-01T00:00:00Z".into(),
+            })
+            .collect())
     }
 }
 

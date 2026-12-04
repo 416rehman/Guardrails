@@ -3640,6 +3640,18 @@
       "sealable": false
     },
     {
+      "path": "grdr.api.overview.v1alpha1.StorageMode.schema_version",
+      "package": "grdr.api.overview.v1alpha1",
+      "message": "StorageMode",
+      "field": "schema_version",
+      "number": 3,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false
+    },
+    {
       "path": "grdr.api.policy.v1alpha1.BrowserAppPolicy.block_file_uploads",
       "package": "grdr.api.policy.v1alpha1",
       "message": "BrowserAppPolicy",

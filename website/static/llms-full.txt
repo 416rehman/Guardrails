@@ -636,7 +636,7 @@ If restored WAL or lake segments fail digest checks, place the replacement cell 
 
 Page Security On-Call (`RB-07`) immediately if checksum mismatches suggest tampering rather than crash recovery.
 
-<!-- source: docs/runbooks/RB-02-release-upgrade-rollback.md sha256:40ef6bc1dd4fa4eb4979a6702f337c8bb14d8873bcd2deae790cef671942de34 -->
+<!-- source: docs/runbooks/RB-02-release-upgrade-rollback.md sha256:dadbcd6df1abefa94bd9fb68e2221069b9d68f4d71539950a5341401fedb3de2 -->
 ---
 id: RB-02
 actor: release-manager
@@ -650,21 +650,33 @@ rpo: 0m
 
 1. Inspect `lifecycle.toml` and `upgrade-path.json` for approved hop paths (`max_upgrade_minor_hop = 2`, `rollback_window_minors = 1`).
 2. Check active endpoint versions against sensor skew policy (`2` minors behind to `1` minor ahead per `contracts/support.toml`).
+3. Run the new release's `grdr server preflight --profile ha --strict --json` against the cluster. Check `PF-13 relational_schema`: it lists the migrations already applied, the ones the new release will add, and any the database has that this release does not know.
+4. Preview the schema change with the new release: `grdr server migrate --schema --dry-run --json` (uses `GRDR_POSTGRES_DSN`; pass `--data-dir <dir>` for `embedded`). `will_apply` lists the expand and backfill steps the upgrade applies.
 
 ## Actions
 
-1. Execute `grdr server preflight --profile ha --strict --json` on the target cluster.
-2. When schema revision changes, execute `grdr server migrate --from-data-dir <PATH> --target-bucket-dir <PATH> --dry-run` followed by live cutover prior to shifting control-plane traffic.
+1. Take a pre-upgrade backup before applying migrations.
+2. Upgrade the server. The release applies expand and backfill migrations before taking traffic. A PostgreSQL advisory lock or SQLite exclusive transaction lets one replica migrate at a time. Old and new replicas can serve together after an additive change.
+   - In Helm, put the migration and runtime DSNs in separate keys in the database Secret. Select the migration key with `storage.database.migrationUrlKey` (default `migration-url`). The `schema` init container runs `grdr server migrate --schema`.
+   - In Compose, set `GRDR_SCHEMA_POSTGRES_DSN` for the `grdr-schema` service and `GRDR_POSTGRES_DSN` for the replicas.
+   - On a VM, run the schema command with the migration credential before starting the server, or pipe the credential into `grdr-server --postgres-migration-dsn-stdin` through your secret provider. Set `GRDR_POSTGRES_DSN` to the runtime DSN in the server environment.
+   - For PostgreSQL, use `sslmode=verify-full` in both DSNs and point both roles at the same database and default schema. If the previous installation used one role to own the tables and run the application, keep it as the migration owner and provision a separate runtime role. Grant the runtime role schema usage, read access to `schema_migrations`, `USAGE` and `SELECT` on sequences (for example `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO grdr_runtime`), `SELECT` and `INSERT` on `grdr_delivery_key`, and application privileges on the remaining tables. The migration owner can set default table and sequence privileges for future objects. Ledger and delivery-key creation remove excess grants automatically. For an existing database, revoke grants beyond `SELECT` on `schema_migrations`, beyond `SELECT, INSERT` on `grdr_delivery_key`, and `UPDATE` on `grdr_job_fence` from the runtime role and roles it can assume. The runtime role must lack table or sequence ownership, `TRUNCATE`/`TRIGGER`, and `BYPASSRLS`.
+   - Embedded servers migrate the SQLite database at startup.
 3. Roll server deployments canary-first under `docs/ops/bounds.toml` concurrency caps (`1` region at a time), monitoring Connect RPC error rates.
+4. Contract steps drop a form older releases still read. Run `grdr server migrate --schema --contract` after every replica has reached the release required by the contract step and all older processes have stopped.
 
 ## Verification
 
+- `GetHealth` on every replica reports the expected `storageMode.kind` (`STORAGE_KIND_POSTGRES` for `ha` and `distributed`) and `storageMode.schemaVersion`. Allow a schema health polling interval for running replicas to show a newly applied version.
+- `grdr server migrate --schema --dry-run --json` on the new release shows no `will_apply` entries.
 - Verify `grdr doctor` and `grdr server preflight --profile ha --strict` pass on upgraded nodes.
 - Verify endpoint hooks continue enforcing the signed local floor cache without fallback disruptions.
 
 ## Rollback
 
-If error rates or p99 decision latency exceed SLO thresholds, roll server binaries back within `1` minor version (`rollback_window_minors = 1`) after pausing irreversible migrations.
+If error rates or p99 decision latency exceed SLO thresholds, check the schema with `grdr server migrate --schema --dry-run --json` from the previous release. If it reports `runnable: true`, roll the server back one minor with `helm rollback` or the previous image in Compose. Additive migrations are compatible with the previous release.
+
+`GRDR-MIGRATION-0001` names the database's version and the version it needs. Start the release that applied the incompatible change, or restore the pre-upgrade backup and start the older release on it.
 
 ## Escalation
 
@@ -1218,7 +1230,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:3be38b7814fb78a9591b759b607a7b9de370225b92dc157c1c78277c1abeabc8 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:adf89b859241c6fa1e8b471630403eb274cf88b9be164edce5d7364f186dace7 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1240,7 +1252,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (520 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (527 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1552,6 +1564,13 @@ Generated automatically from `contracts/codes/registry.toml` (520 registered cod
 | `GRDR-MIGRATE-0002` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0003` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0004` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0005` | `grdr` | `programs/grdr/src/server_migrate_schema.rs` |
+| `GRDR-MIGRATION-0001` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
+| `GRDR-MIGRATION-0002` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
+| `GRDR-MIGRATION-0003` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
+| `GRDR-MIGRATION-0004` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
+| `GRDR-MIGRATION-0005` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
+| `GRDR-MIGRATION-0006` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
 | `GRDR-MODEL-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-NATS-0001` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-NATS-0002` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |

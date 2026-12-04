@@ -262,6 +262,18 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             4_096,
         ),
         (
+            "server.preflight.max_pg_query_rows",
+            u64::try_from(s.preflight.max_pg_query_rows).unwrap_or(u64::MAX),
+            1,
+            65_536,
+        ),
+        (
+            "server.relational.sqlite_busy_timeout_ms",
+            s.relational.sqlite_busy_timeout_ms,
+            100,
+            300_000,
+        ),
+        (
             "server.preflight.max_ca_chain_depth",
             u64::try_from(s.preflight.max_ca_chain_depth).unwrap_or(u64::MAX),
             1,

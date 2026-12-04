@@ -201,7 +201,11 @@ pub fn send_local_command(
             let facts = grdr_peer_os::unix_peer::inspect_unix_path_live(path).map_err(|e| {
                 ApproveError::DaemonIpc(format!("inspect Unix endpoint before connect: {e}"))
             })?;
-            check_path(&facts, &exp).map_err(|e| {
+            let mut pre_check = facts.clone();
+            grdr_peer_os::unix_peer::refresh_unix_path_post_connect(&mut pre_check, path).map_err(
+                |e| ApproveError::DaemonIpc(format!("inspect Unix endpoint before connect: {e}")),
+            )?;
+            check_path(&pre_check, &exp).map_err(|e| {
                 ApproveError::DaemonIpc(format!("unsafe Unix endpoint before connect: {e}"))
             })?;
             (Some(facts), Some(exp))
@@ -326,8 +330,7 @@ pub fn send_local_command(
 
 #[cfg(unix)]
 fn unix_path_expectation(profile: Profile) -> Result<PathExpectation, ApproveError> {
-    let uid = grdr_peer_os::unix_peer::current_effective_ids()
-        .map(|ids| ids.0)
+    let (uid, gid) = grdr_peer_os::unix_peer::current_effective_ids()
         .ok_or_else(|| ApproveError::DaemonIpc("unable to resolve uid".to_owned()))?;
     Ok(PathExpectation {
         profile,
@@ -336,7 +339,11 @@ fn unix_path_expectation(profile: Profile) -> Result<PathExpectation, ApproveErr
         } else {
             vec![uid, 0]
         },
-        trusted_group_gids: Vec::new(),
+        trusted_group_gids: if profile == Profile::Protected {
+            vec![0]
+        } else {
+            vec![0, gid]
+        },
         allow_world_writable_socket_leaf: false,
     })
 }

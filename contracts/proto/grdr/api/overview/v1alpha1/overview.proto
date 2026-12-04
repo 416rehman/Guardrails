@@ -17,6 +17,8 @@ message StorageMode {
   grdr.common.v1alpha1.StorageKind kind = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // SQLite database path when kind is STORAGE_KIND_SQLITE.
   optional string path = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Highest schema migration applied to the relational database.
+  optional uint32 schema_version = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 

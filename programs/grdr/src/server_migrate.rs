@@ -3,6 +3,8 @@
 
 #[path = "server_migrate_lake.rs"]
 mod lake;
+#[path = "server_migrate_schema.rs"]
+pub(crate) mod schema;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -91,6 +93,24 @@ pub fn run_migrate_command(opts: &MigrateHaOptions<'_>, json: bool) -> ExitCode 
 }
 
 pub fn migrate_embedded_to_ha(opts: &MigrateHaOptions<'_>) -> Result<MigrationReport, CodedError> {
+    migrate_with_postgres(opts, || {
+        let dsn = opts.postgres_dsn.ok_or_else(|| {
+            CodedError::new(
+                CODE_MIGRATE_SOURCE_INVALID,
+                "The HA destination needs a PostgreSQL connection.",
+                "Pass --postgres-dsn or set GRDR_POSTGRES_DSN.",
+            )
+        })?;
+        let store = PostgresRelationalStore::connect(PostgresConfig::parse_verified_dsn(dsn)?)?;
+        store.apply_schema(grdr_ports::SchemaApply::Additive)?;
+        Ok(store)
+    })
+}
+
+pub(super) fn migrate_with_postgres(
+    opts: &MigrateHaOptions<'_>,
+    connect: impl FnOnce() -> Result<PostgresRelationalStore, CodedError>,
+) -> Result<MigrationReport, CodedError> {
     if !opts.to_profile.trim().eq_ignore_ascii_case("ha") {
         return Err(CodedError::new(
             CODE_MIGRATE_INVALID_TARGET,
@@ -166,15 +186,7 @@ pub fn migrate_embedded_to_ha(opts: &MigrateHaOptions<'_>) -> Result<MigrationRe
         }
         None
     } else {
-        let store = match opts.postgres_dsn {
-            Some(dsn) => {
-                let s = PostgresRelationalStore::connect(PostgresConfig::parse_dsn(dsn)?)?;
-                s.run_migrations()?;
-                s
-            }
-            None => PostgresRelationalStore::open_offline()?,
-        };
-        Some(store)
+        Some(connect()?)
     };
     let dst_blobs = if opts.dry_run {
         None

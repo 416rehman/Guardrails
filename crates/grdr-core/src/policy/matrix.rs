@@ -183,6 +183,8 @@ fn system_deny_output(
         next_step: next_step.into(),
         obligations,
         retry_token: None,
+        required_grade: None,
+        local_click_eligible: false,
         transform: None,
         hit_session_rule: false,
     }

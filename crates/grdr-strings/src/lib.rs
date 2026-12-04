@@ -63,7 +63,10 @@ pub fn sanitize_untrusted_text(raw: &str) -> String {
             ch,
             '\u{061C}'
                 | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'
+                | '\u{2029}'
                 | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
                 | '\u{2066}'..='\u{2069}'
                 | '\u{FEFF}'
         );
@@ -91,7 +94,7 @@ mod tests {
 
     #[test]
     fn sanitizes_bidi_and_control_characters() {
-        let dirty = "\x1b[31mrm\x1b[0m\u{202E}-rf\u{061C}\u{200B}\u{200C}\u{200D}\u{FEFF}\x1b]0;title\x07\n~/.ssh";
+        let dirty = "\x1b[31mrm\x1b[0m\u{202E}-rf\u{061C}\u{200B}\u{200C}\u{200D}\u{2028}\u{2029}\u{2060}\u{2063}\u{FEFF}\x1b]0;title\x07\n~/.ssh";
         let clean = sanitize_untrusted_text(dirty);
         assert!(!clean.contains('\x1b'));
         assert!(!clean.contains("[31m"));
@@ -101,6 +104,10 @@ mod tests {
         assert!(!clean.contains('\u{200B}'));
         assert!(!clean.contains('\u{200C}'));
         assert!(!clean.contains('\u{200D}'));
+        assert!(!clean.contains('\u{2028}'));
+        assert!(!clean.contains('\u{2029}'));
+        assert!(!clean.contains('\u{2060}'));
+        assert!(!clean.contains('\u{2063}'));
         assert!(!clean.contains('\u{FEFF}'));
         assert!(!clean.contains('\n'));
         assert!(clean.contains("~/.ssh"));

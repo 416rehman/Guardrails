@@ -54,7 +54,7 @@ fn replica(holder: &str) -> (Arc<PostgresRelationalStore>, OutboxWorker) {
     let pg = Arc::new(
         PostgresRelationalStore::connect(PostgresConfig::parse_dsn(&dsn).unwrap()).unwrap(),
     );
-    pg.check_runtime_role().unwrap();
+    pg.check_runtime_schema().unwrap();
     let journal: Arc<dyn JobPort + Send + Sync> = pg.clone();
     let worker = OutboxWorker::new(
         holder.into(),

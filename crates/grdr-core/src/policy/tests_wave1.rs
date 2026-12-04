@@ -84,6 +84,135 @@ mod suite {
     }
 
     #[test]
+    fn local_grant_lifts_only_the_current_eligible_ask_rule() {
+        let now = ts(1_700_000_000);
+        let call = attempt(
+            "approval",
+            ActionClass::Exec,
+            ControlPoint::Hook,
+            "echo   review",
+        );
+        let rule_id = "local.review";
+        let grant = Grant {
+            grant_id: format!("{}review", Grant::LOCAL_APPROVAL_PREFIX),
+            rule_id: rule_id.into(),
+            session_id: call.session_id.clone(),
+            device_id: call.device_id.clone(),
+            action_class: call.action_class,
+            target_pattern: grdr_model::receipt_target_fingerprint(&call.target),
+            scope: GrantScope::Once,
+            grade: ApprovalGrade::G0,
+            granted_at: now,
+            expires_at: Some(add_seconds(now, 60)),
+            remaining_uses: Some(1),
+            note: String::new(),
+            key_id: None,
+            signature: None,
+        };
+        for (mode, eligible, final_forbid, change_context, expected) in [
+            (Mode::Ask, false, false, false, Verdict::StepUp),
+            (Mode::Ask, true, false, false, Verdict::Allow),
+            (Mode::Block, true, false, false, Verdict::Deny),
+            (Mode::Ask, true, true, false, Verdict::Deny),
+            (Mode::Ask, true, false, true, Verdict::StepUp),
+        ] {
+            let mut pack = PolicyPack {
+                id: "local.test".into(),
+                name: "Local test".into(),
+                description: String::new(),
+                version: "1".into(),
+                channel: "local".into(),
+                rules: vec![PolicyRule {
+                    id: rule_id.into(),
+                    title: "Review command".into(),
+                    description: String::new(),
+                    mode,
+                    min_grade: ApprovalGrade::G0,
+                    enabled: true,
+                    locked: false,
+                    matcher: RuleMatch {
+                        action_classes: vec![call.action_class],
+                        target_prefixes: vec![],
+                        target_contains: vec!["review".into()],
+                        agents: vec![],
+                    },
+                    hits: 0,
+                    would_ask_hits: 0,
+                    would_block_hits: 0,
+                    reason_template: "Review before running".into(),
+                    cedar: None,
+                }],
+                key_id: None,
+                signature: None,
+            };
+            if final_forbid {
+                pack.rules.push(PolicyRule {
+                    id: "local.final".into(),
+                    title: "Always block this action".into(),
+                    mode: Mode::Block,
+                    locked: true,
+                    cedar: Some(
+                        r#"@id("local.final")
+@final("true")
+forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource);"#
+                            .into(),
+                    ),
+                    ..pack.rules[0].clone()
+                });
+            }
+            let bundle = test_bundle(vec![pack], InstallProfile::User, ApprovalGrade::G0);
+            let mut engine = Engine::load(bundle, TEST_SNAP_KEY, now).unwrap();
+            let mut entropy = DeterministicEntropy::from_seed_bytes(b"local-approval");
+            let mut issued = grant.clone();
+            issued.note = format!("digest:{}", engine.local_approval_context(&call.session_id));
+            if change_context {
+                engine
+                    .session_label_epochs
+                    .insert(call.session_id.clone(), 1);
+            }
+            engine
+                .step(EngineInput::IssueGrant { grant: issued }, &mut entropy, now)
+                .unwrap();
+            let options = RequestBuildOptions {
+                eligible_grant_ids: Some(
+                    eligible
+                        .then(|| grant.grant_id.clone())
+                        .into_iter()
+                        .collect(),
+                ),
+                ..RequestBuildOptions::default()
+            };
+            let mut evaluate = || {
+                let EngineOutput::Evaluated { receipt, .. } = engine
+                    .step(
+                        EngineInput::Evaluate {
+                            attempt: call.clone(),
+                            options: Box::new(options.clone()),
+                            host_deadline_ms: None,
+                        },
+                        &mut entropy,
+                        now,
+                    )
+                    .unwrap()
+                else {
+                    panic!("expected Evaluated");
+                };
+                receipt
+            };
+            let receipt = evaluate();
+            assert_eq!(receipt.verdict, expected);
+            if expected == Verdict::Allow {
+                assert_eq!(receipt.grant_id.as_deref(), Some(grant.grant_id.as_str()));
+            } else {
+                assert!(receipt.grant_id.is_none());
+                if final_forbid {
+                    assert_eq!(receipt.rule_id.as_deref(), Some("local.final"));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn g2_and_g3_requests_block_without_an_eligible_device_approval_channel() {
         let now = ts(1_700_000_000);
         for minimum in [ApprovalGrade::G2, ApprovalGrade::G3] {
@@ -2845,5 +2974,305 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             panic!("expected Evaluated");
         };
         assert_eq!(r_g1.verdict, Verdict::StepUp);
+    }
+
+    #[test]
+    fn step_evaluate_emits_retry_token_grade_and_click_eligibility() {
+        let now = ts(1_700_000_000);
+        let mut pack = PolicyPack {
+            id: "acme.eval".into(),
+            name: "Eval".into(),
+            description: String::new(),
+            version: "1.0.0".into(),
+            channel: "local".into(),
+            rules: vec![PolicyRule {
+                id: "acme.self-ask".into(),
+                title: "Ask owner".into(),
+                description: String::new(),
+                mode: Mode::Ask,
+                min_grade: ApprovalGrade::G0,
+                enabled: true,
+                locked: false,
+                matcher: RuleMatch {
+                    action_classes: vec![ActionClass::FileRead],
+                    target_prefixes: vec!["/work/self/".into()],
+                    target_contains: Vec::new(),
+                    agents: Vec::new(),
+                },
+                hits: 0,
+                would_ask_hits: 0,
+                would_block_hits: 0,
+                reason_template: "Owner review required".into(),
+                cedar: None,
+            }],
+            key_id: None,
+            signature: None,
+        };
+        let mut sponsor_rule = pack.rules[0].clone();
+        sponsor_rule.id = "acme.sponsor-ask".into();
+        sponsor_rule.matcher.target_prefixes = vec!["/work/sponsor/".into()];
+        sponsor_rule.cedar = Some(
+            "@id(\"acme.sponsor-ask\")\n@approver(\"sponsor\")\n@min_grade(\"G0\")\nforbid (principal is Grdr::Session, action == Grdr::Action::\"file.read\", resource) when { resource.classes.contains(\"match:acme.sponsor-ask\") };".into(),
+        );
+        let mut final_rule = pack.rules[0].clone();
+        final_rule.id = "acme.final-ask".into();
+        final_rule.locked = true;
+        final_rule.matcher.target_prefixes = vec!["/work/final/".into()];
+        final_rule.cedar = Some(
+            "@id(\"acme.final-ask\")\n@final(\"true\")\n@min_grade(\"G0\")\nforbid (principal is Grdr::Session, action == Grdr::Action::\"file.read\", resource) when { resource.classes.contains(\"match:acme.final-ask\") };".into(),
+        );
+        let mut allow_rule = pack.rules[0].clone();
+        allow_rule.id = "acme.watch".into();
+        allow_rule.mode = Mode::Watch;
+        allow_rule.matcher.target_prefixes = vec!["/work/watch/".into()];
+        pack.rules.extend([sponsor_rule, final_rule, allow_rule]);
+
+        let bundle = test_bundle(vec![pack], InstallProfile::User, ApprovalGrade::G0);
+        let mut engine = Engine::load(bundle, TEST_SNAP_KEY, now).unwrap();
+        let mut entropy = DeterministicEntropy::from_seed_bytes(b"click-eligibility");
+
+        let mut eval = |path: &str| {
+            engine
+                .step(
+                    EngineInput::Evaluate {
+                        attempt: attempt("meta", ActionClass::FileRead, ControlPoint::Hook, path),
+                        options: Box::new(RequestBuildOptions::default()),
+                        host_deadline_ms: None,
+                    },
+                    &mut entropy,
+                    now,
+                )
+                .unwrap()
+        };
+
+        let EngineOutput::Evaluated {
+            receipt,
+            retry_token,
+            required_grade,
+            local_click_eligible,
+            ..
+        } = eval("/work/self/a.txt")
+        else {
+            panic!("expected Evaluated");
+        };
+        assert_eq!(receipt.verdict, Verdict::StepUp);
+        assert_eq!(required_grade, Some(ApprovalGrade::G0));
+        assert!(retry_token.is_some());
+        assert!(local_click_eligible);
+
+        let EngineOutput::Evaluated {
+            receipt,
+            retry_token,
+            required_grade,
+            local_click_eligible,
+            ..
+        } = eval("/work/sponsor/b.txt")
+        else {
+            panic!("expected Evaluated");
+        };
+        assert_eq!(receipt.verdict, Verdict::StepUp);
+        assert_eq!(required_grade, Some(ApprovalGrade::G0));
+        assert!(retry_token.is_some());
+        assert!(!local_click_eligible);
+
+        let EngineOutput::Evaluated {
+            receipt,
+            retry_token,
+            required_grade,
+            local_click_eligible,
+            ..
+        } = eval("/work/final/c.txt")
+        else {
+            panic!("expected Evaluated");
+        };
+        assert_eq!(receipt.verdict, Verdict::Deny);
+        assert_eq!(retry_token, None);
+        assert_eq!(required_grade, None);
+        assert!(!local_click_eligible);
+
+        let EngineOutput::Evaluated {
+            receipt,
+            retry_token,
+            required_grade,
+            local_click_eligible,
+            ..
+        } = eval("/work/watch/d.txt")
+        else {
+            panic!("expected Evaluated");
+        };
+        assert_eq!(receipt.verdict, Verdict::Allow);
+        assert_eq!(retry_token, None);
+        assert_eq!(required_grade, None);
+        assert!(!local_click_eligible);
+
+        // H2: When multiple Ask rules match and any rule forbids self-approval, local_click_eligible stays false
+        // even if an earlier rule (alphabetically) has approver = "self".
+        let multi_self = PolicyRule {
+            id: "acme.alpha-self".into(),
+            title: "Alpha self ask".into(),
+            description: String::new(),
+            mode: Mode::Ask,
+            min_grade: ApprovalGrade::G0,
+            enabled: true,
+            locked: false,
+            matcher: RuleMatch {
+                action_classes: vec![ActionClass::FileRead],
+                target_prefixes: vec!["/work/multi/".into()],
+                target_contains: Vec::new(),
+                agents: Vec::new(),
+            },
+            hits: 0,
+            would_ask_hits: 0,
+            would_block_hits: 0,
+            reason_template: "Alpha ask".into(),
+            cedar: None,
+        };
+        let multi_sponsor = PolicyRule {
+            id: "acme.zeta-sponsor".into(),
+            cedar: Some(
+                "@id(\"acme.zeta-sponsor\")\n@approver(\"sponsor\")\n@min_grade(\"G0\")\nforbid (principal is Grdr::Session, action == Grdr::Action::\"file.read\", resource) when { resource.classes.contains(\"match:acme.zeta-sponsor\") };".into(),
+            ),
+            ..multi_self.clone()
+        };
+        let multi_pack = PolicyPack {
+            id: "acme.multi".into(),
+            name: "Multi".into(),
+            description: String::new(),
+            version: "1.0.0".into(),
+            channel: "local".into(),
+            rules: vec![multi_self.clone(), multi_sponsor.clone()],
+            key_id: None,
+            signature: None,
+        };
+        let mut multi_engine = Engine::load(
+            test_bundle(vec![multi_pack], InstallProfile::User, ApprovalGrade::G0),
+            TEST_SNAP_KEY,
+            now,
+        )
+        .unwrap();
+        let EngineOutput::Evaluated {
+            receipt: multi_receipt,
+            local_click_eligible: multi_click,
+            ..
+        } = multi_engine
+            .step(
+                EngineInput::Evaluate {
+                    attempt: attempt(
+                        "multi",
+                        ActionClass::FileRead,
+                        ControlPoint::Hook,
+                        "/work/multi/x.txt",
+                    ),
+                    options: Box::new(RequestBuildOptions::default()),
+                    host_deadline_ms: None,
+                },
+                &mut entropy,
+                now,
+            )
+            .unwrap()
+        else {
+            panic!("expected Evaluated");
+        };
+        assert_eq!(multi_receipt.verdict, Verdict::StepUp);
+        assert!(!multi_click);
+
+        // H4: Reloading a bundle where an Ask rule transitions to Block drops pre-existing apr- local grants.
+        let ask_pack = PolicyPack {
+            id: "acme.reload".into(),
+            name: "Reload".into(),
+            description: String::new(),
+            version: "1.0.0".into(),
+            channel: "local".into(),
+            rules: vec![multi_self.clone()],
+            key_id: None,
+            signature: None,
+        };
+        let mut reload_engine = Engine::load(
+            test_bundle(vec![ask_pack], InstallProfile::User, ApprovalGrade::G0),
+            TEST_SNAP_KEY,
+            now,
+        )
+        .unwrap();
+        let ctx = reload_engine.local_approval_context("sess-w1");
+        reload_engine
+            .step(
+                EngineInput::IssueGrant {
+                    grant: Grant {
+                        grant_id: "apr-reload-test".into(),
+                        rule_id: "acme.alpha-self".into(),
+                        session_id: "sess-w1".into(),
+                        device_id: "dev-w1".into(),
+                        action_class: ActionClass::FileRead,
+                        target_pattern: "grdr:sha256:test".into(),
+                        scope: GrantScope::Once,
+                        grade: ApprovalGrade::G0,
+                        granted_at: now,
+                        expires_at: Some(add_seconds(now, 600)),
+                        remaining_uses: Some(1),
+                        note: format!("digest:{ctx}"),
+                        key_id: None,
+                        signature: None,
+                    },
+                },
+                &mut entropy,
+                now,
+            )
+            .unwrap();
+        let mut block_rule = multi_self.clone();
+        block_rule.mode = Mode::Block;
+        let block_pack = PolicyPack {
+            id: "acme.reload".into(),
+            name: "Reload".into(),
+            description: String::new(),
+            version: "1.0.1".into(),
+            channel: "local".into(),
+            rules: vec![block_rule],
+            key_id: None,
+            signature: None,
+        };
+        reload_engine
+            .step(
+                EngineInput::ReloadBundle {
+                    bundle: test_bundle(vec![block_pack], InstallProfile::User, ApprovalGrade::G0),
+                },
+                &mut entropy,
+                now,
+            )
+            .unwrap();
+        assert!(
+            reload_engine
+                .grants
+                .iter()
+                .all(|g| g.grant_id != "apr-reload-test")
+        );
+        let restored_pack = PolicyPack {
+            id: "acme.reload".into(),
+            name: "Reload".into(),
+            description: String::new(),
+            version: "1.0.0".into(),
+            channel: "local".into(),
+            rules: vec![multi_self],
+            key_id: None,
+            signature: None,
+        };
+        reload_engine
+            .step(
+                EngineInput::ReloadBundle {
+                    bundle: test_bundle(
+                        vec![restored_pack],
+                        InstallProfile::User,
+                        ApprovalGrade::G0,
+                    ),
+                },
+                &mut entropy,
+                now,
+            )
+            .unwrap();
+        assert!(
+            reload_engine
+                .grants
+                .iter()
+                .all(|g| g.grant_id != "apr-reload-test")
+        );
     }
 }

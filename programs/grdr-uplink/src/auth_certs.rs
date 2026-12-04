@@ -22,13 +22,6 @@ pub use grdr_wire::device_request::{
 
 const DEFAULT_CREDENTIAL_FILE_MAX_BYTES: usize = 65_536;
 
-pub(crate) fn credential_file_max_bytes() -> usize {
-    embedded_limits().map_or(DEFAULT_CREDENTIAL_FILE_MAX_BYTES, |l| {
-        usize::try_from(l.enrolment_credential_max_bytes)
-            .unwrap_or(DEFAULT_CREDENTIAL_FILE_MAX_BYTES)
-    })
-}
-
 /// Outbound bearer/enroll credentials provisioned securely via IPC or private `0600` file (never CLI argv).
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutboundAuth {
@@ -133,4 +126,11 @@ impl OutboundAuth {
             detail: format!("invalid uplink auth JSON: {e}"),
         })
     }
+}
+
+pub(crate) fn credential_file_max_bytes() -> usize {
+    embedded_limits().map_or(DEFAULT_CREDENTIAL_FILE_MAX_BYTES, |l| {
+        usize::try_from(l.enrolment_credential_max_bytes)
+            .unwrap_or(DEFAULT_CREDENTIAL_FILE_MAX_BYTES)
+    })
 }

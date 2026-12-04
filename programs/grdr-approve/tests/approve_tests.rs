@@ -484,7 +484,6 @@ fn decision_env() -> grdr_approve::decision::DecisionEnv<'static> {
         profile: Profile::User,
         local_endpoint: Some("unreachable-endpoint-for-test"),
         daemon_device_id: Some("dev-1"),
-        daemon_receipt_digest: None,
     }
 }
 

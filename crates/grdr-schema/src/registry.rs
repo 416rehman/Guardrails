@@ -3658,6 +3658,18 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         sealable: false,
     },
     RegistryFieldSpec {
+        path: "grdr.api.overview.v1alpha1.StorageMode.schema_version",
+        package: "grdr.api.overview.v1alpha1",
+        message: "StorageMode",
+        field: "schema_version",
+        number: 3,
+        data_class: DataClass::Structural,
+        content_kind: None,
+        commitment_class: CommitmentClass::Structural,
+        policy_readable: false,
+        sealable: false,
+    },
+    RegistryFieldSpec {
         path: "grdr.api.policy.v1alpha1.BrowserAppPolicy.block_file_uploads",
         package: "grdr.api.policy.v1alpha1",
         message: "BrowserAppPolicy",

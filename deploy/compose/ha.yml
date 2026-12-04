@@ -61,7 +61,7 @@ services:
         gid: "70"
         mode: 0440
     volumes:
-      - grdr_pg_data:/var/lib/postgresql/data
+      - grdr_pg_data:/var/lib/postgresql
     tmpfs:
       - /var/run/postgresql:rw,nosuid,nodev,size=16m
       - /tmp:rw,noexec,nosuid,nodev,size=32m
@@ -95,6 +95,36 @@ services:
     networks:
       - grdr_backend
 
+  grdr-schema:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Containerfile.server
+    image: ${GRDR_SERVER_IMAGE:-grdr-server:ha-local}
+    restart: "no"
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    secrets:
+      - source: grdr_ca_cert
+        uid: "65532"
+        gid: "65532"
+        mode: 0440
+    entrypoint: ["/usr/local/bin/grdr", "server", "migrate", "--schema"]
+    environment:
+      GRDR_POSTGRES_DSN: ${GRDR_POSTGRES_DSN:?set GRDR_POSTGRES_DSN with sslmode=verify-full}
+      GRDR_SCHEMA_POSTGRES_DSN: ${GRDR_SCHEMA_POSTGRES_DSN:?set GRDR_SCHEMA_POSTGRES_DSN to the migration role DSN with sslmode=verify-full}
+      GRDR_TLS_CA_FILE: /run/secrets/grdr_ca_cert
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    networks:
+      - grdr_backend
+
   grdr-server-1:
     build:
       context: ../..
@@ -112,6 +142,8 @@ services:
         condition: service_healthy
       seaweedfs:
         condition: service_healthy
+      grdr-schema:
+        condition: service_completed_successfully
     secrets:
       - source: grdr_ca_cert
         uid: "65532"
@@ -157,6 +189,8 @@ services:
         condition: service_healthy
       seaweedfs:
         condition: service_healthy
+      grdr-schema:
+        condition: service_completed_successfully
     secrets:
       - source: grdr_ca_cert
         uid: "65532"

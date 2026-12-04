@@ -12,6 +12,9 @@ use grdr_ipc_os::LocalEndpointAddress;
 use grdr_ipc_os::proto_io::ProtoIpcStream;
 use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, SystemConnector};
 use grdr_os_clock::{Clock, SystemClock};
+use grdr_wire::approval_frames::{
+    APPROVAL_BINDING_CODE_LENGTH, is_local_approval_id, is_retry_token, parse_grade,
+};
 use grdr_wire::frame::{
     IPC_WIRE_VERSION, WireFrame, WirePayload, embedded_max_frame_bytes, encode_proto_payload,
 };
@@ -105,11 +108,8 @@ pub fn evaluate_against_daemon_or_floor(
                 );
             }
             let retry_token = verdict
-                .labels
-                .iter()
-                .find_map(|l| l.strip_prefix("retry_token:"))
-                .filter(|tok| is_valid_daemon_retry_token(tok))
-                .map(str::to_string);
+                .retry_token
+                .filter(|tok| decoded == WireVerdict::Ask && is_retry_token(tok));
             let modified_target = verdict
                 .labels
                 .iter()
@@ -132,6 +132,16 @@ pub fn evaluate_against_daemon_or_floor(
                 floor_fallback: verdict.floor_fallback,
                 degraded_reason: verdict.degraded_reason,
                 retry_token,
+                approval_request_id: verdict
+                    .approval_request_id
+                    .filter(|id| decoded == WireVerdict::Ask && is_local_approval_id(id)),
+                required_grade: verdict
+                    .required_grade
+                    .filter(|grade| parse_grade(grade).is_some()),
+                binding_code: verdict.binding_code.filter(|code| {
+                    code.len() == APPROVAL_BINDING_CODE_LENGTH
+                        && code.bytes().all(|b| b.is_ascii_hexdigit())
+                }),
                 modified_target,
                 run_provider_ids,
             }
@@ -143,13 +153,6 @@ pub fn evaluate_against_daemon_or_floor(
             fail_closed_outcome(input.control_point, &reason)
         }
     }
-}
-
-pub(crate) fn is_valid_daemon_retry_token(tok: &str) -> bool {
-    let Some(hex_part) = tok.strip_prefix("rty_") else {
-        return false;
-    };
-    hex_part.len() >= 16 && hex_part.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn runtime_ipc_budgets() -> (u64, u64, usize) {

@@ -62,6 +62,8 @@ crates/grdr-model/src/signing.rs
 crates/grdr-model/src/eval.rs
 crates/grdr-ports/src/dist.rs
 crates/grdr-ports/src/dist_parse.rs
+crates/grdr-ports/src/schema_migration.rs
+crates/grdr-ports/src/schema_steps.rs
 crates/grdr-ports/src/tenant.rs
 crates/grdr-ports-testkit/**
 crates/grdr-rel-postgres/src/migrations.rs
@@ -70,6 +72,8 @@ crates/grdr-rel-postgres/src/store.rs
 crates/grdr-rel-postgres/src/repos.rs
 crates/grdr-rel-postgres/src/repos_core.rs
 crates/grdr-rel-postgres/src/wire_repos.rs
+crates/grdr-rel-postgres/src/schema_credentials.rs
+crates/grdr-rel-postgres/src/schema_pg.rs
 crates/grdr-rel-sqlite/src/schema.rs
 crates/grdr-rel-sqlite/src/store.rs
 crates/grdr-rel-sqlite/src/repos_policy_user.rs
@@ -100,6 +104,7 @@ programs/grdr-server/src/store/surfaces_operator.rs
 programs/grdr-server/src/store/surfaces_operator_helpers.rs
 programs/grdr-server/src/store/surfaces_operator_ops.rs
 programs/grdr-server/src/store/surfaces_respond*.rs
+programs/grdr-server/src/store/persistence_open.rs
 programs/grdr-server/src/store/response_ops.rs
 
 # Contracts, security programme, CI workflows, and agent enforcement hooks

@@ -3,21 +3,19 @@
 
 use std::sync::{Mutex, MutexGuard};
 
-use jiff::Timestamp;
 use rusqlite::Connection;
 use rusqlite::types::Value;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use grdr_model::CodedError;
-use grdr_ports::{EntityKind, SingleCtx, TenantCtx};
+use grdr_ports::{EntityKind, SchemaApply, SingleCtx, TenantCtx};
 
-use crate::config::{
-    CODE_PG_CODEC, CODE_PG_IO, CODE_PG_MIGRATION, PostgresConfig, PostgresTransport,
-};
+use crate::config::{CODE_PG_CODEC, CODE_PG_IO, PostgresConfig, PostgresTransport};
 use crate::dialect::{rls_session_statements, rls_write_statements};
-use crate::migrations::{MigrationPhase, OFFLINE_SCHEMA_SQL, POSTGRES_MIGRATIONS};
+use crate::migrations::OFFLINE_MIGRATIONS;
 use crate::pool::{PgConnectionPool, PgPoolStats};
+use crate::schema_pg::migrate_offline;
 use crate::wire::WireStatement;
 
 #[derive(Debug)]
@@ -36,7 +34,7 @@ pub struct PostgresRelationalStore {
 impl PostgresRelationalStore {
     pub fn open_offline() -> Result<Self, CodedError> {
         let mut conn = Connection::open_in_memory().map_err(pg_sql_err)?;
-        init_offline_postgres(&mut conn)?;
+        migrate_offline(&mut conn, OFFLINE_MIGRATIONS, SchemaApply::Additive)?;
         Ok(Self {
             config: Box::new(PostgresConfig::offline()),
             backend: StoreBackend::OfflineSqlite(Mutex::new(conn)),
@@ -67,87 +65,8 @@ impl PostgresRelationalStore {
         }
     }
 
-    pub fn run_migrations(&self) -> Result<(), CodedError> {
-        let Some(pool) = &self.pool else {
-            return Ok(());
-        };
-        let _ = pool.execute_simple(
-            "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('grdr.schema_migrations', 0)); CREATE TABLE IF NOT EXISTS schema_migrations (
-                version INTEGER PRIMARY KEY,
-                name TEXT NOT NULL,
-                phase TEXT NOT NULL,
-                applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            ); COMMIT;",
-            self.config.statement_timeout_ms,
-        )?;
-        let applied_rows = pool.execute_simple(
-            "SELECT version::text FROM schema_migrations ORDER BY version ASC;",
-            self.config.statement_timeout_ms,
-        )?;
-        let mut applied_versions = std::collections::BTreeSet::new();
-        for row in applied_rows {
-            if let Some(Some(v_str)) = row.first()
-                && let Ok(ver) = v_str.trim().parse::<u32>()
-            {
-                applied_versions.insert(ver);
-            }
-        }
-        for mig in POSTGRES_MIGRATIONS {
-            if applied_versions.contains(&mig.version) {
-                continue;
-            }
-            let record_sql = format!(
-                "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('grdr.schema_migrations', 0)); \nDO $migration$ BEGIN IF NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version = {}) THEN \n{}\nINSERT INTO schema_migrations (version, name, phase) VALUES ({}, '{}', '{}'); END IF; END $migration$; \nCOMMIT;",
-                mig.version,
-                mig.sql,
-                mig.version,
-                mig.name,
-                phase_label(mig.phase),
-            );
-            let _ = pool.execute_simple(&record_sql, self.config.statement_timeout_ms)?;
-        }
-        Ok(())
-    }
-
     pub fn config(&self) -> &PostgresConfig {
         &self.config
-    }
-
-    /// Checks the schema and role used by the serving process after an offline migration.
-    pub fn check_runtime_role(&self) -> Result<(), CodedError> {
-        let ready: Option<bool> = self.statement_json(
-            &[],
-            "SELECT to_jsonb(
-                NOT EXISTS (SELECT 1 FROM pg_roles
-                    WHERE (rolsuper OR rolbypassrls OR rolcreaterole) AND pg_has_role(oid, 'MEMBER'))
-                AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1::integer)
-                AND EXISTS (SELECT 1 FROM pg_class WHERE oid = 'outbox_destination'::regclass
-                    AND relrowsecurity AND relforcerowsecurity)
-                AND to_regclass('outbox_circuit') IS NOT NULL
-                AND NOT has_table_privilege('grdr_delivery_key', 'UPDATE, DELETE, TRUNCATE')
-                AND NOT EXISTS (SELECT 1 FROM pg_class WHERE oid = 'grdr_delivery_key'::regclass
-                    AND pg_has_role(relowner, 'MEMBER'))
-                AND NOT EXISTS (
-                    SELECT 1 FROM pg_class
-                    WHERE relnamespace = (SELECT relnamespace FROM pg_class WHERE oid = 'outbox_destination'::regclass)
-                    AND relkind = 'r'
-                    AND (relrowsecurity OR (
-                        relname LIKE 'outbox\\_%' AND relname <> 'outbox_schedule'
-                    ) OR relname IN ('grdr_job', 'grdr_job_step'))
-                    AND (NOT relrowsecurity OR NOT relforcerowsecurity
-                        OR pg_has_role(relowner, 'MEMBER') OR has_table_privilege(oid, 'TRUNCATE'))
-                )
-            )::text FROM pg_roles WHERE rolname = current_user",
-            vec![POSTGRES_MIGRATIONS.last().map(|m| m.version.to_string())],
-        )?;
-        if ready == Some(true) {
-            return Ok(());
-        }
-        Err(CodedError::new(
-            CODE_PG_MIGRATION,
-            "PostgreSQL schema or runtime role is unsuitable for serving tenant data.",
-            "Apply migrations separately and connect using a restricted runtime role.",
-        ))
     }
 
     pub fn rls_guard_sql_for_read(&self, ctx: &TenantCtx) -> Result<Vec<String>, CodedError> {
@@ -188,39 +107,6 @@ impl PostgresRelationalStore {
             ));
         };
         pool.execute_tx(rls_stmts, statements)
-    }
-}
-
-fn init_offline_postgres(conn: &mut Connection) -> Result<(), CodedError> {
-    conn.execute_batch(OFFLINE_SCHEMA_SQL).map_err(|e| {
-        CodedError::new(
-            CODE_PG_MIGRATION,
-            format!("Failed initializing offline PostgreSQL schema: {e}"),
-            "Check SQLite runtime availability.",
-        )
-    })?;
-    let now_str = Timestamp::now().to_string();
-    for mig in POSTGRES_MIGRATIONS {
-        conn.execute(
-            "INSERT OR IGNORE INTO schema_migrations (version, name, phase, applied_at)
-             VALUES (?1, ?2, ?3, ?4)",
-            rusqlite::params![
-                i64::from(mig.version),
-                mig.name,
-                phase_label(mig.phase),
-                now_str
-            ],
-        )
-        .map_err(pg_sql_err)?;
-    }
-    Ok(())
-}
-
-fn phase_label(phase: MigrationPhase) -> &'static str {
-    match phase {
-        MigrationPhase::Expand => "expand",
-        MigrationPhase::Backfill => "backfill",
-        MigrationPhase::Contract => "contract",
     }
 }
 

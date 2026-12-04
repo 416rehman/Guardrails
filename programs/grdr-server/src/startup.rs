@@ -3,8 +3,11 @@
 
 use std::process::ExitCode;
 
+#[cfg(test)]
 use grdr_model::CodedError;
-use grdr_rel_postgres::{CODE_PG_CONFIG, PostgresConfig, PostgresRelationalStore, PostgresSslMode};
+#[cfg(test)]
+use grdr_rel_postgres::{CODE_PG_CONFIG, PostgresConfig};
+#[cfg(test)]
 use grdr_server_config::BootConfig;
 use tracing::{error, info};
 use zeroize::Zeroizing;
@@ -46,6 +49,7 @@ pub(crate) fn verify_startup_crypto() -> bool {
     true
 }
 
+#[cfg(test)]
 pub(crate) fn prepare_postgres_migration_config(
     boot: &BootConfig,
     override_dsn: Option<String>,
@@ -56,31 +60,11 @@ pub(crate) fn prepare_postgres_migration_config(
         CodedError::new(
             CODE_PG_CONFIG,
             "A PostgreSQL DSN is required for migrations.",
-            "Set GRDR_POSTGRES_DSN, --postgres-dsn, or storage.database.dsn_file for the schema owner.",
+            "Set GRDR_POSTGRES_DSN, --postgres-dsn, or storage.database.dsn_file.",
         )
     })?;
-    let config =
-        PostgresConfig::parse_dsn(dsn.as_str())?.with_default_ca_cert_pem(ca_pem.as_deref());
-    if config.ssl_mode != PostgresSslMode::VerifyFull {
-        return Err(CodedError::new(
-            CODE_PG_CONFIG,
-            "PostgreSQL migrations require verified TLS.",
-            "Use sslmode=verify-full in the schema owner DSN.",
-        ));
-    }
-    Ok(config)
-}
-
-pub(crate) fn run_postgres_migrations(boot: &BootConfig, override_dsn: Option<String>) -> ExitCode {
-    let result = prepare_postgres_migration_config(boot, override_dsn)
-        .and_then(|config| PostgresRelationalStore::connect(config)?.run_migrations());
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            error!(code = %err.code, message = %err.message, "PostgreSQL migration failed");
-            ExitCode::FAILURE
-        }
-    }
+    Ok(PostgresConfig::parse_verified_dsn(dsn.as_str())?
+        .with_default_ca_cert_pem(ca_pem.as_deref()))
 }
 
 pub(crate) async fn provision_outbox_secret_from_stdin(state: &AppState, target: &str) -> ExitCode {

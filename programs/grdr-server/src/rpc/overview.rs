@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::time::Duration;
 
@@ -24,8 +25,9 @@ use grdr_proto::api::overview::{
     GetHealthRequest, GetOverviewRequest, IssueLiveTicketRequest, IssueLiveTicketResponse,
     ListKeysRequest, ListKeysResponse,
 };
-use grdr_proto::common::CollectionKind;
+use grdr_proto::common::{CollectionKind, ErrorClass};
 
+use crate::connect_error::{ApiError, ApiErrorInner, CODE_API_INTERNAL, ConnectCode};
 use crate::console_launch::LocalSessionDeadline;
 use crate::device_auth::require_tenant_console;
 use crate::exports::{build_audit_jsonl, build_ocsf_events};
@@ -39,10 +41,21 @@ pub async fn get_health(State(state): State<AppState>, request: Request<Body>) -
         state,
         request,
         |state, _req: GetHealthRequest| async move {
+            let storage_mode = state.storage_mode().await.map_err(|_| {
+                ApiError::new(ApiErrorInner {
+                    code: ConnectCode::Internal,
+                    grdr_code: CODE_API_INTERNAL.into(),
+                    reason: "SCHEMA_UNAVAILABLE".into(),
+                    class: ErrorClass::Internal,
+                    message: "The relational schema could not be verified.".into(),
+                    fix: "Check database availability and run server preflight.".into(),
+                    metadata: BTreeMap::new(),
+                })
+            })?;
             let health = HealthResponse {
                 status: ServerHealth::Healthy,
                 version: env!("CARGO_PKG_VERSION").into(),
-                storage_mode: state.backend.storage_mode(),
+                storage_mode,
                 timestamp: Timestamp::now(),
             };
             Ok((health_to_proto(&health), None))

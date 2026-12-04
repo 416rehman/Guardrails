@@ -16,6 +16,8 @@ pub struct StorageMode {
     pub kind: i32,
     #[prost(string, optional, tag = "2")]
     pub path: Option<String>,
+    #[prost(uint32, optional, tag = "3")]
+    pub schema_version: Option<u32>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

@@ -8,7 +8,9 @@ The server in the `embedded` profile. Operators never call it directly.
 
 ## What it offers
 
-`SqliteRelationalStore` implements `RelationalStorePort` from [`grdr-ports`](../grdr-ports/): devices, session summaries, findings, policy packs, users and key-value snapshots, each scoped to an organisation. It creates and migrates its own tables (`GRDR-REL-NNNN` errors on failure).
+`SqliteRelationalStore` implements `RelationalStorePort` from [`grdr-ports`](../grdr-ports/): devices, session summaries, findings, policy packs, users and key-value snapshots, each scoped to an organisation. It creates and migrates its own tables in an exclusive transaction. A server refuses to start if the database requires a migration that the server does not know.
+
+Run `grdr server migrate --schema --data-dir <dir> --dry-run` to see what a release would apply to an embedded data directory.
 
 ## Use it
 

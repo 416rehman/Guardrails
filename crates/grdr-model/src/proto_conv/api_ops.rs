@@ -27,10 +27,20 @@ pub fn health_to_proto(h: &HealthResponse) -> api_pb::overview::GetHealthRespons
         StorageMode::Memory => api_pb::overview::StorageMode {
             kind: pb::StorageKind::Memory as i32,
             path: None,
+            schema_version: None,
         },
-        StorageMode::Sqlite { path } => api_pb::overview::StorageMode {
+        StorageMode::Sqlite {
+            path,
+            schema_version,
+        } => api_pb::overview::StorageMode {
             kind: pb::StorageKind::Sqlite as i32,
             path: Some(path.clone()),
+            schema_version: Some(*schema_version),
+        },
+        StorageMode::Postgres { schema_version } => api_pb::overview::StorageMode {
+            kind: pb::StorageKind::Postgres as i32,
+            path: None,
+            schema_version: Some(*schema_version),
         },
     };
     api_pb::overview::GetHealthResponse {

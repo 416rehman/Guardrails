@@ -698,6 +698,8 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
     #[derive(Clone, Copy)]
     enum Mode {
         CreditThenValid,
+        AskValidMetadata,
+        AskMalformedMetadata,
         WrongAckId,
         DaemonError,
         AckStall,
@@ -710,8 +712,11 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
         "claude",
     )?;
 
+    let valid_retry_token = format!("rty_{:032x}", 3u128);
     for (idx, mode) in [
         Mode::CreditThenValid,
+        Mode::AskValidMetadata,
+        Mode::AskMalformedMetadata,
         Mode::WrongAckId,
         Mode::DaemonError,
         Mode::AckStall,
@@ -719,6 +724,7 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
     .into_iter()
     .enumerate()
     {
+        let srv_retry_token = valid_retry_token.clone();
         #[cfg(windows)]
         let (addr_str, srv_handle) = {
             use grdr_ipc_os::proto_io::ProtoIpcStream;
@@ -782,37 +788,86 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                     Some(WirePayload::DecideRequest(r)) => r.request_id,
                     other => return Err(format!("expected DecideRequest, got {other:?}")),
                 };
+                let send_verdict = |chan: &mut grdr_wire::peer_auth::AuthenticatedChannel<_>,
+                                    mut frame: DecideVerdictFrame|
+                 -> Result<(), String> {
+                    chan.send_credit_grant(8).map_err(|e| e.to_string())?;
+                    chan.send_frame(WireFrame::with_payload(
+                        1,
+                        1,
+                        WirePayload::DecideAck(DecideAckFrame {
+                            request_id: req_id.clone(),
+                            epoch: 1,
+                            accepted_at_mono_ms: 10,
+                            handover_stage: HandoverStage::Normal as i32,
+                        }),
+                    ))
+                    .map_err(|e| e.to_string())?;
+                    frame.request_id = req_id.clone();
+                    chan.send_frame(WireFrame::with_payload(
+                        1,
+                        2,
+                        WirePayload::DecideVerdict(frame),
+                    ))
+                    .map_err(|e| e.to_string())
+                };
                 match mode {
-                    Mode::CreditThenValid => {
-                        chan.send_credit_grant(8).map_err(|e| e.to_string())?;
-                        chan.send_frame(WireFrame::with_payload(
-                            1,
-                            1,
-                            WirePayload::DecideAck(DecideAckFrame {
-                                request_id: req_id.clone(),
-                                epoch: 1,
-                                accepted_at_mono_ms: 10,
-                                handover_stage: HandoverStage::Normal as i32,
-                            }),
-                        ))
-                        .map_err(|e| e.to_string())?;
-                        chan.send_frame(WireFrame::with_payload(
-                            1,
-                            2,
-                            WirePayload::DecideVerdict(DecideVerdictFrame {
-                                request_id: req_id,
-                                verdict: WireVerdict::Allow as i32,
-                                rule_id: "R-ALLOW".to_string(),
-                                reason: "ok".to_string(),
-                                receipt_id: "rec-1".to_string(),
-                                labels: Vec::new(),
-                                floor_fallback: false,
-                                audit_fsynced: true,
-                                degraded_reason: String::new(),
-                            }),
-                        ))
-                        .map_err(|e| e.to_string())?;
-                    }
+                    Mode::CreditThenValid => send_verdict(
+                        &mut chan,
+                        DecideVerdictFrame {
+                            retry_token: None,
+                            approval_request_id: None,
+                            required_grade: None,
+                            binding_code: None,
+                            request_id: String::new(),
+                            verdict: WireVerdict::Allow as i32,
+                            rule_id: "R-ALLOW".to_string(),
+                            reason: "ok".to_string(),
+                            receipt_id: "rec-1".to_string(),
+                            labels: Vec::new(),
+                            floor_fallback: false,
+                            audit_fsynced: true,
+                            degraded_reason: String::new(),
+                        },
+                    )?,
+                    Mode::AskValidMetadata => send_verdict(
+                        &mut chan,
+                        DecideVerdictFrame {
+                            retry_token: Some(srv_retry_token),
+                            approval_request_id: Some(
+                                "apr-0123456789abcdef0123456789abcdef".to_string(),
+                            ),
+                            required_grade: Some("G1".to_string()),
+                            binding_code: Some("38b0aa".to_string()),
+                            request_id: String::new(),
+                            verdict: WireVerdict::Ask as i32,
+                            rule_id: "R-ASK".to_string(),
+                            reason: "approval required".to_string(),
+                            receipt_id: "rec-ask".to_string(),
+                            labels: Vec::new(),
+                            floor_fallback: false,
+                            audit_fsynced: true,
+                            degraded_reason: String::new(),
+                        },
+                    )?,
+                    Mode::AskMalformedMetadata => send_verdict(
+                        &mut chan,
+                        DecideVerdictFrame {
+                            retry_token: Some("bad-retry".to_string()),
+                            approval_request_id: Some("bad-approval".to_string()),
+                            required_grade: Some("G9".to_string()),
+                            binding_code: Some("zzzzzz".to_string()),
+                            request_id: String::new(),
+                            verdict: WireVerdict::Ask as i32,
+                            rule_id: "R-ASK-BAD".to_string(),
+                            reason: "approval required".to_string(),
+                            receipt_id: "rec-ask-bad".to_string(),
+                            labels: Vec::new(),
+                            floor_fallback: false,
+                            audit_fsynced: true,
+                            degraded_reason: String::new(),
+                        },
+                    )?,
                     Mode::WrongAckId => {
                         chan.send_frame(WireFrame::with_payload(
                             1,
@@ -850,25 +905,63 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
 
         #[cfg(unix)]
         let (addr_str, srv_handle) = {
+            use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+
             use grdr_ipc_os::LocalEndpointAddress;
             use grdr_ipc_os::proto_io::ProtoIpcStream;
             use grdr_ipc_os::transport::{Acceptor, FixedTimestampSource, IpcDeadline};
             use grdr_ipc_os::unix_domain::UnixDomainAcceptor;
-            let base = std::env::var_os("XDG_RUNTIME_DIR")
-                .or_else(|| std::env::var_os("HOME"))
-                .map(PathBuf::from)
-                .ok_or("missing XDG_RUNTIME_DIR or HOME for unix IPC test")?;
-            let sock_dir = base.join(format!(".grdr-hkipc-{}-{idx}", std::process::id()));
-            fs::create_dir_all(&sock_dir)?;
-            let sock_path = sock_dir.join("decide.sock");
+            use grdr_wire::endpoint::{PlatformKind, validate_unix_endpoint_path};
+
+            struct UnixSocketDirGuard(PathBuf);
+
+            impl Drop for UnixSocketDirGuard {
+                fn drop(&mut self) {
+                    let _ = fs::remove_dir_all(&self.0);
+                }
+            }
+
+            let platform = if cfg!(target_os = "macos") {
+                PlatformKind::MacOs
+            } else {
+                PlatformKind::Linux
+            };
+            let dir_name = format!(".gh-{}-{idx}", std::process::id());
+            let (sock_dir, sock_path) = ["XDG_RUNTIME_DIR", "HOME"]
+                .into_iter()
+                .find_map(|key| {
+                    let raw = std::env::var_os(key)?;
+                    if raw.is_empty() {
+                        return None;
+                    }
+                    let candidate = PathBuf::from(raw);
+                    if !candidate.is_absolute() {
+                        return None;
+                    }
+                    let base = fs::canonicalize(&candidate).ok()?;
+                    grdr_peer_os::fs_open::check_no_ancestor_symlinks(&base).ok()?;
+                    let dir = base.join(&dir_name);
+                    let sock = dir.join("d.sock");
+                    validate_unix_endpoint_path(&sock, platform).ok()?;
+                    Some((dir, sock))
+                })
+                .ok_or("missing safe non-/tmp XDG_RUNTIME_DIR or HOME within sun_path limit")?;
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&sock_dir)?;
+            fs::set_permissions(&sock_dir, fs::Permissions::from_mode(0o700))?;
+            grdr_peer_os::fs_open::check_no_ancestor_symlinks(&sock_dir)?;
             let addr_str = sock_path.to_string_lossy().into_owned();
-            let mut acceptor = UnixDomainAcceptor::bind_with_mode(
+            let acceptor = UnixDomainAcceptor::bind_with_mode(
                 LocalEndpointAddress::UnixSocket {
                     path: sock_path.clone(),
                 },
                 0o600,
             )?;
             let handle = std::thread::spawn(move || -> Result<(), String> {
+                let _dir_guard = UnixSocketDirGuard(sock_dir);
+                let mut acceptor = acceptor;
                 let clock = SystemClock::new();
                 let now = clock.now_wall().map_err(|e| e.to_string())?;
                 let ts = FixedTimestampSource::new(now);
@@ -921,37 +1014,86 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                     Some(WirePayload::DecideRequest(r)) => r.request_id,
                     other => return Err(format!("expected DecideRequest, got {other:?}")),
                 };
+                let send_verdict = |chan: &mut grdr_wire::peer_auth::AuthenticatedChannel<_>,
+                                    mut frame: DecideVerdictFrame|
+                 -> Result<(), String> {
+                    chan.send_credit_grant(8).map_err(|e| e.to_string())?;
+                    chan.send_frame(WireFrame::with_payload(
+                        1,
+                        1,
+                        WirePayload::DecideAck(DecideAckFrame {
+                            request_id: req_id.clone(),
+                            epoch: 1,
+                            accepted_at_mono_ms: 10,
+                            handover_stage: HandoverStage::Normal as i32,
+                        }),
+                    ))
+                    .map_err(|e| e.to_string())?;
+                    frame.request_id = req_id.clone();
+                    chan.send_frame(WireFrame::with_payload(
+                        1,
+                        2,
+                        WirePayload::DecideVerdict(frame),
+                    ))
+                    .map_err(|e| e.to_string())
+                };
                 match mode {
-                    Mode::CreditThenValid => {
-                        chan.send_credit_grant(8).map_err(|e| e.to_string())?;
-                        chan.send_frame(WireFrame::with_payload(
-                            1,
-                            1,
-                            WirePayload::DecideAck(DecideAckFrame {
-                                request_id: req_id.clone(),
-                                epoch: 1,
-                                accepted_at_mono_ms: 10,
-                                handover_stage: HandoverStage::Normal as i32,
-                            }),
-                        ))
-                        .map_err(|e| e.to_string())?;
-                        chan.send_frame(WireFrame::with_payload(
-                            1,
-                            2,
-                            WirePayload::DecideVerdict(DecideVerdictFrame {
-                                request_id: req_id,
-                                verdict: WireVerdict::Allow as i32,
-                                rule_id: "R-ALLOW".to_string(),
-                                reason: "ok".to_string(),
-                                receipt_id: "rec-1".to_string(),
-                                labels: Vec::new(),
-                                floor_fallback: false,
-                                audit_fsynced: true,
-                                degraded_reason: String::new(),
-                            }),
-                        ))
-                        .map_err(|e| e.to_string())?;
-                    }
+                    Mode::CreditThenValid => send_verdict(
+                        &mut chan,
+                        DecideVerdictFrame {
+                            retry_token: None,
+                            approval_request_id: None,
+                            required_grade: None,
+                            binding_code: None,
+                            request_id: String::new(),
+                            verdict: WireVerdict::Allow as i32,
+                            rule_id: "R-ALLOW".to_string(),
+                            reason: "ok".to_string(),
+                            receipt_id: "rec-1".to_string(),
+                            labels: Vec::new(),
+                            floor_fallback: false,
+                            audit_fsynced: true,
+                            degraded_reason: String::new(),
+                        },
+                    )?,
+                    Mode::AskValidMetadata => send_verdict(
+                        &mut chan,
+                        DecideVerdictFrame {
+                            retry_token: Some(srv_retry_token),
+                            approval_request_id: Some(
+                                "apr-0123456789abcdef0123456789abcdef".to_string(),
+                            ),
+                            required_grade: Some("G1".to_string()),
+                            binding_code: Some("38b0aa".to_string()),
+                            request_id: String::new(),
+                            verdict: WireVerdict::Ask as i32,
+                            rule_id: "R-ASK".to_string(),
+                            reason: "approval required".to_string(),
+                            receipt_id: "rec-ask".to_string(),
+                            labels: Vec::new(),
+                            floor_fallback: false,
+                            audit_fsynced: true,
+                            degraded_reason: String::new(),
+                        },
+                    )?,
+                    Mode::AskMalformedMetadata => send_verdict(
+                        &mut chan,
+                        DecideVerdictFrame {
+                            retry_token: Some("bad-retry".to_string()),
+                            approval_request_id: Some("bad-approval".to_string()),
+                            required_grade: Some("G9".to_string()),
+                            binding_code: Some("zzzzzz".to_string()),
+                            request_id: String::new(),
+                            verdict: WireVerdict::Ask as i32,
+                            rule_id: "R-ASK-BAD".to_string(),
+                            reason: "approval required".to_string(),
+                            receipt_id: "rec-ask-bad".to_string(),
+                            labels: Vec::new(),
+                            floor_fallback: false,
+                            audit_fsynced: true,
+                            degraded_reason: String::new(),
+                        },
+                    )?,
                     Mode::WrongAckId => {
                         chan.send_frame(WireFrame::with_payload(
                             1,
@@ -982,7 +1124,6 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                         std::thread::sleep(Duration::from_millis(350));
                     }
                 }
-                let _ = fs::remove_dir_all(&sock_dir);
                 Ok(())
             });
             (addr_str, handle)
@@ -1010,6 +1151,75 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                     &outcome.rule_id.as_str(),
                     &"R-ALLOW",
                     "credit then valid rule_id",
+                )?;
+            }
+            Mode::AskValidMetadata => {
+                check_eq(&outcome.verdict, &WireVerdict::Ask, "ask metadata verdict")?;
+                check_eq(
+                    &outcome.approval_request_id.as_deref(),
+                    &Some("apr-0123456789abcdef0123456789abcdef"),
+                    "ask approval_request_id",
+                )?;
+                check_eq(
+                    &outcome.retry_token.as_deref(),
+                    &Some(valid_retry_token.as_str()),
+                    "ask retry_token",
+                )?;
+                check_eq(
+                    &outcome.required_grade.as_deref(),
+                    &Some("G1"),
+                    "ask required_grade",
+                )?;
+                check_eq(
+                    &outcome.binding_code.as_deref(),
+                    &Some("38b0aa"),
+                    "ask binding_code",
+                )?;
+                let claude =
+                    HookDialect::from_cli_name("claude").ok_or("missing claude dialect")?;
+                let rendered = grdr_hook::dialect::format_dialect_decision_ext(
+                    claude,
+                    "PreToolUse",
+                    outcome.verdict,
+                    &outcome.reason,
+                    &outcome.rule_id,
+                    grdr_hook::dialect::DecisionRenderExtras {
+                        retry_token: outcome.retry_token.as_deref(),
+                        approval_request_id: outcome.approval_request_id.as_deref(),
+                        required_grade: outcome.required_grade.as_deref(),
+                        binding_code: outcome.binding_code.as_deref(),
+                        modified_target: outcome.modified_target.as_deref(),
+                    },
+                );
+                if !rendered.contains("apr-0123456789abcdef0123456789abcdef")
+                    || !rendered.contains(&valid_retry_token)
+                    || !rendered.contains("\"required_grade\":\"G1\"")
+                    || !rendered.contains("\"binding_code\":\"38b0aa\"")
+                {
+                    return Err(format!("ask dialect output missing metadata: {rendered}").into());
+                }
+            }
+            Mode::AskMalformedMetadata => {
+                check_eq(&outcome.verdict, &WireVerdict::Ask, "malformed ask verdict")?;
+                check_eq(
+                    &outcome.approval_request_id.as_deref(),
+                    &None,
+                    "malformed approval_request_id filtered",
+                )?;
+                check_eq(
+                    &outcome.retry_token.as_deref(),
+                    &None,
+                    "malformed retry_token filtered",
+                )?;
+                check_eq(
+                    &outcome.required_grade.as_deref(),
+                    &None,
+                    "malformed required_grade filtered",
+                )?;
+                check_eq(
+                    &outcome.binding_code.as_deref(),
+                    &None,
+                    "malformed binding_code filtered",
                 )?;
             }
             Mode::WrongAckId | Mode::DaemonError => {
@@ -1079,6 +1289,7 @@ fn hook_brand_paths_dynamic_dialects_retry_token_modify_native_messaging_and_com
         Some("gemini")
     );
 
+    let dialect_retry_token = format!("rty_{:032x}", 5u128);
     for alias in [
         "claude", "cursor", "codex", "copilot", "gemini", "opencode", "windsurf",
     ] {
@@ -1090,14 +1301,20 @@ fn hook_brand_paths_dynamic_dialects_retry_token_modify_native_messaging_and_com
             "approval required",
             "R-ASK",
             DecisionRenderExtras {
-                retry_token: Some("rty_0123456789abcdef0123456789abcdef"),
+                retry_token: Some(&dialect_retry_token),
+                approval_request_id: Some("apr-0123456789abcdef0123456789abcdef"),
+                required_grade: Some("G0"),
+                binding_code: Some("38b0aa"),
                 modified_target: None,
             },
         );
         assert!(
-            ask_out.contains("rty_0123456789abcdef0123456789abcdef"),
+            ask_out.contains(&dialect_retry_token),
             "missing retry_token for {alias}: {ask_out}"
         );
+        assert!(ask_out.contains("grdr approvals approve apr-0123456789abcdef0123456789abcdef"));
+        assert!(ask_out.contains("\"required_grade\":\"G0\""));
+        assert!(ask_out.contains("\"binding_code\":\"38b0aa\""));
     }
 
     let claude = HookDialect::from_cli_name("claude").unwrap();
@@ -1110,6 +1327,7 @@ fn hook_brand_paths_dynamic_dialects_retry_token_modify_native_messaging_and_com
         DecisionRenderExtras {
             retry_token: None,
             modified_target: Some("echo safe"),
+            ..DecisionRenderExtras::default()
         },
     );
     assert!(

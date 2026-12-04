@@ -34,6 +34,9 @@ pub struct HookVerdictOutcome {
     pub floor_fallback: bool,
     pub degraded_reason: String,
     pub retry_token: Option<String>,
+    pub approval_request_id: Option<String>,
+    pub required_grade: Option<String>,
+    pub binding_code: Option<String>,
     pub modified_target: Option<String>,
     pub run_provider_ids: Vec<String>,
 }
@@ -137,6 +140,9 @@ pub fn evaluate_signed_floor_fallback(
             floor_fallback: true,
             degraded_reason: format!("daemon-unreachable-floor-hit{stale_tag}"),
             retry_token: None,
+            approval_request_id: None,
+            required_grade: None,
+            binding_code: None,
             modified_target: None,
             run_provider_ids: Vec::new(),
         };
@@ -151,6 +157,9 @@ pub fn evaluate_signed_floor_fallback(
             floor_fallback: true,
             degraded_reason: format!("daemon-unreachable-offline{stale_tag}"),
             retry_token: None,
+            approval_request_id: None,
+            required_grade: None,
+            binding_code: None,
             modified_target: None,
             run_provider_ids: Vec::new(),
         }
@@ -163,6 +172,9 @@ pub fn evaluate_signed_floor_fallback(
             floor_fallback: true,
             degraded_reason: format!("daemon-unreachable-floor{stale_tag}"),
             retry_token: None,
+            approval_request_id: None,
+            required_grade: None,
+            binding_code: None,
             modified_target: None,
             run_provider_ids: Vec::new(),
         }
@@ -228,6 +240,9 @@ pub(crate) fn fail_closed_outcome(control_point: u32, detail: &str) -> HookVerdi
             floor_fallback: true,
             degraded_reason: "daemon-unreachable".to_string(),
             retry_token: None,
+            approval_request_id: None,
+            required_grade: None,
+            binding_code: None,
             modified_target: None,
             run_provider_ids: Vec::new(),
         };
@@ -240,6 +255,9 @@ pub(crate) fn fail_closed_outcome(control_point: u32, detail: &str) -> HookVerdi
         floor_fallback: false,
         degraded_reason: "fail-closed".to_string(),
         retry_token: None,
+        approval_request_id: None,
+        required_grade: None,
+        binding_code: None,
         modified_target: None,
         run_provider_ids: Vec::new(),
     }

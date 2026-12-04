@@ -153,6 +153,7 @@ pub struct AppState {
     pub inner: Arc<RwLock<StoreData>>,
     pub live_tx: broadcast::Sender<LiveEvent>,
     pub(crate) storage: Option<Arc<EmbeddedStorage>>,
+    pub(crate) schema_health: Arc<RwLock<Result<u32, CodedError>>>,
     pub backend: StorageBackend,
     pub(crate) ephemeral_outbox: bool,
     pub(crate) outbox_key_file: Option<PathBuf>,
@@ -250,6 +251,11 @@ impl AppState {
             )?)),
         };
 
+        let schema_version = storage
+            .as_deref()
+            .map(EmbeddedStorage::schema_version)
+            .transpose()?
+            .unwrap_or_default();
         let mut data = match &storage {
             Some(store) => store.restore_store_data(&signing_key, now)?,
             None => StoreData::default(),
@@ -312,6 +318,7 @@ impl AppState {
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,
+            schema_health: Arc::new(RwLock::new(Ok(schema_version))),
             backend,
             ephemeral_outbox: false,
             outbox_key_file: None,
