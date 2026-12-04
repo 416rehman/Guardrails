@@ -453,8 +453,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let data_dir = base.join("data");
         let state_dir = base.join("state");
-        let state = DaemonState::initialize(data_dir, state_dir, InstallProfile::Protected)
-            .expect("init daemon state");
+        let state = DaemonState::initialize_unprivileged_for_test(
+            data_dir,
+            state_dir,
+            InstallProfile::Protected,
+        )
+        .expect("init daemon state");
         let now = now_wall_checked().expect("wall clock");
 
         let mut guard = state.inner.lock().expect("lock daemon state");
@@ -683,7 +687,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let data_dir = base.join("data");
         let state_dir = base.join("state");
-        let state = DaemonState::initialize(
+        let state = DaemonState::initialize_unprivileged_for_test(
             data_dir.clone(),
             state_dir.clone(),
             InstallProfile::Protected,
@@ -841,7 +845,7 @@ mod tests {
         }
         drop(state);
 
-        let restarted = DaemonState::initialize(
+        let restarted = DaemonState::initialize_unprivileged_for_test(
             data_dir.clone(),
             state_dir.clone(),
             InstallProfile::Protected,

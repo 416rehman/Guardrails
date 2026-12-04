@@ -262,8 +262,23 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         None => (defaults.data_dir, defaults.state_dir),
     };
     let state_dir = args.state_dir.clone().unwrap_or(default_state_dir);
-    let state = DaemonState::initialize(data_dir.clone(), state_dir.clone(), install_profile)
-        .map_err(DaemonError::InitFailed)?;
+    let key_scope = crate::dir_guard::key_scope_for_profile(install_profile);
+    let state = DaemonState::initialize_with_keystore(
+        data_dir.clone(),
+        state_dir.clone(),
+        install_profile,
+        key_scope,
+        None,
+    )
+    .map_err(DaemonError::InitFailed)?;
+    if let Some(report) = state.device_key_report() {
+        tracing::info!(
+            custody_tier = report.custody_tier.as_str(),
+            key_protection = report.key_protection.as_str(),
+            backend = ?report.backend,
+            "device key custody initialized"
+        );
+    }
     report_scm_state(ScmState::StartPending, 0)
         .map_err(|err| DaemonError::InitFailed(err.to_string()))?;
     let is_protected = profile == Profile::Protected;

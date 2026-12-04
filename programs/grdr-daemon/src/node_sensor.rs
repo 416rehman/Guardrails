@@ -563,7 +563,7 @@ mod tests {
             "grdr-release-key-{}",
             uuid::Uuid::now_v7().simple()
         ));
-        let state = crate::state::DaemonState::initialize(
+        let state = crate::state::DaemonState::initialize_unprivileged_for_test(
             root.join("data"),
             root.join("state"),
             grdr_model::InstallProfile::Protected,
@@ -648,7 +648,7 @@ mod tests {
             "grdr-release-key-{}",
             uuid::Uuid::now_v7().simple()
         ));
-        let state = crate::state::DaemonState::initialize(
+        let state = crate::state::DaemonState::initialize_unprivileged_for_test(
             root.join("data"),
             root.join("state"),
             InstallProfile::Protected,

@@ -119,6 +119,8 @@ struct EndpointManifest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndpointManifestError(pub String);
 
+type ManifestResult = Result<Vec<EndpointSpec>, EndpointManifestError>;
+
 impl std::fmt::Display for EndpointManifestError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "GRDR-API-0099: endpoint manifest invalid: {}", self.0)
@@ -126,8 +128,6 @@ impl std::fmt::Display for EndpointManifestError {
 }
 
 impl std::error::Error for EndpointManifestError {}
-
-type ManifestResult = Result<Vec<EndpointSpec>, EndpointManifestError>;
 
 impl TerraformBinding {
     fn validate(&self, operation_id: &str) -> Result<(), EndpointManifestError> {

@@ -7,7 +7,8 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use grdr_crypto::{SigningKeypair, sha256_hex};
+use grdr_crypto::{KeyFileScope, SigningKeypair, sha256_hex};
+use grdr_model::InstallProfile;
 #[cfg(unix)]
 use grdr_peer_os::fs_open::restrict_dir_mode_value;
 use grdr_peer_os::fs_open::{
@@ -30,6 +31,14 @@ pub(crate) struct LocalCallerClaims<'a> {
     pub windows_sid: Option<&'a str>,
     pub uid: Option<u32>,
     pub win_elevated_admin: Option<bool>,
+}
+
+#[must_use]
+pub(crate) const fn key_scope_for_profile(profile: InstallProfile) -> KeyFileScope {
+    match profile {
+        InstallProfile::User => KeyFileScope::User,
+        InstallProfile::Protected => KeyFileScope::Protected,
+    }
 }
 
 pub(crate) fn private_ephemeral_base_dir() -> PathBuf {

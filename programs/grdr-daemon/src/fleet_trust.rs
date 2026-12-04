@@ -139,7 +139,7 @@ mod tests {
                 "grdr-fleet-trust-{}",
                 uuid::Uuid::now_v7().simple()
             ));
-            let state = DaemonState::initialize(
+            let state = DaemonState::initialize_unprivileged_for_test(
                 root.join("data"),
                 root.join("data").join("state"),
                 InstallProfile::Protected,

@@ -2,10 +2,6 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-use std::fs::{self, OpenOptions};
-use std::io::Write as _;
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
 use base64::Engine as _;
@@ -18,20 +14,33 @@ use zeroize::{Zeroize, Zeroizing};
 mod aead;
 mod asymmetric;
 mod fips;
+pub mod key_file_acl;
+#[cfg(windows)]
+mod key_file_acl_win;
+#[cfg(windows)]
+mod key_file_acl_win_sd;
+#[cfg(windows)]
+mod key_file_acl_win_sec;
 pub use aead::{AeadKey, open_token, seal_token};
 pub use asymmetric::{
-    EcdsaCurve, RsaPadding, validate_ecdsa_public_key, validate_rsa_public_key, verify_ecdsa_jws,
-    verify_rsa_sha256,
+    EcdsaCurve, RsaPadding, der_ecdsa_sig_to_fixed_rs, validate_ecdsa_public_key,
+    validate_rsa_public_key, verify_ecdsa_jws, verify_rsa_sha256,
 };
+pub use key_file_acl::{
+    KeyFileScope, MAX_KEY_FILE_BYTES, read_verified_key_bytes, verify_key_file_permissions,
+    write_private_key_bytes, write_private_key_bytes_no_clobber,
+};
+#[cfg(windows)]
+pub use key_file_acl_win_sd::verify_win32_security_descriptor;
 pub mod approver;
 #[cfg(feature = "test-keys")]
 pub mod approver_test_keys;
 pub mod codes;
 pub use codes::{
     CODE_CRYPTO_AEAD_ENCRYPT, CODE_CRYPTO_ENTROPY, CODE_CRYPTO_FIPS_MODULE_UNAVAILABLE,
-    CODE_CRYPTO_FIPS_SELF_TEST_FAILED, CODE_CRYPTO_INVALID_KEY, CODE_CRYPTO_INVALID_SIGNATURE,
-    CODE_CRYPTO_INVALID_TOKEN, CODE_CRYPTO_IO, CODE_CRYPTO_SERIALIZATION,
-    CODE_CRYPTO_VERIFICATION_FAILED, CryptoError,
+    CODE_CRYPTO_FIPS_SELF_TEST_FAILED, CODE_CRYPTO_INSECURE_PERMISSIONS, CODE_CRYPTO_INVALID_KEY,
+    CODE_CRYPTO_INVALID_SIGNATURE, CODE_CRYPTO_INVALID_TOKEN, CODE_CRYPTO_IO,
+    CODE_CRYPTO_SERIALIZATION, CODE_CRYPTO_VERIFICATION_FAILED, CryptoError,
 };
 pub use fips::{
     FIPS_REQUIRE_VALIDATED_ENV, FipsBuildProfile, FipsPlatformEligibility, FipsSbomClaim,
@@ -311,58 +320,65 @@ pub fn encode_lower_hex(bytes: &[u8]) -> String {
     out
 }
 
+fn decode_seed_keypair_bytes(raw_bytes: Zeroizing<Vec<u8>>) -> Result<SigningKeypair, CryptoError> {
+    let raw_str = Zeroizing::new(
+        std::str::from_utf8(&raw_bytes)
+            .map_err(|e| CryptoError::InvalidKey(format!("key file is not UTF-8: {e}")))?
+            .to_owned(),
+    );
+    SigningKeypair::from_seed_b64(&raw_str)
+}
+
 pub fn load_or_create_keypair(path: &Path) -> Result<SigningKeypair, CryptoError> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.is_file() {
-                return Err(CryptoError::Io(format!(
-                    "refusing symlink or non-regular key file {}",
-                    path.display()
-                )));
-            }
-            let raw = Zeroizing::new(
-                fs::read_to_string(path)
-                    .map_err(|e| CryptoError::Io(format!("read {}: {e}", path.display())))?,
-            );
-            return SigningKeypair::from_seed_b64(&raw);
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => {
-            return Err(CryptoError::Io(format!("stat {}: {err}", path.display())));
-        }
+    load_or_create_keypair_with_scope(path, KeyFileScope::User)
+}
+
+pub fn read_existing_keypair_with_scope(
+    path: &Path,
+    scope: KeyFileScope,
+) -> Result<Option<SigningKeypair>, CryptoError> {
+    let Some(raw_bytes) = read_verified_key_bytes(path, MAX_KEY_FILE_BYTES, scope)? else {
+        return Ok(None);
+    };
+    decode_seed_keypair_bytes(raw_bytes).map(Some)
+}
+
+pub fn load_or_create_keypair_with_scope(
+    path: &Path,
+    scope: KeyFileScope,
+) -> Result<SigningKeypair, CryptoError> {
+    if let Some(kp) = read_existing_keypair_with_scope(path, scope)? {
+        return Ok(kp);
     }
 
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| CryptoError::Io(format!("create {}: {e}", parent.display())))?;
-    }
     let kp = SigningKeypair::generate()?;
-    let tmp = path.with_extension("key.tmp");
-    if let Ok(meta) = fs::symlink_metadata(&tmp) {
-        if meta.file_type().is_symlink() {
-            return Err(CryptoError::Io(format!(
-                "refusing symlink temporary key path {}",
-                tmp.display()
-            )));
-        }
-        let _ = fs::remove_file(&tmp);
-    }
-
     let seed_b64 = Zeroizing::new(kp.seed_b64());
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    opts.mode(0o600);
-    let mut file = opts
-        .open(&tmp)
-        .map_err(|e| CryptoError::Io(format!("create {}: {e}", tmp.display())))?;
-    file.write_all(seed_b64.as_bytes())
-        .map_err(|e| CryptoError::Io(format!("write {}: {e}", tmp.display())))?;
-    drop(file);
+    match key_file_acl::write_private_key_bytes_inner(path, seed_b64.as_bytes(), scope, false)? {
+        key_file_acl::WriteOutcome::Written => Ok(kp),
+        key_file_acl::WriteOutcome::AlreadyExists => read_existing_keypair_with_scope(path, scope)?
+            .ok_or_else(|| CryptoError::Io(format!("key file disappeared at {}", path.display()))),
+    }
+}
 
-    fs::rename(&tmp, path)
-        .map_err(|e| CryptoError::Io(format!("rename {}: {e}", path.display())))?;
-    Ok(kp)
+pub fn delete_private_key_file(path: &Path) -> Result<(), CryptoError> {
+    key_file_acl::validate_key_path(path)?;
+    key_file_acl::reject_symlink_or_reparse_prefixes(path)?;
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(CryptoError::Io(format!("stat {}: {err}", path.display()))),
+    };
+    if key_file_acl::is_symlink_or_reparse(&meta) || !meta.is_file() {
+        return Err(CryptoError::InsecurePermissions(format!(
+            "refusing symlink or non-regular key file {}",
+            path.display()
+        )));
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(CryptoError::Io(format!("remove {}: {err}", path.display()))),
+    }
 }
 
 fn decode_verifying_key(public_key_b64: &str) -> Result<VerifyingKey, CryptoError> {
@@ -522,6 +538,8 @@ fn hex_nibble(value: u8) -> char {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]

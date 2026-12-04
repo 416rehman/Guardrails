@@ -92,32 +92,6 @@ pub trait PolicyRepo {
     }
 }
 
-impl StoredPolicyPack {
-    pub fn decode(&self) -> Result<PolicyPack, CodedError> {
-        serde_json::from_str(&self.payload_json).map_err(|_| {
-            CodedError::new(
-                grdr_model::error::CODE_STORE_CORRUPT,
-                "Could not read a stored policy pack.",
-                "Inspect the policy pack in the relational store.",
-            )
-        })
-    }
-
-    pub fn from_pack(pack: &PolicyPack) -> Result<Self, CodedError> {
-        let payload_json = serde_json::to_string(pack).map_err(|_| {
-            CodedError::new(
-                grdr_model::error::CODE_STORE_IO,
-                "Could not encode a policy pack.",
-                "Check the pack and retry.",
-            )
-        })?;
-        Ok(Self {
-            row_id: pack.id.clone(),
-            payload_json,
-        })
-    }
-}
-
 pub trait UserRepo {
     fn upsert_user(&self, ctx: &SingleCtx, user: &TenantUserRecord) -> Result<(), CodedError>;
     fn get_user(
@@ -172,6 +146,32 @@ pub trait RelationalStorePort:
         limit: usize,
     ) -> Result<Vec<EntitySearchHit>, CodedError>;
     fn applied_migrations(&self) -> Result<Vec<MigrationRecord>, CodedError>;
+}
+
+impl StoredPolicyPack {
+    pub fn decode(&self) -> Result<PolicyPack, CodedError> {
+        serde_json::from_str(&self.payload_json).map_err(|_| {
+            CodedError::new(
+                grdr_model::error::CODE_STORE_CORRUPT,
+                "Could not read a stored policy pack.",
+                "Inspect the policy pack in the relational store.",
+            )
+        })
+    }
+
+    pub fn from_pack(pack: &PolicyPack) -> Result<Self, CodedError> {
+        let payload_json = serde_json::to_string(pack).map_err(|_| {
+            CodedError::new(
+                grdr_model::error::CODE_STORE_IO,
+                "Could not encode a policy pack.",
+                "Check the pack and retry.",
+            )
+        })?;
+        Ok(Self {
+            row_id: pack.id.clone(),
+            payload_json,
+        })
+    }
 }
 
 impl EntityKind {
