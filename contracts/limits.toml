@@ -191,9 +191,6 @@ clock_skew_http_fail_s = 60
 disk_headroom_min_pct = 30
 synthetic_alarm_max_age_days = 7
 tcp_probe_timeout_ms = 1500
-tls_connect_timeout_ms = 1500
-tls_read_timeout_ms = 1500
-nats_banner_read_timeout_ms = 250
 pg_wire_timeout_ms = 1500
 probe_http_timeout_s = 3
 max_pg_wire_frame_bytes = 65536
@@ -229,13 +226,13 @@ reload_interval_ms = 2000
 handshake_timeout_ms = 10000
 max_pending_handshakes = 128
 max_pending_handshakes_per_ip = 16
-boot_config_max_bytes = 65536
 
 [server.operator]
 settings_apply_timeout_s = 30
 rto_relational_minutes = 5
 rto_events_hours = 4
 rollback_circuit_breaker_pct = 15
+boot_file_max_bytes = 65536
 
 [server.rest]
 rate_limit_default_per_min = 120

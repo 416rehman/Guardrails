@@ -1143,6 +1143,7 @@ dependencies = [
  "grdr-rel-sqlite",
  "grdr-sandbox-engine",
  "grdr-schema",
+ "grdr-server-config",
  "grdr-store-local",
  "grdr-strings",
  "grdr-update",
@@ -2124,6 +2125,7 @@ dependencies = [
  "grdr-rel-sqlite",
  "grdr-review",
  "grdr-schema",
+ "grdr-server-config",
  "grdr-strings",
  "grdr-uplink",
  "grdr-wire",
@@ -2147,6 +2149,22 @@ dependencies = [
  "url",
  "uuid",
  "x509-parser",
+ "zeroize",
+]
+
+[[package]]
+name = "grdr-server-config"
+version = "0.1.0"
+dependencies = [
+ "grdr-crypto",
+ "grdr-model",
+ "grdr-ports",
+ "grdr-schema",
+ "libc",
+ "rustls-pki-types",
+ "serde",
+ "toml",
+ "url",
  "zeroize",
 ]
 

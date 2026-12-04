@@ -56,6 +56,7 @@ pub struct ServerOperatorLimits {
     pub rto_relational_minutes: u32,
     pub rto_events_hours: u32,
     pub rollback_circuit_breaker_pct: u32,
+    pub boot_file_max_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

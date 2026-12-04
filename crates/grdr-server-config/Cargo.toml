@@ -1,0 +1,29 @@
+[package]
+name = "grdr-server-config"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+readme = "README.md"
+
+[package.metadata.grdr]
+layer = 3
+privilege = "none"
+surface = "internal"
+renders = "none"
+
+[dependencies]
+grdr-crypto = { workspace = true }
+grdr-model = { workspace = true }
+grdr-ports = { workspace = true }
+grdr-schema = { workspace = true }
+rustls-pki-types = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+url = { workspace = true }
+zeroize = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true

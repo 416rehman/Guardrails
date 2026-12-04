@@ -174,19 +174,29 @@ fn plaintext_requires_local_address_and_complete_absence_of_tls_settings() {
                 None,
                 None,
                 None,
+                None,
                 FipsStartupMode::BestEffort,
             )
             .is_err()
         );
     }
     assert!(matches!(
-        Transport::configure(local, None, None, None, None, FipsStartupMode::BestEffort),
+        Transport::configure(
+            local,
+            None,
+            None,
+            None,
+            None,
+            None,
+            FipsStartupMode::BestEffort
+        ),
         Ok(Transport::LoopbackHttp)
     ));
     assert!(
         Transport::configure(
             local,
             Some("cert.pem".into()),
+            None,
             None,
             None,
             None,
@@ -200,6 +210,7 @@ fn plaintext_requires_local_address_and_complete_absence_of_tls_settings() {
             None,
             None,
             Some("ca.pem".as_ref()),
+            None,
             None,
             FipsStartupMode::BestEffort,
         )
@@ -226,6 +237,7 @@ async fn reload_requires_a_matching_pair_and_keeps_established_connections() {
         Some(key_path),
         None,
         Some(ServerName::try_from(HOST).expect("server name")),
+        None,
         FipsStartupMode::BestEffort,
     )
     .expect("TLS");
@@ -315,6 +327,7 @@ async fn https_keeps_operator_mtls_and_enrolment_credentials_in_their_realms() {
         Some(files.write("console-key.pem", console_key.serialize_pem())),
         None,
         None,
+        None,
         FipsStartupMode::BestEffort,
     )
     .expect("Console HTTPS");
@@ -323,6 +336,7 @@ async fn https_keeps_operator_mtls_and_enrolment_credentials_in_their_realms() {
         Some(files.write("operator.pem", operator_cert.pem())),
         Some(files.write("operator-key.pem", operator_key.serialize_pem())),
         Some(&client_ca_path),
+        None,
         None,
         FipsStartupMode::BestEffort,
     )
@@ -536,6 +550,7 @@ fn empty_and_leaf_operator_client_ca_bundles_fail_closed() {
                 Some(key_path.clone()),
                 Some(bad_ca),
                 None,
+                None,
                 FipsStartupMode::BestEffort,
             )
             .is_err(),
@@ -574,6 +589,7 @@ async fn fips_require_validated_strips_non_fips_ciphers_and_kx_groups() {
         Some(files.write("fips-site.key", site_key.serialize_pem())),
         None,
         Some(ServerName::try_from(HOST).expect("server name")),
+        None,
         FipsStartupMode::RequireValidated,
     )
     .expect("strict FIPS HTTPS transport");
@@ -632,6 +648,7 @@ async fn operator_client_ca_rotation_reloads_and_keeps_valid_config_on_bad_ca() 
         Some(files.write("op-srv.pem", op_cert.pem())),
         Some(files.write("op-srv.key", op_key.serialize_pem())),
         Some(&ca_path),
+        None,
         None,
         FipsStartupMode::BestEffort,
     )
@@ -696,6 +713,7 @@ async fn omitted_extensions_and_bad_intermediate_chains_fail_closed() {
             Some(files.write("no-eku.key", k1.serialize_pem())),
             None,
             host_name.clone(),
+            None,
             FipsStartupMode::BestEffort,
         )
         .is_err()
@@ -712,6 +730,7 @@ async fn omitted_extensions_and_bad_intermediate_chains_fail_closed() {
             Some(files.write("no-ku.key", k2.serialize_pem())),
             None,
             host_name.clone(),
+            None,
             FipsStartupMode::BestEffort,
         )
         .is_err()
@@ -730,6 +749,7 @@ async fn omitted_extensions_and_bad_intermediate_chains_fail_closed() {
             Some(files.write("valid.key", valid_key.serialize_pem())),
             Some(&files.write("ca-no-ku.pem", ca_no_ku_cert.pem())),
             host_name.clone(),
+            None,
             FipsStartupMode::BestEffort,
         )
         .is_err()
@@ -753,6 +773,7 @@ async fn omitted_extensions_and_bad_intermediate_chains_fail_closed() {
             Some(files.write("forged-chain.key", chain_key.serialize_pem())),
             None,
             host_name.clone(),
+            None,
             FipsStartupMode::BestEffort,
         )
         .is_err()
@@ -766,6 +787,7 @@ async fn omitted_extensions_and_bad_intermediate_chains_fail_closed() {
         Some(files.write("good-chain.key", chain_key.serialize_pem())),
         None,
         host_name,
+        None,
         FipsStartupMode::BestEffort,
     )
     .expect("valid leaf + intermediate chain");
@@ -788,6 +810,7 @@ async fn enrolment_verify_enforces_per_ip_rate_limit_over_https() {
         addr,
         Some(files.write("rl.pem", cert.pem())),
         Some(files.write("rl.key", key.serialize_pem())),
+        None,
         None,
         None,
         FipsStartupMode::BestEffort,
@@ -833,7 +856,7 @@ fn boot_rejects_bad_public_url_operator_tls_without_host_and_traversal_in_toml()
     let cert_p = files.write("srv.pem", cert.pem());
     let key_p = files.write("srv.key", key.serialize_pem());
 
-    let mut bad_url_args = crate::Args::parse_from([
+    let bad_url_args = crate::Args::parse_from([
         "grdr-server",
         "--public-url",
         "not a valid url",
@@ -842,17 +865,9 @@ fn boot_rejects_bad_public_url_operator_tls_without_host_and_traversal_in_toml()
         "--tls-key-file",
         key_p.to_str().expect("utf8"),
     ]);
-    assert!(
-        crate::boot::transports(
-            &mut bad_url_args,
-            "127.0.0.1:8443".parse().expect("addr"),
-            "127.0.0.1:44444".parse().expect("addr"),
-            FipsStartupMode::BestEffort,
-        )
-        .is_err()
-    );
+    assert!(bad_url_args.boot.resolve(&|_| None).is_err());
 
-    let mut no_op_host = crate::Args::parse_from([
+    let no_op_host = crate::Args::parse_from([
         "grdr-server",
         "--operator-tls-cert-file",
         cert_p.to_str().expect("utf8"),
@@ -860,22 +875,21 @@ fn boot_rejects_bad_public_url_operator_tls_without_host_and_traversal_in_toml()
         key_p.to_str().expect("utf8"),
     ]);
     assert!(
-        crate::boot::transports(
-            &mut no_op_host,
-            "127.0.0.1:8443".parse().expect("addr"),
-            "127.0.0.1:44444".parse().expect("addr"),
-            FipsStartupMode::BestEffort,
-        )
-        .is_err()
+        no_op_host
+            .boot
+            .resolve(&|_| None)
+            .expect("parses pairs")
+            .validate_server_support()
+            .is_err()
     );
 
     let toml_path = files.write(
         "server.toml",
-        "[server.tls]\ncert_file = \"../escape.pem\"\n",
+        "[tls]\ncert_file = \"../escape.pem\"\nkey_file = \"key.pem\"\n",
     );
-    let mut cfg_args =
+    let cfg_args =
         crate::Args::parse_from(["grdr-server", "--config", toml_path.to_str().expect("utf8")]);
-    assert!(crate::boot::apply_config(&mut cfg_args).is_err());
+    assert!(cfg_args.boot.resolve(&|_| None).is_err());
 
     let sub_toml = files.0.join("nested/server.toml");
     grdr_peer_os::fs_open::create_private_dir_all(sub_toml.parent().expect("parent"))
@@ -885,17 +899,18 @@ fn boot_rejects_bad_public_url_operator_tls_without_host_and_traversal_in_toml()
     let _ = (sub_cert, sub_key);
     let sub_toml = files.write(
         "nested/server.toml",
-        "[server]\nbind = \"127.0.0.1:8443\"\n[server.tls]\ncert_file = \"cert.pem\"\nkey_file = \"key.pem\"\n",
+        "[server.api]\nlisten = \"127.0.0.1:8443\"\n[tls]\ncert_file = \"cert.pem\"\nkey_file = \"key.pem\"\n",
     );
-    let mut sub_args =
+    let sub_args =
         crate::Args::parse_from(["grdr-server", "--config", sub_toml.to_str().expect("utf8")]);
-    crate::boot::apply_config(&mut sub_args).expect("relative subpaths resolve against parent");
-    assert!(
-        sub_args
-            .tls_cert_file
-            .as_ref()
-            .is_some_and(|p| p.is_absolute())
-    );
+    let boot = sub_args
+        .boot
+        .resolve(&|_| None)
+        .expect("relative subpaths resolve against parent");
+    assert!(matches!(
+        boot.tls.server,
+        grdr_server_config::ServerTlsConfig::KeyPair { ref cert_file, .. } if cert_file.is_absolute()
+    ));
 }
 
 #[test]
@@ -916,9 +931,67 @@ fn tampered_self_signed_leaf_cert_fails_validation() {
         crate::tls_verify::validate_server_chain(
             &bad,
             Some(&ServerName::try_from(HOST.to_owned()).expect("name")),
+            None,
             &provider,
         )
         .is_err()
+    );
+
+    let console_name = ServerName::try_from("console.example.invalid".to_owned()).expect("name");
+    let operator_name = ServerName::try_from("ops.example.invalid".to_owned()).expect("name");
+    let wildcard_params = CertificateParams::new(vec!["*.example.invalid".into()]).expect("params");
+    let mut wildcard = wildcard_params;
+    wildcard.is_ca = IsCa::NoCa;
+    wildcard.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    wildcard.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    let w_key = KeyPair::generate().expect("key");
+    let w_cert = wildcard.self_signed(&w_key).expect("wildcard");
+    let w_chain = vec![w_cert.der().clone()];
+    assert!(
+        crate::tls_verify::validate_server_chain(
+            &w_chain,
+            Some(&console_name),
+            Some(&operator_name),
+            &provider,
+        )
+        .is_err(),
+        "wildcard leaf cert covering both planes must be rejected (D-70)"
+    );
+
+    let mut dual = CertificateParams::new(vec![
+        "console.example.invalid".into(),
+        "ops.example.invalid".into(),
+    ])
+    .expect("params");
+    dual.is_ca = IsCa::NoCa;
+    dual.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    dual.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    let d_cert = dual.self_signed(&w_key).expect("dual SAN");
+    let d_chain = vec![d_cert.der().clone()];
+    assert!(
+        crate::tls_verify::validate_server_chain(
+            &d_chain,
+            Some(&console_name),
+            Some(&operator_name),
+            &provider,
+        )
+        .is_err(),
+        "dual-SAN leaf cert covering both planes must be rejected (D-70)"
+    );
+
+    let mut split = CertificateParams::new(vec!["console.example.invalid".into()]).expect("params");
+    split.is_ca = IsCa::NoCa;
+    split.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    split.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    let s_cert = split.self_signed(&w_key).expect("split SAN");
+    assert!(
+        crate::tls_verify::validate_server_chain(
+            &[s_cert.der().clone()],
+            Some(&console_name),
+            Some(&operator_name),
+            &provider,
+        )
+        .is_ok()
     );
 }
 

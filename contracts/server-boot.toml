@@ -1,0 +1,51 @@
+# Guardrails ADR server boot defaults apply before the install file, environment and flags.
+#
+# Key                                 Environment override
+# server.profile                      GRDR_SERVER_PROFILE         embedded | ha | distributed
+# server.data_dir                     GRDR_DATA_DIR               unset: state is held in memory
+# server.public_url                   GRDR_PUBLIC_URL             public Console origin
+# server.principals_file              GRDR_PRINCIPALS_FILE
+# server.enroll_token_file            GRDR_ENROLL_TOKEN_FILE      GRDR_ENROLL_TOKEN carries the value
+# server.api.listen                   GRDR_SERVER_BIND
+# server.api.web_dir                  GRDR_WEB_DIR
+# server.api.token_file               GRDR_API_TOKEN_FILE         GRDR_API_TOKEN carries the value
+# server.operator.host                GRDR_OPERATOR_HOST          Operator Plane TLS hostname
+# server.operator.listen              GRDR_OPERATOR_BIND
+# server.operator.web_dir             GRDR_OPERATOR_WEB_DIR
+# server.operator.token_file          GRDR_OPERATOR_TOKEN_FILE    GRDR_OPERATOR_TOKEN carries the value
+# server.management.listen            GRDR_MANAGEMENT_BIND        unset: no /livez and /readyz listener
+# storage.database.dsn_file           GRDR_POSTGRES_DSN_FILE      GRDR_POSTGRES_DSN carries the value
+# storage.bus.url                     GRDR_NATS_URL
+# storage.bus.credentials_file        GRDR_NATS_CREDENTIALS_FILE   NATS .creds file for distributed
+# storage.outbox.key_file             GRDR_OUTBOX_KEY_FILE        32-byte key file for shared outbox
+# storage.object_store.dir            GRDR_OBJECT_STORE_DIR
+# storage.object_store.endpoint       GRDR_OBJECT_STORE_ENDPOINT
+# storage.object_store.bucket         GRDR_OBJECT_STORE_BUCKET
+# storage.object_store.backup_bucket  GRDR_BACKUP_BUCKET
+# storage.object_store.region         GRDR_OBJECT_STORE_REGION
+# storage.object_store.path_style     GRDR_OBJECT_STORE_PATH_STYLE
+# keys.backend                        GRDR_KEYS_BACKEND           local | kms | pkcs11
+# keys.endpoint                       GRDR_KEYS_ENDPOINT          required when keys.backend = "kms"
+# keys.key_id                         GRDR_KEYS_KEY_ID
+# keys.pkcs11_socket                  GRDR_KEYS_PKCS11_SOCKET     required when keys.backend = "pkcs11"
+# tls.cert_file                       GRDR_TLS_CERT_FILE          paired with tls.key_file
+# tls.key_file                        GRDR_TLS_KEY_FILE           paired with tls.cert_file
+# tls.operator_cert_file              GRDR_OPERATOR_TLS_CERT_FILE paired with tls.operator_key_file
+# tls.operator_key_file               GRDR_OPERATOR_TLS_KEY_FILE  paired with tls.operator_cert_file
+# tls.ca_file                         GRDR_TLS_CA_FILE            additional trusted CA bundle
+# tls.operator_client_ca_file         GRDR_OPERATOR_CLIENT_CA_FILE
+
+[server]
+profile = "embedded"
+
+[server.api]
+listen = "127.0.0.1:8787"
+
+[server.operator]
+listen = "127.0.0.1:44444"
+
+[storage.object_store]
+path_style = false
+
+[keys]
+backend = "local"

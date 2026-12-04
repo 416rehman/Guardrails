@@ -17,6 +17,7 @@ use grdr_identity::standards_adapters::{
 use grdr_identity::token_exchange::{DpopPayload, sign_dpop_proof};
 use grdr_model::error::CODE_STORE_CORRUPT;
 use grdr_model::{CreateDeploymentKeyRequest, IdentityMode};
+use grdr_server_config::BootSettings;
 use jiff::Timestamp;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -121,12 +122,21 @@ fn dpop_header(
 #[tokio::test]
 async fn server_federation_oidc_device_flow_token_exchange_dpop_and_id_jag() {
     let state = AppState::init(StorageBackend::Memory, true).expect("init");
-    let issuer = crate::public_url::resolve_public_url(
-        Some(FederationState::TEST_PUBLIC_URL),
-        grdr_ports::ProfileKind::Ha,
+    let boot = BootSettings::load(
         None,
+        &|key| match key {
+            "GRDR_PUBLIC_URL" => Some(FederationState::TEST_PUBLIC_URL.into()),
+            "GRDR_SERVER_PROFILE" => Some("ha".into()),
+            _ => None,
+        },
+        &crate::boot_config::verify_boot_file_trust,
     )
-    .expect("configured public URL");
+    .expect("boot settings")
+    .resolve()
+    .expect("boot configuration");
+    let issuer = boot
+        .public_origin("0.0.0.0:8787".parse().expect("listener address"))
+        .expect("configured public URL");
     let fed = FederationState::try_new(state.clone(), issuer.clone(), None).expect("federation");
     let app =
         routes::build_console_router_with_federation(state, None, test_security_config(), fed);
@@ -2242,12 +2252,12 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
 #[tokio::test]
 async fn embedded_ipv6_loopback_publishes_its_mcp_resource() {
     let state = AppState::init(StorageBackend::Memory, true).expect("init");
-    let issuer = crate::public_url::resolve_public_url(
-        None,
-        grdr_ports::ProfileKind::Embedded,
-        Some("[::1]:8787".parse().expect("IPv6 loopback address")),
-    )
-    .expect("public URL from loopback listener");
+    let issuer = BootSettings::load(None, &|_| None, &crate::boot_config::verify_boot_file_trust)
+        .expect("boot settings")
+        .resolve()
+        .expect("boot configuration")
+        .public_origin("[::1]:8787".parse().expect("IPv6 loopback address"))
+        .expect("public URL from loopback listener");
     let fed = FederationState::try_new(state.clone(), issuer, None).expect("federation");
     let app =
         routes::build_console_router_with_federation(state, None, test_security_config(), fed);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -8,6 +9,7 @@ use grdr_bus_nats::NatsConfig;
 use grdr_model::{CodedError, StorageMode};
 use grdr_ports::ProfileKind;
 use grdr_rel_postgres::PostgresConfig;
+use zeroize::Zeroizing;
 
 pub const CODE_STORE_PROFILE_MISMATCH: &str = "GRDR-STORE-0003";
 
@@ -43,21 +45,52 @@ pub struct ProfileAdapterSet {
     pub lake: LakeAdapterKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum StorageBackend {
     Memory,
     Disk(PathBuf),
     Ha {
-        postgres_dsn: String,
+        postgres_dsn: Zeroizing<String>,
         object_store_dir: PathBuf,
         state_dir: PathBuf,
     },
     Distributed {
-        postgres_dsn: String,
+        postgres_dsn: Zeroizing<String>,
         nats_url: String,
         object_store_dir: PathBuf,
         state_dir: PathBuf,
     },
+}
+
+impl fmt::Debug for StorageBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Memory => f.write_str("Memory"),
+            Self::Disk(path) => f.debug_tuple("Disk").field(path).finish(),
+            Self::Ha {
+                object_store_dir,
+                state_dir,
+                ..
+            } => f
+                .debug_struct("Ha")
+                .field("postgres_dsn", &"[REDACTED]")
+                .field("object_store_dir", object_store_dir)
+                .field("state_dir", state_dir)
+                .finish(),
+            Self::Distributed {
+                nats_url,
+                object_store_dir,
+                state_dir,
+                ..
+            } => f
+                .debug_struct("Distributed")
+                .field("postgres_dsn", &"[REDACTED]")
+                .field("nats_url", nats_url)
+                .field("object_store_dir", object_store_dir)
+                .field("state_dir", state_dir)
+                .finish(),
+        }
+    }
 }
 
 impl ProfileAdapterSet {
@@ -129,7 +162,7 @@ pub fn validate_backend_endpoints(
             object_store_dir,
             state_dir,
         } => {
-            PostgresConfig::parse_dsn(postgres_dsn)?.validate()?;
+            PostgresConfig::parse_dsn(postgres_dsn)?.validate_for_server()?;
             validate_separated_dirs(object_store_dir, state_dir, "HA")
         }
         StorageBackend::Distributed {
@@ -138,8 +171,8 @@ pub fn validate_backend_endpoints(
             object_store_dir,
             state_dir,
         } => {
-            PostgresConfig::parse_dsn(postgres_dsn)?.validate()?;
-            NatsConfig::parse_url(nats_url)?.validate()?;
+            PostgresConfig::parse_dsn(postgres_dsn)?.validate_for_server()?;
+            NatsConfig::parse_url(nats_url)?.validate_for_server()?;
             validate_separated_dirs(object_store_dir, state_dir, "Distributed")
         }
     }
@@ -261,7 +294,7 @@ impl StorageBackend {
         profile: ProfileKind,
         memory: bool,
         data_dir: Option<PathBuf>,
-        postgres_dsn: Option<String>,
+        postgres_dsn: Option<Zeroizing<String>>,
         nats_url: Option<String>,
         object_store_dir: Option<PathBuf>,
     ) -> Result<Self, CodedError> {
@@ -325,7 +358,7 @@ impl StorageBackend {
                     CodedError::new(
                         CODE_STORE_PROFILE_MISMATCH,
                         "Distributed profile requires --nats-url (GRDR_NATS_URL).",
-                        "Pass --nats-url nats://... or use --profile ha.",
+                        "Pass --nats-url tls://... or use --profile ha.",
                     )
                 })?;
                 let (object_store_dir, state_dir) =

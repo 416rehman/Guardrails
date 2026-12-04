@@ -15,11 +15,7 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
-      GRDR_SERVER_PROFILE: embedded
-      GRDR_DATA_DIR: /var/lib/grdr
-      GRDR_SERVER_CONFIG: /var/lib/grdr/server.toml
-      GRDR_WEB_DIR: /usr/share/grdr/web
-      GRDR_OPERATOR_WEB_DIR: /usr/share/grdr/operator-web
+      GRDR_CONFIG: /var/lib/grdr/server.toml
     ports:
       - "${GRDR_HTTPS_PUBLISH_ADDRESS:-0.0.0.0}:${GRDR_HTTPS_PORT:-8443}:8443"
       - "127.0.0.1:44444:44444"
@@ -28,7 +24,7 @@ services:
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m
     healthcheck:
-      test: ["CMD", "/usr/local/bin/grdr", "server", "preflight", "--profile", "embedded", "--data-dir", "/var/lib/grdr"]
+      test: ["CMD", "/usr/local/bin/grdr", "server", "preflight"]
       interval: 30s
       timeout: 5s
       retries: 3

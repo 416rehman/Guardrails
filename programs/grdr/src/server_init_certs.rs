@@ -13,7 +13,6 @@ use grdr_peer_os::fs_open::{
     OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_dir, open_nofollow_file,
     verify_open_dir_trust, verify_open_file_trust,
 };
-use grdr_ports::server_boot::TlsFiles;
 use grdr_wire::x509_ca::{
     X509BasicRole, parse_x509_ca_constraints_der, parse_x509_der_meta, parse_x509_sig_parts,
     validate_x509_ca_der_at,
@@ -29,13 +28,19 @@ use zeroize::Zeroizing;
 
 const DER_BYTES_PER_PEM_LINE: usize = 48;
 
+pub(super) struct TlsCertFiles {
+    pub(super) cert_file: PathBuf,
+    pub(super) key_file: PathBuf,
+}
+
 pub(super) fn mounted_identity(
     cert: Option<&Path>,
     key: Option<&Path>,
     host: &Host,
+    forbidden_peer_host: Option<&Host>,
     roots: Option<&RootCertStore>,
     max_pem_bytes: u64,
-) -> Result<TlsFiles, String> {
+) -> Result<TlsCertFiles, String> {
     let cert_file =
         absolute(cert.ok_or("a mounted certificate file is required for each listener")?)?;
     let key_file =
@@ -59,16 +64,17 @@ pub(super) fn mounted_identity(
     certified
         .keys_match()
         .map_err(|_| cert_error("TLS certificate does not match private key"))?;
-    validate_mounted_chain(&certified.cert, host, roots)?;
-    Ok(TlsFiles {
-        cert_file: Some(cert_file),
-        key_file: Some(key_file),
+    validate_mounted_chain(&certified.cert, host, forbidden_peer_host, roots)?;
+    Ok(TlsCertFiles {
+        cert_file,
+        key_file,
     })
 }
 
 pub(super) fn validate_mounted_chain(
     chain: &[CertificateDer<'_>],
     host: &Host,
+    forbidden_peer_host: Option<&Host>,
     roots: Option<&RootCertStore>,
 ) -> Result<(), String> {
     let (leaf, intermediates) = chain
@@ -90,9 +96,22 @@ pub(super) fn validate_mounted_chain(
     }
 
     let name = server_name_for_host(host)?;
-    webpki::EndEntityCert::try_from(leaf)
-        .and_then(|cert| cert.verify_is_valid_for_subject_name(&name))
+    let parsed_leaf = webpki::EndEntityCert::try_from(leaf)
+        .map_err(|_| cert_error("certificate is not a valid end-entity leaf"))?;
+    parsed_leaf
+        .verify_is_valid_for_subject_name(&name)
         .map_err(|_| cert_error("certificate is not valid for configured hostname"))?;
+    if let Some(peer_host) = forbidden_peer_host {
+        let peer_name = server_name_for_host(peer_host)?;
+        if parsed_leaf
+            .verify_is_valid_for_subject_name(&peer_name)
+            .is_ok()
+        {
+            return Err(cert_error(
+                "certificate must not also validate for the peer plane hostname (D-70)",
+            ));
+        }
+    }
 
     let provider = rustls::crypto::aws_lc_rs::default_provider();
     let algs = provider.signature_verification_algorithms.all;

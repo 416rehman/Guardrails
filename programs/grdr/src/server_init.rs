@@ -9,10 +9,19 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use certs::{absolute, cert_error, mounted_identity, read_ca};
+use certs::{TlsCertFiles, absolute, cert_error, mounted_identity, read_ca};
 use clap::{Args, ValueEnum};
+use grdr_model::CodedError;
 use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file, sync_parent_dir};
-use grdr_ports::server_boot::{BootConfig, OperatorBoot, ServerBoot, TlsCaKeys, TlsFiles};
+use grdr_ports::server_boot::TlsCaKeys;
+use grdr_server_config::render::{
+    InstalledDefaults, RenderApiBoot, RenderBootConfig, RenderOperatorBoot, RenderServerBoot,
+    RenderTlsBoot, is_unconfigured_defaults, read_installed_defaults,
+};
+use grdr_server_config::{
+    BOOT_CONFIG_PATH_ENV, BootFileKind, BootSettings, CODE_BOOT_CONFIG_UNREADABLE,
+    check_distinct_tls_hosts, check_listeners_distinct,
+};
 use grdr_wire::enrolment_file::{ENROLMENT_FILE_VERSION, EnrolmentFile};
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DnType, ExtendedKeyUsagePurpose, IsCa,
@@ -37,9 +46,9 @@ enum TlsMode {
 pub struct InitArgs {
     /// Directory holding server data and generated credentials.
     #[arg(long, env = "GRDR_DATA_DIR")]
-    data_dir: PathBuf,
+    data_dir: Option<PathBuf>,
     /// Where to write server.toml. Defaults to server.toml in the data directory.
-    #[arg(long, env = "GRDR_SERVER_CONFIG")]
+    #[arg(long, env = BOOT_CONFIG_PATH_ENV)]
     config: Option<PathBuf>,
     /// HTTPS origin used by machines, including any published port.
     #[arg(long)]
@@ -94,17 +103,32 @@ pub fn run(args: &InitArgs) -> ExitCode {
 
 fn initialise(args: &InitArgs) -> Result<(PathBuf, PathBuf), String> {
     let origin = https_origin(&args.server_origin).map_err(|err| err.to_string())?;
+    let console_host = origin.host_str().ok_or("missing console host")?.to_owned();
     let operator_host = args.operator_host.to_string();
-    if origin.host_str().is_some_and(|host| {
-        host.trim_end_matches('.')
-            .eq_ignore_ascii_case(operator_host.trim_end_matches('.'))
-    }) {
-        return Err("the Console and Operator Plane require distinct hostnames".into());
-    }
-    if args.bind == args.operator_bind || args.bind.port() == 0 || args.operator_bind.port() == 0 {
+    check_distinct_tls_hosts(&console_host, &operator_host).map_err(|err| err.to_string())?;
+    if args.bind.port() == 0 || args.operator_bind.port() == 0 {
         return Err("configure two distinct, nonzero listener addresses".into());
     }
-    let data = absolute(&args.data_dir)?;
+    check_listeners_distinct(
+        &args.bind.to_string(),
+        &args.operator_bind.to_string(),
+        None,
+    )
+    .map_err(|err| err.to_string())?;
+    let mut default_candidates: Vec<&Path> = Vec::new();
+    if let Some(cfg) = args.config.as_deref() {
+        default_candidates.push(cfg);
+    }
+    default_candidates.push(Path::new("/etc/grdr/server.toml"));
+    default_candidates.push(Path::new("/etc/grdr-server/server.toml"));
+    let installed = read_installed_defaults(&default_candidates, &init_boot_file_trust)
+        .map_err(|err| err.to_string())?;
+    let raw_data_dir = args
+        .data_dir
+        .clone()
+        .or_else(|| installed.data_dir.clone())
+        .ok_or("configure --data-dir")?;
+    let data = absolute(&raw_data_dir)?;
     ensure_private_target_dir(&data).map_err(|err| err.to_string())?;
     let config = args
         .config
@@ -126,13 +150,22 @@ fn initialise(args: &InitArgs) -> Result<(PathBuf, PathBuf), String> {
         .map_err(|err| format!("cannot lock {}: {err}", config.display()))?;
     match fs::symlink_metadata(&config) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Ok(_) => return Err(format!("{} already exists", config.display())),
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() || has_bootstrap_dir(&data)? {
+                return Err(format!("{} already exists", config.display()));
+            }
+            if !is_unconfigured_defaults(&config, &init_boot_file_trust)
+                .map_err(|err| err.to_string())?
+            {
+                return Err(format!("{} already exists", config.display()));
+            }
+        }
         Err(err) => return Err(format!("cannot inspect {}: {err}", config.display())),
     }
 
     let material = data.join(format!("bootstrap-{}", uuid::Uuid::now_v7()));
     ensure_private_target_dir(&material).map_err(|err| err.to_string())?;
-    match write_installation(args, origin, &config, &data, &material) {
+    match write_installation(args, origin, &config, &data, &material, &installed) {
         Ok(enrolment) => {
             sync_parent_dir(config_dir).map_err(|err| err.to_string())?;
             Ok((config, enrolment))
@@ -146,12 +179,45 @@ fn initialise(args: &InitArgs) -> Result<(PathBuf, PathBuf), String> {
     }
 }
 
+fn has_bootstrap_dir(data: &Path) -> Result<bool, String> {
+    let entries =
+        fs::read_dir(data).map_err(|err| format!("cannot read {}: {err}", data.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| format!("cannot inspect {}: {err}", data.display()))?;
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("bootstrap-")
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn init_boot_file_trust(
+    file: &fs::File,
+    _path: &Path,
+    kind: BootFileKind,
+) -> Result<(), CodedError> {
+    grdr_peer_os::fs_open::verify_open_boot_file_trust(file, kind == BootFileKind::Secret).map_err(
+        |err| {
+            CodedError::new(
+                CODE_BOOT_CONFIG_UNREADABLE,
+                err.to_string(),
+                "Ensure boot files are owned by root or the service account without group/world write bits.",
+            )
+        },
+    )
+}
+
 fn write_installation(
     args: &InitArgs,
     origin: Url,
     config: &Path,
     data: &Path,
     material: &Path,
+    installed: &InstalledDefaults,
 ) -> Result<PathBuf, String> {
     let limits = crate::brand::cli_limits()?;
     let max_pem_bytes = limits.server_tls_max_pem_bytes;
@@ -186,6 +252,7 @@ fn write_installation(
                 args.cert_file.as_deref(),
                 args.key_file.as_deref(),
                 &host,
+                Some(&args.operator_host),
                 ca.as_ref().map(|(_, roots)| roots),
                 max_pem_bytes,
             )?;
@@ -193,6 +260,7 @@ fn write_installation(
                 args.operator_cert_file.as_deref(),
                 args.operator_key_file.as_deref(),
                 &args.operator_host,
+                Some(&host),
                 None,
                 max_pem_bytes,
             )?;
@@ -226,25 +294,45 @@ fn write_installation(
         return Err("enrolment file exceeds the size limit".into());
     }
     write(&enrol_path, enrol_bytes.as_bytes(), true)?;
-    let boot = BootConfig {
-        server: ServerBoot {
-            bind: Some(args.bind),
-            public_url: Some(public_url),
+    let ca_file = match args.tls {
+        TlsMode::PrivateCa => None,
+        TlsMode::Mounted => args.ca_file.as_deref().map(absolute).transpose()?,
+    };
+    let boot = RenderBootConfig {
+        server: RenderServerBoot {
             profile: Some("embedded".into()),
             data_dir: Some(data.to_owned()),
-            api_token_file: Some(api_token_file),
-            enrol_token_file: Some(enrol_token_file),
-            tls: console_tls,
+            public_url: Some(public_url),
+            enroll_token_file: Some(enrol_token_file),
+            api: RenderApiBoot {
+                listen: Some(args.bind.to_string()),
+                web_dir: installed.api_web_dir.clone(),
+                token_file: Some(api_token_file),
+            },
+            operator: RenderOperatorBoot {
+                host: Some(args.operator_host.to_string()),
+                listen: Some(args.operator_bind.to_string()),
+                web_dir: installed.operator_web_dir.clone(),
+                token_file: Some(operator_token_file),
+            },
         },
-        operator: OperatorBoot {
-            host: Some(args.operator_host.to_string()),
-            bind: Some(args.operator_bind),
-            token_file: Some(operator_token_file),
-            client_ca_file,
-            tls: operator_tls,
+        tls: RenderTlsBoot {
+            cert_file: Some(console_tls.cert_file),
+            key_file: Some(console_tls.key_file),
+            operator_cert_file: Some(operator_tls.cert_file),
+            operator_key_file: Some(operator_tls.key_file),
+            ca_file,
+            operator_client_ca_file: client_ca_file,
         },
     };
-    let text = toml::to_string(&boot).map_err(|_| "cannot encode server configuration")?;
+    let text = boot.to_toml().map_err(|err| err.to_string())?;
+    let validated = BootSettings::load_from_str(&text, config, &|_| None)
+        .and_then(BootSettings::resolve)
+        .map_err(|err| err.to_string())?;
+    validated
+        .validate_server_support()
+        .and_then(|()| validated.validate_storage(false))
+        .map_err(|err| err.to_string())?;
     sync_parent_dir(material).map_err(|err| err.to_string())?;
     sync_parent_dir(data).map_err(|err| err.to_string())?;
     write(config, text.as_bytes(), true)?;
@@ -257,7 +345,7 @@ fn private_ca(
     console_host: &Host,
     operator_host: &Host,
     leaf_days: u16,
-) -> Result<(TlsFiles, TlsFiles, String), String> {
+) -> Result<(TlsCertFiles, TlsCertFiles, String), String> {
     let now = OffsetDateTime::now_utc();
     let mut params = CertificateParams::default();
     params
@@ -286,7 +374,7 @@ fn issue_leaf(
     issuer: &CertifiedIssuer<'_, KeyPair>,
     now: OffsetDateTime,
     leaf_days: u16,
-) -> Result<TlsFiles, String> {
+) -> Result<TlsCertFiles, String> {
     let san = match host {
         Host::Domain(name) => name.clone(),
         Host::Ipv4(address) => address.to_string(),
@@ -310,9 +398,9 @@ fn issue_leaf(
     write(&cert_file, cert.pem().as_bytes(), false)?;
     let pem = Zeroizing::new(key.serialize_pem());
     write(&key_file, pem.as_bytes(), true)?;
-    Ok(TlsFiles {
-        cert_file: Some(cert_file),
-        key_file: Some(key_file),
+    Ok(TlsCertFiles {
+        cert_file,
+        key_file,
     })
 }
 
@@ -363,18 +451,31 @@ mod tests {
                 .expect("CA key must be private");
         }
         let text = fs::read_to_string(&config).expect("config");
-        let boot: BootConfig = toml::from_str(&text).expect("boot config");
+        let boot =
+            grdr_server_config::BootSettings::load(Some(&config), &|_| None, &init_boot_file_trust)
+                .expect("boot config loads")
+                .resolve()
+                .expect("boot config resolves");
+        boot.validate_server_support()
+            .expect("boot config passes server support checks");
         let file: EnrolmentFile =
             toml::from_str(&fs::read_to_string(enrollment).expect("enrolment file")).expect("TOML");
         let console_token =
-            fs::read_to_string(boot.server.api_token_file.expect("console token path"))
+            fs::read_to_string(boot.api.token_file.as_ref().expect("console token path"))
                 .expect("console token");
-        let operator_token =
-            fs::read_to_string(boot.operator.token_file.expect("operator token path"))
-                .expect("operator token");
-        let enrol_token =
-            fs::read_to_string(boot.server.enrol_token_file.expect("enrolment token path"))
-                .expect("enrolment token");
+        let operator_token = fs::read_to_string(
+            boot.operator
+                .token_file
+                .as_ref()
+                .expect("operator token path"),
+        )
+        .expect("operator token");
+        let enrol_token = fs::read_to_string(
+            boot.enroll_token_file
+                .as_ref()
+                .expect("enrolment token path"),
+        )
+        .expect("enrolment token");
         assert_eq!(file.token, enrol_token);
         assert_ne!(console_token, operator_token);
         assert_ne!(file.token, console_token);
@@ -382,23 +483,76 @@ mod tests {
         assert!(!text.contains(&file.token));
         assert_eq!(file.server_origin, "https://guardrails.example:8443");
         assert_eq!(
-            boot.server.public_url.as_deref(),
-            Some(file.server_origin.as_str())
+            boot.public_origin("0.0.0.0:8443".parse().expect("bind"))
+                .expect("public origin")
+                .as_str(),
+            file.server_origin.as_str()
         );
         assert!(
             file.server_tls_anchors
                 .as_ref()
                 .is_some_and(|pem| pem.contains("BEGIN CERTIFICATE"))
         );
-        let console = boot.server.tls.cert_file.expect("console cert");
-        let operator = boot.operator.tls.cert_file.expect("Operator cert");
+        let grdr_server_config::ServerTlsConfig::KeyPair {
+            cert_file: console, ..
+        } = boot.tls.server
+        else {
+            panic!("console TLS missing");
+        };
+        let grdr_server_config::ServerTlsConfig::KeyPair {
+            cert_file: operator,
+            ..
+        } = boot.tls.operator
+        else {
+            panic!("operator TLS missing");
+        };
         assert_ne!(
             fs::read(console).expect("Console certificate"),
             fs::read(operator).expect("Operator certificate")
         );
         assert!(initialise(&command.args).is_err());
-        assert_eq!(text, fs::read_to_string(config).expect("original config"));
+        assert_eq!(text, fs::read_to_string(&config).expect("original config"));
         fs::remove_dir_all(data_dir).expect("remove test data");
+    }
+
+    #[test]
+    fn setup_replaces_unconfigured_placeholder_once_and_refuses_overwrite() {
+        let root = crate::fs_safe::private_test_base_dir()
+            .join(format!("grdr-init-pkg-{}", uuid::Uuid::now_v7()));
+        let data_dir = root.join("data");
+        crate::fs_safe::ensure_safe_dir_all(&data_dir, false).expect("data dir");
+        let placeholder = root.join("server.toml");
+        write(
+            &placeholder,
+            b"[server]\ndata_dir = \"/var/lib/grdr-server\"\n[server.api]\nweb_dir = \"/usr/share/grdr/web\"\n",
+            true,
+        )
+        .expect("write placeholder");
+        let command = InitCommand::try_parse_from([
+            "init",
+            "--data-dir",
+            data_dir.to_str().expect("UTF-8 temp path"),
+            "--config",
+            placeholder.to_str().expect("UTF-8 placeholder path"),
+            "--server-origin",
+            "https://guardrails.example:8443",
+        ])
+        .expect("init args");
+        assert!(initialise(&command.args).is_ok());
+        let resolved = grdr_server_config::BootSettings::load(
+            Some(&placeholder),
+            &|_| None,
+            &init_boot_file_trust,
+        )
+        .expect("load updated placeholder")
+        .resolve()
+        .expect("resolve updated placeholder");
+        assert_eq!(
+            resolved.api.web_dir.as_deref(),
+            Some(Path::new("/usr/share/grdr/web"))
+        );
+        assert!(initialise(&command.args).is_err());
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -418,7 +572,51 @@ mod tests {
         assert!(
             initialise(&command.args)
                 .expect_err("shared hostname")
-                .contains("distinct hostnames")
+                .contains("distinct")
+        );
+        assert!(!data_dir.exists());
+
+        let loopback_cmd = InitCommand::try_parse_from([
+            "init",
+            "--data-dir",
+            data_dir.to_str().expect("UTF-8 temp path"),
+            "--server-origin",
+            "https://127.0.0.1:8443",
+            "--operator-host",
+            "localhost",
+        ])
+        .expect("loopback init args");
+        assert!(
+            initialise(&loopback_cmd.args)
+                .expect_err("loopback origin rejected")
+                .contains("loopback")
+        );
+        assert!(
+            check_distinct_tls_hosts("127.0.0.1", "localhost")
+                .expect_err("loopback alias")
+                .message
+                .contains("distinct")
+        );
+        assert!(!data_dir.exists());
+
+        let overlap_cmd = InitCommand::try_parse_from([
+            "init",
+            "--data-dir",
+            data_dir.to_str().expect("UTF-8 temp path"),
+            "--server-origin",
+            "https://guardrails.example:8443",
+            "--operator-host",
+            "ops.guardrails.example",
+            "--bind",
+            "0.0.0.0:8443",
+            "--operator-bind",
+            "127.0.0.1:8443",
+        ])
+        .expect("overlap init args");
+        assert!(
+            initialise(&overlap_cmd.args)
+                .expect_err("overlapping listeners")
+                .contains("overlap")
         );
         assert!(!data_dir.exists());
     }
@@ -478,18 +676,25 @@ mod tests {
             certs::validate_mounted_chain(
                 &chain,
                 &Host::Domain("console.example".into()),
+                Some(&Host::Domain("operator.example".into())),
                 Some(&issuer_roots)
             )
             .is_ok()
         );
         assert!(
-            certs::validate_mounted_chain(&chain, &Host::Domain("console.example".into()), None)
-                .is_ok()
+            certs::validate_mounted_chain(
+                &chain,
+                &Host::Domain("console.example".into()),
+                Some(&Host::Domain("operator.example".into())),
+                None
+            )
+            .is_ok()
         );
         assert!(
             certs::validate_mounted_chain(
                 &chain,
                 &Host::Domain("operator.example".into()),
+                None,
                 Some(&issuer_roots)
             )
             .is_err()
@@ -498,7 +703,22 @@ mod tests {
             certs::validate_mounted_chain(
                 &chain,
                 &Host::Domain("console.example".into()),
+                None,
                 Some(&other_roots)
+            )
+            .is_err()
+        );
+
+        let mut wildcard = CertificateParams::new(vec!["*.example".into()]).expect("SAN");
+        wildcard.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        wildcard.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        let wildcard_leaf = wildcard.signed_by(&key, &issuer).expect("wildcard");
+        assert!(
+            certs::validate_mounted_chain(
+                &[wildcard_leaf.der().clone()],
+                &Host::Domain("console.example".into()),
+                Some(&Host::Domain("operator.example".into())),
+                Some(&issuer_roots),
             )
             .is_err()
         );
@@ -512,6 +732,7 @@ mod tests {
             certs::validate_mounted_chain(
                 &[bad_leaf.der().clone()],
                 &Host::Domain("console.example".into()),
+                None,
                 None
             )
             .is_err()

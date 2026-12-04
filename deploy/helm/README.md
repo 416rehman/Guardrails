@@ -14,8 +14,14 @@ Platform teams who run the server or the Linux node sensor in a cluster.
   - `secrets.bootstrapExistingSecret` is not set for the Console listener,
   - `storage.database.existingSecret` is not set for the `ha` and `distributed` profiles,
   - an enabled plane has no TLS Secret containing `tls.crt` and `tls.key`,
-  - an Ingress is missing its hostname, public TLS Secret or upstream TLS Secret,
+  - an Ingress is missing its hostname, public TLS Secret or upstream TLS Secret (`proxyTlsExistingSecret`),
+  - `storage.nats.url` is missing or is not a `tls://host:port` address for `distributed`,
+  - the Console public URL and Operator ingress use the same hostname,
+  - the API, Operator or management listeners use the same pod port,
+  - `pkcs11Sidecar.enabled` is set for this build, which uses the local Keys backend,
   - both the Console ingress and `publicUrl` are unset. With a Console ingress, the chart uses its HTTPS origin.
+
+  For an authenticated NATS cluster, set `storage.nats.existingSecret` to a Secret with a `nats.creds` key. The server and preflight read this file and use the same TLS settings.
 - [`grdr-node-sensor`](grdr-node-sensor/): the Linux node sensor, as a DaemonSet, as a sidecar for agent pods, or both (`mode`: `daemonset`, `sidecar` or `hybrid`). It includes admission policy templates and network policies.
 
 ## Use it

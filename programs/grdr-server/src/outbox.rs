@@ -157,7 +157,10 @@ impl OutboxWorker {
             let journal: Arc<dyn JobPort + Send + Sync> = pg.clone();
             (
                 journal,
-                OutboxStore::shared(pg.clone(), bootstrap::read_shared_key()?)?,
+                OutboxStore::shared(
+                    pg.clone(),
+                    bootstrap::read_shared_key(state.outbox_key_file.as_deref())?,
+                )?,
             )
         } else {
             open_journal_and_store(&state.backend)?

@@ -93,9 +93,9 @@ impl PostgresSslMode {
             "require" => Ok(Self::Require),
             "verify-ca" => Ok(Self::VerifyCa),
             "verify-full" => Ok(Self::VerifyFull),
-            other => Err(CodedError::new(
+            _ => Err(CodedError::new(
                 CODE_PG_CONFIG,
-                format!("Unsupported PostgreSQL sslmode `{other}`."),
+                "Unsupported PostgreSQL sslmode.",
                 "Set sslmode to disable, prefer, require, verify-ca, or verify-full.",
             )),
         }
@@ -117,6 +117,14 @@ impl PostgresConfig {
 
     pub fn with_ca_cert_pem(mut self, pem: impl Into<String>) -> Self {
         self.ca_cert_pem = Some(pem.into());
+        self
+    }
+
+    /// Applies deployment trust when the DSN does not specify its own roots.
+    pub fn with_default_ca_cert_pem(mut self, pem: Option<&str>) -> Self {
+        if self.ca_cert_pem.is_none() {
+            self.ca_cert_pem = pem.map(str::to_owned);
+        }
         self
     }
 
@@ -197,7 +205,7 @@ impl PostgresConfig {
                         let parsed = v.trim().parse::<u16>().map_err(|_| {
                             CodedError::new(
                                 CODE_PG_CONFIG,
-                                format!("Invalid PostgreSQL pool_size `{v}`."),
+                                "Invalid PostgreSQL pool_size.",
                                 "Specify a numeric pool_size between 1 and 64.",
                             )
                         })?;
@@ -267,6 +275,18 @@ impl PostgresConfig {
             }
         }
         Ok(())
+    }
+
+    /// Requires certificate and hostname verification for server storage.
+    pub fn validate_for_server(&self) -> Result<(), CodedError> {
+        if self.ssl_mode != PostgresSslMode::VerifyFull {
+            return Err(CodedError::new(
+                CODE_PG_CONFIG,
+                "PostgreSQL server storage requires sslmode=verify-full.",
+                "Set sslmode=verify-full in the PostgreSQL DSN and configure trusted roots.",
+            ));
+        }
+        self.validate()
     }
 }
 

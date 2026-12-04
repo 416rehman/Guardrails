@@ -349,3 +349,128 @@ async fn splunk_indexer_ack_is_persisted_polled_and_retried_on_expiry() {
     assert_eq!(summary.retried, 1);
     listener_task.abort();
 }
+
+#[test]
+fn migrate_postgres_parses_without_bind_or_dsn_flags_and_reads_boot_file() {
+    use clap::Parser as _;
+    use grdr_rel_postgres::{CODE_PG_CONFIG, PostgresSslMode};
+
+    let dir = std::env::temp_dir().join(format!("grdr-migrate-boot-test-{}", std::process::id()));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let dsn_file = dir.join("postgres.dsn");
+    let ca_file = dir.join("ca.pem");
+    let cfg_file = dir.join("server.toml");
+    std::fs::write(
+        &dsn_file,
+        "postgres://migrator:secret@db.example.invalid:5432/grdr?sslmode=verify-full\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &ca_file,
+        "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&dsn_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(&ca_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    std::fs::write(
+        &cfg_file,
+        format!(
+            "[server]\nprofile = \"ha\"\npublic_url = \"https://grdr.example.invalid\"\n\n[storage.database]\ndsn_file = {:?}\n\n[tls]\nca_file = {:?}\n",
+            dsn_file.to_str().unwrap(),
+            ca_file.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&cfg_file, std::fs::Permissions::from_mode(0o640)).unwrap();
+    }
+
+    let args = crate::Args::try_parse_from([
+        "grdr-server",
+        "--config",
+        cfg_file.to_str().unwrap(),
+        "--migrate-postgres",
+    ])
+    .unwrap();
+    assert!(args.migrate_postgres);
+    let boot = args.boot.resolve(&|_| None).unwrap();
+    let config = crate::startup::prepare_postgres_migration_config(
+        &boot,
+        args.postgres_dsn
+            .map(crate::auth::SecretToken::expose_for_boot),
+    )
+    .unwrap();
+    assert_eq!(config.ssl_mode, PostgresSslMode::VerifyFull);
+
+    let err = crate::startup::prepare_postgres_migration_config(
+        &boot,
+        Some(
+            "postgres://migrator:secret@db.example.invalid:5432/grdr?sslmode=require"
+                .to_owned()
+                .into(),
+        ),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, CODE_PG_CONFIG);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn outbox_shared_key_reads_configured_boot_path() {
+    use std::io::Write as _;
+
+    let dir =
+        std::env::temp_dir().join(format!("grdr-outbox-key-boot-test-{}", std::process::id()));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let key_file = dir.join("outbox.key");
+    {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .read(true)
+            .open(&key_file)
+            .unwrap();
+        file.write_all(&[9_u8; 32]).unwrap();
+        file.flush().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            file.set_permissions(std::fs::Permissions::from_mode(0o400))
+                .unwrap();
+        }
+    }
+    super::bootstrap::read_shared_key(Some(&key_file)).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn public_url_https_supplies_feed_console_base_url() {
+    let mut settings = grdr_server_config::BootSettings::load(
+        None,
+        &|_| None,
+        &crate::boot_config::verify_boot_file_trust,
+    )
+    .unwrap();
+    settings.set("server.profile", "ha").unwrap();
+    settings
+        .set("server.public_url", "https://console.example.test")
+        .unwrap();
+    let boot = settings.resolve().unwrap();
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    state
+        .feed
+        .set_console_base_url(boot.public_url_https().unwrap())
+        .unwrap();
+    let err = state
+        .feed
+        .set_console_base_url(boot.public_url_https().unwrap())
+        .unwrap_err();
+    assert_eq!(err.code, grdr_model::error::CODE_INVALID_INPUT);
+}

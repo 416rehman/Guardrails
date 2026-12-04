@@ -241,24 +241,6 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             300_000,
         ),
         (
-            "server.preflight.tls_connect_timeout_ms",
-            s.preflight.tls_connect_timeout_ms,
-            1,
-            300_000,
-        ),
-        (
-            "server.preflight.tls_read_timeout_ms",
-            s.preflight.tls_read_timeout_ms,
-            1,
-            300_000,
-        ),
-        (
-            "server.preflight.nats_banner_read_timeout_ms",
-            s.preflight.nats_banner_read_timeout_ms,
-            1,
-            300_000,
-        ),
-        (
             "server.preflight.pg_wire_timeout_ms",
             s.preflight.pg_wire_timeout_ms,
             1,
@@ -325,6 +307,12 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
         "server.operator.rollback_circuit_breaker_pct",
         u64::from(s.operator.rollback_circuit_breaker_pct),
         100,
+    )?;
+    ensure_range(
+        "server.operator.boot_file_max_bytes",
+        s.operator.boot_file_max_bytes,
+        1,
+        4_194_304,
     )?;
     Ok(())
 }

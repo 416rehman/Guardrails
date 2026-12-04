@@ -6,11 +6,11 @@
 //! Ed25519 public key; the GitOps lock proves each approval with it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
 use grdr_crypto::validate_public_key_b64;
 use grdr_model::CodedError;
 use grdr_model::error::CODE_INVALID_INPUT;
+use grdr_server_config::BootConfig;
 use serde::Deserialize;
 
 use crate::auth::{
@@ -64,14 +64,11 @@ pub struct LoadedPrincipals {
     pub step_up_public_keys: BTreeMap<String, String>,
 }
 
-pub fn load_principals(path: &Path) -> Result<LoadedPrincipals, CodedError> {
-    let raw = std::fs::read_to_string(path).map_err(|e| {
-        invalid(format!(
-            "cannot read principals file {}: {e}",
-            path.display()
-        ))
-    })?;
-    parse_principals(&raw)
+pub fn load_principals(boot: &BootConfig) -> Result<LoadedPrincipals, CodedError> {
+    match boot.read_principals_file(&crate::boot_config::verify_boot_file_trust)? {
+        Some(raw) => parse_principals(&raw),
+        None => Ok(LoadedPrincipals::default()),
+    }
 }
 
 pub fn parse_principals(raw: &str) -> Result<LoadedPrincipals, CodedError> {
@@ -212,5 +209,41 @@ mod tests {
         let doubled = format!(r#"{{"schema":"{SCHEMA}","principals":[{entry},{entry}]}}"#);
         assert!(parse_principals(&doubled).is_err());
         assert!(parse_principals(&file("").replace(SCHEMA, "other")).is_err());
+    }
+
+    #[test]
+    fn load_principals_enforces_boot_file_limits_and_trust() {
+        let dir = std::env::temp_dir().join(format!("grdr-principals-test-{}", std::process::id()));
+        crate::boot_config::create_private_scratch_dir(&dir);
+        let path = dir.join("principals.json");
+        std::fs::write(&path, file("")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let mut settings = grdr_server_config::BootSettings::load(
+            None,
+            &|_| None,
+            &crate::boot_config::verify_boot_file_trust,
+        )
+        .unwrap();
+        settings
+            .set("server.principals_file", path.to_str().unwrap())
+            .unwrap();
+        let boot = settings.resolve().unwrap();
+        assert!(
+            load_principals(&boot)
+                .unwrap()
+                .by_token_sha256
+                .contains_key(DIGEST)
+        );
+
+        std::fs::write(&path, " ".repeat(2 * 1024 * 1024)).unwrap();
+        assert_eq!(
+            load_principals(&boot).unwrap_err().code,
+            grdr_server_config::CODE_BOOT_CONFIG_UNREADABLE
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

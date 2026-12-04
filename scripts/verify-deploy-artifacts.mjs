@@ -382,13 +382,18 @@ function checkHelmCharts(errors) {
   if (!embeddedOut.includes("mirror.example.invalid/grdr/grdr-server@sha256:")) {
     errors.push("grdr-server global.imageRegistry override did not apply to digest-pinned image");
   }
-  if (!embeddedOut.includes("name: test-grdr-server-operator") || !embeddedOut.includes("OverviewService/GetHealth")) {
-    errors.push("grdr-server rendered output missing D-70 operator Service or GetHealth probe");
+  if (!embeddedOut.includes("name: test-grdr-server-operator")) {
+    errors.push("grdr-server rendered output missing D-70 operator Service");
   }
-  if (!embeddedOut.includes("scheme: HTTPS") || !embeddedOut.includes("nginx.ingress.kubernetes.io/backend-protocol: HTTPS") ||
+  for (const path of ["/livez", "/readyz"]) {
+    if (!new RegExp(`path: ${path}\\s+port: management`).test(embeddedOut)) {
+      errors.push(`grdr-server rendered output must probe ${path} on the management port`);
+    }
+  }
+  if (!embeddedOut.includes("appProtocol: https") || !embeddedOut.includes("nginx.ingress.kubernetes.io/backend-protocol: HTTPS") ||
       !embeddedOut.includes('nginx.ingress.kubernetes.io/proxy-ssl-verify: "on"') ||
       !embeddedOut.includes("nginx.ingress.kubernetes.io/proxy-ssl-protocols: TLSv1.3")) {
-    errors.push("grdr-server must render HTTPS probes and verified TLS 1.3 Ingress backends");
+    errors.push("grdr-server must render HTTPS Services and verified TLS 1.3 Ingress backends");
   }
   if (!embeddedOut.includes("runAsNonRoot: true") || !embeddedOut.includes("readOnlyRootFilesystem: true")) {
     errors.push("grdr-server rendered output must enforce Pod Security restricted fields");
@@ -406,8 +411,6 @@ function checkHelmCharts(errors) {
     ...consoleCredentials,
     ...serverTlsArgs,
     ...publicUrlArgs,
-    "--set", "pkcs11Sidecar.enabled=true",
-    "--set", `pkcs11Sidecar.image.digest=${TEST_DIGEST}`,
     "--set", "autoscaling.enabled=true",
   ]);
   if (!haOut.includes("kind: Deployment") || !haOut.includes("kind: PodDisruptionBudget")) {
@@ -439,7 +442,7 @@ function checkHelmCharts(errors) {
     "--set", "operator.ingress.proxyTlsExistingSecret=ops-proxy-client",
     "--set-string", "operator.ingress.annotations.nginx\\.ingress\\.kubernetes\\.io/ssl-passthrough=true",
   ]);
-  if (!operatorMtlsOut.includes("GRDR_OPERATOR_CLIENT_CA_FILE") ||
+  if (!operatorMtlsOut.includes('operator_client_ca_file = "/etc/grdr/tls/operator-client-ca/ca.crt"') ||
       !operatorMtlsOut.includes('secretName: "ops-client-ca"') ||
       !operatorMtlsOut.includes('nginx.ingress.kubernetes.io/auth-tls-verify-client: "on"') ||
       !operatorMtlsOut.includes("nginx.ingress.kubernetes.io/auth-tls-secret: default/ops-client-ca") ||
@@ -450,7 +453,7 @@ function checkHelmCharts(errors) {
   }
   assertCommandFails("helm", [...operatorMtlsArgs, "--set", "publicUrl=https://OPS.example.invalid.:8443"],
     "Operator hostname matches explicit Console origin", errors,
-    "operator.ingress.host must be distinct from publicUrl hostname");
+    "publicUrl must use a hostname distinct from operator.ingress.host");
   const embeddedTlsTemplate = [
     "template", "tls", "deploy/helm/grdr-server",
     "--set", `image.digest=${TEST_DIGEST}`,

@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! Settings the server needs before its relational store is reachable.
+
+#![deny(clippy::arithmetic_side_effects)]
+
+mod io;
+mod public_url;
+pub mod render;
+mod schema;
+mod validate;
+mod validate_fields;
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use grdr_model::CodedError;
+use io::{max_bytes_for_kind, merge_tables, parse_table, read_bounded_into};
+
+pub use io::{BootFileKind, BootFileTrust, BootReferences, BootTokens, valid_bearer_token};
+pub use schema::{
+    BootConfig, KeysConfig, ListenerConfig, ObjectStoreConfig, OperatorConfig, ServerTlsConfig,
+    TlsConfig,
+};
+pub use validate::{check_distinct_tls_hosts, tls_server_name};
+pub use validate_fields::check_listeners_distinct;
+
+use schema::{BOOT_KEYS, BootFile};
+
+pub const CODE_BOOT_CONFIG_UNREADABLE: &str = "GRDR-CFG-0030";
+pub const CODE_BOOT_CONFIG_INVALID: &str = "GRDR-CFG-0031";
+/// Environment variable naming the install file when `--config` is not passed.
+pub const BOOT_CONFIG_PATH_ENV: &str = "GRDR_CONFIG";
+const BOOT_DEFAULTS_TOML: &str = include_str!("../../../contracts/server-boot.toml");
+const BOOT_DEFAULTS_NAME: &str = "contracts/server-boot.toml";
+#[cfg(target_os = "linux")]
+const PACKAGE_BOOT_PATH: &str = "/etc/grdr-server/server.toml";
+
+/// Boot settings with defaults, file values and environment overrides applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BootSettings {
+    file: BootFile,
+    config_dir: Option<PathBuf>,
+    file_paths: BTreeSet<String>,
+}
+
+impl BootSettings {
+    /// Reads the requested file or the installed Linux package file if present.
+    pub fn load_installed(
+        path: Option<&Path>,
+        env: &dyn Fn(&str) -> Option<String>,
+        trust: BootFileTrust<'_>,
+    ) -> Result<Self, CodedError> {
+        #[cfg(target_os = "linux")]
+        let path = path.or_else(|| {
+            let installed = Path::new(PACKAGE_BOOT_PATH);
+            match installed.symlink_metadata() {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                _ => Some(installed),
+            }
+        });
+        Self::load(path, env, trust)
+    }
+
+    /// Applies the file and environment overrides to the schema defaults.
+    pub fn load(
+        path: Option<&Path>,
+        env: &dyn Fn(&str) -> Option<String>,
+        trust: BootFileTrust<'_>,
+    ) -> Result<Self, CodedError> {
+        let Some(path) = path else {
+            return Self::from_overlay(None, env);
+        };
+        let abs = std::path::absolute(path).map_err(|err| {
+            invalid(format!(
+                "cannot resolve boot file {}: {err}",
+                path.display()
+            ))
+        })?;
+        let mut text = String::new();
+        read_bounded_into(path, BootFileKind::BootConfig, &mut text, trust)?;
+        let shown = path.display().to_string();
+        let config_dir = abs.parent().map(Path::to_path_buf);
+        Self::from_overlay(Some((&text, &shown, config_dir)), env)
+    }
+
+    /// Parses and validates in-memory boot TOML anchored at `target_config_path` before writing it.
+    pub fn load_from_str(
+        text: &str,
+        target_config_path: &Path,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Self, CodedError> {
+        let max_bytes = max_bytes_for_kind(BootFileKind::BootConfig)?;
+        if !u64::try_from(text.len()).is_ok_and(|len| len <= max_bytes) {
+            return Err(invalid(format!(
+                "boot configuration {} exceeds {max_bytes} bytes",
+                target_config_path.display()
+            )));
+        }
+        let abs = std::path::absolute(target_config_path).map_err(|err| {
+            invalid(format!(
+                "cannot resolve boot file {}: {err}",
+                target_config_path.display()
+            ))
+        })?;
+        let shown = target_config_path.display().to_string();
+        let config_dir = abs.parent().map(Path::to_path_buf);
+        Self::from_overlay(Some((text, &shown, config_dir)), env)
+    }
+
+    fn from_overlay(
+        overlay: Option<(&str, &str, Option<PathBuf>)>,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Self, CodedError> {
+        let mut merged = parse_table(BOOT_DEFAULTS_TOML, BOOT_DEFAULTS_NAME)?;
+        let mut config_dir = None;
+        let mut file_paths = BTreeSet::new();
+        if let Some((text, shown, dir)) = overlay {
+            config_dir = dir;
+            let table = parse_table(text, shown)?;
+            collect_leaf_keys(&table, "", &mut file_paths);
+            merge_tables(&mut merged, table);
+        }
+        let file = toml::Value::Table(merged)
+            .try_into()
+            .map_err(io::schema_error)?;
+        let mut settings = Self {
+            file,
+            config_dir,
+            file_paths,
+        };
+        settings.apply_env(env)?;
+        Ok(settings)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn load_unchecked(
+        path: Option<&Path>,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Self, CodedError> {
+        Self::load(path, env, &|_, _, _| Ok(()))
+    }
+
+    /// Applies a command-line override by dotted key.
+    pub fn set(&mut self, key: &str, value: &str) -> Result<(), CodedError> {
+        let entry = BOOT_KEYS
+            .iter()
+            .find(|k| k.key == key)
+            .ok_or_else(|| invalid(format!("unknown boot configuration key `{key}`")))?;
+        (entry.apply)(&mut self.file, value.trim())
+            .map_err(|e| invalid(format!("boot configuration key `{key}`: {e}")))?;
+        self.file_paths.remove(key);
+        Ok(())
+    }
+
+    pub fn resolve(self) -> Result<BootConfig, CodedError> {
+        validate::resolve_file(self.file, self.config_dir.as_deref(), &self.file_paths)
+    }
+
+    fn apply_env(&mut self, env: &dyn Fn(&str) -> Option<String>) -> Result<(), CodedError> {
+        for entry in BOOT_KEYS {
+            let Some(value) = env(entry.env).filter(|v| !v.trim().is_empty()) else {
+                continue;
+            };
+            (entry.apply)(&mut self.file, value.trim()).map_err(|e| {
+                invalid(format!(
+                    "{} (boot configuration key `{}`): {e}",
+                    entry.env, entry.key
+                ))
+            })?;
+            self.file_paths.remove(entry.key);
+        }
+        Ok(())
+    }
+}
+
+fn collect_leaf_keys(table: &toml::Table, prefix: &str, out: &mut BTreeSet<String>) {
+    for (key, value) in table {
+        let dotted = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        match value {
+            toml::Value::Table(inner) => collect_leaf_keys(inner, &dotted, out),
+            _ => {
+                out.insert(dotted);
+            }
+        }
+    }
+}
+
+pub(crate) fn invalid(message: String) -> CodedError {
+    CodedError::new(
+        CODE_BOOT_CONFIG_INVALID,
+        message,
+        "Fix the named key in the boot configuration file or its environment override; boot keys are listed in contracts/server-boot.toml.",
+    )
+}
+
+#[cfg(test)]
+mod tests;

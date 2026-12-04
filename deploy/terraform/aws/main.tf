@@ -345,10 +345,8 @@ resource "helm_release" "grdr_server" {
       storage = {
         database = {
           existingSecret = var.database_existing_secret
-          sslMode        = "verify-full"
         }
         objectStore = {
-          provider       = "s3"
           dir            = "/var/lib/grdr-objects"
           endpoint       = "https://s3.${var.region}.amazonaws.com"
           bucket         = aws_s3_bucket.data.id

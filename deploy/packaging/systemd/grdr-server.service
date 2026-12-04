@@ -8,9 +8,9 @@ ConditionPathExists=/etc/grdr-server/server.toml
 Type=simple
 User=grdr-server
 Group=grdr-server
-EnvironmentFile=-/etc/grdr-server/server.env
 # Absolute binary invoked via /usr/bin/env (no PATH search) so offline systemd-analyze verify passes.
-ExecStart=/usr/bin/env /usr/bin/grdr-server --config /etc/grdr-server/server.toml --web-dir /usr/share/grdr/web --operator-web-dir /usr/share/grdr/operator-web
+ExecStart=/usr/bin/env /usr/bin/grdr-server
+Environment=GRDR_CONFIG=/etc/grdr-server/server.toml
 Restart=on-failure
 RestartSec=5s
 StateDirectory=grdr-server

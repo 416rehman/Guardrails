@@ -69,7 +69,7 @@ service:
   annotations: {}
 
 probes:
-  path: "/grdr.api.overview.v1alpha1.OverviewService/GetHealth?encoding=json"
+  port: 9091
   initialDelaySeconds: 10
   periodSeconds: 15
   timeoutSeconds: 3
@@ -132,9 +132,7 @@ storage:
   database:
     existingSecret: ""
     urlKey: "database-url"
-    sslMode: "verify-full"
   objectStore:
-    provider: "s3"
     dir: "/var/lib/grdr-objects"
     endpoint: ""
     bucket: ""

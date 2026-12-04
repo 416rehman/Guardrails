@@ -47,6 +47,7 @@ pub struct TlsIdentity {
     key_path: PathBuf,
     client_ca_path: Option<PathBuf>,
     name: Option<ServerName<'static>>,
+    peer_name: Option<ServerName<'static>>,
     startup_mode: FipsStartupMode,
     digest: IdentityDigest,
 }
@@ -115,12 +116,13 @@ impl Transport {
         key: Option<PathBuf>,
         client_ca: Option<&Path>,
         name: Option<ServerName<'static>>,
+        peer_name: Option<ServerName<'static>>,
         startup_mode: FipsStartupMode,
     ) -> io::Result<Self> {
         match (cert, key) {
             (Some(cert), Some(key)) => {
                 let (identity, initial) =
-                    TlsIdentity::load(cert, key, client_ca, name, startup_mode)?;
+                    TlsIdentity::load(cert, key, client_ca, name, peer_name, startup_mode)?;
                 Ok(Self::Https {
                     identity: Box::new(identity),
                     initial,
@@ -182,16 +184,18 @@ impl TlsIdentity {
         key_path: PathBuf,
         client_ca: Option<&Path>,
         name: Option<ServerName<'static>>,
+        peer_name: Option<ServerName<'static>>,
         startup_mode: FipsStartupMode,
     ) -> io::Result<(Self, Arc<ServerConfig>)> {
         let client_ca_path = client_ca.map(Path::to_path_buf);
         let pem = IdentityPem::read(&cert_path, &key_path, client_ca_path.as_deref())?;
-        let current = pem.config(name.as_ref(), startup_mode)?;
+        let current = pem.config(name.as_ref(), peer_name.as_ref(), startup_mode)?;
         let identity = Self {
             cert_path,
             key_path,
             client_ca_path,
             name,
+            peer_name,
             startup_mode,
             digest: pem.digest(),
         };
@@ -236,6 +240,7 @@ impl TlsIdentity {
         );
         let previous = self.digest;
         let name = self.name.clone();
+        let peer_name = self.peer_name.clone();
         let startup_mode = self.startup_mode;
         tokio::task::spawn_blocking(move || {
             let pem = IdentityPem::read(&cert, &key, client_ca.as_deref())?;
@@ -244,7 +249,7 @@ impl TlsIdentity {
                 return Ok(None);
             }
             Ok(Some(TlsSnapshot {
-                config: pem.config(name.as_ref(), startup_mode)?,
+                config: pem.config(name.as_ref(), peer_name.as_ref(), startup_mode)?,
                 digest,
             }))
         })
@@ -278,6 +283,7 @@ impl IdentityPem {
     fn config(
         &self,
         name: Option<&ServerName<'_>>,
+        peer_name: Option<&ServerName<'_>>,
         startup_mode: FipsStartupMode,
     ) -> io::Result<Arc<ServerConfig>> {
         let provider = server_crypto_provider(startup_mode)?;
@@ -286,7 +292,7 @@ impl IdentityPem {
             None => WebPkiClientVerifier::no_client_auth(),
         };
         let certs = certificates(&self.cert)?;
-        validate_server_chain(&certs, name, &provider)?;
+        validate_server_chain(&certs, name, peer_name, &provider)?;
         let mut keys = PrivateKeyDer::pem_slice_iter(&self.key);
         let key = keys
             .next()

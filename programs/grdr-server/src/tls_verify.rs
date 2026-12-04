@@ -149,6 +149,7 @@ pub(crate) fn parse_certificate<'a>(
 pub(crate) fn validate_server_chain(
     certs: &[CertificateDer<'static>],
     name: Option<&ServerName<'_>>,
+    forbidden_peer_name: Option<&ServerName<'_>>,
     provider: &CryptoProvider,
 ) -> io::Result<()> {
     let (leaf_der, intermediates) = certs
@@ -166,9 +167,18 @@ pub(crate) fn validate_server_chain(
             "TLS leaf certificate must permit server authentication",
         ));
     }
-    if let Some(name) = name {
+    if name.is_some() || forbidden_peer_name.is_some() {
         let parsed = ParsedCertificate::try_from(leaf_der).map_err(invalid)?;
-        verify_server_name(&parsed, name).map_err(invalid)?;
+        if let Some(name) = name {
+            verify_server_name(&parsed, name).map_err(invalid)?;
+        }
+        if let Some(peer_name) = forbidden_peer_name
+            && verify_server_name(&parsed, peer_name).is_ok()
+        {
+            return Err(invalid(
+                "TLS leaf certificate must not also validate for the peer plane hostname (D-70)",
+            ));
+        }
     }
 
     for (idx, intermediate) in intermediates.iter().enumerate() {

@@ -1106,7 +1106,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             ProfileKind::Embedded,
             false,
             None,
-            Some("postgres://grdr@localhost:5432/grdr".into()),
+            Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
             None,
             None,
         )
@@ -1119,7 +1119,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             ProfileKind::Ha,
             true,
             None,
-            Some("postgres://grdr@localhost:5432/grdr".into()),
+            Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
             None,
             Some(dir.join("bucket")),
         )
@@ -1132,7 +1132,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             ProfileKind::Ha,
             false,
             Some(dir.join("bucket")),
-            Some("postgres://grdr@localhost:5432/grdr".into()),
+            Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
             None,
             Some(dir.join("bucket")),
         )
@@ -1145,7 +1145,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             ProfileKind::Ha,
             false,
             Some(dir.join("other").join("..").join("bucket")),
-            Some("postgres://grdr@localhost:5432/grdr".into()),
+            Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
             None,
             Some(dir.join("bucket")),
         )
@@ -1160,7 +1160,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             ProfileKind::Ha,
             false,
             Some(existing_bucket.join("nested-nonexistent-state")),
-            Some("postgres://grdr@localhost:5432/grdr".into()),
+            Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
             None,
             Some(existing_bucket),
         )
@@ -1172,7 +1172,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
         ProfileKind::Ha,
         false,
         None,
-        Some("postgres://grdr@localhost:5432/grdr".into()),
+        Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
         None,
         Some(dir.join("ha-bucket")),
     )
