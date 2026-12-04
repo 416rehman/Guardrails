@@ -16,7 +16,8 @@ struct ServerCli {
 }
 
 fn temp_dir(label: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("grdr-cli-schema-{label}-{}", std::process::id()));
+    let dir = crate::fs_safe::private_test_base_dir()
+        .join(format!("grdr-cli-schema-{label}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     dir
 }
@@ -33,12 +34,7 @@ fn create_private_dir(dir: &Path) {
 }
 
 fn write_private_file(path: &Path, body: &str) {
-    std::fs::write(path, body).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(path, body.as_bytes()).unwrap();
 }
 
 #[test]

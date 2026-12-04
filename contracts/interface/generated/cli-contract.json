@@ -373,9 +373,11 @@
       "name": "server",
       "kind": "noun",
       "verbs": [
+        "init",
         "preflight",
         "migrate",
-        "airgap-import"
+        "airgap-import",
+        "egress"
       ],
       "desc": "Administer self-hosted Guardrails server lifecycle",
       "flags": [

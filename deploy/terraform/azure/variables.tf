@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 variable "name_prefix" {
   type        = string
   description = "Prefix applied to Azure resources for this Guardrails ADR deployment."
@@ -88,6 +91,18 @@ variable "ingress_tls_secret_name" {
   }
 }
 
+variable "ingress_proxy_tls_secret_name" {
+  type        = string
+  description = "Secret containing the CA for the Console HTTPS backend."
+  default     = "grdr-api-proxy-tls"
+}
+
+variable "operator_proxy_tls_secret_name" {
+  type        = string
+  description = "Secret containing the CA for the Operator HTTPS backend and a client identity if Operator mTLS is enabled."
+  default     = "grdr-operator-proxy-tls"
+}
+
 variable "operator_host" {
   type        = string
   description = "Distinct hostname for D-70 operator plane ingress."
@@ -132,6 +147,12 @@ variable "api_ingress_namespaces" {
 variable "postgres_administrator_object_id" {
   type        = string
   description = "Entra principal object id assigned PostgreSQL Active Directory admin role (passwordless auth)."
+}
+
+variable "operator_ingress_namespaces" {
+  type        = list(string)
+  description = "Namespaces of ingress controllers permitted to reach the Operator HTTPS backend."
+  default     = ["ingress-nginx"]
 }
 
 variable "bootstrap_existing_secret" {

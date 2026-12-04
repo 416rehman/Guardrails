@@ -4,10 +4,17 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use grdr_ports::ProfileKind;
 use grdr_schema::limits::load_embedded_limits;
 
 use super::io::read_secret_file;
+use super::render::{
+    RenderApiBoot, RenderBootConfig, RenderOperatorBoot, RenderServerBoot, RenderTlsBoot,
+    is_unconfigured_defaults,
+};
+use super::schema::BOOT_KEYS;
 use super::*;
+use zeroize::Zeroizing;
 
 fn no_env(_: &str) -> Option<String> {
     None
@@ -69,7 +76,12 @@ fn realm_tokens_are_independent_across_files_and_environment() {
         .resolve()
         .unwrap();
     let tokens = cfg
-        .resolve_tokens(Some("console-only".into()), None, None, &no_trust)
+        .resolve_tokens(
+            Some(Zeroizing::new("console-only".into())),
+            None,
+            None,
+            &no_trust,
+        )
         .unwrap();
     assert_eq!(
         tokens.operator.as_deref().map(String::as_str),
@@ -83,9 +95,9 @@ fn realm_tokens_are_independent_across_files_and_environment() {
     ] {
         let err = cfg
             .resolve_tokens(
-                api.map(str::to_owned),
-                operator.map(str::to_owned),
-                enrolment.map(str::to_owned),
+                api.map(|s| Zeroizing::new(s.to_owned())),
+                operator.map(|s| Zeroizing::new(s.to_owned())),
+                enrolment.map(|s| Zeroizing::new(s.to_owned())),
                 &no_trust,
             )
             .err()
@@ -94,7 +106,7 @@ fn realm_tokens_are_independent_across_files_and_environment() {
         assert!(err.message.contains("must be distinct"));
     }
     let err = cfg
-        .resolve_tokens(None, Some("  ".into()), None, &no_trust)
+        .resolve_tokens(None, Some(Zeroizing::new("  ".into())), None, &no_trust)
         .err()
         .unwrap();
     assert_eq!(err.code, CODE_BOOT_CONFIG_INVALID);
@@ -107,7 +119,12 @@ fn omitted_console_token_is_not_populated_from_operator_credentials() {
         let env = BTreeMap::from([("GRDR_SERVER_BIND", listen)]);
         let cfg = load(None, &env).unwrap().resolve().unwrap();
         let tokens = cfg
-            .resolve_tokens(None, Some("operator-only".into()), None, &no_trust)
+            .resolve_tokens(
+                None,
+                Some(Zeroizing::new("operator-only".into())),
+                None,
+                &no_trust,
+            )
             .unwrap();
         assert!(tokens.api.is_none());
         assert_eq!(
@@ -281,6 +298,8 @@ fn shared_and_overlapping_listeners_are_refused() {
         ("127.0.0.1:8787", "[::ffff:127.0.0.1]:8787", None),
         ("[::1]:8787", "[0:0:0:0:0:0:0:1]:8787", None),
         ("localhost:8787", "127.0.0.1:8787", None),
+        ("localhost:8787", "[::ffff:127.0.0.1]:8787", None),
+        ("localhost:8787", "[::ffff:0.0.0.0]:8787", None),
     ] {
         let mut env = BTreeMap::from([("GRDR_SERVER_BIND", api), ("GRDR_OPERATOR_BIND", op)]);
         if let Some(m) = mgmt {
@@ -373,7 +392,7 @@ fn keys_backend_schema_resolves_and_enforces_invariants() {
 fn tls_files_require_paired_cert_and_key() {
     let valid = write_file(
         "tls-valid",
-        "[tls]\ncert_file = \"/etc/grdr/tls/tls.crt\"\nkey_file = \"/etc/grdr/tls/tls.key\"\nca_file = \"/etc/grdr/certs/ca.crt\"\noperator_client_ca_file = \"/etc/grdr/tls/operator-ca.crt\"\n",
+        "[server]\npublic_url = \"https://console.example.invalid\"\n[server.operator]\nhost = \"ops.example.invalid\"\n[tls]\ncert_file = \"/etc/grdr/tls/tls.crt\"\nkey_file = \"/etc/grdr/tls/tls.key\"\noperator_cert_file = \"/etc/grdr/tls/op.crt\"\noperator_key_file = \"/etc/grdr/tls/op.key\"\nca_file = \"/etc/grdr/certs/ca.crt\"\noperator_client_ca_file = \"/etc/grdr/tls/operator-ca.crt\"\n",
     );
     let cfg = BootSettings::load_unchecked(Some(&valid), &no_env)
         .unwrap()
@@ -386,10 +405,15 @@ fn tls_files_require_paired_cert_and_key() {
                 cert_file: PathBuf::from("/etc/grdr/tls/tls.crt"),
                 key_file: PathBuf::from("/etc/grdr/tls/tls.key"),
             },
+            operator: ServerTlsConfig::KeyPair {
+                cert_file: PathBuf::from("/etc/grdr/tls/op.crt"),
+                key_file: PathBuf::from("/etc/grdr/tls/op.key"),
+            },
             ca_file: Some(PathBuf::from("/etc/grdr/certs/ca.crt")),
             operator_client_ca_file: Some(PathBuf::from("/etc/grdr/tls/operator-ca.crt")),
         }
     );
+    assert!(cfg.validate_server_support().is_ok());
 
     for (name, body) in [
         (
@@ -397,6 +421,18 @@ fn tls_files_require_paired_cert_and_key() {
             "[tls]\ncert_file = \"/etc/grdr/tls/tls.crt\"\n",
         ),
         ("key-only", "[tls]\nkey_file = \"/etc/grdr/tls/tls.key\"\n"),
+        (
+            "op-cert-only",
+            "[tls]\noperator_cert_file = \"/etc/grdr/tls/op.crt\"\n",
+        ),
+        (
+            "op-key-only",
+            "[tls]\noperator_key_file = \"/etc/grdr/tls/op.key\"\n",
+        ),
+        (
+            "tls-traversal",
+            "[tls]\ncert_file = \"../escape.pem\"\nkey_file = \"/etc/grdr/tls/tls.key\"\n",
+        ),
     ] {
         let path = write_file(name, body);
         let err = BootSettings::load_unchecked(Some(&path), &no_env)
@@ -409,6 +445,152 @@ fn tls_files_require_paired_cert_and_key() {
             err.message
         );
     }
+
+    for (name, body) in [
+        (
+            "op-tls-missing-host",
+            "[tls]\noperator_cert_file = \"/etc/grdr/tls/op.crt\"\noperator_key_file = \"/etc/grdr/tls/op.key\"\n",
+        ),
+        (
+            "op-client-ca-without-op-tls",
+            "[tls]\noperator_client_ca_file = \"/etc/grdr/tls/op-ca.crt\"\n",
+        ),
+        (
+            "d70-same-host",
+            "[server]\npublic_url = \"https://app.example.invalid:8443\"\n[server.operator]\nhost = \"APP.example.invalid.\"\n[tls]\noperator_cert_file = \"/etc/grdr/tls/op.crt\"\noperator_key_file = \"/etc/grdr/tls/op.key\"\n",
+        ),
+        (
+            "d70-loopback-alias",
+            "[server]\npublic_url = \"https://127.0.0.1:8443\"\n[server.operator]\nhost = \"localhost\"\n[tls]\ncert_file = \"/etc/grdr/tls/tls.crt\"\nkey_file = \"/etc/grdr/tls/tls.key\"\noperator_cert_file = \"/etc/grdr/tls/op.crt\"\noperator_key_file = \"/etc/grdr/tls/op.key\"\n",
+        ),
+        (
+            "d70-loopback-alias-without-public-url",
+            "[server.operator]\nhost = \"localhost\"\n[tls]\noperator_cert_file = \"/etc/grdr/tls/op.crt\"\noperator_key_file = \"/etc/grdr/tls/op.key\"\n",
+        ),
+        (
+            "d70-ipv4-mapped-loopback-alias",
+            "[server]\npublic_url = \"https://[::ffff:127.0.0.1]:8443\"\n[server.operator]\nhost = \"localhost\"\n[tls]\ncert_file = \"/etc/grdr/tls/tls.crt\"\nkey_file = \"/etc/grdr/tls/tls.key\"\noperator_cert_file = \"/etc/grdr/tls/op.crt\"\noperator_key_file = \"/etc/grdr/tls/op.key\"\n",
+        ),
+        (
+            "d70-ipv4-mapped-address-alias",
+            "[server]\npublic_url = \"https://[::ffff:192.0.2.10]:8443\"\n[server.operator]\nhost = \"192.0.2.10\"\n[tls]\ncert_file = \"/etc/grdr/tls/tls.crt\"\nkey_file = \"/etc/grdr/tls/tls.key\"\noperator_cert_file = \"/etc/grdr/tls/op.crt\"\noperator_key_file = \"/etc/grdr/tls/op.key\"\n",
+        ),
+        (
+            "console-tls-missing-public-url",
+            "[tls]\ncert_file = \"/etc/grdr/tls/tls.crt\"\nkey_file = \"/etc/grdr/tls/tls.key\"\n",
+        ),
+    ] {
+        let path = write_file(name, body);
+        let err = BootSettings::load_unchecked(Some(&path), &no_env)
+            .unwrap()
+            .resolve()
+            .unwrap()
+            .validate_server_support()
+            .unwrap_err();
+        assert_eq!(
+            err.code, CODE_BOOT_CONFIG_INVALID,
+            "{name}: {}",
+            err.message
+        );
+    }
+
+    let rel_path = write_file(
+        "rel-tls",
+        "[tls]\ncert_file = \"cert.pem\"\nkey_file = \"key.pem\"\n",
+    );
+    let rel_cfg = BootSettings::load_unchecked(Some(&rel_path), &no_env)
+        .unwrap()
+        .resolve()
+        .unwrap();
+    let expected_dir = std::path::absolute(&rel_path)
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    assert_eq!(
+        rel_cfg.tls.server,
+        ServerTlsConfig::KeyPair {
+            cert_file: expected_dir.join("cert.pem"),
+            key_file: expected_dir.join("key.pem"),
+        }
+    );
+
+    let default_pkg = write_file(
+        "default-pkg",
+        include_str!("../../../deploy/packaging/systemd/server.toml"),
+    );
+    assert!(is_unconfigured_defaults(&default_pkg, &no_trust).unwrap());
+    assert!(!is_unconfigured_defaults(&valid, &no_trust).unwrap());
+
+    let rendered = RenderBootConfig {
+        server: RenderServerBoot {
+            profile: Some("embedded".into()),
+            data_dir: Some(PathBuf::from("/var/lib/grdr")),
+            public_url: Some("https://app.example.invalid".into()),
+            enroll_token_file: None,
+            api: RenderApiBoot {
+                listen: Some("0.0.0.0:8443".into()),
+                web_dir: None,
+                token_file: None,
+            },
+            operator: RenderOperatorBoot {
+                host: Some("ops.example.invalid".into()),
+                listen: Some("127.0.0.1:44444".into()),
+                web_dir: None,
+                token_file: None,
+            },
+        },
+        tls: RenderTlsBoot {
+            cert_file: Some(PathBuf::from("/etc/grdr/tls/tls.crt")),
+            key_file: Some(PathBuf::from("/etc/grdr/tls/tls.key")),
+            operator_cert_file: Some(PathBuf::from("/etc/grdr/tls/op.crt")),
+            operator_key_file: Some(PathBuf::from("/etc/grdr/tls/op.key")),
+            ca_file: None,
+            operator_client_ca_file: None,
+        },
+    };
+    let rendered_toml = rendered.to_toml().unwrap();
+    let rendered_path = write_file("rendered", &rendered_toml);
+    assert!(
+        BootSettings::load_from_str(&rendered_toml, &rendered_path, &no_env)
+            .unwrap()
+            .resolve()
+            .unwrap()
+            .validate_server_support()
+            .is_ok()
+    );
+    assert!(
+        BootSettings::load_unchecked(Some(&rendered_path), &no_env)
+            .unwrap()
+            .resolve()
+            .unwrap()
+            .validate_server_support()
+            .is_ok()
+    );
+
+    let principals_path = write_file(
+        "principals",
+        "{\"schema\":\"grdr.principals.v1alpha1\",\"principals\":[]}\n",
+    );
+    let p_cfg = BootSettings::load_from_str(
+        &format!(
+            "[server]\nprincipals_file = {:?}\n",
+            principals_path.file_name().unwrap().to_str().unwrap()
+        ),
+        &principals_path,
+        &no_env,
+    )
+    .unwrap()
+    .resolve()
+    .unwrap();
+    assert!(p_cfg.read_principals_file(&no_trust).unwrap().is_some());
+    assert_eq!(
+        p_cfg
+            .read_principals_file(&|_, _, _| Err(invalid("untrusted".into())))
+            .unwrap_err()
+            .code,
+        CODE_BOOT_CONFIG_INVALID,
+    );
 }
 
 #[test]

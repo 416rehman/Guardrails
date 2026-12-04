@@ -4,7 +4,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use grdr_wire::tls_fips::{FipsStartupMode, FipsTlsPolicy, startup_fips_mode_from_env};
 use rustls::ClientConfig;
+use rustls::crypto::CryptoProvider;
 use rustls_pki_types::ServerName;
 use rustls_platform_verifier::BuilderVerifierExt;
 use tokio::net::TcpStream;
@@ -14,9 +16,39 @@ use tokio_rustls::client::TlsStream;
 use crate::EgressError;
 use crate::target::PinnedSocket;
 
+/// Builds the workspace `aws-lc-rs` `CryptoProvider`, filtering suites and kx groups when FIPS is required.
+pub fn rustls_provider_for_mode(
+    startup_mode: FipsStartupMode,
+) -> Result<Arc<CryptoProvider>, EgressError> {
+    let policy = FipsTlsPolicy::validated_for_mode(startup_mode)
+        .map_err(|e| EgressError::Settings(format!("FIPS TLS policy error: {e}")))?;
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    if startup_mode == FipsStartupMode::RequireValidated {
+        provider
+            .cipher_suites
+            .retain(|suite| policy.allows_cipher_suite_id(u16::from(suite.suite())));
+        provider
+            .kx_groups
+            .retain(|kx| policy.allows_kx_group_id(u16::from(kx.name())));
+        if provider.cipher_suites.is_empty() || provider.kx_groups.is_empty() {
+            return Err(EgressError::Settings(
+                "no FIPS-approved TLS cipher suites or key-exchange groups available".to_owned(),
+            ));
+        }
+    }
+    Ok(Arc::new(provider))
+}
+
+/// Builds the active `CryptoProvider` driven by `GRDR_FIPS_REQUIRE_VALIDATED_MODULE`.
+pub fn fips_rustls_provider() -> Result<Arc<CryptoProvider>, EgressError> {
+    let mode = startup_fips_mode_from_env()
+        .map_err(|e| EgressError::Settings(format!("invalid FIPS startup mode: {e}")))?;
+    rustls_provider_for_mode(mode)
+}
+
 /// TLS client settings that trust the operating system's roots.
 pub fn default_tls_client_config() -> Result<Arc<ClientConfig>, EgressError> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let provider = fips_rustls_provider()?;
     let cfg = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| EgressError::Settings(format!("TLS protocol setup failed: {e}")))?

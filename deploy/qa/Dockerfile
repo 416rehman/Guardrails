@@ -10,6 +10,7 @@ RUN corepack enable && corepack prepare pnpm@10.6.1 --activate
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml web/tsconfig.json web/vite.config.ts web/index.html web/assets.d.ts ./web/
 COPY web/apps ./web/apps
 COPY web/packages ./web/packages
+COPY platform/browser-ext/data/ ./platform/browser-ext/data/
 RUN pnpm --dir web install --frozen-lockfile --ignore-scripts && pnpm --dir web run build
 
 FROM ${RUST_IMAGE} AS rust-builder
@@ -18,6 +19,8 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY contracts ./contracts
 COPY crates ./crates
 COPY programs ./programs
+COPY packs ./packs
+COPY deploy/release/dist.toml ./deploy/release/dist.toml
 RUN cargo build --release --locked --bin grdr --bin grdr-daemon --bin grdr-engine --bin grdr-hook --bin grdr-uplink --bin grdr-server
 
 FROM ${DEBIAN_IMAGE} AS server

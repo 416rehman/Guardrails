@@ -10,7 +10,8 @@ use crate::enrol::{JoinOptions, execute_join};
 
 #[test]
 fn join_keeps_the_person_a_voucher_was_issued_for() {
-    let dir = std::env::temp_dir().join(format!("grdr-enrol-{}", uuid::Uuid::now_v7().simple()));
+    let dir = crate::fs_safe::private_test_base_dir()
+        .join(format!("grdr-enrol-{}", uuid::Uuid::now_v7().simple()));
     fs::create_dir_all(&dir).unwrap();
     let voucher = dir.join("voucher.json");
     fs::write(

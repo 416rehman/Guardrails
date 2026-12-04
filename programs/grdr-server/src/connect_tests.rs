@@ -1066,7 +1066,7 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
     );
     assert_eq!(
         StorageBackend::Ha {
-            postgres_dsn: "postgres://grdr@db:5432/grdr".into(),
+            postgres_dsn: "postgres://grdr@db:5432/grdr".to_owned().into(),
             object_store_dir: dir.join("objects"),
             state_dir: dir.join("state"),
         }
@@ -1190,7 +1190,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             ProfileKind::Embedded,
             false,
             None,
-            Some("postgres://grdr@localhost:5432/grdr".into()),
+            Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
             None,
             None,
         )
@@ -1203,7 +1203,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             ProfileKind::Ha,
             true,
             None,
-            Some("postgres://grdr@localhost:5432/grdr".into()),
+            Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
             None,
             Some(dir.join("bucket")),
         )
@@ -1216,7 +1216,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             ProfileKind::Ha,
             false,
             Some(dir.join("bucket")),
-            Some("postgres://grdr@localhost:5432/grdr".into()),
+            Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
             None,
             Some(dir.join("bucket")),
         )
@@ -1229,7 +1229,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             ProfileKind::Ha,
             false,
             Some(dir.join("other").join("..").join("bucket")),
-            Some("postgres://grdr@localhost:5432/grdr".into()),
+            Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
             None,
             Some(dir.join("bucket")),
         )
@@ -1244,7 +1244,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             ProfileKind::Ha,
             false,
             Some(existing_bucket.join("nested-nonexistent-state")),
-            Some("postgres://grdr@localhost:5432/grdr".into()),
+            Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
             None,
             Some(existing_bucket),
         )
@@ -1256,7 +1256,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
         ProfileKind::Ha,
         false,
         None,
-        Some("postgres://grdr@localhost:5432/grdr".into()),
+        Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
         None,
         Some(dir.join("ha-bucket")),
     )
@@ -1296,6 +1296,14 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             .code,
         grdr_rel_postgres::CODE_PG_CONFIG
     );
+    let oversized_stdin = vec![b'a'; 70_000];
+    assert_eq!(
+        ha_backend
+            .migrate_postgres_from_reader(std::io::Cursor::new(oversized_stdin), None)
+            .unwrap_err()
+            .code,
+        grdr_rel_postgres::CODE_PG_CONFIG
+    );
     assert_eq!(
         ha_backend
             .migrate_postgres_with_dsn("postgres://owner@localhost:5432/grdr?sslmode=require", None)
@@ -1306,6 +1314,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
 
     let secret_ha = StorageBackend::Ha {
         postgres_dsn: "postgres://grdr:topsecret_pg_pw@db.internal:5432/grdr?password=qpsecret"
+            .to_owned()
             .into(),
         object_store_dir: dir.join("s-bucket"),
         state_dir: dir.join("s-state"),
@@ -1316,7 +1325,9 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
     assert!(secret_ha_dbg.contains("[REDACTED]"));
 
     let secret_dist = StorageBackend::Distributed {
-        postgres_dsn: "postgres://grdr:topsecret_pg_pw@db.internal:5432/grdr".into(),
+        postgres_dsn: "postgres://grdr:topsecret_pg_pw@db.internal:5432/grdr"
+            .to_owned()
+            .into(),
         nats_url: "nats://natsuser:natspass_secret@nats.internal:4222?token=toksecret".into(),
         object_store_dir: dir.join("d-bucket"),
         state_dir: dir.join("d-state"),

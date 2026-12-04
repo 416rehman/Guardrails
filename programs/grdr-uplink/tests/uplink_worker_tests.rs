@@ -96,9 +96,24 @@ fn uplink_worker_enforces_p8_pinned_acks_multi_chunk_staging_and_isolated_egress
     assert!(res.is_ok(), "{res:?}");
 }
 
+fn private_stage_base_dir() -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        ["LOCALAPPDATA", "USERPROFILE"]
+            .into_iter()
+            .find_map(|key| std::env::var_os(key).map(std::path::PathBuf::from))
+            .filter(|p| p.is_absolute() && p.is_dir())
+            .unwrap_or_else(std::env::temp_dir)
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::temp_dir()
+    }
+}
+
 fn run_uplink_worker_test() -> Result<(), Box<dyn Error>> {
     let exe = env!("CARGO_BIN_EXE_grdr-uplink");
-    let stage = std::env::temp_dir().join(format!("grdr-uplink-it-{}", std::process::id()));
+    let stage = private_stage_base_dir().join(format!("grdr-uplink-it-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&stage);
 
     let mut child = ChildGuard(
@@ -262,7 +277,8 @@ fn run_uplink_worker_test() -> Result<(), Box<dyn Error>> {
 
 fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
     let clock = SystemClock::new();
-    let stage_dir = std::env::temp_dir().join(format!("grdr-uplink-sec-{}", std::process::id()));
+    let stage_dir =
+        private_stage_base_dir().join(format!("grdr-uplink-sec-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&stage_dir);
 
     let fleet_kp = SigningKeypair::generate()?;
@@ -855,7 +871,7 @@ fn uplink_accepts_daemon_checkin_request_schema_and_invokes_live_dialer() {
 
 fn run_daemon_schema_and_live_dialer_test() -> Result<(), Box<dyn Error>> {
     let clock = SystemClock::new();
-    let stage_dir = std::env::temp_dir().join(format!(
+    let stage_dir = private_stage_base_dir().join(format!(
         "grdr-uplink-live-dial-{}",
         uuid::Uuid::now_v7().simple()
     ));

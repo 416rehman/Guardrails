@@ -18,6 +18,7 @@ pub mod jobs;
 pub mod relational;
 pub mod schema_migration;
 mod schema_steps;
+pub mod server_boot;
 pub mod tenant;
 
 use serde::{Deserialize, Serialize};

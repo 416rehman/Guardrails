@@ -59,6 +59,30 @@ pub struct BootFlags {
     /// `storage.object_store.dir`.
     #[arg(long)]
     object_store_dir: Option<String>,
+
+    /// Console HTTPS certificate chain PEM path.
+    #[arg(long)]
+    tls_cert_file: Option<String>,
+
+    /// Console HTTPS private key PEM path.
+    #[arg(long)]
+    tls_key_file: Option<String>,
+
+    /// Operator Plane HTTPS certificate chain PEM path.
+    #[arg(long)]
+    operator_tls_cert_file: Option<String>,
+
+    /// Operator Plane HTTPS private key PEM path.
+    #[arg(long)]
+    operator_tls_key_file: Option<String>,
+
+    /// Hostname or IP covered by the Operator Plane TLS certificate.
+    #[arg(long)]
+    operator_host: Option<String>,
+
+    /// Optional PEM client CA bundle for Operator Plane mTLS.
+    #[arg(long)]
+    operator_client_ca_file: Option<String>,
 }
 
 impl BootFlags {
@@ -69,6 +93,7 @@ impl BootFlags {
             ("server.profile", self.profile),
             ("server.api.listen", self.bind),
             ("server.public_url", self.public_url),
+            ("server.operator.host", self.operator_host),
             ("server.operator.listen", self.operator_bind),
             ("server.management.listen", self.management_bind),
             ("server.data_dir", self.data_dir),
@@ -77,6 +102,11 @@ impl BootFlags {
             ("server.operator.web_dir", self.operator_web_dir),
             ("storage.bus.url", self.nats_url),
             ("storage.object_store.dir", self.object_store_dir),
+            ("tls.cert_file", self.tls_cert_file),
+            ("tls.key_file", self.tls_key_file),
+            ("tls.operator_cert_file", self.operator_tls_cert_file),
+            ("tls.operator_key_file", self.operator_tls_key_file),
+            ("tls.operator_client_ca_file", self.operator_client_ca_file),
         ];
         for (key, value) in flags {
             if let Some(value) = value {
@@ -115,6 +145,31 @@ pub(crate) fn verify_boot_file_trust(
         };
         CodedError::new(CODE_BOOT_CONFIG_UNREADABLE, err.to_string(), next_step)
     })
+}
+
+#[cfg(test)]
+pub(crate) fn private_test_base_dir() -> PathBuf {
+    #[cfg(unix)]
+    let keys = ["XDG_RUNTIME_DIR", "HOME"];
+    #[cfg(windows)]
+    let keys = ["LOCALAPPDATA", "USERPROFILE"];
+    #[cfg(any(unix, windows))]
+    for key in keys {
+        if let Some(val) = std::env::var_os(key) {
+            let candidate = PathBuf::from(val);
+            if candidate.is_absolute()
+                && grdr_peer_os::fs_open::check_no_ancestor_symlinks(&candidate).is_ok()
+                && grdr_peer_os::fs_open::open_nofollow_dir(&candidate)
+                    .and_then(|dir| {
+                        grdr_peer_os::fs_open::verify_open_dir_trust(&dir, &candidate, false)
+                    })
+                    .is_ok()
+            {
+                return candidate;
+            }
+        }
+    }
+    std::env::temp_dir()
 }
 
 #[cfg(test)]

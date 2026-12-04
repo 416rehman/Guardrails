@@ -74,6 +74,7 @@ idna = "1.1"
 ipnet = "2.12"
 jiff = { version = "1.0", features = ["serde"] }
 prost = { version = "0.14", default-features = false, features = ["derive", "std"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem", "zeroize"] }
 regex = "1.13"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "charset"] }
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
@@ -86,8 +87,9 @@ sha2 = "0.11"
 subtle = "2.6"
 thiserror = "2.0"
 tokio = { version = "1.43", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
-toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }
+toml = { version = "1.2", default-features = false, features = ["display", "parse", "serde", "std"] }
 tower = "0.5"
 tower-http = { version = "0.7", features = ["cors", "fs"] }
 tracing = "0.1"
@@ -96,6 +98,7 @@ unicode-normalization = "0.1"
 url = "2"
 uuid = { version = "1.11", features = ["v7", "serde"] }
 webpki-root-certs = "1.0"
+x509-parser = "0.18"
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 
 [workspace.lints.rust]

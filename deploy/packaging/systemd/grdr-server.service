@@ -2,6 +2,7 @@
 Description=Guardrails ADR Self-Hosted Server
 After=network-online.target
 Wants=network-online.target
+ConditionPathExists=/etc/grdr-server/server.toml
 
 [Service]
 Type=simple

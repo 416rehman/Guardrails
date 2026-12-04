@@ -36,10 +36,12 @@ mod step_up;
 mod store;
 #[cfg(test)]
 mod surfaces_tests;
+mod tls_listener;
+#[cfg(test)]
+mod tls_tests;
+mod tls_verify;
 mod vpa;
 
-use std::collections::BTreeMap;
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -50,11 +52,13 @@ use grdr_server_config::{BootReferences, CODE_BOOT_CONFIG_INVALID};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
-use crate::auth::{AuthPlane, DEFAULT_MAX_BODY_BYTES, ServerSecurityConfig};
+use crate::auth::{AuthPlane, DEFAULT_MAX_BODY_BYTES, SecretToken, ServerSecurityConfig};
 use crate::boot_config::BootFlags;
 use crate::store::{AppState, StorageBackend};
+use crate::tls_listener::Transport;
 
 const CODE_STARTUP_AUTH: &str = "GRDR-AUTH-0002";
+pub(crate) const CODE_BOOT_TRANSPORT: &str = "GRDR-BOOT-0001";
 
 #[derive(Parser)]
 #[command(
@@ -71,7 +75,7 @@ struct Args {
     federation_limits_file: Option<PathBuf>,
 
     #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
-    postgres_dsn: Option<String>,
+    postgres_dsn: Option<SecretToken>,
 
     /// Read a separate PostgreSQL migration DSN from stdin at boot.
     #[arg(long, conflicts_with_all = ["apply_outbox_config", "memory", "provision_outbox_secret"])]
@@ -100,17 +104,17 @@ struct Args {
     demo_seed: bool,
 
     #[arg(long, env = "GRDR_API_TOKEN", hide_env_values = true)]
-    api_token: Option<String>,
+    api_token: Option<SecretToken>,
 
     #[arg(long, env = "GRDR_OPERATOR_TOKEN", hide_env_values = true)]
-    operator_token: Option<String>,
+    operator_token: Option<SecretToken>,
 
     /// The console's https address, the base of the links in chat and paging alerts.
     #[arg(long, env = "GRDR_CONSOLE_URL")]
     console_url: Option<String>,
 
     #[arg(long, env = "GRDR_ENROLL_TOKEN", hide_env_values = true)]
-    enroll_token: Option<String>,
+    enroll_token: Option<SecretToken>,
 
     #[arg(long, env = "GRDR_CORS_ORIGINS", value_delimiter = ',')]
     cors_origins: Vec<String>,
@@ -150,9 +154,9 @@ async fn main() -> ExitCode {
         .init();
 
     let args = Args::parse();
-    if !startup::verify_startup_crypto() {
+    let Some((fips_report, tls_policy)) = startup::verify_startup_crypto() else {
         return ExitCode::FAILURE;
-    }
+    };
     let env = |name: &str| std::env::var(name).ok();
     let mut settings = match args.boot.load(&env) {
         Ok(settings) => settings,
@@ -195,10 +199,10 @@ async fn main() -> ExitCode {
         tokens,
         ca_pem,
     } = match boot.resolve_references(
-        args.postgres_dsn,
-        args.api_token,
-        args.operator_token,
-        args.enroll_token,
+        args.postgres_dsn.map(SecretToken::expose_for_boot),
+        args.api_token.map(SecretToken::expose_for_boot),
+        args.operator_token.map(SecretToken::expose_for_boot),
+        args.enroll_token.map(SecretToken::expose_for_boot),
         &crate::boot_config::verify_boot_file_trust,
     ) {
         Ok(references) => references,
@@ -217,7 +221,7 @@ async fn main() -> ExitCode {
         profile,
         args.memory,
         boot.data_dir.take(),
-        database_dsn.map(|secret| secret.to_string()),
+        database_dsn,
         boot.bus_url.take(),
         boot.object_store.dir.take(),
     ) {
@@ -287,17 +291,12 @@ async fn main() -> ExitCode {
         }
     };
 
-    let principals = match boot
-        .principals_file
-        .as_deref()
-        .map(principals::load_principals)
-    {
-        Some(Ok(loaded)) => loaded,
-        Some(Err(err)) => {
-            error!(error = %err.message, "Failed loading the principals file");
+    let principals = match principals::load_principals(&boot) {
+        Ok(loaded) => loaded,
+        Err(err) => {
+            error!(code = %err.code, message = %err.message, "Failed loading the principals file");
             return ExitCode::FAILURE;
         }
-        None => principals::LoadedPrincipals::default(),
     };
 
     if let Err(reason) = device_auth::parse_trusted_proxies(&args.trusted_proxies) {
@@ -306,16 +305,16 @@ async fn main() -> ExitCode {
     }
 
     let mut security = ServerSecurityConfig {
-        api_token: tokens.api.map(|secret| secret.to_string()),
-        operator_token: tokens.operator.map(|secret| secret.to_string()),
+        api_token: tokens.api.map(SecretToken::from_zeroizing),
+        operator_token: tokens.operator.map(SecretToken::from_zeroizing),
         bff: None,
         console_launch: None,
-        enroll_token: tokens.enrolment.map(|secret| secret.to_string()),
+        enroll_token: tokens.enrolment.map(SecretToken::from_zeroizing),
         cors_origins: args.cors_origins,
         operator_cors_origins: args.operator_cors_origins,
         trusted_proxies: args.trusted_proxies,
         max_body_bytes: args.max_body_bytes.max(16 * 1024),
-        principal_tokens: BTreeMap::new(),
+        principal_tokens: std::collections::BTreeMap::new(),
         principal_token_hashes: principals.by_token_sha256,
         step_up_public_keys: principals.step_up_public_keys,
     };
@@ -350,6 +349,17 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
 
+    let (console_transport, operator_transport) = match startup::configure_transports(
+        &boot,
+        console_address,
+        operator_address,
+        &fips_report,
+        &tls_policy,
+    ) {
+        Ok(transports) => transports,
+        Err(code) => return code,
+    };
+
     let has_console_credential = security.api_token.is_some()
         || security
             .principal_token_hashes
@@ -360,7 +370,8 @@ async fn main() -> ExitCode {
             .principal_token_hashes
             .values()
             .any(|id| id.plane == AuthPlane::Operator);
-    let allows_launch = profile == ProfileKind::Embedded && console_address.ip().is_loopback();
+    let allows_launch =
+        profile == ProfileKind::Embedded && matches!(console_transport, Transport::LoopbackHttp);
     let browser = match browser_cfg.build(
         &state,
         profile,
@@ -388,7 +399,7 @@ async fn main() -> ExitCode {
     if !has_console_credential && !console_sign_in && !allows_launch {
         error!(
             code = CODE_STARTUP_AUTH,
-            "Configure --api-token or a Console principal in --principals-file to start outside embedded loopback"
+            "Configure --api-token or a Console principal in --principals-file to start outside embedded loopback HTTP"
         );
         return ExitCode::FAILURE;
     }
@@ -518,14 +529,8 @@ async fn main() -> ExitCode {
     }
 
     if let Err(err) = tokio::try_join!(
-        axum::serve(
-            bound.console,
-            console_router.into_make_service_with_connect_info::<SocketAddr>()
-        ),
-        axum::serve(
-            bound.operator,
-            operator_router.into_make_service_with_connect_info::<SocketAddr>()
-        ),
+        console_transport.serve(bound.console, console_router, "console"),
+        operator_transport.serve(bound.operator, operator_router, "operator"),
         listeners::serve_management(bound.management, state.clone()),
     ) {
         error!(error = %err, "Server terminated unexpectedly");

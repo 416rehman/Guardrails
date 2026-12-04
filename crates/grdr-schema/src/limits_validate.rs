@@ -120,6 +120,13 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
     crate::limits_rest::validate_rest(&s.rest)?;
     crate::limits_rest::validate_mcp(&s.mcp)?;
     crate::limits_rest::validate_ingest(&s.ingest)?;
+    crate::limits_tls::validate_tls(&s.tls)?;
+    if !(1..=60_000).contains(&s.enrolment.verify_rate_per_min_per_ip) {
+        return Err(bound_err(
+            "server.enrolment.verify_rate_per_min_per_ip",
+            "must be in 1..=60000",
+        ));
+    }
     for (k, v) in [
         (
             "server.relational.transaction_life_ms",

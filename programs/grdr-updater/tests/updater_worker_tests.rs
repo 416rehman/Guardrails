@@ -42,9 +42,37 @@ fn updater_worker_enforces_pinned_roots_signed_floor_and_3crash_rollback() {
     assert!(res.is_ok(), "{res:?}");
 }
 
+fn private_test_base_dir() -> std::path::PathBuf {
+    #[cfg(unix)]
+    let keys = ["XDG_RUNTIME_DIR", "HOME"];
+    #[cfg(windows)]
+    let keys = ["LOCALAPPDATA", "USERPROFILE"];
+    #[cfg(any(unix, windows))]
+    for key in keys {
+        if let Some(val) = std::env::var_os(key) {
+            let candidate = std::path::PathBuf::from(val);
+            if candidate.is_absolute()
+                && grdr_peer_os::fs_open::check_no_ancestor_symlinks(&candidate).is_ok()
+                && grdr_peer_os::fs_open::open_nofollow_dir(&candidate)
+                    .and_then(|dir| {
+                        grdr_peer_os::fs_open::verify_open_dir_trust(&dir, &candidate, false)
+                    })
+                    .is_ok()
+            {
+                return candidate;
+            }
+        }
+    }
+    std::env::temp_dir()
+}
+
+fn unique_test_dir(prefix: &str) -> std::path::PathBuf {
+    private_test_base_dir().join(format!("{prefix}-{}", uuid::Uuid::now_v7().simple()))
+}
+
 fn run_updater_worker_test() -> Result<(), Box<dyn Error>> {
     let exe = env!("CARGO_BIN_EXE_grdr-updater");
-    let root = std::env::temp_dir().join(format!("grdr-updater-it-{}", std::process::id()));
+    let root = unique_test_dir("grdr-updater-it");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root)?;
 
@@ -248,7 +276,7 @@ fn run_updater_worker_test() -> Result<(), Box<dyn Error>> {
 fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
     let now = jiff::Timestamp::from_second(1_760_000_000)?;
     let clock = ManualClock::new(now, std::time::Duration::from_secs(10));
-    let root = std::env::temp_dir().join(format!("grdr-updater-pin-{}", std::process::id()));
+    let root = unique_test_dir("grdr-updater-pin");
     let _ = std::fs::remove_dir_all(&root);
 
     let root_signer = SigningKeypair::generate()?;
@@ -967,10 +995,7 @@ fn updater_rejects_duplicate_dsse_keys_and_tampered_freshness_statement() {
 fn updater_worker_rotate_root_supports_chain_and_rejects_ambiguous_directive() {
     use grdr_model::SigningKeypairExt as _;
 
-    let dir = std::env::temp_dir().join(format!(
-        "grdr-worker-rotchain-{}",
-        uuid::Uuid::now_v7().simple()
-    ));
+    let dir = unique_test_dir("grdr-worker-rotchain");
     let _ = std::fs::remove_dir_all(&dir);
 
     let now = jiff::Timestamp::from_second(1_760_000_000).unwrap();
@@ -1072,10 +1097,7 @@ fn updater_worker_rotate_root_supports_chain_and_rejects_ambiguous_directive() {
 fn updater_worker_recovers_expired_persisted_project_root_via_rotate_root() {
     use grdr_model::SigningKeypairExt as _;
 
-    let dir = std::env::temp_dir().join(format!(
-        "grdr-worker-exp-rec-{}",
-        uuid::Uuid::now_v7().simple()
-    ));
+    let dir = unique_test_dir("grdr-worker-exp-rec");
     let _ = std::fs::remove_dir_all(&dir);
 
     let t0 = jiff::Timestamp::from_second(1_760_000_000).unwrap();

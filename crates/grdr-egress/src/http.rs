@@ -2,9 +2,15 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
+use grdr_wire::enrolment_file::{ENROLMENT_CREDENTIAL_HEADER, ENROLMENT_VERIFY_PATH};
+use grdr_wire::x509_ca::parse_x509_ca_constraints_der;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER};
-use reqwest::{Client, Method, Response};
+use reqwest::{Client, ClientBuilder, Method, Response};
+use rustls::{ClientConfig, RootCertStore};
+use rustls_pki_types::{CertificateDer, pem::PemObject as _};
+use rustls_platform_verifier::BuilderVerifierExt as _;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -52,7 +58,14 @@ pub async fn send_pinned(
     let method = Method::from_bytes(req.method.as_bytes())
         .map_err(|e| EgressError::InvalidRequest(format!("invalid HTTP method: {e}")))?;
     let headers = header_map(&req.content_type, &req.headers)?;
-    let resp = pinned_client(target, policy)?
+    let mut builder = pinned_client(target, policy.request_timeout());
+    if target.url.scheme() == "https" {
+        let cfg = crate::tls::default_tls_client_config()?;
+        builder = builder.tls_backend_preconfigured((*cfg).clone());
+    }
+    let resp = builder
+        .build()
+        .map_err(client_setup_error)?
         .request(method, target.url.clone())
         .headers(headers)
         .body(req.body.clone())
@@ -89,18 +102,73 @@ pub async fn send_pinned(
     })
 }
 
-fn pinned_client(target: &PinnedTarget, policy: &EgressPolicy) -> Result<Client, EgressError> {
+/// Checks a credential at an already vetted enrolment origin using its optional private roots.
+pub async fn verify_enrolment(
+    mut target: PinnedTarget,
+    token: &str,
+    anchors: Option<&str>,
+    timeout: Duration,
+) -> Result<u16, EgressError> {
+    target.url.set_path(ENROLMENT_VERIFY_PATH);
+    let provider = crate::fips_rustls_provider()?;
+    let versioned = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| EgressError::Settings(format!("TLS 1.3 setup failed: {e}")))?;
+    let tls_config = match anchors {
+        Some(pem) => {
+            let mut roots = RootCertStore::empty();
+            for item in CertificateDer::pem_slice_iter(pem.as_bytes()) {
+                let cert =
+                    item.map_err(|_| EgressError::Settings("invalid enrolment CA bundle".into()))?;
+                parse_x509_ca_constraints_der(cert.as_ref())
+                    .map_err(|_| EgressError::Settings("invalid enrolment CA anchor".into()))?;
+                roots
+                    .add(cert)
+                    .map_err(|_| EgressError::Settings("invalid enrolment CA root".into()))?;
+            }
+            if roots.is_empty() {
+                return Err(EgressError::Settings("empty enrolment CA bundle".into()));
+            }
+            versioned
+                .with_root_certificates(roots)
+                .with_no_client_auth()
+        }
+        None => versioned
+            .with_platform_verifier()
+            .map_err(|e| EgressError::Settings(format!("platform TLS verifier failed: {e}")))?
+            .with_no_client_auth(),
+    };
+    let builder = pinned_client(&target, timeout)
+        .https_only(true)
+        .tls_backend_preconfigured(tls_config);
+    let mut credential = HeaderValue::from_str(token)
+        .map_err(|_| EgressError::InvalidRequest("invalid enrolment credential".into()))?;
+    credential.set_sensitive(true);
+    let response = builder
+        .build()
+        .map_err(client_setup_error)?
+        .post(target.url)
+        .header(ENROLMENT_CREDENTIAL_HEADER, credential)
+        .send()
+        .await
+        .map_err(classify_send_error)?;
+    Ok(response.status().as_u16())
+}
+
+fn pinned_client(target: &PinnedTarget, timeout: Duration) -> ClientBuilder {
     let mut builder = Client::builder()
         .https_only(target.url.scheme() != "http")
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(policy.request_timeout());
-    if target.url.domain().is_some() {
-        builder = builder.resolve_to_addrs(&target.host, &target.addrs);
+        .timeout(timeout);
+    if let Some(domain) = target.url.domain() {
+        builder = builder.resolve_to_addrs(domain, &target.addrs);
     }
     builder
-        .build()
-        .map_err(|e| EgressError::Settings(format!("pinned HTTP client failed to build: {e}")))
+}
+
+fn client_setup_error(err: reqwest::Error) -> EgressError {
+    EgressError::Settings(format!("pinned HTTP client failed to build: {err}"))
 }
 
 fn header_map(

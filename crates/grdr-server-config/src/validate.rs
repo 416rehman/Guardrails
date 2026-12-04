@@ -1,21 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
 
 use grdr_model::CodedError;
 use grdr_ports::ProfileKind;
+use rustls_pki_types::ServerName;
 
-use super::{
-    BootConfig, BootFile, KeysBackendKind, KeysConfig, KeysKeys, ListenerConfig, ListenerKeys,
-    ObjectStoreConfig, ServerTlsConfig, TlsConfig, TlsKeys, invalid,
+use crate::invalid;
+use crate::schema::{
+    ApiKeys, BootConfig, BootFile, KeysBackendKind, KeysConfig, KeysKeys, ListenerConfig,
+    ObjectStoreConfig, OperatorConfig, OperatorKeys, ServerTlsConfig, TlsConfig, TlsKeys,
+};
+use crate::validate_fields::{
+    check_listeners_distinct, clean_optional_path, clean_optional_text, clean_text, missing,
+    validate_kms_endpoint,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum ParsedListener {
-    Socket(SocketAddr),
-    HostPort { host: String, port: u16 },
+enum CanonicalHost {
+    Loopback,
+    Named(ServerName<'static>),
 }
 
 impl BootConfig {
@@ -54,109 +61,134 @@ impl BootConfig {
         Err(invalid(problem.into()))
     }
 
-    /// Checks that the current server can enforce every requested listener and Keys option.
+    /// Checks that the current server can enforce every requested listener, TLS, and Keys option.
     pub fn validate_server_support(&self) -> Result<(), CodedError> {
-        let unsupported = if !matches!(self.keys, KeysConfig::Local) {
-            "keys.backend (this build supports local keys)"
-        } else if !matches!(self.tls.server, ServerTlsConfig::Disabled) {
-            "tls.cert_file and tls.key_file (terminate TLS at the ingress or reverse proxy)"
-        } else if self.tls.operator_client_ca_file.is_some() {
-            "tls.operator_client_ca_file (enforce client certificates at the operator ingress)"
-        } else {
-            return self.validate_public_url();
-        };
-        Err(invalid(format!(
-            "server build does not support {unsupported}"
-        )))
-    }
-}
-
-impl ParsedListener {
-    fn parse(key: &str, raw: &str) -> Result<Self, CodedError> {
-        let addr = clean_text(key, raw)?;
-        if addr.chars().any(char::is_whitespace)
-            || addr.contains("://")
-            || addr.contains('@')
-            || addr.contains('/')
-            || addr.contains('\\')
-            || addr.contains('?')
-            || addr.contains('#')
+        if !matches!(self.keys, KeysConfig::Local) {
+            return Err(invalid(
+                "server build does not support keys.backend (this build supports local keys)"
+                    .into(),
+            ));
+        }
+        self.validate_public_url()?;
+        if self.tls.server.is_enabled()
+            && !self
+                .public_url
+                .as_deref()
+                .is_some_and(|url| url.starts_with("https://"))
         {
-            return Err(invalid(format!(
-                "`{key}` must be a host:port listen address"
-            )));
+            return Err(invalid(
+                "`server.public_url` must be an `https://` origin when Console TLS is configured"
+                    .into(),
+            ));
         }
-        if let Ok(sock) = addr.parse::<SocketAddr>() {
-            return Ok(Self::Socket(sock));
+        if self.tls.operator_client_ca_file.is_some() && !self.tls.operator.is_enabled() {
+            return Err(invalid(
+                "`tls.operator_client_ca_file` requires `tls.operator_cert_file` and `tls.operator_key_file`"
+                    .into(),
+            ));
         }
-        let Some((host, port_str)) = addr.rsplit_once(':') else {
-            return Err(invalid(format!(
-                "`{key}` must include a TCP port (`host:port`)"
-            )));
-        };
-        if !is_valid_hostname(host) {
-            return Err(invalid(format!("`{key}` has an invalid listen host")));
+        if self.tls.operator.is_enabled() && self.operator.host.is_none() {
+            return Err(invalid(
+                "Operator TLS requires `server.operator.host` / `GRDR_OPERATOR_HOST`".into(),
+            ));
         }
-        let port = port_str
-            .parse::<u16>()
-            .map_err(|_| invalid(format!("`{key}` has an invalid TCP port")))?;
-        Ok(Self::HostPort {
-            host: host.to_ascii_lowercase(),
-            port,
-        })
+        if let Some(op_host) = self.operator.host.as_deref()
+            && let Some(console_host) = self.public_url_host().or_else(|| self.api_listen_host())
+        {
+            check_distinct_tls_hosts(&console_host, op_host)?;
+        }
+        Ok(())
     }
 
-    fn port(&self) -> u16 {
-        match self {
-            Self::Socket(sock) => sock.port(),
-            Self::HostPort { port, .. } => *port,
-        }
+    pub fn console_tls_name(&self) -> Result<Option<ServerName<'static>>, CodedError> {
+        self.public_url_host()
+            .as_deref()
+            .map(tls_server_name)
+            .transpose()
     }
 
-    fn clashes_with(&self, other: &Self) -> bool {
-        if self.port() == 0 || self.port() != other.port() {
-            return false;
-        }
-        match (self, other) {
-            (Self::Socket(a), Self::Socket(b)) => {
-                if a == b {
-                    return true;
-                }
-                match (a.ip().to_canonical(), b.ip().to_canonical()) {
-                    (IpAddr::V4(a), IpAddr::V4(b)) => {
-                        a == b || a.is_unspecified() || b.is_unspecified()
-                    }
-                    (IpAddr::V6(a), IpAddr::V6(b)) => a.is_unspecified() || b.is_unspecified(),
-                    _ => false,
-                }
-            }
-            (Self::HostPort { host: a, .. }, Self::HostPort { host: b, .. }) => a == b,
-            (Self::HostPort { host, .. }, Self::Socket(sock))
-            | (Self::Socket(sock), Self::HostPort { host, .. }) => {
-                host == "localhost" && (sock.ip().is_loopback() || sock.ip().is_unspecified())
-            }
-        }
+    pub fn operator_tls_name(&self) -> Result<Option<ServerName<'static>>, CodedError> {
+        self.operator
+            .host
+            .as_deref()
+            .map(tls_server_name)
+            .transpose()
     }
 }
 
-pub(super) fn resolve_file(file: BootFile) -> Result<BootConfig, CodedError> {
+fn normalize_host(host: &str) -> Result<String, CodedError> {
+    let hostname = host
+        .trim()
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if hostname.is_empty() {
+        return Err(invalid("TLS hostname must not be empty".into()));
+    }
+    Ok(hostname)
+}
+
+fn canonical_tls_host(host: &str) -> Result<CanonicalHost, CodedError> {
+    let normalized = normalize_host(host)?;
+    if normalized == "localhost" {
+        return Ok(CanonicalHost::Loopback);
+    }
+    if let Ok(ip) = normalized.parse::<IpAddr>() {
+        let canonical = ip.to_canonical();
+        if canonical.is_loopback() {
+            return Ok(CanonicalHost::Loopback);
+        }
+        return Ok(CanonicalHost::Named(ServerName::IpAddress(
+            canonical.into(),
+        )));
+    }
+    ServerName::try_from(normalized)
+        .map(CanonicalHost::Named)
+        .map_err(|_| invalid("invalid TLS hostname".into()))
+}
+
+/// Rejects shared, case-aliased, or loopback-equivalent Console and Operator hostnames (D-70).
+pub fn check_distinct_tls_hosts(console_host: &str, operator_host: &str) -> Result<(), CodedError> {
+    if canonical_tls_host(console_host)? == canonical_tls_host(operator_host)? {
+        return Err(invalid(
+            "Console and Operator hostnames must be distinct (D-70)".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validates and normalizes a TLS SAN / hostname into a `rustls` `ServerName`.
+pub fn tls_server_name(host: &str) -> Result<ServerName<'static>, CodedError> {
+    ServerName::try_from(normalize_host(host)?).map_err(|_| invalid("invalid TLS hostname".into()))
+}
+
+pub(crate) fn resolve_file(
+    file: BootFile,
+    config_dir: Option<&Path>,
+    file_paths: &BTreeSet<String>,
+) -> Result<BootConfig, CodedError> {
     let BootFile {
         server,
         storage,
         keys,
         tls,
     } = file;
-    let api = resolve_listener(
+    let base_for = |key: &str| {
+        if file_paths.contains(key) {
+            config_dir
+        } else {
+            None
+        }
+    };
+    let api = resolve_api(
         server.api,
-        "server.api.listen",
-        "server.api.web_dir",
-        "server.api.token_file",
+        base_for("server.api.web_dir"),
+        base_for("server.api.token_file"),
     )?;
-    let operator = resolve_listener(
+    let operator = resolve_operator(
         server.operator,
-        "server.operator.listen",
-        "server.operator.web_dir",
-        "server.operator.token_file",
+        base_for("server.operator.web_dir"),
+        base_for("server.operator.token_file"),
     )?;
     let management_listen =
         clean_optional_text("server.management.listen", server.management.listen)?;
@@ -165,16 +197,25 @@ pub(super) fn resolve_file(file: BootFile) -> Result<BootConfig, CodedError> {
 
     Ok(BootConfig {
         profile,
-        data_dir: clean_optional_path("server.data_dir", server.data_dir)?,
+        data_dir: clean_optional_path(
+            "server.data_dir",
+            server.data_dir,
+            base_for("server.data_dir"),
+        )?,
         public_url: server
             .public_url
             .as_deref()
-            .map(|url| super::public_url::parse_public_url(url, profile))
+            .map(|url| crate::public_url::parse_public_url(url, profile))
             .transpose()?,
-        principals_file: clean_optional_path("server.principals_file", server.principals_file)?,
+        principals_file: clean_optional_path(
+            "server.principals_file",
+            server.principals_file,
+            base_for("server.principals_file"),
+        )?,
         enroll_token_file: clean_optional_path(
             "server.enroll_token_file",
             server.enroll_token_file,
+            base_for("server.enroll_token_file"),
         )?,
         api,
         operator,
@@ -182,15 +223,25 @@ pub(super) fn resolve_file(file: BootFile) -> Result<BootConfig, CodedError> {
         database_dsn_file: clean_optional_path(
             "storage.database.dsn_file",
             storage.database.dsn_file,
+            base_for("storage.database.dsn_file"),
         )?,
         bus_url: clean_optional_text("storage.bus.url", storage.bus.url)?,
         bus_credentials_file: clean_optional_path(
             "storage.bus.credentials_file",
             storage.bus.credentials_file,
+            base_for("storage.bus.credentials_file"),
         )?,
-        outbox_key_file: clean_optional_path("storage.outbox.key_file", storage.outbox.key_file)?,
+        outbox_key_file: clean_optional_path(
+            "storage.outbox.key_file",
+            storage.outbox.key_file,
+            base_for("storage.outbox.key_file"),
+        )?,
         object_store: ObjectStoreConfig {
-            dir: clean_optional_path("storage.object_store.dir", storage.object_store.dir)?,
+            dir: clean_optional_path(
+                "storage.object_store.dir",
+                storage.object_store.dir,
+                base_for("storage.object_store.dir"),
+            )?,
             endpoint: clean_optional_text(
                 "storage.object_store.endpoint",
                 storage.object_store.endpoint,
@@ -212,31 +263,51 @@ pub(super) fn resolve_file(file: BootFile) -> Result<BootConfig, CodedError> {
                 .path_style
                 .ok_or_else(|| missing("storage.object_store.path_style"))?,
         },
-        keys: resolve_keys(keys)?,
-        tls: resolve_tls(tls)?,
+        keys: resolve_keys(keys, base_for("keys.pkcs11_socket"))?,
+        tls: resolve_tls(tls, config_dir, file_paths)?,
     })
 }
 
-fn resolve_listener(
-    keys: ListenerKeys,
-    listen_key: &str,
-    web_dir_key: &str,
-    token_file_key: &str,
+fn resolve_api(
+    keys: ApiKeys,
+    web_base: Option<&Path>,
+    token_base: Option<&Path>,
 ) -> Result<ListenerConfig, CodedError> {
-    let raw_listen = keys.listen.ok_or_else(|| missing(listen_key))?;
-    let listen = clean_text(listen_key, &raw_listen)?;
+    let raw_listen = keys.listen.ok_or_else(|| missing("server.api.listen"))?;
+    let listen = clean_text("server.api.listen", &raw_listen)?;
     Ok(ListenerConfig {
         listen,
-        web_dir: clean_optional_path(web_dir_key, keys.web_dir)?,
-        token_file: clean_optional_path(token_file_key, keys.token_file)?,
+        web_dir: clean_optional_path("server.api.web_dir", keys.web_dir, web_base)?,
+        token_file: clean_optional_path("server.api.token_file", keys.token_file, token_base)?,
     })
 }
 
-fn resolve_keys(keys: KeysKeys) -> Result<KeysConfig, CodedError> {
+fn resolve_operator(
+    keys: OperatorKeys,
+    web_base: Option<&Path>,
+    token_base: Option<&Path>,
+) -> Result<OperatorConfig, CodedError> {
+    let raw_listen = keys
+        .listen
+        .ok_or_else(|| missing("server.operator.listen"))?;
+    let listen = clean_text("server.operator.listen", &raw_listen)?;
+    let host = clean_optional_text("server.operator.host", keys.host)?;
+    if let Some(op_host) = host.as_deref() {
+        tls_server_name(op_host)?;
+    }
+    Ok(OperatorConfig {
+        host,
+        listen,
+        web_dir: clean_optional_path("server.operator.web_dir", keys.web_dir, web_base)?,
+        token_file: clean_optional_path("server.operator.token_file", keys.token_file, token_base)?,
+    })
+}
+
+fn resolve_keys(keys: KeysKeys, socket_base: Option<&Path>) -> Result<KeysConfig, CodedError> {
     let backend = keys.backend.ok_or_else(|| missing("keys.backend"))?;
     let endpoint = clean_optional_text("keys.endpoint", keys.endpoint)?;
     let key_id = clean_optional_text("keys.key_id", keys.key_id)?;
-    let pkcs11_socket = clean_optional_path("keys.pkcs11_socket", keys.pkcs11_socket)?;
+    let pkcs11_socket = clean_optional_path("keys.pkcs11_socket", keys.pkcs11_socket, socket_base)?;
     match backend {
         KeysBackendKind::Local => {
             if endpoint.is_some() {
@@ -278,205 +349,58 @@ fn resolve_keys(keys: KeysKeys) -> Result<KeysConfig, CodedError> {
     }
 }
 
-fn resolve_tls(tls: TlsKeys) -> Result<TlsConfig, CodedError> {
-    let cert_file = clean_optional_path("tls.cert_file", tls.cert_file)?;
-    let key_file = clean_optional_path("tls.key_file", tls.key_file)?;
-    let server = match (cert_file, key_file) {
-        (None, None) => ServerTlsConfig::Disabled,
-        (Some(cert_file), Some(key_file)) => ServerTlsConfig::KeyPair {
+fn resolve_keypair(
+    cert: Option<PathBuf>,
+    key: Option<PathBuf>,
+    cert_key_name: &str,
+    key_key_name: &str,
+) -> Result<ServerTlsConfig, CodedError> {
+    match (cert, key) {
+        (None, None) => Ok(ServerTlsConfig::Disabled),
+        (Some(cert_file), Some(key_file)) => Ok(ServerTlsConfig::KeyPair {
             cert_file,
             key_file,
-        },
-        (Some(_), None) => {
-            return Err(invalid("`tls.cert_file` requires `tls.key_file`".into()));
-        }
-        (None, Some(_)) => {
-            return Err(invalid("`tls.key_file` requires `tls.cert_file`".into()));
-        }
-    };
+        }),
+        (Some(_), None) => Err(invalid(format!(
+            "`{cert_key_name}` requires `{key_key_name}`"
+        ))),
+        (None, Some(_)) => Err(invalid(format!(
+            "`{key_key_name}` requires `{cert_key_name}`"
+        ))),
+    }
+}
+
+fn resolve_tls(
+    tls: TlsKeys,
+    config_dir: Option<&Path>,
+    file_paths: &BTreeSet<String>,
+) -> Result<TlsConfig, CodedError> {
+    let base = |k: &str| file_paths.contains(k).then_some(config_dir).flatten();
+    let cert_file = clean_optional_path("tls.cert_file", tls.cert_file, base("tls.cert_file"))?;
+    let key_file = clean_optional_path("tls.key_file", tls.key_file, base("tls.key_file"))?;
+    let operator_cert_file = clean_optional_path(
+        "tls.operator_cert_file",
+        tls.operator_cert_file,
+        base("tls.operator_cert_file"),
+    )?;
+    let operator_key_file = clean_optional_path(
+        "tls.operator_key_file",
+        tls.operator_key_file,
+        base("tls.operator_key_file"),
+    )?;
     Ok(TlsConfig {
-        server,
-        ca_file: clean_optional_path("tls.ca_file", tls.ca_file)?,
+        server: resolve_keypair(cert_file, key_file, "tls.cert_file", "tls.key_file")?,
+        operator: resolve_keypair(
+            operator_cert_file,
+            operator_key_file,
+            "tls.operator_cert_file",
+            "tls.operator_key_file",
+        )?,
+        ca_file: clean_optional_path("tls.ca_file", tls.ca_file, base("tls.ca_file"))?,
         operator_client_ca_file: clean_optional_path(
             "tls.operator_client_ca_file",
             tls.operator_client_ca_file,
+            base("tls.operator_client_ca_file"),
         )?,
     })
-}
-
-fn check_listeners_distinct(
-    api: &str,
-    operator: &str,
-    management: Option<&str>,
-) -> Result<(), CodedError> {
-    let mut listeners = vec![
-        (
-            "server.api.listen",
-            api,
-            ParsedListener::parse("server.api.listen", api)?,
-        ),
-        (
-            "server.operator.listen",
-            operator,
-            ParsedListener::parse("server.operator.listen", operator)?,
-        ),
-    ];
-    if let Some(addr) = management {
-        listeners.push((
-            "server.management.listen",
-            addr,
-            ParsedListener::parse("server.management.listen", addr)?,
-        ));
-    }
-    for (idx, (key, addr, parsed)) in listeners.iter().enumerate() {
-        let clash = listeners
-            .iter()
-            .skip(idx.saturating_add(1))
-            .find(|(_, _, other)| parsed.clashes_with(other));
-        if let Some((other_key, other_addr, _)) = clash {
-            return Err(invalid(format!(
-                "`{key}` ({addr}) and `{other_key}` ({other_addr}) overlap; each plane needs its own listener (D-70)"
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn validate_kms_endpoint(raw: &str) -> Result<String, CodedError> {
-    if raw.chars().any(char::is_whitespace)
-        || raw.contains('@')
-        || raw.contains('?')
-        || raw.contains('#')
-    {
-        return Err(invalid(
-            "`keys.endpoint` must not contain whitespace, userinfo, query parameters, or fragments"
-                .into(),
-        ));
-    }
-    let (is_https, after_scheme) = if let Some(rest) = raw.strip_prefix("https://") {
-        (true, rest)
-    } else if let Some(rest) = raw.strip_prefix("http://") {
-        (false, rest)
-    } else {
-        return Err(invalid(
-            "`keys.endpoint` must use `https://` (or loopback `http://` for local development)"
-                .into(),
-        ));
-    };
-    let authority = after_scheme
-        .split_once('/')
-        .map_or(after_scheme, |(auth, _)| auth);
-    if authority.is_empty() {
-        return Err(invalid("`keys.endpoint` is missing a hostname".into()));
-    }
-    let host = extract_authority_host(authority)?;
-    if !is_https && !is_loopback_host(host) {
-        return Err(invalid(
-            "non-loopback `keys.endpoint` must use `https://`".into(),
-        ));
-    }
-    Ok(raw.to_owned())
-}
-
-fn extract_authority_host(authority: &str) -> Result<&str, CodedError> {
-    if let Some(after_open) = authority.strip_prefix('[') {
-        let Some((ip_str, rest)) = after_open.split_once(']') else {
-            return Err(invalid(
-                "`keys.endpoint` has an unclosed IPv6 literal".into(),
-            ));
-        };
-        let ip: IpAddr = ip_str
-            .parse()
-            .map_err(|_| invalid("`keys.endpoint` has an invalid IPv6 literal".into()))?;
-        if !matches!(ip, IpAddr::V6(_)) {
-            return Err(invalid(
-                "`keys.endpoint` bracketed host must be IPv6".into(),
-            ));
-        }
-        if !rest.is_empty() {
-            let Some(port_str) = rest.strip_prefix(':') else {
-                return Err(invalid(
-                    "`keys.endpoint` has unexpected trailing characters after IPv6 host".into(),
-                ));
-            };
-            if port_str.parse::<u16>().ok().filter(|&p| p > 0).is_none() {
-                return Err(invalid("`keys.endpoint` has an invalid TCP port".into()));
-            }
-        }
-        return Ok(ip_str);
-    }
-    let host = match authority.split_once(':') {
-        Some((h, port_str)) => {
-            if port_str.parse::<u16>().ok().filter(|&p| p > 0).is_none() {
-                return Err(invalid("`keys.endpoint` has an invalid TCP port".into()));
-            }
-            h
-        }
-        None => authority,
-    };
-    if host.parse::<IpAddr>().is_ok() || is_valid_hostname(host) {
-        Ok(host)
-    } else {
-        Err(invalid("`keys.endpoint` has an invalid hostname".into()))
-    }
-}
-
-fn is_loopback_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost")
-        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
-}
-
-fn is_valid_hostname(host: &str) -> bool {
-    host.split('.').all(|label| {
-        !label.is_empty()
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-            && label
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    })
-}
-
-fn clean_text(key: &str, raw: &str) -> Result<String, CodedError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(invalid(format!("boot configuration key `{key}` is empty")));
-    }
-    if trimmed.chars().any(char::is_control) {
-        return Err(invalid(format!(
-            "boot configuration key `{key}` contains control characters"
-        )));
-    }
-    Ok(trimmed.to_owned())
-}
-
-fn clean_optional_text(key: &str, value: Option<String>) -> Result<Option<String>, CodedError> {
-    value.map(|raw| clean_text(key, &raw)).transpose()
-}
-
-fn clean_optional_path(key: &str, value: Option<PathBuf>) -> Result<Option<PathBuf>, CodedError> {
-    value
-        .map(|raw| {
-            let text = raw.to_string_lossy();
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                return Err(invalid(format!(
-                    "boot configuration key `{key}` has an empty path"
-                )));
-            }
-            if trimmed.chars().any(char::is_control) {
-                return Err(invalid(format!(
-                    "boot configuration key `{key}` contains control characters"
-                )));
-            }
-            Ok(match raw.to_str() {
-                Some(s) => PathBuf::from(s.trim()),
-                None => raw,
-            })
-        })
-        .transpose()
-}
-
-fn missing(key: &str) -> CodedError {
-    invalid(format!("boot configuration key `{key}` has no value"))
 }

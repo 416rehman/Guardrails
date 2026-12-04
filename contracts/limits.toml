@@ -49,6 +49,7 @@ command_hold_max_ms = 1000
 record_max_bytes = 65536
 credential_file_max_bytes = 65536
 audit_scan_max_bytes = 16777216
+verify_timeout_ms = 15000
 
 [endpoint.prompts]
 median_per_dev_day = 3
@@ -225,7 +226,15 @@ default_rate_per_hour = 6000
 vdi_pool_rate_per_hour = 60000
 max_devices_default = 10000
 token_ttl_hours = 24
+verify_rate_per_min_per_ip = 20
 device_request_nonces = 1024
+
+[server.tls]
+max_pem_bytes = 131072
+reload_interval_ms = 2000
+handshake_timeout_ms = 10000
+max_pending_handshakes = 128
+max_pending_handshakes_per_ip = 16
 
 [server.operator]
 settings_apply_timeout_s = 30

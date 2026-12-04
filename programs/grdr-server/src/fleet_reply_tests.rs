@@ -181,8 +181,8 @@ impl Device {
         fleet
             .runtime
             .block_on(endpoint.enrol(&fleet.app, &fleet.state, "host-e2e"));
-        let stage_dir =
-            std::env::temp_dir().join(format!("grdr-server-e2e-{}", uuid::Uuid::now_v7().simple()));
+        let stage_dir = crate::boot_config::private_test_base_dir()
+            .join(format!("grdr-server-e2e-{}", uuid::Uuid::now_v7().simple()));
         let worker = UplinkWorkerState::with_config(
             stage_dir.clone(),
             UplinkWorkerConfig {

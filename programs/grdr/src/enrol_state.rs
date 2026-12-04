@@ -2,7 +2,6 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Endpoint enrolment state, voucher authentication, origin validation, and symlink-safe persistence.
 
-use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 
 use grdr_crypto::verify_bytes;
@@ -10,24 +9,24 @@ use grdr_model::InstallProfile;
 use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, ENROLMENT_RECORD_FILE};
 use grdr_update::canonical_sha256;
 use grdr_wire::data_dirs::data_dirs;
+use grdr_wire::enrolment_file::EnrolmentFile;
 use grdr_wire::limits::EmbeddedLimits;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 use crate::brand::cli_limits;
 use crate::check::active_default_profile;
-use crate::egress::{parse_endpoint_host_port, unwrap_embedded_ipv4};
+use crate::egress::parse_endpoint_host_port;
 use crate::enrol::EnrolCliError;
 use crate::fs_safe::{
-    atomic_write_bytes, ensure_safe_dir_all, read_bounded_regular, read_bounded_utf8,
-    secure_delete_file,
+    atomic_write_bytes, read_bounded_regular, read_bounded_utf8, secure_delete_file,
 };
 
 const LOCAL_AUDIT_FILE_NAME: &str = "audit.log.jsonl";
 const ENROL_VOUCHER_DOMAIN: &str = "grdr.enrol.voucher.v1";
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct EnrolVoucherDoc {
     token: String,
     server_url: Option<String>,
@@ -49,6 +48,7 @@ pub struct ConsumedEnrolMaterial {
     pub server_org_id: String,
     pub readers: Vec<String>,
     pub locked_rules: Vec<String>,
+    pub server_tls_anchors: Option<String>,
     /// Who the enrolment voucher names, when it names anyone.
     pub enrolled_user: Option<String>,
     pub project_root_fingerprint: Option<String>,
@@ -78,72 +78,6 @@ fn limits() -> Result<EmbeddedLimits, EnrolCliError> {
     cli_limits().map_err(EnrolCliError::Invalid)
 }
 
-pub fn validate_server_origin(server: &str) -> Result<(), EnrolCliError> {
-    let trimmed = server.trim();
-    if !trimmed.starts_with("https://") {
-        return Err(EnrolCliError::Invalid(format!(
-            "server URL `{server}` must use https://"
-        )));
-    }
-    let (host, _) = parse_endpoint_host_port(trimmed)?;
-    if is_forbidden_origin_host(&host) {
-        return Err(EnrolCliError::Invalid(format!(
-            "forbidden loopback, link-local, or cloud metadata origin `{host}`"
-        )));
-    }
-    Ok(())
-}
-
-fn is_forbidden_origin_host(host: &str) -> bool {
-    let norm = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    if matches!(
-        norm.as_str(),
-        "localhost" | "metadata" | "metadata.google.internal" | "metadata.goog" | "instance-data"
-    ) || norm.ends_with(".localhost")
-        || norm.ends_with(".local")
-    {
-        return true;
-    }
-    if let Ok(ip) = norm.parse::<IpAddr>() {
-        return is_forbidden_origin_ip(ip);
-    }
-    false
-}
-
-fn is_forbidden_origin_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_forbidden_v4(v4),
-        IpAddr::V6(v6) => {
-            if v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() {
-                return true;
-            }
-            let segs = v6.segments();
-            // AWS IPv6 IMDS fd00:ec2::254 and link-local fe80::/10 and documentation 2001:db8::/32.
-            if (segs[0] & 0xffc0) == 0xfe80
-                || (segs[0] == 0x2001 && segs[1] == 0x0db8)
-                || (segs[0] == 0xfd00 && segs[1] == 0x0ec2 && segs[7] == 0x0254)
-            {
-                return true;
-            }
-            unwrap_embedded_ipv4(v6).is_some_and(is_forbidden_v4)
-        }
-    }
-}
-
-fn is_forbidden_v4(v4: Ipv4Addr) -> bool {
-    let [a, b, c, d] = v4.octets();
-    v4.is_loopback()
-        || v4.is_unspecified()
-        || a == 0
-        || v4.is_link_local()
-        || v4.is_broadcast()
-        || v4.is_multicast()
-        || (a == 100 && b == 100 && c == 100 && d == 200)
-        || (a == 192 && b == 0 && c == 0 && d == 192)
-        || (a == 198 && (b == 18 || b == 19))
-        || a >= 240
-}
-
 pub fn consume_enrol_credential(
     enrol_file: Option<&Path>,
     server: &str,
@@ -155,25 +89,40 @@ pub fn consume_enrol_credential(
             "GRDR-ENROL-0002: --enrol-file enrolment credential is required".into(),
         )
     })?;
-    let mut raw = read_bounded_regular(path, limits()?.enrolment_credential_max_bytes)
-        .map_err(|e| io_err(path, &e.to_string()))?;
-    if raw.is_empty() {
-        raw.zeroize();
+    let raw = Zeroizing::new(
+        read_bounded_regular(path, limits()?.enrolment_credential_max_bytes)
+            .map_err(|e| io_err(path, &e.to_string()))?,
+    );
+    let text = std::str::from_utf8(&raw)
+        .map_err(|_| EnrolCliError::Invalid("enrolment credential must be UTF-8".into()))?;
+    let trimmed = text.trim();
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+        || trimmed.starts_with("version =")
+    {
+        let mut file: EnrolmentFile = toml::from_str(trimmed)
+            .map_err(|_| EnrolCliError::Invalid("invalid enrolment TOML".into()))?;
+        let server = crate::enrol_tls::verify_server(&file, server)?;
+        let mut material =
+            parse_enrol_payload(&file.token, &server, cli_readers, locked_rules_from_pack)?;
+        material.server_tls_anchors = file.server_tls_anchors.take();
+        return Ok(material);
+    }
+    if !trimmed.starts_with('{')
+        && !trimmed.trim_end_matches('=').bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/')
+        })
+    {
         return Err(EnrolCliError::Invalid(
-            "enrolment credential file is empty".into(),
+            "invalid enrolment credential file".into(),
         ));
     }
+    parse_enrol_payload(trimmed, server, cli_readers, locked_rules_from_pack)
+}
 
-    let text = String::from_utf8(raw.clone())
-        .map_err(|_| EnrolCliError::Invalid("enrolment credential must be UTF-8".into()));
-    raw.zeroize();
-    let mut text = text?;
-    let trimmed = text.trim().to_owned();
-    let res = parse_enrol_payload(&trimmed, server, cli_readers, locked_rules_from_pack);
-    text.zeroize();
-    let material = res?;
-    secure_delete_file(path).map_err(|e| io_err(path, &e.to_string()))?;
-    Ok(material)
+pub fn delete_enrol_credential(path: &Path) -> Result<(), EnrolCliError> {
+    secure_delete_file(path).map_err(|e| io_err(path, &e.to_string()))
 }
 
 fn parse_enrol_payload(
@@ -198,8 +147,9 @@ fn parse_enrol_payload(
     }
     if trimmed.starts_with('{') {
         let doc: EnrolVoucherDoc = serde_json::from_str(trimmed)
-            .map_err(|e| EnrolCliError::Invalid(format!("invalid enrolment voucher JSON: {e}")))?;
-        let token_trimmed = doc.token.trim();
+            .map_err(|_| EnrolCliError::Invalid("invalid enrolment voucher JSON".into()))?;
+        let token = Zeroizing::new(doc.token);
+        let token_trimmed = token.trim();
         if token_trimmed.len() < 8 {
             return Err(EnrolCliError::Invalid(
                 "enrolment voucher token must be at least 8 characters".into(),
@@ -247,9 +197,9 @@ fn parse_enrol_payload(
                     readers: &voucher_readers,
                     locked_rules: &voucher_locked_rules,
                 };
-                let msg = serde_json::to_vec(&payload).map_err(|e| {
-                    EnrolCliError::Invalid(format!("failed to encode enrolment voucher: {e}"))
-                })?;
+                let msg = Zeroizing::new(serde_json::to_vec(&payload).map_err(|_| {
+                    EnrolCliError::Invalid("failed to encode enrolment voucher".into())
+                })?);
                 verify_bytes(pk, ENROL_VOUCHER_DOMAIN, &msg, sig).map_err(|e| {
                     EnrolCliError::Invalid(format!(
                         "enrolment voucher signature verification failed: {e}"
@@ -288,6 +238,7 @@ fn parse_enrol_payload(
             enrolled_user,
             project_root_fingerprint,
             deployment_root_fingerprint,
+            server_tls_anchors: None,
         });
     }
 
@@ -308,6 +259,7 @@ fn parse_enrol_payload(
         enrolled_user: None,
         project_root_fingerprint: None,
         deployment_root_fingerprint: None,
+        server_tls_anchors: None,
     })
 }
 
@@ -396,7 +348,7 @@ pub fn resolve_state_dir(override_dir: Option<&Path>) -> Result<PathBuf, EnrolCl
                 .state_dir
         }
     };
-    ensure_safe_dir_all(&dir, true).map_err(|e| io_err(&dir, &e.to_string()))?;
+    crate::fs_safe::ensure_private_target_dir(&dir).map_err(|e| io_err(&dir, &e.to_string()))?;
     Ok(dir)
 }
 
@@ -434,6 +386,9 @@ pub fn save_state(dir: &Path, state: &DeviceLifecycleState) -> Result<(), EnrolC
     let path = dir.join(ENROLMENT_RECORD_FILE);
     let json =
         serde_json::to_vec_pretty(state).map_err(|e| EnrolCliError::Invalid(e.to_string()))?;
+    if u64::try_from(json.len()).unwrap_or(u64::MAX) > limits()?.enrolment_record_max_bytes {
+        return Err(io_err(&path, "enrolment record exceeds the size limit"));
+    }
     atomic_write_bytes(&path, &json, true).map_err(|e| io_err(&path, &e.to_string()))
 }
 
