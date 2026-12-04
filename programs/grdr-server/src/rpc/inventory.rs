@@ -7,10 +7,10 @@ use axum::http::Request;
 use axum::response::Response;
 
 use grdr_model::proto_conv::{
-    agent_to_proto, artifact_to_proto, connect_config_to_proto, deployment_key_to_proto,
-    device_to_proto, integration_to_proto, mcp_to_proto, mdm_render_to_proto, proto_to_agent,
-    proto_to_artifact, proto_to_install_profile, proto_to_key, proto_to_mcp, proto_to_mdm_format,
-    proto_to_refusal,
+    agent_to_proto, artifact_to_proto, capped_collect, connect_config_to_proto,
+    deployment_key_to_proto, device_to_proto, integration_to_proto, mcp_to_proto,
+    mdm_render_to_proto, proto_to_agent, proto_to_artifact, proto_to_install_profile, proto_to_key,
+    proto_to_mcp, proto_to_mdm_format, proto_to_refusal,
 };
 use grdr_model::{
     CreateDeploymentKeyRequest as ModelCreateKeyReq, DeviceCheckinRequest as ModelCheckinReq,
@@ -87,35 +87,63 @@ async fn run_device_checkin(state: AppState, request: Request<Body>) -> Response
         state,
         request,
         |state, req: DeviceCheckinRequest| async move {
-            let mut agents = Vec::with_capacity(req.agents.len());
-            for a in req.agents {
-                agents.push(proto_to_agent(a).map_err(|msg| {
-                    ApiError::invalid_argument(
-                        CODE_API_BAD_REQUEST,
-                        "INVALID_AGENT",
+            let item_limits = &state.limits.model.max_repeated_items;
+            let agents = capped_collect(
+                req.agents,
+                item_limits.device_agents,
+                "device.agents",
+                proto_to_agent,
+            )
+            .map_err(|msg| {
+                bad_checkin_field(
+                    "INVALID_AGENT",
+                    msg,
+                    "Provide valid RFC 3339 timestamps within device_agents limit.",
+                )
+            })?;
+            let artifacts = capped_collect(
+                req.artifacts,
+                item_limits.device_artifacts,
+                "device.artifacts",
+                proto_to_artifact,
+            )
+            .map_err(|msg| {
+                bad_checkin_field(
+                    "INVALID_ARTIFACT",
+                    msg,
+                    "Provide valid RFC 3339 timestamps within device_artifacts limit.",
+                )
+            })?;
+            let mcp_servers = capped_collect(
+                req.mcp_servers,
+                item_limits.device_mcp_servers,
+                "device.mcp_servers",
+                |s| Ok(proto_to_mcp(s)),
+            )
+            .map_err(|msg| {
+                bad_checkin_field(
+                    "INVALID_MCP_SERVER",
+                    msg,
+                    "Provide fewer entries within device_mcp_servers limit.",
+                )
+            })?;
+            let device_public_key = req
+                .device_public_key
+                .map(proto_to_key)
+                .transpose()
+                .map_err(|msg| {
+                    bad_checkin_field(
+                        "INVALID_DEVICE_KEY",
                         msg,
-                        "Provide valid RFC 3339 detected_at timestamps.",
+                        "Provide key purposes within key_purposes limit.",
                     )
-                })?);
-            }
-            let mut artifacts = Vec::with_capacity(req.artifacts.len());
-            for art in req.artifacts {
-                artifacts.push(proto_to_artifact(art).map_err(|msg| {
-                    ApiError::invalid_argument(
-                        CODE_API_BAD_REQUEST,
-                        "INVALID_ARTIFACT",
-                        msg,
-                        "Provide valid RFC 3339 detected_at timestamps.",
-                    )
-                })?);
-            }
+                })?;
             let last_refusal =
                 req.last_refusal
                     .map(proto_to_refusal)
                     .transpose()
                     .map_err(|msg| {
-                        ApiError::invalid_argument(
-                            CODE_API_BAD_REQUEST,
+                        bad_checkin_field(
                             "INVALID_REFUSAL",
                             msg,
                             "Provide an RFC 3339 refused_at timestamp.",
@@ -130,11 +158,11 @@ async fn run_device_checkin(state: AppState, request: Request<Body>) -> Response
                 daemon_version: req.daemon_version,
                 hook_effective: req.hook_effective,
                 agents,
-                mcp_servers: req.mcp_servers.into_iter().map(proto_to_mcp).collect(),
+                mcp_servers,
                 artifacts,
                 user_id: req.user_id,
                 user_display: req.user_display,
-                device_public_key: req.device_public_key.map(proto_to_key),
+                device_public_key,
                 last_refusal,
             };
             let res = state.checkin_device(model_req).await?;
@@ -444,4 +472,8 @@ pub async fn check_integration_readiness(
         },
     )
     .await
+}
+
+fn bad_checkin_field(reason: &'static str, msg: String, fix: &'static str) -> ApiError {
+    ApiError::invalid_argument(CODE_API_BAD_REQUEST, reason, msg, fix)
 }

@@ -13,6 +13,7 @@ mod limits_airgap;
 mod limits_checkin;
 mod limits_cli;
 mod limits_egress;
+mod limits_model;
 mod limits_parse;
 mod limits_proxy_mitm;
 mod limits_rest;
