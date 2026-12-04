@@ -12,11 +12,14 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
 };
 use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 
-use crate::tcp_peer::{LoopbackPeer, LoopbackPrincipal, normalize_address};
-use crate::win_peer::{current_process_sid, read_process_sid};
+use crate::tcp_peer::{
+    LoopbackPeer, LoopbackPeerPolicy, classify_windows_peer_sid, normalize_address,
+};
+use crate::win_peer::current_process_sid;
 use crate::win_proc::{
     held_process_exited, open_limited_query, read_process_exit_code, read_process_start_time_100ns,
 };
+use crate::win_token::read_process_token_sid_and_integrity;
 use crate::{PeerError, ProcessKey};
 
 #[derive(Clone, Copy)]
@@ -34,6 +37,7 @@ struct TcpOwner {
 pub(crate) fn resolve_client(
     client: SocketAddr,
     server: SocketAddr,
+    policy: LoopbackPeerPolicy,
 ) -> Result<LoopbackPeer, PeerError> {
     let Some(owner) = find_owner(client, server)? else {
         return Ok(LoopbackPeer::Unattributed);
@@ -45,22 +49,23 @@ pub(crate) fn resolve_client(
     if started_at_ticks == 0 || started_at_ticks > owner.bound_at {
         return Err(PeerError::PidReuse);
     }
-    let sid = read_process_sid(raw)?;
+    let (sid, integrity_rid) = read_process_token_sid_and_integrity(raw)?;
     if find_owner(client, server)? != Some(owner)
         || held_process_exited(read_process_exit_code(raw)?)
     {
         return Ok(LoopbackPeer::Unattributed);
     }
-    if sid != current_process_sid()? {
-        return Ok(LoopbackPeer::ForeignPrincipal);
-    }
-    Ok(LoopbackPeer::SamePrincipal {
-        principal: LoopbackPrincipal::WindowsCurrentUser,
-        process: Some(ProcessKey {
+    let caller_sid = current_process_sid()?;
+    classify_windows_peer_sid(
+        &caller_sid,
+        &sid,
+        Some(integrity_rid),
+        policy,
+        ProcessKey {
             pid: owner.pid,
             started_at_ticks,
-        }),
-    })
+        },
+    )
 }
 
 fn find_owner(client: SocketAddr, server: SocketAddr) -> Result<Option<TcpOwner>, PeerError> {

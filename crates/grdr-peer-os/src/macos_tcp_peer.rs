@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::mem::{MaybeUninit, size_of};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-use crate::tcp_peer::{LoopbackPeer, LoopbackPrincipal, normalize_address};
+use crate::tcp_peer::{LoopbackPeer, LoopbackPeerPolicy, LoopbackPrincipal, normalize_address};
 use crate::unix_peer::{current_effective_ids, macos_process_started_us, read_macos_bsd_info};
 use crate::{PeerError, ProcessKey};
 
@@ -68,6 +68,7 @@ struct TcpSocketInfo {
 pub(crate) fn resolve_client(
     client: SocketAddr,
     server: SocketAddr,
+    _policy: LoopbackPeerPolicy,
 ) -> Result<LoopbackPeer, PeerError> {
     let (uid, _) = current_effective_ids()
         .ok_or_else(|| PeerError::Unverifiable("current user ID is unavailable".to_owned()))?;
