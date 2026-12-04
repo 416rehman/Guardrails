@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { checkEngineeringContent, evaluateHookCommand } from "../../.claude/hooks/docs-check.mjs";
+import { resolveCommandCwd } from "../../.claude/hooks/command-cwd.mjs";
 import { handleHookPayload } from "./agy-pre-tool-use.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -374,4 +375,156 @@ test("allows deterministic commits without synchronous per-MR judge stamps while
   );
   assert.equal(emptyNameNonStrCmd.decision, "deny");
   assert.match(emptyNameNonStrCmd.reason, /failed closed/);
+});
+
+test("resolves worktree/subdirectory CWDs safely without double-shifting and blocks CWD-confusion bypasses", (t) => {
+  const rootDir = initTempRepo("main");
+  const wtDir = initTempRepo("feat/wt-sub");
+  const subDir = join(wtDir, "web/apps/console");
+  mkdirSync(join(wtDir, "crates/grdr-core/src"), { recursive: true });
+  mkdirSync(subDir, { recursive: true });
+  t.after(() => {
+    rmSync(rootDir, { recursive: true, force: true });
+    rmSync(wtDir, { recursive: true, force: true });
+  });
+
+  assert.equal(resolveCommandCwd(`Set-Location "${wtDir}"; git commit -m "feat: ok"`, rootDir, { dialect: "powershell" }), wtDir);
+  assert.equal(resolveCommandCwd(`sl "${wtDir}"; gh pr create --base main --head feat/wt-sub --title t --body b`, rootDir, { dialect: "powershell" }), wtDir);
+  assert.equal(resolveCommandCwd(`cd "${wtDir}" && gh pr create --base main`, rootDir), wtDir);
+  assert.equal(resolveCommandCwd(`git -C "${wtDir}" commit -m "feat: ok"`, rootDir), wtDir);
+  assert.equal(resolveCommandCwd('Set-Location $env:WT_DIR; gh pr create --base main', rootDir, { dialect: "powershell" }), undefined);
+
+  writeFileSync(
+    join(wtDir, "pr.md"),
+    "Closes #99\n\nGoverning design: D-42 (`docs/design/00-decisions.md`).\n",
+    "utf8",
+  );
+  const okPr = handleHookPayload(
+    JSON.stringify({
+      tool_name: "PowerShell",
+      toolCall: {
+        name: "run_command",
+        args: {
+          CommandLine: `Set-Location "${wtDir}"; gh pr create --base main --head feat/wt-sub --title "feat(sub): test" --body-file pr.md`,
+        },
+      },
+      cwd: rootDir,
+    }),
+  );
+  assert.equal(okPr.decision, "allow", okPr.reason);
+
+  writeFileSync(join(subDir, "package.json"), JSON.stringify({ name: "@grdr/console", dependencies: { next: "^15.0.0" } }), "utf8");
+  writeFileSync(join(subDir, "Bad.tsx"), 'export const Bad = () => <div style={{ color: "#123456" }}>ok</div>;\n', "utf8");
+  spawnSync("git", ["add", "web/apps/console/package.json", "web/apps/console/Bad.tsx"], { cwd: wtDir });
+  const subCommit = handleHookPayload(
+    JSON.stringify({
+      tool_name: "PowerShell",
+      toolCall: {
+        name: "run_command",
+        args: { CommandLine: `Set-Location "${subDir}"; git commit -m "feat(web): bad"` },
+      },
+      cwd: rootDir,
+    }),
+  );
+  assert.equal(subCommit.decision, "deny");
+  assert.match(subCommit.reason, /stack alignment/);
+  assert.match(subCommit.reason, /design-check/);
+  spawnSync("git", ["reset", "HEAD"], { cwd: wtDir });
+
+  writeFileSync(join(wtDir, "crates/grdr-core/src/lib.rs"), "// HACK: temporary workaround\npub fn x() {}\n", "utf8");
+  spawnSync("git", ["add", "crates/grdr-core/src/lib.rs"], { cwd: wtDir });
+  const relCdCommit = handleHookPayload(
+    JSON.stringify({
+      toolCall: { name: "run_command", args: { CommandLine: 'cd .. && git commit -m "fix(core): bad"' } },
+      cwd: join(wtDir, "crates"),
+    }),
+  );
+  assert.equal(relCdCommit.decision, "deny");
+  assert.match(relCdCommit.reason, /engineering rule 7/);
+
+  for (const [toolName, cmd] of [
+    ["PowerShell", `pushd "${rootDir}"; git push`],
+    ["Bash", `(cd "${wtDir}"; true) && git push`],
+    ["PowerShell", `bash -c '(cd "${wtDir}"; true) && git push'`],
+    ["PowerShell", `if ($false) { cd "${wtDir}" }; git push`],
+    ["PowerShell", `false && cd "${wtDir}"; git push`],
+    ["PowerShell", `<#\n Set-Location "${wtDir}"\n #>\n git push`],
+    ["PowerShell", `git -C "${wtDir}" commit -m "chore: x"; git -C "${rootDir}" push`],
+    ["PowerShell", "Set-Location $env:TARGET; git push"],
+    ["Bash", "cd ~ && git push"],
+  ]) {
+    const blocked = handleHookPayload(
+      JSON.stringify({
+        tool_name: toolName,
+        toolCall: { name: "run_command", args: { CommandLine: cmd } },
+        cwd: rootDir,
+      }),
+    );
+    assert.equal(blocked.decision, "deny", `expected deny (${toolName}) for: ${cmd}`);
+  }
+
+  mkdirSync(join(wtDir, "web/screenshots"), { recursive: true });
+  writeFileSync(join(wtDir, "web/screenshots/shot.png"), "png", "utf8");
+  spawnSync("git", ["add", "web/screenshots/shot.png"], { cwd: wtDir });
+  const deniedCommit = handleHookPayload(
+    JSON.stringify({
+      tool_name: "PowerShell",
+      toolCall: {
+        name: "run_command",
+        args: { CommandLine: `Set-Location "${wtDir}"; git commit -m "chore(ui): add shot"` },
+      },
+      cwd: rootDir,
+    }),
+  );
+  assert.equal(deniedCommit.decision, "deny");
+  assert.match(deniedCommit.reason, /screenshots must not be committed/);
+
+  const benignPipe = handleHookPayload(
+    JSON.stringify({
+      tool_name: "PowerShell",
+      toolCall: { name: "run_command", args: { CommandLine: "Get-ChildItem | ForEach-Object { $_.Name }" } },
+      cwd: rootDir,
+    }),
+  );
+  assert.equal(benignPipe.decision, "allow", benignPipe.reason);
+
+  for (const [toolName, cmd] of [
+    ["PowerShell", '&("gi" + "t") push'],
+    ["PowerShell", '[ScriptBlock]::Create("g" + "it push").Invoke()'],
+    ["PowerShell", '1..1 | ForEach-Object { $_.Invoke("ls") }'],
+    ["PowerShell", "start $VAR"],
+    ["PowerShell", "popd; g`it push"],
+    ["Bash", 'popd && "g""it" push'],
+    ["Bash", "popd && g\\it push"],
+    ["Bash", "popd && $'\\x67it' push"],
+    ["Bash", 'dash -c "$EVIL"'],
+  ]) {
+    const obfDeny = handleHookPayload(
+      JSON.stringify({
+        tool_name: toolName,
+        toolCall: { name: "run_command", args: { CommandLine: cmd } },
+        cwd: rootDir,
+      }),
+    );
+    assert.equal(obfDeny.decision, "deny", `expected obfuscated deny (${toolName}): ${cmd}`);
+  }
+
+  const crossGitDirPush = handleHookPayload(
+    JSON.stringify({
+      tool_name: "PowerShell",
+      toolCall: { name: "run_command", args: { CommandLine: `git --git-dir="${join(rootDir, ".git")}" push` } },
+      cwd: wtDir,
+    }),
+  );
+  assert.equal(crossGitDirPush.decision, "deny");
+  assert.match(crossGitDirPush.reason, /direct push to main is refused/);
+
+  const badGitDirCommit = handleHookPayload(
+    JSON.stringify({
+      tool_name: "PowerShell",
+      toolCall: { name: "run_command", args: { CommandLine: `git --git-dir="${join(wtDir, "missing-git")}" commit -m "chore: x"` } },
+      cwd: wtDir,
+    }),
+  );
+  assert.equal(badGitDirCommit.decision, "deny");
 });

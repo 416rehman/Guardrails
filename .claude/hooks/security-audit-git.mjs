@@ -16,6 +16,7 @@ const BATCH_CHUNK_SIZE = 64;
 const BATCH_OBJECT_HEADER_RE = /^([0-9a-f]{40}|[0-9a-f]{64}) ([a-z]+) (0|[1-9][0-9]*)$/;
 const BATCH_SUBMODULE_HEADER_RE = /^([0-9a-f]{40}|[0-9a-f]{64}) submodule$/;
 const UNSAFE_PATH_CHAR_RE = /[\0\r\n]/;
+const OID_COMMIT_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 function isSafeBatchPath(relPath, rootDir) {
   return (
@@ -122,6 +123,47 @@ export function resolveGitRef(candidates, cwd, ctx) {
     if (gitOptionalLine(["rev-parse", "--verify", "--quiet", "--end-of-options", candidate], cwd, ctx)) {
       return candidate;
     }
+  }
+  return undefined;
+}
+
+export function resolveFreshestBaseRef(cwd, ctx, baseOpt) {
+  const normalizedBase = typeof baseOpt === "string" ? baseOpt.trim() : "";
+  if (
+    normalizedBase &&
+    normalizedBase !== "main" &&
+    normalizedBase !== "origin/main" &&
+    normalizedBase !== "refs/remotes/origin/main"
+  ) {
+    return resolveGitRef([`refs/remotes/origin/${normalizedBase}`, `refs/heads/${normalizedBase}`, normalizedBase], cwd, ctx);
+  }
+  const refsOut = gitOptionalLine(
+    [
+      "for-each-ref",
+      "--format=%(refname) %(objecttype) %(objectname)",
+      "refs/remotes/origin/main",
+      "refs/remotes/origin/latest-main",
+      "refs/heads/main",
+    ],
+    cwd,
+    ctx,
+  );
+  if (refsOut) {
+    const oids = new Map();
+    for (const line of refsOut.split(/\r?\n/)) {
+      const [name, objType, oid] = line.trim().split(/\s+/);
+      if (name && objType === "commit" && OID_COMMIT_RE.test(oid)) oids.set(name, oid);
+    }
+    const originOid = oids.get("refs/remotes/origin/main");
+    const latestOid = oids.get("refs/remotes/origin/latest-main");
+    if (originOid && latestOid && originOid !== latestOid) {
+      if (gitOptionalBuffer(["merge-base", "--is-ancestor", originOid, latestOid], cwd, ctx) !== undefined) {
+        return "refs/remotes/origin/latest-main";
+      }
+    }
+    if (originOid) return "refs/remotes/origin/main";
+    if (latestOid) return "refs/remotes/origin/latest-main";
+    if (oids.has("refs/heads/main")) return "refs/heads/main";
   }
   return undefined;
 }
