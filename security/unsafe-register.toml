@@ -447,8 +447,8 @@ verification = ["cargo test -p grdr-peer-os"]
 [[entry]]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_acl.rs"
-symbol = "restrict_windows_dir_handle_dacl"
-lines = "171-282"
+symbol = "restrict_windows_handle_dacl"
+lines = "187-304"
 invariant = "Validates BorrowedHandle and caller ownership before applying protected SYSTEM/Admin/caller-only DACL via handle-level SetSecurityInfo with LocalAllocGuard cleanup."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -457,7 +457,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_acl.rs"
 symbol = "dacl_to_sddl"
-lines = "284-331"
+lines = "306-353"
 invariant = "Frees SDDL UTF-16 buffer via LocalAllocGuard and scans bounded NUL-terminated code units (<= 65536)."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2851,8 +2851,8 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_trust.rs"
 symbol = "verify_open_handle_not_reparse"
-lines = "334-391"
-invariant = "Calls GetFileInformationByHandle and GetFinalPathNameByHandleW on open File HANDLE with stack-allocated POD and 1024-WCHAR buffer."
+lines = "331-382"
+invariant = "Calls GetFileInformationByHandle on an already-open File HANDLE with stack-allocated POD before delegating final-path validation to final_path_by_handle."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
 
@@ -2860,7 +2860,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_trust.rs"
 symbol = "verify_disk_binary_trusted"
-lines = "403-466"
+lines = "394-457"
 invariant = "Opens file with FILE_FLAG_OPEN_REPARSE_POINT, checks open handle attributes, invokes WinVerifyTrust with whole-chain revocation and signer check before closing state guard."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -2869,7 +2869,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_trust.rs"
 symbol = "verify_catalog_signature"
-lines = "468-584"
+lines = "459-575"
 invariant = "Guards HCATADMIN, single transferring HCATINFO across enum loop, and WinVerifyTrust state via RAII guards; bounds hash buffer length <= 64 bytes and checks Microsoft OS signer."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -3741,9 +3741,9 @@ verification = ["cargo test -p grdr-wasm"]
 [[entry]]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_trust.rs"
-symbol = "system32_nt_path"
-lines = "248-280"
-invariant = "Passes an open directory handle and a stack buffer of exact capacity to GetFinalPathNameByHandleW(VOLUME_NAME_NT) and decodes only the returned length when it is non-zero and below the capacity."
+symbol = "final_path_by_handle"
+lines = "247-261"
+invariant = "Passes an open handle and a stack 1024-WCHAR buffer of exact capacity to GetFinalPathNameByHandleW and decodes only the returned length when non-zero and below capacity."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
 

@@ -204,7 +204,7 @@ read_verbs = ["list"]
 [[command]]
 name = "server"
 kind = "noun"
-verbs = ["preflight", "migrate", "airgap-import"]
+verbs = ["init", "preflight", "migrate", "airgap-import", "egress"]
 desc = "Administer self-hosted Guardrails server lifecycle"
 flags = ["--json", "--plain", "--lang", "--context"]
 agent_callable = false

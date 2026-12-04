@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (534 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (537 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -87,6 +87,8 @@ Generated automatically from `contracts/codes/registry.toml` (534 registered cod
 | `GRDR-BLOB-0003` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
 | `GRDR-BLOB-0004` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
 | `GRDR-BLOB-0005` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
+| `GRDR-BOOT-0001` | `grdr-server` | `programs/grdr-server/src/main.rs` |
+| `GRDR-BOOT-0003` | `grdr` | `programs/grdr/src/server_init.rs` |
 | `GRDR-BRK-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
 | `GRDR-BRK-0002` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
 | `GRDR-BRK-0003` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
@@ -467,6 +469,7 @@ Generated automatically from `contracts/codes/registry.toml` (534 registered cod
 | `GRDR-TENANT-0001` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-TENANT-0002` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-TENANT-0003` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
+| `GRDR-TLS-0001` | `grdr-server` | `programs/grdr-server/src/tls_listener.rs` |
 | `GRDR-TRAY-0001` | `grdr-tray` | `programs/grdr-tray/src/main.rs` |
 | `GRDR-TRAY-0002` | `grdr-tray` | `programs/grdr-tray/src/ipc.rs` |
 | `GRDR-UPD-0001` | `grdr-update` | `crates/grdr-update/src/lib.rs` |

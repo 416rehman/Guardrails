@@ -22,6 +22,13 @@ pub(crate) fn print_lifecycle_output(
                 "lifecycle": state,
             })
         );
+    } else if let DeviceLifecycleState::Enrolled {
+        server_url,
+        server_org_id,
+        ..
+    } = state
+    {
+        println!("{kind}: {server_url} ({server_org_id})");
     } else {
         println!("{kind}: {:?}", state);
     }

@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 use crate::auth::AuthPlane;
 use crate::store::AppState;
 
-use super::{Account, Bff, BrowserPlane, Error, bootstrap, oidc, saml};
+use super::{Account, Bff, BrowserPlane, Error, oidc, saml};
 
 pub(crate) struct ParsedConfig {
     inner: Config,
@@ -62,13 +62,21 @@ pub(crate) fn console_public_url(
         (None, Some(browser)) => browser.origin().ascii_serialization(),
     };
     let url = Url::parse(&origin).map_err(|_| origin_conflict())?;
-    if browser_origin.is_some_and(|browser| browser.origin() != url.origin())
-        || listeners
-            .operator
-            .as_ref()
-            .is_some_and(|bff| bff.origin().host() == url.host())
-    {
+    if browser_origin.is_some_and(|browser| browser.origin() != url.origin()) {
         return Err(origin_conflict());
+    }
+    let console_host = url.host_str().unwrap_or_default();
+    if let Some(op_host) = listeners
+        .operator
+        .as_ref()
+        .and_then(|bff| bff.origin().host_str())
+    {
+        grdr_server_config::check_distinct_tls_hosts(console_host, op_host)
+            .map_err(|_| origin_conflict())?;
+    }
+    if let Some(op_host) = boot.operator.host.as_deref() {
+        grdr_server_config::check_distinct_tls_hosts(console_host, op_host)
+            .map_err(|_| origin_conflict())?;
     }
     Ok(origin)
 }
@@ -215,7 +223,14 @@ impl Realm {
 }
 
 fn distinct(console: &Realm, operator: &Realm) -> bool {
-    console.origin.host() != operator.origin.host()
+    let distinct_hosts = console
+        .origin
+        .host_str()
+        .zip(operator.origin.host_str())
+        .is_some_and(|(console_host, operator_host)| {
+            grdr_server_config::check_distinct_tls_hosts(console_host, operator_host).is_ok()
+        });
+    distinct_hosts
         && console
             .session_key_env
             .as_ref()
@@ -236,7 +251,7 @@ fn distinct(console: &Realm, operator: &Realm) -> bool {
 fn valid_origin(url: &Url, profile: ProfileKind, listen: SocketAddr) -> bool {
     let loopback = match url.host() {
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.to_canonical().is_loopback(),
         Some(Host::Domain("localhost")) => true,
         _ => false,
     };
@@ -273,23 +288,15 @@ pub(super) fn validate_accounts(
     let allowed = accounts.iter().all(|(subject, account)| {
         !subject.is_empty()
             && bff.accepts_account(account)
-            && account.id != crate::console_launch::LAUNCH_PRINCIPAL_ID
+            && !crate::principals::is_reserved_principal_id(&account.id)
             && account.id.strip_prefix(prefix).is_some_and(|id| {
                 !id.is_empty()
                     && id
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
             })
-            && !bootstrap::is_bootstrap_account(account)
             && account.scopes.iter().all(|scope| {
-                scope != "*"
-                    && !scope.starts_with("provider:")
-                    && match bff.plane {
-                        BrowserPlane::Console => !scope.starts_with("operator:"),
-                        BrowserPlane::Operator => {
-                            scope.starts_with("operator:") || scope == "keys:read"
-                        }
-                    }
+                crate::principals::is_valid_plane_scope(bff.plane.as_auth_plane(), scope)
             })
     });
     if allowed { Ok(()) } else { Err(Error::Invalid) }

@@ -15,9 +15,9 @@ use crate::airgap::airgap_verify_flow::{AirgapVerifyRequest, verify_airgap_tar};
 use crate::egress::{NetworkMode, check_destination_allowed, parse_endpoint_host_port};
 use crate::enrol_output::{print_enrol_error, print_lifecycle_output};
 use crate::enrol_state::{
-    consume_enrol_credential, count_local_audit_entries, discover_final_policy_rules,
-    load_enrolled_server, load_or_init_state, resolve_state_dir, save_state,
-    validate_server_origin,
+    consume_enrol_credential, count_local_audit_entries, delete_enrol_credential,
+    discover_final_policy_rules, load_enrolled_server, load_or_init_state, resolve_state_dir,
+    save_state,
 };
 use crate::fs_safe::reject_symlinks_on_existing_prefixes;
 
@@ -184,8 +184,10 @@ pub fn run_protect_command(opts: &ProtectOptions, json: bool) -> ExitCode {
 }
 
 pub fn execute_join(opts: &JoinOptions) -> Result<DeviceLifecycleState, EnrolCliError> {
-    validate_server_origin(&opts.server)?;
-    let (host, _) = parse_endpoint_host_port(&opts.server)?;
+    let server = crate::enrol_tls::https_origin(&opts.server)?
+        .origin()
+        .ascii_serialization();
+    let (host, _) = parse_endpoint_host_port(&server)?;
     check_destination_allowed(
         opts.network_mode,
         &opts.allow_patterns,
@@ -220,7 +222,7 @@ pub fn execute_join(opts: &JoinOptions) -> Result<DeviceLifecycleState, EnrolCli
     };
 
     let next = DeviceLifecycleState::Enrolled {
-        server_url: opts.server.trim().to_owned(),
+        server_url: server,
         profile,
         capture_level: CaptureLevel::Metadata,
         local_org_alias: local_org_id,
@@ -233,9 +235,19 @@ pub fn execute_join(opts: &JoinOptions) -> Result<DeviceLifecycleState, EnrolCli
         joined_at: now,
         project_root_fingerprint: consumed.project_root_fingerprint,
         deployment_root_fingerprint: consumed.deployment_root_fingerprint,
-        fleet_trust: Box::new(FleetTrust::default()),
+        fleet_trust: Box::new(FleetTrust {
+            server_tls_anchors: consumed.server_tls_anchors,
+            ..FleetTrust::default()
+        }),
     };
     save_state(&dir, &next)?;
+    if let Some(path) = opts.enrol_file.as_deref() {
+        delete_enrol_credential(path).map_err(|err| {
+            EnrolCliError::Invalid(format!(
+                "enrolment saved, but the credential file could not be removed ({err})"
+            ))
+        })?;
+    }
     Ok(next)
 }
 
@@ -414,8 +426,8 @@ mod tests {
 
     #[test]
     fn join_leave_preserves_history_and_rejects_bad_origins() {
-        let dir =
-            std::env::temp_dir().join(format!("grdr-enrol-{}", uuid::Uuid::now_v7().simple()));
+        let dir = crate::fs_safe::private_test_base_dir()
+            .join(format!("grdr-enrol-{}", uuid::Uuid::now_v7().simple()));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("audit.log.jsonl"), b"{\"seq\":1}\n{\"seq\":2}\n").unwrap();
         let enrol_tok = dir.join("enrol.txt");
@@ -494,8 +506,8 @@ mod tests {
 
     #[test]
     fn enrolment_record_keeps_the_keys_grdr_daemon_reads() {
-        let dir =
-            std::env::temp_dir().join(format!("grdr-enrol-{}", uuid::Uuid::now_v7().simple()));
+        let dir = crate::fs_safe::private_test_base_dir()
+            .join(format!("grdr-enrol-{}", uuid::Uuid::now_v7().simple()));
         fs::create_dir_all(&dir).unwrap();
         let enrol_tok = dir.join("enrol.txt");
         fs::write(&enrol_tok, b"airgap-deployment-anchor").unwrap();
@@ -559,6 +571,7 @@ mod tests {
                     "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                     &[grdr_model::KeyPurpose::CheckinReply],
                 )],
+                ..FleetTrust::default()
             }),
         };
         let doc = serde_json::to_value(&pinned).unwrap();

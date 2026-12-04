@@ -770,9 +770,26 @@ fn daemon_sealing_hwm_rollback_missing_seal_and_one_time_upgrade_e2e() {
                 .unwrap(),
         );
         let (status, health) = query_status_json_and_health(&l1, 1).unwrap();
+        assert!(
+            matches!(
+                status.get("lifecycle").and_then(serde_json::Value::as_str),
+                Some("healthy" | "degraded")
+            ),
+            "clean upgrade must not enter safe recovery: {status:?} {health:?}"
+        );
         assert_eq!(
-            status.get("lifecycle").and_then(serde_json::Value::as_str),
-            Some("healthy")
+            status
+                .get("recovery_code")
+                .and_then(serde_json::Value::as_str),
+            None,
+            "{status:?}"
+        );
+        assert_eq!(
+            status
+                .get("recovery_snapshot_code")
+                .and_then(serde_json::Value::as_str),
+            None,
+            "{status:?}"
         );
         assert_eq!(
             status

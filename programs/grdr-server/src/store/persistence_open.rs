@@ -11,7 +11,6 @@ use grdr_model::{CodedError, error::CODE_STORE_IO};
 use grdr_ports::SchemaApply;
 use grdr_rel_postgres::{CODE_PG_CONFIG, PostgresRelationalStore};
 use grdr_rel_sqlite::SqliteRelationalStore;
-use zeroize::Zeroizing;
 
 use super::{EmbeddedStorage, ServerBus, ServerRelational};
 use crate::store::StorageBackend;
@@ -26,13 +25,11 @@ impl StorageBackend {
 
     pub(crate) fn migrate_postgres_from_reader(
         &self,
-        mut reader: impl Read,
+        reader: impl Read,
         ca_pem: Option<&str>,
     ) -> Result<(), CodedError> {
-        let mut dsn = Zeroizing::new(String::new());
-        reader
-            .read_to_string(&mut dsn)
-            .map_err(|_| migration_stdin_config_err())?;
+        let dsn =
+            crate::startup::read_bounded_stdin(reader).map_err(|_| migration_stdin_config_err())?;
         self.migrate_postgres_with_dsn(&dsn, ca_pem)
     }
 

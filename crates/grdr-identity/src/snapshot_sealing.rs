@@ -328,7 +328,10 @@ mod tests {
                 create_if_missing: false,
             })
             .unwrap_err();
-            assert!(err.to_string().contains("conflicting OS keystore"), "{err}");
+            assert!(
+                err.to_string().contains("conflicting OS keystore"),
+                "expected conflicting OS keystore error"
+            );
         }
 
         let _ = std::fs::remove_dir_all(&root);
@@ -359,7 +362,10 @@ mod tests {
             create_if_missing: true,
         })
         .unwrap_err();
-        assert!(matches!(err, IdentityError::SecretStore(_)), "{err}");
+        assert!(
+            matches!(err, IdentityError::SecretStore(_)),
+            "expected SecretStore error"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -369,7 +375,7 @@ mod tests {
         let err = block_on_identity(async { 1u8 }).unwrap_err();
         assert!(
             err.to_string().contains("single-threaded Tokio runtime"),
-            "{err}"
+            "expected single-threaded Tokio runtime error"
         );
     }
 
@@ -415,7 +421,7 @@ mod tests {
         assert!(
             matches!(err, IdentityError::SecretStore(_))
                 && err.to_string().contains("broad or non-owner SID"),
-            "{err}"
+            "expected broad or non-owner SID error"
         );
 
         let _ = std::fs::remove_dir_all(&root);

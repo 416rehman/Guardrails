@@ -447,8 +447,8 @@ mod tests {
 
     #[test]
     fn same_version_root_with_different_content_is_refused() {
-        let dir =
-            std::env::temp_dir().join(format!("grdr-journal-{}", uuid::Uuid::now_v7().simple()));
+        let dir = crate::fs_safe::private_test_base_dir()
+            .join(format!("grdr-journal-{}", uuid::Uuid::now_v7().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let signer = SigningKeypair::generate().unwrap();
         let key = SigningKeypair::generate().unwrap();
@@ -485,7 +485,7 @@ mod tests {
         )
         .unwrap();
         let err_added_dep = {
-            let no_dep_dir = std::env::temp_dir().join(format!(
+            let no_dep_dir = crate::fs_safe::private_test_base_dir().join(format!(
                 "grdr-journal-nodep-{}",
                 uuid::Uuid::now_v7().simple()
             ));
@@ -503,7 +503,7 @@ mod tests {
             "{err_added_dep}"
         );
 
-        let dep_dir = std::env::temp_dir().join(format!(
+        let dep_dir = crate::fs_safe::private_test_base_dir().join(format!(
             "grdr-journal-dep-{}",
             uuid::Uuid::now_v7().simple()
         ));
@@ -585,8 +585,8 @@ mod tests {
 
     #[test]
     fn failed_persist_leaves_in_memory_tuf_journal_state_unchanged() {
-        let base =
-            std::env::temp_dir().join(format!("grdr-journal-tx-{}", uuid::Uuid::now_v7().simple()));
+        let base = crate::fs_safe::private_test_base_dir()
+            .join(format!("grdr-journal-tx-{}", uuid::Uuid::now_v7().simple()));
         std::fs::create_dir_all(&base).unwrap();
         let file_instead_of_dir = base.join("not-a-dir");
         std::fs::write(&file_instead_of_dir, b"occupied").unwrap();

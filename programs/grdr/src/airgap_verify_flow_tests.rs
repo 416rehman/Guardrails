@@ -347,7 +347,7 @@ fn one_custodian_signature_and_shared_key_directory_are_refused() {
 
 #[test]
 fn enrolment_pins_project_and_deployment_roots_for_verification_and_import() {
-    let base = std::env::temp_dir().join(format!(
+    let base = crate::fs_safe::private_test_base_dir().join(format!(
         "grdr-airgap-enrol-{}",
         uuid::Uuid::now_v7().simple()
     ));

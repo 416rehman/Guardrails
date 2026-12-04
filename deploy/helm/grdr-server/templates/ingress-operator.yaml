@@ -9,17 +9,15 @@ metadata:
     {{- include "grdr-server.labels" . | nindent 4 }}
     grdr.internal/plane: operator
   annotations:
-    {{- if .Values.operator.ingress.allowCidrs }}
-    nginx.ingress.kubernetes.io/whitelist-source-range: {{ join "," .Values.operator.ingress.allowCidrs | quote }}
-    haproxy.org/allow-list: {{ join "," .Values.operator.ingress.allowCidrs | quote }}
-    {{- end }}
-    {{- if .Values.operator.clientCA.existingSecret }}
-    nginx.ingress.kubernetes.io/auth-tls-secret: {{ printf "%s/%s" .Release.Namespace .Values.operator.clientCA.existingSecret | quote }}
-    nginx.ingress.kubernetes.io/auth-tls-verify-client: "on"
-    {{- end }}
-    {{- with .Values.operator.ingress.annotations }}
-    {{- toYaml . | nindent 4 }}
-    {{- end }}
+    {{- $cidrs := join "," .Values.operator.ingress.allowCidrs -}}
+    {{- $annotations := include "grdr-server.backendTlsAnnotations" (dict "host" .Values.operator.ingress.host "secret" .Values.operator.ingress.proxyTlsExistingSecret "namespace" .Release.Namespace) | fromYaml -}}
+    {{- $_ := set $annotations "nginx.ingress.kubernetes.io/whitelist-source-range" $cidrs -}}
+    {{- $_ := set $annotations "haproxy.org/allow-list" $cidrs -}}
+    {{- with (trim .Values.operator.clientCA.existingSecret) -}}
+      {{- $_ := set $annotations "nginx.ingress.kubernetes.io/auth-tls-secret" (printf "%s/%s" $.Release.Namespace .) -}}
+      {{- $_ := set $annotations "nginx.ingress.kubernetes.io/auth-tls-verify-client" "on" -}}
+    {{- end -}}
+    {{- toYaml (merge $annotations .Values.operator.ingress.annotations) | nindent 4 }}
 spec:
   {{- if .Values.operator.ingress.className }}
   ingressClassName: {{ .Values.operator.ingress.className }}

@@ -125,16 +125,61 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 {{- $apiHost := trimSuffix "." (lower (trim .Values.ingress.host)) -}}
 {{- $opHost := trimSuffix "." (lower (trim .Values.operator.ingress.host)) -}}
+{{- $publicHost := trimSuffix "." (lower ((urlParse (trim .Values.publicUrl)).hostname | default "")) -}}
 {{- if and .Values.ingress.enabled .Values.operator.enabled .Values.operator.ingress.enabled (eq $apiHost $opHost) -}}
 {{- fail "D-70 violation: operator.ingress.host must be distinct from ingress.host" -}}
 {{- end -}}
-{{- if and .Values.operator.enabled .Values.operator.ingress.enabled (trim .Values.publicUrl) -}}
-{{- $publicHost := trimSuffix "." (lower ((urlParse (trim .Values.publicUrl)).hostname | default "")) -}}
-{{- if eq $publicHost $opHost -}}
+{{- if and .Values.operator.enabled .Values.operator.ingress.enabled -}}
+{{- if and (trim .Values.publicUrl) (eq $publicHost $opHost) -}}
 {{- fail "D-70 violation: publicUrl must use a hostname distinct from operator.ingress.host" -}}
 {{- end -}}
-{{- end -}}
-{{- if and .Values.operator.enabled .Values.operator.ingress.enabled (not .Values.operator.ingress.allowCidrs) -}}
+{{- if not .Values.operator.ingress.allowCidrs -}}
 {{- fail "operator.ingress.allowCidrs must not be empty when operator.ingress.enabled is true" -}}
 {{- end -}}
+{{- if not (trim .Values.operator.ingress.proxyTlsExistingSecret) -}}
+{{- fail "set operator.ingress.proxyTlsExistingSecret to verify the Operator HTTPS backend" -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.ingress.enabled $publicHost (ne $publicHost $apiHost) -}}
+{{- fail "publicUrl hostname must match ingress.host when the Console ingress is enabled" -}}
+{{- end -}}
+{{- if and .Values.ingress.enabled (not (trim .Values.ingress.proxyTlsExistingSecret)) -}}
+{{- fail "set ingress.proxyTlsExistingSecret to verify the Console HTTPS backend" -}}
+{{- end -}}
+{{- if not (include "grdr-server.consoleTlsSecret" .) -}}
+{{- fail "set secrets.tlsExistingSecret or ingress.tls.secretName for Console HTTPS" -}}
+{{- end -}}
+{{- if and .Values.operator.enabled (not (include "grdr-server.operatorTlsSecret" .)) -}}
+{{- fail "set operator.tlsExistingSecret or operator.ingress.tls.secretName for Operator HTTPS" -}}
+{{- end -}}
+{{- if not (trim .Values.secrets.bootstrapExistingSecret) -}}
+{{- fail "set secrets.bootstrapExistingSecret with api-token and enroll-token for the Console listener" -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "grdr-server.consoleTlsSecret" -}}
+{{- default (trim .Values.ingress.tls.secretName) (trim .Values.secrets.tlsExistingSecret) -}}
+{{- end -}}
+
+{{- define "grdr-server.operatorTlsSecret" -}}
+{{- default (trim .Values.operator.ingress.tls.secretName) (trim .Values.operator.tlsExistingSecret) -}}
+{{- end -}}
+
+{{- define "grdr-server.operatorHost" -}}
+{{- if and .Values.operator.enabled .Values.operator.ingress.enabled -}}
+{{- trimSuffix "." (lower (trim .Values.operator.ingress.host)) -}}
+{{- else -}}
+{{- printf "%s-operator" (include "grdr-server.fullname" .) -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "grdr-server.backendTlsAnnotations" -}}
+nginx.ingress.kubernetes.io/backend-protocol: HTTPS
+nginx.ingress.kubernetes.io/proxy-ssl-name: {{ trimSuffix "." (lower (trim .host)) | quote }}
+nginx.ingress.kubernetes.io/proxy-ssl-protocols: TLSv1.3
+nginx.ingress.kubernetes.io/proxy-ssl-secret: {{ printf "%s/%s" .namespace (trim .secret) | quote }}
+nginx.ingress.kubernetes.io/proxy-ssl-server-name: "on"
+nginx.ingress.kubernetes.io/proxy-ssl-verify: "on"
+nginx.ingress.kubernetes.io/ssl-passthrough: "false"
+nginx.ingress.kubernetes.io/ssl-redirect: "true"
 {{- end -}}

@@ -1737,6 +1737,7 @@ dependencies = [
  "grdr-comply",
  "grdr-core",
  "grdr-crypto",
+ "grdr-egress",
  "grdr-integrations",
  "grdr-ipc-os",
  "grdr-llm-proto",
@@ -1754,6 +1755,7 @@ dependencies = [
  "grdr-update",
  "grdr-wire",
  "jiff 1.1.0",
+ "rcgen",
  "reqwest",
  "rusqlite",
  "rustls",
@@ -1764,6 +1766,9 @@ dependencies = [
  "serde_json",
  "sigstore-verify",
  "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "toml",
  "unicode-normalization",
  "url",
  "uuid",
@@ -2743,13 +2748,18 @@ dependencies = [
  "jiff 1.1.0",
  "jsonwebtoken",
  "prost",
+ "rcgen",
  "reqwest",
  "rusqlite",
+ "rustls",
+ "rustls-pki-types",
  "saml-rs",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-rustls",
  "tokio-stream",
+ "toml",
  "tower",
  "tower-http 0.7.1",
  "tracing",
@@ -2757,6 +2767,7 @@ dependencies = [
  "url",
  "uuid",
  "webauthn-rs",
+ "x509-parser",
  "zeroize",
 ]
 
@@ -2769,6 +2780,7 @@ dependencies = [
  "grdr-ports",
  "grdr-schema",
  "libc",
+ "rustls-pki-types",
  "serde",
  "toml",
  "url",
@@ -2896,6 +2908,7 @@ dependencies = [
  "reqwest",
  "rustls",
  "rustls-native-certs",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4711,6 +4724,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eb95882a1e14462c69aea9984bb261293ccfe6022ef8de0eda18bd5afb0052df"
 dependencies = [
  "rand_core 0.10.1",
+]
+
+[[package]]
+name = "rcgen"
+version = "0.14.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8774e05a7d0de114588e6a28fe7e71694b82614ed569d86d8b389dfbc98b8ad8"
+dependencies = [
+ "aws-lc-rs",
+ "pem",
+ "rustls-pki-types",
+ "time",
+ "x509-parser",
+ "yasna",
+ "zeroize",
 ]
 
 [[package]]
@@ -6745,6 +6773,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d43b0f71ce057da06bc0851b23ee24f3f86190b07203dd8f567d0b706a185202"
 dependencies = [
  "asn1-rs",
+ "aws-lc-rs",
  "data-encoding",
  "der-parser",
  "lazy_static",

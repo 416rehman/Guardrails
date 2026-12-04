@@ -20,6 +20,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+pub(crate) use bootstrap::BOOTSTRAP_PRINCIPAL_ID;
 use grdr_crypto::{AeadKey, encode_lower_hex, fill_random};
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -36,7 +37,7 @@ const CONSOLE_REALM: &str = "bff.console.v1";
 const OPERATOR_REALM: &str = "bff.operator.v1";
 const CONSOLE_COOKIE: &str = "__Host-grdr_console_session";
 const OPERATOR_COOKIE: &str = "__Host-grdr_operator_session";
-const OPERATOR_TENANT: &str = "operator-realm";
+pub(crate) const OPERATOR_TENANT: &str = "operator-realm";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -123,7 +124,7 @@ impl BrowserPlane {
         }
     }
 
-    fn as_auth_plane(self) -> AuthPlane {
+    pub(super) fn as_auth_plane(self) -> AuthPlane {
         match self {
             Self::Console => AuthPlane::Console,
             Self::Operator => AuthPlane::Operator,

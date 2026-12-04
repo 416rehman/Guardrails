@@ -40,6 +40,7 @@ use crate::connect_error::{
 use crate::store::AppState;
 
 const MAX_RPC_BODY_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const PUBLIC_HEALTH_PRINCIPAL_ID: &str = "public-health";
 const PUBLIC_HEALTH_PATH: &str = "/grdr.api.overview.v1alpha1.OverviewService/GetHealth";
 const OPERATOR_SVC: &str = "grdr.operator.v1alpha1.OperatorService";
 pub(crate) const CODE_PERMISSION_DENIED: &str = "GRDR-AUTH-0403";
@@ -114,7 +115,7 @@ where
 
     let auth = if method_path == PUBLIC_HEALTH_PATH {
         AuthContext {
-            principal_id: "public-health".into(),
+            principal_id: PUBLIC_HEALTH_PRINCIPAL_ID.into(),
             tenant_id: DEFAULT_TENANT.into(),
             plane: AuthPlane::Console,
             scopes: vec!["overview:read".into()],

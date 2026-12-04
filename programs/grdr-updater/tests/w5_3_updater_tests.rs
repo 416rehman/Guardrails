@@ -88,8 +88,32 @@ fn check(cond: bool, msg: &str) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn private_test_base_dir() -> std::path::PathBuf {
+    #[cfg(unix)]
+    let keys = ["XDG_RUNTIME_DIR", "HOME"];
+    #[cfg(windows)]
+    let keys = ["LOCALAPPDATA", "USERPROFILE"];
+    #[cfg(any(unix, windows))]
+    for key in keys {
+        if let Some(val) = std::env::var_os(key) {
+            let candidate = std::path::PathBuf::from(val);
+            if candidate.is_absolute()
+                && grdr_peer_os::fs_open::check_no_ancestor_symlinks(&candidate).is_ok()
+                && grdr_peer_os::fs_open::open_nofollow_dir(&candidate)
+                    .and_then(|dir| {
+                        grdr_peer_os::fs_open::verify_open_dir_trust(&dir, &candidate, false)
+                    })
+                    .is_ok()
+            {
+                return candidate;
+            }
+        }
+    }
+    std::env::temp_dir()
+}
+
 fn run_agent_start_revert_test() -> Result<(), Box<dyn Error>> {
-    let base = std::env::temp_dir().join(format!("grdr-updater-w53-{}", uuid::Uuid::now_v7()));
+    let base = private_test_base_dir().join(format!("grdr-updater-w53-{}", uuid::Uuid::now_v7()));
     let _ = std::fs::remove_dir_all(&base);
     let signer = SigningKeypair::generate()?;
     let now = ts(1_750_000_000);
@@ -311,7 +335,7 @@ fn run_fips_pq_handshake_test() -> Result<(), Box<dyn Error>> {
         "offer missing required protocol capabilities must fail closed",
     )?;
 
-    let base = std::env::temp_dir().join(format!("grdr-worker-w53-{}", uuid::Uuid::now_v7()));
+    let base = private_test_base_dir().join(format!("grdr-worker-w53-{}", uuid::Uuid::now_v7()));
     let _ = std::fs::remove_dir_all(&base);
     let clock = ManualClock::new(now, std::time::Duration::from_secs(10));
     let mut state = UpdaterWorkerState::open_with_config(
@@ -467,7 +491,7 @@ fn run_fips_pq_handshake_test() -> Result<(), Box<dyn Error>> {
         sign_dsse_envelope(COMPAT_MATRIX_DSSE_PAYLOAD_TYPE, &custom_bytes, &[&rogue_kp])?;
 
     let signed_base =
-        std::env::temp_dir().join(format!("grdr-worker-compat-{}", uuid::Uuid::now_v7()));
+        private_test_base_dir().join(format!("grdr-worker-compat-{}", uuid::Uuid::now_v7()));
     let _ = std::fs::remove_dir_all(&signed_base);
     let mut signed_worker = UpdaterWorkerState::open_with_config(
         signed_base.clone(),
@@ -604,7 +628,7 @@ fn run_fips_pq_handshake_test() -> Result<(), Box<dyn Error>> {
 
     // Seed expired persisted compat-matrix.dsse.json (version 2) and recover via newer valid override (version 3).
     let rec_base =
-        std::env::temp_dir().join(format!("grdr-worker-compat-rec-{}", uuid::Uuid::now_v7()));
+        private_test_base_dir().join(format!("grdr-worker-compat-rec-{}", uuid::Uuid::now_v7()));
     let _ = std::fs::remove_dir_all(&rec_base);
     let mut rec_worker = UpdaterWorkerState::open_with_config(
         rec_base.clone(),
@@ -779,7 +803,7 @@ fn dual_root_verifier_rotate_root_resets_persisted_journal_versions() {
     };
     use grdr_updater::verify::{DualRootVerifier, StagedUpdateBundle};
 
-    let base = std::env::temp_dir().join(format!("grdr-rot-persist-{}", uuid::Uuid::now_v7()));
+    let base = private_test_base_dir().join(format!("grdr-rot-persist-{}", uuid::Uuid::now_v7()));
     let _ = std::fs::remove_dir_all(&base);
     let now = ts(1_750_000_000);
     let exp = ts(1_780_000_000);
@@ -1185,7 +1209,7 @@ fn dual_root_verifier_rotate_root_resets_persisted_journal_versions() {
         .expect("post-rotation version 1 must succeed when intermediate hop rotated and reverted Targets key");
 
     // Offline expiry recovery: expired persisted project root fails open_or_init and recovers only via signed chain.
-    let exp_dir = std::env::temp_dir().join(format!(
+    let exp_dir = private_test_base_dir().join(format!(
         "grdr-updater-exp-rec-{}",
         uuid::Uuid::now_v7().simple()
     ));
@@ -1223,7 +1247,7 @@ fn dual_root_verifier_rotate_root_resets_persisted_journal_versions() {
     std::fs::write(&journal_path, saved_journal).unwrap();
 
     // Expired deployment_root must fail closed rather than entering ExpiredProjectRoot recovery.
-    let dep_exp_dir = std::env::temp_dir().join(format!(
+    let dep_exp_dir = private_test_base_dir().join(format!(
         "grdr-updater-dep-exp-rec-{}",
         uuid::Uuid::now_v7().simple()
     ));
@@ -1336,7 +1360,7 @@ fn dual_root_verifier_rotate_root_resets_persisted_journal_versions() {
     );
     let _ = std::fs::remove_dir_all(&exp_dir);
 
-    let bad_dir = std::env::temp_dir().join(format!(
+    let bad_dir = private_test_base_dir().join(format!(
         "grdr-updater-bad-init-{}",
         uuid::Uuid::now_v7().simple()
     ));

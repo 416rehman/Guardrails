@@ -2,19 +2,27 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::fmt;
+use std::ops::Deref;
+use std::str::FromStr;
 use std::sync::Arc;
 
-use axum::extract::{Request, State};
-use axum::http::{HeaderMap, HeaderValue, header};
+use axum::Extension;
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use grdr_crypto::{AeadKey, sha256_hex};
 use grdr_server_config::valid_bearer_token;
 use grdr_wire::device_request::ENROL_TOKEN_HEADER;
+use grdr_wire::enrolment_file::ENROLMENT_CREDENTIAL_HEADER;
 use tower_http::cors::CorsLayer;
+use zeroize::Zeroizing;
 
 use crate::connect_codec::extract_request_id;
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
+use crate::routes::rest::rate_limit::{self, TenantRateLimiter, TrafficClass};
 use crate::store::AppState;
 
 use crate::auth_principals::{
@@ -24,6 +32,7 @@ use crate::auth_principals::{
 pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
 pub const CONSOLE_ADMIN_ID: &str = "console-admin";
 pub const OPERATOR_ADMIN_ID: &str = "operator-admin";
+pub const DEVICE_ENROLLER_ID: &str = "device-enroller";
 pub const DEFAULT_TENANT: &str = "org-default";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,13 +68,17 @@ pub struct AuthContext {
     pub confirmation: ConfirmAssertion,
 }
 
+/// Secret bearer credential cleared from memory on drop and hidden from debug logs.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretToken(Zeroizing<String>);
+
 #[derive(Clone)]
 pub struct ServerSecurityConfig {
-    pub api_token: Option<String>,
-    pub operator_token: Option<String>,
+    pub api_token: Option<SecretToken>,
+    pub operator_token: Option<SecretToken>,
     pub bff: Option<Arc<crate::bff::Bff>>,
     pub console_launch: Option<Arc<crate::console_launch::ConsoleLaunch>>,
-    pub enroll_token: Option<String>,
+    pub enroll_token: Option<SecretToken>,
     pub cors_origins: Vec<String>,
     pub operator_cors_origins: Vec<String>,
     pub trusted_proxies: Vec<String>,
@@ -78,6 +91,14 @@ pub struct ServerSecurityConfig {
 }
 
 #[derive(Clone)]
+pub struct EnrolmentVerifyState {
+    pub expected: Option<SecretToken>,
+    pub limiter: TenantRateLimiter,
+    pub rate_per_min_per_ip: u32,
+    pub window_secs: i64,
+}
+
+#[derive(Clone)]
 pub struct AuthLayerState {
     pub security: ServerSecurityConfig,
     pub app: AppState,
@@ -85,6 +106,56 @@ pub struct AuthLayerState {
     pub(crate) device_unauth_limiter: crate::routes::rest::rate_limit::TenantRateLimiter,
     pub(crate) device_ip_limiter: crate::routes::rest::rate_limit::TenantRateLimiter,
     pub(crate) trusted_proxies: Arc<Vec<crate::device_auth::TrustedProxyCidr>>,
+}
+
+impl SecretToken {
+    pub fn from_zeroizing(value: Zeroizing<String>) -> Self {
+        Self(value)
+    }
+
+    pub fn expose_for_boot(self) -> Zeroizing<String> {
+        self.0
+    }
+}
+
+impl Deref for SecretToken {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl AsRef<str> for SecretToken {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for SecretToken {
+    fn from(value: &str) -> Self {
+        Self(Zeroizing::new(value.to_owned()))
+    }
+}
+
+impl From<String> for SecretToken {
+    fn from(value: String) -> Self {
+        Self(Zeroizing::new(value))
+    }
+}
+
+impl FromStr for SecretToken {
+    type Err = Infallible;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(Self(Zeroizing::new(s.to_owned())))
+    }
+}
+
+impl fmt::Debug for SecretToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
 }
 
 impl ConfirmAssertion {
@@ -206,6 +277,7 @@ fn build_cors_from_origins(configured: &[String]) -> CorsLayer {
             header::AUTHORIZATION,
             header::CONTENT_TYPE,
             header::IF_NONE_MATCH,
+            header::HeaderName::from_static(ENROLMENT_CREDENTIAL_HEADER),
             header::HeaderName::from_static(ENROL_TOKEN_HEADER),
             header::HeaderName::from_static("connect-protocol-version"),
             header::HeaderName::from_static("connect-timeout-ms"),
@@ -350,6 +422,39 @@ pub async fn require_dedicated_operator_auth(
     )
 }
 
+pub async fn verify_enrolment_credential(
+    State(verify): State<EnrolmentVerifyState>,
+    https: Option<Extension<crate::tls_listener::HttpsRequest>>,
+    connect_info: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
+    headers: HeaderMap,
+) -> Response {
+    if https.is_none() {
+        return (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store")]).into_response();
+    }
+    let peer_ip = connect_info
+        .map(|Extension(ConnectInfo(addr))| addr.ip().to_string())
+        .unwrap_or_else(|| "unknown-peer".to_owned());
+    let decision = verify
+        .limiter
+        .check_with_limit(
+            "_enrolment_verify",
+            &peer_ip,
+            TrafficClass::Critical,
+            verify.rate_per_min_per_ip,
+        )
+        .await;
+    if !decision.allowed {
+        return rate_limit::rate_limited_response(&decision, verify.window_secs);
+    }
+    let supplied = single_header(&headers, ENROLMENT_CREDENTIAL_HEADER);
+    let status = match (supplied, verify.expected.as_deref()) {
+        (Some(value), Some(expected)) if constant_time_eq(value, expected) => {
+            StatusCode::NO_CONTENT
+        }
+        _ => StatusCode::UNAUTHORIZED,
+    };
+    (status, [(header::CACHE_CONTROL, "no-store")]).into_response()
+}
 fn unauthorized_response(request_id: &str, message: &str, next_step: &str) -> Response {
     let err = ApiError::unauthenticated(message, next_step);
     encode_connect_error(WireEncoding::Json, request_id, &err)

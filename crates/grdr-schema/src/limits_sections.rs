@@ -5,6 +5,7 @@ use crate::limits_airgap::{AIRGAP_KEYS, AIRGAP_SECTION};
 use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
 use crate::limits_model::{MODEL_KEYS, MODEL_SECTION};
 use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
+use crate::limits_tls::{TLS_KEYS, TLS_SECTION};
 use crate::limits_updater::{UPDATER_KEYS, UPDATER_SECTION};
 
 const RETRY_KEYS: &[&str] = &[
@@ -71,6 +72,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "record_max_bytes",
             "credential_file_max_bytes",
             "audit_scan_max_bytes",
+            "verify_timeout_ms",
         ],
     ),
     (
@@ -360,9 +362,11 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "vdi_pool_rate_per_hour",
             "max_devices_default",
             "token_ttl_hours",
+            "verify_rate_per_min_per_ip",
             "device_request_nonces",
         ],
     ),
+    (TLS_SECTION, TLS_KEYS),
     (
         "server.operator",
         &[

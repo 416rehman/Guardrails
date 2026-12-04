@@ -8,6 +8,7 @@ use grdr_ports::ProfileKind;
 use url::{Host, Url};
 
 use super::{BootConfig, BootSettings, invalid};
+use crate::validate_fields::is_canonical_loopback;
 
 impl BootSettings {
     /// Returns whether `server.public_url` has been configured in file, env, or flags.
@@ -17,7 +18,7 @@ impl BootSettings {
 }
 
 impl BootConfig {
-    pub(super) fn validate_public_url(&self) -> Result<(), CodedError> {
+    pub(crate) fn validate_public_url(&self) -> Result<(), CodedError> {
         if self.public_url.is_none()
             && (self.profile != ProfileKind::Embedded
                 || !self.api.listen.parse::<SocketAddr>().map_or_else(
@@ -27,7 +28,7 @@ impl BootConfig {
                             .rsplit_once(':')
                             .is_some_and(|(host, _)| host.eq_ignore_ascii_case("localhost"))
                     },
-                    |addr| addr.ip().is_loopback(),
+                    |addr| is_canonical_loopback(addr.ip()),
                 ))
         {
             return Err(invalid_public_url());
@@ -42,10 +43,23 @@ impl BootConfig {
 
     /// Returns the Console origin, using the bound address for embedded loopback.
     pub fn public_origin(&self, listener: SocketAddr) -> Result<String, CodedError> {
+        self.public_origin_for_transport(listener, self.tls.server.is_enabled())
+    }
+
+    /// Returns the Console origin, enforcing HTTPS when the listener terminates TLS.
+    pub fn public_origin_for_transport(
+        &self,
+        listener: SocketAddr,
+        is_tls: bool,
+    ) -> Result<String, CodedError> {
         if let Some(url) = &self.public_url {
+            if is_tls && url.starts_with("http://") {
+                return Err(invalid_public_url());
+            }
             return Ok(url.clone());
         }
-        if self.profile == ProfileKind::Embedded && listener.ip().is_loopback() {
+        if !is_tls && self.profile == ProfileKind::Embedded && is_canonical_loopback(listener.ip())
+        {
             return Ok(format!("http://{listener}"));
         }
         Err(invalid_public_url())
@@ -57,9 +71,25 @@ impl BootConfig {
             .as_deref()
             .filter(|url| url.starts_with("https://"))
     }
+
+    /// Returns the configured `server.public_url` hostname, if any.
+    pub fn public_url_host(&self) -> Option<String> {
+        let origin = self.public_url.as_deref()?;
+        let parsed = Url::parse(origin).ok()?;
+        parsed.host_str().map(str::to_owned)
+    }
+
+    pub(crate) fn api_listen_host(&self) -> Option<String> {
+        if let Ok(addr) = self.api.listen.parse::<SocketAddr>() {
+            return Some(addr.ip().to_string());
+        }
+        let (host, _) = self.api.listen.rsplit_once(':')?;
+        let trimmed = host.trim().trim_matches(['[', ']']);
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
 }
 
-pub(super) fn parse_public_url(value: &str, profile: ProfileKind) -> Result<String, CodedError> {
+pub(crate) fn parse_public_url(value: &str, profile: ProfileKind) -> Result<String, CodedError> {
     let parsed = Url::parse(value).map_err(|_| invalid_public_url())?;
     let (_, authority) = value
         .split_once("://")
@@ -67,7 +97,7 @@ pub(super) fn parse_public_url(value: &str, profile: ProfileKind) -> Result<Stri
         .ok_or_else(invalid_public_url)?;
     let loopback = match parsed.host() {
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.to_canonical().is_loopback(),
         Some(Host::Domain(name)) => name == "localhost",
         None => false,
     };
@@ -114,6 +144,19 @@ mod tests {
                 .public_origin(loopback)
                 .unwrap(),
             "http://127.0.0.1:8415",
+        );
+        let mapped_loopback: SocketAddr = "[::ffff:127.0.0.1]:8415".parse().unwrap();
+        let mut mapped = BootSettings::load_unchecked(None, &|_| None).unwrap();
+        mapped
+            .set("server.api.listen", "[::ffff:127.0.0.1]:8415")
+            .unwrap();
+        assert_eq!(
+            mapped
+                .resolve()
+                .unwrap()
+                .public_origin(mapped_loopback)
+                .unwrap(),
+            "http://[::ffff:127.0.0.1]:8415",
         );
         for (profile, listener) in [
             (

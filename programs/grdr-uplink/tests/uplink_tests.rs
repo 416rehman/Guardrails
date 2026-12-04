@@ -39,7 +39,15 @@ type TestResult = Result<(), Box<dyn Error>>;
 const _: () = assert!(SUBSCRIBE_MIN_HEARTBEAT_MS < SUBSCRIBE_MAX_HEARTBEAT_MS);
 
 fn unique_test_dir(prefix: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::now_v7()))
+    #[cfg(windows)]
+    let base = ["LOCALAPPDATA", "USERPROFILE"]
+        .into_iter()
+        .find_map(|key| std::env::var_os(key).map(PathBuf::from))
+        .filter(|p| p.is_absolute() && p.is_dir())
+        .unwrap_or_else(std::env::temp_dir);
+    #[cfg(not(windows))]
+    let base = std::env::temp_dir();
+    base.join(format!("{prefix}-{}", uuid::Uuid::now_v7()))
 }
 
 fn check(cond: bool, msg: &str) -> TestResult {

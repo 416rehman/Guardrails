@@ -400,3 +400,59 @@ async fn empty_and_configured_cors_are_realm_specific() {
         );
     }
 }
+
+#[tokio::test]
+async fn https_bff_origin_cannot_mint_a_local_launch_link() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let https_origin = format!("https://{HOST}");
+    let https_bff = Arc::new(
+        Bff::new(
+            state.clone(),
+            AuthPlane::Console,
+            https_origin.parse().unwrap(),
+        )
+        .unwrap(),
+    );
+    assert!(
+        ConsoleLaunch::new(
+            HOST.parse().unwrap(),
+            &state.limits.server.rest,
+            None,
+            https_bff.clone(),
+        )
+        .is_none()
+    );
+    assert_eq!(
+        https_bff.issue_session(
+            Account {
+                id: LAUNCH_PRINCIPAL_ID.into(),
+                tenant: DEFAULT_TENANT.into(),
+                scopes: vec![],
+            },
+            SignIn::LocalConsole,
+        ),
+        Err(crate::bff::Error::Forbidden)
+    );
+
+    let http_bff =
+        Arc::new(Bff::new(state.clone(), AuthPlane::Console, ORIGIN.parse().unwrap()).unwrap());
+    let (launch, code) = ConsoleLaunch::new(
+        HOST.parse().unwrap(),
+        &state.limits.server.rest,
+        None,
+        http_bff,
+    )
+    .unwrap();
+    let security = ServerSecurityConfig {
+        console_launch: Some(Arc::new(launch)),
+        ..Default::default()
+    };
+    let app = routes::build_console_router_with_security(state, None, security);
+    let wrong_scheme = send(
+        &app,
+        local_request(Method::POST, LAUNCH_PATH).header(header::ORIGIN, https_origin.as_str()),
+        Body::from(code.to_string()),
+    )
+    .await;
+    assert_eq!(wrong_scheme.status(), StatusCode::FORBIDDEN);
+}

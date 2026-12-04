@@ -19,11 +19,14 @@ mod tests;
 
 pub use address::{is_internal_ip, is_metadata_ip, is_valid_dns_suffix, matches_dns_suffix};
 pub use error::EgressError;
-pub use http::{HttpRequest, HttpResponse, send, send_pinned};
+pub use http::{HttpRequest, HttpResponse, send, send_pinned, verify_enrolment};
 pub use outcome::DeliveryOutcome;
 pub use policy::{EgressPolicy, OrgEgressSettings};
 pub use target::{
     PinnedSocket, PinnedTarget, check_resolved, pin_host_port, pin_url, plaintext_permitted,
     validate_host_port, validate_url,
 };
-pub use tls::{connect_tcp, connect_tls, default_tls_client_config};
+pub use tls::{
+    connect_tcp, connect_tls, default_tls_client_config, fips_rustls_provider,
+    rustls_provider_for_mode,
+};

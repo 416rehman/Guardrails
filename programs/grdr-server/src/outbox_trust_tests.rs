@@ -20,7 +20,7 @@ struct ScratchDir(PathBuf);
 
 impl ScratchDir {
     fn new(tag: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
+        let path = crate::boot_config::private_test_base_dir().join(format!(
             "grdr-outbox-trust-{tag}-{}",
             uuid::Uuid::now_v7().simple()
         ));

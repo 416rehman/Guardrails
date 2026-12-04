@@ -9,8 +9,9 @@ use std::sync::Arc;
 
 use grdr_crypto::{
     FipsStartupMode, FipsTlsPolicy, TlsCipherSuite, TlsKeyExchangeGroup,
-    run_startup_crypto_self_test, sha256_hex,
+    run_startup_crypto_self_test, sha256_hex, startup_fips_mode_from_env,
 };
+use grdr_wire::x509_ca::parse_x509_ca_constraints_der;
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
@@ -111,7 +112,15 @@ pub(crate) fn build_tls_crypto_provider(
         rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
         rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
     ];
-    if fips_mode == FipsTlsMode::RequireValidated {
+    let require_fips = match fips_mode {
+        FipsTlsMode::RequireValidated => true,
+        FipsTlsMode::Standard => {
+            startup_fips_mode_from_env().map_err(|e| UplinkError::CertificateInvalid {
+                reason: format!("invalid FIPS TLS startup mode: {e}"),
+            })? == FipsStartupMode::RequireValidated
+        }
+    };
+    if require_fips {
         let _report =
             run_startup_crypto_self_test(FipsStartupMode::RequireValidated).map_err(|e| {
                 UplinkError::CertificateInvalid {
@@ -198,6 +207,32 @@ pub(crate) fn build_tls_client_config(
     )
 }
 
+#[cfg(test)]
+pub(crate) fn client_crypto_provider_for_mode(
+    startup_mode: FipsStartupMode,
+) -> Result<Arc<CryptoProvider>, UplinkError> {
+    let policy =
+        FipsTlsPolicy::validated_for_mode(startup_mode).map_err(|e| UplinkError::Transport {
+            detail: format!("FIPS TLS policy error: {e}"),
+        })?;
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    if startup_mode == FipsStartupMode::RequireValidated {
+        provider
+            .cipher_suites
+            .retain(|suite| policy.allows_cipher_suite_id(u16::from(suite.suite())));
+        provider
+            .kx_groups
+            .retain(|kx| policy.allows_kx_group_id(u16::from(kx.name())));
+        if provider.cipher_suites.is_empty() || provider.kx_groups.is_empty() {
+            return Err(UplinkError::Transport {
+                detail: "no FIPS-approved TLS cipher suites or key-exchange groups available"
+                    .to_owned(),
+            });
+        }
+    }
+    Ok(Arc::new(provider))
+}
+
 fn client_config_with(
     provider: Arc<CryptoProvider>,
     verifier: Arc<SpkiPinVerifier>,
@@ -234,6 +269,11 @@ fn trust_roots(policy: &TlsPinPolicy) -> Result<RootCertStore, UplinkError> {
         }
     } else {
         for der in &policy.pinned_certs_der {
+            parse_x509_ca_constraints_der(der).map_err(|reason| {
+                UplinkError::CertificateInvalid {
+                    reason: format!("pinned TLS anchor is not a valid CA: {reason}"),
+                }
+            })?;
             roots.add(CertificateDer::from(der.clone())).map_err(|e| {
                 UplinkError::CertificateInvalid {
                     reason: format!("invalid pinned X.509 DER certificate: {e}"),
@@ -644,5 +684,65 @@ mod tests {
         );
         assert!(result.is_err());
         assert_eq!(proxy.join().expect("proxy thread"), 0);
+    }
+
+    #[test]
+    fn fips_client_provider_strips_unapproved_algorithms_and_rejects_tls12() {
+        let strict = client_crypto_provider_for_mode(FipsStartupMode::RequireValidated)
+            .expect("FIPS client provider");
+        assert!(
+            !strict
+                .cipher_suites
+                .iter()
+                .any(|s| s.suite() == rustls::CipherSuite::TLS13_CHACHA20_POLY1305_SHA256)
+        );
+        assert!(
+            !strict
+                .kx_groups
+                .iter()
+                .any(|k| k.name() == rustls::NamedGroup::X25519)
+        );
+
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(LEAF_KEY_DER.to_vec()));
+        let tls12_cfg = Arc::new(
+            ServerConfig::builder_with_provider(provider)
+                .with_protocol_versions(&[&rustls::version::TLS12])
+                .expect("TLS 1.2")
+                .with_no_client_auth()
+                .with_single_cert(vec![CertificateDer::from(LEAF_DER.to_vec())], key)
+                .expect("cert"),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            let Ok((sock, _)) = listener.accept() else {
+                return 0;
+            };
+            let Ok(conn) = ServerConnection::new(tls12_cfg) else {
+                return 0;
+            };
+            serve_one_request(&mut StreamOwned::new(conn, sock))
+        });
+
+        let policy = TlsPinPolicy {
+            pinned_spki_sha256: Vec::new(),
+            pinned_certs_der: vec![ROOT_DER.to_vec()],
+        };
+        let client =
+            apply_tls_pins_to_builder(reqwest::Client::builder().no_proxy(), &policy, None)
+                .expect("CA-only builder")
+                .build()
+                .expect("client");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        let res = rt.block_on(client.post(format!("https://127.0.0.1:{port}/rpc")).send());
+        assert!(
+            res.is_err(),
+            "TLS 1.2 must be rejected even without SPKI pins"
+        );
+        assert_eq!(server.join().expect("thread"), 0);
     }
 }

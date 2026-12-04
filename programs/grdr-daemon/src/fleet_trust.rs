@@ -194,8 +194,8 @@ mod tests {
             server_url: server.to_owned(),
             trust: FleetTrust {
                 deployment_id: Some(deployment.to_owned()),
-                spki_pins: Vec::new(),
                 pinned_keys: key_ids.iter().map(|id| key(id)).collect(),
+                ..FleetTrust::default()
             },
         }
     }

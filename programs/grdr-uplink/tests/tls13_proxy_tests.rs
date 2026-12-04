@@ -526,15 +526,10 @@ fn run_outbound_auth_file_test() -> TestResult {
         "bearer_token": "tok-bearer-123",
         "enroll_token": "tok-enroll-456"
     });
-    {
-        let mut f = open_nofollow_file(&path, OpenNofollowAccess::TruncateCreate, 0o600)?;
-        f.write_all(body.to_string().as_bytes())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        }
-    }
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+        &path,
+        body.to_string().as_bytes(),
+    )?;
 
     let std_loaded = OutboundAuth::from_verified_file(&path, false)?;
     check(

@@ -102,8 +102,8 @@ mod tests {
     fn write_boot_file(text: &str) -> PathBuf {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("grdr-server-boot-{}-{seq}", std::process::id()));
+        let dir = crate::boot_config::private_test_base_dir()
+            .join(format!("grdr-server-boot-{}-{seq}", std::process::id()));
         crate::boot_config::create_private_scratch_dir(&dir);
         let path = dir.join("server.toml");
         std::fs::write(&path, text).unwrap();
@@ -182,10 +182,24 @@ mod tests {
         let boot = args.boot.resolve(&no_env).unwrap();
         assert!(boot.validate_server_support().is_ok());
 
+        let valid_tls = write_boot_file(
+            "[server]\npublic_url = \"https://console.example.invalid\"\n[server.operator]\nhost = \"ops.example.invalid\"\n[tls]\ncert_file = \"/etc/grdr/tls/tls.crt\"\nkey_file = \"/etc/grdr/tls/tls.key\"\noperator_cert_file = \"/etc/grdr/tls/op.crt\"\noperator_key_file = \"/etc/grdr/tls/op.key\"\noperator_client_ca_file = \"/etc/grdr/tls/op-ca.crt\"\n",
+        );
+        let tls_args =
+            TestArgs::parse_from(["grdr-server", "--config", valid_tls.to_str().unwrap()]);
+        assert!(
+            tls_args
+                .boot
+                .resolve(&no_env)
+                .unwrap()
+                .validate_server_support()
+                .is_ok()
+        );
+
         for body in [
             "[keys]\nbackend = \"kms\"\nendpoint = \"https://vault.example.invalid\"\n",
             "[keys]\nbackend = \"pkcs11\"\npkcs11_socket = \"/run/grdr/keys/pkcs11.sock\"\n",
-            "[tls]\ncert_file = \"/etc/grdr/tls/tls.crt\"\nkey_file = \"/etc/grdr/tls/tls.key\"\n",
+            "[tls]\noperator_cert_file = \"/etc/grdr/tls/op.crt\"\noperator_key_file = \"/etc/grdr/tls/op.key\"\n",
             "[tls]\noperator_client_ca_file = \"/etc/grdr/tls/op-ca.crt\"\n",
         ] {
             let path = write_boot_file(body);

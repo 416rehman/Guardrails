@@ -21,7 +21,7 @@ use super::pending::{begin_flow, flow_key, redirect, valid_id};
 use super::{Account, Bff, BrowserPlane, Error, OPERATOR_TENANT, SignIn, private_response, random};
 
 const SLOT: &str = "bootstrap";
-const ACCOUNT: &str = "opr_bootstrap_owner";
+pub(crate) const BOOTSTRAP_PRINCIPAL_ID: &str = "opr_bootstrap_owner";
 const ENROLLMENT_FLOW: &str = "bootstrap";
 
 #[derive(Deserialize, Serialize)]
@@ -74,7 +74,8 @@ pub(crate) fn initialize(bff: &Bff) -> Result<Option<Zeroizing<String>>, Error> 
 }
 
 pub(super) fn is_bootstrap_account(account: &Account) -> bool {
-    account.tenant == OPERATOR_TENANT && account.id == ACCOUNT
+    account.tenant.eq_ignore_ascii_case(OPERATOR_TENANT)
+        && account.id.eq_ignore_ascii_case(BOOTSTRAP_PRINCIPAL_ID)
 }
 
 pub(super) fn availability(bff: &Bff) -> Result<(bool, bool), Error> {
@@ -140,7 +141,7 @@ pub(super) fn update_passkey(
 
 fn account() -> Account {
     Account {
-        id: ACCOUNT.into(),
+        id: BOOTSTRAP_PRINCIPAL_ID.into(),
         tenant: OPERATOR_TENANT.into(),
         scopes: vec!["operator:*".into(), "keys:read".into()],
     }

@@ -365,7 +365,21 @@ mod tests {
         let clock = SystemClock::new();
         let now_ts = grdr_os_clock::Clock::now_wall(&clock).expect("now");
         let now_s = now_ts.as_second();
-        let stage_dir = std::env::temp_dir().join(format!(
+        let base_dir = {
+            #[cfg(windows)]
+            {
+                ["LOCALAPPDATA", "USERPROFILE"]
+                    .into_iter()
+                    .find_map(|key| std::env::var_os(key).map(std::path::PathBuf::from))
+                    .filter(|p| p.is_absolute() && p.is_dir())
+                    .unwrap_or_else(std::env::temp_dir)
+            }
+            #[cfg(not(windows))]
+            {
+                std::env::temp_dir()
+            }
+        };
+        let stage_dir = base_dir.join(format!(
             "grdr-connect-live-{}",
             uuid::Uuid::now_v7().simple()
         ));

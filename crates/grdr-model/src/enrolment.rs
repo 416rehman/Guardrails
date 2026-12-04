@@ -22,9 +22,11 @@ pub enum CaptureLevel {
     Structural,
 }
 
-/// What the daemon pins when it starts the uplink for this device.
+/// Trust material enrolled for the device's fleet server.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FleetTrust {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_tls_anchors: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deployment_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -78,6 +80,8 @@ pub enum EnrolmentRecordError {
     PinnedKey,
     #[error("pinned_keys require a deployment_id")]
     PinnedKeysWithoutDeployment,
+    #[error("server_tls_anchors must be non-empty UTF-8 PEM within size limits")]
+    InvalidTlsAnchors,
 }
 
 impl DeviceLifecycleState {
@@ -111,6 +115,11 @@ impl FleetTrust {
         }
         if !self.pinned_keys.is_empty() && self.deployment_id.is_none() {
             return Err(EnrolmentRecordError::PinnedKeysWithoutDeployment);
+        }
+        if let Some(anchors) = &self.server_tls_anchors
+            && (anchors.trim().is_empty() || anchors.contains('\0') || anchors.len() > 64 * 1024)
+        {
+            return Err(EnrolmentRecordError::InvalidTlsAnchors);
         }
         Ok(())
     }
@@ -183,6 +192,7 @@ mod tests {
                 KEY_B64,
                 &[crate::KeyPurpose::CheckinReply],
             )],
+            ..FleetTrust::default()
         }
     }
 
@@ -268,5 +278,14 @@ mod tests {
             }),
             Err(EnrolmentRecordError::PinnedKey)
         );
+        for bad in ["", "   \n", "bad\0anchor", &"x".repeat(64 * 1024 + 1)] {
+            assert_eq!(
+                with(FleetTrust {
+                    server_tls_anchors: Some(bad.to_owned()),
+                    ..FleetTrust::default()
+                }),
+                Err(EnrolmentRecordError::InvalidTlsAnchors)
+            );
+        }
     }
 }
