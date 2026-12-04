@@ -124,7 +124,7 @@ async fn server_federation_oidc_device_flow_token_exchange_dpop_and_id_jag() {
     let issuer = crate::public_url::resolve_public_url(
         Some(FederationState::TEST_PUBLIC_URL),
         grdr_ports::ProfileKind::Ha,
-        "0.0.0.0:8787".parse().expect("listener address"),
+        None,
     )
     .expect("configured public URL");
     let fed = FederationState::try_new(state.clone(), issuer.clone(), None).expect("federation");
@@ -2245,7 +2245,7 @@ async fn embedded_ipv6_loopback_publishes_its_mcp_resource() {
     let issuer = crate::public_url::resolve_public_url(
         None,
         grdr_ports::ProfileKind::Embedded,
-        "[::1]:8787".parse().expect("IPv6 loopback address"),
+        Some("[::1]:8787".parse().expect("IPv6 loopback address")),
     )
     .expect("public URL from loopback listener");
     let fed = FederationState::try_new(state.clone(), issuer, None).expect("federation");

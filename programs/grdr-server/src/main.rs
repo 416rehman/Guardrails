@@ -4,6 +4,7 @@
 mod aip;
 mod auth;
 mod auth_principals;
+mod boot;
 mod chat;
 mod connect_codec;
 mod connect_error;
@@ -24,13 +25,17 @@ mod principals;
 mod public_url;
 mod routes;
 mod rpc;
+mod startup;
 mod step_up;
 mod store;
 #[cfg(test)]
 mod surfaces_tests;
+mod tls_listener;
+#[cfg(test)]
+mod tls_tests;
+mod tls_verify;
 mod vpa;
 
-use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -42,12 +47,14 @@ use grdr_ports::ProfileKind;
 use tokio::net::TcpListener;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
-use zeroize::Zeroizing;
 
-use crate::auth::{
-    AuthPlane, DEFAULT_MAX_BODY_BYTES, ServerSecurityConfig, constant_time_eq, valid_bearer_token,
+use crate::auth::{AuthPlane, DEFAULT_MAX_BODY_BYTES, SecretToken};
+use crate::startup::{
+    init_crypto_and_fips_policy, load_security_config, provision_outbox_secret_from_stdin,
+    run_postgres_migrations, start_subsystems,
 };
 use crate::store::{AppState, StorageBackend};
+use crate::tls_listener::Transport;
 
 const CODE_STARTUP_AUTH: &str = "GRDR-AUTH-0002";
 
@@ -58,8 +65,10 @@ const CODE_STARTUP_AUTH: &str = "GRDR-AUTH-0002";
 )]
 struct Args {
     // grdr:allow-s4 clap parses independent CLI flags
+    #[arg(long, env = "GRDR_SERVER_CONFIG")]
+    config: Option<PathBuf>,
     #[arg(long, env = "GRDR_SERVER_BIND")]
-    bind: String,
+    bind: Option<SocketAddr>,
 
     /// Externally visible origin of the Console and token service.
     #[arg(long, env = "GRDR_PUBLIC_URL")]
@@ -70,13 +79,31 @@ struct Args {
     federation_limits_file: Option<PathBuf>,
 
     #[arg(long, env = "GRDR_OPERATOR_BIND")]
-    operator_bind: String,
+    operator_bind: Option<SocketAddr>,
+
+    #[arg(long, env = "GRDR_SERVER_TLS_CERT_FILE")]
+    tls_cert_file: Option<PathBuf>,
+
+    #[arg(long, env = "GRDR_SERVER_TLS_KEY_FILE")]
+    tls_key_file: Option<PathBuf>,
+
+    #[arg(long, env = "GRDR_OPERATOR_TLS_CERT_FILE")]
+    operator_tls_cert_file: Option<PathBuf>,
+
+    #[arg(long, env = "GRDR_OPERATOR_TLS_KEY_FILE")]
+    operator_tls_key_file: Option<PathBuf>,
+
+    #[arg(long, env = "GRDR_OPERATOR_HOST")]
+    operator_host: Option<String>,
+
+    #[arg(long, env = "GRDR_OPERATOR_CLIENT_CA_FILE")]
+    operator_client_ca_file: Option<PathBuf>,
 
     #[arg(long, env = "GRDR_DATA_DIR")]
     data_dir: Option<PathBuf>,
 
-    #[arg(long, env = "GRDR_SERVER_PROFILE", default_value = "embedded")]
-    profile: String,
+    #[arg(long, env = "GRDR_SERVER_PROFILE")]
+    profile: Option<String>,
 
     #[arg(long, env = "GRDR_POSTGRES_DSN")]
     postgres_dsn: Option<String>,
@@ -120,17 +147,17 @@ struct Args {
     demo_seed: bool,
 
     #[arg(long, env = "GRDR_API_TOKEN", hide_env_values = true)]
-    api_token: Option<String>,
+    api_token: Option<SecretToken>,
 
     #[arg(long, env = "GRDR_OPERATOR_TOKEN", hide_env_values = true)]
-    operator_token: Option<String>,
+    operator_token: Option<SecretToken>,
 
     /// The console's https address, the base of the links in chat and paging alerts.
     #[arg(long, env = "GRDR_CONSOLE_URL")]
     console_url: Option<String>,
 
     #[arg(long, env = "GRDR_ENROLL_TOKEN", hide_env_values = true)]
-    enroll_token: Option<String>,
+    enroll_token: Option<SecretToken>,
 
     #[arg(long, env = "GRDR_CORS_ORIGINS", value_delimiter = ',')]
     cors_origins: Vec<String>,
@@ -142,46 +169,6 @@ struct Args {
     max_body_bytes: usize,
 }
 
-async fn provision_outbox_secret_from_stdin(state: &AppState, target: &str) -> ExitCode {
-    let value = match std::io::read_to_string(std::io::stdin()).map(Zeroizing::new) {
-        Ok(text) => Zeroizing::new(text.trim_end_matches(['\r', '\n']).to_owned()),
-        Err(err) => {
-            error!(error = %err, "Failed reading the secret from stdin");
-            return ExitCode::FAILURE;
-        }
-    };
-    match state.provision_outbox_secret(target, &value).await {
-        Ok(()) => {
-            info!("Outbox secret stored in the OS keystore");
-            ExitCode::SUCCESS
-        }
-        Err(err) => {
-            error!(code = %err.code, message = %err.message, "Failed storing the outbox secret");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-fn credentials_are_distinct(security: &ServerSecurityConfig) -> bool {
-    let api = security.api_token.as_deref();
-    let operator = security.operator_token.as_deref();
-    let enroll = security.enroll_token.as_deref();
-    let configured = |token: &str| {
-        security
-            .principal_token_hashes
-            .contains_key(&grdr_crypto::sha256_hex(token.as_bytes()))
-    };
-    let match_token =
-        |a: Option<&str>, b: Option<&str>| a.zip(b).is_some_and(|(a, b)| constant_time_eq(a, b));
-    ![api, operator, enroll]
-        .into_iter()
-        .flatten()
-        .any(configured)
-        && !match_token(api, operator)
-        && !match_token(api, enroll)
-        && !match_token(operator, enroll)
-}
-
 #[tokio::main]
 async fn main() -> ExitCode {
     tracing_subscriber::fmt()
@@ -191,76 +178,53 @@ async fn main() -> ExitCode {
         )
         .init();
 
-    let args = Args::parse();
-    let fips_report = match grdr_crypto::startup_crypto_self_test_from_env() {
-        Ok(report) => report,
-        Err(err) => {
-            error!(error = %err, "Startup cryptographic self-test failed");
-            return ExitCode::FAILURE;
-        }
+    let mut args = Args::parse();
+    let Some((fips_report, tls_policy)) = init_crypto_and_fips_policy() else {
+        return ExitCode::FAILURE;
     };
-    let tls_policy = grdr_crypto::FipsTlsPolicy::for_startup_mode(fips_report.startup_mode);
-    if let Err(err) = grdr_crypto::filter_tls_cipher_suites(
-        fips_report.startup_mode,
-        &tls_policy.allowed_cipher_suites,
-    ) {
-        error!(error = %err, "FIPS TLS cipher suite policy check failed");
+    if let Err(err) = boot::apply_config(&mut args) {
+        error!(error = %err, "GRDR-BOOT-0001: loading server boot configuration");
         return ExitCode::FAILURE;
     }
-    if let Err(err) =
-        grdr_crypto::filter_tls_kx_groups(fips_report.startup_mode, &tls_policy.allowed_kx_groups)
-    {
-        error!(error = %err, "FIPS TLS key-exchange policy check failed");
+    if args.migrate_postgres {
+        return run_postgres_migrations(args.postgres_dsn.as_deref());
+    }
+    let bind = args
+        .bind
+        .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 8787)));
+    let operator_bind = args
+        .operator_bind
+        .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 44444)));
+    if bind == operator_bind && bind.port() != 0 {
+        error!(
+            %bind,
+            %operator_bind,
+            "Console --bind and --operator-bind listeners must be distinct (D-70)"
+        );
         return ExitCode::FAILURE;
     }
+    let (console_transport, operator_transport) =
+        match boot::transports(&mut args, bind, operator_bind, fips_report.startup_mode) {
+            Ok(transports) => transports,
+            Err(err) => {
+                error!(error = %err, "Invalid listener transport configuration");
+                return ExitCode::FAILURE;
+            }
+        };
     info!(
         fips_profile = fips_report.profile.as_str(),
         fips_state = fips_report.state.as_str(),
         tls_suites = tls_policy.allowed_cipher_suites.len(),
         tls_kx_groups = tls_policy.allowed_kx_groups.len(),
-        tls_termination = "reverse-proxy-http-listener-pending-wave-tls",
-        "Cryptographic self-test and FIPS TLS policy seam initialized"
+        tls_termination = if matches!(console_transport, Transport::LoopbackHttp) {
+            "loopback-http"
+        } else {
+            "https"
+        },
+        "Cryptographic self-test and FIPS TLS policy initialized"
     );
-    if args.migrate_postgres {
-        let result = args
-            .postgres_dsn
-            .as_deref()
-            .ok_or_else(|| {
-                grdr_model::CodedError::new(
-                    grdr_rel_postgres::CODE_PG_CONFIG,
-                    "A PostgreSQL DSN is required for migrations.",
-                    "Set GRDR_POSTGRES_DSN for the schema owner.",
-                )
-            })
-            .and_then(|dsn| {
-                let config = grdr_rel_postgres::PostgresConfig::parse_dsn(dsn)?;
-                if config.ssl_mode != grdr_rel_postgres::PostgresSslMode::VerifyFull {
-                    return Err(grdr_model::CodedError::new(
-                        grdr_rel_postgres::CODE_PG_CONFIG,
-                        "PostgreSQL migrations require verified TLS.",
-                        "Use sslmode=verify-full in the schema owner DSN.",
-                    ));
-                }
-                grdr_rel_postgres::PostgresRelationalStore::connect(config)?.run_migrations()
-            });
-        return match result {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                error!(code = %err.code, "PostgreSQL migration failed");
-                ExitCode::FAILURE
-            }
-        };
-    }
-    if args.bind.trim() == args.operator_bind.trim() && !args.bind.ends_with(":0") {
-        error!(
-            bind = %args.bind,
-            operator_bind = %args.operator_bind,
-            "Console --bind and --operator-bind listeners must be distinct (D-70)"
-        );
-        return ExitCode::FAILURE;
-    }
 
-    let profile = match ProfileKind::parse(&args.profile) {
+    let profile = match ProfileKind::parse(args.profile.as_deref().unwrap_or("embedded")) {
         Ok(p) => p,
         Err(err) => {
             error!(error = %err, "Invalid --profile flag");
@@ -310,66 +274,29 @@ async fn main() -> ExitCode {
     if let Some(target) = args.provision_outbox_secret.as_deref() {
         return provision_outbox_secret_from_stdin(&state, target).await;
     }
-    let principals = match args
-        .principals_file
-        .as_deref()
-        .map(principals::load_principals)
-    {
-        Some(Ok(loaded)) => loaded,
-        Some(Err(err)) => {
-            error!(error = %err.message, "Failed loading the principals file");
-            return ExitCode::FAILURE;
-        }
-        None => principals::LoadedPrincipals::default(),
+    let Some(mut security) = load_security_config(
+        args.principals_file.as_deref(),
+        args.api_token,
+        args.operator_token,
+        args.enroll_token,
+        args.cors_origins,
+        args.operator_cors_origins,
+        args.max_body_bytes,
+    ) else {
+        return ExitCode::FAILURE;
     };
 
-    let mut security = ServerSecurityConfig {
-        api_token: args.api_token.filter(|t| !t.trim().is_empty()),
-        operator_token: args.operator_token.filter(|t| !t.trim().is_empty()),
-        console_launch: None,
-        enroll_token: args.enroll_token.filter(|t| !t.trim().is_empty()),
-        cors_origins: args.cors_origins,
-        operator_cors_origins: args.operator_cors_origins,
-        max_body_bytes: args.max_body_bytes.max(16 * 1024),
-        principal_tokens: BTreeMap::new(),
-        principal_token_hashes: principals.by_token_sha256,
-        step_up_public_keys: principals.step_up_public_keys,
-    };
-
-    if ![
-        &security.api_token,
-        &security.operator_token,
-        &security.enroll_token,
-    ]
-    .into_iter()
-    .flatten()
-    .all(|token| valid_bearer_token(token))
-    {
-        error!(
-            code = CODE_STARTUP_AUTH,
-            "Use valid bearer token characters in --api-token, --operator-token and --enroll-token"
-        );
-        return ExitCode::FAILURE;
-    }
-    if !credentials_are_distinct(&security) {
-        error!(
-            code = CODE_STARTUP_AUTH,
-            "Console, Operator and enrollment credentials must be distinct from each other and from configured principal credentials"
-        );
-        return ExitCode::FAILURE;
-    }
-
-    let console_listener = match TcpListener::bind(&args.bind).await {
+    let console_listener = match TcpListener::bind(bind).await {
         Ok(l) => l,
         Err(err) => {
-            error!(bind = %args.bind, error = %err, "Failed binding console listener");
+            error!(%bind, error = %err, "Failed binding console listener");
             return ExitCode::FAILURE;
         }
     };
-    let operator_listener = match TcpListener::bind(&args.operator_bind).await {
+    let operator_listener = match TcpListener::bind(operator_bind).await {
         Ok(l) => l,
         Err(err) => {
-            error!(operator_bind = %args.operator_bind, error = %err, "Failed binding operator plane listener");
+            error!(%operator_bind, error = %err, "Failed binding operator plane listener");
             return ExitCode::FAILURE;
         }
     };
@@ -394,11 +321,12 @@ async fn main() -> ExitCode {
             .principal_token_hashes
             .values()
             .any(|id| id.plane == AuthPlane::Operator);
-    let allows_launch = profile == ProfileKind::Embedded && console_address.ip().is_loopback();
+    let allows_launch =
+        profile == ProfileKind::Embedded && matches!(console_transport, Transport::LoopbackHttp);
     if !has_console_credential && !allows_launch {
         error!(
             code = CODE_STARTUP_AUTH,
-            "Configure --api-token or a Console principal in --principals-file to start outside embedded loopback"
+            "Configure --api-token or a Console principal in --principals-file to start outside embedded loopback HTTP"
         );
         return ExitCode::FAILURE;
     }
@@ -414,16 +342,10 @@ async fn main() -> ExitCode {
             "Operator sign-in is disabled. Configure --operator-token or an Operator principal in --principals-file to enable it."
         );
     }
-    if security.step_up_public_keys.is_empty() {
-        tracing::warn!(
-            code = step_up::CODE_STEP_UP_KEY,
-            "Step-up approvals require step_up_public_key for each approver in --principals-file."
-        );
-    }
     let public_url = match public_url::resolve_public_url(
         args.public_url.as_deref(),
         profile,
-        console_address,
+        matches!(console_transport, Transport::LoopbackHttp).then_some(console_address),
     ) {
         Ok(url) => url,
         Err(err) => {
@@ -442,41 +364,8 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if let Some(url) = args.console_url.as_deref()
-        && let Err(err) = state.feed.set_console_base_url(url)
-    {
-        error!(code = %err.code, message = %err.message, "Invalid console URL");
-        return ExitCode::FAILURE;
-    }
-    if let Err(err) = state.start_event_feed().await {
-        error!(code = %err.code, message = %err.message, "Failed starting the event feed");
-        return ExitCode::FAILURE;
-    }
-    if let Err(err) = state.start_outbox_delivery().await {
-        error!(code = %err.code, message = %err.message, "Failed starting outbox delivery worker");
-        return ExitCode::FAILURE;
-    }
-
-    match state.start_vpa_hooks() {
-        Ok(instances) => info!(instances, "Vendor hook instances loaded"),
-        Err(err) => {
-            error!(code = %err.code, message = %err.message, "Failed loading the vendor hook instances");
-            return ExitCode::FAILURE;
-        }
-    }
-    match state.start_chat_callbacks() {
-        Ok(instances) => info!(instances, "Chat callback instances loaded"),
-        Err(err) => {
-            error!(code = %err.code, message = %err.message, "Failed loading the chat callback instances");
-            return ExitCode::FAILURE;
-        }
-    }
-    match state.start_pollers() {
-        Ok(sources) => info!(sources, "Poller sources started"),
-        Err(err) => {
-            error!(code = %err.code, message = %err.message, "Failed starting the pollers");
-            return ExitCode::FAILURE;
-        }
+    if let Err(code) = start_subsystems(&state, args.console_url.as_deref()).await {
+        return code;
     }
 
     let launch_link = if has_console_credential {
@@ -492,6 +381,7 @@ async fn main() -> ExitCode {
         };
         let Some((launch, token)) = console_launch::ConsoleLaunch::new(
             console_address,
+            console_transport.is_tls(),
             &state.limits.server.rest,
             overview,
         ) else {
@@ -537,11 +427,8 @@ async fn main() -> ExitCode {
     }
 
     if let Err(err) = tokio::try_join!(
-        axum::serve(
-            console_listener,
-            console_router.into_make_service_with_connect_info::<SocketAddr>()
-        ),
-        axum::serve(operator_listener, operator_router),
+        console_transport.serve(console_listener, console_router, "console"),
+        operator_transport.serve(operator_listener, operator_router, "operator"),
     ) {
         error!(error = %err, "Server terminated unexpectedly");
         return ExitCode::FAILURE;

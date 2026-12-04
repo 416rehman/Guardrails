@@ -138,12 +138,30 @@ impl TlsCipherSuite {
             Self::Tls13Aes256GcmSha384 | Self::Tls13Aes128GcmSha256
         )
     }
+
+    #[must_use]
+    pub const fn iana_id(self) -> u16 {
+        match self {
+            Self::Tls13Aes256GcmSha384 => 0x1302,
+            Self::Tls13Aes128GcmSha256 => 0x1301,
+            Self::Tls13Chacha20Poly1305Sha256 => 0x1303,
+        }
+    }
 }
 
 impl TlsKeyExchangeGroup {
     #[must_use]
     pub const fn is_fips_approved(self) -> bool {
         matches!(self, Self::Secp256r1 | Self::Secp384r1)
+    }
+
+    #[must_use]
+    pub const fn iana_id(self) -> u16 {
+        match self {
+            Self::Secp256r1 => 0x0017,
+            Self::Secp384r1 => 0x0018,
+            Self::X25519 => 0x001d,
+        }
     }
 }
 
@@ -179,6 +197,31 @@ impl FipsTlsPolicy {
             allowed_cipher_suites,
             allowed_kx_groups,
         }
+    }
+
+    pub fn validated_for_mode(mode: FipsStartupMode) -> Result<Self, CryptoError> {
+        let policy = Self::for_startup_mode(mode);
+        let allowed_cipher_suites = filter_tls_cipher_suites(mode, &policy.allowed_cipher_suites)?;
+        let allowed_kx_groups = filter_tls_kx_groups(mode, &policy.allowed_kx_groups)?;
+        Ok(Self {
+            startup_mode: mode,
+            allowed_cipher_suites,
+            allowed_kx_groups,
+        })
+    }
+
+    #[must_use]
+    pub fn allows_cipher_suite_id(&self, id: u16) -> bool {
+        self.allowed_cipher_suites
+            .iter()
+            .any(|suite| suite.iana_id() == id)
+    }
+
+    #[must_use]
+    pub fn allows_kx_group_id(&self, id: u16) -> bool {
+        self.allowed_kx_groups
+            .iter()
+            .any(|group| group.iana_id() == id)
     }
 }
 

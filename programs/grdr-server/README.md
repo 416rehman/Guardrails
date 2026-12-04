@@ -8,32 +8,36 @@ Security teams (through the Console) and the operators who run it (through the O
 
 ## Use it
 
-Build the web apps once, then start a local server with sample data.
+Set up a server with a private certificate authority. Use the Console origin that endpoints will reach.
 
 ```sh
-pnpm --dir web install --frozen-lockfile
-pnpm --dir web run build
-cargo run -p grdr-server -- \
-  --bind 127.0.0.1:8787 --operator-bind 127.0.0.1:8788 \
-  --web-dir web/dist --operator-web-dir web/dist-operator \
-  --data-dir ./grdr-data --demo-seed
+grdr server init --tls private-ca --data-dir ./grdr-data \
+  --server-origin https://guardrails.example.com:8443
+grdr-server --config ./grdr-data/server.toml
 ```
 
-Open the single-use Console link printed at startup. By default, it expires after two minutes and signs that browser tab into the local organisation, where you can view activity and propose policy changes. Restart the server if the link expires before you use it. Set `--web-dir` to the built Console directory to load the web app. Without those assets, the sign-in page displays the authenticated overview. Omit `--demo-seed` for a real install.
+Setup writes three separate credentials and a private CA into the data directory. Send each machine a copy of the printed `enrol.toml` over a trusted channel. Run `grdr join https://guardrails.example.com:8443 --enrol-file ./enrol.toml` on the machine. The CLI verifies the connection and the enrolment credential before recording the Console origin and its trust anchors. Keep the CA signing key, HTTPS private keys, Console token and Operator token under the server account.
 
-To sign into the Operator plane at `http://127.0.0.1:8788/`, configure its own credential with `GRDR_OPERATOR_TOKEN` or an Operator principal in `GRDR_PRINCIPALS_FILE`. Configure Console credentials for multi-tenant or network deployments.
+The DEB and RPM server packages include the setup CLI. Run it as the service account before starting `grdr-server.service`.
 
-For approvals that require step-up, register an Ed25519 `step_up_public_key` for the approver in the file named by `--principals-file` (`GRDR_PRINCIPALS_FILE`). Sign in as that principal, get a challenge from `POST /v1/step-up:challenge`, then send the signed proof with the operation. The challenge and proof bind to the exact request.
+```sh
+sudo -u grdr-server /usr/libexec/grdr-server/grdr server init --tls private-ca \
+  --config /etc/grdr-server/server.toml --data-dir /var/lib/grdr-server \
+  --server-origin https://guardrails.example.com:8443
+sudo systemctl start grdr-server.service
+```
 
-Main options include `--bind`, `--operator-bind`, `--data-dir`, `--profile` (`embedded`, `ha` or `distributed`), `--postgres-dsn`, `--nats-url`, `--object-store-dir`, `--memory`, `--api-token`, `--operator-token`, `--principals-file`, `--enroll-token`, `--cors-origins`, `--operator-cors-origins` and `--max-body-bytes`. Run `grdr-server --help` for their environment variables.
+To use your own certificates, select `--tls mounted` and pass `--cert-file`, `--key-file`, `--operator-cert-file` and `--operator-key-file` at setup. Use the leaf followed by any intermediate certificates in each certificate file. Give `--ca-file` when endpoints need a private trust anchor. Setup checks the Console certificate against that anchor and the Console origin. The Operator Plane defaults to `https://localhost:44444`. Use `--operator-host` if its certificate covers a different name, and `--operator-client-ca-file` to require Operator client certificates.
 
-The launch link signs in on the server's own origin. See the [development launch command](../../README.md#2-start-grdr-server-connect-rpc--split-consoleoperator-hosts) for configuring other browser origins.
+Both secure listeners use TLS 1.3. The server reads PEM files from `[server.tls]` and `[operator.tls]` in `server.toml`. Supply `cert_file` and `key_file` together for each listener. The Console certificate must cover the hostname in `server.public_url`. The Operator certificate must cover `operator.host` when configured. Replace both files to renew a certificate. Existing connections stay open, and new connections switch after the replacement passes validation. Restart to apply changes to the Operator client CA. Without TLS files, HTTP is available for local development on loopback addresses only.
+
+When starting an embedded development server with loopback HTTP and no configured Console credential, open the single-use Console link printed at startup. The link expires after two minutes by default. Set `--web-dir` to the built Console directory to load the web app. Configured Console and Operator credentials work only on their respective listeners. For approvals that require step-up, register the approver's Ed25519 `step_up_public_key` in `--principals-file`.
 
 For containers and Kubernetes see [`deploy/`](../../deploy/).
 
 ## Token issuer and workload trust
 
-Set `--public-url` or `GRDR_PUBLIC_URL` to the externally visible HTTPS origin of the Console, such as `https://grdr.example.internal`. Discovery, the signing-key URL, and the default token audience use this address. An embedded server on loopback uses its bound HTTP address when the setting is absent. The `ha` and `distributed` profiles always require an explicit address.
+Set `server.public_url` in `server.toml`, `--public-url`, or `GRDR_PUBLIC_URL` to the externally visible HTTPS origin of the Console, such as `https://grdr.example.internal`. Setup writes this setting from `--server-origin`. Discovery, the signing-key URL, and the default token audience use this address. An embedded server with loopback HTTP uses its bound HTTP address when the setting is absent. HTTPS listeners and the `ha` and `distributed` profiles require an explicit address.
 
 In Console **Settings**, organisation administrators can register and remove workload identity issuers. Each organisation starts with an empty list. For an online issuer, enter its exact HTTPS issuer URL to use OIDC discovery. The server refreshes signing keys after the configured cache lifetime and checks outbound destinations. For an offline or private-network issuer, import its public JWKS JSON file and replace it when keys rotate.
 

@@ -62,6 +62,35 @@ pub fn open_nofollow_file(
             opts.create(true).append(true);
         }
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const READ_CONTROL: u32 = 0x0002_0000;
+        const WRITE_DAC: u32 = 0x0004_0000;
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        const GENERIC_READ: u32 = 0x8000_0000;
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+        const FILE_APPEND_DATA: u32 = 0x0004;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+        match access {
+            OpenNofollowAccess::ReadOnly => {}
+            OpenNofollowAccess::ReadWriteCreate => {
+                opts.access_mode(GENERIC_READ | GENERIC_WRITE | READ_CONTROL | WRITE_DAC);
+            }
+            OpenNofollowAccess::TruncateCreate => {
+                opts.access_mode(GENERIC_WRITE | READ_CONTROL | WRITE_DAC);
+            }
+            OpenNofollowAccess::AppendCreate => {
+                opts.access_mode(
+                    FILE_APPEND_DATA
+                        | FILE_WRITE_ATTRIBUTES
+                        | SYNCHRONIZE
+                        | READ_CONTROL
+                        | WRITE_DAC,
+                );
+            }
+        }
+    }
     apply_platform_open_flags(&mut opts, false, unix_mode);
     let file = opts
         .open(path)
@@ -176,6 +205,16 @@ fn open_nofollow_dir_write_dac(dir: &Path) -> Result<File, PeerError> {
     Ok(file)
 }
 
+#[cfg(windows)]
+pub(crate) fn restrict_windows_private_dir(dir: &Path) -> Result<(), PeerError> {
+    let dac_handle = open_nofollow_dir_write_dac(dir)?;
+    crate::win_peer::restrict_windows_dir_handle_dacl(std::os::windows::io::AsHandle::as_handle(
+        &dac_handle,
+    ))?;
+    let handle = open_nofollow_dir(dir)?;
+    verify_open_dir_trust(&handle, dir, false)
+}
+
 #[cfg(unix)]
 pub fn verify_open_file_trust(file: &File, protected: bool) -> Result<(), PeerError> {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
@@ -213,10 +252,34 @@ pub fn verify_open_file_trust(file: &File, protected: bool) -> Result<(), PeerEr
     crate::win_peer::verify_windows_path_security(file.as_handle(), protected)
 }
 
+#[cfg(unix)]
+pub fn verify_open_private_file(file: &File) -> Result<(), PeerError> {
+    use std::os::unix::fs::PermissionsExt as _;
+    verify_open_file_trust(file, false)?;
+    let mode = file
+        .metadata()
+        .map_err(|e| PeerError::PathUnsafe(e.to_string()))?
+        .permissions()
+        .mode();
+    if (mode & 0o077) != 0 {
+        return Err(PeerError::PathUnsafe(
+            "private file must not grant group or other access (0600)".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 pub fn verify_open_private_file(file: &File) -> Result<(), PeerError> {
     use std::os::windows::io::AsHandle as _;
     crate::win_acl::verify_windows_private_file(file.as_handle())
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn verify_open_private_file(_file: &File) -> Result<(), PeerError> {
+    Err(PeerError::Unverifiable(
+        "unsupported platform for private file trust check".to_string(),
+    ))
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -295,7 +358,13 @@ pub fn set_private_file_mode(file: &File) -> Result<(), PeerError> {
         .map_err(|e| PeerError::PathUnsafe(format!("chmod 0600 failed: {e}")))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub fn set_private_file_mode(file: &File) -> Result<(), PeerError> {
+    use std::os::windows::io::AsHandle as _;
+    crate::win_acl::restrict_windows_file_handle_dacl(file.as_handle())
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn set_private_file_mode(_file: &File) -> Result<(), PeerError> {
     Ok(())
 }
@@ -383,10 +452,11 @@ fn apply_platform_open_flags(opts: &mut OpenOptions, is_dir: bool, unix_mode: u3
 #[cfg(windows)]
 fn apply_platform_open_flags(opts: &mut OpenOptions, is_dir: bool, _unix_mode: u32) {
     use std::os::windows::fs::OpenOptionsExt as _;
+    const FILE_FLAG_OPEN_NOFOLLOW: u32 = FILE_FLAG_OPEN_REPARSE_POINT;
     let flags = if is_dir {
-        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_NOFOLLOW
     } else {
-        FILE_FLAG_OPEN_REPARSE_POINT
+        FILE_FLAG_OPEN_NOFOLLOW
     };
     opts.custom_flags(flags);
 }

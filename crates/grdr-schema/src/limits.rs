@@ -99,6 +99,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             record_max_bytes: req_u64(sections, en, "record_max_bytes")?,
             credential_file_max_bytes: req_u64(sections, en, "credential_file_max_bytes")?,
             audit_scan_max_bytes: req_u64(sections, en, "audit_scan_max_bytes")?,
+            verify_timeout_ms: req_u64(sections, en, "verify_timeout_ms")?,
         },
         prompts: EndpointPromptLimits {
             median_per_dev_day: req_u32(sections, p, "median_per_dev_day")?,
@@ -424,7 +425,9 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             vdi_pool_rate_per_hour: req_u32(sections, e, "vdi_pool_rate_per_hour")?,
             max_devices_default: req_u32(sections, e, "max_devices_default")?,
             token_ttl_hours: req_u32(sections, e, "token_ttl_hours")?,
+            verify_rate_per_min_per_ip: req_u32(sections, e, "verify_rate_per_min_per_ip")?,
         },
+        tls: crate::limits_tls::parse_tls(sections)?,
         operator: ServerOperatorLimits {
             settings_apply_timeout_s: req_u64(sections, o, "settings_apply_timeout_s")?,
             rto_relational_minutes: req_u32(sections, o, "rto_relational_minutes")?,

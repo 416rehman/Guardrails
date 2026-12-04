@@ -24,6 +24,7 @@ mod egress;
 mod enrol;
 mod enrol_output;
 mod enrol_state;
+mod enrol_tls;
 #[cfg(test)]
 mod enrol_voucher_tests;
 mod fs_safe;
@@ -33,6 +34,7 @@ mod lineage;
 mod mcp_proxy;
 mod runner;
 mod server_cmd;
+mod server_init;
 mod server_migrate;
 mod server_preflight;
 mod status;

@@ -16,6 +16,10 @@ contents:
     dst: "/usr/bin/grdr-server"
     file_info:
       mode: 0755
+  - src: "${GRDR_BIN_DIR}/grdr"
+    dst: "/usr/libexec/grdr-server/grdr"
+    file_info:
+      mode: 0755
   - src: "deploy/packaging/systemd/grdr-server.service"
     dst: "/usr/lib/systemd/system/grdr-server.service"
     file_info:

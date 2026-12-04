@@ -16,6 +16,7 @@ pub mod fs;
 pub mod hunt_sql;
 pub mod jobs;
 pub mod relational;
+pub mod server_boot;
 pub mod tenant;
 
 use serde::{Deserialize, Serialize};

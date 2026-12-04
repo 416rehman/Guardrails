@@ -6,10 +6,9 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "grdr-server.labels" . | nindent 4 }}
-  {{- with .Values.ingress.annotations }}
   annotations:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
+    {{- $annotations := include "grdr-server.backendTlsAnnotations" (dict "host" .Values.ingress.host "secret" .Values.ingress.proxyTlsExistingSecret "namespace" .Release.Namespace) | fromYaml -}}
+    {{- toYaml (merge $annotations .Values.ingress.annotations) | nindent 4 }}
 spec:
   {{- if .Values.ingress.className }}
   ingressClassName: {{ .Values.ingress.className }}

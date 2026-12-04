@@ -32,6 +32,56 @@ pub(super) fn is_os_root_alias(path: &Path, meta: &fs::Metadata) -> bool {
     }
 }
 
+pub(super) fn apply_private_rw_flags(opts: &mut OpenOptions) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const READ_CONTROL: u32 = 0x0002_0000;
+        const WRITE_DAC: u32 = 0x0004_0000;
+        const GENERIC_READ: u32 = 0x8000_0000;
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+        opts.access_mode(GENERIC_READ | GENERIC_WRITE | READ_CONTROL | WRITE_DAC);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = opts;
+    }
+}
+
+pub(super) fn apply_private_write_flags(opts: &mut OpenOptions) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const READ_CONTROL: u32 = 0x0002_0000;
+        const WRITE_DAC: u32 = 0x0004_0000;
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+        opts.access_mode(GENERIC_WRITE | READ_CONTROL | WRITE_DAC);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = opts;
+    }
+}
+
+pub(super) fn apply_private_append_flags(opts: &mut OpenOptions) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const READ_CONTROL: u32 = 0x0002_0000;
+        const WRITE_DAC: u32 = 0x0004_0000;
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        const FILE_APPEND_DATA: u32 = 0x0004;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+        opts.access_mode(
+            FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE | READ_CONTROL | WRITE_DAC,
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = opts;
+    }
+}
+
 pub(super) fn apply_nofollow_flags(opts: &mut OpenOptions) {
     #[cfg(unix)]
     {
@@ -321,7 +371,17 @@ pub(super) fn create_safe_dir(dir: &Path, private_mode: bool) -> Result<(), FsSa
         }
         builder.create(dir).map_err(|e| io_err(dir, &e.to_string()))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        fs::create_dir(dir).map_err(|e| io_err(dir, &e.to_string()))?;
+        if private_mode {
+            grdr_peer_os::fs_open::create_private_dir_all(dir)
+                .map(|_| ())
+                .map_err(|e| io_err(dir, &e.to_string()))?;
+        }
+        Ok(())
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = private_mode;
         fs::create_dir(dir).map_err(|e| io_err(dir, &e.to_string()))
@@ -338,7 +398,12 @@ pub(super) fn set_private_file_handle_mode(
         file.set_permissions(fs::Permissions::from_mode(0o600))
             .map_err(|e| io_err(path, &e.to_string()))?;
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        grdr_peer_os::fs_open::set_private_file_mode(file)
+            .map_err(|e| io_err(path, &e.to_string()))?;
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (path, file);
     }
@@ -357,7 +422,23 @@ pub(super) fn check_private_file_mode(path: &Path, meta: &fs::Metadata) -> Resul
             });
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let _ = meta;
+        let file = grdr_peer_os::fs_open::open_nofollow_file(
+            path,
+            grdr_peer_os::fs_open::OpenNofollowAccess::ReadOnly,
+            0o600,
+        )
+        .map_err(|e| io_err(path, &e.to_string()))?;
+        grdr_peer_os::fs_open::verify_open_private_file(&file).map_err(|e| {
+            FsSafeError::PolicyViolation {
+                path: path.display().to_string(),
+                detail: e.to_string(),
+            }
+        })?;
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (path, meta);
     }

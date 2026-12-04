@@ -264,6 +264,7 @@ mod tests {
                 KEY_B64,
                 &[grdr_model::KeyPurpose::CheckinReply],
             )],
+            ..FleetTrust::default()
         }
     }
 
@@ -292,12 +293,16 @@ mod tests {
     #[test]
     fn enrolled_record_supplies_origin_deployment_and_pins() {
         let dir = TestDir::new();
-        dir.write(&record_json(&enrolled(SERVER, trusted())));
+        let trust = FleetTrust {
+            server_tls_anchors: Some("site CA PEM".to_owned()),
+            ..trusted()
+        };
+        dir.write(&record_json(&enrolled(SERVER, trust.clone())));
         assert_eq!(
             resolve(&dir, Profile::Protected),
             FleetLink::Enrolled(EnrolledLink {
                 server_url: SERVER.to_owned(),
-                trust: trusted(),
+                trust,
             })
         );
     }

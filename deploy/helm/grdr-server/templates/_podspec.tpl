@@ -198,6 +198,7 @@ containers:
       httpGet:
         path: {{ .Values.probes.path | quote }}
         port: api
+        scheme: HTTPS
       initialDelaySeconds: {{ .Values.probes.initialDelaySeconds }}
       periodSeconds: {{ .Values.probes.periodSeconds }}
       timeoutSeconds: {{ .Values.probes.timeoutSeconds }}
@@ -206,6 +207,7 @@ containers:
       httpGet:
         path: {{ .Values.probes.path | quote }}
         port: api
+        scheme: HTTPS
       initialDelaySeconds: 5
       periodSeconds: 10
       timeoutSeconds: {{ .Values.probes.timeoutSeconds }}
@@ -217,11 +219,25 @@ containers:
         value: "/var/lib/grdr"
       - name: GRDR_WEB_DIR
         value: "/usr/share/grdr/web"
+      - name: GRDR_SERVER_TLS_CERT_FILE
+        value: "/etc/grdr/tls/console/tls.crt"
+      - name: GRDR_SERVER_TLS_KEY_FILE
+        value: "/etc/grdr/tls/console/tls.key"
       {{- if .Values.operator.enabled }}
-      - name: GRDR_OPERATOR_BIND
-        value: "0.0.0.0:{{ .Values.operator.listenPort }}"
-      - name: GRDR_OPERATOR_WEB_DIR
-        value: "/usr/share/grdr/operator-web"
+      - name: GRDR_OPERATOR_TLS_CERT_FILE
+        value: "/etc/grdr/tls/operator/tls.crt"
+      - name: GRDR_OPERATOR_TLS_KEY_FILE
+        value: "/etc/grdr/tls/operator/tls.key"
+      - name: GRDR_OPERATOR_HOST
+        {{- if .Values.operator.ingress.enabled }}
+        value: {{ trim .Values.operator.ingress.host | quote }}
+        {{- else }}
+        value: {{ printf "%s-operator" (include "grdr-server.fullname" .) | quote }}
+        {{- end }}
+      {{- if trim .Values.operator.clientCA.existingSecret }}
+      - name: GRDR_OPERATOR_CLIENT_CA_FILE
+        value: "/etc/grdr/tls/operator-client-ca/ca.crt"
+      {{- end }}
       {{- end }}
       {{- if (trim .Values.storage.objectStore.endpoint) }}
       - name: GRDR_OBJECT_STORE_ENDPOINT
@@ -241,7 +257,6 @@ containers:
       {{- end }}
       - name: GRDR_OBJECT_STORE_PATH_STYLE
         value: {{ .Values.storage.objectStore.pathStyle | quote }}
-      {{- if (trim .Values.secrets.bootstrapExistingSecret) }}
       - name: GRDR_API_TOKEN
         valueFrom:
           secretKeyRef:
@@ -252,7 +267,6 @@ containers:
           secretKeyRef:
             name: {{ trim .Values.secrets.bootstrapExistingSecret }}
             key: enroll-token
-      {{- end }}
       {{- if and .Values.operator.enabled (trim .Values.operator.existingSecret) }}
       - name: GRDR_OPERATOR_TOKEN
         valueFrom:
@@ -317,10 +331,18 @@ containers:
         subPath: ca.crt
         readOnly: true
       {{- end }}
-      {{- if (trim .Values.secrets.tlsExistingSecret) }}
       - name: server-tls
-        mountPath: /etc/grdr/tls
+        mountPath: /etc/grdr/tls/console
         readOnly: true
+      {{- if .Values.operator.enabled }}
+      - name: operator-tls
+        mountPath: /etc/grdr/tls/operator
+        readOnly: true
+      {{- if trim .Values.operator.clientCA.existingSecret }}
+      - name: operator-client-ca
+        mountPath: /etc/grdr/tls/operator-client-ca
+        readOnly: true
+      {{- end }}
       {{- end }}
       {{- if ne .Values.profile "embedded" }}
       - name: outbox-key
@@ -415,11 +437,21 @@ volumes:
     configMap:
       name: {{ trim .Values.secrets.privateCAConfigMap }}
   {{- end }}
-  {{- if (trim .Values.secrets.tlsExistingSecret) }}
   - name: server-tls
     secret:
-      secretName: {{ trim .Values.secrets.tlsExistingSecret }}
-      defaultMode: 0400
+      secretName: {{ include "grdr-server.consoleTlsSecret" . | quote }}
+      defaultMode: 0440
+  {{- if .Values.operator.enabled }}
+  - name: operator-tls
+    secret:
+      secretName: {{ include "grdr-server.operatorTlsSecret" . | quote }}
+      defaultMode: 0440
+  {{- if trim .Values.operator.clientCA.existingSecret }}
+  - name: operator-client-ca
+    secret:
+      secretName: {{ trim .Values.operator.clientCA.existingSecret | quote }}
+      defaultMode: 0440
+  {{- end }}
   {{- end }}
   {{- if (trim .Values.operator.existingSecret) }}
   - name: operator-secret

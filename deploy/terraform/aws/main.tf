@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 check "distinct_operator_host" {
   assert {
     condition     = local.normalized_operator_host != local.normalized_ingress_host
@@ -362,8 +365,9 @@ resource "helm_release" "grdr_server" {
         allowIngressFromNamespaces = var.api_ingress_namespaces
       }
       ingress = {
-        enabled = true
-        host    = var.ingress_host
+        enabled                = true
+        host                   = var.ingress_host
+        proxyTlsExistingSecret = var.ingress_proxy_tls_secret_name
         tls = {
           enabled    = true
           secretName = var.ingress_tls_secret_name
@@ -376,9 +380,11 @@ resource "helm_release" "grdr_server" {
           existingSecret = var.operator_client_ca_existing_secret
         }
         ingress = {
-          enabled    = true
-          host       = var.operator_host
-          allowCidrs = var.operator_allow_cidrs
+          enabled                = true
+          host                   = var.operator_host
+          allowCidrs             = var.operator_allow_cidrs
+          allowNamespaces        = var.operator_ingress_namespaces
+          proxyTlsExistingSecret = var.operator_proxy_tls_secret_name
           tls = {
             enabled    = true
             secretName = var.operator_tls_secret_name

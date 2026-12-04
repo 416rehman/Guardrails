@@ -18,6 +18,8 @@ COPY web/packages/ui/package.json ./packages/ui/
 COPY web/apps/operator/package.json ./apps/operator/
 RUN pnpm install --frozen-lockfile --ignore-scripts
 COPY web/ ./
+COPY contracts/interface/browser-session.json /src/contracts/interface/
+COPY platform/browser-ext/data/ /src/platform/browser-ext/data/
 RUN pnpm run build
 
 FROM ${RUST_IMAGE} AS rust-builder
@@ -35,6 +37,8 @@ COPY crates ./crates
 COPY programs ./programs
 COPY contracts ./contracts
 COPY bpf ./bpf
+COPY packs ./packs
+COPY deploy/release/dist.toml ./deploy/release/dist.toml
 
 RUN case "${TARGETARCH}" in \
       amd64) MUSL_TARGET="x86_64-unknown-linux-musl" ;; \
@@ -75,14 +79,14 @@ LABEL org.opencontainers.image.title="grdr-server" \
 COPY --from=rust-builder /rootfs /
 
 USER 65532:65532
-EXPOSE 8787 44444
+EXPOSE 8443 44444
 VOLUME ["/var/lib/grdr"]
 
 ENV GRDR_DATA_DIR=/var/lib/grdr \
     GRDR_WEB_DIR=/usr/share/grdr/web \
     GRDR_OPERATOR_WEB_DIR=/usr/share/grdr/operator-web \
-    GRDR_SERVER_BIND=0.0.0.0:8787 \
+    GRDR_SERVER_BIND=0.0.0.0:8443 \
     GRDR_OPERATOR_BIND=0.0.0.0:44444
 
 ENTRYPOINT ["/usr/local/bin/grdr-server"]
-CMD ["--bind", "0.0.0.0:8787", "--operator-bind", "0.0.0.0:44444", "--data-dir", "/var/lib/grdr", "--web-dir", "/usr/share/grdr/web", "--operator-web-dir", "/usr/share/grdr/operator-web"]
+CMD ["--data-dir", "/var/lib/grdr", "--web-dir", "/usr/share/grdr/web", "--operator-web-dir", "/usr/share/grdr/operator-web"]

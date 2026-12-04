@@ -447,8 +447,8 @@ verification = ["cargo test -p grdr-peer-os"]
 [[entry]]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_acl.rs"
-symbol = "restrict_windows_dir_handle_dacl"
-lines = "152-263"
+symbol = "restrict_windows_handle_dacl"
+lines = "160-277"
 invariant = "Validates BorrowedHandle and caller ownership before applying protected SYSTEM/Admin/caller-only DACL via handle-level SetSecurityInfo with LocalAllocGuard cleanup."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -457,7 +457,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_acl.rs"
 symbol = "dacl_to_sddl"
-lines = "265-312"
+lines = "279-326"
 invariant = "Frees SDDL UTF-16 buffer via LocalAllocGuard and scans bounded NUL-terminated code units (<= 65536)."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]

@@ -501,7 +501,10 @@ mod win_impl {
 }
 
 #[cfg(windows)]
-pub use crate::win_acl::{restrict_windows_dir_handle_dacl, verify_windows_path_security};
+pub use crate::win_acl::{
+    restrict_windows_dir_handle_dacl, restrict_windows_file_handle_dacl,
+    verify_windows_path_security,
+};
 #[cfg(windows)]
 pub(crate) use win_impl::read_process_sid;
 #[cfg(windows)]

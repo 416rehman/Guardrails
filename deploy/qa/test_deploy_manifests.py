@@ -16,6 +16,14 @@ import xml.etree.ElementTree as ET
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SERVER_PUBLIC_URL = "publicUrl=https://grdr.example.invalid"
 TEST_DIGEST = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+SERVER_HELM_VALUES = [
+    "--set", SERVER_PUBLIC_URL,
+    "--set", "secrets.bootstrapExistingSecret=api-sec",
+    "--set", "secrets.tlsExistingSecret=api-tls",
+    "--set", "operator.existingSecret=op-sec",
+    "--set", "operator.tlsExistingSecret=ops-tls",
+    "--set", "storage.database.existingSecret=db-sec",
+]
 
 
 class DeployManifestTests(unittest.TestCase):
@@ -123,7 +131,8 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn("EnvironmentFile=-/etc/grdr-server/server.env", systemd_srv)
         self.assertIn("ConfigurationDirectory=grdr-server", systemd_srv)
         self.assertIn("ConfigurationDirectoryMode=0750", systemd_srv)
-        self.assertIn("--operator-bind 127.0.0.1:44444", systemd_srv)
+        self.assertIn("--config /etc/grdr-server/server.toml", systemd_srv)
+        self.assertNotIn("--operator-bind", systemd_srv)
         self.assertIn("--operator-web-dir /usr/share/grdr/operator-web", systemd_srv)
 
         launchd_srv = plistlib.loads(
@@ -296,8 +305,8 @@ class DeployManifestTests(unittest.TestCase):
             "COPY --from=web-builder /src/web/dist-operator /rootfs/usr/share/grdr/operator-web",
             cf_srv,
         )
-        self.assertIn("--operator-bind", cf_srv)
-        self.assertIn("--operator-web-dir", cf_srv)
+        self.assertIn("GRDR_OPERATOR_WEB_DIR=", cf_srv)
+        self.assertIn("EXPOSE 8443 44444", cf_srv)
         self.assertIn("/var/lib/grdr-objects", cf_srv)
 
         cf_sensor = (ROOT / "deploy/docker/Containerfile.node-sensor").read_text("utf-8")
@@ -334,13 +343,8 @@ class DeployManifestTests(unittest.TestCase):
                 "w5",
                 "deploy/helm/grdr-server",
                 "--set",
-                SERVER_PUBLIC_URL,
-                "--set",
                 f"image.digest={TEST_DIGEST}",
-                "--set",
-                "operator.existingSecret=op-sec",
-                "--set",
-                "storage.database.existingSecret=db-sec",
+                *SERVER_HELM_VALUES,
                 "--set",
                 "storage.objectStore.endpoint=https://s3.example.invalid",
                 "--set",
@@ -366,6 +370,9 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn("memory: 256Mi", srv_rendered)
         self.assertIn("cpu: 250m", srv_rendered)
         self.assertIn("GRDR_OPERATOR_TOKEN", srv_rendered)
+        self.assertIn("GRDR_SERVER_TLS_CERT_FILE", srv_rendered)
+        self.assertIn("GRDR_OPERATOR_TLS_CERT_FILE", srv_rendered)
+        self.assertIn("scheme: HTTPS", srv_rendered)
         self.assertNotIn("name: w5-grdr-server-metrics", srv_rendered)
         self.assertNotIn("containerPort: 9090", srv_rendered)
         self.assertIn("--object-store-path-style", srv_rendered)
@@ -377,13 +384,8 @@ class DeployManifestTests(unittest.TestCase):
                 "w5",
                 "deploy/helm/grdr-server",
                 "--set",
-                SERVER_PUBLIC_URL,
-                "--set",
                 f"image.digest={TEST_DIGEST}",
-                "--set",
-                "operator.existingSecret=op-sec",
-                "--set",
-                "storage.database.existingSecret=db-sec",
+                *SERVER_HELM_VALUES,
                 "--set",
                 "metrics.enabled=true",
             ],
@@ -401,13 +403,8 @@ class DeployManifestTests(unittest.TestCase):
                 "w5-ca",
                 "deploy/helm/grdr-server",
                 "--set",
-                SERVER_PUBLIC_URL,
-                "--set",
                 f"image.digest={TEST_DIGEST}",
-                "--set",
-                "operator.existingSecret=op-sec",
-                "--set",
-                "storage.database.existingSecret=db-sec",
+                *SERVER_HELM_VALUES,
                 "--set",
                 "secrets.privateCAConfigMap=corp-ca",
             ],
@@ -556,11 +553,7 @@ class DeployManifestTests(unittest.TestCase):
                 "0:0:0:0:0:8000:0:0/81",
             )
             for chart in ("grdr-server", "grdr-node-sensor"):
-                extra = (
-                    ["--set", SERVER_PUBLIC_URL, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec"]
-                    if chart == "grdr-server"
-                    else []
-                )
+                extra = SERVER_HELM_VALUES if chart == "grdr-server" else []
                 for bad in bad_ipv6_supernets:
                     res = subprocess.run(
                         [

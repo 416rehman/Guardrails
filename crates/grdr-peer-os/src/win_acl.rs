@@ -149,21 +149,33 @@ fn private_file_principal(sid: &str, caller_sid: Option<&str>) -> bool {
     matches!(sid, "SY" | "BA" | "LA" | "S-1-5-18" | "S-1-5-32-544") || caller_sid == Some(sid)
 }
 
+pub fn restrict_windows_dir_handle_dacl(handle: BorrowedHandle<'_>) -> Result<(), PeerError> {
+    restrict_windows_handle_dacl(handle, "OICI", "directory")
+}
+
+pub fn restrict_windows_file_handle_dacl(handle: BorrowedHandle<'_>) -> Result<(), PeerError> {
+    restrict_windows_handle_dacl(handle, "", "file")
+}
+
 #[allow(
     unsafe_code,
     reason = "Win32 GetSecurityInfo owner verify + ConvertStringSecurityDescriptorToSecurityDescriptorW + SetSecurityInfo protected DACL on open handle"
 )]
-pub fn restrict_windows_dir_handle_dacl(handle: BorrowedHandle<'_>) -> Result<(), PeerError> {
+fn restrict_windows_handle_dacl(
+    handle: BorrowedHandle<'_>,
+    ace_flags: &str,
+    kind_label: &str,
+) -> Result<(), PeerError> {
     let raw = handle.as_raw_handle() as HANDLE;
     if raw.is_null() || raw == INVALID_HANDLE_VALUE {
-        return Err(PeerError::PathUnsafe(
-            "invalid Windows directory handle for DACL restriction".to_string(),
-        ));
+        return Err(PeerError::PathUnsafe(format!(
+            "invalid Windows {kind_label} handle for DACL restriction"
+        )));
     }
     let mut owner_psid: PSID = null_mut();
     let mut cur_sd: PSECURITY_DESCRIPTOR = null_mut();
     let owner_err = {
-        // SAFETY: `raw` is a valid open directory handle; stack pointers receive owner PSID and SD freed via `LocalAllocGuard`.
+        // SAFETY: `raw` is a valid open handle; stack pointers receive owner PSID and SD freed via `LocalAllocGuard`.
         unsafe {
             GetSecurityInfo(
                 raw,
@@ -198,7 +210,9 @@ pub fn restrict_windows_dir_handle_dacl(handle: BorrowedHandle<'_>) -> Result<()
         ));
     }
 
-    let sddl = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{caller_sid})");
+    let sddl = format!(
+        "D:P(A;{ace_flags};FA;;;SY)(A;{ace_flags};FA;;;BA)(A;{ace_flags};FA;;;{caller_sid})"
+    );
     let wide: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
     let mut new_sd: PSECURITY_DESCRIPTOR = null_mut();
     let conv_ok = {

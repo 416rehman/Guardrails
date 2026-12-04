@@ -297,3 +297,62 @@ async fn send_pins_refuses_redirects_and_caps_bodies() {
         Err(EgressError::InvalidRequest(_))
     ));
 }
+
+#[tokio::test]
+async fn fips_provider_filters_unapproved_algorithms_and_enrolment_rejects_non_ca_anchor() {
+    use grdr_wire::tls_fips::FipsStartupMode;
+
+    fn encode_b64(bytes: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+        for chunk in bytes.chunks(3) {
+            let b0 = u32::from(chunk[0]);
+            let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+            let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+            let triple = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+            out.push(if chunk.len() > 1 {
+                TABLE[((triple >> 6) & 0x3f) as usize] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                TABLE[(triple & 0x3f) as usize] as char
+            } else {
+                '='
+            });
+        }
+        out
+    }
+
+    let strict = rustls_provider_for_mode(FipsStartupMode::RequireValidated).expect("FIPS");
+    assert!(
+        !strict
+            .cipher_suites
+            .iter()
+            .any(|s| s.suite() == rustls::CipherSuite::TLS13_CHACHA20_POLY1305_SHA256)
+    );
+    assert!(
+        !strict
+            .kx_groups
+            .iter()
+            .any(|k| k.name() == rustls::NamedGroup::X25519)
+    );
+
+    let target = PinnedTarget {
+        host: "guardrails.example".to_owned(),
+        url: "https://guardrails.example:8443".parse().expect("url"),
+        port: 8443,
+        addrs: vec![SocketAddr::from(([198, 51, 100, 1], 8443))],
+    };
+    let leaf_b64 = encode_b64(include_bytes!(
+        "../../../programs/grdr-uplink/tests/fixtures/test-leaf.der"
+    ));
+    let non_ca = format!("-----BEGIN CERTIFICATE-----\n{leaf_b64}\n-----END CERTIFICATE-----\n");
+    assert!(matches!(
+        verify_enrolment(target, "enrol-tok", Some(&non_ca), Duration::from_secs(2)).await,
+        Err(EgressError::Settings(_))
+    ));
+}

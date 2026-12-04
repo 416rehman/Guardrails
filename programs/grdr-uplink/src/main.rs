@@ -18,7 +18,7 @@ use grdr_uplink::allowlist::{AllowEntry, parse_https_target};
 use grdr_uplink::auth::{FleetTrustAnchor, OutboundAuth};
 use grdr_uplink::dialer::{DialPurpose, DialTarget, Dialer, NetworkMode, ProxySelection};
 use grdr_uplink::herd_sim::{HerdSimConfig, run_s23_suite};
-use grdr_uplink::tls_pin::{TlsPinPolicy, resolve_host_bounded};
+use grdr_uplink::tls_pin::{TlsPinPolicy, load_tls_ca_file_der, resolve_host_bounded};
 use grdr_uplink::worker::{UplinkWorkerConfig, run_stdio_daemon_worker_with_config};
 
 #[derive(Debug, Parser)]
@@ -74,6 +74,8 @@ enum UplinkCommand {
         pinned_keys: Vec<String>,
         #[arg(long = "spki-pin")]
         spki_pins: Vec<String>,
+        #[arg(long)]
+        tls_ca_file: Option<PathBuf>,
         #[arg(long)]
         auth_file: Option<PathBuf>,
     },
@@ -209,6 +211,7 @@ fn run_cli(cli: Cli) -> Result<(), String> {
             deployment_id,
             pinned_keys,
             spki_pins,
+            tls_ca_file,
             auth_file,
         } => {
             let network_mode = if isolated {
@@ -237,9 +240,13 @@ fn run_cli(cli: Cli) -> Result<(), String> {
                 Some(id) if !id.trim().is_empty() => id,
                 _ => format!("uplink-{}", uuid::Uuid::now_v7().simple()),
             };
+            let pinned_certs_der = match tls_ca_file.as_deref() {
+                Some(path) => load_tls_ca_file_der(path).map_err(|e| e.to_string())?,
+                None => Vec::new(),
+            };
             let tls_pins = TlsPinPolicy {
                 pinned_spki_sha256: spki_pins,
-                pinned_certs_der: Vec::new(),
+                pinned_certs_der,
             };
             tls_pins.validate().map_err(|e| e.to_string())?;
             let outbound_auth = match auth_file {

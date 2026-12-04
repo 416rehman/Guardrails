@@ -16,6 +16,8 @@ use crate::server_preflight::{
 
 #[derive(Debug, Subcommand)]
 pub enum ServerCommand {
+    /// Set up HTTPS and write the files for a new server.
+    Init(crate::server_init::InitArgs),
     /// Inspect effective outbound server egress destinations (empty in isolated mode unless allow-listed).
     Egress {
         #[arg(long, value_enum, default_value_t = NetworkMode::Standard)]
@@ -107,6 +109,7 @@ pub enum ServerCommand {
 
 pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
     match cmd {
+        ServerCommand::Init(args) => crate::server_init::run(&args),
         ServerCommand::Egress {
             network_mode,
             isolated,

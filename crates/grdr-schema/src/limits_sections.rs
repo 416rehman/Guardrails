@@ -4,7 +4,16 @@
 use crate::limits_airgap::{AIRGAP_KEYS, AIRGAP_SECTION};
 use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
 use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
+use crate::limits_tls::{TLS_KEYS, TLS_SECTION};
 use crate::limits_updater::{UPDATER_KEYS, UPDATER_SECTION};
+
+const RETRY_KEYS: &[&str] = &[
+    "max_attempts",
+    "initial_backoff_ms",
+    "max_backoff_ms",
+    "multiplier",
+    "jitter",
+];
 
 const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ("", &["schema"]),
@@ -62,6 +71,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "record_max_bytes",
             "credential_file_max_bytes",
             "audit_scan_max_bytes",
+            "verify_timeout_ms",
         ],
     ),
     (
@@ -240,46 +250,10 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "checkin_key_id_max_chars",
         ],
     ),
-    (
-        "retry.uplink_reconnect",
-        &[
-            "max_attempts",
-            "initial_backoff_ms",
-            "max_backoff_ms",
-            "multiplier",
-            "jitter",
-        ],
-    ),
-    (
-        "retry.ingest_flush",
-        &[
-            "max_attempts",
-            "initial_backoff_ms",
-            "max_backoff_ms",
-            "multiplier",
-            "jitter",
-        ],
-    ),
-    (
-        "retry.kms_unwrap",
-        &[
-            "max_attempts",
-            "initial_backoff_ms",
-            "max_backoff_ms",
-            "multiplier",
-            "jitter",
-        ],
-    ),
-    (
-        "retry.webhook_deliver",
-        &[
-            "max_attempts",
-            "initial_backoff_ms",
-            "max_backoff_ms",
-            "multiplier",
-            "jitter",
-        ],
-    ),
+    ("retry.uplink_reconnect", RETRY_KEYS),
+    ("retry.ingest_flush", RETRY_KEYS),
+    ("retry.kms_unwrap", RETRY_KEYS),
+    ("retry.webhook_deliver", RETRY_KEYS),
     (
         "server.ingest",
         &[
@@ -379,8 +353,10 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "vdi_pool_rate_per_hour",
             "max_devices_default",
             "token_ttl_hours",
+            "verify_rate_per_min_per_ip",
         ],
     ),
+    (TLS_SECTION, TLS_KEYS),
     (
         "server.operator",
         &[

@@ -51,8 +51,13 @@ async fn error_detail(response: Response) -> Value {
 #[tokio::test]
 async fn only_the_console_origin_can_exchange_and_use_the_link() {
     let state = AppState::init(StorageBackend::Memory, false).unwrap();
-    let (launch, code) =
-        ConsoleLaunch::new(HOST.parse().unwrap(), &state.limits.server.rest, None).unwrap();
+    let (launch, code) = ConsoleLaunch::new(
+        HOST.parse().unwrap(),
+        false,
+        &state.limits.server.rest,
+        None,
+    )
+    .unwrap();
     let link = launch.link(&code);
     assert_eq!(
         link.split_once('#').map(|(url, _)| url),
@@ -308,7 +313,7 @@ async fn state_privacy(app: &Router, bearer: &str) -> String {
 fn launch_and_session_expiry_fail_closed() {
     let limits = grdr_schema::limits::load_embedded_limits().unwrap();
     let (launch, token) =
-        ConsoleLaunch::new(HOST.parse().unwrap(), &limits.server.rest, None).unwrap();
+        ConsoleLaunch::new(HOST.parse().unwrap(), false, &limits.server.rest, None).unwrap();
     let mut access = launch.access.lock().unwrap();
     let Access::Launch { expires_at, .. } = &mut *access else {
         panic!("expected launch");
@@ -319,7 +324,7 @@ fn launch_and_session_expiry_fail_closed() {
     assert!(matches!(*launch.access.lock().unwrap(), Access::Expired));
 
     let (launch, token) =
-        ConsoleLaunch::new(HOST.parse().unwrap(), &limits.server.rest, None).unwrap();
+        ConsoleLaunch::new(HOST.parse().unwrap(), false, &limits.server.rest, None).unwrap();
     let session = launch.exchange(token.as_bytes()).unwrap();
     let request = local_request(Method::GET, CONSOLE_OVERVIEW_PATH)
         .body(Body::empty())
@@ -383,4 +388,45 @@ async fn empty_and_configured_cors_are_realm_specific() {
             allowed.then_some(origin)
         );
     }
+}
+
+#[tokio::test]
+async fn https_launch_link_uses_https_origin_and_rejects_http_downgrade() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let (launch, code) =
+        ConsoleLaunch::new(HOST.parse().unwrap(), true, &state.limits.server.rest, None).unwrap();
+    let https_origin = format!("https://{HOST}");
+    let link = launch.link(&code);
+    assert_eq!(
+        link.split_once('#').map(|(url, _)| url),
+        Some(format!("{https_origin}{LAUNCH_PATH}").as_str())
+    );
+    let security = ServerSecurityConfig {
+        console_launch: Some(Arc::new(launch)),
+        ..Default::default()
+    };
+    let app = routes::build_console_router_with_security(state, None, security);
+    let wrong_origin = send(
+        &app,
+        local_request(Method::POST, LAUNCH_PATH).header(header::ORIGIN, ORIGIN),
+        Body::from(code.to_string()),
+    )
+    .await;
+    assert_eq!(wrong_origin.status(), StatusCode::FORBIDDEN);
+
+    let ok = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri(LAUNCH_PATH)
+            .extension(ConnectInfo(
+                "127.0.0.1:50000".parse::<SocketAddr>().unwrap(),
+            ))
+            .header(header::HOST, HOST)
+            .header(FETCH_SITE, "same-origin")
+            .header(header::ORIGIN, https_origin.as_str()),
+        Body::from(code.to_string()),
+    )
+    .await;
+    assert_eq!(ok.status(), StatusCode::OK);
 }

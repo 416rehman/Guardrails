@@ -5,9 +5,11 @@
 use std::path::{Path, PathBuf};
 
 use grdr_model::{KeyPurpose, TrustedKeyInfo};
+use grdr_store_local::fs_hardening::{is_symlink_or_reparse, redact_path_label, reject_traversal};
 use grdr_wire::peer_auth::Profile;
 
-use crate::child_loop::build_uplink_args;
+use crate::child_loop::{UplinkArgSpec, build_uplink_args};
+use crate::dir_guard::ensure_dir_secure;
 use crate::enrolment_record::{
     CODE_ENROLMENT, EnrolledLink, FleetLink, UplinkOverrides, check_overrides_allowed,
     resolve_fleet_link,
@@ -16,6 +18,8 @@ use crate::fleet_trust::reconcile_trusted_keys;
 use crate::pinned_keys::pin_at_start;
 use crate::state::{DaemonState, FleetEnrollment, UplinkState, now_wall};
 use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild};
+
+const UPLINK_TLS_ANCHORS_FILE: &str = "uplink-tls-anchors.pem";
 
 struct LaunchPaths {
     state_dir: PathBuf,
@@ -109,9 +113,16 @@ impl UplinkLauncher {
         }
         match &link {
             FleetLink::NotEnrolled => {
+                if let Err(err) = remove_stale_tls_anchors(&paths.state_dir) {
+                    publish_degraded(state, format!("{CODE_ENROLMENT}: {err}"));
+                    return;
+                }
                 publish(state, FleetEnrollment::Unenrolled, UplinkState::LocalOnly)
             }
-            FleetLink::Refused(reason) => publish_degraded(state, reason.clone()),
+            FleetLink::Refused(reason) => {
+                let _ = remove_stale_tls_anchors(&paths.state_dir);
+                publish_degraded(state, reason.clone())
+            }
             FleetLink::Enrolled(fleet) => self.launch(state, paths, fleet),
         }
         self.applied = Some(link);
@@ -125,6 +136,19 @@ impl UplinkLauncher {
             );
             return;
         };
+        let tls_ca_file = match stage_uplink_tls_anchors(
+            &paths.state_dir,
+            link.trust.server_tls_anchors.as_deref(),
+        ) {
+            Ok(path) => path,
+            Err(err) => {
+                publish_degraded(
+                    state,
+                    format!("{CODE_ENROLMENT}: failed staging uplink TLS anchors: {err}"),
+                );
+                return;
+            }
+        };
         let spec = uplink_spec(
             bin,
             paths,
@@ -132,6 +156,7 @@ impl UplinkLauncher {
             &paired_pinned_keys(state, link),
             self.isolated,
             self.profile == Profile::Protected,
+            tls_ca_file.as_deref(),
         );
         publish(state, FleetEnrollment::Enrolled, UplinkState::LocalOnly);
         let spawned = SupervisedChild::spawn(&spec, now_wall());
@@ -158,6 +183,47 @@ impl UplinkLauncher {
     }
 }
 
+fn stage_uplink_tls_anchors(
+    state_dir: &Path,
+    anchors_pem: Option<&str>,
+) -> Result<Option<PathBuf>, String> {
+    reject_traversal(state_dir)?;
+    let path = state_dir.join(UPLINK_TLS_ANCHORS_FILE);
+    let Some(pem) = anchors_pem.map(str::trim).filter(|s| !s.is_empty()) else {
+        remove_stale_tls_anchors(state_dir)?;
+        return Ok(None);
+    };
+    ensure_dir_secure(state_dir, false)?;
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(&path, pem.as_bytes())?;
+    Ok(Some(path))
+}
+
+fn remove_stale_tls_anchors(state_dir: &Path) -> Result<(), String> {
+    reject_traversal(state_dir)?;
+    let path = state_dir.join(UPLINK_TLS_ANCHORS_FILE);
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            if is_symlink_or_reparse(&meta) || !meta.is_file() {
+                return Err(format!(
+                    "refusing non-regular staged TLS anchor at {}",
+                    redact_path_label(&path)
+                ));
+            }
+            std::fs::remove_file(&path).map_err(|err| {
+                format!(
+                    "remove stale TLS anchor {}: {err}",
+                    redact_path_label(&path)
+                )
+            })
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!(
+            "inspect staged TLS anchor {}: {err}",
+            redact_path_label(&path)
+        )),
+    }
+}
+
 fn uplink_spec(
     bin: &Path,
     paths: &LaunchPaths,
@@ -165,19 +231,21 @@ fn uplink_spec(
     pinned_keys: &[String],
     isolated: bool,
     protected: bool,
+    tls_ca_file: Option<&Path>,
 ) -> RestartSpec {
     RestartSpec {
         role: ChildRole::Uplink,
         bin_path: bin.to_path_buf(),
-        extra_args: build_uplink_args(
-            &paths.state_dir,
-            &paths.device_id,
-            Some(&link.server_url),
+        extra_args: build_uplink_args(UplinkArgSpec {
+            state_dir: &paths.state_dir,
+            device_id: &paths.device_id,
+            server: Some(&link.server_url),
             isolated,
-            link.trust.deployment_id.as_deref(),
+            deployment_id: link.trust.deployment_id.as_deref(),
             pinned_keys,
-            &link.trust.spki_pins,
-        ),
+            spki_pins: &link.trust.spki_pins,
+            tls_ca_file,
+        }),
         work_dir: paths.state_dir.clone(),
         ladder_path: paths.data_dir.join("uplink-ladder.bin"),
         protected_profile: protected,
@@ -321,6 +389,7 @@ mod tests {
                 KEY_B64,
                 &[grdr_model::KeyPurpose::CheckinReply],
             )],
+            ..FleetTrust::default()
         }
     }
 
@@ -420,5 +489,40 @@ mod tests {
             },
         );
         assert!(refused.is_err());
+    }
+
+    #[test]
+    fn enrolled_server_tls_anchors_stage_privately_and_clean_up_on_leave() {
+        let daemon = TestDaemon::new();
+        let trust = FleetTrust {
+            server_tls_anchors: Some(
+                "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n".to_owned(),
+            ),
+            ..trusted()
+        };
+        daemon.write_record(&record_json(&enrolled(SERVER, trust)));
+        let mut uplink = launcher(Some("grdr-uplink-missing"));
+        uplink.start(&daemon.state, &[]).expect("start");
+        let spec = daemon.uplink_spec().expect("uplink spec");
+        let ca_path = daemon
+            .state
+            .inner
+            .lock()
+            .expect("lock")
+            .state_dir
+            .join(UPLINK_TLS_ANCHORS_FILE);
+        assert!(ca_path.is_file());
+        let expected_ca = ca_path.display().to_string();
+        assert!(
+            spec.extra_args
+                .windows(2)
+                .any(|w| w == ["--tls-ca-file", expected_ca.as_str()]),
+            "{:?}",
+            spec.extra_args
+        );
+
+        daemon.write_record(&record_json(&standalone()));
+        uplink.follow_record(&daemon.state);
+        assert!(!ca_path.exists());
     }
 }

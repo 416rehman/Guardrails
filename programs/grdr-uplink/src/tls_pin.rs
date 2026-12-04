@@ -4,11 +4,20 @@
 
 //! X.509 SPKI SHA-256 TLS pinning, certificate pin configuration, and bounded async DNS.
 
+use std::io::Read as _;
 use std::net::IpAddr;
+use std::path::Path;
 use std::time::Duration;
 
 use grdr_crypto::sha256_hex;
+use grdr_peer_os::fs_open::{
+    OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_dir, open_nofollow_file,
+    verify_open_dir_trust, verify_open_file_trust,
+};
+use grdr_wire::limits::embedded_limits;
+use grdr_wire::x509_ca::parse_x509_ca_constraints_der;
 use reqwest::ClientBuilder;
+use rustls_pki_types::{CertificateDer, pem::PemObject as _};
 
 use crate::error::UplinkError;
 use crate::tls_verifier::pinned_client_config;
@@ -41,6 +50,11 @@ impl TlsPinPolicy {
             }
         }
         for cert_der in &self.pinned_certs_der {
+            parse_x509_ca_constraints_der(cert_der).map_err(|reason| {
+                UplinkError::CertificateInvalid {
+                    reason: format!("invalid pinned X.509 CA certificate: {reason}"),
+                }
+            })?;
             let _parsed = reqwest::Certificate::from_der(cert_der).map_err(|e| {
                 UplinkError::CertificateInvalid {
                     reason: format!("invalid pinned X.509 DER certificate: {e}"),
@@ -88,29 +102,88 @@ pub(crate) fn same_host(left: &str, right: &str) -> bool {
 /// enforced inside the TLS handshake by a custom verifier, never after the request is sent, and
 /// for every server name except `proxy_host` (the proxy hop is validated against the trust roots
 /// alone).
+/// Load trusted X.509 CA certificates from a verified PEM file (`--tls-ca-file`).
+pub fn load_tls_ca_file_der(path: &Path) -> Result<Vec<Vec<u8>>, UplinkError> {
+    if path.as_os_str().is_empty()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(UplinkError::CertificateInvalid {
+            reason: "TLS CA file path must be non-empty without `..` traversal".to_owned(),
+        });
+    }
+    let abs_path = std::path::absolute(path).map_err(|e| UplinkError::CertificateInvalid {
+        reason: format!("normalize TLS CA file path failed: {e}"),
+    })?;
+    check_no_ancestor_symlinks(&abs_path).map_err(|e| UplinkError::CertificateInvalid {
+        reason: format!("unsafe TLS CA file ancestry: {e}"),
+    })?;
+    let parent = abs_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| UplinkError::CertificateInvalid {
+            reason: "TLS CA file path requires a parent directory".to_owned(),
+        })?;
+    let dir = open_nofollow_dir(parent).map_err(|e| UplinkError::CertificateInvalid {
+        reason: format!("open TLS CA parent directory failed: {e}"),
+    })?;
+    verify_open_dir_trust(&dir, parent, false).map_err(|e| UplinkError::CertificateInvalid {
+        reason: format!("untrusted TLS CA parent directory: {e}"),
+    })?;
+    let file = open_nofollow_file(&abs_path, OpenNofollowAccess::ReadOnly, 0o600).map_err(|e| {
+        UplinkError::CertificateInvalid {
+            reason: format!("open TLS CA file failed: {e}"),
+        }
+    })?;
+    verify_open_file_trust(&file, false).map_err(|e| UplinkError::CertificateInvalid {
+        reason: format!("untrusted TLS CA file: {e}"),
+    })?;
+    let cap = embedded_limits()
+        .map_err(|e| UplinkError::CertificateInvalid {
+            reason: format!("load limits for TLS CA file: {e}"),
+        })?
+        .enrolment_credential_max_bytes;
+    let mut pem = Vec::new();
+    file.take(cap.saturating_add(1))
+        .read_to_end(&mut pem)
+        .map_err(|e| UplinkError::CertificateInvalid {
+            reason: format!("read TLS CA file: {e}"),
+        })?;
+    if u64::try_from(pem.len()).unwrap_or(u64::MAX) > cap {
+        return Err(UplinkError::CertificateInvalid {
+            reason: format!("TLS CA file exceeds {cap} byte cap"),
+        });
+    }
+    let mut certs = Vec::new();
+    for item in CertificateDer::pem_slice_iter(&pem) {
+        let cert = item.map_err(|e| UplinkError::CertificateInvalid {
+            reason: format!("invalid TLS CA PEM certificate: {e}"),
+        })?;
+        let der = cert.as_ref().to_vec();
+        parse_x509_ca_constraints_der(&der).map_err(|reason| UplinkError::CertificateInvalid {
+            reason: format!("TLS CA anchor rejected: {reason}"),
+        })?;
+        reqwest::Certificate::from_der(&der).map_err(|e| UplinkError::CertificateInvalid {
+            reason: format!("invalid TLS CA X.509 DER certificate: {e}"),
+        })?;
+        certs.push(der);
+    }
+    if certs.is_empty() {
+        return Err(UplinkError::CertificateInvalid {
+            reason: "TLS CA file contains no certificates".to_owned(),
+        });
+    }
+    Ok(certs)
+}
+
 pub(crate) fn apply_tls_pins_to_builder(
-    mut builder: ClientBuilder,
+    builder: ClientBuilder,
     policy: &TlsPinPolicy,
     proxy_host: Option<&str>,
 ) -> Result<ClientBuilder, UplinkError> {
     policy.validate()?;
-    if !policy.pinned_spki_sha256.is_empty() {
-        return Ok(builder.tls_backend_preconfigured(pinned_client_config(policy, proxy_host)?));
-    }
-    builder = builder.min_tls_version(reqwest::tls::Version::TLS_1_2);
-    if !policy.pinned_certs_der.is_empty() {
-        let mut parsed = Vec::with_capacity(policy.pinned_certs_der.len());
-        for der in &policy.pinned_certs_der {
-            let cert = reqwest::Certificate::from_der(der).map_err(|e| {
-                UplinkError::CertificateInvalid {
-                    reason: format!("invalid pinned X.509 DER certificate: {e}"),
-                }
-            })?;
-            parsed.push(cert);
-        }
-        builder = builder.tls_certs_only(parsed);
-    }
-    Ok(builder)
+    Ok(builder.tls_backend_preconfigured(pinned_client_config(policy, proxy_host)?))
 }
 
 /// Verify a server leaf certificate's SPKI SHA-256 against the configured SPKI pins.
@@ -358,5 +431,76 @@ mod tests {
             extract_x509_spki_sha256_hex(b"\x30\x01"),
             Err(UplinkError::CertificateInvalid { .. })
         ));
+    }
+
+    #[test]
+    fn load_tls_ca_file_der_accepts_pem_and_rejects_empty_or_malformed() {
+        let dir = std::env::temp_dir().join(format!(
+            "grdr-uplink-ca-test-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        grdr_peer_os::fs_open::create_private_dir_all(&dir).expect("private test dir");
+        let empty = dir.join("empty.pem");
+        std::fs::write(&empty, b"# comment only\n").expect("write empty");
+        let malformed = dir.join("bad.pem");
+        std::fs::write(
+            &malformed,
+            b"-----BEGIN CERTIFICATE-----\nnot-valid-der\n-----END CERTIFICATE-----\n",
+        )
+        .expect("write bad");
+        let oversized = dir.join("big.pem");
+        let cap = usize::try_from(
+            embedded_limits()
+                .expect("limits")
+                .enrolment_credential_max_bytes,
+        )
+        .expect("cap")
+        .saturating_add(32);
+        std::fs::write(&oversized, vec![b'A'; cap]).expect("write big");
+
+        #[cfg(unix)]
+        for p in [&empty, &malformed, &oversized] {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)).ok();
+        }
+
+        assert!(load_tls_ca_file_der(&empty).is_err());
+        assert!(load_tls_ca_file_der(&malformed).is_err());
+        assert!(load_tls_ca_file_der(&oversized).is_err());
+        assert!(load_tls_ca_file_der(&dir.join("missing.pem")).is_err());
+
+        use base64::Engine as _;
+        let valid = dir.join("valid-ca.pem");
+        let root_b64 = base64::engine::general_purpose::STANDARD
+            .encode(include_bytes!("../tests/fixtures/test-root.der"));
+        let pem = format!("-----BEGIN CERTIFICATE-----\n{root_b64}\n-----END CERTIFICATE-----\n");
+        std::fs::write(&valid, pem.as_bytes()).expect("write valid");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&valid, std::fs::Permissions::from_mode(0o600)).ok();
+        }
+        let loaded = load_tls_ca_file_der(&valid).expect("valid CA PEM should load");
+        assert_eq!(loaded.len(), 1);
+        let policy = TlsPinPolicy {
+            pinned_spki_sha256: Vec::new(),
+            pinned_certs_der: loaded,
+        };
+        policy.validate().expect("loaded DER CA validates");
+
+        let leaf_as_ca = dir.join("leaf-as-ca.pem");
+        let leaf_b64 = base64::engine::general_purpose::STANDARD
+            .encode(include_bytes!("../tests/fixtures/test-leaf.der"));
+        let leaf_pem =
+            format!("-----BEGIN CERTIFICATE-----\n{leaf_b64}\n-----END CERTIFICATE-----\n");
+        std::fs::write(&leaf_as_ca, leaf_pem.as_bytes()).expect("write leaf");
+        assert!(load_tls_ca_file_der(&leaf_as_ca).is_err());
+        assert!(load_tls_ca_file_der(&dir.join("sub/../valid-ca.pem")).is_err());
+        let bad_policy = TlsPinPolicy {
+            pinned_spki_sha256: Vec::new(),
+            pinned_certs_der: vec![include_bytes!("../tests/fixtures/test-leaf.der").to_vec()],
+        };
+        assert!(bad_policy.validate().is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -184,6 +184,11 @@ fn ensure_dir_nofollow_impl(dir: &Path, private_dir: bool) -> Result<(), String>
                 if !meta.is_dir() {
                     return Err(format!("non-directory path at {}", acc.display()));
                 }
+                #[cfg(windows)]
+                if private_dir && is_target {
+                    crate::fs_open::restrict_windows_private_dir(&acc)
+                        .map_err(|e| format!("failed restricting {}: {e}", acc.display()))?;
+                }
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 create_dir_step(&acc, private_dir && is_target)?;
@@ -215,19 +220,26 @@ fn create_dir_step(dir: &Path, private_dir: bool) -> Result<(), String> {
 }
 
 #[cfg(not(unix))]
-fn create_dir_step(dir: &Path, _private_dir: bool) -> Result<(), String> {
+fn create_dir_step(dir: &Path, private_dir: bool) -> Result<(), String> {
     match fs::create_dir(dir) {
-        Ok(()) => Ok(()),
+        Ok(()) => {}
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
             let meta = fs::symlink_metadata(dir)
                 .map_err(|e| format!("failed re-stating {}: {e}", dir.display()))?;
             if is_symlink_or_reparse(&meta) || !meta.is_dir() {
                 return Err(format!("unsafe directory created at {}", dir.display()));
             }
-            Ok(())
         }
-        Err(err) => Err(format!("failed creating {}: {err}", dir.display())),
+        Err(err) => return Err(format!("failed creating {}: {err}", dir.display())),
     }
+    #[cfg(windows)]
+    if private_dir {
+        crate::fs_open::restrict_windows_private_dir(dir)
+            .map_err(|e| format!("failed restricting {}: {e}", dir.display()))?;
+    }
+    #[cfg(not(windows))]
+    let _ = private_dir;
+    Ok(())
 }
 
 fn open_nofollow_read(path: &Path) -> io::Result<File> {
@@ -278,10 +290,12 @@ fn read_bounded_regular_bytes_impl(path: &Path, max_bytes: u64) -> Result<Vec<u8
     let file = open_nofollow_read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let cap = max_bytes.saturating_add(1);
     let mut buf = Vec::new();
-    file.take(cap)
-        .read_to_end(&mut buf)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Err(e) = file.take(cap).read_to_end(&mut buf) {
+        wipe_bytes(&mut buf);
+        return Err(format!("{}: {e}", path.display()));
+    }
     if u64::try_from(buf.len()).unwrap_or(u64::MAX) > max_bytes {
+        wipe_bytes(&mut buf);
         return Err(format!(
             "file {} exceeds maximum {} bytes",
             path.display(),
@@ -289,6 +303,14 @@ fn read_bounded_regular_bytes_impl(path: &Path, max_bytes: u64) -> Result<Vec<u8
         ));
     }
     Ok(buf)
+}
+
+fn wipe_bytes(buf: &mut Vec<u8>) {
+    for b in buf.iter_mut() {
+        *b = 0;
+    }
+    std::hint::black_box(buf.as_ptr());
+    buf.clear();
 }
 
 fn remove_regular_file_nofollow_impl(path: &Path) -> Result<(), String> {
@@ -308,13 +330,31 @@ fn remove_regular_file_nofollow_impl(path: &Path) -> Result<(), String> {
     }
 }
 
+pub fn atomic_write_private_in_verified_dir(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    atomic_write_nofollow_inner(path, bytes, true, false)
+}
+
 fn atomic_write_nofollow_impl(path: &Path, bytes: &[u8], private_file: bool) -> Result<(), String> {
+    atomic_write_nofollow_inner(path, bytes, private_file, true)
+}
+
+fn atomic_write_nofollow_inner(
+    path: &Path,
+    bytes: &[u8],
+    private_file: bool,
+    harden_parent_dir: bool,
+) -> Result<(), String> {
     reject_path_traversal(path)?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    ensure_dir_nofollow_impl(parent, private_file)?;
+    if harden_parent_dir {
+        ensure_dir_nofollow_impl(parent, private_file)?;
+    } else {
+        check_no_ancestor_symlinks_impl(path)?;
+        ensure_dir_nofollow_impl(parent, false)?;
+    }
 
     if let Ok(meta) = fs::symlink_metadata(path)
         && (is_symlink_or_reparse(&meta) || !meta.file_type().is_file())
@@ -345,7 +385,14 @@ fn atomic_write_nofollow_impl(path: &Path, bytes: &[u8], private_file: bool) -> 
         opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
     #[cfg(windows)]
-    opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        if private_file {
+            // GENERIC_WRITE (0x4000_0000) | READ_CONTROL (0x0002_0000) | WRITE_DAC (0x0004_0000)
+            opts.access_mode(0x4006_0000);
+        }
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
 
     let mut tmp = opts
         .open(&tmp_path)
@@ -355,6 +402,12 @@ fn atomic_write_nofollow_impl(path: &Path, bytes: &[u8], private_file: bool) -> 
             .map_err(|e| format!("failed writing {}: {e}", tmp_path.display()))?;
         tmp.sync_all()
             .map_err(|e| format!("failed syncing {}: {e}", tmp_path.display()))?;
+        #[cfg(windows)]
+        if private_file {
+            crate::fs_open::set_private_file_mode(&tmp).map_err(|e| {
+                format!("failed setting permissions on {}: {e}", tmp_path.display())
+            })?;
+        }
         Ok(())
     })();
     drop(tmp);

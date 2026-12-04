@@ -11,8 +11,10 @@ Platform teams who run the server or the Linux node sensor in a cluster.
 - [`grdr-server`](grdr-server/): the server. It has a Console service, a separate Operator service, an optional ingress for each, a pod disruption budget, an optional autoscaler and network policies. The default profile is `ha` with two replicas. The chart refuses to render when:
   - `image.digest` is empty, all zeros or not a SHA-256 digest (images are pinned by digest, never by tag),
   - `operator.existingSecret` is not set while the Operator plane is on,
+  - `secrets.bootstrapExistingSecret` is not set for the Console listener,
   - `storage.database.existingSecret` is not set for the `ha` and `distributed` profiles,
-  - an ingress has no host or no TLS secret,
+  - an enabled plane has no TLS Secret containing `tls.crt` and `tls.key`,
+  - an Ingress is missing its hostname, public TLS Secret or upstream TLS Secret,
   - both the Console ingress and `publicUrl` are unset. With a Console ingress, the chart uses its HTTPS origin.
 - [`grdr-node-sensor`](grdr-node-sensor/): the Linux node sensor, as a DaemonSet, as a sidecar for agent pods, or both (`mode`: `daemonset`, `sidecar` or `hybrid`). It includes admission policy templates and network policies.
 
@@ -24,11 +26,18 @@ Render a chart to check your values:
 helm template grdr deploy/helm/grdr-server \
   --set image.digest=sha256:<64 hex digits of your image> \
   --set publicUrl=https://grdr.example.internal \
+  --set secrets.bootstrapExistingSecret=<console credentials secret> \
+  --set secrets.tlsExistingSecret=<console TLS secret> \
   --set operator.existingSecret=<secret> \
+  --set operator.tlsExistingSecret=<operator TLS secret> \
   --set storage.database.existingSecret=<secret>
 ```
 
-Get the image digest from the release manifest for the version you install. Create the secrets in the cluster first.
+Get the image digest from the release manifest for the version you install. Create the Secrets in the cluster first. Put separate `api-token` and `enroll-token` values in the Console credentials Secret, and a distinct `operator-token` in the Operator credentials Secret.
+
+The chart can use each Ingress TLS Secret as its HTTPS backend identity when a separate backend Secret is omitted. For an enabled Ingress, set `ingress.proxyTlsExistingSecret` or `operator.ingress.proxyTlsExistingSecret` to a Secret containing `ca.crt` for the corresponding backend identity. The backend certificate must cover that Ingress hostname. The chart configures ingress-nginx to verify the backend name and CA over TLS 1.3. With another controller, configure equivalent backend verification or use the chart's Services with your own routes.
+
+For Operator client authentication, set `operator.clientCA.existingSecret` to a Secret containing `ca.crt`. With an Operator Ingress, add a client certificate and key (`tls.crt` and `tls.key`) issued by that CA to `operator.ingress.proxyTlsExistingSecret`. The controller authenticates each client and applies the source allow-list. It presents its own certificate to the Operator listener. Add the controller's namespace to `operator.ingress.allowNamespaces`. For direct Operator Service access, keep the Ingress disabled and use port forwarding with your own client certificate.
 
 For HA and Distributed, create the outbox Secret with a data entry named `key` containing a
 random 32-byte key. The chart uses `<release>-outbox` by default. Set

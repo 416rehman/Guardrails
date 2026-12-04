@@ -65,7 +65,7 @@ security:
 service:
   type: "ClusterIP"
   port: 8443
-  targetPort: 8787
+  targetPort: 8443
   annotations: {}
 
 probes:
@@ -79,6 +79,7 @@ ingress:
   enabled: false
   className: ""
   host: ""
+  proxyTlsExistingSecret: ""
   annotations: {}
   tls:
     enabled: true
@@ -101,12 +102,14 @@ operator:
       - "172.16.0.0/12"
       - "192.168.0.0/16"
     allowNamespaces: []
+    proxyTlsExistingSecret: ""
     annotations: {}
     tls:
       enabled: true
       secretName: ""
   clientCA:
     existingSecret: ""
+  tlsExistingSecret: ""
   existingSecret: ""
 
 metrics:

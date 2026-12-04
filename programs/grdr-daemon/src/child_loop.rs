@@ -34,6 +34,17 @@ const SAFE_ENV_ALLOWLIST: &[&str] = &[
     "RUST_LOG",
 ];
 
+pub(crate) struct UplinkArgSpec<'a> {
+    pub state_dir: &'a Path,
+    pub device_id: &'a str,
+    pub server: Option<&'a str>,
+    pub isolated: bool,
+    pub deployment_id: Option<&'a str>,
+    pub pinned_keys: &'a [String],
+    pub spki_pins: &'a [String],
+    pub tls_ca_file: Option<&'a Path>,
+}
+
 pub(crate) fn minimal_child_env() -> Vec<(String, String)> {
     SAFE_ENV_ALLOWLIST
         .iter()
@@ -300,43 +311,39 @@ pub(crate) fn build_engine_args(
     args
 }
 
-pub(crate) fn build_uplink_args(
-    state_dir: &Path,
-    device_id: &str,
-    server: Option<&str>,
-    isolated: bool,
-    deployment_id: Option<&str>,
-    pinned_keys: &[String],
-    spki_pins: &[String],
-) -> Vec<String> {
-    let staging = state_dir.join("uplink-staging");
+pub(crate) fn build_uplink_args(spec: UplinkArgSpec<'_>) -> Vec<String> {
+    let staging = spec.state_dir.join("uplink-staging");
     let mut args = vec![
         "daemon-worker".to_string(),
         "--staging-root".to_string(),
         staging.display().to_string(),
         "--device-id".to_string(),
-        device_id.to_string(),
+        spec.device_id.to_string(),
     ];
-    if isolated {
+    if spec.isolated {
         args.push("--isolated".to_string());
     }
-    if let Some(srv) = server {
+    if let Some(srv) = spec.server {
         args.push("--server".to_string());
         args.push(srv.to_string());
         args.push("--allow".to_string());
         args.push(srv.to_string());
     }
-    if let Some(dep) = deployment_id {
+    if let Some(dep) = spec.deployment_id {
         args.push("--deployment-id".to_string());
         args.push(dep.to_string());
-        for pk in pinned_keys {
+        for pk in spec.pinned_keys {
             args.push("--pinned-key".to_string());
             args.push(pk.clone());
         }
     }
-    for pin in spki_pins {
+    for pin in spec.spki_pins {
         args.push("--spki-pin".to_string());
         args.push(pin.clone());
+    }
+    if let Some(ca_file) = spec.tls_ca_file {
+        args.push("--tls-ca-file".to_string());
+        args.push(ca_file.display().to_string());
     }
     args
 }

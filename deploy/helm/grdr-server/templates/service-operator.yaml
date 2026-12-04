@@ -21,4 +21,5 @@ spec:
       port: {{ .Values.operator.service.port }}
       targetPort: operator
       protocol: TCP
+      appProtocol: https
 {{- end }}

@@ -22,6 +22,14 @@ fn server(bind: &str, operator_bind: &str) -> Command {
         "GRDR_OPERATOR_CORS_ORIGINS",
         "GRDR_DATA_DIR",
         "GRDR_WEB_DIR",
+        "GRDR_PUBLIC_URL",
+        "GRDR_SERVER_CONFIG",
+        "GRDR_SERVER_TLS_CERT_FILE",
+        "GRDR_SERVER_TLS_KEY_FILE",
+        "GRDR_OPERATOR_TLS_CERT_FILE",
+        "GRDR_OPERATOR_TLS_KEY_FILE",
+        "GRDR_OPERATOR_HOST",
+        "GRDR_OPERATOR_CLIENT_CA_FILE",
     ] {
         command.env_remove(key);
     }
@@ -115,13 +123,67 @@ async fn first_start_prints_one_redeemable_console_link() {
 
 #[tokio::test]
 async fn network_listeners_refuse_missing_credentials_in_their_own_realm() {
-    for (bind, operator_bind, expected) in [
-        ("0.0.0.0:0", "127.0.0.1:0", "--api-token"),
-        ("127.0.0.1:0", "0.0.0.0:0", "--operator-token"),
-    ] {
+    use rcgen::{CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose};
+
+    let dir = std::env::temp_dir().join(format!("grdr-first-start-{}", uuid::Uuid::now_v7()));
+    grdr_peer_os::fs_open::create_private_dir_all(&dir).unwrap();
+    let cert = dir.join("cert.pem");
+    let key = dir.join("key.pem");
+    let mut params =
+        CertificateParams::new(vec!["localhost".into(), "operator.localhost".into()]).unwrap();
+    params.is_ca = IsCa::NoCa;
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    let key_pair = KeyPair::generate().unwrap();
+    let signed_cert = params.self_signed(&key_pair).unwrap();
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+        &cert,
+        signed_cert.pem().as_bytes(),
+    )
+    .unwrap();
+    grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+        &key,
+        key_pair.serialize_pem().as_bytes(),
+    )
+    .unwrap();
+    struct CredCase<'a> {
+        bind: &'a str,
+        operator_bind: &'a str,
+        cert_arg: &'a str,
+        key_arg: &'a str,
+        extra: &'a [&'a str],
+        expected: &'a str,
+    }
+    let cases = [
+        CredCase {
+            bind: "0.0.0.0:0",
+            operator_bind: "127.0.0.1:0",
+            cert_arg: "--tls-cert-file",
+            key_arg: "--tls-key-file",
+            extra: &[],
+            expected: "--api-token",
+        },
+        CredCase {
+            bind: "127.0.0.1:0",
+            operator_bind: "0.0.0.0:0",
+            cert_arg: "--operator-tls-cert-file",
+            key_arg: "--operator-tls-key-file",
+            extra: &["--operator-host", "operator.localhost"],
+            expected: "--operator-token",
+        },
+    ];
+    for case in &cases {
         let output = tokio::time::timeout(
             Duration::from_secs(15),
-            server(bind, operator_bind).stdout(Stdio::piped()).output(),
+            server(case.bind, case.operator_bind)
+                .env("RUST_LOG", "error")
+                .arg(case.cert_arg)
+                .arg(&cert)
+                .arg(case.key_arg)
+                .arg(&key)
+                .args(case.extra)
+                .stdout(Stdio::piped())
+                .output(),
         )
         .await
         .unwrap()
@@ -129,9 +191,14 @@ async fn network_listeners_refuse_missing_credentials_in_their_own_realm() {
         assert!(!output.status.success());
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stdout.contains(expected) || stderr.contains(expected));
+        assert!(
+            stdout.contains(case.expected) || stderr.contains(case.expected),
+            "expected `{}` in stdout/stderr; stdout={stdout}; stderr={stderr}",
+            case.expected
+        );
         assert!(!stderr.contains("Open the Console once"));
     }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]

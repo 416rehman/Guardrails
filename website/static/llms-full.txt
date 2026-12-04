@@ -1218,7 +1218,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:b5d9ac29d22d62ad63e791ebcc261ef156a8ebc2b336c01820442457bfe602ef -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:f98b2e4d69b0eb1aa001317709cf1c01874eb5d6e8d1e5cf1df6d7386ac4ce86 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1240,7 +1240,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (514 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (517 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1308,6 +1308,8 @@ Generated automatically from `contracts/codes/registry.toml` (514 registered cod
 | `GRDR-BLOB-0003` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
 | `GRDR-BLOB-0004` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
 | `GRDR-BLOB-0005` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
+| `GRDR-BOOT-0001` | `grdr-server` | `programs/grdr-server/src/main.rs` |
+| `GRDR-BOOT-0003` | `grdr` | `programs/grdr/src/server_init.rs` |
 | `GRDR-BRK-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
 | `GRDR-BRK-0002` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
 | `GRDR-BRK-0003` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
@@ -1668,6 +1670,7 @@ Generated automatically from `contracts/codes/registry.toml` (514 registered cod
 | `GRDR-TENANT-0001` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-TENANT-0002` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-TENANT-0003` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
+| `GRDR-TLS-0001` | `grdr-server` | `programs/grdr-server/src/tls_listener.rs` |
 | `GRDR-TRAY-0001` | `grdr-tray` | `programs/grdr-tray/src/main.rs` |
 | `GRDR-TRAY-0002` | `grdr-tray` | `programs/grdr-tray/src/ipc.rs` |
 | `GRDR-UPD-0001` | `grdr-update` | `crates/grdr-update/src/lib.rs` |

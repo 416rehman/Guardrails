@@ -10,8 +10,10 @@ use url::{Host, Url};
 pub fn resolve_public_url(
     configured: Option<&str>,
     profile: ProfileKind,
-    listener: SocketAddr,
+    http_listener: Option<SocketAddr>,
 ) -> Result<String, CodedError> {
+    let development_listener = http_listener
+        .filter(|listener| profile == ProfileKind::Embedded && listener.ip().is_loopback());
     if let Some(value) = configured {
         let parsed = Url::parse(value).map_err(|_| invalid_public_url())?;
         let loopback = match parsed.host() {
@@ -21,7 +23,7 @@ pub fn resolve_public_url(
             None => false,
         };
         if !(parsed.scheme() == "https"
-            || (parsed.scheme() == "http" && loopback && profile == ProfileKind::Embedded))
+            || (parsed.scheme() == "http" && loopback && development_listener.is_some()))
             || parsed.host().is_none()
             || parsed.port() == Some(0)
             || !parsed.username().is_empty()
@@ -41,7 +43,7 @@ pub fn resolve_public_url(
         }
         return Ok(parsed.origin().ascii_serialization());
     }
-    if profile == ProfileKind::Embedded && listener.ip().is_loopback() {
+    if let Some(listener) = development_listener {
         return Ok(format!("http://{listener}"));
     }
     Err(invalid_public_url())
@@ -50,8 +52,8 @@ pub fn resolve_public_url(
 fn invalid_public_url() -> CodedError {
     CodedError::new(
         CODE_INVALID_INPUT,
-        "A valid public URL is required via --public-url or GRDR_PUBLIC_URL.",
-        "Set the HTTPS origin of the Console listener. Embedded loopback permits HTTP.",
+        "Set a valid public URL via server.public_url, --public-url or GRDR_PUBLIC_URL.",
+        "Use the HTTPS Console origin. Embedded loopback HTTP permits a local HTTP origin.",
     )
 }
 
@@ -63,7 +65,7 @@ mod tests {
     fn public_url_is_required_outside_embedded_loopback() {
         let loopback = SocketAddr::from(([127, 0, 0, 1], 8415));
         assert_eq!(
-            resolve_public_url(None, ProfileKind::Embedded, loopback)
+            resolve_public_url(None, ProfileKind::Embedded, Some(loopback))
                 .ok()
                 .as_deref(),
             Some("http://127.0.0.1:8415"),
@@ -76,7 +78,7 @@ mod tests {
             (ProfileKind::Ha, loopback),
             (ProfileKind::Distributed, loopback),
         ] {
-            let error = resolve_public_url(None, profile, listener).err();
+            let error = resolve_public_url(None, profile, Some(listener)).err();
             assert_eq!(
                 error.as_ref().map(|err| err.code.as_str()),
                 Some(CODE_INVALID_INPUT)
@@ -92,17 +94,26 @@ mod tests {
             "https://example.internal/#fragment",
             "https://example.internal:0",
         ] {
-            assert!(resolve_public_url(Some(invalid), ProfileKind::Embedded, loopback).is_err());
+            assert!(
+                resolve_public_url(Some(invalid), ProfileKind::Embedded, Some(loopback)).is_err()
+            );
         }
         assert_eq!(
             resolve_public_url(
                 Some("https://grdr.example.internal/"),
                 ProfileKind::Ha,
-                loopback
+                Some(loopback)
             )
             .ok()
             .as_deref(),
             Some("https://grdr.example.internal"),
         );
+    }
+
+    #[test]
+    fn https_listener_never_advertises_an_http_origin() {
+        for configured in [None, Some("http://127.0.0.1:8443")] {
+            assert!(resolve_public_url(configured, ProfileKind::Embedded, None).is_err());
+        }
     }
 }

@@ -122,6 +122,7 @@ pub struct ConsoleLaunch {
 impl ConsoleLaunch {
     pub fn new(
         address: SocketAddr,
+        https: bool,
         limits: &ServerRestLimits,
         overview: Option<String>,
     ) -> Option<(Self, Zeroizing<String>)> {
@@ -130,11 +131,15 @@ impl ConsoleLaunch {
         }
         let token = new_token()?;
         let storage = serde_json::from_str::<BrowserSession>(BROWSER_SESSION).ok()?;
-        let origin = url::Url::parse(&format!("http://{address}"))
+        let scheme = if https { "https" } else { "http" };
+        let origin = url::Url::parse(&format!("{scheme}://{address}"))
             .ok()?
             .origin()
             .ascii_serialization();
-        let host = origin.strip_prefix("http://")?.to_owned();
+        let host = origin
+            .strip_prefix("https://")
+            .or_else(|| origin.strip_prefix("http://"))?
+            .to_owned();
         let access = Access::Launch {
             digest: sha256_digest(token.as_bytes()),
             expires_at: Instant::now()

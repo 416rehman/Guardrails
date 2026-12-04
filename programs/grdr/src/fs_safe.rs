@@ -11,7 +11,8 @@ use std::path::{Component, Path, PathBuf};
 
 use grdr_crypto::{SigningKeypair, fill_random};
 use os::{
-    apply_nofollow_flags, check_private_file_mode, clear_readonly_for_wipe, create_safe_dir,
+    apply_nofollow_flags, apply_private_append_flags, apply_private_rw_flags,
+    apply_private_write_flags, check_private_file_mode, clear_readonly_for_wipe, create_safe_dir,
     is_nofollow_open_error, is_os_root_alias, is_symlink_or_reparse, set_private_file_handle_mode,
     verify_same_file_identity,
 };
@@ -85,6 +86,7 @@ pub fn acquire_state_dir_lock(dir: &Path) -> Result<StateDirLock, FsSafeError> {
         opts.mode(0o600);
     }
     apply_nofollow_flags(&mut opts);
+    apply_private_rw_flags(&mut opts);
     let file = opts
         .open(&lock_path)
         .map_err(|e| io_err(&lock_path, &e.to_string()))?;
@@ -106,6 +108,14 @@ pub fn acquire_state_dir_lock(dir: &Path) -> Result<StateDirLock, FsSafeError> {
 }
 
 pub fn remove_dir_tree_nofollow(root: &Path) -> Result<(), FsSafeError> {
+    remove_dir_tree_with_wipe(root, false)
+}
+
+pub fn secure_remove_dir_tree_nofollow(root: &Path) -> Result<(), FsSafeError> {
+    remove_dir_tree_with_wipe(root, true)
+}
+
+fn remove_dir_tree_with_wipe(root: &Path, wipe_files: bool) -> Result<(), FsSafeError> {
     reject_symlinks_on_existing_prefixes(root)?;
     let meta = match fs::symlink_metadata(root) {
         Ok(meta) => meta,
@@ -115,11 +125,11 @@ pub fn remove_dir_tree_nofollow(root: &Path) -> Result<(), FsSafeError> {
     if is_symlink_or_reparse(&meta) || !meta.is_dir() {
         return Err(FsSafeError::SymlinkForbidden(root.display().to_string()));
     }
-    remove_dir_children_nofollow(root)?;
+    remove_dir_children_nofollow(root, wipe_files)?;
     fs::remove_dir(root).map_err(|e| io_err(root, &e.to_string()))
 }
 
-fn remove_dir_children_nofollow(dir: &Path) -> Result<(), FsSafeError> {
+fn remove_dir_children_nofollow(dir: &Path, wipe_files: bool) -> Result<(), FsSafeError> {
     for entry in fs::read_dir(dir).map_err(|e| io_err(dir, &e.to_string()))? {
         let entry = entry.map_err(|e| io_err(dir, &e.to_string()))?;
         let child = entry.path();
@@ -128,8 +138,10 @@ fn remove_dir_children_nofollow(dir: &Path) -> Result<(), FsSafeError> {
             return Err(FsSafeError::SymlinkForbidden(child.display().to_string()));
         }
         if meta.is_dir() {
-            remove_dir_children_nofollow(&child)?;
+            remove_dir_children_nofollow(&child, wipe_files)?;
             fs::remove_dir(&child).map_err(|e| io_err(&child, &e.to_string()))?;
+        } else if wipe_files {
+            secure_delete_file(&child)?;
         } else {
             fs::remove_file(&child).map_err(|e| io_err(&child, &e.to_string()))?;
         }
@@ -198,6 +210,14 @@ pub fn ensure_safe_dir_all(dir: &Path, private_mode: bool) -> Result<(), FsSafeE
         }
     }
     Ok(())
+}
+
+/// Ensures `dir` exists without symlinks and restricts its permissions even if it pre-existed.
+pub fn ensure_private_target_dir(dir: &Path) -> Result<(), FsSafeError> {
+    ensure_safe_dir_all(dir, true)?;
+    grdr_peer_os::fs_open::create_private_dir_all(dir)
+        .map(|_| ())
+        .map_err(|e| io_err(dir, &e.to_string()))
 }
 
 pub fn read_bounded_regular(path: &Path, max_bytes: u64) -> Result<Vec<u8>, FsSafeError> {
@@ -275,6 +295,7 @@ pub fn append_regular_nofollow(path: &Path, bytes: &[u8]) -> Result<(), FsSafeEr
         opts.mode(0o600);
     }
     apply_nofollow_flags(&mut opts);
+    apply_private_append_flags(&mut opts);
     let mut file = opts.open(path).map_err(|e| io_err(path, &e.to_string()))?;
     let handle_meta = file.metadata().map_err(|e| io_err(path, &e.to_string()))?;
     if is_symlink_or_reparse(&handle_meta) || !handle_meta.is_file() {
@@ -314,6 +335,9 @@ pub fn atomic_write_bytes(
     let write_res = (|| -> Result<(), FsSafeError> {
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
+        if private_mode {
+            apply_private_write_flags(&mut opts);
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
