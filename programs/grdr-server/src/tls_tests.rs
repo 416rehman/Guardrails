@@ -35,11 +35,44 @@ use crate::tls_listener::{Transport, server_crypto_provider};
 const HOST: &str = "localhost";
 const TENANT_RPC: &str = "/grdr.api.activity.v1alpha1.SessionService/ListSessions";
 
+fn private_test_base_dir() -> PathBuf {
+    #[cfg(unix)]
+    {
+        for key in ["XDG_RUNTIME_DIR", "HOME"] {
+            if let Some(val) = std::env::var_os(key) {
+                let candidate = PathBuf::from(val);
+                if candidate.is_absolute()
+                    && grdr_peer_os::fs_open::check_no_ancestor_symlinks(&candidate).is_ok()
+                    && grdr_peer_os::fs_open::open_nofollow_dir(&candidate)
+                        .and_then(|dir| {
+                            grdr_peer_os::fs_open::verify_open_dir_trust(&dir, &candidate, false)
+                        })
+                        .is_ok()
+                {
+                    return candidate;
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        for key in ["LOCALAPPDATA", "USERPROFILE"] {
+            if let Some(val) = std::env::var_os(key) {
+                let candidate = PathBuf::from(val);
+                if candidate.is_absolute() && candidate.is_dir() {
+                    return candidate;
+                }
+            }
+        }
+    }
+    std::env::temp_dir()
+}
+
 struct TestFiles(PathBuf);
 
 impl TestFiles {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("grdr-tls-{}", uuid::Uuid::now_v7()));
+        let dir = private_test_base_dir().join(format!("grdr-tls-{}", uuid::Uuid::now_v7()));
         create_private_dir_all(&dir).expect("private test directory");
         Self(dir)
     }

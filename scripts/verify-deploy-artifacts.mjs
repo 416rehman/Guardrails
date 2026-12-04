@@ -114,9 +114,14 @@ function assertCommandFails(cmd, args, desc, errors, expectedError) {
     execFileSync(cmd, args, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     errors.push(`negative test failed (${desc}): expected failure but succeeded`);
   } catch (err) {
-    if (err.code === "ENOENT") errors.push(`required CLI "${cmd}" missing for ${desc}`);
-    else if (expectedError && !err.stderr?.includes(expectedError)) {
-      errors.push(`negative test failed (${desc}): ${err.stderr || err.message}`);
+    if (err.code === "ENOENT") {
+      errors.push(`required CLI "${cmd}" missing for ${desc}`);
+    } else if (expectedError) {
+      const stderr = err.stderr || "";
+      const matched = expectedError instanceof RegExp ? expectedError.test(stderr) : stderr.includes(expectedError);
+      if (!matched) {
+        errors.push(`negative test failed (${desc}): ${stderr || err.message}`);
+      }
     }
   }
 }
@@ -535,7 +540,7 @@ function checkHelmCharts(errors) {
     "126.0.0.0/7",
   ]) {
     assertCommandFails("helm", [...validHa, "--set", `networkPolicy.allowEgressCidrs={${badCidr}}`], `server disallowed egress CIDR ${badCidr}`, errors,
-      "networkPolicy.allowEgressCidrs");
+      /networkPolicy[./]allowEgressCidrs/);
     assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${TEST_DIGEST}`, "--set", `networkPolicy.allowEgressCidrs={${badCidr}}`], `sensor disallowed egress CIDR ${badCidr}`, errors);
   }
   for (const badOpCidr of [
@@ -555,7 +560,7 @@ function checkHelmCharts(errors) {
     "0:0:0:0:0:8000:0:0/81",
   ]) {
     assertCommandFails("helm", [...validHa, "--set", "operator.ingress.enabled=true", "--set", "operator.ingress.host=ops.example.invalid", "--set", "operator.ingress.tls.secretName=ops-tls", "--set", `operator.ingress.allowCidrs={${badOpCidr}}`], `server disallowed operator ingress CIDR ${badOpCidr}`, errors,
-      "operator.ingress.allowCidrs");
+      /operator[./]ingress[./]allowCidrs/);
   }
   assertCommandFails("helm", [...validEmbedded, "--set", "ingress.enabled=true", "--set", "ingress.host=Example.Invalid.", "--set", "ingress.tls.secretName=api-tls", "--set", "operator.ingress.enabled=true", "--set", "operator.ingress.host=example.invalid", "--set", "operator.ingress.tls.secretName=ops-tls"], "normalized D-70 host collision", errors,
     "operator.ingress.host must be distinct from ingress.host");

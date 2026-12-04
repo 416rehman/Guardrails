@@ -5,9 +5,11 @@ use std::io::Read as _;
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(windows)]
+use grdr_peer_os::fs_open::verify_open_private_file;
 use grdr_peer_os::fs_open::{
     OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_dir, open_nofollow_file,
-    verify_open_dir_trust, verify_open_file_trust, verify_open_private_file,
+    verify_open_dir_trust, verify_open_file_trust,
 };
 use grdr_ports::server_boot::BootConfig;
 use grdr_schema::limits::load_embedded_limits;

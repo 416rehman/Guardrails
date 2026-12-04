@@ -121,11 +121,44 @@ async fn first_start_prints_one_redeemable_console_link() {
     }
 }
 
+fn private_test_base_dir() -> std::path::PathBuf {
+    #[cfg(unix)]
+    {
+        for key in ["XDG_RUNTIME_DIR", "HOME"] {
+            if let Some(val) = std::env::var_os(key) {
+                let candidate = std::path::PathBuf::from(val);
+                if candidate.is_absolute()
+                    && grdr_peer_os::fs_open::check_no_ancestor_symlinks(&candidate).is_ok()
+                    && grdr_peer_os::fs_open::open_nofollow_dir(&candidate)
+                        .and_then(|dir| {
+                            grdr_peer_os::fs_open::verify_open_dir_trust(&dir, &candidate, false)
+                        })
+                        .is_ok()
+                {
+                    return candidate;
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        for key in ["LOCALAPPDATA", "USERPROFILE"] {
+            if let Some(val) = std::env::var_os(key) {
+                let candidate = std::path::PathBuf::from(val);
+                if candidate.is_absolute() && candidate.is_dir() {
+                    return candidate;
+                }
+            }
+        }
+    }
+    std::env::temp_dir()
+}
+
 #[tokio::test]
 async fn network_listeners_refuse_missing_credentials_in_their_own_realm() {
     use rcgen::{CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose};
 
-    let dir = std::env::temp_dir().join(format!("grdr-first-start-{}", uuid::Uuid::now_v7()));
+    let dir = private_test_base_dir().join(format!("grdr-first-start-{}", uuid::Uuid::now_v7()));
     grdr_peer_os::fs_open::create_private_dir_all(&dir).unwrap();
     let cert = dir.join("cert.pem");
     let key = dir.join("key.pem");

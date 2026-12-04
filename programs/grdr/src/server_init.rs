@@ -268,9 +268,10 @@ fn private_ca(
     params.not_before = now - Duration::minutes(5);
     params.not_after = now + Duration::days(3650);
 
-    let ca_key = KeyPair::generate().map_err(cert_error)?;
+    let ca_key = KeyPair::generate().map_err(|_| cert_error("failed to generate CA keypair"))?;
     ca_keys.store_ca_key(&Zeroizing::new(ca_key.serialize_der()))?;
-    let issuer = CertifiedIssuer::self_signed(params, ca_key).map_err(cert_error)?;
+    let issuer = CertifiedIssuer::self_signed(params, ca_key)
+        .map_err(|_| cert_error("failed to self-sign CA certificate"))?;
     let ca_pem = issuer.pem();
     write(&material.join("ca.pem"), ca_pem.as_bytes(), false)?;
     let console = issue_leaf(material, "console", console_host, &issuer, now, leaf_days)?;
@@ -291,7 +292,8 @@ fn issue_leaf(
         Host::Ipv4(address) => address.to_string(),
         Host::Ipv6(address) => address.to_string(),
     };
-    let mut params = CertificateParams::new(vec![san]).map_err(cert_error)?;
+    let mut params = CertificateParams::new(vec![san])
+        .map_err(|_| cert_error("invalid certificate subject alternative name"))?;
     params
         .distinguished_name
         .push(DnType::CommonName, format!("Guardrails {plane}"));
@@ -299,8 +301,10 @@ fn issue_leaf(
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     params.not_before = now - Duration::minutes(5);
     params.not_after = now + Duration::days(i64::from(leaf_days));
-    let key = KeyPair::generate().map_err(cert_error)?;
-    let cert = params.signed_by(&key, issuer).map_err(cert_error)?;
+    let key = KeyPair::generate().map_err(|_| cert_error("failed to generate leaf keypair"))?;
+    let cert = params
+        .signed_by(&key, issuer)
+        .map_err(|_| cert_error("failed to sign leaf certificate"))?;
     let cert_file = material.join(format!("{plane}.pem"));
     let key_file = material.join(format!("{plane}-key.pem"));
     write(&cert_file, cert.pem().as_bytes(), false)?;
@@ -340,7 +344,8 @@ mod tests {
 
     #[test]
     fn private_ca_init_creates_distinct_credentials_and_never_overwrites_boot_config() {
-        let data_dir = std::env::temp_dir().join(format!("grdr-init-{}", uuid::Uuid::now_v7()));
+        let data_dir = crate::fs_safe::private_test_base_dir()
+            .join(format!("grdr-init-{}", uuid::Uuid::now_v7()));
         let command = InitCommand::try_parse_from([
             "init",
             "--data-dir",
@@ -398,7 +403,8 @@ mod tests {
 
     #[test]
     fn setup_rejects_a_shared_console_and_operator_hostname() {
-        let data_dir = std::env::temp_dir().join(format!("grdr-init-{}", uuid::Uuid::now_v7()));
+        let data_dir = crate::fs_safe::private_test_base_dir()
+            .join(format!("grdr-init-{}", uuid::Uuid::now_v7()));
         let command = InitCommand::try_parse_from([
             "init",
             "--data-dir",
@@ -419,7 +425,8 @@ mod tests {
 
     #[test]
     fn enrolment_anchors_contain_only_certificates() {
-        let dir = std::env::temp_dir().join(format!("grdr-init-{}", uuid::Uuid::now_v7()));
+        let dir = crate::fs_safe::private_test_base_dir()
+            .join(format!("grdr-init-{}", uuid::Uuid::now_v7()));
         grdr_peer_os::fs_open::create_private_dir_all(&dir).expect("private temporary directory");
         let path = dir.join("bundle.pem");
         let mut params = CertificateParams::default();
@@ -513,7 +520,8 @@ mod tests {
 
     #[test]
     fn custom_config_outside_data_dir_gets_private_dacls_and_failure_wipes_material() {
-        let root = std::env::temp_dir().join(format!("grdr-init-sep-{}", uuid::Uuid::now_v7()));
+        let root = crate::fs_safe::private_test_base_dir()
+            .join(format!("grdr-init-sep-{}", uuid::Uuid::now_v7()));
         let data_dir = root.join("data");
         let cfg_dir = root.join("cfg");
         crate::fs_safe::ensure_safe_dir_all(&data_dir, false).expect("pre-existing dir");

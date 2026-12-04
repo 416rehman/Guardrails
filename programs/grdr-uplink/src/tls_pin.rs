@@ -433,9 +433,40 @@ mod tests {
         ));
     }
 
+    fn private_test_base_dir() -> std::path::PathBuf {
+        #[cfg(unix)]
+        {
+            for key in ["XDG_RUNTIME_DIR", "HOME"] {
+                if let Some(val) = std::env::var_os(key) {
+                    let candidate = std::path::PathBuf::from(val);
+                    if candidate.is_absolute()
+                        && check_no_ancestor_symlinks(&candidate).is_ok()
+                        && open_nofollow_dir(&candidate)
+                            .and_then(|dir| verify_open_dir_trust(&dir, &candidate, false))
+                            .is_ok()
+                    {
+                        return candidate;
+                    }
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            for key in ["LOCALAPPDATA", "USERPROFILE"] {
+                if let Some(val) = std::env::var_os(key) {
+                    let candidate = std::path::PathBuf::from(val);
+                    if candidate.is_absolute() && candidate.is_dir() {
+                        return candidate;
+                    }
+                }
+            }
+        }
+        std::env::temp_dir()
+    }
+
     #[test]
     fn load_tls_ca_file_der_accepts_pem_and_rejects_empty_or_malformed() {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = private_test_base_dir().join(format!(
             "grdr-uplink-ca-test-{}",
             uuid::Uuid::now_v7().simple()
         ));

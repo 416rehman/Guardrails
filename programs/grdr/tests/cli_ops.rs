@@ -252,8 +252,42 @@ fn run_project_ceremony(dir: &Path) -> Result<CeremonyFiles, Box<dyn Error>> {
     })
 }
 
+fn private_test_base_dir() -> PathBuf {
+    #[cfg(unix)]
+    {
+        for key in ["XDG_RUNTIME_DIR", "HOME"] {
+            if let Some(val) = std::env::var_os(key) {
+                let candidate = PathBuf::from(val);
+                if candidate.is_absolute()
+                    && grdr_peer_os::fs_open::check_no_ancestor_symlinks(&candidate).is_ok()
+                    && grdr_peer_os::fs_open::open_nofollow_dir(&candidate)
+                        .and_then(|dir| {
+                            grdr_peer_os::fs_open::verify_open_dir_trust(&dir, &candidate, false)
+                        })
+                        .is_ok()
+                {
+                    return candidate;
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        for key in ["LOCALAPPDATA", "USERPROFILE"] {
+            if let Some(val) = std::env::var_os(key) {
+                let candidate = PathBuf::from(val);
+                if candidate.is_absolute() && candidate.is_dir() {
+                    return candidate;
+                }
+            }
+        }
+    }
+    std::env::temp_dir()
+}
+
 fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
-    let dir = std::env::temp_dir().join(format!("grdr-cli-e2e-{}", uuid::Uuid::now_v7().simple()));
+    let dir =
+        private_test_base_dir().join(format!("grdr-cli-e2e-{}", uuid::Uuid::now_v7().simple()));
     fs::create_dir_all(&dir)?;
     let packs_dir = repo_root().join("packs");
     let tar_path = dir.join("grdr-airgap-0.1.0.tar");

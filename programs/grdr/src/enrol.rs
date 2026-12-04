@@ -426,8 +426,8 @@ mod tests {
 
     #[test]
     fn join_leave_preserves_history_and_rejects_bad_origins() {
-        let dir =
-            std::env::temp_dir().join(format!("grdr-enrol-{}", uuid::Uuid::now_v7().simple()));
+        let dir = crate::fs_safe::private_test_base_dir()
+            .join(format!("grdr-enrol-{}", uuid::Uuid::now_v7().simple()));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("audit.log.jsonl"), b"{\"seq\":1}\n{\"seq\":2}\n").unwrap();
         let enrol_tok = dir.join("enrol.txt");
@@ -506,8 +506,8 @@ mod tests {
 
     #[test]
     fn enrolment_record_keeps_the_keys_grdr_daemon_reads() {
-        let dir =
-            std::env::temp_dir().join(format!("grdr-enrol-{}", uuid::Uuid::now_v7().simple()));
+        let dir = crate::fs_safe::private_test_base_dir()
+            .join(format!("grdr-enrol-{}", uuid::Uuid::now_v7().simple()));
         fs::create_dir_all(&dir).unwrap();
         let enrol_tok = dir.join("enrol.txt");
         fs::write(&enrol_tok, b"airgap-deployment-anchor").unwrap();
