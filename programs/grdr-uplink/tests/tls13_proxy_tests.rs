@@ -446,16 +446,85 @@ fn outbound_auth_from_verified_file_enforces_protected_flag() {
     assert!(res.is_ok(), "outbound auth file test failed: {res:?}");
 }
 
+struct AuthTestDir(std::path::PathBuf);
+
+impl AuthTestDir {
+    fn base_candidates() -> Vec<std::path::PathBuf> {
+        let mut candidates = Vec::new();
+        if let Some(target_tmp) =
+            option_env!("CARGO_TARGET_TMPDIR").filter(|s| !s.trim().is_empty())
+        {
+            candidates.push(std::path::PathBuf::from(target_tmp));
+        }
+        #[cfg(unix)]
+        {
+            for key in ["HOME", "XDG_RUNTIME_DIR"] {
+                if let Some(val) = std::env::var_os(key).filter(|v| !v.is_empty()) {
+                    candidates.push(std::path::PathBuf::from(val));
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            for key in ["LOCALAPPDATA", "USERPROFILE"] {
+                if let Some(val) = std::env::var_os(key).filter(|v| !v.is_empty()) {
+                    candidates.push(std::path::PathBuf::from(val));
+                }
+            }
+            candidates.push(std::env::temp_dir());
+        }
+        candidates
+    }
+
+    fn create() -> Result<Self, Box<dyn Error>> {
+        let mut last_err: Option<Box<dyn Error>> = None;
+        for raw_base in Self::base_candidates() {
+            #[cfg(unix)]
+            let base = {
+                if let Err(err) = std::fs::create_dir_all(&raw_base) {
+                    last_err = Some(err.into());
+                    continue;
+                }
+                // Resolve symlinks (such as /var -> /private/var on macOS) before ancestor checks.
+                match std::fs::canonicalize(&raw_base) {
+                    Ok(canon) => canon,
+                    Err(err) => {
+                        last_err = Some(err.into());
+                        continue;
+                    }
+                }
+            };
+            #[cfg(not(unix))]
+            let base = raw_base;
+
+            let candidate = base.join(format!("grdr-auth-dir-{}", uuid::Uuid::now_v7()));
+            match create_private_dir_all(&candidate) {
+                Ok(_) => return Ok(Self(candidate)),
+                Err(err) => {
+                    let _ = std::fs::remove_dir_all(&candidate);
+                    last_err = Some(err.into());
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| "no trusted parent directory for auth file test".into()))
+    }
+}
+
+impl Drop for AuthTestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn run_outbound_auth_file_test() -> TestResult {
-    let dir = std::env::temp_dir().join(format!("grdr-auth-dir-{}", uuid::Uuid::now_v7()));
-    create_private_dir_all(&dir)?;
+    let scratch = AuthTestDir::create()?;
+    let dir = &scratch.0;
     let path = dir.join("auth.json");
     let body = serde_json::json!({
         "bearer_token": "tok-bearer-123",
         "enroll_token": "tok-enroll-456"
     });
     {
-        use std::io::Write as _;
         let mut f = open_nofollow_file(&path, OpenNofollowAccess::TruncateCreate, 0o600)?;
         f.write_all(body.to_string().as_bytes())?;
         #[cfg(unix)]
@@ -473,7 +542,8 @@ fn run_outbound_auth_file_test() -> TestResult {
 
     #[cfg(unix)]
     {
-        let uid_is_root = unsafe_free_is_root();
+        let uid_is_root =
+            grdr_peer_os::unix_peer::current_effective_ids().is_some_and(|(uid, _)| uid == 0);
         if !uid_is_root {
             check(
                 matches!(
@@ -486,10 +556,47 @@ fn run_outbound_auth_file_test() -> TestResult {
     }
     #[cfg(windows)]
     {
-        let protected_res = OutboundAuth::from_verified_file(&path, true);
+        let is_elevated_admin = grdr_peer_os::windows_pid_is_elevated_admin(std::process::id())?;
+        if !is_elevated_admin {
+            let protected_res = OutboundAuth::from_verified_file(&path, true);
+            check(
+                matches!(protected_res, Err(UplinkError::InvalidEndpoint { .. })),
+                "protected mode rejects non-admin user-created auth file on Windows",
+            )?;
+        }
+
+        let permissive_path = dir.join("permissive-auth.json");
+        {
+            let mut f =
+                open_nofollow_file(&permissive_path, OpenNofollowAccess::TruncateCreate, 0o600)?;
+            f.write_all(body.to_string().as_bytes())?;
+        }
+        let sys_dir = grdr_peer_os::windows_system_directory()?;
+        let icacls = std::path::PathBuf::from(sys_dir).join("icacls.exe");
+        let grant_out = std::process::Command::new(&icacls)
+            .arg(&permissive_path)
+            .args(["/grant", "*S-1-5-32-545:(R)"])
+            .output()?;
+        if !grant_out.status.success() {
+            return Err(format!(
+                "icacls failed granting Users read on permissive test file: {}",
+                String::from_utf8_lossy(&grant_out.stderr)
+            )
+            .into());
+        }
         check(
-            matches!(protected_res, Err(UplinkError::InvalidEndpoint { .. })),
-            "protected mode rejects non-SYSTEM/user-created auth file on Windows",
+            matches!(
+                OutboundAuth::from_verified_file(&permissive_path, true),
+                Err(UplinkError::InvalidEndpoint { .. })
+            ),
+            "protected mode must reject auth file granting Users access on Windows",
+        )?;
+        check(
+            matches!(
+                OutboundAuth::from_verified_file(&permissive_path, false),
+                Err(UplinkError::InvalidEndpoint { .. })
+            ),
+            "standard mode must reject auth file granting Users access on Windows",
         )?;
     }
 
@@ -611,19 +718,7 @@ fn run_outbound_auth_file_test() -> TestResult {
         "protected worker started without pins must refuse runtime IPC flush_spool with server_url",
     )?;
 
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
-}
-
-#[cfg(unix)]
-fn unsafe_free_is_root() -> bool {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .is_some_and(|s| {
-            s.lines()
-                .find(|l| l.starts_with("Uid:"))
-                .is_some_and(|l| l.split_whitespace().nth(1) == Some("0"))
-        })
 }
 
 #[test]
