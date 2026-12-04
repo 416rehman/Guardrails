@@ -54,3 +54,27 @@ test("validateShipInputs rejects D-62 leaks, committed screenshots, and bad comm
   assert.ok(errs.some((e) => e.includes("Closes #692")));
   assert.ok(errs.some((e) => e.includes("committed screenshot")));
 });
+
+test("validateShipInputs waives issue and design-doc requirements for dev-meta-only changes", (t) => {
+  const dir = makeRuleRepo(t);
+  const devMetaErrs = validateShipInputs({
+    issue: 0,
+    branch: "chore/dev-meta-tweak",
+    commitSubject: "chore(dev-meta): update agent workflow rules",
+    bodyText: "Pure dev-meta update without issue or design ref.",
+    changedFiles: [".claude/skills/foo/SKILL.md", "scripts/dev/worktree.mjs", "AGENTS.md"],
+    repoRoot: dir,
+  });
+  assert.deepEqual(devMetaErrs, []);
+
+  const mixedErrs = validateShipInputs({
+    issue: 700,
+    branch: "feat/mixed-prod",
+    commitSubject: "feat(core): mixed change",
+    bodyText: "Missing issue and design ref",
+    changedFiles: ["scripts/dev/worktree.mjs", "crates/grdr-core/src/lib.rs"],
+    repoRoot: dir,
+  });
+  assert.ok(mixedErrs.some((e) => e.includes("Closes #700")));
+  assert.ok(mixedErrs.some((e) => e.includes("governing docs/design/")));
+});

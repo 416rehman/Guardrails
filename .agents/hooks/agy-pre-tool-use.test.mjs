@@ -32,21 +32,28 @@ function initTempRepo(branch) {
   return dir;
 }
 
-test("blocks direct git push to main via Antigravity PreToolUse JSON contract", () => {
+test("blocks direct git push to main via Antigravity PreToolUse JSON contract", (t) => {
+  const dir = initTempRepo("main");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "crates.rs"), "pub fn prod() {}\n", "utf8");
+  spawnSync("git", ["add", "crates.rs"], { cwd: dir });
+  spawnSync("git", ["commit", "-m", "feat: prod"], { cwd: dir });
   const payload = JSON.stringify({
     toolCall: {
       name: "run_command",
       args: { CommandLine: "git push origin main" },
     },
-    cwd: process.cwd(),
+    cwd: dir,
   });
   const out = handleHookPayload(payload);
   assert.equal(out.decision, "deny");
   assert.match(out.reason, /direct push to main is refused/);
 });
 
-test("blocks git push HEAD:refs/heads/main", () => {
-  const out = evaluateHookCommand("git push origin HEAD:refs/heads/main", process.cwd());
+test("blocks git push HEAD:refs/heads/main", (t) => {
+  const dir = initTempRepo("main");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const out = evaluateHookCommand("git push origin HEAD:refs/heads/main", dir);
   assert.ok(out.some((msg) => msg.includes("direct push to main is refused")), out.join("\n"));
 });
 

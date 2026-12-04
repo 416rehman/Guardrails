@@ -8,9 +8,9 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { coversBranch, isValidWorkBranch, loadRules } from "./branch-findings.mjs";
+import { coversBranch, isDevMetaOnlyFiles, isValidWorkBranch, loadRules, parseGitPushCommand } from "./branch-findings.mjs";
 import { actionGitContext, resolveCommandPlan } from "./command-cwd.mjs";
-import { gitContextArgs, gitRequiredLinesZ, readBatchBytesForSource, resolveFreshestBaseRef, resolveRepoRoot } from "./security-audit-git.mjs";
+import { gitContextArgs, gitOptionalBuffer, gitRequiredLinesZ, readBatchBytesForSource, resolveFreshestBaseRef, resolveRepoRoot } from "./security-audit-git.mjs";
 import { normalizeRepoRelPath } from "./security-audit-glob.mjs";
 
 // Rule 1 enforces deleting outdated unreleased dev-version code/shims during pre-release development
@@ -130,33 +130,32 @@ function isExemptBranch(branch, rules) {
   return rules.exemptions.some((exemption) => coversBranch(exemption, branch));
 }
 
+function isDevMetaFastForwardToMain(srcRef, cwd, rules, ctx) {
+  if (!srcRef || srcRef.startsWith("-")) return false;
+  const rootDir = resolveRepoRoot(cwd, ctx);
+  if (gitOptionalBuffer(["merge-base", "--is-ancestor", "refs/remotes/origin/main", srcRef], rootDir, ctx) === undefined) {
+    return false;
+  }
+  const diff = gitRequiredLinesZ(["diff", "--name-only", "-z", "refs/remotes/origin/main", srcRef], rootDir, ctx);
+  return diff.ok && isDevMetaOnlyFiles(diff.lines, rules);
+}
+
 function checkGitPushTokens(tokens, cwd, rules, ctx) {
   const found = [];
-  if (tokens.some((t) => t === "-d" || t === "--delete")) return found;
-  const positional = [];
-  for (let i = 0; i < tokens.length; i += 1) {
-    const tok = tokens[i];
-    if (tok === "--") { positional.push(...tokens.slice(i + 1)); break; }
-    if (tok.startsWith("-")) {
-      if (["-o", "--push-option", "--receive-pack", "--exec", "--repo"].includes(tok) && i + 1 < tokens.length) i += 1;
-      continue;
-    }
-    positional.push(tok);
-  }
-  const targets = [];
-  for (const spec of positional.slice(1)) {
-    const dest = spec.includes(":") ? spec.split(":").at(-1) : spec;
-    if (dest) targets.push(normalizeBranchRef(dest));
-  }
-  if (targets.length === 0) {
-    const cur = currentBranch(cwd, ctx);
-    if (cur && cur !== "HEAD") targets.push(cur);
-  }
-  for (const branch of targets) {
-    if (branch === "main" || branch === "master") {
-      found.push(`branch rule: direct push to ${branch} is refused; push to a feature branch (${rules.workBranchForm}) and open a pull request.`);
-    } else if (!isValidWorkBranch(branch, rules) && !isExemptBranch(branch, rules)) {
-      found.push(`branch rule: branch "${branch}" should follow ${rules.workBranchForm}.`);
+  const { hasDelete, forceFlag, targets } = parseGitPushCommand(tokens);
+  const resolved = targets.length > 0 ? targets : [{ src: "HEAD", dest: currentBranch(cwd, ctx) ?? "", forced: forceFlag }];
+  if (hasDelete && resolved.every((t) => t.dest && t.dest !== "main" && t.dest !== "master")) return found;
+  for (const { src, dest, forced } of resolved) {
+    if (!dest || dest === "HEAD") continue;
+    if (dest === "main") {
+      if (forced || hasDelete || src === "") found.push("branch rule: direct force-push or deletion of main is refused.");
+      else if (!isDevMetaFastForwardToMain(src || "HEAD", cwd, rules, ctx)) {
+        found.push(`branch rule: direct push to main is refused; push to a feature branch (${rules.workBranchForm}) and open a pull request.`);
+      }
+    } else if (dest === "master") {
+      found.push(`branch rule: direct push to ${dest} is refused; push to a feature branch (${rules.workBranchForm}) and open a pull request.`);
+    } else if (!hasDelete && !isValidWorkBranch(dest, rules) && !isExemptBranch(dest, rules)) {
+      found.push(`branch rule: branch "${dest}" should follow ${rules.workBranchForm}.`);
     }
   }
   return found;
@@ -187,7 +186,7 @@ export function checkPrBodyAlignment(body) {
   return found;
 }
 
-function checkPrCreateRules(tokens, cwd, rules) {
+function checkPrCreateRules(tokens, cwd, rules, prFiles = []) {
   const found = [];
   const headOpt = tokenOptionValue(tokens, ["--head", "-H"]);
   const branch = headOpt ? normalizeBranchRef(headOpt) : currentBranch(resolveRepoRoot(cwd));
@@ -198,7 +197,9 @@ function checkPrCreateRules(tokens, cwd, rules) {
   if (!isValidWorkBranch(branch, rules) && !isExemptBranch(branch, rules)) {
     found.push(`branch rule: branch "${branch}" should follow ${rules.workBranchForm}.`);
   }
-  found.push(...checkPrBodyAlignment(extractPrBodyText(tokens, cwd)));
+  if (!isDevMetaOnlyFiles(prFiles, rules)) {
+    found.push(...checkPrBodyAlignment(extractPrBodyText(tokens, cwd)));
+  }
   return found;
 }
 
@@ -438,7 +439,7 @@ export function evaluateHookCommand(command, cwd = process.cwd(), options = {}) 
       found.push(...checkGitPushTokens(act.restTokens ?? [], act.targetCwd, rules, actionGitContext(act)));
     } else if (act.type === "pr_create") {
       const ctx = fromPrCreateOpts(act.headOpt, act.baseOpt, act.targetCwd);
-      found.push(...checkPrCreateRules(act.cmdTokens ?? [], act.targetCwd, rules));
+      found.push(...checkPrCreateRules(act.cmdTokens ?? [], act.targetCwd, rules, ctx.files));
       found.push(...findings(ctx, act.targetCwd));
     } else if (act.type === "pr_merge" && /^\d+$/.test(act.prRef ?? "")) {
       found.push(...findings(fromPrMerge(act.prRef, act.targetCwd), act.targetCwd));

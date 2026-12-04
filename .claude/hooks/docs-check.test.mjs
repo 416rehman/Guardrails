@@ -186,3 +186,60 @@ test("batched findings() inspects docs, product code, and web manifests via git 
   const badBaseCmd = 'gh pr create --base nonexistent --head feat/batch-check --title "t" --body "Closes #1 per D-42"';
   assert.ok(evaluateHookCommand(badBaseCmd, dir).some((f) => f.includes("cannot resolve PR base ref")));
 });
+
+test("allows fast-forward main push and issue-free PR only when diff is exclusively dev-meta", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "grdr-dev-meta-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
+  git("init", "-b", "main");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  writeFileSync(join(dir, "README.md"), "# Root\n", "utf8");
+  git("add", "README.md");
+  git("commit", "-m", "chore: init");
+  const baseSha = git("rev-parse", "HEAD").trim();
+  git("update-ref", "refs/remotes/origin/main", baseSha);
+
+  // Dev-meta-only commit on main may fast-forward push directly to origin/main.
+  mkdirSync(join(dir, ".claude/skills/pqe"), { recursive: true });
+  mkdirSync(join(dir, "scripts/dev"), { recursive: true });
+  writeFileSync(join(dir, ".claude/skills/pqe/SKILL.md"), "# Skill\n", "utf8");
+  writeFileSync(join(dir, "scripts/dev/helper.mjs"), "export const ok = true;\n", "utf8");
+  writeFileSync(join(dir, "AGENTS.md"), "# Rules\n", "utf8");
+  git("add", ".");
+  git("commit", "-m", "chore(dev-meta): update skills and dev script");
+
+  assert.deepEqual(evaluateHookCommand("git push origin main", dir), []);
+  assert.deepEqual(evaluateHookCommand("git push", dir), []);
+
+  // Force-push or deletion of main is still refused even for dev-meta changes.
+  assert.ok(evaluateHookCommand("git push --force origin main", dir).some((f) => f.includes("force-push or deletion")));
+  assert.ok(evaluateHookCommand("git push origin +HEAD:main", dir).some((f) => f.includes("force-push or deletion")));
+  assert.ok(evaluateHookCommand("git push origin :main", dir).some((f) => f.includes("force-push or deletion")));
+  assert.ok(evaluateHookCommand("git push -d origin main", dir).some((f) => f.includes("force-push or deletion")));
+
+  // Dev-meta PR branch skips missing issue/design-doc body requirements.
+  git("switch", "-c", "chore/dev-meta-pr");
+  assert.deepEqual(
+    evaluateHookCommand('gh pr create --base main --head chore/dev-meta-pr --title "chore: meta" --body "fast lane"', dir),
+    [],
+  );
+
+  // Mixed dev-meta + product change on main is refused on direct push and requires issue + design ref on PR.
+  git("switch", "main");
+  mkdirSync(join(dir, "crates/grdr-core/src"), { recursive: true });
+  writeFileSync(join(dir, "crates/grdr-core/src/lib.rs"), "pub fn prod() {}\n", "utf8");
+  git("add", ".");
+  git("commit", "-m", "feat(core): touch product file");
+
+  assert.ok(evaluateHookCommand("git push origin main", dir).some((f) => f.includes("direct push to main is refused")));
+  assert.ok(evaluateHookCommand("git push", dir).some((f) => f.includes("direct push to main is refused")));
+
+  git("switch", "-c", "feat/mixed-change");
+  const mixedPrFindings = evaluateHookCommand(
+    'gh pr create --base main --head feat/mixed-change --title "feat: mixed" --body "no issue"',
+    dir,
+  );
+  assert.ok(mixedPrFindings.some((f) => f.includes("accompanying GitHub issue")));
+  assert.ok(mixedPrFindings.some((f) => f.includes("governing docs/design/")));
+});
