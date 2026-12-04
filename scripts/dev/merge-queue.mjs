@@ -16,6 +16,7 @@ const GH_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const HEX_SHA_RE = /^[0-9a-f]{7,64}$/i;
 const GIT_FORBIDDEN_REF_CHARS_RE = /[\x00-\x20\x7f~^:?*\[\\]|@\{/;
 const PROTECTED_BRANCHES = new Set(["main", "master"]);
+const ACTIONS_RUN_PATH_RE = /\/actions\/runs\/([1-9]\d*)(?:\/attempts\/([1-9]\d*))?(?:\/|$)/;
 
 function parsePositiveIntOrNull(value) {
   const num =
@@ -95,14 +96,46 @@ function checkTimestampMs(check) {
   return Number.isFinite(ms) ? ms : 0;
 }
 
+function parseActionsRunUrl(detailsUrl) {
+  const rawUrl = typeof detailsUrl === "string" ? detailsUrl.trim() : "";
+  if (!rawUrl) return null;
+  let pathname = "";
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    pathname = parsed.pathname;
+  } catch {
+    return null;
+  }
+  const match = ACTIONS_RUN_PATH_RE.exec(pathname);
+  if (!match) return null;
+  return {
+    runId: BigInt(match[1]),
+    // Actions omits /attempts/<n> on the initial attempt URL.
+    attempt: match[2] ? BigInt(match[2]) : 1n,
+  };
+}
+
+function isNewerCheck(candidate, prev) {
+  if (candidate.run && prev.run) {
+    if (candidate.run.runId !== prev.run.runId) {
+      return candidate.run.runId > prev.run.runId;
+    }
+    if (candidate.run.attempt !== prev.run.attempt) {
+      return candidate.run.attempt > prev.run.attempt;
+    }
+  }
+  return candidate.ts >= prev.ts;
+}
+
 function latestChecksByKey(checks) {
   const byKey = new Map();
   for (const check of checks) {
     const key = JSON.stringify([check.workflowName || "", check.name || check.context || ""]);
-    const ts = checkTimestampMs(check);
+    const candidate = { check, run: parseActionsRunUrl(check?.detailsUrl), ts: checkTimestampMs(check) };
     const prev = byKey.get(key);
-    if (!prev || ts >= prev.ts) {
-      byKey.set(key, { check, ts });
+    if (!prev || isNewerCheck(candidate, prev)) {
+      byKey.set(key, candidate);
     }
   }
   return Array.from(byKey.values(), (entry) => entry.check);
