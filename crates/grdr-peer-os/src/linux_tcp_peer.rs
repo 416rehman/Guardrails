@@ -3,12 +3,13 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-use super::{LoopbackPeer, LoopbackPrincipal, normalize_address};
+use super::{LoopbackPeer, LoopbackPeerPolicy, LoopbackPrincipal, normalize_address};
 use crate::{OsPeerReader, PeerCredentials, PeerError, PeerReader, ProcessKey};
 
 pub(super) fn resolve_client(
     client: SocketAddr,
     server: SocketAddr,
+    _policy: LoopbackPeerPolicy,
 ) -> Result<LoopbackPeer, PeerError> {
     let current = OsPeerReader.read_peer(std::process::id())?;
     let PeerCredentials::Linux(current) = current.credentials else {

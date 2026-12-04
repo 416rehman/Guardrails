@@ -14,6 +14,8 @@ mod demo;
 mod demo_devices;
 mod device_auth;
 #[cfg(test)]
+mod device_auth_hardening_tests;
+#[cfg(test)]
 mod device_auth_tests;
 mod exports;
 #[deny(clippy::arithmetic_side_effects)]
@@ -141,6 +143,9 @@ struct Args {
 
     #[arg(long, env = "GRDR_OPERATOR_CORS_ORIGINS", value_delimiter = ',')]
     operator_cors_origins: Vec<String>,
+
+    #[arg(long, env = "GRDR_TRUSTED_PROXIES", value_delimiter = ',')]
+    trusted_proxies: Vec<String>,
 
     #[arg(long, env = "GRDR_MAX_BODY_BYTES", default_value_t = DEFAULT_MAX_BODY_BYTES)]
     max_body_bytes: usize,
@@ -327,6 +332,11 @@ async fn main() -> ExitCode {
         None => principals::LoadedPrincipals::default(),
     };
 
+    if let Err(reason) = device_auth::parse_trusted_proxies(&args.trusted_proxies) {
+        error!(code = CODE_STARTUP_AUTH, reason = %reason, "Invalid --trusted-proxies entry");
+        return ExitCode::FAILURE;
+    }
+
     let mut security = ServerSecurityConfig {
         api_token: args.api_token.filter(|t| !t.trim().is_empty()),
         operator_token: args.operator_token.filter(|t| !t.trim().is_empty()),
@@ -334,6 +344,7 @@ async fn main() -> ExitCode {
         enroll_token: args.enroll_token.filter(|t| !t.trim().is_empty()),
         cors_origins: args.cors_origins,
         operator_cors_origins: args.operator_cors_origins,
+        trusted_proxies: args.trusted_proxies,
         max_body_bytes: args.max_body_bytes.max(16 * 1024),
         principal_tokens: BTreeMap::new(),
         principal_token_hashes: principals.by_token_sha256,

@@ -342,13 +342,25 @@ impl EmbeddedStorage {
         Ok(())
     }
 
-    pub(super) fn inventory_device(&self, id: &str) -> Result<Option<Device>, CodedError> {
+    pub(crate) fn inventory_device(&self, id: &str) -> Result<Option<Device>, CodedError> {
         self.relational
             .get_device(&TenantCtx::Single(self.org_ctx.clone()), id)
     }
 
     pub(super) fn persist_inventory_device(&self, device: &Device) -> Result<(), CodedError> {
         self.relational.upsert_device(&self.org_ctx, device)
+    }
+
+    pub(crate) fn delete_inventory_device(&self, id: &str) -> Result<(), CodedError> {
+        self.relational.delete_device(&self.org_ctx, id)
+    }
+
+    pub(crate) fn delete_finding(&self, id: &str) -> Result<(), CodedError> {
+        self.relational.delete_finding(&self.org_ctx, id)
+    }
+
+    pub(crate) fn delete_session_summary(&self, id: &str) -> Result<(), CodedError> {
+        self.relational.delete_session_summary(&self.org_ctx, id)
     }
 
     #[cfg(test)]
@@ -373,6 +385,17 @@ impl EmbeddedStorage {
             )
         })?;
         self.lake.compact_and_retain(&self.org_ctx, fence, now_ms)
+    }
+
+    #[cfg(test)]
+    pub(super) fn force_stale_bus_fence_for_test(&self) {
+        let now_ms = Timestamp::now().as_millisecond();
+        let _ = self
+            .jobs
+            .acquire_lease(STORE_LEASE_NAME, STORE_HOLDER_NAME, now_ms, LEASE_TTL_MS);
+        if let Ok(mut fence) = self.bus_fence.lock() {
+            *fence = grdr_ports::FencingToken::new(0);
+        }
     }
 
     #[cfg(test)]

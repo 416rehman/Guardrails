@@ -4,6 +4,7 @@
 pub mod activity;
 pub mod device_keys;
 pub mod inventory;
+pub(crate) mod inventory_checkin;
 pub mod operator;
 pub mod overview;
 pub mod policy;

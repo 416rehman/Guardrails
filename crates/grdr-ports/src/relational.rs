@@ -49,6 +49,7 @@ pub trait DeviceRepo {
     fn upsert_device(&self, ctx: &SingleCtx, device: &Device) -> Result<(), CodedError>;
     fn get_device(&self, ctx: &TenantCtx, device_id: &str) -> Result<Option<Device>, CodedError>;
     fn list_devices(&self, ctx: &TenantCtx) -> Result<Vec<Device>, CodedError>;
+    fn delete_device(&self, ctx: &SingleCtx, device_id: &str) -> Result<(), CodedError>;
 }
 
 pub trait SessionSummaryRepo {
@@ -63,6 +64,7 @@ pub trait SessionSummaryRepo {
         session_id: &str,
     ) -> Result<Option<SessionSummary>, CodedError>;
     fn list_session_summaries(&self, ctx: &TenantCtx) -> Result<Vec<SessionSummary>, CodedError>;
+    fn delete_session_summary(&self, ctx: &SingleCtx, session_id: &str) -> Result<(), CodedError>;
 }
 
 pub trait FindingRepo {
@@ -70,6 +72,7 @@ pub trait FindingRepo {
     fn get_finding(&self, ctx: &TenantCtx, finding_id: &str)
     -> Result<Option<Finding>, CodedError>;
     fn list_findings(&self, ctx: &TenantCtx) -> Result<Vec<Finding>, CodedError>;
+    fn delete_finding(&self, ctx: &SingleCtx, finding_id: &str) -> Result<(), CodedError>;
 }
 
 #[derive(serde::Deserialize)]

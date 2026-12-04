@@ -35,7 +35,7 @@ pub(super) fn resolve_stored_provenance(
 pub(super) fn resolve_batch_provenance(
     data: &mut StoreData,
     batch: &mut BatchEventsInput,
-    key: &TrustedKeyInfo,
+    keys: &[TrustedKeyInfo],
 ) {
     let mut receipts = ReceiptsByAttempt::new();
     for receipt in &batch.receipts {
@@ -56,7 +56,7 @@ pub(super) fn resolve_batch_provenance(
     {
         existing_ids.insert(attempt.id.clone());
         if let Some(source) =
-            verified_source(attempt, &receipts, |receipt| is_signed_by(receipt, key))
+            verified_source(attempt, &receipts, |receipt| is_signed_by(receipt, keys))
             && source != attempt.provenance
         {
             attempt.provenance = source;
@@ -82,7 +82,7 @@ pub(super) fn resolve_batch_provenance(
     }
     for attempt in &mut batch.attempts {
         attempt.provenance =
-            resolve_source(attempt, &receipts, |receipt| is_signed_by(receipt, key));
+            resolve_source(attempt, &receipts, |receipt| is_signed_by(receipt, keys));
     }
     data.attempts.extend(batch.attempts.iter().cloned());
     batch.attempts.extend(updated);
@@ -124,6 +124,6 @@ fn verified_source(
         .then_some(source)
 }
 
-fn is_signed_by(receipt: &DecisionReceipt, key: &TrustedKeyInfo) -> bool {
-    verify_receipt(receipt, std::slice::from_ref(key)) == SignatureStatus::Verified
+fn is_signed_by(receipt: &DecisionReceipt, keys: &[TrustedKeyInfo]) -> bool {
+    verify_receipt(receipt, keys) == SignatureStatus::Verified
 }

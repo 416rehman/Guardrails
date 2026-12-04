@@ -10,7 +10,7 @@ use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq as _;
 use zeroize::{Zeroize, Zeroizing};
@@ -384,6 +384,19 @@ pub fn validate_public_key_b64(public_key_b64: &str) -> Result<(), CryptoError> 
     Ok(())
 }
 
+pub fn public_key_id_b64(public_key_b64: &str) -> Result<String, CryptoError> {
+    if public_key_b64.trim() != public_key_b64 {
+        return Err(CryptoError::InvalidKey(
+            "public key contains surrounding whitespace".into(),
+        ));
+    }
+    let key = decode_verifying_key(public_key_b64)?;
+    if key.is_weak() {
+        return Err(CryptoError::InvalidKey("weak Ed25519 public key".into()));
+    }
+    Ok(compute_key_id(key.as_bytes()))
+}
+
 pub fn verify_bytes(
     public_key_b64: &str,
     domain: &str,
@@ -391,6 +404,9 @@ pub fn verify_bytes(
     signature_b64: &str,
 ) -> Result<(), CryptoError> {
     let verifying_key = decode_verifying_key(public_key_b64)?;
+    if verifying_key.is_weak() {
+        return Err(CryptoError::InvalidKey("weak Ed25519 public key".into()));
+    }
 
     let sig_bytes = B64
         .decode(signature_b64.trim())
@@ -402,7 +418,7 @@ pub fn verify_bytes(
 
     let message = signature_message(domain, payload);
     verifying_key
-        .verify(&message, &signature)
+        .verify_strict(&message, &signature)
         .map_err(|_| CryptoError::VerificationFailed)
 }
 

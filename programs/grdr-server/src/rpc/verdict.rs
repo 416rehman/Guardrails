@@ -112,7 +112,16 @@ pub async fn ingest_batch(
         state,
         request,
         move |state, req: IngestBatchRequest| async move {
-            let mut attempts = Vec::with_capacity(req.attempts.len());
+            let max_events = state.limits.server.rest.max_batch_events;
+            if req.attempts.len().saturating_add(req.receipts.len()) > max_events {
+                return Err(ApiError::invalid_argument(
+                    CODE_API_BAD_REQUEST,
+                    "BATCH_TOO_LARGE",
+                    format!("Ingest batch exceeds max_batch_events ({max_events})."),
+                    "Split the telemetry batch to fit within max_batch_events.",
+                ));
+            }
+            let mut attempts = Vec::with_capacity(req.attempts.len().min(max_events));
             for a in req.attempts {
                 attempts.push(proto_to_attempt(a).map_err(|msg| {
                     ApiError::invalid_argument(

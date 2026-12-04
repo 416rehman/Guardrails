@@ -56,6 +56,13 @@ impl DeviceRepo for MemoryRelationalStore {
             .map(|(_, d)| d.clone())
             .collect())
     }
+
+    fn delete_device(&self, ctx: &SingleCtx, device_id: &str) -> Result<(), CodedError> {
+        let mut g = lock_rel(&self.inner)?;
+        g.devices
+            .remove(&(ctx.organisation_id().as_str().into(), device_id.into()));
+        Ok(())
+    }
 }
 
 impl SessionSummaryRepo for MemoryRelationalStore {
@@ -95,6 +102,13 @@ impl SessionSummaryRepo for MemoryRelationalStore {
             .map(|(_, s)| s.clone())
             .collect())
     }
+
+    fn delete_session_summary(&self, ctx: &SingleCtx, session_id: &str) -> Result<(), CodedError> {
+        let mut g = lock_rel(&self.inner)?;
+        g.sessions
+            .remove(&(ctx.organisation_id().as_str().into(), session_id.into()));
+        Ok(())
+    }
 }
 
 impl FindingRepo for MemoryRelationalStore {
@@ -129,6 +143,13 @@ impl FindingRepo for MemoryRelationalStore {
             .filter(|((org, _), _)| orgs.contains(&org.as_str()))
             .map(|(_, f)| f.clone())
             .collect())
+    }
+
+    fn delete_finding(&self, ctx: &SingleCtx, finding_id: &str) -> Result<(), CodedError> {
+        let mut g = lock_rel(&self.inner)?;
+        g.findings
+            .remove(&(ctx.organisation_id().as_str().into(), finding_id.into()));
+        Ok(())
     }
 }
 

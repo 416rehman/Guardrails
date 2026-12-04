@@ -12,8 +12,9 @@ use super::persistence::{EmbeddedStorage, KV_NAMESPACE_STATE};
 use super::{AppState, MAX_RETAINED_EVENTS, StoreData};
 
 pub(super) const AUDIT_KEY: &str = "audit";
-// Preserve room for administrative actions during a burst of denials.
-const MAX_DEVICE_DENIALS: usize = MAX_RETAINED_EVENTS / 2;
+// Preserve room for authenticated denials and administrative actions during a burst.
+const MAX_AUTHENTICATED_DENIALS: usize = MAX_RETAINED_EVENTS / 4;
+const MAX_UNAUTHENTICATED_DENIALS: usize = MAX_RETAINED_EVENTS / 8;
 
 fn device_denial(kind: &str) -> bool {
     kind.starts_with("device.") && kind.ends_with("_denied")
@@ -28,13 +29,18 @@ fn add_entries(audit: &mut Vec<AuditEntry>, entries: &[AuditEntry]) {
             .cloned(),
     );
     audit.sort_unstable_by(|a, b| (b.timestamp, &b.id).cmp(&(a.timestamp, &a.id)));
-    let mut denials = 0usize;
+    let mut auth_denials = 0usize;
+    let mut unauth_denials = 0usize;
     audit.retain(|entry| {
-        if device_denial(&entry.kind) {
-            denials = denials.saturating_add(1);
-            denials <= MAX_DEVICE_DENIALS
+        if !device_denial(&entry.kind) {
+            return true;
+        }
+        if entry.actor == "unauthenticated" {
+            unauth_denials = unauth_denials.saturating_add(1);
+            unauth_denials <= MAX_UNAUTHENTICATED_DENIALS
         } else {
-            true
+            auth_denials = auth_denials.saturating_add(1);
+            auth_denials <= MAX_AUTHENTICATED_DENIALS
         }
     });
     audit.truncate(MAX_RETAINED_EVENTS);
@@ -97,21 +103,27 @@ impl AppState {
         target: &str,
         summary: &str,
     ) -> Result<(), CodedError> {
-        let mut data = self.inner.write().await;
-        self.append_endpoint_audit(
-            &mut data,
-            &[AuditEntry {
-                id: format!("aud_{}", Uuid::now_v7().simple()),
-                timestamp: Timestamp::now(),
-                kind: kind.to_owned(),
-                actor: actor.to_owned(),
-                summary: summary.to_owned(),
-                target: target.to_owned(),
-            }],
-        )
+        let entry = [AuditEntry {
+            id: format!("aud_{}", Uuid::now_v7().simple()),
+            timestamp: Timestamp::now(),
+            kind: kind.to_owned(),
+            actor: actor.to_owned(),
+            summary: summary.to_owned(),
+            target: target.to_owned(),
+        }];
+        if let Some(storage) = &self.storage {
+            let merged = storage.merge_audit(&entry)?;
+            let mut data = self.inner.write().await;
+            add_entries(&mut data.audit, &merged);
+        } else {
+            let mut data = self.inner.write().await;
+            add_entries(&mut data.audit, &entry);
+        }
+        self.bump_revision(CollectionKind::AuditEvents);
+        Ok(())
     }
 
-    pub(super) fn append_endpoint_audit(
+    pub(crate) fn append_endpoint_audit(
         &self,
         data: &mut StoreData,
         entries: &[AuditEntry],
@@ -120,7 +132,8 @@ impl AppState {
             return Ok(());
         }
         if let Some(storage) = &self.storage {
-            data.audit = storage.merge_audit(entries)?;
+            let merged = storage.merge_audit(entries)?;
+            add_entries(&mut data.audit, &merged);
         } else {
             add_entries(&mut data.audit, entries);
         }

@@ -19,8 +19,6 @@ use crate::tar_archive::validate_archive_rel_path;
 const SOURCE_ONLY_FILE: &str = "airgap-source-only.txt";
 const SHIPPED_SOURCE_ONLY: &str = include_str!("../../../packs/airgap-source-only.txt");
 const SIGNATURE_FILE: &str = "signature.json";
-const MAX_PACK_FILES: usize = 256;
-const MAX_PACK_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PACK_WALK_DEPTH: usize = 12;
 
 pub(crate) struct PackFile {
@@ -30,11 +28,16 @@ pub(crate) struct PackFile {
 
 pub(crate) fn read_verified_pack_files(root: &Path) -> Result<Vec<PackFile>, AirgapCliError> {
     check_path(root, "packs", root)?;
+    let limits =
+        load_embedded_limits().map_err(|err| AirgapCliError::InvalidInput(err.to_string()))?;
+    let max_pack_files = limits.airgap.max_pack_files;
+    let max_pack_file_bytes = u64::from(limits.packs.detections_max_mb).saturating_mul(1_048_576);
+    let mut remaining_bytes = u64::from(limits.packs.max_pack_bundle_mb).saturating_mul(1_048_576);
     let source_only_path = root.join(SOURCE_ONLY_FILE);
     let source_dirs = match fs::symlink_metadata(&source_only_path) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => "",
         _ => {
-            let source_only = read_bounded_utf8(&source_only_path, MAX_PACK_FILE_BYTES)
+            let source_only = read_bounded_utf8(&source_only_path, max_pack_file_bytes)
                 .map_err(|err| pack_error("packs", SOURCE_ONLY_FILE, err))?;
             if source_only.lines().ne(SHIPPED_SOURCE_ONLY.lines()) {
                 return Err(pack_error(
@@ -47,9 +50,6 @@ pub(crate) fn read_verified_pack_files(root: &Path) -> Result<Vec<PackFile>, Air
         }
     };
     let mut files = Vec::new();
-    let limits =
-        load_embedded_limits().map_err(|err| AirgapCliError::InvalidInput(err.to_string()))?;
-    let mut remaining_bytes = u64::from(limits.packs.max_pack_bundle_mb).saturating_mul(1_048_576);
 
     for entry in directory_entries(root, "packs")? {
         let name = entry.file_name();
@@ -78,12 +78,12 @@ pub(crate) fn read_verified_pack_files(root: &Path) -> Result<Vec<PackFile>, Air
         {
             continue;
         }
-        let signature = read_bounded_utf8(&signature_path, MAX_PACK_FILE_BYTES)
+        let signature = read_bounded_utf8(&signature_path, max_pack_file_bytes)
             .map_err(|err| pack_error(name, SIGNATURE_FILE, err))?;
         let manifest = verify_project_pack_signature_json(&signature)
             .map_err(|err| pack_error(name, SIGNATURE_FILE, err))?;
 
-        let disk_files = pack_file_names(&path, name)?;
+        let disk_files = pack_file_names(&path, name, max_pack_files)?;
         for rel in &disk_files {
             if !manifest.verified_file_sha256s.contains_key(rel) {
                 return Err(pack_error(
@@ -94,7 +94,7 @@ pub(crate) fn read_verified_pack_files(root: &Path) -> Result<Vec<PackFile>, Air
             }
         }
         let pack_file_count = manifest.verified_file_sha256s.len().saturating_add(1);
-        if pack_file_count > MAX_PACK_FILES.saturating_sub(files.len()) {
+        if pack_file_count > max_pack_files.saturating_sub(files.len()) {
             return Err(pack_error(
                 name,
                 SIGNATURE_FILE,
@@ -125,14 +125,14 @@ pub(crate) fn read_verified_pack_files(root: &Path) -> Result<Vec<PackFile>, Air
             if !disk_files.contains(&rel) {
                 return Err(pack_error(name, &rel, "signed file is missing"));
             }
-            if length > MAX_PACK_FILE_BYTES || length > remaining_bytes {
+            if length > max_pack_file_bytes || length > remaining_bytes {
                 return Err(pack_error(
                     name,
                     &rel,
                     "signed file exceeds pack byte limit",
                 ));
             }
-            let bytes = read_bounded_regular(&path.join(&rel), MAX_PACK_FILE_BYTES)
+            let bytes = read_bounded_regular(&path.join(&rel), max_pack_file_bytes)
                 .map_err(|err| pack_error(name, &rel, err))?;
             verify_pack_file(&rel, &bytes, &sha256, length)
                 .map_err(|err| pack_error(name, &rel, err))?;
@@ -157,7 +157,11 @@ pub(crate) fn read_verified_pack_files(root: &Path) -> Result<Vec<PackFile>, Air
     Ok(files)
 }
 
-fn pack_file_names(pack_dir: &Path, pack: &str) -> Result<BTreeSet<String>, AirgapCliError> {
+fn pack_file_names(
+    pack_dir: &Path,
+    pack: &str,
+    max_pack_files: usize,
+) -> Result<BTreeSet<String>, AirgapCliError> {
     let mut files = BTreeSet::new();
     let mut pending = vec![(pack_dir.to_path_buf(), 0_usize)];
     while let Some((dir, depth)) = pending.pop() {
@@ -192,7 +196,7 @@ fn pack_file_names(pack_dir: &Path, pack: &str) -> Result<BTreeSet<String>, Airg
                     rel.to_owned()
                 };
                 files.insert(rel);
-                if files.len() > MAX_PACK_FILES {
+                if files.len() > max_pack_files {
                     return Err(pack_error(
                         pack,
                         relative.display(),

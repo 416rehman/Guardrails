@@ -73,15 +73,16 @@ impl AppState {
                 .find(|device| device.id == device_id)
                 .cloned(),
         };
-        let key = if let Some(token) = &endpoint.enrol_token {
-            self.enrol_endpoint(
+        let (key, rollback) = if let Some(token) = &endpoint.enrol_token {
+            let (key, rollback) = self.enrol_endpoint(
                 &endpoint.proof,
                 req.device_public_key.as_ref().ok_or_else(invalid_proof)?,
                 token,
                 previous.is_some(),
-            )?
+            )?;
+            (key, Some(rollback))
         } else {
-            let enrolled_key = self.authenticate_endpoint(&endpoint.proof)?;
+            let (enrolled_key, _) = self.verify_enrolled_endpoint_no_nonce(&endpoint.proof)?;
             if req.device_public_key.as_ref().is_some_and(|reported| {
                 reported.key_id != enrolled_key.key_id
                     || reported.public_key_b64 != enrolled_key.public_key_b64
@@ -90,7 +91,7 @@ impl AppState {
                     "Reported key does not match the enrolled device key.",
                 ));
             }
-            enrolled_key
+            (enrolled_key, None)
         };
 
         let device = Device {
@@ -113,8 +114,13 @@ impl AppState {
         };
 
         let trusted_keys = self.trusted_keys();
-        if let Some(storage) = &self.storage {
-            storage.persist_inventory_device(&device)?;
+        if let Some(storage) = &self.storage
+            && let Err(err) = storage.persist_inventory_device(&device)
+        {
+            if let Some(rollback) = &rollback {
+                let _ = self.revert_endpoint_enrolment(&device_id, rollback);
+            }
+            return Err(err);
         }
         let (packs, grants, kill_switch) = {
             let code_before = previous
@@ -154,7 +160,18 @@ impl AppState {
                     },
                 );
             }
-            self.append_endpoint_audit(&mut guard, &audit)?;
+            if let Err(err) = self.append_endpoint_audit(&mut guard, &audit) {
+                if let Some(storage) = &self.storage {
+                    let _ = match &previous {
+                        Some(prev) => storage.persist_inventory_device(prev),
+                        None => storage.delete_inventory_device(&device_id),
+                    };
+                }
+                if let Some(rollback) = &rollback {
+                    let _ = self.revert_endpoint_enrolment(&device_id, rollback);
+                }
+                return Err(err);
+            }
             if let Some(existing) = guard.devices.iter_mut().find(|d| d.id == device_id) {
                 *existing = device.clone();
             } else {

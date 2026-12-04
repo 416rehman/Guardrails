@@ -472,3 +472,14 @@ max_response_bytes = 16777216
 max_allowed_internal_ranges = 64
 min_allowed_range_prefix_v4 = 8
 min_allowed_range_prefix_v6 = 7
+
+# Upper bounds on repeated lists converted from API and proto messages in grdr-model.
+[model.max_repeated_items]
+device_agents = 128
+device_mcp_servers = 512
+device_artifacts = 2048
+pack_rules = 2048
+rule_match_items = 512
+attempt_secondary_actions = 256
+artifact_risk_flags = 64
+key_purposes = 32

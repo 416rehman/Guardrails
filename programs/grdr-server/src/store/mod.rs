@@ -7,9 +7,12 @@ mod connect;
 mod connect_mdm;
 mod connector_ingest;
 mod decision_state;
+mod deployment_credentials;
 mod device_audit;
 pub(crate) mod device_credentials;
 mod device_inventory;
+#[cfg(test)]
+mod ingest_hardening_tests;
 mod integrity;
 #[cfg(test)]
 mod integrity_tests;
@@ -20,6 +23,7 @@ mod policy_ops;
 pub mod profile;
 mod query_ir;
 mod receipt_audit;
+mod receipt_dedup;
 mod response_ops;
 mod session_evidence;
 mod session_ops;
@@ -431,7 +435,7 @@ impl AppState {
         self.revisions.bump(collection)
     }
 
-    pub(crate) fn persist_store(&self, data: &StoreData) -> Result<(), CodedError> {
+    pub(super) fn persist_store_snapshot(&self, data: &StoreData) -> Result<(), CodedError> {
         if let Some(store) = &self.storage {
             store.persist_store_data(data)?;
         }
@@ -439,7 +443,11 @@ impl AppState {
             &self.backend,
             &self.signing_key,
             &data.respond,
-        )?;
+        )
+    }
+
+    pub(crate) fn persist_store(&self, data: &StoreData) -> Result<(), CodedError> {
+        self.persist_store_snapshot(data)?;
         self.observe_live_feed(data);
         Ok(())
     }

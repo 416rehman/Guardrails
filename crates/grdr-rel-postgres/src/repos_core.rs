@@ -170,6 +170,50 @@ impl DeviceRepo for PostgresRelationalStore {
         append_org_params(ctx, &mut params);
         query_json_rows(&conn, &sql, params)
     }
+
+    fn delete_device(&self, ctx: &SingleCtx, device_id: &str) -> Result<(), CodedError> {
+        self.delete_core_entity(
+            ctx,
+            PostgresStatementId::DeleteDevice,
+            "DELETE FROM device WHERE organisation_id = ?1 AND device_id = ?2",
+            device_id,
+            "device",
+        )
+    }
+}
+
+impl PostgresRelationalStore {
+    fn delete_core_entity(
+        &self,
+        ctx: &SingleCtx,
+        statement_id: PostgresStatementId,
+        offline_sql: &str,
+        entity_id: &str,
+        parent_prefix: &str,
+    ) -> Result<(), CodedError> {
+        let rls = self.rls_guard_sql_for_write(ctx)?;
+        let org = ctx.organisation_id().as_str();
+        let parent_key = format!("{parent_prefix}:{entity_id}");
+        if matches!(self.backend, StoreBackend::WireTcp) {
+            let stmts = [WireStatement {
+                sql: PostgresSqlRegistry::sql_for(statement_id),
+                params: vec![
+                    Some(org.to_string()),
+                    Some(entity_id.to_string()),
+                    Some(parent_key),
+                ],
+            }];
+            let _ = self.execute_wire_statements(&rls, &stmts)?;
+            return Ok(());
+        }
+        let mut conn = self.lock_offline()?;
+        let tx = conn.transaction().map_err(pg_sql_err)?;
+        tx.execute(offline_sql, rusqlite::params![org, entity_id])
+            .map_err(pg_sql_err)?;
+        delete_search_parent(&tx, org, &parent_key)?;
+        tx.commit().map_err(pg_sql_err)?;
+        Ok(())
+    }
 }
 
 impl SessionSummaryRepo for PostgresRelationalStore {
@@ -295,6 +339,16 @@ impl SessionSummaryRepo for PostgresRelationalStore {
         append_org_params(ctx, &mut params);
         query_json_rows(&conn, &sql, params)
     }
+
+    fn delete_session_summary(&self, ctx: &SingleCtx, session_id: &str) -> Result<(), CodedError> {
+        self.delete_core_entity(
+            ctx,
+            PostgresStatementId::DeleteSessionSummary,
+            "DELETE FROM session_summary WHERE organisation_id = ?1 AND session_id = ?2",
+            session_id,
+            "session",
+        )
+    }
 }
 
 impl FindingRepo for PostgresRelationalStore {
@@ -417,5 +471,15 @@ impl FindingRepo for PostgresRelationalStore {
         let mut params = Vec::new();
         append_org_params(ctx, &mut params);
         query_json_rows(&conn, &sql, params)
+    }
+
+    fn delete_finding(&self, ctx: &SingleCtx, finding_id: &str) -> Result<(), CodedError> {
+        self.delete_core_entity(
+            ctx,
+            PostgresStatementId::DeleteFinding,
+            "DELETE FROM finding WHERE organisation_id = ?1 AND finding_id = ?2",
+            finding_id,
+            "finding",
+        )
     }
 }

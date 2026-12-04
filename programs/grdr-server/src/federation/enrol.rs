@@ -7,7 +7,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use grdr_identity::attest::BootKeyCertificate;
 use grdr_identity::jwt_keys::MAX_FEDERATION_TOKEN_TTL_SECS;
-use grdr_model::{Device, InstallProfile};
+use grdr_model::{AuditEntry, CodedError, Device, InstallProfile};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -79,23 +79,34 @@ pub async fn admit_deployment_key(
     let ctx = require_console_scope(auth.as_deref(), "identity:write")?;
     require_device_administrator(ctx).map_err(|err| api_denied(&err.message))?;
     if req.device_id.trim().is_empty()
+        || req.device_id.trim() != req.device_id
+        || !grdr_wire::fleet_response::is_valid_rfc9421_token(&req.device_id)
         || req.hostname.trim().is_empty()
         || req.public_key_b64.trim().is_empty()
+        || req.public_key_b64.trim() != req.public_key_b64
     {
         return Err(api_bad_request(
             "device_id, hostname, and public_key_b64 are required",
         ));
     }
-    grdr_crypto::validate_public_key_b64(&req.public_key_b64)
+    let dev_key_id = grdr_crypto::public_key_id_b64(&req.public_key_b64)
         .map_err(|e| api_bad_request(&format!("invalid device public key: {e}")))?;
 
     let now = Timestamp::now();
     let mut store_guard = st.app.inner.write().await;
     let mut rt = st.runtime.write().await;
     {
+        let existing_inventory = match &st.app.storage {
+            Some(storage) => storage
+                .inventory_device(&req.device_id)
+                .map_err(|e| api_internal(&e.message))?
+                .is_some(),
+            None => false,
+        };
         let tenant = rt.tenant_mut(&ctx.tenant_id);
         if tenant.enrolled_devices.contains_key(&req.device_id)
             || store_guard.devices.iter().any(|d| d.id == req.device_id)
+            || existing_inventory
         {
             return Err(api_conflict(&format!(
                 "device_id `{}` is already enrolled",
@@ -107,19 +118,28 @@ pub async fn admit_deployment_key(
         }
     }
 
-    let deployment_key = st
+    let trusted_key =
+        grdr_model::TrustedKeyInfo::device_key(dev_key_id.clone(), req.public_key_b64.clone());
+    let (deployment_key, rollback) = st
         .app
-        .admit_federated_device(&req.deployment_key_id)
+        .admit_endpoint(&req.deployment_key_id, &req.device_id, &trusted_key, |dk| {
+            deployment_profile_from_str(&dk.install_profile).map(|_| ())
+        })
         .map_err(|err| {
             if err.code == grdr_model::error::CODE_NOT_FOUND {
                 api_not_found(&err.message)
-            } else if err.code == crate::store::device_credentials::CODE_DEVICE_FORBIDDEN {
+            } else if err.code == grdr_model::error::CODE_INVALID_INPUT {
+                api_bad_request(&err.message)
+            } else if err.code == crate::store::device_credentials::CODE_DEVICE_FORBIDDEN
+                || err.code == crate::store::device_credentials::CODE_DEVICE_PROOF
+            {
                 api_denied(&err.message)
             } else {
                 api_internal(&err.message)
             }
         })?;
-    let profile = parse_deployment_profile(&deployment_key.install_profile)?;
+    let profile = deployment_profile_from_str(&deployment_key.install_profile)
+        .map_err(|err| api_bad_request(&err.message))?;
     let essentials_locked = profile == InstallProfile::Protected;
     let initial_state =
         if req.approve_admission == Some(true) && profile == InstallProfile::Protected {
@@ -130,14 +150,11 @@ pub async fn admit_deployment_key(
     let cert = (initial_state == ServerEnrolmentState::Admitted).then(|| BootKeyCertificate {
         device_id: req.device_id.clone(),
         boot_id: req.boot_id.clone(),
-        key_id: format!("bk_{}", Uuid::now_v7().simple()),
+        key_id: dev_key_id.clone(),
         public_key_b64: req.public_key_b64.clone(),
         issued_at: now,
     });
-    let dev_key_id = cert.as_ref().map_or_else(
-        || format!("dk_{}", req.deployment_key_id),
-        |c| c.key_id.clone(),
-    );
+    let prev_owner = store_guard.device_owners.get(&req.device_id).cloned();
     store_guard.devices.push(Device {
         id: req.device_id.clone(),
         hostname: req.hostname.clone(),
@@ -153,17 +170,14 @@ pub async fn admit_deployment_key(
         user_id: None,
         user_display: None,
         last_seen: now,
-        public_key: Some(grdr_model::TrustedKeyInfo::device_key(
-            dev_key_id,
-            req.public_key_b64.clone(),
-        )),
+        public_key: Some(trusted_key),
         last_refusal: None,
     });
     store_guard.bind_device_owner(&req.device_id, req.owner_user_id.as_deref(), now);
-    st.app
-        .persist_store(&store_guard)
-        .map_err(|e| api_internal(&e.message))?;
-    drop(store_guard);
+    if let Err(err) = st.app.persist_store(&store_guard) {
+        revert_admitted_store(&st, &mut store_guard, &req.device_id, prev_owner, &rollback);
+        return Err(api_internal(&err.message));
+    }
 
     let dev = EnrolledDeviceRecord {
         device_id: req.device_id.clone(),
@@ -180,18 +194,32 @@ pub async fn admit_deployment_key(
     rt.tenant_mut(&ctx.tenant_id)
         .enrolled_devices
         .insert(dev.device_id.clone(), dev.clone());
-    st.persist_runtime(&rt)?;
-    drop(rt);
-    st.append_audit(
-        "connect.enrol.deployment_key",
-        auth_actor(auth.as_deref()),
-        format!(
+    if let Err(err) = st.persist_runtime(&rt) {
+        rt.tenant_mut(&ctx.tenant_id)
+            .enrolled_devices
+            .remove(&dev.device_id);
+        revert_admitted_store(&st, &mut store_guard, &dev.device_id, prev_owner, &rollback);
+        return Err(err);
+    }
+    let entry = AuditEntry {
+        id: format!("aud-{}", Uuid::now_v7().simple()),
+        kind: "connect.enrol.deployment_key".into(),
+        actor: auth_actor(auth.as_deref()).to_owned(),
+        summary: format!(
             "Enrolled device `{}` via deployment key (profile={:?}, state={:?})",
             dev.device_id, dev.profile, dev.state
         ),
-        dev.device_id.clone(),
-    )
-    .await?;
+        target: dev.device_id.clone(),
+        timestamp: now,
+    };
+    if let Err(err) = st.app.append_endpoint_audit(&mut store_guard, &[entry]) {
+        rt.tenant_mut(&ctx.tenant_id)
+            .enrolled_devices
+            .remove(&dev.device_id);
+        let _ = st.persist_runtime(&rt);
+        revert_admitted_store(&st, &mut store_guard, &dev.device_id, prev_owner, &rollback);
+        return Err(api_internal(&err.message));
+    }
 
     Ok(Json(EnrolmentDecisionResponse {
         device: dev,
@@ -340,12 +368,39 @@ pub async fn enrol_attested_hardware(
     }))
 }
 
-fn parse_deployment_profile(raw: &str) -> Result<InstallProfile, FedError> {
+fn deployment_profile_from_str(raw: &str) -> Result<InstallProfile, CodedError> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "user" | "watch" => Ok(InstallProfile::User),
         "protected" | "enforced" | "standard" => Ok(InstallProfile::Protected),
-        other => Err(api_bad_request(&format!(
-            "unsupported deployment key install_profile `{other}`"
-        ))),
+        other => Err(CodedError::new(
+            grdr_model::error::CODE_INVALID_INPUT,
+            format!("unsupported deployment key install_profile `{other}`"),
+            "Use user or protected in deployment key install_profile.",
+        )),
     }
+}
+
+fn revert_admitted_store(
+    st: &FederationState,
+    store_guard: &mut crate::store::StoreData,
+    device_id: &str,
+    prev_owner: Option<crate::store::DeviceOwner>,
+    rollback: &crate::store::device_credentials::EnrolRollback,
+) {
+    store_guard.devices.retain(|d| d.id != device_id);
+    match prev_owner {
+        Some(owner) => {
+            store_guard
+                .device_owners
+                .insert(device_id.to_owned(), owner);
+        }
+        None => {
+            store_guard.device_owners.remove(device_id);
+        }
+    }
+    if let Some(storage) = &st.app.storage {
+        let _ = storage.delete_inventory_device(device_id);
+    }
+    let _ = st.app.persist_store(store_guard);
+    let _ = st.app.revert_endpoint_enrolment(device_id, rollback);
 }

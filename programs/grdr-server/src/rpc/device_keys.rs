@@ -16,11 +16,25 @@ use grdr_proto::common::CollectionKind;
 use grdr_wire::device_request::ROTATE_DEVICE_KEY_PATH;
 use jiff::Timestamp;
 
+use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
 use crate::device_auth::{EndpointRequest, audit_denial, require_device_administrator};
 use crate::fleet_reply::{RequestBinding, sign_checkin_response};
 use crate::rpc::{run_rpc, run_rpc_ctx};
 use crate::store::AppState;
 use crate::store::device_credentials::{forbidden, invalid_proof};
+
+fn parse_device_key(
+    raw: grdr_proto::common::TrustedKeyInfo,
+) -> Result<grdr_model::TrustedKeyInfo, ApiError> {
+    proto_to_key(raw).map_err(|msg| {
+        ApiError::invalid_argument(
+            CODE_API_BAD_REQUEST,
+            "INVALID_DEVICE_KEY",
+            msg,
+            "Provide key purposes within key_purposes limit.",
+        )
+    })
+}
 
 pub async fn rotate_device_key(
     State(state): State<AppState>,
@@ -39,10 +53,11 @@ pub async fn rotate_device_key(
                     "Rotation device ID does not match the credential.",
                 ))
             } else if let Some(new_key) = req.new_key {
+                let parsed = parse_device_key(new_key)?;
                 state
                     .rotate_endpoint_key(
                         &endpoint.proof,
-                        &proto_to_key(new_key),
+                        &parsed,
                         &req.old_key_signature_b64,
                         &req.new_key_signature_b64,
                     )
@@ -99,10 +114,8 @@ pub async fn allow_device_reenrolment(
         request,
         |state, auth, req: AllowDeviceReenrolmentRequest| async move {
             require_device_administrator(&auth)?;
-            let replacement = req
-                .replacement_key
-                .map(proto_to_key)
-                .ok_or_else(invalid_proof)?;
+            let raw_key = req.replacement_key.ok_or_else(invalid_proof)?;
+            let replacement = parse_device_key(raw_key)?;
             state
                 .allow_endpoint_reenrolment(&req.device_id, &replacement)
                 .await?;

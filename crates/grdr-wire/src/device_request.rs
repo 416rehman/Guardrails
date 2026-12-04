@@ -225,6 +225,10 @@ fn validate_token(field: &str, value: &str) -> Result<(), WireError> {
     Ok(())
 }
 
+fn valid_header_value(value: &str) -> bool {
+    !value.is_empty() && !value.bytes().any(|b| b < 0x20 || b == 0x7f)
+}
+
 fn valid_nonce(nonce: &str) -> bool {
     !nonce.is_empty()
         && nonce.len() <= 128
@@ -297,6 +301,15 @@ pub fn sign_device_request(
 ) -> Result<Rfc9421RequestHeaders, WireError> {
     validate_token("method", target.method)?;
     validate_token("target_uri", target.uri)?;
+    if !valid_header_value(target.content_type) {
+        return Err(WireError::Crypto("invalid RFC 9421 content_type".into()));
+    }
+    if target
+        .enrol_token
+        .is_some_and(|token| !valid_header_value(token))
+    {
+        return Err(WireError::Crypto("invalid RFC 9421 enrol_token".into()));
+    }
     if nonce.is_some_and(|n| !valid_nonce(n)) {
         return Err(invalid_request());
     }
@@ -351,6 +364,13 @@ impl SignedDeviceRequest<'_> {
             || expires <= now
             || expires <= created
             || expires.saturating_sub(created) > REQUEST_SIGNATURE_TTL_S
+            || !is_valid_rfc9421_token(self.target.method)
+            || !is_valid_rfc9421_token(self.target.uri)
+            || !valid_header_value(self.target.content_type)
+            || self
+                .target
+                .enrol_token
+                .is_some_and(|token| !valid_header_value(token))
             || self.content_digest != compute_rfc9530_sha256_digest(self.body)
             || self.certificate.len() > 4096
         {
@@ -436,4 +456,115 @@ pub fn next_device_key_payload(
         &next.public_key_b64,
     ))
     .map_err(|e| WireError::Codec(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_empty_or_control_bytes_in_header_fields() {
+        let device = SigningKeypair::generate().expect("device key");
+        let transport = SigningKeypair::generate().expect("transport key");
+        let device_id = device_id_for_key(&device.public_key_b64());
+        let cert =
+            TransportKeyCertificate::issue(&device, &device_id, "dep-1", &transport, 1_000, 300)
+                .expect("issue transport cert");
+        let uri = "https://fleet.example.test/v1/enrol";
+        let plain_headers = sign_device_request(
+            &transport,
+            &cert,
+            DeviceRequestTarget {
+                method: "POST",
+                uri,
+                content_type: "application/json",
+                enrol_token: None,
+            },
+            b"{}",
+            1_000,
+            Some("nonce-plain"),
+        )
+        .expect("sign plain request");
+        let token_headers = sign_device_request(
+            &transport,
+            &cert,
+            DeviceRequestTarget {
+                method: "POST",
+                uri,
+                content_type: "application/json",
+                enrol_token: Some("enrol-tok-1"),
+            },
+            b"{}",
+            1_000,
+            Some("nonce-token"),
+        )
+        .expect("sign enrolment request");
+
+        for (method, target_uri, content_type, enrol_token) in [
+            ("POST", uri, "", None),
+            ("POST", uri, "application/json\r\nX-Injected: 1", None),
+            ("POST", uri, "application/json\n", None),
+            ("POST", uri, "application/json\0", None),
+            ("POST", uri, "application/json\t", None),
+            ("POST", uri, "application/json\x7f", None),
+            ("POST", uri, "application/json", Some("")),
+            ("POST", uri, "application/json", Some("tok\r\n")),
+            ("POST", uri, "application/json", Some("tok\0")),
+            ("POST", uri, "application/json", Some("tok\t")),
+            ("POST", uri, "application/json", Some("tok\x7f")),
+            ("", uri, "application/json", None),
+            ("POST\r\n", uri, "application/json", None),
+            ("POST", "", "application/json", None),
+            (
+                "POST",
+                "https://fleet.example.test/v1/enrol\r\nX: 1",
+                "application/json",
+                None,
+            ),
+            (
+                "POST",
+                "https://fleet.example.test/v1/enrol\0",
+                "application/json",
+                None,
+            ),
+        ] {
+            assert!(
+                sign_device_request(
+                    &transport,
+                    &cert,
+                    DeviceRequestTarget {
+                        method,
+                        uri: target_uri,
+                        content_type,
+                        enrol_token,
+                    },
+                    b"{}",
+                    1_000,
+                    Some("nonce-bad"),
+                )
+                .is_err()
+            );
+
+            let base = if enrol_token.is_some() {
+                &token_headers
+            } else {
+                &plain_headers
+            };
+            let candidate = SignedDeviceRequest {
+                target: DeviceRequestTarget {
+                    method,
+                    uri: target_uri,
+                    content_type,
+                    enrol_token,
+                },
+                body: b"{}",
+                device_id: &base.grdr_device,
+                certificate: &base.grdr_cert_b64,
+                content_digest: &base.content_digest,
+                signature_input: &base.signature_input,
+                signature: &base.signature,
+            };
+            assert!(candidate.verify("dep-1", 1_000).is_err());
+        }
+    }
 }

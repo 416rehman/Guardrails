@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::limits_airgap::AirgapLimits;
 use crate::limits_egress::EgressLimits;
+use crate::limits_model::ModelLimits;
 use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
 pub use crate::limits_updater::UpdaterLimits;
 
@@ -23,6 +24,7 @@ pub struct LimitsConfig {
     pub updater: UpdaterLimits,
     pub egress: EgressLimits,
     pub cli: CliLimits,
+    pub model: ModelLimits,
 }
 
 /// Bounds of the `grdr` command line program.

@@ -76,6 +76,13 @@ impl ServerRelational {
         }
     }
 
+    pub(crate) fn delete_device(&self, ctx: &SingleCtx, id: &str) -> Result<(), CodedError> {
+        match self {
+            Self::Sqlite(s) => s.delete_device(ctx, id),
+            Self::Postgres(p) => p.delete_device(ctx, id),
+        }
+    }
+
     pub(crate) fn list_findings(&self, ctx: &TenantCtx) -> Result<Vec<Finding>, CodedError> {
         match self {
             Self::Sqlite(s) => s.list_findings(ctx),
@@ -91,6 +98,17 @@ impl ServerRelational {
         match self {
             Self::Sqlite(s) => s.upsert_finding(ctx, finding),
             Self::Postgres(p) => p.upsert_finding(ctx, finding),
+        }
+    }
+
+    pub(crate) fn delete_finding(
+        &self,
+        ctx: &SingleCtx,
+        finding_id: &str,
+    ) -> Result<(), CodedError> {
+        match self {
+            Self::Sqlite(s) => s.delete_finding(ctx, finding_id),
+            Self::Postgres(p) => p.delete_finding(ctx, finding_id),
         }
     }
 
@@ -120,6 +138,17 @@ impl ServerRelational {
         match self {
             Self::Sqlite(s) => s.upsert_session_summary(ctx, summary),
             Self::Postgres(p) => p.upsert_session_summary(ctx, summary),
+        }
+    }
+
+    pub(crate) fn delete_session_summary(
+        &self,
+        ctx: &SingleCtx,
+        session_id: &str,
+    ) -> Result<(), CodedError> {
+        match self {
+            Self::Sqlite(s) => s.delete_session_summary(ctx, session_id),
+            Self::Postgres(p) => p.delete_session_summary(ctx, session_id),
         }
     }
 

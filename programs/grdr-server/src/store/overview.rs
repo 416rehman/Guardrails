@@ -159,8 +159,9 @@ impl AppState {
             SetupStep {
                 id: "step-promote".into(),
                 label: "Replay and promote one Watch rule".into(),
-                done: guard
-                    .audit
+                done: self
+                    .audit_snapshot(&guard)
+                    .unwrap_or_else(|_| guard.audit.clone())
                     .iter()
                     .any(|a| a.kind == "policy.rule.mode_updated"),
                 detail: "Simulate impact in Protect before enabling Ask or Block".into(),

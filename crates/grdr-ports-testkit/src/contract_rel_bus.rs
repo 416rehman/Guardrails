@@ -151,6 +151,26 @@ pub fn assert_relational_store_contract(store: &impl RelationalStorePort) -> Res
     {
         return Err("finding tenant isolation failed".into());
     }
+    store
+        .delete_finding(&single_a, "fnd-1")
+        .map_err(|e| e.to_string())?;
+    if store
+        .get_finding(&read_a, "fnd-1")
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return Err("finding should be deleted".into());
+    }
+    store
+        .delete_session_summary(&single_a, "sess-1")
+        .map_err(|e| e.to_string())?;
+    if store
+        .get_session_summary(&read_a, "sess-1")
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return Err("session summary should be deleted".into());
+    }
 
     let pack = PolicyPack {
         id: "pack-1".into(),

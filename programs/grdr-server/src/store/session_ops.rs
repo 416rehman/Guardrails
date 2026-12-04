@@ -11,9 +11,10 @@ use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_STORE_IO};
 use grdr_model::eval::add_seconds;
 use grdr_model::{
     ActionAttempt, ApprovalRequest, ApprovalState, BatchEventsInput, BatchEventsResponse,
-    CodedError, DecideInput, DecisionReceipt, Incident, SessionDetailResponse, SessionSummary,
-    SignatureStatus, SigningKeypairExt as _, TrustedKeyInfo, Verdict, summarize_session_turns,
-    summarize_sessions, verify_grant, verify_receipt,
+    CodedError, DecideInput, DecisionReceipt, Grant, GrantScope, Incident, SessionDetailResponse,
+    SessionSummary, SignatureStatus, SigningKeypairExt as _, TrustedKeyInfo, Verdict,
+    receipt_target_fingerprint, summarize_session_turns, summarize_sessions, verify_grant,
+    verify_receipt,
 };
 
 use super::AppState;
@@ -100,12 +101,14 @@ impl AppState {
         mut batch: BatchEventsInput,
     ) -> Result<BatchEventsResponse, CodedError> {
         let now = Timestamp::now();
+        // `grdr-uplink` counts both new and idempotent records toward watermark advancement.
         let accepted = batch.attempts.len().saturating_add(batch.receipts.len());
         let mut findings_created: usize = 0;
+        let committed_records: usize;
 
         {
             let mut guard = self.inner.write().await;
-            let key = self.authenticate_endpoint(&endpoint.proof)?;
+            let (_, device_keys) = self.verify_enrolled_endpoint_no_nonce(&endpoint.proof)?;
             let device_id = endpoint.proof.device_id.as_str();
             if batch.device_id != device_id
                 || batch
@@ -119,85 +122,144 @@ impl AppState {
             {
                 return Err(forbidden("Ingest device ID does not match the credential."));
             }
-            let mut known_receipts: HashMap<_, _> = guard
-                .receipts
-                .iter()
-                .map(|receipt| (receipt.receipt_id.as_str(), receipt))
-                .collect();
+            let mut staged = guard.clone();
+            let mut staged_dedup = self.load_receipt_dedup(device_id)?;
+            let raw_attempts = std::mem::take(&mut batch.attempts);
+            let mut validated_attempts = Vec::with_capacity(raw_attempts.len());
+            let mut new_attempts = Vec::with_capacity(raw_attempts.len());
+            for attempt in raw_attempts {
+                if !staged_dedup.check_and_stage_attempt(&attempt, &self.limits, now)? {
+                    new_attempts.push(attempt.clone());
+                }
+                validated_attempts.push(attempt);
+            }
+            batch.attempts = new_attempts;
             let mut new_receipts = Vec::new();
             let mut updated_grants = HashMap::new();
+            let mut signing_keys_to_pin: HashMap<String, TrustedKeyInfo> = HashMap::new();
             let grant_keys = self.trusted_keys();
-            for receipt in &batch.receipts {
-                if verify_receipt(receipt, std::slice::from_ref(&key)) != SignatureStatus::Verified
-                {
-                    return Err(invalid_proof());
-                }
-                if let Some(previous) = known_receipts.insert(&receipt.receipt_id, receipt) {
-                    if previous.signature == receipt.signature && previous.device_id == device_id {
+            let max_skew_secs = self.limits.server.ingest.max_skew_seconds;
+            {
+                let mut known_receipts: HashMap<_, _> = staged
+                    .receipts
+                    .iter()
+                    .map(|receipt| (receipt.receipt_id.as_str(), receipt))
+                    .collect();
+                for receipt in &batch.receipts {
+                    let Some(matched_key) = device_keys.iter().find(|candidate| {
+                        verify_receipt(receipt, std::slice::from_ref(*candidate))
+                            == SignatureStatus::Verified
+                    }) else {
+                        return Err(invalid_proof());
+                    };
+                    if let Some(previous) = known_receipts.insert(&receipt.receipt_id, receipt) {
+                        if previous.signature == receipt.signature
+                            && previous.device_id == device_id
+                        {
+                            let _ = staged_dedup.check_and_stage(receipt, &self.limits, now)?;
+                            continue;
+                        }
+                        return Err(forbidden(
+                            "Receipt ID is already assigned to different evidence.",
+                        ));
+                    }
+                    if staged_dedup.check_and_stage(receipt, &self.limits, now)? {
                         continue;
                     }
-                    return Err(forbidden(
-                        "Receipt ID is already assigned to different evidence.",
-                    ));
-                }
-                if let Some(id) = &receipt.grant_id {
-                    let (position, original) = guard
-                        .grants
-                        .iter()
-                        .enumerate()
-                        .find(|(_, grant)| {
-                            grant.grant_id == *id && grant_applies_to(grant, device_id)
-                        })
-                        .filter(|(_, grant)| {
-                            verify_grant(grant, &grant_keys) == SignatureStatus::Verified
-                        })
-                        .ok_or_else(|| {
-                            forbidden("Receipt grant is unavailable to the authenticated device.")
-                        })?;
-                    let grant = updated_grants
-                        .entry(position)
-                        .or_insert_with(|| original.clone());
-                    let remaining = grant.remaining_uses;
-                    grant.consume_use();
-                    if grant.remaining_uses != remaining {
-                        self.signing_key.sign_grant(grant).map_err(|_| {
-                            CodedError::new(
-                                CODE_STORE_IO,
-                                "Could not sign the updated grant.",
-                                "Retry ingest.",
-                            )
-                        })?;
+                    signing_keys_to_pin
+                        .entry(matched_key.key_id.clone())
+                        .or_insert_with(|| matched_key.clone());
+                    if let Some(id) = &receipt.grant_id {
+                        let (position, original) = staged
+                            .grants
+                            .iter()
+                            .enumerate()
+                            .find(|(_, grant)| {
+                                grant.grant_id == *id && grant_applies_to(grant, device_id)
+                            })
+                            .filter(|(_, grant)| {
+                                verify_grant(grant, &grant_keys) == SignatureStatus::Verified
+                            })
+                            .ok_or_else(|| {
+                                forbidden(
+                                    "Receipt grant is unavailable to the authenticated device.",
+                                )
+                            })?;
+                        let active_grant = updated_grants.get(&position).unwrap_or(original);
+                        let linked_attempt = validated_attempts
+                            .iter()
+                            .chain(&staged.attempts)
+                            .find(|attempt| {
+                                attempt.id == receipt.attempt_id
+                                    && attempt.device_id == device_id
+                                    && attempt.session_id == receipt.session_id
+                                    && attempt.action_class == receipt.action_class
+                                    && (receipt.target == attempt.target
+                                        || receipt.target
+                                            == receipt_target_fingerprint(&attempt.target))
+                            });
+                        if !receipt_matches_grant(
+                            active_grant,
+                            receipt,
+                            linked_attempt,
+                            max_skew_secs,
+                            now,
+                        ) {
+                            return Err(forbidden(
+                                "Receipt grant is unavailable to the authenticated device.",
+                            ));
+                        }
+                        let grant = updated_grants
+                            .entry(position)
+                            .or_insert_with(|| original.clone());
+                        let remaining = grant.remaining_uses;
+                        grant.consume_use();
+                        if grant.remaining_uses != remaining {
+                            self.signing_key.sign_grant(grant).map_err(|_| {
+                                CodedError::new(
+                                    CODE_STORE_IO,
+                                    "Could not sign the updated grant.",
+                                    "Retry ingest.",
+                                )
+                            })?;
+                        }
                     }
+                    let mut receipt = receipt.clone();
+                    receipt.signature_verified = Some(true);
+                    new_receipts.push(receipt);
                 }
-                let mut receipt = receipt.clone();
-                receipt.signature_verified = Some(true);
-                new_receipts.push(receipt);
             }
-            let mut received_receipts = std::mem::replace(&mut batch.receipts, new_receipts);
+            batch.receipts = new_receipts;
             if !batch.receipts.is_empty()
                 && let Some(storage) = &self.storage
             {
-                storage.pin_receipt_key(&self.signing_key, device_id, &key)?;
+                for signing_key in signing_keys_to_pin.into_values() {
+                    storage.pin_receipt_key(&self.signing_key, device_id, &signing_key)?;
+                }
             }
-            let device_name = guard
+            let device_name = staged
                 .devices
                 .iter()
                 .find(|d| d.id == batch.device_id)
                 .map(|d| d.hostname.clone())
                 .unwrap_or_else(|| batch.device_id.clone());
 
-            super::session_evidence::resolve_batch_provenance(&mut guard, &mut batch, &key);
-            for (position, grant) in guard.grants.iter_mut().enumerate() {
+            super::session_evidence::resolve_batch_provenance(
+                &mut staged,
+                &mut batch,
+                &device_keys,
+            );
+            for (position, grant) in staged.grants.iter_mut().enumerate() {
                 if let Some(updated) = updated_grants.remove(&position) {
                     *grant = updated;
                 }
             }
             for receipt in &batch.receipts {
-                bump_rule_counters(&mut guard.packs, receipt);
+                bump_rule_counters(&mut staged.packs, receipt);
                 if receipt.verdict == Verdict::StepUp {
                     let (rule_title, required_grade) =
-                        find_rule_metadata(&guard.packs, receipt.rule_id.as_deref());
-                    guard.approvals.insert(
+                        find_rule_metadata(&staged.packs, receipt.rule_id.as_deref());
+                    staged.approvals.insert(
                         0,
                         ApprovalRequest {
                             id: format!("apr_{}", Uuid::now_v7().simple()),
@@ -223,27 +285,34 @@ impl AppState {
                     );
                 }
                 if let Some(finding) = detect::finding_from_receipt(receipt, &device_name) {
-                    guard.findings.insert(0, finding);
+                    staged.findings.insert(0, finding);
                     findings_created = findings_created.saturating_add(1);
                 }
-                guard.receipts.push(receipt.clone());
+                staged.receipts.push(receipt.clone());
             }
-            self.observe_live_feed(&guard);
-            trim_retained(&mut guard);
-            self.persist_store(&guard)?;
-            if let Some(storage) = &self.storage {
-                for receipt in &mut received_receipts {
-                    receipt.signature_verified = Some(true);
+            committed_records = batch.attempts.len().saturating_add(batch.receipts.len());
+            if committed_records > 0 {
+                trim_retained(&mut staged);
+                staged_dedup.commit(self)?;
+                if let Err(err) = self.persist_store_snapshot(&staged) {
+                    self.rollback_ingest_store(&guard, &staged, &staged_dedup);
+                    return Err(err);
                 }
-                batch.receipts = received_receipts;
-                storage.append_and_commit_batch(&batch)?;
+                if let Some(storage) = &self.storage
+                    && let Err(err) = storage.append_and_commit_batch(&batch)
+                {
+                    self.rollback_ingest_store(&guard, &staged, &staged_dedup);
+                    return Err(err);
+                }
+                *guard = staged;
+                self.observe_live_feed(&guard);
             }
         }
 
-        if accepted > 0 {
+        if committed_records > 0 {
             self.emit_live(
                 "uplink.batch",
-                format!("Ingested {accepted} endpoint trace record(s)"),
+                format!("Ingested {committed_records} endpoint trace record(s)"),
                 None,
             );
         }
@@ -351,4 +420,41 @@ impl AppState {
     pub fn trusted_keys(&self) -> Vec<TrustedKeyInfo> {
         server_keys(&self.signing_key)
     }
+}
+
+fn receipt_matches_grant(
+    grant: &Grant,
+    receipt: &DecisionReceipt,
+    linked_attempt: Option<&ActionAttempt>,
+    max_skew_secs: u64,
+    now: Timestamp,
+) -> bool {
+    if !grant_applies_to(grant, &receipt.device_id)
+        || now.as_second().abs_diff(receipt.decided_at.as_second()) > max_skew_secs
+        || grant.action_class != receipt.action_class
+        || (matches!(grant.scope, GrantScope::Once | GrantScope::Session)
+            && grant.session_id != receipt.session_id)
+    {
+        return false;
+    }
+    if let Some(attempt) = linked_attempt {
+        return grant.matches(attempt, receipt.decided_at);
+    }
+    if grant.target_pattern.starts_with("sha256:") && receipt.target.starts_with("sha256:") {
+        return grant.is_active(receipt.decided_at) && grant.target_pattern == receipt.target;
+    }
+    let probe = ActionAttempt {
+        id: receipt.attempt_id.clone(),
+        session_id: receipt.session_id.clone(),
+        device_id: receipt.device_id.clone(),
+        device_name: String::new(),
+        agent_name: receipt.agent_name.clone(),
+        action_class: receipt.action_class,
+        control_point: receipt.control_point,
+        target: receipt.target.clone(),
+        summary: String::new(),
+        timestamp: receipt.decided_at,
+        ..Default::default()
+    };
+    grant.matches(&probe, receipt.decided_at)
 }

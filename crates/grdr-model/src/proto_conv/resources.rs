@@ -5,22 +5,24 @@ use jiff::Timestamp;
 
 use grdr_proto::common as pb;
 
+use super::bounds::{
+    capped_collect, capped_collect_from_embedded, check_embedded_list_len,
+    model_repeated_item_limits,
+};
 use super::enums::{
-    action_class_to_proto, approval_grade_to_proto, artifact_kind_to_proto, artifact_risk_to_proto,
-    artifact_scope_to_proto, assurance_to_proto, control_point_to_proto, control_strength_to_proto,
+    action_class_to_proto, artifact_kind_to_proto, artifact_risk_to_proto, artifact_scope_to_proto,
+    assurance_to_proto, control_point_to_proto, control_strength_to_proto,
     install_profile_to_proto, mode_to_proto, on_failure_to_proto, proto_to_action_class,
-    proto_to_approval_grade, proto_to_artifact_kind, proto_to_artifact_risk,
-    proto_to_artifact_scope, proto_to_assurance, proto_to_control_point, proto_to_control_strength,
-    proto_to_install_profile, proto_to_mode, proto_to_on_failure, proto_to_provenance,
-    proto_to_span_kind, proto_to_tamper_grade, proto_to_verdict, proto_to_visibility,
-    provenance_to_proto, span_kind_to_proto, tamper_grade_to_proto, validate_other_label,
-    verdict_to_proto, visibility_to_proto,
+    proto_to_artifact_kind, proto_to_artifact_risk, proto_to_artifact_scope, proto_to_assurance,
+    proto_to_control_point, proto_to_control_strength, proto_to_install_profile, proto_to_mode,
+    proto_to_on_failure, proto_to_provenance, proto_to_span_kind, proto_to_tamper_grade,
+    proto_to_verdict, proto_to_visibility, provenance_to_proto, span_kind_to_proto,
+    tamper_grade_to_proto, validate_other_label, verdict_to_proto, visibility_to_proto,
 };
 use crate::{
     ActionAttempt, ActionClass, ArtifactEntry, ArtifactKind, AssuranceRecord, CheckinRefusal,
-    ControlPoint, DecisionReceipt, Device, DiscoveredAgent, McpServerEntry, PolicyPack, PolicyRule,
-    RuleMatch, SecondaryAction, SessionSummary, TrustedKeyInfo, TurnSummary, Verdict,
-    purposes_from_names,
+    ControlPoint, DecisionReceipt, Device, DiscoveredAgent, McpServerEntry, SecondaryAction,
+    SessionSummary, TrustedKeyInfo, TurnSummary, Verdict, purposes_from_names,
 };
 
 pub fn parse_ts(raw: &str) -> Result<Timestamp, String> {
@@ -43,12 +45,13 @@ pub fn key_to_proto(k: &TrustedKeyInfo) -> pb::TrustedKeyInfo {
     }
 }
 
-pub fn proto_to_key(k: pb::TrustedKeyInfo) -> TrustedKeyInfo {
-    TrustedKeyInfo {
+pub fn proto_to_key(k: pb::TrustedKeyInfo) -> Result<TrustedKeyInfo, String> {
+    check_embedded_list_len(k.purposes.len(), |l| l.key_purposes, "key.purposes")?;
+    Ok(TrustedKeyInfo {
         key_id: k.key_id,
         public_key_b64: k.public_key_b64,
         purposes: purposes_from_names(k.purposes.iter().map(String::as_str)),
-    }
+    })
 }
 
 pub fn mcp_to_proto(m: &McpServerEntry) -> pb::McpServerEntry {
@@ -146,6 +149,11 @@ pub fn artifact_to_proto(a: &ArtifactEntry) -> pb::ArtifactEntry {
 pub fn proto_to_artifact(a: pb::ArtifactEntry) -> Result<ArtifactEntry, String> {
     let kind = proto_to_artifact_kind(a.kind);
     let kind_other = validate_other_label(a.kind_other, kind == ArtifactKind::Other, "kind_other")?;
+    check_embedded_list_len(
+        a.risk_flags.len(),
+        |l| l.artifact_risk_flags,
+        "artifact.risk_flags",
+    )?;
     Ok(ArtifactEntry {
         id: a.id,
         name: a.name,
@@ -207,14 +215,25 @@ pub fn proto_to_refusal(r: pb::CheckinRefusal) -> Result<CheckinRefusal, String>
 }
 
 pub fn proto_to_device(d: pb::Device) -> Result<Device, String> {
-    let mut agents = Vec::with_capacity(d.agents.len());
-    for a in d.agents {
-        agents.push(proto_to_agent(a)?);
-    }
-    let mut artifacts = Vec::with_capacity(d.artifacts.len());
-    for art in d.artifacts {
-        artifacts.push(proto_to_artifact(art)?);
-    }
+    let limits = model_repeated_item_limits()?;
+    let agents = capped_collect(
+        d.agents,
+        limits.device_agents,
+        "device.agents",
+        proto_to_agent,
+    )?;
+    let mcp_servers = capped_collect(
+        d.mcp_servers,
+        limits.device_mcp_servers,
+        "device.mcp_servers",
+        |s| Ok(proto_to_mcp(s)),
+    )?;
+    let artifacts = capped_collect(
+        d.artifacts,
+        limits.device_artifacts,
+        "device.artifacts",
+        proto_to_artifact,
+    )?;
     Ok(Device {
         id: d.id,
         hostname: d.hostname,
@@ -225,12 +244,12 @@ pub fn proto_to_device(d: pb::Device) -> Result<Device, String> {
         online: d.online,
         hook_effective: d.hook_effective,
         agents,
-        mcp_servers: d.mcp_servers.into_iter().map(proto_to_mcp).collect(),
+        mcp_servers,
         artifacts,
         user_id: d.user_id,
         user_display: d.user_display,
         last_seen: parse_ts(&d.last_seen)?,
-        public_key: d.public_key.map(proto_to_key),
+        public_key: d.public_key.map(proto_to_key).transpose()?,
         last_refusal: d.last_refusal.map(proto_to_refusal).transpose()?,
     })
 }
@@ -270,14 +289,18 @@ pub fn attempt_to_proto(a: &ActionAttempt) -> pb::ActionAttempt {
 }
 
 pub fn proto_to_attempt(a: pb::ActionAttempt) -> Result<ActionAttempt, String> {
-    let mut secondary = Vec::with_capacity(a.secondary_actions.len());
-    for s in a.secondary_actions {
-        secondary.push(SecondaryAction {
-            command: s.command,
-            action_class: proto_to_action_class(s.action_class).unwrap_or(ActionClass::Exec),
-            target: s.target,
-        });
-    }
+    let secondary = capped_collect_from_embedded(
+        a.secondary_actions,
+        |l| l.attempt_secondary_actions,
+        "attempt.secondary_actions",
+        |s| {
+            Ok(SecondaryAction {
+                command: s.command,
+                action_class: proto_to_action_class(s.action_class).unwrap_or(ActionClass::Exec),
+                target: s.target,
+            })
+        },
+    )?;
     Ok(ActionAttempt {
         id: a.id,
         session_id: a.session_id,
@@ -393,108 +416,4 @@ pub fn session_to_proto(s: &SessionSummary) -> pb::SessionSummary {
             .map(super::enums::session_label_to_proto)
             .collect(),
     }
-}
-
-pub fn rule_match_to_proto(m: &RuleMatch) -> pb::RuleMatch {
-    pb::RuleMatch {
-        action_classes: m
-            .action_classes
-            .iter()
-            .copied()
-            .map(action_class_to_proto)
-            .collect(),
-        target_prefixes: m.target_prefixes.clone(),
-        target_contains: m.target_contains.clone(),
-        agents: m.agents.clone(),
-    }
-}
-
-pub fn proto_to_rule_match(m: pb::RuleMatch) -> Result<RuleMatch, String> {
-    let mut classes = Vec::with_capacity(m.action_classes.len());
-    for raw in m.action_classes {
-        let parsed = proto_to_action_class(raw)
-            .ok_or_else(|| format!("unsupported action_class tag {raw}"))?;
-        classes.push(parsed);
-    }
-    Ok(RuleMatch {
-        action_classes: classes,
-        target_prefixes: m.target_prefixes,
-        target_contains: m.target_contains,
-        agents: m.agents,
-    })
-}
-
-pub fn rule_to_proto(r: &PolicyRule) -> pb::PolicyRule {
-    pb::PolicyRule {
-        id: r.id.clone(),
-        title: r.title.clone(),
-        description: r.description.clone(),
-        mode: mode_to_proto(r.mode),
-        min_grade: approval_grade_to_proto(r.min_grade),
-        enabled: r.enabled,
-        locked: r.locked,
-        matcher: Some(rule_match_to_proto(&r.matcher)),
-        hits: r.hits,
-        would_ask_hits: r.would_ask_hits,
-        would_block_hits: r.would_block_hits,
-        reason_template: r.reason_template.clone(),
-        cedar: r.cedar.clone(),
-    }
-}
-
-pub fn proto_to_rule(r: pb::PolicyRule) -> Result<PolicyRule, String> {
-    Ok(PolicyRule {
-        id: r.id,
-        title: r.title,
-        description: r.description,
-        mode: proto_to_mode(r.mode).unwrap_or(crate::Mode::Watch),
-        min_grade: proto_to_approval_grade(r.min_grade).unwrap_or(crate::ApprovalGrade::G1),
-        enabled: r.enabled,
-        locked: r.locked,
-        matcher: r
-            .matcher
-            .map(proto_to_rule_match)
-            .transpose()?
-            .unwrap_or(RuleMatch {
-                action_classes: Vec::new(),
-                target_prefixes: Vec::new(),
-                target_contains: Vec::new(),
-                agents: Vec::new(),
-            }),
-        hits: r.hits,
-        would_ask_hits: r.would_ask_hits,
-        would_block_hits: r.would_block_hits,
-        reason_template: r.reason_template,
-        cedar: r.cedar,
-    })
-}
-
-pub fn pack_to_proto(p: &PolicyPack) -> pb::PolicyPack {
-    pb::PolicyPack {
-        id: p.id.clone(),
-        name: p.name.clone(),
-        description: p.description.clone(),
-        version: p.version.clone(),
-        channel: p.channel.clone(),
-        rules: p.rules.iter().map(rule_to_proto).collect(),
-        key_id: p.key_id.clone(),
-        signature: p.signature.clone(),
-    }
-}
-
-pub fn proto_to_pack(p: pb::PolicyPack) -> Result<PolicyPack, String> {
-    let mut rules = Vec::with_capacity(p.rules.len());
-    for r in p.rules {
-        rules.push(proto_to_rule(r)?);
-    }
-    Ok(PolicyPack {
-        id: p.id,
-        name: p.name,
-        description: p.description,
-        version: p.version,
-        channel: p.channel,
-        rules,
-        key_id: p.key_id,
-        signature: p.signature,
-    })
 }

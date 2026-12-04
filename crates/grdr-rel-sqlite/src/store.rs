@@ -168,6 +168,35 @@ impl DeviceRepo for SqliteRelationalStore {
         append_org_params(ctx, &mut params);
         query_json_rows(&conn, &sql, params)
     }
+
+    fn delete_device(&self, ctx: &SingleCtx, device_id: &str) -> Result<(), CodedError> {
+        self.delete_row_and_fts(
+            ctx,
+            "DELETE FROM device WHERE organisation_id = ?1 AND device_id = ?2",
+            device_id,
+            "device",
+        )
+    }
+}
+
+impl SqliteRelationalStore {
+    fn delete_row_and_fts(
+        &self,
+        ctx: &SingleCtx,
+        sql: &str,
+        entity_id: &str,
+        parent_prefix: &str,
+    ) -> Result<(), CodedError> {
+        let org = ctx.organisation_id().as_str();
+        let parent_key = format!("{parent_prefix}:{entity_id}");
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction().map_err(sql_io_err)?;
+        tx.execute(sql, rusqlite::params![org, entity_id])
+            .map_err(sql_io_err)?;
+        delete_fts_parent(&tx, org, &parent_key)?;
+        tx.commit().map_err(sql_io_err)?;
+        Ok(())
+    }
 }
 
 impl SessionSummaryRepo for SqliteRelationalStore {
@@ -250,6 +279,15 @@ impl SessionSummaryRepo for SqliteRelationalStore {
         append_org_params(ctx, &mut params);
         query_json_rows(&conn, &sql, params)
     }
+
+    fn delete_session_summary(&self, ctx: &SingleCtx, session_id: &str) -> Result<(), CodedError> {
+        self.delete_row_and_fts(
+            ctx,
+            "DELETE FROM session_summary WHERE organisation_id = ?1 AND session_id = ?2",
+            session_id,
+            "session",
+        )
+    }
 }
 
 impl FindingRepo for SqliteRelationalStore {
@@ -328,6 +366,15 @@ impl FindingRepo for SqliteRelationalStore {
         let mut params = Vec::new();
         append_org_params(ctx, &mut params);
         query_json_rows(&conn, &sql, params)
+    }
+
+    fn delete_finding(&self, ctx: &SingleCtx, finding_id: &str) -> Result<(), CodedError> {
+        self.delete_row_and_fts(
+            ctx,
+            "DELETE FROM finding WHERE organisation_id = ?1 AND finding_id = ?2",
+            finding_id,
+            "finding",
+        )
     }
 }
 

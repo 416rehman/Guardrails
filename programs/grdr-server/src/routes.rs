@@ -69,10 +69,7 @@ pub fn build_console_router_with_federation(
     fed_state: crate::federation::FederationState,
 ) -> Router {
     let cors = auth::build_cors_layer(&security);
-    let auth_state = AuthLayerState {
-        security: security.clone(),
-        app: state.clone(),
-    };
+    let auth_state = AuthLayerState::new(security.clone(), state.clone());
 
     let public_routes = Router::new().route(
         "/grdr.api.overview.v1alpha1.OverviewService/GetHealth",
@@ -406,10 +403,7 @@ pub fn build_operator_router_with_security(
 ) -> Router {
     security.console_launch = None;
     let cors = auth::build_operator_cors_layer(&security);
-    let auth_state = AuthLayerState {
-        security: security.clone(),
-        app: state.clone(),
-    };
+    let auth_state = AuthLayerState::new(security.clone(), state.clone());
 
     let public_routes = Router::new().route(
         "/grdr.api.overview.v1alpha1.OverviewService/GetHealth",

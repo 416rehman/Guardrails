@@ -114,21 +114,21 @@ impl AppState {
 
         let mut guard = self.inner.write().await;
         self.issue_deployment_credential(&key, &plaintext_token)?;
-        guard.audit.insert(
-            0,
-            AuditEntry {
-                id: format!("aud-{}", Uuid::now_v7().simple()),
-                kind: "connect.key.created".into(),
-                actor: "console-operator".into(),
-                summary: format!(
-                    "Issued deployment key `{}` (quota {})",
-                    key.label, key.max_uses
-                ),
-                target: key.id.clone(),
-                timestamp: now,
-            },
-        );
-        self.persist_store(&guard)?;
+        let entry = AuditEntry {
+            id: format!("aud-{}", Uuid::now_v7().simple()),
+            kind: "connect.key.created".into(),
+            actor: "console-operator".into(),
+            summary: format!(
+                "Issued deployment key `{}` (quota {})",
+                key.label, key.max_uses
+            ),
+            target: key.id.clone(),
+            timestamp: now,
+        };
+        if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
+            let _ = self.remove_deployment_credential(&key.id);
+            return Err(err);
+        }
 
         Ok(CreateDeploymentKeyResponse {
             key,
@@ -139,20 +139,20 @@ impl AppState {
     pub async fn revoke_deployment_key(&self, id: &str) -> Result<DeploymentKey, CodedError> {
         let now = Timestamp::now();
         let mut guard = self.inner.write().await;
-        let updated = self.revoke_deployment_credential(id)?;
+        let (updated, previous_status) = self.revoke_deployment_credential(id)?;
 
-        guard.audit.insert(
-            0,
-            AuditEntry {
-                id: format!("aud-{}", Uuid::now_v7().simple()),
-                kind: "connect.key.revoked".into(),
-                actor: "console-operator".into(),
-                summary: format!("Revoked deployment key `{}`", updated.label),
-                target: updated.id.clone(),
-                timestamp: now,
-            },
-        );
-        self.persist_store(&guard)?;
+        let entry = AuditEntry {
+            id: format!("aud-{}", Uuid::now_v7().simple()),
+            kind: "connect.key.revoked".into(),
+            actor: "console-operator".into(),
+            summary: format!("Revoked deployment key `{}`", updated.label),
+            target: updated.id.clone(),
+            timestamp: now,
+        };
+        if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
+            let _ = self.restore_deployment_status(&updated.id, previous_status);
+            return Err(err);
+        }
         Ok(updated)
     }
 

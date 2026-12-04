@@ -67,6 +67,7 @@ pub struct ServerSecurityConfig {
     pub enroll_token: Option<String>,
     pub cors_origins: Vec<String>,
     pub operator_cors_origins: Vec<String>,
+    pub trusted_proxies: Vec<String>,
     pub max_body_bytes: usize,
     pub principal_tokens: BTreeMap<String, PrincipalIdentity>,
     /// Configured principals keyed by the SHA-256 digest of their bearer token.
@@ -79,6 +80,10 @@ pub struct ServerSecurityConfig {
 pub struct AuthLayerState {
     pub security: ServerSecurityConfig,
     pub app: AppState,
+    pub(crate) device_limiter: crate::routes::rest::rate_limit::TenantRateLimiter,
+    pub(crate) device_unauth_limiter: crate::routes::rest::rate_limit::TenantRateLimiter,
+    pub(crate) device_ip_limiter: crate::routes::rest::rate_limit::TenantRateLimiter,
+    pub(crate) trusted_proxies: Arc<Vec<crate::device_auth::TrustedProxyCidr>>,
 }
 
 impl ConfirmAssertion {
@@ -120,10 +125,43 @@ impl Default for ServerSecurityConfig {
             enroll_token: None,
             cors_origins: Vec::new(),
             operator_cors_origins: Vec::new(),
+            trusted_proxies: Vec::new(),
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             principal_tokens: BTreeMap::new(),
             principal_token_hashes: BTreeMap::new(),
             step_up_public_keys: BTreeMap::new(),
+        }
+    }
+}
+
+impl AuthLayerState {
+    pub(crate) fn new(security: ServerSecurityConfig, app: AppState) -> Self {
+        let rest_limit_cfg =
+            crate::routes::rest::rate_limit::RateLimitConfig::from_limits(&app.limits);
+        let device_limiter =
+            crate::routes::rest::rate_limit::TenantRateLimiter::new(rest_limit_cfg);
+        let device_unauth_limiter =
+            crate::routes::rest::rate_limit::TenantRateLimiter::new(rest_limit_cfg);
+        let device_ip_limiter = crate::routes::rest::rate_limit::TenantRateLimiter::new(
+            crate::routes::rest::rate_limit::RateLimitConfig {
+                window_seconds: 3600,
+                default_limit: app.limits.server.enrolment.default_rate_per_hour.max(1),
+                max_buckets: app.limits.server.rest.rate_limit_buckets,
+                bulk_shed_percent: 100,
+                standard_shed_percent: 100,
+            },
+        );
+        let trusted_proxies = Arc::new(
+            crate::device_auth::parse_trusted_proxies(&security.trusted_proxies)
+                .unwrap_or_default(),
+        );
+        Self {
+            security,
+            app,
+            device_limiter,
+            device_unauth_limiter,
+            device_ip_limiter,
+            trusted_proxies,
         }
     }
 }

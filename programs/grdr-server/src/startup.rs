@@ -1,8 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 use std::process::ExitCode;
 
 use tracing::{error, info};
 
 use crate::store::AppState;
+
+type StartWorkerFn = fn(&AppState) -> Result<usize, grdr_model::CodedError>;
 
 /// Registers startup enrollment bootstrap credentials and starts background feed,
 /// outbox, webhook, and poller workers once listeners are bound.
@@ -35,7 +40,6 @@ pub(crate) async fn start_runtime_services(
 }
 
 fn start_ingest_workers(state: &AppState) -> Result<(), ExitCode> {
-    type StartWorkerFn = fn(&AppState) -> Result<usize, grdr_model::CodedError>;
     let workers: [(&str, StartWorkerFn, &str); 3] = [
         (
             "Vendor hook instances loaded",

@@ -243,8 +243,15 @@ pub(crate) fn execute_live_checkin(
         tls_pins,
         now_mono_ms,
     )?;
-    let (headers, body, req_headers) =
-        post_checkin(pool, &client, env, directive, verifier, default_server_url)?;
+    let (headers, body, req_headers) = post_checkin(
+        pool,
+        &client,
+        env,
+        directive,
+        verifier,
+        seen_digests,
+        default_server_url,
+    )?;
     let checkin_sig_b64 = extract_checkin_sig_b64(&headers, &body);
     let proof = extract_signed_response_headers(&headers)?;
     verifier.verify_response(
@@ -288,6 +295,7 @@ fn post_checkin(
     env: LiveEnv<'_>,
     directive: &CheckInDirective,
     verifier: &mut ResponseVerifier,
+    seen_digests: &mut VecDeque<String>,
     default_server_url: Option<&str>,
 ) -> Result<(reqwest::header::HeaderMap, Vec<u8>, Rfc9421RequestHeaders), UplinkError> {
     let target = append_rpc_path(&directive.server_url, CHECKIN_PATH)?;
@@ -327,6 +335,7 @@ fn post_checkin(
             env.now_wall_s,
             env.now_mono_ms,
         )?;
+        check_and_record_replay(seen_digests, &request.request_sig_digest_b64)?;
         if !enrolment_required(&body) {
             return Err(UplinkError::AckUnverified {
                 reason: "fleet response did not authorize device enrollment".to_owned(),

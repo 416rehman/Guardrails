@@ -22,9 +22,9 @@ use grdr_proto::api::activity::{
 };
 use grdr_proto::api::inventory::{
     CheckIntegrationReadinessRequest, CheckIntegrationReadinessResponse,
-    CreateDeploymentKeyRequest, CreateDeploymentKeyResponse, GetConnectConfigResponse,
-    ListDevicesRequest, ListDevicesResponse, RenderMdmConfigRequest, RenderMdmConfigResponse,
-    RevokeDeploymentKeyRequest, RevokeDeploymentKeyResponse,
+    CreateDeploymentKeyRequest, CreateDeploymentKeyResponse, DeviceCheckinRequest,
+    GetConnectConfigResponse, ListDevicesRequest, ListDevicesResponse, RenderMdmConfigRequest,
+    RenderMdmConfigResponse, RevokeDeploymentKeyRequest, RevokeDeploymentKeyResponse,
 };
 use grdr_proto::api::overview::{
     ExportAuditJsonlResponse, ExportOcsfResponse, GetHealthResponse, GetOverviewResponse,
@@ -45,10 +45,11 @@ use grdr_proto::api::tenancy::{
 };
 use grdr_proto::api::verdict::{
     EvaluateBrowserRequest, EvaluateBrowserResponse, EvaluateRequest, EvaluateResponse,
+    IngestBatchRequest,
 };
 use grdr_proto::common::{
-    ActionClass, ApprovalStatus, DeploymentKeyStatus, KillAction, KillScope, KillState, RuleMatch,
-    Verdict,
+    ActionAttempt, ActionClass, ApprovalStatus, DeploymentKeyStatus, DiscoveredAgent, KillAction,
+    KillScope, KillState, RuleMatch, SecondaryAction, Verdict,
 };
 
 use crate::auth::ServerSecurityConfig;
@@ -1138,4 +1139,90 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn connect_rejects_over_limit_repeated_lists() {
+    let caps = grdr_schema::limits::load_embedded_limits()
+        .unwrap()
+        .model
+        .max_repeated_items;
+    let to_len = |v: u64| usize::try_from(v).unwrap();
+
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let app = routes::build_router(state.clone(), None);
+    let endpoint = crate::device_auth_tests::TestEndpoint::named(&state, "cap-host");
+    endpoint.enrol(&app, &state, "cap-host").await;
+
+    let checkin_body = serde_json::to_value(DeviceCheckinRequest {
+        device_id: Some(endpoint.id.clone()),
+        hostname: "cap-host".into(),
+        agents: vec![DiscoveredAgent::default(); to_len(caps.device_agents) + 1],
+        ..Default::default()
+    })
+    .unwrap();
+    let (status, body) = crate::device_auth_tests::post(
+        &app,
+        endpoint.request(grdr_wire::device_request::CHECKIN_PATH, &checkin_body, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body.to_string()
+            .contains(grdr_model::error::CODE_INVALID_INPUT),
+        "expected coded model error in {body}"
+    );
+
+    assert_bad_request_model_code(
+        &app,
+        "/grdr.api.policy.v1alpha1.PolicyService/CreateRule",
+        &CreateRuleRequest {
+            pack_id: None,
+            title: "Over-limit rule".into(),
+            description: "Reject huge matcher".into(),
+            mode: mode_to_proto(Mode::Watch),
+            min_grade: None,
+            matcher: Some(RuleMatch {
+                target_prefixes: vec!["/p".into(); to_len(caps.rule_match_items) + 1],
+                ..Default::default()
+            }),
+            reason_template: "Blocked".into(),
+            cedar: None,
+        },
+    )
+    .await;
+
+    let ingest_body = serde_json::to_value(IngestBatchRequest {
+        device_id: endpoint.id.clone(),
+        attempts: vec![ActionAttempt {
+            secondary_actions: vec![
+                SecondaryAction::default();
+                to_len(caps.attempt_secondary_actions) + 1
+            ],
+            ..Default::default()
+        }],
+        receipts: Vec::new(),
+    })
+    .unwrap();
+    let (status, body) = crate::device_auth_tests::post(
+        &app,
+        endpoint.request(grdr_wire::device_request::INGEST_PATH, &ingest_body, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body.to_string()
+            .contains(grdr_model::error::CODE_INVALID_INPUT),
+        "expected coded model error in {body}"
+    );
+}
+
+async fn assert_bad_request_model_code<Req: Serialize>(app: &Router, path: &str, req: &Req) {
+    let (status, _, body) = rpc_post_raw(app, path, req).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        body.to_string()
+            .contains(grdr_model::error::CODE_INVALID_INPUT),
+        "expected coded model error in {body}"
+    );
 }

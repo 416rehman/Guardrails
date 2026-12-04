@@ -13,9 +13,10 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, PSID, SID_AND_ATTRIBUTES,
-    TOKEN_ELEVATION, TOKEN_GROUPS, TOKEN_MANDATORY_LABEL, TOKEN_USER, TokenElevation, TokenGroups,
-    TokenImpersonationLevel, TokenIntegrityLevel, TokenIsAppContainer, TokenUser,
+    TOKEN_ELEVATION, TOKEN_GROUPS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenElevation,
+    TokenGroups, TokenImpersonationLevel, TokenIntegrityLevel, TokenIsAppContainer, TokenUser,
 };
+use windows_sys::Win32::System::Threading::OpenProcessToken;
 
 use crate::PeerError;
 
@@ -50,6 +51,28 @@ impl Drop for LocalAllocGuard {
             }
         }
     }
+}
+
+#[allow(
+    unsafe_code,
+    reason = "Queries a live process token for its user SID and integrity level RID"
+)]
+pub(crate) fn read_process_token_sid_and_integrity(
+    process: HANDLE,
+) -> Result<(String, u32), PeerError> {
+    let mut tok_raw: HANDLE = null_mut();
+    // SAFETY: The caller holds an open valid process handle for the duration of the query.
+    let tok_ok = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut tok_raw) };
+    if tok_ok == 0 || tok_raw.is_null() {
+        return Err(PeerError::Unverifiable(format!(
+            "OpenProcessToken failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    let _tok_guard = ScopedWinHandle(tok_raw);
+    let sid = read_token_user_sid(tok_raw)?;
+    let integrity_rid = read_token_integrity_rid(tok_raw)?;
+    Ok((sid, integrity_rid))
 }
 
 #[allow(

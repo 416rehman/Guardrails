@@ -15,7 +15,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use grdr_broker::BrokerOutcome;
-use grdr_core::policy::default_control_point_caps;
+use grdr_core::policy::control_point_caps_without_hold;
 use grdr_mcp_proto::{
     McpAttemptContext, McpMethod, McpRequest, McpResponse, ToolDescriptor,
     is_progressive_read_tool, parse_mcp_request, parse_strict_mcp_json, progressive_read_tools,
@@ -76,7 +76,7 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
         session_id: impl Into<String>,
     ) -> Result<Self, McpBrokerError> {
         let controls =
-            McpRuntimeControls::try_new(default_control_point_caps(ControlPoint::McpBroker, None))?;
+            McpRuntimeControls::try_new(control_point_caps_without_hold(ControlPoint::McpBroker))?;
         Ok(Self {
             source,
             pins: PinRegistry::new(),
