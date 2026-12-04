@@ -5,6 +5,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CONNECT_PATHS,
+  fetchBffSession,
   fetchLiveEventsUrl,
   getApiToken,
   getStepUpToken,
@@ -446,7 +447,7 @@ describe("Milestone 15b Web Console & Operator Surfaces", () => {
     expect(await fetchLiveEventsUrl()).toBe("/bff/live");
 
     vi.restoreAllMocks();
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const path = (typeof input === "string" ? input : input.toString()).split("?")[0];
       if (path === "/bff/session") {
         return new Response("<html></html>", {
@@ -460,5 +461,30 @@ describe("Milestone 15b Web Console & Operator Surfaces", () => {
       return jsonResp({}, 404);
     });
     expect(await fetchLiveEventsUrl()).toBe(`${CONNECT_PATHS.liveEvents}?ticket=proxy-live-ticket`);
+    expect(fetchSpy.mock.calls.map((c) => String(c[0]).split("?")[0])).toEqual([
+      "/bff/session",
+      CONNECT_PATHS.issueLiveTicket,
+    ]);
+  });
+
+  it("aborts /bff/session probes cleanly without falling through to IssueLiveTicket", async () => {
+    setApiToken("");
+    const controller = new AbortController();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      if (init?.signal?.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
+      return new Response("<html></html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      });
+    });
+
+    controller.abort();
+    await expect(fetchLiveEventsUrl(controller.signal)).rejects.toThrow();
+    await expect(fetchBffSession(controller.signal)).rejects.toThrow();
+    expect(
+      fetchSpy.mock.calls.some((c) => String(c[0]).includes(CONNECT_PATHS.issueLiveTicket)),
+    ).toBe(false);
   });
 });

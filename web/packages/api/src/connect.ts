@@ -140,12 +140,13 @@ type SessionProbeResult =
   | { status: "unauthenticated" }
   | { status: "unavailable" };
 
-async function probeBffSession(): Promise<SessionProbeResult> {
+async function probeBffSession(signal?: AbortSignal): Promise<SessionProbeResult> {
   try {
     const response = await fetch("/bff/session", {
       credentials: "same-origin",
       cache: "no-store",
       redirect: "error",
+      ...(signal ? { signal } : {}),
     });
     if (response.ok) {
       const data = (await response.json()) as { csrf_token?: unknown };
@@ -158,22 +159,36 @@ async function probeBffSession(): Promise<SessionProbeResult> {
       return { status: "unauthenticated" };
     }
     return { status: "unavailable" };
-  } catch {
+  } catch (err) {
+    if (signal?.aborted) {
+      throw err;
+    }
     return { status: "unavailable" };
   }
 }
 
-export async function fetchLiveEventsUrl(): Promise<string> {
+export async function fetchLiveEventsUrl(signal?: AbortSignal): Promise<string> {
+  let skipBffCsrf = false;
   if (!getApiToken()) {
-    const probe = await probeBffSession();
+    const probe = await probeBffSession(signal);
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
     if (probe.status !== "unavailable") {
       if (probe.status === "authenticated" && probe.csrfToken) {
         setPendingCsrfToken(probe.csrfToken);
       }
       return BFF_LIVE_PATH;
     }
+    // BFF is unavailable here, so skip a duplicate /bff/session probe on IssueLiveTicket.
+    skipBffCsrf = true;
   }
-  const res = await connectPost<{ ticket?: string }>(CONNECT_PATHS.issueLiveTicket, {});
+  const res = await postJson<{ ticket?: string }>(
+    CONNECT_PATHS.issueLiveTicket,
+    "{}",
+    {},
+    { skipBffCsrf, signal },
+  );
   return res.ticket
     ? `${CONNECT_PATHS.liveEvents}?ticket=${encodeURIComponent(res.ticket)}`
     : CONNECT_PATHS.liveEvents;
@@ -235,12 +250,18 @@ export async function connectPost<T>(
   return postJson<T>(path, JSON.stringify(body), extraHeaders);
 }
 
+interface PostJsonOptions {
+  signal?: AbortSignal;
+  skipBffCsrf?: boolean;
+}
+
 async function postJson<T>(
   path: string,
   body: string,
   extraHeaders: Record<string, string>,
+  opts?: PostJsonOptions,
 ): Promise<T> {
-  const auth = await mutationHeaders();
+  const auth = opts?.skipBffCsrf ? bearerHeaders() : await mutationHeaders();
   const resp = await fetch(path, {
     method: "POST",
     credentials: auth.Authorization ? "omit" : "same-origin",
@@ -251,6 +272,7 @@ async function postJson<T>(
       ...extraHeaders,
     },
     body,
+    ...(opts?.signal ? { signal: opts.signal } : {}),
   });
   if (!resp.ok) {
     throw await parseError(resp);

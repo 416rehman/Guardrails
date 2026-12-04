@@ -94,7 +94,7 @@ export function useOperatorSnapshotQueries(): {
 
   const query = useQuery<OperatorLoadPhase>({
     queryKey: operatorQueryKeys.all,
-    queryFn: async (): Promise<OperatorLoadPhase> => {
+    queryFn: async ({ signal }): Promise<OperatorLoadPhase> => {
       const bearer = getApiToken();
       if (bearer) {
         try {
@@ -111,7 +111,7 @@ export function useOperatorSnapshotQueries(): {
           return { kind: "ready", data };
         } catch (err) {
           if (isAuthError(err)) {
-            const authMethods = await fetchBffAuthMethods();
+            const authMethods = await fetchBffAuthMethods(signal);
             return {
               kind: "unauthenticated",
               authMethods,
@@ -126,9 +126,9 @@ export function useOperatorSnapshotQueries(): {
         }
       }
 
-      const probe = await fetchBffSession();
+      const probe = await fetchBffSession(signal);
       if (probe.status === "unauthenticated") {
-        const authMethods = await fetchBffAuthMethods();
+        const authMethods = await fetchBffAuthMethods(signal);
         return {
           kind: "unauthenticated",
           authMethods,
@@ -152,7 +152,7 @@ export function useOperatorSnapshotQueries(): {
           return { kind: "ready", data };
         } catch (err) {
           if (isAuthError(err)) {
-            const authMethods = await fetchBffAuthMethods();
+            const authMethods = await fetchBffAuthMethods(signal);
             return {
               kind: "unauthenticated",
               authMethods,

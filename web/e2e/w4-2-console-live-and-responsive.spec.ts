@@ -7,6 +7,7 @@ import {
   expect,
   rpcPost,
   test,
+  trackRpcSettling,
 } from "./helpers";
 
 test.describe("W4-2 Live Telemetry, Dynamic Matrices, Responsive Tables, Cedar Filter, and Large Graph", () => {
@@ -15,20 +16,7 @@ test.describe("W4-2 Live Telemetry, Dynamic Matrices, Responsive Tables, Cedar F
     request,
   }, testInfo) => {
     const diagnostics = attachDiagnostics(page);
-    const inflight = new Set<object>();
-    page.on("request", (req) => {
-      if (!req.url().includes("OverviewService/LiveEvents")) {
-        inflight.add(req);
-      }
-    });
-    const finishReq = (req: object) => {
-      inflight.delete(req);
-    };
-    page.on("requestfinished", finishReq);
-    page.on("requestfailed", finishReq);
-    const waitSettled = async () => {
-      await expect.poll(() => inflight.size, { timeout: 10_000 }).toBe(0);
-    };
+    const waitSettled = trackRpcSettling(page);
 
     const baseViewport = page.viewportSize() ?? { width: 1440, height: 900 };
     const isDesktop = testInfo.project.name === "desktop";
@@ -106,6 +94,7 @@ test.describe("W4-2 Live Telemetry, Dynamic Matrices, Responsive Tables, Cedar F
       await page.goto(inv.url);
       const table = page.locator(".table-wrap table.responsive-table").first();
       await expect(table).toBeVisible();
+      await expect(table.locator("td[data-label]").first()).toBeVisible();
       expect(await table.locator("td[data-label]").count()).toBeGreaterThan(0);
       await assertDesktopTabletMobileClean(inv.name);
       if (inv.url === "/inventory/agents") {
@@ -174,6 +163,7 @@ test.describe("W4-2 Live Telemetry, Dynamic Matrices, Responsive Tables, Cedar F
     await page.getByRole("button", { name: "Cluster by action class" }).click();
     await expect(page.getByRole("button", { name: "Preview priority 100 nodes" })).toBeVisible();
     await page.unroute(largeSessionRoute);
+    await waitSettled();
 
     await page.goto("/protect/rules");
     await page.getByRole("radio", { name: "Code" }).click();

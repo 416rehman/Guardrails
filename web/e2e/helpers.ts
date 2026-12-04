@@ -117,20 +117,47 @@ export function attachDiagnostics(page: Page): PageDiagnostics {
 
 export function trackRpcSettling(page: Page): () => Promise<void> {
   const pending = new Set<Request>();
-  const isTracked = (req: Request) =>
-    (req.url().includes("/grdr.api.") || req.url().includes("/grdr.operator.")) &&
-    !req.url().includes("OverviewService/LiveEvents");
+  let activitySeq = 0;
+  const isTracked = (req: Request) => {
+    const url = req.url();
+    if (url.includes("OverviewService/LiveEvents") || url.includes("/bff/live")) {
+      return false;
+    }
+    return (
+      url.includes("/grdr.api.") ||
+      url.includes("/grdr.operator.") ||
+      url.includes("/bff/") ||
+      url.includes("/assets/")
+    );
+  };
 
   page.on("request", (req) => {
     if (isTracked(req)) {
+      activitySeq += 1;
       pending.add(req);
     }
   });
-  page.on("requestfinished", (req) => pending.delete(req));
-  page.on("requestfailed", (req) => pending.delete(req));
+  const settleRequest = (req: Request) => {
+    if (pending.delete(req)) {
+      activitySeq += 1;
+    }
+  };
+  page.on("requestfinished", settleRequest);
+  page.on("requestfailed", settleRequest);
 
   return async () => {
-    await expect.poll(() => pending.size, { timeout: 10_000 }).toBe(0);
+    await expect
+      .poll(
+        async () => {
+          if (pending.size > 0) return false;
+          const seqBefore = activitySeq;
+          await page.evaluate(() => document.fonts.ready).catch(() => {});
+          await new Promise((resolve) => setTimeout(resolve, 80));
+          return pending.size === 0 && activitySeq === seqBefore;
+        },
+        { timeout: 10_000, intervals: [50, 100, 150] },
+      )
+      .toBe(true);
   };
 }
 

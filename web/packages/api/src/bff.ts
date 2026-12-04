@@ -110,12 +110,13 @@ async function fetchBffStepUpProof(
   return proof;
 }
 
-export async function fetchBffSession(): Promise<BffSessionProbe> {
+export async function fetchBffSession(signal?: AbortSignal): Promise<BffSessionProbe> {
   try {
     const resp = await fetch("/bff/session", {
       credentials: "same-origin",
       cache: "no-store",
       redirect: "error",
+      ...(signal ? { signal } : {}),
     });
     if (resp.ok) {
       const session = (await resp.json()) as BffSessionInfo;
@@ -126,20 +127,27 @@ export async function fetchBffSession(): Promise<BffSessionProbe> {
       return { status: "unauthenticated" };
     }
     return { status: "unavailable" };
-  } catch {
+  } catch (err) {
+    if (signal?.aborted) {
+      throw err;
+    }
     return { status: "unavailable" };
   }
 }
 
-export async function fetchBffAuthMethods(): Promise<BffAuthMethods | null> {
+export async function fetchBffAuthMethods(signal?: AbortSignal): Promise<BffAuthMethods | null> {
   try {
     const resp = await fetch("/bff/auth-methods", {
       credentials: "same-origin",
       cache: "no-store",
+      ...(signal ? { signal } : {}),
     });
     if (!resp.ok) return null;
     return (await resp.json()) as BffAuthMethods;
-  } catch {
+  } catch (err) {
+    if (signal?.aborted) {
+      throw err;
+    }
     return null;
   }
 }
