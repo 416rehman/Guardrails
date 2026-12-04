@@ -149,11 +149,12 @@ export function GrdrCoverageRing({
             silent: true,
             pointer: { show: false },
             axisLine: { lineStyle: { width: 5, color: [[1, dialTrack]] } },
+            // Keep progress.show true on mount so ECharts initializes _progressEls before 0->N updates.
             progress: {
-              show: clamped > 0,
+              show: true,
               roundCap: true,
               width: 5,
-              itemStyle: { color: fgColor },
+              itemStyle: { color: fgColor, opacity: clamped > 0 ? 1 : 0 },
             },
             splitLine: { show: false },
             axisTick: { show: false },
@@ -195,11 +196,12 @@ export function GrdrCoverageRing({
             lineStyle: { width: 6, color: [[1, dialTrack]] },
           },
           progress: {
-            show: clamped > 0,
+            show: true,
             roundCap: true,
             width: 6,
             itemStyle: {
               color: fgColor,
+              opacity: clamped > 0 ? 1 : 0,
             },
           },
           axisTick: { show: false },

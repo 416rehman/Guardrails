@@ -469,30 +469,35 @@ mod tests {
         let jwks: JwkSet =
             serde_json::from_value(serde_json::to_value(trusted.jwk_set()).unwrap()).unwrap();
         let now = Timestamp::now().as_second();
+        let expected_nonce =
+            crate::auth::random_csprng_hex("bff.oidc.test.nonce", b"expected").unwrap();
+        let mismatch_nonce =
+            crate::auth::random_csprng_hex("bff.oidc.test.nonce", b"mismatch").unwrap();
+        assert_ne!(expected_nonce, mismatch_nonce);
         let claims = json!({
             "iss": issuer, "aud": "console-client", "sub": "idp-subject",
-            "iat": now, "exp": now.saturating_add(60), "nonce": "browser-nonce"
+            "iat": now, "exp": now.saturating_add(60), "nonce": expected_nonce
         });
         let mut shared = claims.clone();
         shared["aud"] = json!(["operator-client", "console-client"]);
         shared["azp"] = json!("console-client");
         let signed = trusted.sign_jwt("JWT", &shared).unwrap();
         assert_eq!(
-            rp.verify(&signed, "browser-nonce", &jwks).unwrap_err(),
+            rp.verify(&signed, &expected_nonce, &jwks).unwrap_err(),
             Error::Invalid
         );
         let signed = trusted.sign_jwt("JWT", &claims).unwrap();
         assert_eq!(
-            rp.verify(&signed, "browser-nonce", &jwks).unwrap().1.id,
+            rp.verify(&signed, &expected_nonce, &jwks).unwrap().1.id,
             "acc_signed_in"
         );
         assert_eq!(
-            rp.verify(&signed, "other-browser", &jwks).unwrap_err(),
+            rp.verify(&signed, &mismatch_nonce, &jwks).unwrap_err(),
             Error::Invalid
         );
         let signed = untrusted.sign_jwt("JWT", &claims).unwrap();
         assert_eq!(
-            rp.verify(&signed, "browser-nonce", &jwks).unwrap_err(),
+            rp.verify(&signed, &expected_nonce, &jwks).unwrap_err(),
             Error::Invalid
         );
 
@@ -524,7 +529,7 @@ mod tests {
             claims[name] = value;
             let token = trusted.sign_jwt("JWT", &claims).unwrap();
             assert_eq!(
-                rp.verify(&token, "browser-nonce", &jwks).unwrap_err(),
+                rp.verify(&token, &expected_nonce, &jwks).unwrap_err(),
                 error
             );
         }
@@ -532,12 +537,12 @@ mod tests {
         skewed_claims["iat"] = json!(now.saturating_add(5));
         let skewed = trusted.sign_jwt("JWT", &skewed_claims).unwrap();
         assert_eq!(
-            rp.verify(&skewed, "browser-nonce", &jwks).unwrap().1.id,
+            rp.verify(&skewed, &expected_nonce, &jwks).unwrap().1.id,
             "acc_signed_in"
         );
 
         let signed = trusted.sign_jwt("JWT", &claims).unwrap();
-        let (binding, account) = rp.verify(&signed, "browser-nonce", &jwks).unwrap();
+        let (binding, account) = rp.verify(&signed, &expected_nonce, &jwks).unwrap();
         bff.oidc = Some(Arc::new(rp));
         let cookie = bff.issue_session(account, SignIn::Oidc(binding)).unwrap();
         let cookie = cookie.to_str().unwrap().split(';').next().unwrap();

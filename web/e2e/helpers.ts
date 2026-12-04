@@ -3,7 +3,7 @@
 
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { test as baseTest, expect, type APIRequestContext, type Page } from "@playwright/test";
+import { test as baseTest, expect, type APIRequestContext, type Page, type Request } from "@playwright/test";
 
 export { expect };
 
@@ -13,22 +13,36 @@ export const test = baseTest.extend({
     const consoleTok = process.env.GRDR_E2E_CONSOLE_TOKEN?.trim() ?? "";
     const operatorUrl = process.env.GRDR_E2E_OPERATOR_BASE_URL?.trim() ?? "";
     const operatorTok = process.env.GRDR_E2E_OPERATOR_TOKEN?.trim() ?? "";
-    await page.addInitScript(
-      ({ cOrigin, cTok, oOrigin, oTok }) => {
-        const here = window.location.origin;
-        if (cOrigin && cTok && here === cOrigin) {
-          window.sessionStorage.setItem("grdr_api_token", cTok);
-        } else if (oOrigin && oTok && here === oOrigin) {
-          window.sessionStorage.setItem("grdr_api_token", oTok);
+    const consoleOrigin = consoleUrl ? new URL(consoleUrl).origin : "";
+    const operatorOrigin = operatorUrl ? new URL(operatorUrl).origin : "";
+
+    await page.route(
+      (url) => {
+        if (consoleOrigin && consoleTok && url.origin === consoleOrigin) {
+          return (
+            url.pathname.startsWith("/grdr.api.") && !url.pathname.endsWith("/LiveEvents")
+          );
         }
+        if (operatorOrigin && operatorTok && url.origin === operatorOrigin) {
+          return (
+            url.pathname.startsWith("/grdr.operator.") ||
+            url.pathname.startsWith("/v1/operator/")
+          );
+        }
+        return false;
       },
-      {
-        cOrigin: consoleUrl ? new URL(consoleUrl).origin : "",
-        cTok: consoleTok,
-        oOrigin: operatorUrl ? new URL(operatorUrl).origin : "",
-        oTok: operatorTok,
+      async (route) => {
+        const req = route.request();
+        const url = new URL(req.url());
+        const headers = { ...req.headers() };
+        const token = url.origin === operatorOrigin ? operatorTok : consoleTok;
+        if (token && !headers.authorization) {
+          headers.authorization = `Bearer ${token}`;
+        }
+        await route.continue({ headers });
       },
     );
+
     await use(page);
   },
 });
@@ -98,6 +112,25 @@ export function attachDiagnostics(page: Page): PageDiagnostics {
         `Unexpected failed requests: ${failedRequests.join("; ")}`,
       ).toEqual([]);
     },
+  };
+}
+
+export function trackRpcSettling(page: Page): () => Promise<void> {
+  const pending = new Set<Request>();
+  const isTracked = (req: Request) =>
+    (req.url().includes("/grdr.api.") || req.url().includes("/grdr.operator.")) &&
+    !req.url().includes("OverviewService/LiveEvents");
+
+  page.on("request", (req) => {
+    if (isTracked(req)) {
+      pending.add(req);
+    }
+  });
+  page.on("requestfinished", (req) => pending.delete(req));
+  page.on("requestfailed", (req) => pending.delete(req));
+
+  return async () => {
+    await expect.poll(() => pending.size, { timeout: 10_000 }).toBe(0);
   };
 }
 

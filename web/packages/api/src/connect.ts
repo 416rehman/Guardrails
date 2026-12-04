@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import browserSession from "../../../../contracts/interface/browser-session.json";
-
-const TOKEN_STORAGE_KEY = browserSession.consoleTokenStorageKey;
-const STEP_UP_STORAGE_KEY = "grdr_step_up_token";
 const BFF_LIVE_PATH = "/bff/live";
 export const JSON_CONTENT_TYPE = "application/json";
 
+let apiToken = "";
+let stepUpToken = "";
 let pendingSession: Promise<string> | undefined;
 
 export function setPendingCsrfToken(token?: string): void {
@@ -116,45 +114,19 @@ export class ConnectApiError extends Error {
 }
 
 export function getApiToken(): string {
-  try {
-    return window.sessionStorage.getItem(TOKEN_STORAGE_KEY) ?? "";
-  } catch {
-    return "";
-  }
+  return apiToken;
 }
 
 export function setApiToken(token: string): void {
-  try {
-    const trimmed = token.trim();
-    if (trimmed) {
-      window.sessionStorage.setItem(TOKEN_STORAGE_KEY, trimmed);
-    } else {
-      window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    }
-  } catch {
-    // ignore storage errors in non-browser tests
-  }
+  apiToken = token.trim();
 }
 
 export function getStepUpToken(): string {
-  try {
-    return window.sessionStorage.getItem(STEP_UP_STORAGE_KEY) ?? "";
-  } catch {
-    return "";
-  }
+  return stepUpToken;
 }
 
 export function setStepUpToken(token: string): void {
-  try {
-    const trimmed = token.trim();
-    if (trimmed) {
-      window.sessionStorage.setItem(STEP_UP_STORAGE_KEY, trimmed);
-    } else {
-      window.sessionStorage.removeItem(STEP_UP_STORAGE_KEY);
-    }
-  } catch {
-    // ignore storage errors in non-browser tests
-  }
+  stepUpToken = token.trim();
 }
 
 export type ConfirmAssertion = "confirmed" | "step-up";
@@ -163,9 +135,43 @@ export function connectLiveUrl(): string {
   return getApiToken() ? CONNECT_PATHS.liveEvents : BFF_LIVE_PATH;
 }
 
+type SessionProbeResult =
+  | { status: "authenticated"; csrfToken: string }
+  | { status: "unauthenticated" }
+  | { status: "unavailable" };
+
+async function probeBffSession(): Promise<SessionProbeResult> {
+  try {
+    const response = await fetch("/bff/session", {
+      credentials: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+    });
+    if (response.ok) {
+      const data = (await response.json()) as { csrf_token?: unknown };
+      return {
+        status: "authenticated",
+        csrfToken: typeof data.csrf_token === "string" ? data.csrf_token : "",
+      };
+    }
+    if (response.status === 401 || response.status === 403) {
+      return { status: "unauthenticated" };
+    }
+    return { status: "unavailable" };
+  } catch {
+    return { status: "unavailable" };
+  }
+}
+
 export async function fetchLiveEventsUrl(): Promise<string> {
   if (!getApiToken()) {
-    return BFF_LIVE_PATH;
+    const probe = await probeBffSession();
+    if (probe.status !== "unavailable") {
+      if (probe.status === "authenticated" && probe.csrfToken) {
+        setPendingCsrfToken(probe.csrfToken);
+      }
+      return BFF_LIVE_PATH;
+    }
   }
   const res = await connectPost<{ ticket?: string }>(CONNECT_PATHS.issueLiveTicket, {});
   return res.ticket
@@ -174,20 +180,8 @@ export async function fetchLiveEventsUrl(): Promise<string> {
 }
 
 async function readCsrfToken(): Promise<string> {
-  try {
-    const response = await fetch("/bff/session", {
-      credentials: "same-origin",
-      cache: "no-store",
-      redirect: "error",
-    });
-    if (response.ok) {
-      const { csrf_token } = (await response.json()) as { csrf_token?: unknown };
-      return typeof csrf_token === "string" ? csrf_token : "";
-    }
-  } catch {
-    return "";
-  }
-  return "";
+  const probe = await probeBffSession();
+  return probe.status === "authenticated" ? probe.csrfToken : "";
 }
 
 function bearerHeaders(): Record<string, string> {

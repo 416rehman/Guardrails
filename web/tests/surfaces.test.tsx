@@ -2,8 +2,16 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { CONNECT_PATHS, setApiToken } from "@grdr/api";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  CONNECT_PATHS,
+  fetchLiveEventsUrl,
+  getApiToken,
+  getStepUpToken,
+  setApiToken,
+  setPendingCsrfToken,
+  setStepUpToken,
+} from "@grdr/api";
 import { App } from "@grdr/console";
 import { OperatorApp } from "@grdr/operator";
 
@@ -281,6 +289,13 @@ describe("Milestone 15b Web Console & Operator Surfaces", () => {
     });
   });
 
+  afterEach(() => {
+    setApiToken("");
+    setStepUpToken("");
+    setPendingCsrfToken(undefined);
+    vi.restoreAllMocks();
+  });
+
   it("opens WhyCardDrawer from Home waiting approval and navigates Review/Compliance/Settings/Provider", async () => {
     window.history.replaceState(null, "", "/");
     installSurfacesMock();
@@ -402,5 +417,48 @@ describe("Milestone 15b Web Console & Operator Surfaces", () => {
 
     expect(await screen.findByRole("heading", { name: "Ready to protect your first endpoint" })).toBeTruthy();
     expect(within(screen.getByRole("main")).getByRole("button", { name: "Connect & MDM" })).toBeTruthy();
+  });
+
+  it("keeps bearer and step-up tokens in memory without writing to Web Storage", () => {
+    window.sessionStorage.clear();
+    window.localStorage.clear();
+    setApiToken("  operator-in-memory-token  ");
+    setStepUpToken("  step-up-in-memory  ");
+
+    expect(getApiToken()).toBe("operator-in-memory-token");
+    expect(getStepUpToken()).toBe("step-up-in-memory");
+    expect(window.sessionStorage.length).toBe(0);
+    expect(window.localStorage.length).toBe(0);
+
+    setApiToken("");
+    setStepUpToken("");
+    expect(getApiToken()).toBe("");
+    expect(getStepUpToken()).toBe("");
+  });
+
+  it("selects /bff/live for BFF sessions and IssueLiveTicket otherwise", async () => {
+    setApiToken("");
+    installSurfacesMock();
+    expect(await fetchLiveEventsUrl()).toBe("/bff/live");
+
+    vi.restoreAllMocks();
+    installSurfacesMock({ bffUnauthenticated: true });
+    expect(await fetchLiveEventsUrl()).toBe("/bff/live");
+
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = (typeof input === "string" ? input : input.toString()).split("?")[0];
+      if (path === "/bff/session") {
+        return new Response("<html></html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        });
+      }
+      if (path === CONNECT_PATHS.issueLiveTicket) {
+        return jsonResp({ ticket: "proxy-live-ticket" });
+      }
+      return jsonResp({}, 404);
+    });
+    expect(await fetchLiveEventsUrl()).toBe(`${CONNECT_PATHS.liveEvents}?ticket=proxy-live-ticket`);
   });
 });

@@ -195,11 +195,43 @@ test.describe("W4-2 Live Telemetry, Dynamic Matrices, Responsive Tables, Cedar F
 
     await page.goto("/respond");
     await waitSettled();
-    await page.getByRole("combobox", { name: "Scope" }).click();
-    await page.getByRole("option", { name: "Device" }).click();
+
+    const selectScope = async (optionName: "Device" | "Session") => {
+      const scopeCombo = page.getByRole("combobox", { name: "Scope" });
+      await scopeCombo.scrollIntoViewIfNeeded();
+      await scopeCombo.click();
+      const option = page.getByRole("option", { name: optionName });
+      await expect(option).toBeVisible();
+      // Poll consecutive bounding boxes so CSS-anchor popover open transitions settle cleanly without top-layer scrollIntoView shifts.
+      let lastKey = "";
+      let settledBox: { x: number; y: number; width: number; height: number } | null = null;
+      await expect
+        .poll(
+          async () => {
+            const box = await option.boundingBox();
+            if (!box) {
+              lastKey = "";
+              return false;
+            }
+            const key = `${Math.round(box.x)}:${Math.round(box.y)}:${Math.round(box.width)}:${Math.round(box.height)}`;
+            const stable = key === lastKey;
+            lastKey = key;
+            settledBox = box;
+            return stable;
+          },
+          { timeout: 5_000, intervals: [50, 80, 120] },
+        )
+        .toBe(true);
+      if (!settledBox) {
+        throw new Error(`Expected settled bounding box for Scope option ${optionName}`);
+      }
+      const { x, y, width, height } = settledBox;
+      await page.mouse.click(x + width / 2, y + height / 2);
+    };
+
+    await selectScope("Device");
     await expect(page.getByRole("combobox", { name: "Target ID" })).toContainText("dev-macbook-pro");
-    await page.getByRole("combobox", { name: "Scope" }).click();
-    await page.getByRole("option", { name: "Session" }).click();
+    await selectScope("Session");
     await expect(page.getByRole("combobox", { name: "Target ID" })).not.toContainText("dev-macbook-pro");
 
     await page.getByRole("button", { name: "Emergency controls" }).click();

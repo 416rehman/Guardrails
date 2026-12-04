@@ -1285,6 +1285,9 @@ describe("Console and Operator Plane workflows", () => {
       if (path === CONNECT_PATHS.getKillSwitch) {
         return mockJsonResponse({ killSwitch: { state: "inactive" } });
       }
+      if (path === CONNECT_PATHS.issueLiveTicket) {
+        return mockJsonResponse({ ticket: "test-live-ticket" });
+      }
       return mockJsonResponse({ code: "not_found", message: `Unmocked RPC ${path}` }, 404);
     });
 
