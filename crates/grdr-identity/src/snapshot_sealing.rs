@@ -15,7 +15,9 @@ use zeroize::Zeroizing;
 
 use crate::IdentityError;
 use crate::keystore::OsKeystore;
-use crate::secret_store::{DpapiSecretStore, SecretStore, SecretStoreKind};
+#[cfg(windows)]
+use crate::secret_store::DpapiSecretStore;
+use crate::secret_store::{SecretStore, SecretStoreKind};
 
 const SEALING_KEY_LEN: usize = 32;
 const SNAPSHOT_KEYSTORE_ENTROPY: &[u8] = b"grdr-daemon-snapshot-seal-v1";
@@ -61,7 +63,7 @@ pub fn resolve_snapshot_sealing_key(
 
     let fallback_exists = fallback_key_exists(req.fallback_key_path)?;
     if platform_uses_persistent_os_keystore()
-        && let Some(os_key) = load_existing_persistent_os_key(req)?
+        && let Some(os_key) = load_existing_persistent_os_key(req, fallback_exists)?
     {
         if fallback_exists {
             return Err(IdentityError::SecretStore(
@@ -127,7 +129,10 @@ fn create_or_read_fallback_key(path: &Path, scope: KeyFileScope) -> Result<AeadK
 
 fn load_existing_persistent_os_key(
     req: SnapshotSealingRequest<'_>,
+    fallback_exists: bool,
 ) -> Result<Option<SnapshotSealingKey>, IdentityError> {
+    #[cfg(not(target_os = "macos"))]
+    let _ = fallback_exists;
     #[cfg(windows)]
     {
         let store = DpapiSecretStore::open_readonly(
@@ -156,7 +161,7 @@ fn load_existing_persistent_os_key(
             })),
             Ok(None) => Ok(None),
             Err(err) => {
-                if !req.create_if_missing {
+                if !req.create_if_missing && !fallback_exists {
                     Err(err)
                 } else {
                     Ok(None)
