@@ -3931,8 +3931,8 @@ verification = ["cargo test -p grdr-crypto"]
 crate = "grdr-crypto"
 file = "crates/grdr-crypto/src/key_file_acl_win_sec.rs"
 symbol = "verify_dacl_aces"
-lines = "318-404"
-invariant = "Reads bounded ACL_SIZE_INFORMATION and validates AceSize >= offset_of!(ACCESS_ALLOWED_ACE, SidStart) + 8 plus raw SID header bounds before slicing ACE bytes."
+lines = "322-369"
+invariant = "Checks non-null DACL with IsValidAcl and GetAclInformation(AclSizeInformation) before slicing bounded AclBytesInUse bytes for safe Rust ACE parsing."
 owner = "security"
 verification = ["cargo test -p grdr-crypto"]
 
@@ -3940,7 +3940,7 @@ verification = ["cargo test -p grdr-crypto"]
 crate = "grdr-crypto"
 file = "crates/grdr-crypto/src/key_file_acl_win_sec.rs"
 symbol = "check_allowed_ace_sid"
-lines = "454-523"
+lines = "473-542"
 invariant = "Checks non-null, raw SID bounds, IsValidSid, and GetLengthSid bounds against AceSize prior to comparing well-known and token SIDs."
 owner = "security"
 verification = ["cargo test -p grdr-crypto"]
@@ -4057,7 +4057,7 @@ verification = ["cargo test -p grdr-identity"]
 crate = "grdr-identity"
 file = "crates/grdr-identity/src/device_key_macos.rs"
 symbol = "read_seckey_token_id"
-lines = "248-268"
+lines = "247-267"
 invariant = "Reads Apple kSecAttrTokenID attribute from SecKey CFDictionary and validates CFGetTypeID == CFString::type_id() before wrapping via wrap_under_get_rule."
 owner = "identity"
 verification = ["cargo test -p grdr-identity"]

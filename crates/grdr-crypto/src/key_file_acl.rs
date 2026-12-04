@@ -565,7 +565,9 @@ mod tests {
 
         for wide in [0o640u32, 0o644, 0o604, 0o660, 0o755] {
             fs::set_permissions(&key_path, fs::Permissions::from_mode(wide)).unwrap();
-            let err = load_or_create_keypair(&key_path).unwrap_err();
+            let Err(err) = load_or_create_keypair(&key_path) else {
+                panic!("expected refusal for mode {wide:04o}");
+            };
             assert_eq!(
                 err.code(),
                 crate::CODE_CRYPTO_INSECURE_PERMISSIONS,
@@ -579,7 +581,9 @@ mod tests {
 
         let sym_path = dir.join("link.key");
         std::os::unix::fs::symlink(&key_path, &sym_path).unwrap();
-        let sym_err = load_or_create_keypair(&sym_path).unwrap_err();
+        let Err(sym_err) = load_or_create_keypair(&sym_path) else {
+            panic!("expected refusal for symlinked key file");
+        };
         assert_eq!(sym_err.code(), crate::CODE_CRYPTO_INSECURE_PERMISSIONS);
 
         let _ = fs::remove_dir_all(&dir);

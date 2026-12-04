@@ -12,12 +12,12 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
-    CheckTokenMembership, CreateWellKnownSid, DACL_SECURITY_INFORMATION, GetAce, GetAclInformation,
-    GetLengthSid, GetSecurityDescriptorControl, GetTokenInformation, INHERITED_ACE, IsValidSid,
-    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PRESENT, SE_DACL_PROTECTED,
-    SECURITY_DESCRIPTOR_CONTROL, SECURITY_MAX_SID_SIZE, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER,
-    TokenOwner, TokenUser, WinAnonymousSid, WinAuthenticatedUserSid, WinBuiltinAdministratorsSid,
-    WinBuiltinUsersSid, WinLocalSystemSid, WinWorldSid,
+    CheckTokenMembership, CreateWellKnownSid, DACL_SECURITY_INFORMATION, GetAclInformation,
+    GetLengthSid, GetSecurityDescriptorControl, GetTokenInformation, INHERITED_ACE, IsValidAcl,
+    IsValidSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PRESENT,
+    SE_DACL_PROTECTED, SECURITY_DESCRIPTOR_CONTROL, SECURITY_MAX_SID_SIZE, TOKEN_OWNER,
+    TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenUser, WinAnonymousSid, WinAuthenticatedUserSid,
+    WinBuiltinAdministratorsSid, WinBuiltinUsersSid, WinLocalSystemSid, WinWorldSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
@@ -315,19 +315,35 @@ pub(crate) fn verify_security_descriptor_handles(
     verify_dacl_aces(dacl, label, scope, principal)
 }
 
+fn acl_err(path: &Path, msg: &str) -> CryptoError {
+    CryptoError::InsecurePermissions(format!("{msg} on {}", path.display()))
+}
+
 fn verify_dacl_aces(
     dacl: *mut ACL,
     path: &Path,
     scope: KeyFileScope,
     principal: &TokenPrincipal,
 ) -> Result<(), CryptoError> {
+    if dacl.is_null() {
+        return Err(acl_err(path, "refusing key file with missing or NULL DACL"));
+    }
+    #[allow(
+        unsafe_code,
+        reason = "Validate Win32 ACL structure before querying bounded byte size."
+    )]
+    // SAFETY: dacl is non-null and originates from GetSecurityInfo or a validated SD.
+    let acl_valid = unsafe { IsValidAcl(dacl) };
+    if acl_valid == 0 {
+        return Err(acl_err(path, "refusing key file with malformed DACL"));
+    }
     let mut size_info = ACL_SIZE_INFORMATION::default();
     let info_len = u32::try_from(std::mem::size_of::<ACL_SIZE_INFORMATION>()).unwrap_or(12);
     #[allow(
         unsafe_code,
-        reason = "Read ACE count from verified non-null Win32 DACL."
+        reason = "Read ACE count and used byte span from verified non-null Win32 DACL."
     )]
-    // SAFETY: dacl was returned by GetSecurityInfo and confirmed non-null.
+    // SAFETY: dacl passed IsValidAcl and size_info is stack storage of info_len bytes.
     let ok = unsafe {
         GetAclInformation(
             dacl,
@@ -337,68 +353,71 @@ fn verify_dacl_aces(
         )
     };
     if ok == 0 {
-        return Err(CryptoError::InsecurePermissions(format!(
-            "failed reading DACL ACE count on {}",
-            path.display()
-        )));
+        return Err(acl_err(path, "failed reading DACL ACE count"));
     }
+    let bytes_in_use = usize::try_from(size_info.AclBytesInUse).unwrap_or(0);
+    if bytes_in_use < std::mem::size_of::<ACL>() || bytes_in_use > usize::from(u16::MAX) {
+        return Err(acl_err(path, "malformed DACL byte length"));
+    }
+    #[allow(
+        unsafe_code,
+        reason = "Slice bounded Win32 DACL buffer using validated AclBytesInUse."
+    )]
+    // SAFETY: dacl passed IsValidAcl and GetAclInformation reports bytes_in_use within the ACL.
+    let dacl_bytes = unsafe { std::slice::from_raw_parts(dacl.cast::<u8>(), bytes_in_use) };
+    verify_dacl_bytes(dacl_bytes, size_info.AceCount, path, scope, principal)
+}
+
+pub(crate) fn verify_dacl_bytes(
+    dacl_bytes: &[u8],
+    ace_count: u32,
+    path: &Path,
+    scope: KeyFileScope,
+    principal: &TokenPrincipal,
+) -> Result<(), CryptoError> {
+    let acl_hdr_len = std::mem::size_of::<ACL>();
+    let ace_hdr_len = std::mem::size_of::<ACE_HEADER>();
+    if dacl_bytes.len() < acl_hdr_len {
+        return Err(acl_err(path, "malformed DACL byte length"));
+    }
+    let mut offset = acl_hdr_len;
     let mut allowed_aces: u32 = 0;
-    for idx in 0..size_info.AceCount {
-        let mut ace_ptr = null_mut();
-        #[allow(unsafe_code, reason = "Read bounded ACE entry from Win32 DACL.")]
-        // SAFETY: idx < size_info.AceCount on validated DACL.
-        let ace_ok = unsafe { GetAce(dacl, idx, &mut ace_ptr) };
-        if ace_ok == 0 || ace_ptr.is_null() {
-            return Err(CryptoError::InsecurePermissions(format!(
-                "failed reading ACE {idx} on {}",
-                path.display()
-            )));
+    for idx in 0..ace_count {
+        let hdr_bytes: [u8; 4] = offset
+            .checked_add(ace_hdr_len)
+            .and_then(|end| dacl_bytes.get(offset..end))
+            .and_then(|s| s.try_into().ok())
+            .ok_or_else(|| acl_err(path, &format!("failed reading ACE {idx}")))?;
+        let [ace_type, ace_flags, size_lo, size_hi] = hdr_bytes;
+        let ace_size = usize::from(u16::from_ne_bytes([size_lo, size_hi]));
+        let ace_end = (ace_size >= ace_hdr_len)
+            .then(|| offset.checked_add(ace_size))
+            .flatten()
+            .filter(|end| *end <= dacl_bytes.len())
+            .ok_or_else(|| acl_err(path, "malformed ACE size"))?;
+        let ace_bytes = dacl_bytes
+            .get(offset..ace_end)
+            .ok_or_else(|| acl_err(path, "malformed ACE size"))?;
+        if (u32::from(ace_flags) & INHERITED_ACE) != 0 {
+            return Err(acl_err(path, "refusing key file with inherited ACE"));
         }
-        #[allow(unsafe_code, reason = "Read ACE header fields using read_unaligned.")]
-        // SAFETY: ace_ptr points to valid ACE buffer returned by GetAce.
-        let header = unsafe { std::ptr::read_unaligned(ace_ptr.cast::<ACE_HEADER>()) };
-        if (u32::from(header.AceFlags) & INHERITED_ACE) != 0 {
-            return Err(CryptoError::InsecurePermissions(format!(
-                "refusing key file {} with inherited ACE",
-                path.display()
-            )));
-        }
-        match u32::from(header.AceType) {
+        match u32::from(ace_type) {
             ACCESS_ALLOWED_ACE_TYPE => {
-                let ace_size = usize::from(header.AceSize);
-                let sid_offset = std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart);
-                if ace_size < sid_offset.saturating_add(MIN_WIN32_SID_BYTES) {
-                    return Err(CryptoError::InsecurePermissions(format!(
-                        "malformed ACE size on {}",
-                        path.display()
-                    )));
-                }
-                let ace_bytes;
-                #[allow(
-                    unsafe_code,
-                    reason = "Slice bounded ACCESS_ALLOWED_ACE bytes from GetAce before parsing SID."
-                )]
-                // SAFETY: header.AceSize was validated >= sid_offset + MIN_WIN32_SID_BYTES within ACE buffer.
-                unsafe {
-                    ace_bytes = std::slice::from_raw_parts(ace_ptr.cast::<u8>(), ace_size);
-                }
                 check_allowed_ace_bytes(ace_bytes, path, scope, principal)?;
                 allowed_aces = allowed_aces.saturating_add(1);
             }
             ACCESS_DENIED_ACE_TYPE => {}
             other => {
-                return Err(CryptoError::InsecurePermissions(format!(
-                    "refusing unsupported ACE type {other} on {}",
-                    path.display()
-                )));
+                return Err(acl_err(
+                    path,
+                    &format!("refusing unsupported ACE type {other}"),
+                ));
             }
         }
+        offset = ace_end;
     }
     if allowed_aces == 0 {
-        return Err(CryptoError::InsecurePermissions(format!(
-            "refusing key file {} with empty allow DACL",
-            path.display()
-        )));
+        return Err(acl_err(path, "refusing key file with empty allow DACL"));
     }
     Ok(())
 }
@@ -608,6 +627,127 @@ pub(crate) mod tests {
             check_allowed_ace_bytes(&truncated, path, KeyFileScope::User, &principal).unwrap_err();
         assert_eq!(
             truncated_err.code(),
+            crate::CODE_CRYPTO_INSECURE_PERMISSIONS
+        );
+    }
+
+    #[test]
+    fn verify_dacl_bytes_validates_bounds_ace_types_and_allows_principal() {
+        let principal = current_token_principal().unwrap();
+        let path = Path::new("dacl-slice.key");
+
+        let make_acl = |ace_count: u16, aces: &[u8]| -> Vec<u8> {
+            let total = u16::try_from(8usize.saturating_add(aces.len())).unwrap();
+            let mut buf = Vec::with_capacity(usize::from(total));
+            buf.extend_from_slice(&[2, 0]);
+            buf.extend_from_slice(&total.to_ne_bytes());
+            buf.extend_from_slice(&ace_count.to_ne_bytes());
+            buf.extend_from_slice(&0u16.to_ne_bytes());
+            buf.extend_from_slice(aces);
+            buf
+        };
+
+        assert_eq!(
+            verify_dacl_bytes(&[2u8; 7], 0, path, KeyFileScope::User, &principal)
+                .unwrap_err()
+                .code(),
+            crate::CODE_CRYPTO_INSECURE_PERMISSIONS
+        );
+        assert_eq!(
+            verify_dacl_bytes(&make_acl(0, &[]), 0, path, KeyFileScope::User, &principal)
+                .unwrap_err()
+                .code(),
+            crate::CODE_CRYPTO_INSECURE_PERMISSIONS
+        );
+
+        let short_ace = [ACCESS_ALLOWED_ACE_TYPE as u8, 0, 3, 0];
+        assert_eq!(
+            verify_dacl_bytes(
+                &make_acl(1, &short_ace),
+                1,
+                path,
+                KeyFileScope::User,
+                &principal
+            )
+            .unwrap_err()
+            .code(),
+            crate::CODE_CRYPTO_INSECURE_PERMISSIONS
+        );
+
+        let mut oob_ace = vec![0u8; 16];
+        oob_ace[0] = ACCESS_ALLOWED_ACE_TYPE as u8;
+        oob_ace[2..4].copy_from_slice(&40u16.to_ne_bytes());
+        assert_eq!(
+            verify_dacl_bytes(
+                &make_acl(1, &oob_ace),
+                1,
+                path,
+                KeyFileScope::User,
+                &principal
+            )
+            .unwrap_err()
+            .code(),
+            crate::CODE_CRYPTO_INSECURE_PERMISSIONS
+        );
+
+        let mut valid_ace = Vec::with_capacity(8usize.saturating_add(principal.user_sid.len()));
+        let ace_len = u16::try_from(8usize.saturating_add(principal.user_sid.len())).unwrap();
+        valid_ace.push(ACCESS_ALLOWED_ACE_TYPE as u8);
+        valid_ace.push(0);
+        valid_ace.extend_from_slice(&ace_len.to_ne_bytes());
+        valid_ace.extend_from_slice(&0x001f_01ffu32.to_ne_bytes());
+        valid_ace.extend_from_slice(&principal.user_sid);
+        verify_dacl_bytes(
+            &make_acl(1, &valid_ace),
+            1,
+            path,
+            KeyFileScope::User,
+            &principal,
+        )
+        .unwrap();
+
+        let mut inherited = valid_ace.clone();
+        inherited[1] = INHERITED_ACE as u8;
+        assert_eq!(
+            verify_dacl_bytes(
+                &make_acl(1, &inherited),
+                1,
+                path,
+                KeyFileScope::User,
+                &principal
+            )
+            .unwrap_err()
+            .code(),
+            crate::CODE_CRYPTO_INSECURE_PERMISSIONS
+        );
+
+        let mut audit = valid_ace.clone();
+        audit[0] = 2;
+        assert_eq!(
+            verify_dacl_bytes(
+                &make_acl(1, &audit),
+                1,
+                path,
+                KeyFileScope::User,
+                &principal
+            )
+            .unwrap_err()
+            .code(),
+            crate::CODE_CRYPTO_INSECURE_PERMISSIONS
+        );
+
+        let mut deny_only = valid_ace;
+        deny_only[0] = ACCESS_DENIED_ACE_TYPE as u8;
+        assert_eq!(
+            verify_dacl_bytes(
+                &make_acl(1, &deny_only),
+                1,
+                path,
+                KeyFileScope::User,
+                &principal
+            )
+            .unwrap_err()
+            .code(),
             crate::CODE_CRYPTO_INSECURE_PERMISSIONS
         );
     }

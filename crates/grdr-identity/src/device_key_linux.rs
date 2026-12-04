@@ -29,9 +29,6 @@ use crate::device_keystore::{
     validate_key_label, verify_device_signature,
 };
 
-#[cfg(target_os = "linux")]
-const TPMRM0_PATH: &str = "/dev/tpmrm0";
-#[cfg(not(target_os = "linux"))]
 const TPMRM0_PATH: &str = "/dev/tpmrm0";
 
 pub trait Tpm2Session {
@@ -673,7 +670,11 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_dev_tpmrm0_transport_rejects_regular_file_and_reports_missing_device() {
-        let dir = std::env::temp_dir().join("grdr-tpmrm0-dev-check");
+        let nonce = grdr_crypto::random_bytes_16().unwrap_or([4u8; 16]);
+        let dir = std::env::temp_dir().join(format!(
+            "grdr-tpmrm0-dev-check-{}",
+            grdr_crypto::encode_lower_hex(&nonce)
+        ));
         fs::create_dir_all(&dir).unwrap();
         let fake_dev = dir.join("fake-tpmrm0");
         fs::write(&fake_dev, b"not-a-char-dev").unwrap();

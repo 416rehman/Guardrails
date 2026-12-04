@@ -100,10 +100,9 @@ pub(crate) fn classify_sec_code(code: i32, op: &str) -> DeviceKeyError {
 mod darwin {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD as B64;
-    use core_foundation::base::{TCFType as _, ToVoid as _};
+    use core_foundation::base::{CFGetTypeID, TCFType as _, ToVoid as _};
     use core_foundation::dictionary::CFDictionary;
     use core_foundation::string::CFString;
-    use core_foundation_sys::base::CFGetTypeID;
     use grdr_crypto::{KeyFileScope, der_ecdsa_sig_to_fixed_rs};
     use security_framework::access_control::{ProtectionMode, SecAccessControl};
     use security_framework::item::{
