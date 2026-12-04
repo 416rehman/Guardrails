@@ -20,7 +20,11 @@ mod tests {
     #[test]
     fn sqlite_relational_passes_port_contract() {
         let store = SqliteRelationalStore::open_in_memory().unwrap();
-        grdr_ports_testkit::assert_relational_store_contract(&store).unwrap();
+        grdr_ports_testkit::contract_rel_bus::assert_single_organisation_relational_store_contract(
+            &store,
+        )
+        .unwrap();
+        let store = SqliteRelationalStore::open_in_memory().unwrap();
         grdr_ports_testkit::assert_kv_conditional_write_race(&store).unwrap();
     }
 
@@ -58,6 +62,17 @@ mod tests {
         }
 
         let reopened = SqliteRelationalStore::open(&db_path).unwrap();
+        let other = OrgId::new("org-other").unwrap();
+        let delegated =
+            SingleCtx::with_delegation(ctx.organisation_id().clone(), "del_a", 1).unwrap();
+        assert_eq!(
+            reopened.bind_organisation(&other).unwrap_err().code,
+            grdr_ports::CODE_TENANT_SCOPE_MISMATCH
+        );
+        assert_eq!(
+            reopened.upsert_device(&delegated, &dev).unwrap_err().code,
+            grdr_ports::CODE_TENANT_SCOPE_MISMATCH
+        );
         let loaded = reopened
             .get_device(&read_ctx, "dev-wal-1")
             .unwrap()

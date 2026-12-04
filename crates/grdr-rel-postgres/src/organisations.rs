@@ -30,7 +30,8 @@ const ROLE_SCOPE: &str = "
 
 const OPERATOR_SCOPE: &str = "EXISTS (
     SELECT FROM tenant_tables AS relation CROSS JOIN reachable_roles AS role
-    WHERE has_any_column_privilege(role.oid, relation.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
+    WHERE pg_has_role(role.oid, relation.relowner, 'USAGE')
+       OR has_any_column_privilege(role.oid, relation.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
        OR has_table_privilege(role.oid, relation.oid, 'DELETE,TRUNCATE,TRIGGER,MAINTAIN')
 )";
 

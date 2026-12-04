@@ -445,7 +445,8 @@ async fn run_console_request(
 }
 
 pub(crate) fn live_ticket(request: &Request) -> Option<String> {
-    if request.uri().path() != LIVE_EVENTS {
+    if request.uri().path() != LIVE_EVENTS || request.headers().contains_key(header::AUTHORIZATION)
+    {
         return None;
     }
     extract_query_param(request.uri().query()?, "ticket")

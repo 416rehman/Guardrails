@@ -9,7 +9,7 @@ forbid (
 
 forbid (
     principal is Grdr::Console::AgentSession,
-    action == Grdr::Console::Action::"tenant.change",
+    action in [Grdr::Console::Action::"tenant.read", Grdr::Console::Action::"tenant.change", Grdr::Console::Action::"tenant.approve"],
     resource
 );
 

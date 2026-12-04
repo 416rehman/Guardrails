@@ -11,7 +11,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use grdr_model::{CodedError, Device, Finding, SessionSummary};
-use grdr_ports::{DeviceRepo, EntityKind, FindingRepo, SessionSummaryRepo, SingleCtx, TenantCtx};
+use grdr_ports::{
+    CODE_TENANT_SCOPE_MISMATCH, DeviceRepo, EntityKind, FindingRepo, OrgId, SessionSummaryRepo,
+    SingleCtx, TenantCtx,
+};
 
 use crate::schema::{CODE_REL_CODEC, CODE_REL_IO, configure_and_migrate};
 
@@ -63,6 +66,33 @@ impl SqliteRelationalStore {
         })
     }
 
+    pub fn bind_organisation(&self, org: &OrgId) -> Result<(), CodedError> {
+        let conn = self.lock_conn()?;
+        bind_organisation(&conn, org)
+    }
+
+    pub(crate) fn lock_single(
+        &self,
+        ctx: &SingleCtx,
+    ) -> Result<MutexGuard<'_, Connection>, CodedError> {
+        if ctx.delegation_id().is_some() || ctx.delegation_epoch().is_some() {
+            return Err(single_organisation_error());
+        }
+        let conn = self.lock_conn()?;
+        bind_organisation(&conn, ctx.organisation_id())?;
+        Ok(conn)
+    }
+
+    pub(crate) fn lock_tenant(
+        &self,
+        ctx: &TenantCtx,
+    ) -> Result<MutexGuard<'_, Connection>, CodedError> {
+        let TenantCtx::Single(single) = ctx else {
+            return Err(single_organisation_error());
+        };
+        self.lock_single(single)
+    }
+
     pub(crate) fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>, CodedError> {
         self.conn.lock().map_err(|_| {
             CodedError::new(
@@ -74,6 +104,50 @@ impl SqliteRelationalStore {
     }
 }
 
+fn bind_organisation(conn: &Connection, org: &OrgId) -> Result<(), CodedError> {
+    let current = || {
+        conn.query_row(
+            "SELECT organisation_id FROM embedded_organisation WHERE slot = 1",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(sql_io_err)
+    };
+    if let Some(bound) = current()? {
+        return if bound == org.as_str() {
+            Ok(())
+        } else {
+            Err(single_organisation_error())
+        };
+    }
+    conn.execute(
+        "INSERT INTO embedded_organisation (slot, organisation_id)
+         SELECT 1, ?1 WHERE NOT EXISTS (
+             SELECT 1 FROM device WHERE organisation_id <> ?1
+             UNION ALL SELECT 1 FROM session_summary WHERE organisation_id <> ?1
+             UNION ALL SELECT 1 FROM finding WHERE organisation_id <> ?1
+             UNION ALL SELECT 1 FROM policy_pack WHERE organisation_id <> ?1
+             UNION ALL SELECT 1 FROM user_profile WHERE organisation_id <> ?1
+             UNION ALL SELECT 1 FROM tenant_kv WHERE organisation_id <> ?1
+         ) ON CONFLICT (slot) DO NOTHING",
+        [org.as_str()],
+    )
+    .map_err(sql_io_err)?;
+    if current()?.as_deref() != Some(org.as_str()) {
+        return Err(single_organisation_error());
+    }
+    Ok(())
+}
+
+fn single_organisation_error() -> CodedError {
+    CodedError::new(
+        CODE_TENANT_SCOPE_MISMATCH,
+        "SQLite accepts only the deployment's bound organisation without delegation.",
+        "Use the embedded organisation or configure PostgreSQL storage.",
+    )
+}
+
 impl DeviceRepo for SqliteRelationalStore {
     fn upsert_device(&self, ctx: &SingleCtx, device: &Device) -> Result<(), CodedError> {
         let payload = encode_json(device)?;
@@ -81,7 +155,7 @@ impl DeviceRepo for SqliteRelationalStore {
         let online = i64::from(device.online);
         let last_seen = device.last_seen.to_string();
 
-        let mut conn = self.lock_conn()?;
+        let mut conn = self.lock_single(ctx)?;
         let tx = conn.transaction().map_err(sql_io_err)?;
         tx.execute(
             "INSERT INTO device (organisation_id, device_id, hostname, os, arch, online, last_seen, payload_json)
@@ -144,7 +218,7 @@ impl DeviceRepo for SqliteRelationalStore {
     }
 
     fn get_device(&self, ctx: &TenantCtx, device_id: &str) -> Result<Option<Device>, CodedError> {
-        let conn = self.lock_conn()?;
+        let conn = self.lock_tenant(ctx)?;
         let placeholders = in_placeholders(ctx.organisation_ids().len(), 2);
         let sql = format!(
             "SELECT payload_json FROM device WHERE device_id = ?1 AND organisation_id IN ({placeholders}) LIMIT 1"
@@ -159,7 +233,7 @@ impl DeviceRepo for SqliteRelationalStore {
     }
 
     fn list_devices(&self, ctx: &TenantCtx) -> Result<Vec<Device>, CodedError> {
-        let conn = self.lock_conn()?;
+        let conn = self.lock_tenant(ctx)?;
         let placeholders = in_placeholders(ctx.organisation_ids().len(), 1);
         let sql = format!(
             "SELECT payload_json FROM device WHERE organisation_id IN ({placeholders}) ORDER BY last_seen DESC, device_id ASC"
@@ -181,7 +255,7 @@ impl SessionSummaryRepo for SqliteRelationalStore {
         let started_at = summary.started_at.to_string();
         let last_activity = summary.last_activity.to_string();
 
-        let mut conn = self.lock_conn()?;
+        let mut conn = self.lock_single(ctx)?;
         let tx = conn.transaction().map_err(sql_io_err)?;
         tx.execute(
             "INSERT INTO session_summary (organisation_id, session_id, device_id, agent_name, user_id, started_at, last_activity, payload_json)
@@ -226,7 +300,7 @@ impl SessionSummaryRepo for SqliteRelationalStore {
         ctx: &TenantCtx,
         session_id: &str,
     ) -> Result<Option<SessionSummary>, CodedError> {
-        let conn = self.lock_conn()?;
+        let conn = self.lock_tenant(ctx)?;
         let placeholders = in_placeholders(ctx.organisation_ids().len(), 2);
         let sql = format!(
             "SELECT payload_json FROM session_summary WHERE session_id = ?1 AND organisation_id IN ({placeholders}) LIMIT 1"
@@ -241,7 +315,7 @@ impl SessionSummaryRepo for SqliteRelationalStore {
     }
 
     fn list_session_summaries(&self, ctx: &TenantCtx) -> Result<Vec<SessionSummary>, CodedError> {
-        let conn = self.lock_conn()?;
+        let conn = self.lock_tenant(ctx)?;
         let placeholders = in_placeholders(ctx.organisation_ids().len(), 1);
         let sql = format!(
             "SELECT payload_json FROM session_summary WHERE organisation_id IN ({placeholders}) ORDER BY last_activity DESC, session_id ASC"
@@ -260,7 +334,7 @@ impl FindingRepo for SqliteRelationalStore {
         let lifecycle = encode_json(&finding.lifecycle)?;
         let detected_at = finding.detected_at.to_string();
 
-        let mut conn = self.lock_conn()?;
+        let mut conn = self.lock_single(ctx)?;
         let tx = conn.transaction().map_err(sql_io_err)?;
         tx.execute(
             "INSERT INTO finding (organisation_id, finding_id, session_id, device_id, severity, lifecycle, detected_at, payload_json)
@@ -305,7 +379,7 @@ impl FindingRepo for SqliteRelationalStore {
         ctx: &TenantCtx,
         finding_id: &str,
     ) -> Result<Option<Finding>, CodedError> {
-        let conn = self.lock_conn()?;
+        let conn = self.lock_tenant(ctx)?;
         let placeholders = in_placeholders(ctx.organisation_ids().len(), 2);
         let sql = format!(
             "SELECT payload_json FROM finding WHERE finding_id = ?1 AND organisation_id IN ({placeholders}) LIMIT 1"
@@ -320,7 +394,7 @@ impl FindingRepo for SqliteRelationalStore {
     }
 
     fn list_findings(&self, ctx: &TenantCtx) -> Result<Vec<Finding>, CodedError> {
-        let conn = self.lock_conn()?;
+        let conn = self.lock_tenant(ctx)?;
         let placeholders = in_placeholders(ctx.organisation_ids().len(), 1);
         let sql = format!(
             "SELECT payload_json FROM finding WHERE organisation_id IN ({placeholders}) ORDER BY detected_at DESC, finding_id ASC"

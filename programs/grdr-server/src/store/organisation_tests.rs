@@ -33,6 +33,26 @@ const UPDATE_FINDING: &str = "/grdr.api.response.v1alpha1.ResponseService/Update
 const DEVICES: &str = "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices";
 pub(crate) const FIXTURE_ID: &str = "org-default";
 
+#[cfg(unix)]
+#[test]
+fn tenant_state_refuses_aliased_key_and_catalogue_directory() {
+    let root = std::env::temp_dir().join(format!("grdr-state-alias-{}", uuid::Uuid::now_v7()));
+    let state = root.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let backend = StorageBackend::Ha {
+        postgres_dsn: String::new(),
+        object_store_dir: root.join("objects"),
+        state_dir: state.clone(),
+    };
+    let org_a = OrgId::new("org_a").unwrap();
+    let org_b = OrgId::new("org_b").unwrap();
+    backend.for_organisation(&org_a).unwrap();
+    let tenants = state.join("organisations");
+    std::os::unix::fs::symlink(tenants.join(org_a.as_str()), tenants.join(org_b.as_str())).unwrap();
+    assert!(backend.for_organisation(&org_b).is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 pub(crate) fn tenant(name: &str, account: &str) -> AppState {
     let record = Organisation::new(name, OwnerOfRecord::Customer, account.into()).unwrap();
     open_tenant(record)
@@ -224,6 +244,10 @@ async fn organisation_credentials_scope_resources_exports_and_live_events() {
         StatusCode::FORBIDDEN
     );
     assert_eq!(
+        post(&app_a, EXPORT, "agent", json!({})).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
         post(&app_b, PERSON, "b", json!({"id":"usr_a"})).await.0,
         StatusCode::FORBIDDEN
     );
@@ -237,6 +261,17 @@ async fn organisation_credentials_scope_resources_exports_and_live_events() {
     let update = json!({"id":"fnd_a", "lifecycle":"FINDING_LIFECYCLE_ACKNOWLEDGED"});
     assert_eq!(
         post(&app_b, UPDATE_FINDING, "b", update.clone()).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post(
+            &app_b,
+            "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
+            "b",
+            json!({"action": "KILL_ACTION_RELEASE", "scope": "KILL_SCOPE_ORGANISATION", "targetId": a.org_id().as_str()}),
+        )
+        .await
+        .0,
         StatusCode::FORBIDDEN
     );
     assert_eq!(
@@ -265,6 +300,14 @@ async fn organisation_credentials_scope_resources_exports_and_live_events() {
     assert_eq!(
         app_a.oneshot(request()).await.unwrap().status(),
         StatusCode::UNAUTHORIZED
+    );
+    let mixed = Request::get(&path)
+        .header("authorization", "Bearer a")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app_b.clone().oneshot(mixed).await.unwrap().status(),
+        StatusCode::FORBIDDEN
     );
     let stream = app_b.oneshot(request()).await.unwrap();
     assert_eq!(stream.status(), StatusCode::OK);

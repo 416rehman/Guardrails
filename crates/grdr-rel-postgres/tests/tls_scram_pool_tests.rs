@@ -1012,7 +1012,7 @@ fn postgres_bus_wire_atomic_rls_fence_and_monotonic_guards() {
                     if sql.contains("CREATE POLICY grdr_bus_message_select_rls") {
                         assert!(sql.contains("BEGIN;") && sql.contains("COMMIT;"));
                         assert!(sql.contains("NULLIF(current_setting('grdr.org', true), '')"));
-                        assert!(sql.contains("app.org_ids"));
+                        assert!(!sql.contains("app.org_ids"));
                         saw_atomic_ddl = true;
                     }
                     send_cmd_complete(&mut tls, b"OK\0");
@@ -1056,6 +1056,15 @@ fn postgres_bus_wire_atomic_rls_fence_and_monotonic_guards() {
     .unwrap()
     .with_ca_cert_pem(pki.ca_pem);
     let bus = PostgresLogBus::connect(cfg).unwrap();
+    let snapshot =
+        grdr_ports::TenantCtx::set("snapshot", vec![grdr_ports::OrgId::new("org_bus").unwrap()])
+            .unwrap();
+    assert_eq!(
+        bus.fetch(&snapshot, "events", 0, None, 10)
+            .unwrap_err()
+            .code,
+        grdr_ports::CODE_TENANT_SCOPE_MISMATCH
+    );
 
     // Fenced-out 0-row subscribe RETURNING MUST fail closed with CODE_BUS_STALE_FENCE.
     let sub_err = bus

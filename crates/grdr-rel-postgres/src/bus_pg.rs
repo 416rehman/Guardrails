@@ -8,7 +8,8 @@ use rusqlite::Connection;
 use grdr_model::CodedError;
 use grdr_ports::{
     BusAppendMessage, BusLag, BusMessage, BusOffsetRange, BusPort, BusSubscription,
-    CODE_BUS_INVALID_INPUT, CODE_BUS_IO, FencingToken, SingleCtx, TenantCtx,
+    CODE_BUS_INVALID_INPUT, CODE_BUS_IO, CODE_TENANT_SCOPE_MISMATCH, FencingToken, SingleCtx,
+    TenantCtx,
 };
 
 use crate::bus_pg_offline::{
@@ -138,6 +139,13 @@ impl BusPort for PostgresLogBus {
         limit: usize,
     ) -> Result<Vec<BusMessage>, CodedError> {
         validate_token("stream", stream)?;
+        let TenantCtx::Single(single) = ctx else {
+            return Err(CodedError::new(
+                CODE_TENANT_SCOPE_MISMATCH,
+                "PostgreSQL bus reads require one organisation.",
+                "Read provider roll-ups through the relational store.",
+            ));
+        };
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -147,7 +155,7 @@ impl BusPort for PostgresLogBus {
                 fetch_offline(&conn, ctx, stream, partition, after_offset, limit)
             }
             BusBackend::WireTcp(pool) => {
-                fetch_wire(pool, ctx, stream, partition, after_offset, limit)
+                fetch_wire(pool, single, stream, partition, after_offset, limit)
             }
         }
     }

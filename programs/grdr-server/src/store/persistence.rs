@@ -52,9 +52,9 @@ pub(crate) struct EmbeddedStorage {
 
 impl EmbeddedStorage {
     pub(crate) fn open(dir: &Path, org: &OrgId) -> Result<Self, CodedError> {
-        let relational = ServerRelational::Sqlite(SqliteRelationalStore::open(
-            &dir.join("relational.sqlite3"),
-        )?);
+        let store = SqliteRelationalStore::open(&dir.join("relational.sqlite3"))?;
+        store.bind_organisation(org)?;
+        let relational = ServerRelational::Sqlite(store);
         let bus = ServerBus::Log(SqliteLogBus::open(&dir.join("bus.sqlite3"))?);
         Self::open_with_adapters(dir, &dir.join("blobs"), relational, bus, org)
     }

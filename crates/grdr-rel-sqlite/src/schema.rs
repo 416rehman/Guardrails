@@ -112,6 +112,10 @@ pub(crate) fn configure_and_migrate(conn: &mut Connection) -> Result<(), CodedEr
             version INTEGER PRIMARY KEY,
             name TEXT NOT NULL,
             applied_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS embedded_organisation (
+            slot INTEGER PRIMARY KEY CHECK (slot = 1),
+            organisation_id TEXT NOT NULL
         );",
     )
     .map_err(|e| {

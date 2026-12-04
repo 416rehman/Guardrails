@@ -226,7 +226,7 @@ impl AppState {
         if input.scope == KillScope::Organisation && input.target_id.is_empty() {
             input.target_id = self.org_id().to_string();
         }
-        if input.action != KillAction::Release {
+        if input.action != KillAction::Release || !input.target_id.is_empty() {
             let store = self.inner.read().await;
             let belongs = match input.scope {
                 KillScope::Organisation => input.target_id == self.org_id().as_str(),

@@ -18,7 +18,7 @@ cargo test -p grdr-rel-sqlite --locked
 
 ## Limits
 
-One file, one machine. For several replicas use [`grdr-rel-postgres`](../grdr-rel-postgres/). Moving from `embedded` to `ha` is done with `grdr server migrate` (see [`programs/grdr`](../../programs/grdr/)).
+One file, one machine, one organisation. The server binds the file to its organisation ID at startup. SQLite refuses requests for another organisation, provider workbench requests, and delegated access. For several replicas use [`grdr-rel-postgres`](../grdr-rel-postgres/). Moving from `embedded` to `ha` is done with `grdr server migrate` (see [`programs/grdr`](../../programs/grdr/)).
 
 ## Related
 

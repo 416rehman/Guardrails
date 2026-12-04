@@ -9,15 +9,13 @@ use base64::engine::general_purpose::STANDARD as B64;
 use grdr_model::CodedError;
 use grdr_ports::{
     BusAppendMessage, BusLag, BusMessage, BusOffsetRange, BusSubscription, CODE_BUS_BEYOND_LOG,
-    CODE_BUS_INVALID_INPUT, CODE_BUS_IO, CODE_BUS_STALE_FENCE, FencingToken, OrgId, SingleCtx,
-    TenantCtx,
+    CODE_BUS_INVALID_INPUT, CODE_BUS_IO, CODE_BUS_STALE_FENCE, CODE_TENANT_SCOPE_MISMATCH,
+    FencingToken, OrgId, SingleCtx,
 };
 
-use crate::config::CODE_PG_RLS;
-use crate::dialect::rls_session_statements;
+use crate::dialect::rls_write_statements;
 use crate::pool::PgConnectionPool;
 use crate::wire::WireStatement;
-use crate::wire_codec::format_pg_text_array;
 
 pub(crate) const PG_BUS_ATOMIC_DDL_SQL: &str = "
 BEGIN;
@@ -60,10 +58,6 @@ DROP POLICY IF EXISTS grdr_bus_message_update_rls ON bus_message;
 DROP POLICY IF EXISTS grdr_bus_message_delete_rls ON bus_message;
 CREATE POLICY grdr_bus_message_select_rls ON bus_message FOR SELECT USING (
     organisation_id = NULLIF(current_setting('grdr.org', true), '')
-    OR (
-        NULLIF(current_setting('app.org_ids', true), '') IS NOT NULL
-        AND organisation_id = ANY(string_to_array(current_setting('app.org_ids', true), ','))
-    )
 );
 CREATE POLICY grdr_bus_message_insert_rls ON bus_message FOR INSERT WITH CHECK (
     organisation_id = NULLIF(current_setting('grdr.org', true), '')
@@ -76,23 +70,6 @@ CREATE POLICY grdr_bus_message_delete_rls ON bus_message FOR DELETE
 COMMIT;
 ";
 
-pub(crate) fn bus_rls_statements(ctx: &TenantCtx) -> Result<Vec<String>, CodedError> {
-    let mut stmts = rls_session_statements(ctx)?;
-    match ctx {
-        TenantCtx::Single(_) => {
-            stmts.push("SET LOCAL app.org_ids = ''".into());
-        }
-        TenantCtx::Set(set) => {
-            let mut safe_orgs = Vec::with_capacity(set.organisation_ids().len());
-            for org in set.organisation_ids() {
-                safe_orgs.push(sanitize_org_token(org.as_str())?);
-            }
-            stmts.push(format!("SET LOCAL app.org_ids = '{}'", safe_orgs.join(",")));
-        }
-    }
-    Ok(stmts)
-}
-
 pub(crate) fn append_wire(
     pool: &PgConnectionPool,
     ctx: &SingleCtx,
@@ -101,7 +78,7 @@ pub(crate) fn append_wire(
     messages: &[BusAppendMessage],
     now_ms: i64,
 ) -> Result<BusOffsetRange, CodedError> {
-    let rls = bus_rls_statements(&TenantCtx::Single(ctx.clone()))?;
+    let rls = rls_write_statements(ctx)?;
     let org = ctx.organisation_id().as_str();
     let del_id = ctx.delegation_id().map(str::to_string);
     let del_epoch = ctx.delegation_epoch().map(|e| e.to_string());
@@ -222,28 +199,19 @@ pub(crate) fn subscribe_wire(
 
 pub(crate) fn fetch_wire(
     pool: &PgConnectionPool,
-    ctx: &TenantCtx,
+    ctx: &SingleCtx,
     stream: &str,
     partition: u32,
     after_offset: Option<u64>,
     limit: usize,
 ) -> Result<Vec<BusMessage>, CodedError> {
-    let rls = bus_rls_statements(ctx)?;
+    let rls = rls_write_statements(ctx)?;
     let min_offset = after_offset.map_or(0, |o| o.saturating_add(1));
-    let org_ids: Vec<String> = ctx
-        .organisation_ids()
-        .into_iter()
-        .map(|org| org.as_str().to_string())
-        .collect();
-    if org_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let org_array = format_pg_text_array(&org_ids);
     let sql = "SELECT offset_seq::text, organisation_id, delegation_id, delegation_epoch::text, \
         msg_key, headers_json::text, encode(payload, 'base64'), appended_at_ms::text \
         FROM bus_message \
         WHERE stream = $1 AND partition = $2::int AND offset_seq >= $3::bigint \
-          AND organisation_id = ANY($5::text[]) \
+          AND organisation_id = $5 \
         ORDER BY offset_seq ASC LIMIT $4::int;";
     let res = pool.execute_tx(
         &rls,
@@ -254,7 +222,7 @@ pub(crate) fn fetch_wire(
                 Some(partition.to_string()),
                 Some(min_offset.to_string()),
                 Some(limit.to_string()),
-                Some(org_array),
+                Some(ctx.organisation_id().to_string()),
             ],
         }],
     )?;
@@ -273,6 +241,13 @@ pub(crate) fn fetch_wire(
             .and_then(|v| v.as_deref())
             .ok_or_else(|| bus_wire_parse_err("organisation_id"))?;
         let organisation_id = OrgId::new(org_raw.to_string())?;
+        if &organisation_id != ctx.organisation_id() {
+            return Err(CodedError::new(
+                CODE_TENANT_SCOPE_MISMATCH,
+                "The PostgreSQL bus returned a message for a different organisation.",
+                "Check the database row security policies.",
+            ));
+        }
         let delegation_id = row.get(2).cloned().flatten();
         let delegation_epoch = row
             .get(3)
@@ -500,22 +475,6 @@ pub(crate) fn bus_codec_err(err: serde_json::Error) -> CodedError {
         format!("PostgreSQL log bus JSON codec error: {err}"),
         "Ensure bus message headers are valid UTF-8 strings.",
     )
-}
-
-fn sanitize_org_token(raw: &str) -> Result<String, CodedError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || !trimmed
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-    {
-        return Err(CodedError::new(
-            CODE_PG_RLS,
-            format!("Invalid tenant RLS context token `{trimmed}`."),
-            "Mint TenantCtx from validated OrgId identifiers only.",
-        ));
-    }
-    Ok(trimmed.to_string())
 }
 
 fn bus_wire_parse_err(field: &str) -> CodedError {

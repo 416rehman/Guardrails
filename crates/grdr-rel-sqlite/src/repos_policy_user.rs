@@ -23,7 +23,7 @@ impl PolicyRepo for SqliteRelationalStore {
         stored: &StoredPolicyPack,
     ) -> Result<bool, CodedError> {
         let org = ctx.organisation_id().as_str();
-        let mut conn = self.lock_conn()?;
+        let mut conn = self.lock_single(ctx)?;
         let tx = conn.transaction().map_err(sql_io_err)?;
         let removed = tx.execute(
             "DELETE FROM policy_pack WHERE organisation_id = ?1 AND pack_id = ?2 AND payload_json = ?3",
@@ -41,7 +41,7 @@ impl PolicyRepo for SqliteRelationalStore {
         let payload = encode_json(pack)?;
         let org = ctx.organisation_id().as_str();
 
-        let mut conn = self.lock_conn()?;
+        let mut conn = self.lock_single(ctx)?;
         let tx = conn.transaction().map_err(sql_io_err)?;
         tx.execute(
             "INSERT INTO policy_pack (organisation_id, pack_id, name, version, channel, payload_json)
@@ -73,7 +73,7 @@ impl PolicyRepo for SqliteRelationalStore {
     }
 
     fn get_pack(&self, ctx: &TenantCtx, pack_id: &str) -> Result<Option<PolicyPack>, CodedError> {
-        let conn = self.lock_conn()?;
+        let conn = self.lock_tenant(ctx)?;
         let placeholders = in_placeholders(ctx.organisation_ids().len(), 2);
         let sql = format!(
             "SELECT payload_json FROM policy_pack WHERE pack_id = ?1 AND organisation_id IN ({placeholders}) LIMIT 1"
@@ -88,7 +88,7 @@ impl PolicyRepo for SqliteRelationalStore {
     }
 
     fn list_pack_rows(&self, ctx: &TenantCtx) -> Result<Vec<StoredPolicyPack>, CodedError> {
-        let conn = self.lock_conn()?;
+        let conn = self.lock_tenant(ctx)?;
         let placeholders = in_placeholders(ctx.organisation_ids().len(), 1);
         let sql = format!(
             "SELECT json_object('row_id', pack_id, 'payload_json', payload_json)
@@ -105,7 +105,7 @@ impl UserRepo for SqliteRelationalStore {
         let payload = encode_json(user)?;
         let org = ctx.organisation_id().as_str();
 
-        let mut conn = self.lock_conn()?;
+        let mut conn = self.lock_single(ctx)?;
         let tx = conn.transaction().map_err(sql_io_err)?;
         tx.execute(
             "INSERT INTO user_profile (organisation_id, user_id, display_name, email, department, pseudonym_id, payload_json)
@@ -148,7 +148,7 @@ impl UserRepo for SqliteRelationalStore {
         ctx: &TenantCtx,
         user_id: &str,
     ) -> Result<Option<TenantUserRecord>, CodedError> {
-        let conn = self.lock_conn()?;
+        let conn = self.lock_tenant(ctx)?;
         let placeholders = in_placeholders(ctx.organisation_ids().len(), 2);
         let sql = format!(
             "SELECT payload_json FROM user_profile WHERE user_id = ?1 AND organisation_id IN ({placeholders}) LIMIT 1"
@@ -163,7 +163,7 @@ impl UserRepo for SqliteRelationalStore {
     }
 
     fn list_users(&self, ctx: &TenantCtx) -> Result<Vec<TenantUserRecord>, CodedError> {
-        let conn = self.lock_conn()?;
+        let conn = self.lock_tenant(ctx)?;
         let placeholders = in_placeholders(ctx.organisation_ids().len(), 1);
         let sql = format!(
             "SELECT payload_json FROM user_profile WHERE organisation_id IN ({placeholders}) ORDER BY user_id ASC"
@@ -182,7 +182,7 @@ impl KvSnapshotRepo for SqliteRelationalStore {
         key: &str,
         value_json: &str,
     ) -> Result<(), CodedError> {
-        let conn = self.lock_conn()?;
+        let conn = self.lock_single(ctx)?;
         let now_str = Timestamp::now().to_string();
         conn.execute(
             "INSERT INTO tenant_kv (organisation_id, namespace, entry_key, value_json, updated_at)
@@ -210,7 +210,7 @@ impl KvSnapshotRepo for SqliteRelationalStore {
         expected: Option<&str>,
         value_json: &str,
     ) -> Result<bool, CodedError> {
-        let conn = self.lock_conn()?;
+        let conn = self.lock_single(ctx)?;
         let now_str = Timestamp::now().to_string();
         let org = ctx.organisation_id().as_str();
         let changed = match expected {
@@ -236,7 +236,7 @@ impl KvSnapshotRepo for SqliteRelationalStore {
         namespace: &str,
         key: &str,
     ) -> Result<Option<String>, CodedError> {
-        let conn = self.lock_conn()?;
+        let conn = self.lock_tenant(ctx)?;
         let placeholders = in_placeholders(ctx.organisation_ids().len(), 3);
         let sql = format!(
             "SELECT value_json FROM tenant_kv WHERE namespace = ?1 AND entry_key = ?2 AND organisation_id IN ({placeholders}) LIMIT 1"
@@ -256,7 +256,7 @@ impl KvSnapshotRepo for SqliteRelationalStore {
         ctx: &TenantCtx,
         namespace: &str,
     ) -> Result<Vec<(String, String)>, CodedError> {
-        let conn = self.lock_conn()?;
+        let conn = self.lock_tenant(ctx)?;
         let placeholders = in_placeholders(ctx.organisation_ids().len(), 2);
         let sql = format!(
             "SELECT entry_key, value_json FROM tenant_kv WHERE namespace = ?1 AND organisation_id IN ({placeholders}) ORDER BY entry_key ASC"
@@ -277,7 +277,7 @@ impl KvSnapshotRepo for SqliteRelationalStore {
     }
 
     fn delete_kv(&self, ctx: &SingleCtx, namespace: &str, key: &str) -> Result<(), CodedError> {
-        let conn = self.lock_conn()?;
+        let conn = self.lock_single(ctx)?;
         conn.execute(
             "DELETE FROM tenant_kv WHERE organisation_id = ?1 AND namespace = ?2 AND entry_key = ?3",
             rusqlite::params![ctx.organisation_id().as_str(), namespace, key],
@@ -298,13 +298,13 @@ impl RelationalStorePort for SqliteRelationalStore {
         query: &str,
         limit: usize,
     ) -> Result<Vec<EntitySearchHit>, CodedError> {
+        let conn = self.lock_tenant(ctx)?;
         let Some(fts_query) = sanitize_fts_query(query) else {
             return Ok(Vec::new());
         };
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let conn = self.lock_conn()?;
         let org_count = ctx.organisation_ids().len();
         let placeholders = in_placeholders(org_count, 2);
         let limit_idx = org_count.saturating_add(2);

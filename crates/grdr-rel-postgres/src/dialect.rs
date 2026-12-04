@@ -227,7 +227,11 @@ pub fn rls_write_statements(ctx: &SingleCtx) -> Result<Vec<String>, CodedError> 
 
 pub fn rls_session_statements(ctx: &TenantCtx) -> Result<Vec<String>, CodedError> {
     match ctx {
-        TenantCtx::Single(single) => rls_write_statements(single),
+        TenantCtx::Single(single) => {
+            let mut statements = vec!["SET TRANSACTION READ ONLY".into()];
+            statements.extend(rls_write_statements(single)?);
+            Ok(statements)
+        }
         TenantCtx::Set(set) => {
             let snap = sanitize_rls_token(set.snapshot_id())?;
             let mut orgs = Vec::with_capacity(set.organisation_ids().len());
