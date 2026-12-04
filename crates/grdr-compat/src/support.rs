@@ -47,6 +47,23 @@ pub struct CompatibilityMatrixContract {
     pub components: Vec<CompatEntry>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeviceKeySupportStatus {
+    Supported,
+    PreconditionGated,
+    SoftwareFallback,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceKeysSupport {
+    pub windows_tpm: DeviceKeySupportStatus,
+    pub macos_secure_enclave: DeviceKeySupportStatus,
+    pub linux_tpm: DeviceKeySupportStatus,
+    pub container_ephemeral: DeviceKeySupportStatus,
+    pub ci_oidc: DeviceKeySupportStatus,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformBaseline {
     pub postgresql_major: u32,
@@ -61,7 +78,44 @@ pub struct SupportContract {
     pub manifest_schema: String,
     pub release_policy: ReleasePolicy,
     pub platform: PlatformBaseline,
+    pub device_keys: DeviceKeysSupport,
     pub compatibility_matrix: CompatibilityMatrixContract,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct RawDeviceKeys {
+    pub(crate) windows_tpm: Option<String>,
+    pub(crate) macos_secure_enclave: Option<String>,
+    pub(crate) linux_tpm: Option<String>,
+    pub(crate) container_ephemeral: Option<String>,
+    pub(crate) ci_oidc: Option<String>,
+}
+
+impl RawDeviceKeys {
+    pub(crate) fn apply(&mut self, key: &str, val: String) -> bool {
+        match key {
+            "windows_tpm" => self.windows_tpm = Some(val),
+            "macos_secure_enclave" => self.macos_secure_enclave = Some(val),
+            "linux_tpm" => self.linux_tpm = Some(val),
+            "container_ephemeral" => self.container_ephemeral = Some(val),
+            "ci_oidc" => self.ci_oidc = Some(val),
+            _ => return false,
+        }
+        true
+    }
+}
+
+impl DeviceKeySupportStatus {
+    pub fn parse(raw: &str, field: &str) -> Result<Self, CompatError> {
+        match raw {
+            "supported" => Ok(Self::Supported),
+            "precondition-gated" => Ok(Self::PreconditionGated),
+            "software-fallback" => Ok(Self::SoftwareFallback),
+            other => Err(CompatError::InvalidSupportContract(format!(
+                "invalid device key support status `{other}` for `{field}`"
+            ))),
+        }
+    }
 }
 
 impl SupportContract {
@@ -259,11 +313,41 @@ fn finalize_builder(b: SupportBuilder) -> Result<SupportContract, CompatError> {
         ));
     }
 
+    let device_keys = DeviceKeysSupport {
+        windows_tpm: DeviceKeySupportStatus::parse(
+            &req_field(b.device_keys.windows_tpm, "device_keys.windows_tpm")?,
+            "device_keys.windows_tpm",
+        )?,
+        macos_secure_enclave: DeviceKeySupportStatus::parse(
+            &req_field(
+                b.device_keys.macos_secure_enclave,
+                "device_keys.macos_secure_enclave",
+            )?,
+            "device_keys.macos_secure_enclave",
+        )?,
+        linux_tpm: DeviceKeySupportStatus::parse(
+            &req_field(b.device_keys.linux_tpm, "device_keys.linux_tpm")?,
+            "device_keys.linux_tpm",
+        )?,
+        container_ephemeral: DeviceKeySupportStatus::parse(
+            &req_field(
+                b.device_keys.container_ephemeral,
+                "device_keys.container_ephemeral",
+            )?,
+            "device_keys.container_ephemeral",
+        )?,
+        ci_oidc: DeviceKeySupportStatus::parse(
+            &req_field(b.device_keys.ci_oidc, "device_keys.ci_oidc")?,
+            "device_keys.ci_oidc",
+        )?,
+    };
+
     Ok(SupportContract {
         schema,
         manifest_schema,
         release_policy,
         platform,
+        device_keys,
         compatibility_matrix: CompatibilityMatrixContract {
             protocol_version,
             wire_major,

@@ -1326,9 +1326,11 @@ dependencies = [
  "chacha20poly1305",
  "ed25519-dalek",
  "getrandom 0.4.3",
+ "libc",
  "sha2",
  "subtle",
  "thiserror",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -1339,6 +1341,7 @@ dependencies = [
  "clap",
  "grdr-crypto",
  "grdr-fastpath",
+ "grdr-identity",
  "grdr-ipc-os",
  "grdr-model",
  "grdr-os-clock",
@@ -1471,6 +1474,8 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64",
+ "core-foundation",
+ "grdr-compat",
  "grdr-crypto",
  "grdr-model",
  "grdr-schema",
@@ -1478,6 +1483,8 @@ dependencies = [
  "libc",
  "regex",
  "reqwest",
+ "security-framework",
+ "security-framework-sys",
  "serde",
  "serde_json",
  "thiserror",

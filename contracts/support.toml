@@ -64,9 +64,9 @@ tier1 = ["claude-code", "codex", "cursor", "copilot-cli"]
 supported_minor_window = 2
 
 [device_keys]
-windows_tpm = "supported"
+windows_tpm = "precondition-gated"
 macos_secure_enclave = "precondition-gated"
-linux_tpm = "supported"
+linux_tpm = "precondition-gated"
 container_ephemeral = "supported"
 ci_oidc = "supported"
 

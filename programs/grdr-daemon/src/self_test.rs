@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use grdr_crypto::load_or_create_keypair;
+use grdr_crypto::{KeyFileScope, read_existing_keypair_with_scope};
 use grdr_fastpath::FastVerdict;
 use grdr_model::InstallProfile;
 use grdr_os_clock::{Clock, SystemClock};
@@ -63,8 +63,11 @@ pub(crate) fn run_readonly_self_test(data_dir: &Path, state_dir: &Path) -> Resul
                 .to_string(),
         ));
     }
-    let key = load_or_create_keypair(&key_path)
-        .map_err(|e| DaemonError::InitFailed(format!("verify signing key read-only: {e}")))?;
+    let key = read_existing_keypair_with_scope(&key_path, KeyFileScope::User)
+        .map_err(|e| DaemonError::InitFailed(format!("verify signing key read-only: {e}")))?
+        .ok_or_else(|| {
+            DaemonError::InitFailed("read-only self-test signing key is missing".to_string())
+        })?;
     let store = LocalStore::open(data_dir.join("snapshot-store"))
         .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
     let _snap = store

@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (514 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (517 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -146,6 +146,7 @@ Generated automatically from `contracts/codes/registry.toml` (514 registered cod
 | `GRDR-CRYPTO-0008` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
 | `GRDR-CRYPTO-0009` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
 | `GRDR-CRYPTO-0010` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
+| `GRDR-CRYPTO-0011` | `grdr-crypto` | `crates/grdr-crypto/src/codes.rs` |
 | `GRDR-DAEM-0001` | `grdr-daemon` | `programs/grdr-daemon/src/main.rs` |
 | `GRDR-DAEM-0002` | `grdr-daemon` | `programs/grdr-daemon/src/main.rs` |
 | `GRDR-DAEM-0003` | `grdr-daemon` | `programs/grdr-daemon/src/ipc_server.rs` |
@@ -235,6 +236,8 @@ Generated automatically from `contracts/codes/registry.toml` (514 registered cod
 | `GRDR-ID-0018` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0019` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0020` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
+| `GRDR-ID-0021` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
+| `GRDR-ID-0022` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-INFER-0001` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
 | `GRDR-INFER-0002` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
 | `GRDR-INFER-0003` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |

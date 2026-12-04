@@ -9,6 +9,15 @@ pub mod broker_types;
 pub mod ceiling_ref;
 pub mod cred_bindings;
 pub mod cred_helpers;
+pub mod device_key_linux;
+mod device_key_linux_tpm2;
+mod device_key_macos;
+mod device_key_software;
+#[cfg(windows)]
+mod device_key_windows;
+#[cfg(windows)]
+mod device_key_windows_cng;
+pub mod device_keystore;
 pub mod http_security;
 pub mod issuer;
 pub mod issuer_helpers;
@@ -131,4 +140,8 @@ pub enum IdentityError {
     CredentialHelper(String),
     #[error("GRDR-ID-0020: invalid or insecure endpoint URL: {0}")]
     InvalidHttpEndpoint(String),
+    #[error("GRDR-ID-0021: device key store unavailable or precondition unmet: {0}")]
+    DeviceKeyUnavailable(String),
+    #[error("GRDR-ID-0022: device key store operation failed: {0}")]
+    DeviceKeyFailed(String),
 }

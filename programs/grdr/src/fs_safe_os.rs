@@ -344,22 +344,3 @@ pub(super) fn set_private_file_handle_mode(
     }
     Ok(())
 }
-
-pub(super) fn check_private_file_mode(path: &Path, meta: &fs::Metadata) -> Result<(), FsSafeError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if (meta.permissions().mode() & 0o077) != 0 {
-            return Err(FsSafeError::PolicyViolation {
-                path: path.display().to_string(),
-                detail: "private key file permissions must restrict group/other access (0600)"
-                    .into(),
-            });
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (path, meta);
-    }
-    Ok(())
-}

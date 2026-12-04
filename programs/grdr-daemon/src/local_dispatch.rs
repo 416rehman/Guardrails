@@ -323,6 +323,9 @@ fn handle_local_status(
             let grants =
                 crate::status_projection::collect_status_grants(&g, privileged_caller, now);
             let rules = crate::status_projection::collect_status_rules(&g);
+            let mut device_key = g.device_keystore.report();
+            device_key.fallback_reason = device_key.fallback_reason.map(|r| scrub_p8_text(&r));
+            let key_custody_tier = device_key.custody_tier.as_str();
             serde_json::to_vec(&serde_json::json!({
                 "device_id": g.device_id,
                 "hostname": g.hostname,
@@ -337,6 +340,9 @@ fn handle_local_status(
                 "grants": grants,
                 "rules": rules,
                 "sensors": g.sensors,
+                "device_key": device_key,
+                "key_custody_tier": key_custody_tier,
+                "identity_signing_custody": "software-file",
             }))
             .ok()
         })
@@ -535,6 +541,12 @@ mod tests {
             "localhost"
         );
         assert!(doc.get("discovery").is_some());
+        assert!(doc.get("device_key").is_some());
+        assert!(doc.get("key_custody_tier").is_some());
+        assert_eq!(
+            doc.get("identity_signing_custody").and_then(|v| v.as_str()),
+            Some("software-file")
+        );
 
         // Privileged DecideRequest evaluation, grant issue/revoke, kill-switch, and history query.
         let dreq = DecideRequestFrame {
@@ -729,7 +741,7 @@ mod tests {
             uuid::Uuid::now_v7().simple()
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        let state = DaemonState::initialize(
+        let state = DaemonState::initialize_unprivileged_for_test(
             dir.join("data"),
             dir.join("state"),
             InstallProfile::Protected,
@@ -1309,5 +1321,218 @@ mod tests {
         ));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct StubDeviceKeyStore {
+        fail_with: Option<grdr_identity::device_keystore::DeviceKeyError>,
+        tier: grdr_identity::device_keystore::KeyCustodyTier,
+    }
+
+    impl grdr_identity::device_keystore::DeviceKeyStore for StubDeviceKeyStore {
+        fn backend_kind(&self) -> grdr_identity::device_keystore::DeviceKeyBackendKind {
+            match self.tier {
+                grdr_identity::device_keystore::KeyCustodyTier::SecureEnclave => {
+                    grdr_identity::device_keystore::DeviceKeyBackendKind::MacOsSecureEnclave
+                }
+                _ => grdr_identity::device_keystore::DeviceKeyBackendKind::WindowsCngTpm,
+            }
+        }
+
+        fn custody_tier(&self) -> grdr_identity::device_keystore::KeyCustodyTier {
+            self.tier
+        }
+
+        fn export_policy(&self) -> grdr_identity::device_keystore::KeyExportPolicy {
+            grdr_identity::device_keystore::KeyExportPolicy::NonExportableHardware
+        }
+
+        fn probe_availability(&self) -> Result<(), grdr_identity::device_keystore::DeviceKeyError> {
+            match &self.fail_with {
+                Some(err) => Err(err.clone()),
+                None => Ok(()),
+            }
+        }
+
+        fn load_or_create_key(
+            &self,
+            _label: &str,
+            _scope: grdr_crypto::KeyFileScope,
+        ) -> Result<
+            grdr_identity::device_keystore::DeviceKeyDescriptor,
+            grdr_identity::device_keystore::DeviceKeyError,
+        > {
+            if let Some(err) = &self.fail_with {
+                return Err(err.clone());
+            }
+            let kp = grdr_crypto::SigningKeypair::from_seed([7u8; 32]);
+            let pk = kp.public_key_bytes();
+            Ok(grdr_identity::device_keystore::DeviceKeyDescriptor {
+                key_id: grdr_identity::device_keystore::compute_device_key_id(&pk),
+                custody_tier: self.tier,
+                backend: self.backend_kind(),
+                algorithm: grdr_identity::device_keystore::DeviceKeyAlgorithm::Ed25519,
+                key_protection: self.tier.status_protection_label().to_string(),
+                public_key_b64: kp.public_key_b64(),
+            })
+        }
+
+        fn sign(
+            &self,
+            _label: &str,
+            _scope: grdr_crypto::KeyFileScope,
+            domain: &str,
+            message: &[u8],
+        ) -> Result<Vec<u8>, grdr_identity::device_keystore::DeviceKeyError> {
+            let kp = grdr_crypto::SigningKeypair::from_seed([7u8; 32]);
+            let payload =
+                grdr_identity::device_keystore::domain_separated_device_message(domain, message);
+            Ok(kp.sign_ed25519_raw(&payload).to_vec())
+        }
+
+        fn verify(
+            &self,
+            public_key: &[u8],
+            algorithm: grdr_identity::device_keystore::DeviceKeyAlgorithm,
+            domain: &str,
+            message: &[u8],
+            signature: &[u8],
+        ) -> Result<bool, grdr_identity::device_keystore::DeviceKeyError> {
+            grdr_identity::device_keystore::verify_device_signature(
+                public_key, algorithm, domain, message, signature,
+            )
+        }
+    }
+
+    #[test]
+    fn status_reports_hardware_and_scrubbed_software_custody() {
+        let principal = default_principal();
+        let hw_dir = private_ephemeral_base_dir().join(format!(
+            "grdr-daemon-custody-hw-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&hw_dir);
+        let hw_state = DaemonState::initialize_with_keystore(
+            hw_dir.join("data"),
+            hw_dir.join("state"),
+            InstallProfile::User,
+            grdr_crypto::KeyFileScope::User,
+            Some(Box::new(StubDeviceKeyStore {
+                fail_with: None,
+                tier: grdr_identity::device_keystore::KeyCustodyTier::HardwareTpm,
+            })),
+        )
+        .expect("init hw state");
+        assert_eq!(
+            hw_state.device_key_report().map(|r| r.custody_tier),
+            Some(grdr_identity::device_keystore::KeyCustodyTier::HardwareTpm)
+        );
+        #[cfg(windows)]
+        {
+            let prot_err = DaemonState::initialize_with_keystore(
+                hw_dir.join("data"),
+                hw_dir.join("state"),
+                InstallProfile::Protected,
+                grdr_crypto::KeyFileScope::Protected,
+                None,
+            );
+            assert!(
+                prot_err.is_err(),
+                "non-elevated User-scoped daemon-signing.key must be refused under Protected scope"
+            );
+        }
+        let hw_resp = dispatch_local_command(
+            &LocalRequestFrame {
+                request_id: "status-hw".into(),
+                kind: LocalCommandKind::Status as i32,
+                argument: String::new(),
+                payload: Vec::new(),
+                limit: 0,
+            },
+            &hw_state,
+            false,
+            &principal,
+        );
+        assert!(hw_resp.ok);
+        let hw_doc: serde_json::Value = serde_json::from_slice(&hw_resp.payload).expect("hw JSON");
+        assert_eq!(
+            hw_doc.get("key_custody_tier").and_then(|v| v.as_str()),
+            Some("hardware-tpm")
+        );
+        assert_eq!(
+            hw_doc
+                .pointer("/device_key/device_key_protection")
+                .and_then(|v| v.as_str()),
+            Some("hardware")
+        );
+        assert_eq!(
+            hw_doc
+                .get("identity_signing_custody")
+                .and_then(|v| v.as_str()),
+            Some("software-file")
+        );
+        assert!(hw_doc.get("key_protection").is_none());
+
+        let sw_dir = private_ephemeral_base_dir().join(format!(
+            "grdr-daemon-custody-sw-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&sw_dir);
+        let sw_state = DaemonState::initialize_with_keystore(
+            sw_dir.join("data"),
+            sw_dir.join("state"),
+            InstallProfile::User,
+            grdr_crypto::KeyFileScope::User,
+            Some(Box::new(StubDeviceKeyStore {
+                fail_with: Some(
+                    grdr_identity::device_keystore::DeviceKeyError::Unavailable {
+                        backend:
+                            grdr_identity::device_keystore::DeviceKeyBackendKind::WindowsCngTpm,
+                        detail: "failed at C:\\Users\\alice\\secret token=ghp_SecretToken999"
+                            .into(),
+                    },
+                ),
+                tier: grdr_identity::device_keystore::KeyCustodyTier::HardwareTpm,
+            })),
+        )
+        .expect("init sw fallback state");
+        let sw_resp = dispatch_local_command(
+            &LocalRequestFrame {
+                request_id: "status-sw".into(),
+                kind: LocalCommandKind::Status as i32,
+                argument: String::new(),
+                payload: Vec::new(),
+                limit: 0,
+            },
+            &sw_state,
+            false,
+            &principal,
+        );
+        assert!(sw_resp.ok);
+        let sw_doc: serde_json::Value = serde_json::from_slice(&sw_resp.payload).expect("sw JSON");
+        assert_eq!(
+            sw_doc.get("key_custody_tier").and_then(|v| v.as_str()),
+            Some("software-fallback")
+        );
+        assert_eq!(
+            sw_doc
+                .pointer("/device_key/device_key_protection")
+                .and_then(|v| v.as_str()),
+            Some("file")
+        );
+        assert_eq!(
+            sw_doc
+                .get("identity_signing_custody")
+                .and_then(|v| v.as_str()),
+            Some("software-file")
+        );
+        let reason = sw_doc
+            .pointer("/device_key/fallback_reason")
+            .and_then(|v| v.as_str())
+            .expect("scrubbed fallback_reason");
+        assert!(!reason.contains("alice"), "raw user path leaked: {reason}");
+        assert!(!reason.contains("ghp_"), "raw token leaked: {reason}");
+
+        let _ = std::fs::remove_dir_all(&hw_dir);
+        let _ = std::fs::remove_dir_all(&sw_dir);
     }
 }

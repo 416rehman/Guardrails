@@ -563,8 +563,12 @@ pub(crate) mod tests {
         for profile in [InstallProfile::User, InstallProfile::Protected] {
             let root = crate::dir_guard::private_ephemeral_base_dir()
                 .join(format!(".grdr-approval-{}", uuid::Uuid::now_v7().simple()));
-            let state = DaemonState::initialize(root.join("data"), root.join("state"), profile)
-                .expect("daemon");
+            let state = DaemonState::initialize_unprivileged_for_test(
+                root.join("data"),
+                root.join("state"),
+                profile,
+            )
+            .expect("daemon");
             let caller = crate::dir_guard::default_principal();
             let now = Timestamp::now();
             let mut grant = test_grant(&state.device_id(), now);
@@ -721,8 +725,12 @@ pub(crate) mod tests {
 
         let root = crate::dir_guard::private_ephemeral_base_dir()
             .join(format!(".grdr-approval-{}", uuid::Uuid::now_v7().simple()));
-        let state = DaemonState::initialize(root.join("data"), root.join("state"), profile)
-            .expect("daemon");
+        let state = DaemonState::initialize_unprivileged_for_test(
+            root.join("data"),
+            root.join("state"),
+            profile,
+        )
+        .expect("daemon");
         let caller = CallerPrincipal {
             uid: Some(42),
             windows_sid: None,
@@ -1031,7 +1039,7 @@ pub(crate) mod tests {
 
         let root = crate::dir_guard::private_ephemeral_base_dir()
             .join(format!(".grdr-join-{}", uuid::Uuid::now_v7().simple()));
-        let state = DaemonState::initialize(
+        let state = DaemonState::initialize_unprivileged_for_test(
             root.join("data"),
             root.join("state"),
             InstallProfile::Protected,

@@ -9,7 +9,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use grdr_crypto::load_or_create_keypair;
+use grdr_crypto::{KeyFileScope, load_or_create_keypair_with_scope};
+use grdr_identity::device_keystore::{
+    DeviceKeyReport, DeviceKeyStore, open_device_key_store_with_primary,
+    open_platform_device_key_store,
+};
 use grdr_model::{InstallProfile, PolicyPack};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_store_local::LocalStore;
@@ -25,7 +29,9 @@ use jiff::Timestamp;
 use crate::brand::platform_hostname;
 use crate::catalogue_guard::discover_installed_agents;
 use crate::decision_outcome::resolve_outcome;
-use crate::dir_guard::{default_principal, derive_device_id, ensure_dir_secure};
+use crate::dir_guard::{
+    default_principal, derive_device_id, ensure_dir_secure, key_scope_for_profile,
+};
 use crate::floor_compiler::CompiledFloorCache;
 use crate::grant_ops::{consume_grant, eligible_grant_ids};
 use crate::ladder_codec::{load_ladder_state, load_prior_floor_rules};
@@ -55,13 +61,35 @@ impl DaemonState {
         state_dir: PathBuf,
         profile: InstallProfile,
     ) -> Result<Self, String> {
+        let ks = key_scope_for_profile(profile);
+        Self::initialize_with_keystore(data_dir, state_dir, profile, ks, None)
+    }
+
+    pub fn initialize_with_keystore(
+        data_dir: PathBuf,
+        state_dir: PathBuf,
+        profile: InstallProfile,
+        key_scope: KeyFileScope,
+        primary_store: Option<Box<dyn DeviceKeyStore>>,
+    ) -> Result<Self, String> {
         ensure_dir_secure(&data_dir, false)?;
         ensure_dir_secure(&state_dir, true)?;
         let engine_state_dir = crate::engine_snapshot::engine_state_dir(&state_dir);
         ensure_dir_secure(&engine_state_dir, false)?;
 
-        let signing_key = load_or_create_keypair(&data_dir.join("daemon-signing.key"))
-            .map_err(|e| format!("load daemon keypair: {e}"))?;
+        let signing_key =
+            load_or_create_keypair_with_scope(&data_dir.join("daemon-signing.key"), key_scope)
+                .map_err(|e| format!("load daemon keypair: {e}"))?;
+        let device_keystore = match primary_store {
+            Some(primary) => open_device_key_store_with_primary(
+                Some(primary),
+                &data_dir,
+                "daemon-device",
+                key_scope,
+            ),
+            None => open_platform_device_key_store(&data_dir, "daemon-device", key_scope),
+        }
+        .map_err(|e| format!("resolve device keystore: {e}"))?;
         let local_store =
             LocalStore::open(data_dir.join("snapshot-store")).map_err(|e| e.to_string())?;
         let spool =
@@ -168,6 +196,7 @@ impl DaemonState {
             forced_deny_rule_ids,
             prior_floor_rules: floor.doc.rules.clone(),
             signing_key,
+            device_keystore,
             trusted_keys,
             operator_pinned_keys,
             fleet_pinned_keys: Vec::new(),
@@ -204,6 +233,14 @@ impl DaemonState {
                 Mutex::new(SensorIngestLimiter::from_embedded_limits()),
             ),
         })
+    }
+
+    #[must_use]
+    pub fn device_key_report(&self) -> Option<DeviceKeyReport> {
+        self.inner
+            .lock()
+            .ok()
+            .map(|guard| guard.device_keystore.report())
     }
 
     pub fn record_ipc_drop(&self) {
@@ -489,4 +526,60 @@ pub fn now_wall() -> Timestamp {
     SystemClock::new()
         .now_wall()
         .unwrap_or(Timestamp::UNIX_EPOCH)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    impl DaemonState {
+        pub(crate) fn initialize_unprivileged_for_test(
+            data_dir: PathBuf,
+            state_dir: PathBuf,
+            profile: InstallProfile,
+        ) -> Result<Self, String> {
+            Self::initialize_with_keystore(data_dir, state_dir, profile, KeyFileScope::User, None)
+        }
+    }
+
+    #[test]
+    fn protected_profile_maps_to_protected_key_scope_and_enforces_acl() {
+        assert_eq!(
+            key_scope_for_profile(InstallProfile::User),
+            KeyFileScope::User
+        );
+        assert_eq!(
+            key_scope_for_profile(InstallProfile::Protected),
+            KeyFileScope::Protected
+        );
+
+        let root = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-state-scope-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let data_dir = root.join("data");
+        let state_dir = root.join("state");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let _ = grdr_crypto::load_or_create_keypair_with_scope(
+            &data_dir.join("daemon-signing.key"),
+            KeyFileScope::User,
+        )
+        .unwrap();
+
+        #[cfg(windows)]
+        {
+            let err = DaemonState::initialize(data_dir, state_dir, InstallProfile::Protected)
+                .err()
+                .expect("Protected initialize must refuse User-owned signing key");
+            assert!(err.contains("load daemon keypair"), "unexpected err: {err}");
+        }
+        #[cfg(not(windows))]
+        {
+            let state =
+                DaemonState::initialize(data_dir, state_dir, InstallProfile::Protected).unwrap();
+            assert!(state.device_key_report().is_some());
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
