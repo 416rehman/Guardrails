@@ -266,6 +266,7 @@ export function verifyWorktree({ cwd = process.cwd(), base = "origin/latest-main
       ".claude/hooks/ci-stop.test.mjs",
       ".claude/hooks/design-check.test.mjs",
       ".claude/hooks/docs-check.test.mjs",
+      ".claude/hooks/screenshot-ban.test.mjs",
       touchedSecurityTests ? ".claude/hooks/security-audit-check.test.mjs" : "",
       ".claude/hooks/structure-check.test.mjs",
       ".claude/hooks/visual-audit-check.test.mjs",

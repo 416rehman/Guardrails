@@ -7,12 +7,12 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { filterToMergeScope, resolveMergeScope } from "./merge-scope.mjs";
+import { findCommittedScreenshots, formatCommittedScreenshotsError } from "./screenshot-ban.mjs";
 import { DEFAULT_BASE_REFS, resolveGitRef, resolveRepoRoot } from "./security-audit-git.mjs";
 
 const WEB_UI_CHANGE_RE = /^(?:web\/(?:packages|apps)\/|contracts\/interface\/brand\/)/;
 const DESKTOP_UI_CHANGE_RE = /^(?:desktop\/grdr-desktop\/src\/|crates\/grdr-ui-model\/)/;
 const DOCUMENTATION_RE = /\.md$/;
-const COMMITTED_SCREENSHOT_RE = /^(?:web|desktop)\/screenshots\/|\/__screenshots__\//i;
 export const AUDIT_RECORD_REL = ".git/grdr-visual-audit.json";
 
 export function resolveAuditRecordPath(cwd = process.cwd()) {
@@ -77,11 +77,9 @@ export function recordVisualAudit({
 
 export function evaluateVisualAuditFiles(changedFiles, cwd = process.cwd()) {
   const normalized = changedFiles.map((f) => f.replace(/\\/g, "/"));
-  const committedShots = normalized.filter((f) => COMMITTED_SCREENSHOT_RE.test(f));
+  const committedShots = findCommittedScreenshots(normalized);
   if (committedShots.length > 0) {
-    return [
-      `visual-audit: screenshots must not be committed to the repository (${committedShots.join(", ")}). Keep them gitignored locally and attach them to GitHub issues or PRs instead.`,
-    ];
+    return [formatCommittedScreenshotsError(committedShots)];
   }
   const rendered = normalized.filter((f) => !DOCUMENTATION_RE.test(f));
   const needsWeb = rendered.some((f) => WEB_UI_CHANGE_RE.test(f));
