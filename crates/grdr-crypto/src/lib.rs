@@ -10,7 +10,7 @@ use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq as _;
 use zeroize::{Zeroize, Zeroizing};
@@ -372,8 +372,14 @@ fn decode_verifying_key(public_key_b64: &str) -> Result<VerifyingKey, CryptoErro
     let pk_arr: [u8; 32] = pk_bytes
         .try_into()
         .map_err(|_| CryptoError::InvalidKey("public key must be 32 bytes".into()))?;
-    VerifyingKey::from_bytes(&pk_arr)
-        .map_err(|e| CryptoError::InvalidKey(format!("invalid Ed25519 public key: {e}")))
+    let verifying_key = VerifyingKey::from_bytes(&pk_arr)
+        .map_err(|e| CryptoError::InvalidKey(format!("invalid Ed25519 public key: {e}")))?;
+    if verifying_key.is_weak() {
+        return Err(CryptoError::InvalidKey(
+            "weak small-order Ed25519 public key rejected".into(),
+        ));
+    }
+    Ok(verifying_key)
 }
 
 pub fn validate_public_key_b64(public_key_b64: &str) -> Result<(), CryptoError> {
@@ -399,7 +405,7 @@ pub fn verify_bytes(
 
     let message = signature_message(domain, payload);
     verifying_key
-        .verify(&message, &signature)
+        .verify_strict(&message, &signature)
         .map_err(|_| CryptoError::VerificationFailed)
 }
 

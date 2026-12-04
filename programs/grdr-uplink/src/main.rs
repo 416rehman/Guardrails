@@ -16,9 +16,13 @@ use tracing_subscriber::EnvFilter;
 
 use grdr_uplink::allowlist::{AllowEntry, parse_https_target};
 use grdr_uplink::auth::{FleetTrustAnchor, OutboundAuth};
-use grdr_uplink::dialer::{DialPurpose, DialTarget, Dialer, NetworkMode, ProxySelection};
+use grdr_uplink::dialer::{
+    DialPurpose, DialTarget, Dialer, NetworkMode, ProxyCredentialKind, ProxySelection,
+};
 use grdr_uplink::herd_sim::{HerdSimConfig, run_s23_suite};
-use grdr_uplink::tls_pin::{TlsPinPolicy, resolve_host_bounded};
+use grdr_uplink::tls_pin::{
+    TlsPinPolicy, TlsTransportOptions, TlsVersionPolicy, resolve_host_bounded,
+};
 use grdr_uplink::worker::{UplinkWorkerConfig, run_stdio_daemon_worker_with_config};
 
 #[derive(Debug, Parser)]
@@ -76,6 +80,12 @@ enum UplinkCommand {
         spki_pins: Vec<String>,
         #[arg(long)]
         auth_file: Option<PathBuf>,
+        #[arg(long)]
+        proxy: Option<String>,
+        #[arg(long, default_value_t = false)]
+        tls12_fallback_unpinned: bool,
+        #[arg(long, default_value_t = false)]
+        protected: bool,
     },
 }
 
@@ -210,7 +220,13 @@ fn run_cli(cli: Cli) -> Result<(), String> {
             pinned_keys,
             spki_pins,
             auth_file,
+            proxy,
+            tls12_fallback_unpinned,
+            protected,
         } => {
+            if protected && tls12_fallback_unpinned {
+                return Err("--protected prohibits --tls12-fallback-unpinned".to_string());
+            }
             let network_mode = if isolated {
                 let parsed = allow_list
                     .iter()
@@ -233,31 +249,138 @@ fn run_cli(cli: Cli) -> Result<(), String> {
                 }
                 None => None,
             };
-            let resolved_device_id = match device_id {
-                Some(id) if !id.trim().is_empty() => id,
-                _ => format!("uplink-{}", uuid::Uuid::now_v7().simple()),
-            };
+            let normalized_server = server.filter(|s| !s.trim().is_empty());
             let tls_pins = TlsPinPolicy {
                 pinned_spki_sha256: spki_pins,
                 pinned_certs_der: Vec::new(),
             };
             tls_pins.validate().map_err(|e| e.to_string())?;
+            if protected && (pinned_anchor.is_none() || tls_pins.pinned_spki_sha256.is_empty()) {
+                return Err(
+                    "--protected requires --deployment-id/--pinned-key and --spki-pin".to_string(),
+                );
+            }
+            let resolved_device_id = match device_id {
+                Some(id) if !id.trim().is_empty() => id,
+                _ => format!("uplink-{}", uuid::Uuid::now_v7().simple()),
+            };
             let outbound_auth = match auth_file {
                 Some(ref path) => {
-                    OutboundAuth::from_verified_file(path).map_err(|e| e.to_string())?
+                    OutboundAuth::from_verified_file(path, protected).map_err(|e| e.to_string())?
                 }
                 None => OutboundAuth::default(),
             };
+            let proxy_selection = match proxy.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw_proxy) => {
+                    let sel = ProxySelection::from_proxy_url(
+                        raw_proxy,
+                        Vec::new(),
+                        ProxyCredentialKind::ProtectedMachine,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    match sel {
+                        ProxySelection::Explicit {
+                            scheme,
+                            host,
+                            port,
+                            credential,
+                            ..
+                        } => {
+                            Dialer::new(network_mode.clone(), ProxySelection::Direct)
+                                .check_host_allowed(
+                                    &host,
+                                    "explicit proxy host not in isolated allow_list",
+                                )
+                                .map_err(|e| e.to_string())?;
+                            let ips = if host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok() {
+                                Vec::new()
+                            } else {
+                                resolve_host_bounded(&host, port).map_err(|e| e.to_string())?
+                            };
+                            ProxySelection::Explicit {
+                                scheme,
+                                host,
+                                port,
+                                resolved_ips: ips,
+                                credential,
+                            }
+                        }
+                        other => other,
+                    }
+                }
+                None => ProxySelection::Direct,
+            };
+            let tls_options = TlsTransportOptions {
+                version_policy: if tls12_fallback_unpinned && !protected {
+                    TlsVersionPolicy::AllowTls12FallbackWhenUnpinned
+                } else {
+                    TlsVersionPolicy::Tls13Only
+                },
+                ..TlsTransportOptions::default()
+            };
             let config = UplinkWorkerConfig {
                 device_id: resolved_device_id,
-                server_url: server.filter(|s| !s.trim().is_empty()),
+                server_url: normalized_server,
                 network_mode,
+                proxy: proxy_selection,
                 pinned_anchor,
                 tls_pins,
+                tls_options,
                 transport_signer: None,
                 outbound_auth,
+                protected,
             };
             run_stdio_daemon_worker_with_config(staging_root, config)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protected_mode_refuses_tls12_fallback_and_unpinned_server() {
+        let tls12_cli = Cli::try_parse_from([
+            "grdr-uplink",
+            "daemon-worker",
+            "--staging-root",
+            "stage",
+            "--protected",
+            "--tls12-fallback-unpinned",
+        ])
+        .expect("parse");
+        assert!(
+            run_cli(tls12_cli).is_err(),
+            "--protected must reject --tls12-fallback-unpinned"
+        );
+
+        let unpinned_no_srv = Cli::try_parse_from([
+            "grdr-uplink",
+            "daemon-worker",
+            "--staging-root",
+            "stage",
+            "--protected",
+        ])
+        .expect("parse");
+        assert!(
+            run_cli(unpinned_no_srv).is_err(),
+            "--protected without --server must still reject missing pins and deployment anchor"
+        );
+
+        let unpinned_srv = Cli::try_parse_from([
+            "grdr-uplink",
+            "daemon-worker",
+            "--staging-root",
+            "stage",
+            "--protected",
+            "--server",
+            "https://fleet.example.com",
+        ])
+        .expect("parse");
+        assert!(
+            run_cli(unpinned_srv).is_err(),
+            "--protected with --server must reject missing pins and deployment anchor"
+        );
     }
 }
