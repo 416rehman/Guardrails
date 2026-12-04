@@ -40,6 +40,10 @@ pub(crate) enum OutboxMode {
 }
 
 impl OutboxMode {
+    pub(crate) const fn supports_live_feed(self) -> bool {
+        matches!(self, Self::Embedded | Self::Ephemeral)
+    }
+
     pub(crate) fn status(self) -> &'static str {
         match self {
             Self::Disabled => "disabled",
@@ -174,8 +178,14 @@ impl AppState {
                 .await?;
         }
         tracing::info!(public_key = %worker.signing_key.public_key_b64(), "Outbox webhook verification key");
-        worker.ensure_background_loop();
+        worker.ensure_background_loop(self.clone());
         Ok(())
+    }
+
+    /// Records the store as it is now, so only records written after startup reach destinations.
+    pub async fn start_event_feed(&self) -> Result<(), CodedError> {
+        let data = self.inner.read().await;
+        self.feed.baseline(&data)
     }
 
     pub async fn export_compliance_artifact(

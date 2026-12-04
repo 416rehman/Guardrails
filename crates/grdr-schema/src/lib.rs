@@ -7,6 +7,7 @@ pub mod brand_dirs;
 pub mod capture;
 pub mod cedar;
 pub mod codes;
+pub mod json_scan;
 pub mod limits;
 mod limits_airgap;
 mod limits_checkin;

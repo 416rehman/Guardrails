@@ -122,6 +122,7 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::WebhookEd25519,
                 paused: false,
+                feed: Default::default(),
             },
         )
         .expect("register");
@@ -182,6 +183,7 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::WebhookEd25519,
                 paused: false,
+                feed: Default::default(),
             },
         )
         .expect("register probo");
@@ -209,6 +211,7 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::WebhookEd25519,
                 paused: false,
+                feed: Default::default(),
             },
         )
         .expect("re-register probo");
@@ -283,6 +286,7 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
                     use_ack: false,
                 },
                 paused: true,
+                feed: Default::default(),
             },
         )
         .expect("reg a");
@@ -325,9 +329,11 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::Notification {
                     channel: NotificationChannelKind::Slack,
+                    routing_key_secret: None,
                     signing: None,
                 },
                 paused: false,
+                feed: Default::default(),
             },
         )
         .expect("reg b");
@@ -350,7 +356,6 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
                     author_principal_id: "u1".to_owned(),
                     created_at: Timestamp::UNIX_EPOCH,
                 },
-                routing_key: None,
                 buttons: ChatButtonPolicy {
                     buttons_enabled: false,
                 },
@@ -402,6 +407,7 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
                     use_ack: false,
                 },
                 paused: false,
+                feed: Default::default(),
             },
         )
         .expect("unpause a");
@@ -463,6 +469,7 @@ async fn outbox_memory_multi_retry_and_org_scoped_sync_work() {
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::WebhookEd25519,
                 paused: false,
+                feed: Default::default(),
             },
         )
         .expect("register");
@@ -503,9 +510,11 @@ fn signed_webhook_destination_requires_a_primary_secret_on_registration_and_upda
         host_constraints: Vec::new(),
         sink_kind: OutboxSinkKind::Notification {
             channel: NotificationChannelKind::SignedWebhook,
+            routing_key_secret: None,
             signing: None,
         },
         paused: false,
+        feed: Default::default(),
     };
     let missing_key = worker
         .register_destination(&org, destination.clone())
@@ -526,6 +535,7 @@ fn signed_webhook_destination_requires_a_primary_secret_on_registration_and_upda
     };
     destination.sink_kind = OutboxSinkKind::Notification {
         channel: NotificationChannelKind::SignedWebhook,
+        routing_key_secret: None,
         signing: Some(signing.clone()),
     };
     let encoded = serde_json::to_string(&destination).expect("encode manifest");
@@ -552,6 +562,7 @@ fn signed_webhook_destination_requires_a_primary_secret_on_registration_and_upda
     let mut rotated = destination.clone();
     rotated.sink_kind = OutboxSinkKind::Notification {
         channel: NotificationChannelKind::SignedWebhook,
+        routing_key_secret: None,
         signing: Some(NotificationSigningKeys {
             primary: NotificationSigningKeyRef {
                 secret_ref: SecretRef {

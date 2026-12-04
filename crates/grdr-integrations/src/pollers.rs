@@ -238,48 +238,85 @@ pub fn parse_falcon_guardian_entities(
     Ok(out)
 }
 
+/// One page of a vendor compliance feed, with what is needed to ask for the next one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompliancePage {
+    pub attempts: Vec<ActionAttempt>,
+    pub assurance: AssuranceLevel,
+    /// The id of the last record on the page: pass it as the cursor to read what follows.
+    pub last_id: Option<String>,
+    /// Whether the feed holds more records after this page.
+    pub has_more: bool,
+}
+
+#[derive(Deserialize)]
+struct PageCursor {
+    #[serde(default)]
+    has_more: bool,
+    #[serde(default)]
+    last_id: Option<String>,
+}
+
 pub async fn poll_anthropic_compliance_live(
-    endpoint_url: &str,
-    api_key: &str,
+    request: &CompliancePollRequest<'_>,
     policy: &EgressPolicy,
     budget: &mut RateBudgetTracker,
     now: Timestamp,
-) -> Result<(Vec<ActionAttempt>, AssuranceLevel), IntegrationError> {
-    budget.try_acquire(1, now)?;
+) -> Result<CompliancePage, IntegrationError> {
     let mut headers = BTreeMap::new();
-    headers.insert("x-api-key".to_owned(), api_key.to_owned());
-    let req = HttpRequest {
-        method: "GET".to_owned(),
-        url: endpoint_url.to_owned(),
-        content_type: String::new(),
-        headers,
-        body: Vec::new(),
-    };
-    let resp = send(&req, policy).await?;
-    if !(200..300).contains(&resp.http_status) {
-        return Err(IntegrationError::OutboxState(format!(
-            "Anthropic Compliance API returned HTTP {}",
-            resp.http_status
-        )));
-    }
-    let attempts =
-        parse_anthropic_compliance_page(&resp.body, "anthropic-api", "Claude Enterprise")?;
-    Ok((attempts, AssuranceLevel::Al1Observed))
+    headers.insert("x-api-key".to_owned(), request.credential.to_owned());
+    let body = fetch_compliance_page(request, headers, "Anthropic", policy, budget, now).await?;
+    let attempts = parse_anthropic_compliance_page(
+        &body,
+        request.default_device_id,
+        request.default_device_name,
+    )?;
+    page_with_cursor(&body, attempts)
 }
 
 pub async fn poll_openai_compliance_live(
-    endpoint_url: &str,
-    bearer_token: &str,
+    request: &CompliancePollRequest<'_>,
     policy: &EgressPolicy,
     budget: &mut RateBudgetTracker,
     now: Timestamp,
-) -> Result<(Vec<ActionAttempt>, AssuranceLevel), IntegrationError> {
-    budget.try_acquire(1, now)?;
+) -> Result<CompliancePage, IntegrationError> {
     let mut headers = BTreeMap::new();
-    headers.insert("authorization".to_owned(), format!("Bearer {bearer_token}"));
+    headers.insert(
+        "authorization".to_owned(),
+        format!("Bearer {}", request.credential),
+    );
+    let body = fetch_compliance_page(request, headers, "OpenAI", policy, budget, now).await?;
+    let attempts = parse_openai_compliance_page(
+        &body,
+        request.default_device_id,
+        request.default_device_name,
+    )?;
+    page_with_cursor(&body, attempts)
+}
+
+/// What to ask a compliance feed for and how to label what comes back.
+#[derive(Debug, Clone, Copy)]
+pub struct CompliancePollRequest<'a> {
+    pub endpoint_url: &'a str,
+    pub credential: &'a str,
+    pub cursor_param: &'a str,
+    pub after_id: Option<&'a str>,
+    pub default_device_id: &'a str,
+    pub default_device_name: &'a str,
+}
+
+async fn fetch_compliance_page(
+    request: &CompliancePollRequest<'_>,
+    headers: BTreeMap<String, String>,
+    vendor: &str,
+    policy: &EgressPolicy,
+    budget: &mut RateBudgetTracker,
+    now: Timestamp,
+) -> Result<Vec<u8>, IntegrationError> {
+    budget.try_acquire(1, now)?;
     let req = HttpRequest {
         method: "GET".to_owned(),
-        url: endpoint_url.to_owned(),
+        url: with_cursor(request.endpoint_url, request.cursor_param, request.after_id)?,
         content_type: String::new(),
         headers,
         body: Vec::new(),
@@ -287,12 +324,39 @@ pub async fn poll_openai_compliance_live(
     let resp = send(&req, policy).await?;
     if !(200..300).contains(&resp.http_status) {
         return Err(IntegrationError::OutboxState(format!(
-            "OpenAI Compliance API returned HTTP {}",
+            "{vendor} Compliance API returned HTTP {}",
             resp.http_status
         )));
     }
-    let attempts = parse_openai_compliance_page(&resp.body, "openai-api", "OpenAI Enterprise")?;
-    Ok((attempts, AssuranceLevel::Al1Observed))
+    Ok(resp.body)
+}
+
+fn page_with_cursor(
+    body: &[u8],
+    attempts: Vec<ActionAttempt>,
+) -> Result<CompliancePage, IntegrationError> {
+    let cursor: PageCursor = serde_json::from_slice(body)
+        .map_err(|e| IntegrationError::MalformedPayload(format!("compliance page cursor: {e}")))?;
+    Ok(CompliancePage {
+        attempts,
+        assurance: AssuranceLevel::Al1Observed,
+        last_id: cursor.last_id,
+        has_more: cursor.has_more,
+    })
+}
+
+fn with_cursor(
+    endpoint_url: &str,
+    cursor_param: &str,
+    after_id: Option<&str>,
+) -> Result<String, IntegrationError> {
+    let Some(after) = after_id else {
+        return Ok(endpoint_url.to_owned());
+    };
+    let mut url = url::Url::parse(endpoint_url)
+        .map_err(|e| IntegrationError::EgressDenied(format!("invalid poll endpoint: {e}")))?;
+    url.query_pairs_mut().append_pair(cursor_param, after);
+    Ok(url.into())
 }
 
 fn encode_cursor_param(cursor: &str) -> Result<String, IntegrationError> {

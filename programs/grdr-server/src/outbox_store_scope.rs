@@ -15,6 +15,9 @@ pub(super) fn check_existing_organisation(conn: &Connection) -> Result<(), Coded
          UNION SELECT organisation_id FROM outbox_org_egress
          UNION SELECT organisation_id FROM outbox_dlq
          UNION SELECT organisation_id FROM outbox_delivery_stats
+         UNION SELECT organisation_id FROM feed_log
+         UNION SELECT organisation_id FROM feed_cursor
+         UNION SELECT organisation_id FROM outbox_cursor
          UNION SELECT organisation_id FROM outbox_local_revision
          UNION SELECT organisation_id FROM job_receipt
          UNION SELECT organisation_id FROM job LIMIT 2",

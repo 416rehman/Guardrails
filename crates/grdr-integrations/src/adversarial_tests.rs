@@ -426,6 +426,7 @@ fn vpa_jwt_checks_importers_and_extender_scrubbing_hold() {
         allowed_appids: BTreeSet::from(["app".to_owned()]),
         trusted_jwt_ed25519_keys: BTreeMap::new(),
         trusted_jwt_hs256_keys: BTreeMap::from([("k1".to_owned(), b"0123456789abcdef".to_vec())]),
+        trusted_jwt_rs256_keys: BTreeMap::new(),
         pseudonym_key: b"0123456789abcdef".to_vec(),
         trusted_pack_keys: vec![kp.public_info()],
         vendor_on_failure: OnFailure::Closed,
@@ -453,7 +454,6 @@ fn vpa_jwt_checks_importers_and_extender_scrubbing_hold() {
             &cp_req,
             &policy,
             &[pack],
-            &tracker,
             Timestamp::from_second(ts).expect("ts")
         )
         .is_err()
@@ -647,4 +647,70 @@ async fn wasm_component_section10_nested_and_empty_allowed_hosts_enforced() {
         rt_narrow.upgrade_manifest(cleared),
         ComponentLifecycle::PausedWideningGrant
     );
+}
+
+#[test]
+fn chat_callback_json_enforces_bounds_and_rejects_duplicate_keys_and_excess_depth() {
+    let limits = grdr_schema::limits::load_embedded_limits().expect("embedded limits");
+    let max_bytes = limits.server.rest.max_body_bytes;
+    let too_deep = limits.server.rest.json_max_depth.saturating_add(4);
+
+    assert!(chat_callback_json(br#"{"alert_id":"al-1"}"#).is_some());
+    assert!(chat_callback_json(b"payload=%7B%22alert_id%22%3A%22al-1%22%7D").is_some());
+
+    assert!(chat_callback_json(br#"{"alert_id":"a","alert_id":"b"}"#).is_none());
+    let dup_form = format!(
+        "payload={}",
+        url::form_urlencoded::byte_serialize(br#"{"alert_id":"a","alert_id":"b"}"#)
+            .collect::<String>()
+    );
+    assert!(chat_callback_json(dup_form.as_bytes()).is_none());
+
+    let deep = format!(
+        r#"{{"a":{}{}}}"#,
+        "[".repeat(too_deep),
+        "]".repeat(too_deep)
+    );
+    assert!(chat_callback_json(deep.as_bytes()).is_none());
+    let deep_form = format!(
+        "payload={}",
+        url::form_urlencoded::byte_serialize(deep.as_bytes()).collect::<String>()
+    );
+    assert!(chat_callback_json(deep_form.as_bytes()).is_none());
+
+    let mut oversized_json = Vec::with_capacity(max_bytes.saturating_add(64));
+    oversized_json.extend_from_slice(br#"{"pad":""#);
+    oversized_json.resize(max_bytes.saturating_add(16), b'x');
+    oversized_json.extend_from_slice(br#""}"#);
+    assert!(chat_callback_json(&oversized_json).is_none());
+
+    let mut oversized_form = Vec::with_capacity(max_bytes.saturating_add(64));
+    oversized_form.extend_from_slice(b"extra=");
+    oversized_form.resize(max_bytes.saturating_add(16), b'a');
+    oversized_form.extend_from_slice(b"&payload=%7B%22alert_id%22%3A%22al-1%22%7D");
+    assert!(chat_callback_json(&oversized_form).is_none());
+}
+
+#[test]
+fn jwt_key_id_trims_bearer_whitespace_and_enforces_header_bounds() {
+    let valid_hdr = B64_URL.encode(br#"{"alg":"RS256","kid":"kid-1"}"#);
+    assert_eq!(
+        jwt_key_id(&format!("Bearer   {valid_hdr}.e30.sig")),
+        Some("kid-1".to_owned())
+    );
+    assert_eq!(
+        jwt_key_id(&format!("  bearer  {valid_hdr}.e30.sig  ")),
+        Some("kid-1".to_owned())
+    );
+
+    let dup_hdr = B64_URL.encode(br#"{"alg":"RS256","kid":"k1","kid":"k2"}"#);
+    assert_eq!(jwt_key_id(&format!("Bearer {dup_hdr}.e30.sig")), None);
+
+    let deep_hdr = B64_URL.encode(br#"{"alg":"RS256","kid":"k1","x":[[[[[1]]]]]}"#);
+    assert_eq!(jwt_key_id(&format!("Bearer {deep_hdr}.e30.sig")), None);
+
+    let huge_pad = "a".repeat(7_000);
+    let huge_hdr = B64_URL.encode(format!(r#"{{"alg":"RS256","kid":"k1","p":"{huge_pad}"}}"#));
+    assert!(huge_hdr.len() > 8_192);
+    assert_eq!(jwt_key_id(&format!("Bearer {huge_hdr}.e30.sig")), None);
 }

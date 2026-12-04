@@ -10,7 +10,7 @@ use crate::limits_types::{
 };
 use crate::limits_updater::validate_updater;
 use crate::limits_validate_endpoint::validate_endpoint;
-use crate::limits_validate_outbox::{validate_outbox, validate_retry};
+use crate::limits_validate_outbox::{validate_integrations, validate_outbox, validate_retry};
 
 pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     if cfg.schema != LIMITS_SCHEMA_V1ALPHA1 {
@@ -312,6 +312,7 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
         s.preflight.clock_skew_http_fail_s,
     )?;
     validate_outbox(&s.outbox)?;
+    validate_integrations(&s.integrations)?;
     ensure_le(
         "server.operator.rollback_circuit_breaker_pct",
         u64::from(s.operator.rollback_circuit_breaker_pct),

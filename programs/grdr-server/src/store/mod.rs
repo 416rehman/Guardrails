@@ -5,6 +5,7 @@ mod adapters;
 mod browser;
 mod connect;
 mod connect_mdm;
+mod connector_ingest;
 mod decision_state;
 mod integrity;
 #[cfg(test)]
@@ -124,8 +125,11 @@ use grdr_ports::{
 use grdr_proto::common::CollectionKind;
 
 use crate::aip::revision::RevisionTable;
+use crate::chat::ChatCallbacks;
 use crate::demo;
+use crate::feed::EventFeed;
 use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
+use crate::vpa::VpaHooks;
 use persistence::EmbeddedStorage;
 #[cfg(test)]
 pub use profile::{
@@ -133,8 +137,17 @@ pub use profile::{
     ProfileAdapterSet, RelationalAdapterKind, validate_profile_adapters,
 };
 pub use profile::{StorageBackend, validate_backend_endpoints};
+pub(crate) use surfaces_exports::{OutboxMode, outbox};
 
 pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
+
+/// The person a device belongs to, as bound when the device was admitted. A device's own
+/// check-in cannot set or change it, so it is what an Ask is attributed to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceOwner {
+    pub user_id: String,
+    pub bound_at: Timestamp,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoreData {
@@ -157,6 +170,8 @@ pub struct StoreData {
     pub approvals: Vec<ApprovalRequest>,
     pub grants: Vec<Grant>,
     pub findings: Vec<Finding>,
+    #[serde(default)]
+    pub device_owners: BTreeMap<String, DeviceOwner>,
     pub kill_switch: KillSwitchState,
     pub audit: Vec<AuditEntry>,
     #[serde(default)]
@@ -183,8 +198,28 @@ pub struct AppState {
     pub page_key: AeadKey,
     pub revisions: Arc<RevisionTable>,
     pub(crate) live_tickets: Arc<Mutex<BTreeMap<String, LiveStreamTicket>>>,
+    pub(crate) feed: Arc<EventFeed>,
+    pub(crate) vpa: Arc<VpaHooks>,
+    pub(crate) chat: Arc<ChatCallbacks>,
     pub limits: Arc<grdr_schema::limits::LimitsConfig>,
     pub kv: kv::DurableKv,
+}
+
+impl StoreData {
+    /// Binds a device to the person it was admitted for. Only an admission does this; a check-in
+    /// from the device never does.
+    pub fn bind_device_owner(&mut self, device_id: &str, owner: Option<&str>, now: Timestamp) {
+        let Some(user_id) = owner.map(str::trim).filter(|o| !o.is_empty()) else {
+            return;
+        };
+        self.device_owners.insert(
+            device_id.to_owned(),
+            DeviceOwner {
+                user_id: user_id.to_owned(),
+                bound_at: now,
+            },
+        );
+    }
 }
 
 impl Default for StoreData {
@@ -203,6 +238,7 @@ impl Default for StoreData {
             approvals: Vec::new(),
             grants: Vec::new(),
             findings: Vec::new(),
+            device_owners: BTreeMap::new(),
             kill_switch: KillSwitchState::Inactive,
             audit: Vec::new(),
             surfaces: surfaces_types::SurfacesGovernanceState::default(),
@@ -288,6 +324,8 @@ impl AppState {
             None => StoreData::default(),
         };
         let essentials = policy::essentials_pack();
+        let mut signed_essentials = essentials.clone();
+        policy_ops::sign_policy_pack(&signing_key, &mut signed_essentials)?;
         if !data.packs.iter().any(|pack| pack.id == essentials.id) {
             data.packs.insert(0, essentials);
         }
@@ -351,6 +389,9 @@ impl AppState {
             page_key,
             revisions: Arc::new(RevisionTable::new()),
             live_tickets: Arc::new(Mutex::new(BTreeMap::new())),
+            feed: Arc::new(EventFeed::new()),
+            vpa: Arc::new(VpaHooks::new(signed_essentials)),
+            chat: Arc::new(ChatCallbacks::default()),
         })
     }
 
@@ -404,7 +445,14 @@ impl AppState {
             &self.signing_key,
             &data.respond,
         )?;
+        self.observe_live_feed(data);
         Ok(())
+    }
+
+    fn observe_live_feed(&self, data: &StoreData) {
+        if self.outbox_mode().supports_live_feed() {
+            self.feed.observe(self, data);
+        }
     }
 
     pub(crate) fn emit_live(&self, topic: &str, summary: String, verdict: Option<Verdict>) {

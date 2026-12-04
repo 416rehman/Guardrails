@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use grdr_crypto::{encode_lower_hex, fill_random, sha256_hex};
 use grdr_identity::keystore::OsKeystore;
+use grdr_identity::openbao_store::OpenBaoSecretStore;
 use grdr_identity::secret_store::SecretStore;
 use grdr_integrations::CODE_WEBHOOK_SIGNING;
 use grdr_integrations::mailer::SmtpAuthMode;
@@ -20,6 +21,11 @@ use crate::store::StorageBackend;
 
 pub(crate) const KEYSTORE_REF_STORE: &str = "keystore";
 pub(crate) const ENV_REF_STORE: &str = "env";
+pub(crate) const OPENBAO_REF_STORE: &str = "openbao";
+const OPENBAO_URL_ENV: &str = "GRDR_OPENBAO_URL";
+const OPENBAO_TOKEN_ENV: &str = "GRDR_OPENBAO_TOKEN";
+const OPENBAO_KV_MOUNT_ENV: &str = "GRDR_OPENBAO_KV_MOUNT";
+const DEFAULT_OPENBAO_KV_MOUNT: &str = "secret";
 const KEYSTORE_NAMESPACE: &str = "grdr-outbox";
 const KEYSTORE_ENTROPY: &[u8] = b"grdr-outbox-secrets";
 const KEYSTORE_SUBDIR: &str = "outbox-secrets";
@@ -54,9 +60,39 @@ pub(crate) fn open_keystore(backend: &StorageBackend) -> Option<Arc<OsKeystore>>
     }
 }
 
+/// Connects to the OpenBao named by `GRDR_OPENBAO_URL`, if any. OpenBao keeps outbox secrets
+/// across reboots and in containers, where the Linux kernel keyring cannot. The token comes from
+/// `GRDR_OPENBAO_TOKEN` and the KV mount from `GRDR_OPENBAO_KV_MOUNT`.
+pub(crate) fn open_openbao() -> Result<Option<Arc<OpenBaoSecretStore>>, CodedError> {
+    let Ok(url) = std::env::var(OPENBAO_URL_ENV) else {
+        return Ok(None);
+    };
+    let token = std::env::var(OPENBAO_TOKEN_ENV).map_err(|_| {
+        CodedError::new(
+            CODE_INVALID_INPUT,
+            format!("{OPENBAO_URL_ENV} is set but {OPENBAO_TOKEN_ENV} is not."),
+            "Provide a token that can read the outbox secrets.",
+        )
+    })?;
+    let mount =
+        std::env::var(OPENBAO_KV_MOUNT_ENV).unwrap_or_else(|_| DEFAULT_OPENBAO_KV_MOUNT.to_owned());
+    OpenBaoSecretStore::new(&url, mount, None, None, token, false)
+        .map(|store| Some(Arc::new(store)))
+        .map_err(|e| {
+            CodedError::new(
+                CODE_INVALID_INPUT,
+                format!("OpenBao settings are not usable: {e}"),
+                "Check GRDR_OPENBAO_URL, GRDR_OPENBAO_TOKEN and GRDR_OPENBAO_KV_MOUNT.",
+            )
+        })
+}
+
 /// Rejects destination secret references that cannot be resolved by the worker.
 pub(crate) fn validate_secret_refs(spec: &OutboxDestinationSpec) -> Result<(), CodedError> {
-    if let OutboxSinkKind::Notification { channel, signing } = &spec.sink_kind {
+    if let OutboxSinkKind::Notification {
+        channel, signing, ..
+    } = &spec.sink_kind
+    {
         let detail = match (channel, signing) {
             (NotificationChannelKind::SignedWebhook, None) => {
                 Some("a primary signing key reference is required")
@@ -102,7 +138,7 @@ pub(crate) fn validate_secret_refs(spec: &OutboxDestinationSpec) -> Result<(), C
         }
         if !matches!(
             secret_ref.store.as_str(),
-            ENV_REF_STORE | KEYSTORE_REF_STORE
+            ENV_REF_STORE | KEYSTORE_REF_STORE | OPENBAO_REF_STORE
         ) {
             return Err(CodedError::new(
                 CODE_INVALID_INPUT,
@@ -110,7 +146,7 @@ pub(crate) fn validate_secret_refs(spec: &OutboxDestinationSpec) -> Result<(), C
                     "Destination `{}` names unknown secret store `{}`.",
                     spec.destination_id, secret_ref.store
                 ),
-                "Use the `keystore` or `env` secret store.",
+                "Use the `keystore`, `openbao` or `env` secret store.",
             ));
         }
     }
@@ -138,11 +174,24 @@ pub(crate) fn secret_refs(spec: &OutboxDestinationSpec) -> Vec<&SecretRef> {
             SmtpAuthMode::None => Vec::new(),
         },
         OutboxSinkKind::Notification {
-            signing: Some(keys),
+            routing_key_secret,
+            signing,
             ..
-        } => std::iter::once(&keys.primary.secret_ref)
-            .chain(keys.previous.iter().map(|prior| &prior.key.secret_ref))
+        } => routing_key_secret
+            .iter()
+            .chain(signing.iter().map(|keys| &keys.primary.secret_ref))
+            .chain(
+                signing
+                    .iter()
+                    .filter_map(|keys| keys.previous.as_ref())
+                    .map(|prior| &prior.key.secret_ref),
+            )
             .collect(),
+        OutboxSinkKind::ObjectStorage {
+            access_key_id,
+            secret_access_key,
+            ..
+        } => vec![access_key_id, secret_access_key],
         _ => Vec::new(),
     }
 }
@@ -168,19 +217,39 @@ fn env_secret_name(org: &OrgId, key: &str) -> String {
 /// Resolves the destination's `SecretRef`s. Values already held in memory win; `env` refs are
 /// bootstrap only; `keystore` refs come from the OS keystore the admin provisioned.
 pub(crate) async fn resolve_destination_secrets(
-    keystore: Option<&OsKeystore>,
+    stores: SecretStores<'_>,
     org: &OrgId,
     spec: &OutboxDestinationSpec,
     preset: &BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
+    resolve_refs(stores, org, &secret_refs(spec), preset).await
+}
+
+/// The stores a `SecretRef` can name, as far as this server has them configured.
+#[derive(Clone, Copy)]
+pub(crate) struct SecretStores<'a> {
+    pub(crate) keystore: Option<&'a OsKeystore>,
+    pub(crate) openbao: Option<&'a OpenBaoSecretStore>,
+}
+
+pub(crate) async fn resolve_refs(
+    stores: SecretStores<'_>,
+    org: &OrgId,
+    refs: &[&SecretRef],
+    preset: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
     let mut resolved = preset.clone();
-    for secret_ref in secret_refs(spec) {
+    for secret_ref in refs.iter().copied() {
         if resolved.contains_key(&secret_ref.key) {
             continue;
         }
         let value = match secret_ref.store.as_str() {
             ENV_REF_STORE => std::env::var(env_secret_name(org, &secret_ref.key)).ok(),
-            KEYSTORE_REF_STORE => match keystore {
+            KEYSTORE_REF_STORE => match stores.keystore {
+                Some(store) => load_utf8(store, &keystore_key(org, &secret_ref.key)).await,
+                None => None,
+            },
+            OPENBAO_REF_STORE => match stores.openbao {
                 Some(store) => load_utf8(store, &keystore_key(org, &secret_ref.key)).await,
                 None => None,
             },
@@ -193,12 +262,12 @@ pub(crate) async fn resolve_destination_secrets(
     resolved
 }
 
-async fn load_utf8(store: &OsKeystore, key: &str) -> Option<String> {
+async fn load_utf8(store: &dyn SecretStore, key: &str) -> Option<String> {
     match store.load_secret(key).await {
         Ok(Some(bytes)) => String::from_utf8(bytes.to_vec()).ok(),
         Ok(None) => None,
         Err(err) => {
-            tracing::error!(error = %err, "outbox keystore read failed");
+            tracing::error!(error = %err, "outbox secret read failed");
             None
         }
     }
@@ -238,7 +307,82 @@ pub(crate) async fn provision_secret(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
+    use axum::Router;
+    use axum::extract::Path;
+    use axum::http::HeaderMap;
+    use axum::routing::get;
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as B64;
+
     use super::*;
+
+    #[tokio::test]
+    async fn openbao_refs_resolve_from_the_org_scoped_key_with_the_server_token() {
+        let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        let app = Router::new().route(
+            "/v1/secret/data/{key}",
+            get(move |Path(key): Path<String>, headers: HeaderMap| {
+                let log = Arc::clone(&log);
+                async move {
+                    let token = headers
+                        .get("x-vault-token")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned();
+                    log.lock().expect("lock").push((key, token));
+                    format!(
+                        r#"{{"data":{{"data":{{"value_b64":"{}"}}}}}}"#,
+                        B64.encode(b"hec-secret")
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let store = OpenBaoSecretStore::new(
+            &format!("http://{addr}"),
+            "secret",
+            None,
+            None,
+            "bao-token",
+            true,
+        )
+        .expect("store");
+        let org = OrgId::new("org_a").expect("org");
+        let by_ref = SecretRef {
+            key: "hec".to_owned(),
+            store: OPENBAO_REF_STORE.to_owned(),
+        };
+        let stores = SecretStores {
+            keystore: None,
+            openbao: Some(&store),
+        };
+        let resolved = resolve_refs(stores, &org, &[&by_ref], &BTreeMap::new()).await;
+        assert_eq!(resolved.get("hec").map(String::as_str), Some("hec-secret"));
+        let calls = seen.lock().expect("lock").clone();
+        assert_eq!(
+            calls,
+            vec![(keystore_key(&org, "hec"), "bao-token".to_owned())]
+        );
+
+        let without = SecretStores {
+            keystore: None,
+            openbao: None,
+        };
+        assert!(
+            resolve_refs(without, &org, &[&by_ref], &BTreeMap::new())
+                .await
+                .is_empty()
+        );
+    }
 
     #[test]
     fn environment_keys_are_scoped_to_the_organisation() {

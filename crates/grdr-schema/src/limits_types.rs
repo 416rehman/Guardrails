@@ -325,6 +325,7 @@ pub struct ServerLimits {
     pub rest: ServerRestLimits,
     pub mcp: ServerMcpLimits,
     pub outbox: ServerOutboxLimits,
+    pub integrations: ServerIntegrationsLimits,
 }
 
 /// Token service bounds and defaults.
@@ -490,6 +491,23 @@ pub struct ServerOutboxLimits {
     pub store_busy_timeout_ms: u64,
     pub queue_max_items: u32,
     pub queue_max_cursors: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerIntegrationsLimits {
+    pub feed_batch_max_events: u32,
+    pub feed_backlog_max_events: u32,
+    pub poller_tick_secs: u64,
+    pub poller_max_pages: u32,
+    pub poller_sources_file_max_bytes: u64,
+    pub poller_min_interval_secs: u64,
+    pub poller_max_interval_secs: u64,
+    pub poller_rate_per_minute: u32,
+    pub callout_max_timeout_ms: u64,
+    pub callout_max_response_bytes: usize,
+    pub jwks_max_keys: usize,
+    pub deny_reason_max_chars: usize,
+    pub identifier_max_chars: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

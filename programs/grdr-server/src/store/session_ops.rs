@@ -334,6 +334,7 @@ impl AppState {
                 receipt.signature_verified = Some(true);
                 guard.receipts.push(receipt);
             }
+            self.observe_live_feed(&guard);
             trim_retained(&mut guard);
             self.persist_store(&guard)?;
             if let Some(storage) = &self.storage {

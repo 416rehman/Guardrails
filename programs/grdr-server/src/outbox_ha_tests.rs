@@ -213,6 +213,7 @@ async fn postgres_replica_failover_retries_with_the_same_dedup_key() {
                 host_constraints: Vec::new(),
                 sink_kind: OutboxSinkKind::WebhookEd25519,
                 paused: false,
+                feed: Default::default(),
             },
         )
         .unwrap();

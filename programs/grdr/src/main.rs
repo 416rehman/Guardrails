@@ -22,9 +22,13 @@ mod dispatch_hooks;
 mod doctor;
 mod egress;
 mod enrol;
+mod enrol_output;
 mod enrol_state;
+#[cfg(test)]
+mod enrol_voucher_tests;
 mod fs_safe;
 mod hook;
+mod import;
 mod lineage;
 mod mcp_proxy;
 mod runner;
@@ -285,6 +289,11 @@ pub(crate) enum Command {
     Comply {
         #[command(subcommand)]
         action: comply::ComplyCommand,
+    },
+    /// Bring another product's settings in as a draft pack and an import report.
+    Import {
+        #[command(subcommand)]
+        action: import::ImportCommand,
     },
     /// Build or verify offline air-gap pack bundles.
     Airgap {
