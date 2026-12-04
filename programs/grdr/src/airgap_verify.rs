@@ -5,21 +5,21 @@
 use std::path::Path;
 
 use grdr_update::{
-    AirgapArtifact, AirgapBundleEntry, AirgapBundleManifest, AirgapVerificationOutcome,
-    DsseEnvelope, RolloutHaltEntry, RootMetadata, SignedMetadata, SnapshotMetadata,
-    TargetsMetadata, TimestampMetadata, UpdateError, UpdateTrust, YankRecord, canonical_sha256,
+    AirgapArtifact, AirgapBundleEntry, AirgapBundleManifest, AirgapTufChain,
+    AirgapVerificationOutcome, DsseEnvelope, RolloutHaltEntry, RootMetadata, SignedMetadata,
+    SnapshotMetadata, TargetsMetadata, TimestampMetadata, UpdateError, YankRecord,
+    airgap_manifest_payload_type, canonical_sha256,
 };
-use jiff::Timestamp;
 
 use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_policy::{
     BundleTransferKind, ExtendedBundleDescriptor, PATH_BUNDLE_EXTENDED, reassemble_verified_parts,
 };
-use crate::airgap::airgap_state::{TufChainVersions, parse_bundle_semver};
+use crate::airgap::airgap_state::parse_bundle_semver;
 use crate::airgap_bundle::{
-    AIRGAP_PAYLOAD_TYPE, OCI_LAYOUT_BYTES, PATH_INDEX_JSON, PATH_MANIFEST_DSSE, PATH_MANIFEST_JSON,
-    PATH_NOTICES, PATH_OCI_LAYOUT, PATH_PROJECT_ROOT, PATH_TERMS, PATH_TUF_SNAPSHOT,
-    PATH_TUF_TARGETS, PATH_TUF_TIMESTAMP,
+    OCI_LAYOUT_BYTES, PATH_INDEX_JSON, PATH_MANIFEST_DSSE, PATH_MANIFEST_JSON, PATH_NOTICES,
+    PATH_OCI_LAYOUT, PATH_PROJECT_ROOT, PATH_TERMS, PATH_TUF_SNAPSHOT, PATH_TUF_TARGETS,
+    PATH_TUF_TIMESTAMP,
 };
 use crate::airgap_limits::airgap_limits;
 use crate::fs_safe::{
@@ -203,7 +203,8 @@ pub fn verify_required_bundle_envelope(
         UpdateError::MalformedMetadata("index.json manifest descriptor missing".into())
     })?;
     let expected_digest = format!("sha256:{}", parsed.manifest_sha256);
-    if desc.get("mediaType").and_then(|v| v.as_str()) != Some(AIRGAP_PAYLOAD_TYPE)
+    let expected_media_type = airgap_manifest_payload_type()?;
+    if desc.get("mediaType").and_then(|v| v.as_str()) != Some(expected_media_type.as_str())
         || desc.get("digest").and_then(|v| v.as_str()) != Some(expected_digest.as_str())
         || desc.get("size").and_then(|v| v.as_u64())
             != u64::try_from(parsed.manifest_bytes.len()).ok()
@@ -240,13 +241,8 @@ pub fn verify_required_bundle_envelope(
     Ok(())
 }
 
-/// Verifies the embedded TUF timestamp, snapshot and targets chain against `trust`, binding
-/// `targets.json` to the verified bundle manifest digest and length.
-pub fn verify_embedded_tuf_chain(
-    trust: &mut UpdateTrust,
-    parsed: &ParsedTarBundle,
-    now: Timestamp,
-) -> Result<(SignedMetadata<SnapshotMetadata>, TufChainVersions), AirgapCliError> {
+/// Borrows the required embedded TUF timestamp, snapshot, and targets chain from `parsed`.
+pub fn embedded_tuf_chain(parsed: &ParsedTarBundle) -> Result<AirgapTufChain<'_>, AirgapCliError> {
     let (Some(ts), Some(snap), Some(targets)) = (
         parsed.tuf_timestamp.as_ref(),
         parsed.tuf_snapshot.as_ref(),
@@ -257,32 +253,13 @@ pub fn verify_embedded_tuf_chain(
         )
         .into());
     };
-    trust.verify_project_chain(ts, snap, targets, None, None, now)?;
-    let desc = targets
-        .signed
-        .targets
-        .get(PATH_MANIFEST_JSON)
-        .ok_or_else(|| {
-            UpdateError::MalformedMetadata(format!(
-                "embedded TUF targets missing `{PATH_MANIFEST_JSON}` descriptor"
-            ))
-        })?;
-    let expected_len = u64::try_from(parsed.manifest_bytes.len()).unwrap_or(u64::MAX);
-    if desc.sha256 != parsed.manifest_sha256 || desc.length != expected_len {
-        return Err(UpdateError::ArtifactIntegrity {
-            target: PATH_MANIFEST_JSON.into(),
-            detail: "embedded TUF targets descriptor diverges from airgap manifest".into(),
-        }
-        .into());
-    }
-    Ok((
-        snap.clone(),
-        TufChainVersions {
-            timestamp: ts.signed.version,
-            snapshot: snap.signed.version,
-            targets: targets.signed.version,
-        },
-    ))
+    Ok(AirgapTufChain {
+        timestamp: ts,
+        snapshot: snap,
+        targets,
+        binaries: None,
+        freshness: None,
+    })
 }
 
 pub fn verify_extended_bundle_rules(

@@ -2141,6 +2141,7 @@ dependencies = [
  "base64",
  "grdr-crypto",
  "grdr-model",
+ "grdr-ports",
  "grdr-schema",
  "jiff 1.1.0",
  "serde",

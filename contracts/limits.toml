@@ -451,6 +451,7 @@ max_freshness_vouch_hours = 720
 
 [updater]
 dsse_max_payload_bytes = 67108864
+dsse_max_signatures = 32
 self_hosted_min_delay_hours = 48
 self_hosted_jitter_hours = 24
 ddsketch_max_buckets = 512
@@ -459,6 +460,9 @@ max_tuf_journal_bytes = 2097152
 max_cohort_journal_bytes = 1048576
 max_failed_config_history = 32
 max_compat_matrix_bytes = 1048576
+max_tuf_clock_skew_s = 300
+cdn_lag_warn_s = 60
+max_cdn_lag_s = 86400
 
 # Every outgoing delivery (SIEM exports, chat, paging, webhooks, mail). Organisations may
 # override the timeouts within min_timeout_ms..=max_timeout_ms and allow internal ranges.

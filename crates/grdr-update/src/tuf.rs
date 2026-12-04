@@ -8,19 +8,23 @@ use jiff::Timestamp;
 
 use crate::UpdateError;
 use crate::rollout_admission::SignedRolloutPlan;
-use crate::tuf_helpers::{evaluate_deployment_vouch, verify_timestamp_snapshot_pair};
+use crate::tuf_helpers::{
+    ProjectFreshnessInput, evaluate_deployment_vouch, evaluate_project_freshness,
+    verify_timestamp_snapshot_pair,
+};
 use crate::tuf_rotation::roles_to_reset;
 use crate::tuf_types::{
     FreshnessEvaluation, FreshnessStatement, RootMetadata, SignedMetadata, SnapshotMetadata,
     TargetsMetadata, TimestampMetadata, TrustVerificationResult, TufRole, TufRootKind,
-    UpdateFreshness, check_monotonic, collect_role_keys, verify_role_signatures, verify_root_self,
-    verify_snapshot_link,
+    UpdateFreshness, check_monotonic, collect_role_keys, validate_deployment_id,
+    verify_role_signatures, verify_root_self, verify_snapshot_link,
 };
 
 #[derive(Debug, Clone)]
 pub struct UpdateTrust {
     pub(crate) project_root: RootMetadata,
     pub(crate) deployment_root: Option<RootMetadata>,
+    pub(crate) deployment_id: Option<String>,
     pub(crate) trusted_timestamps: BTreeMap<TufRootKind, u64>,
     pub(crate) trusted_snapshots: BTreeMap<TufRootKind, u64>,
     pub(crate) trusted_targets: BTreeMap<(TufRootKind, TufRole), u64>,
@@ -40,6 +44,7 @@ impl UpdateTrust {
         Ok(Self {
             project_root: project_root.signed,
             deployment_root: None,
+            deployment_id: None,
             trusted_timestamps: BTreeMap::new(),
             trusted_snapshots: BTreeMap::new(),
             trusted_targets: BTreeMap::new(),
@@ -66,6 +71,46 @@ impl UpdateTrust {
         Ok(self)
     }
 
+    pub fn with_deployment_id(
+        mut self,
+        deployment_id: impl Into<String>,
+    ) -> Result<Self, UpdateError> {
+        let id = deployment_id.into();
+        validate_deployment_id(&id)?;
+        self.deployment_id = Some(id);
+        Ok(self)
+    }
+
+    /// Recovers from an expired pinned project root by verifying its self-signatures and
+    /// stepping through `chain` to a non-expired successor root.
+    pub fn recover_expired_project_root(
+        old_root: SignedMetadata<RootMetadata>,
+        chain: &[SignedMetadata<RootMetadata>],
+        now: Timestamp,
+    ) -> Result<Self, UpdateError> {
+        if old_root.signed.root_kind != TufRootKind::Project || old_root.signed.version < 1 {
+            return Err(UpdateError::UnauthorizedRoot(
+                "expired pin recovery requires valid TufRootKind::Project root".into(),
+            ));
+        }
+        verify_role_signatures(&old_root.signed, TufRole::Root, &old_root)?;
+        let mut trust = Self {
+            project_root: old_root.signed,
+            deployment_root: None,
+            deployment_id: None,
+            trusted_timestamps: BTreeMap::new(),
+            trusted_snapshots: BTreeMap::new(),
+            trusted_targets: BTreeMap::new(),
+        };
+        trust.rotate_root_chain(TufRootKind::Project, chain, now)?;
+        Ok(trust)
+    }
+
+    #[must_use]
+    pub fn project_root(&self) -> &RootMetadata {
+        &self.project_root
+    }
+
     #[must_use]
     pub fn project_root_expires(&self) -> Timestamp {
         self.project_root.expires
@@ -90,12 +135,48 @@ impl UpdateTrust {
         next_root: SignedMetadata<RootMetadata>,
         now: Timestamp,
     ) -> Result<(), UpdateError> {
+        self.step_root(kind, next_root, now, false)
+    }
+
+    pub fn rotate_root_chain(
+        &mut self,
+        kind: TufRootKind,
+        roots: &[SignedMetadata<RootMetadata>],
+        now: Timestamp,
+    ) -> Result<(), UpdateError> {
+        if roots.is_empty() {
+            return Err(UpdateError::MalformedMetadata(
+                "root rotation chain must contain at least one root".into(),
+            ));
+        }
+        let mut staged = self.clone();
+        for next in roots {
+            staged.step_root(kind, next.clone(), now, true)?;
+        }
+        let final_root = staged.root_for_kind(kind)?;
+        if final_root.expires <= now {
+            return Err(UpdateError::MetadataExpired {
+                role: format!("{kind:?}::root"),
+                expired_at: final_root.expires.to_string(),
+            });
+        }
+        *self = staged;
+        Ok(())
+    }
+
+    fn step_root(
+        &mut self,
+        kind: TufRootKind,
+        next_root: SignedMetadata<RootMetadata>,
+        now: Timestamp,
+        allow_expired_intermediate: bool,
+    ) -> Result<(), UpdateError> {
         if next_root.signed.root_kind != kind {
             return Err(UpdateError::UnauthorizedRoot(
                 "root rotation kind mismatch".into(),
             ));
         }
-        if next_root.signed.expires <= now {
+        if !allow_expired_intermediate && next_root.signed.expires <= now {
             return Err(UpdateError::MetadataExpired {
                 role: format!("{kind:?}::root"),
                 expired_at: next_root.signed.expires.to_string(),
@@ -306,6 +387,7 @@ impl UpdateTrust {
                 .is_some_and(|(stmt, dep)| {
                     evaluate_deployment_vouch(
                         dep,
+                        self.deployment_id.as_deref(),
                         self.project_root.version,
                         &snapshot.signed,
                         stmt,
@@ -374,49 +456,16 @@ impl UpdateTrust {
         freshness: Option<&SignedMetadata<FreshnessStatement>>,
         now: Timestamp,
     ) -> Result<FreshnessEvaluation, UpdateError> {
-        if self.project_root.expires <= now {
-            return Ok(FreshnessEvaluation {
-                freshness: UpdateFreshness::Expired,
-                enforcement_active: true,
-                install_permitted: false,
-                reason: Some("project root expired; freshness statement cannot revive root".into()),
-            });
-        }
-
-        let any_role_expired = timestamp.expires <= now
-            || snapshot.expires <= now
-            || targets.expires <= now
-            || binaries.is_some_and(|b| b.expires <= now);
-
-        if !any_role_expired {
-            return Ok(FreshnessEvaluation {
-                freshness: UpdateFreshness::Current,
-                enforcement_active: true,
-                install_permitted: true,
-                reason: None,
-            });
-        }
-
-        if let Some(stmt) = freshness
-            && let Some(dep_root) = &self.deployment_root
-        {
-            return evaluate_deployment_vouch(
-                dep_root,
-                self.project_root.version,
-                snapshot,
-                stmt,
-                now,
-            );
-        }
-
-        Ok(FreshnessEvaluation {
-            freshness: UpdateFreshness::Stale,
-            enforcement_active: true,
-            install_permitted: false,
-            reason: Some(
-                "TUF metadata expired without valid freshness statement; enforcement stays active"
-                    .into(),
-            ),
+        evaluate_project_freshness(&ProjectFreshnessInput {
+            project_root: &self.project_root,
+            deployment_root: self.deployment_root.as_ref(),
+            expected_deployment_id: self.deployment_id.as_deref(),
+            timestamp,
+            snapshot,
+            targets,
+            binaries,
+            freshness,
+            now,
         })
     }
 
