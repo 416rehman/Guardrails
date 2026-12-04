@@ -346,7 +346,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::policy::caps::{DeterministicEntropy, default_control_point_caps};
+    use crate::policy::caps::{DeterministicEntropy, control_point_caps_without_hold};
     use crate::policy::compiler::{CompileOptions, compile_packs_with_options};
     use crate::policy::{
         ActorKind, KillSwitchState, RequestBuildOptions, VerdictEvalConfig,
@@ -489,7 +489,7 @@ mod tests {
             device_max_grade: ApprovalGrade::G3,
             timelock_enabled: false,
             observer: opts.observer,
-            caps: default_control_point_caps(undet_attempt.control_point, None),
+            caps: control_point_caps_without_hold(undet_attempt.control_point),
             modify_attempts: 0,
         };
         let mut entropy = DeterministicEntropy::from_seed_bytes(undet_attempt.id.as_bytes());

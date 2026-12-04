@@ -31,7 +31,7 @@ mod views;
 
 pub use caps::{
     AppliedTransform, CryptoEntropy, DeterministicEntropy, Entropy, Obligation,
-    default_control_point_caps, prompt_budget_limits,
+    control_point_caps_without_hold, default_control_point_caps, prompt_budget_limits,
 };
 pub use compile_down::{
     ClaudeCodeManagedSettings, CodexRequirements, CompileDownSkip, CompileDownSkipReason,
@@ -124,6 +124,10 @@ pub enum PolicyError {
     SnapshotCorrupt { detail: String },
     #[error("GRDR-POL-0010: privacy policy violation on `{rule_id}`: {detail}")]
     PrivacyViolation { rule_id: String, detail: String },
+    #[error("GRDR-POL-0011: embedded policy limits unavailable: {source}")]
+    LimitsUnavailable {
+        source: grdr_schema::limits::LimitsError,
+    },
 }
 
 pub struct ReceiptDigestInput<'a> {
@@ -295,7 +299,7 @@ fn evaluate_internal(
         device_max_grade: ApprovalGrade::G3,
         timelock_enabled: false,
         observer: BoundaryObserver::None,
-        caps: default_control_point_caps(attempt.control_point, None),
+        caps: control_point_caps_without_hold(attempt.control_point),
         modify_attempts: 0,
     };
     let mut entropy = DeterministicEntropy::from_seed_bytes(attempt.id.as_bytes());
