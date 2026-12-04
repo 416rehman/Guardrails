@@ -504,6 +504,16 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
             .is_file(),
         "extracted cedar policy missing",
     )?;
+    for rel in [
+        "packs/detections/signature.json",
+        "packs/essentials/signature.json",
+        "packs/compliance/signature.json",
+    ] {
+        check(
+            extract_dir.join(rel).is_file(),
+            &format!("extracted signature missing: {rel}"),
+        )?;
+    }
 
     let state_dir = dir.join("state");
     fs::create_dir_all(&state_dir)?;
