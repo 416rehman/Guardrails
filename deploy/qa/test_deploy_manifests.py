@@ -14,8 +14,37 @@ import xml.etree.ElementTree as ET
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-SERVER_PUBLIC_URL = "publicUrl=https://grdr.example.invalid"
 TEST_DIGEST = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+CONSOLE_ORIGIN = "https://grdr.example.invalid"
+SERVER_PUBLIC_URL = f"publicUrl={CONSOLE_ORIGIN}"
+BOOT_DEFAULTS = ROOT / "contracts/server-boot.toml"
+
+
+def boot_keys() -> set[str]:
+    """Dotted boot keys documented in the schema defaults table."""
+    keys = set()
+    for line in BOOT_DEFAULTS.read_text("utf-8").splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[0] == "#" and parts[2].startswith("GRDR_"):
+            keys.add(parts[1])
+    return keys
+
+
+def flatten(table: dict, prefix: str = "") -> set[str]:
+    out = set()
+    for key, value in table.items():
+        dotted = f"{prefix}{key}"
+        if isinstance(value, dict):
+            out |= flatten(value, f"{dotted}.")
+        else:
+            out.add(dotted)
+    return out
+
+
+def rendered_boot_file(rendered: str) -> dict:
+    block = rendered.split("server.toml: |\n", 1)[1].split("\n---", 1)[0]
+    lines = [line[4:] if line.startswith("    ") else line.strip() for line in block.splitlines()]
+    return tomllib.loads("\n".join(lines))
 
 
 class DeployManifestTests(unittest.TestCase):
@@ -120,11 +149,16 @@ class DeployManifestTests(unittest.TestCase):
         systemd_srv = (ROOT / "deploy/packaging/systemd/grdr-server.service").read_text("utf-8")
         self.assertIn("User=grdr-server", systemd_srv)
         self.assertIn("Group=grdr-server", systemd_srv)
-        self.assertIn("EnvironmentFile=-/etc/grdr-server/server.env", systemd_srv)
+        self.assertNotIn("EnvironmentFile", systemd_srv)
+        self.assertIn("Environment=GRDR_CONFIG=/etc/grdr-server/server.toml", systemd_srv)
         self.assertIn("ConfigurationDirectory=grdr-server", systemd_srv)
         self.assertIn("ConfigurationDirectoryMode=0750", systemd_srv)
-        self.assertIn("--operator-bind 127.0.0.1:44444", systemd_srv)
-        self.assertIn("--operator-web-dir /usr/share/grdr/operator-web", systemd_srv)
+        for flag in ("--data-dir", "--bind", "--operator-bind", "--web-dir", "--profile"):
+            self.assertNotIn(flag, systemd_srv)
+        pkg_boot = tomllib.loads((ROOT / "deploy/packaging/systemd/server.toml").read_text("utf-8"))
+        self.assertEqual(pkg_boot["server"]["data_dir"], "/var/lib/grdr-server")
+        self.assertEqual(pkg_boot["server"]["operator"]["web_dir"], "/usr/share/grdr/operator-web")
+        self.assertLessEqual(flatten(pkg_boot), boot_keys())
 
         launchd_srv = plistlib.loads(
             (ROOT / "deploy/packaging/launchd/com.guardrailshq.grdr.server.plist").read_bytes()
@@ -228,6 +262,8 @@ class DeployManifestTests(unittest.TestCase):
             self.assertIn("/etc/grdr-server", srv_txt)
             self.assertIn("owner: grdr-server", srv_txt)
             self.assertIn("postinstall-server.sh", srv_txt)
+            self.assertIn('dst: "/etc/grdr-server/server.toml"', srv_txt)
+            self.assertIn("type: config|noreplace", srv_txt)
 
             for script in ("postinstall.sh", "postinstall-server.sh"):
                 post_txt = (ROOT / f"deploy/packaging/{pkg}/scripts/{script}").read_text("utf-8")
@@ -296,9 +332,20 @@ class DeployManifestTests(unittest.TestCase):
             "COPY --from=web-builder /src/web/dist-operator /rootfs/usr/share/grdr/operator-web",
             cf_srv,
         )
-        self.assertIn("--operator-bind", cf_srv)
-        self.assertIn("--operator-web-dir", cf_srv)
+        self.assertIn("ENV GRDR_CONFIG=/etc/grdr/server.toml", cf_srv)
+        self.assertIn("deploy/docker/server.toml /etc/grdr/server.toml", cf_srv)
+        self.assertNotIn("CMD [", cf_srv)
+        image_boot = tomllib.loads((ROOT / "deploy/docker/server.toml").read_text("utf-8"))
+        self.assertEqual(image_boot["server"]["data_dir"], "/var/lib/grdr")
+        self.assertEqual(image_boot["server"]["operator"]["listen"], "0.0.0.0:44444")
+        self.assertEqual(image_boot["server"]["operator"]["web_dir"], "/usr/share/grdr/operator-web")
+        self.assertLessEqual(flatten(image_boot), boot_keys())
         self.assertIn("/var/lib/grdr-objects", cf_srv)
+
+        cf_srv_fips = (ROOT / "deploy/release/fips/Containerfile.server-fips").read_text("utf-8")
+        self.assertIn("ENV GRDR_CONFIG=/etc/grdr/server.toml", cf_srv_fips)
+        self.assertIn("deploy/docker/server.toml /etc/grdr/server.toml", cf_srv_fips)
+        self.assertNotIn("CMD [", cf_srv_fips)
 
         cf_sensor = (ROOT / "deploy/docker/Containerfile.node-sensor").read_text("utf-8")
         self.assertIn("-p grdr-uplink", cf_sensor)
@@ -309,11 +356,19 @@ class DeployManifestTests(unittest.TestCase):
 
         compose_ha = (ROOT / "deploy/compose/ha.yml").read_text("utf-8")
         self.assertIn("GRDR_OBJECT_STORE_DIR: /var/lib/grdr-objects", compose_ha)
+        self.assertIn("GRDR_OUTBOX_KEY_FILE: /run/secrets/grdr_outbox_key", compose_ha)
+        self.assertIn("grdr_outbox_key:", compose_ha)
+        self.assertEqual(compose_ha.count("GRDR_OBJECT_STORE_DIR:"), 1)
+        self.assertEqual(compose_ha.count("environment: *grdr-server-environment"), 2)
+        compose_embedded = (ROOT / "deploy/compose/embedded.yml").read_text("utf-8")
+        for shape in (cf_srv, cf_srv_fips, compose_ha, compose_embedded):
+            for repeated in ("GRDR_DATA_DIR", "--data-dir", "GRDR_SERVER_BIND", "GRDR_WEB_DIR"):
+                self.assertNotIn(repeated, shape)
         self.assertNotIn("GRDR_OBJECT_STORE_DIR: /var/lib/grdr/objects", compose_ha)
         self.assertIn('uid: "70"', compose_ha)
         self.assertIn('gid: "70"', compose_ha)
         self.assertIn("mode: 0400", compose_ha)
-        self.assertIn("GRDR_OPERATOR_TOKEN: ${GRDR_OPERATOR_TOKEN:?", compose_ha)
+        self.assertIn("  GRDR_OPERATOR_TOKEN: ${GRDR_OPERATOR_TOKEN:?", compose_ha)
         self.assertIn("grdr-server-1:", compose_ha)
         self.assertGreaterEqual(compose_ha.count("healthcheck:"), 4)
 
@@ -334,19 +389,21 @@ class DeployManifestTests(unittest.TestCase):
                 "w5",
                 "deploy/helm/grdr-server",
                 "--set",
-                SERVER_PUBLIC_URL,
-                "--set",
                 f"image.digest={TEST_DIGEST}",
                 "--set",
                 "operator.existingSecret=op-sec",
                 "--set",
                 "storage.database.existingSecret=db-sec",
                 "--set",
+                SERVER_PUBLIC_URL,
+                "--set",
                 "storage.objectStore.endpoint=https://s3.example.invalid",
                 "--set",
                 "storage.objectStore.bucket=grdr-data",
                 "--set",
                 "storage.objectStore.backupBucket=grdr-backup",
+                "--set",
+                "storage.objectStore.region=eu-central-1",
                 "--set",
                 "storage.objectStore.pathStyle=true",
                 "--set",
@@ -355,20 +412,38 @@ class DeployManifestTests(unittest.TestCase):
             cwd=ROOT,
             text=True,
         )
-        self.assertIn("--operator-bind", srv_rendered)
-        self.assertIn("0.0.0.0:44444", srv_rendered)
-        self.assertIn("--operator-web-dir", srv_rendered)
-        self.assertIn("/usr/share/grdr/operator-web", srv_rendered)
+        boot = rendered_boot_file(srv_rendered)
+        self.assertLessEqual(flatten(boot), boot_keys())
+        self.assertEqual(boot["server"]["profile"], "ha")
+        self.assertEqual(boot["server"]["public_url"], CONSOLE_ORIGIN)
+        self.assertNotIn("--public-url", srv_rendered)
+        self.assertEqual(boot["server"]["operator"]["listen"], "0.0.0.0:44444")
+        self.assertEqual(boot["server"]["management"]["listen"], "0.0.0.0:9091")
+        self.assertRegex(srv_rendered, r"path: /livez\n +port: management")
+        self.assertRegex(srv_rendered, r"path: /readyz\n +port: management")
+        self.assertEqual(srv_rendered.count("mountPath: /etc/grdr/server.toml"), 2)
+        self.assertEqual(boot["storage"]["outbox"]["key_file"], "/etc/grdr/secrets/outbox-key")
+        self.assertEqual(srv_rendered.count("mountPath: /etc/grdr/secrets/outbox-key"), 2)
+        self.assertNotIn("GRDR_OUTBOX_KEY_FILE", srv_rendered)
+        self.assertEqual(boot["server"]["operator"]["web_dir"], "/usr/share/grdr/operator-web")
+        self.assertEqual(boot["storage"]["object_store"]["dir"], "/var/lib/grdr-objects")
+        self.assertEqual(boot["storage"]["object_store"]["bucket"], "grdr-data")
+        self.assertEqual(boot["storage"]["object_store"]["region"], "eu-central-1")
+        self.assertIs(boot["storage"]["object_store"]["path_style"], True)
+        self.assertEqual(srv_rendered.count("/var/lib/grdr\""), 1)
+        self.assertNotIn("--data-dir", srv_rendered)
+        self.assertNotIn("GRDR_DATA_DIR", srv_rendered)
+        self.assertNotIn("GRDR_OBJECT_STORE_REGION", srv_rendered)
+        self.assertIn("checksum/boot-config:", srv_rendered)
         self.assertIn("--strict", srv_rendered)
         self.assertIn("--check-pg-clock", srv_rendered)
-        self.assertIn('"/var/lib/grdr-objects"', srv_rendered)
         self.assertIn('dir = "/var/lib/grdr-objects"', srv_rendered)
         self.assertIn("memory: 256Mi", srv_rendered)
         self.assertIn("cpu: 250m", srv_rendered)
         self.assertIn("GRDR_OPERATOR_TOKEN", srv_rendered)
         self.assertNotIn("name: w5-grdr-server-metrics", srv_rendered)
         self.assertNotIn("containerPort: 9090", srv_rendered)
-        self.assertIn("--object-store-path-style", srv_rendered)
+        self.assertNotIn("--object-store-path-style", srv_rendered)
 
         srv_metrics_rendered = subprocess.check_output(
             [
@@ -377,13 +452,13 @@ class DeployManifestTests(unittest.TestCase):
                 "w5",
                 "deploy/helm/grdr-server",
                 "--set",
-                SERVER_PUBLIC_URL,
-                "--set",
                 f"image.digest={TEST_DIGEST}",
                 "--set",
                 "operator.existingSecret=op-sec",
                 "--set",
                 "storage.database.existingSecret=db-sec",
+                "--set",
+                SERVER_PUBLIC_URL,
                 "--set",
                 "metrics.enabled=true",
             ],
@@ -401,13 +476,13 @@ class DeployManifestTests(unittest.TestCase):
                 "w5-ca",
                 "deploy/helm/grdr-server",
                 "--set",
-                SERVER_PUBLIC_URL,
-                "--set",
                 f"image.digest={TEST_DIGEST}",
                 "--set",
                 "operator.existingSecret=op-sec",
                 "--set",
                 "storage.database.existingSecret=db-sec",
+                "--set",
+                SERVER_PUBLIC_URL,
                 "--set",
                 "secrets.privateCAConfigMap=corp-ca",
             ],
@@ -417,6 +492,80 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn("mountPath: /etc/grdr/certs/ca.crt", srv_ca_rendered)
         self.assertIn("subPath: ca.crt", srv_ca_rendered)
         self.assertEqual(srv_ca_rendered.count("subPath: ca.crt"), 2)
+        ca_boot = rendered_boot_file(srv_ca_rendered)
+        self.assertLessEqual(flatten(ca_boot), boot_keys())
+        self.assertEqual(ca_boot["tls"]["ca_file"], "/etc/grdr/certs/ca.crt")
+        self.assertNotIn("--cert-file", srv_ca_rendered)
+
+        srv_embedded_rendered = subprocess.check_output(
+            [
+                helm_bin,
+                "template",
+                "w5-emb",
+                "deploy/helm/grdr-server",
+                "--set",
+                f"image.digest={TEST_DIGEST}",
+                "--set",
+                "profile=embedded",
+                "--set",
+                "operator.enabled=false",
+                "--set",
+                SERVER_PUBLIC_URL,
+                "--set",
+                "operator.listenPort=45123",
+            ],
+            cwd=ROOT,
+            text=True,
+        )
+        emb_boot = rendered_boot_file(srv_embedded_rendered)
+        self.assertLessEqual(flatten(emb_boot), boot_keys())
+        self.assertNotIn("profile", emb_boot["server"])
+        self.assertNotIn("storage", emb_boot)
+        self.assertEqual(
+            emb_boot["server"]["operator"],
+            {"listen": "127.0.0.1:45123"},
+        )
+
+        common = [
+            helm_bin, "template", "w5-invalid", "deploy/helm/grdr-server",
+            "--set", f"image.digest={TEST_DIGEST}",
+            "--set", "profile=embedded",
+            "--set", f"publicUrl={CONSOLE_ORIGIN}",
+        ]
+        for settings, detail in [
+            (["operator.enabled=false", "probes.port=44444"], "probes.port must be distinct"),
+            (["operator.enabled=false", "service.targetPort=44444"], "service.targetPort must be distinct"),
+            (["operator.existingSecret=op-sec", "metrics.enabled=true", "metrics.port=44444"], "metrics.port must be distinct"),
+            (["operator.enabled=false", "metrics.enabled=true", "metrics.port=8787"], "metrics.port must be distinct"),
+            (["profile=distributed", "operator.enabled=false", "storage.database.existingSecret=db-sec", "storage.nats.url=tls://name:secret@nats:4222"], "storage.nats.url must be a tls://host:port address"),
+            (["operator.enabled=false", "storage.objectStore.endpoint=https://storage.example.invalid/?token=secret"], "storage.objectStore.endpoint must omit credentials"),
+            (["operator.enabled=false", "secrets.tlsExistingSecret=server-cert"], "tlsExistingSecret"),
+            (["operator.enabled=false", "pkcs11Sidecar.enabled=true", f"pkcs11Sidecar.image.digest={TEST_DIGEST}"], "requires a server with PKCS#11 Keys support"),
+            (["operator.existingSecret=op-sec", "operator.ingress.enabled=true", "operator.ingress.host=app.example.invalid", "operator.ingress.tls.secretName=ops-tls", "publicUrl=https://APP.example.invalid.:443"], "publicUrl must use a hostname distinct"),
+        ]:
+            with self.subTest(settings=settings):
+                flags = [arg for setting in settings for arg in ("--set", setting)]
+                failure = subprocess.run(common + flags, cwd=ROOT, capture_output=True, text=True, check=False)
+                self.assertNotEqual(failure.returncode, 0)
+                self.assertIn(detail, failure.stderr)
+
+        distributed = subprocess.check_output(
+            common + [
+                "--set", "profile=distributed",
+                "--set", "operator.enabled=false",
+                "--set", "storage.database.existingSecret=db-sec",
+                "--set", "storage.nats.url=tls://nats.example.invalid:4222",
+                "--set", "storage.nats.existingSecret=bus-auth",
+            ],
+            cwd=ROOT,
+            text=True,
+        )
+        self.assertEqual(rendered_boot_file(distributed)["storage"]["bus"], {
+            "url": "tls://nats.example.invalid:4222",
+            "credentials_file": "/etc/grdr/secrets/nats/nats.creds",
+        })
+        self.assertEqual(distributed.count("mountPath: /etc/grdr/secrets/nats"), 2)
+        self.assertIn("key: nats.creds", distributed)
 
         sensor_rendered = subprocess.check_output(
             [
@@ -447,6 +596,30 @@ class DeployManifestTests(unittest.TestCase):
         self.assertEqual(sensor_rendered.count("subPath: ca.crt"), 2)
         self.assertIn("/var/lib/grdr/run", sensor_rendered)
         self.assertIn("GRDR_SERVER_URL", sensor_rendered)
+
+    def test_airgap_overlay_renders_the_boot_file(self) -> None:
+        helm_bin = shutil.which("helm")
+        if helm_bin is None:
+            self.skipTest("helm CLI not available")
+        rendered = subprocess.check_output(
+            [
+                helm_bin, "template", "w5-airgap", "deploy/helm/grdr-server",
+                "--namespace", "guardrails",
+                "--values", "deploy/airgap/values-airgap.yaml",
+                "--set", f"image.digest={TEST_DIGEST}",
+                "--set", SERVER_PUBLIC_URL,
+                "--set", "operator.existingSecret=site-operator",
+                "--set", "storage.database.existingSecret=site-db",
+                "--set", "secrets.bootstrapExistingSecret=site-console",
+            ],
+            cwd=ROOT,
+            text=True,
+        )
+        boot = rendered_boot_file(rendered)
+        self.assertEqual(boot["server"]["public_url"], CONSOLE_ORIGIN)
+        self.assertEqual(boot["storage"]["object_store"]["dir"], "/var/lib/grdr-objects")
+        self.assertEqual(boot["tls"]["ca_file"], "/etc/grdr/certs/ca.crt")
+        self.assertIn("name: grdr-airgap-ca", rendered)
 
     def test_terraform_modules_enforce_d70_wif_and_tls(self) -> None:
         for cloud in ("aws", "azure", "gcp"):
@@ -557,7 +730,11 @@ class DeployManifestTests(unittest.TestCase):
             )
             for chart in ("grdr-server", "grdr-node-sensor"):
                 extra = (
-                    ["--set", SERVER_PUBLIC_URL, "--set", "operator.existingSecret=op-sec", "--set", "storage.database.existingSecret=db-sec"]
+                    [
+                        "--set", SERVER_PUBLIC_URL,
+                        "--set", "operator.existingSecret=op-sec",
+                        "--set", "storage.database.existingSecret=db-sec",
+                    ]
                     if chart == "grdr-server"
                     else []
                 )

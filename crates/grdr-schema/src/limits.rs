@@ -410,9 +410,6 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             disk_headroom_min_pct: req_u32(sections, p, "disk_headroom_min_pct")?,
             synthetic_alarm_max_age_days: req_u32(sections, p, "synthetic_alarm_max_age_days")?,
             tcp_probe_timeout_ms: req_u64(sections, p, "tcp_probe_timeout_ms")?,
-            tls_connect_timeout_ms: req_u64(sections, p, "tls_connect_timeout_ms")?,
-            tls_read_timeout_ms: req_u64(sections, p, "tls_read_timeout_ms")?,
-            nats_banner_read_timeout_ms: req_u64(sections, p, "nats_banner_read_timeout_ms")?,
             pg_wire_timeout_ms: req_u64(sections, p, "pg_wire_timeout_ms")?,
             probe_http_timeout_s: req_u64(sections, p, "probe_http_timeout_s")?,
             max_pg_wire_frame_bytes: req_usize(sections, p, "max_pg_wire_frame_bytes")?,
@@ -433,6 +430,7 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             rto_relational_minutes: req_u32(sections, o, "rto_relational_minutes")?,
             rto_events_hours: req_u32(sections, o, "rto_events_hours")?,
             rollback_circuit_breaker_pct: req_u32(sections, o, "rollback_circuit_breaker_pct")?,
+            boot_file_max_bytes: req_u64(sections, o, "boot_file_max_bytes")?,
         },
         rest: crate::limits_rest::parse_rest(sections)?,
         mcp: crate::limits_rest::parse_mcp(sections)?,
@@ -496,6 +494,7 @@ mod tests {
         assert_eq!(cfg.server.preflight.tcp_probe_timeout_ms, 1_500);
         assert_eq!(cfg.server.preflight.max_pg_wire_frame_bytes, 65_536);
         assert_eq!(cfg.server.operator.rollback_circuit_breaker_pct, 15);
+        assert_eq!(cfg.server.operator.boot_file_max_bytes, 65_536);
         assert_eq!(cfg.server.rest.rate_limit_default_per_min, 120);
         assert_eq!(cfg.server.mcp.read_limit_per_min, 60);
         assert_eq!(cfg.server.mcp.propose_limit_per_hour, 10);
@@ -521,6 +520,19 @@ mod tests {
                 validate_limits(&cfg),
                 Err(LimitsError::InvalidBound { key, .. })
                     if key == "endpoint.latency_ms.watchdog_margin"
+            ));
+        }
+    }
+
+    #[test]
+    fn boot_file_max_bytes_must_stay_within_bounds() {
+        let mut cfg = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        for bad in [0, 4_194_305, u64::MAX] {
+            cfg.server.operator.boot_file_max_bytes = bad;
+            assert!(matches!(
+                validate_limits(&cfg),
+                Err(LimitsError::InvalidBound { key, .. })
+                    if key == "server.operator.boot_file_max_bytes"
             ));
         }
     }
@@ -699,24 +711,6 @@ mod tests {
                 "tcp_probe_timeout_ms = 1500",
                 "tcp_probe_timeout_ms = 300001",
             ),
-            (
-                "tls_connect_timeout_ms = 1500",
-                "tls_connect_timeout_ms = 0",
-            ),
-            (
-                "tls_connect_timeout_ms = 1500",
-                "tls_connect_timeout_ms = 300001",
-            ),
-            ("tls_read_timeout_ms = 1500", "tls_read_timeout_ms = 0"),
-            ("tls_read_timeout_ms = 1500", "tls_read_timeout_ms = 300001"),
-            (
-                "nats_banner_read_timeout_ms = 250",
-                "nats_banner_read_timeout_ms = 0",
-            ),
-            (
-                "nats_banner_read_timeout_ms = 250",
-                "nats_banner_read_timeout_ms = 300001",
-            ),
             ("pg_wire_timeout_ms = 1500", "pg_wire_timeout_ms = 0"),
             ("pg_wire_timeout_ms = 1500", "pg_wire_timeout_ms = 300001"),
             ("probe_http_timeout_s = 3", "probe_http_timeout_s = 0"),
@@ -764,9 +758,6 @@ mod tests {
 
         for preflight_line in [
             "tcp_probe_timeout_ms = 1500\n",
-            "tls_connect_timeout_ms = 1500\n",
-            "tls_read_timeout_ms = 1500\n",
-            "nats_banner_read_timeout_ms = 250\n",
             "pg_wire_timeout_ms = 1500\n",
             "probe_http_timeout_s = 3\n",
             "max_pg_wire_frame_bytes = 65536\n",

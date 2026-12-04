@@ -94,32 +94,22 @@ pub fn missing_postgres() -> CodedError {
     )
 }
 
-pub(super) fn read_shared_key() -> Result<AeadKey, CodedError> {
+pub(super) fn read_shared_key(configured: Option<&Path>) -> Result<AeadKey, CodedError> {
     let invalid = || {
         CodedError::new(
             CODE_STORE_IO,
             "The shared outbox key file is missing or unreadable.",
-            "Set GRDR_OUTBOX_KEY_FILE to a private file containing the same 32-byte key on every replica.",
+            "Set storage.outbox.key_file or GRDR_OUTBOX_KEY_FILE to a private file containing the same 32-byte key on every replica.",
         )
     };
-    let path = std::env::var_os(OUTBOX_KEY_FILE_ENV).ok_or_else(invalid)?;
-    let mut file = open_nofollow_file(Path::new(&path), OpenNofollowAccess::ReadOnly, 0)
-        .map_err(|_| invalid())?;
-    #[cfg(windows)]
-    grdr_peer_os::fs_open::verify_open_private_file(&file).map_err(|_| invalid())?;
-    #[cfg(not(windows))]
-    verify_open_file_trust(&file, false).map_err(|_| invalid())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-        let metadata = file.metadata().map_err(|_| invalid())?;
-        let mode = metadata.permissions().mode();
-        let (_, service_group) =
-            grdr_peer_os::unix_peer::current_effective_ids().ok_or_else(invalid)?;
-        if mode & 0o007 != 0 || (mode & 0o040 != 0 && metadata.gid() != service_group) {
-            return Err(invalid());
-        }
-    }
+    let env_path = configured
+        .is_none()
+        .then(|| std::env::var_os(OUTBOX_KEY_FILE_ENV))
+        .flatten();
+    let path = configured
+        .or(env_path.as_deref().map(Path::new))
+        .ok_or_else(invalid)?;
+    let mut file = grdr_peer_os::fs_open::open_private_key_file(path).map_err(|_| invalid())?;
     let mut key = Zeroizing::new([0_u8; 32]);
     file.read_exact(key.as_mut()).map_err(|_| invalid())?;
     if file.read(&mut [0_u8; 1]).map_err(|_| invalid())? != 0 {

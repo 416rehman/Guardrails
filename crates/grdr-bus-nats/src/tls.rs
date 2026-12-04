@@ -95,23 +95,22 @@ impl NatsTlsContext {
             server_name,
         })
     }
-}
 
-pub(crate) fn wrap_nats_tls(
-    tcp: TcpStream,
-    ctx: &NatsTlsContext,
-) -> Result<NatsStream, CodedError> {
-    let conn = ClientConnection::new(Arc::clone(&ctx.client_config), ctx.server_name.clone())
-        .map_err(|e| {
-            CodedError::new(
-                CODE_NATS_WIRE,
-                format!("Failed creating NATS TLS client session: {e}"),
-                "Verify NATS TLS server name and trust anchors.",
-            )
-        })?;
-    let mut tls_stream = StreamOwned::new(conn, tcp);
-    while tls_stream.conn.is_handshaking() {
-        tls_stream
+    fn handshake(
+        &self,
+        tcp: TcpStream,
+    ) -> Result<StreamOwned<ClientConnection, TcpStream>, CodedError> {
+        let conn = ClientConnection::new(Arc::clone(&self.client_config), self.server_name.clone())
+            .map_err(|e| {
+                CodedError::new(
+                    CODE_NATS_WIRE,
+                    format!("Failed creating NATS TLS client session: {e}"),
+                    "Verify NATS TLS server name and trust anchors.",
+                )
+            })?;
+        let mut tls_stream = StreamOwned::new(conn, tcp);
+        while tls_stream.conn.is_handshaking() {
+            tls_stream
             .conn
             .complete_io(&mut tls_stream.sock)
             .map_err(|e| {
@@ -121,8 +120,16 @@ pub(crate) fn wrap_nats_tls(
                     "Verify NATS server certificate trust chain, SAN hostname, and TLS 1.2/1.3.",
                 )
             })?;
+        }
+        Ok(tls_stream)
     }
-    Ok(NatsStream::Tls(Box::new(tls_stream)))
+}
+
+pub(crate) fn wrap_nats_tls(
+    tcp: TcpStream,
+    ctx: &NatsTlsContext,
+) -> Result<NatsStream, CodedError> {
+    Ok(NatsStream::Tls(Box::new(ctx.handshake(tcp)?)))
 }
 
 pub(crate) fn validate_ca_pem(pem: &str) -> Result<Vec<CertificateDer<'static>>, CodedError> {
