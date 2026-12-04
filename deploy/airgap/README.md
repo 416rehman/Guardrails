@@ -3,12 +3,14 @@
 This directory contains offline air-gap distribution and site-mirror configurations for Guardrails ADR:
 
 - `zarf.yaml`: Zarf 1.x Apache-2.0 package deploying `grdr-server` via Helm (`values-airgap.yaml`), architecture-filtered `grdr` host binaries (`linux/amd64`, `linux/arm64`), and the `grdr-airgap.tar` bundle (carrying signed TUF metadata, packs, offline docs, CycloneDX SBOM, OpenVEX, and notices). Both `GRDR_SOURCE_IMAGE_DIGEST` (create-time) and `GRDR_SERVER_IMAGE_DIGEST` (deploy-time) fail closed unless set to a valid non-zero `sha256:<64hex>` digest.
-- `values-airgap.yaml`: Offline Helm overrides for `deploy/helm/grdr-server` enforcing filesystem object storage, verified TLS database mode, restricted cluster egress, private CA mount, and fail-closed `image.digest: ""` until supplied at deploy time.
+- `values-airgap.yaml`: Offline Helm overrides for `deploy/helm/grdr-server` with restricted cluster egress and a private CA mount. The chart supplies the filesystem storage directory and requires the image digest.
 - `nginx-repo.conf` & `sync-apt-dnf-mirror.sh`: Hardened TLS site repository mirror configuration and atomic staging script verifying every signed APT `InRelease`/`Release` (`Acquire-By-Hash: yes` + `by-hash/SHA256` immutable caching) and every signed RPM `repomd.xml.asc` + `rpmkeys --checksig` before promotion.
 - `zot-config.json`: OCI 1.1 Referrers-capable site container registry configuration enforcing air-gap bundle manifest annotations.
 - `distribution-fallback.yml`: TLS-enforced registry configuration for legacy environments without OCI 1.1 Referrers support.
 - `k3s-import-images.sh`: Offline `k3s`/`RKE2` containerd archive staging script requiring a signed `images.sha256` manifest (`.sigstore.json` via `grdr verify-artefact` or `.asc`/`.gpg` via `gpgv`), strict filename allowlisting (`.tar`, `.tar.gz`, `.tgz`, `.oci.tar`, `.tar.zst`), zero extra unmanifested archives, and symlink rejection.
 - `terraform-mirror.tfrc`: Filesystem provider mirror configuration forbidding outbound registry lookups (`direct { exclude = ["*/*"] }`).
+
+Before deploying with Zarf, set the site's HTTPS Console origin with `GRDR_CONSOLE_ORIGIN`. Provide existing Secrets in the `guardrails` namespace through `GRDR_CONSOLE_SECRET` (`api-token` and `enroll-token`), `GRDR_OPERATOR_SECRET` (`operator-token`), and `GRDR_DATABASE_SECRET` (`database-url` with `sslmode=verify-full`). Put the site's private CA bundle in the `grdr-airgap-ca` ConfigMap under the `ca.crt` key.
 
 ## CLI Workflow Summary
 

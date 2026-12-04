@@ -11,16 +11,13 @@ use grdr_rel_postgres::{
 
 use crate::server_preflight::pg_scram::query_pg_epoch_over_io_with_binding;
 use crate::server_preflight::probe_types::{
-    ErrCodeSlot, PgClockProbe, PreflightThresholds, ProbeOutcomeKind, RawProbeResult, TlsTrust,
-    parse_host_and_optional_port,
+    ErrCodeSlot, PgClockProbe, PreflightThresholds, ProbeOutcomeKind, RawProbeResult,
 };
-use crate::server_preflight::tls_probes::connect_tls_on_tcp;
 
 const PG_SSL_REQUEST: [u8; 8] = [0x00, 0x00, 0x00, 0x08, 0x04, 0xD2, 0x16, 0x2F];
 
 pub fn probe_postgres_wire_and_clock(
     cfg: &PostgresConfig,
-    trust: TlsTrust<'_>,
     clock_probe: PgClockProbe,
     thresholds: &PreflightThresholds,
     now_unix_s: i64,
@@ -51,21 +48,7 @@ pub fn probe_postgres_wire_and_clock(
         return out;
     }
 
-    let (host, _) = match parse_host_and_optional_port(endpoint, true) {
-        Ok(hp) => hp,
-        Err(msg) => {
-            out.push(pg_res(
-                "PF-07",
-                "postgres_tls_negotiation",
-                ProbeOutcomeKind::Fail,
-                ErrCodeSlot::PgTcp,
-                format!("Invalid PostgreSQL endpoint `{endpoint}`: {msg}"),
-                Some("Verify PostgreSQL host:port in GRDR_POSTGRES_DSN."),
-            ));
-            return out;
-        }
-    };
-    match upgrade_pg_ssl_and_tls(&host, endpoint, trust, thresholds) {
+    match upgrade_pg_ssl_and_tls(cfg, endpoint, thresholds) {
         Ok(mut tls_stream) => {
             out.push(pg_res(
                 "PF-07",
@@ -192,9 +175,8 @@ fn evaluate_pg_epoch_result(
 }
 
 fn upgrade_pg_ssl_and_tls(
-    host: &str,
+    config: &PostgresConfig,
     endpoint: &str,
-    trust: TlsTrust<'_>,
     thresholds: &PreflightThresholds,
 ) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, String> {
     let timeout = Duration::from_millis(thresholds.pg_wire_timeout_ms);
@@ -228,14 +210,14 @@ fn upgrade_pg_ssl_and_tls(
             last_err = e.to_string();
             continue;
         }
-        match byte[0] {
-            b'S' => return connect_tls_on_tcp(host, tcp, trust, thresholds),
-            b'N' => {
+        match byte {
+            [b'S'] => return config.connect_verified_tls(tcp).map_err(|err| err.message),
+            [b'N'] => {
                 return Err(format!(
                     "PostgreSQL `{endpoint}` refused TLS SSLRequest ('N') while sslmode requires TLS."
                 ));
             }
-            other => last_err = format!("unexpected SSLRequest response byte 0x{other:02x}"),
+            [other] => last_err = format!("unexpected SSLRequest response byte 0x{other:02x}"),
         }
     }
     Err(format!(

@@ -36,6 +36,8 @@ More commands (run each with `--help`):
 
 When `SSL_CERT_FILE` points to the system CA bundle, `server preflight` warns about individual certificates it skips. The bundle must supply at least one usable root CA. Certificates supplied through `--cert-file` are checked strictly. With `--strict`, warnings also cause a nonzero exit.
 
+Set `tls.ca_file` in the boot configuration for private PostgreSQL and NATS roots, or set `sslrootcert` in the PostgreSQL connection URI. Preflight uses the same adapter trust settings as the server for those connections.
+
 `grdr airgap build` checks each pack's `signature.json` against the project trust roots and verifies every file named in that signature. The bundle carries the verified files and their signature so the offline site can load the pack. A missing, changed, or unlisted file stops the build and the error names the pack and file. Release bundles omit unsigned source directories listed in `airgap-source-only.txt`.
 
 ## What works today

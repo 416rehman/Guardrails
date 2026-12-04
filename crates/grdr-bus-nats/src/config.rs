@@ -199,6 +199,40 @@ impl NatsConfig {
         Ok(cfg)
     }
 
+    /// Builds the distributed server's verified NATS connection settings.
+    pub fn for_server(
+        server_url: &str,
+        ca_pem: Option<&str>,
+        credentials: Option<&str>,
+    ) -> Result<Self, CodedError> {
+        let mut config = Self::parse_url(server_url)?;
+        config.tls_ca_pem = ca_pem.map(str::to_owned);
+        if let Some(credentials) = credentials {
+            config = config.with_creds_bundle(credentials)?;
+        }
+        config.validate_for_server()?;
+        Ok(config)
+    }
+
+    /// Requires a remote TLS transport for distributed server storage.
+    pub fn validate_for_server(&self) -> Result<(), CodedError> {
+        self.verified_server_url()?;
+        self.validate()
+    }
+
+    pub(crate) fn verified_server_url(&self) -> Result<&str, CodedError> {
+        match &self.transport {
+            NatsTransportMode::JetStreamTcp { server_url } if server_url.starts_with("tls://") => {
+                Ok(server_url)
+            }
+            _ => Err(CodedError::new(
+                CODE_NATS_CONFIG,
+                "Distributed server storage requires a TLS NATS endpoint.",
+                "Set storage.bus.url to tls://host:port.",
+            )),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), CodedError> {
         self.listener_guard.validate()?;
         if self.client_name.trim().is_empty()
@@ -433,7 +467,7 @@ fn validate_port(raw: &str) -> Result<u16, CodedError> {
     let port: u16 = raw.parse().map_err(|_| {
         CodedError::new(
             CODE_NATS_CONFIG,
-            format!("Invalid NATS port `{raw}`."),
+            "Invalid NATS port.",
             "Specify a numeric TCP port between 1 and 65535.",
         )
     })?;
