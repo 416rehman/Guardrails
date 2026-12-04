@@ -1,0 +1,404 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use std::time::Duration;
+
+use grdr_model::{
+    ActionAttempt, ActionClass, ControlPoint, DecisionReceipt, KillSwitchState, ProvenanceSource,
+    SigningKeypairExt as _, Verdict, receipt_target_fingerprint,
+};
+use jiff::Timestamp;
+
+use super::{AppState, StorageBackend};
+use crate::device_auth_tests::TestEndpoint;
+use crate::routes;
+
+fn make_attempt(device_id: &str, id: &str, session_id: &str, now: Timestamp) -> ActionAttempt {
+    ActionAttempt {
+        id: id.into(),
+        session_id: session_id.into(),
+        device_id: device_id.into(),
+        device_name: "test-host".into(),
+        agent_name: "local-agent".into(),
+        action_class: ActionClass::Exec,
+        control_point: ControlPoint::Hook,
+        target: format!("echo {id}"),
+        summary: format!("run {id}"),
+        timestamp: now,
+        user_id: None,
+        user_display: None,
+        turn_index: 1,
+        span_id: None,
+        parent_span_id: None,
+        span_kind: Default::default(),
+        duration_ms: 1,
+        provenance: ProvenanceSource::Claimed,
+        secondary_actions: Vec::new(),
+        skill_used: None,
+        compaction: false,
+    }
+}
+
+fn sign_policy_violation_receipt(
+    endpoint: &TestEndpoint,
+    attempt: &ActionAttempt,
+    receipt_id: &str,
+    grant_id: Option<String>,
+    decided_at: Timestamp,
+) -> DecisionReceipt {
+    let mut receipt =
+        grdr_core::policy::evaluate(attempt, &[], &[], &KillSwitchState::Inactive, decided_at);
+    receipt.receipt_id = receipt_id.into();
+    receipt.verdict = Verdict::Deny;
+    receipt.rule_id = Some("rule-hardening-test".into());
+    receipt.grant_id = grant_id;
+    receipt.target = receipt_target_fingerprint(&attempt.target);
+    endpoint.key.sign_receipt(&mut receipt).unwrap();
+    receipt
+}
+
+#[tokio::test]
+async fn skewed_grant_receipt_stays_protected_for_full_acceptance_window() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let app = routes::build_router(state.clone(), None);
+    let endpoint = TestEndpoint::named(&state, "ha1-skew");
+    endpoint.enrol(&app, &state, "ha1-host").await;
+
+    let mut limits = (*state.limits).clone();
+    limits.server.rest.idempotency_entries_per_tenant = 1;
+    limits.server.ingest.max_skew_seconds = 300;
+    let t0 = Timestamp::from_second(1_700_000_000).unwrap();
+
+    let attempt = make_attempt(&endpoint.id, "att-skew-1", "sess-skew", t0);
+    let skewed_time = t0.checked_add(Duration::from_secs(300)).unwrap();
+    let grant_receipt = sign_policy_violation_receipt(
+        &endpoint,
+        &attempt,
+        "rcpt-skew-1",
+        Some("grt-1".into()),
+        skewed_time,
+    );
+    let later_receipt =
+        sign_policy_violation_receipt(&endpoint, &attempt, "rcpt-other-2", None, t0);
+
+    let mut dedup = state.load_receipt_dedup(&endpoint.id).unwrap();
+    assert!(!dedup.check_and_stage(&grant_receipt, &limits, t0).unwrap());
+
+    let t_past_seen_skew = t0.checked_add(Duration::from_secs(301)).unwrap();
+    assert!(
+        dedup
+            .check_and_stage(&later_receipt, &limits, t_past_seen_skew)
+            .is_err()
+    );
+    assert!(
+        dedup
+            .check_and_stage(&grant_receipt, &limits, t_past_seen_skew)
+            .unwrap()
+    );
+
+    let t_after_full_skew = t0.checked_add(Duration::from_secs(601)).unwrap();
+    assert!(
+        !dedup
+            .check_and_stage(&later_receipt, &limits, t_after_full_skew)
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn attempt_dedup_persists_past_500_ring_and_rejects_mismatched_replay() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let app = routes::build_router(state.clone(), None);
+    let endpoint = TestEndpoint::named(&state, "ha2-dedup");
+    endpoint.enrol(&app, &state, "ha2-dedup-host").await;
+    let now = Timestamp::now();
+
+    let spooled = make_attempt(&endpoint.id, "att-spooled-0", "sess-spooled-0", now);
+    let proof_0 = endpoint.endpoint_request(&state, grdr_wire::device_request::INGEST_PATH, b"{}");
+    let first = state
+        .ingest_batch(
+            &proof_0,
+            grdr_model::BatchEventsInput {
+                device_id: endpoint.id.clone(),
+                attempts: vec![spooled.clone()],
+                receipts: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.accepted, 1);
+
+    let filler: Vec<ActionAttempt> = (1..=510)
+        .map(|i| make_attempt(&endpoint.id, &format!("att-fill-{i}"), "sess-fill", now))
+        .collect();
+    let proof_fill =
+        endpoint.endpoint_request(&state, grdr_wire::device_request::INGEST_PATH, b"{}");
+    state
+        .ingest_batch(
+            &proof_fill,
+            grdr_model::BatchEventsInput {
+                device_id: endpoint.id.clone(),
+                attempts: filler,
+                receipts: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let count_before = state
+        .sessions()
+        .await
+        .into_iter()
+        .find(|s| s.id == "sess-spooled-0")
+        .map_or(0, |s| s.total_actions);
+
+    let proof_replay =
+        endpoint.endpoint_request(&state, grdr_wire::device_request::INGEST_PATH, b"{}");
+    let replay_res = state
+        .ingest_batch(
+            &proof_replay,
+            grdr_model::BatchEventsInput {
+                device_id: endpoint.id.clone(),
+                attempts: vec![spooled.clone()],
+                receipts: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(replay_res.accepted, 1);
+    let count_after = state
+        .sessions()
+        .await
+        .into_iter()
+        .find(|s| s.id == "sess-spooled-0")
+        .map_or(0, |s| s.total_actions);
+    assert_eq!(count_before, count_after);
+
+    let mut tampered = spooled;
+    tampered.target = "cat /etc/shadow".into();
+    let proof_tamper =
+        endpoint.endpoint_request(&state, grdr_wire::device_request::INGEST_PATH, b"{}");
+    let tamper_err = state
+        .ingest_batch(
+            &proof_tamper,
+            grdr_model::BatchEventsInput {
+                device_id: endpoint.id.clone(),
+                attempts: vec![tampered],
+                receipts: Vec::new(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        tamper_err.code,
+        crate::store::device_credentials::CODE_DEVICE_FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn failed_bus_commit_rolls_back_sqlite_finding_session_and_dedup() {
+    let dir = std::env::temp_dir().join(format!("grdr-ha2-rollback-{}", uuid::Uuid::now_v7()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let now = Timestamp::now();
+    let (spooled_attempt, spooled_receipt, dev_key, dev_id) = {
+        let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+        let app = routes::build_router(state.clone(), None);
+        let endpoint = TestEndpoint::named(&state, "ha2-rollback");
+        endpoint.enrol(&app, &state, "ha2-rb-host").await;
+
+        let seed_attempt = make_attempt(&endpoint.id, "att-init-1", "sess-init-1", now);
+        let seed_proof =
+            endpoint.endpoint_request(&state, grdr_wire::device_request::INGEST_PATH, b"{}");
+        state
+            .ingest_batch(
+                &seed_proof,
+                grdr_model::BatchEventsInput {
+                    device_id: endpoint.id.clone(),
+                    attempts: vec![seed_attempt],
+                    receipts: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+
+        state
+            .storage
+            .as_ref()
+            .unwrap()
+            .force_stale_bus_fence_for_test();
+
+        let fail_attempt = make_attempt(&endpoint.id, "att-rb-1", "sess-rb-1", now);
+        let fail_receipt =
+            sign_policy_violation_receipt(&endpoint, &fail_attempt, "rcpt-rb-1", None, now);
+
+        let fail_proof =
+            endpoint.endpoint_request(&state, grdr_wire::device_request::INGEST_PATH, b"{}");
+        let err = state
+            .ingest_batch(
+                &fail_proof,
+                grdr_model::BatchEventsInput {
+                    device_id: endpoint.id.clone(),
+                    attempts: vec![fail_attempt.clone()],
+                    receipts: vec![fail_receipt.clone()],
+                },
+            )
+            .await;
+        assert!(err.is_err(), "stale bus fence must fail ingest_batch");
+        (
+            Some(fail_attempt),
+            Some(fail_receipt),
+            Some(endpoint.key),
+            endpoint.id,
+        )
+    };
+
+    let reopened = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+    assert!(
+        reopened.inner.read().await.findings.is_empty(),
+        "failed batch must not leak finding into SQLite across restart"
+    );
+    assert!(
+        reopened
+            .sessions()
+            .await
+            .into_iter()
+            .all(|s| s.id != "sess-rb-1"),
+        "failed batch must not leak session summary into SQLite"
+    );
+
+    let endpoint = TestEndpoint::with_key(&reopened, dev_key.unwrap(), dev_id.clone());
+    let retry_proof =
+        endpoint.endpoint_request(&reopened, grdr_wire::device_request::INGEST_PATH, b"{}");
+    let retry_ok = reopened
+        .ingest_batch(
+            &retry_proof,
+            grdr_model::BatchEventsInput {
+                device_id: dev_id,
+                attempts: vec![spooled_attempt.unwrap()],
+                receipts: vec![spooled_receipt.unwrap()],
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(retry_ok.findings_created, 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn failed_bus_commit_does_not_leak_to_event_feed_or_outbox() {
+    use std::collections::BTreeSet;
+
+    use grdr_integrations::outbox::ExportStream;
+
+    use crate::auth::DEFAULT_TENANT;
+    use crate::feed::FeedSubscription;
+    use crate::store::outbox::OutboxWorker;
+    use crate::store::outbox::bootstrap::resolve_org_id;
+    use crate::store::outbox::dispatch::{OutboxDestinationSpec, OutboxSinkKind};
+
+    let dir = std::env::temp_dir().join(format!("grdr-b1-feed-{}", uuid::Uuid::now_v7()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let now = Timestamp::now();
+
+    let (spooled_attempt, spooled_receipt, dev_key, dev_id) = {
+        let mut state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+        state.ephemeral_outbox = true;
+        state.start_event_feed().await.expect("feed");
+        let worker = OutboxWorker::for_app_state(&state).expect("worker");
+        let org = resolve_org_id(DEFAULT_TENANT).expect("org");
+        worker
+            .register_local_destination(
+                &org,
+                OutboxDestinationSpec {
+                    destination_id: "b1-sink".into(),
+                    endpoint_url: "http://127.0.0.1:9/hook".into(),
+                    host_constraints: Vec::new(),
+                    sink_kind: OutboxSinkKind::WebhookEd25519,
+                    paused: false,
+                    feed: FeedSubscription {
+                        streams: BTreeSet::from([ExportStream::Finding]),
+                        min_severity: None,
+                        notify: None,
+                        email: None,
+                    },
+                },
+            )
+            .expect("register");
+
+        let app = routes::build_router(state.clone(), None);
+        let endpoint = TestEndpoint::named(&state, "b1-feed-rb");
+        endpoint.enrol(&app, &state, "b1-feed-host").await;
+
+        let seed_attempt = make_attempt(&endpoint.id, "att-b1-init", "sess-b1-init", now);
+        let seed_proof =
+            endpoint.endpoint_request(&state, grdr_wire::device_request::INGEST_PATH, b"{}");
+        state
+            .ingest_batch(
+                &seed_proof,
+                grdr_model::BatchEventsInput {
+                    device_id: endpoint.id.clone(),
+                    attempts: vec![seed_attempt],
+                    receipts: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(worker.snapshot_destination(&org, "b1-sink").queued_count, 0);
+
+        state
+            .storage
+            .as_ref()
+            .unwrap()
+            .force_stale_bus_fence_for_test();
+
+        let fail_attempt = make_attempt(&endpoint.id, "att-b1-rb", "sess-b1-rb", now);
+        let fail_receipt =
+            sign_policy_violation_receipt(&endpoint, &fail_attempt, "rcpt-b1-rb", None, now);
+        let fail_proof =
+            endpoint.endpoint_request(&state, grdr_wire::device_request::INGEST_PATH, b"{}");
+        let err = state
+            .ingest_batch(
+                &fail_proof,
+                grdr_model::BatchEventsInput {
+                    device_id: endpoint.id.clone(),
+                    attempts: vec![fail_attempt.clone()],
+                    receipts: vec![fail_receipt.clone()],
+                },
+            )
+            .await;
+        assert!(err.is_err());
+        assert_eq!(
+            worker.snapshot_destination(&org, "b1-sink").queued_count,
+            0,
+            "rolled-back batch must never queue outbox deliveries"
+        );
+        (fail_attempt, fail_receipt, endpoint.key, endpoint.id)
+    };
+
+    let mut reopened = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+    reopened.ephemeral_outbox = true;
+    reopened.start_event_feed().await.expect("reopen feed");
+    let worker = OutboxWorker::for_app_state(&reopened).expect("reopen worker");
+    let org = resolve_org_id(DEFAULT_TENANT).expect("org");
+    let endpoint = TestEndpoint::with_key(&reopened, dev_key, dev_id.clone());
+    let retry_proof =
+        endpoint.endpoint_request(&reopened, grdr_wire::device_request::INGEST_PATH, b"{}");
+    let ok = reopened
+        .ingest_batch(
+            &retry_proof,
+            grdr_model::BatchEventsInput {
+                device_id: dev_id,
+                attempts: vec![spooled_attempt],
+                receipts: vec![spooled_receipt],
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok.findings_created, 1);
+    assert!(
+        worker.snapshot_destination(&org, "b1-sink").queued_count >= 1,
+        "committed retry must publish finding/receipt to registered outbox sink"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

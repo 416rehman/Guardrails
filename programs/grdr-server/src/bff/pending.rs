@@ -13,12 +13,12 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use zeroize::Zeroizing;
 
-use crate::auth::{AuthPlane, single_header};
+use crate::auth::single_header;
 use crate::routes::rest::rate_limit::{TrafficClass, rate_limited_response};
 use crate::store::kv::{Expect, KvError, Versioned};
 
 use super::session::add_duration;
-use super::{Bff, Error, FETCH_SITE, cookie, private_response, random};
+use super::{Bff, BrowserPlane, Error, FETCH_SITE, cookie, private_response, random};
 
 #[derive(Serialize, Deserialize)]
 struct Pending {
@@ -143,8 +143,8 @@ impl Bff {
 
     fn flow_cookie_name(&self, protocol: &str) -> String {
         let realm = match self.plane {
-            AuthPlane::Console => "console",
-            AuthPlane::Operator => "operator",
+            BrowserPlane::Console => "console",
+            BrowserPlane::Operator => "operator",
         };
         format!("__Host-grdr_{realm}_{protocol}")
     }
@@ -267,6 +267,7 @@ pub(super) fn redirect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::AuthPlane;
     use crate::store::{AppState, StorageBackend};
 
     #[test]

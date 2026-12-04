@@ -63,7 +63,9 @@ async fn every_manifest_endpoint_is_mounted_on_the_router() {
         let uri = sample_path(&endpoint.path);
         let (app, token) = match endpoint.plane {
             EndpointPlane::Operator => (&operator, "op-tok"),
-            EndpointPlane::Public | EndpointPlane::Console => (&console, "rest-tok"),
+            EndpointPlane::Public | EndpointPlane::Console | EndpointPlane::Device => {
+                (&console, "rest-tok")
+            }
         };
         let resp = app
             .clone()

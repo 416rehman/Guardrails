@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 
 use grdr_crypto::sha256_hex;
+use grdr_wire::device_request::{DEVICE_JSON_CONTENT_TYPE, ENROL_TOKEN_HEADER};
 use grdr_wire::fleet_response::{
     HEADER_CONTENT_DIGEST, HEADER_REQUEST_BINDING, HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT,
 };
@@ -142,6 +143,24 @@ impl WorkerHttpPool {
         req_headers: &Rfc9421RequestHeaders,
         outbound_auth: &OutboundAuth,
     ) -> Result<(HeaderMap, Vec<u8>), UplinkError> {
+        let (status, headers, body) =
+            self.post_bounded_json_response(client, url, body, req_headers, outbound_auth)?;
+        if !status.is_success() {
+            return Err(UplinkError::Transport {
+                detail: format!("fleet endpoint returned HTTP {}", status.as_u16()),
+            });
+        }
+        Ok((headers, body))
+    }
+
+    pub(crate) fn post_bounded_json_response(
+        &self,
+        client: &reqwest::Client,
+        url: &str,
+        body: &[u8],
+        req_headers: &Rfc9421RequestHeaders,
+        outbound_auth: &OutboundAuth,
+    ) -> Result<(reqwest::StatusCode, HeaderMap, Vec<u8>), UplinkError> {
         let max_bytes =
             embedded_limits().map_or(DEFAULT_MAX_HTTP_BODY_BYTES, |l| l.max_frame_bytes);
         if tokio::runtime::Handle::try_current().is_ok() {
@@ -189,10 +208,10 @@ pub(crate) async fn execute_bounded_post(
     req_headers: &Rfc9421RequestHeaders,
     outbound_auth: &OutboundAuth,
     max_bytes: usize,
-) -> Result<(HeaderMap, Vec<u8>), UplinkError> {
+) -> Result<(reqwest::StatusCode, HeaderMap, Vec<u8>), UplinkError> {
     let mut req = client
         .post(url)
-        .header("content-type", "application/json")
+        .header("content-type", DEVICE_JSON_CONTENT_TYPE)
         .header(HEADER_CONTENT_DIGEST, &req_headers.content_digest)
         .header("grdr-device", &req_headers.grdr_device)
         .header(HEADER_REQUEST_BINDING, &req_headers.request_sig_digest_b64);
@@ -218,7 +237,7 @@ pub(crate) async fn execute_bounded_post(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        req = req.header("x-guardrails-enroll-token", enroll);
+        req = req.header(ENROL_TOKEN_HEADER, enroll);
     }
     let mut resp = req
         .body(body)
@@ -239,14 +258,9 @@ pub(crate) async fn execute_bounded_post(
     }
 
     let raw_buf = read_bounded_chunks(&mut resp, max_bytes).await?;
-    if !status.is_success() {
-        return Err(UplinkError::Transport {
-            detail: format!("fleet endpoint returned HTTP {}", status.as_u16()),
-        });
-    }
     let content_encoding = extract_single_content_encoding(&headers)?;
     let decoded = decode_http_response_body(content_encoding.as_deref(), &raw_buf, max_bytes)?;
-    Ok((headers, decoded))
+    Ok((status, headers, decoded))
 }
 
 fn client_pool_cache_key(

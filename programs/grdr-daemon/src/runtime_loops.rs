@@ -240,6 +240,10 @@ fn run_uplink_checkin_tick(seq: u64, state: &DaemonState) {
         let Some(child) = slot.child.as_mut() else {
             return;
         };
+        if let Err(error) = crate::uplink_transport::refresh_transport(child, state) {
+            tracing::debug!(%error, "uplink transport provisioning failed");
+            return;
+        }
         child.send_uplink_command(UplinkCommandFrame {
             command_id: format!("sched-checkin-{seq}"),
             action: "check_in".to_owned(),
@@ -317,6 +321,10 @@ fn run_uplink_flush_tick(seq: u64, state: &DaemonState) {
         let Some(child) = slot.child.as_mut() else {
             return;
         };
+        if let Err(error) = crate::uplink_transport::refresh_transport(child, state) {
+            tracing::debug!(%error, "uplink transport provisioning failed");
+            return;
+        }
         child.send_uplink_command(UplinkCommandFrame {
             command_id: format!("sched-flush-{seq}"),
             action: "flush_spool".to_owned(),

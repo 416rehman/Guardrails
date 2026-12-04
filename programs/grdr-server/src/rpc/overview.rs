@@ -28,8 +28,9 @@ use grdr_proto::api::overview::{
 use grdr_proto::common::{CollectionKind, ErrorClass};
 
 use crate::connect_error::{ApiError, ApiErrorInner, CODE_API_INTERNAL, ConnectCode};
+use crate::device_auth::require_tenant_console;
 use crate::exports::{build_audit_jsonl, build_ocsf_events};
-use crate::rpc::{revision_for, run_rpc, run_rpc_ctx};
+use crate::rpc::{revision_for_ctx, run_rpc, run_rpc_ctx};
 use crate::store::AppState;
 
 pub async fn get_health(State(state): State<AppState>, request: Request<Body>) -> Response {
@@ -80,12 +81,12 @@ fn health_response_proto(storage_mode: grdr_model::StorageMode) -> GetHealthResp
 }
 
 pub async fn get_overview(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.overview.v1alpha1.OverviewService/GetOverview",
         state,
         request,
-        |state, _req: GetOverviewRequest| async move {
-            let rev = revision_for(&state, CollectionKind::Overview, "overview");
+        |state, auth, _req: GetOverviewRequest| async move {
+            let rev = revision_for_ctx(&state, &auth, CollectionKind::Overview, "overview");
             let overview = state.overview().await;
             let proto = overview_to_proto(&overview, Some(rev.clone()));
             Ok((proto, Some(rev)))
@@ -95,12 +96,12 @@ pub async fn get_overview(State(state): State<AppState>, request: Request<Body>)
 }
 
 pub async fn list_keys(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.overview.v1alpha1.OverviewService/ListKeys",
         state,
         request,
-        |state, _req: ListKeysRequest| async move {
-            let rev = revision_for(&state, CollectionKind::Keys, "keys");
+        |state, auth, _req: ListKeysRequest| async move {
+            let rev = revision_for_ctx(&state, &auth, CollectionKind::Keys, "keys");
             let keys = state.trusted_keys().iter().map(key_to_proto).collect();
             Ok((
                 ListKeysResponse {
@@ -115,11 +116,12 @@ pub async fn list_keys(State(state): State<AppState>, request: Request<Body>) ->
 }
 
 pub async fn export_ocsf(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.overview.v1alpha1.OverviewService/ExportOcsf",
         state,
         request,
-        |state, _req: ExportOcsfRequest| async move {
+        |state, auth, _req: ExportOcsfRequest| async move {
+            require_tenant_console(&auth)?;
             let guard = state.inner.read().await;
             let events = build_ocsf_events(&guard);
             let payload = serde_json::to_string_pretty(&events).unwrap_or_else(|_| "[]".into());
@@ -137,14 +139,16 @@ pub async fn export_ocsf(State(state): State<AppState>, request: Request<Body>) 
 }
 
 pub async fn export_audit_jsonl(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
         state,
         request,
-        |state, _req: ExportAuditJsonlRequest| async move {
+        |state, auth, _req: ExportAuditJsonlRequest| async move {
+            require_tenant_console(&auth)?;
             let incidents = state.incidents().await;
             let guard = state.inner.read().await;
-            let payload = build_audit_jsonl(&guard, &incidents);
+            let audit = state.audit_snapshot(&guard)?;
+            let payload = build_audit_jsonl(&guard, &incidents, &audit);
             Ok((
                 ExportAuditJsonlResponse {
                     filename: "guardrails-audit.jsonl".into(),

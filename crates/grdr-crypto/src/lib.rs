@@ -399,8 +399,24 @@ fn decode_verifying_key(public_key_b64: &str) -> Result<VerifyingKey, CryptoErro
 }
 
 pub fn validate_public_key_b64(public_key_b64: &str) -> Result<(), CryptoError> {
-    decode_verifying_key(public_key_b64)?;
+    let key = decode_verifying_key(public_key_b64)?;
+    if key.is_weak() {
+        return Err(CryptoError::InvalidKey("weak Ed25519 public key".into()));
+    }
     Ok(())
+}
+
+pub fn public_key_id_b64(public_key_b64: &str) -> Result<String, CryptoError> {
+    if public_key_b64.trim() != public_key_b64 {
+        return Err(CryptoError::InvalidKey(
+            "public key contains surrounding whitespace".into(),
+        ));
+    }
+    let key = decode_verifying_key(public_key_b64)?;
+    if key.is_weak() {
+        return Err(CryptoError::InvalidKey("weak Ed25519 public key".into()));
+    }
+    Ok(compute_key_id(key.as_bytes()))
 }
 
 pub fn verify_bytes(
@@ -410,6 +426,9 @@ pub fn verify_bytes(
     signature_b64: &str,
 ) -> Result<(), CryptoError> {
     let verifying_key = decode_verifying_key(public_key_b64)?;
+    if verifying_key.is_weak() {
+        return Err(CryptoError::InvalidKey("weak Ed25519 public key".into()));
+    }
 
     let sig_bytes = B64
         .decode(signature_b64.trim())
@@ -522,6 +541,17 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn public_key_validation_rejects_weak_ed25519_keys() {
+        let weak = B64.encode([0_u8; 32]);
+        assert!(matches!(
+            validate_public_key_b64(&weak),
+            Err(CryptoError::InvalidKey(_))
+        ));
+        let generated = SigningKeypair::from_seed([1_u8; 32]);
+        assert!(validate_public_key_b64(&generated.public_key_b64()).is_ok());
+    }
 
     #[test]
     fn sha256_streaming_and_one_shot_match_vectors() {

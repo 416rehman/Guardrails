@@ -6,17 +6,18 @@ import {
   captureVerifiedScreenshot,
   expect,
   getBaseUrl,
-  rpcPost,
   test,
 } from "./helpers";
+import { enrolTestDevice } from "./device-fixture";
 
 test("shows steps with missing origin as unverified", async ({ page, request }, testInfo) => {
   const project = testInfo.project.name;
   const sessionId = `sess-trace-origin-${project}`;
+  const device = await enrolTestDevice(request);
   const attempt = {
     sessionId,
-    deviceId: "dev-qa-01",
-    deviceName: "dev-macbook-pro",
+    deviceId: device.id,
+    deviceName: device.hostname,
     agentName: "Claude Code",
     actionClass: "ACTION_CLASS_EXEC",
     controlPoint: "CONTROL_POINT_HOOK",
@@ -24,7 +25,7 @@ test("shows steps with missing origin as unverified", async ({ page, request }, 
     turnIndex: 1,
     spanKind: "SPAN_KIND_EXECUTE_TOOL",
   };
-  await rpcPost(request, "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch", {
+  await device.post("/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch", {
     deviceId: attempt.deviceId,
     attempts: [
       { ...attempt, id: `${sessionId}-missing`, target: "Read release notes" },

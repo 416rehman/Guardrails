@@ -24,10 +24,7 @@ export const test = baseTest.extend({
           );
         }
         if (operatorOrigin && operatorTok && url.origin === operatorOrigin) {
-          return (
-            url.pathname.startsWith("/grdr.operator.") ||
-            url.pathname.startsWith("/v1/operator/")
-          );
+          return url.pathname.startsWith("/grdr.operator.");
         }
         return false;
       },

@@ -25,18 +25,22 @@ use crate::aip::collections_ops::{
     INCIDENT_FILTERS, INCIDENT_SORT,
 };
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
-use crate::rpc::{CollectionPageSpec, PageParams, page_collection, revision_for, run_rpc};
+use crate::device_auth::require_tenant_console;
+use crate::rpc::{
+    CollectionPageSpec, PageParams, page_collection_ctx, revision_for_ctx, run_rpc, run_rpc_ctx,
+};
 use crate::store::AppState;
 
 pub async fn list_approvals(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.response.v1alpha1.ResponseService/ListApprovals",
         state,
         request,
-        |state, req: ListApprovalsRequest| async move {
+        |state, auth, req: ListApprovalsRequest| async move {
             let approvals = state.list_approvals().await;
-            let (paged, rev) = page_collection(
+            let (paged, rev) = page_collection_ctx(
                 &state,
+                &auth,
                 approvals,
                 PageParams {
                     page_size: req.page_size,
@@ -96,14 +100,15 @@ pub async fn decide_approval(State(state): State<AppState>, request: Request<Bod
 }
 
 pub async fn list_findings(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.response.v1alpha1.ResponseService/ListFindings",
         state,
         request,
-        |state, req: ListFindingsRequest| async move {
+        |state, auth, req: ListFindingsRequest| async move {
             let findings = state.inner.read().await.findings.clone();
-            let (paged, rev) = page_collection(
+            let (paged, rev) = page_collection_ctx(
                 &state,
+                &auth,
                 findings,
                 PageParams {
                     page_size: req.page_size,
@@ -170,14 +175,15 @@ pub async fn update_finding(State(state): State<AppState>, request: Request<Body
 }
 
 pub async fn list_incidents(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.response.v1alpha1.ResponseService/ListIncidents",
         state,
         request,
-        |state, req: ListIncidentsRequest| async move {
+        |state, auth, req: ListIncidentsRequest| async move {
             let incidents = state.incidents().await;
-            let (paged, rev) = page_collection(
+            let (paged, rev) = page_collection_ctx(
                 &state,
+                &auth,
                 incidents,
                 PageParams {
                     page_size: req.page_size,
@@ -207,12 +213,12 @@ pub async fn list_incidents(State(state): State<AppState>, request: Request<Body
 }
 
 pub async fn get_kill_switch(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.response.v1alpha1.ResponseService/GetKillSwitch",
         state,
         request,
-        |state, _req: GetKillSwitchRequest| async move {
-            let rev = revision_for(&state, CollectionKind::KillSwitch, "kill_switch");
+        |state, auth, _req: GetKillSwitchRequest| async move {
+            let rev = revision_for_ctx(&state, &auth, CollectionKind::KillSwitch, "kill_switch");
             let ks = state.inner.read().await.kill_switch.clone();
             Ok((
                 GetKillSwitchResponse {
@@ -271,14 +277,19 @@ pub async fn set_kill_switch(State(state): State<AppState>, request: Request<Bod
 }
 
 pub async fn list_audit_events(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",
         state,
         request,
-        |state, req: ListAuditEventsRequest| async move {
-            let entries = state.inner.read().await.audit.clone();
-            let (paged, rev) = page_collection(
+        |state, auth, req: ListAuditEventsRequest| async move {
+            require_tenant_console(&auth)?;
+            let entries = {
+                let data = state.inner.read().await;
+                state.audit_snapshot(&data)?
+            };
+            let (paged, rev) = page_collection_ctx(
                 &state,
+                &auth,
                 entries,
                 PageParams {
                     page_size: req.page_size,

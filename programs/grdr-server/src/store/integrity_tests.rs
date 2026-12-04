@@ -4,17 +4,22 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use axum::Router;
+use axum::http::StatusCode;
 use grdr_core::audit::{AuditChainRecordInput, merkle_root_hex, verify_audit_chain};
 use grdr_core::policy::essentials_pack;
-use grdr_crypto::SigningKeypair;
 use grdr_model::error::CODE_STORE_CORRUPT;
+use grdr_model::proto_conv::receipt_to_proto;
 use grdr_model::{
-    ActionClass, BatchEventsInput, CreateRuleInput, DecideInput, DeviceCheckinRequest,
-    FindingClass, InstallProfile, Mode, RuleMatch, SignatureStatus, SigningKeypairExt as _,
-    TrustedKeyInfo, verify_pack, verify_receipt,
+    ActionClass, CreateRuleInput, DecideInput, DeviceCheckinResponse, FindingClass, Mode,
+    RuleMatch, SignatureStatus, SigningKeypairExt as _, verify_pack, verify_receipt,
 };
-use serde_json::Value;
+use grdr_wire::checkin_reply::decode_checkin_reply;
+use grdr_wire::device_request::{CHECKIN_PATH, INGEST_PATH};
+use serde_json::{Value, json};
 use uuid::Uuid;
+
+use crate::device_auth_tests::{TestEndpoint, post};
 
 use super::persistence::KV_NAMESPACE_STATE;
 use super::{AppState, StorageBackend};
@@ -37,23 +42,41 @@ impl Drop for StateDir {
     }
 }
 
-fn checkin(device_public_key: Option<TrustedKeyInfo>) -> DeviceCheckinRequest {
-    DeviceCheckinRequest {
-        device_id: Some("dev-store-test".into()),
-        hostname: "store-test".into(),
-        os: "windows".into(),
-        arch: "x86_64".into(),
-        install_profile: InstallProfile::User,
-        daemon_version: "0.1.0".into(),
-        hook_effective: true,
-        agents: Vec::new(),
-        mcp_servers: Vec::new(),
-        artifacts: Vec::new(),
-        user_id: None,
-        user_display: None,
-        device_public_key,
-        last_refusal: None,
-    }
+#[tokio::test]
+async fn endpoint_audit_survives_another_writer_persisting_an_older_snapshot() {
+    let dir = StateDir::new();
+    let writer = dir.open();
+    writer
+        .audit_endpoint("device.revoked", "admin", "dev-a", "Credential revoked")
+        .await
+        .unwrap();
+    let other = dir.open();
+    writer
+        .audit_endpoint(
+            "device.checkin_denied",
+            "device",
+            "dev-a",
+            "Request refused",
+        )
+        .await
+        .unwrap();
+    let stale = other.inner.read().await;
+    other.persist_store(&stale).unwrap();
+    let audit = other.audit_snapshot(&stale).unwrap();
+    assert_eq!(audit.len(), 2);
+    assert!(audit.iter().any(|event| event.kind == "device.revoked"));
+    assert!(
+        audit
+            .iter()
+            .any(|event| event.kind == "device.checkin_denied")
+    );
+}
+
+async fn checkin(app: &Router, endpoint: &TestEndpoint) -> DeviceCheckinResponse {
+    let request = endpoint.request(CHECKIN_PATH, &endpoint.report("store-test"), None);
+    let (status, body) = post(app, request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    decode_checkin_reply(&serde_json::to_vec(&body).unwrap()).unwrap()
 }
 
 fn decision() -> DecideInput {
@@ -73,6 +96,10 @@ fn decision() -> DecideInput {
 async fn startup_quarantines_unverified_packs_and_receipts_once() {
     let dir = StateDir::new();
     let state = dir.open();
+    let app = crate::routes::build_router(state.clone(), None);
+    let endpoint = TestEndpoint::named(&state, "quarantine");
+    endpoint.enrol(&app, &state, "store-test").await;
+    drop(app);
     let valid = state.evaluate_and_record(decision()).await.unwrap();
     let storage = state.storage.as_ref().unwrap();
 
@@ -114,7 +141,8 @@ async fn startup_quarantines_unverified_packs_and_receipts_once() {
 
     for _ in 0..2 {
         let state = dir.open();
-        let reply = state.checkin_device(checkin(None)).await.unwrap();
+        let app = crate::routes::build_router(state.clone(), None);
+        let reply = checkin(&app, &endpoint).await;
         assert!(reply.packs.is_empty());
         let data = state.inner.read().await;
         assert_eq!(data.packs, vec![essentials_pack()]);
@@ -160,14 +188,10 @@ async fn startup_quarantines_unverified_packs_and_receipts_once() {
 async fn reviewed_publication_and_decision_survive_restart_with_original_signatures() {
     let dir = StateDir::new();
     let state = dir.open();
-    assert!(
-        state
-            .checkin_device(checkin(None))
-            .await
-            .unwrap()
-            .packs
-            .is_empty()
-    );
+    let app = crate::routes::build_router(state.clone(), None);
+    let endpoint = TestEndpoint::named(&state, "publication");
+    endpoint.enrol(&app, &state, "store-test").await;
+    assert!(checkin(&app, &endpoint).await.packs.is_empty());
     let rule = state
         .create_rule(CreateRuleInput {
             pack_id: None,
@@ -186,7 +210,7 @@ async fn reviewed_publication_and_decision_survive_restart_with_original_signatu
         })
         .await
         .unwrap();
-    let published = state.checkin_device(checkin(None)).await.unwrap().packs;
+    let published = checkin(&app, &endpoint).await.packs;
     let pack = published.first().unwrap();
     assert!(pack.rules.contains(&rule));
     assert_eq!(
@@ -198,10 +222,12 @@ async fn reviewed_publication_and_decision_survive_restart_with_original_signatu
         verify_receipt(&receipt, &state.trusted_keys()),
         SignatureStatus::Verified
     );
+    drop(app);
     drop(state);
 
     let restored = dir.open();
-    let reply = restored.checkin_device(checkin(None)).await.unwrap();
+    let app = crate::routes::build_router(restored.clone(), None);
+    let reply = checkin(&app, &endpoint).await;
     assert_eq!(reply.packs.len(), 1);
     assert_eq!(reply.packs.first().unwrap().signature, pack.signature);
     assert_eq!(
@@ -262,25 +288,32 @@ async fn reviewed_publication_and_decision_survive_restart_with_original_signatu
 async fn endpoint_receipts_keep_their_original_device_signature() {
     let dir = StateDir::new();
     let state = dir.open();
-    let device_key = SigningKeypair::generate().unwrap();
-    let device = checkin(Some(TrustedKeyInfo::device_key(
-        device_key.key_id(),
-        device_key.public_key_b64(),
-    )));
-    state.checkin_device(device).await.unwrap();
+    let app = crate::routes::build_router(state.clone(), None);
+    let endpoint = TestEndpoint::named(&state, "device-receipt");
+    endpoint.enrol(&app, &state, "store-test").await;
 
-    let mut receipt = state.evaluate_and_record(decision()).await.unwrap();
+    let mut input = decision();
+    input.device_id = Some(endpoint.id.clone());
+    let mut receipt = state.evaluate_and_record(input).await.unwrap();
     receipt.receipt_id = "rcp-device".into();
-    device_key.sign_receipt(&mut receipt).unwrap();
-    let batch = BatchEventsInput {
-        device_id: receipt.device_id.clone(),
-        attempts: Vec::new(),
-        receipts: vec![receipt.clone()],
+    endpoint.key.sign_receipt(&mut receipt).unwrap();
+    let request = |receipt| {
+        endpoint.request(
+            INGEST_PATH,
+            &json!({"deviceId": endpoint.id, "receipts": [receipt_to_proto(receipt)]}),
+            None,
+        )
     };
-    let mut unsigned = batch.clone();
-    unsigned.receipts.first_mut().unwrap().signature = None;
-    assert!(state.ingest_batch(unsigned).await.is_err());
-    assert_eq!(state.ingest_batch(batch).await.unwrap().accepted, 1);
+    let mut unsigned = receipt.clone();
+    unsigned.signature = None;
+    assert_eq!(
+        post(&app, request(&unsigned)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, body) = post(&app, request(&receipt)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["accepted"], 1);
+    drop(app);
     drop(state);
 
     let reopened = dir.open();

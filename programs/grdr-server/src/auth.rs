@@ -10,6 +10,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use grdr_crypto::{AeadKey, sha256_hex};
 use grdr_server_config::valid_bearer_token;
+use grdr_wire::device_request::ENROL_TOKEN_HEADER;
 use tower_http::cors::CorsLayer;
 
 use crate::connect_codec::extract_request_id;
@@ -24,12 +25,12 @@ pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
 pub const CONSOLE_ADMIN_ID: &str = "console-admin";
 pub const OPERATOR_ADMIN_ID: &str = "operator-admin";
 pub const DEFAULT_TENANT: &str = "org-default";
-const ENROLL_HEADER: &str = "x-guardrails-enroll-token";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthPlane {
     Console,
     Operator,
+    Device,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +68,7 @@ pub struct ServerSecurityConfig {
     pub enroll_token: Option<String>,
     pub cors_origins: Vec<String>,
     pub operator_cors_origins: Vec<String>,
+    pub trusted_proxies: Vec<String>,
     pub max_body_bytes: usize,
     pub principal_tokens: BTreeMap<String, PrincipalIdentity>,
     /// Configured principals keyed by the SHA-256 digest of their bearer token.
@@ -79,6 +81,10 @@ pub struct ServerSecurityConfig {
 pub struct AuthLayerState {
     pub security: ServerSecurityConfig,
     pub app: AppState,
+    pub(crate) device_limiter: crate::routes::rest::rate_limit::TenantRateLimiter,
+    pub(crate) device_unauth_limiter: crate::routes::rest::rate_limit::TenantRateLimiter,
+    pub(crate) device_ip_limiter: crate::routes::rest::rate_limit::TenantRateLimiter,
+    pub(crate) trusted_proxies: Arc<Vec<crate::device_auth::TrustedProxyCidr>>,
 }
 
 impl ConfirmAssertion {
@@ -121,10 +127,43 @@ impl Default for ServerSecurityConfig {
             enroll_token: None,
             cors_origins: Vec::new(),
             operator_cors_origins: Vec::new(),
+            trusted_proxies: Vec::new(),
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             principal_tokens: BTreeMap::new(),
             principal_token_hashes: BTreeMap::new(),
             step_up_public_keys: BTreeMap::new(),
+        }
+    }
+}
+
+impl AuthLayerState {
+    pub(crate) fn new(security: ServerSecurityConfig, app: AppState) -> Self {
+        let rest_limit_cfg =
+            crate::routes::rest::rate_limit::RateLimitConfig::from_limits(&app.limits);
+        let device_limiter =
+            crate::routes::rest::rate_limit::TenantRateLimiter::new(rest_limit_cfg);
+        let device_unauth_limiter =
+            crate::routes::rest::rate_limit::TenantRateLimiter::new(rest_limit_cfg);
+        let device_ip_limiter = crate::routes::rest::rate_limit::TenantRateLimiter::new(
+            crate::routes::rest::rate_limit::RateLimitConfig {
+                window_seconds: 3600,
+                default_limit: app.limits.server.enrolment.default_rate_per_hour.max(1),
+                max_buckets: app.limits.server.rest.rate_limit_buckets,
+                bulk_shed_percent: 100,
+                standard_shed_percent: 100,
+            },
+        );
+        let trusted_proxies = Arc::new(
+            crate::device_auth::parse_trusted_proxies(&security.trusted_proxies)
+                .unwrap_or_default(),
+        );
+        Self {
+            security,
+            app,
+            device_limiter,
+            device_unauth_limiter,
+            device_ip_limiter,
+            trusted_proxies,
         }
     }
 }
@@ -167,7 +206,7 @@ fn build_cors_from_origins(configured: &[String]) -> CorsLayer {
             header::AUTHORIZATION,
             header::CONTENT_TYPE,
             header::IF_NONE_MATCH,
-            header::HeaderName::from_static(ENROLL_HEADER),
+            header::HeaderName::from_static(ENROL_TOKEN_HEADER),
             header::HeaderName::from_static("connect-protocol-version"),
             header::HeaderName::from_static("connect-timeout-ms"),
             header::HeaderName::from_static("grdr-request-id"),
@@ -311,68 +350,6 @@ pub async fn require_dedicated_operator_auth(
     )
 }
 
-pub async fn require_device_or_console_auth(
-    State(auth_state): State<AuthLayerState>,
-    mut request: Request,
-    next: Next,
-) -> Response {
-    let security = &auth_state.security;
-    let is_checkin =
-        request.uri().path() == "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin";
-    let enroll_token = security.enroll_token.as_deref();
-
-    if let Some(expected) = enroll_token
-        && matches_enroll_or_bearer(request.headers(), expected)
-    {
-        let scopes = if is_checkin {
-            vec!["device:checkin".into(), "ingest:write".into()]
-        } else {
-            vec!["ingest:write".into()]
-        };
-        request.extensions_mut().insert(AuthContext {
-            principal_id: "device-enroller".into(),
-            tenant_id: DEFAULT_TENANT.into(),
-            plane: AuthPlane::Console,
-            scopes,
-            confirmation: ConfirmAssertion::None,
-        });
-        return next.run(request).await;
-    }
-
-    if let Some(token) = bearer_token(request.headers()) {
-        if security
-            .operator_token
-            .as_deref()
-            .is_some_and(|op| constant_time_eq(token, op))
-        {
-            let req_id = extract_request_id(request.headers());
-            return unauthorized_response(
-                &req_id,
-                "Operator plane credentials are isolated and rejected on Console origin (D-70).",
-                "Authenticate with an enrollment or console bearer token instead.",
-            );
-        }
-        if let Some(ctx) = resolve_console_principal(security, token, request.headers()) {
-            request.extensions_mut().insert(ctx);
-            return next.run(request).await;
-        }
-    }
-
-    let (message, next_step) = if is_checkin {
-        (
-            "Device enrollment token required.",
-            "Provide X-Guardrails-Enroll-Token or Authorization: Bearer matching --enroll-token.",
-        )
-    } else {
-        (
-            "Telemetry ingest token required.",
-            "Provide an enrollment or console bearer token.",
-        )
-    };
-    let req_id = extract_request_id(request.headers());
-    unauthorized_response(&req_id, message, next_step)
-}
-
 fn unauthorized_response(request_id: &str, message: &str, next_step: &str) -> Response {
     let err = ApiError::unauthenticated(message, next_step);
     encode_connect_error(WireEncoding::Json, request_id, &err)
@@ -390,15 +367,6 @@ pub(crate) fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'
     let mut values = all.iter();
     let value = values.next()?.to_str().ok()?;
     values.next().is_none().then_some(value)
-}
-
-fn matches_enroll_or_bearer(headers: &HeaderMap, expected: &str) -> bool {
-    if let Some(raw) = headers.get(ENROLL_HEADER).and_then(|v| v.to_str().ok())
-        && constant_time_eq(raw.trim(), expected)
-    {
-        return true;
-    }
-    bearer_token(headers).is_some_and(|token| constant_time_eq(token, expected))
 }
 
 fn extract_query_param(query: &str, key: &str) -> Option<String> {

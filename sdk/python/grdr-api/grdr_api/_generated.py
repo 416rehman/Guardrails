@@ -73,7 +73,7 @@ OPERATIONS: dict[str, Operation] = {
     "get_session": Operation("get_session", "GET", "/sessions/{id}", "Get single session timeline and receipts", False, False, None),
     "get_webhook_endpoint": Operation("get_webhook_endpoint", "GET", "/webhook-endpoints/{id}", "Get webhook endpoint details", False, False, None),
     "guard": Operation("guard", "POST", "/guard", "Gateway Guardrail decision evaluation", False, False, None),
-    "ingest": Operation("ingest", "POST", "/ingest", "Ingest SDK or device attempt telemetry", False, False, None),
+    "ingest": Operation("ingest", "POST", "/ingest", "Ingest authenticated device telemetry", False, False, None),
     "issue_step_up_challenge": Operation("issue_step_up_challenge", "POST", "/step-up:challenge", "Issue the calling principal a single-use step-up challenge to sign with its approval key", False, False, None),
     "list_agents": Operation("list_agents", "GET", "/agents", "List discovered agents", False, True, "items"),
     "list_approvals": Operation("list_approvals", "GET", "/approvals", "List pending and decided approval requests", False, True, "approvals"),
@@ -235,7 +235,7 @@ class GeneratedOperations:
         return self._invoke(OPERATIONS["guard"], (), body=body)
 
     def ingest(self, body: JsonObject | None = None) -> JsonObject:
-        """Ingest SDK or device attempt telemetry"""
+        """Ingest authenticated device telemetry"""
         return self._invoke(OPERATIONS["ingest"], (), body=body)
 
     def issue_step_up_challenge(self, body: JsonObject | None = None) -> JsonObject:
