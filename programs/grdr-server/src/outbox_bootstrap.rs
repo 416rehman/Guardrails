@@ -165,14 +165,19 @@ pub(super) fn check_shared_serving_config() -> Result<(), CodedError> {
 /// The file decides where alerts and evidence are sent, so it must be a regular file that only
 /// the server user or root can write, and it must stay small.
 pub(crate) fn read_trusted_destinations_file(path: &Path) -> Result<String, CodedError> {
+    read_trusted_file(path, tuning()?.outbox.max_destinations_file_bytes)
+}
+
+/// Reads an operator-declared file that steers outbound traffic: a regular file only the server
+/// user or root can write, no larger than `max_bytes`.
+pub(crate) fn read_trusted_file(path: &Path, max_bytes: u64) -> Result<String, CodedError> {
     let refuse = |why: String| {
         CodedError::new(
             CODE_STORE_IO,
-            format!("Outbox destinations file refused: {why}"),
+            format!("Operator declaration file refused: {why}"),
             "Use a regular file owned by the server user or root, writable by no one else.",
         )
     };
-    let max_bytes = tuning()?.outbox.max_destinations_file_bytes;
     let file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0)
         .map_err(|e| refuse(e.to_string()))?;
     let declared_len = file.metadata().map_err(|e| refuse(e.to_string()))?.len();

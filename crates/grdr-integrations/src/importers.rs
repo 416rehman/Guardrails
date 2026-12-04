@@ -15,7 +15,8 @@ use crate::IntegrationError;
 use crate::saas::sanitize_inert_text;
 
 const MAX_IMPORT_ITEMS: usize = 2048;
-const MAX_IMPORT_BYTES: usize = 1024 * 1024;
+/// The most an import reads from one file.
+pub const MAX_IMPORT_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "exactness", rename_all = "snake_case")]

@@ -44,3 +44,28 @@ CREATE TABLE IF NOT EXISTS outbox_delivery_stats (
     last_error TEXT,
     PRIMARY KEY (organisation_id, destination_id)
 );
+
+CREATE TABLE IF NOT EXISTS feed_log (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    organisation_id TEXT NOT NULL,
+    stream TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    occurred_at_ms INTEGER NOT NULL,
+    record_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS feed_cursor (
+    organisation_id TEXT NOT NULL,
+    destination_id TEXT NOT NULL,
+    high_water_seq INTEGER NOT NULL,
+    PRIMARY KEY (organisation_id, destination_id)
+);
+
+CREATE TABLE IF NOT EXISTS outbox_cursor (
+    organisation_id TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    cursor_key TEXT NOT NULL,
+    value_json TEXT NOT NULL,
+    PRIMARY KEY (organisation_id, scope, cursor_key)
+);

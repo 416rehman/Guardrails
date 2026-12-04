@@ -52,6 +52,9 @@ pub enum DeviceLifecycleState {
         readers: Vec<String>,
         locked_rules: Vec<String>,
         backfill_audit: bool,
+        /// The person named by the enrolment voucher.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enrolled_user: Option<String>,
         history_preserved_entries: usize,
         joined_at: Timestamp,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -157,6 +160,7 @@ mod tests {
             readers: Vec::new(),
             locked_rules: Vec::new(),
             backfill_audit: false,
+            enrolled_user: None,
             history_preserved_entries: 0,
             joined_at: Timestamp::UNIX_EPOCH,
             project_root_fingerprint: None,

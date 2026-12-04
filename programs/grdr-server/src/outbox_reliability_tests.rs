@@ -266,6 +266,7 @@ async fn splunk_indexer_ack_is_persisted_polled_and_retried_on_expiry() {
             use_ack: true,
         },
         paused: false,
+        feed: Default::default(),
     };
     worker
         .register_local_destination(&org, dest.clone())

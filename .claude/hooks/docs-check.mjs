@@ -5,10 +5,13 @@
 // - Refuse third-party analytics/fonts or curl|sh in published docs pages.
 // - Enforce engineering principles (delete outdated code in pre-release beta, ban stopgaps & speculative hacks).
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { relative, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { coversBranch, isValidWorkBranch, loadRules } from "./branch-findings.mjs";
+import { coversBranch, isDevMetaOnlyFiles, isValidWorkBranch, loadRules, parseGitPushCommand } from "./branch-findings.mjs";
+import { actionGitContext, resolveCommandPlan } from "./command-cwd.mjs";
+import { gitContextArgs, gitOptionalBuffer, gitRequiredLinesZ, readBatchBytesForSource, resolveFreshestBaseRef, resolveRepoRoot } from "./security-audit-git.mjs";
+import { normalizeRepoRelPath } from "./security-audit-glob.mjs";
 
 // Rule 1 enforces deleting outdated unreleased dev-version code/shims during pre-release development
 // (while data schemas and wire contracts remain cleanly modeled for post-GA evolution).
@@ -31,8 +34,7 @@ const THIRD_PARTY =
 const PIPE_TO_SHELL = /curl[^\n|]*\|\s*(sudo\s+)?(ba|z)?sh\b/;
 const BRANCH_RULES_PATH = fileURLToPath(new URL("./branch-rules.json", import.meta.url));
 const DESIGN_REF_RE = /(?:\bD-\d+\b|\bP\d+\b|docs\/design\/)/;
-const GH_PR_CREATE_RE = /(?:^|[\s&;])\$?gh\s+pr\s+create\b/;
-const GH_PR_MERGE_RE = /(?:^|[\s&;])\$?gh\s+pr\s+merge\b/;
+const GH_SKIP_VAL_FLAGS = new Set(["-B", "-F", "-H", "-R", "-T", "-a", "-b", "-l", "-m", "-p", "-r", "-t", "--assignee", "--base", "--body", "--body-file", "--head", "--label", "--milestone", "--project", "--recover", "--repo", "--reviewer", "--template", "--title"]);
 const WEB_PACKAGE_JSON_RE = /^web\/(?:.+\/)?package\.json$/;
 const DEP_SECTIONS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
 const BANNED_WEB_PACKAGES = new Set([
@@ -75,25 +77,30 @@ function run(command, args, cwd) {
   return execFileSync(command, args, { encoding: "utf8", cwd, stdio: ["ignore", "pipe", "ignore"] });
 }
 
-function stripQuotes(token) {
-  if (
-    (token.startsWith('"') && token.endsWith('"')) ||
-    (token.startsWith("'") && token.endsWith("'"))
-  ) {
-    return token.slice(1, -1);
+function tokenOptionValue(tokens, names) {
+  if (!Array.isArray(tokens)) return undefined;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (tok === "--") break;
+    if (names.includes(tok) && i + 1 < tokens.length) return tokens[i + 1];
+    for (const name of names) {
+      if (tok.startsWith(`${name}=`)) return tok.slice(name.length + 1);
+      if (name.length === 2 && tok.startsWith(name) && tok.length > 2) return tok.slice(2);
+    }
+    if (GH_SKIP_VAL_FLAGS.has(tok) && i + 1 < tokens.length) i += 1;
   }
-  return token;
+  return undefined;
 }
 
 export function optionValue(command, name) {
   const tokens = command.match(/"[^"]*"|'[^']*'|[^\s]+/g) ?? [];
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i];
-    if (tok === name && i + 1 < tokens.length) {
-      return stripQuotes(tokens[i + 1]);
-    }
-    if (tok.startsWith(`${name}=`)) {
-      return stripQuotes(tok.slice(name.length + 1));
+    const eqOrExact = tok === name && i + 1 < tokens.length ? tokens[i + 1] : tok.startsWith(`${name}=`) ? tok.slice(name.length + 1) : undefined;
+    if (eqOrExact !== undefined) {
+      return (eqOrExact.startsWith('"') && eqOrExact.endsWith('"')) || (eqOrExact.startsWith("'") && eqOrExact.endsWith("'"))
+        ? eqOrExact.slice(1, -1)
+        : eqOrExact;
     }
   }
   return undefined;
@@ -103,9 +110,9 @@ function diffFiles(range, cwd) {
   return run("git", ["diff", "--name-only", "--diff-filter=d", range], cwd).split(/\r?\n/).filter(Boolean);
 }
 
-function currentBranch(cwd) {
+function currentBranch(cwd, ctx) {
   try {
-    return run("git", ["rev-parse", "--abbrev-ref", "HEAD"], cwd).trim();
+    return run("git", [...gitContextArgs(ctx?.gitDir, ctx?.workTree), "rev-parse", "--abbrev-ref", "HEAD"], cwd).trim();
   } catch {
     return undefined;
   }
@@ -123,42 +130,41 @@ function isExemptBranch(branch, rules) {
   return rules.exemptions.some((exemption) => coversBranch(exemption, branch));
 }
 
-function checkGitPush(command, cwd, rules) {
+function isDevMetaFastForwardToMain(srcRef, cwd, rules, ctx) {
+  if (!srcRef || srcRef.startsWith("-")) return false;
+  const rootDir = resolveRepoRoot(cwd, ctx);
+  if (gitOptionalBuffer(["merge-base", "--is-ancestor", "refs/remotes/origin/main", srcRef], rootDir, ctx) === undefined) {
+    return false;
+  }
+  const diff = gitRequiredLinesZ(["diff", "--name-only", "-z", "refs/remotes/origin/main", srcRef], rootDir, ctx);
+  return diff.ok && isDevMetaOnlyFiles(diff.lines, rules);
+}
+
+function checkGitPushTokens(tokens, cwd, rules, ctx) {
   const found = [];
-  if (!/\bgit(?:\s+-C\s+\S+)?\s+push\b/.test(command)) return found;
-  if (/(?:^|\s)(?:-d|--delete)(?:\s|$)/.test(command)) return found;
-  const pushMatch = command.match(/\bgit(?:\s+-C\s+\S+)?\s+push\b([^;&|\n]*)/);
-  const rest = pushMatch ? pushMatch[1] : "";
-  const tokens = rest
-    .trim()
-    .split(/\s+/)
-    .filter((t) => t && !t.startsWith("-"));
-  const refspecs = tokens.slice(1);
-  const targets = [];
-  for (const spec of refspecs) {
-    const dest = spec.includes(":") ? spec.split(":").at(-1) : spec;
-    if (dest) targets.push(normalizeBranchRef(dest));
-  }
-  if (targets.length === 0) {
-    const cur = currentBranch(cwd);
-    if (cur && cur !== "HEAD") targets.push(cur);
-  }
-  for (const branch of targets) {
-    if (branch === "main" || branch === "master") {
-      found.push(`branch rule: direct push to ${branch} is refused; push to a feature branch (${rules.workBranchForm}) and open a pull request.`);
-      continue;
-    }
-    if (!isValidWorkBranch(branch, rules) && !isExemptBranch(branch, rules)) {
-      found.push(`branch rule: branch "${branch}" should follow ${rules.workBranchForm}.`);
+  const { hasDelete, forceFlag, targets } = parseGitPushCommand(tokens);
+  const resolved = targets.length > 0 ? targets : [{ src: "HEAD", dest: currentBranch(cwd, ctx) ?? "", forced: forceFlag }];
+  if (hasDelete && resolved.every((t) => t.dest && t.dest !== "main" && t.dest !== "master")) return found;
+  for (const { src, dest, forced } of resolved) {
+    if (!dest || dest === "HEAD") continue;
+    if (dest === "main") {
+      if (forced || hasDelete || src === "") found.push("branch rule: direct force-push or deletion of main is refused.");
+      else if (!isDevMetaFastForwardToMain(src || "HEAD", cwd, rules, ctx)) {
+        found.push(`branch rule: direct push to main is refused; push to a feature branch (${rules.workBranchForm}) and open a pull request.`);
+      }
+    } else if (dest === "master") {
+      found.push(`branch rule: direct push to ${dest} is refused; push to a feature branch (${rules.workBranchForm}) and open a pull request.`);
+    } else if (!hasDelete && !isValidWorkBranch(dest, rules) && !isExemptBranch(dest, rules)) {
+      found.push(`branch rule: branch "${dest}" should follow ${rules.workBranchForm}.`);
     }
   }
   return found;
 }
 
-function extractPrBodyText(command, cwd) {
-  const inline = optionValue(command, "--body") ?? optionValue(command, "-b");
+function extractPrBodyText(tokens, cwd) {
+  const inline = tokenOptionValue(tokens, ["--body", "-b"]);
   if (inline) return inline;
-  const bodyFile = optionValue(command, "--body-file") ?? optionValue(command, "-F");
+  const bodyFile = tokenOptionValue(tokens, ["--body-file", "-F"]);
   if (!bodyFile) return "";
   try {
     return readFileSync(resolve(cwd, bodyFile), "utf8");
@@ -180,10 +186,10 @@ export function checkPrBodyAlignment(body) {
   return found;
 }
 
-function checkPrCreateRules(command, cwd, rules) {
+function checkPrCreateRules(tokens, cwd, rules, prFiles = []) {
   const found = [];
-  const headOpt = optionValue(command, "--head");
-  const branch = headOpt ? normalizeBranchRef(headOpt) : currentBranch(cwd);
+  const headOpt = tokenOptionValue(tokens, ["--head", "-H"]);
+  const branch = headOpt ? normalizeBranchRef(headOpt) : currentBranch(resolveRepoRoot(cwd));
   if (!branch || branch === "HEAD" || branch === "main" || branch === "master") {
     found.push(`branch rule: gh pr create must target a work branch (${rules.workBranchForm}), not "${branch ?? "detached HEAD"}".`);
     return found;
@@ -191,7 +197,9 @@ function checkPrCreateRules(command, cwd, rules) {
   if (!isValidWorkBranch(branch, rules) && !isExemptBranch(branch, rules)) {
     found.push(`branch rule: branch "${branch}" should follow ${rules.workBranchForm}.`);
   }
-  found.push(...checkPrBodyAlignment(extractPrBodyText(command, cwd)));
+  if (!isDevMetaOnlyFiles(prFiles, rules)) {
+    found.push(...checkPrBodyAlignment(extractPrBodyText(tokens, cwd)));
+  }
   return found;
 }
 
@@ -206,29 +214,31 @@ function resolveRef(candidates, cwd) {
   return "HEAD";
 }
 
+function fromPrMerge(prRef, cwd) {
+  const pr = JSON.parse(run("gh", ["pr", "view", prRef, "--json", "files,headRefOid,headRefName,title"], cwd));
+  return { files: pr.files.map((file) => file.path), ref: pr.headRefOid, headRefName: pr.headRefName, title: pr.title };
+}
+
+function fromPrCreateOpts(headOpt, baseOpt, cwd) {
+  const rootDir = resolveRepoRoot(cwd);
+  const base = resolveFreshestBaseRef(rootDir, undefined, baseOpt);
+  if (!base) {
+    return { files: [], ref: "HEAD", error: `docs-check: cannot resolve PR base ref (${baseOpt || "origin/main or main"}).` };
+  }
+  const cleanHead = headOpt ? headOpt.replace(/^[^:]+:/, "") : undefined;
+  const ref = resolveRef([cleanHead ? `origin/${cleanHead}` : undefined, cleanHead, "HEAD"], rootDir);
+  return { files: diffFiles(`${base}...${ref}`, rootDir), ref };
+}
+
 export function fromHookCommand(command, cwd = process.cwd()) {
   const merge = command.match(/gh pr merge\s+(\d+)/);
-  if (merge) {
-    const pr = JSON.parse(run("gh", ["pr", "view", merge[1], "--json", "files,headRefOid,headRefName,title"], cwd));
-    return { files: pr.files.map((file) => file.path), ref: pr.headRefOid, headRefName: pr.headRefName, title: pr.title };
-  }
-  const head = optionValue(command, "--head");
-  const base = resolveRef(["origin/main", "main"], cwd);
-  const ref = resolveRef([head ? `origin/${head}` : undefined, head, "HEAD"], cwd);
-  return { files: diffFiles(`${base}...${ref}`, cwd), ref };
+  if (merge) return fromPrMerge(merge[1], cwd);
+  return fromPrCreateOpts(optionValue(command, "--head"), optionValue(command, "--base"), cwd);
 }
 
 function fromCi(cwd = process.cwd()) {
   const { BASE, HEAD } = process.env;
   return { files: diffFiles(`${BASE}...${HEAD}`, cwd), ref: HEAD };
-}
-
-function fileAt(ref, path, cwd) {
-  try {
-    return run("git", ["show", `${ref}:${path}`], cwd);
-  } catch {
-    return undefined;
-  }
 }
 
 function frontMatterKeys(text) {
@@ -293,15 +303,6 @@ export function checkWebStack(relPath, content) {
   return found;
 }
 
-function normalizeRepoPath(filePath, cwd = process.cwd()) {
-  if (!filePath || typeof filePath !== "string") return "";
-  const normalized = filePath.replace(/\\/g, "/");
-  if (/^[A-Za-z]:\//.test(normalized) || normalized.startsWith("/")) {
-    return relative(resolve(cwd), resolve(filePath)).replace(/\\/g, "/");
-  }
-  return normalized.replace(/^\.\//, "");
-}
-
 export function checkEngineeringContent(
   relPath,
   content,
@@ -329,10 +330,8 @@ export function checkEngineeringContent(
   return found;
 }
 
-function stagedProductFiles(cwd) {
-  return run("git", ["diff", "--cached", "--name-only", "--diff-filter=d"], cwd)
-    .split(/\r?\n/)
-    .filter(Boolean);
+function stagedProductFiles(cwd, ctx) {
+  return gitRequiredLinesZ(["diff", "--cached", "--name-only", "--diff-filter=d", "-z"], cwd, ctx);
 }
 
 function checkFileContent(relPath, content, options) {
@@ -348,7 +347,7 @@ export function evaluateEngineeringPayload(payload, cwd = process.cwd(), options
   const agyToolName = payload?.toolCall?.name ?? "";
   if (agyToolName === "write_file" || agyToolName === "edit_file") {
     const args = payload?.toolCall?.args ?? {};
-    const relPath = normalizeRepoPath(args.Path ?? "", cwd);
+    const relPath = normalizeRepoRelPath(args.Path ?? "", cwd);
     const snippet = args.Content ?? args.Replacement ?? "";
     return checkFileContent(relPath, snippet, options);
   }
@@ -356,36 +355,61 @@ export function evaluateEngineeringPayload(payload, cwd = process.cwd(), options
   const claudeTool = payload?.tool_name ?? "";
   const claudeInput = payload?.tool_input ?? {};
   if (claudeTool === "Write" || claudeTool === "Edit") {
-    const relPath = normalizeRepoPath(claudeInput.file_path ?? "", cwd);
+    const relPath = normalizeRepoRelPath(claudeInput.file_path ?? "", cwd);
     const snippet = claudeInput.content ?? claudeInput.new_string ?? "";
     return checkFileContent(relPath, snippet, options);
   }
   if (claudeTool === "MultiEdit" && Array.isArray(claudeInput.edits)) {
-    const relPath = normalizeRepoPath(claudeInput.file_path ?? "", cwd);
+    const relPath = normalizeRepoRelPath(claudeInput.file_path ?? "", cwd);
     const combined = claudeInput.edits.map((e) => e?.new_string ?? "").join("\n");
     return checkFileContent(relPath, combined, options);
   }
 
   const command = payload?.tool_input?.command ?? payload?.toolCall?.args?.CommandLine ?? "";
-  if (typeof command === "string" && /\bgit(?:\s+-C\s+\S+)?\s+commit\b/.test(command)) {
-    const found = [];
-    for (const relPath of stagedProductFiles(cwd)) {
-      if (!isProductSourcePath(relPath) && !isWebPackageJsonPath(relPath)) continue;
-      const full = resolve(cwd, relPath);
-      if (!existsSync(full)) continue;
-      found.push(...checkFileContent(relPath, readFileSync(full, "utf8"), options));
+  if (typeof command !== "string" || !command) return [];
+  const plan = options.commandPlan ?? resolveCommandPlan(command, cwd, payload);
+  const found = options.commandPlan ? [] : [...plan.errors];
+  for (const act of plan.actions) {
+    if (act.type !== "commit") continue;
+    const ctx = actionGitContext(act);
+    const rootDir = resolveRepoRoot(act.gitDiscoveryCwd ?? act.targetCwd, ctx);
+    const stagedRes = stagedProductFiles(rootDir, ctx);
+    if (!stagedRes.ok) {
+      found.push(`docs: cannot inspect staged files for commit (${stagedRes.error}).`);
+      continue;
     }
-    return found;
+    const staged = stagedRes.lines.filter((rel) => isProductSourcePath(rel) || isWebPackageJsonPath(rel));
+    if (staged.length === 0) continue;
+    const bytesByPath = readBatchBytesForSource(rootDir, staged, { source: "staged", ctx });
+    for (const [relPath, buf] of bytesByPath) {
+      found.push(...checkFileContent(relPath, buf.toString("utf8"), options));
+    }
   }
-
-  return [];
+  return found;
 }
 
-export function findings({ files, ref }, cwd = process.cwd()) {
+export function findings({ files, ref, error }, cwd = process.cwd()) {
+  if (error) return [error];
+  const rootDir = resolveRepoRoot(cwd);
+  const docPaths = [];
+  const srcPaths = [];
+  const pkgPaths = [];
+  for (const rawPath of files) {
+    const slash = typeof rawPath === "string" ? rawPath.replace(/\\/g, "/") : "";
+    const path = normalizeRepoRelPath(rawPath, isAbsolute(rawPath) || /^[A-Za-z]:\//.test(slash) ? rootDir : undefined);
+    if (!path) continue;
+    if (PRODUCT_PAGE.test(path) || PUBLISHED.test(path)) docPaths.push(path);
+    if (isProductSourcePath(path)) srcPaths.push(path);
+    if (isWebPackageJsonPath(path)) pkgPaths.push(path);
+  }
+  const candidates = [...new Set([...docPaths, ...srcPaths, ...pkgPaths])];
+  if (candidates.length === 0) return [];
+  const bytesByPath = readBatchBytesForSource(rootDir, candidates, { source: "head", headRef: ref });
   const found = [];
-  for (const path of files.filter((f) => PRODUCT_PAGE.test(f) || PUBLISHED.test(f))) {
-    const text = fileAt(ref, path, cwd);
-    if (text === undefined) continue;
+  for (const path of docPaths) {
+    const buf = bytesByPath.get(path);
+    if (buf === undefined) continue;
+    const text = buf.toString("utf8");
     if (PRODUCT_PAGE.test(path)) {
       const keys = frontMatterKeys(text);
       const missing = FRONT_MATTER_KEYS.filter((key) => !keys.includes(key));
@@ -394,32 +418,32 @@ export function findings({ files, ref }, cwd = process.cwd()) {
     if (THIRD_PARTY.test(text)) found.push(`docs: ${path} loads a third-party script, font or analytics.`);
     if (PIPE_TO_SHELL.test(text)) found.push(`docs: ${path} pipes a download into a shell; show signed installation instructions.`);
   }
-  for (const path of files.filter((f) => isProductSourcePath(f))) {
-    const text = fileAt(ref, path, cwd);
-    if (text === undefined) continue;
-    found.push(...checkEngineeringContent(path, text));
+  for (const path of srcPaths) {
+    const buf = bytesByPath.get(path);
+    if (buf !== undefined) found.push(...checkEngineeringContent(path, buf.toString("utf8")));
   }
-  for (const path of files.filter((f) => isWebPackageJsonPath(f))) {
-    const text = fileAt(ref, path, cwd);
-    if (text === undefined) continue;
-    found.push(...checkWebStack(path, text));
+  for (const path of pkgPaths) {
+    const buf = bytesByPath.get(path);
+    if (buf !== undefined) found.push(...checkWebStack(path, buf.toString("utf8")));
   }
   return found;
 }
 
-export function evaluateHookCommand(command, cwd = process.cwd()) {
+export function evaluateHookCommand(command, cwd = process.cwd(), options = {}) {
+  if (typeof command !== "string" || !command) return [];
+  const plan = options.commandPlan ?? resolveCommandPlan(command, cwd, options.payload);
   const rules = readBranchRules();
-  const found = [];
-  if (/\bgit(?:\s+-C\s+\S+)?\s+push\b/.test(command)) {
-    found.push(...checkGitPush(command, cwd, rules));
-  }
-  if (GH_PR_CREATE_RE.test(command)) {
-    const ctx = fromHookCommand(command, cwd);
-    found.push(...checkPrCreateRules(command, cwd, rules));
-    found.push(...findings(ctx, cwd));
-  } else if (GH_PR_MERGE_RE.test(command)) {
-    const ctx = fromHookCommand(command, cwd);
-    found.push(...findings(ctx, cwd));
+  const found = options.commandPlan ? [] : [...plan.errors];
+  for (const act of plan.actions) {
+    if (act.type === "push") {
+      found.push(...checkGitPushTokens(act.restTokens ?? [], act.targetCwd, rules, actionGitContext(act)));
+    } else if (act.type === "pr_create") {
+      const ctx = fromPrCreateOpts(act.headOpt, act.baseOpt, act.targetCwd);
+      found.push(...checkPrCreateRules(act.cmdTokens ?? [], act.targetCwd, rules, ctx.files));
+      found.push(...findings(ctx, act.targetCwd));
+    } else if (act.type === "pr_merge" && /^\d+$/.test(act.prRef ?? "")) {
+      found.push(...findings(fromPrMerge(act.prRef, act.targetCwd), act.targetCwd));
+    }
   }
   return found;
 }
@@ -442,10 +466,12 @@ if (isMainModule()) {
     } else {
       const payload = JSON.parse(readFileSync(0, "utf8"));
       const command = payload.tool_input?.command ?? payload.toolCall?.args?.CommandLine ?? "";
-      const cwd = payload.cwd ?? process.cwd();
+      const rawCwd = payload.cwd ?? process.cwd();
+      const commandPlan = resolveCommandPlan(command, rawCwd, payload);
       const found = [
-        ...evaluateHookCommand(command, cwd),
-        ...evaluateEngineeringPayload(payload, cwd),
+        ...commandPlan.errors,
+        ...evaluateHookCommand(command, rawCwd, { commandPlan, payload }),
+        ...evaluateEngineeringPayload(payload, rawCwd, { commandPlan }),
       ];
       if (found.length) {
         process.stderr.write(`${found.join("\n")}\n`);

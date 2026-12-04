@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Enforces Guardrails Studio design tokens and signs-of-ai-design rules across Web and Desktop UI.
-import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { actionGitContext, resolveCommandPlan } from "./command-cwd.mjs";
+import { gitRequiredLinesZ, readBatchBytesForSource, resolveRepoRoot } from "./security-audit-git.mjs";
 
 const UI_PATH_RE =
   /^(?:web\/(?:packages|apps)|desktop\/|contracts\/interface\/brand\/|crates\/grdr-ui-model\/src\/).+\.(?:[cm]?[jt]sx?|css|html|rs|svg)$/;
@@ -201,27 +202,21 @@ export function checkDesignContent(relPath, content) {
   return findings;
 }
 
-function stagedFiles(cwd) {
-  const out = execFileSync(
-    "git",
-    ["diff", "--cached", "--name-only", "--diff-filter=d"],
-    { encoding: "utf8", cwd, stdio: ["ignore", "pipe", "ignore"] },
-  );
-  return out.split(/\r?\n/).filter(Boolean);
-}
-
-export function evaluateStagedUiFiles(cwd = process.cwd()) {
+export function evaluateStagedUiFiles(cwd = process.cwd(), ctx) {
+  const rootDir = resolveRepoRoot(cwd, ctx);
+  const stagedRes = gitRequiredLinesZ(["diff", "--cached", "--name-only", "--diff-filter=d", "-z"], rootDir, ctx);
+  if (!stagedRes.ok) return [`design-check: cannot inspect staged files for commit (${stagedRes.error}).`];
+  const uiFiles = stagedRes.lines.filter((relPath) => isUiSourcePath(relPath));
+  if (uiFiles.length === 0) return [];
+  const bytesByPath = readBatchBytesForSource(rootDir, uiFiles, { source: "staged", ctx });
   const findings = [];
-  for (const relPath of stagedFiles(cwd)) {
-    if (!isUiSourcePath(relPath)) continue;
-    const full = resolve(cwd, relPath);
-    if (!existsSync(full)) continue;
-    findings.push(...checkDesignContent(relPath, readFileSync(full, "utf8")));
+  for (const [relPath, buf] of bytesByPath) {
+    findings.push(...checkDesignContent(relPath, buf.toString("utf8")));
   }
   return findings;
 }
 
-export function evaluateDesignToolPayload(payload, cwd = process.cwd()) {
+export function evaluateDesignToolPayload(payload, cwd = process.cwd(), options = {}) {
   if (!payload || typeof payload !== "object") return [];
 
   // Antigravity write_file / edit_file
@@ -249,11 +244,15 @@ export function evaluateDesignToolPayload(payload, cwd = process.cwd()) {
 
   // Bash / PowerShell / run_command pre-commit verification
   const command = payload?.tool_input?.command ?? payload?.toolCall?.args?.CommandLine ?? "";
-  if (typeof command === "string" && /\bgit(?:\s+-C\s+\S+)?\s+commit\b/.test(command)) {
-    return evaluateStagedUiFiles(cwd);
+  if (typeof command !== "string" || !command) return [];
+  const plan = options.commandPlan ?? resolveCommandPlan(command, cwd, payload);
+  const found = options.commandPlan ? [] : [...plan.errors];
+  for (const act of plan.actions) {
+    if (act.type !== "commit") continue;
+    const ctx = actionGitContext(act);
+    found.push(...evaluateStagedUiFiles(act.gitDiscoveryCwd ?? act.targetCwd, ctx));
   }
-
-  return [];
+  return found;
 }
 
 function isMainModule() {

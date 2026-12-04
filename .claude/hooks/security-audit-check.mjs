@@ -6,7 +6,6 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSyn
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  DEFAULT_BASE_REFS,
   SECURITY_AUDIT_RECORD_REL,
   gitOptionalBuffer,
   gitOptionalLine,
@@ -16,6 +15,7 @@ import {
   printableText,
   readBatchBytesForSource,
   readBytesForSource,
+  resolveFreshestBaseRef,
   resolveGitRef,
   resolveParentHead,
   resolveRepoRoot,
@@ -54,7 +54,7 @@ function discoverBranchState(rootDir) {
   if (!isGitRepository(rootDir)) {
     return { ok: true, files: [], deletedFiles: new Set() };
   }
-  const base = resolveGitRef(DEFAULT_BASE_REFS, rootDir);
+  const base = resolveFreshestBaseRef(rootDir);
   const hasHead = Boolean(gitOptionalLine(["rev-parse", "--verify", "--quiet", "HEAD"], rootDir));
   const stagedAll = parseRequiredNameStatusZ(["diff", "--no-ext-diff", "--cached", "--name-status", "-z"], rootDir);
   const staged = scopeStagedToMerge(stagedAll, rootDir);
@@ -110,7 +110,7 @@ export function loadTrustCoreMatchers(cwd = process.cwd(), ctx, headRef) {
     const refBuf = gitOptionalBuffer(["cat-file", "blob", `${headRef}:${TRUST_CORE_PATHS_REL}`], rootDir, ctx);
     if (refBuf) rawLines.push(...refBuf.toString("utf8").split(/\r?\n/));
   }
-  const baseRef = resolveGitRef(DEFAULT_BASE_REFS, rootDir, ctx);
+  const baseRef = resolveFreshestBaseRef(rootDir, ctx);
   if (baseRef && baseRef !== "HEAD" && baseRef !== headRef) {
     const baseBuf = gitOptionalBuffer(["cat-file", "blob", `${baseRef}:${TRUST_CORE_PATHS_REL}`], rootDir, ctx);
     if (baseBuf) rawLines.push(...baseBuf.toString("utf8").split(/\r?\n/));
@@ -392,9 +392,8 @@ function evaluatePrCreateAction(action) {
     return [`security-audit: cannot inspect git repository at "${printableText(action.targetCwd, 80)}" for gh pr create.`];
   }
   const rootDir = resolveRepoRoot(action.targetCwd);
-  const baseCandidates = action.baseOpt ? [`origin/${action.baseOpt}`, action.baseOpt] : [...DEFAULT_BASE_REFS];
-  const base = resolveGitRef(baseCandidates, rootDir);
-  if (!base) return [`security-audit: cannot resolve PR base ref (${baseCandidates.map((r) => printableText(r, 40)).join(" or ")}).`];
+  const base = resolveFreshestBaseRef(rootDir, undefined, action.baseOpt);
+  if (!base) return [`security-audit: cannot resolve PR base ref (${action.baseOpt ? printableText(action.baseOpt, 40) : "origin/main or main"}).`];
   const cleanHead = action.headOpt ? action.headOpt.replace(/^[^:]+:/, "") : undefined;
   const headCandidates = cleanHead ? [cleanHead, `origin/${cleanHead}`] : ["HEAD"];
   const headRef = resolveGitRef(headCandidates, rootDir);

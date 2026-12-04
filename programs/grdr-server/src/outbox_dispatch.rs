@@ -12,7 +12,7 @@ use grdr_integrations::notifications::{
     ChatButtonPolicy, NotificationAlert, NotificationChannelKind, NotificationSigningKeys,
     QuietHoursPolicy,
 };
-use grdr_integrations::outbox::{CircuitState, OutboxLimits, OutboxQueue};
+use grdr_integrations::outbox::{CircuitState, ExportStream, OutboxLimits, OutboxQueue};
 use grdr_model::CodedError;
 use grdr_model::error::CODE_POLICY_DENIED;
 use grdr_ports::{JobPort, JobRecord, JobState, OrgId, SingleCtx};
@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::tuning::tuning;
+use crate::feed::{FEED_STREAMS, FeedSubscription};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -37,18 +38,66 @@ pub enum OutboxSinkKind {
     ChronicleUdm {
         secret_ref: SecretRef,
     },
-    ElasticBulk,
+    ElasticBulk {
+        index: String,
+    },
     SyslogRfc5425 {
         port: u16,
         use_tls: bool,
     },
     Notification {
         channel: NotificationChannelKind,
+        routing_key_secret: Option<SecretRef>,
         signing: Option<NotificationSigningKeys>,
     },
     SmtpSmartHost {
         config: SmtpSmartHostConfig,
     },
+    /// An S3-compatible bucket. `endpoint_url` is the bucket address; each batch is one object.
+    ObjectStorage {
+        access_key_id: SecretRef,
+        secret_access_key: SecretRef,
+        region: String,
+    },
+}
+
+impl OutboxSinkKind {
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::WebhookEd25519 => "webhook_ed25519",
+            Self::SplunkHec { .. } => "splunk_hec",
+            Self::OtlpHttpJson => "otlp_http_json",
+            Self::OtlpHttpProtobuf => "otlp_http_protobuf",
+            Self::ChronicleUdm { .. } => "chronicle_udm",
+            Self::ElasticBulk { .. } => "elastic_bulk",
+            Self::SyslogRfc5425 { .. } => "syslog_rfc5425",
+            Self::Notification { .. } => "notification",
+            Self::SmtpSmartHost { .. } => "smtp_smart_host",
+            Self::ObjectStorage { .. } => "object_storage",
+        }
+    }
+
+    /// Whether the sink can carry records of this stream. Bulk and UDM sinks map decision
+    /// receipts only; alert sinks take findings and Ask escalations; mail has no feed producer.
+    pub fn accepts_stream(&self, stream: ExportStream) -> bool {
+        match self {
+            Self::ChronicleUdm { .. } | Self::ElasticBulk { .. } => {
+                stream == ExportStream::Decision
+            }
+            Self::Notification { .. } => {
+                matches!(stream, ExportStream::Finding | ExportStream::Approval)
+            }
+            Self::SmtpSmartHost { .. } => {
+                matches!(stream, ExportStream::Finding | ExportStream::Approval)
+            }
+            Self::WebhookEd25519
+            | Self::SplunkHec { .. }
+            | Self::OtlpHttpJson
+            | Self::OtlpHttpProtobuf
+            | Self::SyslogRfc5425 { .. }
+            | Self::ObjectStorage { .. } => FEED_STREAMS.contains(&stream),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +107,8 @@ pub struct OutboxDestinationSpec {
     pub host_constraints: Vec<String>,
     pub sink_kind: OutboxSinkKind,
     pub paused: bool,
+    #[serde(default)]
+    pub feed: FeedSubscription,
 }
 
 impl OutboxDestinationSpec {
@@ -67,6 +118,13 @@ impl OutboxDestinationSpec {
     #[must_use]
     pub fn route_fingerprint(&self) -> String {
         let sink = match &self.sink_kind {
+            OutboxSinkKind::Notification {
+                channel,
+                routing_key_secret: Some(secret),
+                ..
+            } => {
+                json!({ "kind": "notification", "channel": channel, "routing_key_secret": secret })
+            }
             OutboxSinkKind::Notification { channel, .. } => {
                 json!({ "kind": "notification", "channel": channel })
             }
@@ -99,13 +157,16 @@ pub enum OutboxDispatchPayload {
     },
     Notification {
         alert: NotificationAlert,
-        routing_key: Option<String>,
         buttons: ChatButtonPolicy,
         quiet: QuietHoursPolicy,
         brand_name: String,
     },
     EmailMessage {
         message: MailMessage,
+    },
+    ObjectBatch {
+        object_key: String,
+        ndjson: String,
     },
 }
 

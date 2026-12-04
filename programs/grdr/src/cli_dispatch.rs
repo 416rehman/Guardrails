@@ -10,8 +10,8 @@ use grdr_wire::peer_auth::Profile;
 
 use crate::{
     AuditCommand, Command, HookCommand, PolicyCommand, ProfileArg, airgap, audit, check,
-    cli_commands, cli_inspect, cli_ops, comply, dispatch_hooks, doctor, egress, enrol, mcp_proxy,
-    runner, server_cmd, status, support_bundle,
+    cli_commands, cli_inspect, cli_ops, comply, dispatch_hooks, doctor, egress, enrol, import,
+    mcp_proxy, runner, server_cmd, status, support_bundle,
 };
 
 /// The name and verb the contract table lists this command under.
@@ -37,6 +37,9 @@ pub(crate) fn contract_key(command: &Command) -> (&'static str, Option<&'static 
         Command::Egress(_) => ("egress", None),
         Command::SupportBundle(_) => ("support-bundle", None),
         Command::Comply { .. } => ("comply", None),
+        Command::Import {
+            action: import::ImportCommand::Run { .. },
+        } => ("import", Some("run")),
         Command::Airgap { .. } => ("airgap", None),
         Command::VerifyArtefact(_) => ("verify-artefact", None),
         Command::Update { .. } => ("update", Some("import")),
@@ -193,6 +196,7 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
         Command::Egress(args) => egress::handle_egress_args(args),
         Command::SupportBundle(args) => support_bundle::handle_support_bundle_args(args),
         Command::Comply { action } => comply::handle_comply_command(action),
+        Command::Import { action } => import::handle_import_command(action),
         Command::Airgap { action } => airgap::handle_airgap_command(action),
         Command::VerifyArtefact(args) => {
             airgap::verify_artefact::handle_verify_artefact_args(*args)

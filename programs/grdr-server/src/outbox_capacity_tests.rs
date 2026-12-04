@@ -36,6 +36,7 @@ fn webhook(url: String, paused: bool) -> OutboxDestinationSpec {
         host_constraints: Vec::new(),
         sink_kind: OutboxSinkKind::WebhookEd25519,
         paused,
+        feed: Default::default(),
     }
 }
 

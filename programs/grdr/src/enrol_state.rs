@@ -36,6 +36,9 @@ struct EnrolVoucherDoc {
     readers: Vec<String>,
     #[serde(default)]
     locked_rules: Vec<String>,
+    /// The person the voucher was issued for.
+    #[serde(default)]
+    enrolled_user: Option<String>,
     project_root_fingerprint: Option<String>,
     deployment_root_fingerprint: Option<String>,
     verifier_ed25519_b64: Option<String>,
@@ -46,6 +49,8 @@ pub struct ConsumedEnrolMaterial {
     pub server_org_id: String,
     pub readers: Vec<String>,
     pub locked_rules: Vec<String>,
+    /// Who the enrolment voucher names, when it names anyone.
+    pub enrolled_user: Option<String>,
     pub project_root_fingerprint: Option<String>,
     pub deployment_root_fingerprint: Option<String>,
 }
@@ -61,6 +66,8 @@ struct SignedEnrolVoucherPayload<'a> {
     server: &'a str,
     server_org_id: &'a str,
     token: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enrolled_user: Option<&'a str>,
     project_root_fingerprint: Option<&'a str>,
     deployment_root_fingerprint: Option<&'a str>,
     readers: &'a [String],
@@ -221,6 +228,10 @@ fn parse_enrol_payload(
         )?;
         let voucher_readers = normalize_voucher_list(doc.readers, "readers")?;
         let voucher_locked_rules = normalize_voucher_list(doc.locked_rules, "locked_rules")?;
+        let enrolled_user = doc
+            .enrolled_user
+            .map(|u| u.trim().to_owned())
+            .filter(|u| !u.is_empty());
         match (
             doc.verifier_ed25519_b64.as_deref(),
             doc.signature_b64.as_deref(),
@@ -230,6 +241,7 @@ fn parse_enrol_payload(
                     server: server_trimmed,
                     server_org_id: org_trimmed,
                     token: token_trimmed,
+                    enrolled_user: enrolled_user.as_deref(),
                     project_root_fingerprint: project_root_fingerprint.as_deref(),
                     deployment_root_fingerprint: deployment_root_fingerprint.as_deref(),
                     readers: &voucher_readers,
@@ -273,6 +285,7 @@ fn parse_enrol_payload(
             server_org_id,
             readers,
             locked_rules,
+            enrolled_user,
             project_root_fingerprint,
             deployment_root_fingerprint,
         });
@@ -292,6 +305,7 @@ fn parse_enrol_payload(
         server_org_id: derive_org_id(server, trimmed),
         readers,
         locked_rules: default_locked_rules,
+        enrolled_user: None,
         project_root_fingerprint: None,
         deployment_root_fingerprint: None,
     })
@@ -512,6 +526,7 @@ mod tests {
             server,
             server_org_id: "org-trimmed",
             token: "valid-token-1234",
+            enrolled_user: None,
             project_root_fingerprint: None,
             deployment_root_fingerprint: None,
             readers: &readers,

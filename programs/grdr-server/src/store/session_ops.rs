@@ -228,6 +228,7 @@ impl AppState {
                 }
                 guard.receipts.push(receipt.clone());
             }
+            self.observe_live_feed(&guard);
             trim_retained(&mut guard);
             self.persist_store(&guard)?;
             if let Some(storage) = &self.storage {

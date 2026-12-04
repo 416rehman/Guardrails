@@ -289,6 +289,21 @@ store_busy_timeout_ms = 5000
 queue_max_items = 10000
 queue_max_cursors = 10000
 
+[server.integrations]
+feed_batch_max_events = 100
+feed_backlog_max_events = 10000
+poller_tick_secs = 30
+poller_max_pages = 20
+poller_sources_file_max_bytes = 262144
+poller_min_interval_secs = 60
+poller_max_interval_secs = 86400
+poller_rate_per_minute = 600
+callout_max_timeout_ms = 10000
+callout_max_response_bytes = 65536
+jwks_max_keys = 64
+deny_reason_max_chars = 500
+identifier_max_chars = 64
+
 [endpoint.linux_sensor]
 catalogue_file_max_bytes = 1048576
 seccheck_line_max_bytes = 32768

@@ -5,6 +5,8 @@
 pub mod bootstrap;
 #[path = "outbox_circuit.rs"]
 mod circuit;
+#[path = "outbox_cursors.rs"]
+pub mod cursors;
 #[path = "outbox_deliver.rs"]
 pub mod deliver;
 #[path = "outbox_dispatch.rs"]
@@ -17,6 +19,8 @@ pub mod egress;
 mod engine;
 #[path = "outbox_enqueue.rs"]
 mod enqueue;
+#[path = "outbox_feed_log.rs"]
+pub mod feed_log;
 #[cfg(test)]
 #[path = "outbox_ha_tests.rs"]
 mod ha_tests;
@@ -42,6 +46,8 @@ mod outbox_trust_tests;
 mod reliability_tests;
 #[path = "outbox_revisions.rs"]
 mod revisions;
+#[path = "outbox_secret_api.rs"]
+pub(crate) mod secret_api;
 #[path = "outbox_secrets.rs"]
 mod secrets;
 #[path = "outbox_settlement.rs"]
@@ -49,7 +55,7 @@ mod settlement;
 #[path = "outbox_store.rs"]
 pub mod store;
 #[path = "outbox_tuning.rs"]
-mod tuning;
+pub(crate) mod tuning;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -58,10 +64,9 @@ use std::time::Duration;
 
 use grdr_crypto::SigningKeypair;
 use grdr_identity::keystore::OsKeystore;
+use grdr_identity::openbao_store::OpenBaoSecretStore;
 use grdr_integrations::mailer::AddressSuppressionLedger;
 use grdr_model::CodedError;
-#[cfg(test)]
-use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::error::CODE_STORE_IO;
 use grdr_ports::{JobPort, OrgId, SingleCtx};
 use grdr_rel_postgres::OUTBOX_JOB_KIND;
@@ -94,9 +99,11 @@ pub struct OutboxWorker {
     drain_lock: AsyncMutex<()>,
     pub(crate) mail_ledger: Arc<AddressSuppressionLedger>,
     keystore: Option<Arc<OsKeystore>>,
+    openbao: Option<Arc<OpenBaoSecretStore>>,
     wake_notify: Arc<Notify>,
     pub(super) loop_started: AtomicBool,
     keystore_usable: AtomicBool,
+    secret_cache: Mutex<secret_api::SecretCache>,
     declared_egress: Vec<(OrgId, OrgEgressSettings)>,
 }
 
@@ -162,6 +169,7 @@ impl OutboxWorker {
             state.signing_key.clone(),
         )?;
         built.keystore = secrets::open_keystore(&state.backend);
+        built.openbao = secrets::open_openbao()?;
         let declared = declare()?;
         for (_, settings) in &declared.organisations {
             egress_policy_for(settings)?;
@@ -197,14 +205,16 @@ impl OutboxWorker {
             drain_lock: AsyncMutex::new(()),
             mail_ledger: Arc::new(AddressSuppressionLedger::default()),
             keystore: None,
+            openbao: None,
             wake_notify: Arc::new(Notify::new()),
             loop_started: AtomicBool::new(false),
             keystore_usable: AtomicBool::new(true),
+            secret_cache: Mutex::new(secret_api::SecretCache::default()),
             declared_egress: Vec::new(),
         })
     }
 
-    pub fn ensure_background_loop(self: &Arc<Self>) {
+    pub fn ensure_background_loop(self: &Arc<Self>, app_state: AppState) {
         if self
             .loop_started
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -235,36 +245,11 @@ impl OutboxWorker {
                 if let Err(err) = worker.drain_once().await {
                     tracing::error!(code = %err.code, "outbox background drain failed");
                 }
-            }
-        });
-    }
-
-    /// Checks the keystore and records whether keystore refs can resolve. Safe to repeat: a
-    /// keystore that recovers becomes usable again.
-    async fn reprobe_keystore(&self) {
-        let Some(store) = self.keystore.as_deref() else {
-            return;
-        };
-        match secrets::probe_keystore(store).await {
-            Ok(()) => {
-                if !self.keystore_usable.swap(true, Ordering::SeqCst) {
-                    tracing::info!("outbox keystore is usable again");
+                if app_state.outbox_mode().supports_live_feed() {
+                    app_state.feed.flush(&app_state).await;
                 }
             }
-            Err(detail) => {
-                self.keystore_usable.store(false, Ordering::SeqCst);
-                tracing::error!(
-                    detail,
-                    "outbox keystore is unavailable, so keystore SecretRefs cannot resolve; use env SecretRefs or run where the keystore works"
-                );
-            }
-        }
-    }
-
-    fn usable_keystore(&self) -> Option<&OsKeystore> {
-        self.keystore
-            .as_deref()
-            .filter(|_| self.keystore_usable.load(Ordering::SeqCst))
+        });
     }
 
     pub fn register_destination(
@@ -273,6 +258,14 @@ impl OutboxWorker {
         spec: OutboxDestinationSpec,
     ) -> Result<(), CodedError> {
         secrets::validate_secret_refs(&spec)?;
+        spec.feed.validate(&spec.sink_kind)?;
+        if self.store.postgres().is_some() && !spec.feed.streams.is_empty() {
+            return Err(CodedError::new(
+                grdr_model::error::CODE_INVALID_INPUT,
+                "Live event subscriptions require Embedded delivery storage.",
+                "Use an Embedded server for live event subscriptions or remove the destination's feed declaration.",
+            ));
+        }
         self.store.save_destination(org_id, &spec)?;
         let destination_id = spec.destination_id.clone();
         let replaced = self
@@ -288,43 +281,6 @@ impl OutboxWorker {
         Ok(())
     }
 
-    pub async fn provision_secret(
-        &self,
-        org_id: &OrgId,
-        key: &str,
-        value: &str,
-    ) -> Result<(), CodedError> {
-        if !self.keystore_usable.load(Ordering::SeqCst) {
-            self.reprobe_keystore().await;
-        }
-        secrets::provision_secret(self.usable_keystore(), org_id, key, value).await?;
-        self.wake_notify.notify_one();
-        Ok(())
-    }
-
-    #[cfg(test)]
-    pub fn set_org_secret(
-        &self,
-        org_id: &OrgId,
-        secret_key: &str,
-        secret_value: String,
-    ) -> Result<(), CodedError> {
-        if secret_key.trim().is_empty() {
-            return Err(CodedError::new(
-                CODE_INVALID_INPUT,
-                "Outbox secret key cannot be empty.",
-                "Provide SecretRef key.",
-            ));
-        }
-        self.lock_engine()?
-            .orgs
-            .entry(org_id.clone())
-            .or_default()
-            .secrets
-            .insert(secret_key.to_owned(), secret_value);
-        Ok(())
-    }
-
     #[cfg(test)]
     #[must_use]
     pub fn has_configured_destination(&self, org_id: &OrgId, dest_id: &str) -> bool {
@@ -334,6 +290,24 @@ impl OutboxWorker {
                 .and_then(|o| o.destinations.get(dest_id))
                 .is_some_and(|d| !d.paused)
         })
+    }
+
+    /// Destinations of one organisation that can receive new work.
+    pub fn active_destinations(
+        &self,
+        org_id: &OrgId,
+    ) -> Result<Vec<OutboxDestinationSpec>, CodedError> {
+        Ok(self
+            .lock_engine()?
+            .orgs
+            .get(org_id)
+            .map_or_else(Vec::new, |o| {
+                o.destinations
+                    .values()
+                    .filter(|d| !d.paused)
+                    .cloned()
+                    .collect()
+            }))
     }
 
     pub async fn drain_once(&self) -> Result<OutboxDrainSummary, CodedError> {
@@ -372,7 +346,7 @@ impl OutboxWorker {
                 continue;
             }
             let org_secrets = secrets::resolve_destination_secrets(
-                self.usable_keystore(),
+                self.secret_stores(),
                 &org_id,
                 &dest,
                 &preset_secrets,

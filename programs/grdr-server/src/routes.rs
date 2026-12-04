@@ -372,6 +372,8 @@ pub fn build_console_router_with_federation(
         .merge(public_routes)
         .merge(device_routes)
         .merge(console_routes)
+        .merge(crate::vpa::routes())
+        .merge(crate::chat::routes())
         .merge(rest::public_v1_router())
         .merge(rest::v1_router(auth_state.clone()))
         .merge(mcp_server::mcp_public_router())

@@ -822,6 +822,7 @@ fn enrolled_record_json() -> Result<String, serde_json::Error> {
         readers: Vec::new(),
         locked_rules: Vec::new(),
         backfill_audit: false,
+        enrolled_user: None,
         history_preserved_entries: 0,
         joined_at: Timestamp::UNIX_EPOCH,
         project_root_fingerprint: None,

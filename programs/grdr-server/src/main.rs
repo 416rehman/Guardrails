@@ -4,6 +4,7 @@
 mod aip;
 mod auth;
 mod auth_principals;
+mod chat;
 mod connect_codec;
 mod connect_error;
 #[cfg(test)]
@@ -17,17 +18,21 @@ mod device_auth_tests;
 mod exports;
 #[deny(clippy::arithmetic_side_effects)]
 mod federation;
+mod feed;
 mod fleet_reply;
 #[cfg(test)]
 mod fleet_reply_tests;
+mod pollers;
 mod principals;
 mod public_url;
 mod routes;
 mod rpc;
+mod startup;
 mod step_up;
 mod store;
 #[cfg(test)]
 mod surfaces_tests;
+mod vpa;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -123,6 +128,10 @@ struct Args {
 
     #[arg(long, env = "GRDR_OPERATOR_TOKEN", hide_env_values = true)]
     operator_token: Option<String>,
+
+    /// The console's https address, the base of the links in chat and paging alerts.
+    #[arg(long, env = "GRDR_CONSOLE_URL")]
+    console_url: Option<String>,
 
     #[arg(long, env = "GRDR_ENROLL_TOKEN", hide_env_values = true)]
     enroll_token: Option<String>,
@@ -437,15 +446,14 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if let Some(token) = security.enroll_token.as_deref()
-        && let Err(err) = state.register_bootstrap_deployment_key(token)
+    if let Err(code) = startup::start_runtime_services(
+        &state,
+        args.console_url.as_deref(),
+        security.enroll_token.as_deref(),
+    )
+    .await
     {
-        error!(code = %err.code, "Failed to register the server enrollment key");
-        return ExitCode::FAILURE;
-    }
-    if let Err(err) = state.start_outbox_delivery().await {
-        error!(code = %err.code, message = %err.message, "Failed starting outbox delivery worker");
-        return ExitCode::FAILURE;
+        return code;
     }
 
     let launch_link = if has_console_credential {
