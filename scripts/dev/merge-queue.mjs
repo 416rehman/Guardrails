@@ -363,7 +363,7 @@ export async function runMergeQueueOnce({
 
   if (results.some((r) => r.action === "merged")) {
     try {
-      fetchLatestMain(repoRoot, { force: true, env });
+      fetchLatestMain(repoRoot, { force: true, syncMain: true, env });
       checkBatchAuditDue({ repoRoot, stateDir, toRef: "origin/latest-main", env });
     } catch {}
   }

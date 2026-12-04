@@ -2,13 +2,21 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Unit tests for design-doc alignment and banned-stack checks in .claude/hooks/docs-check.mjs.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
   checkPrBodyAlignment,
   checkWebStack,
   evaluateEngineeringPayload,
+  evaluateHookCommand,
+  findings,
+  fromHookCommand,
   isWebPackageJsonPath,
 } from "./docs-check.mjs";
+import { resolveFreshestBaseRef } from "./security-audit-git.mjs";
 
 test("isWebPackageJsonPath matches workspace manifests and excludes node_modules", () => {
   assert.equal(isWebPackageJsonPath("web/package.json"), true);
@@ -122,4 +130,59 @@ test("checkPrBodyAlignment requires both an issue link and a design doc or decis
   assert.deepEqual(checkPrBodyAlignment("Closes #50\n\nAligned with D-42 and P14."), []);
   assert.deepEqual(checkPrBodyAlignment("Fixes #50\n\nSee docs/design/27-web-console-ux.md."), []);
   assert.deepEqual(checkPrBodyAlignment("Resolves #50\n\nFollows P17."), []);
+});
+
+test("batched findings() inspects docs, product code, and web manifests via git cat-file --batch and prefers freshest base ref", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "grdr-docs-batch-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
+  git("init", "-b", "main");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  writeFileSync(join(dir, "README.md"), "# Root\n", "utf8");
+  git("add", "README.md");
+  git("commit", "-m", "chore: init");
+  const baseSha = git("rev-parse", "HEAD").trim();
+  git("update-ref", "refs/remotes/origin/main", baseSha);
+
+  writeFileSync(join(dir, "base-next.txt"), "v2\n", "utf8");
+  git("add", "base-next.txt");
+  git("commit", "-m", "chore: advance latest-main");
+  const latestSha = git("rev-parse", "HEAD").trim();
+  git("update-ref", "refs/remotes/origin/latest-main", latestSha);
+
+  assert.equal(resolveFreshestBaseRef(dir), "refs/remotes/origin/latest-main");
+
+  git("switch", "-c", "feat/batch-check", latestSha);
+  mkdirSync(join(dir, "docs/product"), { recursive: true });
+  mkdirSync(join(dir, "crates/grdr-core/src"), { recursive: true });
+  mkdirSync(join(dir, "web/apps/console"), { recursive: true });
+  writeFileSync(join(dir, "docs/product/guide.md"), "---\nid: guide\n---\nBody\n", "utf8");
+  writeFileSync(join(dir, "crates/grdr-core/src/lib.rs"), "// HACK: temporary workaround\npub fn x() {}\n", "utf8");
+  writeFileSync(
+    join(dir, "web/apps/console/package.json"),
+    JSON.stringify({ name: "@grdr/console", dependencies: { next: "^15.0.0" } }),
+    "utf8",
+  );
+  git("add", ".");
+  git("commit", "-m", "feat: add test files");
+
+  const cmd = 'gh pr create --base main --head feat/batch-check --title "t" --body "Closes #1 per D-42"';
+  const ctx = fromHookCommand(cmd, dir);
+  assert.deepEqual(
+    ctx.files.sort(),
+    ["crates/grdr-core/src/lib.rs", "docs/product/guide.md", "web/apps/console/package.json"],
+  );
+  const found = findings(ctx, dir);
+  assert.ok(found.some((f) => f.includes("front matter lacks")), found.join("\n"));
+  assert.ok(found.some((f) => f.includes("engineering rule 7")), found.join("\n"));
+  assert.ok(found.some((f) => f.includes('"next"')), found.join("\n"));
+
+  git("tag", "-f", "main", baseSha);
+  assert.equal(resolveFreshestBaseRef(dir), "refs/remotes/origin/latest-main");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  assert.equal(resolveFreshestBaseRef(dir), "refs/remotes/origin/main");
+
+  const badBaseCmd = 'gh pr create --base nonexistent --head feat/batch-check --title "t" --body "Closes #1 per D-42"';
+  assert.ok(evaluateHookCommand(badBaseCmd, dir).some((f) => f.includes("cannot resolve PR base ref")));
 });
