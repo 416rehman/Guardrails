@@ -17,28 +17,37 @@ use super::{EmbeddedStorage, ServerBus, ServerRelational};
 use crate::store::StorageBackend;
 
 impl StorageBackend {
-    pub(crate) fn migrate_postgres_from_stdin(&self) -> Result<(), CodedError> {
-        self.migrate_postgres_from_reader(std::io::stdin())
+    pub(crate) fn migrate_postgres_from_stdin(
+        &self,
+        ca_pem: Option<&str>,
+    ) -> Result<(), CodedError> {
+        self.migrate_postgres_from_reader(std::io::stdin(), ca_pem)
     }
 
     pub(crate) fn migrate_postgres_from_reader(
         &self,
         mut reader: impl Read,
+        ca_pem: Option<&str>,
     ) -> Result<(), CodedError> {
         let mut dsn = Zeroizing::new(String::new());
         reader
             .read_to_string(&mut dsn)
             .map_err(|_| migration_stdin_config_err())?;
-        self.migrate_postgres_with_dsn(&dsn)
+        self.migrate_postgres_with_dsn(&dsn, ca_pem)
     }
 
-    pub(crate) fn migrate_postgres_with_dsn(&self, migration_dsn: &str) -> Result<(), CodedError> {
+    pub(crate) fn migrate_postgres_with_dsn(
+        &self,
+        migration_dsn: &str,
+        ca_pem: Option<&str>,
+    ) -> Result<(), CodedError> {
         let (Self::Ha { postgres_dsn, .. } | Self::Distributed { postgres_dsn, .. }) = self else {
             return Err(migration_stdin_config_err());
         };
-        PostgresRelationalStore::apply_schema_for_runtime(
+        PostgresRelationalStore::apply_schema_for_runtime_with_ca(
             postgres_dsn,
             migration_dsn,
+            ca_pem,
             SchemaApply::Additive,
         )?;
         Ok(())
@@ -66,9 +75,10 @@ impl EmbeddedStorage {
         state_dir: &Path,
         object_store_dir: &Path,
         postgres_dsn: &str,
+        ca_pem: Option<&str>,
     ) -> Result<Self, CodedError> {
         create_state_dir(state_dir)?;
-        let relational = ServerRelational::connect_postgres(postgres_dsn)?;
+        let relational = ServerRelational::connect_postgres(postgres_dsn, ca_pem)?;
         let bus = ServerBus::Log(SqliteLogBus::open(&state_dir.join("bus.sqlite3"))?);
         Self::open_with_adapters(state_dir, object_store_dir, relational, bus)
     }
@@ -78,10 +88,12 @@ impl EmbeddedStorage {
         object_store_dir: &Path,
         postgres_dsn: &str,
         nats_url: &str,
+        ca_pem: Option<&str>,
+        bus_credentials: Option<&str>,
     ) -> Result<Self, CodedError> {
         create_state_dir(state_dir)?;
-        let relational = ServerRelational::connect_postgres(postgres_dsn)?;
-        let nats_cfg = NatsConfig::parse_url(nats_url)?;
+        let relational = ServerRelational::connect_postgres(postgres_dsn, ca_pem)?;
+        let nats_cfg = NatsConfig::for_server(nats_url, ca_pem, bus_credentials)?;
         let bus = ServerBus::Nats(NatsJetStreamBus::connect(nats_cfg)?);
         Self::open_with_adapters(state_dir, object_store_dir, relational, bus)
     }

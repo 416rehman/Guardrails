@@ -23,8 +23,9 @@ pub(crate) enum ServerBus {
 }
 
 impl ServerRelational {
-    pub(crate) fn connect_postgres(dsn: &str) -> Result<Self, CodedError> {
-        let store = PostgresRelationalStore::connect(PostgresConfig::parse_verified_dsn(dsn)?)?;
+    pub(crate) fn connect_postgres(dsn: &str, ca_pem: Option<&str>) -> Result<Self, CodedError> {
+        let config = PostgresConfig::parse_verified_dsn(dsn)?.with_default_ca_cert_pem(ca_pem);
+        let store = PostgresRelationalStore::connect(config)?;
         store.check_runtime_schema()?;
         Ok(Self::Postgres(std::sync::Arc::new(store)))
     }

@@ -1280,28 +1280,31 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
 
     assert_eq!(
         StorageBackend::Memory
-            .migrate_postgres_with_dsn("postgres://owner@localhost:5432/grdr?sslmode=verify-full")
+            .migrate_postgres_with_dsn(
+                "postgres://owner@localhost:5432/grdr?sslmode=verify-full",
+                None,
+            )
             .unwrap_err()
             .code,
         grdr_rel_postgres::CODE_PG_CONFIG
     );
     assert_eq!(
         ha_backend
-            .migrate_postgres_with_dsn("   ")
+            .migrate_postgres_with_dsn("   ", None)
             .unwrap_err()
             .code,
         grdr_rel_postgres::CODE_PG_CONFIG
     );
     assert_eq!(
         ha_backend
-            .migrate_postgres_from_reader(std::io::Cursor::new(b"   "))
+            .migrate_postgres_from_reader(std::io::Cursor::new(b"   "), None)
             .unwrap_err()
             .code,
         grdr_rel_postgres::CODE_PG_CONFIG
     );
     assert_eq!(
         ha_backend
-            .migrate_postgres_with_dsn("postgres://owner@localhost:5432/grdr?sslmode=require")
+            .migrate_postgres_with_dsn("postgres://owner@localhost:5432/grdr?sslmode=require", None)
             .unwrap_err()
             .code,
         grdr_rel_postgres::CODE_PG_CONFIG

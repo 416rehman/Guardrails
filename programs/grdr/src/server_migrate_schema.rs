@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use serde::Serialize;
+use zeroize::Zeroizing;
 
 use grdr_model::CodedError;
-use grdr_ports::{MigrationPhase, PendingMigration, SchemaApply, SchemaReport, SchemaStatus};
+use grdr_ports::{
+    MigrationPhase, PendingMigration, ProfileKind, SchemaApply, SchemaReport, SchemaStatus,
+};
 use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
 use grdr_rel_sqlite::{SQLITE_MIGRATIONS, SqliteRelationalStore};
+use grdr_server_config::{BOOT_CONFIG_PATH_ENV, BootSettings};
 
 use super::CODE_MIGRATE_SOURCE_INVALID;
+use crate::server_preflight::boot::verify_boot_file_trust;
 
 pub const CODE_MIGRATE_SCHEMA_REPORT: &str = "GRDR-MIGRATE-0005";
 
@@ -33,8 +38,25 @@ pub enum SchemaTarget {
 pub struct SchemaMigrateOptions<'a> {
     pub postgres_dsn: Option<&'a str>,
     pub migration_dsn: Option<&'a str>,
+    pub ca_pem: Option<&'a str>,
     pub data_dir: Option<&'a Path>,
     pub mode: SchemaMode,
+}
+
+pub struct SchemaCliOptions<'a> {
+    pub config: Option<&'a Path>,
+    pub postgres_dsn: Option<&'a str>,
+    pub migration_dsn: Option<&'a str>,
+    pub data_dir: Option<&'a Path>,
+    pub mode: SchemaMode,
+}
+
+#[derive(Debug)]
+struct ResolvedSchemaInputs {
+    postgres_dsn: Option<Zeroizing<String>>,
+    migration_dsn: Option<Zeroizing<String>>,
+    ca_pem: Option<String>,
+    data_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -63,6 +85,81 @@ impl SchemaMode {
             Self::Contract => SchemaApply::Contract,
         }
     }
+}
+
+pub fn run_cli_schema_command(cli: &SchemaCliOptions<'_>, json: bool) -> ExitCode {
+    let env = |name: &str| std::env::var(name).ok();
+    let resolved = match resolve_cli_schema_inputs(cli, &env) {
+        Ok(inputs) => inputs,
+        Err(err) => {
+            eprintln!("{} (next: {})", err, err.next_step);
+            return ExitCode::FAILURE;
+        }
+    };
+    run_schema_command(
+        &SchemaMigrateOptions {
+            postgres_dsn: resolved.postgres_dsn.as_deref().map(String::as_str),
+            migration_dsn: resolved.migration_dsn.as_deref().map(String::as_str),
+            ca_pem: resolved.ca_pem.as_deref(),
+            data_dir: resolved.data_dir.as_deref(),
+            mode: cli.mode,
+        },
+        json,
+    )
+}
+
+fn resolve_cli_schema_inputs(
+    cli: &SchemaCliOptions<'_>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<ResolvedSchemaInputs, CodedError> {
+    let has_env_cfg = env(BOOT_CONFIG_PATH_ENV).is_some_and(|v| !v.trim().is_empty());
+    if let Some(dir) = cli.data_dir
+        && cli.config.is_none()
+        && !has_env_cfg
+    {
+        return Ok(ResolvedSchemaInputs {
+            postgres_dsn: cli.postgres_dsn.map(|s| Zeroizing::new(s.to_owned())),
+            migration_dsn: cli.migration_dsn.map(|s| Zeroizing::new(s.to_owned())),
+            ca_pem: None,
+            data_dir: Some(dir.to_path_buf()),
+        });
+    }
+
+    let settings = BootSettings::load_installed(cli.config, env, &verify_boot_file_trust)?;
+    let boot = settings.resolve()?;
+    let (database_dsn, ca_pem) =
+        boot.resolve_database_and_ca(cli.postgres_dsn.map(str::to_owned), &verify_boot_file_trust)?;
+    let migration_dsn = cli.migration_dsn.map(|s| Zeroizing::new(s.to_owned()));
+
+    if let Some(dir) = cli.data_dir {
+        return Ok(ResolvedSchemaInputs {
+            postgres_dsn: None,
+            migration_dsn: None,
+            ca_pem,
+            data_dir: Some(dir.to_path_buf()),
+        });
+    }
+    if database_dsn.is_some() || migration_dsn.is_some() {
+        return Ok(ResolvedSchemaInputs {
+            postgres_dsn: database_dsn,
+            migration_dsn,
+            ca_pem,
+            data_dir: None,
+        });
+    }
+    if boot.profile == ProfileKind::Embedded {
+        return Ok(ResolvedSchemaInputs {
+            postgres_dsn: None,
+            migration_dsn: None,
+            ca_pem: None,
+            data_dir: boot.data_dir,
+        });
+    }
+    Err(CodedError::new(
+        CODE_MIGRATE_SOURCE_INVALID,
+        "`grdr server migrate --schema` needs a PostgreSQL DSN for this profile.",
+        "Set GRDR_POSTGRES_DSN, --postgres-dsn, or storage.database.dsn_file in the boot configuration file.",
+    ))
 }
 
 pub fn run_schema_command(opts: &SchemaMigrateOptions<'_>, json: bool) -> ExitCode {
@@ -96,10 +193,17 @@ pub fn migrate_schema(opts: &SchemaMigrateOptions<'_>) -> Result<SchemaMigrateRe
     let (target, report) = match (opts.postgres_dsn, opts.migration_dsn, opts.data_dir) {
         (Some(runtime), Some(migration), None) => (
             SchemaTarget::Postgres,
-            PostgresRelationalStore::apply_schema_for_runtime(runtime, migration, apply)?,
+            PostgresRelationalStore::apply_schema_for_runtime_with_ca(
+                runtime,
+                migration,
+                opts.ca_pem,
+                apply,
+            )?,
         ),
         (Some(dsn), None, None) => {
-            let store = PostgresRelationalStore::connect(PostgresConfig::parse_verified_dsn(dsn)?)?;
+            let cfg =
+                PostgresConfig::parse_verified_dsn(dsn)?.with_default_ca_cert_pem(opts.ca_pem);
+            let store = PostgresRelationalStore::connect(cfg)?;
             (SchemaTarget::Postgres, store.apply_schema(apply)?)
         }
         (None, None, Some(dir)) => {

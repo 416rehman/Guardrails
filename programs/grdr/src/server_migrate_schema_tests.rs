@@ -21,12 +21,33 @@ fn temp_dir(label: &str) -> std::path::PathBuf {
     dir
 }
 
+fn create_private_dir(dir: &Path) {
+    let _ = std::fs::remove_dir_all(dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+    }
+    #[cfg(not(unix))]
+    grdr_peer_os::fs_open::create_private_dir_all(dir).unwrap();
+}
+
+fn write_private_file(path: &Path, body: &str) {
+    std::fs::write(path, body).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
 #[test]
 fn schema_dry_run_lists_pending_then_apply_records_them() {
     let dir = temp_dir("dry-run");
     let dry = migrate_schema(&SchemaMigrateOptions {
         postgres_dsn: None,
         migration_dsn: None,
+        ca_pem: None,
         data_dir: Some(&dir),
         mode: SchemaMode::from_flags(true, false),
     })
@@ -45,6 +66,7 @@ fn schema_dry_run_lists_pending_then_apply_records_them() {
     let applied = migrate_schema(&SchemaMigrateOptions {
         postgres_dsn: None,
         migration_dsn: None,
+        ca_pem: None,
         data_dir: Some(&dir),
         mode: SchemaMode::from_flags(false, false),
     })
@@ -55,6 +77,7 @@ fn schema_dry_run_lists_pending_then_apply_records_them() {
     let again = migrate_schema(&SchemaMigrateOptions {
         postgres_dsn: None,
         migration_dsn: None,
+        ca_pem: None,
         data_dir: Some(&dir),
         mode: SchemaMode::from_flags(true, true),
     })
@@ -81,6 +104,7 @@ fn schema_command_needs_a_database() {
     let err = migrate_schema(&SchemaMigrateOptions {
         postgres_dsn: None,
         migration_dsn: None,
+        ca_pem: None,
         data_dir: None,
         mode: SchemaMode::Additive,
     })
@@ -94,6 +118,7 @@ fn schema_command_requires_a_verified_postgres_endpoint() {
         let err = migrate_schema(&SchemaMigrateOptions {
             postgres_dsn: Some("postgres://owner@localhost/grdr?sslmode=require"),
             migration_dsn: None,
+            ca_pem: None,
             data_dir: None,
             mode,
         })
@@ -108,6 +133,7 @@ fn schema_command_validates_both_deployment_credentials() {
     let err = migrate_schema(&SchemaMigrateOptions {
         postgres_dsn: Some("postgres://runtime@localhost/grdr"),
         migration_dsn: Some("postgres://owner@localhost/other"),
+        ca_pem: None,
         data_dir: None,
         mode: SchemaMode::Additive,
     })
@@ -146,6 +172,16 @@ fn migrate_flags_parse_for_schema_and_copy() {
         "x",
     ]);
     assert!(parsed.is_ok());
+    assert!(
+        ServerCli::try_parse_from([
+            "server",
+            "migrate",
+            "--schema",
+            "--migration-dsn",
+            "postgres://owner@localhost/grdr",
+        ])
+        .is_ok()
+    );
     assert!(ServerCli::try_parse_from(["server", "migrate", "--contract"]).is_err());
     assert!(ServerCli::try_parse_from(["server", "migrate"]).is_err());
     assert!(
@@ -159,4 +195,97 @@ fn migrate_flags_parse_for_schema_and_copy() {
         ])
         .is_ok()
     );
+}
+
+#[test]
+fn resolve_cli_schema_inputs_reads_boot_config_without_falling_back_to_sqlite_in_ha() {
+    let dir = temp_dir("boot-cfg");
+    create_private_dir(&dir);
+
+    let embedded_cfg = dir.join("embedded.toml");
+    let data_dir = dir.join("sqlite-state");
+    write_private_file(
+        &embedded_cfg,
+        &format!(
+            "[server]\nprofile = \"embedded\"\ndata_dir = {:?}\n",
+            data_dir.to_str().unwrap()
+        ),
+    );
+    let embedded = resolve_cli_schema_inputs(
+        &SchemaCliOptions {
+            config: Some(&embedded_cfg),
+            postgres_dsn: None,
+            migration_dsn: None,
+            data_dir: None,
+            mode: SchemaMode::Additive,
+        },
+        &|_| None,
+    )
+    .unwrap();
+    assert_eq!(embedded.data_dir.as_deref(), Some(data_dir.as_path()));
+    assert!(embedded.postgres_dsn.is_none());
+
+    let dsn_file = dir.join("pg.dsn");
+    let ca_file = dir.join("ca.crt");
+    let ha_cfg = dir.join("ha.toml");
+    write_private_file(
+        &dsn_file,
+        "postgres://runtime@db/grdr?sslmode=verify-full\n",
+    );
+    write_private_file(
+        &ca_file,
+        "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+    );
+    write_private_file(
+        &ha_cfg,
+        &format!(
+            "[server]\nprofile = \"ha\"\npublic_url = \"https://grdr.example.invalid\"\ndata_dir = {:?}\n\n[storage.database]\ndsn_file = {:?}\n\n[tls]\nca_file = {:?}\n",
+            data_dir.to_str().unwrap(),
+            dsn_file.to_str().unwrap(),
+            ca_file.to_str().unwrap()
+        ),
+    );
+    let ha = resolve_cli_schema_inputs(
+        &SchemaCliOptions {
+            config: Some(&ha_cfg),
+            postgres_dsn: None,
+            migration_dsn: Some("postgres://owner@db/grdr?sslmode=verify-full"),
+            data_dir: None,
+            mode: SchemaMode::Additive,
+        },
+        &|_| None,
+    )
+    .unwrap();
+    assert!(ha.data_dir.is_none());
+    assert_eq!(
+        ha.postgres_dsn.as_deref().map(String::as_str),
+        Some("postgres://runtime@db/grdr?sslmode=verify-full")
+    );
+    assert_eq!(
+        ha.migration_dsn.as_deref().map(String::as_str),
+        Some("postgres://owner@db/grdr?sslmode=verify-full")
+    );
+    assert!(ha.ca_pem.is_some());
+
+    let ha_no_dsn_cfg = dir.join("ha-missing.toml");
+    write_private_file(
+        &ha_no_dsn_cfg,
+        &format!(
+            "[server]\nprofile = \"ha\"\npublic_url = \"https://grdr.example.invalid\"\ndata_dir = {:?}\n",
+            data_dir.to_str().unwrap()
+        ),
+    );
+    let err = resolve_cli_schema_inputs(
+        &SchemaCliOptions {
+            config: Some(&ha_no_dsn_cfg),
+            postgres_dsn: None,
+            migration_dsn: None,
+            data_dir: None,
+            mode: SchemaMode::Additive,
+        },
+        &|_| None,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, CODE_MIGRATE_SOURCE_INVALID);
+    let _ = std::fs::remove_dir_all(&dir);
 }

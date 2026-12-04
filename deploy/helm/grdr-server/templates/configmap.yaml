@@ -1,3 +1,7 @@
+{{- $publicUrl := trim .Values.publicUrl -}}
+{{- if and (not $publicUrl) .Values.ingress.enabled -}}
+{{- $publicUrl = printf "https://%s" (lower (trimSuffix "." (trim .Values.ingress.host))) -}}
+{{- end -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -7,24 +11,65 @@ metadata:
     {{- include "grdr-server.labels" . | nindent 4 }}
 data:
   server.toml: |
+    [server]
+    {{- if ne .Values.profile "embedded" }}
     profile = {{ .Values.profile | quote }}
+    {{- end }}
+    data_dir = "/var/lib/grdr"
+    public_url = {{ required "Set publicUrl to the HTTPS Console origin when Console ingress is disabled" $publicUrl | quote }}
 
     [server.api]
     listen = "0.0.0.0:{{ .Values.service.targetPort }}"
+    web_dir = "/usr/share/grdr/web"
 
-    {{- if .Values.operator.enabled }}
     [server.operator]
+    {{- if .Values.operator.enabled }}
     listen = "0.0.0.0:{{ .Values.operator.listenPort }}"
+    web_dir = "/usr/share/grdr/operator-web"
+    {{- else }}
+    listen = "127.0.0.1:{{ .Values.operator.listenPort }}"
     {{- end }}
 
-    [storage.database]
-    ssl_mode = {{ .Values.storage.database.sslMode | quote }}
+    [server.management]
+    listen = "0.0.0.0:{{ .Values.probes.port }}"
+    {{- if eq .Values.profile "distributed" }}
+
+    [storage.bus]
+    url = {{ trim .Values.storage.nats.url | quote }}
+    {{- if (trim .Values.storage.nats.existingSecret) }}
+    credentials_file = "/etc/grdr/secrets/nats/nats.creds"
+    {{- end }}
+    {{- end }}
+    {{- if ne .Values.profile "embedded" }}
+
+    [storage.outbox]
+    key_file = "/etc/grdr/secrets/outbox-key"
+    {{- end }}
+    {{- $hasObjStore := or (ne .Values.profile "embedded") (trim .Values.storage.objectStore.endpoint) (trim .Values.storage.objectStore.bucket) (trim .Values.storage.objectStore.backupBucket) (trim .Values.storage.objectStore.region) .Values.storage.objectStore.pathStyle }}
+    {{- if $hasObjStore }}
 
     [storage.object_store]
-    provider = {{ .Values.storage.objectStore.provider | quote }}
+    {{- if ne .Values.profile "embedded" }}
     dir = {{ trim .Values.storage.objectStore.dir | quote }}
-    endpoint = {{ .Values.storage.objectStore.endpoint | quote }}
-    bucket = {{ .Values.storage.objectStore.bucket | quote }}
-    backup_bucket = {{ .Values.storage.objectStore.backupBucket | quote }}
-    region = {{ .Values.storage.objectStore.region | quote }}
-    path_style = {{ .Values.storage.objectStore.pathStyle }}
+    {{- end }}
+    {{- if (trim .Values.storage.objectStore.endpoint) }}
+    endpoint = {{ trim .Values.storage.objectStore.endpoint | quote }}
+    {{- end }}
+    {{- if (trim .Values.storage.objectStore.bucket) }}
+    bucket = {{ trim .Values.storage.objectStore.bucket | quote }}
+    {{- end }}
+    {{- if (trim .Values.storage.objectStore.backupBucket) }}
+    backup_bucket = {{ trim .Values.storage.objectStore.backupBucket | quote }}
+    {{- end }}
+    {{- if (trim .Values.storage.objectStore.region) }}
+    region = {{ trim .Values.storage.objectStore.region | quote }}
+    {{- end }}
+    {{- if .Values.storage.objectStore.pathStyle }}
+    path_style = true
+    {{- end }}
+    {{- end }}
+    {{- if (trim .Values.secrets.privateCAConfigMap) }}
+
+    [tls]
+    ca_file = "/etc/grdr/certs/ca.crt"
+    {{- end }}

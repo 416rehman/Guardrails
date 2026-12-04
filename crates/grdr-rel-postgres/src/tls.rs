@@ -20,7 +20,10 @@ use rustls::{
 use grdr_crypto::sha256_digest;
 use grdr_model::CodedError;
 
-use crate::config::{CODE_PG_CONFIG, CODE_PG_WIRE, MAX_CA_PEM_BYTES, PostgresSslMode};
+use crate::config::{
+    CODE_PG_CONFIG, CODE_PG_WIRE, MAX_CA_PEM_BYTES, PostgresConfig, PostgresSslMode,
+    PostgresTransport,
+};
 use crate::tls_hash::sha512_digest;
 use crate::wire_codec::wire_io_err;
 
@@ -177,6 +180,59 @@ impl PostgresTlsContext {
             server_name,
         }))
     }
+
+    fn handshake(
+        &self,
+        tcp: TcpStream,
+    ) -> Result<StreamOwned<ClientConnection, TcpStream>, CodedError> {
+        let conn = ClientConnection::new(Arc::clone(&self.client_config), self.server_name.clone())
+            .map_err(|e| {
+                CodedError::new(
+                    CODE_PG_WIRE,
+                    format!("Failed creating PostgreSQL TLS client session: {e}"),
+                    "Verify PostgreSQL TLS hostname and CA trust configuration.",
+                )
+            })?;
+        let mut tls_stream = StreamOwned::new(conn, tcp);
+        while tls_stream.conn.is_handshaking() {
+            tls_stream
+                .conn
+                .complete_io(&mut tls_stream.sock)
+                .map_err(|e| {
+                    CodedError::new(
+                        CODE_PG_WIRE,
+                        format!("PostgreSQL TLS handshake failed: {e}"),
+                        "Verify server certificate trust chain, SAN hostname, and TLS 1.2/1.3 support.",
+                    )
+                })?;
+        }
+        Ok(tls_stream)
+    }
+}
+
+impl PostgresConfig {
+    /// Upgrades a socket after PostgreSQL accepts SSLRequest using verify-full trust.
+    pub fn connect_verified_tls(
+        &self,
+        tcp: TcpStream,
+    ) -> Result<StreamOwned<ClientConnection, TcpStream>, CodedError> {
+        let context = match &self.transport {
+            PostgresTransport::TcpWire { endpoint, .. }
+                if self.ssl_mode == PostgresSslMode::VerifyFull =>
+            {
+                PostgresTlsContext::build(self.ssl_mode, endpoint, self.ca_cert_pem.as_deref())?
+            }
+            _ => None,
+        };
+        let context = context.ok_or_else(|| {
+            CodedError::new(
+                CODE_PG_CONFIG,
+                "PostgreSQL TLS probe requires a verify-full TCP connection.",
+                "Use a PostgreSQL DSN with sslmode=verify-full.",
+            )
+        })?;
+        context.handshake(tcp)
+    }
 }
 
 impl PgStream {
@@ -241,27 +297,7 @@ pub(crate) fn wrap_tls_stream(
     tcp: TcpStream,
     ctx: &PostgresTlsContext,
 ) -> Result<PgStream, CodedError> {
-    let conn = ClientConnection::new(Arc::clone(&ctx.client_config), ctx.server_name.clone())
-        .map_err(|e| {
-            CodedError::new(
-                CODE_PG_WIRE,
-                format!("Failed creating PostgreSQL TLS client session: {e}"),
-                "Verify PostgreSQL TLS hostname and CA trust configuration.",
-            )
-        })?;
-    let mut tls_stream = StreamOwned::new(conn, tcp);
-    while tls_stream.conn.is_handshaking() {
-        tls_stream
-            .conn
-            .complete_io(&mut tls_stream.sock)
-            .map_err(|e| {
-                CodedError::new(
-                    CODE_PG_WIRE,
-                    format!("PostgreSQL TLS handshake failed: {e}"),
-                    "Verify server certificate trust chain, SAN hostname, and TLS 1.2/1.3 support.",
-                )
-            })?;
-    }
+    let tls_stream = ctx.handshake(tcp)?;
     let peer_cert_binding = tls_stream
         .conn
         .peer_certificates()

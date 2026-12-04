@@ -40,6 +40,12 @@ contents:
       owner: grdr-server
       group: grdr-server
       mode: 0750
+  - src: "deploy/packaging/systemd/server.toml"
+    dst: "/etc/grdr-server/server.toml"
+    type: config|noreplace
+    file_info:
+      # The restricted directory controls access. The service group is created after unpacking.
+      mode: 0644
   - dst: "/var/lib/grdr-server"
     type: dir
     file_info:

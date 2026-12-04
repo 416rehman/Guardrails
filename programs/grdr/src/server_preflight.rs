@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+#[path = "server_preflight_boot.rs"]
+pub(crate) mod boot;
 #[path = "server_preflight_ca.rs"]
 mod ca_bundles;
 #[path = "server_preflight_cert.rs"]
@@ -34,6 +36,7 @@ mod tls_probes;
 
 use std::process::ExitCode;
 
+use grdr_model::CodedError;
 use grdr_ports::ProfileKind;
 
 pub(crate) use ssl_env::env_ssl_cert_file;
@@ -48,9 +51,32 @@ pub use probe_types::{
 };
 
 pub fn run_preflight(opts: &PreflightOptions<'_>, json: bool, strict: bool) -> ExitCode {
-    let report = build_preflight_report_with_probes(opts, true);
+    print_report(
+        &build_preflight_report_with_probes(opts, true),
+        json,
+        strict,
+    )
+}
+
+pub fn run_boot_config_failure(err: &CodedError, json: bool) -> ExitCode {
+    let report = PreflightReport {
+        profile: String::new(),
+        overall: CheckOutcome::Fail,
+        checks: vec![mk_check(
+            "PF-00",
+            "boot_configuration",
+            CheckOutcome::Fail,
+            err.message.clone(),
+            Some(err.code.clone()),
+            Some(err.next_step.as_str()),
+        )],
+    };
+    print_report(&report, json, true)
+}
+
+fn print_report(report: &PreflightReport, json: bool, strict: bool) -> ExitCode {
     if json {
-        match serde_json::to_string_pretty(&report) {
+        match serde_json::to_string_pretty(report) {
             Ok(out) => println!("{out}"),
             Err(err) => {
                 eprintln!("GRDR-CLI-0005: failed serializing preflight report: {err}");
@@ -158,32 +184,12 @@ pub fn build_preflight_report_with_probes(
         match profile {
             ProfileKind::Embedded => ha_probes::check_embedded(opts, &mut checks),
             ProfileKind::Ha => {
-                ha_probes::check_postgres(
-                    opts.postgres_dsn,
-                    opts.tls_trust(),
-                    probe_network,
-                    opts.pg_clock_probe,
-                    &thresholds,
-                    &mut checks,
-                );
+                ha_probes::check_postgres(opts, probe_network, &thresholds, &mut checks);
                 ha_probes::check_object_store(opts, probe_network, &thresholds, now_s, &mut checks);
             }
             ProfileKind::Distributed => {
-                ha_probes::check_postgres(
-                    opts.postgres_dsn,
-                    opts.tls_trust(),
-                    probe_network,
-                    opts.pg_clock_probe,
-                    &thresholds,
-                    &mut checks,
-                );
-                ha_probes::check_nats(
-                    opts.nats_url,
-                    opts.tls_trust(),
-                    probe_network,
-                    &thresholds,
-                    &mut checks,
-                );
+                ha_probes::check_postgres(opts, probe_network, &thresholds, &mut checks);
+                ha_probes::check_nats(opts, probe_network, &mut checks);
                 ha_probes::check_object_store(opts, probe_network, &thresholds, now_s, &mut checks);
             }
         }

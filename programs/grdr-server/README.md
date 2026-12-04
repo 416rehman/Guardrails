@@ -25,15 +25,52 @@ To sign into the Operator plane at `http://127.0.0.1:8788/`, configure its own c
 
 For approvals that require step-up, register an Ed25519 `step_up_public_key` for the approver in the file named by `--principals-file` (`GRDR_PRINCIPALS_FILE`). Sign in as that principal, get a challenge from `POST /v1/step-up:challenge`, then send the signed proof with the operation. The challenge and proof bind to the exact request.
 
-Main options include `--bind`, `--operator-bind`, `--data-dir`, `--profile` (`embedded`, `ha` or `distributed`), `--postgres-dsn`, `--nats-url`, `--object-store-dir`, `--memory`, `--api-token`, `--operator-token`, `--principals-file`, `--enroll-token`, `--cors-origins`, `--operator-cors-origins` and `--max-body-bytes`. Run `grdr-server --help` for their environment variables.
-
 The launch link signs in on the server's own origin. See the [development launch command](../../README.md#2-start-grdr-server-connect-rpc--split-consoleoperator-hosts) for configuring other browser origins.
+
+### Boot configuration
+
+The server reads its boot settings from the file selected by `--config` or `GRDR_CONFIG`. Linux packages install `/etc/grdr-server/server.toml`. The container image ships `/etc/grdr/server.toml`, and Helm mounts the chart's file at that path. Compose uses the image's file and overrides the settings specific to its deployment profile. The file overrides the built-in defaults, environment variables override the file, and flags have the highest priority. An unknown key fails startup and `grdr server preflight` with `GRDR-CFG-0031`. Restart the service after editing its boot file.
+
+```toml
+[server]
+profile = "embedded"                  # GRDR_SERVER_PROFILE, --profile: embedded, ha or distributed
+data_dir = "/var/lib/grdr-server"     # GRDR_DATA_DIR, --data-dir; unset keeps state in memory
+
+[server.api]
+listen = "127.0.0.1:8787"             # GRDR_SERVER_BIND, --bind
+web_dir = "/usr/share/grdr/web"       # GRDR_WEB_DIR, --web-dir
+
+[server.operator]
+listen = "127.0.0.1:44444"            # GRDR_OPERATOR_BIND, --operator-bind
+web_dir = "/usr/share/grdr/operator-web"  # GRDR_OPERATOR_WEB_DIR, --operator-web-dir
+
+[server.management]
+listen = "0.0.0.0:9091"               # GRDR_MANAGEMENT_BIND, --management-bind; serves /livez and /readyz
+
+[keys]
+backend = "local"                     # GRDR_KEYS_BACKEND: local, kms or pkcs11
+
+[tls]
+ca_file = "/etc/grdr/certs/ca.crt"    # GRDR_TLS_CA_FILE; private CA bundle for server storage and preflight
+```
+
+Use a distinct value for each of `GRDR_API_TOKEN`, `GRDR_OPERATOR_TOKEN` and `GRDR_ENROLL_TOKEN`. Keep these values and `GRDR_POSTGRES_DSN` in the environment, or reference secret files with `server.api.token_file`, `server.operator.token_file`, `server.enroll_token_file`, `storage.database.dsn_file` and `storage.outbox.key_file`. See the full list of keys, defaults and environment overrides in [the boot settings contract](../../contracts/server-boot.toml).
+
+On Unix, make secret files readable only by the owner or the server's service group, for example with mode `0600` or `0440`. Keep boot settings and CA files writable only by their owners. On Windows, restrict access to the same accounts using file ACLs.
+
+Use absolute paths for files and directories read by a service. Run `grdr server preflight --config /etc/grdr-server/server.toml` with the service's boot environment before restarting a Linux package installation. For a private CA, set `tls.ca_file` for preflight and the server's PostgreSQL and NATS connections. PostgreSQL uses its own `sslrootcert` when the connection URI specifies one. For an authenticated NATS cluster, set `storage.bus.credentials_file` to the path of its `.creds` file.
+
+Terminate inbound TLS at your ingress or reverse proxy. The server accepts the local Keys backend and rejects settings that require a native TLS listener, client-certificate verification or an external Keys backend.
+
+The S3 endpoint, bucket, region and path-style settings drive preflight checks. The running server uses the configured local object store directory.
+
+The server also accepts `--memory`, `--demo-seed`, `--cors-origins`, `--operator-cors-origins` and `--max-body-bytes`.
 
 For containers and Kubernetes see [`deploy/`](../../deploy/).
 
 ## Token issuer and workload trust
 
-Set `--public-url` or `GRDR_PUBLIC_URL` to the externally visible HTTPS origin of the Console, such as `https://grdr.example.internal`. Discovery, the signing-key URL, and the default token audience use this address. An embedded server on loopback uses its bound HTTP address when the setting is absent. The `ha` and `distributed` profiles always require an explicit address.
+Set `server.public_url` in the boot file to the externally visible HTTPS origin of the Console, such as `https://grdr.example.internal`. Override it with `GRDR_PUBLIC_URL` or `--public-url`. Discovery, the signing-key URL, and the default token audience use this address. An embedded server on loopback uses its bound HTTP address when the setting is absent. The `ha` and `distributed` profiles always require an explicit address.
 
 In Console **Settings**, organisation administrators can register and remove workload identity issuers. Each organisation starts with an empty list. For an online issuer, enter its exact HTTPS issuer URL to use OIDC discovery. The server refreshes signing keys after the configured cache lifetime and checks outbound destinations. For an offline or private-network issuer, import its public JWKS JSON file and replace it when keys rotate.
 
@@ -68,15 +105,16 @@ deliveries after a failed replica's lease expires. Provide each replica with the
 referenced by the shared destination settings. Webhook receivers can use the `webhook-id` header to
 deduplicate retries if a server stops before it records the acknowledgement.
 
-Set `GRDR_OUTBOX_KEY_FILE` to a private file containing a randomly generated 32-byte key. Provision
+Set `storage.outbox.key_file` (or `GRDR_OUTBOX_KEY_FILE`) to a private file containing a randomly generated 32-byte key. Provision
 the same key on every replica and retain it across restarts and restores. The server encrypts
 delivery endpoint URLs, queued payloads, and dead letters before saving them to PostgreSQL.
 Replicas share the same webhook signing identity. Use the `Outbox webhook verification key` from
-the startup log to configure receivers.
+the startup log to configure receivers. Alert links default to `server.public_url` when it uses `https://`, and `--console-url` or `GRDR_CONSOLE_URL` can override that address.
 
 Before starting an HA or Distributed server, run `grdr server migrate --schema` with
 `GRDR_SCHEMA_POSTGRES_DSN` set for the migration owner, or pipe the migration DSN into
-`grdr-server --postgres-migration-dsn-stdin` from a secret manager. Use `sslmode=verify-full` for
+`grdr-server --postgres-migration-dsn-stdin` (`--config /etc/grdr/server.toml` or
+`GRDR_POSTGRES_DSN` for the serving role) from a secret manager. Use `sslmode=verify-full` for
 both roles on the same database and default schema. Give the serving role schema usage,
 `USAGE` and `SELECT` on sequences (`grdr_job_fence`),
 `SELECT`, `INSERT`, `UPDATE` and `DELETE` on application tables, and read access to
