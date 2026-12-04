@@ -217,10 +217,8 @@ resource "helm_release" "grdr_server" {
       storage = {
         database = {
           existingSecret = var.database_existing_secret
-          sslMode        = "verify-full"
         }
         objectStore = {
-          provider       = "gcs"
           dir            = "/var/lib/grdr-objects"
           endpoint       = "https://storage.googleapis.com"
           bucket         = google_storage_bucket.data.name

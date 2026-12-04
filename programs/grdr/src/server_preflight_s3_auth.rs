@@ -40,19 +40,17 @@ impl Drop for S3Credentials {
 }
 
 impl S3Credentials {
-    pub fn from_env() -> Result<Option<Self>, String> {
+    pub fn from_env_with_region(configured_region: Option<&str>) -> Result<Option<Self>, String> {
         let access_key =
             read_first_non_empty(&["GRDR_OBJECT_STORE_ACCESS_KEY", "AWS_ACCESS_KEY_ID"]);
         let secret_key =
             read_first_non_empty(&["GRDR_OBJECT_STORE_SECRET_KEY", "AWS_SECRET_ACCESS_KEY"]);
         let session_token =
             read_first_non_empty(&["GRDR_OBJECT_STORE_SESSION_TOKEN", "AWS_SESSION_TOKEN"]);
-        let region = read_first_non_empty(&[
-            "GRDR_OBJECT_STORE_REGION",
-            "AWS_REGION",
-            "AWS_DEFAULT_REGION",
-        ])
-        .unwrap_or_else(|| "us-east-1".to_string());
+        let region = configured_region
+            .map(str::to_owned)
+            .or_else(|| read_first_non_empty(&["AWS_REGION", "AWS_DEFAULT_REGION"]))
+            .unwrap_or_else(|| "us-east-1".to_string());
 
         match (access_key, secret_key) {
             (Some(ak), Some(sk)) => Ok(Some(Self {

@@ -58,6 +58,7 @@ grdr-schema-lint = { version = "0.1.0", path = "crates/grdr-schema-lint" }
 grdr-sensor-linux = { version = "0.1.0", path = "crates/grdr-sensor-linux" }
 grdr-sensor-macos = { version = "0.1.0", path = "crates/grdr-sensor-macos" }
 grdr-sensor-windows = { version = "0.1.0", path = "crates/grdr-sensor-windows" }
+grdr-server-config = { version = "0.1.0", path = "crates/grdr-server-config" }
 grdr-store-local = { version = "0.1.0", path = "crates/grdr-store-local" }
 grdr-strings = { version = "0.1.0", path = "crates/grdr-strings" }
 grdr-ui-model = { version = "0.1.0", path = "crates/grdr-ui-model" }
@@ -86,6 +87,7 @@ subtle = "2.6"
 thiserror = "2.0"
 tokio = { version = "1.43", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
+toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }
 tower = "0.5"
 tower-http = { version = "0.7", features = ["cors", "fs"] }
 tracing = "0.1"
