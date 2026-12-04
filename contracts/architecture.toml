@@ -42,6 +42,7 @@ schema = "grdr.architecture.v1"
   "grdr-sensor-linux",
   "grdr-sensor-macos",
   "grdr-sensor-windows",
+  "grdr-server-config",
   "grdr-store-local",
   "grdr-ui-model",
   "grdr-update",

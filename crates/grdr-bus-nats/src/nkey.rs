@@ -64,10 +64,10 @@ pub fn public_nkey_from_seed(seed_str: &str) -> Result<String, CodedError> {
 
 pub fn parse_nats_creds(creds: &str) -> Result<NKeyCredentialBundle, CodedError> {
     let jwt = extract_pem_block(creds, "NATS USER JWT")
-        .map(|s| Zeroizing::new(s.trim().to_string()))
-        .filter(|s| !s.is_empty());
+        .filter(|value| !value.is_empty())
+        .map(|value| Zeroizing::new(value.to_owned()));
     let seed = extract_pem_block(creds, "USER NKEY SEED")
-        .map(|s| Zeroizing::new(s.trim().to_string()))
+        .map(|value| Zeroizing::new(value.to_owned()))
         .ok_or_else(|| {
             CodedError::new(
                 CODE_NATS_CONFIG,
@@ -230,13 +230,17 @@ fn base32_decode(encoded: &str) -> Result<Vec<u8>, CodedError> {
     Ok(out)
 }
 
-fn extract_pem_block(text: &str, label: &str) -> Option<String> {
+fn extract_pem_block<'a>(text: &'a str, label: &str) -> Option<&'a str> {
     let begin = format!("-----BEGIN {label}-----");
     let end = format!("-----END {label}-----");
     let start_idx = text.find(&begin)?.saturating_add(begin.len());
     let rest = text.get(start_idx..)?;
     let end_idx = rest.find(&end)?;
-    rest.get(..end_idx).map(ToString::to_string)
+    let (value, padding) = rest.get(..end_idx)?.rsplit_once('\n')?;
+    padding
+        .bytes()
+        .all(|byte| byte == b'-')
+        .then(|| value.trim())
 }
 
 fn invalid_nkey_err(reason: &str) -> CodedError {

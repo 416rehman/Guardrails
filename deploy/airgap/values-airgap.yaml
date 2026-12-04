@@ -11,13 +11,6 @@ image:
   digest: ""
   pullPolicy: "IfNotPresent"
 
-storage:
-  database:
-    sslMode: "verify-full"
-  objectStore:
-    provider: "filesystem"
-    dir: "/var/lib/grdr/objects"
-
 secrets:
   privateCAConfigMap: "grdr-airgap-ca"
 

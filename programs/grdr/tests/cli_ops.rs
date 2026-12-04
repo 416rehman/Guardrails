@@ -23,14 +23,18 @@ fn repo_root() -> PathBuf {
         )
 }
 
-fn run_cli(args: &[&str], workdir: &Path) -> Result<Output, Box<dyn Error>> {
-    Ok(Command::new(grdr_bin())
-        .args(args)
+fn cli_command(workdir: &Path) -> Command {
+    let mut command = Command::new(grdr_bin());
+    command
         .current_dir(workdir)
         .env("HOME", workdir)
         .env("USERPROFILE", workdir)
-        .env("GRDR_TEST_CALLER", "person")
-        .output()?)
+        .env("GRDR_TEST_CALLER", "person");
+    command
+}
+
+fn run_cli(args: &[&str], workdir: &Path) -> Result<Output, Box<dyn Error>> {
+    Ok(cli_command(workdir).args(args).output()?)
 }
 
 fn p_str(path: &Path) -> Result<&str, Box<dyn Error>> {
@@ -1095,4 +1099,33 @@ fn cli_airgap_support_bundle_comply_and_enrol_end_to_end() {
 fn cli_site_commands_use_the_design_names() {
     let res = verify_site_command_tree_cli_flow();
     assert!(res.is_ok(), "site command tree cli flow failed: {res:?}");
+}
+
+#[test]
+fn preflight_rejects_unknown_boot_keys_from_grdr_config() -> Result<(), Box<dyn Error>> {
+    let dir = std::env::temp_dir().join(format!("grdr-preflight-{}", uuid::Uuid::now_v7()));
+    grdr_peer_os::fs_open::create_private_dir_all(&dir)?;
+    let path = dir.join("server.toml");
+    fs::write(&path, "[server.api]\nretention_days = 30\n")?;
+    let out = cli_command(&dir)
+        .args(["server", "preflight", "--json"])
+        .env("GRDR_CONFIG", &path)
+        .output()?;
+    fs::remove_file(path)?;
+    fs::remove_dir(dir)?;
+
+    check(
+        !out.status.success(),
+        "preflight accepted an unknown boot key",
+    )?;
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    let boot_check = &report["checks"][0];
+    check(
+        boot_check["name"] == "boot_configuration"
+            && boot_check["code"] == "GRDR-CFG-0031"
+            && boot_check["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("retention_days")),
+        &format!("expected coded boot validation failure, got {boot_check}"),
+    )
 }

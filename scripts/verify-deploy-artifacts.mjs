@@ -358,8 +358,13 @@ function checkHelmCharts(errors) {
   if (!embeddedOut.includes("mirror.example.invalid/grdr/grdr-server@sha256:")) {
     errors.push("grdr-server global.imageRegistry override did not apply to digest-pinned image");
   }
-  if (!embeddedOut.includes("name: test-grdr-server-operator") || !embeddedOut.includes("OverviewService/GetHealth")) {
-    errors.push("grdr-server rendered output missing D-70 operator Service or GetHealth probe");
+  if (!embeddedOut.includes("name: test-grdr-server-operator")) {
+    errors.push("grdr-server rendered output missing D-70 operator Service");
+  }
+  for (const path of ["/livez", "/readyz"]) {
+    if (!new RegExp(`path: ${path}\\s+port: management`).test(embeddedOut)) {
+      errors.push(`grdr-server rendered output must probe ${path} on the management port`);
+    }
   }
   if (!embeddedOut.includes("runAsNonRoot: true") || !embeddedOut.includes("readOnlyRootFilesystem: true")) {
     errors.push("grdr-server rendered output must enforce Pod Security restricted fields");
@@ -375,8 +380,6 @@ function checkHelmCharts(errors) {
     "--set", "operator.existingSecret=op-sec",
     "--set", "storage.database.existingSecret=db-sec",
     "--set", "publicUrl=https://app.example.invalid",
-    "--set", "pkcs11Sidecar.enabled=true",
-    "--set", `pkcs11Sidecar.image.digest=${TEST_DIGEST}`,
     "--set", "autoscaling.enabled=true",
   ]);
   if (!haOut.includes("kind: Deployment") || !haOut.includes("kind: PodDisruptionBudget")) {

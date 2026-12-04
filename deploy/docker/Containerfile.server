@@ -73,16 +73,12 @@ LABEL org.opencontainers.image.title="grdr-server" \
       org.opencontainers.image.source="https://github.com/416rehman/Guardrails"
 
 COPY --from=rust-builder /rootfs /
+COPY --chmod=0444 deploy/docker/server.toml /etc/grdr/server.toml
 
 USER 65532:65532
 EXPOSE 8787 44444
 VOLUME ["/var/lib/grdr"]
 
-ENV GRDR_DATA_DIR=/var/lib/grdr \
-    GRDR_WEB_DIR=/usr/share/grdr/web \
-    GRDR_OPERATOR_WEB_DIR=/usr/share/grdr/operator-web \
-    GRDR_SERVER_BIND=0.0.0.0:8787 \
-    GRDR_OPERATOR_BIND=0.0.0.0:44444
+ENV GRDR_CONFIG=/etc/grdr/server.toml
 
 ENTRYPOINT ["/usr/local/bin/grdr-server"]
-CMD ["--bind", "0.0.0.0:8787", "--operator-bind", "0.0.0.0:44444", "--data-dir", "/var/lib/grdr", "--web-dir", "/usr/share/grdr/web", "--operator-web-dir", "/usr/share/grdr/operator-web"]

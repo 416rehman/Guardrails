@@ -183,9 +183,9 @@
     "probes": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["path", "initialDelaySeconds", "periodSeconds", "timeoutSeconds", "failureThreshold"],
+      "required": ["port", "initialDelaySeconds", "periodSeconds", "timeoutSeconds", "failureThreshold"],
       "properties": {
-        "path": { "type": "string", "minLength": 1 },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
         "initialDelaySeconds": { "type": "integer", "minimum": 1 },
         "periodSeconds": { "type": "integer", "minimum": 1 },
         "timeoutSeconds": { "type": "integer", "minimum": 1 },
@@ -316,19 +316,17 @@
         "database": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["existingSecret", "urlKey", "sslMode"],
+          "required": ["existingSecret", "urlKey"],
           "properties": {
             "existingSecret": { "type": "string" },
-            "urlKey": { "type": "string", "minLength": 1 },
-            "sslMode": { "type": "string", "enum": ["verify-full"] }
+            "urlKey": { "type": "string", "minLength": 1 }
           }
         },
         "objectStore": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["provider", "dir", "endpoint", "bucket", "backupBucket", "region", "pathStyle", "existingSecret"],
+          "required": ["dir", "endpoint", "bucket", "backupBucket", "region", "pathStyle", "existingSecret"],
           "properties": {
-            "provider": { "type": "string", "enum": ["s3", "gcs", "azure", "filesystem"] },
             "dir": { "type": "string", "minLength": 1, "pattern": "^\\s*\\S" },
             "endpoint": { "type": "string" },
             "bucket": { "type": "string" },
@@ -352,10 +350,9 @@
     "secrets": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["bootstrapExistingSecret", "tlsExistingSecret", "privateCAConfigMap"],
+      "required": ["bootstrapExistingSecret", "privateCAConfigMap"],
       "properties": {
         "bootstrapExistingSecret": { "type": "string" },
-        "tlsExistingSecret": { "type": "string" },
         "privateCAConfigMap": { "type": "string" },
         "outboxExistingSecret": { "type": "string" }
       }
