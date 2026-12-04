@@ -108,3 +108,15 @@ pub(crate) fn verify_boot_file_trust(
         CodedError::new(CODE_BOOT_CONFIG_UNREADABLE, err.to_string(), next_step)
     })
 }
+
+#[cfg(test)]
+pub(crate) fn create_private_scratch_dir(dir: &Path) {
+    let _ = std::fs::remove_dir_all(dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+    }
+    #[cfg(not(unix))]
+    grdr_peer_os::fs_open::create_private_dir_all(dir).unwrap();
+}

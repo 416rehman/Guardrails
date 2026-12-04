@@ -54,6 +54,12 @@ fn server(bind: &str, operator_bind: &str) -> Command {
 #[tokio::test]
 async fn first_start_prints_one_redeemable_console_link_on_the_configured_listener() {
     let dir = std::env::temp_dir().join(format!("grdr-first-start-{}", uuid::Uuid::now_v7()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    }
+    #[cfg(not(unix))]
     grdr_peer_os::fs_open::create_private_dir_all(&dir).unwrap();
     let config = dir.join("server.toml");
     std::fs::write(
@@ -61,6 +67,11 @@ async fn first_start_prints_one_redeemable_console_link_on_the_configured_listen
         format!("[server]\npublic_url = {PUBLIC_ORIGIN:?}\n[server.api]\nlisten = \"127.0.0.1:0\"\n[server.operator]\nlisten = \"127.0.0.1:0\"\n"),
     )
     .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let mut child = server_command()
         .env("GRDR_CONFIG", &config)
         .spawn()

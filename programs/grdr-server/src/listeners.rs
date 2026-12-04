@@ -88,15 +88,18 @@ mod tests {
     }
 
     fn write_boot_file(text: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "grdr-server-boot-{}-{}",
-            std::process::id(),
-            free_loopback_port()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        grdr_peer_os::fs_open::create_private_dir_all(&dir).unwrap();
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("grdr-server-boot-{}-{seq}", std::process::id()));
+        crate::boot_config::create_private_scratch_dir(&dir);
         let path = dir.join("server.toml");
         std::fs::write(&path, text).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         path
     }
 

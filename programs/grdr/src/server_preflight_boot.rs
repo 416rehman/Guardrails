@@ -274,17 +274,31 @@ mod tests {
         None
     }
 
+    fn create_private_scratch_dir(dir: &Path) {
+        let _ = std::fs::remove_dir_all(dir);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            std::fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+        }
+        #[cfg(not(unix))]
+        grdr_peer_os::fs_open::create_private_dir_all(dir).unwrap();
+    }
+
     fn write_boot_file(name: &str, text: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("grdr-preflight-boot-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        grdr_peer_os::fs_open::create_private_dir_all(&dir).unwrap();
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "grdr-preflight-boot-{}-{seq}-{name}",
+            std::process::id()
+        ));
+        create_private_scratch_dir(&dir);
         let path = dir.join("server.toml");
         std::fs::write(&path, text).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
         path
     }
@@ -453,8 +467,7 @@ mod tests {
     fn preflight_validates_outbox_key_file_when_configured() {
         let dir =
             std::env::temp_dir().join(format!("grdr-preflight-outbox-key-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        grdr_peer_os::fs_open::create_private_dir_all(&dir).unwrap();
+        create_private_scratch_dir(&dir);
         let write_key = |name: &str, bytes: &[u8], _mode: u32| -> PathBuf {
             let path = dir.join(name);
             std::fs::write(&path, bytes).unwrap();

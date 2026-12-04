@@ -1104,9 +1104,20 @@ fn cli_site_commands_use_the_design_names() {
 #[test]
 fn preflight_rejects_unknown_boot_keys_from_grdr_config() -> Result<(), Box<dyn Error>> {
     let dir = std::env::temp_dir().join(format!("grdr-preflight-{}", uuid::Uuid::now_v7()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    }
+    #[cfg(not(unix))]
     grdr_peer_os::fs_open::create_private_dir_all(&dir)?;
     let path = dir.join("server.toml");
     fs::write(&path, "[server.api]\nretention_days = 30\n")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    }
     let out = cli_command(&dir)
         .args(["server", "preflight", "--json"])
         .env("GRDR_CONFIG", &path)
