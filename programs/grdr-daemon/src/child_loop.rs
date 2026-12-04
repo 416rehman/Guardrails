@@ -183,7 +183,9 @@ fn supervise_engine_slot(
                 slot.retry_not_before_s = now_s.saturating_add(retry_after_secs.max(1));
             }
             if let Ok(mut data) = state.inner.lock() {
-                data.degraded_reason = reason;
+                if !data.lifecycle.is_recovery() {
+                    data.degraded_reason = reason;
+                }
                 for rule_id in fail_closed_ids {
                     data.forced_deny_rule_ids.insert(rule_id);
                 }
@@ -223,7 +225,9 @@ fn supervise_engine_slot(
             }
             Err(err) => {
                 tracing::warn!(error = %err, "engine respawn attempt failed; retaining spec for backoff");
-                if let Ok(mut data) = state.inner.lock() {
+                if let Ok(mut data) = state.inner.lock()
+                    && !data.lifecycle.is_recovery()
+                {
                     data.degraded_reason = format!(
                         "engine-respawn-failed:{}",
                         crate::dir_guard::scrub_p8_text(&err.to_string())

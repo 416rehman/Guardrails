@@ -45,12 +45,25 @@ impl fmt::Debug for AeadKey {
 
 impl AeadKey {
     pub fn generate() -> Result<Self, CryptoError> {
-        let bytes = Zeroizing::new(random_array::<32>()?);
-        Ok(Self { bytes: *bytes })
+        let mut out = Self { bytes: [0u8; 32] };
+        crate::fill_random(&mut out.bytes)?;
+        Ok(out)
     }
 
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
         Self { bytes }
+    }
+
+    pub fn try_from_slice(slice: &[u8]) -> Result<Self, CryptoError> {
+        if slice.len() != 32 {
+            return Err(CryptoError::InvalidKey(format!(
+                "expected 32-byte AEAD key, got {} bytes",
+                slice.len()
+            )));
+        }
+        let mut out = Self { bytes: [0u8; 32] };
+        out.bytes.copy_from_slice(slice);
+        Ok(out)
     }
 
     pub fn derive_subkey(&self, domain: &str) -> Self {

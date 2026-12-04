@@ -246,6 +246,27 @@ fn dispatch_with_access(
             "unprivileged local caller limited to status queries",
         );
     }
+    let mutates_trust_or_policy = matches!(
+        kind,
+        LocalCommandKind::SetKillSwitch
+            | LocalCommandKind::IssueGrant
+            | LocalCommandKind::PrepareApproval
+            | LocalCommandKind::AnswerApproval
+            | LocalCommandKind::PrepareQueuedApproval
+            | LocalCommandKind::RevokeGrant
+            | LocalCommandKind::Reload
+            | LocalCommandKind::SetRuleMode
+    );
+    if mutates_trust_or_policy
+        && let Ok(guard) = state.inner.lock()
+        && let Some(code) = guard.lifecycle.recovery_code()
+    {
+        let reason = guard
+            .lifecycle
+            .recovery_reason_string()
+            .unwrap_or_else(|| "daemon is running in safe recovery mode".to_owned());
+        return local_err(req, code, &scrub_p8_text(&reason));
+    }
     match kind {
         LocalCommandKind::Ping => local_ok(req, "pong", Vec::new(), Some(state.health_summary())),
         LocalCommandKind::Status => handle_local_status(req, state, privileged_caller, caller),
@@ -348,6 +369,9 @@ fn handle_local_status(
                 "grants_count": g.grants.len(),
                 "discovery": discovery,
                 "epoch": g.epoch,
+                "lifecycle": g.lifecycle.as_str(),
+                "recovery_code": g.lifecycle.recovery_code(),
+                "recovery_snapshot_code": g.lifecycle.recovery_snapshot_code(),
                 "caller_privileged": privileged_caller,
                 "grants": grants,
                 "rules": rules,

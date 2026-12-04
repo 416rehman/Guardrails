@@ -14,7 +14,6 @@ use crate::cli_term::{ExitStatusCode, TermKit, detect_install_profile};
 use crate::fs_safe::read_bounded_utf8;
 
 const MAX_WAL_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_SNAPSHOT_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Args)]
 pub struct OutputFlags {
@@ -127,29 +126,23 @@ pub fn load_local_receipts(data_dir: &Path) -> Result<Vec<DecisionReceipt>, Stri
         return Err("local daemon data directory does not exist".to_owned());
     }
     let mut receipts = Vec::new();
-    let wal_path = data_dir.join("receipts.wal.jsonl");
-    if wal_path.exists()
-        && let Ok(raw) = read_bounded_utf8(&wal_path, MAX_WAL_BYTES)
-    {
-        for line in raw.lines() {
-            let trimmed = line.trim();
-            if !trimmed.is_empty()
-                && let Ok(parsed) = serde_json::from_str::<DecisionReceipt>(trimmed)
-            {
-                receipts.push(parsed);
+    for wal_path in [
+        data_dir.join("snapshot-store").join("receipts.wal.jsonl"),
+        data_dir.join("receipts.wal.jsonl"),
+    ] {
+        if wal_path.exists()
+            && let Ok(raw) = read_bounded_utf8(&wal_path, MAX_WAL_BYTES)
+        {
+            for line in raw.lines() {
+                let trimmed = line.trim();
+                if !trimmed.is_empty()
+                    && let Ok(parsed) = serde_json::from_str::<DecisionReceipt>(trimmed)
+                {
+                    receipts.push(parsed);
+                }
             }
-        }
-    }
-    let snapshot_path = data_dir.join("state.json");
-    if receipts.is_empty()
-        && snapshot_path.exists()
-        && let Ok(raw) = read_bounded_utf8(&snapshot_path, MAX_SNAPSHOT_BYTES)
-        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
-        && let Some(arr) = val.get("receipts").and_then(|v| v.as_array())
-    {
-        for entry in arr {
-            if let Ok(parsed) = serde_json::from_value::<DecisionReceipt>(entry.clone()) {
-                receipts.push(parsed);
+            if !receipts.is_empty() {
+                break;
             }
         }
     }

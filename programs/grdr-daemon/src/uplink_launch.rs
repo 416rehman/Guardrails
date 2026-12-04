@@ -93,7 +93,19 @@ impl UplinkLauncher {
         }
         let needs_cli_anchor = matches!(&link, FleetLink::Enrolled(fleet)
             if !fleet.trust.pinned_keys.iter().any(|key| key.allows(KeyPurpose::CheckinReply)));
-        pin_at_start(state, cli_pins, needs_cli_anchor)?;
+        let in_recovery = state
+            .inner
+            .lock()
+            .is_ok_and(|guard| guard.lifecycle.is_recovery());
+        if in_recovery {
+            if !cli_pins.is_empty() {
+                tracing::warn!(
+                    "ignoring --pinned-key flags while daemon is running in safe recovery mode"
+                );
+            }
+        } else {
+            pin_at_start(state, cli_pins, needs_cli_anchor)?;
+        }
         self.apply(state, &paths, link, cli_pins);
         Ok(())
     }
@@ -119,6 +131,23 @@ impl UplinkLauncher {
         cli_pins: &[TrustedKeyInfo],
     ) {
         retire_uplink(state);
+        if let Some(recovery_reason) = state
+            .inner
+            .lock()
+            .ok()
+            .and_then(|guard| guard.lifecycle.recovery_reason_string())
+        {
+            let _ = reconcile_trusted_keys(state, None, &[]);
+            match &link {
+                FleetLink::NotEnrolled => {
+                    publish(state, FleetEnrollment::Unenrolled, UplinkState::LocalOnly)
+                }
+                FleetLink::Refused(reason) => publish_degraded(state, reason.clone()),
+                FleetLink::Enrolled(_) => publish_degraded(state, recovery_reason),
+            }
+            self.applied = Some(link);
+            return;
+        }
         let fleet = match &link {
             FleetLink::Enrolled(fleet) => Some(fleet),
             FleetLink::NotEnrolled | FleetLink::Refused(_) => None,

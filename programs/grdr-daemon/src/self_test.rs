@@ -11,7 +11,6 @@ use grdr_fastpath::FastVerdict;
 use grdr_model::InstallProfile;
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_peer_os::fs_open::create_private_dir_all;
-use grdr_store_local::LocalStore;
 use grdr_store_local::checkpoint::load_and_verify_checkpoint_checked;
 use grdr_store_local::fs_hardening::read_bounded_nofollow;
 use grdr_wire::floor_bin::{FloorTableFreshness, MAX_FLOOR_BYTES, verify_and_decode_floor_table};
@@ -57,9 +56,12 @@ pub(crate) fn run_readonly_self_test(data_dir: &Path, state_dir: &Path) -> Resul
     let key_path = data_dir.join("daemon-signing.key");
     let floor_path = state_dir.join("floor.bin");
     let pub_path = state_dir.join("floor.pub");
-    if !key_path.is_file() || !floor_path.is_file() || !pub_path.is_file() {
+    if !is_regular_non_symlink(&key_path)
+        || !is_regular_non_symlink(&floor_path)
+        || !is_regular_non_symlink(&pub_path)
+    {
         return Err(DaemonError::InitFailed(
-            "read-only self-test requires existing initialized --data-dir and --state-dir"
+            "read-only self-test requires existing initialized non-symlink --data-dir and --state-dir files"
                 .to_string(),
         ));
     }
@@ -68,8 +70,13 @@ pub(crate) fn run_readonly_self_test(data_dir: &Path, state_dir: &Path) -> Resul
         .ok_or_else(|| {
             DaemonError::InitFailed("read-only self-test signing key is missing".to_string())
         })?;
-    let store = LocalStore::open(data_dir.join("snapshot-store"))
-        .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
+    let store = crate::snapshot_custody::open_daemon_snapshot_store(
+        data_dir,
+        &key,
+        KeyFileScope::User,
+        true,
+    )
+    .map_err(|e| DaemonError::InitFailed(format!("verify snapshot read-only: {e}")))?;
     let _snap = store
         .load_snapshot()
         .map_err(|e| DaemonError::InitFailed(format!("verify snapshot read-only: {e}")))?;
@@ -128,4 +135,9 @@ fn self_test_decide_request() -> DecideRequestFrame {
         tool_name: "Bash".to_string(),
         raw_payload: Vec::new(),
     }
+}
+
+fn is_regular_non_symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_file())
 }

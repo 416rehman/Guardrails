@@ -11,81 +11,67 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, FALSE, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    ERROR_ALREADY_EXISTS, FALSE, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
 };
-use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SE_FILE_OBJECT,
-    SetSecurityInfo,
-};
+use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetSecurityInfo};
 use windows_sys::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
-    TOKEN_QUERY, TOKEN_USER, TokenUser,
+    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION,
+    SECURITY_ATTRIBUTES,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, GetFileInformationByHandle, MOVEFILE_REPLACE_EXISTING,
-    MOVEFILE_WRITE_THROUGH, MoveFileExW, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
+    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, OPEN_EXISTING, READ_CONTROL,
+    WRITE_DAC,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use crate::IdentityError;
 use crate::dpapi::MAX_DPAPI_CIPHER_BYTES;
+use crate::dpapi_sid::{
+    create_vault_parent_dirs_secure, current_user_sid_string, encode_utf16_nul,
+    parse_sddl_descriptor, verify_dpapi_handle_security,
+};
 
-const SDDL_REVISION_1: u32 = 1;
 static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-struct LocalFreePtr(*mut core::ffi::c_void);
-
-impl Drop for LocalFreePtr {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            #[allow(unsafe_code, reason = "Release Win32 LocalAlloc SDDL/SD buffer.")]
-            // SAFETY: self.0 was returned by Win32 security conversion API and freed once.
-            unsafe {
-                let _ = LocalFree(self.0);
+fn check_parent_ancestors_no_reparse(dir: &Path) -> Result<(), IdentityError> {
+    let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(());
+    };
+    for anc in parent.ancestors() {
+        if anc.as_os_str().is_empty() {
+            continue;
+        }
+        match fs::symlink_metadata(anc) {
+            Ok(m) => {
+                if m.file_type().is_symlink()
+                    || (m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+                {
+                    return Err(IdentityError::SecretStore(
+                        "DPAPI parent path traverses a symlink or reparse point".to_string(),
+                    ));
+                }
             }
-            self.0 = null_mut();
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(IdentityError::SecretStore(format!(
+                    "cannot stat DPAPI parent ancestor: {e}"
+                )));
+            }
         }
     }
-}
-
-fn parse_sddl_descriptor(sddl: &str) -> Result<LocalFreePtr, IdentityError> {
-    let wide_sddl = encode_utf16_nul(sddl)?;
-    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
-    #[allow(
-        unsafe_code,
-        reason = "Parse owner-only SDDL security descriptor for DPAPI storage."
-    )]
-    // SAFETY: wide_sddl is NUL-terminated UTF-16 and sd receives LocalAlloc descriptor freed by LocalFreePtr.
-    let ok = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            wide_sddl.as_ptr(),
-            SDDL_REVISION_1,
-            &mut sd,
-            null_mut(),
-        )
-    };
-    if ok == 0 || sd.is_null() {
-        return Err(IdentityError::SecretStore(
-            "failed creating owner-only DACL for DPAPI storage".to_string(),
-        ));
-    }
-    Ok(LocalFreePtr(sd))
+    Ok(())
 }
 
 pub(crate) fn ensure_real_vault_dir(dir: &Path) -> Result<(), IdentityError> {
-    if let Some(parent) = dir.parent()
-        && !parent.as_os_str().is_empty()
-        && !parent.exists()
-    {
-        fs::create_dir_all(parent).map_err(|e| {
-            IdentityError::SecretStore(format!("cannot create DPAPI parent dir: {e}"))
-        })?;
-    }
+    check_parent_ancestors_no_reparse(dir)?;
     let user_sid = current_user_sid_string()?;
+    if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+        create_vault_parent_dirs_secure(parent, &user_sid)?;
+    }
+
     let dir_sddl = format!("D:P(A;OICI;FA;;;{user_sid})(A;OICI;FA;;;SY)");
     let sd_guard = parse_sddl_descriptor(&dir_sddl)?;
     let sa = SECURITY_ATTRIBUTES {
@@ -213,7 +199,7 @@ pub(crate) fn ensure_real_vault_dir(dir: &Path) -> Result<(), IdentityError> {
             "failed enforcing protected DACL on DPAPI vault dir (Win32 {sec_err})"
         )));
     }
-    Ok(())
+    verify_dpapi_handle_security(dir_handle.as_raw_handle(), "DPAPI vault dir")
 }
 
 pub(crate) fn write_dpapi_file_secure(
@@ -307,10 +293,51 @@ pub(crate) fn read_dpapi_file_secure(
     root_dir: &Path,
     target_path: &Path,
 ) -> Result<Option<Vec<u8>>, IdentityError> {
-    ensure_real_vault_dir(root_dir)?;
+    read_dpapi_file_inner(root_dir, target_path, false)
+}
+
+pub(crate) fn read_dpapi_file_readonly(
+    root_dir: &Path,
+    target_path: &Path,
+) -> Result<Option<Vec<u8>>, IdentityError> {
+    read_dpapi_file_inner(root_dir, target_path, true)
+}
+
+fn verify_vault_dir_readonly(dir: &Path) -> Result<bool, IdentityError> {
+    check_parent_ancestors_no_reparse(dir)?;
+    let dir_file = match OpenOptions::new()
+        .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dir)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            return Err(IdentityError::SecretStore(format!(
+                "open DPAPI vault dir: {e}"
+            )));
+        }
+    };
+    let meta = dir_file
+        .metadata()
+        .map_err(|e| IdentityError::SecretStore(format!("stat DPAPI dir: {e}")))?;
+    if !meta.is_dir() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return Err(IdentityError::SecretStore(
+            "DPAPI vault root must be a real non-reparse directory".to_string(),
+        ));
+    }
+    verify_dpapi_handle_security(dir_file.as_raw_handle(), "DPAPI vault dir")?;
+    Ok(true)
+}
+
+fn stat_regular_nofollow_dpapi_file(
+    target_path: &Path,
+    not_regular_msg: &str,
+) -> Result<bool, IdentityError> {
     let meta = match fs::symlink_metadata(target_path) {
         Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => {
             return Err(IdentityError::SecretStore(format!(
                 "cannot stat DPAPI secret file: {e}"
@@ -321,13 +348,32 @@ pub(crate) fn read_dpapi_file_secure(
         || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
         || !meta.is_file()
     {
-        return Err(IdentityError::SecretStore(
-            "DPAPI secret path is a symlink, reparse point, or non-regular file".to_string(),
-        ));
+        return Err(IdentityError::SecretStore(not_regular_msg.to_string()));
+    }
+    Ok(true)
+}
+
+fn read_dpapi_file_inner(
+    root_dir: &Path,
+    target_path: &Path,
+    read_only: bool,
+) -> Result<Option<Vec<u8>>, IdentityError> {
+    if read_only {
+        if !verify_vault_dir_readonly(root_dir)? {
+            return Ok(None);
+        }
+    } else {
+        ensure_real_vault_dir(root_dir)?;
+    }
+    if !stat_regular_nofollow_dpapi_file(
+        target_path,
+        "DPAPI secret path is a symlink, reparse point, or non-regular file",
+    )? {
+        return Ok(None);
     }
 
     let file = match OpenOptions::new()
-        .read(true)
+        .access_mode(GENERIC_READ | READ_CONTROL)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(target_path)
     {
@@ -348,6 +394,7 @@ pub(crate) fn read_dpapi_file_secure(
             "opened DPAPI secret file is not a regular file".to_string(),
         ));
     }
+    verify_dpapi_handle_security(file.as_raw_handle(), "DPAPI secret file")?;
     let cap = u64::try_from(MAX_DPAPI_CIPHER_BYTES.saturating_add(1)).unwrap_or(u64::MAX);
     let mut sealed = Vec::new();
     file.take(cap).read_to_end(&mut sealed).map_err(|e| {
@@ -366,124 +413,12 @@ pub(crate) fn delete_dpapi_file_secure(
     target_path: &Path,
 ) -> Result<(), IdentityError> {
     ensure_real_vault_dir(root_dir)?;
-    let meta = match fs::symlink_metadata(target_path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => {
-            return Err(IdentityError::SecretStore(format!(
-                "cannot stat DPAPI secret before delete: {e}"
-            )));
-        }
-    };
-    if meta.file_type().is_symlink()
-        || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-        || !meta.is_file()
-    {
-        return Err(IdentityError::SecretStore(
-            "refusing to delete non-regular or reparse DPAPI entry".to_string(),
-        ));
+    if !stat_regular_nofollow_dpapi_file(
+        target_path,
+        "refusing to delete non-regular or reparse DPAPI entry",
+    )? {
+        return Ok(());
     }
     fs::remove_file(target_path)
         .map_err(|e| IdentityError::SecretStore(format!("failed deleting DPAPI secret: {e}")))
-}
-
-fn current_user_sid_string() -> Result<String, IdentityError> {
-    let mut token: HANDLE = null_mut();
-    #[allow(unsafe_code, reason = "Open current process token to read user SID.")]
-    // SAFETY: GetCurrentProcess returns current process pseudo-handle; token receives handle.
-    let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
-    if opened == 0 || token.is_null() {
-        return Err(IdentityError::SecretStore(
-            "OpenProcessToken failed reading current user SID".to_string(),
-        ));
-    }
-    #[allow(unsafe_code, reason = "Wrap process token HANDLE in RAII OwnedHandle.")]
-    // SAFETY: token was verified non-null immediately above.
-    let tok_guard = unsafe { OwnedHandle::from_raw_handle(token as RawHandle) };
-
-    let mut needed: u32 = 0;
-    #[allow(unsafe_code, reason = "Query TokenUser buffer size.")]
-    // SAFETY: Querying size with null buffer and zero length writes required length into needed.
-    unsafe {
-        let _ = GetTokenInformation(
-            tok_guard.as_raw_handle() as HANDLE,
-            TokenUser,
-            null_mut(),
-            0,
-            &mut needed,
-        );
-    }
-    let len = usize::try_from(needed).unwrap_or(0);
-    if len == 0 || len > 4_096 {
-        return Err(IdentityError::SecretStore(
-            "unexpected TokenUser buffer length".to_string(),
-        ));
-    }
-    let mut buf = vec![0u64; len.div_ceil(8)];
-    #[allow(unsafe_code, reason = "Read TokenUser SID from current process token.")]
-    // SAFETY: buf is 8-byte aligned and sized for needed bytes.
-    let ok = unsafe {
-        GetTokenInformation(
-            tok_guard.as_raw_handle() as HANDLE,
-            TokenUser,
-            buf.as_mut_ptr().cast::<core::ffi::c_void>(),
-            needed,
-            &mut needed,
-        )
-    };
-    if ok == 0 {
-        return Err(IdentityError::SecretStore(
-            "GetTokenInformation(TokenUser) failed".to_string(),
-        ));
-    }
-    #[allow(
-        unsafe_code,
-        reason = "Interpret TokenUser header and convert SID to string."
-    )]
-    // SAFETY: GetTokenInformation succeeded writing valid TOKEN_USER into aligned buf.
-    let sid_str = unsafe {
-        let tu = &*(buf.as_ptr().cast::<TOKEN_USER>());
-        sid_to_string(tu.User.Sid)?
-    };
-    Ok(sid_str)
-}
-
-#[allow(unsafe_code, reason = "Convert Win32 PSID pointer to SDDL SID string.")]
-// SAFETY: Caller passes valid initialized PSID inside live TOKEN_USER buffer.
-unsafe fn sid_to_string(sid: PSID) -> Result<String, IdentityError> {
-    let mut ptr: windows_sys::core::PWSTR = null_mut();
-    #[allow(unsafe_code, reason = "Convert binary Win32 SID to UTF-16 string.")]
-    // SAFETY: sid is non-null initialized Win32 SID and ptr receives LocalAlloc string.
-    let ok = unsafe { ConvertSidToStringSidW(sid, &mut ptr) };
-    if ok == 0 || ptr.is_null() {
-        return Err(IdentityError::SecretStore(
-            "ConvertSidToStringSidW failed".to_string(),
-        ));
-    }
-    let _guard = LocalFreePtr(ptr as *mut core::ffi::c_void);
-    let mut len = 0usize;
-    while len < 512 {
-        #[allow(unsafe_code, reason = "Scan NUL-terminated UTF-16 SID string.")]
-        // SAFETY: ptr is NUL-terminated UTF-16 SID string returned by Windows.
-        let ch = unsafe { *ptr.add(len) };
-        if ch == 0 {
-            break;
-        }
-        len = len.saturating_add(1);
-    }
-    #[allow(unsafe_code, reason = "Convert UTF-16 SID units to Rust String.")]
-    // SAFETY: ptr is valid for len UTF-16 code units.
-    let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
-    Ok(String::from_utf16_lossy(slice))
-}
-
-fn encode_utf16_nul(value: &str) -> Result<Vec<u16>, IdentityError> {
-    if value.chars().any(|c| c == '\0') {
-        return Err(IdentityError::SecretStore(
-            "DPAPI path/SDDL contains interior NUL byte".to_string(),
-        ));
-    }
-    let mut out: Vec<u16> = value.encode_utf16().collect();
-    out.push(0);
-    Ok(out)
 }
