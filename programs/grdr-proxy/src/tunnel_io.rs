@@ -12,7 +12,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
-use crate::cred_inject::resolve_tcp_loopback_provenance;
+use crate::cred_inject::resolve_tcp_loopback_provenance_for_profile;
 use crate::egress::{resolve_and_vet_chained_proxy_guarded, resolve_and_vet_target};
 use crate::router::ProxyGatewayState;
 use crate::tls_ca::PINNING_COVERAGE_GAP_RULE;
@@ -347,7 +347,9 @@ pub async fn peek_and_verify_initial_tls<C: ProxyDecisionClient + 'static>(
             LocalCaTrust::Untrusted
         };
         let now_s = SystemClock::new().now_wall().map_or(0, |t| t.as_second());
-        let peer = resolve_tcp_loopback_provenance(client).await.process();
+        let peer = resolve_tcp_loopback_provenance_for_profile(client, state.profile)
+            .await
+            .process();
         let pinning_health =
             if state
                 .pinning_cache

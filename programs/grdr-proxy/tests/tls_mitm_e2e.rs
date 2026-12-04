@@ -369,12 +369,19 @@ async fn pinning_failure_records_24h_bypass_and_sni_mismatch_rejects() {
     let sn = ServerName::try_from("api.anthropic.com").unwrap();
 
     let peer = this_process_as_peer().await.unwrap();
+    let protected_peer =
+        common::this_process_as_peer_for_profile(grdr_wire::peer_auth::Profile::Protected)
+            .await
+            .unwrap();
     let attributable = peer != PeerProcess::Unattributed;
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    assert!(
-        matches!(peer, PeerProcess::Attributed { process, .. } if process.pid == std::process::id()),
-        "the proxy must attribute the live loopback client: {peer:?}"
-    );
+    {
+        assert!(
+            matches!(peer, PeerProcess::Attributed { process, .. } if process.pid == std::process::id()),
+            "the proxy must attribute the live loopback client: {peer:?}"
+        );
+        assert_eq!(protected_peer, peer);
+    }
 
     // First connection sees the proxy's MITM leaf cert, fails TLS verification and is reported.
     let tcp1 = open_connect_tunnel(proxy_addr, "api.anthropic.com:443", &token)

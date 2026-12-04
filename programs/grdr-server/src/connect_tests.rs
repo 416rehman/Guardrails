@@ -46,10 +46,11 @@ use grdr_proto::api::tenancy::{
 };
 use grdr_proto::api::verdict::{
     EvaluateBrowserRequest, EvaluateBrowserResponse, EvaluateRequest, EvaluateResponse,
+    IngestBatchRequest,
 };
 use grdr_proto::common::{
-    ActionClass, ApprovalStatus, DeploymentKeyStatus, InstallProfile, KillAction, KillScope,
-    KillState, RuleMatch, Verdict,
+    ActionAttempt, ActionClass, ApprovalStatus, DeploymentKeyStatus, DiscoveredAgent,
+    InstallProfile, KillAction, KillScope, KillState, RuleMatch, SecondaryAction, Verdict,
 };
 
 use crate::auth::ServerSecurityConfig;
@@ -1395,4 +1396,74 @@ async fn liveness_and_readiness_routes_decouple_db_schema_failure() {
         .await
         .unwrap();
     assert_eq!(readiness.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn connect_rejects_over_limit_repeated_lists() {
+    let caps = grdr_schema::limits::load_embedded_limits()
+        .unwrap()
+        .model
+        .max_repeated_items;
+    let to_len = |v: u64| usize::try_from(v).unwrap();
+
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let app = routes::build_router(state, None);
+
+    assert_bad_request_model_code(
+        &app,
+        "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
+        &DeviceCheckinRequest {
+            device_id: Some("dev-cap".into()),
+            hostname: "cap-host".into(),
+            agents: vec![DiscoveredAgent::default(); to_len(caps.device_agents) + 1],
+            ..Default::default()
+        },
+    )
+    .await;
+
+    assert_bad_request_model_code(
+        &app,
+        "/grdr.api.policy.v1alpha1.PolicyService/CreateRule",
+        &CreateRuleRequest {
+            pack_id: None,
+            title: "Over-limit rule".into(),
+            description: "Reject huge matcher".into(),
+            mode: mode_to_proto(Mode::Watch),
+            min_grade: None,
+            matcher: Some(RuleMatch {
+                target_prefixes: vec!["/p".into(); to_len(caps.rule_match_items) + 1],
+                ..Default::default()
+            }),
+            reason_template: "Blocked".into(),
+            cedar: None,
+        },
+    )
+    .await;
+
+    assert_bad_request_model_code(
+        &app,
+        "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch",
+        &IngestBatchRequest {
+            device_id: "dev-cap".into(),
+            attempts: vec![ActionAttempt {
+                secondary_actions: vec![
+                    SecondaryAction::default();
+                    to_len(caps.attempt_secondary_actions) + 1
+                ],
+                ..Default::default()
+            }],
+            receipts: Vec::new(),
+        },
+    )
+    .await;
+}
+
+async fn assert_bad_request_model_code<Req: Serialize>(app: &Router, path: &str, req: &Req) {
+    let (status, _, body) = rpc_post_raw(app, path, req).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        body.to_string()
+            .contains(grdr_model::error::CODE_INVALID_INPUT),
+        "expected coded model error in {body}"
+    );
 }

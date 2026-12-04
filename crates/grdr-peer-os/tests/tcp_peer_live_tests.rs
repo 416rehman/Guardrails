@@ -9,7 +9,9 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-use grdr_peer_os::tcp_peer::{LoopbackPeer, resolve_loopback_peer};
+use grdr_peer_os::tcp_peer::{
+    LoopbackPeer, LoopbackPeerPolicy, resolve_loopback_peer, resolve_loopback_peer_with_policy,
+};
 
 const CHILD_ADDRESS: &str = "GRDR_TEST_LOOPBACK_CHILD_ADDRESS";
 const WAIT: Duration = Duration::from_secs(10);
@@ -79,6 +81,14 @@ fn attributes_ipv4_and_ipv6_to_the_connecting_child() {
         };
         assert_eq!(process.pid, child.0.id());
         assert_ne!(process.started_at_ticks, 0);
+
+        let protected_peer = resolve_loopback_peer_with_policy(
+            server,
+            client,
+            LoopbackPeerPolicy::ServiceToDesktopUser,
+        )
+        .unwrap();
+        assert_eq!(protected_peer, peer);
 
         let other = TcpListener::bind(address).unwrap().local_addr().unwrap();
         assert_eq!(

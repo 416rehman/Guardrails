@@ -158,7 +158,11 @@ pub fn decode_checkin_reply(reply_bytes: &[u8]) -> Result<DeviceCheckinResponse,
             .collect::<Result<_, _>>()?,
         kill_switch: proto_to_kill_switch(kill_switch).map_err(codec)?,
         server_time,
-        trusted_keys: message.trusted_keys.into_iter().map(proto_to_key).collect(),
+        trusted_keys: message
+            .trusted_keys
+            .into_iter()
+            .map(|k| proto_to_key(k).map_err(codec))
+            .collect::<Result<_, _>>()?,
     })
 }
 

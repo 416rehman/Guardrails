@@ -28,6 +28,7 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     validate_updater(&cfg.updater)?;
     validate_egress(&cfg.egress)?;
     crate::limits_cli::validate_cli(&cfg.cli)?;
+    crate::limits_model::validate_model(&cfg.model)?;
     Ok(())
 }
 
