@@ -20,6 +20,7 @@ use zeroize::Zeroizing;
 use crate::ProxyError;
 pub use crate::peer_provenance::{
     PeerProcess, PeerSocketProvenance, resolve_tcp_loopback_provenance,
+    resolve_tcp_loopback_provenance_for_profile,
 };
 use crate::sr39::SessionRegistration;
 

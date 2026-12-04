@@ -13,40 +13,9 @@ pub struct ScmServiceProbe {
 }
 
 const MAX_SERVICE_NAME_LEN: usize = 256;
-const WINDOWS_SID_MAX_AUTHORITY: u64 = 0x0000_FFFF_FFFF_FFFF;
-const WINDOWS_SID_MAX_SUBAUTHORITIES: usize = 15;
-const BROAD_SIDS: &[&str] = &["S-1-1-0", "S-1-5-7", "S-1-5-11", "S-1-5-32-545"];
 
 pub(crate) fn validate_windows_sid(raw_sid: &str) -> Result<&str, ()> {
-    let sid = raw_sid.trim();
-    if BROAD_SIDS.contains(&sid) {
-        return Err(());
-    }
-    let rest = sid.strip_prefix("S-1-").ok_or(())?;
-    let mut parts = rest.split('-');
-    let first = parts.next().ok_or(())?;
-    let auth_ok = !first.is_empty()
-        && first.bytes().all(|b| b.is_ascii_digit())
-        && first
-            .parse::<u64>()
-            .is_ok_and(|val| val <= WINDOWS_SID_MAX_AUTHORITY);
-    if !auth_ok {
-        return Err(());
-    }
-    let mut subauth_count = 0usize;
-    for part in parts {
-        if part.is_empty()
-            || !part.bytes().all(|b| b.is_ascii_digit())
-            || part.parse::<u32>().is_err()
-        {
-            return Err(());
-        }
-        subauth_count = subauth_count.saturating_add(1);
-    }
-    if subauth_count == 0 || subauth_count > WINDOWS_SID_MAX_SUBAUTHORITIES {
-        return Err(());
-    }
-    Ok(sid)
+    crate::tcp_peer::parse_windows_sid(raw_sid).map(|(sid, _)| sid)
 }
 
 fn validate_service_name(service_name: &str) -> Option<&str> {
