@@ -58,6 +58,7 @@ struct StatusPayload<'a> {
     pid: u32,
     floor_digest: &'a str,
     degraded_reason: &'a str,
+    key_custody_tier: &'a str,
     engine: SubsystemHealthState,
     uplink: SubsystemHealthState,
     updater: SubsystemHealthState,
@@ -84,6 +85,19 @@ impl<L: ProtoTransportIo> TimeoutConfigurableStream for ProtoIpcStream<L> {
     ) -> Result<(), IpcFrameError> {
         self.set_timeouts(read, write)
     }
+}
+
+fn extract_key_custody_tier(details: &serde_json::Value) -> &str {
+    details
+        .get("key_custody_tier")
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            details
+                .get("device_key")
+                .and_then(|dk| dk.get("custody_tier"))
+                .and_then(|v| v.as_str())
+        })
+        .unwrap_or("unknown")
 }
 
 pub(crate) fn run_status(
@@ -162,6 +176,7 @@ fn print_status_success(
         Profile::User => "user",
         Profile::Inherited => "inherited",
     };
+    let key_custody_tier = extract_key_custody_tier(&details);
     if json {
         let env = CliEnvelope {
             api_version: CLI_API_VERSION,
@@ -171,6 +186,7 @@ fn print_status_success(
                 pid: health.pid,
                 floor_digest: &health.floor_digest,
                 degraded_reason: &health.degraded_reason,
+                key_custody_tier,
                 engine: subsystem_state(health.engine_alive),
                 uplink: subsystem_state(health.uplink_alive),
                 updater: subsystem_state(health.updater_alive),
@@ -178,7 +194,7 @@ fn print_status_success(
                 gap_count: health.gap_count,
                 rss_bytes: health.rss_bytes,
                 receipts_total: health.receipts_total,
-                details,
+                details: details.clone(),
             },
         };
         match serde_json::to_string_pretty(&env) {
@@ -218,7 +234,7 @@ fn print_status_success(
         .and_then(|a| a.as_array())
         .map_or(0, Vec::len);
     println!(
-        "{brand_short} daemon status ({profile_label})\nDevice: {device_id} ({hostname}) | PID: {} | Epoch: {epoch}\nEngine: {} | Uplink: {} ({uplink_state}) | Updater: {}\nPacks: {packs_count} | Active grants: {grants_count} | Receipts: {} | Discovered agents: {agent_count}",
+        "{brand_short} daemon status ({profile_label})\nDevice: {device_id} ({hostname}) | PID: {} | Epoch: {epoch} | Key custody: {key_custody_tier}\nEngine: {} | Uplink: {} ({uplink_state}) | Updater: {}\nPacks: {packs_count} | Active grants: {grants_count} | Receipts: {} | Discovered agents: {agent_count}",
         health.pid,
         if health.engine_alive {
             "running"
@@ -486,5 +502,19 @@ mod tests {
             run_status(true, Profile::Protected, Some("custom-pipe")),
             ExitCode::from(4)
         );
+    }
+
+    #[test]
+    fn status_extracts_device_key_custody_tier_with_safe_default() {
+        let tpm = serde_json::json!({ "key_custody_tier": "hardware-tpm" });
+        assert_eq!(extract_key_custody_tier(&tpm), "hardware-tpm");
+
+        let enclave = serde_json::json!({ "device_key": { "custody_tier": "secure-enclave" } });
+        assert_eq!(extract_key_custody_tier(&enclave), "secure-enclave");
+
+        let fallback = serde_json::json!({ "key_custody_tier": "software-fallback" });
+        assert_eq!(extract_key_custody_tier(&fallback), "software-fallback");
+
+        assert_eq!(extract_key_custody_tier(&serde_json::json!({})), "unknown");
     }
 }

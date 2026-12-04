@@ -128,6 +128,7 @@ GRDR-CRYPTO-0007 = { owner = "grdr-crypto", file = "crates/grdr-crypto/src/codes
 GRDR-CRYPTO-0008 = { owner = "grdr-crypto", file = "crates/grdr-crypto/src/codes.rs" }
 GRDR-CRYPTO-0009 = { owner = "grdr-crypto", file = "crates/grdr-crypto/src/codes.rs" }
 GRDR-CRYPTO-0010 = { owner = "grdr-crypto", file = "crates/grdr-crypto/src/codes.rs" }
+GRDR-CRYPTO-0011 = { owner = "grdr-crypto", file = "crates/grdr-crypto/src/codes.rs" }
 GRDR-DAEMON-0001 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs" }
 GRDR-DAEM-0001 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/main.rs" }
 GRDR-DAEM-0002 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/main.rs" }
@@ -212,6 +213,8 @@ GRDR-ID-0017 = { owner = "grdr-identity", file = "crates/grdr-identity/src/lib.r
 GRDR-ID-0018 = { owner = "grdr-identity", file = "crates/grdr-identity/src/lib.rs" }
 GRDR-ID-0019 = { owner = "grdr-identity", file = "crates/grdr-identity/src/lib.rs" }
 GRDR-ID-0020 = { owner = "grdr-identity", file = "crates/grdr-identity/src/lib.rs" }
+GRDR-ID-0021 = { owner = "grdr-identity", file = "crates/grdr-identity/src/lib.rs" }
+GRDR-ID-0022 = { owner = "grdr-identity", file = "crates/grdr-identity/src/lib.rs" }
 GRDR-INFER-0001 = { owner = "grdr-infer", file = "programs/grdr-infer/src/lib.rs" }
 GRDR-INFER-0002 = { owner = "grdr-infer", file = "programs/grdr-infer/src/lib.rs" }
 GRDR-INFER-0003 = { owner = "grdr-infer", file = "programs/grdr-infer/src/lib.rs" }

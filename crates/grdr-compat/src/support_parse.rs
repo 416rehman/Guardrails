@@ -73,6 +73,7 @@ pub(crate) struct SupportBuilder {
     pub(crate) pack_format_max_exclusive: Option<String>,
     pub(crate) driver_interface_min: Option<String>,
     pub(crate) driver_interface_max_exclusive: Option<String>,
+    pub(crate) device_keys: crate::support::RawDeviceKeys,
     pub(crate) contracts: Vec<RawContract>,
     pub(crate) components: Vec<RawComponent>,
 }
@@ -272,8 +273,12 @@ fn apply_kv(
         | Section::OsMacos
         | Section::PlatformBus
         | Section::PlatformObjectStores
-        | Section::Agents
-        | Section::DeviceKeys => validate_aux_key(section, key, val, line_no)?,
+        | Section::Agents => validate_aux_key(section, key, val, line_no)?,
+        Section::DeviceKeys => {
+            if !b.device_keys.apply(key, parse_str(val, line_no)?) {
+                return Err(unknown_key_err(section, key, line_no));
+            }
+        }
         Section::CompatMatrix => match key {
             "protocol_version" => b.protocol_version = Some(parse_str(val, line_no)?),
             "wire_major" => b.wire_major = Some(parse_u32(val, line_no)?),
@@ -350,15 +355,7 @@ fn validate_aux_key(
         | (Section::OsMacos, "notarisation_status" | "endpoint_security_status")
         | (Section::PlatformK8s, "server_pod_security_standard")
         | (Section::PlatformDb, "sqlite_embedded_via" | "cnpg_reference_version")
-        | (Section::PlatformBus, "embedded" | "ha" | "distributed")
-        | (
-            Section::DeviceKeys,
-            "windows_tpm"
-            | "macos_secure_enclave"
-            | "linux_tpm"
-            | "container_ephemeral"
-            | "ci_oidc",
-        ) => AuxKind::Str,
+        | (Section::PlatformBus, "embedded" | "ha" | "distributed") => AuxKind::Str,
         _ => return Err(unknown_key_err(section, key, line_no)),
     };
     match kind {
