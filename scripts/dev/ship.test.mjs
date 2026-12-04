@@ -53,6 +53,18 @@ test("validateShipInputs rejects D-62 leaks, committed screenshots, and bad comm
   assert.ok(errs.some((e) => e.includes("D-62")));
   assert.ok(errs.some((e) => e.includes("Closes #692")));
   assert.ok(errs.some((e) => e.includes("committed screenshot")));
+
+  for (const shot of ["desktop/screenshots/home.png", "__screenshots__/root.png", "web/apps/console/__screenshots__/snap.png"]) {
+    const shotErrs = validateShipInputs({
+      issue: 692,
+      branch: "feat/692-fast-agent-ship-pipeline",
+      commitSubject: "chore(ui): add shot",
+      bodyText: "Closes #692\n\nDocs: docs/design/00-decisions.md, P17.\n",
+      changedFiles: [shot],
+      repoRoot: dir,
+    });
+    assert.ok(shotErrs.some((e) => e.includes("committed screenshot") && e.includes(shot)), shot);
+  }
 });
 
 test("validateShipInputs waives issue and design-doc requirements for dev-meta-only changes", (t) => {

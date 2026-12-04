@@ -197,10 +197,15 @@ test("stdin/stdout CLI contract outputs valid JSON allow for non-git commands", 
   assert.deepEqual(JSON.parse(res.stdout), { decision: "allow" });
 });
 
-test("stdin/stdout CLI contract outputs JSON deny for pushing to main", () => {
+test("stdin/stdout CLI contract outputs JSON deny for pushing to main", (t) => {
+  const dir = initTempRepo("main");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "crates.rs"), "pub fn prod() {}\n", "utf8");
+  spawnSync("git", ["add", "crates.rs"], { cwd: dir });
+  spawnSync("git", ["commit", "-m", "feat: prod"], { cwd: dir });
   const payload = JSON.stringify({
     toolCall: { name: "run_command", args: { CommandLine: "git push origin main" } },
-    cwd: process.cwd(),
+    cwd: dir,
   });
   const res = spawnSync(process.execPath, [HOOK_SCRIPT], { input: payload, encoding: "utf8" });
   assert.equal(res.status, 0, res.stderr);
@@ -339,7 +344,7 @@ test("allows deterministic commits without synchronous per-MR judge stamps while
   assert.equal(allowedPr.decision, "allow", allowedPr.reason);
 
   writeFileSync(join(dir, "web/screenshots/shot.png"), "png", "utf8");
-  spawnSync("git", ["add", "web/screenshots/shot.png"], { cwd: dir });
+  spawnSync("git", ["add", "-f", "web/screenshots/shot.png"], { cwd: dir });
   const deniedScreenshotCommit = handleHookPayload(
     JSON.stringify({
       toolCall: { name: "run_command", args: { CommandLine: 'git commit -m "chore(ui): add shot"' } },
@@ -348,6 +353,18 @@ test("allows deterministic commits without synchronous per-MR judge stamps while
   );
   assert.equal(deniedScreenshotCommit.decision, "deny");
   assert.match(deniedScreenshotCommit.reason, /screenshots must not be committed/);
+
+  mkdirSync(join(dir, "web/apps/console/__screenshots__"), { recursive: true });
+  writeFileSync(join(dir, "web/apps/console/__screenshots__/snap.png"), "png", "utf8");
+  spawnSync("git", ["add", "-f", "web/apps/console/__screenshots__/snap.png"], { cwd: dir });
+  const deniedNestedShot = handleHookPayload(
+    JSON.stringify({
+      toolCall: { name: "run_command", args: { CommandLine: `git -C "${dir}" commit -m "chore(ui): add snap"` } },
+      cwd: process.cwd(),
+    }),
+  );
+  assert.equal(deniedNestedShot.decision, "deny");
+  assert.match(deniedNestedShot.reason, /web\/apps\/console\/__screenshots__\/snap\.png/);
 
   const badCli = spawnSync(process.execPath, [HOOK_SCRIPT], { input: "{malformed", encoding: "utf8" });
   assert.equal(badCli.status, 0);

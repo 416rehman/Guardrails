@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 
 import { checkPrBodyAlignment } from "../../.claude/hooks/docs-check.mjs";
 import { isDevMetaOnlyFiles, loadRules } from "../../.claude/hooks/branch-findings.mjs";
+import { findCommittedScreenshots } from "../../.claude/hooks/screenshot-ban.mjs";
 import { classifyLane } from "./risk-lane.mjs";
 import { fetchLatestMain, rescueWorktree } from "./worktree.mjs";
 
@@ -18,7 +19,6 @@ const D62_FORBIDDEN_RE =
 const CONVENTIONAL_SUBJECT_RE =
   /^(feat|fix|chore|docs|refactor|test|ci|build|perf|style)(\([a-z0-9._-]+\))?:\s+\S/;
 const AI_TRAILER_RE = /(?:^|\n)Co-Authored-By\s*:|\bGenerated with\b|\u{1F916}/iu;
-const COMMITTED_SHOT_RE = /^(?:(?:web|desktop)\/screenshots\/|.*\/__screenshots__\/)/i;
 const WORK_PREFIXES = new Set(["feat", "fix", "chore", "docs", "refactor"]);
 const SLUG_RE = /^[a-z0-9][a-z0-9._-]{1,78}$/;
 const ISSUE_NUM_RE = /^[1-9][0-9]*$/;
@@ -93,7 +93,7 @@ export function validateShipInputs({
       errors.push(`ship: ${finding}`);
     }
   }
-  const badShots = changedFiles.filter((f) => COMMITTED_SHOT_RE.test(f.replace(/\\/g, "/")));
+  const badShots = findCommittedScreenshots(changedFiles);
   if (badShots.length > 0) {
     errors.push(`ship: refusing committed screenshot files: ${badShots.join(", ")}`);
   }

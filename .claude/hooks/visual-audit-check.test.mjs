@@ -12,6 +12,7 @@ import {
   recordVisualAudit,
   resolveAuditRecordPath,
 } from "./visual-audit-check.mjs";
+import "./screenshot-ban.test.mjs";
 
 function makeTempUiRepo(t) {
   const dir = mkdtempSync(join(tmpdir(), "grdr-vaudit-"));

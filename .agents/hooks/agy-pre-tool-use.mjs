@@ -9,12 +9,12 @@ import { fileURLToPath } from "node:url";
 import { actionGitContext, resolveCommandPlan } from "../../.claude/hooks/command-cwd.mjs";
 import { evaluateDesignToolPayload } from "../../.claude/hooks/design-check.mjs";
 import { evaluateEngineeringPayload, evaluateHookCommand } from "../../.claude/hooks/docs-check.mjs";
+import { findCommittedScreenshots, formatCommittedScreenshotsError } from "../../.claude/hooks/screenshot-ban.mjs";
 import { gitRequiredLinesZ, printableText, resolveRepoRoot } from "../../.claude/hooks/security-audit-git.mjs";
 import { evaluateStructurePayload } from "../../.claude/hooks/structure-check.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..");
-const COMMITTED_SCREENSHOT_RE = /^(?:web|desktop)\/screenshots\/|\/__screenshots__\//i;
 
 function resolvePayloadCwd(payload) {
   if (typeof payload?.cwd === "string" && payload.cwd.trim()) {
@@ -49,14 +49,10 @@ function checkNoCommittedScreenshots(commandPlan) {
       findings.push(`visual-audit: cannot inspect staged files for commit (${diff.error}).`);
       continue;
     }
-    for (const f of diff.lines) {
-      if (COMMITTED_SCREENSHOT_RE.test(f.replace(/\\/g, "/"))) bad.push(f);
-    }
+    bad.push(...findCommittedScreenshots(diff.lines));
   }
   if (bad.length > 0) {
-    findings.push(
-      `visual-audit: screenshots must not be committed to the repository (${[...new Set(bad)].join(", ")}). Keep them gitignored and attach them to PRs instead.`,
-    );
+    findings.push(formatCommittedScreenshotsError([...new Set(bad)]));
   }
   return findings;
 }
