@@ -26,7 +26,12 @@ pub(crate) async fn admit_console_route(
     }
     let result = match app.organisation_directory.get(app.org_id()) {
         Ok(Some(org)) if org.state == OrganisationState::Active => return next.run(request).await,
-        Ok(Some(org)) if org.state == OrganisationState::Suspended && suspended_route(&request) => {
+        Ok(Some(org))
+            if matches!(
+                org.state,
+                OrganisationState::Suspended | OrganisationState::Deleting
+            ) && suspended_route(&request) =>
+        {
             return next.run(request).await;
         }
         Ok(_) => crate::rpc::permission_denied_err(
@@ -54,9 +59,19 @@ fn suspended_route(request: &Request) -> bool {
     match *request.method() {
         Method::GET => {
             path.starts_with("/v1/")
-                || matches!(path, LIVE_EVENTS | crate::console_launch::LAUNCH_PATH)
+                || matches!(
+                    path,
+                    LIVE_EVENTS
+                        | crate::console_launch::LAUNCH_PATH
+                        | "/bff/auth-methods"
+                        | "/bff/session"
+                        | "/bff/live"
+                )
         }
-        Method::POST => matches!(path, "/v1/ingest" | crate::console_launch::LAUNCH_PATH),
+        Method::POST => matches!(
+            path,
+            "/v1/ingest" | crate::console_launch::LAUNCH_PATH | "/auth/logout"
+        ),
         _ => false,
     }
 }

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::sync::Arc;
-
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::Request;
@@ -10,26 +8,23 @@ use axum::response::Response;
 use grdr_model::CodedError;
 use grdr_ports::{CODE_TENANT_INVALID_ID, OrgId};
 use grdr_proto::api::operator_organisation::{
-    CREATE, CreateOrganisationRequest, CreateOrganisationResponse, GET, GetOrganisationRequest,
+    CREATE, CreateOrganisationRequest, CreateOrganisationResponse, DELETE,
+    DeleteOrganisationRequest, DeleteOrganisationResponse, GET, GetOrganisationRequest,
     GetOrganisationResponse, LIST, ListOrganisationsRequest, ListOrganisationsResponse,
     OrganisationRecord, SUSPEND, SuspendOrganisationRequest, SuspendOrganisationResponse,
 };
 
 use crate::connect_error::ApiError;
 use crate::rpc::run_rpc_ctx;
-use crate::store::organisation::{
-    Organisation, OrganisationDirectory, OrganisationState, OwnerOfRecord,
-};
+use crate::store::AppState;
+use crate::store::organisation::{Organisation, OrganisationState, OwnerOfRecord};
 
-pub async fn create(
-    State(directory): State<Arc<OrganisationDirectory>>,
-    request: Request<Body>,
-) -> Response {
+pub async fn create(State(state): State<AppState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
         CREATE,
-        directory,
+        state,
         request,
-        |directory, auth, req: CreateOrganisationRequest| async move {
+        |state, auth, req: CreateOrganisationRequest| async move {
             let owner = if req.provider_id.is_empty() {
                 OwnerOfRecord::Customer
             } else {
@@ -45,7 +40,7 @@ pub async fn create(
                 OwnerOfRecord::Provider(provider.to_string())
             };
             let org = Organisation::new(&req.name, owner, auth.principal_id)?;
-            directory.create(&org)?;
+            state.organisation_directory.create(&org)?;
             Ok((
                 CreateOrganisationResponse {
                     organisation: Some(project(org)),
@@ -57,17 +52,14 @@ pub async fn create(
     .await
 }
 
-pub async fn get(
-    State(directory): State<Arc<OrganisationDirectory>>,
-    request: Request<Body>,
-) -> Response {
+pub async fn get(State(state): State<AppState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
         GET,
-        directory,
+        state,
         request,
-        |directory, _auth, req: GetOrganisationRequest| async move {
+        |state, _auth, req: GetOrganisationRequest| async move {
             let org = OrgId::new(req.organisation_id)?;
-            let record = directory.get(&org)?.ok_or_else(|| {
+            let record = state.organisation_directory.get(&org)?.ok_or_else(|| {
                 CodedError::new(
                     grdr_model::error::CODE_NOT_FOUND,
                     "Organisation does not exist.",
@@ -85,36 +77,58 @@ pub async fn get(
     .await
 }
 
-pub async fn list(
-    State(directory): State<Arc<OrganisationDirectory>>,
-    request: Request<Body>,
-) -> Response {
+pub async fn list(State(state): State<AppState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
         LIST,
-        directory,
+        state,
         request,
-        |directory, _auth, _req: ListOrganisationsRequest| async move {
-            let organisations = directory.list()?.into_iter().map(project).collect();
+        |state, _auth, _req: ListOrganisationsRequest| async move {
+            let organisations = state
+                .organisation_directory
+                .list()?
+                .into_iter()
+                .map(project)
+                .collect();
             Ok((ListOrganisationsResponse { organisations }, None))
         },
     )
     .await
 }
 
-pub async fn suspend(
-    State(directory): State<Arc<OrganisationDirectory>>,
-    request: Request<Body>,
-) -> Response {
+pub async fn suspend(State(state): State<AppState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
         SUSPEND,
-        directory,
+        state,
         request,
-        |directory, auth, req: SuspendOrganisationRequest| async move {
+        |state, auth, req: SuspendOrganisationRequest| async move {
             let org = OrgId::new(req.organisation_id)?;
-            let record =
-                directory.transition(&org, OrganisationState::Suspended, &auth.principal_id)?;
+            let record = state.organisation_directory.transition(
+                &org,
+                OrganisationState::Suspended,
+                &auth.principal_id,
+            )?;
             Ok((
                 SuspendOrganisationResponse {
+                    organisation: Some(project(record)),
+                },
+                None,
+            ))
+        },
+    )
+    .await
+}
+
+pub async fn delete(State(state): State<AppState>, request: Request<Body>) -> Response {
+    run_rpc_ctx(
+        DELETE,
+        state,
+        request,
+        |state, auth, req: DeleteOrganisationRequest| async move {
+            let record = state
+                .delete_organisation(&req.organisation_id, &auth.principal_id)
+                .await?;
+            Ok((
+                DeleteOrganisationResponse {
                     organisation: Some(project(record)),
                 },
                 None,

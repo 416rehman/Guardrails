@@ -423,11 +423,15 @@ pub fn build_operator_router_with_security(
             grdr_proto::api::operator_organisation::SUSPEND,
             post(rpc::operator_organisation::suspend),
         )
+        .route(
+            grdr_proto::api::operator_organisation::DELETE,
+            post(rpc::operator_organisation::delete),
+        )
         .layer(middleware::from_fn_with_state(
             auth_state.clone(),
             auth::require_organisation_operator_auth,
         ))
-        .with_state(state.organisation_directory.clone());
+        .with_state(state.clone());
 
     let operator_routes = Router::new()
         .route(

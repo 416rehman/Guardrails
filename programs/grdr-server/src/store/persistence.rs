@@ -56,6 +56,10 @@ impl EmbeddedStorage {
         }
     }
 
+    pub(crate) fn release_key_lease(&self) {
+        self.lake.release_key_lease();
+    }
+
     fn open_with_adapters(
         state_dir: &Path,
         blobs_dir: &Path,

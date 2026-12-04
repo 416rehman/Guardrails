@@ -464,7 +464,7 @@ fn canonical_local_dir(path: &Path) -> std::io::Result<PathBuf> {
     Ok(canon)
 }
 
-fn organisation_state_dir(state_dir: &Path, id: &OrgId) -> Result<PathBuf, CodedError> {
+pub(crate) fn organisation_state_dir(state_dir: &Path, id: &OrgId) -> Result<PathBuf, CodedError> {
     let io_error = |error: std::io::Error| {
         CodedError::new(
             grdr_model::error::CODE_STORE_IO,

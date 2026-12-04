@@ -257,7 +257,8 @@ impl OutboxWorker {
                 } else {
                     match app_state.organisation_directory.get(app_state.org_id()) {
                         Ok(Some(org))
-                            if org.state == crate::store::organisation::OrganisationState::Active => {}
+                            if org.state
+                                == crate::store::organisation::OrganisationState::Active => {}
                         Ok(Some(org))
                             if org.state
                                 == crate::store::organisation::OrganisationState::Suspended =>

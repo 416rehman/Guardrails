@@ -875,12 +875,27 @@ async fn security_planes_fail_closed_and_block_downgrades() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    let (status, denied) = post_raw_json(
+    let (status, auth_denied) = post_raw_json(
         &console_app,
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
         Some(TENANT_B_TOK),
         false,
         &serde_json::json!({ "org_id": "org-default", "local_agi_id": "agi_cross" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(
+        auth_denied.contains("requested organisation operation")
+            || auth_denied.contains("another tenant trust domain"),
+        "unexpected refusal body: {auth_denied}"
+    );
+
+    let (status, denied) = post_raw_json(
+        &console_app,
+        "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
+        Some(CONSOLE_TOK),
+        false,
+        &serde_json::json!({ "org_id": "org-beta", "local_agi_id": "agi_cross" }),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);

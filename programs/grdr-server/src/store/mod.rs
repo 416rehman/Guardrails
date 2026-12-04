@@ -13,6 +13,7 @@ mod integrity;
 mod integrity_tests;
 pub(crate) mod kv;
 pub(crate) mod organisation;
+mod organisation_delete;
 #[cfg(test)]
 pub(crate) mod organisation_tests;
 mod overview;
@@ -160,6 +161,8 @@ pub struct AppState {
     pub inner: Arc<RwLock<StoreData>>,
     pub live_tx: broadcast::Sender<TenantLiveEvent>,
     pub(crate) storage: Option<Arc<EmbeddedStorage>>,
+    pub(crate) active_storages: Arc<Mutex<BTreeMap<OrgId, std::sync::Weak<EmbeddedStorage>>>>,
+    pub(crate) tenant_routers: Arc<tokio::sync::Mutex<BTreeMap<OrgId, axum::Router>>>,
     pub(crate) schema_health: Arc<RwLock<Result<u32, CodedError>>>,
     pub backend: StorageBackend,
     pub(crate) ephemeral_outbox: bool,
@@ -181,6 +184,12 @@ pub struct AppState {
 impl AppState {
     pub(crate) fn org_id(&self) -> &OrgId {
         &self.organisation.id
+    }
+
+    pub(crate) fn register_active_storage(&self, org: &OrgId, storage: &Arc<EmbeddedStorage>) {
+        if let Ok(mut guard) = self.active_storages.lock() {
+            guard.insert(org.clone(), Arc::downgrade(storage));
+        }
     }
 
     pub(crate) fn issue_live_ticket(
@@ -230,8 +239,9 @@ impl AppState {
         if let Some(store) = &self.storage {
             store.persist_store_data(data)?;
         }
-        surfaces_respond_store::save_persisted_respond(
+        surfaces_respond_store::save_persisted_respond_for_org(
             &self.backend,
+            self.org_id(),
             &self.signing_key,
             &data.respond,
         )?;

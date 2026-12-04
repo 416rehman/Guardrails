@@ -84,6 +84,14 @@ impl DurableKv {
         self.gate.lock().await
     }
 
+    pub(crate) fn clear_process_memory(&self) {
+        if let KvBackend::Process { map, .. } = &self.backend
+            && let Ok(mut guard) = map.lock()
+        {
+            guard.clear();
+        }
+    }
+
     pub fn get<T: DeserializeOwned>(
         &self,
         namespace: &str,

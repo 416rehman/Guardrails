@@ -153,8 +153,7 @@ fn findings_and_ask_escalations_become_mail_in_the_recipients_language() {
         });
         let dest = destination("mail", addr, smtp.clone(), feed);
         dest.feed.validate(&dest.sink_kind).expect("valid");
-        render_for_destination(&dest, FIXTURE_ID, &refs, Some(CONSOLE_URL), 100)
-            .expect("render")
+        render_for_destination(&dest, FIXTURE_ID, &refs, Some(CONSOLE_URL), 100).expect("render")
     };
 
     let english = mail_for("en-US");

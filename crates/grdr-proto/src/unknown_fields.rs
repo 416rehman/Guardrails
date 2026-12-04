@@ -251,6 +251,8 @@ impl_known_field_tags!(
     operator_organisation::ListOrganisationsResponse => [1],
     operator_organisation::SuspendOrganisationRequest => [1],
     operator_organisation::SuspendOrganisationResponse => [1],
+    operator_organisation::DeleteOrganisationRequest => [1],
+    operator_organisation::DeleteOrganisationResponse => [1],
     operator_rpc::GetDeploymentHealthRequest => [],
     operator_rpc::GetDeploymentHealthResponse => [1],
     operator_rpc::ListDeploymentKeysRequest => [],

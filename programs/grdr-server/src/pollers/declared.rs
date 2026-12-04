@@ -55,7 +55,11 @@ impl PollerSourceSpec {
         resolve_org_id(&self.organisation_id)
     }
 
-    pub fn validate(&self, limits: &ServerIntegrationsLimits, org: &OrgId) -> Result<(), CodedError> {
+    pub fn validate(
+        &self,
+        limits: &ServerIntegrationsLimits,
+        org: &OrgId,
+    ) -> Result<(), CodedError> {
         let problem = if self.organisation_id != org.as_str() {
             Some(
                 "organisation_id must be the console tenant, the only organisation this server stores records for",

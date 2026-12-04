@@ -45,7 +45,7 @@ pub struct LakeStore<B: BlobPort> {
     pitr_lag_ms: i64,
     signing_key: Option<SigningKeypair>,
     trusted_manifest_keys: Vec<[u8; 32]>,
-    _key_lease: Option<File>,
+    key_lease: Mutex<Option<File>>,
 }
 
 impl<B: BlobPort + std::fmt::Debug> std::fmt::Debug for LakeStore<B> {
@@ -72,9 +72,18 @@ impl<B: BlobPort> LakeStore<B> {
         key: &LocalLakeKek,
     ) -> Result<Self, CodedError> {
         let (key, lease) = key.load()?;
-        let mut store = Self::open(catalogue_path, blobs, key)?;
-        store._key_lease = Some(lease);
+        let store = Self::open(catalogue_path, blobs, key)?;
+        if let Ok(mut guard) = store.key_lease.lock() {
+            *guard = Some(lease);
+        }
         Ok(store)
+    }
+
+    /// Drops any held local KEK lease so the organisation key can be permanently shredded.
+    pub fn release_key_lease(&self) {
+        if let Ok(mut guard) = self.key_lease.lock() {
+            guard.take();
+        }
     }
 
     /// Pages through committed metadata for a single organisation. A cursor disambiguates
@@ -120,7 +129,7 @@ impl<B: BlobPort> LakeStore<B> {
             pitr_lag_ms: DEFAULT_PITR_LAG_MS,
             signing_key: None,
             trusted_manifest_keys: Vec::new(),
-            _key_lease: None,
+            key_lease: Mutex::new(None),
         })
     }
 
@@ -136,7 +145,7 @@ impl<B: BlobPort> LakeStore<B> {
             pitr_lag_ms: DEFAULT_PITR_LAG_MS,
             signing_key: None,
             trusted_manifest_keys: Vec::new(),
-            _key_lease: None,
+            key_lease: Mutex::new(None),
         })
     }
 

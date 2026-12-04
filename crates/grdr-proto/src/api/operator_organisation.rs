@@ -11,6 +11,7 @@ pub const CREATE: &str = "/grdr.operator.v1alpha1.OrganisationService/CreateOrga
 pub const GET: &str = "/grdr.operator.v1alpha1.OrganisationService/GetOrganisation";
 pub const LIST: &str = "/grdr.operator.v1alpha1.OrganisationService/ListOrganisations";
 pub const SUSPEND: &str = "/grdr.operator.v1alpha1.OrganisationService/SuspendOrganisation";
+pub const DELETE: &str = "/grdr.operator.v1alpha1.OrganisationService/DeleteOrganisation";
 
 pub const METHODS: &[MethodDescriptor] = &[
     MethodDescriptor {
@@ -53,6 +54,18 @@ pub const METHODS: &[MethodDescriptor] = &[
         service: SERVICE,
         method: "SuspendOrganisation",
         path: SUSPEND,
+        idempotency: IdempotencyLevel::Unknown,
+        scope: "operator:organisation:write",
+        audit: AuditClass::Mutation,
+        rate_class: RateClass::Standard,
+        confirm: ConfirmClass::Consequence,
+        mcp_exposed: false,
+        collection: None,
+    },
+    MethodDescriptor {
+        service: SERVICE,
+        method: "DeleteOrganisation",
+        path: DELETE,
         idempotency: IdempotencyLevel::Unknown,
         scope: "operator:organisation:write",
         audit: AuditClass::Mutation,
@@ -159,6 +172,21 @@ pub struct GetOrganisationResponse {
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SuspendOrganisationResponse {
+    #[prost(message, optional, tag = "1")]
+    pub organisation: Option<OrganisationRecord>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeleteOrganisationRequest {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "organisation_id")]
+    pub organisation_id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeleteOrganisationResponse {
     #[prost(message, optional, tag = "1")]
     pub organisation: Option<OrganisationRecord>,
 }

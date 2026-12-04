@@ -70,7 +70,8 @@ impl AppState {
         };
         let limits = &tuning()?.integrations;
         let text = read_trusted_file(Path::new(&path), limits.poller_sources_file_max_bytes)?;
-        self.chat.load(parse_callbacks(&text, self.org_id().as_str())?)
+        self.chat
+            .load(parse_callbacks(&text, self.org_id().as_str())?)
     }
 }
 

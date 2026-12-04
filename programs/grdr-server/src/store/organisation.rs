@@ -125,11 +125,6 @@ impl StoreData {
 }
 
 impl OrganisationDirectory {
-    #[cfg(test)]
-    pub(crate) fn open_postgres(dsn: &str) -> Result<Self, CodedError> {
-        Self::open_postgres_with_ca(dsn, None)
-    }
-
     pub(crate) fn open_postgres_with_ca(
         dsn: &str,
         ca_pem: Option<&str>,

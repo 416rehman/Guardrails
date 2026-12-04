@@ -61,34 +61,48 @@ message SuspendOrganisationRequest {
   reserved 900 to 999;
 }
 
+// Identifies the organisation to delete.
+message DeleteOrganisationRequest {
+  // Identifier allocated when the organisation was created.
+  string organisation_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  reserved 900 to 999;
+}
+
 // Reads the organisation directory for the deployment.
 message ListOrganisationsRequest {}
 
 // Organisations registered in the deployment.
 message ListOrganisationsResponse {
   // Directory records ordered by organisation identifier.
-  repeated OrganisationRecord organisations = 1;
+  repeated OrganisationRecord organisations = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
 // The directory record after creation.
 message CreateOrganisationResponse {
   // Organisation lifecycle metadata.
-  OrganisationRecord organisation = 1;
+  OrganisationRecord organisation = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
 // The current directory record.
 message GetOrganisationResponse {
   // Organisation lifecycle metadata.
-  OrganisationRecord organisation = 1;
+  OrganisationRecord organisation = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
 // The directory record after suspension.
 message SuspendOrganisationResponse {
   // Organisation lifecycle metadata.
-  OrganisationRecord organisation = 1;
+  OrganisationRecord organisation = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// The tombstone directory record after deletion.
+message DeleteOrganisationResponse {
+  // Organisation lifecycle metadata.
+  OrganisationRecord organisation = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
@@ -122,6 +136,14 @@ service OrganisationService {
   }
   // Stops organisation changes and new enrolments.
   rpc SuspendOrganisation(SuspendOrganisationRequest) returns (SuspendOrganisationResponse) {
+    option (grdr.common.v1alpha1.scope) = "operator:organisation:write";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+  // Suspends if active, destroys cryptographic keys, and purges stored rows and blobs.
+  rpc DeleteOrganisation(DeleteOrganisationRequest) returns (DeleteOrganisationResponse) {
     option (grdr.common.v1alpha1.scope) = "operator:organisation:write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;

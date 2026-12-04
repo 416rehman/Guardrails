@@ -70,7 +70,11 @@ pub(crate) struct VpaInstance {
 }
 
 impl VpaInstanceSpec {
-    pub fn validate(&self, limits: &ServerIntegrationsLimits, org: &grdr_ports::OrgId) -> Result<(), CodedError> {
+    pub fn validate(
+        &self,
+        limits: &ServerIntegrationsLimits,
+        org: &grdr_ports::OrgId,
+    ) -> Result<(), CodedError> {
         let problem = if self.organisation_id != org.as_str() {
             Some("organisation_id must be the console tenant")
         } else if self.instance_id.is_empty()

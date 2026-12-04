@@ -29,7 +29,7 @@ struct TenantListener {
     primary: AppState,
     primary_router: Router,
     federation: FederationState,
-    others: Mutex<BTreeMap<OrgId, Router>>,
+    others: Arc<Mutex<BTreeMap<OrgId, Router>>>,
     web_dir: Option<PathBuf>,
     security: ServerSecurityConfig,
 }
@@ -46,13 +46,14 @@ pub(crate) fn build_tenant_listener(
         security.clone(),
         federation.clone(),
     );
+    let others = primary.tenant_routers.clone();
     Router::new()
         .fallback(dispatch)
         .with_state(Arc::new(TenantListener {
             primary,
             primary_router,
             federation,
-            others: Mutex::new(BTreeMap::new()),
+            others,
             web_dir,
             security,
         }))
@@ -112,8 +113,9 @@ impl TenantListener {
             .ok_or_else(denied)?;
         if !matches!(
             record.state,
-            OrganisationState::Active | OrganisationState::Suspended
+            OrganisationState::Active | OrganisationState::Suspended | OrganisationState::Deleting
         ) {
+            others.remove(&id);
             return Err(denied());
         }
         if let Some(router) = others.get(&id) {
@@ -131,6 +133,9 @@ impl TenantListener {
                 .as_deref()
                 .map(|secret| secret.as_str()),
         )?;
+        if let Some(store) = &app.storage {
+            self.primary.register_active_storage(&id, store);
+        }
         let federation = self.federation.for_organisation(app.clone()).await?;
         app.start_outbox_delivery().await?;
         let mut security = self.security.clone();

@@ -217,7 +217,7 @@ impl AppState {
             data.packs.insert(0, essentials);
         }
         if let Some(respond) =
-            surfaces_respond_store::load_persisted_respond(&backend, &signing_key)?
+            surfaces_respond_store::load_persisted_respond_for_org(&backend, org, &signing_key)?
         {
             data.respond = respond;
         }
@@ -271,6 +271,12 @@ impl AppState {
             pinned_key = %signing_key.public_info_for(&KeyPurpose::fleet_delegable()).pinned_spec(),
             "Fleet trust anchor: enrol an endpoint with --deployment-id and this --pinned-key"
         );
+        let active_storages = Arc::new(Mutex::new(BTreeMap::new()));
+        if let Some(store) = &storage
+            && let Ok(mut guard) = active_storages.lock()
+        {
+            guard.insert(organisation.id.clone(), Arc::downgrade(store));
+        }
         Ok(Self {
             organisation: Arc::new(organisation),
             organisation_directory,
@@ -279,6 +285,8 @@ impl AppState {
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,
+            active_storages,
+            tenant_routers: Arc::new(tokio::sync::Mutex::new(BTreeMap::new())),
             schema_health: Arc::new(RwLock::new(Ok(schema_version))),
             backend,
             ephemeral_outbox: false,

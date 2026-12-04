@@ -87,6 +87,33 @@ impl SqliteRelationalStore {
         bind_organisation(&conn, org)
     }
 
+    /// Deletes all tenant relational rows belonging to `ctx`'s bound organisation.
+    pub fn purge_organisation(&self, ctx: &SingleCtx) -> Result<usize, CodedError> {
+        let org = ctx.organisation_id().as_str();
+        let mut conn = self.lock_single(ctx)?;
+        let tx = conn.transaction().map_err(sql_io_err)?;
+        let mut deleted = 0usize;
+        for table in [
+            "device",
+            "session_summary",
+            "finding",
+            "policy_pack",
+            "user_profile",
+            "tenant_kv",
+            "entity_fts",
+        ] {
+            let count = tx
+                .execute(
+                    &format!("DELETE FROM {table} WHERE organisation_id = ?1"),
+                    rusqlite::params![org],
+                )
+                .map_err(sql_io_err)?;
+            deleted = deleted.saturating_add(count);
+        }
+        tx.commit().map_err(sql_io_err)?;
+        Ok(deleted)
+    }
+
     pub(crate) fn lock_single(
         &self,
         ctx: &SingleCtx,

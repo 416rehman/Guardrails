@@ -77,6 +77,68 @@ impl PostgresRelationalStore {
         rls_write_statements(ctx)
     }
 
+    /// Deletes all tenant rows for `ctx` under the database session RLS guard.
+    pub fn purge_organisation(&self, ctx: &SingleCtx) -> Result<(), CodedError> {
+        const WIRE_PURGE_SQL: &[&str] = &[
+            "DELETE FROM outbox_job_step WHERE organisation_id = $1",
+            "DELETE FROM outbox_job_record WHERE organisation_id = $1",
+            "DELETE FROM outbox_job_stream WHERE organisation_id = $1",
+            "DELETE FROM grdr_job WHERE organisation_id = $1",
+            "DELETE FROM outbox_destination WHERE organisation_id = $1",
+            "DELETE FROM outbox_org_egress WHERE organisation_id = $1",
+            "DELETE FROM outbox_dlq WHERE organisation_id = $1",
+            "DELETE FROM outbox_delivery_stats WHERE organisation_id = $1",
+            "DELETE FROM outbox_circuit WHERE organisation_id = $1",
+            "DELETE FROM outbox_dedup WHERE organisation_id = $1",
+            "DELETE FROM outbox_stream_cursor WHERE organisation_id = $1",
+            "DELETE FROM outbox_record_revision WHERE organisation_id = $1",
+            "DELETE FROM outbox_stream_ack WHERE organisation_id = $1",
+            "DELETE FROM outbox_schedule WHERE organisation_id = $1",
+            "DELETE FROM entity_search_index WHERE organisation_id = $1",
+            "DELETE FROM device WHERE organisation_id = $1",
+            "DELETE FROM session_summary WHERE organisation_id = $1",
+            "DELETE FROM finding WHERE organisation_id = $1",
+            "DELETE FROM policy_pack WHERE organisation_id = $1",
+            "DELETE FROM user_profile WHERE organisation_id = $1",
+            "DELETE FROM tenant_kv WHERE organisation_id = $1",
+        ];
+        const OFFLINE_TABLES: &[&str] = &[
+            "entity_search_index",
+            "device",
+            "session_summary",
+            "finding",
+            "policy_pack",
+            "user_profile",
+            "tenant_kv",
+        ];
+
+        let rls = self.rls_guard_sql_for_write(ctx)?;
+        let org = ctx.organisation_id().as_str().to_string();
+        if matches!(self.backend, StoreBackend::WireTcp) {
+            let statements: Vec<WireStatement<'_>> = WIRE_PURGE_SQL
+                .iter()
+                .map(|sql| WireStatement {
+                    sql,
+                    params: vec![Some(org.clone())],
+                })
+                .collect();
+            let _ = self.execute_wire_statements(&rls, &statements)?;
+            return Ok(());
+        }
+
+        let mut conn = self.lock_offline()?;
+        let tx = conn.transaction().map_err(pg_sql_err)?;
+        for table in OFFLINE_TABLES {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE organisation_id = ?1"),
+                rusqlite::params![&org],
+            )
+            .map_err(pg_sql_err)?;
+        }
+        tx.commit().map_err(pg_sql_err)?;
+        Ok(())
+    }
+
     pub(crate) fn lock_offline(&self) -> Result<MutexGuard<'_, Connection>, CodedError> {
         match &self.backend {
             StoreBackend::OfflineSqlite(m) => m.lock().map_err(|_| {

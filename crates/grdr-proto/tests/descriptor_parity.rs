@@ -860,6 +860,14 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
             operator_organisation::SuspendOrganisationResponse::KNOWN_TAGS,
         ),
         (
+            "grdr.operator.v1alpha1.DeleteOrganisationRequest",
+            operator_organisation::DeleteOrganisationRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.DeleteOrganisationResponse",
+            operator_organisation::DeleteOrganisationResponse::KNOWN_TAGS,
+        ),
+        (
             "grdr.operator.v1alpha1.GetDeploymentHealthRequest",
             operator_rpc::GetDeploymentHealthRequest::KNOWN_TAGS,
         ),

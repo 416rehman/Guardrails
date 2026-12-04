@@ -60,6 +60,28 @@ impl FilesystemBlobStore {
         self.root_dir.join(format!("org={}", org.as_str()))
     }
 
+    /// Removes an organisation's unaliased blob directory and every object inside it.
+    pub fn purge_organisation(&self, org: &OrgId) -> Result<bool, CodedError> {
+        let _guard = self.lock_write()?;
+        let dir = self.org_dir(org);
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err(CodedError::new(
+                        CODE_BLOB_INVALID_PATH,
+                        "Blob directory resolves to a symlink or non-directory.",
+                        "Store blobs in separate organisation directories without aliases.",
+                    ));
+                }
+                check_unaliased_dir(&dir)?;
+                fs::remove_dir_all(&dir).map_err(|e| blob_io(&dir, &e))?;
+                Ok(true)
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(blob_io(&dir, &err)),
+        }
+    }
+
     fn resolve_object_path(
         &self,
         path: &TenantPath,
