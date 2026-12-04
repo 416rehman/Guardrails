@@ -434,6 +434,7 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             max_devices_default: req_u32(sections, e, "max_devices_default")?,
             token_ttl_hours: req_u32(sections, e, "token_ttl_hours")?,
             verify_rate_per_min_per_ip: req_u32(sections, e, "verify_rate_per_min_per_ip")?,
+            device_request_nonces: req_u32(sections, e, "device_request_nonces")?,
         },
         tls: crate::limits_tls::parse_tls(sections)?,
         operator: ServerOperatorLimits {

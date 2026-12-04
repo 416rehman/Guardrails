@@ -17,13 +17,12 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 use webauthn_rs::prelude::*;
 
-use crate::auth::AuthPlane;
 use crate::store::kv::{Expect, KvError, Versioned};
 
 use super::passkey_proof::{Action, StoredProof};
 use super::pending::valid_id;
 use super::session::Session;
-use super::{Account, Bff, Error, private_response, random};
+use super::{Account, Bff, BrowserPlane, Error, private_response, random};
 
 const MAX_PASSKEYS_PER_ACCOUNT: usize = 8;
 
@@ -142,7 +141,7 @@ pub(super) fn router(bff: Arc<Bff>) -> Router {
         .route("/auth/webauthn/register/finish", post(register_finish))
         .route("/auth/webauthn/step-up/start", post(step_up_start))
         .route("/auth/webauthn/step-up/finish", post(step_up_finish));
-    if bff.plane == AuthPlane::Operator && bff.bootstrap_enabled {
+    if bff.plane == BrowserPlane::Operator && bff.bootstrap_enabled {
         router = router.merge(super::bootstrap::router());
     }
     router.with_state(bff)

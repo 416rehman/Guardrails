@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 use crate::auth::AuthPlane;
 use crate::store::AppState;
 
-use super::{Account, Bff, Error, oidc, saml};
+use super::{Account, Bff, BrowserPlane, Error, oidc, saml};
 
 pub(crate) struct ParsedConfig {
     inner: Config,
@@ -282,8 +282,8 @@ pub(super) fn validate_accounts(
     accounts: &BTreeMap<String, Account>,
 ) -> Result<(), Error> {
     let prefix = match bff.plane {
-        AuthPlane::Console => "acc_",
-        AuthPlane::Operator => "opr_",
+        BrowserPlane::Console => "acc_",
+        BrowserPlane::Operator => "opr_",
     };
     let allowed = accounts.iter().all(|(subject, account)| {
         !subject.is_empty()
@@ -295,10 +295,9 @@ pub(super) fn validate_accounts(
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
             })
-            && account
-                .scopes
-                .iter()
-                .all(|scope| crate::principals::is_valid_plane_scope(bff.plane, scope))
+            && account.scopes.iter().all(|scope| {
+                crate::principals::is_valid_plane_scope(bff.plane.as_auth_plane(), scope)
+            })
     });
     if allowed { Ok(()) } else { Err(Error::Invalid) }
 }

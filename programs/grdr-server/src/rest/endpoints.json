@@ -38,7 +38,8 @@
       "operation_id": "ingest",
       "method": "post",
       "path": "/ingest",
-      "summary": "Ingest SDK or device attempt telemetry",
+      "summary": "Ingest authenticated device telemetry",
+      "plane": "device",
       "agent_runtime": true,
       "traffic_class": "ingest"
     },

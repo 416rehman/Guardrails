@@ -39,3 +39,6 @@ RollbackConfigRevision
 RunUpgradePreflight
 ResetTargetBreaker
 RunBackupDrill
+EnrolDevice
+RotateDeviceKey
+AllowDeviceReenrolment

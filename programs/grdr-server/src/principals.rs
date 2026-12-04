@@ -121,6 +121,7 @@ pub(crate) fn is_valid_plane_scope(plane: AuthPlane, scope: &str) -> bool {
                     | "policy:propose"
                     | "policy:approve"
             ),
+            AuthPlane::Device => false,
         }
 }
 

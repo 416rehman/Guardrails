@@ -1885,4 +1885,34 @@ mod security_audit_e2e {
             scopes: vec!["operator:read".into()],
         }));
     }
+
+    #[tokio::test]
+    async fn device_plane_is_rejected_by_bff() {
+        let state = app();
+        let origin: Url = format!("https://{SHOP}").parse().unwrap();
+        assert!(matches!(
+            Bff::new(state.clone(), AuthPlane::Device, origin),
+            Err(Error::Invalid)
+        ));
+        let console = realm(&state, AuthPlane::Console, SHOP);
+        let session = console.issue(console_account("acc_dev_test")).unwrap();
+        let cookie = cookie_value(&session);
+        assert_eq!(
+            send(
+                &console.clone().router(AuthPlane::Device),
+                request(Method::GET, SHOP, "/bff/session", cookie),
+                Body::empty(),
+            )
+            .await
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+        let mut req = request(Method::GET, SHOP, "/bff/session", cookie)
+            .body(Body::empty())
+            .unwrap();
+        assert!(matches!(
+            console.auth(&mut req, AuthPlane::Device).await,
+            Err(Error::Forbidden)
+        ));
+    }
 }

@@ -12,6 +12,7 @@ pub struct ServerEnrolmentLimits {
     pub max_devices_default: u32,
     pub token_ttl_hours: u32,
     pub verify_rate_per_min_per_ip: u32,
+    pub device_request_nonces: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

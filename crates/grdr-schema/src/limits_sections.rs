@@ -363,6 +363,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "max_devices_default",
             "token_ttl_hours",
             "verify_rate_per_min_per_ip",
+            "device_request_nonces",
         ],
     ),
     (TLS_SECTION, TLS_KEYS),

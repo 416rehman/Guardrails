@@ -55,6 +55,7 @@ mod types;
 mod unix_endpoint;
 mod uplink;
 mod uplink_launch;
+mod uplink_transport;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -330,6 +331,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     if let Some(ref engine_path) = engine_bin {
         let spec = RestartSpec {
             role: ChildRole::Engine,
+            uplink_origin: None,
             bin_path: engine_path.clone(),
             extra_args: build_engine_args(&device_id, infer_bin.as_deref(), is_protected),
             work_dir: state_dir.join("engine-work"),

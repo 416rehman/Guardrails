@@ -12,14 +12,18 @@ use std::path::PathBuf;
 
 use crate::auth::{
     self, AuthLayerState, ServerSecurityConfig, require_console_auth,
-    require_dedicated_operator_auth, require_device_or_console_auth,
+    require_dedicated_operator_auth,
 };
+use crate::device_auth::require_device_proof;
 use crate::rpc;
 use crate::startup::attach_static_dir;
 use crate::store::AppState;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use axum::{Extension, Router, middleware};
+use grdr_wire::device_request::{
+    CHECKIN_PATH, ENROL_DEVICE_PATH, INGEST_PATH, ROTATE_DEVICE_KEY_PATH,
+};
 use grdr_wire::enrolment_file::ENROLMENT_VERIFY_PATH;
 
 const WEBHOOK_SEAL_DOMAIN: &str = "grdr.webhook.signing.key.v1";
@@ -65,10 +69,7 @@ pub fn build_console_router_with_federation(
     fed_state: crate::federation::FederationState,
 ) -> Router {
     let cors = auth::build_cors_layer(&security);
-    let auth_state = AuthLayerState {
-        security: security.clone(),
-        app: state.clone(),
-    };
+    let auth_state = AuthLayerState::new(security.clone(), state.clone());
 
     let public_routes = Router::new().route(
         "/grdr.api.overview.v1alpha1.OverviewService/GetHealth",
@@ -76,17 +77,17 @@ pub fn build_console_router_with_federation(
     );
 
     let device_routes = Router::new()
+        .route(ENROL_DEVICE_PATH, post(rpc::inventory::enrol_device))
         .route(
-            "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
-            post(rpc::inventory::device_checkin),
+            ROTATE_DEVICE_KEY_PATH,
+            post(rpc::device_keys::rotate_device_key),
         )
-        .route(
-            "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch",
-            post(rpc::verdict::ingest_batch),
-        )
+        .merge(rest::device_v1_router())
+        .route(CHECKIN_PATH, post(rpc::inventory::device_checkin))
+        .route(INGEST_PATH, post(rpc::verdict::ingest_batch))
         .layer(middleware::from_fn_with_state(
             auth_state.clone(),
-            require_device_or_console_auth,
+            require_device_proof,
         ));
 
     let rate_limiter = rest::rate_limit::TenantRateLimiter::new(
@@ -110,6 +111,14 @@ pub fn build_console_router_with_federation(
         .with_state(verify_state);
 
     let console_routes = Router::new()
+        .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDevice",
+            post(rpc::device_keys::revoke_device),
+        )
+        .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/AllowDeviceReenrolment",
+            post(rpc::device_keys::allow_device_reenrolment),
+        )
         .route(
             CONSOLE_OVERVIEW_PATH,
             get(rpc::overview::get_overview).post(rpc::overview::get_overview),
@@ -416,10 +425,7 @@ pub fn build_operator_router_with_security(
 ) -> Router {
     security.console_launch = None;
     let cors = auth::build_operator_cors_layer(&security);
-    let auth_state = AuthLayerState {
-        security: security.clone(),
-        app: state.clone(),
-    };
+    let auth_state = AuthLayerState::new(security.clone(), state.clone());
 
     let operator_routes = Router::new()
         .route(

@@ -13,12 +13,12 @@ use serde::{Deserialize, Serialize};
 use webauthn_rs::prelude::*;
 use zeroize::Zeroizing;
 
-use crate::auth::{AuthPlane, constant_time_eq};
+use crate::auth::constant_time_eq;
 use crate::store::kv::{Expect, KvError, Versioned};
 
 use super::passkeys::{Challenge, Finish, PendingAssertion, json, write_error};
 use super::pending::{begin_flow, flow_key, redirect, valid_id};
-use super::{Account, Bff, Error, OPERATOR_TENANT, SignIn, private_response, random};
+use super::{Account, Bff, BrowserPlane, Error, OPERATOR_TENANT, SignIn, private_response, random};
 
 const SLOT: &str = "bootstrap";
 pub(crate) const BOOTSTRAP_PRINCIPAL_ID: &str = "opr_bootstrap_owner";
@@ -51,7 +51,7 @@ pub(super) fn router() -> Router<Arc<Bff>> {
 }
 
 pub(crate) fn initialize(bff: &Bff) -> Result<Option<Zeroizing<String>>, Error> {
-    if bff.plane != AuthPlane::Operator {
+    if bff.plane != BrowserPlane::Operator {
         return Err(Error::Forbidden);
     }
     if bff
@@ -79,7 +79,7 @@ pub(super) fn is_bootstrap_account(account: &Account) -> bool {
 }
 
 pub(super) fn availability(bff: &Bff) -> Result<(bool, bool), Error> {
-    if !bff.bootstrap_enabled || bff.plane != AuthPlane::Operator {
+    if !bff.bootstrap_enabled || bff.plane != BrowserPlane::Operator {
         return Ok((false, false));
     }
     match bff
@@ -148,7 +148,7 @@ fn account() -> Account {
 }
 
 fn unauthenticated_post(bff: &Bff, request: &Request) -> Result<(), Error> {
-    if bff.plane != AuthPlane::Operator || !bff.same_origin(request, true) {
+    if bff.plane != BrowserPlane::Operator || !bff.same_origin(request, true) {
         return Err(Error::Forbidden);
     }
     Ok(())

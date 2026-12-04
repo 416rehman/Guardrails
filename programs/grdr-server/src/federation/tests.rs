@@ -1537,6 +1537,8 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     let tok = Some("console-secret");
 
     let dev_kp = SigningKeypair::generate().expect("dev kp");
+    let dev_kp_m1 = SigningKeypair::generate().expect("dev kp m1");
+    let dev_kp_m2 = SigningKeypair::generate().expect("dev kp m2");
     let user_key = state
         .create_deployment_key(CreateDeploymentKeyRequest {
             label: "UserProfile".into(),
@@ -1586,6 +1588,23 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     .await;
     assert_eq!(st_dup_dev, StatusCode::PRECONDITION_FAILED);
 
+    let (st_key_reuse, _) = send_json(
+        &app,
+        "POST",
+        "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
+        tok,
+        &[],
+        Some(serde_json::json!({
+            "deployment_key_id": user_key.key.id,
+            "device_id": "dev_user_reuse",
+            "hostname": "laptop-reuse",
+            "boot_id": "boot_reuse",
+            "public_key_b64": dev_kp.public_key_b64()
+        })),
+    )
+    .await;
+    assert_eq!(st_key_reuse, StatusCode::FORBIDDEN);
+
     let prot_key = state
         .create_deployment_key(CreateDeploymentKeyRequest {
             label: "Protected-1".into(),
@@ -1607,7 +1626,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
             "device_id": "dev_m1",
             "hostname": "host-1",
             "boot_id": "boot_1",
-            "public_key_b64": dev_kp.public_key_b64(),
+            "public_key_b64": dev_kp_m1.public_key_b64(),
             "approve_admission": true
         })),
     )
@@ -1627,7 +1646,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
             "device_id": "dev_m2",
             "hostname": "host-2",
             "boot_id": "boot_2",
-            "public_key_b64": dev_kp.public_key_b64()
+            "public_key_b64": dev_kp_m2.public_key_b64()
         })),
     )
     .await;
@@ -2364,4 +2383,132 @@ async fn status_list_and_trust_management_use_only_the_console_organisation() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_back_on_error() {
+    let dir = std::env::temp_dir().join(format!("grdr-fed-admit-{}", Uuid::now_v7().simple()));
+    fs::create_dir_all(&dir).expect("mkdir");
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), true).expect("init disk");
+    let fed = FederationState::try_new(
+        state.clone(),
+        FederationState::TEST_PUBLIC_URL.to_owned(),
+        None,
+    )
+    .expect("federation");
+    let app = routes::build_console_router_with_federation(
+        state.clone(),
+        None,
+        test_security_config(),
+        fed.clone(),
+    );
+    let tok = Some("console-secret");
+
+    let key = state
+        .create_deployment_key(CreateDeploymentKeyRequest {
+            label: "Fed-Auth".into(),
+            wave: "w1".into(),
+            install_profile: "protected".into(),
+            max_uses: 2,
+            ttl_days: 7,
+        })
+        .await
+        .expect("deployment key");
+    let dev_kp = SigningKeypair::generate().expect("dev kp");
+
+    let (bad_id_status, _) = send_json(
+        &app,
+        "POST",
+        "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
+        tok,
+        &[],
+        Some(serde_json::json!({
+            "deployment_key_id": key.key.id,
+            "device_id": "bad device id",
+            "hostname": "host-bad",
+            "boot_id": "boot-bad",
+            "public_key_b64": dev_kp.public_key_b64(),
+        })),
+    )
+    .await;
+    assert_eq!(bad_id_status, StatusCode::BAD_REQUEST);
+    assert_eq!(state.deployment_keys().unwrap()[0].used_count, 0);
+
+    let (admit_status, _) = send_json(
+        &app,
+        "POST",
+        "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
+        tok,
+        &[],
+        Some(serde_json::json!({
+            "deployment_key_id": key.key.id,
+            "device_id": "dev-fed-auth-1",
+            "hostname": "fed-host-1",
+            "boot_id": "boot-fed-1",
+            "public_key_b64": dev_kp.public_key_b64(),
+            "approve_admission": true,
+        })),
+    )
+    .await;
+    assert_eq!(admit_status, StatusCode::OK);
+    assert_eq!(state.deployment_keys().unwrap()[0].used_count, 1);
+
+    let endpoint = crate::device_auth_tests::TestEndpoint::with_key(
+        &state,
+        dev_kp.clone(),
+        "dev-fed-auth-1".to_owned(),
+    );
+    let (checkin_status, reply) = crate::device_auth_tests::post(
+        &app,
+        endpoint.request(
+            grdr_wire::device_request::CHECKIN_PATH,
+            &endpoint.report("fed-host-1"),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(checkin_status, StatusCode::OK, "{reply}");
+
+    let fed_file = dir.join(super::types::FEDERATION_STATE_FILENAME);
+    let _ = fs::remove_file(&fed_file);
+    fs::create_dir_all(&fed_file).expect("dir blocks file rename");
+    let fail_kp = SigningKeypair::generate().expect("fail kp");
+    let (fail_status, _) = send_json(
+        &app,
+        "POST",
+        "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
+        tok,
+        &[],
+        Some(serde_json::json!({
+            "deployment_key_id": key.key.id,
+            "device_id": "dev-fed-rollback",
+            "hostname": "fed-rollback",
+            "boot_id": "boot-rb",
+            "public_key_b64": fail_kp.public_key_b64(),
+            "approve_admission": true,
+        })),
+    )
+    .await;
+    assert!(fail_status.is_server_error());
+    assert_eq!(state.deployment_keys().unwrap()[0].used_count, 1);
+    assert!(
+        state
+            .storage
+            .as_ref()
+            .unwrap()
+            .inventory_device("dev-fed-rollback")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !state
+            .inner
+            .read()
+            .await
+            .devices
+            .iter()
+            .any(|d| d.id == "dev-fed-rollback")
+    );
+
+    let _ = fs::remove_dir_all(&dir);
 }

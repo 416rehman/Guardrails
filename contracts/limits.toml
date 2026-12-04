@@ -227,6 +227,7 @@ vdi_pool_rate_per_hour = 60000
 max_devices_default = 10000
 token_ttl_hours = 24
 verify_rate_per_min_per_ip = 20
+device_request_nonces = 1024
 
 [server.tls]
 max_pem_bytes = 131072

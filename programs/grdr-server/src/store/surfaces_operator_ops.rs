@@ -207,13 +207,14 @@ impl AppState {
             None => true,
         };
 
+        let audit = self.audit_snapshot(&guard)?;
         let mut verified_tables: u32 = 0;
         for non_empty in [
             !guard.packs.is_empty(),
             !guard.devices.is_empty(),
             !guard.attempts.is_empty(),
             !guard.receipts.is_empty(),
-            !guard.audit.is_empty(),
+            !audit.is_empty(),
             guard.surfaces.operator.is_some(),
         ] {
             if non_empty {
@@ -225,7 +226,7 @@ impl AppState {
             .len()
             .saturating_add(guard.packs.len())
             .saturating_add(guard.receipts.len())
-            .saturating_add(guard.audit.len());
+            .saturating_add(audit.len());
         let record_count = u32::try_from(rec_count).unwrap_or(u32::MAX);
         let status = if roundtrip_ok && storage_ok {
             DrillLifecycle::Passed

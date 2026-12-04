@@ -2,7 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 pub mod activity;
+pub mod device_keys;
 pub mod inventory;
+pub(crate) mod inventory_checkin;
 pub mod operator;
 pub mod overview;
 pub mod policy;
@@ -27,7 +29,7 @@ use crate::aip::filter::FilterFieldSpec;
 use crate::aip::pagination::{
     KeysetItem, OrderSpec, PageBounds, PageContext, PagedSlice, paginate_keyset,
 };
-use crate::auth::{AuthContext, AuthPlane, CONSOLE_ADMIN_ID, ConfirmAssertion, DEFAULT_TENANT};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT};
 use crate::connect_codec::{
     decode_connect_request, encode_connect_response, extract_request_id, negotiate_encoding,
 };
@@ -195,6 +197,12 @@ fn authorize_descriptor(
             "Administer tenant resources on the tenant Console listener.",
         ));
     }
+    if (auth.plane == AuthPlane::Device) != crate::device_auth::device_scope(desc.path).is_some() {
+        return Err(permission_denied_err(
+            "This operation requires the credential of its own realm.",
+            "Use a device credential for device requests and a Console credential for administration.",
+        ));
+    }
     if !auth.allows_scope(desc.scope) {
         return Err(permission_denied_err(
             &format!(
@@ -235,22 +243,6 @@ fn permission_denied_err(message: &str, fix: &str) -> ApiError {
     })
 }
 
-pub fn page_collection<T: KeysetItem + Clone>(
-    state: &AppState,
-    items: Vec<T>,
-    params: PageParams<'_>,
-    spec: CollectionPageSpec,
-) -> Result<(PagedSlice<T>, RevisionMeta), ApiError> {
-    let default_ctx = AuthContext {
-        principal_id: CONSOLE_ADMIN_ID.into(),
-        tenant_id: DEFAULT_TENANT.into(),
-        plane: AuthPlane::Console,
-        scopes: Vec::new(),
-        confirmation: ConfirmAssertion::None,
-    };
-    page_collection_ctx(state, &default_ctx, items, params, spec)
-}
-
 pub fn page_collection_ctx<T: KeysetItem + Clone>(
     state: &AppState,
     auth: &AuthContext,
@@ -288,10 +280,6 @@ pub fn page_collection_ctx<T: KeysetItem + Clone>(
         .revisions
         .meta_for(spec.collection, tenant, &digest_seed);
     Ok((paged, rev))
-}
-
-pub fn revision_for(state: &AppState, collection: CollectionKind, seed: &str) -> RevisionMeta {
-    state.revisions.meta_for(collection, DEFAULT_TENANT, seed)
 }
 
 pub fn revision_for_ctx(

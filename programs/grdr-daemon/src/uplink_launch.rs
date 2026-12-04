@@ -18,6 +18,7 @@ use crate::fleet_trust::reconcile_trusted_keys;
 use crate::pinned_keys::pin_at_start;
 use crate::state::{DaemonState, FleetEnrollment, UplinkState, now_wall};
 use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild};
+use crate::uplink_transport::UplinkOrigin;
 
 const UPLINK_TLS_ANCHORS_FILE: &str = "uplink-tls-anchors.pem";
 
@@ -250,6 +251,10 @@ fn uplink_spec(
 ) -> RestartSpec {
     RestartSpec {
         role: ChildRole::Uplink,
+        uplink_origin: link.trust.deployment_id.as_ref().map(|id| UplinkOrigin {
+            server_url: link.server_url.clone(),
+            deployment_id: id.clone(),
+        }),
         bin_path: bin.to_path_buf(),
         extra_args: build_uplink_args(UplinkArgSpec {
             state_dir: &paths.state_dir,
@@ -465,6 +470,13 @@ mod tests {
         assert!(args.iter().any(|a| a == "--protected"), "{args:?}");
         assert!(pair("--server", SERVER), "{args:?}");
         assert!(pair("--deployment-id", "dep-prod-1"), "{args:?}");
+        assert_eq!(
+            spec.uplink_origin,
+            Some(UplinkOrigin {
+                server_url: SERVER.to_owned(),
+                deployment_id: "dep-prod-1".to_owned(),
+            })
+        );
         assert!(pair("--spki-pin", PIN), "{args:?}");
         assert!(
             pair("--pinned-key", &format!("checkin-reply:fleet-k1={KEY_B64}")),

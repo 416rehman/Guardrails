@@ -52,6 +52,7 @@ struct BucketKey {
 struct BucketWindow {
     timestamps: VecDeque<i64>,
     last_seen_sec: i64,
+    blocked_until: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -82,6 +83,52 @@ impl TenantRateLimiter {
             config,
             buckets: Arc::new(Mutex::new(BTreeMap::new())),
         }
+    }
+
+    pub async fn peek(
+        &self,
+        tenant_id: &str,
+        principal_id: &str,
+        class: TrafficClass,
+    ) -> Option<RateDecision> {
+        if class == TrafficClass::Ingest {
+            return None;
+        }
+        let now = Timestamp::now().as_second();
+        let effective_limit = self.config.default_limit.max(1);
+        let window_secs = self.config.window_seconds.max(1);
+        let key = BucketKey {
+            tenant_id: tenant_id.to_owned(),
+            principal_id: principal_id.to_owned(),
+            class,
+        };
+        let mut guard = self.buckets.lock().await;
+        let entry = guard.get_mut(&key)?;
+        prune_window(entry, now, window_secs);
+        let count = u32::try_from(entry.timestamps.len()).unwrap_or(u32::MAX);
+        let threshold = self.threshold_for(effective_limit, class);
+        if count < threshold {
+            if entry.blocked_until <= now {
+                entry.blocked_until = 0;
+            }
+            return None;
+        }
+        let oldest_ts = entry.timestamps.front().copied().unwrap_or(now);
+        let elapsed = now.saturating_sub(oldest_ts).max(0);
+        let reset = window_secs.saturating_sub(elapsed).max(1);
+        entry.last_seen_sec = now;
+        entry.blocked_until = entry.blocked_until.max(now.saturating_add(reset));
+        Some(RateDecision {
+            allowed: false,
+            limit: effective_limit,
+            remaining: 0,
+            reset_seconds: reset,
+            reason: if count >= effective_limit {
+                "RATE_LIMIT_EXCEEDED"
+            } else {
+                "PRIORITY_SHEDDING"
+            },
+        })
     }
 
     pub async fn check(
@@ -123,27 +170,36 @@ impl TenantRateLimiter {
 
         let mut guard = self.buckets.lock().await;
         if !guard.contains_key(&key) && guard.len() >= max_buckets {
-            guard.retain(|_, b| now.saturating_sub(b.last_seen_sec) < window_secs);
+            guard.retain(|_, b| {
+                now.saturating_sub(b.last_seen_sec) < window_secs || b.blocked_until > now
+            });
             while guard.len() >= max_buckets {
                 let oldest = guard
                     .iter()
+                    .filter(|(_, b)| b.blocked_until <= now)
                     .min_by_key(|(_, b)| b.last_seen_sec)
                     .map(|(k, _)| k.clone());
                 let Some(k) = oldest else {
-                    break;
+                    let shortest = guard
+                        .values()
+                        .map(|b| b.blocked_until.saturating_sub(now).max(1))
+                        .min()
+                        .unwrap_or(window_secs)
+                        .max(1);
+                    return RateDecision {
+                        allowed: false,
+                        limit: effective_limit,
+                        remaining: 0,
+                        reset_seconds: shortest,
+                        reason: "RATE_LIMIT_EXCEEDED",
+                    };
                 };
                 guard.remove(&k);
             }
         }
 
         let entry = guard.entry(key).or_default();
-        while let Some(&front) = entry.timestamps.front() {
-            if now.saturating_sub(front) >= window_secs {
-                entry.timestamps.pop_front();
-            } else {
-                break;
-            }
-        }
+        prune_window(entry, now, window_secs);
         entry.last_seen_sec = now;
 
         let count = u32::try_from(entry.timestamps.len()).unwrap_or(u32::MAX);
@@ -151,13 +207,9 @@ impl TenantRateLimiter {
         let elapsed = now.saturating_sub(oldest_ts).max(0);
         let reset = window_secs.saturating_sub(elapsed).max(1);
 
-        let shed_threshold = match class {
-            TrafficClass::Bulk => share_of(effective_limit, self.config.bulk_shed_percent),
-            TrafficClass::Standard => share_of(effective_limit, self.config.standard_shed_percent),
-            TrafficClass::Critical | TrafficClass::Ingest => effective_limit,
-        };
-        let threshold = shed_threshold.max(1);
+        let threshold = self.threshold_for(effective_limit, class);
         if count >= threshold {
+            entry.blocked_until = entry.blocked_until.max(now.saturating_add(reset));
             let reason = if count >= effective_limit {
                 "RATE_LIMIT_EXCEEDED"
             } else {
@@ -172,6 +224,7 @@ impl TenantRateLimiter {
             };
         }
 
+        entry.blocked_until = 0;
         entry.timestamps.push_back(now);
         let next_count = u32::try_from(entry.timestamps.len()).unwrap_or(u32::MAX);
         RateDecision {
@@ -180,6 +233,25 @@ impl TenantRateLimiter {
             remaining: effective_limit.saturating_sub(next_count),
             reset_seconds: reset,
             reason: "OK",
+        }
+    }
+
+    fn threshold_for(&self, effective_limit: u32, class: TrafficClass) -> u32 {
+        match class {
+            TrafficClass::Bulk => share_of(effective_limit, self.config.bulk_shed_percent),
+            TrafficClass::Standard => share_of(effective_limit, self.config.standard_shed_percent),
+            TrafficClass::Critical | TrafficClass::Ingest => effective_limit,
+        }
+        .max(1)
+    }
+}
+
+fn prune_window(entry: &mut BucketWindow, now: i64, window_secs: i64) {
+    while let Some(&front) = entry.timestamps.front() {
+        if now.saturating_sub(front) >= window_secs {
+            entry.timestamps.pop_front();
+        } else {
+            break;
         }
     }
 }
@@ -224,4 +296,69 @@ pub fn rate_limited_response(decision: &RateDecision, window_secs: i64) -> Respo
         .into_response();
     attach_rate_limit_headers(resp.headers_mut(), decision, window_secs);
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn actively_blocked_bucket_is_not_evicted_by_new_principals() {
+        let limiter = TenantRateLimiter::new(RateLimitConfig {
+            window_seconds: 60,
+            default_limit: 1,
+            max_buckets: 2,
+            bulk_shed_percent: 100,
+            standard_shed_percent: 100,
+        });
+        assert!(
+            limiter
+                .check("device-unauth", "198.51.100.1", TrafficClass::Critical)
+                .await
+                .allowed
+        );
+        assert!(
+            !limiter
+                .check("device-unauth", "198.51.100.1", TrafficClass::Critical)
+                .await
+                .allowed
+        );
+        for octet in 2..=12 {
+            let peer = format!("198.51.100.{octet}");
+            let _ = limiter
+                .check("device-unauth", &peer, TrafficClass::Critical)
+                .await;
+        }
+        assert!(
+            limiter
+                .peek("device-unauth", "198.51.100.1", TrafficClass::Critical)
+                .await
+                .is_some()
+        );
+
+        assert!(
+            limiter
+                .check("device-unauth", "198.51.100.99", TrafficClass::Critical)
+                .await
+                .allowed
+        );
+        assert!(
+            !limiter
+                .check("device-unauth", "198.51.100.99", TrafficClass::Critical)
+                .await
+                .allowed
+        );
+        assert!(
+            !limiter
+                .check("device-unauth", "198.51.100.200", TrafficClass::Critical)
+                .await
+                .allowed
+        );
+        assert!(
+            limiter
+                .peek("device-unauth", "198.51.100.1", TrafficClass::Critical)
+                .await
+                .is_some()
+        );
+    }
 }

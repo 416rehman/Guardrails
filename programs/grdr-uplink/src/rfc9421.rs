@@ -9,22 +9,10 @@ use grdr_wire::fleet_response::is_valid_rfc9421_token;
 
 use crate::error::UplinkError;
 
-use serde::{Deserialize, Serialize};
-
 /// Request signature validity window in seconds (5 minutes).
-pub const REQUEST_SIGNATURE_TTL_S: i64 = 300;
+pub use grdr_wire::device_request::REQUEST_SIGNATURE_TTL_S;
 
-/// Signed RFC 9421 headers emitted on outbound `grdr-uplink` HTTP requests.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Rfc9421RequestHeaders {
-    pub content_digest: String,
-    pub signature_input: String,
-    pub signature: String,
-    pub grdr_device: String,
-    pub grdr_cert_b64: String,
-    pub request_sig_digest_b64: String,
-    pub created_unix_s: i64,
-}
+pub use grdr_wire::device_request::Rfc9421RequestHeaders;
 
 /// Verified response timestamp metadata returned by response verification.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

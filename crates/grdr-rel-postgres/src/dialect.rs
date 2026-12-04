@@ -9,12 +9,15 @@ use crate::config::CODE_PG_RLS;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PostgresStatementId {
     UpsertDevice,
+    DeleteDevice,
     GetDevice,
     ListDevices,
     UpsertSessionSummary,
+    DeleteSessionSummary,
     GetSessionSummary,
     ListSessionSummaries,
     UpsertFinding,
+    DeleteFinding,
     GetFinding,
     ListFindings,
     UpsertPolicyPack,
@@ -41,12 +44,15 @@ pub struct PostgresSqlRegistry;
 impl PostgresSqlRegistry {
     pub const ALL_STATEMENTS: &'static [PostgresStatementId] = &[
         PostgresStatementId::UpsertDevice,
+        PostgresStatementId::DeleteDevice,
         PostgresStatementId::GetDevice,
         PostgresStatementId::ListDevices,
         PostgresStatementId::UpsertSessionSummary,
+        PostgresStatementId::DeleteSessionSummary,
         PostgresStatementId::GetSessionSummary,
         PostgresStatementId::ListSessionSummaries,
         PostgresStatementId::UpsertFinding,
+        PostgresStatementId::DeleteFinding,
         PostgresStatementId::GetFinding,
         PostgresStatementId::ListFindings,
         PostgresStatementId::UpsertPolicyPack,
@@ -81,6 +87,15 @@ impl PostgresSqlRegistry {
                    last_seen = EXCLUDED.last_seen,
                    payload_json = EXCLUDED.payload_json"
             }
+            PostgresStatementId::DeleteDevice => {
+                "WITH removed AS (
+                   DELETE FROM device WHERE organisation_id = $1 AND device_id = $2
+                     RETURNING device_id
+                 ), removed_index AS (
+                   DELETE FROM entity_search_index WHERE organisation_id = $1 AND parent_key = $3
+                 )
+                 SELECT 1 FROM removed"
+            }
             PostgresStatementId::GetDevice => {
                 "SELECT payload_json::text FROM device WHERE device_id = $1 AND organisation_id = ANY($2::text[]) LIMIT 1"
             }
@@ -98,6 +113,15 @@ impl PostgresSqlRegistry {
                    last_activity = EXCLUDED.last_activity,
                    payload_json = EXCLUDED.payload_json"
             }
+            PostgresStatementId::DeleteSessionSummary => {
+                "WITH removed AS (
+                   DELETE FROM session_summary WHERE organisation_id = $1 AND session_id = $2
+                     RETURNING session_id
+                 ), removed_index AS (
+                   DELETE FROM entity_search_index WHERE organisation_id = $1 AND parent_key = $3
+                 )
+                 SELECT 1 FROM removed"
+            }
             PostgresStatementId::GetSessionSummary => {
                 "SELECT payload_json::text FROM session_summary WHERE session_id = $1 AND organisation_id = ANY($2::text[]) LIMIT 1"
             }
@@ -114,6 +138,15 @@ impl PostgresSqlRegistry {
                    lifecycle = EXCLUDED.lifecycle,
                    detected_at = EXCLUDED.detected_at,
                    payload_json = EXCLUDED.payload_json"
+            }
+            PostgresStatementId::DeleteFinding => {
+                "WITH removed AS (
+                   DELETE FROM finding WHERE organisation_id = $1 AND finding_id = $2
+                     RETURNING finding_id
+                 ), removed_index AS (
+                   DELETE FROM entity_search_index WHERE organisation_id = $1 AND parent_key = $3
+                 )
+                 SELECT 1 FROM removed"
             }
             PostgresStatementId::GetFinding => {
                 "SELECT payload_json::text FROM finding WHERE finding_id = $1 AND organisation_id = ANY($2::text[]) LIMIT 1"
