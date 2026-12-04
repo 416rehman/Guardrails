@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use grdr_crypto::{SigningKeypair, constant_time_eq};
 use grdr_update::{
     AirgapBundleManifest, DsseEnvelope, RootMetadata, SignedMetadata, TufRole, UpdateError,
-    UpdateTrust, sign_dsse_envelope, verify_dsse_envelope, verify_root_self,
+    UpdateTrust, airgap_manifest_payload_type, sign_dsse_envelope, verify_dsse_envelope,
+    verify_root_self,
 };
 use jiff::Timestamp;
 
@@ -18,7 +19,6 @@ use grdr_update::canonical_sha256;
 
 use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_bundle_tuf::{load_existing_private_keypair, root_fingerprint};
-use crate::airgap_bundle::AIRGAP_PAYLOAD_TYPE;
 use crate::airgap_limits::airgap_limits;
 use crate::fs_safe::{atomic_write_bytes, read_bounded_regular};
 
@@ -179,15 +179,16 @@ pub fn sign_manifest_file(
         sha256,
     });
     let key = load_existing_private_keypair(key_path)?;
-    let envelope = sign_dsse_envelope(AIRGAP_PAYLOAD_TYPE, &bytes, &[&key])?;
+    let payload_type = airgap_manifest_payload_type()?;
+    let envelope = sign_dsse_envelope(&payload_type, &bytes, &[&key])?;
     let encoded = serde_json::to_vec_pretty(&envelope)
         .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
     atomic_write_bytes(out, &encoded, false).map_err(|e| io_err(out, &e.to_string()))?;
     Ok(key.key_id().to_owned())
 }
 
-/// Merges custodian envelopes over `manifest_bytes` and refuses unless the root's content-role
-/// threshold is met.
+/// Merges custodian envelopes over `manifest_bytes` and refuses unless the root's 2-of-2
+/// `TufRole::Binaries` threshold is met.
 pub fn assemble_manifest_dsse(
     project: &PinnedProject,
     manifest_bytes: &[u8],
@@ -195,13 +196,14 @@ pub fn assemble_manifest_dsse(
     now: Timestamp,
 ) -> Result<DsseEnvelope, AirgapCliError> {
     let max = airgap_limits()?.max_meta_json_bytes;
+    let expected_payload_type = airgap_manifest_payload_type()?;
     let mut merged: Option<DsseEnvelope> = None;
     for path in signature_files {
         let raw = read_bounded_regular(path, max).map_err(|e| io_err(path, &e.to_string()))?;
         let envelope: DsseEnvelope = serde_json::from_slice(&raw).map_err(|e| {
             UpdateError::MalformedMetadata(format!("invalid DSSE `{}`: {e}", path.display()))
         })?;
-        if envelope.payload_type != AIRGAP_PAYLOAD_TYPE
+        if envelope.payload_type != expected_payload_type
             || envelope.decode_payload()? != manifest_bytes
         {
             return Err(UpdateError::MixAndMatchDetected(format!(
@@ -225,7 +227,13 @@ pub fn assemble_manifest_dsse(
         AirgapCliError::InvalidInput("assembling a bundle needs --manifest-signature files".into())
     })?;
     let trust = UpdateTrust::new(project.root.clone(), now)?;
-    let (keys, threshold) = trust.project_content_role_keys()?;
+    let (keys, threshold) = trust.project_binaries_role_keys()?;
+    if threshold < 2 {
+        return Err(UpdateError::UnauthorizedRoot(
+            "project root TufRole::Binaries must enforce threshold >= 2".into(),
+        )
+        .into());
+    }
     verify_dsse_envelope(&envelope, &keys, threshold)?;
     Ok(envelope)
 }

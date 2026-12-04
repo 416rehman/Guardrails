@@ -40,7 +40,6 @@ pub const PATH_TUF_SNAPSHOT: &str = "meta/tuf/snapshot.json";
 pub const PATH_TUF_TARGETS: &str = "meta/tuf/targets.json";
 pub const PATH_NOTICES: &str = "THIRD-PARTY-NOTICES";
 pub const PATH_TERMS: &str = "terms.txt";
-pub const AIRGAP_PAYLOAD_TYPE: &str = "application/vnd.grdr.airgap-manifest+json";
 pub const OCI_LAYOUT_BYTES: &[u8] = br#"{"imageLayoutVersion":"1.0.0"}"#;
 const SECONDS_PER_DAY: i64 = 86_400;
 
@@ -303,11 +302,12 @@ pub fn build_full_airgap_tar(
     )?;
     let root_fp = project.fingerprint;
     let root_json = project.root_json;
+    let payload_type = grdr_update::airgap_manifest_payload_type()?;
     let index_json = serde_json::to_vec_pretty(&serde_json::json!({
         "schemaVersion": 2,
         "mediaType": "application/vnd.oci.image.index.v1+json",
         "manifests": [{
-            "mediaType": AIRGAP_PAYLOAD_TYPE,
+            "mediaType": payload_type,
             "digest": format!("sha256:{manifest_sha}"),
             "size": manifest_bytes.len(),
             "annotations": {

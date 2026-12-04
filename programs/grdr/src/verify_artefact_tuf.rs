@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use grdr_crypto::constant_time_eq;
 use grdr_update::{
     DsseEnvelope, DsseLimits, FreshnessStatement, RootKeyRole, RootMetadata, SignedMetadata,
-    SnapshotMetadata, TargetArtifact, TargetsMetadata, TimestampMetadata, TufRole, TufRootKind,
+    SnapshotMetadata, TargetSubject, TargetsMetadata, TimestampMetadata, TufRole, TufRootKind,
     UpdateError, UpdateTrust, canonical_sha256, roles_to_reset, verify_dsse_envelope_with_limits,
 };
 use jiff::Timestamp;
@@ -38,6 +38,7 @@ pub struct VerifyArtefactTufInputs<'a> {
     pub deployment_root: Option<&'a Path>,
     pub expected_deployment_root_fingerprint: Option<&'a str>,
     pub tuf_freshness: Option<&'a Path>,
+    pub deployment_id: Option<&'a str>,
     pub tuf_state_dir: Option<&'a Path>,
     pub release_manifest_dsse: Option<&'a Path>,
 }
@@ -159,6 +160,9 @@ pub fn verify_tuf_targets_chain(
         )
         .into());
     };
+    if let Some(dep_id) = tuf.deployment_id {
+        grdr_update::validate_deployment_id(dep_id)?;
+    }
     if tuf.deployment_root.is_none() && tuf.expected_deployment_root_fingerprint.is_some() {
         return Err(UpdateError::UnauthorizedRoot(
             "--expected-deployment-root-fingerprint requires --deployment-root".into(),
@@ -187,6 +191,9 @@ pub fn verify_tuf_targets_chain(
     if let Some(dep) = dep_root {
         trust = trust.with_deployment_root(dep, now)?;
     }
+    if let Some(dep_id) = tuf.deployment_id {
+        trust = trust.with_deployment_id(dep_id)?;
+    }
     if targets_meta.signed.role == TufRole::Targets {
         trust.verify_project_chain(
             &ts_meta,
@@ -210,15 +217,14 @@ pub fn verify_tuf_targets_chain(
                 "sha256:{artefact_sha256} not found in TUF targets"
             ))
         })?;
-    trust.verify_target_artifact(
+    trust.verify_targets_digest_attestation(
         TufRootKind::Project,
         &snap_meta,
         &targets_meta,
         freshness.as_ref(),
-        &TargetArtifact {
+        &TargetSubject {
             path: &matched_path,
             bytes: artefact_bytes,
-            dsse: None,
         },
         now,
     )?;

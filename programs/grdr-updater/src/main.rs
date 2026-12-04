@@ -74,6 +74,8 @@ enum UpdaterCommand {
         project_root_json: Option<PathBuf>,
         #[arg(long)]
         deployment_root_json: Option<PathBuf>,
+        #[arg(long)]
+        deployment_id: Option<String>,
     },
 }
 
@@ -194,11 +196,20 @@ fn run_cli(cli: Cli) -> Result<(), String> {
             authority,
             project_root_json,
             deployment_root_json,
+            deployment_id,
         } => {
             let parsed_auth = parse_authority(&authority)?;
+            if let Some(ref dep_id) = deployment_id {
+                grdr_update::validate_deployment_id(dep_id).map_err(|e| e.to_string())?;
+            }
+            let max_root_bytes = grdr_schema::limits::load_embedded_limits()
+                .map_err(|e| e.to_string())?
+                .airgap
+                .max_root_metadata_bytes;
             let project_root = match project_root_json {
                 Some(path) => {
-                    let bytes = read_bounded_bytes(&path, 1_048_576).map_err(|e| e.to_string())?;
+                    let bytes =
+                        read_bounded_bytes(&path, max_root_bytes).map_err(|e| e.to_string())?;
                     let meta: SignedMetadata<RootMetadata> =
                         serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
                     Some(meta)
@@ -207,7 +218,8 @@ fn run_cli(cli: Cli) -> Result<(), String> {
             };
             let deployment_root = match deployment_root_json {
                 Some(path) => {
-                    let bytes = read_bounded_bytes(&path, 1_048_576).map_err(|e| e.to_string())?;
+                    let bytes =
+                        read_bounded_bytes(&path, max_root_bytes).map_err(|e| e.to_string())?;
                     let meta: SignedMetadata<RootMetadata> =
                         serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
                     Some(meta)
@@ -220,6 +232,7 @@ fn run_cli(cli: Cli) -> Result<(), String> {
                     authority: parsed_auth,
                     project_root,
                     deployment_root,
+                    deployment_id,
                 },
             )
         }

@@ -12,7 +12,8 @@ pub use crate::mirror::{
 };
 use crate::tuf_types::{
     FreshnessStatement, RootMetadata, SignatureAlgorithm, SignedMetadata, SnapshotMetadata,
-    TufRole, TufRootKind, canonical_json, canonical_sha256, sign_metadata, verify_role_signatures,
+    TufRole, TufRootKind, canonical_json, canonical_sha256, sign_metadata, validate_deployment_id,
+    verify_role_signatures,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +60,7 @@ pub struct FreshnessVouchRequest<'a> {
 pub fn issue_freshness_vouch(
     req: &FreshnessVouchRequest<'_>,
 ) -> Result<SignedMetadata<FreshnessStatement>, UpdateError> {
+    validate_deployment_id(req.deployment_id)?;
     if req.deployment_root.root_kind != TufRootKind::Deployment {
         return Err(UpdateError::UnauthorizedRoot(
             "freshness vouch requires TufRootKind::Deployment root".into(),
