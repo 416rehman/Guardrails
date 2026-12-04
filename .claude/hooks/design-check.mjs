@@ -4,7 +4,8 @@
 import { readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { actionGitContext, resolveCommandPlan } from "./command-cwd.mjs";
+import { resolveCommandPlan } from "./command-cwd.mjs";
+import { withCommitScope } from "./commit-scope.mjs";
 import { gitRequiredLinesZ, readBatchBytesForSource, resolveRepoRoot } from "./security-audit-git.mjs";
 
 const UI_PATH_RE =
@@ -202,18 +203,35 @@ export function checkDesignContent(relPath, content) {
   return findings;
 }
 
-export function evaluateStagedUiFiles(cwd = process.cwd(), ctx) {
-  const rootDir = resolveRepoRoot(cwd, ctx);
-  const stagedRes = gitRequiredLinesZ(["diff", "--cached", "--name-only", "--diff-filter=d", "-z"], rootDir, ctx);
-  if (!stagedRes.ok) return [`design-check: cannot inspect staged files for commit (${stagedRes.error}).`];
-  const uiFiles = stagedRes.lines.filter((relPath) => isUiSourcePath(relPath));
+export function evaluateUiFilesForScope(scope) {
+  if (!scope.ok) return [`design-check: cannot inspect files for git ${scope.subcommand ?? "commit"} (${scope.error}).`];
+  const uiFiles = scope.files.filter((relPath) => !scope.deleted.has(relPath) && isUiSourcePath(relPath));
   if (uiFiles.length === 0) return [];
-  const bytesByPath = readBatchBytesForSource(rootDir, uiFiles, { source: "staged", ctx });
+  const bytesByPath = readBatchBytesForSource(scope.rootDir, uiFiles, {
+    source: scope.source,
+    headRef: scope.treeOrHeadRef,
+    canonicalClean: Boolean(scope.canonicalClean),
+    ctx: scope.scopeCtx,
+  });
   const findings = [];
   for (const [relPath, buf] of bytesByPath) {
     findings.push(...checkDesignContent(relPath, buf.toString("utf8")));
   }
   return findings;
+}
+
+export function evaluateStagedUiFiles(cwd = process.cwd(), ctx) {
+  const rootDir = resolveRepoRoot(cwd, ctx);
+  const stagedRes = gitRequiredLinesZ(["diff", "--cached", "--name-only", "--diff-filter=d", "-z"], rootDir, ctx);
+  if (!stagedRes.ok) return [`design-check: cannot inspect staged files for commit (${stagedRes.error}).`];
+  return evaluateUiFilesForScope({
+    ok: true,
+    rootDir,
+    files: stagedRes.lines,
+    deleted: new Set(),
+    source: "staged",
+    scopeCtx: ctx,
+  });
 }
 
 export function evaluateDesignToolPayload(payload, cwd = process.cwd(), options = {}) {
@@ -249,8 +267,9 @@ export function evaluateDesignToolPayload(payload, cwd = process.cwd(), options 
   const found = options.commandPlan ? [] : [...plan.errors];
   for (const act of plan.actions) {
     if (act.type !== "commit") continue;
-    const ctx = actionGitContext(act);
-    found.push(...evaluateStagedUiFiles(act.gitDiscoveryCwd ?? act.targetCwd, ctx));
+    withCommitScope(act, (scope) => {
+      found.push(...evaluateUiFilesForScope(scope));
+    });
   }
   return found;
 }

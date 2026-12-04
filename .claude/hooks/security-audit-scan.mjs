@@ -27,15 +27,16 @@ import {
   SENSITIVE_GIT_ENV_RE,
   SENSITIVE_GIT_TEXT_RE,
   commandBaseName,
+  extractGitAddArgPaths,
   isDynamicPath,
   isDynamicShellExpr,
   isReadOnlyGitConfig,
   parseCommandEnvelope,
   parseGhPrCommandArgs,
   parseGhPrCreateArgs,
-  parseGitCommitArgs,
   parseGitGlobalFlags,
   quoteTokensForDialect,
+  resolveCommitScanOutcome,
 } from "./security-audit-flags.mjs";
 import { printableText } from "./security-audit-git.mjs";
 import {
@@ -55,7 +56,7 @@ function analyzeDialect(command, initialCwd, dialect, options = {}) {
     gitDirStack: [undefined], workTreeStack: [undefined], condEnvByDepth: new Map(),
     envTickByDepth: new Map(), psEnvDriveStack: [false], psVirtualDrive: false,
     bashCtrlStack: [], nextBashCtrlId: 1, braceScopes: [], nextEvalCondOffset: 100000,
-    sawMutation: false, sawGitAdd: false, dynamicDir: false, sawBashVarAssign: false,
+    sawMutation: false, sawGitAdd: false, addedPaths: [], dynamicDir: false, sawBashVarAssign: false,
     sensitiveGitEnv: false, sawPsCondBlock: false, sawOutsidePsCond: false, sawNestedBash: false,
     actions: [], errors: [],
   };
@@ -397,36 +398,38 @@ function analyzeDialect(command, initialCwd, dialect, options = {}) {
             }
             continue;
           }
-          if (MUTATING_GIT_SUBCOMMANDS.has(sub)) state.sawMutation = true;
-          else if (sub === "add" || sub === "stage") state.sawGitAdd = true;
-          else if (sub === "commit" || (options.includePushMerge && sub === "push")) {
-            const hasCwdDanger = state.dynamicDir || state.psVirtualDrive || dynamicWrapperDir || parsedGit.dynamicGitPath || state.sensitiveGitEnv || parsedGit.suspiciousConfig;
-            if (sub === "push") {
-              if (hasCwdDanger) state.errors.push("security-audit: cannot verify git push with dynamic directory, alias, or custom GIT_* override.");
-              else {
-                state.actions.push({
-                  type: "push", targetCwd: parsedGit.targetCwd, gitDiscoveryCwd: parsedGit.gitDiscoveryCwd,
-                  gitDir: parsedGit.gitDir, hasExplicitWorkTree: parsedGit.hasExplicitWorkTree,
-                  restTokens: tokens.slice(parsedGit.subIdx + 1),
-                });
-              }
-              continue;
+          if (sub === "add" || sub === "stage") {
+            state.sawGitAdd = true;
+            for (const addArg of extractGitAddArgPaths(tokens.slice(parsedGit.subIdx + 1))) {
+              state.addedPaths.push({ path: addArg, targetCwd: parsedGit.targetCwd });
             }
-            const commitArgs = parseGitCommitArgs(tokens.slice(parsedGit.subIdx + 1));
-            if (commitArgs.unknownOption) {
-              state.errors.push(`security-audit: cannot verify git commit with unrecognized option "${printableText(commitArgs.unknownOption, 64)}".`);
-            } else if (hasCwdDanger) {
-              state.errors.push("security-audit: cannot verify git commit with dynamic directory, alias, or custom GIT_* override.");
-            } else if (state.sawMutation && !options.ignoreMutationOnCwdOnly) {
-              state.errors.push("security-audit: cannot chain file-mutating commands or redirections with git commit in one invocation.");
-            } else {
+            continue;
+          }
+          const restTokens = tokens.slice(parsedGit.subIdx + 1);
+          const hasCwdDanger = state.dynamicDir || state.psVirtualDrive || dynamicWrapperDir || parsedGit.dynamicGitPath || state.sensitiveGitEnv || parsedGit.suspiciousConfig;
+          if (options.includePushMerge && sub === "push") {
+            if (hasCwdDanger) state.errors.push("security-audit: cannot verify git push with dynamic directory, alias, or custom GIT_* override.");
+            else {
               state.actions.push({
-                type: "commit", targetCwd: parsedGit.targetCwd, gitDiscoveryCwd: parsedGit.gitDiscoveryCwd,
-                gitDir: parsedGit.gitDir, hasExplicitWorkTree: parsedGit.hasExplicitWorkTree,
-                chainedAdd: state.sawGitAdd, ...commitArgs,
+                type: "push", targetCwd: parsedGit.targetCwd, gitDiscoveryCwd: parsedGit.gitDiscoveryCwd,
+                gitDir: parsedGit.gitDir, hasExplicitWorkTree: parsedGit.hasExplicitWorkTree, restTokens,
               });
             }
+            continue;
           }
+          const commitOutcome = resolveCommitScanOutcome({
+            sub, restTokens, parsedGit, hasCwdDanger,
+            sawMutation: state.sawMutation, ignoreMutationOnCwdOnly: options.ignoreMutationOnCwdOnly,
+            sawGitAdd: state.sawGitAdd, addedPaths: state.addedPaths,
+            pipedIn: item.pipedIn, hasInputRedir: item.hasInputRedir,
+          });
+          if (commitOutcome) {
+            if (commitOutcome.error) state.errors.push(commitOutcome.error);
+            if (commitOutcome.action) state.actions.push(commitOutcome.action);
+            if (commitOutcome.sawMutation) state.sawMutation = true;
+            continue;
+          }
+          if (MUTATING_GIT_SUBCOMMANDS.has(sub)) state.sawMutation = true;
           continue;
         }
         if (base === "gh") {

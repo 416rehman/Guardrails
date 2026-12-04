@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::time::Instant;
+
 use grdr_approve::decision::ApproveReport;
 use grdr_approve::error::ApproveError;
-use grdr_approve::ipc::send_local_command;
+use grdr_approve::grant_flow::{ensure_statement_unexpired, is_valid_challenge_token};
+use grdr_approve::ipc::{LiveDaemonClient, LocalDaemonClient};
 use grdr_approve::os_presence::{EvidenceRequest, StepUpEvidence};
 use grdr_approve::os_surface::ApprovalSurface;
 use grdr_approve::prompt::{
@@ -11,11 +14,12 @@ use grdr_approve::prompt::{
     action_class_label, build_prompt,
 };
 use grdr_model::{
-    ApprovalGrade, ApprovalState, GrantScope, InstallProfile, LocalApproval, LocalClickApproval,
-    receipt_target_fingerprint,
+    ApprovalGrade, ApprovalRequest, ApprovalState, GrantScope, InstallProfile, LocalApproval,
+    LocalClickApproval, receipt_target_fingerprint,
 };
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_ui_model::{ApprovalChoice, detect_locale, locale_from_tag};
+use grdr_wire::approval::ApprovalStatement;
 use grdr_wire::approval_frames::{QueuedApprovalChallenge, QueuedApprovalProof};
 use grdr_wire::messages::{
     AnswerApprovalFrame, ApprovalAnswer, GetApprovalFrame, LocalCommandKind,
@@ -26,20 +30,53 @@ use grdr_wire::peer_auth::Profile;
 use crate::dev_preview;
 use crate::{Cli, approval_surface};
 
+const MILLIS_PER_SECOND: u64 = 1_000;
+
+enum QueuedChallenge {
+    None,
+    Prepared {
+        statement: Box<ApprovalStatement>,
+        prepared_at: Instant,
+    },
+}
+
+fn can_approve_for_profile(profile: Profile, grade: ApprovalGrade) -> bool {
+    matches!(
+        (profile, grade),
+        (Profile::User | Profile::Inherited, ApprovalGrade::G0)
+            | (Profile::Protected, ApprovalGrade::G1)
+    )
+}
+
+fn ensure_queued_challenge_valid(
+    request: &ApprovalRequest,
+    statement: &ApprovalStatement,
+    prepared_at: Instant,
+    step_up_timeout_s: u64,
+) -> Result<(), ApproveError> {
+    ensure_statement_unexpired(statement, prepared_at, step_up_timeout_s)?;
+    let now = SystemClock::new()
+        .now_wall()
+        .map_err(|err| ApproveError::DaemonIpc(err.to_string()))?;
+    if !matches!(
+        request.state,
+        ApprovalState::Pending { expires_at } if expires_at > now
+    ) {
+        return Err(ApproveError::StepUpFailed(
+            "approval challenge expired before verification".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn queue_command<T: serde::de::DeserializeOwned>(
-    cli: &Cli,
+    client: &dyn LocalDaemonClient,
+    local_endpoint: Option<&str>,
     profile: Profile,
     kind: LocalCommandKind,
     payload: Vec<u8>,
 ) -> Result<T, ApproveError> {
-    let reply = send_local_command(
-        profile,
-        cli.local_endpoint.as_deref(),
-        kind,
-        String::new(),
-        payload,
-        0,
-    )?;
+    let reply = client.send_command(profile, local_endpoint, kind, String::new(), payload, 0)?;
     if !reply.ok {
         return Err(ApproveError::DeniedOrInvalid(format!(
             "{}: {}",
@@ -64,8 +101,25 @@ fn run_queued_with_surface(
     id: &str,
     surface: &dyn ApprovalSurface,
 ) -> Result<ApproveReport, ApproveError> {
+    run_queued_with_client(cli, profile, id, surface, &LiveDaemonClient)
+}
+
+fn run_queued_with_client(
+    cli: &Cli,
+    profile: Profile,
+    id: &str,
+    surface: &dyn ApprovalSurface,
+    client: &dyn LocalDaemonClient,
+) -> Result<ApproveReport, ApproveError> {
+    let endpoint = cli.local_endpoint.as_deref();
+    if profile == Profile::Protected && endpoint.is_some() {
+        return Err(ApproveError::DeniedOrInvalid(
+            "Protected profile prohibits local endpoint overrides".to_owned(),
+        ));
+    }
     let mut approval: LocalApproval = queue_command(
-        cli,
+        client,
+        endpoint,
         profile,
         LocalCommandKind::GetApproval,
         GetApprovalFrame::request_payload(id.to_owned()),
@@ -90,8 +144,15 @@ fn run_queued_with_surface(
     let limits = grdr_wire::limits::embedded_limits()
         .map_err(|err| ApproveError::DaemonIpc(err.to_string()))?;
     let challenge = if approval.click_approval == LocalClickApproval::RequiresUserPresence {
+        if !can_approve_for_profile(profile, approval.request.required_grade) {
+            return Err(ApproveError::StepUpFailed(
+                "Approval grade does not match the active profile.".to_owned(),
+            ));
+        }
+        let prepared_at = Instant::now();
         let prepared: QueuedApprovalChallenge = queue_command(
-            cli,
+            client,
+            endpoint,
             profile,
             LocalCommandKind::PrepareQueuedApproval,
             GetApprovalFrame::request_payload(id.to_owned()),
@@ -132,10 +193,12 @@ fn run_queued_with_surface(
             || statement.receipt_id != request.receipt_id
             || statement.action_class != request.action_class
             || statement.grade != request.required_grade
+            || !can_approve_for_profile(profile, statement.grade)
             || statement.scope != GrantScope::Once
             || statement.remaining_uses != Some(1)
             || statement.summary != request.reason
-            || statement.daemon_challenge.trim().is_empty()
+            || !is_valid_challenge_token(&statement.receipt_id)
+            || !is_valid_challenge_token(&statement.daemon_challenge)
             || prepared.target.trim().is_empty()
             || !valid_issued
             || !valid_expiry
@@ -147,10 +210,14 @@ fn run_queued_with_surface(
             ));
         }
         approval.request.target = prepared.target;
-        Some(prepared.statement)
+        QueuedChallenge::Prepared {
+            statement: Box::new(prepared.statement),
+            prepared_at,
+        }
     } else {
-        None
+        QueuedChallenge::None
     };
+    let request_snapshot = approval.request.clone();
     let prompt = queued_prompt(cli, profile, approval)?;
     #[cfg(feature = "dev")]
     if let Some(report) = dev_preview(cli, &prompt)? {
@@ -168,20 +235,39 @@ fn run_queued_with_surface(
             ));
         }
     };
-    let proof = if answer == ApprovalAnswer::ApproveOnce
-        && let Some(statement) = challenge
-    {
+    let proof = if answer == ApprovalAnswer::ApproveOnce {
+        let QueuedChallenge::Prepared {
+            statement,
+            prepared_at,
+        } = challenge
+        else {
+            return Err(ApproveError::StepUpFailed(
+                "no proof without a daemon challenge: missing prepared challenge".to_owned(),
+            ));
+        };
+        ensure_queued_challenge_valid(
+            &request_snapshot,
+            &statement,
+            prepared_at,
+            limits.step_up_timeout_s,
+        )?;
         let StepUpEvidence::Signed(proof) = surface.collect_evidence(&EvidenceRequest {
             grade: RequiredGrade::G1UserPresence,
             install_profile: prompt.install_profile,
             statement: &statement,
-            timeout_ms: limits.step_up_timeout_s.saturating_mul(1_000),
+            timeout_ms: limits.step_up_timeout_s.saturating_mul(MILLIS_PER_SECOND),
         })?
         else {
             return Err(ApproveError::StepUpFailed(
                 "This approval needs verified user presence.".to_owned(),
             ));
         };
+        ensure_queued_challenge_valid(
+            &request_snapshot,
+            &statement,
+            prepared_at,
+            limits.step_up_timeout_s,
+        )?;
         serde_json::to_vec(&QueuedApprovalProof {
             daemon_challenge: statement.daemon_challenge,
             proof,
@@ -191,14 +277,24 @@ fn run_queued_with_surface(
         Vec::new()
     };
     let updated: LocalApproval = queue_command(
-        cli,
+        client,
+        endpoint,
         profile,
         LocalCommandKind::AnswerApproval,
         AnswerApprovalFrame::request_payload_with_proof(id.to_owned(), answer, proof),
     )?;
-    let (status, grant_id) = match updated.request.state {
-        ApprovalState::Approved { grant_id, .. } => (DecisionStatus::Approved, Some(grant_id)),
-        ApprovalState::Denied { .. } => (DecisionStatus::Denied, None),
+    if updated.request.id != id {
+        return Err(ApproveError::DaemonIpc(
+            "The approval reference changed.".to_owned(),
+        ));
+    }
+    let (status, grant_id) = match (answer, updated.request.state) {
+        (ApprovalAnswer::ApproveOnce, ApprovalState::Approved { grant_id, .. })
+            if !grant_id.trim().is_empty() =>
+        {
+            (DecisionStatus::Approved, Some(grant_id))
+        }
+        (ApprovalAnswer::Deny, ApprovalState::Denied { .. }) => (DecisionStatus::Denied, None),
         _ => {
             return Err(ApproveError::DaemonIpc(
                 "Unexpected approval state.".to_owned(),
@@ -286,11 +382,7 @@ fn queued_prompt(
     prompt.action_digest = approval.action_digest;
     let can_approve = !prompt.control_chars_stripped
         && click_approval == LocalClickApproval::RequiresUserPresence
-        && matches!(
-            (profile, request.required_grade),
-            (Profile::User | Profile::Inherited, ApprovalGrade::G0)
-                | (Profile::Protected, ApprovalGrade::G1)
-        );
+        && can_approve_for_profile(profile, request.required_grade);
     let available = |choice| {
         choice == ApprovalChoice::Deny || (can_approve && choice == ApprovalChoice::AllowOnce)
     };
@@ -844,5 +936,521 @@ mod tests {
             assert!(!bad_surface.presented.get());
             assert!(matches!(err, ApproveError::DaemonIpc(_)));
         }
+    }
+
+    #[derive(Clone, Copy)]
+    enum ProtectedQueuedScenario {
+        HappyPath,
+        AcquireDenied,
+        AcquireIpcError,
+        DowngradedG0,
+        ControlCharChallenge,
+        EmptyReceipt,
+        ExpiredWhilePromptOpen,
+        AnswerDeniedMismatch,
+        AnswerIdMismatch,
+    }
+
+    struct ProtectedQueuedMockClient {
+        scenario: ProtectedQueuedScenario,
+        now: Timestamp,
+        approval_id: String,
+        target: String,
+        enrolled: grdr_wire::approval::EnrolledApprover,
+        get_calls: std::sync::atomic::AtomicUsize,
+        prepare_calls: std::sync::atomic::AtomicUsize,
+        answer_calls: std::sync::atomic::AtomicUsize,
+        pending_statement: std::sync::Mutex<Option<ApprovalStatement>>,
+    }
+
+    impl LocalDaemonClient for ProtectedQueuedMockClient {
+        fn send_command(
+            &self,
+            profile: Profile,
+            endpoint_override: Option<&str>,
+            kind: LocalCommandKind,
+            _argument: String,
+            payload: Vec<u8>,
+            _limit: u32,
+        ) -> Result<grdr_wire::messages::LocalResponseFrame, ApproveError> {
+            if profile != Profile::Protected || endpoint_override.is_some() {
+                return Err(ApproveError::DeniedOrInvalid(
+                    "mock expected Protected profile without endpoint override".to_owned(),
+                ));
+            }
+
+            let grade = if matches!(self.scenario, ProtectedQueuedScenario::DowngradedG0) {
+                ApprovalGrade::G0
+            } else {
+                ApprovalGrade::G1
+            };
+            let receipt_id = if matches!(self.scenario, ProtectedQueuedScenario::EmptyReceipt) {
+                String::new()
+            } else {
+                "rcp-protected-1".to_owned()
+            };
+            let pending_expiry = self
+                .now
+                .checked_add(jiff::SignedDuration::from_secs(600))
+                .map_err(|e| ApproveError::DaemonIpc(e.to_string()))?;
+            let base_approval = LocalApproval {
+                request: ApprovalRequest {
+                    id: self.approval_id.clone(),
+                    receipt_id: receipt_id.clone(),
+                    session_id: "sess-protected".to_owned(),
+                    device_id: "dev-protected".to_owned(),
+                    device_name: "Workstation".to_owned(),
+                    agent_name: "Claude Code".to_owned(),
+                    action_class: grdr_model::ActionClass::FileRead,
+                    target: "<redacted-path>".to_owned(),
+                    rule_id: "essentials.cred-store.read".to_owned(),
+                    rule_title: "Protect credential stores".to_owned(),
+                    required_grade: grade,
+                    reason: "Protected action requires step-up.".to_owned(),
+                    requested_at: self.now,
+                    state: ApprovalState::Pending {
+                        expires_at: pending_expiry,
+                    },
+                },
+                action_digest: "digest-protected".to_owned(),
+                retry_token: format!("rty_{:032x}", 7u128),
+                binding_code: "prot01".to_owned(),
+                click_approval: LocalClickApproval::RequiresUserPresence,
+            };
+
+            let resp_payload = match kind {
+                LocalCommandKind::GetApproval => {
+                    self.get_calls
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if payload != GetApprovalFrame::request_payload(self.approval_id.clone()) {
+                        return Err(ApproveError::DaemonIpc(
+                            "unexpected GetApproval payload".to_owned(),
+                        ));
+                    }
+                    serde_json::to_vec(&base_approval)
+                        .map_err(|e| ApproveError::DaemonIpc(e.to_string()))?
+                }
+                LocalCommandKind::PrepareQueuedApproval => {
+                    self.prepare_calls
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    match self.scenario {
+                        ProtectedQueuedScenario::AcquireIpcError => {
+                            return Err(ApproveError::DaemonIpc(
+                                "daemon challenge pipe closed".to_owned(),
+                            ));
+                        }
+                        ProtectedQueuedScenario::AcquireDenied => {
+                            return Ok(grdr_wire::messages::LocalResponseFrame {
+                                request_id: "req".to_owned(),
+                                ok: false,
+                                error_code: "GRDR-DAEM-0004".to_owned(),
+                                message: "challenge refused".to_owned(),
+                                payload: Vec::new(),
+                                health: None,
+                            });
+                        }
+                        _ => {}
+                    }
+                    let req = &base_approval.request;
+                    let expires_at = match self.scenario {
+                        ProtectedQueuedScenario::ExpiredWhilePromptOpen => self
+                            .now
+                            .checked_add(jiff::SignedDuration::from_secs(1))
+                            .map_err(|e| ApproveError::DaemonIpc(e.to_string()))?,
+                        _ => pending_expiry,
+                    };
+                    let daemon_challenge = match self.scenario {
+                        ProtectedQueuedScenario::ControlCharChallenge => {
+                            "chal\nprotected".to_owned()
+                        }
+                        _ => "live-protected-chal-01".to_owned(),
+                    };
+                    let statement = ApprovalStatement {
+                        purpose: grdr_wire::approval::StatementPurpose::Grant,
+                        device_id: req.device_id.clone(),
+                        request_id: req.id.clone(),
+                        receipt_id,
+                        daemon_challenge,
+                        rule_id: req.rule_id.clone(),
+                        session_id: req.session_id.clone(),
+                        action_class: req.action_class,
+                        target_pattern: receipt_target_fingerprint(&self.target),
+                        scope: GrantScope::Once,
+                        grade: req.required_grade,
+                        issued_at_unix_ms: u64::try_from(self.now.as_millisecond()).unwrap_or(0),
+                        action_digest: format!(
+                            "{}:{}",
+                            base_approval.action_digest,
+                            "b".repeat(64)
+                        ),
+                        summary: req.reason.clone(),
+                        expires_at: Some(expires_at),
+                        remaining_uses: Some(1),
+                    };
+                    *self
+                        .pending_statement
+                        .lock()
+                        .map_err(|_| ApproveError::DaemonIpc("mock lock poisoned".to_owned()))? =
+                        Some(statement.clone());
+                    serde_json::to_vec(&QueuedApprovalChallenge {
+                        statement,
+                        target: self.target.clone(),
+                    })
+                    .map_err(|e| ApproveError::DaemonIpc(e.to_string()))?
+                }
+                LocalCommandKind::AnswerApproval => {
+                    self.answer_calls
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let prefix = AnswerApprovalFrame::request_payload(
+                        self.approval_id.clone(),
+                        ApprovalAnswer::ApproveOnce,
+                    );
+                    let rest = payload.strip_prefix(prefix.as_slice()).ok_or_else(|| {
+                        ApproveError::DaemonIpc("unexpected AnswerApproval prefix".to_owned())
+                    })?;
+                    if rest.first().copied() != Some(0x1a) {
+                        return Err(ApproveError::DaemonIpc(
+                            "expected proof field tag in AnswerApproval".to_owned(),
+                        ));
+                    }
+                    let mut proof_len = 0usize;
+                    let mut shift = 0u32;
+                    let mut idx = 1usize;
+                    while let Some(&byte) = rest.get(idx) {
+                        idx = idx.saturating_add(1);
+                        proof_len |= usize::from(byte & 0x7f).checked_shl(shift).unwrap_or(0);
+                        if (byte & 0x80) == 0 {
+                            break;
+                        }
+                        shift = shift.saturating_add(7);
+                    }
+                    let proof_end = idx.checked_add(proof_len).ok_or_else(|| {
+                        ApproveError::DaemonIpc("proof length overflow".to_owned())
+                    })?;
+                    let proof_slice = rest.get(idx..proof_end).ok_or_else(|| {
+                        ApproveError::DaemonIpc("truncated AnswerApproval proof".to_owned())
+                    })?;
+                    let queued_proof: QueuedApprovalProof = serde_json::from_slice(proof_slice)
+                        .map_err(|e| ApproveError::DaemonIpc(e.to_string()))?;
+                    let expected_stmt = self
+                        .pending_statement
+                        .lock()
+                        .map_err(|_| ApproveError::DaemonIpc("mock lock poisoned".to_owned()))?
+                        .take()
+                        .ok_or_else(|| {
+                            ApproveError::DaemonIpc("missing pending challenge".to_owned())
+                        })?;
+                    if queued_proof.daemon_challenge != expected_stmt.daemon_challenge {
+                        return Err(ApproveError::DaemonIpc(
+                            "daemon_challenge mismatch".to_owned(),
+                        ));
+                    }
+                    let verified = grdr_wire::approval::verify_proof(
+                        &expected_stmt,
+                        &queued_proof.proof,
+                        std::slice::from_ref(&self.enrolled),
+                    )
+                    .map_err(|e| ApproveError::DaemonIpc(e.to_string()))?;
+                    if verified.grade != ApprovalGrade::G1 {
+                        return Err(ApproveError::DaemonIpc(
+                            "unexpected verified grade".to_owned(),
+                        ));
+                    }
+
+                    let mut updated = base_approval;
+                    match self.scenario {
+                        ProtectedQueuedScenario::AnswerDeniedMismatch => {
+                            updated.request.state = ApprovalState::Denied {
+                                decided_at: self.now,
+                                note: String::new(),
+                            };
+                        }
+                        ProtectedQueuedScenario::AnswerIdMismatch => {
+                            updated.request.id = "apr-different".to_owned();
+                            updated.request.state = ApprovalState::Approved {
+                                grant_id: "apr-different".to_owned(),
+                                scope: GrantScope::Once,
+                                decided_at: self.now,
+                                note: String::new(),
+                            };
+                        }
+                        _ => {
+                            updated.request.state = ApprovalState::Approved {
+                                grant_id: self.approval_id.clone(),
+                                scope: GrantScope::Once,
+                                decided_at: self.now,
+                                note: String::new(),
+                            };
+                        }
+                    }
+                    serde_json::to_vec(&updated)
+                        .map_err(|e| ApproveError::DaemonIpc(e.to_string()))?
+                }
+                other => {
+                    return Err(ApproveError::DaemonIpc(format!(
+                        "unexpected local command {other:?}"
+                    )));
+                }
+            };
+
+            Ok(grdr_wire::messages::LocalResponseFrame {
+                request_id: "req".to_owned(),
+                ok: true,
+                error_code: String::new(),
+                message: String::new(),
+                payload: resp_payload,
+                health: None,
+            })
+        }
+    }
+
+    struct ProtectedQueuedMockSurface {
+        choice: ApprovalChoice,
+        presented: std::cell::Cell<bool>,
+        collected: std::cell::Cell<bool>,
+        prompt_delay: std::time::Duration,
+        key: grdr_crypto::approver_test_keys::TestApproverKey,
+    }
+
+    impl ApprovalSurface for ProtectedQueuedMockSurface {
+        fn present_prompt(
+            &self,
+            prompt: &CanonicalApprovalPrompt,
+        ) -> Result<ApprovalChoice, ApproveError> {
+            if prompt.install_profile != InstallProfile::Protected
+                || prompt.required_grade != RequiredGrade::G1UserPresence
+            {
+                return Err(ApproveError::StepUpFailed(
+                    "expected Protected G1 prompt".to_owned(),
+                ));
+            }
+            self.presented.set(true);
+            if !self.prompt_delay.is_zero() {
+                std::thread::sleep(self.prompt_delay);
+            }
+            Ok(self.choice)
+        }
+
+        fn collect_evidence(
+            &self,
+            request: &EvidenceRequest<'_>,
+        ) -> Result<StepUpEvidence, ApproveError> {
+            if request.install_profile != InstallProfile::Protected
+                || request.grade != RequiredGrade::G1UserPresence
+            {
+                return Err(ApproveError::StepUpFailed(
+                    "expected Protected G1 evidence request".to_owned(),
+                ));
+            }
+            self.collected.set(true);
+            let sig = self
+                .key
+                .sign_b64(
+                    &request
+                        .statement
+                        .challenge()
+                        .map_err(|e| ApproveError::StepUpFailed(e.to_string()))?,
+                )
+                .map_err(|e| ApproveError::StepUpFailed(e.to_string()))?;
+            Ok(StepUpEvidence::Signed(grdr_wire::approval::StepUpProof {
+                method: grdr_wire::approval::VerificationMethod::WindowsHello,
+                algorithm: grdr_wire::approval::ProofAlgorithm::EcdsaP256Sha256,
+                credential_id: "protected-approver".to_owned(),
+                signature_b64: sig,
+            }))
+        }
+    }
+
+    fn protected_mock_client(
+        scenario: ProtectedQueuedScenario,
+        id: &str,
+        key: &grdr_crypto::approver_test_keys::TestApproverKey,
+    ) -> ProtectedQueuedMockClient {
+        ProtectedQueuedMockClient {
+            scenario,
+            now: SystemClock::new().now_wall().unwrap(),
+            approval_id: id.to_owned(),
+            target: "/Users/dev/.ssh/id_ed25519".to_owned(),
+            enrolled: grdr_wire::approval::EnrolledApprover {
+                credential_id: "protected-approver".to_owned(),
+                algorithm: grdr_wire::approval::ProofAlgorithm::EcdsaP256Sha256,
+                public_key: key.public_key(),
+                max_grade: ApprovalGrade::G1,
+            },
+            get_calls: std::sync::atomic::AtomicUsize::new(0),
+            prepare_calls: std::sync::atomic::AtomicUsize::new(0),
+            answer_calls: std::sync::atomic::AtomicUsize::new(0),
+            pending_statement: std::sync::Mutex::new(None),
+        }
+    }
+
+    #[test]
+    fn protected_queued_approval_requests_live_challenge_and_verifies_step_up() {
+        let id = "apr-0196a3bc400070008000000000000002";
+        let cli = Cli::try_parse_from(["grdr-approve", "--request", id]).unwrap();
+        let key = grdr_crypto::approver_test_keys::TestApproverKey::generate_ecdsa().unwrap();
+        let client = protected_mock_client(ProtectedQueuedScenario::HappyPath, id, &key);
+        let surface = ProtectedQueuedMockSurface {
+            choice: ApprovalChoice::AllowOnce,
+            presented: std::cell::Cell::new(false),
+            collected: std::cell::Cell::new(false),
+            prompt_delay: std::time::Duration::ZERO,
+            key,
+        };
+        let report =
+            run_queued_with_client(&cli, Profile::Protected, id, &surface, &client).unwrap();
+        assert!(surface.presented.get());
+        assert!(surface.collected.get());
+        assert_eq!(
+            client
+                .prepare_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(
+            client
+                .answer_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(report.status, DecisionStatus::Approved);
+        assert_eq!(report.grant_id.as_deref(), Some(id));
+        assert_eq!(report.prompt.required_grade, RequiredGrade::G1UserPresence);
+    }
+
+    #[test]
+    fn protected_queued_approval_fails_closed_on_challenge_failure_expiry_and_mismatch() {
+        let id = "apr-0196a3bc400070008000000000000003";
+        let cli = Cli::try_parse_from(["grdr-approve", "--request", id]).unwrap();
+
+        for scenario in [
+            ProtectedQueuedScenario::AcquireDenied,
+            ProtectedQueuedScenario::AcquireIpcError,
+            ProtectedQueuedScenario::DowngradedG0,
+            ProtectedQueuedScenario::ControlCharChallenge,
+            ProtectedQueuedScenario::EmptyReceipt,
+        ] {
+            let key = grdr_crypto::approver_test_keys::TestApproverKey::generate_ecdsa().unwrap();
+            let client = protected_mock_client(scenario, id, &key);
+            let surface = ProtectedQueuedMockSurface {
+                choice: ApprovalChoice::AllowOnce,
+                presented: std::cell::Cell::new(false),
+                collected: std::cell::Cell::new(false),
+                prompt_delay: std::time::Duration::ZERO,
+                key,
+            };
+            let err = run_queued_with_client(&cli, Profile::Protected, id, &surface, &client)
+                .unwrap_err();
+            assert!(!matches!(err, ApproveError::Unavailable(_)));
+            assert!(!surface.presented.get());
+            assert!(!surface.collected.get());
+            assert_eq!(
+                client
+                    .answer_calls
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                0
+            );
+            if matches!(scenario, ProtectedQueuedScenario::DowngradedG0) {
+                assert_eq!(
+                    client
+                        .prepare_calls
+                        .load(std::sync::atomic::Ordering::SeqCst),
+                    0
+                );
+            }
+        }
+
+        let key = grdr_crypto::approver_test_keys::TestApproverKey::generate_ecdsa().unwrap();
+        let expired_client =
+            protected_mock_client(ProtectedQueuedScenario::ExpiredWhilePromptOpen, id, &key);
+        let expired_surface = ProtectedQueuedMockSurface {
+            choice: ApprovalChoice::AllowOnce,
+            presented: std::cell::Cell::new(false),
+            collected: std::cell::Cell::new(false),
+            prompt_delay: std::time::Duration::from_millis(1_150),
+            key,
+        };
+        let expired_err = run_queued_with_client(
+            &cli,
+            Profile::Protected,
+            id,
+            &expired_surface,
+            &expired_client,
+        )
+        .unwrap_err();
+        assert!(matches!(expired_err, ApproveError::StepUpFailed(_)));
+        assert!(expired_surface.presented.get());
+        assert!(!expired_surface.collected.get());
+        assert_eq!(
+            expired_client
+                .answer_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+
+        for bad_answer in [
+            ProtectedQueuedScenario::AnswerDeniedMismatch,
+            ProtectedQueuedScenario::AnswerIdMismatch,
+        ] {
+            let key = grdr_crypto::approver_test_keys::TestApproverKey::generate_ecdsa().unwrap();
+            let client = protected_mock_client(bad_answer, id, &key);
+            let surface = ProtectedQueuedMockSurface {
+                choice: ApprovalChoice::AllowOnce,
+                presented: std::cell::Cell::new(false),
+                collected: std::cell::Cell::new(false),
+                prompt_delay: std::time::Duration::ZERO,
+                key,
+            };
+            let err = run_queued_with_client(&cli, Profile::Protected, id, &surface, &client)
+                .unwrap_err();
+            assert!(matches!(err, ApproveError::DaemonIpc(_)));
+        }
+
+        let key = grdr_crypto::approver_test_keys::TestApproverKey::generate_ecdsa().unwrap();
+        let override_cli = Cli::try_parse_from([
+            "grdr-approve",
+            "--request",
+            id,
+            "--local-endpoint",
+            "evil-override",
+        ])
+        .unwrap();
+        let override_client = protected_mock_client(ProtectedQueuedScenario::HappyPath, id, &key);
+        let override_surface = ProtectedQueuedMockSurface {
+            choice: ApprovalChoice::AllowOnce,
+            presented: std::cell::Cell::new(false),
+            collected: std::cell::Cell::new(false),
+            prompt_delay: std::time::Duration::ZERO,
+            key,
+        };
+        let override_err = run_queued_with_client(
+            &override_cli,
+            Profile::Protected,
+            id,
+            &override_surface,
+            &override_client,
+        )
+        .unwrap_err();
+        assert!(matches!(override_err, ApproveError::DeniedOrInvalid(_)));
+        assert!(!override_surface.presented.get());
+        assert!(!override_surface.collected.get());
+        assert_eq!(
+            override_client
+                .get_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        assert_eq!(
+            override_client
+                .prepare_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        assert_eq!(
+            override_client
+                .answer_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
     }
 }

@@ -17,11 +17,11 @@ import {
   readBytesForSource,
   resolveFreshestBaseRef,
   resolveGitRef,
-  resolveParentHead,
   resolveRepoRoot,
   resolveSecurityAuditRecordPath,
 } from "./security-audit-git.mjs";
 import { globSpecToMatcher, isSafeRepoRelative, normalizeRepoRelPath } from "./security-audit-glob.mjs";
+import { withCommitCommandScope, withCommitScope } from "./commit-scope.mjs";
 import { scopeStagedToMerge } from "./merge-scope.mjs";
 import { parseToolCommandPlan } from "./security-audit-scan.mjs";
 
@@ -34,7 +34,7 @@ export const IGNORED_NON_UI_RE =
 const TRUST_CORE_PATHS_REL = "security/trust-core.paths";
 const SHA256_LOWER_HEX_RE = /^[0-9a-f]{64}$/;
 const DELETED_MARKER = "DELETED";
-const VALID_SOURCES = new Set(["disk", "staged", "head"]);
+const VALID_SOURCES = new Set(["disk", "staged", "head", "tree"]);
 const VALID_VERDICTS = new Set(["pass", "fail"]);
 
 function parseStrictNonNegInt(value, label) {
@@ -193,8 +193,45 @@ export function discoverChangedNonUiFiles(cwd = process.cwd()) {
   return state.files;
 }
 
+function withRecordInputs({ cwd, files, source, ref, forCommand }, build) {
+  const rootDir = resolveRepoRoot(cwd);
+  if (forCommand || source === "staged") {
+    const run = (fn) => (forCommand ? withCommitCommandScope(forCommand, cwd, fn) : withCommitScope({ targetCwd: cwd, subcommand: "commit" }, fn));
+    return run((scope) => {
+      if (!scope.ok) throw new Error(`GRDR-HOOK-0001 ${scope.error}`);
+      const headRef = scope.treeOrHeadRef ?? "HEAD";
+      return build({
+        rootDir: scope.rootDir,
+        recordPath: resolveSecurityAuditRecordPath(cwd, scope.effectiveGitDir),
+        targetFiles: filterNonUiSecurityPaths(Array.isArray(files) ? files : scope.files, scope.rootDir, scope.scopeCtx, headRef),
+        hashOpts: { source: scope.source, headRef, deletedFiles: scope.deleted, canonicalClean: Boolean(scope.canonicalClean), ctx: scope.scopeCtx },
+      });
+    });
+  }
+  if (ref || (source && source !== "disk")) {
+    const effSource = source ?? "head";
+    if (!VALID_SOURCES.has(effSource)) throw new Error(`GRDR-HOOK-0001 invalid audit source "${printableText(effSource, 32)}"`);
+    const effRef = ref ?? "HEAD";
+    const discovered = Array.isArray(files) ? undefined : parseRequiredNameStatusZ(["diff-tree", "--no-ext-diff", "-r", "--root", "--name-status", "-z", "HEAD", effRef], rootDir);
+    if (discovered && !discovered.ok) throw new Error(`GRDR-HOOK-0001 ${discovered.error}`);
+    const deletedFiles = discovered ? new Set(filterNonUiSecurityPaths([...discovered.deleted], rootDir, undefined, effRef)) : new Set();
+    return build({
+      rootDir,
+      recordPath: resolveSecurityAuditRecordPath(cwd),
+      targetFiles: filterNonUiSecurityPaths(Array.isArray(files) ? files : discovered.files, rootDir, undefined, effRef),
+      hashOpts: { source: effSource, headRef: effRef, deletedFiles, canonicalClean: false },
+    });
+  }
+  const discovered = Array.isArray(files) ? undefined : discoverBranchState(rootDir);
+  if (discovered && !discovered.ok) throw new Error(`GRDR-HOOK-0001 ${discovered.error}`);
+  const targetFiles = Array.isArray(files) ? filterNonUiSecurityPaths(files, rootDir) : discovered.files;
+  const deletedFiles = discovered ? discovered.deletedFiles : new Set(targetFiles.filter((f) => !existsSync(resolve(rootDir, f))));
+  return build({ rootDir, recordPath: resolveSecurityAuditRecordPath(cwd), targetFiles, hashOpts: { source: "disk", deletedFiles, canonicalClean: true } });
+}
+
 export function recordSecurityAudit({
-  cwd = process.cwd(), verdict = "pass", summary = "", unresolvedIssues = 0, unresolvedHardening = 0, reviewer = "grdr-security-judge", files,
+  cwd = process.cwd(), verdict = "pass", summary = "", unresolvedIssues = 0, unresolvedHardening = 0,
+  reviewer = "grdr-security-judge", files, source, ref, forCommand,
 }) {
   const cleanVerdict = typeof verdict === "string" ? verdict.trim() : "";
   if (!VALID_VERDICTS.has(cleanVerdict)) throw new Error('GRDR-HOOK-0001 verdict must be "pass" or "fail"');
@@ -202,26 +239,24 @@ export function recordSecurityAudit({
   const cleanIssues = parseStrictNonNegInt(unresolvedIssues, "unresolvedIssues");
   const cleanHardening = parseStrictNonNegInt(unresolvedHardening, "unresolvedHardening");
 
-  const rootDir = resolveRepoRoot(cwd);
-  const discovered = Array.isArray(files) ? undefined : discoverBranchState(rootDir);
-  if (discovered && !discovered.ok) throw new Error(`GRDR-HOOK-0001 ${discovered.error}`);
-
-  const targetFiles = Array.isArray(files) ? filterNonUiSecurityPaths(files, rootDir) : discovered.files;
-  const deletedFiles = discovered ? discovered.deletedFiles : new Set(targetFiles.filter((f) => !existsSync(resolve(rootDir, f))));
-  const trustCoreFiles = findTrustCoreFiles(targetFiles, rootDir);
-  const record = {
-    recordedAt: new Date().toISOString(),
-    verdict: cleanVerdict,
-    unresolvedIssues: cleanIssues,
-    unresolvedHardening: cleanHardening,
-    reviewer: reviewer.trim(),
-    summary: String(summary ?? ""),
-    trustCoreTouched: trustCoreFiles.length > 0,
-    trustCoreFiles,
-    fileHashes: collectNonUiFileHashes(rootDir, targetFiles, { source: "disk", deletedFiles, canonicalClean: true }),
-  };
-
-  const target = resolveSecurityAuditRecordPath(cwd);
+  const { target, record } = withRecordInputs({ cwd, files, source, ref, forCommand }, (resolved) => {
+    const headRef = resolved.hashOpts.headRef ?? "HEAD";
+    const trustCoreFiles = findTrustCoreFiles(resolved.targetFiles, resolved.rootDir, resolved.hashOpts.ctx, headRef);
+    return {
+      target: resolved.recordPath,
+      record: {
+        recordedAt: new Date().toISOString(),
+        verdict: cleanVerdict,
+        unresolvedIssues: cleanIssues,
+        unresolvedHardening: cleanHardening,
+        reviewer: reviewer.trim(),
+        summary: String(summary ?? ""),
+        trustCoreTouched: trustCoreFiles.length > 0,
+        trustCoreFiles,
+        fileHashes: collectNonUiFileHashes(resolved.rootDir, resolved.targetFiles, resolved.hashOpts),
+      },
+    };
+  });
   mkdirSync(dirname(target), { recursive: true });
   try {
     if (lstatSync(target).isSymbolicLink()) throw new Error("GRDR-HOOK-0001 refusing to overwrite symlinked audit record");
@@ -332,58 +367,16 @@ export function evaluateSecurityAuditFiles(
 }
 
 function evaluateCommitAction(action) {
-  let effectiveGitDir = action.gitDir;
-  if (!effectiveGitDir && action.hasExplicitWorkTree && action.gitDiscoveryCwd) {
-    try {
-      resolveSecurityAuditRecordPath(action.gitDiscoveryCwd);
-    } catch (error) {
-      return [`security-audit: ${printableText(error.message, 120)}.`];
-    }
-    const discovered = gitOptionalLine(["rev-parse", "--git-dir"], action.gitDiscoveryCwd);
-    if (!discovered) {
-      return [`security-audit: cannot inspect git state at "${printableText(action.gitDiscoveryCwd, 80)}"; failing closed.`];
-    }
-    effectiveGitDir = resolve(action.gitDiscoveryCwd, discovered);
-  }
-  const ctx = effectiveGitDir
-    ? (action.hasExplicitWorkTree ? { gitDir: effectiveGitDir, workTree: action.targetCwd } : { gitDir: effectiveGitDir })
-    : undefined;
-  if (!isGitRepository(action.targetCwd, ctx)) {
-    return [`security-audit: cannot inspect git state at "${printableText(action.targetCwd, 80)}"; failing closed.`];
-  }
-  const rootDir = resolveRepoRoot(action.targetCwd, ctx);
-  const useDisk = action.chainedAdd || action.hasAll || action.hasPathspecOrPartial;
-  const stagedAll = parseRequiredNameStatusZ(["diff", "--no-ext-diff", "--cached", "--name-status", "-z"], rootDir, ctx);
-  const staged = scopeStagedToMerge(stagedAll, rootDir, ctx);
-  if (!staged.ok) return [`security-audit: failed reading staged git diff (${staged.error}).`];
-
-  const files = [...staged.files];
-  const deleted = new Set(staged.deleted);
-  if (action.hasAmend) {
-    const hasParent = resolveParentHead(rootDir, ctx);
-    const amendDiff = hasParent
-      ? parseRequiredNameStatusZ(["diff", "--no-ext-diff", "--cached", "--name-status", "-z", "HEAD~1"], rootDir, ctx)
-      : parseRequiredNameStatusZ(["diff-tree", "--no-ext-diff", "-r", "--root", "--no-commit-id", "--name-status", "-z", "HEAD"], rootDir, ctx);
-    if (!amendDiff.ok) return [`security-audit: failed reading amended git diff (${amendDiff.error}).`];
-    files.push(...amendDiff.files);
-    for (const d of amendDiff.deleted) deleted.add(d);
-  }
-  if (useDisk) {
-    const unstaged = parseRequiredNameStatusZ(["diff", "--no-ext-diff", "--name-status", "-z"], rootDir, ctx);
-    if (!unstaged.ok) return [`security-audit: failed reading working tree diff (${unstaged.error}).`];
-    files.push(...unstaged.files);
-    for (const d of unstaged.deleted) deleted.add(d);
-    if (action.chainedAdd) {
-      const untracked = gitRequiredLinesZ(["ls-files", "--others", "--exclude-standard", "-z"], rootDir, ctx);
-      if (!untracked.ok) return [`security-audit: failed listing untracked files (${untracked.error}).`];
-      files.push(...untracked.lines);
-    }
-    for (const d of [...deleted]) {
-      if ((action.chainedAdd || !staged.deleted.has(d)) && existsSync(resolve(rootDir, d))) deleted.delete(d);
-    }
-  }
-  return evaluateSecurityAuditFiles(uniqueSorted(files), action.targetCwd, {
-    source: useDisk ? "disk" : "staged", canonicalClean: useDisk, deletedFiles: deleted, gitDir: effectiveGitDir, ctx,
+  return withCommitScope(action, (scope) => {
+    if (!scope.ok) return [`security-audit: ${scope.error}`];
+    return evaluateSecurityAuditFiles(scope.files, scope.targetCwd ?? action.targetCwd, {
+      source: scope.source,
+      headRef: scope.treeOrHeadRef ?? "HEAD",
+      canonicalClean: Boolean(scope.canonicalClean),
+      deletedFiles: scope.deleted,
+      gitDir: scope.effectiveGitDir,
+      ctx: scope.scopeCtx,
+    });
   });
 }
 
@@ -468,6 +461,9 @@ if (isMainModule()) {
         unresolvedHardening: getCliArg(argv, "--unresolved-hardening", "0"),
         reviewer: getCliArg(argv, "--reviewer", "grdr-security-judge"),
         files,
+        source: getCliArg(argv, "--source", undefined),
+        ref: getCliArg(argv, "--ref", undefined),
+        forCommand: getCliArg(argv, "--for-command", undefined),
       });
       const auditRel = relative(process.cwd(), resolveSecurityAuditRecordPath(process.cwd())).replace(/\\/g, "/");
       const trustSuffix = rec.trustCoreTouched ? `, ${rec.trustCoreFiles.length} trust-core` : "";

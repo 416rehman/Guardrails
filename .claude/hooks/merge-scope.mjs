@@ -18,8 +18,8 @@ function resolveCommit(rev, rootDir, ctx) {
 
 // Narrowing applies only when MERGE_HEAD is the current tip of the base ref (its content was
 // reviewed there) and is not already part of HEAD. Any other merge keeps every staged path.
-function resolveBaseMergeHead(rootDir, ctx) {
-  const mergeHead = resolveCommit("MERGE_HEAD", rootDir, ctx);
+function resolveBaseMergeTip(candidateRev, rootDir, ctx) {
+  const mergeHead = resolveCommit(candidateRev, rootDir, ctx);
   if (!mergeHead) return undefined;
   const base = resolveFreshestBaseRef(rootDir, ctx);
   if (!base || resolveCommit(base, rootDir, ctx) !== mergeHead) return undefined;
@@ -28,12 +28,31 @@ function resolveBaseMergeHead(rootDir, ctx) {
 }
 
 export function resolveMergeScope(rootDir, ctx) {
-  const mergeHead = resolveBaseMergeHead(rootDir, ctx);
+  const mergeHead = resolveBaseMergeTip("MERGE_HEAD", rootDir, ctx);
   if (!mergeHead) return { ok: true, kind: MergeScope.NotMerging };
   const differing = gitRequiredLinesZ(["diff", "--no-ext-diff", "--cached", "--name-only", "-z", mergeHead], rootDir, ctx);
   if (!differing.ok) return differing;
   const ownPaths = new Set(differing.lines.map((p) => normalizeRepoRelPath(p)).filter(Boolean));
   return { ok: true, kind: MergeScope.BaseMerge, ownPaths };
+}
+
+export function scopeTreeDiffToBaseMerge(diffResult, candidateRev, newTreeOid, rootDir, ctx) {
+  if (!diffResult.ok || !candidateRev || !OBJECT_ID_RE.test(newTreeOid ?? "")) return diffResult;
+  const mergeHead = resolveBaseMergeTip(candidateRev, rootDir, ctx);
+  if (!mergeHead) return diffResult;
+  const differing = gitRequiredLinesZ(
+    ["diff-tree", "--no-ext-diff", "-r", "--name-only", "-z", mergeHead, newTreeOid],
+    rootDir,
+    ctx,
+  );
+  if (!differing.ok) return differing;
+  const ownPaths = new Set(differing.lines.map((p) => normalizeRepoRelPath(p)).filter(Boolean));
+  const scope = { kind: MergeScope.BaseMerge, ownPaths };
+  return {
+    ok: true,
+    files: filterToMergeScope(diffResult.files, scope),
+    deleted: new Set(filterToMergeScope([...diffResult.deleted], scope)),
+  };
 }
 
 export function filterToMergeScope(paths, scope) {

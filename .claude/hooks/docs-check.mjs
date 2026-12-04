@@ -10,6 +10,7 @@ import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { coversBranch, isDevMetaOnlyFiles, isValidWorkBranch, loadRules, parseGitPushCommand } from "./branch-findings.mjs";
 import { actionGitContext, resolveCommandPlan } from "./command-cwd.mjs";
+import { withCommitScope } from "./commit-scope.mjs";
 import { gitContextArgs, gitOptionalBuffer, gitRequiredLinesZ, readBatchBytesForSource, resolveFreshestBaseRef, resolveRepoRoot } from "./security-audit-git.mjs";
 import { normalizeRepoRelPath } from "./security-audit-glob.mjs";
 
@@ -330,15 +331,32 @@ export function checkEngineeringContent(
   return found;
 }
 
-function stagedProductFiles(cwd, ctx) {
-  return gitRequiredLinesZ(["diff", "--cached", "--name-only", "--diff-filter=d", "-z"], cwd, ctx);
-}
-
 function checkFileContent(relPath, content, options) {
   return [
     ...checkEngineeringContent(relPath, content, options),
     ...checkWebStack(relPath, content),
   ];
+}
+
+export function evaluateEngineeringScope(scope, options = {}) {
+  if (!scope?.ok) {
+    return [`docs: cannot inspect files for git ${scope?.subcommand ?? "commit"} (${scope?.error ?? "unknown"}).`];
+  }
+  const targets = scope.files.filter(
+    (rel) => !scope.deleted?.has(rel) && (isProductSourcePath(rel) || isWebPackageJsonPath(rel)),
+  );
+  if (targets.length === 0) return [];
+  const bytesByPath = readBatchBytesForSource(scope.rootDir, targets, {
+    source: scope.source,
+    headRef: scope.treeOrHeadRef,
+    canonicalClean: Boolean(scope.canonicalClean),
+    ctx: scope.scopeCtx,
+  });
+  const found = [];
+  for (const [relPath, buf] of bytesByPath) {
+    found.push(...checkFileContent(relPath, buf.toString("utf8"), options));
+  }
+  return found;
 }
 
 export function evaluateEngineeringPayload(payload, cwd = process.cwd(), options = {}) {
@@ -371,19 +389,9 @@ export function evaluateEngineeringPayload(payload, cwd = process.cwd(), options
   const found = options.commandPlan ? [] : [...plan.errors];
   for (const act of plan.actions) {
     if (act.type !== "commit") continue;
-    const ctx = actionGitContext(act);
-    const rootDir = resolveRepoRoot(act.gitDiscoveryCwd ?? act.targetCwd, ctx);
-    const stagedRes = stagedProductFiles(rootDir, ctx);
-    if (!stagedRes.ok) {
-      found.push(`docs: cannot inspect staged files for commit (${stagedRes.error}).`);
-      continue;
-    }
-    const staged = stagedRes.lines.filter((rel) => isProductSourcePath(rel) || isWebPackageJsonPath(rel));
-    if (staged.length === 0) continue;
-    const bytesByPath = readBatchBytesForSource(rootDir, staged, { source: "staged", ctx });
-    for (const [relPath, buf] of bytesByPath) {
-      found.push(...checkFileContent(relPath, buf.toString("utf8"), options));
-    }
+    withCommitScope(act, (scope) => {
+      found.push(...evaluateEngineeringScope(scope, options));
+    });
   }
   return found;
 }
