@@ -283,13 +283,20 @@ pub async fn connect_reply(
 
 /// The process identity the proxy derives for a loopback connection made by this test process.
 pub async fn this_process_as_peer() -> TestResult<grdr_proxy::cred_inject::PeerProcess> {
+    this_process_as_peer_for_profile(grdr_wire::peer_auth::Profile::User).await
+}
+
+/// The process identity the proxy derives under a specific profile for a loopback connection made by this test process.
+pub async fn this_process_as_peer_for_profile(
+    profile: grdr_wire::peer_auth::Profile,
+) -> TestResult<grdr_proxy::cred_inject::PeerProcess> {
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
     let addr = listener.local_addr()?;
     let (client, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
     let _client = client?;
     let (server_side, _) = accepted?;
     Ok(
-        grdr_proxy::cred_inject::resolve_tcp_loopback_provenance(&server_side)
+        grdr_proxy::cred_inject::resolve_tcp_loopback_provenance_for_profile(&server_side, profile)
             .await
             .process(),
     )

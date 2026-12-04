@@ -266,6 +266,37 @@ pub fn verify_open_private_file_for_profile(
     ))
 }
 
+pub fn verify_open_boot_file_trust(file: &File, secret: bool) -> Result<(), PeerError> {
+    verify_open_file_trust(file, false)?;
+    if secret {
+        #[cfg(windows)]
+        verify_open_private_file(file)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+            let metadata = file
+                .metadata()
+                .map_err(|e| PeerError::PathUnsafe(e.to_string()))?;
+            let mode = metadata.permissions().mode();
+            let (_, service_group) = crate::unix_peer::current_effective_ids()
+                .ok_or_else(|| PeerError::Unverifiable("effective uid/gid unavailable".into()))?;
+            if (mode & 0o007) != 0 || ((mode & 0o040) != 0 && metadata.gid() != service_group) {
+                return Err(PeerError::PathUnsafe(
+                    "secret file must keep access limited to the owner or service group"
+                        .to_string(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn open_private_key_file(path: &Path) -> Result<File, PeerError> {
+    let file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0)?;
+    verify_open_boot_file_trust(&file, true)?;
+    Ok(file)
+}
+
 #[cfg(not(any(unix, windows)))]
 pub fn verify_open_file_trust(_file: &File, _protected: bool) -> Result<(), PeerError> {
     Err(PeerError::Unverifiable(

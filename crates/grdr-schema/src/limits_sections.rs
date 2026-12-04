@@ -3,6 +3,7 @@
 
 use crate::limits_airgap::{AIRGAP_KEYS, AIRGAP_SECTION};
 use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
+use crate::limits_model::{MODEL_KEYS, MODEL_SECTION};
 use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
 use crate::limits_updater::{UPDATER_KEYS, UPDATER_SECTION};
 
@@ -343,9 +344,6 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "disk_headroom_min_pct",
             "synthetic_alarm_max_age_days",
             "tcp_probe_timeout_ms",
-            "tls_connect_timeout_ms",
-            "tls_read_timeout_ms",
-            "nats_banner_read_timeout_ms",
             "pg_wire_timeout_ms",
             "probe_http_timeout_s",
             "max_pg_wire_frame_bytes",
@@ -388,6 +386,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "rto_relational_minutes",
             "rto_events_hours",
             "rollback_circuit_breaker_pct",
+            "boot_file_max_bytes",
         ],
     ),
     (
@@ -491,6 +490,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "max_outcomes",
         ],
     ),
+    (MODEL_SECTION, MODEL_KEYS),
 ];
 
 pub(crate) fn allowed_keys_for_section(section: &str) -> Option<&'static [&'static str]> {

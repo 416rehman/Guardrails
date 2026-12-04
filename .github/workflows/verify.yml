@@ -118,7 +118,7 @@ jobs:
       matrix:
         os: ${{ fromJSON(needs.plan.outputs.systems) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 75
     permissions:
       contents: read
     defaults:

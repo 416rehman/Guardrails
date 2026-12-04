@@ -6,7 +6,9 @@ use grdr_model::eval::{CacheScope, ObligationKind, add_seconds};
 use grdr_model::{ActionAttempt, Grant, GrantScope, Mode, TimelockAllowance, Verdict};
 use jiff::Timestamp;
 
-use super::caps::{Entropy, Obligation, default_control_point_caps};
+use super::caps::{
+    Entropy, Obligation, control_point_caps, control_point_caps_without_hold, control_point_hold,
+};
 use super::engine::{CachedVerdictEntry, Engine, MAX_SPENT_TOMBSTONES};
 use super::engine_snapshot::{build_receipt, parse_note_epoch};
 use super::engine_types::{EngineOutput, verdict_cache_key};
@@ -26,6 +28,19 @@ impl Engine {
         entropy: &mut dyn Entropy,
         now: Timestamp,
     ) -> EngineOutput {
+        let hold = match control_point_hold(attempt.control_point, host_deadline_ms) {
+            Ok(hold) => hold,
+            Err(err) => {
+                return self.finish_fail_closed(
+                    attempt,
+                    "policy.limits-error",
+                    "system",
+                    &err.to_string(),
+                    "Install a build with valid policy limits.",
+                    now,
+                );
+            }
+        };
         let session_frozen = self.frozen_sessions.contains(&attempt.session_id);
         if session_frozen {
             options.session_freeze = SessionFreezeState::Frozen;
@@ -112,7 +127,7 @@ impl Engine {
             None
         };
         let bundle_ref = eval_bundle.as_ref().unwrap_or(&self.compiled);
-        let caps = default_control_point_caps(attempt.control_point, host_deadline_ms);
+        let caps = control_point_caps(attempt.control_point, hold);
 
         let mut working_attempt = attempt.clone();
         let mut modify_attempts: u8 = 0;
@@ -402,7 +417,7 @@ impl Engine {
             .copied()
             .unwrap_or(0);
         self.record_session_outcome(&attempt, Verdict::Deny, label_epoch, now);
-        let caps = default_control_point_caps(attempt.control_point, None);
+        let caps = control_point_caps_without_hold(attempt.control_point);
         let executed_verb =
             degrade_verdict(Verdict::Deny, &caps, false, TimelockAllowance::Unavailable);
         let receipt = build_receipt(

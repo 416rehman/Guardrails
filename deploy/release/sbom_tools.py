@@ -350,15 +350,50 @@ def verify_containerfile_hardening(path: Path) -> None:
     if "--locked" not in text:
         raise ValueError(f"{path} cargo build must use --locked")
     if "server" in path.name.lower():
-        for req_token in (
-            "/src/web/dist-operator",
-            "GRDR_OPERATOR_BIND",
-            "--operator-bind",
-            "GRDR_OPERATOR_WEB_DIR",
-            "--operator-web-dir",
-        ):
-            if req_token not in text:
-                raise ValueError(f"{path} server Containerfile missing operator plane requirement: {req_token}")
+        if "/src/web/dist-operator" not in text:
+            raise ValueError(
+                f"{path} server Containerfile missing operator plane requirement: /src/web/dist-operator"
+            )
+        uses_boot_file = (
+            "ENV GRDR_CONFIG=/etc/grdr/server.toml" in text
+            and "deploy/docker/server.toml /etc/grdr/server.toml" in text
+        )
+        if uses_boot_file:
+            boot_toml = next(
+                (
+                    parent / "deploy" / "docker" / "server.toml"
+                    for parent in path.resolve().parents
+                    if (parent / "deploy" / "docker" / "server.toml").is_file()
+                ),
+                ROOT / "deploy" / "docker" / "server.toml",
+            )
+            boot = tomllib.loads(boot_toml.read_text("utf-8"))
+            srv = boot.get("server", {})
+            api = srv.get("api", {})
+            op = srv.get("operator", {})
+            if not isinstance(api.get("listen"), str) or not api["listen"].strip():
+                raise ValueError(f"{boot_toml} missing server.api.listen")
+            if not isinstance(api.get("web_dir"), str) or not api["web_dir"].strip():
+                raise ValueError(f"{boot_toml} missing server.api.web_dir")
+            if not isinstance(op.get("listen"), str) or not op["listen"].strip():
+                raise ValueError(f"{boot_toml} missing server.operator.listen")
+            if not isinstance(op.get("web_dir"), str) or not op["web_dir"].strip():
+                raise ValueError(f"{boot_toml} missing server.operator.web_dir")
+            if api["listen"].strip() == op["listen"].strip():
+                raise ValueError(f"{boot_toml} server.api.listen collides with server.operator.listen")
+            if api["web_dir"].strip() == op["web_dir"].strip():
+                raise ValueError(f"{boot_toml} server.api.web_dir collides with server.operator.web_dir")
+        else:
+            for req_token in (
+                "GRDR_OPERATOR_BIND",
+                "--operator-bind",
+                "GRDR_OPERATOR_WEB_DIR",
+                "--operator-web-dir",
+            ):
+                if req_token not in text:
+                    raise ValueError(
+                        f"{path} server Containerfile missing operator plane requirement: {req_token}"
+                    )
     if "fips" in path.name.lower():
         if "--features fips" not in text:
             raise ValueError(f"{path} FIPS Containerfile must compile with --features fips")

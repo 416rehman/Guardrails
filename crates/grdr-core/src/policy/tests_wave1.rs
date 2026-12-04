@@ -25,11 +25,11 @@ mod suite {
         RequestBuildOptions, SimpleRuleView, SnapshotObligation, VerificationHints, VerifiedBundle,
         WorkspaceScope, advanced_to_cedar, build_cedar_request_with_options,
         canonicalize_cedar_via_roundtrip, compile_down_claude_code, compile_down_codex,
-        compile_packs_with_options, default_control_point_caps, degrade_verdict, derive_verdict,
-        effective_timelock_allowance, essentials_pack, lint_cedar_source_extended,
-        merge_policy_layers, parse_cedar_to_advanced, render_claude_settings_json,
-        render_codex_requirements_toml, replay_pack_4bucket, replay_rule, resolve_verdict,
-        simple_to_advanced, verify_compile_down_subset,
+        compile_packs_with_options, control_point_caps_without_hold, default_control_point_caps,
+        degrade_verdict, derive_verdict, effective_timelock_allowance, essentials_pack,
+        lint_cedar_source_extended, merge_policy_layers, parse_cedar_to_advanced,
+        render_claude_settings_json, render_codex_requirements_toml, replay_pack_4bucket,
+        replay_rule, resolve_verdict, simple_to_advanced, verify_compile_down_subset,
     };
 
     const TEST_SNAP_KEY: [u8; 32] = [7u8; 32];
@@ -711,12 +711,15 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
         assert!(built.absent.contains(&ContextField::UserIdentity));
         assert!(built.absent.contains(&ContextField::EndpointPort));
 
-        let caps = default_control_point_caps(ControlPoint::McpBroker, Some(1_000));
+        let caps = default_control_point_caps(ControlPoint::McpBroker, Some(1_000)).unwrap();
         assert_eq!(caps.hold, HoldCapability::CanHold { deadline_ms: 800 });
-        let caps_max = default_control_point_caps(ControlPoint::Proxy, Some(60_000));
+        let caps_max = default_control_point_caps(ControlPoint::Proxy, Some(60_000)).unwrap();
+        let limits = grdr_schema::limits::load_embedded_limits().unwrap();
         assert_eq!(
             caps_max.hold,
-            HoldCapability::CanHold { deadline_ms: 1_000 }
+            HoldCapability::CanHold {
+                deadline_ms: limits.endpoint.ipc.command_hold_max_ms,
+            }
         );
 
         let ess_on_g0 = DeriveInput {
@@ -917,7 +920,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             device_max_grade: ApprovalGrade::G2,
             timelock_enabled: false,
             observer: BoundaryObserver::None,
-            caps: default_control_point_caps(ControlPoint::Hook, None),
+            caps: control_point_caps_without_hold(ControlPoint::Hook),
             modify_attempts: 0,
         };
         let mut entropy = DeterministicEntropy::from_seed_bytes(b"snap");
@@ -958,7 +961,8 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             Some("policy.obligation-unmet")
         );
         let mut mcp_snap_cfg = cfg;
-        mcp_snap_cfg.caps = default_control_point_caps(ControlPoint::McpBroker, Some(5000));
+        mcp_snap_cfg.caps =
+            default_control_point_caps(ControlPoint::McpBroker, Some(5000)).unwrap();
         let out_lifted_mcp =
             resolve_verdict(&del, &bundle, &built_lifted, &mcp_snap_cfg, &mut entropy).unwrap();
         assert_eq!(out_lifted_mcp.verdict, Verdict::Allow);
