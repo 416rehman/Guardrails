@@ -42,6 +42,7 @@ mod status;
 mod support_bundle;
 mod support_redact;
 mod tar_archive;
+mod version;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -57,7 +58,7 @@ pub(crate) enum ProfileArg {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "grdr", about = "Guardrails ADR endpoint CLI")]
+#[command(name = "grdr", version, about = "Guardrails ADR endpoint CLI")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -273,17 +274,10 @@ pub(crate) enum Command {
         #[command(subcommand)]
         action: ExceptionsCommand,
     },
-    /// Inspect local endpoint readiness, agent discovery, and Windows telemetry exposure (read-only).
-    Doctor {
-        #[arg(long, default_value_t = false)]
-        json: bool,
-
-        #[arg(long, value_enum, default_value_t = ProfileArg::User)]
-        profile: ProfileArg,
-
-        #[arg(long, default_value_t = false)]
-        strict: bool,
-    },
+    /// Inspect local endpoint readiness, service, daemon IPC, enrolment, hooks, updates, and network (read-only).
+    Doctor(doctor::DoctorCliArgs),
+    /// Print installed Guardrails ADR CLI and component versions.
+    Version(version::VersionCliArgs),
     /// Inspect effective outbound endpoint destinations (empty in isolated mode unless allow-listed).
     Egress(egress::EgressCliArgs),
     /// Build, preview, or inspect an on-device redacted support bundle.
@@ -372,7 +366,7 @@ fn effective_effect(command: &Command, contract: &Contract) -> Effect {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    if !matches!(cli.command, Command::Doctor { .. })
+    if !matches!(cli.command, Command::Doctor(_))
         && let Err(err) = grdr_crypto::startup_crypto_self_test_from_env()
     {
         eprintln!("{err}");
