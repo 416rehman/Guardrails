@@ -25,7 +25,7 @@ pub use manifest_compat::{
 };
 pub use support::{
     CompatibilityMatrixContract, ContractCompatSpec, DeviceKeySupportStatus, DeviceKeysSupport,
-    EMBEDDED_SUPPORT_TOML, PlatformBaseline, ReleasePolicy, SupportContract,
+    EMBEDDED_SUPPORT_TOML, PlatformBaseline, ReleasePolicy, SupportContract, TestedObjectStore,
     load_embedded_support_contract, parse_support_toml,
 };
 pub use upgrade_path::{

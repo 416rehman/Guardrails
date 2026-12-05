@@ -24,6 +24,7 @@ grdr-agents = { workspace = true }
 grdr-blob = { workspace = true }
 grdr-bus-log = { workspace = true }
 grdr-bus-nats = { workspace = true }
+grdr-compat = { workspace = true }
 grdr-comply = { workspace = true }
 grdr-core = { workspace = true }
 grdr-crypto = { workspace = true }
@@ -68,6 +69,7 @@ zeroize = { workspace = true }
 [dev-dependencies]
 grdr = { path = ".", features = ["test-caller-override"] }
 grdr-model = { workspace = true, features = ["testkit"] }
+grdr-ports-testkit = { workspace = true }
 
 [lints]
 workspace = true

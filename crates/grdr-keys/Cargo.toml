@@ -1,0 +1,32 @@
+[package]
+name = "grdr-keys"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+readme = "README.md"
+
+[package.metadata.grdr]
+layer = 3
+privilege = "none"
+surface = "internal"
+renders = "none"
+
+[dependencies]
+base64 = { workspace = true }
+grdr-crypto = { workspace = true }
+grdr-ports = { workspace = true }
+grdr-schema = { workspace = true }
+jiff = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true, features = ["serde"] }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+grdr-ports-testkit = { workspace = true }
+uuid = { workspace = true }
+
+[lints]
+workspace = true

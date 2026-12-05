@@ -4,6 +4,7 @@
 use grdr_bus_nats::{NatsConfig, NatsJetStreamBus};
 use grdr_rel_postgres::{POSTGRES_MIGRATIONS, PostgresConfig, PostgresTransport};
 
+use crate::server_preflight::nats_probes;
 use crate::server_preflight::pg_tls_probes;
 use crate::server_preflight::probe_types::{
     CODE_NATS_TCP, CODE_NATS_URL, CODE_OBJECT_STORE, CODE_PG_DSN, CODE_STORAGE, CheckOutcome,
@@ -11,6 +12,7 @@ use crate::server_preflight::probe_types::{
     normalize_path_for_overlap, probe_tcp_reachability, push_raw, raw_to_check,
 };
 use crate::server_preflight::s3_auth;
+use crate::server_preflight::s3_data;
 use crate::server_preflight::s3_probes;
 use crate::server_preflight::storage_probes;
 
@@ -117,6 +119,7 @@ pub(super) fn check_postgres(
 pub(super) fn check_nats(
     opts: &PreflightOptions<'_>,
     probe_network: bool,
+    thresholds: &PreflightThresholds,
     checks: &mut Vec<PreflightCheck>,
 ) {
     let Some(url) = opts.nats_url else {
@@ -148,19 +151,32 @@ pub(super) fn check_nats(
                 let probe = match NatsJetStreamBus::connect(cfg)
                     .and_then(|bus| bus.check_connectivity())
                 {
-                    Ok(()) => mk_check(
-                        "PF-03",
-                        "nats_tls_handshake",
-                        CheckOutcome::Pass,
-                        "Verified TLS and JetStream connectivity.".into(),
-                        None,
-                        None,
-                    ),
+                    Ok(account) => {
+                        checks.extend(nats_probes::release_and_listener_checks(
+                            url,
+                            account.server_version.as_deref(),
+                            thresholds,
+                        ));
+                        mk_check(
+                            "PF-03",
+                            "nats_tls_handshake",
+                            CheckOutcome::Pass,
+                            format!(
+                                "Verified TLS and JetStream for this account (streams={}, consumers={}, max_storage={}).",
+                                account.streams, account.consumers, account.max_file_storage_bytes
+                            ),
+                            None,
+                            None,
+                        )
+                    }
                     Err(err) => mk_check(
                         "PF-03",
                         "nats_tls_handshake",
                         CheckOutcome::Fail,
-                        "Could not establish a verified NATS TLS connection with JetStream enabled.".into(),
+                        format!(
+                            "Could not reach JetStream over verified TLS: {}",
+                            err.message
+                        ),
                         Some(CODE_NATS_TCP.into()),
                         Some(err.next_step.as_str()),
                     ),
@@ -235,6 +251,12 @@ pub(super) fn check_object_store(
                 s3_probes::probe_s3_object_store(endpoint, opts, thresholds, now_s),
                 checks,
             );
+            if s3_auth::validate_s3_endpoint_url(endpoint).is_ok() {
+                push_raw(
+                    s3_data::data_plane_checks(endpoint, opts, thresholds),
+                    checks,
+                );
+            }
         } else if let Err(msg) = s3_auth::validate_s3_endpoint_url(endpoint) {
             checks.push(mk_check(
                 "PF-04",
