@@ -72,13 +72,13 @@ impl std::fmt::Debug for SnapshotSealConfig {
     }
 }
 
-fn max_snapshot_bytes() -> Result<usize, StoreError> {
+pub fn max_snapshot_bytes() -> Result<usize, StoreError> {
     grdr_schema::limits::load_embedded_limits()
         .map(|limits| limits.server.federation.max_snapshot_bytes)
         .map_err(|err| StoreError::Codec(format!("load embedded limits for snapshot cap: {err}")))
 }
 
-fn max_hwm_bytes() -> Result<usize, StoreError> {
+pub fn max_hwm_bytes() -> Result<usize, StoreError> {
     let limits = grdr_schema::limits::load_embedded_limits()
         .map_err(|err| StoreError::Codec(format!("load embedded limits for HWM cap: {err}")))?;
     usize::try_from(limits.endpoint.enrolment.record_max_bytes).map_err(|err| {

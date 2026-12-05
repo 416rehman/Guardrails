@@ -107,6 +107,11 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             audit_scan_max_bytes: req_u64(sections, en, "audit_scan_max_bytes")?,
             verify_timeout_ms: req_u64(sections, en, "verify_timeout_ms")?,
             state_reset_request_ttl_s: req_u64(sections, en, "state_reset_request_ttl_s")?,
+            state_reset_request_max_future_s: req_u64(
+                sections,
+                en,
+                "state_reset_request_max_future_s",
+            )?,
         },
         prompts: EndpointPromptLimits {
             median_per_dev_day: req_u32(sections, p, "median_per_dev_day")?,

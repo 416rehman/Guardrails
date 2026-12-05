@@ -78,6 +78,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "audit_scan_max_bytes",
             "verify_timeout_ms",
             "state_reset_request_ttl_s",
+            "state_reset_request_max_future_s",
         ],
     ),
     (

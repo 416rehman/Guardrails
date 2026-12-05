@@ -228,7 +228,29 @@ fn a_request_left_after_its_reset_finished_keeps_the_state_saved_since() {
 }
 
 fn saved_reset_id(dirs: &Dirs, signing_key: &SigningKeypair) -> Option<String> {
-    last_reset_id(&dirs.data, signing_key, KeyFileScope::User)
+    last_reset_id(&dirs.data, signing_key, KeyFileScope::User).unwrap()
+}
+
+/// Seals the planted trust again as state saved after the reset `last_reset_id` ran.
+fn seal_planted_trust_after_reset(dirs: &Dirs, device_key: &SigningKeypair, last_reset_id: String) {
+    open_daemon_snapshot_store(
+        &dirs.data,
+        &dirs.state,
+        device_key,
+        KeyFileScope::User,
+        false,
+    )
+    .unwrap()
+    .save_snapshot(&PersistedDaemonSnapshot {
+        last_state_reset_id: Some(last_reset_id),
+        ..planted_trust_snapshot(SNAPSHOT_SCHEMA_VERSION)
+    })
+    .unwrap();
+}
+
+fn made_request_id(made_s: u64) -> String {
+    let stamp = uuid::Timestamp::from_unix(uuid::NoContext, made_s, 0);
+    uuid::Uuid::new_v7(stamp).simple().to_string()
 }
 
 #[test]
@@ -246,19 +268,7 @@ fn a_replayed_request_is_refused_after_its_backup_folder_is_deleted() {
     crate::receipt_audit::persist_snapshot(&mut state.inner.lock().unwrap()).unwrap();
     drop(state);
     assert_eq!(saved_reset_id(&dirs, &device_key), Some(consumed.clone()));
-    open_daemon_snapshot_store(
-        &dirs.data,
-        &dirs.state,
-        &device_key,
-        KeyFileScope::User,
-        false,
-    )
-    .unwrap()
-    .save_snapshot(&PersistedDaemonSnapshot {
-        last_state_reset_id: Some(consumed),
-        ..planted_trust_snapshot(SNAPSHOT_SCHEMA_VERSION)
-    })
-    .unwrap();
+    seal_planted_trust_after_reset(&dirs, &device_key, consumed);
 
     std::fs::remove_dir_all(&backup_dir).unwrap();
     write_request(&dirs, &request_bytes);
@@ -270,6 +280,79 @@ fn a_replayed_request_is_refused_after_its_backup_folder_is_deleted() {
     assert_healthy_fresh(&dirs.start());
     assert!(newer_backup.join(RESET_DONE_FILE).is_file());
     assert!(newer_backup.join(SNAPSHOT_FILE_NAME).is_file());
+}
+
+#[test]
+fn a_request_older_than_the_last_reset_is_refused() {
+    let dirs = Dirs::create();
+    let device_key = seal_planted_trust(&dirs);
+    let older_backup = request(&dirs);
+    let older_bytes = std::fs::read(dirs.data.join(RESET_REQUEST_FILE)).unwrap();
+    std::fs::remove_file(dirs.data.join(RESET_REQUEST_FILE)).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let newer_backup = request(&dirs);
+    assert_healthy_fresh(&dirs.start());
+    let newer = saved_reset_id(&dirs, &device_key).unwrap();
+    assert!(newer_backup.ends_with(format!("{BACKUP_DIR_PREFIX}{newer}")));
+    seal_planted_trust_after_reset(&dirs, &device_key, newer.clone());
+
+    write_request(&dirs, &older_bytes);
+    assert_planted_trust_loaded(&dirs.start());
+    assert!(!dirs.data.join(RESET_REQUEST_FILE).exists());
+    assert!(!older_backup.exists());
+    assert_eq!(saved_reset_id(&dirs, &device_key), Some(newer));
+}
+
+#[test]
+fn a_request_dated_ahead_of_the_clock_is_removed_and_changes_nothing() {
+    let dirs = Dirs::create();
+    let device_key = seal_planted_trust(&dirs);
+    let max_future_s = grdr_wire::limits::embedded_limits()
+        .unwrap()
+        .state_reset_request_max_future_s;
+    let request_id = made_request_id(unix_now_s().saturating_add(max_future_s + 600));
+
+    plant_request(
+        &dirs,
+        &request_id,
+        &derive_device_id(&device_key),
+        &device_key,
+    );
+    assert_planted_trust_loaded(&dirs.start());
+    assert!(!dirs.data.join(RESET_REQUEST_FILE).exists());
+    assert!(!has_backup_dir(&dirs));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_replay_is_kept_while_the_saved_state_cannot_be_read() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dirs = Dirs::create();
+    let device_key = seal_planted_trust(&dirs);
+    let backup_dir = request(&dirs);
+    let request_bytes = std::fs::read(dirs.data.join(RESET_REQUEST_FILE)).unwrap();
+    assert_healthy_fresh(&dirs.start());
+    let consumed = saved_reset_id(&dirs, &device_key).unwrap();
+    seal_planted_trust_after_reset(&dirs, &device_key, consumed);
+    std::fs::remove_dir_all(&backup_dir).unwrap();
+    write_request(&dirs, &request_bytes);
+
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(dirs.snapshot_path())
+        .unwrap();
+    let err = apply_requested_state_reset(&dirs.data, &dirs.state, &device_key, KeyFileScope::User)
+        .unwrap_err();
+    assert!(err.contains("kept the request"), "{err}");
+    assert!(dirs.data.join(RESET_REQUEST_FILE).is_file());
+    assert!(!backup_dir.exists());
+    drop(held);
+
+    assert_planted_trust_loaded(&dirs.start());
+    assert!(!dirs.data.join(RESET_REQUEST_FILE).exists());
+    assert!(!has_backup_dir(&dirs));
 }
 
 #[test]
@@ -360,9 +443,7 @@ fn an_expired_request_is_removed_and_changes_nothing() {
     let ttl_s = grdr_wire::limits::embedded_limits()
         .unwrap()
         .state_reset_request_ttl_s;
-    let made_s = unix_now_s().saturating_sub(ttl_s.saturating_add(60));
-    let stamp = uuid::Timestamp::from_unix(uuid::NoContext, made_s, 0);
-    let request_id = uuid::Uuid::new_v7(stamp).simple().to_string();
+    let request_id = made_request_id(unix_now_s().saturating_sub(ttl_s.saturating_add(60)));
 
     plant_request(&dirs, &request_id, &device_id, &device_key);
     let state = dirs.start();

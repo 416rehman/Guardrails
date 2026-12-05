@@ -20,6 +20,8 @@ use grdr_store_local::fs_hardening::{
     atomic_write_private_in_verified_dir, ensure_private_dir_all, redact_path_label,
     sync_parent_dir,
 };
+use grdr_store_local::snapshot_seal::{max_hwm_bytes, max_snapshot_bytes};
+use grdr_wire::limits::EmbeddedLimits;
 use serde::{Deserialize, Serialize};
 
 use crate::data_dir_lock::{DataDirLockError, lock_data_dir};
@@ -127,10 +129,10 @@ fn apply_requested_state_reset(
         }
         Ok(_) => {}
     }
-    let ttl_s = grdr_wire::limits::embedded_limits()
-        .map_err(|e| format!("read the limits: {e}"))?
-        .state_reset_request_ttl_s;
-    let request_id = match read_verified_request(&request_path, signing_key, unix_now_s(), ttl_s) {
+    let limits =
+        grdr_wire::limits::embedded_limits().map_err(|e| format!("read the limits: {e}"))?;
+    let request_id = match read_verified_request(&request_path, signing_key, unix_now_s(), &limits)
+    {
         Ok(request_id) => request_id,
         Err(RequestError::Unreadable(detail)) => {
             return Err(format!(
@@ -150,9 +152,16 @@ fn apply_requested_state_reset(
     }
     // The sealed state names the last reset carried out, so a replayed request is refused even
     // after its backup folder is deleted.
-    if last_reset_id(data_dir, signing_key, key_scope).is_some_and(|last| request_id <= last) {
+    let last = last_reset_id(data_dir, signing_key, key_scope).map_err(|detail| {
+        format!("could not read the last reset, kept the request for the next start: {detail}")
+    })?;
+    if let Some(last) = last.filter(|last| request_id <= *last) {
         remove_request(&request_path)?;
-        tracing::warn!("ignored and removed a reset request that was already carried out");
+        tracing::warn!(
+            request_made_unix_s = ?request_made_s(&request_id),
+            last_reset_unix_s = ?request_made_s(&last),
+            "ignored and removed a reset request no newer than the last reset carried out"
+        );
         return Ok(None);
     }
     let marked_done = reset_daemon_state(
@@ -174,19 +183,42 @@ fn apply_requested_state_reset(
     Ok(Some(backup_dir))
 }
 
-/// The id of the last reset recorded in the sealed state. State that cannot be opened records
-/// none, so resetting it relies on the request age limit alone.
+/// The id of the last reset recorded in the sealed state. State the daemon cannot open (a
+/// sealing key it cannot read, a file that is not a plain file of normal size, or a seal or mark
+/// that does not verify) records none, so resetting it relies on the request age limit alone. A
+/// read that may succeed later is an error, so the request waits for the next start.
 fn last_reset_id(
     data_dir: &Path,
     signing_key: &SigningKeypair,
     key_scope: KeyFileScope,
-) -> Option<String> {
-    let sealing_key = resolve_sealing_key(data_dir, signing_key, key_scope, false).ok()??;
-    open_store(data_dir, signing_key, Some(sealing_key), true)
-        .ok()?
-        .load_snapshot()
-        .ok()??
-        .last_state_reset_id
+) -> Result<Option<String>, String> {
+    let files = [
+        (
+            data_dir.join(SNAPSHOT_DIR_NAME).join(SNAPSHOT_FILE_NAME),
+            max_snapshot_bytes(),
+        ),
+        (data_dir.join(SNAPSHOT_HWM_FILE), max_hwm_bytes()),
+    ];
+    for (path, max_bytes) in files {
+        let max_bytes = max_bytes.map_err(|e| e.to_string())?;
+        let never_opens = std::fs::symlink_metadata(&path).is_ok_and(|meta| {
+            !meta.is_file() || u64::try_from(max_bytes).is_ok_and(|max| meta.len() > max)
+        });
+        if never_opens {
+            return Ok(None);
+        }
+    }
+    // Key store failures all look alike here, and the reset replaces a key it cannot read.
+    let Ok(Some(sealing_key)) = resolve_sealing_key(data_dir, signing_key, key_scope, false) else {
+        return Ok(None);
+    };
+    match open_store(data_dir, signing_key, Some(sealing_key), true)
+        .and_then(|store| store.load_snapshot())
+    {
+        Ok(snapshot) => Ok(snapshot.and_then(|snapshot| snapshot.last_state_reset_id)),
+        Err(err @ StoreError::Io { .. }) => Err(err.to_string()),
+        Err(_) => Ok(None),
+    }
 }
 
 fn unix_now_s() -> u64 {
@@ -195,31 +227,31 @@ fn unix_now_s() -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
-/// Seconds since the request was made, read from the time in its UUIDv7 id.
-fn request_age_s(request_id: &str, now_s: u64) -> Option<u64> {
+/// When the request was made, read from the time in its UUIDv7 id.
+fn request_made_s(request_id: &str) -> Option<u64> {
     let (made_s, _) = uuid::Uuid::parse_str(request_id)
         .ok()?
         .get_timestamp()?
         .to_unix();
-    Some(now_s.saturating_sub(made_s))
+    Some(made_s)
 }
 
 fn read_verified_request(
     path: &Path,
     signing_key: &SigningKeypair,
     now_s: u64,
-    ttl_s: u64,
+    limits: &EmbeddedLimits,
 ) -> Result<String, RequestError> {
     let text =
         read_verified_private_text(path, MAX_HWM_FILE_BYTES).map_err(RequestError::Unreadable)?;
-    check_request(&text, signing_key, now_s, ttl_s).map_err(RequestError::Rejected)
+    check_request(&text, signing_key, now_s, limits).map_err(RequestError::Rejected)
 }
 
 fn check_request(
     text: &str,
     signing_key: &SigningKeypair,
     now_s: u64,
-    ttl_s: u64,
+    limits: &EmbeddedLimits,
 ) -> Result<String, String> {
     let request: ResetRequest =
         serde_json::from_str(text).map_err(|e| format!("malformed request: {e}"))?;
@@ -241,9 +273,18 @@ fn check_request(
         &request.signature,
     )
     .map_err(|e| format!("the request is not signed by this device: {e}"))?;
+    let made_s =
+        request_made_s(&request.request_id).ok_or_else(|| "malformed request id".to_owned())?;
+    // A request dated ahead of the clock would stay valid longer than the age limit allows.
+    if made_s > now_s.saturating_add(limits.state_reset_request_max_future_s) {
+        return Err(
+            "the request is dated ahead of this device's clock; check the clock and run --reset-state again"
+                .to_owned(),
+        );
+    }
     // A copy of an old request must not wipe the state saved since, even once its backup
     // folder is gone.
-    if request_age_s(&request.request_id, now_s).is_none_or(|age| age > ttl_s) {
+    if now_s.saturating_sub(made_s) > limits.state_reset_request_ttl_s {
         return Err("the request has expired; run --reset-state again".to_owned());
     }
     Ok(request.request_id)
