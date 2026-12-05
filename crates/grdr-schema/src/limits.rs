@@ -368,6 +368,9 @@ fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> 
             max_leases: req_usize(sections, f, "max_leases")?,
             max_workload_issuers: req_usize(sections, f, "max_workload_issuers")?,
             jwks_cache_secs: req_u32(sections, f, "jwks_cache_secs")?,
+            token_use_prune_secs: req_u32(sections, f, "token_use_prune_secs")?,
+            token_uses_per_org_per_min: req_u32(sections, f, "token_uses_per_org_per_min")?,
+            token_use_timeout_ms: req_u32(sections, f, "token_use_timeout_ms")?,
         },
         ingest: ServerIngestLimits {
             max_body_bytes: req_usize(sections, i, "max_body_bytes")?,

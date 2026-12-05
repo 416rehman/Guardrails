@@ -26,6 +26,7 @@ pub const CODE_API_PAGE_TOKEN_INVALID: &str = "GRDR-API-0011";
 pub const CODE_API_INVALID_ORDER: &str = "GRDR-API-0012";
 pub const CODE_API_UNSUPPORTED_MEDIA: &str = "GRDR-API-0015";
 pub const CODE_API_INTERNAL: &str = "GRDR-API-0099";
+pub const CODE_API_RATE_LIMITED: &str = "GRDR-API-0429";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WireEncoding {
@@ -46,6 +47,7 @@ pub enum ConnectCode {
     Unimplemented,
     Internal,
     Unavailable,
+    ResourceExhausted,
 }
 
 #[derive(Debug, Clone)]
@@ -109,6 +111,7 @@ impl ConnectCode {
             Self::Unimplemented => "unimplemented",
             Self::Internal => "internal",
             Self::Unavailable => "unavailable",
+            Self::ResourceExhausted => "resource_exhausted",
         }
     }
 
@@ -123,6 +126,7 @@ impl ConnectCode {
             Self::Unimplemented => StatusCode::NOT_IMPLEMENTED,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::ResourceExhausted => StatusCode::TOO_MANY_REQUESTS,
         }
     }
 }
@@ -162,6 +166,25 @@ impl ApiError {
             message: message.into(),
             fix: fix.into(),
             metadata: BTreeMap::new(),
+        })
+    }
+
+    pub fn rate_limited(
+        message: impl Into<String>,
+        fix: impl Into<String>,
+        retry_after_secs: i64,
+    ) -> Self {
+        Self::new(ApiErrorInner {
+            code: ConnectCode::ResourceExhausted,
+            grdr_code: CODE_API_RATE_LIMITED.into(),
+            reason: "RATE_LIMIT_EXCEEDED".into(),
+            class: ErrorClass::RateLimit,
+            message: message.into(),
+            fix: fix.into(),
+            metadata: BTreeMap::from([(
+                "retry_after_secs".to_owned(),
+                retry_after_secs.max(1).to_string(),
+            )]),
         })
     }
 

@@ -369,6 +369,9 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "max_leases",
             "max_workload_issuers",
             "jwks_cache_secs",
+            "token_use_prune_secs",
+            "token_uses_per_org_per_min",
+            "token_use_timeout_ms",
         ],
     ),
     (

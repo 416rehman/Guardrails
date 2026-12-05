@@ -97,21 +97,21 @@ pub async fn enrol_workload_oidc(
         .verify_oidc_token(req.id_token_jwt.trim())
         .map_err(|_| api_denied("OIDC JWT verification failed"))?;
 
-    let mut rt = st.runtime.write().await;
-    let now = Timestamp::now();
-    let now_sec = now.as_second();
-    if !rt
-        .tenant(&ctx.tenant_id)
-        .and_then(|tenant| tenant.workload_trust_anchors.get(&req.claim.issuer))
-        .is_some_and(|current| current.same_registration(&anchor))
-    {
-        return Err(api_denied("workload issuer registration changed"));
-    }
-    let expected_aud = rt.issuer_url.clone();
-    let expected_domain = tenant_trust_domain(&ctx.tenant_id);
-    let max_skew = rt.limits.max_skew_secs;
-    let max_devices = rt.limits.max_devices;
-    let spiffe = {
+    let (now, now_sec, spiffe) = {
+        let mut rt = st.runtime.write().await;
+        let now = Timestamp::now();
+        let now_sec = now.as_second();
+        if !rt
+            .tenant(&ctx.tenant_id)
+            .and_then(|tenant| tenant.workload_trust_anchors.get(&req.claim.issuer))
+            .is_some_and(|current| current.same_registration(&anchor))
+        {
+            return Err(api_denied("workload issuer registration changed"));
+        }
+        let expected_aud = rt.issuer_url.clone();
+        let expected_domain = tenant_trust_domain(&ctx.tenant_id);
+        let max_skew = rt.limits.max_skew_secs;
+        let max_devices = rt.limits.max_devices;
         let tenant = rt.tenant_mut(&ctx.tenant_id);
         if tenant.enrolled_devices.contains_key(&req.device_id) {
             return Err(api_conflict(&format!(
@@ -151,20 +151,18 @@ pub async fn enrol_workload_oidc(
                 "workload SPIFFE trust domain does not match the organisation",
             ));
         }
-        spiffe
+        (now, now_sec, spiffe)
     };
 
-    let mut replay = rt.oidc_enrol_jti_replay.clone();
-    replay.prune_expired(now_sec);
-    let replay_identity = serde_json::to_vec(&(&ctx.tenant_id, &oidc_claims.iss, &oidc_claims.jti))
-        .map_err(|_| super::runtime::api_internal("invalid workload replay key"))?;
-    let enrol_replay_key = grdr_crypto::sha256_hex(&replay_identity);
-    if replay.is_revoked(&enrol_replay_key) {
-        return Err(api_denied("OIDC enrollment jti replay rejected"));
-    }
-    replay
-        .revoke(enrol_replay_key, oidc_claims.exp, now_sec)
-        .map_err(|e| api_denied(&e.to_string()))?;
+    st.ledger
+        .consume_workload_oidc(
+            &ctx.tenant_id,
+            &oidc_claims.iss,
+            &oidc_claims.jti,
+            oidc_claims.exp,
+            now_sec,
+        )
+        .await?;
 
     let cert = BootKeyCertificate {
         device_id: req.device_id.clone(),
@@ -184,15 +182,27 @@ pub async fn enrol_workload_oidc(
         deployment_key_id: None,
         enrolled_at: now,
     };
-    rt.tenant_mut(&ctx.tenant_id)
-        .enrolled_devices
-        .insert(dev.device_id.clone(), dev.clone());
-    let previous_replay = std::mem::replace(&mut rt.oidc_enrol_jti_replay, replay);
+    let mut rt = st.runtime.write().await;
+    let max_devices = rt.limits.max_devices;
+    {
+        let tenant = rt.tenant_mut(&ctx.tenant_id);
+        if tenant.enrolled_devices.contains_key(&dev.device_id) {
+            return Err(api_conflict(&format!(
+                "device_id `{}` is already enrolled",
+                dev.device_id
+            )));
+        }
+        if tenant.enrolled_devices.len() >= max_devices {
+            return Err(api_denied("tenant enrolled device cap reached"));
+        }
+        tenant
+            .enrolled_devices
+            .insert(dev.device_id.clone(), dev.clone());
+    }
     if let Err(err) = st.persist_runtime(&rt) {
         rt.tenant_mut(&ctx.tenant_id)
             .enrolled_devices
             .remove(&dev.device_id);
-        rt.oidc_enrol_jti_replay = previous_replay;
         return Err(err);
     }
     Ok(Json(EnrolmentDecisionResponse {

@@ -65,12 +65,12 @@ use crate::ssh_agent::{
     SignOnlySshAgent, SshCallerContext,
 };
 use crate::standards_adapters::{
-    CimdClientMetadata, ID_JAG_TYP_V06, IdJagClaims, IdJagReplayCache, SecurityEventKind,
-    SetSubjectIdentifier, TokenStatusList, TransactionTokenClaims, build_security_event_token,
+    CimdClientMetadata, ID_JAG_TYP_V06, IdJagClaims, SecurityEventKind, SetSubjectIdentifier,
+    TokenStatusList, TransactionTokenClaims, build_security_event_token, validate_id_jag_assertion,
 };
 use crate::token_exchange::{
-    ActorClaim, DpopPayload, DpopProofVerifier, GrdrAccessClaims, JtiDenyList,
-    TokenExchangeRequest, TokenExchangeService, sign_dpop_proof,
+    ActorClaim, DpopPayload, GrdrAccessClaims, TokenExchangeRequest, TokenExchangeService,
+    sign_dpop_proof, verify_dpop_proof_stateless,
 };
 use crate::{CredentialBroker, RevocationScope};
 
@@ -726,7 +726,6 @@ async fn os_keystore_and_federation_crypto_adapters_end_to_end() {
             .contains("mcp.example.test")
     );
 
-    let mut dpop_verifier = DpopProofVerifier::new();
     let proof = sign_dpop_proof(
         &client_kp,
         &DpopPayload {
@@ -738,26 +737,23 @@ async fn os_keystore_and_federation_crypto_adapters_end_to_end() {
         },
     )
     .expect("dpop");
-    let jkt = dpop_verifier
-        .verify_proof(
-            &proof,
-            "POST",
-            "https://auth.example.test/oauth2/token",
-            None,
-            ts,
-        )
-        .expect("verify dpop");
-    assert!(
-        dpop_verifier
-            .verify_proof(
-                &proof,
-                "POST",
-                "https://auth.example.test/oauth2/token",
-                None,
-                ts
-            )
-            .is_err()
+    let (verified_dpop, _) = verify_dpop_proof_stateless(
+        &proof,
+        "POST",
+        "https://auth.example.test/oauth2/token",
+        None,
+        ts,
+    )
+    .expect("verify dpop");
+    let jkt = verified_dpop.jkt;
+    let bad_method_proof = verify_dpop_proof_stateless(
+        &proof,
+        "GET",
+        "https://auth.example.test/oauth2/token",
+        None,
+        ts,
     );
+    assert!(bad_method_proof.is_err());
 
     let subject_claims = GrdrAccessClaims {
         iss: "https://auth.example.test".into(),
@@ -784,7 +780,6 @@ async fn os_keystore_and_federation_crypto_adapters_end_to_end() {
             .is_ok()
     );
 
-    let mut deny = JtiDenyList::new();
     let ex_svc = TokenExchangeService {
         issuer: "https://auth.example.test".into(),
         trusted_spiffe_domains: BTreeSet::from(["org-acme".into()]),
@@ -814,7 +809,9 @@ async fn os_keystore_and_federation_crypto_adapters_end_to_end() {
         federated_trust_domain: Some("org-acme".into()),
         dpop_jkt: Some(jkt.clone()),
     };
-    let (exchanged, _) = ex_svc.exchange(&ex_req, &deny, ts).expect("exchange");
+    let (exchanged, _) = ex_svc
+        .exchange_stateless(&ex_req, false, ts)
+        .expect("exchange");
     assert_eq!(exchanged.exp - exchanged.iat, 300);
 
     // Exchanging DPoP-bound token without matching cnf.jkt or outside ceiling fails.
@@ -822,14 +819,11 @@ async fn os_keystore_and_federation_crypto_adapters_end_to_end() {
     cnf_req.subject_claims.cnf = Some(crate::token_exchange::DpopCnfClaim {
         jkt: "different_jkt".into(),
     });
-    assert!(ex_svc.exchange(&cnf_req, &deny, ts).is_err());
+    assert!(ex_svc.exchange_stateless(&cnf_req, false, ts).is_err());
     let mut bad_aud_req = ex_req.clone();
     bad_aud_req.requested_audience = "https://api.example.com-evil/v1".into();
-    assert!(ex_svc.exchange(&bad_aud_req, &deny, ts).is_err());
-
-    deny.revoke("jti_subj_1", ts.as_second() + 900, ts.as_second())
-        .expect("revoke");
-    assert!(ex_svc.exchange(&ex_req, &deny, ts).is_err());
+    assert!(ex_svc.exchange_stateless(&bad_aud_req, false, ts).is_err());
+    assert!(ex_svc.exchange_stateless(&ex_req, true, ts).is_err());
 
     let idp_kp = SigningKeypair::generate().expect("idp kp");
     let idp_ring = TokenKeyRing::from_active(Arc::new(idp_kp.clone()));
@@ -850,46 +844,42 @@ async fn os_keystore_and_federation_crypto_adapters_end_to_end() {
     let jag_jwt = idp_ring
         .sign_jwt(ID_JAG_TYP_V06, &jag_claims)
         .expect("jag jwt");
-    let mut jag_cache = IdJagReplayCache::new();
     // Self-signed or untrusted key fails ID-JAG verification.
     let self_signed_jag = ring
         .sign_jwt(ID_JAG_TYP_V06, &jag_claims)
         .expect("self jag");
     assert!(
-        jag_cache
-            .validate_and_consume(
-                &trusted_idp_keys,
-                &trusted_issuers,
-                &self_signed_jag,
-                "https://auth.example.test",
-                "https://mcp.example.test",
-                ts
-            )
-            .is_err()
+        validate_id_jag_assertion(
+            &trusted_idp_keys,
+            &trusted_issuers,
+            &self_signed_jag,
+            "https://auth.example.test",
+            "https://mcp.example.test",
+            ts
+        )
+        .is_err()
     );
     assert!(
-        jag_cache
-            .validate_and_consume(
-                &trusted_idp_keys,
-                &trusted_issuers,
-                &jag_jwt,
-                "https://auth.example.test",
-                "https://mcp.example.test",
-                ts
-            )
-            .is_ok()
+        validate_id_jag_assertion(
+            &trusted_idp_keys,
+            &trusted_issuers,
+            &jag_jwt,
+            "https://auth.example.test",
+            "https://mcp.example.test",
+            ts
+        )
+        .is_ok()
     );
     assert!(
-        jag_cache
-            .validate_and_consume(
-                &trusted_idp_keys,
-                &trusted_issuers,
-                &jag_jwt,
-                "https://auth.example.test",
-                "https://mcp.example.test",
-                ts
-            )
-            .is_err()
+        validate_id_jag_assertion(
+            &trusted_idp_keys,
+            &trusted_issuers,
+            &jag_jwt,
+            "https://auth.example.test",
+            "https://wrong-resource.example.test",
+            ts
+        )
+        .is_err()
     );
     let _ = jkt;
 

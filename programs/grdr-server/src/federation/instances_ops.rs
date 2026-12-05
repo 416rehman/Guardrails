@@ -147,40 +147,38 @@ pub async fn revoke_lease(
     st.ensure_healthy()?;
     let ctx = require_console_scope(auth.as_deref(), "identity:write")?;
     let now = Timestamp::now();
-    let mut rt = st.runtime.write().await;
-    let issuer_url = rt.issuer_url.clone();
-    let max_ssf_events = rt.limits.federation.max_ssf_events;
-    let mut deny_list = std::mem::take(&mut rt.jti_deny_list);
-    let mut tenant = rt.tenant_mut(&ctx.tenant_id).clone();
-    let rev_res =
-        revoke_tenant_leases(
-            &mut tenant,
-            &mut deny_list,
-            now.as_second(),
-            |lease| match req.scope {
-                ServerRevokeScope::Session => lease.session_id == req.target_id,
-                ServerRevokeScope::Instance => lease.instance_agi_id == req.target_id,
-                ServerRevokeScope::Device => lease.device_id == req.target_id,
-                ServerRevokeScope::Principal => lease.sponsor_id == req.target_id,
-            },
-        );
-    if let Ok(ref jtis) = rev_res
-        && !jtis.is_empty()
-    {
-        emit_revoke_ssf(
-            &mut tenant,
-            &issuer_url,
-            max_ssf_events,
-            &req.target_id,
-            now,
-        );
-    }
-    rt.jti_deny_list = deny_list;
-    rt.tenants.insert(ctx.tenant_id.clone(), tenant);
-    let revoked_jtis = rev_res?;
-    let count = revoked_jtis.len();
-    st.persist_runtime(&rt)?;
-    drop(rt);
+    let now_sec = now.as_second();
+    let revoked = {
+        let mut rt = st.runtime.write().await;
+        let issuer_url = rt.issuer_url.clone();
+        let max_ssf_events = rt.limits.federation.max_ssf_events;
+        let mut tenant = rt.tenant_mut(&ctx.tenant_id).clone();
+        let revoked = revoke_tenant_leases(&mut tenant, now_sec, |lease| match req.scope {
+            ServerRevokeScope::Session => lease.session_id == req.target_id,
+            ServerRevokeScope::Instance => lease.instance_agi_id == req.target_id,
+            ServerRevokeScope::Device => lease.device_id == req.target_id,
+            ServerRevokeScope::Principal => lease.sponsor_id == req.target_id,
+        })?;
+        if !revoked.is_empty() {
+            emit_revoke_ssf(
+                &mut tenant,
+                &issuer_url,
+                max_ssf_events,
+                &req.target_id,
+                now,
+            );
+        }
+        // The shared ledger is written before local state commits: if it fails, the leases
+        // stay unrevoked here and a retry revokes them again on every replica.
+        st.ledger
+            .revoke_jtis(&ctx.tenant_id, &revoked, now_sec)
+            .await?;
+        rt.tenants.insert(ctx.tenant_id.clone(), tenant);
+        st.persist_runtime(&rt)?;
+        revoked
+    };
+    let count = revoked.len();
+    let revoked_jtis: Vec<String> = revoked.into_iter().map(|(jti, _)| jti).collect();
     st.append_audit(
         "identity.lease.revoked",
         auth_actor(auth.as_deref()),
