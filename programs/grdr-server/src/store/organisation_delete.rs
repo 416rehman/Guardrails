@@ -89,7 +89,6 @@ impl OperatorPlaneState {
             format!("Deleted organisation {} and destroyed key material", org),
         )?;
         tracing::info!(
-            code = "GRDR-OPR-ORG-DELETED",
             operator = %actor,
             organisation = %org,
             "Organisation cryptographic key destroyed and tenant data purged"

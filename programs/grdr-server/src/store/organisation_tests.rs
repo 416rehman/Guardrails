@@ -737,7 +737,11 @@ async fn delete_organisation_shreds_kek_purges_rows_and_blobs_and_audits_operato
     );
     let (status, body) = crate::device_auth_tests::post(&console, ingest).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    assert!(body.to_string().contains("GRDR-ENROL-0003"), "{body}");
+    assert!(
+        body.to_string()
+            .contains(grdr_wire::device_request::DEVICE_NOT_ENROLLED),
+        "{body}"
+    );
 
     let (status, fetched) = post(
         &operator,
