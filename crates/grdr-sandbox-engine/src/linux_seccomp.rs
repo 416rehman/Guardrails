@@ -341,7 +341,9 @@ pub(crate) fn jump_to(from: usize, to: usize) -> Result<u8, SandboxError> {
 }
 
 /// Layout: arch check, syscall number, x32 refusal (x86_64), one compare per rule, the
-/// `CLONE_NEW*` guard, then the return instructions each jump lands on.
+/// `CLONE_NEW*` guard, then the return instructions each jump lands on. An x32 call kills the
+/// process: an x86_64 program has no reason to make one, and its numbers would slip past every
+/// compare that follows.
 fn emit_filter(
     rules: &[(u32, SeccompAction)],
     arch: SeccompTargetArch,
@@ -354,13 +356,14 @@ fn emit_filter(
     let eperm_at = allow_at.saturating_add(1);
     let enosys_at = eperm_at.saturating_add(1);
     let notify_at = enosys_at.saturating_add(usize::from(has(SeccompAction::Enosys)));
+    let kill_at = notify_at.saturating_add(usize::from(has(SeccompAction::Notify)));
     let target = |action: SeccompAction| match action {
         SeccompAction::Eperm => eperm_at,
         SeccompAction::Enosys => enosys_at,
         SeccompAction::Notify | SeccompAction::Argument => notify_at,
     };
 
-    let mut insns = Vec::with_capacity(notify_at.saturating_add(1));
+    let mut insns = Vec::with_capacity(kill_at.saturating_add(1));
     insns.push(insn(BPF_LD_W_ABS, 0, 0, 4));
     insns.push(insn(BPF_JMP_JEQ_K, 1, 0, arch.audit_arch()));
     insns.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_KILL_PROCESS_VAL));
@@ -368,7 +371,7 @@ fn emit_filter(
     if x32_guard == 1 {
         insns.push(insn(
             BPF_JMP_JGE_K,
-            jump_to(insns.len(), eperm_at)?,
+            jump_to(insns.len(), kill_at)?,
             0,
             X32_SYSCALL_BIT,
         ));
@@ -392,6 +395,9 @@ fn emit_filter(
     }
     if has(SeccompAction::Notify) {
         insns.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_USER_NOTIF));
+    }
+    if x32_guard == 1 {
+        insns.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_KILL_PROCESS_VAL));
     }
     Ok(insns)
 }
@@ -468,7 +474,7 @@ mod tests {
             "keyctl".into(),
         ];
         let x86_prog = build_seccomp_denylist_bpf(&denied, SeccompTargetArch::X86_64, 64).unwrap();
-        assert_eq!(x86_prog.len(), 23);
+        assert_eq!(x86_prog.len(), 24);
         assert_eq!(
             eval_seccomp_bpf(&x86_prog, AUDIT_ARCH_X86_64, 435, 0),
             SECCOMP_RET_ERRNO_ENOSYS
@@ -479,7 +485,7 @@ mod tests {
         );
         assert_eq!(
             eval_seccomp_bpf(&x86_prog, AUDIT_ARCH_X86_64, X32_SYSCALL_BIT | 0x3b, 0),
-            SECCOMP_RET_ERRNO_EPERM
+            SECCOMP_RET_KILL_PROCESS_VAL
         );
         assert_eq!(
             eval_seccomp_bpf(&x86_prog, AUDIT_ARCH_X86_64, 56, 0x1000_0000),
@@ -516,6 +522,66 @@ mod tests {
             build_seccomp_denylist_bpf(&["unknown_sys".into()], SeccompTargetArch::X86_64, 64),
             Err(SandboxError::InvalidPolicy(_))
         ));
+    }
+
+    #[test]
+    fn the_default_denylist_refuses_x32_calls_the_new_mount_api_and_namespace_clones() {
+        let catalogue = SeccompCatalogue::embedded().unwrap();
+        let denied: Vec<String> = catalogue.default_denied().map(str::to_string).collect();
+        for arch in [SeccompTargetArch::X86_64, SeccompTargetArch::Aarch64] {
+            let prog = build_seccomp_denylist_bpf(&denied, arch, 64).unwrap();
+            let audit = arch.audit_arch();
+            for name in [
+                "open_tree",
+                "move_mount",
+                "fsopen",
+                "fsconfig",
+                "fsmount",
+                "fspick",
+                "mount_setattr",
+                "userfaultfd",
+                "mount",
+                "unshare",
+                "setns",
+            ] {
+                let nr = lookup_seccomp_syscall_nr(name, arch).unwrap();
+                assert_eq!(
+                    eval_seccomp_bpf(&prog, audit, nr, 0),
+                    SECCOMP_RET_ERRNO_EPERM,
+                    "{name} on {arch:?}"
+                );
+            }
+            let memfd = lookup_seccomp_syscall_nr("memfd_create", arch).unwrap();
+            assert_eq!(
+                eval_seccomp_bpf(&prog, audit, memfd, 0),
+                SECCOMP_RET_ERRNO_ENOSYS
+            );
+            for flag in [
+                0x0002_0000,
+                0x1000_0000,
+                0x2000_0000,
+                0x4000_0000,
+                0x0800_0000,
+            ] {
+                assert_eq!(
+                    eval_seccomp_bpf(&prog, audit, arch.clone_nr(), flag),
+                    SECCOMP_RET_ERRNO_EPERM,
+                    "clone flag {flag:#x} on {arch:?}"
+                );
+            }
+            assert_eq!(
+                eval_seccomp_bpf(&prog, audit, arch.clone_nr(), 0x003d_0f00),
+                SECCOMP_RET_ALLOW_VAL
+            );
+        }
+        let x86 = build_seccomp_denylist_bpf(&denied, SeccompTargetArch::X86_64, 64).unwrap();
+        for nr in [0x3b, 428, 430, 56, 0] {
+            assert_eq!(
+                eval_seccomp_bpf(&x86, AUDIT_ARCH_X86_64, X32_SYSCALL_BIT | nr, 0),
+                SECCOMP_RET_KILL_PROCESS_VAL,
+                "x32 call {nr}"
+            );
+        }
     }
 
     #[test]

@@ -14,7 +14,9 @@ use grdr_mcp::decision::{DEFAULT_DECIDE_TIMEOUT_MS, IpcDaemonDecisionSource};
 use grdr_mcp::http_upstream::HttpUpstreamConfig;
 use grdr_mcp::ssrf::SsrfPolicy;
 use grdr_mcp::transport::{McpBrokerService, build_http_router, mediate_stdio_lines};
-use grdr_sandbox_engine::{ContainmentMode, SandboxSpec, prepare_contained_command};
+use grdr_sandbox_engine::SandboxError;
+use grdr_sandbox_engine::spawn::prepare_contained_spawn;
+use grdr_sandbox_engine::worker::mcp_server_spec;
 use grdr_wire::peer_auth::Profile;
 
 #[derive(Debug, Parser)]
@@ -102,20 +104,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let args: Vec<String> = command.iter().skip(1).cloned().collect();
             let env_pairs: Vec<(String, String)> = std::env::vars().collect();
-            let spec = SandboxSpec {
-                session_id: service.session_id.clone(),
-                agent_name: service.agent_name.clone(),
-                mode: ContainmentMode::SanitizedEnv,
-                workdir: None,
-                extra_allow_env: Vec::new(),
-                strip_secret_env: true,
-            };
-            let (std_cmd, _report) = prepare_contained_command(program, &args, &spec, &env_pairs)?;
-            let mut cmd = tokio::process::Command::from(std_cmd);
+            let spec = mcp_server_spec(&service.session_id, &service.agent_name)?;
+            let contained = prepare_contained_spawn(program, &args, &spec, &env_pairs)?;
+            let mut cmd = tokio::process::Command::from(contained.command);
             cmd.stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::inherit());
             let mut child = cmd.spawn()?;
+            let attached = child
+                .id()
+                .ok_or_else(|| SandboxError::ProcessLaunch("wrapped MCP child exited".into()))
+                .and_then(|pid| contained.launch.attach(pid));
+            if let Err(err) = attached {
+                let _ = child.kill().await;
+                return Err(err.into());
+            }
             let child_stdin = child
                 .stdin
                 .take()

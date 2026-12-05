@@ -1085,33 +1085,6 @@ verification = ["cargo test -p grdr-sandbox-engine"]
 
 [[entry]]
 crate = "grdr-sandbox-engine"
-file = "crates/grdr-sandbox-engine/src/macos.rs"
-symbol = "build_macos_seatbelt_command"
-lines = "162-210"
-invariant = "Pre-allocates validated SBPL CString prior to fork and registers async-signal-safe apply_seatbelt_in_pre_exec hook inside CommandExt::pre_exec."
-owner = "sandbox"
-verification = ["cargo test -p grdr-sandbox-engine"]
-
-[[entry]]
-crate = "grdr-sandbox-engine"
-file = "crates/grdr-sandbox-engine/src/macos_sys.rs"
-symbol = "<top-level>"
-lines = "9-22"
-invariant = "Darwin libSystem C ABI declarations for sandbox_init_with_parameters and sandbox_free_error."
-owner = "sandbox"
-verification = ["cargo test -p grdr-sandbox-engine"]
-
-[[entry]]
-crate = "grdr-sandbox-engine"
-file = "crates/grdr-sandbox-engine/src/macos_sys.rs"
-symbol = "apply_seatbelt_in_pre_exec"
-lines = "24-46"
-invariant = "Invokes sandbox_init_with_parameters on pre-allocated NUL-terminated SBPL CString and releases diagnostic buffer via sandbox_free_error with zero heap allocation in forked child."
-owner = "sandbox"
-verification = ["cargo test -p grdr-sandbox-engine"]
-
-[[entry]]
-crate = "grdr-sandbox-engine"
 file = "crates/grdr-sandbox-engine/src/windows_sys_rt.rs"
 symbol = "ScopedWinHandle::drop"
 lines = "106-114"

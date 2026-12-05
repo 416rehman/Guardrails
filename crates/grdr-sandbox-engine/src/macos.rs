@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
+#![forbid(unsafe_code)]
 
-#[cfg(target_os = "macos")]
-#[path = "macos_sys.rs"]
-mod macos_sys;
+//! The macOS launcher. A Seatbelt profile is applied by the system helper `/usr/bin/sandbox-exec`,
+//! a single-threaded program that enters the profile and then execs the target, so no Seatbelt
+//! call runs in a forked child of a multithreaded caller such as a Tokio runtime.
 
-#[cfg(target_os = "macos")]
-use std::ffi::CString;
 #[cfg(target_os = "macos")]
 use std::os::unix::fs::DirBuilderExt;
-#[cfg(target_os = "macos")]
-use std::os::unix::process::CommandExt;
 #[cfg(target_os = "macos")]
 use std::path::Path;
 use std::process::Command;
@@ -25,6 +22,9 @@ use crate::SandboxReport;
 use crate::env_policy::build_filtered_env;
 use crate::policy::{EnforcedMechanism, OsContainmentSpec, SandboxExecutionReport};
 use crate::{ContainmentMode, SandboxError};
+
+/// The system Seatbelt helper, named by absolute path so `PATH` cannot substitute another program.
+pub const SEATBELT_EXEC_HELPER: &str = "/usr/bin/sandbox-exec";
 
 const FORBIDDEN_BROAD_WRITE_PATHS: &[&str] = &[
     "/",
@@ -48,7 +48,7 @@ const FORBIDDEN_BROAD_WRITE_PATHS: &[&str] = &[
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MacOsSandboxBackend {
-    LibSystemPreExecSeatbelt,
+    SeatbeltExecHelper,
     EnvWorkdirOnly,
 }
 
@@ -153,7 +153,7 @@ pub fn validate_sbpl_profile(sbpl: &str) -> Result<(), SandboxError> {
 
 pub fn select_macos_sandbox_backend(spec: &OsContainmentSpec) -> MacOsSandboxBackend {
     if spec.mode == ContainmentMode::WorkspaceContained && spec.macos_seatbelt_sbpl.is_some() {
-        MacOsSandboxBackend::LibSystemPreExecSeatbelt
+        MacOsSandboxBackend::SeatbeltExecHelper
     } else {
         MacOsSandboxBackend::EnvWorkdirOnly
     }
@@ -170,33 +170,24 @@ pub fn build_macos_seatbelt_command(
     }
     let mut mechanisms = vec![EnforcedMechanism::EnvSanitized];
     let mut warnings = Vec::new();
-    let mut cmd = Command::new(program);
-    cmd.args(args);
-
-    if let Some(sbpl) = spec.macos_seatbelt_sbpl.as_deref()
-        && spec.mode == ContainmentMode::WorkspaceContained
-    {
-        validate_sbpl_profile(sbpl)?;
-        mechanisms.push(EnforcedMechanism::MacOsSeatbelt);
-        #[cfg(target_os = "macos")]
-        {
-            let c_sbpl = CString::new(sbpl).map_err(|_| {
-                SandboxError::InvalidPolicy(
-                    "Seatbelt SBPL profile contains interior NUL byte".into(),
-                )
-            })?;
-            #[allow(
-                unsafe_code,
-                reason = "Attach async-signal-safe pre_exec Seatbelt initialization hook before child exec."
-            )]
-            // SAFETY: c_sbpl is allocated prior to fork; apply_seatbelt_in_pre_exec performs zero heap allocations or locks in the child process.
-            unsafe {
-                cmd.pre_exec(move || macos_sys::apply_seatbelt_in_pre_exec(&c_sbpl));
-            }
+    let mut cmd = match spec.macos_seatbelt_sbpl.as_deref() {
+        Some(sbpl) if spec.mode == ContainmentMode::WorkspaceContained => {
+            validate_sbpl_profile(sbpl)?;
+            mechanisms.push(EnforcedMechanism::MacOsSeatbelt);
+            let mut helper = Command::new(SEATBELT_EXEC_HELPER);
+            helper.arg("-p").arg(sbpl).arg("--").arg(program);
+            helper
         }
-    } else if spec.mode == ContainmentMode::WorkspaceContained {
-        warnings.push("macOS Seatbelt SBPL profile absent; running env/workdir isolation".into());
-    }
+        _ => {
+            if spec.mode == ContainmentMode::WorkspaceContained {
+                warnings.push(
+                    "macOS Seatbelt SBPL profile absent; running env/workdir isolation".into(),
+                );
+            }
+            Command::new(program)
+        }
+    };
+    cmd.args(args);
 
     if let Some(dir) = &spec.workdir {
         cmd.current_dir(dir);
@@ -476,12 +467,12 @@ mod tests {
             &[("PATH".into(), "/usr/bin:/bin".into())],
         );
 
-        assert!(matches!(outcome, Err(SandboxError::ProcessLaunch(_))));
+        assert!(outcome.is_ok_and(|report| !report.success));
         assert!(!marker.exists(), "program ran without containment");
     }
 
     #[test]
-    fn validates_sbpl_and_builds_pre_exec_seatbelt_command() {
+    fn validates_sbpl_and_launches_through_the_seatbelt_helper() {
         let valid = "(version 1)\n(deny default)\n(allow process-exec*)\n(allow file-write* (literal \"/dev/null\"))\n(allow file-write* (subpath \"/private/var/tmp/grdr-sessions/s1/tmp\"))";
         assert!(validate_sbpl_profile(valid).is_ok());
         assert!(validate_sbpl_profile("(version 1)").is_err());
@@ -515,13 +506,35 @@ mod tests {
         let spec = workspace_spec(valid);
         assert_eq!(
             select_macos_sandbox_backend(&spec),
-            MacOsSandboxBackend::LibSystemPreExecSeatbelt
+            MacOsSandboxBackend::SeatbeltExecHelper
         );
         let env = vec![("PATH".into(), "/usr/bin:/bin".into())];
-        let (_cmd, mechanisms, warnings) =
+        let (cmd, mechanisms, warnings) =
             build_macos_seatbelt_command("/bin/echo", &["ok".into()], &spec, &env)
                 .expect("command builds cleanly");
         assert!(mechanisms.contains(&EnforcedMechanism::MacOsSeatbelt));
         assert!(warnings.is_empty());
+        assert_eq!(cmd.get_program(), SEATBELT_EXEC_HELPER);
+        let argv: Vec<String> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            argv,
+            vec![
+                "-p".to_string(),
+                valid.to_string(),
+                "--".into(),
+                "/bin/echo".into(),
+                "ok".into()
+            ]
+        );
+
+        let mut observe = workspace_spec(valid);
+        observe.mode = ContainmentMode::ObserveOnly;
+        let (plain, mechanisms, _) =
+            build_macos_seatbelt_command("/bin/echo", &[], &observe, &env).unwrap();
+        assert_eq!(plain.get_program(), "/bin/echo");
+        assert!(!mechanisms.contains(&EnforcedMechanism::MacOsSeatbelt));
     }
 }

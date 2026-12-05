@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::MacOsSensorError;
 use crate::catalogue::HarnessCatalogue;
+use crate::seatbelt_rules;
 
 const MAX_SESSION_ID_LEN: usize = 128;
 /// SBPL network filters accept only `*` or `localhost` as the host, never an IP literal.
@@ -149,6 +150,20 @@ pub fn generate_sbpl_profile_with_options(
     let scoped_tmp = validate_and_escape_sbpl_path("session_tmp_dir", session_tmp_dir)?;
     reject_shared_tmp_root(&scoped_tmp)?;
 
+    // A HOME that is not an absolute POSIX path grants nothing: the home stays unreadable.
+    let home = home_dir
+        .and_then(|raw| validate_and_escape_sbpl_path("HOME", raw).ok())
+        .filter(|home| home.as_str() != "/");
+    let mut state_dirs = Vec::with_capacity(spec.state_dirs.len());
+    for dir in &spec.state_dirs {
+        let resolved = resolve_state_dir_for_sbpl(dir, home_dir)?;
+        state_dirs.push(validate_and_escape_sbpl_path("state_dirs", &resolved)?);
+    }
+    let mut protected = Vec::with_capacity(spec.protected_paths.len());
+    for path in &spec.protected_paths {
+        protected.push(validate_and_escape_sbpl_path("protected_paths", path)?);
+    }
+
     let mut lines = vec![
         "(version 1)".to_string(),
         "(deny default)".to_string(),
@@ -157,23 +172,25 @@ pub fn generate_sbpl_profile_with_options(
         "(allow sysctl-read)".to_string(),
         "(allow file-read-metadata)".to_string(),
         "(allow signal (target self))".to_string(),
-        "(allow file-read*)".to_string(),
-        format!("(allow file-write* (subpath \"{workspace}\"))"),
-        format!("(allow file-write* (subpath \"{scoped_tmp}\"))"),
     ];
-
-    for dir in &spec.state_dirs {
-        let resolved = resolve_state_dir_for_sbpl(dir, home_dir)?;
-        let canon = validate_and_escape_sbpl_path("state_dirs", &resolved)?;
-        lines.push(format!("(allow file-write* (subpath \"{canon}\"))"));
+    let writable: Vec<&str> = [workspace.as_str(), scoped_tmp.as_str()]
+        .into_iter()
+        .chain(state_dirs.iter().map(String::as_str))
+        .collect();
+    lines.extend(seatbelt_rules::read_allow_rules(home.as_deref(), &writable));
+    for dir in &writable {
+        lines.push(format!("(allow file-write* (subpath \"{dir}\"))"));
     }
-
-    for protected in &spec.protected_paths {
-        let canon = validate_and_escape_sbpl_path("protected_paths", protected)?;
-        lines.push(format!(
-            "(deny file-read* file-write* (subpath \"{canon}\"))"
-        ));
-    }
+    lines.push("(allow file-write-data (literal \"/dev/null\"))".into());
+    lines.extend(seatbelt_rules::hook_config_deny_rules(
+        HarnessCatalogue::embedded(),
+        home.as_deref(),
+        &workspace,
+    )?);
+    lines.extend(seatbelt_rules::protected_deny_rules(
+        home.as_deref(),
+        &protected,
+    )?);
 
     if spec.deny_elevation_binaries {
         for bin in ["/usr/bin/sudo", "/usr/bin/su", "/bin/launchctl"] {
@@ -408,6 +425,25 @@ mod tests {
         assert!(sbpl.contains("(allow process-fork)"));
         assert!(sbpl.contains("(allow sysctl-read)"));
         assert!(sbpl.contains("(allow file-read-metadata)"));
+        assert!(!sbpl.lines().any(|line| line.trim() == "(allow file-read*)"));
+        assert!(sbpl.contains("(allow file-read* (subpath \"/System\"))"));
+        assert!(sbpl.contains("(allow file-read* (subpath \"/Users/dev\"))"));
+        assert!(sbpl.contains("(allow file-read* (subpath \"/private/tmp/project\"))"));
+        assert!(!sbpl.contains("(allow file-read* (subpath \"/\"))"));
+        let ssh = "^/[uU][sS][eE][rR][sS]/[dD][eE][vV]/[.][sS][sS][hH]";
+        assert!(sbpl.contains(&format!(
+            "(deny file-read* file-write* (regex #\"{ssh}$\") (regex #\"{ssh}/\"))"
+        )));
+        assert!(sbpl.contains("[.][aA][wW][sS]$"));
+        let hook = "^/[uU][sS][eE][rR][sS]/[dD][eE][vV]/[.][cC][lL][aA][uU][dD][eE]/\
+                    [sS][eE][tT][tT][iI][nN][gG][sS][.][jJ][sS][oO][nN]$";
+        let hook_at = sbpl
+            .find(&format!("(deny file-write* (regex #\"{hook}\"))"))
+            .expect("hook file deny");
+        let state_at = sbpl
+            .find("(allow file-write* (subpath \"/Users/dev/.claude\"))")
+            .expect("state dir allow");
+        assert!(state_at < hook_at, "the hook deny must follow the allow");
         assert!(sbpl.contains("(allow signal (target self))"));
         assert!(!sbpl.contains("(allow file-write* (subpath \"/private/tmp\"))"));
         assert!(sbpl.contains("(deny network*)"));
@@ -445,6 +481,7 @@ mod tests {
             config_paths: vec![],
             admin_config_path_macos: None,
             transcript_dirs: vec![],
+            hook_config_rel: None,
         }])
         .unwrap();
         let custom_plan =

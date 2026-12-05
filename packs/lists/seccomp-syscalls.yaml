@@ -2,7 +2,7 @@ format: grdr.seccomp-syscalls.v1
 pack_id: grdr.lists.seccomp-syscalls
 # Syscalls the launcher filter acts on. `action` is what the filter returns for a match:
 #   eperm  - fail with EPERM
-#   enosys - fail with ENOSYS, so libraries fall back (clone3 -> clone)
+#   enosys - fail with ENOSYS, so libraries fall back (clone3 -> clone, memfd_create -> a temp file)
 #   notify - hand the call to the supervisor (SECCOMP_RET_USER_NOTIF), only when the launch owns a
 #            listener descriptor
 #   argument - the filter of a launch that owns a listener decides by the call's arguments: socket
@@ -99,6 +99,51 @@ syscalls:
     x86_64: 438
     aarch64: 438
     action: eperm
+    default_denied: true
+  - name: open_tree
+    x86_64: 428
+    aarch64: 428
+    action: eperm
+    default_denied: true
+  - name: move_mount
+    x86_64: 429
+    aarch64: 429
+    action: eperm
+    default_denied: true
+  - name: fsopen
+    x86_64: 430
+    aarch64: 430
+    action: eperm
+    default_denied: true
+  - name: fsconfig
+    x86_64: 431
+    aarch64: 431
+    action: eperm
+    default_denied: true
+  - name: fsmount
+    x86_64: 432
+    aarch64: 432
+    action: eperm
+    default_denied: true
+  - name: fspick
+    x86_64: 433
+    aarch64: 433
+    action: eperm
+    default_denied: true
+  - name: mount_setattr
+    x86_64: 442
+    aarch64: 442
+    action: eperm
+    default_denied: true
+  - name: userfaultfd
+    x86_64: 323
+    aarch64: 282
+    action: eperm
+    default_denied: true
+  - name: memfd_create
+    x86_64: 319
+    aarch64: 279
+    action: enosys
     default_denied: true
   - name: socket
     x86_64: 41

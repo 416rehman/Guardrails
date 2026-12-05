@@ -196,7 +196,7 @@ mod tests {
         assert_eq!(clone3.action, SeccompAction::Enosys);
         assert_eq!(clone3.number(SeccompTargetArch::X86_64), Some(435));
         assert!(catalogue.default_denied().any(|name| name == "ptrace"));
-        assert_eq!(catalogue.default_denied().count(), 18);
+        assert_eq!(catalogue.default_denied().count(), 27);
         assert!(catalogue.default_denied().any(|name| name == "pidfd_getfd"));
         let sendto = catalogue.lookup("sendto").expect("sendto");
         assert_eq!(sendto.action, SeccompAction::Argument);

@@ -19,6 +19,12 @@ pub(crate) fn sandbox(pick: impl FnOnce(&EndpointSandboxLimits) -> u32) -> u32 {
         .map_or(0, |limits| pick(&limits.endpoint.sandbox))
 }
 
+pub(crate) fn seccomp_denied_rules_max() -> usize {
+    EMBEDDED
+        .as_ref()
+        .map_or(0, |limits| limits.endpoint.sandbox.seccomp_denied_rules_max)
+}
+
 pub(crate) fn catalogue_file_max_bytes() -> u64 {
     EMBEDDED.as_ref().map_or(0, |limits| {
         limits.endpoint.linux_sensor.catalogue_file_max_bytes

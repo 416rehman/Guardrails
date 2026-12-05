@@ -8,6 +8,7 @@ pub mod limits;
 pub mod linux;
 pub mod linux_bwrap;
 pub mod linux_landlock;
+pub mod linux_landlock_plan;
 pub mod linux_net_bridge;
 pub mod linux_notify;
 pub mod linux_seccomp;
@@ -16,9 +17,11 @@ pub mod macos;
 pub mod policy;
 pub mod seccomp_catalogue;
 pub mod seccomp_sockets;
+pub mod spawn;
 pub mod windows;
 #[cfg(windows)]
 mod windows_sys_rt;
+pub mod worker;
 
 use std::path::PathBuf;
 use std::process::Command;

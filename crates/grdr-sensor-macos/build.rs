@@ -23,6 +23,7 @@ struct RawAgent {
     config_paths: Vec<String>,
     admin_config_path_macos: Option<String>,
     transcript_dirs: Vec<String>,
+    hook_config_rel: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -223,6 +224,14 @@ fn parse_catalogue_yaml(raw: &str) -> Result<Vec<RawAgent>, Box<dyn Error>> {
         } else if in_hook {
             if indent <= 6 {
                 in_mdm_ids = trimmed == "mdm_ids:";
+                if let Some((k, v)) = trimmed.split_once(':')
+                    && k.trim() == "config_rel"
+                {
+                    let rel = unquote_scalar(v.trim());
+                    if !rel.is_empty() {
+                        agent.hook_config_rel = Some(rel);
+                    }
+                }
             } else if in_mdm_ids
                 && let Some((k, v)) = trimmed.split_once(':')
                 && k.trim() == "plist_domain"
@@ -296,6 +305,7 @@ fn render_catalogue_rs(agents: &[RawAgent]) -> String {
     out.push_str("    pub(crate) config_paths: &'static [&'static str],\n");
     out.push_str("    pub(crate) admin_config_path_macos: Option<&'static str>,\n");
     out.push_str("    pub(crate) transcript_dirs: &'static [&'static str],\n");
+    out.push_str("    pub(crate) hook_config_rel: Option<&'static str>,\n");
     out.push_str("}\n\n");
     out.push_str("pub(crate) const EMBEDDED_HARNESSES: &[StaticHarnessSpec] = &[\n");
 
@@ -352,6 +362,12 @@ fn render_catalogue_rs(agents: &[RawAgent]) -> String {
             "        transcript_dirs: {},",
             render_str_slice(&a.transcript_dirs)
         );
+        match &a.hook_config_rel {
+            Some(rel) => {
+                let _ = writeln!(out, "        hook_config_rel: Some({rel:?}),");
+            }
+            None => out.push_str("        hook_config_rel: None,\n"),
+        }
         out.push_str("    },\n");
     }
     out.push_str("];\n");

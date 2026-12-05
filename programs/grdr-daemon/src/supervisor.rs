@@ -15,6 +15,7 @@ use grdr_ipc_os::proto_io::{DuplexPipe, ProtoIpcStream};
 use grdr_os_service::ladder::{CrashLoopLadder, HealthTransitionEvent};
 use grdr_os_service::rss::child_process_rss_bytes;
 use grdr_os_service::supervision::{ChildHeartbeatMonitor, ChildLifecycle};
+use grdr_sandbox_engine::spawn::ContainedLaunch;
 use grdr_wire::frame::{IPC_WIRE_VERSION, embedded_max_frame_bytes};
 use grdr_wire::messages::{ChannelProfileKind, EndpointServiceKind, HeartbeatFrame, HelloFrame};
 use grdr_wire::peer_auth::{
@@ -78,6 +79,9 @@ pub struct SupervisedChild {
     pub last_rss_bytes: u64,
     pub unhealthy_reason: Option<String>,
     pub sandbox_partial_reason: Option<String>,
+    /// The engine's containment, held for as long as the process runs: on Windows dropping it
+    /// closes the job object and stops the process.
+    containment: Option<ContainedLaunch>,
     awaiting_heartbeat: bool,
     crash_epochs_s: Vec<i64>,
     pub(crate) uplink_origin: Option<crate::uplink_transport::UplinkOrigin>,
@@ -172,7 +176,7 @@ impl SupervisedChild {
     pub fn spawn(spec: &RestartSpec, now: Timestamp) -> Result<Self, SupervisorError> {
         let PreparedChild {
             mut command,
-            sandbox_partial_reason,
+            containment,
             binary,
         } = build_child_command(spec)?;
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
@@ -180,6 +184,16 @@ impl SupervisedChild {
             .spawn(&mut command)
             .map_err(|err| SupervisorError::ChildError(format!("{}: {err}", spec.role.name())))?;
         drop(binary);
+        if let Some(launch) = &containment
+            && let Err(err) = launch.attach(child.id())
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(SupervisorError::ChildError(format!(
+                "{}: sandbox attach failed: {err}",
+                spec.role.name()
+            )));
+        }
         let pipes = child.stdout.take().zip(child.stdin.take());
         let Some((child_stdout, child_stdin)) = pipes else {
             let _ = child.kill();
@@ -210,7 +224,10 @@ impl SupervisedChild {
             }
         };
         let mut supervised = Self::from_channel(spec, child, channel, budget, now)?;
-        supervised.sandbox_partial_reason = sandbox_partial_reason;
+        supervised.sandbox_partial_reason = containment
+            .as_ref()
+            .and_then(|launch| launch.sandbox_report.partial_reason.clone());
+        supervised.containment = containment;
         Ok(supervised)
     }
 
@@ -247,6 +264,7 @@ impl SupervisedChild {
             last_rss_bytes: 0,
             unhealthy_reason: None,
             sandbox_partial_reason: None,
+            containment: None,
             awaiting_heartbeat: false,
             crash_epochs_s,
             uplink_origin: spec.uplink_origin.clone(),
