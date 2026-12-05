@@ -12,6 +12,7 @@ use grdr_wire::frame::embedded_max_frame_bytes;
 use grdr_wire::messages::{ErrorFrame, HandoverStage, LocalResponseFrame, UplinkEventFrame};
 use grdr_wire::peer_auth::{OsPeerClaims, Profile, ServerIdentityPolicy, accept};
 
+use super::io_thread::check_reply;
 use super::*;
 use crate::child_loop::supervise_children;
 use crate::state::DaemonState;
@@ -77,8 +78,16 @@ fn connect_fake(
             &bundle_tx,
         );
     });
-    let channel = open_child_channel(role, pipe_stream(daemon_r, daemon_w, daemon_timeout))
-        .expect("handshake with fake child");
+    // The handshake is not under test; only the link's frames use the short timeout.
+    let mut channel = open_child_channel(
+        role,
+        pipe_stream(daemon_r, daemon_w, Duration::from_secs(30)),
+    )
+    .expect("handshake with fake child");
+    channel
+        .stream_mut()
+        .set_timeouts(daemon_timeout, daemon_timeout)
+        .expect("link timeouts");
     (
         channel,
         FakeEngine {
@@ -751,6 +760,102 @@ fn a_decision_is_never_sent_behind_a_bundle_of_another_epoch() {
         link.health(Instant::now()),
         LinkHealth::Live { .. }
     ));
+    drop(link);
+    engine.thread.join().expect("engine thread");
+}
+
+#[test]
+fn a_bundle_sent_while_the_queue_is_full_brings_decisions_back_to_the_engine() {
+    let budget = LinkBudget {
+        frame_io: Duration::from_secs(2),
+        queue_wait: Duration::from_secs(2),
+        hang_after: Duration::from_secs(6),
+        pending_max: 4,
+        ..budget(Duration::from_secs(2))
+    };
+    let (channel, engine) = connect_fake_engine(
+        EngineBehaviour::Respond {
+            delay: Duration::from_millis(200),
+        },
+        budget.frame_io,
+    );
+    let link = ChildLink::start(ChildRole::Engine, channel, budget).expect("link");
+    let under = |epoch: u64, n: u64| EngineForwardFrame {
+        epoch,
+        ..forward(n)
+    };
+    link.send_bundle(BundleLoadFrame {
+        epoch: 1,
+        ..BundleLoadFrame::default()
+    })
+    .expect("first bundle");
+    let queued: Vec<_> = (0..u64::from(budget.pending_max))
+        .map(|n| {
+            let link = link.clone();
+            std::thread::spawn(move || link.forward_to_engine(under(1, n)))
+        })
+        .collect();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while link.pending() < budget.pending_max && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        link.forward_to_engine(under(1, 99)),
+        Err(SupervisorError::Overloaded {
+            role: ChildRole::Engine.name()
+        }),
+        "the queue must be full"
+    );
+
+    link.send_bundle(BundleLoadFrame {
+        epoch: 2,
+        ..BundleLoadFrame::default()
+    })
+    .expect("a full queue must not refuse a bundle");
+    assert_eq!(
+        link.forward_to_engine(under(2, 100)).map(|res| res.epoch),
+        Ok(2)
+    );
+    for caller in queued {
+        let result = caller.join().expect("caller");
+        assert!(
+            result.as_ref().is_ok_and(|res| res.epoch == 1)
+                || result
+                    == Err(SupervisorError::EpochMismatch {
+                        role: ChildRole::Engine.name(),
+                        requested: 1,
+                        held: 2,
+                    }),
+            "{result:?}"
+        );
+    }
+    assert_eq!(engine.bundle_epochs.try_iter().collect::<Vec<_>>(), [1, 2]);
+    assert!(matches!(
+        link.health(Instant::now()),
+        LinkHealth::Live { .. }
+    ));
+    drop(link);
+    engine.thread.join().expect("engine thread");
+}
+
+#[test]
+fn a_faulted_link_reports_the_link_failure_before_an_epoch_mismatch() {
+    let (channel, engine) = connect_fake_engine(
+        EngineBehaviour::Respond {
+            delay: Duration::ZERO,
+        },
+        Duration::from_secs(5),
+    );
+    let link =
+        ChildLink::start(ChildRole::Engine, channel, budget(Duration::from_secs(5))).expect("link");
+    link.send_bundle(BundleLoadFrame {
+        epoch: 3,
+        ..BundleLoadFrame::default()
+    })
+    .expect("bundle");
+    link.close();
+    let err = link.forward_to_engine(forward(2)).expect_err("closed link");
+    assert!(err.to_string().starts_with("GRDR-DAEM-0014"), "{err}");
     drop(link);
     engine.thread.join().expect("engine thread");
 }

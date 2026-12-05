@@ -386,8 +386,6 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         });
     }
 
-    let sensor = SensorThread::start(device_id.clone(), hostname, state.clone())
-        .map_err(DaemonError::RuntimeFailed)?;
     let stop = Arc::new(AtomicBool::new(false));
     let listeners = start_listeners(
         profile,
@@ -403,14 +401,18 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         &stop,
     )?;
 
+    let sensor = SensorThread::start(device_id.clone(), hostname, state.clone());
     proxy_slot.start_or_supervise(now_wall().as_second());
 
-    let mut loop_err = notify_systemd_msg("READY=1\n")
-        .and_then(|()| {
-            report_scm_state(ScmState::Running, 0)
-                .map_err(|err| DaemonError::RuntimeFailed(err.to_string()))
-        })
-        .err();
+    let mut loop_err = match &sensor {
+        Err(err) => Some(DaemonError::RuntimeFailed(err.clone())),
+        Ok(_) => notify_systemd_msg("READY=1\n")
+            .and_then(|()| {
+                report_scm_state(ScmState::Running, 0)
+                    .map_err(|err| DaemonError::RuntimeFailed(err.to_string()))
+            })
+            .err(),
+    };
 
     let clock = SystemClock::new();
     let mut scheduler = SchedulerCadence::new(&device_id);
@@ -423,11 +425,9 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             ));
             break;
         }
-        if sensor.is_finished() {
+        if sensor.as_ref().is_ok_and(SensorThread::is_finished) {
             stop.store(true, Ordering::SeqCst);
-            loop_err = Some(DaemonError::RuntimeFailed(
-                "sensor thread exited unexpectedly".to_string(),
-            ));
+            loop_err = Some(DaemonError::RuntimeFailed("sensor thread exited".into()));
             break;
         }
         if take_reload_requested() {
@@ -475,9 +475,11 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     stop.store(true, Ordering::SeqCst);
     let stopping = report_scm_state(ScmState::StopPending, 0)
         .map_err(|err| DaemonError::RuntimeFailed(err.to_string()));
-    sensor.stop();
     proxy_slot.kill_and_wait();
     kill_slot(&state.engine);
+    if let Ok(sensor) = sensor {
+        sensor.stop();
+    }
     kill_slot(&state.uplink_child);
     kill_slot(&state.updater_child);
     let listener_result = join_listeners(listeners);

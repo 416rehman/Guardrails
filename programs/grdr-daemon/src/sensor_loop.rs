@@ -80,7 +80,8 @@ impl SensorThread {
         self.thread.is_finished()
     }
 
-    /// Stops polling once the batch in progress is dispatched.
+    /// Stops polling once the batch in progress is dispatched. Stop the engine first: the rest of
+    /// the batch is then answered from the floor at once instead of waiting on the engine.
     pub(crate) fn stop(self) {
         drop(self.stop);
         if self.thread.join().is_err() {
