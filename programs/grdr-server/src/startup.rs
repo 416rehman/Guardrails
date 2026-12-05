@@ -17,12 +17,21 @@ use tower_http::services::{ServeDir, ServeFile};
 use tracing::{error, info};
 use zeroize::Zeroizing;
 
-use crate::CODE_BOOT_TRANSPORT;
+use crate::auth::{AuthPlane, ServerSecurityConfig};
+use crate::bff::config::ParsedConfig;
 use crate::store::AppState;
 use crate::tls_identity::KeyPairFiles;
 use crate::tls_listener::Transport;
+use crate::{CODE_BOOT_TRANSPORT, CODE_STARTUP_AUTH};
 
 type StartWorkerFn = fn(&AppState) -> Result<usize, grdr_model::CodedError>;
+
+/// How the Console admits its first caller: a configured credential, a browser sign-in, or
+/// neither (the embedded loopback launch link).
+pub(crate) struct ConsoleAccess {
+    pub credential: bool,
+    pub sign_in: bool,
+}
 
 pub(crate) fn attach_static_dir(router: Router, web_dir: Option<PathBuf>) -> Router {
     if let Some(dir) = web_dir.filter(|dir| has_web_index(dir)) {
@@ -88,6 +97,55 @@ fn split_tls_files(cfg: &ServerTlsConfig) -> (Option<PathBuf>, Option<PathBuf>) 
             key_file,
         } => (Some(cert_file.clone()), Some(key_file.clone())),
     }
+}
+
+/// Refuses a start whose listeners would accept callers with no way to authenticate. Runs
+/// before any port opens, so a refused start never listens.
+pub(crate) fn check_credentials(
+    security: &ServerSecurityConfig,
+    browser: &ParsedConfig,
+    allows_launch: bool,
+    operator_address: SocketAddr,
+) -> Result<ConsoleAccess, ExitCode> {
+    let has_principal = |plane| {
+        security
+            .principal_token_hashes
+            .values()
+            .any(|id| id.plane == plane)
+    };
+    let console = ConsoleAccess {
+        credential: security.api_token.is_some() || has_principal(AuthPlane::Console),
+        sign_in: browser.declares_sign_in(AuthPlane::Console),
+    };
+    let operator_credential =
+        security.operator_token.is_some() || has_principal(AuthPlane::Operator);
+    let operator_sign_in = browser.declares_sign_in(AuthPlane::Operator);
+    if !console.credential && !console.sign_in && !allows_launch {
+        error!(
+            code = CODE_STARTUP_AUTH,
+            "Configure --api-token or a Console principal in --principals-file to start outside embedded loopback HTTP"
+        );
+        return Err(ExitCode::FAILURE);
+    }
+    if !operator_credential && !operator_sign_in && !operator_address.ip().is_loopback() {
+        error!(
+            code = CODE_STARTUP_AUTH,
+            "Configure --operator-token or an Operator principal in --principals-file to start the Operator listener off loopback"
+        );
+        return Err(ExitCode::FAILURE);
+    }
+    if !operator_credential && !operator_sign_in {
+        info!(
+            "Operator sign-in is disabled. Configure --operator-token or an Operator principal in --principals-file to enable it."
+        );
+    }
+    if security.step_up_public_keys.is_empty() {
+        tracing::warn!(
+            code = crate::step_up::CODE_STEP_UP_KEY,
+            "Step-up approvals require step_up_public_key for each approver in --principals-file."
+        );
+    }
+    Ok(console)
 }
 
 /// Gates the Console listener's key on the devices that pin it, after reading the switch the

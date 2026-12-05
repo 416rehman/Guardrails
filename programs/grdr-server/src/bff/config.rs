@@ -128,6 +128,16 @@ impl ParsedConfig {
         self.inner.console.as_ref().map(|realm| &realm.origin)
     }
 
+    /// Whether the realm for `plane` declares a browser sign-in, read before any listener opens.
+    pub(crate) fn declares_sign_in(&self, plane: AuthPlane) -> bool {
+        let realm = match plane {
+            AuthPlane::Console => self.inner.console.as_ref(),
+            AuthPlane::Operator => self.inner.operator.as_ref(),
+            AuthPlane::Device => None,
+        };
+        realm.is_some_and(|realm| realm.oidc.is_some() || realm.saml.is_some() || realm.bootstrap)
+    }
+
     pub(crate) fn build(
         self,
         state: &AppState,

@@ -57,12 +57,12 @@ use grdr_server_config::{BootReferences, CODE_BOOT_CONFIG_INVALID};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
-use crate::auth::{AuthPlane, DEFAULT_MAX_BODY_BYTES, SecretToken, ServerSecurityConfig};
+use crate::auth::{DEFAULT_MAX_BODY_BYTES, SecretToken, ServerSecurityConfig};
 use crate::boot_config::BootFlags;
 use crate::store::{AppState, StorageBackend};
 use crate::tls_listener::Transport;
 
-const CODE_STARTUP_AUTH: &str = "GRDR-AUTH-0002";
+pub(crate) const CODE_STARTUP_AUTH: &str = "GRDR-AUTH-0002";
 pub(crate) const CODE_BOOT_TRANSPORT: &str = "GRDR-BOOT-0001";
 
 #[derive(Parser)]
@@ -288,14 +288,6 @@ async fn main() -> ExitCode {
     if let Some(target) = args.provision_outbox_secret.as_deref() {
         return startup::provision_outbox_secret_from_stdin(&state, target).await;
     }
-    let bound = match listeners::bind(&boot).await {
-        Ok(bound) => bound,
-        Err(failure) => {
-            error!(code = CODE_BOOT_CONFIG_INVALID, key = failure.key, addr = %failure.addr, error = %failure.error, "Failed binding a listener");
-            return ExitCode::FAILURE;
-        }
-    };
-
     let principals = match principals::load_principals(&boot) {
         Ok(loaded) => loaded,
         Err(err) => {
@@ -344,20 +336,18 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (Ok(console_address), Ok(operator_address)) =
-        (bound.console.local_addr(), bound.operator.local_addr())
-    else {
-        error!(
-            code = CODE_STARTUP_AUTH,
-            "Failed resolving the bound listener addresses"
-        );
-        return ExitCode::FAILURE;
+    let planned = match listeners::resolve(&boot).await {
+        Ok(planned) => planned,
+        Err(failure) => {
+            error!(code = CODE_BOOT_CONFIG_INVALID, key = failure.key, addr = %failure.addr, error = %failure.error, "Failed resolving a listen address");
+            return ExitCode::FAILURE;
+        }
     };
 
     let (console_transport, operator_transport) = match startup::configure_transports(
         &boot,
-        console_address,
-        operator_address,
+        planned.console,
+        planned.operator,
         &fips_report,
         &tls_policy,
     ) {
@@ -368,24 +358,40 @@ async fn main() -> ExitCode {
         Err(code) => return code,
     };
 
-    let has_console_credential = security.api_token.is_some()
-        || security
-            .principal_token_hashes
-            .values()
-            .any(|id| id.plane == AuthPlane::Console);
-    let has_operator_credential = security.operator_token.is_some()
-        || security
-            .principal_token_hashes
-            .values()
-            .any(|id| id.plane == AuthPlane::Operator);
     let allows_launch =
         profile == ProfileKind::Embedded && matches!(console_transport, Transport::LoopbackHttp);
+    let console_access = match startup::check_credentials(
+        &security,
+        &browser_cfg,
+        allows_launch,
+        planned.operator,
+    ) {
+        Ok(access) => access,
+        Err(code) => return code,
+    };
+
+    let bound = match listeners::bind(&boot, planned).await {
+        Ok(bound) => bound,
+        Err(failure) => {
+            error!(code = CODE_BOOT_CONFIG_INVALID, key = failure.key, addr = %failure.addr, error = %failure.error, "Failed binding a listener");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (Ok(console_address), Ok(operator_address)) =
+        (bound.console.local_addr(), bound.operator.local_addr())
+    else {
+        error!(
+            code = CODE_STARTUP_AUTH,
+            "Failed resolving the bound listener addresses"
+        );
+        return ExitCode::FAILURE;
+    };
     let browser = match browser_cfg.build(
         &state,
         profile,
         console_address,
         operator_address,
-        allows_launch && !has_console_credential,
+        allows_launch && !console_access.credential,
     ) {
         Ok(browser) => browser,
         Err(_) => {
@@ -396,39 +402,6 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let console_sign_in = browser
-        .console
-        .as_deref()
-        .is_some_and(bff::Bff::has_sign_in);
-    let operator_sign_in = browser
-        .operator
-        .as_deref()
-        .is_some_and(bff::Bff::has_sign_in);
-    if !has_console_credential && !console_sign_in && !allows_launch {
-        error!(
-            code = CODE_STARTUP_AUTH,
-            "Configure --api-token or a Console principal in --principals-file to start outside embedded loopback HTTP"
-        );
-        return ExitCode::FAILURE;
-    }
-    if !has_operator_credential && !operator_sign_in && !operator_address.ip().is_loopback() {
-        error!(
-            code = CODE_STARTUP_AUTH,
-            "Configure --operator-token or an Operator principal in --principals-file to start the Operator listener off loopback"
-        );
-        return ExitCode::FAILURE;
-    }
-    if !has_operator_credential && !operator_sign_in {
-        info!(
-            "Operator sign-in is disabled. Configure --operator-token or an Operator principal in --principals-file to enable it."
-        );
-    }
-    if security.step_up_public_keys.is_empty() {
-        tracing::warn!(
-            code = step_up::CODE_STEP_UP_KEY,
-            "Step-up approvals require step_up_public_key for each approver in --principals-file."
-        );
-    }
     let public_origin = match bff::config::console_public_url(&browser, &boot, console_address) {
         Ok(origin) => origin,
         Err(err) => {
@@ -458,7 +431,7 @@ async fn main() -> ExitCode {
         return code;
     }
 
-    let launch_link = if has_console_credential || console_sign_in {
+    let launch_link = if console_access.credential || console_access.sign_in {
         None
     } else if let Some((launch, link)) = console_launch::ConsoleLaunch::prepare_for_server(
         console_address,

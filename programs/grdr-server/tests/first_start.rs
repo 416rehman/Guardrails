@@ -12,6 +12,10 @@ use tokio::process::Command;
 use url::Url;
 
 const PUBLIC_ORIGIN: &str = "https://console.example.invalid";
+/// A non-loopback address this host does not own (RFC 5737 TEST-NET-1): binding it fails, so a
+/// credential refusal reported for it proves the server checked before opening any port, and
+/// the test never listens on a real network interface.
+const UNBINDABLE_NETWORK_ADDRESS: &str = "192.0.2.1:0";
 
 fn server_command() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_grdr-server"));
@@ -209,7 +213,7 @@ fn private_test_base_dir() -> std::path::PathBuf {
 }
 
 #[tokio::test]
-async fn network_listeners_refuse_missing_credentials_in_their_own_realm() {
+async fn network_listeners_refuse_missing_credentials_before_binding() {
     use rcgen::{CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose};
 
     let dir = private_test_base_dir().join(format!("grdr-first-start-{}", uuid::Uuid::now_v7()));
@@ -249,7 +253,7 @@ async fn network_listeners_refuse_missing_credentials_in_their_own_realm() {
     }
     let cases = [
         CredCase {
-            bind: "0.0.0.0:0",
+            bind: UNBINDABLE_NETWORK_ADDRESS,
             operator_bind: "127.0.0.1:0",
             cert_arg: "--tls-cert-file",
             cert_path: &console_cert,
@@ -260,7 +264,7 @@ async fn network_listeners_refuse_missing_credentials_in_their_own_realm() {
         },
         CredCase {
             bind: "127.0.0.1:0",
-            operator_bind: "0.0.0.0:0",
+            operator_bind: UNBINDABLE_NETWORK_ADDRESS,
             cert_arg: "--operator-tls-cert-file",
             cert_path: &operator_cert,
             key_arg: "--operator-tls-key-file",
@@ -295,6 +299,10 @@ async fn network_listeners_refuse_missing_credentials_in_their_own_realm() {
             case.expected
         );
         assert!(!stderr.contains("Open the Console once"));
+        assert!(
+            !stderr.contains("Failed binding a listener"),
+            "the refusal must come before any listener binds; stderr={stderr}"
+        );
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

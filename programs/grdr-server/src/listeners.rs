@@ -3,6 +3,7 @@
 
 use std::future::Future;
 use std::io;
+use std::net::SocketAddr;
 
 use axum::Router;
 use axum::extract::State;
@@ -12,6 +13,14 @@ use grdr_server_config::BootConfig;
 use tokio::net::TcpListener;
 
 use crate::store::AppState;
+
+/// The Console and Operator listen addresses, resolved before any port opens so start-up
+/// checks judge the exact address the server then binds.
+#[derive(Clone, Copy, Debug)]
+pub struct PlannedListeners {
+    pub console: SocketAddr,
+    pub operator: SocketAddr,
+}
 
 pub struct BoundListeners {
     pub console: TcpListener,
@@ -26,9 +35,19 @@ pub struct BindFailure {
     pub error: io::Error,
 }
 
-pub async fn bind(boot: &BootConfig) -> Result<BoundListeners, BindFailure> {
-    let console = bind_one("server.api.listen", &boot.api.listen).await?;
-    let operator = bind_one("server.operator.listen", &boot.operator.listen).await?;
+pub async fn resolve(boot: &BootConfig) -> Result<PlannedListeners, BindFailure> {
+    Ok(PlannedListeners {
+        console: resolve_one("server.api.listen", &boot.api.listen).await?,
+        operator: resolve_one("server.operator.listen", &boot.operator.listen).await?,
+    })
+}
+
+pub async fn bind(
+    boot: &BootConfig,
+    planned: PlannedListeners,
+) -> Result<BoundListeners, BindFailure> {
+    let console = bind_one("server.api.listen", planned.console).await?;
+    let operator = bind_one("server.operator.listen", planned.operator).await?;
     let management = match boot.management_listen.as_deref() {
         Some(addr) => Some(bind_one("server.management.listen", addr).await?),
         None => None,
@@ -65,10 +84,31 @@ fn management_router(state: AppState) -> Router {
         .with_state(state)
 }
 
-async fn bind_one(key: &'static str, addr: &str) -> Result<TcpListener, BindFailure> {
-    TcpListener::bind(addr).await.map_err(|error| BindFailure {
+async fn resolve_one(key: &'static str, addr: &str) -> Result<SocketAddr, BindFailure> {
+    let failure = |error| BindFailure {
         key,
         addr: addr.to_owned(),
+        error,
+    };
+    tokio::net::lookup_host(addr)
+        .await
+        .map_err(failure)?
+        .next()
+        .ok_or_else(|| {
+            failure(io::Error::new(
+                io::ErrorKind::AddrNotAvailable,
+                "the listen address resolved to no address",
+            ))
+        })
+}
+
+async fn bind_one<A>(key: &'static str, addr: A) -> Result<TcpListener, BindFailure>
+where
+    A: tokio::net::ToSocketAddrs + std::fmt::Display + Copy,
+{
+    TcpListener::bind(addr).await.map_err(|error| BindFailure {
+        key,
+        addr: addr.to_string(),
         error,
     })
 }
@@ -136,7 +176,7 @@ mod tests {
         ));
         let args = TestArgs::parse_from(["grdr-server", "--config", path.to_str().unwrap()]);
         let boot = args.boot.resolve(&no_env).unwrap();
-        let bound = bind(&boot).await.unwrap();
+        let bound = bind(&boot, resolve(&boot).await.unwrap()).await.unwrap();
         assert_eq!(bound.console.local_addr().unwrap().port(), api_port);
         assert_eq!(bound.operator.local_addr().unwrap().port(), operator_port);
         assert!(bound.management.is_none());
@@ -152,7 +192,7 @@ mod tests {
         ));
         let args = TestArgs::parse_from(["grdr-server", "--config", path.to_str().unwrap()]);
         let boot = args.boot.resolve(&no_env).unwrap();
-        let bound = bind(&boot).await.unwrap();
+        let bound = bind(&boot, resolve(&boot).await.unwrap()).await.unwrap();
         assert_eq!(
             bound.management.unwrap().local_addr().unwrap().port(),
             mgmt_port
@@ -175,7 +215,7 @@ mod tests {
             flag.as_str(),
         ]);
         let boot = args.boot.resolve(&no_env).unwrap();
-        let bound = bind(&boot).await.unwrap();
+        let bound = bind(&boot, resolve(&boot).await.unwrap()).await.unwrap();
         assert_eq!(bound.console.local_addr().unwrap().port(), flag_port);
     }
 
