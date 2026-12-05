@@ -51,6 +51,9 @@ const ETC_ESSENTIALS: &[&str] = &[
 /// rule decides. A process the contained one starts later has another pid, so its own entry is
 /// not reachable: a direct launch reports that, and a bwrap launch mounts a private `/proc`.
 const PROC_OWN_DIRS: &[&str] = &["/proc/self", "/proc/thread-self"];
+/// The process may rename itself (`grdr_peer_os::process_name`); no other own entry is writable.
+const PROC_OWN_WRITABLE_FILES: &[&str] = &["/proc/self/comm"];
+const PROC_COMM_ACCESS: u64 = LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_TRUNCATE;
 /// Host-wide `/proc` entries that hold no data of another process.
 const PROC_HOST_DIRS: &[&str] = &["/proc/sys"];
 const PROC_HOST_FILES: &[&str] = &[
@@ -132,6 +135,9 @@ pub fn plan_landlock_rules(
 fn plan_proc_rules(rules: &mut Vec<PlannedLandlockRule>) {
     for dir in PROC_OWN_DIRS {
         push_system_rule(rules, Path::new(dir), PROC_DIR_ACCESS);
+    }
+    for file in PROC_OWN_WRITABLE_FILES {
+        push_system_rule(rules, Path::new(file), PROC_COMM_ACCESS);
     }
     for dir in PROC_HOST_DIRS {
         push_system_rule(rules, Path::new(dir), PROC_DIR_ACCESS);
@@ -229,6 +235,21 @@ mod tests {
             Path::new("/proc/self/fd"),
             LANDLOCK_ACCESS_FS_READ_DIR
         ));
+        assert!(grants(
+            &rules,
+            Path::new("/proc/self/comm"),
+            LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_TRUNCATE
+        ));
+        for own in [
+            "/proc/self/mem",
+            "/proc/self/attr/current",
+            "/proc/self/oom_score_adj",
+        ] {
+            assert!(
+                !grants(&rules, Path::new(own), LANDLOCK_ACCESS_FS_WRITE_FILE),
+                "{own} must stay read-only"
+            );
+        }
         assert!(!grants(
             &rules,
             Path::new("/proc/self/exe"),

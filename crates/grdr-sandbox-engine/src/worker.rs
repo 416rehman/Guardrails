@@ -101,15 +101,16 @@ fn denylist(profile: &WorkerProfile) -> Result<Vec<String>, SandboxError> {
 }
 
 #[cfg(target_os = "macos")]
+fn utf8(path: &std::path::Path) -> Result<&str, SandboxError> {
+    path.to_str()
+        .ok_or_else(|| SandboxError::InvalidPolicy(format!("`{}` is not UTF-8", path.display())))
+}
+
+#[cfg(target_os = "macos")]
 fn engine_seatbelt_profile(
     data_dir: &std::path::Path,
     install_dirs: &[PathBuf],
 ) -> Result<Option<String>, SandboxError> {
-    let utf8 = |path: &std::path::Path| {
-        path.to_str().ok_or_else(|| {
-            SandboxError::InvalidPolicy(format!("`{}` is not UTF-8", path.display()))
-        })
-    };
     let installs = install_dirs
         .iter()
         .map(|dir| utf8(dir))
