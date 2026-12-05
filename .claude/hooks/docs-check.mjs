@@ -25,7 +25,7 @@ const PRODUCT_PAGE = /^docs\/product\/(?!reference\/_generated\/).+\.mdx?$/;
 const PUBLISHED = /^(site|docs\/product|docs\/runbooks|docs\/training)\/.+\.(mdx?|[cm]?[jt]sx?|json|ya?ml|css|html)$/;
 const PRODUCT_SOURCE_RE = /^(?:crates|programs|desktop|web\/(?:apps|packages))\/.+\.(?:rs|[cm]?[jt]sx?)$/;
 const SOURCE_TEST_RE = /(?:^|\/)(?:tests?\/|.*(?:\.test\.|_test\.))[^/]+$/;
-const GENERATED_SOURCE_RE = /^\s*\/\/\s*@generated\b/m;
+const GENERATED_SOURCE_RE = /^(?:[ \t]*\/\/(?!\s*@generated\b)[^\n]*\r?\n)*[ \t]*\/\/\s*@generated\b/;
 const DEPRECATED_OR_COMPAT_RE =
   /#\[deprecated\b|@deprecated\b|\b(?:backwards?[_ -]?compat(?:ibility)?|compat[_ -]?shim|legacy[_ -]?fallback|migration[_ -]?shim|kept for compatibility|deprecated alias)\b/i;
 const STOPGAP_RE =

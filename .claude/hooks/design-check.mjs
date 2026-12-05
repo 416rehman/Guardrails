@@ -33,7 +33,7 @@ const ASTRYX_OR_UISDK_IMPORT_RE = /['"]@(?:astryxdesign|ui-sdk)\//;
 const RAW_SVG_RE = /<svg\b|<path\s+[^>]*\bd\s*=/i;
 const RAW_HTML_CONTROL_RE = /<(?:select|input|textarea|dialog)\b/;
 const CUSTOMER_JARGON_RE = /\b(?:AL[0-4]\s*[/–-]\s*AL[0-4]|G1\/G2|D-50|grdr-approve)\b/;
-const GENERATED_HEADER_RE = /^\s*\/\/\s*@generated\b/m;
+const GENERATED_HEADER_RE = /^(?:[ \t]*\/\/(?!\s*@generated\b)[^\n]*\r?\n)*[ \t]*\/\/\s*@generated\b/;
 const QUOTED_LITERAL_RE = /"([^"\\]|\\.)*"|'([^'\\]|\\.)*'|`([^`\\]|\\.)*`/g;
 const JSX_INLINE_TEXT_RE = />([^<>{}]*)</g;
 const SEMICOLON_PROSE_RE = /[A-Za-z0-9];\s+[A-Za-z]/;
