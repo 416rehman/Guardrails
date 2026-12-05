@@ -70,12 +70,27 @@ fn protected_daemon_with_unverified_engine_exits_with_coded_error() -> Result<()
     let (dir, daemon) = staged_daemon("unverified")?;
     let engine = dir.join(engine_file_name());
     std::fs::write(&engine, b"not a trusted engine")?;
-    // World-writable, so the file itself fails verification even where the test runs as root
-    // under a root-owned directory; elsewhere its ancestors fail first. Both are `untrusted`.
+    // Writable by everyone, so the file itself fails verification even where the test runs as
+    // root or an elevated administrator, who own what they create; elsewhere its ancestors fail
+    // first. Both are `untrusted`.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o666))?;
+    }
+    #[cfg(windows)]
+    {
+        let granted = Command::new("icacls")
+            .arg(&engine)
+            .args(["/grant", "*S-1-1-0:(M)"])
+            .output()?;
+        if !granted.status.success() {
+            return Err(format!(
+                "icacls failed: {}",
+                String::from_utf8_lossy(&granted.stderr)
+            )
+            .into());
+        }
     }
     let result = assert_refuses_without_engine(&daemon, &dir, "untrusted");
     let _ = std::fs::remove_dir_all(&dir);
