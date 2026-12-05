@@ -242,7 +242,7 @@ impl_known_field_tags!(
     operator::ListTargetHealthResponse => [1],
     operator::ListOperatorAuditRequest => [1, 2],
     operator::ListOperatorAuditResponse => [1, 2],
-    operator_organisation::OrganisationRecord => [1, 2, 3, 4, 5, 6, 7, 8],
+    operator_organisation::OrganisationRecord => [1, 2, 3, 4, 5, 6, 7, 8, 9],
     operator_organisation::CreateOrganisationRequest => [1, 3],
     operator_organisation::CreateOrganisationResponse => [1],
     operator_organisation::GetOrganisationRequest => [1],
